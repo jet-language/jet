@@ -1,0 +1,171 @@
+// End-to-end MemFacts (`!Mem.Alloc`, `!Mem.Rc`, `!Mem.Alloc(above: N)`) proof tests:
+// bounded arena accounting, open-multiplicity loops, recursion, open dispatch,
+// and exact UI snapshot parity for `arena_bounded_transitive_overflow` and
+// `arena_bounded_open_multiplicity`.
+use {
+    files: core.files
+    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        jet_driver_compile,
+        jet_driver_present_diagnostics,
+        jet_driver_runtime_interface_sources,
+    ]
+    jet_foundation.[Diagnostic, SourceFile, diagnostic_render_all]
+}
+
+priv mem_facts_snapshot: fn(relative_path: String, source: String) -> JetDriverAuthorizedSourceSnapshot {
+    JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/mem-facts",
+                identity: "mem-facts-root",
+                allow_hardlinks: false,
+                files: [JetDriverAuthorizedSourceFile]{
+                    JetDriverAuthorizedSourceFile{
+                        path: "/mem-facts/{relative_path}",
+                        relative_path: relative_path,
+                        identity: "mem-facts-file",
+                        source: source,
+                    },
+                },
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "mem-facts-root",
+        entry_path: "/mem-facts/{relative_path}",
+    }
+}
+
+priv mem_facts_check: fn(relative_path: String, source: String) -> [Diagnostic] {
+    ^core_rows: jet_cli_builtin_core_rows()
+    core_rows.extend(jet_driver_runtime_interface_sources())
+    request: jet_cli_driver_request(mem_facts_snapshot(relative_path, source), core_rows, Val(1), JetDriverCompileMode.Program)
+    result: jet_driver_compile(request)
+    assert(result.internal_problem == None, "unexpected internal problem: {result.internal_problem:Debug}")
+    jet_driver_present_diagnostics(result.diagnostics, mem_facts_snapshot(relative_path, source), [SourceFile]{})
+}
+
+priv mem_facts_render_ui: fn(relative_path: String, source: String) -> String {
+    diagnostics: mem_facts_check(relative_path, source)
+    ^errors: [Diagnostic]{}
+    loop diagnostic in diagnostics {
+        if diagnostic.severity == 1 -> errors.push(diagnostic)
+    }
+    if errors.len() == 0 -> return "(no errors)\n"
+    rendered: diagnostic_render_all(relative_path, source, errors, false)
+    ^kept: [String]{}
+    loop line in rendered.split("\n") {
+        if line.starts_with("Run `jet explain ") || line.ends_with(" problem found") || line.ends_with(" problems found") {
+            next
+        }
+        kept.push(line)
+    }
+    "{kept.join("\n").trim_end()}\n"
+}
+
+priv mem_facts_repo_root: fn() -> String {
+    ^repo_root: "."
+    if !files.exists("Tests/UI/arena_bounded_transitive_overflow.jet") && files.exists("../../../Tests/UI/arena_bounded_transitive_overflow.jet") {
+        repo_root = "../../.."
+    }
+    repo_root
+}
+
+#Test("mem_facts_arena_bounded_transitive_overflow_matches_ui_snapshot") {
+    repo_root: mem_facts_repo_root()
+    path: "Tests/UI/arena_bounded_transitive_overflow.jet"
+    source: files.read("{repo_root}/{path}") ?? panic("read fixture: {err}")
+    expected: files.read("{repo_root}/Tests/UI/arena_bounded_transitive_overflow.stderr") ?? panic("read stderr: {err}")
+    actual: mem_facts_render_ui(path, source)
+    assert_eq(actual, expected)
+}
+
+#Test("mem_facts_arena_bounded_open_multiplicity_matches_ui_snapshot") {
+    repo_root: mem_facts_repo_root()
+    path: "Tests/UI/arena_bounded_open_multiplicity.jet"
+    source: files.read("{repo_root}/{path}") ?? panic("read fixture: {err}")
+    expected: files.read("{repo_root}/Tests/UI/arena_bounded_open_multiplicity.stderr") ?? panic("read stderr: {err}")
+    actual: mem_facts_render_ui(path, source)
+    assert_eq(actual, expected)
+}
+
+#Test("mem_facts_arena_bounded_within_limit_succeeds_and_bump_overflow_fails") {
+    within: "use mem: core.mem\n\nreserve: fn() {{\n    arena: mem.Arena.new(capacity: 4)\n    close(arena)\n}}\n\nrun: fn() -[!Mem.Alloc(above: 4)]> {{ reserve() }}\n"
+    within_diags: mem_facts_check("within.jet", within)
+    ^within_errors: [String]{}
+    loop d in within_diags {
+        if d.severity == 1 -> within_errors.push("{d.code}: {d.what}")
+    }
+    assert_eq(within_errors.join("; "), "")
+
+    bump_over: "use mem: core.mem\n\nreserve: fn() {{\n    bump: mem.Bump.new(capacity: 16)\n    close(bump)\n}}\n\nrun: fn() -[!Mem.Alloc(above: 8)]> {{ reserve() }}\n"
+    bump_diags: mem_facts_check("bump_over.jet", bump_over)
+    ^saw_bump_e0921: false
+    loop d in bump_diags {
+        if d.code == "E0921" && d.why.contains("16 bytes") -> saw_bump_e0921 = true
+    }
+    assert(saw_bump_e0921, "expected E0921 with proven path total 16 bytes for Bump.new overflow")
+}
+
+#Test("mem_facts_no_alloc_rejects_arena_and_zero_rc_rejects_shared") {
+    no_alloc: "use mem: core.mem\n\nrun: fn() -[!Mem.Alloc]> {{\n    arena: mem.Arena.new(capacity: 8)\n    close(arena)\n}}\n"
+    na_diags: mem_facts_check("no_alloc.jet", no_alloc)
+    ^saw_na: false
+    loop d in na_diags {
+        if d.code == "E0921" && d.what.contains("Arena.new") -> saw_na = true
+    }
+    assert(saw_na, "expected E0921 for Arena.new under !Mem.Alloc")
+
+    zero_rc: "make_shared: fn() {{\n    handle: Shared{{1}}\n    print(handle.guard_read().value)\n}}\n\nrun: fn() -[!Mem.Rc]> {{ make_shared() }}\n"
+    zrc_diags: mem_facts_check("zero_rc.jet", zero_rc)
+    ^saw_zrc: false
+    loop d in zrc_diags {
+        if d.code == "E0921" && d.what.contains("!Mem.Rc") -> saw_zrc = true
+    }
+    assert(saw_zrc, "expected E0921 for Shared under !Mem.Rc")
+}
+
+#Test("mem_facts_arena_bounded_rejects_recursion_and_open_dispatch") {
+    recursive: "use mem: core.mem\n\nstep: fn(n: Int) {{\n    arena: mem.Arena.new(capacity: 4)\n    close(arena)\n    if n > 0 -> step(n - 1)\n}}\n\nrun: fn() -[!Mem.Alloc(above: 16)]> {{ step(2) }}\n"
+    rec_diags: mem_facts_check("recursive.jet", recursive)
+    ^saw_rec: false
+    loop d in rec_diags {
+        if d.code == "E0921" && d.why.contains("call multiplicity is not statically bounded") -> saw_rec = true
+    }
+    assert(saw_rec, "expected E0921 for recursive arena multiplicity")
+
+    open_dispatch: "Work: trait {{\n    go: fn(self)\n}}\n\nrun_work: fn<W: Work>(w: W) -[!Mem.Alloc(above: 8)]> {{\n    w.go()\n}}\n\nrun: fn() {{}}\n"
+    open_diags: mem_facts_check("open_dispatch.jet", open_dispatch)
+    ^saw_open: false
+    loop d in open_diags {
+        if d.code == "E0921" && d.what.contains("open dispatch") && d.why.contains("no verified signed memory summary") {
+            saw_open = true
+        }
+    }
+    assert(saw_open, "expected E0921 for open trait dispatch lacking verified signed memory summary")
+}
+
+#Test("mem_facts_state_holder_freeze_ui_snapshots_match") {
+    repo_root: mem_facts_repo_root()
+    stems: [String]{
+        "frozen_write_window",
+        "freeze_resource_source",
+        "frozen_write_after_frozen_merge",
+        "frozen_write",
+        "frozen_mutating_method",
+        "frozen_write_through_binding_and_capture",
+        "frozen_write_root_and_index",
+        "freeze_shared_source",
+    }
+    loop stem in stems {
+        path: "Tests/UI/{stem}.jet"
+        source: files.read("{repo_root}/{path}") ?? panic("read {path}: {err}")
+        expected: files.read("{repo_root}/Tests/UI/{stem}.stderr") ?? panic("read stderr: {err}")
+        actual: mem_facts_render_ui(path, source)
+        assert_eq(actual, expected)
+    }
+}

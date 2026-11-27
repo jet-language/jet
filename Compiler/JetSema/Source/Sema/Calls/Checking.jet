@@ -6,6 +6,7 @@
 // SemaCallDefaultValue first.
 use {
     jet_foundation.[
+        AST_NODE_GENERATED,
         ASTTables,
         AccessConvention,
         BinderRef,
@@ -288,7 +289,22 @@ sema_call_return_view_facts: fn(signature: Type, receiver: Expr?, args: [CallArg
 }
 
 priv sema_call_return_view_collect_source: fn(expression: Expr, projections: [ViewSourceProjection], string_result: Bool, is_root: Bool, span: Span, check: ^SemaBodyCheck, places: ^[SemaOwnershipPlace], temporaries: ^[Span]) {
-    source_places: sema_ownership_places_from_expr_in_state(expression, check.scopes, check.state)
+    ^projected_expr: expression
+    ^consumed: 0
+    loop consumed < projections.len() {
+        if projections[consumed] == {
+            .Field(member) -> {
+                projected_expr = Expr.Field{base: projected_expr, member: member, span: span, id: AST_NODE_GENERATED}
+                consumed += 1
+            }
+            .Index | .Range -> break
+        }
+    }
+    ^remaining: [ViewSourceProjection]{}
+    loop idx in consumed..<projections.len() {
+        remaining.push(projections[idx])
+    }
+    source_places: sema_ownership_places_from_expr_in_state(projected_expr, check.scopes, check.state)
     if source_places.len() == 0 {
         temporary: expr_source_span(expression)
         if !sema_call_static_text_literal(expression) {
@@ -297,7 +313,7 @@ priv sema_call_return_view_collect_source: fn(expression: Expr, projections: [Vi
         temporaries.push(temporary)
     }
     loop source_place in source_places {
-        place: sema_ownership_append_view_source_projections(source_place, projections, span)
+        place: sema_ownership_append_view_source_projections(source_place, remaining, span)
         duplicate: loop existing in places {
             if sema_call_view_place_equal(existing, place) {
                 break true

@@ -3998,6 +3998,45 @@ sema_ownership_expr_is_view_mut_carrier: fn(expr: Expr, binding: SemaScopeBindin
     false
 }
 
+// Extracting an exclusive `ViewMut<T>` from an owned aggregate or carrier
+// (`selected: aggregate.values`, `if optional == Val(selected)`) retires the
+// source aggregate's binding so `selected` becomes the sole write-view carrier
+// and any later use of the source reports E0121.
+sema_ownership_retire_view_mut_source: fn(state: ^SemaOwnershipState, source: Expr, extracted_ty: Type, extracted_carrier: SymbolID?, consumer: String, scopes: SemaScopeTable) Never! {
+    if sema_expr_unwrap_tag(extracted_ty) == .Apply(view_name, _) {
+        if view_name != "ViewMut" -> return
+    } else {
+        return
+    }
+    root: sema_ownership_binding_for_expr(state, source, scopes) ?? return
+    if root.symbol.kind == SymbolKind.Parameter && root.access != AccessConvention.Move -> return
+    // Deactivate the retired aggregate's own active views so the newly bound
+    // `ViewMut` carrier holds the sole exclusive write window, and clear any
+    // fallback view linking the extracted carrier back to the retired binding.
+    loop index in 0..<state.views.len() {
+        if !state.views[index].active -> next
+        if state.views[index].carrier_id == root.symbol.id {
+            state.views[index].active = false
+        } else if extracted_carrier == .Val(carrier_id) && state.views[index].carrier_id == carrier_id && state.views[index].source.root_id == root.symbol.id {
+            state.views[index].active = false
+        }
+    }
+    whole_place: SemaOwnershipPlace{
+        root: root.symbol.name,
+        root_id: root.symbol.id,
+        root_span: root.symbol.span,
+        projections: [String]{},
+        typed_projections: [SemaOwnershipProjection]{},
+    }
+    origin: SemaOwnershipMoveOrigin{
+        consumer: consumer,
+        span: expr_span(source),
+        share_ty: None,
+        copies_each_pass: false,
+    }
+    sema_ownership_record_moved_places(state, source, [SemaOwnershipPlace]{whole_place}, scopes, false, origin)
+}
+
 // An unmarked move is keyed on the binding itself, never on the storage a view
 // binding reads: moving `input` in `input: bytes[0..<n]; R{bytes: input}`
 // leaves `bytes` usable. An exact `place.move()` move keeps the chased source

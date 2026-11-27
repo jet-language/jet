@@ -289,17 +289,39 @@ sema_check_type_contains_view: fn(graph: SemaRegistrationGraph, module_identity:
     false
 }
 
-// Field types resolve in the struct's own module, and each struct is entered
-// once.
+// Field and variant payload types resolve in the nominal's own module, and
+// each nominal is entered once.
 sema_check_struct_contains_view: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String, seen: ^[U32:Bool]) -> Bool {
     nominal_row: sema_type_resolve_nominal_row(graph, Type.Named{name: name}, module_identity) ?? return false
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-    if nominal.kind != SemaRegistrationNominalKind.Struct -> return false
+    if nominal.kind != SemaRegistrationNominalKind.Struct && nominal.kind != SemaRegistrationNominalKind.Enum {
+        return false
+    }
     if seen.get(nominal.symbol.id.id) != None -> return false
     seen[nominal.symbol.id.id] = true
-    loop field in nominal.fields {
-        if sema_check_type_contains_view(graph, nominal.symbol.module_identity, field.ty, ^seen) {
-            return true
+    if nominal.kind == SemaRegistrationNominalKind.Struct {
+        loop field in nominal.fields {
+            if sema_check_type_contains_view(graph, nominal.symbol.module_identity, field.ty, seen) {
+                return true
+            }
+        }
+        return false
+    }
+    loop variant in nominal.variants {
+        if variant.payload == {
+            .Unit -> {}
+            .Single(payload_ty, _) -> {
+                if sema_check_type_contains_view(graph, nominal.symbol.module_identity, payload_ty, seen) {
+                    return true
+                }
+            }
+            .Named(fields) -> {
+                loop field in fields {
+                    if sema_check_type_contains_view(graph, nominal.symbol.module_identity, field.ty, seen) {
+                        return true
+                    }
+                }
+            }
         }
     }
     false

@@ -1315,7 +1315,7 @@ ir_bind_pin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: 
             alias: ir_new_slot(^b, value_row, IRSlotKind.Local, alias_name)
             ir_emit(^b.f, IROp.Move, alias, value, -1, -1, b.line)
             symbol: if local.symbol_id == .Val(id) -> id else -> symbol_none()
-            b.bindings.push(IRBinding{name: local.name, slot: alias, symbol: symbol})
+            b.bindings.push(IRBinding{name: local.name, slot: alias, symbol: symbol, write: true})
             return
         }
         ir_bind_local(^m, p, ^b, local, value, span)
@@ -1352,6 +1352,10 @@ ir_pin_place_in_storage: fn(m: IRModule, p: IRProgram, b: IRBuilder, place: Int)
     if kind == .Borrow(inner, _) -> return ir_pin_place_in_storage(m, p, b, inner)
     if kind == .Move(inner) -> return ir_pin_place_in_storage(m, p, b, inner)
     if kind == .Deref(_) -> return true
+    if kind == .Local(local) {
+        if ir_lookup_local(b, local) == .Val(binding) -> return binding.indirect >= 0
+        return false
+    }
     if kind == .HostCall(call) {
         if call == .TupleIndex(base, _) {
             return ir_body_node(p, b, base).kind == .Local(_) || ir_pin_place_in_storage(m, p, b, base)
@@ -6361,12 +6365,27 @@ ir_match: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, arms: [Bod
 }
 
 // A switch or pattern subject: a plain `T Never!` call result is boxed
-// into the carrier its checked type names.
+// into the carrier its checked type names. A hoisted write-window local
+// (`if packets[0].retries.in_place() == { ... }`) resolves through its place's
+// box (unique first) or records its inline Option address in `b.windows`.
 ir_subject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, span: Span) -> Int Never! {
-    if ir_carrier_type(ir_ty(m, p, b, subject)) {
-        subject_ty: ir_ty(m, p, b, subject)
-        row: ir_value_type(^m, p, subject_ty) ?? return ir_type_fail(^b, span, subject_ty)
-        return ir_value_as(^m, p, ^b, subject, row, span)
+    subject_ty: ir_ty(m, p, b, subject)
+    if ir_body_node(p, b, subject).kind == .Local(local) {
+        if ir_lookup_local(b, local) == .Val(binding) && binding.write {
+            row: ir_value_type(m, p, subject_ty) ?? return ir_type_fail(b, span, subject_ty)
+            if ir_option_inline(m, row) && binding.indirect >= 0 {
+                word: ir_read_binding(m, b, binding)
+                b.windows[word] = binding.slot
+                return word
+            }
+            if ir_window_box(m, p, subject_ty) {
+                return ir_window_subject(m, p, b, subject, subject_ty, span)
+            }
+        }
+    }
+    if ir_carrier_type(subject_ty) {
+        row: ir_value_type(m, p, subject_ty) ?? return ir_type_fail(b, span, subject_ty)
+        return ir_value_as(m, p, b, subject, row, span)
     }
     ir_expr(^m, p, ^b, subject)
 }
@@ -6376,7 +6395,7 @@ ir_subject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, span: Sp
 ir_option_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: BodyPatternShape, subject: Int, span: Span) -> Int Never! {
     subject_ty: ir_ty(m, p, b, subject)
     if !ir_carrier_type(subject_ty) {
-        value: ir_expr(^m, p, ^b, subject)
+        value: ir_subject(m, p, b, subject, span)
         if ir_failed(b) || value < 0 {
             return ir_fail_slot(^b, span, "pattern condition on {ir_type_name(subject_ty)}")
         }

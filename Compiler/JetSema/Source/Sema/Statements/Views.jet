@@ -12,6 +12,7 @@ use jet_foundation.[
     PlaceAccess,
     Span,
     SymbolID,
+    SymbolKind,
     Type,
     ViewProvenance,
     ViewProvenanceEntry,
@@ -32,6 +33,7 @@ sema_stmt_move_direct: fn(expr: Expr, check: ^SemaBodyCheck, consumer: String) -
 }
 
 sema_stmt_view_access: fn(ty: Type) -> AccessConvention? {
+    if sema_pin_type(ty) -> return Val(AccessConvention.Write)
     if ty == {
         .Apply(name, _) -> {
             if name == "View" -> return Val(AccessConvention.Read)
@@ -40,6 +42,15 @@ sema_stmt_view_access: fn(ty: Type) -> AccessConvention? {
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
+}
+
+sema_stmt_pin_source_places: fn(expr: Expr, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
+    argument: sema_pin_call_argument(expr) ?? return [SemaOwnershipPlace]{}
+    target: if argument.expr == {
+        .Place(value, _, _, _) -> value
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> argument.expr
+    }
+    sema_ownership_places_from_expr_in_state(target, scopes, state)
 }
 
 sema_stmt_view_slot_equal: fn(left: [String], right: [String]) -> Bool Never! {
@@ -288,10 +299,30 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
             return [SemaCallReturnViewFact]{SemaCallReturnViewFact{slot: [String]{}, access: AccessConvention.Read, places: places, sources: [ViewSourcePath]{}}}
         }
         // A `trim`/`after`/`before` window on a `String` name stored straight
-        // into an aggregate field borrows that name. Any other call filling a
-        // view-typed field keeps the owners its view points into, as the same
-        // call returned bare does.
-        .MethodCall(_, _, _, _, _, _, _) -> {
+        // into an aggregate field borrows that name. `mem.pin(place)` stored
+        // in a struct field carries a write view into `place`. An enum variant
+        // constructor (`Selection.One(view)`) prefixes each payload's slot with
+        // `[variant, index/field]`.
+        .MethodCall(receiver, method, _, _, _, args, _) -> {
+            if aggregate && sema_pin_call_argument(expr) != None {
+                pin_places: sema_stmt_pin_source_places(expr, scopes, state)
+                if pin_places.len() > 0 {
+                    return [SemaCallReturnViewFact]{SemaCallReturnViewFact{slot: [String]{}, access: AccessConvention.Write, places: pin_places, sources: [ViewSourcePath]{}}}
+                }
+            }
+            if args.len() > 0 && sema_stmt_is_enum_ctor(receiver, method, scopes) {
+                ^result: [SemaCallReturnViewFact]{}
+                loop (arg_index, arg) in args {
+                    member: if arg.label == .Val(lbl) -> lbl.name else -> "{arg_index}"
+                    loop fact in sema_stmt_local_view_facts_inner(arg.expr, scopes, state, context, true) {
+                        ^slot: [String]{method, member}
+                        loop part in fact.slot -> slot.push(part)
+                        arg_span: if fact.span == None -> Val(expr_source_span(arg.expr)) else -> fact.span
+                        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: arg_span})
+                    }
+                }
+                if result.len() > 0 -> return result
+            }
             if !aggregate -> return [SemaCallReturnViewFact]{}
             ^places: sema_string_view_call_sources(expr, scopes, state)
             if places.len() == 0 && sema_stmt_view_field_value(expr, context) {
@@ -300,8 +331,49 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
             if places.len() == 0 -> return [SemaCallReturnViewFact]{}
             return [SemaCallReturnViewFact]{SemaCallReturnViewFact{slot: [String]{}, access: AccessConvention.Read, places: places, sources: [ViewSourcePath]{}}}
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Err(_, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> [SemaCallReturnViewFact]{}
+        .EnumLit(_, variant, _, args, _, _, _) -> {
+            if variant == "Val" && args.len() == 1 {
+                if args[0] == .Positional(inner) {
+                    return sema_stmt_local_view_facts_inner(inner, scopes, state, context, true)
+                }
+            }
+            ^result: [SemaCallReturnViewFact]{}
+            loop (arg_index, arg) in args {
+                if arg == {
+                    .Positional(inner) -> {
+                        member: "{arg_index}"
+                        loop fact in sema_stmt_local_view_facts_inner(inner, scopes, state, context, true) {
+                            ^slot: [String]{variant, member}
+                            loop part in fact.slot -> slot.push(part)
+                            arg_span: if fact.span == None -> Val(expr_source_span(inner)) else -> fact.span
+                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: arg_span})
+                        }
+                    }
+                    .Named(field_name, inner) -> {
+                        loop fact in sema_stmt_local_view_facts_inner(inner, scopes, state, context, true) {
+                            ^slot: [String]{variant, field_name}
+                            loop part in fact.slot -> slot.push(part)
+                            arg_span: if fact.span == None -> Val(expr_source_span(inner)) else -> fact.span
+                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: arg_span})
+                        }
+                    }
+                }
+            }
+            return result
+        }
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Err(_, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> [SemaCallReturnViewFact]{}
     }
+}
+
+priv sema_stmt_is_enum_ctor: fn(receiver: Expr, method: String, scopes: SemaScopeTable) -> Bool Never! {
+    if !sema_checked_module_uppercase(method) -> return false
+    if receiver == .Ident(name, _, _) {
+        if sema_scope_resolve(scopes, name) == .Val(symbol) {
+            return symbol.kind == SymbolKind.Type
+        }
+        return sema_checked_module_uppercase(name)
+    }
+    false
 }
 
 // Each field of a returned literal fills its own output slot, and a report
@@ -488,7 +560,8 @@ sema_stmt_record_return_views: fn(expr: Expr, ty: Type, scopes: SemaScopeTable, 
         return valid
     }
     access: sema_stmt_view_access(ty) ?? return true
-    places: sema_ownership_places_from_expr_in_state(expr, scopes, state)
+    ^places: if sema_pin_type(ty) -> sema_stmt_pin_source_places(expr, scopes, state) else -> [SemaOwnershipPlace]{}
+    if places.len() == 0 -> places = sema_ownership_places_from_expr_in_state(expr, scopes, state)
     ^provenance: context.return_view_provenance ?? ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
     valid: sema_ownership_record_view_returns(state, places, access, [String]{}, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^provenance, expr_span(expr), ^diagnostics)
     context.return_view_provenance = Val(provenance)

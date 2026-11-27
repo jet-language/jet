@@ -427,13 +427,13 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     one_value_window: sema_stmt_is_one_value_window(checked)
     ^recorded_value: value
     ^recorded_ty: checked.ty
-    if sema_stmt_return_success_is_view(return_type) && checked.ty == .Result(ok_ty, _) {
+    if checked.ty == .Result(ok_ty, _) && (sema_stmt_return_success_is_view(return_type) || sema_stmt_view_access(ok_ty) != None) {
         if value == .Ok(ok_value, _, _) {
             recorded_value = ok_value
             recorded_ty = ok_ty
-        }
-        if value == .Place(_, _, _, _) || one_value_window -> recorded_ty = ok_ty
-        if sema_stmt_return_known_type(value, check.environment.*, check.scopes) == .Val(known) {
+        } else if checked.kind == .Ok(_) || value == .Place(_, _, _, _) || one_value_window {
+            recorded_ty = ok_ty
+        } else if sema_stmt_return_known_type(value, check.environment.*, check.scopes) == .Val(known) {
             if sema_stmt_view_access(known) != None -> recorded_ty = ok_ty
         }
     }
@@ -444,7 +444,8 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
             if err_call.name == "Err" && err_call.args.len() == 1 -> failure_exit = true
         }
     }
-    view_valid: materialized_string_view || failure_exit || if string_view_return -> sema_string_view_record_return(value, ^check) else -> sema_stmt_record_return_views(recorded_value, recorded_ty, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
+    view_diagnostics_before: check.diagnostics.len()
+    ^view_valid: materialized_string_view || failure_exit || if string_view_return -> sema_string_view_record_return(value, check) else -> sema_stmt_record_return_views(recorded_value, recorded_ty, check.scopes, check.state, check.context, check.diagnostics)
     // A named `View<T>` boundary reads every bare place through a window, so
     // only other returns are audited.
     if return_type != None && !sema_stmt_return_is_view_boundary(return_type) {
@@ -452,8 +453,8 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     }
     // Neither a returned window nor its owning copy moves the window's owner;
     // nor does a one-value window over a map value.
-    moved: materialized_string_view || string_view_return || one_value_window || (!view_valid) || sema_stmt_move_direct(value, ^check, "`return`")
-    if !view_valid || !moved -> return None
+    moved: materialized_string_view || string_view_return || one_value_window || (!view_valid) || sema_stmt_move_direct(value, check, "`return`")
+    if !moved || (!view_valid && !sema_has_error_since(check.diagnostics, view_diagnostics_before)) -> return None
     Val(checked)
 }
 
@@ -540,7 +541,10 @@ sema_stmt_report_ownerless_view_return: fn(value: Expr, return_type: Type?, at: 
 // call's carrier, and a value fits its success. The value stays the
 // callback's result, so its caller still judges it.
 sema_stmt_check_open_callback_return: fn(value: Expr, check: ^SemaBodyCheck) -> TExpr? {
-    checked: sema_check_expression(value, None, ^check) ?? return None
+    if sema_ownership_report_lending_view_escape(value, "be returned", check) {
+        return None
+    }
+    checked: sema_check_expression(value, None, check) ?? return None
     if check.context.callback_return_row == .Val(row) {
         // A Result row is a propagated call's carrier; a plain row is the
         // value an earlier `return` handed back.
@@ -577,11 +581,13 @@ sema_stmt_return_is_view_boundary: fn(return_type: Type?) -> Bool Never! {
     false
 }
 
-// The declared success type is a window, `View<T>` or `ViewMut<T>` (not the
-// string view `View<str>`), whose owners a return proves on its success rail.
+// The declared success type is a window, `View<T>`, `ViewMut<T>`, or `Pin<T>`
+// (not the string view `View<str>`), whose owners a return proves on its
+// success rail.
 sema_stmt_return_success_is_view: fn(return_type: Type?) -> Bool Never! {
     declared: return_type ?? return false
     success: if declared == .Result(ok, _) -> ok else -> declared
+    if sema_pin_type(success) -> return true
     if success == .Apply(name, _) {
         return (name == "View" || name == "ViewMut") && !sema_stmt_string_view_type(success)
     }

@@ -254,14 +254,22 @@ sema_stmt_check_subject_switch: fn(subject: Expr, arms: [SwitchArm], else_body: 
     id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: INTERNAL_TABLE_SUBJECT, module_identity: check.environment.module_identity, owner: Val(owner), span: subject_span, ty: Val(init.ty), visibility: 0}
     // The internal subject lives in the switch's own scope, so nested tables
-    // keep their own placeholder without shadowing any user `it` local.
+    // keep their own placeholder without shadowing any user `it` local. A
+    // hoisted `.in_place()` write window keeps write access so arm patterns
+    // bind writable payload windows into the original place (including list
+    // elements and windows of windows).
     it_frame: check.scopes.current
     bounds: checked_cost_integer_bounds(init)
-    sema_ownership_declare_binding(^check.state, symbol, false)
-    sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: it_frame, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: bounds, string_view: false, compiler_builtin: false})
+    window: if init.kind == .Borrow(_, borrow_access) -> borrow_access == AccessConvention.Write else -> false
+    in_place: !window && sema_expression_source_reads_in_place(subject, check.scopes)
+    access: if window -> AccessConvention.Write else -> AccessConvention.Read
+    sema_ownership_declare_binding(check.state, symbol, false)
+    sema_scope_push_binding(check.scopes, SemaScopeBinding{frame: it_frame, symbol: symbol, key: key, mutable: window, access: access, integer_bounds: bounds, string_view: false, compiler_builtin: false})
+    if in_place -> sema_scope_mark_place_alias(check.scopes, INTERNAL_TABLE_SUBJECT)
     // The arms' payload sources are rooted at the internal subject; the
     // subject it holds decides whether a payload moves out of a named place.
-    sema_copy_site_note_subject(^check.state, INTERNAL_TABLE_SUBJECT, subject_span, subject)
+    sema_copy_site_note_subject(check.state, INTERNAL_TABLE_SUBJECT, subject_span, subject)
+    ^_: sema_ownership_record_pattern_views(check, INTERNAL_TABLE_SUBJECT, subject_span, [Expr]{subject}, access)
     ^it_local: checked_symbol_local(INTERNAL_TABLE_SUBJECT, subject_span, id, init.ty)
     it_local.generated = true
     it_local.integer_bounds = bounds

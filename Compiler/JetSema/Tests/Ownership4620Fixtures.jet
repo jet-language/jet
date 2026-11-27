@@ -1,0 +1,163 @@
+// Ownership & memory-model regression suite for #4620:
+// - c22: match-place optional payload write windows through list index and
+//   window-of-window bindings
+// - c21: all 21 ownership UI snapshots + non-escaping Pin (E2305) + positive
+//   Pin regression checks + updated Ownership case fixtures
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    jet_cli.[jet_cli_execute, jet_cli_plan]
+    jet_driver.[JetDriverVerbOutput]
+}
+
+priv ownership4620_check: fn(file: String) -> JetDriverVerbOutput {
+    ^plan: jet_cli_plan(["check", file])
+    jet_cli_execute(plan, finish: false)
+}
+
+priv ownership4620_rendered_only: fn(text: ^^String) -> String {
+    lines: text.split("\n").to_list()
+    n: lines.len()
+    if n < 5 || lines[n - 1] != "" || !lines[n - 2].starts_with("Run `jet explain ") || !lines[n - 2].ends_with("` to learn more") || lines[n - 4] != "" {
+        return text
+    }
+    summary: lines[n - 3]
+    parts: summary.split(" ").to_list()
+    counted: parts.len() == 3 && (Int.parse(parts[0]) ?? -1) >= 0 && (parts[1] == "problem" || parts[1] == "problems" || parts[1] == "report" || parts[1] == "reports") && parts[2] == "found"
+    warnings: summary.starts_with("OK: `") && summary.contains("` has no errors (") && (summary.ends_with(" warning)") || summary.ends_with(" warnings)"))
+    if !counted && !warnings -> return text
+    "{lines.slice(0, n - 4).join("\n")}\n"
+}
+
+priv ownership4620_canonical_headers: fn(shown: String, text: String) -> String {
+    prefix: "  --> {files.basename(shown)}:"
+    ^out: [String]{}
+    loop line in text.split("\n") {
+        if line.starts_with(prefix) -> out.push("  --> {shown}:{line.removeprefix(prefix)}") else -> out.push("{line}")
+    }
+    out.join("\n")
+}
+
+priv ownership4620_assert_ui_snapshot: fn(path: String) {
+    out: ownership4620_check(path)
+    actual_raw: if out.exit_code == 0 -> "(no errors)\n" else -> ownership4620_rendered_only(out.stderr.move())
+    actual: ownership4620_canonical_headers(path, actual_raw)
+    stderr_path: "{path.removesuffix(".jet")}.stderr"
+    expected_raw: files.read(stderr_path) ?? panic("missing snapshot {stderr_path}: {err:Debug}")
+    expected: ownership4620_canonical_headers(path, expected_raw)
+    if actual != expected {
+        panic("UI snapshot mismatch for {path}:\n--- expected ---\n{expected}\n--- actual ---\n{actual}")
+    }
+}
+
+#Test("ownership_4620_ui_and_pin_fixtures") {
+    ui_fixtures: [String]{
+        "Tests/UI/Ownership/match_place_binds_optional_payload_as_write_window.jet",
+        "Tests/UI/Ownership/multi_trait_receiver_access_follows_first_match_dispatch_order_2.jet",
+        "Tests/UI/Ownership/whole_place_alias_blocks_overlapping_write_argument.jet",
+        "Tests/UI/Ownership/named_write_window_calls_keep_alias_and_read_view_checks.jet",
+        "Tests/UI/vault_key_unlock_outlives_owner.jet",
+        "Tests/UI/Ownership/open_dynamic_trait_view_dispatch_is_rejected.jet",
+        "Tests/UI/Ownership/local_owned_view_return_reports_e2305_once.jet",
+        "Tests/UI/Ownership/aggregate_view_slot_composes_through_parameter_projection.jet",
+        "Tests/UI/Ownership/mutable_view_extraction_retires_the_source_aggregate.jet",
+        "Tests/UI/Ownership/mutable_view_extraction_retires_the_source_aggregate_2.jet",
+        "Tests/UI/Ownership/named_write_window_calls_keep_alias_and_read_view_checks_2.jet",
+        "Tests/UI/Ownership/builtin_and_composite_receivers_use_the_call_access_frame.jet",
+        "Tests/UI/Ownership/builtin_mut_receiver_uses_two_phase_reservation_2.jet",
+        "Tests/UI/Ownership/move_lambda_capture_identity_matches_rust_2021_places_5.jet",
+        "Tests/UI/Ownership/borrowed_mutable_view_enum_requires_take_before_destructuring.jet",
+        "Tests/UI/Ownership/borrowed_mutable_view_enum_requires_take_before_destructuring_2.jet",
+        "Tests/UI/Ownership/edit_disjoint_callback_views_reject_every_retaining_boundary_3.jet",
+        "Tests/UI/Ownership/edit_disjoint_callback_views_reject_every_retaining_boundary_4.jet",
+        "Tests/UI/Ownership/enum_pattern_payload_keeps_its_original_owner_live.jet",
+        "Tests/UI/Ownership/optional_constructor_payload_obeys_field_ownership.jet",
+        "Tests/UI/Ownership/returned_view_aggregate_cannot_cross_task_boundary.jet",
+        "Tests/UI/Ownership/trait_object_mut_self_calls_use_receiver_change_rules_inside_callbacks.jet",
+    }
+    loop path in ui_fixtures {
+        ownership4620_assert_ui_snapshot(path)
+    }
+
+    // Pin escape must be rejected with E2305 (`Jet.ViewOutlivesOwner`).
+    pin_escape: ownership4620_check("Tests/Cases/Pin/Fixtures/APinCannotEscapeItsOwnerScope/fixture.jet")
+    assert(pin_escape.exit_code != 0)
+    assert(pin_escape.stderr.contains("Jet.ViewOutlivesOwner"))
+
+    // Pin field move must still be rejected with E0219 (`Jet.PinnedPlaceMoved`).
+    pin_field_move: ownership4620_check("Tests/Cases/Pin/Fixtures/PinningAFieldPlaceRecordsTheFieldNotACopy/fixture.jet")
+    assert(pin_field_move.exit_code != 0)
+    assert(pin_field_move.stderr.contains("Jet.PinnedPlaceMoved"))
+
+    // Positive Pin fixtures must continue checking cleanly.
+    positive_pins: [String]{
+        "Tests/Cases/Pin/Fixtures/ALibraryMayReturnAPinFieldFromAnOwnerParameter/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/APinFieldProjectsToAPinOnEveryTier/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/APinSurvivesABranchAndReadsOfTheOwner/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/APinTakenEachIterationIsAFreshLoan/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/EditingThroughAPinReachesTheOwnerOnEveryTier/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/LibraryWiresSelfRefUnderUnsafeAndExposesSafePinAPI/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/PinningAnAlreadyPinnedPlaceStaysOnePin/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/PinningAnIndexPlaceRecordsTheElement/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/PinningFixedAndArenaStorageKeepsEditsInCallerOwnedPlaces/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/ThePromiseEndsWithThePinScope/fixture.jet",
+        "Tests/Cases/Pin/Fixtures/TwoPinsOnSiblingFieldsDoNotConflict/fixture.jet",
+    }
+    loop path in positive_pins {
+        out: ownership4620_check(path)
+        if out.exit_code != 0 {
+            panic("positive pin regression in {path} (exit={out.exit_code}):\n{out.stderr}")
+        }
+    }
+
+    // Updated Ownership case fixtures match the fixed rules.
+    agg_case: ownership4620_check("Tests/Cases/Ownership/AggregateViewSlotComposesThroughParameterProjection/Input/run.jet")
+    assert(agg_case.exit_code != 0 && agg_case.stderr.contains("Jet.OwnerMovedWhileViewed"))
+    mut_o1: ownership4620_check("Tests/Cases/Ownership/MutableViewExtractionRetiresTheSourceAggregate/Input/o1/run.jet")
+    assert(mut_o1.exit_code != 0 && mut_o1.stderr.contains("Jet.UseAfterMove"))
+    mut_o2: ownership4620_check("Tests/Cases/Ownership/MutableViewExtractionRetiresTheSourceAggregate/Input/o2/run.jet")
+    assert(mut_o2.exit_code != 0 && mut_o2.stderr.contains("Jet.UseAfterMove"))
+    enum_case: ownership4620_check("Tests/Cases/Ownership/EnumPatternPayloadKeepsItsOriginalOwnerLive/Input/run.jet")
+    assert(enum_case.exit_code != 0 && enum_case.stderr.contains("Jet.OwnerMovedWhileViewed"))
+
+    // Optional native O0/O1/O2 runtime verification when runtime and output directories are supplied.
+    if sys.get("JET_TEST_RUNTIME_DIR") == .Val(runtime_src) && sys.get("JET_TEST_BUILD_DIR") == .Val(out_dir) {
+        executable: sys.executable()
+        ^parts: executable.split("/").to_list()
+        ^_: parts.pop()
+        link_path: "{parts.join("/")}/jet-runtime"
+        created_link: !files.exists(link_path)
+        if created_link {
+            linked: process.cmd([String]{"ln", "-s", runtime_src, link_path}).run() ?? panic("symlink runtime: {err:Debug}")
+            assert(linked.code == 0)
+        }
+        files.create_dir_all(out_dir) ?? panic("mkdir out_dir: {err:Debug}")
+        tiers: [String]{"-O0", "-O1", "-O2"}
+        loop tier in tiers {
+            ^c22_plan: jet_cli_plan(["build", tier, "--output-dir={out_dir}", "Tests/Cases/Ownership/MatchPlaceWriteWindowThroughListIndex.fixture/main.jet"])
+            c22_build: jet_cli_execute(c22_plan, finish: false)
+            if c22_build.exit_code != 0 {
+                if created_link -> ^_: process.cmd([String]{"rm", "-f", link_path}).run()
+                panic("c22 build {tier} failed (exit={c22_build.exit_code}): {c22_build.stderr}")
+            }
+            c22_run: process.cmd([String]{"{out_dir}/main"}).stdout(.Capture).stderr(.Capture).run() ?? panic("run c22 {tier}: {err:Debug}")
+            if c22_run.code != 0 || c22_run.output != "14,-1\n" {
+                if created_link -> ^_: process.cmd([String]{"rm", "-f", link_path}).run()
+                panic("c22 run {tier} failed (exit={c22_run.code}): out={c22_run.output} err={c22_run.errors}")
+            }
+            ^c20_plan: jet_cli_plan(["build", tier, "--output-dir={out_dir}", "Tests/Cases/Ownership/StringViewLookups.fixture/main.jet"])
+            c20_build: jet_cli_execute(c20_plan, finish: false)
+            if c20_build.exit_code != 0 {
+                if created_link -> ^_: process.cmd([String]{"rm", "-f", link_path}).run()
+                panic("c20 build {tier} failed (exit={c20_build.exit_code}): {c20_build.stderr}")
+            }
+            c20_run: process.cmd([String]{"{out_dir}/main"}).stdout(.Capture).stderr(.Capture).run() ?? panic("run c20 {tier}: {err:Debug}")
+            if c20_run.code != 0 || c20_run.output != "reads:3,5,true,true\nremovals:5,7,true,true,2,0\nview:1122,0,0\n" {
+                if created_link -> ^_: process.cmd([String]{"rm", "-f", link_path}).run()
+                panic("c20 run {tier} failed (exit={c20_run.code}): out={c20_run.output} err={c20_run.errors}")
+            }
+        }
+        if created_link -> ^_: process.cmd([String]{"rm", "-f", link_path}).run()
+    }
+}

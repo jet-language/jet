@@ -2670,10 +2670,11 @@ sema_expression_check_condition: fn(condition: Expr, check: ^SemaBodyCheck) -> S
 // `#SingleUse` duty exactly as a plain binding of the same value does.
 sema_expression_declare_condition_bindings: fn(bindings: [SemaConditionBinding], check: ^SemaBodyCheck, track: Bool) {
     loop binding in bindings {
-        access: if binding.window -> AccessConvention.Write else -> AccessConvention.Read
+        extracted_view_mut: if !binding.window && binding.symbol.ty == .Val(bound_ty) -> if sema_expr_unwrap_tag(bound_ty) == .Apply(view_name, _) -> view_name == "ViewMut" else -> false else -> false
+        access: if binding.window || extracted_view_mut -> AccessConvention.Write else -> AccessConvention.Read
         // Resolved before the binding can shadow its subject's root name.
-        in_place: !binding.window && sema_expression_sources_read_in_place(binding.sources, check.scopes)
-        if !sema_scope_declare_local(^check.scopes, binding.symbol, binding.key, binding.window, access, None, false) {
+        in_place: !binding.window && !extracted_view_mut && sema_expression_sources_read_in_place(binding.sources, check.scopes)
+        if !sema_scope_declare_local(check.scopes, binding.symbol, binding.key, binding.window, access, None, false) {
             if binding.window || !sema_expression_refines_optional(check.scopes, binding.symbol) {
                 if track {
                     check.diagnostics.push(sema_already_defined(binding.symbol.name, binding.symbol.span))
@@ -2689,7 +2690,14 @@ sema_expression_declare_condition_bindings: fn(bindings: [SemaConditionBinding],
         }
         // Also track the temporary `&&` bindings: later tests must resolve
         // their payload origin and reborrow ancestry, not a new local owner.
-        ^_: sema_ownership_record_pattern_views(^check, binding.symbol.name, binding.symbol.span, binding.sources, access)
+        ^_: sema_ownership_record_pattern_views(check, binding.symbol.name, binding.symbol.span, binding.sources, access)
+        if track && extracted_view_mut {
+            if binding.symbol.ty == .Val(bound_ty) {
+                loop source in binding.sources {
+                    sema_ownership_retire_view_mut_source(check.state, source, bound_ty, Val(binding.symbol.id), "the pattern match", check.scopes)
+                }
+            }
+        }
         if track && !binding.window && !in_place && !sema_copy_site_payload_of_named_subject(check.state, sema_ownership_payload_key(binding.symbol.name, binding.symbol.span)) {
             sema_single_use_note_binding(^check, binding.symbol)
         }

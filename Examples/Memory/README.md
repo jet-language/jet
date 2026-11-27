@@ -44,6 +44,15 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [Uninit](Allocation/Uninit.jet) — `^name: Type{ uninit }` opts out of automatic zero-fill for a binding, skipping the default initialization for raw performance.
 - [UserAllocator](Allocation/UserAllocator.jet) — A user-written allocator: `mem.Allocator` over a `mem.Region`.
 
+## Expert
+
+Specialized state holders kept outside everyday first fixes (prefer a plain value, `Shared<T>`, or `Pool` / `Slots<T>` with generational IDs first — see [state-holders.md](../../Docs/Spec/Guides/state-holders.md)):
+
+- [AtomicCounter](Expert/AtomicCounter.jet) — Lock-free single-word synchronization with `Atomic<T>`.
+- [CellCache](Expert/CellCache.jet) — Single-thread interior mutability with `Cell<T>`.
+- [SharedGuards](Expert/SharedGuards.jet) — Explicit `guard_read()` / `guard_edit()` projections on `Shared<T>`.
+- [WeakBackEdge](Expert/WeakBackEdge.jet) — Non-owning `Shared.Weak<T>` back-edges.
+
 ## Shared
 
 - [SharedConfig](Shared/SharedConfig.jet)

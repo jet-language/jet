@@ -307,7 +307,8 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         }
     }
     ^typed: [TExpr]{}
-    literal_remove_mode: sema_call_collections_literal_remove_mode(method, updated_args)
+    ^args_ok: true
+    ^literal_remove_mode: sema_call_collections_literal_remove_mode(method, updated_args)
     ^required_types: [Type]{}
     ^seed: Type?{None}
     ^callback_return: Type?{None}
@@ -334,15 +335,20 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         if callback && contract.row.result == CollectionResult.Unit && updated_args[index].expr.in_place() == .Lambda(lambda, _) {
             sema_expression_lambda_drop_record_tail(^lambda, ^check.diagnostics)
         }
-        value: if {
-            seed_argument -> sema_check_expression(updated_args[index].expr, None, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        checked_arg: if {
+            seed_argument -> sema_check_expression(updated_args[index].expr, None, check)
             else -> {
                 // `filter` projects a fallible predicate's failure onto its
                 // `[T] E!` result (sema_collection_filtered).
                 check.context.callback_failure_open = callback && (contract.row.result == CollectionResult.Filtered || contract.row.result == CollectionResult.ListFiltered)
                 borrows_string_view: !callback && !collection_row_takes_argument(contract.row, index) && sema_expr_unwrap_tag(required) == Type.String
-                sema_call_collections_check_argument(updated_args[index], method, index, required, callback, method == "edit_disjoint" && index == 1, borrows_string_view, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+                sema_call_collections_check_argument(updated_args[index], method, index, required, callback, method == "edit_disjoint" && index == 1, borrows_string_view, check)
             }
+        }
+        value: checked_arg ?? {
+            required_types.push(required)
+            args_ok = false
+            next
         }
         if seed_argument {
             required = value.ty
@@ -357,10 +363,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
                 check.context.task_body_propagates = true
                 check.context.failure_edges.push("")
             }
-            callback_mutable = if value.kind == {
-                .Lambda(lambda) -> lambda.capture_facts.needs_fn_mut
-                .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> callback_mutable
-            }
+            callback_mutable = if value.kind == .Lambda(lambda) -> lambda.capture_facts.needs_fn_mut else -> callback_mutable
         }
         // A named binary function given to `sort_by` is its
         // comparator, like a two-parameter lambda.
@@ -410,6 +413,10 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         typed.push(stored)
     }
 
+    if !args_ok {
+        ^_: if sema_call_collections_receiver_two_phase(receiver_value.ty, method) -> sema_ownership_check_two_phase_method_call(check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, sema_call_collections_ownership_params(contract, required_types), updated_args, span, expr_span(receiver)) else -> sema_ownership_check_method_call_as(check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, sema_call_collections_ownership_params(contract, required_types), updated_args, span, expr_span(receiver))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
     if !labels_valid -> return SemaMethodSpecialCheck{handled: true, value: None}
     if contract.seed_indices.len() > 0 && seed == .Val(seed_ty) && callback_return == .Val(return_type) {
         result_value: return_type

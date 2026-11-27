@@ -127,14 +127,30 @@ sema_variadic_bound_slot_name: fn(parameter: String, index: Int) -> String Never
 // per argument of its own generic type, and the loop unrolled over them.
 sema_variadic_bound_specialize: fn(function: Func, bounds: [String], arity: Int) -> Func {
     last: function.params[function.params.len() - 1]
+    ^single_loop_var: String?{None}
+    if arity == 1 {
+        loop statement in function.body {
+            if sema_variadic_bound_direct_loop(statement, last.name) {
+                if statement == .For(variable, _, _, _, _, _, _, _, _) {
+                    ^collides: false
+                    loop index in 0..<(function.params.len() - 1) {
+                        if function.params[index].name == variable -> collides = true
+                    }
+                    if !collides -> single_loop_var = Val(variable)
+                    break
+                }
+            }
+        }
+    }
     ^updated: function
     updated.name = "{function.name}__va{arity}"
     ^params: [Param]{}
     loop index in 0..<(function.params.len() - 1) -> params.push(function.params[index])
     loop index in 0..<arity {
         type_name: "{last.name}__Va{index}"
+        slot_name: if index == 0 && single_loop_var == .Val(loop_var) -> loop_var else -> sema_variadic_bound_slot_name(last.name, index)
         updated.type_params.push(TypeParam{name: type_name, name_span: last.ty_span, bounds: bounds, prep: None})
-        params.push(Param{convention: last.convention, root: false, name: sema_variadic_bound_slot_name(last.name, index), name_span: last.name_span, public_label: None, zone: ParamZone.PositionalOnly, ty: Type.Named{name: type_name}, ty_span: last.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
+        params.push(Param{convention: last.convention, root: false, name: slot_name, name_span: last.name_span, public_label: None, zone: ParamZone.PositionalOnly, ty: Type.Named{name: type_name}, ty_span: last.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
     }
     updated.params = params.move()
     ^body: [Stmt]{}
@@ -142,9 +158,10 @@ sema_variadic_bound_specialize: fn(function: Func, bounds: [String], arity: Int)
         if sema_variadic_bound_direct_loop(statement, last.name) {
             if statement == .For(variable, variable_span, _, _, loop_body, _, _, _, _) {
                 loop index in 0..<arity {
+                    slot_name: if index == 0 && single_loop_var == .Val(loop_var) -> loop_var else -> sema_variadic_bound_slot_name(last.name, index)
                     ^slot: sema_inline_rewrite_empty()
-                    sema_inline_value_put(^slot.values, variable, Expr.Ident{name: sema_variadic_bound_slot_name(last.name, index), span: variable_span, id: AST_NODE_GENERATED})
-                    loop unrolled in sema_inline_rewrite_stmts(^slot, loop_body) {
+                    sema_inline_value_put(slot.values, variable, Expr.Ident{name: slot_name, span: variable_span, id: AST_NODE_GENERATED})
+                    loop unrolled in sema_inline_rewrite_stmts(slot, loop_body) {
                         body.push(unrolled)
                     }
                 }
