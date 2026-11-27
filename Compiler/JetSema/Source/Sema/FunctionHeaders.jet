@@ -169,19 +169,52 @@ sema_function_header_lint_prelude_shadow: fn(function: Func, diagnostics: ^[Diag
 
 // L2401: a public function or method with a positional `Bool`
 // parameter and no default invites transposed `true`/`false` arguments at the
-// call site.
-sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, diagnostics: ^[Diagnostic]) {
+// call site. A program's entry file and a dedicated test file have no outside
+// callers, so the lint does not judge them (sema_public_api_lint_exempt).
+sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
     if !function.is_pub || function.compiler_generated {
         return
     }
     noun: if is_method -> "method" else -> "function"
     name: sema_inline_member_source_name(function.name)
+    ^judged: false
     loop parameter in function.params {
         if parameter.ty != Type.Bool || parameter.name == "self" || parameter.default != None {
             next
         }
+        // Decided only once a parameter would be reported.
+        if !judged {
+            if sema_public_api_lint_exempt(environment, program) -> return
+            judged = true
+        }
         diagnostics.push(sema_lint("L2401", parameter.name_span, "Public {noun} `{name}` has a positional `Bool` parameter `{parameter.name}`", "Positional booleans are easy to transpose at the call site", "Callers can write `{parameter.name}: true` to make the intent clear (S61 labels)"))
     }
+}
+
+// The public-API lints (L2401, L2421) judge what a library promises its
+// callers. A program's entry file (its `run: fn` written, or generated from
+// top-level statements) and a dedicated test file (one holding `#Test` items
+// whose path names a test file) have no outside callers, so neither lint
+// judges their functions.
+sema_public_api_lint_exempt: fn(environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool Never! {
+    graph: program.registration_graph
+    module_index: sema_scope_caller_index(environment, graph) ?? return false
+    ^has_tests: false
+    loop item in graph.modules[module_index].program.items {
+        if item == .Func(function) && function.name == "run" && function.external_type == None -> return true
+        if item == .Test(_) -> has_tests = true
+    }
+    has_tests && sema_source_names_test_file(graph.modules[module_index].source_file)
+}
+
+// Whether `path` (relative or absolute, `/`-separated) names a dedicated test
+// file: it sits under a `Tests/` or `tests/` folder, or is named `test.jet`,
+// `*_test.jet`, `*_tests.jet`, `*.test.jet`, `*Test.jet` or `*Tests.jet`.
+sema_source_names_test_file: fn(path: String) -> Bool Never! {
+    if path.starts_with("Tests/") || path.starts_with("tests/") || path.contains("/Tests/") || path.contains("/tests/") {
+        return true
+    }
+    path == "test.jet" || path.ends_with("/test.jet") || path.ends_with("_test.jet") || path.ends_with("_tests.jet") || path.ends_with(".test.jet") || path.ends_with("Test.jet") || path.ends_with("Tests.jet")
 }
 
 // The one result-cache

@@ -768,7 +768,11 @@ Expressions supplied by the caller run left to right; unbound defaults run in
 declaration order. The same mapping applies to free functions, methods,
 constructors, generic calls, and function values. `jet fmt` preserves labels as
 written. A positional `Bool` in a public function or method earns advisory lint
-L2401 (S61, D-NARG1, D-NARG2, D-APILABEL1=A).
+L2401 (S61, D-NARG1, D-NARG2, D-APILABEL1=A). L2401 and L2421 judge a
+library's public API, so neither reports a function in an entry file (one with
+a written `run: fn` or top-level statements) or in a dedicated test file
+(`#Test` items in a file under `Tests/` or `tests/`, or named `test.jet`,
+`*_test.jet` or `*Test.jet`).
 
 Bare arguments fill parameter slots left to right. Defaults then fill unbound
 slots, and a final `...T` parameter packs the remaining tail. Types never reroute
@@ -2348,7 +2352,8 @@ function that diverges. The compiler decides this once per bundle as a least
 fixed point, so a public function that only calls a private helper that
 panics diverges too, while functions that only call each other do not. A
 public diverging function whose return type does not say `Never` gets the
-advisory **L2421** (D-NEVER1=C, D-NEVER2=B).
+advisory **L2421** (D-NEVER1=C, D-NEVER2=B), except in an entry file or a
+dedicated test file, which have no outside callers.
 
 ### Cleanup at a process stop
 

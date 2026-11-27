@@ -722,6 +722,12 @@ parser_parse_import_row: fn(state: ^JetParserState, start: Span) -> ImportDecl {
         last_span = member.span
     }
     module_span: parser_cover(first.span, last_span)
+    // `use pkg[a, b]` is a member list missing its `.`.
+    if parser_current_kind(^state) == TOKEN_LBRACKET {
+        bracket: parser_current(^state)
+        parser_add_error(^state, bracket.span, "an import member list needs a `.` before `[`", "a member list is the `.[…]` suffix of a module path, so `{path}[…]` names no module", "write `use {path}.[…]`")
+        return parser_parse_import_member_list(^state, start, path, module_span)
+    }
     if parser_current_kind(^state) == TOKEN_DOT {
         parser_bump(^state)
         if parser_current_kind(^state) == TOKEN_LBRACKET {
@@ -740,6 +746,15 @@ parser_parse_import_row: fn(state: ^JetParserState, start: Span) -> ImportDecl {
         }
         suffix: parser_current(^state)
         parser_add_error(^state, suffix.span, "expected an import member suffix after `.`", "a trailing import dot starts a member list or wildcard suffix", "write `.[member]` after the module path")
+    }
+    // `use foo as bar` is another language's alias form; Jet writes the
+    // local name first, like every binding.
+    if parser_current_kind(^state) == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value(state, parser_current(^state)) == "as" {
+        as_token: parser_bump(^state)
+        renamed: parser_bump(^state)
+        local: parser_value(state, renamed)
+        parser_add_error(^state, parser_cover(as_token.span, renamed.span), "`use {path} as {local}` is not Jet's import alias", "Jet writes the local name first, like every binding: `name: value`", "write `use {local}: {path}`")
+        named = Val(renamed)
     }
     ^alias: parser_value(state, parts[parts.len() - 1])
     // An import without `alias:` takes its local name from the path's last

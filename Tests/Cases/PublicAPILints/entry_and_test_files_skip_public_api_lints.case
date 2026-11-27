@@ -1,0 +1,26 @@
+# L2401 (positional `Bool`) and L2421 (inferred `Never`) judge a library's
+# public API. An entry file (`run: fn`, written or generated from top-level
+# statements) and a dedicated test file (`#Test` items under a `*_test.jet`
+# name) have no outside callers, so neither lint judges them; the same
+# functions in a library file are still reported.
+env: NO_COLOR=1
+env: JET_STORE_DIR={work}/cache
+write: entry.jet = "toggle: fn(on: Bool) -> Int {\n    if on -> return 1\n    0\n}\n\nstop: fn(message: String) { panic(message) }\n\nrun: fn() {\n    print(toggle(true))\n    if toggle(false) == 1 -> stop(\"never\")\n}\n"
+write: script.jet = "toggle: fn(on: Bool) -> Int {\n    if on -> return 1\n    0\n}\n\nprint(toggle(true))\n"
+write: lib_test.jet = "toggle: fn(on: Bool) -> Int {\n    if on -> return 1\n    0\n}\n\nstop: fn(message: String) { panic(message) }\n\n#Test(\"toggle reads its flag\") {\n    assert_eq(toggle(true), 1)\n}\n"
+write: lib.jet = "toggle: fn(on: Bool) -> Int {\n    if on -> return 1\n    0\n}\n\nstop: fn(message: String) { panic(message) }\n"
+step: jet check --verbose entry.jet
+exit: 0
+stderr: !~ "Jet.PositionalBoolParameter" # an entry file's functions have no outside callers
+stderr: !~ "Jet.InferredNeverReturn"
+step: jet check --verbose script.jet
+exit: 0
+stderr: !~ "Jet.PositionalBoolParameter" # top-level statements generate the entry's `run: fn`
+step: jet check --verbose lib_test.jet
+exit: 0
+stderr: !~ "Jet.PositionalBoolParameter" # a dedicated test file
+stderr: !~ "Jet.InferredNeverReturn"
+step: jet check --verbose lib.jet
+exit: 0
+stderr: ~ "Public function `toggle` has a positional `Bool` parameter `on`" # a library is still judged
+stderr: ~ "Public function `stop` always diverges but does not declare `Never`"
