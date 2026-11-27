@@ -219,7 +219,10 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
 // Runs a profile: its `tests` children (jet_cli_test_profile_runs), then its
 // corpus suites in this process (jet_cli_test_profile_corpus), then writes
 // every run's rows as the one `results` document.
+// An empty `profile` is `jet test <file.case>`: `root` is that case
+// (jet_cli_test_case_file), run with the flag layer alone.
 jet_cli_test_profile: fn(profile: String, root: String, settings: [TestSetting], runs: [JetCLITestProfileRun], update: Bool, quiet: Bool) -> JetDriverVerbOutput {
+    if profile == "" -> return jet_cli_test_case_file(root, settings, update)?
     if !quiet -> jet_cli_write_notice(jet_cli_test_settings_notice(settings))
     ^results: [KitCaseResult]{}
     ^output: if runs.len() > 0 -> jet_cli_test_profile_runs(profile, root, settings, runs, update, quiet, jet_cli_test_profile_known(profile, root), ^results)? else -> JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
@@ -362,6 +365,104 @@ jet_cli_test_corpus_reports: fn(evidence: String, suites: [String]) -> [String:S
     ^reports: [String:String]{}
     loop suite in suites -> reports[suite] = jet_cli_rooted_join(evidence, "{suite}.json")
     reports
+}
+
+// `jet test <file.case>`: the one case at `path`, through the same testkit pool
+// the `cases` suites of a profile use. Its row id is its path from the
+// checkout root (the nearest directory above it holding `.git`), else from
+// its package root, else its own directory, so it reads as a profile row
+// does. The flag layer chooses the per-case time limit, `jobs`, `memory`,
+// `compiler`, `jetpack` and `-u`.
+jet_cli_test_case_file: fn(path: String, settings: [TestSetting], update: Bool) -> JetDriverVerbOutput {
+    site: "jet test: `{path}`"
+    file: cli_files.realpath(path) ?? return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the case: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    directory: jet_cli_parent(file) ?? "/"
+    ^root: jet_cli_manifest_root(directory) ?? directory
+    ^probe: directory
+    loop {
+        if cli_files.exists(jet_cli_rooted_join(probe, ".git")) {
+            root = probe
+            break
+        }
+        up: jet_cli_parent(probe) ?? break
+        if up == probe -> break
+        probe = up
+    }
+    relative: file.removeprefix("{root}/")
+    corpus: jet_cli_parent(relative) ?? "."
+    ^options: kit_exec_defaults()
+    options.cases_corpora.push(corpus)
+    options.suite = "cases"
+    compiler: test_settings_get(settings, "compiler") ?? cli_sys.executable()
+    options.jet = cli_files.realpath(compiler) ?? compiler
+    options.jetpack = test_settings_get(settings, "jetpack") ?? jet_cli_find_engine_binary_for(JET_CLI_JETPACK_BINARY, options.jet) ?? ""
+    // The exact row id: it selects this case alone and runs an opt-in case.
+    options.filter = relative.copy()
+    options.jobs = test_settings_number(settings, "jobs")
+    options.memory = test_settings_number(settings, "memory")
+    if test_settings_time_limit_ms(settings) == .Val(limit) {
+        options.timeout = (limit + 999) /% 1000
+    }
+    if update {
+        options.bless.all = true
+        options.bless.reason = "jet test -u {relative}"
+    }
+    execution: kit_execute_suites(options, root, [String]{"cases"}, None)?
+    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: execution.code}
+}
+
+// `jet test --help-case`: how a `.case` file is written and run.
+jet_cli_test_case_guide: fn() -> String Never! {
+    [String]{
+        "A `.case` file is one public-CLI scenario: commands run in a fresh work",
+        "directory, each followed by the assertions its result must meet.",
+        "",
+        "Run",
+        "  jet test path/to/name.case        run this one case",
+        "  jet test -u path/to/name.case     run it and rewrite its golden files",
+        "  jet test --profile cases          run every case corpus of the package",
+        "",
+        "Header (before the first step)",
+        "  # what the case proves             `#` starts a comment; the first line says what is proven",
+        "  fixture: NAME                      stage the fixture NAME (beside the case) into the work directory",
+        "  requires: TOOL                     run only on a host that has TOOL",
+        "  opt-in: REASON                     run only when selected exactly (as `jet test <file.case>` does)",
+        "  # KNOWN-FAILING CARD REASON        an accepted failure; a pass then reports UNEXPECTED-PASS",
+        "",
+        "Steps",
+        "  step: jet ARGS...                  run the jet under test (any other command runs from PATH)",
+        "  env: NAME=VALUE                    set a variable; before the first step it holds for every step",
+        "  cwd: / stdin: / timeout: / limit:  step modifiers; each directly follows its step",
+        "  {{work}}                             expands to the case's work directory",
+        "",
+        "Expectations (they follow the step they check)",
+        "  exit: 0 | 1 | nonzero              the exit code",
+        "  exit: any # REASON                 any exit code; a partial expectation carries a `# reason`",
+        "  stdout: = NAME.out                 the whole stream equals the golden file beside the case",
+        "  stdout: == NAME                    the whole stream equals a work-directory file or capture",
+        "  stdout: ~ TEXT # REASON            the stream contains TEXT (`!~`: does not)",
+        "  stdout: ^= TEXT # REASON           the stream starts with TEXT",
+        "  stdout: empty                      the stream is empty",
+        "  stdout: count TEXT = N # REASON    TEXT occurs N times",
+        "  stderr: … / stdout+stderr: …       the same forms over the other streams",
+        "  file: PATH = NAME.out              a work file equals a golden file (`==`, `!=`, `~`, `!~` too)",
+        "",
+        "Golden files",
+        "  `= NAME.out` compares bytes exactly. `jet test -u` rewrites each golden the run",
+        "  disagrees with; review the diff before committing it.",
+        "",
+        "Verdicts",
+        "  PASS, FAIL (an expectation failed; the report shows the full expected/actual diff),",
+        "  ERROR (the case could not run), TIMEOUT, REFUSED (the case is malformed or asks for",
+        "  something a case may not do), OPT-IN, KNOWN-FAILING, UNEXPECTED-PASS.",
+        "",
+        "Exit codes of `jet` the expectations name",
+        "  0 success, 1 a user error (diagnostics), 2 a usage error, 70 a program-side stop",
+        "  (panic, assert), 78 a configuration error, 101 an internal compiler error.",
+        "",
+        "`jet test <file.case>` exits 0 when the case passes and nonzero otherwise.",
+        "",
+    }.join("\n")
 }
 
 // The deepest directory holding both absolute paths `a` and `b`.

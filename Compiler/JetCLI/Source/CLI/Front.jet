@@ -16,6 +16,7 @@ use {
         JetDriverFailure,
         JetDriverVerbOutput,
         JET_DRIVER_EDITION,
+        JET_DRIVER_EXIT_OK,
         JET_DRIVER_EXIT_USER_ERROR,
         JET_DRIVER_EXIT_USAGE,
         jet_driver_explain_code,
@@ -57,6 +58,7 @@ use {
         TEST_SETTINGS_ENV,
         TEST_SETTINGS_PLAN_ENV,
         TestSetting,
+        test_settings_on,
         TestSettingKind,
         LOG_FILTER_FIX,
         log_filter_bad_pair,
@@ -2462,6 +2464,9 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
     // core file of each one is only noise on the developer's machine. Every
     // program the run starts inherits this limit.
     cli_sys.set_core_file_limit(Val(0), Val(0)) ?? ()
+    if jet_argv.contains("--help-case") {
+        return jet_cli_done(jet_cli_test_case_guide(), "", JET_DRIVER_EXIT_OK)
+    }
     if jet_cli_option_flags_refusal(jet_cli_test_build_argv(jet_argv, ""), color) == .Val(refusal) {
         return refusal
     }
@@ -2568,6 +2573,17 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
                 test_settings_put(^flags, TestSetting{name: "filter", value: filter, source: JET_CLI_TEST_FLAG_LAYER})
             }
         }
+    }
+    // `jet test <file.case>` runs that one case through the testkit
+    // (TestProfile.jet jet_cli_test_case_file).
+    if positionals.len() > 0 && positionals[0].ends_with(".case") {
+        if positionals.len() > 1 {
+            return jet_cli_fail("E2104", "`jet test {positionals[0]}` runs that one case, so it takes no filter, not `{positionals[1]}`", jet_cli_why("E2104"), "run `jet test {positionals[0]}` alone", color, JET_DRIVER_EXIT_USAGE)
+        }
+        if !cli_files.is_file(positionals[0]) {
+            return jet_cli_fail("E2104", "can't find the case `{positionals[0]}`", jet_cli_why("E2104"), "check the path to the `.case` file", color, JET_DRIVER_EXIT_USAGE)
+        }
+        return JetCLIPlan.TestProfile{profile: "", root: positionals[0], settings: flags, runs: [JetCLITestProfileRun]{}, update: test_settings_on(flags, "update_snapshots"), quiet: quiet}
     }
     boundary_target: if positionals.len() > 0 -> positionals[0] else -> "."
     if jet_cli_env_boundary_refusal(boundary_target, jet_argv, color) == .Val(refusal) {

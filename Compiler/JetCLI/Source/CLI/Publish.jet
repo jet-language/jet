@@ -9,7 +9,7 @@ use {
     publish_files: core.files
     publish_process: core.process
     publish_sys: core.sys
-    jet_driver.[JetDriverCompileMode, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_present_diagnostics]
+    jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_present_diagnostics]
     jet_foundation.[Diagnostic, PublicAPIItem, diagnostic_from_registry, diagnostic_render_all]
     jet_pkg_model.[
         pkg_api_snapshot_render,
@@ -586,23 +586,30 @@ jet_cli_publish_public_api: fn(root: String, entry: String, package: String, col
             if errors.len() > 0 {
                 return JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: diagnostic_render_all("", "", errors, color)}
             }
-            package_root: publish_files.realpath(root) ?? root
-            managed: publish_files.join(package_root, ".jet")
-            entry_path: publish_files.realpath(entry) ?? entry
-            ^rows: [PublicAPIItem]{}
-            loop doc in result.doc_modules {
-                path: publish_files.realpath(doc.physical_path) ?? doc.physical_path
-                if !path.starts_with("{package_root}/") || path.starts_with("{managed}/") -> next
-                module_name: if doc.module_name == "" -> doc.alias else -> doc.module_name
-                is_entry: path == entry_path
-                prefix: if is_entry -> "" else -> "{module_name}."
-                sema_public_api_items(doc.items, doc.functions, prefix, ^rows)
-                sema_public_api_reexport_rows(doc.reexports, prefix, ^rows)
-                sema_public_api_cap(doc.file_cap, if is_entry -> package else -> module_name, ^rows)
-            }
-            JetCLIPublishAPI{rows: sema_public_api_canonical(rows), refusal: ""}
+            JetCLIPublishAPI{rows: jet_cli_public_api_rows(result.doc_modules, root, entry, package), refusal: ""}
         }
     }
+}
+
+// The one public API projection `jet registry publish` gates and `jet inspect
+// exports` prints: the rows of every checked module that lives in the package
+// at `root` (not under `.jet/`, not a dependency), canonically ordered.
+jet_cli_public_api_rows: fn(modules: [JetDriverDocModule], root: String, entry: String, package: String) -> [PublicAPIItem] {
+    package_root: publish_files.realpath(root) ?? root
+    managed: publish_files.join(package_root, ".jet")
+    entry_path: publish_files.realpath(entry) ?? entry
+    ^rows: [PublicAPIItem]{}
+    loop doc in modules {
+        path: publish_files.realpath(doc.physical_path) ?? doc.physical_path
+        if !path.starts_with("{package_root}/") || path.starts_with("{managed}/") -> next
+        module_name: if doc.module_name == "" -> doc.alias else -> doc.module_name
+        is_entry: path == entry_path
+        prefix: if is_entry -> "" else -> "{module_name}."
+        sema_public_api_items(doc.items, doc.functions, prefix, ^rows)
+        sema_public_api_reexport_rows(doc.reexports, prefix, ^rows)
+        sema_public_api_cap(doc.file_cap, if is_entry -> package else -> module_name, ^rows)
+    }
+    sema_public_api_canonical(rows)
 }
 
 // A yank flips the version's `yanked` flag in place; the line
