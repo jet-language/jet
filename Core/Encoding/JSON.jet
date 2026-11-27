@@ -2496,7 +2496,7 @@ diff: fn(before: Dyn, after: Dyn, limits: EncodingLimits{EncodingLimits.safe()})
     ^ops: [Dyn]{}
     ^visited: 0
     max_nodes: limits.max_item_bytes
-    diff_collect(before, after, "", ops, visited, max_nodes) ?? return Err(err)
+    diff_collect(before, after, "", ^ops, ^visited, max_nodes) ?? return Err(err)
     result: Dyn.Array(ops)
     encoded: render_json(result, false) ?? return Err(err)
     byte_cap: limits.max_total_bytes ?? limits.max_item_bytes
@@ -2540,7 +2540,7 @@ priv diff_collect: fn(before: Dyn, after: Dyn, path: String, ops: ^[Dyn], visite
             // 2. Updates on shared keys in `before` order.
             loop pair in b_entries {
                 if object_member(a_entries, pair.key) == .Val(a_val) {
-                    diff_collect(pair.value, a_val, "{path}/{pointer_escape(pair.key)}", ops, visited, max_nodes) ?? return Err(err)
+                    diff_collect(pair.value, a_val, "{path}/{pointer_escape(pair.key)}", ^ops, ^visited, max_nodes) ?? return Err(err)
                 }
             }
             // 3. Additions in `after` order.
@@ -2556,7 +2556,7 @@ priv diff_collect: fn(before: Dyn, after: Dyn, path: String, ops: ^[Dyn], visite
         if after == .Array(a_items) {
             common: if b_items.len() < a_items.len() -> b_items.len() else -> a_items.len()
             loop i in 0..<common {
-                diff_collect(b_items[i], a_items[i], "{path}/{i}", ops, visited, max_nodes) ?? return Err(err)
+                diff_collect(b_items[i], a_items[i], "{path}/{i}", ^ops, ^visited, max_nodes) ?? return Err(err)
             }
             if b_items.len() > a_items.len() {
                 ^i: b_items.len() - 1
@@ -2722,7 +2722,7 @@ priv select_dyn: fn(tree: Dyn, fields: [String]) -> Dyn EncodingError! {
         segs: select_path_segments(path_text) ?? return Err(err)
         paths.push(segs)
     }
-    select_project(tree, paths, 0, "")
+    select_project(tree, paths, 0, "")?
 }
 
 /// Select a subset of fields from an `Encode` value at runtime (`"name"`,
@@ -2734,14 +2734,14 @@ priv select_dyn: fn(tree: Dyn, fields: [String]) -> Dyn EncodingError! {
 /// paths are handled cleanly; stepping into an array is refused as
 /// `Unsupported`.
 select: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
-    select_dyn(value.encode(), fields)
+    select_dyn(value.encode(), fields)?
 }
 
 /// Serialize only the selected runtime field paths of `value` directly to
 /// compact JSON without a JSON text round trip.
 to_string_selected: fn<T: Encode>(value: T, fields: [String]) -> String EncodingError! {
     selected: select_dyn(value.encode(), fields) ?? return Err(err)
-    render_json(selected, false)
+    render_json(selected, false)?
 }
 
 /// Atomically apply an RFC 7386 JSON Merge Patch to `current` and re-decode
@@ -2789,9 +2789,9 @@ priv to_string_excluding_dyn: fn(tree: Dyn, fields: [String]) -> String Encoding
         loop pair in entries {
             if is_excluded_key(pair.key, fields) -> next
             if emitted > 0 -> out.push(U8{44})
-            write_json_string(out, pair.key)
+            write_json_string(^out, pair.key)
             out.push(U8{58})
-            write_json(out, pair.value, false, 0) ?? return Err(err)
+            write_json(^out, pair.value, false, 0) ?? return Err(err)
             emitted += 1
         }
         out.push(U8{125})
@@ -2810,7 +2810,7 @@ priv to_string_excluding_dyn: fn(tree: Dyn, fields: [String]) -> String Encoding
 /// handled cleanly. Fails with `Unsupported` if `value.encode()` is not an
 /// object.
 exclude: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
-    exclude_dyn(value.encode(), fields)
+    exclude_dyn(value.encode(), fields)?
 }
 
 /// Serialize all top-level encoded fields of `value` except those named in
@@ -2819,7 +2819,7 @@ exclude: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
 /// Keeps exact numbers (`Dyn.Number`, `Int`) and custom or renamed field
 /// meaning directly during serialization.
 to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String EncodingError! {
-    to_string_excluding_dyn(value.encode(), fields)
+    to_string_excluding_dyn(value.encode(), fields)?
 }
 
 #Test("JSON ordered Object backing survives compact and pretty rendering") {

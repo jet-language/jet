@@ -359,7 +359,7 @@ DataStream: struct<T> {
 // early. `limits` are the reader's: they bound `collect` and a query over the
 // stream.
 priv StreamSource: struct<T> {
-    pull: fn() -> T? DataError!,
+    pull: fn() -[FS.Read]> T? DataError!,
     limits: DataLimits,
     ahead: [T],
     ahead_index: Int,
@@ -418,7 +418,7 @@ Group: struct<K, V> {
 // only ever narrows what is read. Every other step reads every row of its
 // query and ignores the condition.
 priv QueryCell: struct<T> {
-    run: fn(String, [String]) -> [T] DataError!,
+    run: fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!,
     count_by: (fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?,
 }
 
@@ -469,7 +469,7 @@ Query: struct<T> {
     watch: fn(self) -[Time]> DataWatch<T> DataError! { query_watch<T>(self)? }
 
     // The rows in a stable order of `key`'s text, at most `max_sort_rows`.
-    sort_by: fn(self, key: ^^fn(T) -> String) -> Query<T> Never! { __query_sort_by<T>(self, key) }
+    sort_by: fn(self, key: ^^fn(T) -[]> String) -> Query<T> Never! { __query_sort_by<T>(self, key) }
 
     // The value `mapper` gives for each row, in the rows' order.
     #ReplaySafe map: fn<U>(self, mapper: ^^fn(T) -[]> U) -> Query<U> Never! { __query_map<T, U>(self, mapper) }
@@ -497,12 +497,12 @@ Query: struct<T> {
     #ReplaySafe group_by: fn<K: Comparable>(self, key: ^^fn(T) -[]> K) -> DataGroupedQuery<T, K> Never! { __query_group_by<T, K>(self, key) }
 
     // The rows, at most `max_output_rows` of them.
-    collect: fn(self) -> [T] DataError! { __query_collect<T>(self) }
+    collect: fn(self) -> [T] DataError! { __query_collect<T>(self)? }
 
     // Grouped row counts over an `Int` key: runs a single SQL `GROUP BY` query
     // when `column` names a table's field column and the source supports SQL
     // grouping, otherwise reads the query's rows and counts in memory.
-    __count_by_int: fn(self, column: String, key: ^^fn(T) -[]> Int) -[DB.Read]> [Int:Int] DataError! {
+    __count_by_int: fn(self, column: String, key: ^^fn(T) -[]> Int) -[DB.Read, FS.Read]> [Int:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -539,7 +539,7 @@ Query: struct<T> {
         Ok(out)
     }
 
-    __count_by_string: fn(self, column: String, key: ^^fn(T) -[]> String) -[DB.Read]> [String:Int] DataError! {
+    __count_by_string: fn(self, column: String, key: ^^fn(T) -[]> String) -[DB.Read, FS.Read]> [String:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -570,7 +570,7 @@ Query: struct<T> {
         Ok(out)
     }
 
-    __count_by_bool: fn(self, column: String, key: ^^fn(T) -[]> Bool) -[DB.Read]> [Bool:Int] DataError! {
+    __count_by_bool: fn(self, column: String, key: ^^fn(T) -[]> Bool) -[DB.Read, FS.Read]> [Bool:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -1274,15 +1274,15 @@ priv tracked_changes: fn<T, K>(table: Shared<TrackedTable<T, K>>, since: Int) ->
     Ok(TrackedDelta<T>{revision: revision, retained_rows: held.value.rows.len(), complete: complete, changes: changes})
 }
 
-priv query_make: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn() -> [T] DataError!) -> Query<T> Never! {
+priv query_make: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn() -[DB.Read, FS.Read]> [T] DataError!) -> Query<T> Never! {
     query_narrowing<T>(steps, one_shot, limits, fn(_condition: String, _values: [String]) { run()? })
 }
 
-priv query_narrowing: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -> [T] DataError!) -> Query<T> Never! {
+priv query_narrowing: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!) -> Query<T> Never! {
     query_narrowing_grouped<T>(steps, one_shot, limits, run.move(), None)
 }
 
-priv query_narrowing_grouped: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -> [T] DataError!, count_by: ^^(fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?) -> Query<T> Never! {
+priv query_narrowing_grouped: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!, count_by: ^^(fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?) -> Query<T> Never! {
     Query<T>{__steps: steps, __one_shot: one_shot, __limits: limits, __state: Shared{QueryState{consumed: false}}, __cell: Shared{QueryCell<T>{run: run.move(), count_by: count_by.move()}}, __take: None, __live: None}
 }
 
@@ -1345,7 +1345,7 @@ priv query_count_by_sql: fn<T>(query: Query<T>, column: String, condition: Strin
 
 // A reusable query over a source that reads its rows narrowed by a SQL
 // condition (QueryCell): a database table's `query()`.
-priv __query_narrowed: fn<T>(step: String, read: ^^fn(String, [String]) -> [T] DataError!, count_by: ^^(fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?{None}) -> Query<T> Never! {
+priv __query_narrowed: fn<T>(step: String, read: ^^fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!, count_by: ^^(fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?{None}) -> Query<T> Never! {
     query_narrowing_grouped<T>([String]{step}, false, DataLimits.safe(), read.move(), count_by.move())
 }
 
@@ -1385,7 +1385,7 @@ query: fn<T>(rows: [T]) -> Query<T> Never! {
 
 // A stream over a pull source (the file readers of core.files.data): `pull`
 // reads and decodes one row, `None` at the end of input.
-priv __stream_from: fn<T>(pull: ^^fn() -> T? DataError!, limits: DataLimits) -> DataStream<T> Never! {
+priv __stream_from: fn<T>(pull: ^^fn() -[FS.Read]> T? DataError!, limits: DataLimits) -> DataStream<T> Never! {
     source: Shared{StreamSource<T>{pull: pull, limits: limits, ahead: [T]{}, ahead_index: 0, terminal: None, done: false}}
     DataStream<T>{items: [T]{}, index: 0, canceled: false, __source: Val(source)}
 }
@@ -1739,7 +1739,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
 }
 
 // A stable sort by the String key, bounded by `max_sort_rows`.
-priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -> String) -> Query<T> Never! {
+priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -[]> String) -> Query<T> Never! {
     key_cell: Shared{QueryKeyCell<T, String>{
         key: fn(row: T) {
             text: key(row) ?? return Err(data_error(DataErrorKind.State, "sort key callback failed", "query.sort_by"))

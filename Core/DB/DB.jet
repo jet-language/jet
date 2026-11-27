@@ -1468,7 +1468,7 @@ Store: struct {
     // Runs a Schema-class SQL statement (`CREATE`, `ALTER`, `DROP`, etc.)
     // under the `DB.Schema` authority leaf (enforced by Sema).
     execute_schema: fn(self, sql: SQL) -> Int DBError! {
-        scope_execute_schema(self.all_rows(), sql)
+        scope_execute_schema(self.all_rows(), sql)?
     }
 
     // An opened connection queries directly, meaning every row: `query`
@@ -1529,7 +1529,7 @@ DBScope: struct {
 
     // Runs a Schema-class SQL statement under the `DB.Schema` authority leaf.
     execute_schema: fn(self, sql: SQL) -> Int DBError! {
-        scope_execute_schema(self, sql)
+        scope_execute_schema(self, sql)?
     }
 
     close: fn(self) -[DB]> Bool Never! { db_shutdown(self.state) }
@@ -1564,9 +1564,9 @@ DBScope: struct {
 
     rollback: fn(^^self) -[DB]> DBError! { db_rollback(self.state)? }
 
-    priv commit_schema: fn(^^self) DBError! { db_commit(self.state) }
+    priv commit_schema: fn(^^self) DBError! { db_commit(self.state)? }
 
-    priv rollback_schema: fn(^^self) DBError! { db_rollback(self.state) }
+    priv rollback_schema: fn(^^self) DBError! { db_rollback(self.state)? }
 
     impl Close {
         close: fn(^^self) {
@@ -3513,7 +3513,7 @@ priv scope_execute_schema: fn(scope: DBScope, sql: SQL) -> Int DBError! {
     if effective != .Schema {
         return Err(db_error("`execute_schema` requires a Schema SQL statement, got {effective}"))
     }
-    scope_execute(scope, sql, true)
+    scope_execute(scope, sql, true)?
 }
 
 // A scope with a row policy is confined to the policy's table (E2477). The
@@ -3845,14 +3845,14 @@ priv look_test_policy: fn(row: LookTestTask, _op: Op, who: Who, store: Store) -[
 }
 
 // How many of `tasks`' rows mia reads, and how many statements the read runs.
-priv look_test_read: fn(store: Store, tasks: Table<Int, LookTestTask>) -[DB.Read]> {rows: Int, statements: Int} Never! {
+priv look_test_read: fn(store: Store, tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> {rows: Int, statements: Int} Never! {
     before: store.statements()
     held: tasks.again()
     rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { look_test_count(held)? }) ?? panic("the tasks read: {err}")
     {rows: rows, statements: store.statements() - before}
 }
 
-priv look_test_count: fn(tasks: Table<Int, LookTestTask>) -[DB.Read]> Int DBError! {
+priv look_test_count: fn(tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> Int DBError! {
     query: tasks.query() ?? return Err(err)
     rows: query.collect() ?? return Err(db_error("the tasks collect: {err.reason}"))
     Ok(rows.len())
