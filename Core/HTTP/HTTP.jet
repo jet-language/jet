@@ -226,6 +226,12 @@ HeaderValue: struct {
     }
 }
 
+// A message body is read once, shared by every copy of its message: the
+// first read takes it and later reads fail with BodyConsumed.
+priv HTTPBodyCell: struct {
+    taken: Bool,
+}
+
 // What a Body holds: its bytes, or for a client response still on its
 // connection, the connection it reads from. The module is private, so user
 // code can neither name the carrier nor build a Body around one (E0605);
@@ -234,6 +240,8 @@ priv body_carrier: module {
     BodyStream: struct {
         held: [U8],
         live: Shared<provider.LiveBody>?,
+        cell: Shared<HTTPBodyCell>?{None},
+        failure: HTTPError?{None},
     }
 }
 
@@ -270,6 +278,9 @@ Body: struct {
         if max_chunk < 1 || max_chunk > C_MAX_CONSUME_BYTES {
             return HTTPBodyChunks{__bytes: [U8]{}, __max: 1, __error: Val(HTTPError.BodyTooLarge{limit: 0})}
         }
+        if take_body(self.stream.cell, self.stream.failure) == .Err(error) {
+            return HTTPBodyChunks{__bytes: [U8]{}, __max: max_chunk, __error: Val(error)}
+        }
         HTTPBodyChunks{__bytes: self.stream.held, __max: max_chunk, __live: self.stream.live}
     }
 }
@@ -277,12 +288,6 @@ Body: struct {
 C_MAX_CONSUME_BYTES: 1073741824
 
 C_BODY_CHUNK_BYTES: 65536
-
-// A message body is read once, shared by every copy of its message: the
-// first `text`/`json` read takes it and later reads fail with BodyConsumed.
-priv HTTPBodyCell: struct {
-    taken: Bool,
-}
 
 // A server request carries its connection's plain TCP socket (-1 over TLS),
 // shared by every copy, so core.net.ws.upgrade can take the connection over.
@@ -402,7 +407,9 @@ HTTPRequest: struct {
     // `with_body(request, body)`: any body, bytes kept as bytes.
     __with_body_value: fn(self, body: Body) -> HTTPRequest Never! {
         ^out: self.copy()
-        out.body = body
+        cell: Shared{HTTPBodyCell{taken: false}}
+        out.body = body_attach(body, cell, None)
+        out.__cell = Val(cell)
         out.__body_set = true
         out
     }
@@ -412,7 +419,9 @@ HTTPRequest: struct {
         ^out: self.copy()
         if json_codec.to_string(value) == {
             .Ok(text) -> {
-                out.body = body_bytes(text.bytes())
+                cell: Shared{HTTPBodyCell{taken: false}}
+                out.body = body_attach(body_bytes(text.bytes()), cell, None)
+                out.__cell = Val(cell)
                 out.__body_set = true
                 out.headers = headers_set_raw(out.headers, "content-type", "application/json")
             }
@@ -526,15 +535,19 @@ HTTPResponse: struct {
 
     /// The body as text, at most `limit` bytes; the first read takes the body.
     text: fn(self, limit: Int{C_MAX_BODY_BYTES}) -[Net]> String HTTPError! {
-        _: take_body(self.__cell, self.__body_error) ?? return Err(err)
-        self.body.text(limit)?
+        if self.body.stream.cell == None {
+            _: take_body(self.__cell, self.__body_error) ?? return Err(err)
+        }
+        self.body.text(limit)
     }
 
     /// The body decoded from JSON, at most `limit` bytes; the first read
     /// takes the body.
     json: fn<Target: Decode>(self, limit: Int{C_MAX_BODY_BYTES}) -[Net]> Target HTTPError! {
-        _: take_body(self.__cell, self.__body_error) ?? return Err(err)
-        self.body.json<Target>(limit)?
+        if self.body.stream.cell == None {
+            _: take_body(self.__cell, self.__body_error) ?? return Err(err)
+        }
+        self.body.json<Target>(limit)
     }
 
     header: fn(self, name: String) -> String? Never! { headers_get(self.headers, name) }
@@ -633,6 +646,7 @@ priv HTTPBodyCursor: struct {
 }
 
 priv body_bytes_within: fn(body: Body, limit: Int) -[Net]> [U8] HTTPError! {
+    _: take_body(body.stream.cell, body.stream.failure) ?? return Err(err)
     if body.stream.live == .Val(cell) {
         if limit < 0 || limit > C_MAX_CONSUME_BYTES -> return Err(.BodyTooLarge{limit: limit})
         raw: provider.live_kept(cell, limit + 1) ?? return Err(err)
@@ -656,6 +670,13 @@ priv body_text_within: fn(body: Body, limit: Int) -[Net]> String HTTPError! {
 
 priv body_text_of: fn(raw: [U8]) -> String HTTPError! {
     String.from_bytes(raw) ?? return Err(.UnsupportedEncoding)
+}
+
+priv body_attach: fn(body: Body, cell: Shared<HTTPBodyCell>, failure: HTTPError?) -> Body Never! {
+    ^out: body.copy()
+    out.stream.cell = Val(cell)
+    out.stream.failure = failure
+    out
 }
 
 // The first read of a message body takes it; a transport failure met while
@@ -690,15 +711,18 @@ priv upgrade_claim: fn(request: HTTPRequest) -> Int? Never! {
 }
 
 priv __request: fn(method: String, url: String) -> HTTPRequest Never! {
-    HTTPRequest{method: method, path: request_target_path(url), body: body_empty(), headers: headers(), __url: url, __cell: Val(Shared{HTTPBodyCell{taken: false}})}
+    cell: Shared{HTTPBodyCell{taken: false}}
+    HTTPRequest{method: method, path: request_target_path(url), body: body_attach(body_empty(), cell, None), headers: headers(), __url: url, __cell: Val(cell)}
 }
 
 priv server_request: fn(method: String, path: String, body: Body, fields: Headers) -> HTTPRequest Never! {
-    HTTPRequest{method: method, path: path, body: body, headers: fields, __url: path, __body_set: true, __cell: Val(Shared{HTTPBodyCell{taken: false}})}
+    cell: Shared{HTTPBodyCell{taken: false}}
+    HTTPRequest{method: method, path: path, body: body_attach(body, cell, None), headers: fields, __url: path, __body_set: true, __cell: Val(cell)}
 }
 
 priv make_response: fn(status: Int, body: ^^Body, fields: ^^Headers) -> HTTPResponse Never! {
-    HTTPResponse{status: status, body: body, headers: fields, __cell: Val(Shared{HTTPBodyCell{taken: false}})}
+    cell: Shared{HTTPBodyCell{taken: false}}
+    HTTPResponse{status: status, body: body_attach(body, cell, None), headers: fields, __cell: Val(cell)}
 }
 
 // A text response; an out-of-range status is a 500.
@@ -713,16 +737,17 @@ priv text_response: fn(status: Int, text: String) -> HTTPResponse Never! {
 }
 
 priv client_response: fn(status: Int, body: Body, fields: Headers, redirect_history: [String], timings: [Int], reused: Bool, raw_encoding: String?, body_error: HTTPError?) -> HTTPResponse Never! {
+    cell: Shared{HTTPBodyCell{taken: false}}
     HTTPResponse{
         status: status,
-        body: body,
+        body: body_attach(body, cell, body_error),
         headers: fields,
         __redirect_history: redirect_history,
         __timings: timings,
         __reused: reused,
         __raw_encoding: raw_encoding,
         __body_error: body_error,
-        __cell: Val(Shared{HTTPBodyCell{taken: false}}),
+        __cell: Val(cell),
     }
 }
 

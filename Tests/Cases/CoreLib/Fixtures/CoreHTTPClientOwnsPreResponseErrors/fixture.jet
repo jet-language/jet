@@ -9,11 +9,11 @@ use {
 
 http_crlf: fn() -> String { "\r\n" }
 
-http_read: fn(stream: ^net.TCPStream) -> String {
+http_read: fn(stream: net.TCPStream) -> String {
     String.from_bytes(stream.read_bytes(4096, deadline: 1s) ?? panic("read request")) ?? panic("request UTF-8")
 }
 
-http_reply: fn(stream: ^net.TCPStream, file: String) {
+http_reply: fn(stream: net.TCPStream, file: String) {
     bytes: files.read_bytes(file) ?? panic("response bytes")
     net.tcp_write_all_bytes(stream, bytes) ?? panic("write response")
     net.tcp_close(stream) ?? panic("drop peer stream")
@@ -59,6 +59,7 @@ check_pre_response_errors: fn() {
     address: net.socket_to_string(net.listener_local_socket_addr(listener) ?? panic("address"))
     url: "http://{address}/"
     { sender: stop_tx, receiver: stop_rx }: channel<Int>()
+    { sender: done_tx, receiver: done_rx }: channel<[String]>()
     peer: task {
         ^requests: [String]{}
         // Original nonblocking accept + stop atomic: zero-deadline accepts queued
@@ -82,7 +83,7 @@ check_pre_response_errors: fn() {
                 }
             }
         }
-        return requests
+        done_tx.send(requests) ?? panic("send requests")
     }
     require_timeout(client.request("GET", url).timeout(-1))
     require_timeout(client.request("GET", url).connect_timeout(-1))
@@ -116,8 +117,9 @@ check_pre_response_errors: fn() {
         }
     }
     stop_tx.send(1)
-    requests: peer.join() ?? panic("peer")
-    assert_eq(requests.len(), 3, "pre-response transport count changed")
+    requests: done_rx.receive() ?? panic("requests")
+    peer.join() ?? panic("peer")
+    assert(requests.len() == 3, "pre-response transport count changed")
     crlf: http_crlf()
     assert(requests[0].starts_with("CONNECT example.invalid:443 HTTP/1.1{crlf}") && requests[1].starts_with("CONNECT auth.invalid:443 HTTP/1.1{crlf}") && requests[2].starts_with("GET /io HTTP/1.1{crlf}"), "unexpected requests")
 }

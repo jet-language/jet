@@ -38,6 +38,7 @@ check_redirect_limits: fn() {
     address: net.socket_to_string(net.listener_local_socket_addr(listener) ?? panic("address"))
     base: "http://{address}"
     { sender: stop_tx, receiver: stop_rx }: channel<Int>()
+    { sender: done_tx, receiver: done_rx }: channel<[String]>()
     peer: task {
         ^requests: [String]{}
         // Exact original stop-atomic nonblocking observer, no finite26 cap.
@@ -53,9 +54,9 @@ check_redirect_limits: fn() {
                 }
             }
             request: http_read(stream)
-            first: request.lines().to_list()[0]
+            first: request.lines()[0]
             target: txt.split_ws(first)[1]
-            requests.push(target)
+            requests.push(target.copy())
             if target == "/redirect" -> http_reply(stream, "redirect.response") else if target == "/target" {
                 http_reply(stream, "ok.response")
             } else {
@@ -72,7 +73,7 @@ check_redirect_limits: fn() {
                 }
             }
         }
-        return requests
+        done_tx.send(requests) ?? panic("send requests")
     }
     url: "{base}/redirect"
     require_redirect(client.request("GET", url).redirects(-1))
@@ -86,12 +87,13 @@ check_redirect_limits: fn() {
     assert(within.status() == 200 && (within.body().bytes(8) ?? panic("within body")) == "ok".bytes(), "original default within boundary")
     require_redirect(client.request("GET", "{base}/over/0"))
     stop_tx.send(1)
-    requests: peer.join() ?? panic("peer")
-    assert_eq(requests.len(), 26, "invalid redirect limit reached transport or redirect boundary behavior changed")
+    requests: done_rx.receive() ?? panic("requests")
+    peer.join() ?? panic("peer")
+    assert(requests.len() == 26, "invalid redirect limit reached transport or redirect boundary behavior changed")
     ^expected: [String]{"/redirect", "/redirect", "/target", "/redirect"}
     loop step in 0..10 -> expected.push("/within/{step}")
     loop step in 0..10 -> expected.push("/over/{step}")
-    assert_eq(requests, expected, "redirect boundaries sent an unexpected request sequence")
+    assert(requests == expected, "redirect boundaries sent an unexpected request sequence")
 }
 
 #Test("core_http_client_rejects_invalid_redirect_limits_before_transport") {

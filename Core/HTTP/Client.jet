@@ -1288,6 +1288,10 @@ C_CLIENT_BODY_BYTES: 67108864
 
 C_CLIENT_UPLOAD_BYTES: 8388608
 
+C_CLIENT_GZIP_BYTES: 8388608
+
+C_CLIENT_POOL_MAX: 32
+
 C_CLIENT_INTERIM: 16
 
 C_CLIENT_BOUNDARY: "jet-http-boundary-"
@@ -1318,6 +1322,8 @@ priv ClientReply: struct {
     body_error: HTTPError?,
     raw_encoding: String?,
     live: LiveBody?{None},
+    keep_alive: Bool{false},
+    reused: Bool{false},
 }
 
 priv __send: fn(req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -1328,7 +1334,10 @@ priv __send: fn(req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     explicit_limit: req.__redirects != None
     ^body: [U8]?{None}
     if req.__body_set {
-        raw: req.body.bytes(C_CLIENT_UPLOAD_BYTES) ?? return Err(err)
+        raw: http.body_as_bytes(req.body)
+        if raw.len() > C_CLIENT_UPLOAD_BYTES {
+            return Err(.BodyTooLarge{limit: C_CLIENT_UPLOAD_BYTES})
+        }
         body = Val(raw)
     }
     ^fields: client_request_headers(req.headers.fields) ?? return Err(err)
@@ -1710,7 +1719,86 @@ priv client_finish: fn(reply: ^^ClientReply, history: [String]) -> HTTPResponse 
         .Val(live) -> http.body_live(live)
         .None -> http.body_bytes(out.body)
     }
-    http.client_response(out.status, body, out.headers, history, [Int]{}, false, out.raw_encoding, out.body_error)
+    http.client_response(out.status, body, out.headers, history, [Int]{}, out.reused, out.raw_encoding, out.body_error)
+}
+
+priv PoolEntry: struct {
+    key: String,
+    tcp: TCPStream,
+}
+
+priv ClientPool: struct {
+    idle: [PoolEntry],
+}
+
+priv CLIENT_POOL: Shared{ClientPool{idle: [PoolEntry]{}}}
+
+priv client_pool_key: fn(url: ClientURL, proxy: ClientURL?, prove: Int) -> String Never! {
+    if url.scheme != "http" || proxy != None || prove != 0 -> return ""
+    "http://{url.host}:{url.port}"
+}
+
+priv client_pool_pop: fn(key: String) -> TCPStream? Never! {
+    ^guard: CLIENT_POOL.guard_edit()
+    ^found: -1
+    ^i: guard.value.idle.len() - 1
+    loop i >= 0 {
+        if guard.value.idle[i].key == key {
+            found = i
+            break
+        }
+        i -= 1
+    }
+    if found < 0 -> return None
+    last: guard.value.idle.len() - 1
+    if found != last -> guard.value.idle.__swap(found, last)
+    if guard.value.idle.pop() == .Val(entry) -> return Val(entry.tcp.move())
+    None
+}
+
+priv client_close_tcp: fn(tcp: TCPStream) -[Net]> Never! {
+    if build_net.tcp_close(tcp) == {
+        .Ok(_) -> {}
+        .Err(_) -> {}
+    }
+}
+
+priv client_pool_take: fn(key: String) -[Net, Time.Wait]> TCPStream? Never! {
+    if key == "" -> return None
+    loop {
+        tcp: client_pool_pop(key) ?? return None
+        if tcp.ready(.Read, deadline: Duration{ns: 0}) == .Err(.Timeout(_)) -> return Val(tcp)
+        client_close_tcp(tcp)
+    }
+    None
+}
+
+priv client_pool_put: fn(key: String, tcp: ^^TCPStream) -[Net]> Never! {
+    if key == "" {
+        return
+    }
+    ^guard: CLIENT_POOL.guard_edit()
+    if guard.value.idle.len() >= C_CLIENT_POOL_MAX {
+        if guard.value.idle.len() > 1 -> guard.value.idle.__swap(0, guard.value.idle.len() - 1)
+        if guard.value.idle.pop() == .Val(evicted) -> client_close_tcp(evicted.tcp.move())
+    }
+    guard.value.idle.push(PoolEntry{key: key, tcp: tcp})
+}
+
+priv client_header_has_token: fn(fields: [http.Header], header_name: String, token: String) -> Bool Never! {
+    loop field in fields {
+        if ascii_lower(field.name) != header_name -> next
+        loop item in field.value.split(",") {
+            if ascii_lower(trim(item)) == token -> return true
+        }
+    }
+    false
+}
+
+priv client_response_keep_alive: fn(response_headers: http.Headers, request_fields: [http.Header]) -> Bool Never! {
+    if client_header_has_token(request_fields, "connection", "close") -> return false
+    if client_header_has_token(response_headers.fields, "connection", "close") -> return false
+    client_header_has_token(response_headers.fields, "connection", "keep-alive")
 }
 
 C_LIVE_LENGTH: 0
@@ -1732,7 +1820,7 @@ C_LIVE_LINE_BYTES: 8192
 // what whole-body reads took, so a later read sees it again; `streamed`
 // marks bytes handed out by chunks and not kept.
 priv LiveBody: struct {
-    tcp: TCPStream?,
+    tcp: [TCPStream],
     tls: build_tls.TLSStream?,
     buffer: [U8],
     at: Int,
@@ -1744,6 +1832,7 @@ priv LiveBody: struct {
     failure: HTTPError?,
     kept: [U8],
     streamed: Bool,
+    pool_key: String{""},
 }
 
 // The body's bytes, reading on until `want` of them are kept or the body
@@ -1751,11 +1840,21 @@ priv LiveBody: struct {
 priv live_kept: fn(cell: Shared<LiveBody>, want: Int) -[Net]> [U8] HTTPError! {
     ^guard: cell.guard_edit()
     if guard.value.streamed -> return Err(.BodyConsumed)
+    declared_over: guard.value.framing == C_LIVE_LENGTH && guard.value.total + guard.value.left >= want
     loop guard.value.kept.len() < want {
         ^piece: [U8]{}
-        got: live_take(^guard.value, want - guard.value.kept.len(), ^piece) ?? return Err(err)
-        if got == 0 -> break
-        guard.value.kept.extend(piece)
+        if live_take(guard.value, want - guard.value.kept.len(), piece) == {
+            .Ok(got) -> {
+                if got == 0 -> break
+                guard.value.kept.extend(piece)
+            }
+            .Err(error) -> {
+                if declared_over && error == .IO{operation: "transport"} {
+                    return Err(.BodyTooLarge{limit: want - 1})
+                }
+                return Err(error)
+            }
+        }
     }
     Ok(guard.value.kept.copy())
 }
@@ -1781,26 +1880,34 @@ priv live_next: fn(cell: Shared<LiveBody>, at: Int, max: Int, out: ^[U8]) -[Net]
     live_take(^guard.value, max, ^out)?
 }
 
+priv live_release: fn(live: ^LiveBody, reusable: Bool) -[Net]> Never! {
+    live.done = true
+    if live.tcp.pop() == .Val(tcp) {
+        if reusable && live.pool_key != "" && live.at == live.buffer.len() {
+            client_pool_put(live.pool_key, tcp)
+        } else { client_close_tcp(tcp) }
+    }
+    live.pool_key = ""
+    live.tls = None
+}
+
 // Appends at most `max` body bytes to `out`; the count, 0 once the body has
-// ended. The connection closes when the body ends or fails, and a failure
-// is returned again by every later read.
+// ended. The connection closes when the body ends or fails (or returns to
+// the keep-alive pool when cleanly drained), and a failure is returned again
+// by every later read.
 priv live_take: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError! {
     if live.failure == .Val(error) -> return Err(error)
     if live.done -> return Ok(0)
     if live_step(^live, max, ^out) == {
         .Ok(count) -> {
-            if count == 0 {
-                live.done = true
-                live.tcp = None
-                live.tls = None
+            if count == 0 || (live.framing == C_LIVE_LENGTH && live.left == 0) {
+                live_release(live, true)
             }
             Ok(count)
         }
         .Err(error) -> {
             live.failure = Val(error)
-            live.done = true
-            live.tcp = None
-            live.tls = None
+            live_release(live, false)
             Err(error)
         }
     }
@@ -1808,8 +1915,14 @@ priv live_take: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError!
 
 priv live_step: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError! {
     if live.framing == C_LIVE_CHUNKED && live.left == 0 {
-        size: live_chunk_size(^live) ?? return Err(err)
-        if size == 0 -> return Ok(0)
+        size: live_chunk_size(live) ?? return Err(err)
+        if size == 0 {
+            loop {
+                trailer: live_line(live) ?? return Err(err)
+                if trailer.len() == 2 && trailer[0] == (U8{13}) -> break
+            }
+            return Ok(0)
+        }
         live.left = size
     }
     if live.framing != C_LIVE_EOF && live.left == 0 -> return Ok(0)
@@ -1873,15 +1986,13 @@ priv live_fill: fn(live: ^LiveBody) -[Net]> Int HTTPError! {
             .Err(error) -> return Err(live_tls_error(error))
         }
     }
-    if live.tcp == {
-        .Val(stream) -> {
-            if stream.read_into(^live.buffer, C_BUILD_READ_BYTES, deadline: wait) == {
-                .Ok(count) -> return Ok(count)
-                .Err(error) -> return Err(live_error(error))
-            }
+    if live.tcp.len() > 0 {
+        if live.tcp[0].read_into(live.buffer, C_BUILD_READ_BYTES, deadline: wait) == {
+            .Ok(count) -> return Ok(count)
+            .Err(error) -> return Err(live_error(error))
         }
-        .None -> return Ok(0)
     }
+    Ok(0)
 }
 
 // A body read's failure: its deadline passing is Timeout, a task stop is
@@ -1915,40 +2026,67 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
     if prove == C_CLIENT_PROVE_REPLAY {
         return client_replayed(method, url, fields, body, phases, proxy, hop)?
     }
+    pool_key: client_pool_key(url, proxy, prove)
+    if client_pool_take(pool_key) == .Val(tcp) {
+        ^reused_wire: BuildWire{tcp: Val(tcp), tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: prove, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_EXCHANGE, addresses: [[U8]]{}}
+        if client_exchange(reused_wire, method, url, fields, body, phases, proxy != None, pool_key) == {
+            .Ok(got) -> {
+                ^answered: got
+                answered.reused = true
+                if answered.live != None {
+                    answered.live = live_attach(answered.live.move(), reused_wire.tcp.move(), reused_wire.tls.move())
+                } else if answered.keep_alive && answered.body_error == None && pool_key != "" && reused_wire.at == reused_wire.buffer.len() {
+                    if reused_wire.tcp.move() == .Val(kept_tcp) {
+                        client_pool_put(pool_key, kept_tcp)
+                    }
+                } else { client_close(reused_wire) }
+                return Ok(answered)
+            }
+            .Err(error) -> {
+                received: reused_wire.buffer.len()
+                client_close(reused_wire)
+                if received > 0 || !client_safe_method(method) -> return Err(error)
+            }
+        }
+    }
     ^wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: prove, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_RESOLVE, addresses: [[U8]]{}}
     ^reply: ClientReply?{None}
     ^failure: HTTPError?{None}
-    if client_dial_exchange(^wire, method, url, fields, body, phases, proxy) == {
+    if client_dial_exchange(wire, method, url, fields, body, phases, proxy, pool_key) == {
         .Ok(got) -> { reply = Val(got) }
         .Err(error) -> failure = Val(error)
     }
-    // A reply whose body stays on the connection keeps the TLS stream open.
-    keeps: if reply == {
-        .Val(got) -> got.live != None
-        .None -> false
-    }
-    if !keeps -> client_close(wire)
     if prove == C_CLIENT_PROVE_CAPTURE {
         build_tls.prove_net_record(__client_net_tape(hop, method, url, fields, body, wire, reply))
     }
-    if failure == .Val(error) -> return Err(error)
-    ^answered: reply ?? return Err(.IO{operation: "transport"})
-    answered.live = live_attach(answered.live.move(), wire.tcp.move(), wire.tls.move())
+    if failure == .Val(error) {
+        client_close(wire)
+        return Err(error)
+    }
+    ^answered: reply ?? {
+        client_close(wire)
+        return Err(.IO{operation: "transport"})
+    }
+    if answered.live != None {
+        answered.live = live_attach(answered.live.move(), wire.tcp.move(), wire.tls.move())
+    } else if answered.keep_alive && answered.body_error == None && pool_key != "" && wire.at == wire.buffer.len() {
+        if wire.tcp.move() == .Val(tcp) -> client_pool_put(pool_key, tcp)
+    } else { client_close(wire) }
     Ok(answered)
 }
 
 // A body the exchange left on the connection, given the connection.
 priv live_attach: fn(pending: ^^LiveBody?, tcp: ^^TCPStream?, tls: ^^build_tls.TLSStream?) -> LiveBody? Never! {
     ^body: pending ?? return None
-    body.tcp = tcp
+    if tcp == .Val(stream) -> body.tcp.push(stream)
     body.tls = tls
     Val(body)
 }
 
 // The live hop.
-priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?) -[Net, Time.Wait]> ClientReply HTTPError! {
-    _: client_dial(^wire, url, phases, proxy, build_tls.ClientConfig.default()) ?? return Err(err)
-    client_exchange(^wire, method, url, fields, body, phases, proxy != None)?
+priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, pool_key: String) -[Net, Time.Wait]> ClientReply HTTPError! {
+    _: client_dial(wire, url, phases, proxy, build_tls.ClientConfig.default()) ?? return Err(err)
+    client_exchange(wire, method, url, fields, body, phases, proxy != None, pool_key)
 }
 
 // Connects the wire to `url`, through `proxy` when there is one, with TLS
@@ -2113,7 +2251,7 @@ priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], 
             return Err(.TLS{stage: "handshake"})
         }
     }
-    client_exchange(^wire, method, url, fields, body, phases, proxy != None)?
+    client_exchange(wire, method, url, fields, body, phases, proxy != None, "")
 }
 
 // The request a hop makes, as the `jet prove` journal carries it (u64 LE
@@ -2199,6 +2337,7 @@ priv client_close: fn(wire: BuildWire) -[Net, Time.Wait]> Never! {
             .Err(_) -> {}
         }
     }
+    if wire.tcp == .Val(stream) -> client_close_tcp(stream)
 }
 
 // `CONNECT host:port` through an http proxy; any failure is Proxy.
@@ -2211,7 +2350,7 @@ priv client_tunnel: fn(wire: ^BuildWire, url: ClientURL) -[Net, Time.Wait]> HTTP
     Ok()
 }
 
-priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxied: Bool) -[Net, Time.Wait]> ClientReply HTTPError! {
+priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxied: Bool, pool_key: String) -[Net, Time.Wait]> ClientReply HTTPError! {
     target: if proxied && url.scheme == "http" -> "{url.scheme}://{url.authority}{url.target}" else -> url.target.copy()
     ^head: "{method} {target} HTTP/1.1\r\nHost: {url.authority}\r\n"
     ^has_length: false
@@ -2225,7 +2364,9 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         head = "{head}{field.name}: {field.value}\r\n"
     }
     if !has_encoding -> head = "{head}Accept-Encoding: gzip\r\n"
-    if !has_connection -> head = "{head}Connection: close\r\n"
+    if !has_connection {
+        head = if pool_key != "" -> "{head}Connection: keep-alive\r\n" else -> "{head}Connection: close\r\n"
+    }
     if body == .Val(bytes) {
         if !has_length -> head = "{head}Content-Length: {bytes.len()}\r\n"
     }
@@ -2278,6 +2419,7 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         }
     }
     bodyless: method == "HEAD" || reply.status == 204 || reply.status == 304
+    keep_alive: pool_key != "" && client_response_keep_alive(reply.headers, fields)
     ^payload: [U8]{}
     ^failure: HTTPError?{None}
     // Outside `jet prove`, a body that is not gzip stays on the connection,
@@ -2294,8 +2436,9 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
             length == None -> C_LIVE_EOF
             else -> C_LIVE_LENGTH
         }
-        live: LiveBody{tcp: None, tls: None, buffer: wire.buffer.copy(), at: wire.at, read_ns: read_bound, framing: framing, left: length ?? 0, total: 0, done: false, failure: None, kept: [U8]{}, streamed: false}
-        return Ok(ClientReply{status: reply.status, headers: reply.headers, body: [U8]{}, body_error: None, raw_encoding: raw_encoding, live: Val(live)})
+        live_pool_key: if keep_alive && framing != C_LIVE_EOF -> pool_key else -> ""
+        live: LiveBody{tcp: [TCPStream]{}, tls: None, buffer: wire.buffer.copy(), at: wire.at, read_ns: read_bound, framing: framing, left: length ?? 0, total: 0, done: false, failure: None, kept: [U8]{}, streamed: false, pool_key: live_pool_key}
+        return Ok(ClientReply{status: reply.status, headers: reply.headers, body: [U8]{}, body_error: None, raw_encoding: raw_encoding, live: Val(live), keep_alive: keep_alive})
     }
     if !bodyless {
         if transfer.len() > 0 {
@@ -2325,8 +2468,16 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
     if gzip {
         if failure == None && payload.len() > 0 {
             if client_gzip.decompress(payload) == {
-                .Ok(decoded) -> { payload = decoded }
-                .Err(_) -> failure = Val(HTTPError.InvalidFraming)
+                .Ok(decoded) -> {
+                    if decoded.len() > C_CLIENT_GZIP_BYTES {
+                        payload = [U8]{}
+                        failure = Val(HTTPError.InvalidFraming)
+                    } else { payload = decoded }
+                }
+                .Err(_) -> {
+                    payload = [U8]{}
+                    failure = Val(HTTPError.InvalidFraming)
+                }
             }
         }
         ^kept: [http.Header]{}
@@ -2337,7 +2488,8 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         }
         fields_out = http.Headers{fields: kept}
     }
-    Ok(ClientReply{status: reply.status, headers: fields_out, body: payload, body_error: failure, raw_encoding: raw_encoding})
+    reusable_here: keep_alive && (bodyless || transfer.len() > 0 || length != None)
+    Ok(ClientReply{status: reply.status, headers: fields_out, body: payload, body_error: failure, raw_encoding: raw_encoding, keep_alive: reusable_here})
 }
 
 priv client_length: fn(text: String) -> Int? Never! {
