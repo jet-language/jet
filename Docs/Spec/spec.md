@@ -5381,7 +5381,9 @@ The named form returns an anonymous named tuple or record. Named and positional
 branches cannot be mixed; that is **E1117**. Child evaluation and assembly
 retain source order. `race` and `any` remain positional.
 
-`task.group name { ... }` creates a lexical group. `task.group name(limit: n)
+`task.group name { ... }` creates a lexical group; the name is optional
+(`task.group { ... }`, `task.group(limit: n) { ... }`) and is needed only to
+pass the handle to a `Group` parameter. `task.group name(limit: n)
 { ... }` limits active children; a limit below one is clamped to one before
 admission. `task.group name(stack: bytes) { ... }` gives each child at least
 `bytes` of stack, and the groups and tasks a child opens inherit it unless

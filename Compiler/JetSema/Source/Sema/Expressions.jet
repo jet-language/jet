@@ -1174,6 +1174,24 @@ sema_expr_expected_type: fn(value: Type, environment: SemaScopeEnvironment, prog
     sema_type_resolve_declared_recursive(graph, value, sema_scope_caller_row(environment, graph), environment.generic_params)
 }
 
+// An empty `{}` whose expected type is a map or a set is that empty
+// collection, exactly as `[K: V]{}` or `Set<T>{}` spells it.
+sema_expr_empty_brace_collection: fn(type_name: String, fields: [ExprField], expected: Type?, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Type? Never! {
+    if type_name != "" || fields.len() != 0 -> return None
+    wanted: expected ?? { return None }
+    resolved: sema_expr_unwrap_tag(sema_expr_expected_type(wanted, environment, program))
+    if resolved == .Map(_, _, _) -> return Val(resolved)
+    if resolved == .Apply(name, args) && name == "Set" && args.len() == 1 -> return Val(resolved)
+    None
+}
+
+sema_expr_check_brace_literal: fn(type_name: String, type_args: [Type], fields: [ExprField], inferred: Bool, as_trait: String?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expr_empty_brace_collection(type_name, fields, expected, check.environment.*, check.program.*) == .Val(collection) {
+        return sema_check_typed_literal(Val(collection), TypedLitBody.Empty, span, expected, ^check)
+    }
+    sema_expression_struct_literal(type_name, type_args, fields, inferred, as_trait, span, expected, ^check)
+}
+
 // A Core row's type (a builtin Core record's field, a fixed Core call's
 // parameter or result) as the caller's module reads it: its bare nominals
 // stay Core's (sema_type_core_row_form).
@@ -7817,7 +7835,7 @@ sema_check_expression_inner: fn(expr: Expr, expected: Type?, check: ^SemaBodyChe
             // A rule batch's loop (sema_call_rule_batch_expression) is parsed
             // text, so its record literals are ordinary struct literals.
             check.context.compiler_records && SEMA_CALL_RULE_RECORDS.contains(type_name) -> sema_expression_compiler_record_literal(type_name, fields, span, expected, ^check)
-            else -> sema_expression_struct_literal(type_name, type_args, fields, inferred, as_trait, span, expected, ^check)
+            else -> sema_expr_check_brace_literal(type_name, type_args, fields, inferred, as_trait, span, expected, ^check)
         }
         .EnumLit(type_name, variant, variant_span, args, leading_dot, span, _) -> sema_expression_enum_literal(type_name, [Type]{}, variant, args, leading_dot, variant_span, span, expected, ^check)
         .Ok(value, span, _) -> sema_expression_result_payload(value, true, false, span, expected, ^check)
@@ -7904,7 +7922,7 @@ sema_check_expression_cold: fn(expr: Expr, expected: Type?, check: ^SemaBodyChec
             id == AST_NODE_GENERATED && type_name == "VJPRun" -> sema_expression_vjp_run_literal(type_args, fields, span, expected, ^check)
             id == AST_NODE_GENERATED && type_name == "CompilerRejection" -> sema_expression_compiler_record_literal(type_name, fields, span, expected, ^check)
             check.context.compiler_records && SEMA_CALL_RULE_RECORDS.contains(type_name) -> sema_expression_compiler_record_literal(type_name, fields, span, expected, ^check)
-            else -> sema_expression_struct_literal(type_name, type_args, fields, inferred, as_trait, span, expected, ^check)
+            else -> sema_expr_check_brace_literal(type_name, type_args, fields, inferred, as_trait, span, expected, ^check)
         }
         .EnumLit(type_name, variant, variant_span, args, leading_dot, span, _) -> sema_expression_enum_literal(type_name, [Type]{}, variant, args, leading_dot, variant_span, span, expected, ^check)
         .Present(value, span, _) -> sema_expression_present(value, span, expected, ^check)

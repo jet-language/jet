@@ -666,24 +666,34 @@ parser_scope_member_ahead: fn(state: ^JetParserState) -> Bool Never! {
 
 // `task.group g { … }`, or with arguments,
 // `task.group g(limit: n, stack: bytes) { … }`, opens a structured task scope.
+// The group name is optional (`task.group { … }`, `task.group(limit: n) { … }`)
+// when no child is spawned through the handle by name.
 parser_task_group_ahead: fn(state: ^JetParserState) -> Bool Never! {
     if parser_value_at(^state, 0) != "task" || parser_kind_at(^state, 1) != TOKEN_DOT -> return false
     selector: parser_lookahead(^state, 2)
-    if selector.kind != TOKEN_IDENT || parser_value(state, selector) != "group" || parser_kind_at(^state, 3) != TOKEN_IDENT {
-        return false
-    }
+    if selector.kind != TOKEN_IDENT || parser_value(state, selector) != "group" -> return false
+    named: parser_kind_at(^state, 3)
+    if named == TOKEN_LBRACE || named == TOKEN_LPAREN -> return true
+    if named != TOKEN_IDENT -> return false
     opener: parser_kind_at(^state, 4)
     opener == TOKEN_LBRACE || opener == TOKEN_LPAREN
 }
 
 // The arguments are `limit:` (the most children running at once) and
 // `stack:` (the least stack, in bytes, each child runs on), each at most
-// once, in either order.
+// once, in either order. An anonymous group carries the empty name and a
+// zero-width name span at the end of `group`.
 parser_parse_task_group: fn(state: ^JetParserState) -> Stmt {
     start: parser_bump(^state)
     parser_expect(^state, TOKEN_DOT, "after `task`")
-    parser_expect_name(^state, "for the `group` selector")
-    name: parser_expect_name(^state, "for the task group name")
+    selector: parser_expect_name(^state, "for the `group` selector")
+    ^group_name: ""
+    ^group_span: Span{start: selector.span.end, end: selector.span.end}
+    if parser_current_kind(^state) == TOKEN_IDENT {
+        name: parser_expect_name(^state, "for the task group name")
+        group_name = parser_value(state, name)
+        group_span = name.span
+    }
     ^args: TaskGroupArgs{}
     if parser_current_kind(^state) == TOKEN_LPAREN {
         parser_bump(^state)
@@ -709,7 +719,7 @@ parser_parse_task_group: fn(state: ^JetParserState) -> Stmt {
         parser_expect(^state, TOKEN_RPAREN, "after the task-group arguments")
     }
     body: parser_parse_block(^state)
-    Stmt.TaskGroup{name: parser_value(state, name), name_span: name.span, args: args, body: body.statements, span: parser_cover(start.span, body.span)}
+    Stmt.TaskGroup{name: group_name, name_span: group_span, args: args, body: body.statements, span: parser_cover(start.span, body.span)}
 }
 
 parser_parse_scope_member: fn(state: ^JetParserState) -> Stmt {
