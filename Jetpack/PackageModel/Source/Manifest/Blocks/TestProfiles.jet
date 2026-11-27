@@ -73,12 +73,12 @@ pkg_test_record: fn(value: String, ctor: String, site: String) -> String Package
 // Every profile of a `test: { … }` body, in declaration order.
 pkg_parse_test_profiles: fn(body: String) -> [TestProfileDef] PackageParseError! {
     ^profiles: [TestProfileDef]{}
-    loop entry in pkg_key_value_entries(body) {
+    loop entry in pkg_key_value_entries(body)? {
         repeated: entry.key.copy()
         if profiles.any(fn(profile) { profile.name == repeated }) {
             return Err(PackageParseError.Composition("test profile `{entry.key}` is declared more than once"))
         }
-        profiles.push(pkg_parse_test_profile(entry.key, entry.value))
+        profiles.push(pkg_parse_test_profile(entry.key, entry.value)?)
     }
     Ok(profiles)
 }
@@ -88,13 +88,13 @@ pkg_parse_test_profile: fn(name: String, value: String) -> TestProfileDef Packag
     source: "profile `{name}`"
     ^profile: TestProfileDef{name: name, suites: [String]{}}
     ^seen: [String]{}
-    loop field in pkg_key_value_entries(pkg_test_record(value, TEST_PROFILE_CTOR, site)) {
+    loop field in pkg_key_value_entries(pkg_test_record(value, TEST_PROFILE_CTOR, site)?)? {
         if seen.contains(field.key) {
             return Err(PackageParseError.Composition("{site} declares `{field.key}` more than once"))
         }
         seen.push(field.key)
         if field.key == {
-            "suites" -> profile.suites = pkg_test_names(field.value, "{site} field `suites`")
+            "suites" -> profile.suites = pkg_test_names(field.value, "{site} field `suites`")?
             "baseline" -> {
                 path: pkg_unquote(field.value)
                 if path == "" {
@@ -150,7 +150,7 @@ pkg_test_names: fn(value: String, site: String) -> [String] PackageParseError! {
 // Every suite of a `suites: { … }` body, in declaration order.
 pkg_parse_test_suites: fn(body: String) -> [TestSuiteDef] PackageParseError! {
     ^suites: [TestSuiteDef]{}
-    loop entry in pkg_key_value_entries(body) {
+    loop entry in pkg_key_value_entries(body)? {
         site: "test suite `{entry.key}`"
         if entry.key == TEST_SUITE_TESTS {
             return Err(PackageParseError.Composition("{site} is built in: it is every #Test of the package, so `suites:` can't declare it"))
@@ -160,7 +160,7 @@ pkg_parse_test_suites: fn(body: String) -> [TestSuiteDef] PackageParseError! {
             return Err(PackageParseError.Composition("{site} is declared more than once"))
         }
         ^found: TestSuiteDef?{None}
-        loop field in pkg_key_value_entries(pkg_test_record(entry.value, TEST_SUITE_CTOR, site)) {
+        loop field in pkg_key_value_entries(pkg_test_record(entry.value, TEST_SUITE_CTOR, site)?)? {
             kind: pkg_test_suite_kind(field.key) ?? return Err(PackageParseError.Composition("{site} has an unknown field `{field.key}` (allowed: golden_corpus, ui_corpus, cases_corpus)"))
             if found != None {
                 return Err(PackageParseError.Composition("{site} declares more than one corpus; a suite is one golden_corpus, ui_corpus or cases_corpus"))

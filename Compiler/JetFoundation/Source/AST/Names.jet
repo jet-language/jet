@@ -159,7 +159,7 @@ name_insert: fn(table: ^NameTable, slot: Int, hash: Int, bytes: [U8], start: Int
     table.hashes.push(hash)
     table.texts.push(text)
     table.slots[slot] = ((hash & 0x3fffffff) << 32) | (id + 1)
-    if (id + 1) * 2 > table.mask -> name_table_grow(table)
+    if (id + 1) * 2 > table.mask -> name_table_grow(^table)
     Name{id: U32{id}}
 }
 
@@ -170,7 +170,7 @@ name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> N
     slot: name_slot(table, hash, bytes, start, end)
     entry: table.slots[slot]
     if entry != 0 -> return Name{id: U32{(entry & 0xffffffff) - 1}}
-    name_insert(table, slot, hash, bytes, start, end, String.from_bytes(bytes.slice(start, end)) ?? "")
+    name_insert(^table, slot, hash, bytes, start, end, String.from_bytes(bytes.slice(start, end)) ?? "")
 }
 
 name_text_hash: fn(text: String) -> Int Never! { Int{text.hash() & U64{0x3fffffff}} }
@@ -200,7 +200,7 @@ name_find_bytes: fn(table: NameTable, bytes: [U8], start: Int, end: Int) -> Name
 }
 
 name_intern: fn(table: ^NameTable, text: String) -> Name Never! {
-    name_intern_hashed(table, text, name_text_hash(text))
+    name_intern_hashed(^table, text, name_text_hash(text))
 }
 
 name_intern_hashed: fn(table: ^NameTable, text: String, hash: Int) -> Name Never! {
@@ -208,14 +208,14 @@ name_intern_hashed: fn(table: ^NameTable, text: String, hash: Int) -> Name Never
     entry: table.slots[slot]
     if entry != 0 -> return Name{id: U32{(entry & 0xffffffff) - 1}}
     bytes: text.bytes()
-    name_insert(table, slot, hash, bytes, 0, bytes.len(), String.from_bytes(bytes) ?? "")
+    name_insert(^table, slot, hash, bytes, 0, bytes.len(), String.from_bytes(bytes) ?? "")
 }
 
 // The slot of the name pair `first`, `second`: each part's id in `table`,
 // interned when new, the first in the high half. A lookup keyed by a pair
 // slot never joins the two names into one text.
 name_pair_slot: fn(table: ^NameTable, first: String, second: String) -> Int Never! {
-    (name_index(name_intern(table, first)) << 32) | name_index(name_intern(table, second))
+    (name_index(name_intern(^table, first)) << 32) | name_index(name_intern(^table, second))
 }
 
 // The slot of the name pair `first`, `second` when `table` holds both
@@ -268,7 +268,7 @@ name_pool_adopt: fn(table: ^NameTable, shared: NameTable, own: ^NameTable) Never
         own_entry: own.slots[slot]
         if {
             own_entry == 0 -> {
-                ^_: name_insert(own, slot, hash, table.bytes, start, end, name_text(table, Name{id: U32{id}}))
+                ^_: name_insert(^own, slot, hash, table.bytes, start, end, name_text(table, Name{id: U32{id}}))
             }
             else -> {
                 table.texts[id] = name_text(own, Name{id: U32{(own_entry & 0xffffffff) - 1}})
@@ -285,7 +285,7 @@ name_pool_fold: fn(shared: ^NameTable, own: NameTable) Never! {
         end: own.ends[id]
         slot: name_slot(shared, own.hashes[id], own.bytes, start, end)
         if shared.slots[slot] == 0 {
-            ^_: name_insert(shared, slot, own.hashes[id], own.bytes, start, end, name_text(own, Name{id: U32{id}}))
+            ^_: name_insert(^shared, slot, own.hashes[id], own.bytes, start, end, name_text(own, Name{id: U32{id}}))
         }
     }
 }
@@ -298,14 +298,14 @@ name_pool_fold: fn(shared: ^NameTable, own: NameTable) Never! {
 // input always gets the same ids.
 name_table_compilation: fn() -> NameTable Never! {
     ^table: name_table()
-    _: name_intern(table, "Unit")
-    _: name_intern(table, "Never")
-    _: name_intern(table, "Self")
-    _: name_intern(table, "T")
-    _: name_intern(table, "K")
-    _: name_intern(table, "V")
-    _: name_intern(table, "Err")
-    _: name_intern(table, "Pointer")
+    _: name_intern(^table, "Unit")
+    _: name_intern(^table, "Never")
+    _: name_intern(^table, "Self")
+    _: name_intern(^table, "T")
+    _: name_intern(^table, "K")
+    _: name_intern(^table, "V")
+    _: name_intern(^table, "Err")
+    _: name_intern(^table, "Pointer")
     table
 }
 
@@ -341,7 +341,7 @@ name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] Ne
             ids.push(Name{id: U32{(entry & 0xffffffff) - 1}})
             next
         }
-        ids.push(name_insert(into, slot, from.hashes[id], from.bytes, start, end, name_text(from, Name{id: U32{id}})))
+        ids.push(name_insert(^into, slot, from.hashes[id], from.bytes, start, end, name_text(from, Name{id: U32{id}})))
     }
     ids
 }
@@ -359,16 +359,16 @@ name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] Ne
     assert_eq(name_text(table, NAME_ERR), "Err")
     assert_eq(name_text(table, NAME_POINTER), "Pointer")
     ^source: name_table()
-    point: name_intern(source, "Point")
-    unit: name_intern(source, "Unit")
-    ids: name_table_merge(table, source, 0)
+    point: name_intern(^source, "Point")
+    unit: name_intern(^source, "Unit")
+    ids: name_table_merge(^table, source, 0)
     assert_eq(ids[name_index(unit)], NAME_UNIT)
     assert_eq(name_text(table, ids[name_index(point)]), "Point")
     assert_eq(ids[0], name_empty())
     // A second source's same spelling gets the same id.
     ^other: name_table()
-    again: name_intern(other, "Point")
-    assert_eq(name_table_merge(table, other, 0)[name_index(again)], ids[name_index(point)])
+    again: name_intern(^other, "Point")
+    assert_eq(name_table_merge(^table, other, 0)[name_index(again)], ids[name_index(point)])
 }
 
 // Loaded modules by identity (#6793, Docs/Spec/compiler-data.md). The loader
@@ -418,7 +418,7 @@ module_id_of: fn(name: Name, text: String) -> ModuleID Never! {
 
 // The id of identity `text`, interned when it is new.
 module_intern: fn(table: ^ModuleTable, text: String) -> ModuleID Never! {
-    module_id_of(name_intern(table.identities, text), text)
+    module_id_of(name_intern(^table.identities, text), text)
 }
 
 // The id of identity `text`, None when the table has no such identity.
@@ -482,19 +482,19 @@ name_column_value: fn(names: NameTable, rows: [Int], text: String) -> Int? Never
 
 // Binds `text` to `row`, replacing any earlier value.
 name_column_set: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) Never! {
-    name_column_set_hashed(names, rows, text, name_text_hash(text), row)
+    name_column_set_hashed(^names, ^rows, text, name_text_hash(text), row)
 }
 
 // name_column_set of a `text` whose name_text_hash is `hash`.
 name_column_set_hashed: fn(names: ^NameTable, rows: ^[Int], text: String, hash: Int, row: Int) Never! {
-    id: name_index(name_intern_hashed(names, text, hash))
+    id: name_index(name_intern_hashed(^names, text, hash))
     loop rows.len() <= id -> rows.push(NAME_COLUMN_UNBOUND)
     rows[id] = row
 }
 
 // Binds `text` to `row` (>= 0) unless it is bound: a key's first row stands.
 name_column_set_first: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) Never! {
-    id: name_index(name_intern(names, text))
+    id: name_index(name_intern(^names, text))
     loop rows.len() <= id -> rows.push(NAME_COLUMN_UNBOUND)
     if rows[id] < 0 -> rows[id] = row
 }
@@ -515,13 +515,13 @@ name_column_sorted: fn(names: NameTable, rows: [Int]) -> [{key: String, local: I
     ^rows: name_column()
     assert_eq(name_column_get(names, rows, ""), None)
     assert_eq(name_column_value(names, rows, "a"), None)
-    name_column_set(names, rows, "b", 2)
-    name_column_set(names, rows, "a", 1)
-    name_column_set_first(names, rows, "a", 5)
+    name_column_set(^names, ^rows, "b", 2)
+    name_column_set(^names, ^rows, "a", 1)
+    name_column_set_first(^names, ^rows, "a", 5)
     assert_eq(name_column_get(names, rows, "a"), Val(1))
-    name_column_set(names, rows, "b", -1)
+    name_column_set(^names, ^rows, "b", -1)
     assert_eq(name_column_get(names, rows, "b"), None)
     assert_eq(name_column_value(names, rows, "b"), Val(-1))
-    name_column_set_first(names, rows, "b", 7)
+    name_column_set_first(^names, ^rows, "b", 7)
     assert_eq(name_column_get(names, rows, "b"), Val(7))
 }

@@ -55,7 +55,7 @@ driver_launch: fn(engine: String) -> Driver Failure! {
     pin: browser.locked(engine) ?? return Err(fail_with("{engine} is not locked in .jet/lock: {err}"))
     session: browser.launch(engine) ?? return Err(fail_with("{engine} launch failed: {err}"))
     bidi: session.protocol("bidi") ?? return Err(fail_with("BiDi protocol unavailable: {err}"))
-    created: command(bidi, "browsingContext.create", obj([{key: "type", value: Dyn.Text("tab")}]))
+    created: command(bidi, "browsingContext.create", obj([{key: "type", value: Dyn.Text("tab")}]))?
     context: text(at(created, "context"))
     if context == "" -> return Err(fail_with("browsingContext.create returned no context"))
     Ok(Driver{session: session, bidi: bidi, context: context, engine: engine.copy(), version: pin.version.copy()})
@@ -75,7 +75,7 @@ command: fn(bidi: BrowserProtocol, method: String, params: Dyn) -> Dyn Failure! 
 }
 
 driver_command: fn(d: Driver, method: String, params: Dyn) -> Dyn Failure! {
-    command(d.bidi, method, params)
+    command(d.bidi, method, params)?
 }
 
 context_param: fn(d: Driver) -> {key: String, value: Dyn} {
@@ -84,7 +84,7 @@ context_param: fn(d: Driver) -> {key: String, value: Dyn} {
 
 // Navigate the tab and wait for its load event.
 driver_navigate: fn(d: Driver, url: String) Failure! {
-    driver_command(d, "browsingContext.navigate", obj([context_param(d), {key: "url", value: Dyn.Text(url.copy())}, {key: "wait", value: Dyn.Text("complete")}]))
+    driver_command(d, "browsingContext.navigate", obj([context_param(d), {key: "url", value: Dyn.Text(url.copy())}, {key: "wait", value: Dyn.Text("complete")}]))?
     Ok()
 }
 
@@ -104,7 +104,7 @@ driver_eval: fn(d: Driver, expression: String) -> Dyn Failure! {
                 {key: "userActivation", value: Dyn.Bool(true)},
             ],
         ),
-    )
+    )?
     if text(at(reply, "type")) != "success" {
         detail: text(at(reply, "exceptionDetails.text"))
         shown: if detail != "" -> detail else -> js(reply)
@@ -119,13 +119,13 @@ driver_eval: fn(d: Driver, expression: String) -> Dyn Failure! {
 
 // One `input.performActions` with the given input sources.
 driver_actions: fn(d: Driver, sources: [Dyn]) Failure! {
-    driver_command(d, "input.performActions", obj([context_param(d), {key: "actions", value: Dyn.Array(sources.copy())}]))
+    driver_command(d, "input.performActions", obj([context_param(d), {key: "actions", value: Dyn.Array(sources.copy())}]))?
     Ok()
 }
 
 // Release every held key and button.
 driver_release: fn(d: Driver) Failure! {
-    driver_command(d, "input.releaseActions", obj([context_param(d)]))
+    driver_command(d, "input.releaseActions", obj([context_param(d)]))?
     Ok()
 }
 
@@ -156,7 +156,7 @@ pause_action: fn() -> Dyn {
 // Pointer `actions` with `modifiers` held: the key source presses them
 // first, pauses through the pointer actions, then releases them.
 driver_pointer: fn(d: Driver, actions: [Dyn], modifiers: [String]) Failure! {
-    if modifiers.len() == 0 -> return driver_actions(d, [Dyn]{pointer_source(actions)})
+    if modifiers.len() == 0 -> return driver_actions(d, [Dyn]{pointer_source(actions)})?
     ^keys: [Dyn]{}
     ^pointer: [Dyn]{}
     loop key in modifiers {
@@ -171,7 +171,7 @@ driver_pointer: fn(d: Driver, actions: [Dyn], modifiers: [String]) Failure! {
         keys.push(key_action("keyUp", modifiers[modifiers.len() - 1 - index]))
         pointer.push(pause_action())
     }
-    driver_actions(d, [Dyn]{key_source(keys), pointer_source(pointer)})
+    driver_actions(d, [Dyn]{key_source(keys), pointer_source(pointer)})?
 }
 
 driver_click: fn(d: Driver, x: Float, y: Float, button: Int, count: Int, modifiers: [String]) Failure! {
@@ -180,7 +180,7 @@ driver_click: fn(d: Driver, x: Float, y: Float, button: Int, count: Int, modifie
         actions.push(button_action("pointerDown", button))
         actions.push(button_action("pointerUp", button))
     }
-    driver_pointer(d, actions, modifiers)
+    driver_pointer(d, actions, modifiers)?
 }
 
 // Press at `from`, move to `to` in `steps` even steps, release.
@@ -192,7 +192,7 @@ driver_drag: fn(d: Driver, from: Point, to: Point, steps: Int, modifiers: [Strin
         actions.push(move_action(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, 16))
     }
     actions.push(button_action("pointerUp", 0))
-    driver_pointer(d, actions, modifiers)
+    driver_pointer(d, actions, modifiers)?
 }
 
 driver_wheel: fn(d: Driver, x: Float, y: Float, delta_x: Float, delta_y: Float) Failure! {
@@ -207,7 +207,7 @@ driver_wheel: fn(d: Driver, x: Float, y: Float, delta_x: Float, delta_y: Float) 
             {key: "duration", value: Dyn.Int(0)},
         ],
     )
-    driver_actions(d, [Dyn]{obj([{key: "type", value: Dyn.Text("wheel")}, {key: "id", value: Dyn.Text("wheel")}, {key: "actions", value: Dyn.Array([Dyn]{scroll})}])})
+    driver_actions(d, [Dyn]{obj([{key: "type", value: Dyn.Text("wheel")}, {key: "id", value: Dyn.Text("wheel")}, {key: "actions", value: Dyn.Array([Dyn]{scroll})}])})?
 }
 
 // Type each character of `value` as a key press.
@@ -217,7 +217,7 @@ driver_type: fn(d: Driver, value: String) Failure! {
         actions.push(obj([{key: "type", value: Dyn.Text("keyDown")}, {key: "value", value: Dyn.Text("{ch}")}]))
         actions.push(obj([{key: "type", value: Dyn.Text("keyUp")}, {key: "value", value: Dyn.Text("{ch}")}]))
     }
-    driver_actions(d, [Dyn]{key_source(actions)})
+    driver_actions(d, [Dyn]{key_source(actions)})?
 }
 
 // Press `keys` in order and release them in reverse: one key or a chord.
@@ -225,7 +225,7 @@ driver_keys: fn(d: Driver, keys: [String]) Failure! {
     ^actions: [Dyn]{}
     loop key in keys -> actions.push(key_action("keyDown", key))
     loop index in 0..<keys.len() -> actions.push(key_action("keyUp", keys[keys.len() - 1 - index]))
-    driver_actions(d, [Dyn]{key_source(actions)})
+    driver_actions(d, [Dyn]{key_source(actions)})?
 }
 
 // The WebDriver key value of a DOM key name; any other name is itself.
@@ -268,18 +268,18 @@ driver_add_preload: fn(d: Driver, function_declaration: String) -> String Failur
                 {key: "contexts", value: Dyn.Array([Dyn]{Dyn.Text(d.context.copy())})},
             ],
         ),
-    )
+    )?
     Ok(text(at(reply, "script")))
 }
 
 driver_remove_preload: fn(d: Driver, id: String) Failure! {
-    driver_command(d, "script.removePreloadScript", obj([{key: "script", value: Dyn.Text(id.copy())}]))
+    driver_command(d, "script.removePreloadScript", obj([{key: "script", value: Dyn.Text(id.copy())}]))?
     Ok()
 }
 
 // Write a viewport PNG to `path`.
 driver_screenshot: fn(d: Driver, path: String) -> String Failure! {
-    reply: driver_command(d, "browsingContext.captureScreenshot", obj([context_param(d)]))
+    reply: driver_command(d, "browsingContext.captureScreenshot", obj([context_param(d)]))?
     bytes: base64.decode(text(at(reply, "data"))) ?? return Err(fail_with("screenshot is not base64: {err}"))
     files.write_bytes(path, bytes) ?? return Err(fail_with("cannot write {path}: {err}"))
     Ok(path)

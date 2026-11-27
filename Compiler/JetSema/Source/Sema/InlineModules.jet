@@ -222,7 +222,7 @@ sema_inline_private_span: fn(types: SemaInlinePrivateNames, path: String) -> Spa
 
 // Records `priv` member `path`, its declared name at `span`.
 sema_inline_private_put: fn(types: ^SemaInlinePrivateNames, path: String, span: ^^Span) Never! {
-    row: name_index(name_intern(types.paths, path))
+    row: name_index(name_intern(^types.paths, path))
     if row == types.spans.len() -> types.spans.push(span) else -> types.spans[row] = span
 }
 
@@ -239,7 +239,7 @@ sema_inline_type_of: fn(types: SemaInlineTypes, name: String) -> Type? Never! {
 }
 
 sema_inline_type_put: fn(types: ^SemaInlineTypes, name: String, ty: ^^Type) Never! {
-    row: name_index(name_intern(types.names, name))
+    row: name_index(name_intern(^types.names, name))
     if row == types.rows.len() -> types.rows.push(Val(ty.move())) else {
         types.rows[row] = Val(ty.move())
     }
@@ -263,7 +263,7 @@ sema_inline_value_of: fn(values: SemaInlineValues, name: String) -> Expr? Never!
 }
 
 sema_inline_value_put: fn(values: ^SemaInlineValues, name: String, value: ^^Expr) Never! {
-    row: name_index(name_intern(values.names, name))
+    row: name_index(name_intern(^values.names, name))
     if row == values.rows.len() -> values.rows.push(Val(value.move())) else {
         values.rows[row] = Val(value.move())
     }
@@ -287,7 +287,7 @@ sema_inline_binding_of: fn(bindings: SemaInlineBindings, name: String) -> SemaIn
 }
 
 sema_inline_binding_put: fn(bindings: ^SemaInlineBindings, name: String, binding: ^^SemaInlineFunctionBinding) Never! {
-    row: name_index(name_intern(bindings.names, name))
+    row: name_index(name_intern(^bindings.names, name))
     if row == bindings.rows.len() -> bindings.rows.push(Val(binding.move())) else {
         bindings.rows[row] = Val(binding.move())
     }
@@ -306,7 +306,7 @@ sema_inline_target_of: fn(targets: SemaInlineTargets, name: String) -> SemaInlin
 }
 
 sema_inline_target_put: fn(targets: ^SemaInlineTargets, name: String, target: ^^SemaInlineTarget) Never! {
-    row: name_index(name_intern(targets.names, name))
+    row: name_index(name_intern(^targets.names, name))
     if row == targets.rows.len() -> targets.rows.push(Val(target.move())) else {
         targets.rows[row] = Val(target.move())
     }
@@ -325,7 +325,7 @@ sema_inline_alias_of: fn(aliases: SemaInlineAliases, name: String) -> String? Ne
 }
 
 sema_inline_alias_put: fn(aliases: ^SemaInlineAliases, name: String, alias: ^^String) Never! {
-    row: name_index(name_intern(aliases.names, name))
+    row: name_index(name_intern(^aliases.names, name))
     if row == aliases.rows.len() -> aliases.rows.push(Val(alias.move())) else {
         aliases.rows[row] = Val(alias.move())
     }
@@ -536,12 +536,12 @@ sema_inline_module_aliases: fn(definition: CodeModule, path: String, file_import
     ^aliases: inherited.copy()
     loop declaration in definition.imports {
         if sema_inline_module_aliased(declaration, file_imports) {
-            sema_inline_alias_put(aliases, declaration.alias, sema_inline_module_alias(path, declaration.alias))
+            sema_inline_alias_put(^aliases, declaration.alias, sema_inline_module_alias(path, declaration.alias))
         }
         if declaration.kind == .Unqualified(_, _, items, _, _) {
             loop item in items {
                 module_path: sema_inline_core_module_item(declaration, item) ?? next
-                sema_inline_alias_put(aliases, sema_registration_import_local(item), sema_inline_core_alias(module_path))
+                sema_inline_alias_put(^aliases, sema_registration_import_local(item), sema_inline_core_alias(module_path))
             }
         }
     }
@@ -623,7 +623,7 @@ sema_inline_core_imports: fn(items: [Item], file_imports: [ImportDecl], imports:
                     imports.push(ImportDecl{kind: ImportKind.Module{name: module_path, span: declaration.span}, alias: alias, alias_span: declaration.alias_span, span: declaration.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
                 }
             }
-            sema_inline_core_imports(body, file_imports, imports)
+            sema_inline_core_imports(body, file_imports, ^imports)
         }
     }
 }
@@ -655,7 +655,7 @@ sema_inline_alias_imports: fn(items: [Item], parent: String, file_imports: [Impo
                 lifted.is_package_pub = false
                 imports.push(lifted)
             }
-            sema_inline_alias_imports(body, path, file_imports, imports)
+            sema_inline_alias_imports(body, path, file_imports, ^imports)
         }
     }
 }
@@ -679,7 +679,7 @@ sema_inline_type_path: fn(rewrite: ^SemaInlineRewrite, base: Expr) -> Expr? Neve
     if base == .Field(inner, member, span, node) && inner == .Ident(alias, _, _) {
         if sema_inline_is_local(rewrite, alias) -> return None
         if sema_inline_type_of(rewrite.types, "{alias}.{member}") == .Val(.Named(name)) {
-            sema_inline_private_type(rewrite, "{alias}.{member}", span)
+            sema_inline_private_type(^rewrite, "{alias}.{member}", span)
             return Val(Expr.Ident{name: name, span: span, id: node})
         }
     }
@@ -810,7 +810,7 @@ sema_inline_value_at: fn(value: Expr, span: Span) -> Expr Never! {
 
 // `limits.f(...)`: a call through a module's own `use limits.[f]`.
 sema_inline_qualified_call: fn(rewrite: ^SemaInlineRewrite, target: SemaInlineTarget, span: Span, type_args: [Type], args: [CallArg]) -> Expr Never! {
-    Expr.MethodCall{receiver: Expr.Ident{name: target.module_alias, span: span, id: AST_NODE_GENERATED}, method: target.member, method_span: span, owner_type_args: [Type]{}, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(rewrite, args), id: AST_NODE_GENERATED}
+    Expr.MethodCall{receiver: Expr.Ident{name: target.module_alias, span: span, id: AST_NODE_GENERATED}, method: target.member, method_span: span, owner_type_args: [Type]{}, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(^rewrite, args), id: AST_NODE_GENERATED}
 }
 
 sema_inline_rewrite_types: fn(rewrite: SemaInlineRewrite, types: [Type]) -> [Type] Never! {
@@ -826,13 +826,13 @@ sema_inline_rewrite_optional_type: fn(rewrite: SemaInlineRewrite, ty: Type?) -> 
 }
 
 sema_inline_rewrite_exprs: fn(rewrite: ^SemaInlineRewrite, expressions: [Expr]) -> [Expr] Never! {
-    mapped: loop expression in expressions -> sema_inline_rewrite_expr(rewrite, expression)
+    mapped: loop expression in expressions -> sema_inline_rewrite_expr(^rewrite, expression)
     mapped
 }
 
 sema_inline_rewrite_optional_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr?) -> Expr? Never! {
     if expression == {
-        .Val(value) -> Val(sema_inline_rewrite_expr(rewrite, value))
+        .Val(value) -> Val(sema_inline_rewrite_expr(^rewrite, value))
         .None -> None
     }
 }
@@ -840,19 +840,19 @@ sema_inline_rewrite_optional_expr: fn(rewrite: ^SemaInlineRewrite, expression: E
 sema_inline_rewrite_call_args: fn(rewrite: ^SemaInlineRewrite, args: [CallArg]) -> [CallArg] Never! {
     mapped: loop arg in args -> {
         ^updated: arg.copy()
-        updated.expr = sema_inline_rewrite_expr(rewrite, arg.expr)
+        updated.expr = sema_inline_rewrite_expr(^rewrite, arg.expr)
         updated
     }
     mapped
 }
 
 sema_inline_rewrite_fields: fn(rewrite: ^SemaInlineRewrite, fields: [ExprField]) -> [ExprField] Never! {
-    mapped: loop field in fields -> ExprField{name: field.name, name_span: field.name_span, value: sema_inline_rewrite_expr(rewrite, field.value)}
+    mapped: loop field in fields -> ExprField{name: field.name, name_span: field.name_span, value: sema_inline_rewrite_expr(^rewrite, field.value)}
     mapped
 }
 
 sema_inline_rewrite_pairs: fn(rewrite: ^SemaInlineRewrite, entries: [ExprPair]) -> [ExprPair] Never! {
-    mapped: loop entry in entries -> ExprPair{key: sema_inline_rewrite_expr(rewrite, entry.key), value: sema_inline_rewrite_expr(rewrite, entry.value)}
+    mapped: loop entry in entries -> ExprPair{key: sema_inline_rewrite_expr(^rewrite, entry.key), value: sema_inline_rewrite_expr(^rewrite, entry.value)}
     mapped
 }
 
@@ -861,7 +861,7 @@ sema_inline_rewrite_str_parts: fn(rewrite: ^SemaInlineRewrite, parts: [StrPart])
     loop part in parts {
         if part == {
             .Interp(expression, format) -> {
-                mapped.push(StrPart.Interp{expr: sema_inline_rewrite_expr(rewrite, expression), format: format})
+                mapped.push(StrPart.Interp{expr: sema_inline_rewrite_expr(^rewrite, expression), format: format})
             }
             .Lit(_) | .Byte(_) -> mapped.push(part.copy())
         }
@@ -871,16 +871,16 @@ sema_inline_rewrite_str_parts: fn(rewrite: ^SemaInlineRewrite, parts: [StrPart])
 
 sema_inline_rewrite_or_fallback: fn(rewrite: ^SemaInlineRewrite, fallback: OrFallback) -> OrFallback Never! {
     if fallback == {
-        .Value(value) -> OrFallback.Value{value: sema_inline_rewrite_expr(rewrite, value)}
+        .Value(value) -> OrFallback.Value{value: sema_inline_rewrite_expr(^rewrite, value)}
         .Block(body, value, span) -> {
             saved: rewrite.locals.len()
-            mapped_body: sema_inline_rewrite_stmts(rewrite, body)
-            mapped_value: sema_inline_rewrite_optional_expr(rewrite, value)
-            sema_inline_restore_locals(rewrite, saved)
+            mapped_body: sema_inline_rewrite_stmts(^rewrite, body)
+            mapped_value: sema_inline_rewrite_optional_expr(^rewrite, value)
+            sema_inline_restore_locals(^rewrite, saved)
             OrFallback.Block{body: mapped_body, value: mapped_value, span: span}
         }
-        .Return(value, span) -> OrFallback.Return{value: sema_inline_rewrite_optional_expr(rewrite, value), span: span}
-        .Panic(name_span, args) -> OrFallback.Panic{name_span: name_span, args: sema_inline_rewrite_call_args(rewrite, args)}
+        .Return(value, span) -> OrFallback.Return{value: sema_inline_rewrite_optional_expr(^rewrite, value), span: span}
+        .Panic(name_span, args) -> OrFallback.Panic{name_span: name_span, args: sema_inline_rewrite_call_args(^rewrite, args)}
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so an unchanged fallback is copied into the rebuilt program, while the
         // caller's program keeps the original.
@@ -897,19 +897,19 @@ sema_inline_rewrite_lambda: fn(rewrite: ^SemaInlineRewrite, lambda: Lambda) -> L
     }
     updated.result = sema_inline_rewrite_optional_type(rewrite, lambda.result)
     updated.body = if lambda.body == {
-        .Expr(value) -> LambdaBody.Expr{value: sema_inline_rewrite_expr(rewrite, value)}
-        .Block(body) -> LambdaBody.Block{body: sema_inline_rewrite_stmts(rewrite, body)}
+        .Expr(value) -> LambdaBody.Expr{value: sema_inline_rewrite_expr(^rewrite, value)}
+        .Block(body) -> LambdaBody.Block{body: sema_inline_rewrite_stmts(^rewrite, body)}
     }
-    sema_inline_restore_locals(rewrite, saved)
+    sema_inline_restore_locals(^rewrite, saved)
     updated
 }
 
 sema_inline_rewrite_typed_body: fn(rewrite: ^SemaInlineRewrite, body: TypedLitBody) -> TypedLitBody Never! {
     if body == {
-        .Fields(fields) -> return TypedLitBody.Fields{fields: sema_inline_rewrite_fields(rewrite, fields)}
-        .Elements(elements) -> return TypedLitBody.Elements{elements: sema_inline_rewrite_exprs(rewrite, elements)}
-        .Entries(entries) -> return TypedLitBody.Entries{entries: sema_inline_rewrite_pairs(rewrite, entries)}
-        .Value(value) -> return TypedLitBody.Value{value: sema_inline_rewrite_expr(rewrite, value)}
+        .Fields(fields) -> return TypedLitBody.Fields{fields: sema_inline_rewrite_fields(^rewrite, fields)}
+        .Elements(elements) -> return TypedLitBody.Elements{elements: sema_inline_rewrite_exprs(^rewrite, elements)}
+        .Entries(entries) -> return TypedLitBody.Entries{entries: sema_inline_rewrite_pairs(^rewrite, entries)}
+        .Value(value) -> return TypedLitBody.Value{value: sema_inline_rewrite_expr(^rewrite, value)}
         .ByteText(_) | .Empty -> {}
     }
     // copy: the rewrite walks the module program by borrowed payload views (Jet has no consuming
@@ -923,10 +923,10 @@ sema_inline_rewrite_enum_args: fn(rewrite: ^SemaInlineRewrite, args: [EnumLitArg
     loop arg in args {
         if arg == {
             .Positional(value) -> {
-                mapped.push(EnumLitArg.Positional{value: sema_inline_rewrite_expr(rewrite, value)})
+                mapped.push(EnumLitArg.Positional{value: sema_inline_rewrite_expr(^rewrite, value)})
             }
             .Named(label, value) -> {
-                mapped.push(EnumLitArg.Named{label: label, expr: sema_inline_rewrite_expr(rewrite, value)})
+                mapped.push(EnumLitArg.Named{label: label, expr: sema_inline_rewrite_expr(^rewrite, value)})
             }
         }
     }
@@ -939,9 +939,9 @@ sema_inline_rewrite_enum_args: fn(rewrite: ^SemaInlineRewrite, args: [EnumLitArg
 sema_inline_rewrite_module_call: fn(rewrite: ^SemaInlineRewrite, surface: SemaInlineModuleSurface, alias_span: Span, method: String, method_span: Span, type_args: [Type], args: [CallArg]) -> Expr? Never! {
     if sema_inline_target_of(surface.reexports, method) == .Val(target) {
         if target.qualified {
-            return Val(sema_inline_qualified_call(rewrite, target, method_span, type_args, args))
+            return Val(sema_inline_qualified_call(^rewrite, target, method_span, type_args, args))
         }
-        forwarded: Call{name: sema_inline_member_name(target.module_alias, target.member), name_span: method_span, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(rewrite, args)}
+        forwarded: Call{name: sema_inline_member_name(target.module_alias, target.member), name_span: method_span, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(^rewrite, args)}
         return Val(Expr.Call{call: forwarded, id: AST_NODE_GENERATED})
     }
     if sema_inline_private_member(rewrite, surface, method, method_span) == .Val(diagnostic) {
@@ -953,7 +953,7 @@ sema_inline_rewrite_module_call: fn(rewrite: ^SemaInlineRewrite, surface: SemaIn
         }
         return None
     }
-    call: Call{name: sema_inline_member_name(surface.path, method), name_span: method_span, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(rewrite, args)}
+    call: Call{name: sema_inline_member_name(surface.path, method), name_span: method_span, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(^rewrite, args)}
     Val(Expr.Call{call: call, id: AST_NODE_GENERATED})
 }
 
@@ -965,7 +965,7 @@ sema_inline_rewrite_module_call: fn(rewrite: ^SemaInlineRewrite, surface: SemaIn
 // `base` names no inline module, or the member module has no record.
 sema_inline_rewrite_member_value: fn(rewrite: ^SemaInlineRewrite, base: Expr, member: String, span: Span, node: Int) -> Expr? Never! {
     ^segments: [NamedSpan]{}
-    if !sema_inline_receiver_path(base, segments) || sema_inline_is_local(rewrite, segments[0].name) {
+    if !sema_inline_receiver_path(base, ^segments) || sema_inline_is_local(rewrite, segments[0].name) {
         return None
     }
     path: (loop segment in segments -> segment.name).join(".")
@@ -1022,31 +1022,31 @@ sema_inline_private_types: fn(rewrite: ^SemaInlineRewrite, ty: Type, span: Span)
         return
     }
     if ty == {
-        .Named(name) -> { sema_inline_private_type(rewrite, name, span) }
+        .Named(name) -> { sema_inline_private_type(^rewrite, name, span) }
         .Apply(name, args) -> {
-            sema_inline_private_type(rewrite, name, span)
-            loop arg in args -> sema_inline_private_types(rewrite, arg, span)
+            sema_inline_private_type(^rewrite, name, span)
+            loop arg in args -> sema_inline_private_types(^rewrite, arg, span)
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .Case(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> {
-            sema_inline_private_types(rewrite, inner, span)
+            sema_inline_private_types(^rewrite, inner, span)
         }
         .Map(key, _, value) -> {
-            sema_inline_private_types(rewrite, key, span)
-            sema_inline_private_types(rewrite, value, span)
+            sema_inline_private_types(^rewrite, key, span)
+            sema_inline_private_types(^rewrite, value, span)
         }
         .Result(ok, err) -> {
-            sema_inline_private_types(rewrite, ok, span)
-            sema_inline_private_types(rewrite, err, span)
+            sema_inline_private_types(^rewrite, ok, span)
+            sema_inline_private_types(^rewrite, err, span)
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params -> sema_inline_private_types(rewrite, param, span)
-            if ret == .Val(value) -> sema_inline_private_types(rewrite, value, span)
+            loop param in params -> sema_inline_private_types(^rewrite, param, span)
+            if ret == .Val(value) -> sema_inline_private_types(^rewrite, value, span)
         }
         .Tuple(fields) -> {
-            loop field in fields -> sema_inline_private_types(rewrite, field.ty, span)
+            loop field in fields -> sema_inline_private_types(^rewrite, field.ty, span)
         }
         .Union(members) -> {
-            loop member in members -> sema_inline_private_types(rewrite, member, span)
+            loop member in members -> sema_inline_private_types(^rewrite, member, span)
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
@@ -1071,15 +1071,15 @@ sema_inline_surface_members: fn(surface: ^SemaInlineModuleSurface, body: [Item],
     loop inner in body {
         if inner == {
             .Func(function) -> {
-                ^_: name_intern(surface.functions, function.name)
+                ^_: name_intern(^surface.functions, function.name)
                 if !hides_members && !function.is_pub && !function.is_package_pub {
-                    sema_inline_private_put(surface.private_members, function.name, function.name_span)
+                    sema_inline_private_put(^surface.private_members, function.name, function.name_span)
                 }
             }
             .Const(constant) -> {
-                ^_: name_intern(surface.constants, constant.name)
+                ^_: name_intern(^surface.constants, constant.name)
                 if !hides_members && !constant.is_pub && !constant.is_package_pub {
-                    sema_inline_private_put(surface.private_members, constant.name, constant.name_span)
+                    sema_inline_private_put(^surface.private_members, constant.name, constant.name_span)
                 }
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -1096,7 +1096,7 @@ sema_inline_receiver_path: fn(receiver: Expr, segments: ^[NamedSpan]) -> Bool Ne
             return true
         }
         .Field(base, member, span, _) -> {
-            if !sema_inline_receiver_path(base, segments) -> return false
+            if !sema_inline_receiver_path(base, ^segments) -> return false
             segments.push(NamedSpan{name: member, span: span})
             return true
         }
@@ -1121,15 +1121,15 @@ sema_inline_private_step: fn(rewrite: SemaInlineRewrite, segments: [NamedSpan]) 
 
 sema_inline_rewrite_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr) -> Expr Never! {
     if expression == {
-        .Str(parts, span, node) -> return Expr.Str{parts: sema_inline_rewrite_str_parts(rewrite, parts), span: span, id: node}
-        .ListLit(elements, span, node) -> return Expr.ListLit{elements: sema_inline_rewrite_exprs(rewrite, elements), span: span, id: node}
-        .MemberSpread(base, members, span, node) -> return Expr.MemberSpread{base: sema_inline_rewrite_expr(rewrite, base), members: members, span: span, id: node}
-        .Spread(value, span, node) -> return Expr.Spread{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
-        .MapLit(entries, span, node) -> return Expr.MapLit{entries: sema_inline_rewrite_pairs(rewrite, entries), span: span, id: node}
+        .Str(parts, span, node) -> return Expr.Str{parts: sema_inline_rewrite_str_parts(^rewrite, parts), span: span, id: node}
+        .ListLit(elements, span, node) -> return Expr.ListLit{elements: sema_inline_rewrite_exprs(^rewrite, elements), span: span, id: node}
+        .MemberSpread(base, members, span, node) -> return Expr.MemberSpread{base: sema_inline_rewrite_expr(^rewrite, base), members: members, span: span, id: node}
+        .Spread(value, span, node) -> return Expr.Spread{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
+        .MapLit(entries, span, node) -> return Expr.MapLit{entries: sema_inline_rewrite_pairs(^rewrite, entries), span: span, id: node}
         // copy: `kind` is a payload of read parameter `expression`, which keeps the original; field `kind` of the new Expr.Index owns this one
-        .Index(base, index, span, kind, node) -> return Expr.Index{base: sema_inline_rewrite_expr(rewrite, base), index: sema_inline_rewrite_expr(rewrite, index), span: span, kind: kind, id: node}
-        .Slice(base, start, end, range, span, node) -> return Expr.Slice{base: sema_inline_rewrite_expr(rewrite, base), start: sema_inline_rewrite_expr(rewrite, start), end: sema_inline_rewrite_expr(rewrite, end), range: sema_inline_rewrite_optional_expr(rewrite, range), span: span, id: node}
-        .Range(start, end, exclusive, span, node) -> return Expr.Range{start: sema_inline_rewrite_expr(rewrite, start), end: sema_inline_rewrite_expr(rewrite, end), exclusive: exclusive, span: span, id: node}
+        .Index(base, index, span, kind, node) -> return Expr.Index{base: sema_inline_rewrite_expr(^rewrite, base), index: sema_inline_rewrite_expr(^rewrite, index), span: span, kind: kind, id: node}
+        .Slice(base, start, end, range, span, node) -> return Expr.Slice{base: sema_inline_rewrite_expr(^rewrite, base), start: sema_inline_rewrite_expr(^rewrite, start), end: sema_inline_rewrite_expr(^rewrite, end), range: sema_inline_rewrite_optional_expr(^rewrite, range), span: span, id: node}
+        .Range(start, end, exclusive, span, node) -> return Expr.Range{start: sema_inline_rewrite_expr(^rewrite, start), end: sema_inline_rewrite_expr(^rewrite, end), exclusive: exclusive, span: span, id: node}
         .Ident(name, span, node) -> {
             if !sema_inline_is_local(rewrite, name) && sema_inline_value_of(rewrite.values, name) == .Val(value) {
                 return sema_inline_value_at(value, span)
@@ -1171,7 +1171,7 @@ sema_inline_rewrite_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr) -> E
         .Call(call, node) -> {
             if !sema_inline_is_local(rewrite, call.name) && name_find(rewrite.siblings, call.name) == None {
                 if sema_inline_target_of(rewrite.qualified, call.name) == .Val(target) {
-                    return sema_inline_qualified_call(rewrite, target, call.name_span, call.type_args, call.args)
+                    return sema_inline_qualified_call(^rewrite, target, call.name_span, call.type_args, call.args)
                 }
             }
             ^updated: call
@@ -1187,37 +1187,37 @@ sema_inline_rewrite_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr) -> E
             if !sema_inline_is_local(rewrite, call.name) {
                 if name_column_get(rewrite.variadic_keys, rewrite.variadic, call.name) == .Val(fixed) {
                     if call.args.len() >= fixed {
-                        updated.name = sema_inline_note_variadic_arity(rewrite, call.name, call.args.len() - fixed)
+                        updated.name = sema_inline_note_variadic_arity(^rewrite, call.name, call.args.len() - fixed)
                     }
                 }
             }
             updated.type_args = sema_inline_rewrite_types(rewrite, call.type_args)
-            updated.args = sema_inline_rewrite_call_args(rewrite, call.args)
+            updated.args = sema_inline_rewrite_call_args(^rewrite, call.args)
             return Expr.Call{call: updated, id: node}
         }
-        .Unary(op, operand, span, node) -> return Expr.Unary{op: op, operand: sema_inline_rewrite_expr(rewrite, operand), span: span, id: node}
-        .Binary(op, left, right, span, node) -> return Expr.Binary{op: op, left: sema_inline_rewrite_expr(rewrite, left), right: sema_inline_rewrite_expr(rewrite, right), span: span, id: node}
-        .CompareChain(operands, ops, hooks, span, node) -> return Expr.CompareChain{operands: sema_inline_rewrite_exprs(rewrite, operands), ops: ops, hooks: hooks, span: span, id: node}
-        .Deref(value, span, node) -> return Expr.Deref{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
-        .RawOf(value, span, node) -> return Expr.RawOf{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
-        .Copy(value, span, node) -> return Expr.Copy{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
-        .Place(value, access, span, node) -> return Expr.Place{value: sema_inline_rewrite_expr(rewrite, value), access: access, span: span, id: node}
+        .Unary(op, operand, span, node) -> return Expr.Unary{op: op, operand: sema_inline_rewrite_expr(^rewrite, operand), span: span, id: node}
+        .Binary(op, left, right, span, node) -> return Expr.Binary{op: op, left: sema_inline_rewrite_expr(^rewrite, left), right: sema_inline_rewrite_expr(^rewrite, right), span: span, id: node}
+        .CompareChain(operands, ops, hooks, span, node) -> return Expr.CompareChain{operands: sema_inline_rewrite_exprs(^rewrite, operands), ops: ops, hooks: hooks, span: span, id: node}
+        .Deref(value, span, node) -> return Expr.Deref{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
+        .RawOf(value, span, node) -> return Expr.RawOf{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
+        .Copy(value, span, node) -> return Expr.Copy{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
+        .Place(value, access, span, node) -> return Expr.Place{value: sema_inline_rewrite_expr(^rewrite, value), access: access, span: span, id: node}
         .Field(base, member, span, node) -> {
-            if sema_inline_type_path(rewrite, base) == .Val(type_name) {
+            if sema_inline_type_path(^rewrite, base) == .Val(type_name) {
                 return Expr.Field{base: type_name, member: member, span: span, id: node}
             }
-            if sema_inline_rewrite_member_value(rewrite, base, member, span, node) == .Val(value) {
+            if sema_inline_rewrite_member_value(^rewrite, base, member, span, node) == .Val(value) {
                 return value
             }
-            return Expr.Field{base: sema_inline_rewrite_expr(rewrite, base), member: member, span: span, id: node}
+            return Expr.Field{base: sema_inline_rewrite_expr(^rewrite, base), member: member, span: span, id: node}
         }
-        .OptField(base, member, member_span, flatten, span, node) -> return Expr.OptField{base: sema_inline_rewrite_expr(rewrite, base), member: member, member_span: member_span, flatten: flatten, span: span, id: node}
+        .OptField(base, member, member_span, flatten, span, node) -> return Expr.OptField{base: sema_inline_rewrite_expr(^rewrite, base), member: member, member_span: member_span, flatten: flatten, span: span, id: node}
         .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, node) -> {
             if receiver == .Ident(alias, alias_span, _) {
                 if sema_inline_surface(rewrite, alias) == .Val(surface) {
-                    rewritten: sema_inline_rewrite_module_call(rewrite, surface, alias_span, method, method_span, type_args, args)
+                    rewritten: sema_inline_rewrite_module_call(^rewrite, surface, alias_span, method, method_span, type_args, args)
                     if rewritten == .Val(value) -> return value
-                    return Expr.MethodCall{receiver: receiver, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: sema_inline_rewrite_call_args(rewrite, args), id: node}
+                    return Expr.MethodCall{receiver: receiver, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: sema_inline_rewrite_call_args(^rewrite, args), id: node}
                 }
             }
             // `math.inner.f(...)`: a member of a nested inline module. A
@@ -1225,15 +1225,15 @@ sema_inline_rewrite_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr) -> E
             // the file pass that rewrites the lifted body again stays quiet.
             if receiver == .Field(_, _, _, _) {
                 ^segments: [NamedSpan]{}
-                if sema_inline_receiver_path(receiver, segments) && !sema_inline_is_local(rewrite, segments[0].name) {
+                if sema_inline_receiver_path(receiver, ^segments) && !sema_inline_is_local(rewrite, segments[0].name) {
                     path: (loop segment in segments -> segment.name).join(".")
                     if sema_inline_surface(rewrite, path) == .Val(surface) {
                         if sema_inline_private_step(rewrite, segments) == .Val(diagnostic) {
                             rewrite.diagnostics.push(diagnostic)
                         }
-                        rewritten: sema_inline_rewrite_module_call(rewrite, surface, segments[segments.len() - 1].span, method, method_span, type_args, args)
+                        rewritten: sema_inline_rewrite_module_call(^rewrite, surface, segments[segments.len() - 1].span, method, method_span, type_args, args)
                         if rewritten == .Val(value) -> return value
-                        return Expr.MethodCall{receiver: receiver, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: sema_inline_rewrite_call_args(rewrite, args), id: node}
+                        return Expr.MethodCall{receiver: receiver, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: sema_inline_rewrite_call_args(^rewrite, args), id: node}
                     }
                 }
             }
@@ -1255,16 +1255,16 @@ sema_inline_rewrite_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr) -> E
                 .Field(base, member, span, _) -> {
                     if base == .Ident(alias, _, _) {
                         if !sema_inline_is_local(rewrite, alias) && sema_inline_type_of(rewrite.types, "{alias}.{member}") == .Val(.Named(resolved)) {
-                            sema_inline_private_type(rewrite, "{alias}.{member}", span)
+                            sema_inline_private_type(^rewrite, "{alias}.{member}", span)
                             mapped_receiver = Expr.Ident{name: resolved, span: span, id: AST_NODE_GENERATED}
                         }
                     }
                 }
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
             }
-            return Expr.MethodCall{receiver: sema_inline_rewrite_expr(rewrite, mapped_receiver), method: method, method_span: method_span, owner_type_args: sema_inline_rewrite_types(rewrite, owner_type_args), type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(rewrite, args), id: node}
+            return Expr.MethodCall{receiver: sema_inline_rewrite_expr(^rewrite, mapped_receiver), method: method, method_span: method_span, owner_type_args: sema_inline_rewrite_types(rewrite, owner_type_args), type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(^rewrite, args), id: node}
         }
-        .OptMethodCall(receiver, method, method_span, type_args, args, span, node) -> return Expr.OptMethodCall{receiver: sema_inline_rewrite_expr(rewrite, receiver), method: method, method_span: method_span, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(rewrite, args), span: span, id: node}
+        .OptMethodCall(receiver, method, method_span, type_args, args, span, node) -> return Expr.OptMethodCall{receiver: sema_inline_rewrite_expr(^rewrite, receiver), method: method, method_span: method_span, type_args: sema_inline_rewrite_types(rewrite, type_args), args: sema_inline_rewrite_call_args(^rewrite, args), span: span, id: node}
         .StructLit(type_name, type_args, import_ns, as_trait, fields, inferred, span, node) -> {
             ^mapped_name: type_name
             ^mapped_ns: import_ns
@@ -1275,8 +1275,8 @@ sema_inline_rewrite_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr) -> E
             if resolved == None -> resolved = sema_inline_type_of(rewrite.types, type_name)
             if resolved == .Val(.Named(name)) {
                 if import_ns == .Val(namespace) {
-                    sema_inline_private_type(rewrite, "{namespace}.{type_name}", span)
-                } else { sema_inline_private_type(rewrite, type_name, span) }
+                    sema_inline_private_type(^rewrite, "{namespace}.{type_name}", span)
+                } else { sema_inline_private_type(^rewrite, type_name, span) }
                 mapped_name = name
                 mapped_ns = String?{None}
             } else if import_ns == .Val(namespace) {
@@ -1289,49 +1289,49 @@ sema_inline_rewrite_expr: fn(rewrite: ^SemaInlineRewrite, expression: Expr) -> E
                     mapped_ns = Val(target.module_alias)
                 }
             }
-            return Expr.StructLit{type_name: mapped_name, type_args: sema_inline_rewrite_types(rewrite, type_args), import_ns: mapped_ns, as_trait: as_trait, fields: sema_inline_rewrite_fields(rewrite, fields), inferred: inferred, span: span, id: node}
+            return Expr.StructLit{type_name: mapped_name, type_args: sema_inline_rewrite_types(rewrite, type_args), import_ns: mapped_ns, as_trait: as_trait, fields: sema_inline_rewrite_fields(^rewrite, fields), inferred: inferred, span: span, id: node}
         }
         .TypedLit(head, body, span, node) -> {
-            if head == .Val(ty) -> sema_inline_private_types(rewrite, ty, span)
-            return Expr.TypedLit{head: sema_inline_rewrite_optional_type(rewrite, head), body: sema_inline_rewrite_typed_body(rewrite, body), span: span, id: node}
+            if head == .Val(ty) -> sema_inline_private_types(^rewrite, ty, span)
+            return Expr.TypedLit{head: sema_inline_rewrite_optional_type(rewrite, head), body: sema_inline_rewrite_typed_body(^rewrite, body), span: span, id: node}
         }
         // copy: `variant_span` is a payload of read parameter `expression`, which keeps the original; field `variant_span` of the new Expr.EnumLit owns this one
         .EnumLit(type_name, variant, variant_span, args, leading_dot, span, node) -> {
-            sema_inline_private_type(rewrite, type_name, span)
-            return Expr.EnumLit{type_name: sema_inline_mapped_name(rewrite, type_name), variant: variant, variant_span: variant_span.copy(), args: sema_inline_rewrite_enum_args(rewrite, args), leading_dot: leading_dot, span: span, id: node}
+            sema_inline_private_type(^rewrite, type_name, span)
+            return Expr.EnumLit{type_name: sema_inline_mapped_name(rewrite, type_name), variant: variant, variant_span: variant_span.copy(), args: sema_inline_rewrite_enum_args(^rewrite, args), leading_dot: leading_dot, span: span, id: node}
         }
         // copy: `tainted_tag` is a payload of read parameter `expression`, which keeps the original; field `tag` of the new Expr.Tainted owns this one
-        .Tainted(value, tainted_tag, span, node) -> return Expr.Tainted{value: sema_inline_rewrite_expr(rewrite, value), tag: tainted_tag.copy(), span: span, id: node}
-        .Present(value, span, node) -> return Expr.Present{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
+        .Tainted(value, tainted_tag, span, node) -> return Expr.Tainted{value: sema_inline_rewrite_expr(^rewrite, value), tag: tainted_tag.copy(), span: span, id: node}
+        .Present(value, span, node) -> return Expr.Present{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
         // The arm's type names are renamed as type position renames them.
-        .PatternTest(subject, pattern, span, node) -> return Expr.PatternTest{subject: sema_inline_rewrite_expr(rewrite, subject), pattern: sema_inline_rewrite_pattern(rewrite, pattern), span: span, id: node}
-        .Ok(value, span, node) -> return Expr.Ok{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
-        .Err(value, span, node) -> return Expr.Err{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
+        .PatternTest(subject, pattern, span, node) -> return Expr.PatternTest{subject: sema_inline_rewrite_expr(^rewrite, subject), pattern: sema_inline_rewrite_pattern(rewrite, pattern), span: span, id: node}
+        .Ok(value, span, node) -> return Expr.Ok{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
+        .Err(value, span, node) -> return Expr.Err{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
         // copy: `conversion` is a payload of read parameter `expression`, which keeps the original; field `conversion` of the new Expr.Try owns this one
-        .Try(value, span, conversion, context, node) -> return Expr.Try{value: sema_inline_rewrite_expr(rewrite, value), span: span, conversion: conversion.copy(), context: sema_inline_rewrite_optional_expr(rewrite, context), id: node}
-        .OrFallback(value, fallback, is_option, span, node) -> return Expr.OrFallback{value: sema_inline_rewrite_expr(rewrite, value), fallback: sema_inline_rewrite_or_fallback(rewrite, fallback), is_option: is_option, span: span, id: node}
+        .Try(value, span, conversion, context, node) -> return Expr.Try{value: sema_inline_rewrite_expr(^rewrite, value), span: span, conversion: conversion.copy(), context: sema_inline_rewrite_optional_expr(^rewrite, context), id: node}
+        .OrFallback(value, fallback, is_option, span, node) -> return Expr.OrFallback{value: sema_inline_rewrite_expr(^rewrite, value), fallback: sema_inline_rewrite_or_fallback(^rewrite, fallback), is_option: is_option, span: span, id: node}
         .If(cond, then_body, then_value, else_body, else_value, span, node) -> {
-            mapped_cond: sema_inline_rewrite_expr(rewrite, cond)
+            mapped_cond: sema_inline_rewrite_expr(^rewrite, cond)
             saved: rewrite.locals.len()
-            mapped_then_body: sema_inline_rewrite_stmts(rewrite, then_body)
-            mapped_then_value: sema_inline_rewrite_expr(rewrite, then_value)
-            sema_inline_restore_locals(rewrite, saved)
-            mapped_else_body: sema_inline_rewrite_stmts(rewrite, else_body)
-            mapped_else_value: sema_inline_rewrite_expr(rewrite, else_value)
-            sema_inline_restore_locals(rewrite, saved)
+            mapped_then_body: sema_inline_rewrite_stmts(^rewrite, then_body)
+            mapped_then_value: sema_inline_rewrite_expr(^rewrite, then_value)
+            sema_inline_restore_locals(^rewrite, saved)
+            mapped_else_body: sema_inline_rewrite_stmts(^rewrite, else_body)
+            mapped_else_value: sema_inline_rewrite_expr(^rewrite, else_value)
+            sema_inline_restore_locals(^rewrite, saved)
             return Expr.If{cond: mapped_cond, then_body: mapped_then_body, then_value: mapped_then_value, else_body: mapped_else_body, else_value: mapped_else_value, span: span, id: node}
         }
         .TupleLit(fields, span, ty, node) -> {
-            mapped: loop field in fields -> TupleField{name: field.name, value: sema_inline_rewrite_expr(rewrite, field.value)}
+            mapped: loop field in fields -> TupleField{name: field.name, value: sema_inline_rewrite_expr(^rewrite, field.value)}
             return Expr.TupleLit{fields: mapped, span: span, ty: sema_inline_rewrite_optional_type(rewrite, ty), id: node}
         }
-        .Lambda(lambda, node) -> return Expr.Lambda{lambda: sema_inline_rewrite_lambda(rewrite, lambda), id: node}
-        .CallValue(callee, args, span, node) -> return Expr.CallValue{callee: sema_inline_rewrite_expr(rewrite, callee), args: sema_inline_rewrite_call_args(rewrite, args), span: span, id: node}
-        .PtrFromAddr(alias, alias_span, elem, addr, span, node) -> return Expr.PtrFromAddr{alias: alias, alias_span: alias_span, elem: sema_inline_rewrite_type(rewrite, elem), addr: sema_inline_rewrite_expr(rewrite, addr), span: span, id: node}
-        .Paren(value, span, node) -> return Expr.Paren{value: sema_inline_rewrite_expr(rewrite, value), span: span, id: node}
+        .Lambda(lambda, node) -> return Expr.Lambda{lambda: sema_inline_rewrite_lambda(^rewrite, lambda), id: node}
+        .CallValue(callee, args, span, node) -> return Expr.CallValue{callee: sema_inline_rewrite_expr(^rewrite, callee), args: sema_inline_rewrite_call_args(^rewrite, args), span: span, id: node}
+        .PtrFromAddr(alias, alias_span, elem, addr, span, node) -> return Expr.PtrFromAddr{alias: alias, alias_span: alias_span, elem: sema_inline_rewrite_type(rewrite, elem), addr: sema_inline_rewrite_expr(^rewrite, addr), span: span, id: node}
+        .Paren(value, span, node) -> return Expr.Paren{value: sema_inline_rewrite_expr(^rewrite, value), span: span, id: node}
         .Pipe(head, steps, span, node) -> {
-            mapped_head: sema_inline_rewrite_expr(rewrite, head)
-            mapped: loop step in steps -> PipeStep{name: step.name, value: sema_inline_rewrite_expr(rewrite, step.value), reads: step.reads, span: step.span}
+            mapped_head: sema_inline_rewrite_expr(^rewrite, head)
+            mapped: loop step in steps -> PipeStep{name: step.name, value: sema_inline_rewrite_expr(^rewrite, step.value), reads: step.reads, span: step.span}
             return Expr.Pipe{head: mapped_head, steps: mapped, span: span, id: node}
         }
         .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .TypeValue(_, _, _) -> {}
@@ -1363,18 +1363,18 @@ sema_inline_declare_binding: fn(rewrite: ^SemaInlineRewrite, binding: Binding) N
 sema_inline_rewrite_binding: fn(rewrite: ^SemaInlineRewrite, binding: Binding) -> Binding Never! {
     ^updated: binding
     if binding.ty == .Val(ty) {
-        if binding.ty_span == .Val(span) -> sema_inline_private_types(rewrite, ty, span) else {
-            sema_inline_private_types(rewrite, ty, binding.name_span)
+        if binding.ty_span == .Val(span) -> sema_inline_private_types(^rewrite, ty, span) else {
+            sema_inline_private_types(^rewrite, ty, binding.name_span)
         }
     }
     updated.ty = sema_inline_rewrite_optional_type(rewrite, binding.ty)
-    updated.init = sema_inline_rewrite_expr(rewrite, binding.init)
-    sema_inline_rewrite_markers(rewrite, updated.markers)
-    updated.meta = sema_inline_rewrite_meta(rewrite, binding.meta)
+    updated.init = sema_inline_rewrite_expr(^rewrite, binding.init)
+    sema_inline_rewrite_markers(^rewrite, ^updated.markers)
+    updated.meta = sema_inline_rewrite_meta(^rewrite, binding.meta)
     if binding.pattern == .Val(pattern) {
         updated.pattern = Val(if pattern == {
             .Struct(type_name, type_span, fields, rest, span) -> BindPattern.Struct{type_name: sema_inline_mapped_name(rewrite, type_name), type_span: type_span, fields: fields, rest: rest, span: span}
-            .Refutable(inner, fallback, names, span) -> BindPattern.Refutable{pattern: sema_inline_rewrite_pattern(rewrite, inner), fallback: sema_inline_rewrite_or_fallback(rewrite, fallback), names: names, span: span}
+            .Refutable(inner, fallback, names, span) -> BindPattern.Refutable{pattern: sema_inline_rewrite_pattern(rewrite, inner), fallback: sema_inline_rewrite_or_fallback(^rewrite, fallback), names: names, span: span}
             // copy: the binding pattern is a payload view of the borrowed binding (Jet has no
             // consuming match), so it is copied into the rebuilt program, while the caller's
             // program keeps the original.
@@ -1446,9 +1446,9 @@ sema_inline_rewrite_struct_pattern_field: fn(rewrite: SemaInlineRewrite, field: 
 sema_inline_rewrite_arms: fn(rewrite: ^SemaInlineRewrite, arms: [SwitchArm]) -> [SwitchArm] Never! {
     mapped: loop arm in arms -> {
         saved: rewrite.locals.len()
-        cond: sema_inline_rewrite_expr(rewrite, arm.cond)
-        body: sema_inline_rewrite_stmts(rewrite, arm.body)
-        sema_inline_restore_locals(rewrite, saved)
+        cond: sema_inline_rewrite_expr(^rewrite, arm.cond)
+        body: sema_inline_rewrite_stmts(^rewrite, arm.body)
+        sema_inline_restore_locals(^rewrite, saved)
         SwitchArm{cond: cond, body: body, span: arm.span, through: arm.through}
     }
     mapped
@@ -1456,15 +1456,15 @@ sema_inline_rewrite_arms: fn(rewrite: ^SemaInlineRewrite, arms: [SwitchArm]) -> 
 
 sema_inline_rewrite_optional_body: fn(rewrite: ^SemaInlineRewrite, body: [Stmt]?) -> [Stmt]? Never! {
     if body == {
-        .Val(value) -> Val(sema_inline_rewrite_stmts(rewrite, value))
+        .Val(value) -> Val(sema_inline_rewrite_stmts(^rewrite, value))
         .None -> None
     }
 }
 
 sema_inline_rewrite_lvalue: fn(rewrite: ^SemaInlineRewrite, target: LValue) -> LValue Never! {
     if target == {
-        .Index(base, index, span, kind) -> LValue.Index{base: sema_inline_rewrite_expr(rewrite, base), index: sema_inline_rewrite_expr(rewrite, index), span: span, kind: kind}
-        .Field(base, field, span) -> LValue.Field{base: sema_inline_rewrite_expr(rewrite, base), field: field, span: span}
+        .Index(base, index, span, kind) -> LValue.Index{base: sema_inline_rewrite_expr(^rewrite, base), index: sema_inline_rewrite_expr(^rewrite, index), span: span, kind: kind}
+        .Field(base, field, span) -> LValue.Field{base: sema_inline_rewrite_expr(^rewrite, base), field: field, span: span}
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so an unchanged assignment target is copied into the rebuilt program,
         // while the caller's program keeps the original.
@@ -1475,81 +1475,81 @@ sema_inline_rewrite_lvalue: fn(rewrite: ^SemaInlineRewrite, target: LValue) -> L
 // A block's bindings shadow module names for the rest of that block only.
 sema_inline_rewrite_stmts: fn(rewrite: ^SemaInlineRewrite, stmts: [Stmt]) -> [Stmt] Never! {
     saved: rewrite.locals.len()
-    mapped: loop stmt in stmts -> sema_inline_rewrite_stmt(rewrite, stmt)
-    sema_inline_restore_locals(rewrite, saved)
+    mapped: loop stmt in stmts -> sema_inline_rewrite_stmt(^rewrite, stmt)
+    sema_inline_restore_locals(^rewrite, saved)
     mapped
 }
 
 sema_inline_rewrite_stmt: fn(rewrite: ^SemaInlineRewrite, stmt: Stmt) -> Stmt Never! {
     if stmt == {
-        .Expr(value) -> Stmt.Expr{expr: sema_inline_rewrite_expr(rewrite, value)}
+        .Expr(value) -> Stmt.Expr{expr: sema_inline_rewrite_expr(^rewrite, value)}
         .Val(binding) -> {
-            mapped: sema_inline_rewrite_binding(rewrite, binding)
-            sema_inline_declare_binding(rewrite, binding)
+            mapped: sema_inline_rewrite_binding(^rewrite, binding)
+            sema_inline_declare_binding(^rewrite, binding)
             Stmt.Val{binding: mapped}
         }
-        .Assign(target, op, op_span, value) -> Stmt.Assign{target: sema_inline_rewrite_lvalue(rewrite, target), op: op, op_span: op_span, value: sema_inline_rewrite_expr(rewrite, value)}
-        .Return(value, span) -> Stmt.Return{value: sema_inline_rewrite_optional_expr(rewrite, value), span: span}
+        .Assign(target, op, op_span, value) -> Stmt.Assign{target: sema_inline_rewrite_lvalue(^rewrite, target), op: op, op_span: op_span, value: sema_inline_rewrite_expr(^rewrite, value)}
+        .Return(value, span) -> Stmt.Return{value: sema_inline_rewrite_optional_expr(^rewrite, value), span: span}
         // copy: `label` is a payload of read parameter `stmt`, which keeps the original; field `label` of the new Stmt.While owns this one
-        .While(cond, body, span, arrow_body, label) -> Stmt.While{cond: sema_inline_rewrite_expr(rewrite, cond), body: sema_inline_rewrite_stmts(rewrite, body), span: span, arrow_body: arrow_body, label: label.copy()}
+        .While(cond, body, span, arrow_body, label) -> Stmt.While{cond: sema_inline_rewrite_expr(^rewrite, cond), body: sema_inline_rewrite_stmts(^rewrite, body), span: span, arrow_body: arrow_body, label: label.copy()}
         .For(var, var_span, var2, kind, body, span, arrow_body, label, auto_vectorization) -> {
             mapped_kind: if kind == {
-                .Range(start, end, step, exclusive) -> ForKind.Range{start: sema_inline_rewrite_expr(rewrite, start), end: sema_inline_rewrite_expr(rewrite, end), step: sema_inline_rewrite_optional_expr(rewrite, step), exclusive: exclusive}
-                .In(collection, step, failure_mark) -> ForKind.In{collection: sema_inline_rewrite_expr(rewrite, collection), step: sema_inline_rewrite_optional_expr(rewrite, step), failure_mark: failure_mark}
+                .Range(start, end, step, exclusive) -> ForKind.Range{start: sema_inline_rewrite_expr(^rewrite, start), end: sema_inline_rewrite_expr(^rewrite, end), step: sema_inline_rewrite_optional_expr(^rewrite, step), exclusive: exclusive}
+                .In(collection, step, failure_mark) -> ForKind.In{collection: sema_inline_rewrite_expr(^rewrite, collection), step: sema_inline_rewrite_optional_expr(^rewrite, step), failure_mark: failure_mark}
             }
             saved: rewrite.locals.len()
             rewrite.locals.push(var.copy())
             if var2 == .Val(second) -> rewrite.locals.push(second.name)
-            mapped_body: sema_inline_rewrite_stmts(rewrite, body)
-            sema_inline_restore_locals(rewrite, saved)
+            mapped_body: sema_inline_rewrite_stmts(^rewrite, body)
+            sema_inline_restore_locals(^rewrite, saved)
             Stmt.For{var: var, var_span: var_span, var2: var2, kind: mapped_kind, body: mapped_body, span: span, arrow_body: arrow_body, label: label, auto_vectorization: auto_vectorization}
         }
-        .Switch(subject, arms, else_body, span) -> Stmt.Switch{subject: sema_inline_rewrite_expr(rewrite, subject), arms: sema_inline_rewrite_arms(rewrite, arms), else_body: sema_inline_rewrite_optional_body(rewrite, else_body), span: span}
-        .ComptimeSwitch(subject, arms, else_body, span) -> Stmt.ComptimeSwitch{subject: sema_inline_rewrite_expr(rewrite, subject), arms: sema_inline_rewrite_arms(rewrite, arms), else_body: sema_inline_rewrite_optional_body(rewrite, else_body), span: span}
-        .BreakValue(value, span) -> Stmt.BreakValue{value: sema_inline_rewrite_expr(rewrite, value), span: span}
-        .BreakLabelValue(name, name_span, value, span) -> Stmt.BreakLabelValue{name: name, name_span: name_span, value: sema_inline_rewrite_expr(rewrite, value), span: span}
+        .Switch(subject, arms, else_body, span) -> Stmt.Switch{subject: sema_inline_rewrite_expr(^rewrite, subject), arms: sema_inline_rewrite_arms(^rewrite, arms), else_body: sema_inline_rewrite_optional_body(^rewrite, else_body), span: span}
+        .ComptimeSwitch(subject, arms, else_body, span) -> Stmt.ComptimeSwitch{subject: sema_inline_rewrite_expr(^rewrite, subject), arms: sema_inline_rewrite_arms(^rewrite, arms), else_body: sema_inline_rewrite_optional_body(^rewrite, else_body), span: span}
+        .BreakValue(value, span) -> Stmt.BreakValue{value: sema_inline_rewrite_expr(^rewrite, value), span: span}
+        .BreakLabelValue(name, name_span, value, span) -> Stmt.BreakLabelValue{name: name, name_span: name_span, value: sema_inline_rewrite_expr(^rewrite, value), span: span}
         // copy: `label` is a payload of read parameter `stmt`, which keeps the original; field `label` of the new Stmt.Loop owns this one
-        .Loop(body, span, arrow_body, label) -> Stmt.Loop{body: sema_inline_rewrite_stmts(rewrite, body), span: span, arrow_body: arrow_body, label: label.copy()}
+        .Loop(body, span, arrow_body, label) -> Stmt.Loop{body: sema_inline_rewrite_stmts(^rewrite, body), span: span, arrow_body: arrow_body, label: label.copy()}
         .CountedLoop(init, cond, step, body, span, arrow_body, label) -> {
             saved: rewrite.locals.len()
-            mapped_init: sema_inline_rewrite_binding(rewrite, init)
-            sema_inline_declare_binding(rewrite, init)
-            mapped_cond: sema_inline_rewrite_expr(rewrite, cond)
+            mapped_init: sema_inline_rewrite_binding(^rewrite, init)
+            sema_inline_declare_binding(^rewrite, init)
+            mapped_cond: sema_inline_rewrite_expr(^rewrite, cond)
             ^mapped_step: Stmt?{None}
-            if step == .Val(value) -> mapped_step = Val(sema_inline_rewrite_stmt(rewrite, value))
-            mapped_body: sema_inline_rewrite_stmts(rewrite, body)
-            sema_inline_restore_locals(rewrite, saved)
+            if step == .Val(value) -> mapped_step = Val(sema_inline_rewrite_stmt(^rewrite, value))
+            mapped_body: sema_inline_rewrite_stmts(^rewrite, body)
+            sema_inline_restore_locals(^rewrite, saved)
             Stmt.CountedLoop{init: mapped_init, cond: mapped_cond, step: mapped_step, body: mapped_body, span: span, arrow_body: arrow_body, label: label}
         }
         // copy: `audit` is a payload of read parameter `stmt`, which keeps the original; field `audit` of the new Stmt.Unsafe owns this one
-        .Unsafe(audit, audit_expr, body, span) -> Stmt.Unsafe{audit: audit.copy(), audit_expr: sema_inline_rewrite_optional_expr(rewrite, audit_expr), body: sema_inline_rewrite_stmts(rewrite, body), span: span}
+        .Unsafe(audit, audit_expr, body, span) -> Stmt.Unsafe{audit: audit.copy(), audit_expr: sema_inline_rewrite_optional_expr(^rewrite, audit_expr), body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
         // copy: `reason` is a payload of read parameter `stmt`, which keeps the original; field `reason` of the new Stmt.Impure owns this one
-        .Impure(reason, reason_expr, body, span) -> Stmt.Impure{reason: reason.copy(), reason_expr: sema_inline_rewrite_optional_expr(rewrite, reason_expr), body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .Reactive(body, span) -> Stmt.Reactive{body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .Shield(body, span) -> Stmt.Shield{body: sema_inline_rewrite_stmts(rewrite, body), span: span}
+        .Impure(reason, reason_expr, body, span) -> Stmt.Impure{reason: reason.copy(), reason_expr: sema_inline_rewrite_optional_expr(^rewrite, reason_expr), body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .Reactive(body, span) -> Stmt.Reactive{body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .Shield(body, span) -> Stmt.Shield{body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
         // copy: `marker` is a payload of read parameter `stmt`, which keeps the original; field `marker` of the new Stmt.Switched owns this one
-        .Switched(marker, body, span) -> Stmt.Switched{marker: marker.copy(), body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .Region(name, name_span, body, span) -> Stmt.Region{name: name, name_span: name_span, body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .Policy(declarations, body, span) -> Stmt.Policy{declarations: declarations, body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .TaskGroup(name, name_span, args, body, span) -> Stmt.TaskGroup{name: name, name_span: name_span, args: TaskGroupArgs{limit: sema_inline_rewrite_optional_expr(rewrite, args.limit), stack: sema_inline_rewrite_optional_expr(rewrite, args.stack)}, body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .Layout(name, name_span, body, span) -> Stmt.Layout{name: name, name_span: name_span, body: sema_inline_rewrite_stmts(rewrite, body), span: span}
+        .Switched(marker, body, span) -> Stmt.Switched{marker: marker.copy(), body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .Region(name, name_span, body, span) -> Stmt.Region{name: name, name_span: name_span, body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .Policy(declarations, body, span) -> Stmt.Policy{declarations: declarations, body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .TaskGroup(name, name_span, args, body, span) -> Stmt.TaskGroup{name: name, name_span: name_span, args: TaskGroupArgs{limit: sema_inline_rewrite_optional_expr(^rewrite, args.limit), stack: sema_inline_rewrite_optional_expr(^rewrite, args.stack)}, body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .Layout(name, name_span, body, span) -> Stmt.Layout{name: name, name_span: name_span, body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
         // copy: `binding` is a payload of read parameter `stmt`, which keeps the original; field `binding` of the new Stmt.AuthorityScope owns this one
-        .AuthorityScope(caps, caps_span, binding, body, span) -> Stmt.AuthorityScope{caps: caps, caps_span: caps_span, binding: binding.copy(), body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .ComptimeIf(cond, cond_span, then_body, else_body, span, selected_then) -> Stmt.ComptimeIf{cond: sema_inline_rewrite_expr(rewrite, cond), cond_span: cond_span, then_body: sema_inline_rewrite_stmts(rewrite, then_body), else_body: sema_inline_rewrite_optional_body(rewrite, else_body), span: span, selected_then: selected_then}
-        .ComptimeBlock(body, is_template_loop, span) -> Stmt.ComptimeBlock{body: sema_inline_rewrite_stmts(rewrite, body), is_template_loop: is_template_loop, span: span}
+        .AuthorityScope(caps, caps_span, binding, body, span) -> Stmt.AuthorityScope{caps: caps, caps_span: caps_span, binding: binding.copy(), body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .ComptimeIf(cond, cond_span, then_body, else_body, span, selected_then) -> Stmt.ComptimeIf{cond: sema_inline_rewrite_expr(^rewrite, cond), cond_span: cond_span, then_body: sema_inline_rewrite_stmts(^rewrite, then_body), else_body: sema_inline_rewrite_optional_body(^rewrite, else_body), span: span, selected_then: selected_then}
+        .ComptimeBlock(body, is_template_loop, span) -> Stmt.ComptimeBlock{body: sema_inline_rewrite_stmts(^rewrite, body), is_template_loop: is_template_loop, span: span}
         .ContextBlock(fields, body, span) -> {
-            mapped: loop field in fields -> ContextField{name: field.name, value: sema_inline_rewrite_expr(rewrite, field.value), span: field.span}
-            Stmt.ContextBlock{fields: mapped, body: sema_inline_rewrite_stmts(rewrite, body), span: span}
+            mapped: loop field in fields -> ContextField{name: field.name, value: sema_inline_rewrite_expr(^rewrite, field.value), span: field.span}
+            Stmt.ContextBlock{fields: mapped, body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
         }
-        .Live(body, span) -> Stmt.Live{body: sema_inline_rewrite_stmts(rewrite, body), span: span}
-        .AssumeDet(reason, reason_expr, body, span) -> Stmt.AssumeDet{reason: reason, reason_expr: sema_inline_rewrite_expr(rewrite, reason_expr), body: sema_inline_rewrite_stmts(rewrite, body), span: span}
+        .Live(body, span) -> Stmt.Live{body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
+        .AssumeDet(reason, reason_expr, body, span) -> Stmt.AssumeDet{reason: reason, reason_expr: sema_inline_rewrite_expr(^rewrite, reason_expr), body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
         // copy: `name` and `name_span` are payloads of read parameter `stmt`, which keeps the originals; the new Stmt.Transact's fields own `name` and `name_span`
-        .Transact(name, name_span, body, implicit, span) -> Stmt.Transact{name: name.copy(), name_span: name_span.copy(), body: sema_inline_rewrite_stmts(rewrite, body), implicit: implicit, span: span}
-        .Yield(value, span) -> Stmt.Yield{value: sema_inline_rewrite_expr(rewrite, value), span: span}
+        .Transact(name, name_span, body, implicit, span) -> Stmt.Transact{name: name.copy(), name_span: name_span.copy(), body: sema_inline_rewrite_stmts(^rewrite, body), implicit: implicit, span: span}
+        .Yield(value, span) -> Stmt.Yield{value: sema_inline_rewrite_expr(^rewrite, value), span: span}
         // copy: `args_span` is a payload of read parameter `stmt`, which keeps the original; field `args_span` of the new Stmt.ScopeMember owns this one
-        .ScopeMember(name, name_span, args, args_span, body, dsl, dot_span, span) -> Stmt.ScopeMember{name: name, name_span: name_span, args: sema_inline_rewrite_exprs(rewrite, args), args_span: args_span.copy(), body: sema_inline_rewrite_stmts(rewrite, body), dsl: dsl, dot_span: dot_span, span: span}
-        .DeferClose(close, span) -> Stmt.DeferClose{close: sema_inline_rewrite_expr(rewrite, close), span: span}
-        .Defer(body, span) -> Stmt.Defer{body: sema_inline_rewrite_stmts(rewrite, body), span: span}
+        .ScopeMember(name, name_span, args, args_span, body, dsl, dot_span, span) -> Stmt.ScopeMember{name: name, name_span: name_span, args: sema_inline_rewrite_exprs(^rewrite, args), args_span: args_span.copy(), body: sema_inline_rewrite_stmts(^rewrite, body), dsl: dsl, dot_span: dot_span, span: span}
+        .DeferClose(close, span) -> Stmt.DeferClose{close: sema_inline_rewrite_expr(^rewrite, close), span: span}
+        .Defer(body, span) -> Stmt.Defer{body: sema_inline_rewrite_stmts(^rewrite, body), span: span}
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so an unchanged statement kind is copied into the rebuilt program,
         // while the caller's program keeps the original.
@@ -1561,7 +1561,7 @@ sema_inline_rewrite_markers: fn(rewrite: ^SemaInlineRewrite, markers: ^[Marker])
     loop marker_index in 0..<markers.len() {
         loop arg_index in 0..<markers[marker_index].args.len() {
             if markers[marker_index].args[arg_index] == .Expr(value) {
-                markers[marker_index].args[arg_index] = MarkerCallArg.Expr{value: sema_inline_rewrite_expr(rewrite, value)}
+                markers[marker_index].args[arg_index] = MarkerCallArg.Expr{value: sema_inline_rewrite_expr(^rewrite, value)}
             }
         }
     }
@@ -1576,13 +1576,13 @@ sema_inline_rewrite_meta: fn(rewrite: ^SemaInlineRewrite, meta: MetaAttr?) -> Me
     loop field in present.fields {
         if field == {
             .Category(value, span) -> {
-                fields.push(MetaField.Category{value: sema_inline_rewrite_expr(rewrite, value), span: span})
+                fields.push(MetaField.Category{value: sema_inline_rewrite_expr(^rewrite, value), span: span})
             }
             .Maturity(value, span) -> {
-                fields.push(MetaField.Maturity{value: sema_inline_rewrite_expr(rewrite, value), span: span})
+                fields.push(MetaField.Maturity{value: sema_inline_rewrite_expr(^rewrite, value), span: span})
             }
             .Unknown(name, value, span) -> {
-                fields.push(MetaField.Unknown{name: name, value: sema_inline_rewrite_optional_expr(rewrite, value), span: span})
+                fields.push(MetaField.Unknown{name: name, value: sema_inline_rewrite_optional_expr(^rewrite, value), span: span})
             }
             .Tunable(span) -> fields.push(MetaField.Tunable{span: span})
         }
@@ -1593,16 +1593,16 @@ sema_inline_rewrite_meta: fn(rewrite: ^SemaInlineRewrite, meta: MetaAttr?) -> Me
 
 sema_inline_rewrite_clauses: fn(rewrite: ^SemaInlineRewrite, clauses: ^[ContractClause]) Never! {
     loop index in 0..<clauses.len() {
-        clauses[index].cond = sema_inline_rewrite_expr(rewrite, clauses[index].cond)
-        clauses[index].message_expr = sema_inline_rewrite_expr(rewrite, clauses[index].message_expr)
+        clauses[index].cond = sema_inline_rewrite_expr(^rewrite, clauses[index].cond)
+        clauses[index].message_expr = sema_inline_rewrite_expr(^rewrite, clauses[index].message_expr)
     }
 }
 
 sema_inline_rewrite_params: fn(rewrite: ^SemaInlineRewrite, params: ^[Param]) Never! {
     loop index in 0..<params.len() {
-        sema_inline_private_types(rewrite, params[index].ty, params[index].ty_span)
+        sema_inline_private_types(^rewrite, params[index].ty, params[index].ty_span)
         params[index].ty = sema_inline_rewrite_type(rewrite, params[index].ty)
-        params[index].default = sema_inline_rewrite_optional_expr(rewrite, params[index].default)
+        params[index].default = sema_inline_rewrite_optional_expr(^rewrite, params[index].default)
         rewrite.locals.push(params[index].name)
     }
 }
@@ -1619,25 +1619,25 @@ sema_inline_rewrite_type_params: fn(rewrite: SemaInlineRewrite, params: ^[TypePa
 sema_inline_rewrite_func: fn(rewrite: ^SemaInlineRewrite, function: Func) -> Func Never! {
     ^updated: function
     saved: rewrite.locals.len()
-    sema_inline_rewrite_type_params(rewrite, updated.type_params)
-    sema_inline_rewrite_params(rewrite, updated.params)
+    sema_inline_rewrite_type_params(rewrite, ^updated.type_params)
+    sema_inline_rewrite_params(^rewrite, ^updated.params)
     if function.return_type == .Val(return_type) {
         if function.return_type_span == .Val(span) {
-            sema_inline_private_types(rewrite, return_type, span)
-        } else { sema_inline_private_types(rewrite, return_type, function.name_span) }
+            sema_inline_private_types(^rewrite, return_type, span)
+        } else { sema_inline_private_types(^rewrite, return_type, function.name_span) }
     }
     updated.return_type = sema_inline_rewrite_optional_type(rewrite, function.return_type)
-    sema_inline_rewrite_markers(rewrite, updated.markers)
-    updated.meta = sema_inline_rewrite_meta(rewrite, function.meta)
-    sema_inline_rewrite_clauses(rewrite, updated.pre)
-    sema_inline_rewrite_clauses(rewrite, updated.post)
-    updated.body = sema_inline_rewrite_stmts(rewrite, function.body)
-    sema_inline_restore_locals(rewrite, saved)
+    sema_inline_rewrite_markers(^rewrite, ^updated.markers)
+    updated.meta = sema_inline_rewrite_meta(^rewrite, function.meta)
+    sema_inline_rewrite_clauses(^rewrite, ^updated.pre)
+    sema_inline_rewrite_clauses(^rewrite, ^updated.post)
+    updated.body = sema_inline_rewrite_stmts(^rewrite, function.body)
+    sema_inline_restore_locals(^rewrite, saved)
     updated
 }
 
 sema_inline_rewrite_funcs: fn(rewrite: ^SemaInlineRewrite, functions: [Func]) -> [Func] Never! {
-    mapped: loop function in functions -> sema_inline_rewrite_func(rewrite, function)
+    mapped: loop function in functions -> sema_inline_rewrite_func(^rewrite, function)
     mapped
 }
 
@@ -1650,31 +1650,31 @@ sema_inline_rewrite_named_types: fn(rewrite: SemaInlineRewrite, types: ^[NamedTy
 sema_inline_rewrite_trait_blocks: fn(rewrite: ^SemaInlineRewrite, blocks: ^[TraitImplBlock]) Never! {
     loop index in 0..<blocks.len() {
         blocks[index].trait_name = sema_inline_mapped_name(rewrite, blocks[index].trait_name)
-        blocks[index].methods = sema_inline_rewrite_funcs(rewrite, blocks[index].methods)
+        blocks[index].methods = sema_inline_rewrite_funcs(^rewrite, blocks[index].methods)
         blocks[index].operator_rhs = sema_inline_rewrite_optional_type(rewrite, blocks[index].operator_rhs)
-        sema_inline_rewrite_named_types(rewrite, blocks[index].assoc_type_impls)
-        blocks[index].constants = sema_inline_rewrite_impl_constants(rewrite, blocks[index].constants)
+        sema_inline_rewrite_named_types(rewrite, ^blocks[index].assoc_type_impls)
+        blocks[index].constants = sema_inline_rewrite_impl_constants(^rewrite, blocks[index].constants)
     }
 }
 
 sema_inline_rewrite_impl_constants: fn(rewrite: ^SemaInlineRewrite, constants: [ImplConstValue]) -> [ImplConstValue] Never! {
-    loop constant in constants -> ImplConstValue{name: constant.name, name_span: constant.name_span, value: sema_inline_rewrite_expr(rewrite, constant.value), span: constant.span}
+    loop constant in constants -> ImplConstValue{name: constant.name, name_span: constant.name_span, value: sema_inline_rewrite_expr(^rewrite, constant.value), span: constant.span}
 }
 
 // Struct specialization with the module alias.
 sema_inline_rewrite_struct: fn(rewrite: ^SemaInlineRewrite, definition: StructDef, alias: String) -> StructDef Never! {
     ^updated: definition
     if alias != "" -> updated.name = sema_inline_type_name(alias, definition.name)
-    sema_inline_rewrite_type_params(rewrite, updated.type_params)
+    sema_inline_rewrite_type_params(rewrite, ^updated.type_params)
     loop field_index in 0..<updated.fields.len() {
         updated.fields[field_index].ty = sema_inline_rewrite_type(rewrite, updated.fields[field_index].ty)
-        updated.fields[field_index].computed = sema_inline_rewrite_optional_expr(rewrite, updated.fields[field_index].computed)
-        sema_inline_rewrite_markers(rewrite, updated.fields[field_index].serde_markers)
+        updated.fields[field_index].computed = sema_inline_rewrite_optional_expr(^rewrite, updated.fields[field_index].computed)
+        sema_inline_rewrite_markers(^rewrite, ^updated.fields[field_index].serde_markers)
     }
-    updated.methods = sema_inline_rewrite_funcs(rewrite, definition.methods)
-    sema_inline_rewrite_trait_blocks(rewrite, updated.trait_impls)
-    sema_inline_rewrite_markers(rewrite, updated.serde_markers)
-    sema_inline_rewrite_markers(rewrite, updated.type_markers)
+    updated.methods = sema_inline_rewrite_funcs(^rewrite, definition.methods)
+    sema_inline_rewrite_trait_blocks(^rewrite, ^updated.trait_impls)
+    sema_inline_rewrite_markers(^rewrite, ^updated.serde_markers)
+    sema_inline_rewrite_markers(^rewrite, ^updated.type_markers)
     updated.derives = sema_inline_mapped_names(rewrite, definition.derives)
     updated
 }
@@ -1683,7 +1683,7 @@ sema_inline_rewrite_struct: fn(rewrite: ^SemaInlineRewrite, definition: StructDe
 sema_inline_rewrite_enum: fn(rewrite: ^SemaInlineRewrite, definition: EnumDef, alias: String) -> EnumDef Never! {
     ^updated: definition
     if alias != "" -> updated.name = sema_inline_type_name(alias, definition.name)
-    sema_inline_rewrite_type_params(rewrite, updated.type_params)
+    sema_inline_rewrite_type_params(rewrite, ^updated.type_params)
     loop variant_index in 0..<updated.variants.len() {
         updated.variants[variant_index].payload = if updated.variants[variant_index].payload == {
             .Unit -> VariantPayload.Unit
@@ -1693,13 +1693,13 @@ sema_inline_rewrite_enum: fn(rewrite: ^SemaInlineRewrite, definition: EnumDef, a
                 VariantPayload.Named{fields: mapped_fields}
             }
         }
-        updated.variants[variant_index].discriminant_expr = sema_inline_rewrite_optional_expr(rewrite, updated.variants[variant_index].discriminant_expr)
-        sema_inline_rewrite_markers(rewrite, updated.variants[variant_index].serde_markers)
+        updated.variants[variant_index].discriminant_expr = sema_inline_rewrite_optional_expr(^rewrite, updated.variants[variant_index].discriminant_expr)
+        sema_inline_rewrite_markers(^rewrite, ^updated.variants[variant_index].serde_markers)
     }
-    updated.methods = sema_inline_rewrite_funcs(rewrite, definition.methods)
-    sema_inline_rewrite_trait_blocks(rewrite, updated.trait_impls)
-    sema_inline_rewrite_markers(rewrite, updated.serde_markers)
-    sema_inline_rewrite_markers(rewrite, updated.type_markers)
+    updated.methods = sema_inline_rewrite_funcs(^rewrite, definition.methods)
+    sema_inline_rewrite_trait_blocks(^rewrite, ^updated.trait_impls)
+    sema_inline_rewrite_markers(^rewrite, ^updated.serde_markers)
+    sema_inline_rewrite_markers(^rewrite, ^updated.type_markers)
     updated.derives = sema_inline_mapped_names(rewrite, definition.derives)
     updated
 }
@@ -1709,13 +1709,13 @@ sema_inline_rewrite_trait: fn(rewrite: ^SemaInlineRewrite, definition: TraitDef)
     updated.name = sema_inline_mapped_name(rewrite, definition.name)
     loop method_index in 0..<updated.methods.len() {
         saved: rewrite.locals.len()
-        sema_inline_rewrite_params(rewrite, updated.methods[method_index].params)
+        sema_inline_rewrite_params(^rewrite, ^updated.methods[method_index].params)
         updated.methods[method_index].return_type = sema_inline_rewrite_optional_type(rewrite, updated.methods[method_index].return_type)
-        updated.methods[method_index].default_body = sema_inline_rewrite_optional_body(rewrite, updated.methods[method_index].default_body)
-        sema_inline_rewrite_markers(rewrite, updated.methods[method_index].markers)
-        sema_inline_restore_locals(rewrite, saved)
+        updated.methods[method_index].default_body = sema_inline_rewrite_optional_body(^rewrite, updated.methods[method_index].default_body)
+        sema_inline_rewrite_markers(^rewrite, ^updated.methods[method_index].markers)
+        sema_inline_restore_locals(^rewrite, saved)
     }
-    updated.constants = loop constant in definition.constants -> TraitConstDecl{name: constant.name, name_span: constant.name_span, ty: sema_inline_rewrite_type(rewrite, constant.ty), ty_span: constant.ty_span, default: sema_inline_rewrite_optional_expr(rewrite, constant.default), span: constant.span}
+    updated.constants = loop constant in definition.constants -> TraitConstDecl{name: constant.name, name_span: constant.name_span, ty: sema_inline_rewrite_type(rewrite, constant.ty), ty_span: constant.ty_span, default: sema_inline_rewrite_optional_expr(^rewrite, constant.default), span: constant.span}
     updated
 }
 
@@ -1723,7 +1723,7 @@ sema_inline_rewrite_error_conv: fn(rewrite: ^SemaInlineRewrite, definition: Erro
     ^updated: definition
     updated.from_ty = sema_inline_mapped_name(rewrite, definition.from_ty)
     updated.to_ty = sema_inline_mapped_name(rewrite, definition.to_ty)
-    updated.body = sema_inline_rewrite_stmts(rewrite, definition.body)
+    updated.body = sema_inline_rewrite_stmts(^rewrite, definition.body)
     updated
 }
 
@@ -1737,9 +1737,9 @@ sema_inline_rewrite_impl: fn(rewrite: ^SemaInlineRewrite, definition: ImplDef) -
         updated.trait_name = Val(sema_inline_mapped_name(rewrite, trait_name))
     }
     updated.operator_rhs = sema_inline_rewrite_optional_type(rewrite, definition.operator_rhs)
-    updated.methods = sema_inline_rewrite_funcs(rewrite, definition.methods)
-    sema_inline_rewrite_named_types(rewrite, updated.assoc_type_impls)
-    updated.constants = sema_inline_rewrite_impl_constants(rewrite, definition.constants)
+    updated.methods = sema_inline_rewrite_funcs(^rewrite, definition.methods)
+    sema_inline_rewrite_named_types(rewrite, ^updated.assoc_type_impls)
+    updated.constants = sema_inline_rewrite_impl_constants(^rewrite, definition.constants)
     updated
 }
 
@@ -1774,18 +1774,18 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
             }
         }
         resolved: Type.Named{name: sema_inline_type_name(module_alias, name)}
-        sema_inline_type_put(direct_types, name, resolved.copy())
-        sema_inline_type_put(direct_types, "{module_name}.{name}", resolved.copy())
-        sema_inline_type_put(direct_types, "{source_path}.{name}", resolved.copy())
+        sema_inline_type_put(^direct_types, name, resolved.copy())
+        sema_inline_type_put(^direct_types, "{module_name}.{name}", resolved.copy())
+        sema_inline_type_put(^direct_types, "{source_path}.{name}", resolved.copy())
         // A file imported under an alias can still carry the defining
         // module's compiler-owned spelling; normalize it to this identity.
-        sema_inline_type_put(direct_types, sema_inline_type_name(display_alias, name), resolved.copy())
+        sema_inline_type_put(^direct_types, sema_inline_type_name(display_alias, name), resolved.copy())
         if !hides_members && sema_inline_private_type_span(inner) == .Val(declared) {
-            sema_inline_private_put(hoist.private_types, "{source_path}.{name}", declared)
+            sema_inline_private_put(^hoist.private_types, "{source_path}.{name}", declared)
         }
         // The enclosing file reaches private member types by
         // their full module path too. Do not export a nested relative name.
-        sema_inline_type_put(hoist.exported, "{source_path}.{name}", resolved)
+        sema_inline_type_put(^hoist.exported, "{source_path}.{name}", resolved)
         direct_names.push(name)
         hoist.has_exported = true
     }
@@ -1799,9 +1799,9 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
         if inner == {
             .CodeModule(child) -> {
                 child_path: "{source_path}.{child.name}"
-                hoisted: sema_inline_hoist_module(child, child_path, hoist)
+                hoisted: sema_inline_hoist_module(child, child_path, ^hoist)
                 loop full_path in hoisted.paths {
-                    sema_inline_type_put(descendant_types, full_path, sema_inline_type_of(hoisted.types, full_path) ?? next)
+                    sema_inline_type_put(^descendant_types, full_path, sema_inline_type_of(hoisted.types, full_path) ?? next)
                     descendant_paths.push(full_path)
                 }
                 kept.push(Item.CodeModule{value: hoisted.code_module})
@@ -1819,21 +1819,21 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
     prefix: "{source_path}."
     loop full_path in descendant_paths {
         ty: sema_inline_type_of(descendant_types, full_path) ?? next
-        sema_inline_type_put(visible.types, full_path, ty.copy())
+        sema_inline_type_put(^visible.types, full_path, ty.copy())
         if full_path.starts_with(prefix) {
             relative: String.from_bytes(full_path.bytes()[prefix.bytes().len()..<full_path.bytes().len()]) ?? full_path
-            sema_inline_type_put(visible.types, relative, ty)
+            sema_inline_type_put(^visible.types, relative, ty)
         }
     }
     ^kept_rewritten: [Item]{}
     loop inner in kept {
         if inner == {
             .Func(definition) -> {
-                kept_rewritten.push(Item.Func{value: sema_inline_rewrite_func(visible, definition)})
+                kept_rewritten.push(Item.Func{value: sema_inline_rewrite_func(^visible, definition)})
             }
             .Const(definition) -> {
                 ^mapped: definition.copy()
-                sema_inline_rewrite_const(visible, mapped)
+                sema_inline_rewrite_const(^visible, ^mapped)
                 kept_rewritten.push(Item.Const{value: mapped})
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
@@ -1844,15 +1844,15 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
     loop inner in lifted {
         if inner == {
             .Struct(definition) -> {
-                ^hoisted: sema_inline_rewrite_struct(visible, definition, module_alias)
+                ^hoisted: sema_inline_rewrite_struct(^visible, definition, module_alias)
                 hoisted.inline_module = Val(code_module.span)
                 hoist.declarations.push(Item.Struct{value: hoisted})
             }
             .Enum(definition) -> {
-                hoist.declarations.push(Item.Enum{value: sema_inline_rewrite_enum(visible, definition, module_alias)})
+                hoist.declarations.push(Item.Enum{value: sema_inline_rewrite_enum(^visible, definition, module_alias)})
             }
             .Trait(definition) -> {
-                hoist.declarations.push(Item.Trait{value: sema_inline_rewrite_trait(visible, definition)})
+                hoist.declarations.push(Item.Trait{value: sema_inline_rewrite_trait(^visible, definition)})
             }
             .Tag(definition) -> {
                 ^mapped: definition.copy()
@@ -1860,7 +1860,7 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
                 hoist.declarations.push(Item.Tag{value: mapped})
             }
             .Impl(definition) -> {
-                hoist.declarations.push(Item.Impl{value: sema_inline_rewrite_impl(visible, definition)})
+                hoist.declarations.push(Item.Impl{value: sema_inline_rewrite_impl(^visible, definition)})
             }
             .Distinct(definition) -> {
                 ^mapped: definition.copy()
@@ -1886,13 +1886,13 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
     loop name in direct_names {
         ty: sema_inline_type_of(direct_types, name) ?? next
         all_paths.push("{source_path}.{name}")
-        sema_inline_type_put(all_types, "{source_path}.{name}", ty)
+        sema_inline_type_put(^all_types, "{source_path}.{name}", ty)
     }
     descendant_paths.reverse()
     loop descendant_paths.len() > 0 {
         full_path: descendant_paths.pop() ?? break
         if sema_inline_type_of(descendant_types, full_path) == .Val(ty) {
-            sema_inline_type_put(all_types, full_path, ty)
+            sema_inline_type_put(^all_types, full_path, ty)
             all_paths.push(full_path)
         }
     }
@@ -1929,10 +1929,10 @@ sema_inline_private_type_span: fn(item: Item) -> Span? Never! {
 // Rewrites `constant` with its value, declared type, markers and meta attribute
 // naming the member types and modules `rewrite` maps.
 sema_inline_rewrite_const: fn(rewrite: ^SemaInlineRewrite, constant: ^ConstDef) Never! {
-    constant.value = sema_inline_rewrite_expr(rewrite, constant.value)
+    constant.value = sema_inline_rewrite_expr(^rewrite, constant.value)
     constant.ty = sema_inline_rewrite_optional_type(rewrite, constant.ty)
-    sema_inline_rewrite_markers(rewrite, constant.markers)
-    constant.meta = sema_inline_rewrite_meta(rewrite, constant.meta)
+    sema_inline_rewrite_markers(^rewrite, ^constant.markers)
+    constant.meta = sema_inline_rewrite_meta(^rewrite, constant.meta)
 }
 
 // Member types reach every function of the enclosing file (and its inline
@@ -1945,15 +1945,15 @@ sema_inline_rewrite_exported: fn(items: ^^[Item], rewrite: ^SemaInlineRewrite) -
     loop item in items.move() {
         if item == {
             .Func(function) -> {
-                mapped.push(Item.Func{value: sema_inline_rewrite_func(rewrite, function)})
+                mapped.push(Item.Func{value: sema_inline_rewrite_func(^rewrite, function)})
             }
             .Struct(definition) -> {
-                mapped.push(Item.Struct{value: sema_inline_rewrite_struct(rewrite, definition, "")})
+                mapped.push(Item.Struct{value: sema_inline_rewrite_struct(^rewrite, definition, "")})
             }
             .Enum(definition) -> {
-                mapped.push(Item.Enum{value: sema_inline_rewrite_enum(rewrite, definition, "")})
+                mapped.push(Item.Enum{value: sema_inline_rewrite_enum(^rewrite, definition, "")})
             }
-            .Test(_) -> { mapped.push(sema_inline_rewrite_item(rewrite, item)) }
+            .Test(_) -> { mapped.push(sema_inline_rewrite_item(^rewrite, item)) }
             // An impl head names member types and traits by their
             // module path (`impl inner.Loud.inner.Shout`), so it binds to the
             // hoisted declarations the module's own impls bind to.
@@ -1963,12 +1963,12 @@ sema_inline_rewrite_exported: fn(items: ^^[Item], rewrite: ^SemaInlineRewrite) -
                 if updated.trait_name == .Val(trait_name) {
                     updated.trait_name = Val(sema_inline_mapped_name(rewrite, trait_name))
                 }
-                updated.methods = sema_inline_rewrite_funcs(rewrite, updated.methods)
+                updated.methods = sema_inline_rewrite_funcs(^rewrite, updated.methods)
                 mapped.push(Item.Impl{value: updated})
             }
             .Const(definition) -> {
                 ^updated: definition.move()
-                sema_inline_rewrite_const(rewrite, updated)
+                sema_inline_rewrite_const(^rewrite, ^updated)
                 mapped.push(Item.Const{value: updated})
             }
             // A module's own bodies may name its `priv` member types.
@@ -1980,7 +1980,7 @@ sema_inline_rewrite_exported: fn(items: ^^[Item], rewrite: ^SemaInlineRewrite) -
                     // The body reads as its module's own; after it, the path
                     // drops that module's segment again.
                     rewrite.sibling_module = if rewrite.sibling_module == "" -> "{updated.name}" else -> "{rewrite.sibling_module}.{updated.name}"
-                    updated.body = Val(sema_inline_rewrite_exported(body.move(), rewrite))
+                    updated.body = Val(sema_inline_rewrite_exported(body.move(), ^rewrite))
                     enclosing: rewrite.sibling_module.cut_last(".")
                     rewrite.sibling_module = if enclosing == .Val(parts) -> parts.before else -> ""
                 }
@@ -1991,17 +1991,17 @@ sema_inline_rewrite_exported: fn(items: ^^[Item], rewrite: ^SemaInlineRewrite) -
             // the same privacy as where any other type names it.
             .TypeAlias(definition) -> {
                 ^updated: definition.move()
-                sema_inline_private_types(rewrite, updated.target, updated.target_span)
+                sema_inline_private_types(^rewrite, updated.target, updated.target_span)
                 updated.target = sema_inline_rewrite_type(rewrite, updated.target)
                 loop index in 0..<updated.choices.len() {
-                    sema_inline_private_types(rewrite, updated.choices[index].target, updated.choices[index].target_span)
+                    sema_inline_private_types(^rewrite, updated.choices[index].target, updated.choices[index].target_span)
                     updated.choices[index].target = sema_inline_rewrite_type(rewrite, updated.choices[index].target)
                 }
                 mapped.push(Item.TypeAlias{value: updated})
             }
             .Distinct(definition) -> {
                 ^updated: definition.move()
-                sema_inline_private_types(rewrite, updated.base, updated.base_span)
+                sema_inline_private_types(^rewrite, updated.base, updated.base_span)
                 updated.base = sema_inline_rewrite_type(rewrite, updated.base)
                 mapped.push(Item.Distinct{value: updated})
             }
@@ -2034,10 +2034,10 @@ sema_inline_bind_type_imports: fn(imports: [ImportDecl], rewrite: ^SemaInlineRew
             loop item in items {
                 path: "{module_alias}.{item.original}"
                 ty: sema_inline_type_of(rewrite.types, path) ?? next
-                sema_inline_private_type(rewrite, path, module_alias_span)
+                sema_inline_private_type(^rewrite, path, module_alias_span)
                 local: sema_registration_import_local(item)
-                sema_inline_type_put(rewrite.types, local, ty)
-                ^_: name_intern(imported, local)
+                sema_inline_type_put(^rewrite.types, local, ty)
+                ^_: name_intern(^imported, local)
             }
         }
     }
@@ -2049,7 +2049,7 @@ sema_inline_bind_imports: fn(program: Program, surfaces: [SemaInlineModuleSurfac
     loop declaration in program.imports {
         target: sema_inline_import_target(declaration, inline_names) ?? {
             if declaration.kind == .Unqualified(_, _, items, _, _) {
-                loop item in items -> ^_: name_intern(seen, sema_registration_import_local(item))
+                loop item in items -> ^_: name_intern(^seen, sema_registration_import_local(item))
             }
             kept.push(declaration.copy())
             next
@@ -2068,14 +2068,14 @@ sema_inline_bind_imports: fn(program: Program, surfaces: [SemaInlineModuleSurfac
                         rewrite.diagnostics.push(sema_error("E0105", declaration.alias_span, "the import name `{local}` is used twice", "each import needs a unique namespace name in this file", "rename one with an `alias: path` row"))
                     }
                     // A member type binds in step 1 (sema_inline_bind_type_imports).
-                    name_find(type_imports, local) != None -> { ^_: name_intern(seen, local) }
+                    name_find(type_imports, local) != None -> { ^_: name_intern(^seen, local) }
                     name_find(members.functions, item.original) == None -> {
                         rewrite.diagnostics.push(sema_error("E0611", module_alias_span, "`{item.original}` is not defined in module `{module_alias}`", "check the module body for the item you're importing", "make sure the name is spelled correctly"))
                     }
                     else -> {
-                        ^_: name_intern(seen, local)
+                        ^_: name_intern(^seen, local)
                         span: if item_index < declaration.local_spans.len() -> declaration.local_spans[item_index] else -> declaration.span
-                        sema_inline_binding_put(rewrite.imported, local, SemaInlineFunctionBinding{semantic_name: sema_inline_member_name(target, item.original), module_alias: target.copy(), source_name: item.original.copy(), span: span, visibility: if declaration.is_pub -> 2 else if declaration.is_package_pub -> 1 else -> 0})
+                        sema_inline_binding_put(^rewrite.imported, local, SemaInlineFunctionBinding{semantic_name: sema_inline_member_name(target, item.original), module_alias: target.copy(), source_name: item.original.copy(), span: span, visibility: if declaration.is_pub -> 2 else if declaration.is_package_pub -> 1 else -> 0})
                     }
                 }
             }
@@ -2115,11 +2115,11 @@ sema_inline_bind_module_imports: fn(definition: CodeModule, surfaces: [SemaInlin
                 rewrite.diagnostics.push(sema_error("E0105", declaration.alias_span, "the import name `{local}` is used twice", "each import needs a unique namespace name in this file", "rename one with an `alias: path` row"))
                 next
             }
-            ^_: name_intern(names, local)
-            if bound.qualified -> sema_inline_target_put(rewrite.qualified, local, bound.copy()) else {
-                sema_inline_binding_put(rewrite.imported, local, SemaInlineFunctionBinding{semantic_name: sema_inline_member_name(bound.module_alias, bound.member), module_alias: bound.module_alias, source_name: bound.member, span: declaration.alias_span, visibility: if declaration.is_pub -> 2 else if declaration.is_package_pub -> 1 else -> 0})
+            ^_: name_intern(^names, local)
+            if bound.qualified -> sema_inline_target_put(^rewrite.qualified, local, bound.copy()) else {
+                sema_inline_binding_put(^rewrite.imported, local, SemaInlineFunctionBinding{semantic_name: sema_inline_member_name(bound.module_alias, bound.member), module_alias: bound.module_alias, source_name: bound.member, span: declaration.alias_span, visibility: if declaration.is_pub -> 2 else if declaration.is_package_pub -> 1 else -> 0})
             }
-            if declaration.is_pub -> sema_inline_target_put(reexports, local, bound)
+            if declaration.is_pub -> sema_inline_target_put(^reexports, local, bound)
             next
         }
         if declaration.kind == .Unqualified(module_alias, module_alias_span, items, _, _) {
@@ -2137,7 +2137,7 @@ sema_inline_bind_module_imports: fn(definition: CodeModule, surfaces: [SemaInlin
                     rewrite.diagnostics.push(sema_error("E0105", declaration.alias_span, "the import name `{local}` is used twice", "each import needs a unique namespace name in this file", "rename one with an `alias: path` row"))
                     next
                 }
-                ^_: name_intern(names, local)
+                ^_: name_intern(^names, local)
                 if core {
                     // A Core module (`use core.[math]`) binds through its Core
                     // alias (sema_inline_module_aliases).
@@ -2174,13 +2174,13 @@ sema_inline_bind_module_imports: fn(definition: CodeModule, surfaces: [SemaInlin
             if rewrite.diagnostics.len() != group_start -> next
             loop (index, local) in bound_locals {
                 if bound_targets[index].qualified {
-                    sema_inline_target_put(rewrite.qualified, local, bound_targets[index])
+                    sema_inline_target_put(^rewrite.qualified, local, bound_targets[index])
                 } else {
                     span: if index < declaration.local_spans.len() -> declaration.local_spans[index] else -> declaration.span
-                    sema_inline_binding_put(rewrite.imported, local, SemaInlineFunctionBinding{semantic_name: sema_inline_member_name(bound_targets[index].module_alias, bound_targets[index].member), module_alias: bound_targets[index].module_alias.copy(), source_name: bound_targets[index].member.copy(), span: span, visibility: if declaration.is_pub -> 2 else if declaration.is_package_pub -> 1 else -> 0})
+                    sema_inline_binding_put(^rewrite.imported, local, SemaInlineFunctionBinding{semantic_name: sema_inline_member_name(bound_targets[index].module_alias, bound_targets[index].member), module_alias: bound_targets[index].module_alias.copy(), source_name: bound_targets[index].member.copy(), span: span, visibility: if declaration.is_pub -> 2 else if declaration.is_package_pub -> 1 else -> 0})
                 }
                 if declaration.is_pub {
-                    sema_inline_target_put(reexports, local, bound_targets[index])
+                    sema_inline_target_put(^reexports, local, bound_targets[index])
                 }
             }
         }
@@ -2279,8 +2279,8 @@ sema_inline_resolve_reexports: fn(program_items: [Item], surfaces: ^[SemaInlineM
             member = rows[link].member
         }
         ^updated: surfaces[row.owner]
-        if resolved == .Val(target) -> sema_inline_target_put(updated.reexports, row.local, target) else {
-            ^_: name_intern(updated.broken, row.local)
+        if resolved == .Val(target) -> sema_inline_target_put(^updated.reexports, row.local, target) else {
+            ^_: name_intern(^updated.broken, row.local)
         }
         surfaces[row.owner] = updated
         if !looped -> next
@@ -2307,7 +2307,7 @@ sema_inline_check_private_module_aliases: fn(program_items: [Item], surfaces: ^[
     loop item in program_items {
         if item == .CodeModule(definition) {
             if definition.body != None && !definition.is_pub && !definition.is_package_pub {
-                ^_: name_intern(private, definition.name)
+                ^_: name_intern(^private, definition.name)
             }
         }
     }
@@ -2324,7 +2324,7 @@ sema_inline_check_private_module_aliases: fn(program_items: [Item], surfaces: ^[
                     if index < 0 -> next
                     diagnostics.push(sema_inline_private_module_alias(alias.name, surfaces[index], alias.target_span))
                     ^updated: surfaces[owner]
-                    ^_: name_intern(updated.broken, alias.name)
+                    ^_: name_intern(^updated.broken, alias.name)
                     surfaces[owner] = updated
                 }
             }
@@ -2393,9 +2393,9 @@ sema_inline_modules_collect_import_diagnostics: fn(graph: SemaRegistrationGraph,
 
 sema_inline_modules_check_imports: fn(graph: ^SemaRegistrationGraph, module_index: Int) {
     ^diagnostics: [Diagnostic]{}
-    sema_inline_modules_collect_import_diagnostics(graph, module_index, diagnostics)
+    sema_inline_modules_collect_import_diagnostics(graph, module_index, ^diagnostics)
     loop diagnostic in diagnostics {
-        sema_registration_push_graph_diagnostic(graph, module_index, diagnostic)
+        sema_registration_push_graph_diagnostic(^graph, module_index, diagnostic)
     }
 }
 
@@ -2411,16 +2411,16 @@ sema_inline_collect_nested: fn(body: [Item], parent: String, file_imports: [Impo
             ^private_to: String?{None}
             if !child.is_pub && !child.is_package_pub -> private_to = Val(parent.copy())
             ^surface: SemaInlineModuleSurface{name: path.copy(), path: path.copy(), private_to: private_to}
-            sema_inline_surface_members(surface, child_body, !child.is_pub && !child.is_package_pub)
+            sema_inline_surface_members(^surface, child_body, !child.is_pub && !child.is_package_pub)
             aliases: sema_inline_module_aliases(child, path, file_imports, inherited)
             ^binding: sema_inline_rewrite_empty()
             binding.sibling_module = path.copy()
             binding.siblings = surface.functions
             binding.aliases = aliases.copy()
-            surface.reexports = sema_inline_bind_module_imports(child, surfaces, file_aliases, binding)
+            surface.reexports = sema_inline_bind_module_imports(child, surfaces, file_aliases, ^binding)
             nested.push(surface)
             bindings.push(binding)
-            sema_inline_collect_nested(child_body, path, file_imports, surfaces, file_aliases, aliases, nested, bindings)
+            sema_inline_collect_nested(child_body, path, file_imports, surfaces, file_aliases, aliases, ^nested, ^bindings)
         }
     }
 }
@@ -2446,7 +2446,7 @@ sema_inline_scope_surfaces: fn(nested: [SemaInlineModuleSurface], context: Strin
 sema_inline_bind_constants: fn(body: [Item], path: String, rewrite: ^SemaInlineRewrite) Never! {
     loop item in body {
         if item == .Const(constant) {
-            sema_inline_value_put(rewrite.values, constant.name, Expr.Ident{name: sema_inline_member_name(path, constant.name), span: constant.name_span, id: AST_NODE_GENERATED})
+            sema_inline_value_put(^rewrite.values, constant.name, Expr.Ident{name: sema_inline_member_name(path, constant.name), span: constant.name_span, id: AST_NODE_GENERATED})
         }
     }
 }
@@ -2454,7 +2454,7 @@ sema_inline_bind_constants: fn(body: [Item], path: String, rewrite: ^SemaInlineR
 sema_inline_lift_constant: fn(rewrite: ^SemaInlineRewrite, constant: ConstDef, path: String) -> Item Never! {
     ^member: constant
     member.name = sema_inline_member_name(path, constant.name)
-    member.value = sema_inline_rewrite_expr(rewrite, constant.value)
+    member.value = sema_inline_rewrite_expr(^rewrite, constant.value)
     member.ty = sema_inline_rewrite_optional_type(rewrite, constant.ty)
     Item.Const{value: member}
 }
@@ -2476,23 +2476,23 @@ sema_inline_lift_nested: fn(body: [Item], parent: String, nested: [SemaInlineMod
             if row < 0 -> next
             ^rewrite: bindings[row]
             rewrite.modules = sema_inline_scope_surfaces(nested, path)
-            sema_inline_bind_constants(child_body, path, rewrite)
+            sema_inline_bind_constants(child_body, path, ^rewrite)
             loop inner in child_body {
                 if inner == {
                     .Func(function) -> {
-                        ^member: sema_inline_rewrite_func(rewrite, function)
+                        ^member: sema_inline_rewrite_func(^rewrite, function)
                         member.name = sema_inline_member_name(path, function.name)
-                        sema_inline_alias_put(owners, member.name, path.copy())
+                        sema_inline_alias_put(^owners, member.name, path.copy())
                         lifted.push(Item.Func{value: member})
                     }
                     .Const(constant) -> {
-                        lifted.push(sema_inline_lift_constant(rewrite, constant, path))
+                        lifted.push(sema_inline_lift_constant(^rewrite, constant, path))
                     }
                     .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
             loop diagnostic in rewrite.diagnostics -> diagnostics.push(diagnostic)
-            sema_inline_lift_nested(child_body, path, nested, bindings, lifted, owners, diagnostics)
+            sema_inline_lift_nested(child_body, path, nested, bindings, ^lifted, ^owners, ^diagnostics)
         }
     }
 }
@@ -2528,7 +2528,7 @@ sema_inline_repeats_name: fn(body: [Item]) -[]> Bool {
         name: sema_registration_root_name(item)
         if name != "" {
             if name_find(seen, name) != None -> return true
-            ^_: name_intern(seen, name)
+            ^_: name_intern(^seen, name)
         }
         if item == .CodeModule(child) && child.body == .Val(child_body) && sema_inline_repeats_name(child_body) {
             return true
@@ -2553,10 +2553,10 @@ sema_inline_refuse_repeated_names: fn(body: ^[Item], diagnostics: ^[Diagnostic])
             _: body.pop()
             next
         }
-        if name != "" -> ^_: name_intern(seen, name)
+        if name != "" -> ^_: name_intern(^seen, name)
         if body[index] == .CodeModule(child) && child.body == .Val(child_body) && sema_inline_repeats_name(child_body) {
             ^members: child_body
-            sema_inline_refuse_repeated_names(members, diagnostics)
+            sema_inline_refuse_repeated_names(^members, ^diagnostics)
             ^updated: child
             updated.body = Val(members)
             body[index] = Item.CodeModule{value: updated}
@@ -2570,21 +2570,21 @@ sema_inline_refuse_repeated_names: fn(body: ^[Item], diagnostics: ^[Diagnostic])
 
 sema_inline_rewrite_item: fn(rewrite: ^SemaInlineRewrite, item: Item) -> Item Never! {
     if item == {
-        .Func(function) -> Item.Func{value: sema_inline_rewrite_func(rewrite, function)}
-        .Struct(definition) -> Item.Struct{value: sema_inline_rewrite_struct(rewrite, definition, "")}
-        .Enum(definition) -> Item.Enum{value: sema_inline_rewrite_enum(rewrite, definition, "")}
+        .Func(function) -> Item.Func{value: sema_inline_rewrite_func(^rewrite, function)}
+        .Struct(definition) -> Item.Struct{value: sema_inline_rewrite_struct(^rewrite, definition, "")}
+        .Enum(definition) -> Item.Enum{value: sema_inline_rewrite_enum(^rewrite, definition, "")}
         .Impl(definition) -> {
             ^updated: definition
-            updated.methods = sema_inline_rewrite_funcs(rewrite, definition.methods)
+            updated.methods = sema_inline_rewrite_funcs(^rewrite, definition.methods)
             Item.Impl{value: updated}
         }
         .Test(definition) -> {
             ^updated: definition
             saved: rewrite.locals.len()
-            sema_inline_rewrite_params(rewrite, updated.params)
-            sema_inline_rewrite_clauses(rewrite, updated.pre)
-            updated.body = sema_inline_rewrite_stmts(rewrite, definition.body)
-            sema_inline_restore_locals(rewrite, saved)
+            sema_inline_rewrite_params(^rewrite, ^updated.params)
+            sema_inline_rewrite_clauses(^rewrite, ^updated.pre)
+            updated.body = sema_inline_rewrite_stmts(^rewrite, definition.body)
+            sema_inline_restore_locals(^rewrite, saved)
             Item.Test{value: updated}
         }
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
@@ -2604,7 +2604,7 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
         ^refused: Item?{None}
         if program.items[index] == .CodeModule(definition) && definition.body == .Val(body) && sema_inline_repeats_name(body) {
             ^members: body
-            sema_inline_refuse_repeated_names(members, diagnostics)
+            sema_inline_refuse_repeated_names(^members, ^diagnostics)
             ^updated: definition
             updated.body = Val(members)
             refused = Val(Item.CodeModule{value: updated})
@@ -2619,7 +2619,7 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
     loop index in 0..<program.items.len() {
         ^hoisted: Item?{None}
         if program.items[index] == .CodeModule(definition) {
-            lowered: sema_inline_hoist_module(definition, definition.name, hoist)
+            lowered: sema_inline_hoist_module(definition, definition.name, ^hoist)
             hoisted = Val(Item.CodeModule{value: lowered.code_module})
         }
         // The module item's view ends above, so its slot takes the hoisted item.
@@ -2630,8 +2630,8 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
         ^exported: sema_inline_rewrite_empty()
         exported.types = hoist.exported
         exported.private_types = hoist.private_types
-        sema_inline_bind_type_imports(program.imports, exported, type_imports)
-        program.items = sema_inline_rewrite_exported(program.items.move(), exported)
+        sema_inline_bind_type_imports(program.imports, ^exported, ^type_imports)
+        program.items = sema_inline_rewrite_exported(program.items.move(), ^exported)
         loop diagnostic in exported.diagnostics -> diagnostics.push(diagnostic)
     }
 
@@ -2642,7 +2642,7 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
     loop declaration in program.imports {
         if declaration.kind == {
             .Unqualified(_, _, _, _, _) -> {}
-            .File(_, _) | .Module(_, _) -> ^_: name_intern(file_aliases, declaration.alias)
+            .File(_, _) | .Module(_, _) -> ^_: name_intern(^file_aliases, declaration.alias)
         }
     }
     ^surfaces: [SemaInlineModuleSurface]{}
@@ -2651,21 +2651,21 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
         item: program.items[item_index]
         if item == .CodeModule(definition) {
             if definition.body == .Val(body) {
-                ^_: name_intern(inline_names, definition.name)
+                ^_: name_intern(^inline_names, definition.name)
                 ^surface: SemaInlineModuleSurface{name: definition.name, path: definition.name, private_to: None}
-                sema_inline_surface_members(surface, body, !definition.is_pub && !definition.is_package_pub)
+                sema_inline_surface_members(^surface, body, !definition.is_pub && !definition.is_package_pub)
                 surfaces.push(surface)
             }
         }
     }
-    sema_inline_resolve_reexports(program.items, surfaces, diagnostics)
-    sema_inline_check_private_module_aliases(program.items, surfaces, diagnostics)
+    sema_inline_resolve_reexports(program.items, ^surfaces, ^diagnostics)
+    sema_inline_check_private_module_aliases(program.items, ^surfaces, ^diagnostics)
     ^nested: [SemaInlineModuleSurface]{}
     ^nested_bindings: [SemaInlineRewrite]{}
     loop item in program.items {
         if item == .CodeModule(definition) {
             if definition.body == .Val(body) {
-                sema_inline_collect_nested(body, definition.name, program.imports, surfaces, file_aliases, sema_inline_module_aliases(definition, definition.name, program.imports, SemaInlineAliases{}), nested, nested_bindings)
+                sema_inline_collect_nested(body, definition.name, program.imports, surfaces, file_aliases, sema_inline_module_aliases(definition, definition.name, program.imports, SemaInlineAliases{}), ^nested, ^nested_bindings)
             }
         }
     }
@@ -2688,27 +2688,27 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
                 if surface_index >= 0 {
                     siblings.siblings = surfaces[surface_index].functions
                     ^updated_surface: surfaces[surface_index]
-                    updated_surface.reexports = sema_inline_bind_module_imports(definition, surfaces, file_aliases, siblings)
+                    updated_surface.reexports = sema_inline_bind_module_imports(definition, surfaces, file_aliases, ^siblings)
                     surfaces[surface_index] = updated_surface
                 }
                 ^lifted: [Item]{}
-                sema_inline_bind_constants(body, definition.name, siblings)
+                sema_inline_bind_constants(body, definition.name, ^siblings)
                 loop inner in body {
                     if inner == {
                         .Func(function) -> {
-                            ^member: sema_inline_rewrite_func(siblings, function)
+                            ^member: sema_inline_rewrite_func(^siblings, function)
                             member.name = sema_inline_member_name(definition.name, function.name)
-                            sema_inline_alias_put(owners, member.name, definition.name.copy())
+                            sema_inline_alias_put(^owners, member.name, definition.name.copy())
                             lifted.push(Item.Func{value: member})
                         }
                         .Const(constant) -> {
-                            lifted.push(sema_inline_lift_constant(siblings, constant, definition.name))
+                            lifted.push(sema_inline_lift_constant(^siblings, constant, definition.name))
                         }
                         .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                     }
                 }
                 loop diagnostic in siblings.diagnostics -> diagnostics.push(diagnostic)
-                sema_inline_lift_nested(body, definition.name, nested, nested_bindings, lifted, owners, diagnostics)
+                sema_inline_lift_nested(body, definition.name, nested, nested_bindings, ^lifted, ^owners, ^diagnostics)
                 ^module_item: definition
                 stripped: loop kept in sema_inline_strip_members(body) -> {
                     // A refused `tools: helpers` leaves the body with its E0609.
@@ -2729,9 +2729,9 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
 
     // 3. Qualified calls and `use` bindings, in every body of the file.
     ^calls: sema_inline_rewrite_empty()
-    ^imports: sema_inline_bind_imports(program, surfaces, inline_names, type_imports, calls)
-    sema_inline_core_imports(program.items, program.imports, imports)
-    sema_inline_alias_imports(program.items, "", program.imports, imports)
+    ^imports: sema_inline_bind_imports(program, surfaces, inline_names, type_imports, ^calls)
+    sema_inline_core_imports(program.items, program.imports, ^imports)
+    sema_inline_alias_imports(program.items, "", program.imports, ^imports)
     loop surface in nested -> surfaces.push(surface)
     calls.modules = surfaces.move()
     ^rewritten: [Item]{}
@@ -2740,7 +2740,7 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
         if item == .Func(function) {
             calls.sibling_module = sema_inline_alias_of(owners, function.name) ?? ""
         }
-        rewritten.push(sema_inline_rewrite_item(calls, item))
+        rewritten.push(sema_inline_rewrite_item(^calls, item))
     }
     program.items = rewritten.move()
     program.imports = imports
@@ -2770,7 +2770,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool Never! {
     ^program: ast_program()
     program.items = [Item]{Item.CodeModule{value: internal}, Item.Func{value: consumer}}
     ^diagnostics: [Diagnostic]{}
-    _: sema_inline_modules_lower(program, diagnostics)
+    _: sema_inline_modules_lower(^program, ^diagnostics)
     assert(diagnostics.is_empty())
     ^resolved: false
     ^private_type: false
@@ -2811,7 +2811,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool Never! {
     ^program: ast_program()
     program.items = [Item]{Item.CodeModule{value: pricing}, Item.Func{value: consumer}}
     ^diagnostics: [Diagnostic]{}
-    _: sema_inline_modules_lower(program, diagnostics)
+    _: sema_inline_modules_lower(^program, ^diagnostics)
     assert(diagnostics.is_empty())
     ^names: [String]{}
     loop item in program.items {
@@ -2839,7 +2839,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool Never! {
     ^program: ast_program()
     program.items = [Item]{Item.CodeModule{value: pricing}, Item.Func{value: consumer}}
     ^diagnostics: [Diagnostic]{}
-    _: sema_inline_modules_lower(program, diagnostics)
+    _: sema_inline_modules_lower(^program, ^diagnostics)
     assert(diagnostics.len() == 1 && diagnostics[0].code == "E0608")
 }
 
@@ -2864,7 +2864,7 @@ priv sema_inline_test_type_import: fn(public_point: Bool) -[]> {program: Program
 #Test("a type and a function import from one inline module by their own names") {
     ^made: sema_inline_test_type_import(true)
     ^diagnostics: [Diagnostic]{}
-    bindings: sema_inline_modules_lower(made.program, diagnostics)
+    bindings: sema_inline_modules_lower(^made.program, ^diagnostics)
     assert(diagnostics.is_empty())
     assert(sema_inline_binding_of(bindings.imports, "double") != None)
     ^resolved: false
@@ -2881,7 +2881,7 @@ priv sema_inline_test_type_import: fn(public_point: Bool) -[]> {program: Program
 #Test("importing a priv type of an inline module by its name is E0605") {
     ^made: sema_inline_test_type_import(false)
     ^diagnostics: [Diagnostic]{}
-    _: sema_inline_modules_lower(made.program, diagnostics)
+    _: sema_inline_modules_lower(^made.program, ^diagnostics)
     assert(diagnostics.len() == 1 && diagnostics[0].code == "E0605")
 }
 
@@ -2891,7 +2891,7 @@ sema_inline_test_run_call: fn(source: String) -[]> {callee: String, codes: [Stri
     ^parsed: parse_source(source.bytes())
     assert(parsed.diagnostics.is_empty())
     ^diagnostics: [Diagnostic]{}
-    _: sema_inline_modules_lower(parsed.program, diagnostics)
+    _: sema_inline_modules_lower(^parsed.program, ^diagnostics)
     ^callee: ""
     loop item in parsed.program.items {
         if item == .Func(function) && function.name == "run" && function.body.len() > 0 {
@@ -2920,7 +2920,7 @@ sema_inline_test_run_call: fn(source: String) -[]> {callee: String, codes: [Stri
     assert(lowered.codes.len() == 1 && lowered.codes[0] == "E0609")
     ^parsed: parse_source(source.bytes())
     ^diagnostics: [Diagnostic]{}
-    _: sema_inline_modules_lower(parsed.program, diagnostics)
+    _: sema_inline_modules_lower(^parsed.program, ^diagnostics)
     assert(diagnostics[0].fix.contains("`double: helpers.double`, `half: helpers.half`"), diagnostics[0].fix)
     // The refused binding leaves the body, so `shapes` still lowers.
     loop item in parsed.program.items {
@@ -2932,8 +2932,8 @@ sema_inline_test_run_call: fn(source: String) -[]> {callee: String, codes: [Stri
 
 #Test("a dotted arm and a struct pattern head name an inline module type as type position does") {
     ^rewrite: sema_inline_rewrite_empty()
-    sema_inline_type_put(rewrite.types, "geo.Point", Type.Named{name: "M3GeoPoint"})
-    sema_inline_type_put(rewrite.types, "Point", Type.Named{name: "M3GeoPoint"})
+    sema_inline_type_put(^rewrite.types, "geo.Point", Type.Named{name: "M3GeoPoint"})
+    sema_inline_type_put(^rewrite.types, "Point", Type.Named{name: "M3GeoPoint"})
     span: Span{start: 0, end: 1}
     dotted: sema_inline_rewrite_pattern(rewrite, Pattern.Variant{variant: "geo.Point", bindings: [PatSlot]{PatSlot.Bind{name: "p", span: span}}, leading_dot: true, span: span})
     assert(dotted == .Variant("M3GeoPoint", _, true, _))
@@ -2954,7 +2954,7 @@ sema_inline_test_run_call: fn(source: String) -[]> {callee: String, codes: [Stri
     assert(lowered.callee == sema_inline_member_name("m.t", "f"), lowered.callee)
     ^parsed: parse_source(source.bytes())
     ^diagnostics: [Diagnostic]{}
-    _: sema_inline_modules_lower(parsed.program, diagnostics)
+    _: sema_inline_modules_lower(^parsed.program, ^diagnostics)
     assert(diagnostics[0].what == "`t` is defined twice", diagnostics[0].what)
     assert(diagnostics[0].span == Val(Span{start: source.find("t: fn"), end: source.find("t: fn") + 1}))
 }

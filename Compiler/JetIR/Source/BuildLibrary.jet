@@ -154,7 +154,7 @@ ir_intrinsics_put: fn(table: ^IRIntrinsics, key: String, intrinsic: ^^IRRuntimeI
         table.values[row] = intrinsic.move()
         return
     }
-    name_column_set(table.keys, table.rows, key, table.values.len())
+    name_column_set(^table.keys, ^table.rows, key, table.values.len())
     table.values.push(intrinsic.move())
 }
 
@@ -292,7 +292,7 @@ ir_runtime_intrinsic: fn(name: String) -> Bool Never! {
 // `lifecycle_rows` are the lines of the lifecycle list (ir_lifecycle_rows).
 ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], rows: [IRLibraryExportRow], lifecycle_rows: [String], threads: CompilerThreads) -> IRLibraryResult Never! {
     ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants, threads)
-    ir_foreign_index(p, foreign, decls)
+    ir_foreign_index(^p, foreign, decls)
     p.stop_points = false
     p.zone_table = true
     ^exports: [IRLibraryExportRow]{}
@@ -326,10 +326,10 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     loop (index, row) in exports {
         if name_column_get(export_symbols_keys, export_symbols, row.symbol) != None {
             problems.push("duplicate checked export symbol {row.symbol}")
-        } else { name_column_set(export_symbols_keys, export_symbols, row.symbol, index) }
+        } else { name_column_set(^export_symbols_keys, ^export_symbols, row.symbol, index) }
         if name_column_get(export_keys_keys, export_keys, row.key) != None {
             problems.push("duplicate checked export function {row.symbol}")
-        } else { name_column_set(export_keys_keys, export_keys, row.key, index) }
+        } else { name_column_set(^export_keys_keys, ^export_keys, row.key, index) }
         loop problem in ir_export_signature_problems(p.functions[export_rows[index]]) {
             problems.push("export {row.symbol} {problem}")
         }
@@ -339,7 +339,7 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     }
     if problems.len() > 0 -> return ir_library_failed(problems)
     ^lifecycle: IRLifecycles{keys: name_column_table(), rows: name_column(), hooks: [IRLifecycle]{}}
-    lifecycle_problem: ir_lifecycle_rows(lifecycle_rows, lifecycle)
+    lifecycle_problem: ir_lifecycle_rows(lifecycle_rows, ^lifecycle)
     if lifecycle_problem != "" -> return ir_library_failed([String]{lifecycle_problem})
     ^hooked: 0
     loop (index, row) in exports {
@@ -369,21 +369,21 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
                     if !ir_intrinsic_signature(function, 1) || function.params[0].convention != AccessConvention.Read || ir_untag(function.params[0].ty) != Type.String || !ir_i64_type(ir_executable_return(function)) {
                         return ir_library_failed([String]{"runtime intrinsic rt_static_text must read one String and return I64"})
                     }
-                    ir_intrinsics_put(intrinsics, function.key, IRRuntimeIntrinsic.StaticText)
+                    ir_intrinsics_put(^intrinsics, function.key, IRRuntimeIntrinsic.StaticText)
                 }
                 .FloatBits -> {
                     if !ir_bitcast_signature(function, true) {
                         return ir_library_failed([String]{"runtime bitcast {spec.name} has an invalid checked scalar signature"})
                     }
                     bits = true
-                    ir_intrinsics_put(intrinsics, function.key, IRRuntimeIntrinsic.FloatBits)
+                    ir_intrinsics_put(^intrinsics, function.key, IRRuntimeIntrinsic.FloatBits)
                 }
                 .FloatFromBits -> {
                     if !ir_bitcast_signature(function, false) {
                         return ir_library_failed([String]{"runtime bitcast {spec.name} has an invalid checked scalar signature"})
                     }
                     from_bits = true
-                    ir_intrinsics_put(intrinsics, function.key, IRRuntimeIntrinsic.FloatFromBits)
+                    ir_intrinsics_put(^intrinsics, function.key, IRRuntimeIntrinsic.FloatFromBits)
                 }
                 .FunctionAddress(symbol, arity) -> {
                     if !ir_intrinsic_signature(function, 0) || !ir_i64_type(ir_executable_return(function)) {
@@ -398,14 +398,14 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
                         target = Val(row.key)
                     }
                     key: target ?? return ir_library_failed([String]{"runtime intrinsic {spec.name} requires #Export(c) {symbol}"})
-                    ir_intrinsics_put(intrinsics, function.key, IRRuntimeIntrinsic.FunctionAddress{key: key})
+                    ir_intrinsics_put(^intrinsics, function.key, IRRuntimeIntrinsic.FunctionAddress{key: key})
                     if symbol == "jet_rt_fiber_entry" -> rails = true
                 }
                 .FaultReport -> {
                     if !ir_address_target_signature(function, IR_X64_ARGUMENT_REGISTERS.len()) {
                         return ir_library_failed([String]{"runtime intrinsic {spec.name} must read six I64 values and return I64"})
                     }
-                    ir_intrinsics_put(intrinsics, function.key, IRRuntimeIntrinsic.FaultReport)
+                    ir_intrinsics_put(^intrinsics, function.key, IRRuntimeIntrinsic.FaultReport)
                 }
             }
         }
@@ -566,7 +566,7 @@ ir_thread_exports: fn(m: IRModule, exports: [IRLibraryExport], receipt: [String]
     count: m.functions.len()
     ^defined_keys: name_column_table(exports.len())
     ^defined: name_column(exports.len())
-    loop row in exports -> name_column_set(defined_keys, defined, row.symbol, row.function)
+    loop row in exports -> name_column_set(^defined_keys, ^defined, row.symbol, row.function)
     // Per name row, the export function a CallRuntime of it reaches (-1:
     // none; -2: not looked up yet) and whether it can start a thread.
     ^name_callees: [Int]{}
@@ -761,7 +761,7 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] Never! 
     ^flows: [IRCodeFlow]{}
     loop {
         flows.clear()
-        loop id in 0..<count -> ir_code_flows(m, id, writes[id], uses, name_callees, flows)
+        loop id in 0..<count -> ir_code_flows(m, id, writes[id], uses, name_callees, ^flows)
         ^grown: false
         loop flow in flows {
             if flow.source.kind == IRCodeSource.Param {
@@ -791,7 +791,7 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] Never! 
             // A cell's address read by anything but a Load, the base of a
             // Store or a copy escapes: the code it holds is unknown.
             if op == .Load || op == .Copy || op == .Move -> next
-            ir_x64_reads_into(f, at, reads)
+            ir_x64_reads_into(f, at, ^reads)
             loop (index, slot) in reads {
                 if (op == .Store || op == .StreamStore) && index == 0 -> next
                 data: ir_code_cell(f, writes[id], slot)
@@ -944,16 +944,16 @@ ir_code_sources: fn(f: IRFunction, writes: [[Int]], slot: Int) -> [IRCodeOrigin]
 ir_code_flows: fn(m: IRModule, id: Int, writes: [[Int]], uses: [[[Int]]], name_callees: [Int], flows: ^[IRCodeFlow]) Never! {
     f: m.functions[id]
     loop (at, op) in f.op {
-        if op == .CallIndirect -> ir_code_flow(f, id, writes, f.a[at], IR_CODE_CALLED, flows) else if op == .Store && f.b[at] == 0 {
+        if op == .CallIndirect -> ir_code_flow(f, id, writes, f.a[at], IR_CODE_CALLED, ^flows) else if op == .Store && f.b[at] == 0 {
             data: ir_code_cell(f, writes, f.a[at])
-            if data >= 0 -> ir_code_flow(f, id, writes, f.c[at], data, flows)
+            if data >= 0 -> ir_code_flow(f, id, writes, f.c[at], data, ^flows)
         } else if op == .Call || op == .CallRuntime {
             callee: if op == .Call -> f.a[at] else -> name_callees[f.a[at]]
             if callee < 0 || callee >= uses.len() -> next
             loop (index, param_uses) in uses[callee] {
                 if index >= f.c[at] -> break
                 loop role in param_uses {
-                    ir_code_flow(f, id, writes, f.args[f.b[at] + index], role, flows)
+                    ir_code_flow(f, id, writes, f.args[f.b[at] + index], role, ^flows)
                 }
             }
         }
@@ -1002,7 +1002,7 @@ ir_lifecycle_rows: fn(lines: [String], lifecycle: ^IRLifecycles) -> String Never
                 guards.push(name)
             }
         }
-        name_column_set(lifecycle.keys, lifecycle.rows, fields[0], lifecycle.hooks.len())
+        name_column_set(^lifecycle.keys, ^lifecycle.rows, fields[0], lifecycle.hooks.len())
         lifecycle.hooks.push(if fields[1] == "init" -> IRLifecycle{init_priority: priority, fini_priority: -1, guards: guards} else -> IRLifecycle{init_priority: -1, fini_priority: priority, guards: guards})
     }
     ""
@@ -1264,73 +1264,73 @@ ir_f32_bits_signature: fn(function: FnBody, to_bits: Bool) -> Bool Never! {
 // and a reflect.of the Value its checked names and field tree build
 // (BuildRoutes.jet ir_reflect_of).
 ir_intrinsic_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, intrinsic: IRRuntimeIntrinsic, callee: String, type_args: [Type], args: [BodyCallArg], span: Span) -> Int Never! {
-    word_row: ir_word_row(m)
-    float_row: ir_type_row(m, Type.Float) ?? return ir_fail_slot(b, span, "type Float")
+    word_row: ir_word_row(^m)
+    float_row: ir_type_row(^m, Type.Float) ?? return ir_fail_slot(^b, span, "type Float")
     if intrinsic == {
-        .StaticText -> ir_static_text_call(m, p, b, args, word_row, span)
-        .FloatBits -> ir_bitcast(m, p, b, args, float_row, word_row, span)
-        .FloatFromBits -> ir_bitcast(m, p, b, args, word_row, float_row, span)
-        .FloatSqrt -> ir_float_sqrt(m, p, b, args, float_row, span)
-        .FloatFma -> ir_float_fma(m, p, b, args, float_row, span)
-        .F32Bits -> ir_f32_bitcast(m, p, b, args, true, word_row, span)
-        .F32FromBits -> ir_f32_bitcast(m, p, b, args, false, word_row, span)
-        .FunctionAddress(key) -> ir_address_call(m, p, b, key, args, word_row, span)
-        .FaultReport -> ir_fault_report_call(m, p, b, args, word_row, span)
-        .TypeSize | .ListCapacity | .ListReserveExact -> ir_core_list_leaf(m, p, b, intrinsic, ir_intrinsic_nodes(args), type_args, span)
-        .ListAppend -> ir_core_list_append(m, p, b, ir_intrinsic_nodes(args), type_args, span)
-        .ListCopy -> ir_core_list_copy(m, p, b, ir_intrinsic_nodes(args), type_args, span)
-        .VolatileRead -> ir_core_volatile(m, p, b, "volatile_read", ir_intrinsic_nodes(args), type_args, span)
-        .VolatileWrite -> ir_core_volatile(m, p, b, "volatile_write", ir_intrinsic_nodes(args), type_args, span)
-        .StreamStore -> ir_core_stream_store(m, p, b, ir_intrinsic_nodes(args), type_args, span)
-        .PtrOffset -> ir_core_ptr_step(m, p, b, false, ir_intrinsic_nodes(args), type_args, span)
-        .PtrByteOffset -> ir_core_ptr_step(m, p, b, true, ir_intrinsic_nodes(args), type_args, span)
-        .ViewFromRaw -> ir_core_view_from_raw(m, p, b, ir_intrinsic_nodes(args), type_args, span)
-        .MemCopy -> ir_core_mem_block(m, p, b, "copy", ir_intrinsic_nodes(args), type_args, span)
-        .MemFill -> ir_core_mem_block(m, p, b, "fill", ir_intrinsic_nodes(args), type_args, span)
-        .AllocRaw -> ir_core_alloc_raw(m, p, b, ir_intrinsic_nodes(args), span)
-        .FreeRaw -> ir_core_free_raw(m, p, b, ir_intrinsic_nodes(args), span)
-        .Mapped | .Unmapping -> ir_core_mapping(m, p, b, intrinsic == IRRuntimeIntrinsic.Mapped, ir_intrinsic_nodes(args), span)
-        .RegionReserve | .RegionRelease -> ir_core_region(m, p, b, intrinsic, ir_intrinsic_nodes(args), span)
-        .ContextTake | .ContextGive | .ContextRoom -> ir_core_context_block(m, p, b, intrinsic, ir_intrinsic_nodes(args), span)
+        .StaticText -> ir_static_text_call(^m, p, ^b, args, word_row, span)
+        .FloatBits -> ir_bitcast(^m, p, ^b, args, float_row, word_row, span)
+        .FloatFromBits -> ir_bitcast(^m, p, ^b, args, word_row, float_row, span)
+        .FloatSqrt -> ir_float_sqrt(^m, p, ^b, args, float_row, span)
+        .FloatFma -> ir_float_fma(^m, p, ^b, args, float_row, span)
+        .F32Bits -> ir_f32_bitcast(^m, p, ^b, args, true, word_row, span)
+        .F32FromBits -> ir_f32_bitcast(^m, p, ^b, args, false, word_row, span)
+        .FunctionAddress(key) -> ir_address_call(^m, p, ^b, key, args, word_row, span)
+        .FaultReport -> ir_fault_report_call(^m, p, ^b, args, word_row, span)
+        .TypeSize | .ListCapacity | .ListReserveExact -> ir_core_list_leaf(^m, p, ^b, intrinsic, ir_intrinsic_nodes(args), type_args, span)
+        .ListAppend -> ir_core_list_append(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
+        .ListCopy -> ir_core_list_copy(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
+        .VolatileRead -> ir_core_volatile(^m, p, ^b, "volatile_read", ir_intrinsic_nodes(args), type_args, span)
+        .VolatileWrite -> ir_core_volatile(^m, p, ^b, "volatile_write", ir_intrinsic_nodes(args), type_args, span)
+        .StreamStore -> ir_core_stream_store(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
+        .PtrOffset -> ir_core_ptr_step(^m, p, ^b, false, ir_intrinsic_nodes(args), type_args, span)
+        .PtrByteOffset -> ir_core_ptr_step(^m, p, ^b, true, ir_intrinsic_nodes(args), type_args, span)
+        .ViewFromRaw -> ir_core_view_from_raw(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
+        .MemCopy -> ir_core_mem_block(^m, p, ^b, "copy", ir_intrinsic_nodes(args), type_args, span)
+        .MemFill -> ir_core_mem_block(^m, p, ^b, "fill", ir_intrinsic_nodes(args), type_args, span)
+        .AllocRaw -> ir_core_alloc_raw(^m, p, ^b, ir_intrinsic_nodes(args), span)
+        .FreeRaw -> ir_core_free_raw(^m, p, ^b, ir_intrinsic_nodes(args), span)
+        .Mapped | .Unmapping -> ir_core_mapping(^m, p, ^b, intrinsic == IRRuntimeIntrinsic.Mapped, ir_intrinsic_nodes(args), span)
+        .RegionReserve | .RegionRelease -> ir_core_region(^m, p, ^b, intrinsic, ir_intrinsic_nodes(args), span)
+        .ContextTake | .ContextGive | .ContextRoom -> ir_core_context_block(^m, p, ^b, intrinsic, ir_intrinsic_nodes(args), span)
         .ChannelNew | .ChannelBounded -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_channel_new(m, p, b, result_ty, intrinsic == IRRuntimeIntrinsic.ChannelBounded, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_channel_new(^m, p, ^b, result_ty, intrinsic == IRRuntimeIntrinsic.ChannelBounded, ir_intrinsic_nodes(args), span)
         }
         .TimerAfter -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_timer_after(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_timer_after(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
         .EventWithPolicy -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_event_with_policy(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_event_with_policy(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
         .HookNew -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_hook_new(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_hook_new(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
         .DecisionHookNew -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_decision_hook_new(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_decision_hook_new(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
         .AsyncEventNew -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_async_event_new(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_async_event_new(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
         .IterProgress -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_lazy_progress(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_lazy_progress(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
         .PluginLoad -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_plugin_load(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_plugin_load(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
         .VaultCurrent -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_core_vault_current(m, p, b, result_ty, ir_intrinsic_nodes(args), type_args, span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_core_vault_current(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), type_args, span)
         }
         .ReflectOf -> {
-            result_ty: ir_intrinsic_result(p, b, callee, type_args, span)
-            ir_reflect_of(m, p, b, result_ty, ir_intrinsic_nodes(args), span)
+            result_ty: ir_intrinsic_result(p, ^b, callee, type_args, span)
+            ir_reflect_of(^m, p, ^b, result_ty, ir_intrinsic_nodes(args), span)
         }
     }
 }
@@ -1340,7 +1340,7 @@ ir_intrinsic_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, intrinsic: IRRu
 // the checked program.
 ir_intrinsic_result: fn(p: IRProgram, b: ^IRBuilder, callee: String, type_args: [Type], span: Span) -> Type Never! {
     row: ir_function_row(p, callee) ?? {
-        _: ir_fail_slot(b, span, "call of a function outside the checked program: {callee}")
+        _: ir_fail_slot(^b, span, "call of a function outside the checked program: {callee}")
         return Type.Named{name: "Unit"}
     }
     ir_call_return(p, b, row, type_args, span)
@@ -1361,78 +1361,78 @@ ir_intrinsic_nodes: fn(args: [BodyCallArg]) -> [Int] Never! {
 // thing a faulting process runs.
 ir_fault_report_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [BodyCallArg], word_row: Int, span: Span) -> Int Never! {
     if args.len() != IR_X64_ARGUMENT_REGISTERS.len() {
-        return ir_fail_slot(b, span, "rt_fault_print reads six I64 values")
+        return ir_fail_slot(^b, span, "rt_fault_print reads six I64 values")
     }
     ^values: [Int]{}
     loop arg in args {
-        value: ir_value_as(m, p, b, arg.value, word_row, span)
+        value: ir_value_as(^m, p, ^b, arg.value, word_row, span)
         if ir_failed(b) -> return -1
         values.push(value)
     }
-    out: ir_temp(m, b, word_row)
-    start: ir_args(b.f, values)
-    ir_emit(b.f, IROp.CallRuntime, out, ir_intern_name(m, LINK_FAULT_REPORT), start, values.len(), b.line)
+    out: ir_temp(m, ^b, word_row)
+    start: ir_args(^b.f, values)
+    ir_emit(^b.f, IROp.CallRuntime, out, ir_intern_name(^m, LINK_FAULT_REPORT), start, values.len(), b.line)
     out
 }
 
 ir_static_text_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [BodyCallArg], word_row: Int, span: Span) -> Int Never! {
-    if args.len() != 1 -> return ir_fail_slot(b, span, "rt_static_text is literal-only")
+    if args.len() != 1 -> return ir_fail_slot(^b, span, "rt_static_text is literal-only")
     parts: if ir_body_node(p, b, args[0].value).kind == {
         .StrLit(written) -> written
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {
-            return ir_fail_slot(b, span, "rt_static_text is literal-only")
+            return ir_fail_slot(^b, span, "rt_static_text is literal-only")
         }
     }
     ^literal: ""
     loop part in parts {
         if part == {
             .Literal(text) -> literal = "{literal}{text}"
-            .Interpolation(_, _) -> return ir_fail_slot(b, span, "rt_static_text is literal-only")
+            .Interpolation(_, _) -> return ir_fail_slot(^b, span, "rt_static_text is literal-only")
         }
     }
-    slot: ir_temp(m, b, word_row)
-    ir_emit(b.f, IROp.ConstText, slot, ir_intern_text(m, literal), -1, -1, b.line)
+    slot: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.ConstText, slot, ir_intern_text(^m, literal), -1, -1, b.line)
     slot
 }
 
 ir_address_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String, args: [BodyCallArg], word_row: Int, span: Span) -> Int Never! {
     if args.len() != 0 {
-        return ir_fail_slot(b, span, "a runtime address intrinsic takes no arguments")
+        return ir_fail_slot(^b, span, "a runtime address intrinsic takes no arguments")
     }
-    target: ir_function_id(m, p, key, [Type]{}) ?? return ir_fail_slot(b, span, "runtime address target {key} is not among the checked functions")
-    slot: ir_temp(m, b, word_row)
-    ir_emit(b.f, IROp.FunctionAddress, slot, target, -1, -1, b.line)
+    target: ir_function_id(^m, p, key, [Type]{}) ?? return ir_fail_slot(^b, span, "runtime address target {key} is not among the checked functions")
+    slot: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.FunctionAddress, slot, target, -1, -1, b.line)
     slot
 }
 
 // The bits of the one argument (of row `input`) as a value of row `output`.
 ir_bitcast: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [BodyCallArg], input: Int, output: Int, span: Span) -> Int Never! {
-    if args.len() != 1 -> return ir_fail_slot(b, span, "a runtime bitcast reads one value")
-    value: ir_value_as(m, p, b, args[0].value, input, span)
+    if args.len() != 1 -> return ir_fail_slot(^b, span, "a runtime bitcast reads one value")
+    value: ir_value_as(^m, p, ^b, args[0].value, input, span)
     if ir_failed(b) -> return -1
-    ir_reinterpret(m, b, value, output)
+    ir_reinterpret(^m, ^b, value, output)
 }
 
 // The bits of scalar slot `value` as a fresh value of row `output`: stored
 // in a frame word, loaded back in the other class.
 ir_reinterpret: fn(m: ^IRModule, b: ^IRBuilder, value: Int, output: Int) -> Int Never! {
-    pointer_row: ir_pointer_row(m)
-    area: ir_temp(m, b, pointer_row)
-    ir_emit(b.f, IROp.StackAddress, area, 8, 8, -1, b.line)
-    ir_emit(b.f, IROp.Store, -1, area, 0, value, b.line)
-    out: ir_temp(m, b, output)
-    ir_emit(b.f, IROp.Load, out, area, 0, -1, b.line)
+    pointer_row: ir_pointer_row(^m)
+    area: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, area, 8, 8, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, area, 0, value, b.line)
+    out: ir_temp(m, ^b, output)
+    ir_emit(^b.f, IROp.Load, out, area, 0, -1, b.line)
     out
 }
 
 // sqrt(x) of a Float: the IEEE square root, correctly rounded, one
 // operation on every tier.
 ir_float_sqrt: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [BodyCallArg], float_row: Int, span: Span) -> Int Never! {
-    if args.len() != 1 -> return ir_fail_slot(b, span, "a Float square root reads one value")
-    value: ir_value_as(m, p, b, args[0].value, float_row, span)
+    if args.len() != 1 -> return ir_fail_slot(^b, span, "a Float square root reads one value")
+    value: ir_value_as(^m, p, ^b, args[0].value, float_row, span)
     if ir_failed(b) -> return -1
-    root: ir_temp(m, b, float_row)
-    ir_emit(b.f, IROp.Sqrt, root, value, -1, -1, b.line)
+    root: ir_temp(m, ^b, float_row)
+    ir_emit(^b.f, IROp.Sqrt, root, value, -1, -1, b.line)
     root
 }
 
@@ -1440,32 +1440,32 @@ ir_float_sqrt: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [BodyCallArg]
 // jet_std_math_fma, which x86-64 selection builds as one vfmadd213sd behind
 // an FMA3 probe with that call as its slow path (X64Select.jet ir_x64_fma).
 ir_float_fma: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [BodyCallArg], float_row: Int, span: Span) -> Int Never! {
-    if args.len() != 3 -> return ir_fail_slot(b, span, "a Float fma reads three values")
+    if args.len() != 3 -> return ir_fail_slot(^b, span, "a Float fma reads three values")
     ^values: [Int]{}
     loop arg in args {
-        value: ir_value_as(m, p, b, arg.value, float_row, span)
+        value: ir_value_as(^m, p, ^b, arg.value, float_row, span)
         if ir_failed(b) -> return -1
         values.push(value)
     }
-    ir_runtime(m, b, "jet_std_math_fma", values, float_row)
+    ir_runtime(^m, ^b, "jet_std_math_fma", values, float_row)
 }
 
 // An F32's binary32 bits as an I64 in 0..<2^32, stored over a zeroed frame
 // word and read back whole, and the F32 of an I64's low 32 bits. No
 // conversion runs, so a NaN payload and a signaling NaN cross unchanged.
 ir_f32_bitcast: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [BodyCallArg], to_bits: Bool, word_row: Int, span: Span) -> Int Never! {
-    if args.len() != 1 -> return ir_fail_slot(b, span, "an F32 bit cast reads one value")
-    f32_row: ir_type_row(m, Type.Float32) ?? return ir_fail_slot(b, span, "type F32")
-    value: ir_value_as(m, p, b, args[0].value, if to_bits -> f32_row else -> word_row, span)
+    if args.len() != 1 -> return ir_fail_slot(^b, span, "an F32 bit cast reads one value")
+    f32_row: ir_type_row(^m, Type.Float32) ?? return ir_fail_slot(^b, span, "type F32")
+    value: ir_value_as(^m, p, ^b, args[0].value, if to_bits -> f32_row else -> word_row, span)
     if ir_failed(b) -> return -1
-    if !to_bits -> return ir_reinterpret(m, b, value, f32_row)
-    pointer_row: ir_pointer_row(m)
-    area: ir_temp(m, b, pointer_row)
-    ir_emit(b.f, IROp.StackAddress, area, 8, 8, -1, b.line)
-    zero: ir_word_const(m, b, 0)
-    ir_emit(b.f, IROp.Store, -1, area, 0, zero, b.line)
-    ir_emit(b.f, IROp.Store, -1, area, 0, value, b.line)
-    out: ir_temp(m, b, word_row)
-    ir_emit(b.f, IROp.Load, out, area, 0, -1, b.line)
+    if !to_bits -> return ir_reinterpret(^m, ^b, value, f32_row)
+    pointer_row: ir_pointer_row(^m)
+    area: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, area, 8, 8, -1, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Store, -1, area, 0, zero, b.line)
+    ir_emit(^b.f, IROp.Store, -1, area, 0, value, b.line)
+    out: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Load, out, area, 0, -1, b.line)
     out
 }

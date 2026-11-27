@@ -85,14 +85,14 @@ x64_jetline_parse: fn(table: ^^[U8]) -> X64Jetline Never! {
         ^cursor: at + 20
         loop _ in 0..<count {
             if cursor >= end -> break
-            low: address + x64_jetline_sleb(table, cursor)
-            high: low + link_debug_uleb(table, cursor)
+            low: address + x64_jetline_sleb(table, ^cursor)
+            high: low + link_debug_uleb(table, ^cursor)
             if low < reached -> ascending = false
             reached = high
-            name: link_debug_uleb(table, cursor)
-            file: link_debug_uleb(table, cursor)
-            decl: link_debug_uleb(table, cursor)
-            rows: link_debug_uleb(table, cursor)
+            name: link_debug_uleb(table, ^cursor)
+            file: link_debug_uleb(table, ^cursor)
+            decl: link_debug_uleb(table, ^cursor)
+            rows: link_debug_uleb(table, ^cursor)
             if rows < 0 || cursor + rows > end -> break
             functions.push(
                 X64JetlineFunction{
@@ -158,9 +158,9 @@ x64_jetline_rows: fn(out: ^[U8], rows: [X64LineRow]) Never! {
     ^line: 1
     loop row in rows {
         if row.line <= 0 -> next
-        dwarf_uleb(out, if row.call -> 2 * (row.at - at) + 1 else -> 2 * (row.at - at))
-        if row.call -> dwarf_uleb(out, row.column)
-        dwarf_sleb(out, row.line - line)
+        dwarf_uleb(^out, if row.call -> 2 * (row.at - at) + 1 else -> 2 * (row.at - at))
+        if row.call -> dwarf_uleb(^out, row.column)
+        dwarf_sleb(^out, row.line - line)
         at = row.at
         line = row.line
     }
@@ -169,11 +169,11 @@ x64_jetline_rows: fn(out: ^[U8], rows: [X64LineRow]) Never! {
 // The row at `at` of `table` after `row` (the one before it, or the
 // function's start and line 1 before the first), advancing `at` past it.
 x64_jetline_next: fn(table: [U8], at: ^Int, row: ^X64LineRow) Never! {
-    advance: link_debug_uleb(table, at)
+    advance: link_debug_uleb(table, ^at)
     row.at += advance >> 1
     row.call = advance & 1 == 1
-    row.column = if row.call -> link_debug_uleb(table, at) else -> 0
-    row.line += x64_jetline_sleb(table, at)
+    row.column = if row.call -> link_debug_uleb(table, ^at) else -> 0
+    row.line += x64_jetline_sleb(table, ^at)
 }
 
 // The line of `pc` in `function` as a statement's: the last statement row
@@ -199,7 +199,7 @@ x64_jetline_row: fn(lines: X64Jetline, function: X64JetlineFunction, pc: Int, ca
     // The row before `row` that holds code, its start -1 before the first.
     ^held: X64LineRow{at: -1, line: 0}
     loop at < function.rows_end {
-        x64_jetline_next(lines.table, at, row)
+        x64_jetline_next(lines.table, ^at, ^row)
         if row.call && !calls -> next
         if held.at >= 0 && pc >= held.at && pc < row.at -> return Val(held)
         held = X64LineRow{at: row.at, line: row.line, column: row.column, call: row.call}
@@ -271,7 +271,7 @@ x64_jetline_entry_runs: fn(functions: [X64JetlineFunction]) -> [Int] Never! {
         X64LineRow{at: 12, line: 8},
     }
     ^table: [U8]{}
-    x64_jetline_rows(table, rows)
+    x64_jetline_rows(^table, rows)
     // uleb(2 * advance + call), a call row's column, then the line's sleb.
     assert_eq(table, [U8]{0, 4, 8, 1, 1, 9, 1, 11, 0, 0x7f, 6, 2})
     size: table.len()
@@ -294,7 +294,7 @@ x64_jetline_entry_runs: fn(functions: [X64JetlineFunction]) -> [Int] Never! {
     ^at: 0
     ^row: X64LineRow{at: 0x1000, line: 1}
     loop at < size {
-        x64_jetline_next(lines.table, at, row)
+        x64_jetline_next(lines.table, ^at, ^row)
         seen += 1
     }
     assert_eq(seen, 5)

@@ -219,7 +219,7 @@ jet_cli_debug_target: fn(entry: String, scratch: String, deep_checks: DeepChecks
         return jet_cli_debug_launch(entry, scratch, deep_checks, breaks, program_args, input, dap, None, None, dos, color)
     }
     ^recorded: [String]{}
-    env: jet_cli_debug_replay_env(replay, entry, scratch, recorded) ?? return jet_cli_debug_unbegun(err, dap: dap, color: color)
+    env: jet_cli_debug_replay_env(replay, entry, scratch, ^recorded) ?? return jet_cli_debug_unbegun(err, dap: dap, color: color)
     if program_args.len() > 0 && !jet_cli_debug_same_args(program_args, recorded) {
         shown: if recorded.len() == 0 -> "no arguments" else -> "`{recorded.join(" ")}`"
         return jet_cli_debug_unbegun(JetCLIProveRefusal{code: "E2104", what: "`--replay={replay}` reruns a run that had other program arguments", why: "the recording ran with {shown}, and a replay reproduces that run, so it takes its arguments from the recording", fix: "drop the words after `--`", exit_code: JET_DRIVER_EXIT_USAGE}, dap: dap, color: color)
@@ -303,7 +303,7 @@ jet_cli_debug_replay_env: fn(name: String, entry: String, scratch: String, args:
     relative: if path_given -> name else -> jet_cli_replay_record_path(name)
     ^cache: WorkspaceDeclarationCache.new()
     start: if entry.ends_with(".jet") -> jet_cli_parent(cli_files.realpath(entry) ?? entry) ?? "." else -> "."
-    root: jet_cli_receipt_project_root(cache, start)
+    root: jet_cli_receipt_project_root(^cache, start)
     if !cli_files.lexists(jet_cli_entry_join(root, relative)) {
         return Err(jet_cli_replay_refusal("E3622", "no recording `{relative}`", "`jet debug --replay={name}` reads it in the project at `{root}`, where it isn't", "record the run first with `jet run --record={name} <file.jet>`"))
     }
@@ -418,8 +418,8 @@ jet_cli_debug_session: fn(image: String, entry: String, lines: [String], scratch
     jet_cli_debug_eval_held_start(held, source_file, argv, color: color, program: session.image.sources.len() > 0)
     session.evaluate_with(JetCLIDebugEvaluator{entry: source_file, argv: argv, color: color, held: held})
     source_lines: if entry == "" -> session.entry_lines() else -> lines
-    if dap -> jet_cli_debug_dap(session, source_file, deep_checks, fixable: entry != "")
-    plan: if dap -> jet_cli_done("", "", JET_DRIVER_EXIT_OK) else -> jet_cli_debug_console(session, cli_files.basename(source_file), source_lines, breaks, program_args, entry, scratch, deep_checks, script, color, held, refused: answered.refused)
+    if dap -> jet_cli_debug_dap(^session, source_file, deep_checks, fixable: entry != "")
+    plan: if dap -> jet_cli_done("", "", JET_DRIVER_EXIT_OK) else -> jet_cli_debug_console(^session, cli_files.basename(source_file), source_lines, breaks, program_args, entry, scratch, deep_checks, script, color, held, refused: answered.refused)
     session.close()
     // A console that refused (`quit` is E2204) has said why nothing was
     // recorded.
@@ -472,7 +472,7 @@ jet_cli_debug_attach: fn(pid: Int, scratch: String, deep_checks: DeepChecks, dos
     ^plan: jet_cli_done("", "", JET_DRIVER_EXIT_OK)
     if session.attach_report(stop, pid, file, lines) == {
         .Ok(first) -> {
-            plan = jet_cli_debug_commands(session, first, file, lines, pid, source_file, scratch, deep_checks, dos, color)
+            plan = jet_cli_debug_commands(^session, first, file, lines, pid, source_file, scratch, deep_checks, dos, color)
         }
         .Err(failure) -> { plan = jet_cli_debug_unavailable(failure, color) }
     }
@@ -514,7 +514,7 @@ jet_cli_debug_console: fn(session: ^NativeSession, file: String, lines: [String]
         jet_cli_debug_eval_held_cut_wait(held)
         ^first: stopped
         if refused -> first.refused = true
-        return jet_cli_debug_commands(session, first, file, lines, -1, entry, scratch, deep_checks, script, color)
+        return jet_cli_debug_commands(^session, first, file, lines, -1, entry, scratch, deep_checks, script, color)
     }
     row: diagnostic_registry_row("E0101") ?? panic("E0101 is not registered")
     jet_cli_fail("E0101", row.what, row.why, row.fix, color, JET_DRIVER_EXIT_USER_ERROR)
@@ -543,7 +543,7 @@ jet_cli_debug_file_answers: fn(image: String, entry: String, lines: [String], do
         if command == "q" || command == "quit" {
             return Ok(JetCLIDebugAnswered{count: dos.len(), refused: refused})
         }
-        if native_image_command(file, command, cli_files.basename(source), text) == {
+        if native_image_command(^file, command, cli_files.basename(source), text) == {
             .Ok(answered) -> {
                 answer: answered ?? return Ok(JetCLIDebugAnswered{count: index, refused: refused})
                 jet_cli_debug_write(answer.text)
@@ -624,12 +624,12 @@ jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file
             return jet_cli_fail("E2204", row.what, row.why, row.fix, color, JET_DRIVER_EXIT_USER_ERROR)
         }
         if command == "fix" {
-            jet_cli_debug_write(jet_cli_debug_fix(session, entry, deep_checks, color))
+            jet_cli_debug_write(jet_cli_debug_fix(^session, entry, deep_checks, color))
             edited = (cli_files.read(entry) ?? "").split("\n").to_list()
             next
         }
         if command == "why" || command.starts_with("why ") {
-            answer: jet_cli_debug_why(session, command.after("why").trim(), entry, scratch, deep_checks, recovery) ?? return jet_cli_debug_unavailable(err, color)
+            answer: jet_cli_debug_why(^session, command.after("why").trim(), entry, scratch, deep_checks, ^recovery) ?? return jet_cli_debug_unavailable(err, color)
             jet_cli_debug_write(answer)
             next
         }
@@ -665,7 +665,7 @@ jet_cli_debug_why: fn(session: ^NativeSession, operand: String, entry: String, s
         }
         recovery = native_debug_image(source, out_dir)
     }
-    session.recovered(operand, recovery, cli_files.join(scratch, "why-output.txt"))
+    session.recovered(operand, recovery, cli_files.join(scratch, "why-output.txt"))?
 }
 
 jet_cli_debug_write: fn(text: String) -[IO, Time.Wait]> Never! {

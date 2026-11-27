@@ -109,7 +109,7 @@ pkg_cpp_parse_ast: fn(stdout: [U8]) -> Dyn ForeignBindError! {
 
 // The surface declared in `header` within the selected namespaces.
 pkg_cpp_project_surface: fn(ast: Dyn, header: String, selected: [String]) -> CppSurface ForeignBindError! {
-    ^surface: pkg_cpp_walk_ast(ast, header, false, [String]{}, selected)
+    ^surface: pkg_cpp_walk_ast(ast, header, false, [String]{}, selected)?
     surface.functions = pkg_cpp_disambiguate(surface.functions)
     Ok(surface)
 }
@@ -128,7 +128,7 @@ pkg_cpp_walk_ast: fn(value: Dyn, header: String, inherited_main: Bool, namespace
             ^nested: namespace
             nested.push(name)
             loop child in pkg_cpp_children(map) {
-                surface = surface.append(pkg_cpp_walk_ast(child, header, in_main, nested, selected))
+                surface = surface.append(pkg_cpp_walk_ast(child, header, in_main, nested, selected)?)
             }
             return Ok(surface)
         }
@@ -136,17 +136,17 @@ pkg_cpp_walk_ast: fn(value: Dyn, header: String, inherited_main: Bool, namespace
     if in_main && pkg_cpp_namespace_selected(namespace, selected) {
         if {
             kind == "CXXRecordDecl" && pkg_cpp_bool_field(map, "completeDefinition") && !pkg_cpp_bool_field(map, "isImplicit") -> {
-                class: pkg_cpp_parse_class(map, namespace)
+                class: pkg_cpp_parse_class(map, namespace)?
                 surface.classes.push(class)
                 return Ok(surface)
             }
             kind == "FunctionTemplateDecl" -> {
-                template: pkg_cpp_parse_template(map, namespace)
+                template: pkg_cpp_parse_template(map, namespace)?
                 surface.templates.push(template)
                 return Ok(surface)
             }
             kind == "FunctionDecl" && !pkg_cpp_bool_field(map, "isImplicit") -> {
-                routine: pkg_cpp_parse_routine(map, pkg_cpp_qualified(namespace, pkg_cpp_string(map, "name") ?? ""))
+                routine: pkg_cpp_parse_routine(map, pkg_cpp_qualified(namespace, pkg_cpp_string(map, "name") ?? ""))?
                 surface.functions.push(routine)
                 return Ok(surface)
             }
@@ -154,7 +154,7 @@ pkg_cpp_walk_ast: fn(value: Dyn, header: String, inherited_main: Bool, namespace
         }
     }
     loop child in pkg_cpp_children(map) {
-        surface = surface.append(pkg_cpp_walk_ast(child, header, in_main, namespace, selected))
+        surface = surface.append(pkg_cpp_walk_ast(child, header, in_main, namespace, selected)?)
     }
     Ok(surface)
 }
@@ -180,10 +180,10 @@ pkg_cpp_parse_class: fn(map: [String:Dyn], namespace: [String]) -> CppClass Fore
                 if ctor != None {
                     return Err(ForeignBindError.Source("class `{name}` has multiple public constructors; select one in a smaller header"))
                 }
-                ctor = Val(pkg_cpp_parse_params(child, [String:String]{}))
+                ctor = Val(pkg_cpp_parse_params(child, [String:String]{})?)
             }
             child_kind == "CXXMethodDecl" && public && !pkg_cpp_bool_field(child, "isImplicit") -> {
-                method: pkg_cpp_parse_routine(child, pkg_cpp_string(child, "name") ?? "")
+                method: pkg_cpp_parse_routine(child, pkg_cpp_string(child, "name") ?? "")?
                 methods.push(method)
             }
             else -> {}
@@ -212,8 +212,8 @@ pkg_cpp_parse_template: fn(map: [String:Dyn], namespace: [String]) -> CppFunctio
         }
     }
     declaration: function ?? return Err(ForeignBindError.Source("template `{name}` has no callable clang declaration"))
-    result: pkg_cpp_return_type(declaration)
-    params: pkg_cpp_raw_params(declaration)
+    result: pkg_cpp_return_type(declaration)?
+    params: pkg_cpp_raw_params(declaration)?
     Ok(CppFunctionTemplate{cpp_name: pkg_cpp_qualified(namespace, name), type_params: type_params, params: params, result: result})
 }
 
@@ -261,15 +261,15 @@ pkg_cpp_instantiate_templates: fn(surface: CppSurface, requests: [CppTemplateIns
 // A scalar routine; operators take their verb name, others their snake name.
 pkg_cpp_parse_routine: fn(map: [String:Dyn], cpp_name: String) -> CppRoutine ForeignBindError! {
     raw_name: pkg_cpp_string(map, "name") ?? ""
-    result: pkg_cpp_scalar(pkg_cpp_return_type(map)) ?? return Err(ForeignBindError.Source("`{cpp_name}` has an unsupported return type"))
+    result: pkg_cpp_scalar(pkg_cpp_return_type(map)?) ?? return Err(ForeignBindError.Source("`{cpp_name}` has an unsupported return type"))
     jet_name: pkg_cpp_operator_name(raw_name) ?? pkg_cpp_snake(raw_name)
-    params: pkg_cpp_parse_params(map, [String:String]{})
+    params: pkg_cpp_parse_params(map, [String:String]{})?
     Ok(CppRoutine{cpp_name: cpp_name, jet_name: jet_name, params: params, result: result})
 }
 
 pkg_cpp_parse_params: fn(map: [String:Dyn], substitutions: [String:String]) -> [CppParam] ForeignBindError! {
     ^out: [CppParam]{}
-    loop param in pkg_cpp_raw_params(map) {
+    loop param in pkg_cpp_raw_params(map)? {
         kind: pkg_cpp_scalar_substituted(param.spelling, substitutions) ?? return Err(ForeignBindError.Source("parameter `{param.name}` has unsupported clang type `{param.spelling}`"))
         out.push(CppParam{name: param.name, kind: kind})
     }
@@ -286,7 +286,7 @@ pkg_cpp_raw_params: fn(map: [String:Dyn]) -> [{name: String, spelling: String}] 
         index += 1
         declared: pkg_cpp_string(child, "name") ?? ""
         name: if pkg_binder_is_ident(declared) -> declared else -> "arg{index}"
-        spelling: pkg_cpp_qual_type(child)
+        spelling: pkg_cpp_qual_type(child)?
         out.push({name: name, spelling: spelling})
     }
     Ok(out)
@@ -294,7 +294,7 @@ pkg_cpp_raw_params: fn(map: [String:Dyn]) -> [{name: String, spelling: String}] 
 
 // The result spelling of a function type `R (params)`.
 pkg_cpp_return_type: fn(map: [String:Dyn]) -> String ForeignBindError! {
-    spelling: pkg_cpp_qual_type(map)
+    spelling: pkg_cpp_qual_type(map)?
     parts: spelling.split_once(" (") ?? return Err(ForeignBindError.Source("clang returned an invalid function type `{spelling}`"))
     Ok(parts.before.trim())
 }

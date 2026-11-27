@@ -79,7 +79,7 @@ pkg_cbind_read_stored_hash: fn(cache_path: String) -[FS]> String? {
 
 // Write the hash sidecar next to `cache_path`.
 pkg_cbind_write_bind_hash: fn(cache_path: String, header_src: String, cflags: String) -[FS]> IOError! {
-    cbind_core_files.write(pkg_cbind_hash_sidecar_path(cache_path), pkg_cbind_compute_bind_hash(header_src, cflags))
+    cbind_core_files.write(pkg_cbind_hash_sidecar_path(cache_path), pkg_cbind_compute_bind_hash(header_src, cflags))?
 }
 
 // What one header bind writes beside its `<lib>.jet` cache.
@@ -108,7 +108,7 @@ CBindFiles: struct {
 // The one C header bind: `jet inspect bind <header.h>` and the compiler's
 // refresh of a missing or stale cache both write exactly these files.
 pkg_cbind_bind_files: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindFiles CBindError! {
-    result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)
+    result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)?
     ^facts: [FFIHandleFact]{}
     loop handle in result.handles -> facts.push(pkg_cffi_canonical_handle_fact(handle))
     closure: pkg_cffi_canonical_link_closure(result.link_closure)
@@ -149,7 +149,7 @@ pkg_cbind_provenance: fn(bound: CBindFiles, lib: String, stem: String, header_pa
         .Val(target) -> { identity.field("dependency", target.bytes()) }
         .None -> identity.field("dependency_missing", "true".bytes())
     }
-    pkg_bridge_add_archive_inputs(identity, archives.copy())
+    pkg_bridge_add_archive_inputs(^identity, archives.copy())
     ^fields: [{name: String, value: String}]{
         {name: "language", value: language},
         {name: "abi", value: "c_{lib}"},
@@ -177,7 +177,7 @@ pkg_cbind_provenance: fn(bound: CBindFiles, lib: String, stem: String, header_pa
     if bound.metadata == .Val(text) {
         artifacts.push({name: "{stem}.metadata", digest: pkg_sha256_hex(text.bytes())})
     }
-    pkg_bridge_render_provenance(identity.finish(), fields, artifacts)
+    pkg_bridge_render_provenance(identity.finish(), fields, artifacts)?
 }
 
 // What changed since a C binding's provenance record `provenance` was
@@ -283,25 +283,25 @@ pkg_cffi_render_binding_metadata: fn(lib: String, handle_facts: [FFIHandleFact],
 // only failure is structural (no bindable function at all), so the caller can
 // surface E3208 instead of writing an empty cache.
 pkg_cbind_generate: fn(header_src: String, lib: String) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_descriptor(header_src, lib, pkg_cbind_c_descriptor())
+    pkg_cbind_generate_with_descriptor(header_src, lib, pkg_cbind_c_descriptor()?)?
 }
 
 // Generate with explicit opaque-handle overlay facts.
 pkg_cbind_generate_with_overlay: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_descriptor_and_overlay(header_src, lib, pkg_cbind_c_descriptor(), overlay)
+    pkg_cbind_generate_with_descriptor_and_overlay(header_src, lib, pkg_cbind_c_descriptor()?, overlay)?
 }
 
 // The overlay as generator options.
 pkg_cbind_generate_with_options: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_overlay(header_src, lib, overlay)
+    pkg_cbind_generate_with_overlay(header_src, lib, overlay)?
 }
 
 // Generate a C cache and append caller-selected, already-resolved facades.
 // Plans are accepted only when their boundary digest matches this exact
 // header/overlay generation.
 pkg_cbind_generate_with_overlay_and_plans: fn(header_src: String, lib: String, overlay: HandleOverlay, plans: [String:BindingPlan]) -> CBindResult CBindError! {
-    ^result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)
-    pkg_cbind_attach_plans(result, plans, "generated")
+    ^result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)?
+    pkg_cbind_attach_plans(^result, plans, "generated")?
     Ok(result)
 }
 
@@ -309,21 +309,21 @@ pkg_cbind_generate_with_overlay_and_plans: fn(header_src: String, lib: String, o
 // the selected plans into the cache. The contract identity must still name
 // this exact header/library generation.
 pkg_cbind_generate_with_contract_and_plans: fn(header_src: String, lib: String, overlay: HandleOverlay, contract: ForeignBoundaryContract, plans: [String:BindingPlan]) -> CBindResult CBindError! {
-    ^result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)
+    ^result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)?
     if result.boundary.identity != contract.identity || result.boundary.library != contract.library {
         return Err(CBindError{message: "canonical foreign boundary contract is stale against the generated C source"})
     }
     previous_stamp: result.boundary.stamp()
     result.source = result.source.replace(previous_stamp, contract.stamp())
     result.boundary = contract.copy()
-    pkg_cbind_attach_plans(result, plans, "canonical")
+    pkg_cbind_attach_plans(^result, plans, "canonical")?
     Ok(result)
 }
 
 // Generate from an explicit descriptor: the production entry points supply
 // the canonical C descriptor; descriptor mutation uses the same path.
 pkg_cbind_generate_with_descriptor: fn(header_src: String, lib: String, descriptor: BinderDescriptor) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_descriptor_and_overlay(header_src, lib, descriptor, HandleOverlay.empty())
+    pkg_cbind_generate_with_descriptor_and_overlay(header_src, lib, descriptor, HandleOverlay.empty())?
 }
 
 // Descriptor-aware generation with explicit opaque-handle facts.
@@ -347,7 +347,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         decl: raw_decl.trim()
         if decl == "" -> next
         proto: pkg_cbind_parse_prototype(decl.copy()) ?? next
-        if pkg_cbind_render_binding(proto, used_names, contract, discovery, catalog) == {
+        if pkg_cbind_render_binding(proto, ^used_names, contract, discovery, catalog) == {
             .Ok(line) -> {
                 bound.push(proto.name)
                 // A `#Close(...)` marker line comes first; each line is indented.

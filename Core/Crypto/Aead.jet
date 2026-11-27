@@ -101,9 +101,9 @@ GHASHKey: struct {
     impl Close {
         close: fn(^^self) {
             ^h: self.h.move()
-            core.crypto.wipe(h)
+            core.crypto.wipe(^h)
             ^hw: self.hw.move()
-            cipher.wipe_words(hw)
+            cipher.wipe_words(^hw)
         }
     }
 }
@@ -118,7 +118,7 @@ GCMKey: struct<K> {
 /// The GCM key over the encryption key `c` (mbedtls_gcm_setkey).
 gcm_key: fn<K: ForwardBlock>(c: K) -> GCMKey<K> Never! {
     ^h: cipher.zero_bytes(16)
-    c.encrypt_one(h)
+    c.encrypt_one(^h)
     h1: load_be64(h, 0)
     h0: load_be64(h, 8)
     h0r: rev64(h0)
@@ -140,10 +140,10 @@ ghash: fn(k: GHASHKey, y: ^[U8], data: [U8], off: Int, count: Int) Never! {
     if count <= 0 {
         return
     }
-    if crypto_rt.ghash_blocks(k.h, y, data, off, count) {
+    if crypto_rt.ghash_blocks(k.h, ^y, data, off, count) {
         return
     }
-    ghash_portable(k, y, data, off, count)
+    ghash_portable(k, ^y, data, off, count)
 }
 
 /// `ghash` on the Jet carry-less multiply alone.
@@ -194,12 +194,12 @@ ghash: fn(k: GHASHKey, y: ^[U8], data: [U8], off: Int, count: Int) Never! {
         y1 = v3
         at += 16
     }
-    store_be64(y, 0, y1)
-    store_be64(y, 8, y0)
+    store_be64(^y, 0, y1)
+    store_be64(^y, 8, y0)
 }
 
 /// The bytes of y = y ^ X for a block X waiting in `acc`, multiplied in.
-ghash_acc: fn(k: GHASHKey, acc: ^[U8]) Never! { ghash(k, acc, ZERO_BLOCK, 0, 1) }
+ghash_acc: fn(k: GHASHKey, acc: ^[U8]) Never! { ghash(k, ^acc, ZERO_BLOCK, 0, 1) }
 
 /// One GCM operation in flight (mbedtls_gcm_context after starts).
 /// - `ctr`: the next counter block; inc32(J0) at the start.
@@ -219,13 +219,13 @@ GCM: struct {
     impl Close {
         close: fn(^^self) {
             ^ctr: self.ctr.move()
-            core.crypto.wipe(ctr)
+            core.crypto.wipe(^ctr)
             ^base: self.base.move()
-            core.crypto.wipe(base)
+            core.crypto.wipe(^base)
             ^acc: self.acc.move()
-            core.crypto.wipe(acc)
+            core.crypto.wipe(^acc)
             ^stream: self.stream.move()
-            core.crypto.wipe(stream)
+            core.crypto.wipe(^stream)
         }
     }
 }
@@ -254,20 +254,20 @@ gcm_starts: fn<K: ForwardBlock>(k: GCMKey<K>, decrypt: Bool, iv: [U8]) -> GCM? N
         j0[15] = U8{1}
     } else {
         whole: iv.len() /% 16
-        ghash(k.g, j0, iv, 0, whole)
+        ghash(k.g, ^j0, iv, 0, whole)
         rest: iv.len() - whole * 16
         if rest > 0 {
             ^last: cipher.zero_bytes(16)
             loop i in 0..<rest -> last[i] = iv[whole * 16 + i]
-            ghash(k.g, j0, last, 0, 1)
+            ghash(k.g, ^j0, last, 0, 1)
         }
         ^lengths: cipher.zero_bytes(16)
-        store_be64(lengths, 8, U64{iv.len()} << 3)
-        ghash(k.g, j0, lengths, 0, 1)
+        store_be64(^lengths, 8, U64{iv.len()} << 3)
+        ghash(k.g, ^j0, lengths, 0, 1)
     }
     ^base: j0.copy()
-    k.c.encrypt_one(base)
-    cipher.increment(j0, 4)
+    k.c.encrypt_one(^base)
+    cipher.increment(^j0, 4)
     Val(GCM{decrypt: decrypt, ctr: j0, base: base, acc: cipher.zero_bytes(16), stream: cipher.zero_bytes(16), ad_len: 0, len: 0})
 }
 
@@ -281,11 +281,11 @@ gcm_update_ad: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, aad: [U8]) -> Bool Ne
     if fill != 0 {
         chunk: min_int(16 - fill, aad.len())
         loop i in 0..<chunk -> st.acc[fill + i] = st.acc[fill + i] ~ aad[i]
-        if fill + chunk == 16 -> ghash_acc(k.g, st.acc)
+        if fill + chunk == 16 -> ghash_acc(k.g, ^st.acc)
         at = chunk
     }
     whole: (aad.len() - at) /% 16
-    ghash(k.g, st.acc, aad, at, whole)
+    ghash(k.g, ^st.acc, aad, at, whole)
     at += whole * 16
     loop i in at..<aad.len() -> st.acc[i - at] = st.acc[i - at] ~ aad[i]
     st.ad_len += aad.len()
@@ -299,8 +299,8 @@ gcm_update: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, src: [U8], off: Int, len
     if len == 0 -> return true
     if len > GCM_MAX_DATA - st.len -> return false
     // The first data closes a partial AAD block.
-    if st.len == 0 && st.ad_len %% 16 != 0 -> ghash_acc(k.g, st.acc)
-    cipher.reserve(out, len)
+    if st.len == 0 && st.ad_len %% 16 != 0 -> ghash_acc(k.g, ^st.acc)
+    cipher.reserve(^out, len)
     ^at: off
     end: off + len
     ^n: st.len %% 16
@@ -313,23 +313,23 @@ gcm_update: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, src: [U8], off: Int, len
             n += 1
             at += 1
         }
-        if n == 16 -> ghash_acc(k.g, st.acc)
+        if n == 16 -> ghash_acc(k.g, ^st.acc)
     }
     whole: (end - at) /% 16
     ^done: 0
     loop done < whole {
         chunk: min_int(whole - done, BULK_BLOCKS)
         first: out.len()
-        if st.decrypt -> ghash(k.g, st.acc, src, at, chunk)
-        k.c.ctr32_blocks(st.ctr, src, at, chunk, out)
-        if !st.decrypt -> ghash(k.g, st.acc, out, first, chunk)
+        if st.decrypt -> ghash(k.g, ^st.acc, src, at, chunk)
+        k.c.ctr32_blocks(^st.ctr, src, at, chunk, ^out)
+        if !st.decrypt -> ghash(k.g, ^st.acc, out, first, chunk)
         at += chunk * 16
         done += chunk
     }
     if at < end {
         loop i in 0..<16 -> st.stream[i] = st.ctr[i]
-        k.c.encrypt_one(st.stream)
-        cipher.increment(st.ctr, 4)
+        k.c.encrypt_one(^st.stream)
+        cipher.increment(^st.ctr, 4)
         ^i: 0
         loop at < end {
             c: src[at]
@@ -348,12 +348,12 @@ gcm_update: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, src: [U8], off: Int, len
 /// to 7; mbedtls_gcm_finish). None unless 4 <= tag_len <= 16.
 gcm_finish: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, tag_len: Int) -> [U8]? Never! {
     if tag_len < 4 || tag_len > 16 -> return None
-    if st.len == 0 && st.ad_len %% 16 != 0 -> ghash_acc(k.g, st.acc)
-    if st.len %% 16 != 0 -> ghash_acc(k.g, st.acc)
+    if st.len == 0 && st.ad_len %% 16 != 0 -> ghash_acc(k.g, ^st.acc)
+    if st.len %% 16 != 0 -> ghash_acc(k.g, ^st.acc)
     ^lengths: cipher.zero_bytes(16)
-    store_be64(lengths, 0, U64{st.ad_len} << 3)
-    store_be64(lengths, 8, U64{st.len} << 3)
-    ghash(k.g, st.acc, lengths, 0, 1)
+    store_be64(^lengths, 0, U64{st.ad_len} << 3)
+    store_be64(^lengths, 8, U64{st.len} << 3)
+    ghash(k.g, ^st.acc, lengths, 0, 1)
     ^out: cipher.zero_bytes(tag_len)
     loop i in 0..<tag_len -> out[i] = st.base[i] ~ st.acc[i]
     Val(out)
@@ -363,11 +363,11 @@ gcm_finish: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, tag_len: Int) -> [U8]? N
 /// its `tag_len`-byte tag.
 gcm_encrypt: fn<K: ForwardBlock>(k: GCMKey<K>, iv: [U8], aad: [U8], plain: [U8], tag_len: Int) -> [U8] cipher.CipherError! {
     ^st: gcm_starts(k, false, iv) ?? return Err(.Input)
-    if !gcm_update_ad(k, st, aad) -> return Err(.Input)
+    if !gcm_update_ad(k, ^st, aad) -> return Err(.Input)
     ^out: [U8]{}
-    cipher.reserve(out, plain.len() + tag_len)
-    if !gcm_update(k, st, plain, 0, plain.len(), out) -> return Err(.Input)
-    mac: gcm_finish(k, st, tag_len) ?? return Err(.Input)
+    cipher.reserve(^out, plain.len() + tag_len)
+    if !gcm_update(k, ^st, plain, 0, plain.len(), ^out) -> return Err(.Input)
+    mac: gcm_finish(k, ^st, tag_len) ?? return Err(.Input)
     loop b in mac -> out.push(b)
     Ok(out)
 }
@@ -378,13 +378,13 @@ gcm_decrypt: fn<K: ForwardBlock>(k: GCMKey<K>, iv: [U8], aad: [U8], sealed: [U8]
     if tag_len < 4 || tag_len > 16 || sealed.len() < tag_len -> return Err(.Input)
     len: sealed.len() - tag_len
     ^st: gcm_starts(k, true, iv) ?? return Err(.Input)
-    if !gcm_update_ad(k, st, aad) -> return Err(.Input)
+    if !gcm_update_ad(k, ^st, aad) -> return Err(.Input)
     ^out: [U8]{}
-    if !gcm_update(k, st, sealed, 0, len, out) -> return Err(.Input)
-    want: gcm_finish(k, st, tag_len) ?? return Err(.Input)
+    if !gcm_update(k, ^st, sealed, 0, len, ^out) -> return Err(.Input)
+    want: gcm_finish(k, ^st, tag_len) ?? return Err(.Input)
     ^expected: cipher.bytes_of(sealed, len, tag_len)
     if !tags_equal(want, expected, tag_len) {
-        core.crypto.wipe(out)
+        core.crypto.wipe(^out)
         return Err(.Auth)
     }
     Ok(out)
@@ -434,9 +434,9 @@ CCM: struct {
     impl Close {
         close: fn(^^self) {
             ^y: self.y.move()
-            core.crypto.wipe(y)
+            core.crypto.wipe(^y)
             ^ctr: self.ctr.move()
-            core.crypto.wipe(ctr)
+            core.crypto.wipe(^ctr)
         }
     }
 }
@@ -490,7 +490,7 @@ ccm_first_block: fn<K: ForwardBlock>(k: K, st: ^CCM) -> Bool Never! {
         st.state = with_bit(st.state, CCM_ERROR)
         return false
     }
-    k.encrypt_one(st.y)
+    k.encrypt_one(^st.y)
     true
 }
 
@@ -508,7 +508,7 @@ ccm_starts: fn<K: ForwardBlock>(k: K, st: ^CCM, mode: CCMMode, iv: [U8]) -> Bool
     }
     st.ctr[15] = U8{1}
     st.state = with_bit(st.state, CCM_STARTED)
-    ccm_first_block(k, st)
+    ccm_first_block(k, ^st)
 }
 
 /// Declare the AAD, message and tag lengths (mbedtls_ccm_set_lengths). The
@@ -522,7 +522,7 @@ ccm_set_lengths: fn<K: ForwardBlock>(k: K, st: ^CCM, ad_len: Int, plain_len: Int
     st.tag_len = tag_len
     st.processed = 0
     st.state = with_bit(st.state, CCM_LENGTHS_SET)
-    ccm_first_block(k, st)
+    ccm_first_block(k, ^st)
 }
 
 /// CBC-MAC the next AAD bytes (mbedtls_ccm_update_ad); the first call
@@ -544,7 +544,7 @@ ccm_update_ad: fn<K: ForwardBlock>(k: K, st: ^CCM, aad: [U8]) -> Bool Never! {
         loop i in 0..<chunk -> st.y[offset + i] = st.y[offset + i] ~ aad[at + i]
         st.processed += chunk
         at += chunk
-        if chunk + offset == 16 || st.processed == st.ad_len -> k.encrypt_one(st.y)
+        if chunk + offset == 16 || st.processed == st.ad_len -> k.encrypt_one(^st.y)
     }
     if st.processed == st.ad_len {
         st.state = with_bit(st.state, CCM_AUTH_DATA_FINISHED)
@@ -561,7 +561,7 @@ ccm_update_ad: fn<K: ForwardBlock>(k: K, st: ^CCM, aad: [U8]) -> Bool Never! {
 ccm_update: fn<K: ForwardBlock>(k: K, st: ^CCM, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
     if has_bit(st.state, CCM_ERROR) -> return false
     if st.tag_len != 0 && st.processed + len > st.plain_len -> return false
-    cipher.reserve(out, len)
+    cipher.reserve(^out, len)
     decrypt: ccm_decrypting(st)
     ^at: off
     end: off + len
@@ -577,21 +577,21 @@ ccm_update: fn<K: ForwardBlock>(k: K, st: ^CCM, src: [U8], off: Int, len: Int, o
             mac.clear()
             if decrypt {
                 first: out.len()
-                k.ctr32_blocks(counter, src, at, n, out)
-                k.cbc_blocks(st.y, out, first, n, mac)
+                k.ctr32_blocks(^counter, src, at, n, ^out)
+                k.cbc_blocks(^st.y, out, first, n, ^mac)
             } else {
-                k.cbc_blocks(st.y, src, at, n, mac)
-                k.ctr32_blocks(counter, src, at, n, out)
+                k.cbc_blocks(^st.y, src, at, n, ^mac)
+                k.ctr32_blocks(^counter, src, at, n, ^out)
             }
-            core.crypto.wipe(counter)
-            ccm_advance(st.ctr, st.q, n)
+            core.crypto.wipe(^counter)
+            ccm_advance(^st.ctr, st.q, n)
             st.processed += n * 16
             at += n * 16
         } else {
             chunk: min_int(16 - offset, end - at)
             st.processed += chunk
             loop i in 0..<16 -> ks[i] = st.ctr[i]
-            k.encrypt_one(ks)
+            k.encrypt_one(^ks)
             last: chunk + offset == 16 || st.processed == st.plain_len
             loop i in 0..<chunk {
                 c: src[at + i]
@@ -600,14 +600,14 @@ ccm_update: fn<K: ForwardBlock>(k: K, st: ^CCM, src: [U8], off: Int, len: Int, o
                 out.push(p)
             }
             if last {
-                k.encrypt_one(st.y)
-                ccm_advance(st.ctr, st.q, 1)
+                k.encrypt_one(^st.y)
+                ccm_advance(^st.ctr, st.q, 1)
             }
             at += chunk
         }
     }
-    core.crypto.wipe(mac)
-    core.crypto.wipe(ks)
+    core.crypto.wipe(^mac)
+    core.crypto.wipe(^ks)
     true
 }
 
@@ -623,10 +623,10 @@ ccm_finish: fn<K: ForwardBlock>(k: K, st: ^CCM, tag_len: Int) -> [U8]? Never! {
     if tag_len != st.tag_len -> return None
     loop i in 0..<st.q -> st.ctr[15 - i] = U8{0}
     ^s0: st.ctr.copy()
-    k.encrypt_one(s0)
+    k.encrypt_one(^s0)
     ^mac: cipher.zero_bytes(tag_len)
     loop i in 0..<tag_len -> mac[i] = st.y[i] ~ s0[i]
-    core.crypto.wipe(s0)
+    core.crypto.wipe(^s0)
     st.state = 0
     loop i in 0..<16 {
         st.y[i] = U8{0}
@@ -639,13 +639,13 @@ ccm_finish: fn<K: ForwardBlock>(k: K, st: ^CCM, tag_len: Int) -> [U8]? Never! {
 /// tag.
 ccm_crypt: fn<K: ForwardBlock>(k: K, mode: CCMMode, iv: [U8], aad: [U8], src: [U8], len: Int, tag_len: Int) -> [U8]? Never! {
     ^st: ccm_state()
-    if !ccm_starts(k, st, mode, iv) -> return None
-    if !ccm_set_lengths(k, st, aad.len(), len, tag_len) -> return None
-    if !ccm_update_ad(k, st, aad) -> return None
+    if !ccm_starts(k, ^st, mode, iv) -> return None
+    if !ccm_set_lengths(k, ^st, aad.len(), len, tag_len) -> return None
+    if !ccm_update_ad(k, ^st, aad) -> return None
     ^out: [U8]{}
-    cipher.reserve(out, len + tag_len)
-    if !ccm_update(k, st, src, 0, len, out) -> return None
-    mac: ccm_finish(k, st, tag_len) ?? return None
+    cipher.reserve(^out, len + tag_len)
+    if !ccm_update(k, ^st, src, 0, len, ^out) -> return None
+    mac: ccm_finish(k, ^st, tag_len) ?? return None
     loop b in mac -> out.push(b)
     Val(out)
 }
@@ -666,7 +666,7 @@ ccm_decrypt: fn<K: ForwardBlock>(k: K, star: Bool, iv: [U8], aad: [U8], sealed: 
     ^want: cipher.bytes_of(opened, len, tag_len)
     ^expected: cipher.bytes_of(sealed, len, tag_len)
     if !tags_equal(want, expected, tag_len) {
-        core.crypto.wipe(opened)
+        core.crypto.wipe(^opened)
         return Err(.Auth)
     }
     Ok(cipher.bytes_of(opened, 0, len))
@@ -801,22 +801,22 @@ put_word32: fn(out: ^[U8], at: Int, w: U32) Never! {
         x14 += s[14]
         x15 += s[15]
     }
-    put_word32(ks, 0, x0)
-    put_word32(ks, 4, x1)
-    put_word32(ks, 8, x2)
-    put_word32(ks, 12, x3)
-    put_word32(ks, 16, x4)
-    put_word32(ks, 20, x5)
-    put_word32(ks, 24, x6)
-    put_word32(ks, 28, x7)
-    put_word32(ks, 32, x8)
-    put_word32(ks, 36, x9)
-    put_word32(ks, 40, x10)
-    put_word32(ks, 44, x11)
-    put_word32(ks, 48, x12)
-    put_word32(ks, 52, x13)
-    put_word32(ks, 56, x14)
-    put_word32(ks, 60, x15)
+    put_word32(^ks, 0, x0)
+    put_word32(^ks, 4, x1)
+    put_word32(^ks, 8, x2)
+    put_word32(^ks, 12, x3)
+    put_word32(^ks, 16, x4)
+    put_word32(^ks, 20, x5)
+    put_word32(^ks, 24, x6)
+    put_word32(^ks, 28, x7)
+    put_word32(^ks, 32, x8)
+    put_word32(^ks, 36, x9)
+    put_word32(^ks, 40, x10)
+    put_word32(^ks, 44, x11)
+    put_word32(^ks, 48, x12)
+    put_word32(^ks, 52, x13)
+    put_word32(^ks, 56, x14)
+    put_word32(^ks, 60, x15)
 }
 
 /// The constants "expand 32-byte k" and the eight key words: state words
@@ -845,7 +845,7 @@ ChaCha20: struct {
             ^state: self.state.move()
             loop i in 0..<state.len() -> state[i] = U32{0}
             ^stream: self.stream.move()
-            core.crypto.wipe(stream)
+            core.crypto.wipe(^stream)
         }
     }
 }
@@ -871,7 +871,7 @@ chacha20_starts: fn(c: ^ChaCha20, nonce: [U8], counter: Int) -> Bool Never! {
     c.state[13] = word32(nonce, 0)
     c.state[14] = word32(nonce, 4)
     c.state[15] = word32(nonce, 8)
-    core.crypto.wipe(c.stream)
+    core.crypto.wipe(^c.stream)
     c.used = 64
     c.blocks_left = 4294967296 - counter
     true
@@ -888,7 +888,7 @@ chacha20_room: fn(c: ChaCha20, size: Int) -> Bool Never! {
 
 /// The next keystream block into `stream`, then the counter steps.
 #Overflow(.Wrapping) chacha20_next: fn(c: ^ChaCha20) Never! {
-    chacha20_core(c.state, c.stream, true)
+    chacha20_core(c.state, ^c.stream, true)
     c.state[12] = c.state[12] + U32{1}
     c.blocks_left -= 1
 }
@@ -898,7 +898,7 @@ chacha20_room: fn(c: ChaCha20, size: Int) -> Bool Never! {
 /// counter would run out.
 chacha20_update: fn(c: ^ChaCha20, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
     if !chacha20_room(c, len) -> return false
-    cipher.reserve(out, len)
+    cipher.reserve(^out, len)
     ^at: off
     end: off + len
     loop at < end && c.used < 64 {
@@ -907,12 +907,12 @@ chacha20_update: fn(c: ^ChaCha20, src: [U8], off: Int, len: Int, out: ^[U8]) -> 
         at += 1
     }
     loop end - at >= 64 {
-        chacha20_next(c)
+        chacha20_next(^c)
         loop i in 0..<64 -> out.push(src[at + i] ~ c.stream[i])
         at += 64
     }
     if at < end {
-        chacha20_next(c)
+        chacha20_next(^c)
         c.used = end - at
         loop i in 0..<end - at -> out.push(src[at + i] ~ c.stream[i])
     }
@@ -924,9 +924,9 @@ chacha20_update: fn(c: ^ChaCha20, src: [U8], off: Int, len: Int, out: ^[U8]) -> 
 /// past the counter's end.
 chacha20_crypt: fn(key: [U8], nonce: [U8], counter: Int, src: [U8]) -> [U8]? Never! {
     ^c: chacha20_key(key) ?? return None
-    if !chacha20_starts(c, nonce, counter) -> return None
+    if !chacha20_starts(^c, nonce, counter) -> return None
     ^out: [U8]{}
-    if !chacha20_update(c, src, 0, src.len(), out) -> return None
+    if !chacha20_update(^c, src, 0, src.len(), ^out) -> return None
     Val(out)
 }
 
@@ -938,13 +938,13 @@ hchacha20: fn(key: [#Secret U8], nonce: [U8]) -> [U8]? Never! {
     ^s: chacha20_key_state(key)
     loop i in 0..<4 -> s[12 + i] = word32(nonce, 4 * i)
     ^block: cipher.zero_bytes(64)
-    chacha20_core(s, block, false)
+    chacha20_core(s, ^block, false)
     ^out: cipher.zero_bytes(32)
     loop i in 0..<16 {
         out[i] = block[i]
         out[16 + i] = block[48 + i]
     }
-    core.crypto.wipe(block)
+    core.crypto.wipe(^block)
     loop i in 0..<16 -> s[i] = U32{0}
     Val(out)
 }
@@ -967,13 +967,13 @@ Poly1305: struct {
     impl Close {
         close: fn(^^self) {
             ^r: self.r.move()
-            cipher.wipe_words(r)
+            cipher.wipe_words(^r)
             ^h: self.h.move()
-            cipher.wipe_words(h)
+            cipher.wipe_words(^h)
             ^pad: self.pad.move()
-            cipher.wipe_words(pad)
+            cipher.wipe_words(^pad)
             ^buf: self.buf.move()
-            core.crypto.wipe(buf)
+            core.crypto.wipe(^buf)
         }
     }
 }
@@ -1072,11 +1072,11 @@ poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) Never! {
             p.fill = fill
             return
         }
-        poly1305_blocks(p.r, p.h, p.buf, 0, 1, U64{0x1000000})
+        poly1305_blocks(p.r, ^p.h, p.buf, 0, 1, U64{0x1000000})
         fill = 0
     }
     whole: (end - at) /% 16
-    poly1305_blocks(p.r, p.h, m, at, whole, U64{0x1000000})
+    poly1305_blocks(p.r, ^p.h, m, at, whole, U64{0x1000000})
     at += whole * 16
     loop at < end {
         p.buf[fill] = m[at]
@@ -1093,7 +1093,7 @@ poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) Never! {
     if fill > 0 {
         p.buf[fill] = U8{1}
         loop i in fill + 1..<16 -> p.buf[i] = U8{0}
-        poly1305_blocks(p.r, p.h, p.buf, 0, 1, U64{0})
+        poly1305_blocks(p.r, ^p.h, p.buf, 0, 1, U64{0})
         p.fill = 0
     }
     mask: U64{0x3ffffff}
@@ -1145,14 +1145,14 @@ poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) Never! {
     w3: ((h3 >> 18) | h4 << 8) & low
     ^mac: cipher.zero_bytes(16)
     ^f: w0 + p.pad[0]
-    cipher.put_word(mac, 0, f)
+    cipher.put_word(^mac, 0, f)
     f = w1 + p.pad[1] + (f >> 32)
-    cipher.put_word(mac, 4, f)
+    cipher.put_word(^mac, 4, f)
     f = w2 + p.pad[2] + (f >> 32)
-    cipher.put_word(mac, 8, f)
+    cipher.put_word(^mac, 8, f)
     f = w3 + p.pad[3] + (f >> 32)
-    cipher.put_word(mac, 12, f)
-    cipher.wipe_words(p.h)
+    cipher.put_word(^mac, 12, f)
+    cipher.wipe_words(^p.h)
     mac
 }
 
@@ -1161,8 +1161,8 @@ poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) Never! {
 poly1305_mac: fn(key: [#Secret U8], msg: [U8]) -> [U8]? Never! {
     if key.len() != 32 -> return None
     ^p: poly1305_context(key)
-    poly1305_update(p, msg, 0, msg.len())
-    Val(poly1305_finish(p))
+    poly1305_update(^p, msg, 0, msg.len())
+    Val(poly1305_finish(^p))
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,13 +1199,13 @@ chachapoly_key: fn(key: [#Secret U8]) -> ChaChaPoly? Never! {
 /// bytes of keystream block 0 (RFC 8439 section 2.6), and data starts at
 /// block 1 (mbedtls_chachapoly_starts).
 chachapoly_starts: fn(cp: ^ChaChaPoly, nonce: [U8], decrypt: Bool) -> Bool Never! {
-    if !chacha20_starts(cp.chacha, nonce, 0) -> return false
+    if !chacha20_starts(^cp.chacha, nonce, 0) -> return false
     ^one_time: [U8]{}
-    if !chacha20_update(cp.chacha, cipher.zero_bytes(64), 0, 64, one_time) -> return false
+    if !chacha20_update(^cp.chacha, cipher.zero_bytes(64), 0, 64, ^one_time) -> return false
     ^key: cipher.bytes_of(one_time, 0, 32)
-    core.crypto.wipe(one_time)
+    core.crypto.wipe(^one_time)
     cp.poly = poly1305_key(key) ?? return false
-    core.crypto.wipe(key)
+    core.crypto.wipe(^key)
     cp.ad_len = 0
     cp.len = 0
     cp.stage = CHACHAPOLY_AAD
@@ -1217,7 +1217,7 @@ chachapoly_starts: fn(cp: ^ChaChaPoly, nonce: [U8], decrypt: Bool) -> Bool Never
 /// (chachapoly_pad_aad and chachapoly_pad_ciphertext).
 chachapoly_pad: fn(p: ^Poly1305, len: Int) Never! {
     rest: len %% 16
-    if rest != 0 -> poly1305_update(p, ZERO_BLOCK, 0, 16 - rest)
+    if rest != 0 -> poly1305_update(^p, ZERO_BLOCK, 0, 16 - rest)
 }
 
 /// Feed additional data (mbedtls_chachapoly_update_aad); false once data
@@ -1225,7 +1225,7 @@ chachapoly_pad: fn(p: ^Poly1305, len: Int) Never! {
 chachapoly_update_ad: fn(cp: ^ChaChaPoly, aad: [U8]) -> Bool Never! {
     if cp.stage != CHACHAPOLY_AAD -> return false
     cp.ad_len += aad.len()
-    poly1305_update(cp.poly, aad, 0, aad.len())
+    poly1305_update(^cp.poly, aad, 0, aad.len())
     true
 }
 
@@ -1237,16 +1237,16 @@ chachapoly_update: fn(cp: ^ChaChaPoly, src: [U8], off: Int, len: Int, out: ^[U8]
     if !chacha20_room(cp.chacha, len) -> return false
     if cp.stage == CHACHAPOLY_AAD {
         cp.stage = CHACHAPOLY_CIPHERTEXT
-        chachapoly_pad(cp.poly, cp.ad_len)
+        chachapoly_pad(^cp.poly, cp.ad_len)
     }
     cp.len += len
     if cp.decrypt {
-        poly1305_update(cp.poly, src, off, len)
-        return chacha20_update(cp.chacha, src, off, len, out)
+        poly1305_update(^cp.poly, src, off, len)
+        return chacha20_update(^cp.chacha, src, off, len, ^out)
     }
     first: out.len()
-    if !chacha20_update(cp.chacha, src, off, len, out) -> return false
-    poly1305_update(cp.poly, out, first, len)
+    if !chacha20_update(^cp.chacha, src, off, len, ^out) -> return false
+    poly1305_update(^cp.poly, out, first, len)
     true
 }
 
@@ -1254,28 +1254,28 @@ chachapoly_update: fn(cp: ^ChaChaPoly, src: [U8], off: Int, len: Int, out: ^[U8]
 /// lengths (mbedtls_chachapoly_finish). None before chachapoly_starts.
 chachapoly_finish: fn(cp: ^ChaChaPoly) -> [U8]? Never! {
     if cp.stage == CHACHAPOLY_INIT -> return None
-    if cp.stage == CHACHAPOLY_AAD -> chachapoly_pad(cp.poly, cp.ad_len)
-    if cp.stage == CHACHAPOLY_CIPHERTEXT -> chachapoly_pad(cp.poly, cp.len)
+    if cp.stage == CHACHAPOLY_AAD -> chachapoly_pad(^cp.poly, cp.ad_len)
+    if cp.stage == CHACHAPOLY_CIPHERTEXT -> chachapoly_pad(^cp.poly, cp.len)
     cp.stage = CHACHAPOLY_FINISHED
     ^lengths: cipher.zero_bytes(16)
-    cipher.put_word(lengths, 0, U64{cp.ad_len})
-    cipher.put_word(lengths, 4, U64{cp.ad_len} >> 32)
-    cipher.put_word(lengths, 8, U64{cp.len})
-    cipher.put_word(lengths, 12, U64{cp.len} >> 32)
-    poly1305_update(cp.poly, lengths, 0, 16)
-    Val(poly1305_finish(cp.poly))
+    cipher.put_word(^lengths, 0, U64{cp.ad_len})
+    cipher.put_word(^lengths, 4, U64{cp.ad_len} >> 32)
+    cipher.put_word(^lengths, 8, U64{cp.len})
+    cipher.put_word(^lengths, 12, U64{cp.len} >> 32)
+    poly1305_update(^cp.poly, lengths, 0, 16)
+    Val(poly1305_finish(^cp.poly))
 }
 
 /// AEAD_CHACHA20_POLY1305 encryption (RFC 8439 section 2.8): the
 /// ciphertext of `plain` followed by its 16-byte tag.
 chachapoly_encrypt: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8] cipher.CipherError! {
     ^cp: chachapoly_key(key) ?? return Err(.Input)
-    if !chachapoly_starts(cp, nonce, false) -> return Err(.Input)
-    if !chachapoly_update_ad(cp, aad) -> return Err(.Input)
+    if !chachapoly_starts(^cp, nonce, false) -> return Err(.Input)
+    if !chachapoly_update_ad(^cp, aad) -> return Err(.Input)
     ^out: [U8]{}
-    cipher.reserve(out, plain.len() + 16)
-    if !chachapoly_update(cp, plain, 0, plain.len(), out) -> return Err(.Input)
-    mac: chachapoly_finish(cp) ?? return Err(.Input)
+    cipher.reserve(^out, plain.len() + 16)
+    if !chachapoly_update(^cp, plain, 0, plain.len(), ^out) -> return Err(.Input)
+    mac: chachapoly_finish(^cp) ?? return Err(.Input)
     loop b in mac -> out.push(b)
     Ok(out)
 }
@@ -1286,14 +1286,14 @@ chachapoly_decrypt: fn(key: [U8], nonce: [U8], aad: [U8], sealed: [U8]) -> [U8] 
     if sealed.len() < 16 -> return Err(.Input)
     len: sealed.len() - 16
     ^cp: chachapoly_key(key) ?? return Err(.Input)
-    if !chachapoly_starts(cp, nonce, true) -> return Err(.Input)
-    if !chachapoly_update_ad(cp, aad) -> return Err(.Input)
+    if !chachapoly_starts(^cp, nonce, true) -> return Err(.Input)
+    if !chachapoly_update_ad(^cp, aad) -> return Err(.Input)
     ^out: [U8]{}
-    if !chachapoly_update(cp, sealed, 0, len, out) -> return Err(.Input)
-    want: chachapoly_finish(cp) ?? return Err(.Input)
+    if !chachapoly_update(^cp, sealed, 0, len, ^out) -> return Err(.Input)
+    want: chachapoly_finish(^cp) ?? return Err(.Input)
     ^expected: cipher.bytes_of(sealed, len, 16)
     if !tags_equal(want, expected, 16) {
-        core.crypto.wipe(out)
+        core.crypto.wipe(^out)
         return Err(.Auth)
     }
     Ok(out)

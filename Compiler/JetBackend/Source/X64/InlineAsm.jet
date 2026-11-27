@@ -271,7 +271,7 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             if {
                 mnemonic == "push" -> {
                     if s.rbx_saved >= 0 || s.rbx_dirty -> return Val("rbx is already saved")
-                    x64_push(s.code, X64_RBX)
+                    x64_push(^s.code, X64_RBX)
                     s.rbx_saved = s.depth
                     s.depth += 1
                     s.stack.push(X64_ASM_UNKNOWN)
@@ -280,7 +280,7 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                     if s.depth == 0 || s.depth - 1 != s.rbx_saved {
                         return Val("pop rbx restores only the word push rbx saved")
                     }
-                    x64_pop(s.code, X64_RBX)
+                    x64_pop(^s.code, X64_RBX)
                     s.depth -= 1
                     s.rbx_saved = -1
                     s.rbx_dirty = false
@@ -296,13 +296,13 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             }
             if {
                 mnemonic == "push" -> {
-                    x64_push(s.code, reg)
+                    x64_push(^s.code, reg)
                     s.depth += 1
                     s.stack.push(s.values[reg])
                 }
                 mnemonic == "pop" -> {
                     if s.depth == 0 -> return Val("pop reads outside the template stack")
-                    x64_pop(s.code, reg)
+                    x64_pop(^s.code, reg)
                     s.depth -= 1
                     if s.depth == s.rbx_saved {
                         if s.rbx_dirty -> return Val("cpuid's rbx must be restored by pop rbx")
@@ -313,23 +313,23 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                 }
                 else -> {
                     if s.depth % 2 != 0 -> return Val("call requires a 16-byte aligned stack")
-                    x64_call_reg(s.code, reg)
+                    x64_call_reg(^s.code, reg)
                     loop r in 0..<16 {
-                        if x64_asm_call_clobbers(r) -> x64_asm_wrote(s, r)
+                        if x64_asm_call_clobbers(r) -> x64_asm_wrote(^s, r)
                     }
                 }
             }
         }
         mnemonic == "syscall" || mnemonic == "pause" -> {
             if rest != "" -> return Val("instruction takes no operands")
-            x64_byte(s.code.bytes, if mnemonic == "syscall" -> 0x0f else -> 0xf3)
-            x64_byte(s.code.bytes, if mnemonic == "syscall" -> 0x05 else -> 0x90)
+            x64_byte(^s.code.bytes, if mnemonic == "syscall" -> 0x0f else -> 0xf3)
+            x64_byte(^s.code.bytes, if mnemonic == "syscall" -> 0x05 else -> 0x90)
             if mnemonic == "syscall" {
                 s.syscalls.push(s.values[X64_RAX])
                 s.syscalls.push(s.values[X64_RSI])
-                x64_asm_wrote(s, 0)
-                x64_asm_wrote(s, 1)
-                x64_asm_wrote(s, 11)
+                x64_asm_wrote(^s, 0)
+                x64_asm_wrote(^s, 1)
+                x64_asm_wrote(^s, 11)
             }
         }
         mnemonic == "cpuid" -> {
@@ -337,33 +337,33 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             // receive it. ebx is callee-saved, so a saved rbx must exist.
             if rest != "" -> return Val("instruction takes no operands")
             if s.rbx_saved < 0 -> return Val("cpuid writes rbx; save it first with push rbx")
-            x64_byte(s.code.bytes, 0x0f)
-            x64_byte(s.code.bytes, 0xa2)
-            x64_asm_wrote(s, 0)
-            x64_asm_wrote(s, 1)
-            x64_asm_wrote(s, 2)
+            x64_byte(^s.code.bytes, 0x0f)
+            x64_byte(^s.code.bytes, 0xa2)
+            x64_asm_wrote(^s, 0)
+            x64_asm_wrote(^s, 1)
+            x64_asm_wrote(^s, 2)
             s.rbx_dirty = true
         }
         mnemonic == "rdtsc" || mnemonic == "rdtscp" -> {
             // The time-stamp counter: edx:eax receive it; rdtscp also writes
             // the processor ID to ecx.
             if rest != "" -> return Val("instruction takes no operands")
-            x64_byte(s.code.bytes, 0x0f)
-            if mnemonic == "rdtsc" -> x64_byte(s.code.bytes, 0x31) else {
-                x64_byte(s.code.bytes, 0x01)
-                x64_byte(s.code.bytes, 0xf9)
-                x64_asm_wrote(s, 1)
+            x64_byte(^s.code.bytes, 0x0f)
+            if mnemonic == "rdtsc" -> x64_byte(^s.code.bytes, 0x31) else {
+                x64_byte(^s.code.bytes, 0x01)
+                x64_byte(^s.code.bytes, 0xf9)
+                x64_asm_wrote(^s, 1)
             }
-            x64_asm_wrote(s, 0)
-            x64_asm_wrote(s, 2)
+            x64_asm_wrote(^s, 0)
+            x64_asm_wrote(^s, 2)
         }
         mnemonic == "lfence" || mnemonic == "mfence" || mnemonic == "sfence" -> {
             // Load, full and store fences: 0F AE E8, F0 and F8.
             if rest != "" -> return Val("instruction takes no operands")
-            x64_byte(s.code.bytes, 0x0f)
-            x64_byte(s.code.bytes, 0xae)
+            x64_byte(^s.code.bytes, 0x0f)
+            x64_byte(^s.code.bytes, 0xae)
             x64_byte(
-                s.code.bytes,
+                ^s.code.bytes,
                 if {
                     mnemonic == "lfence" -> 0xe8
                     mnemonic == "mfence" -> 0xf0
@@ -374,17 +374,17 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
         mnemonic == "xgetbv" -> {
             // ecx selects the extended control register; edx:eax receive it.
             if rest != "" -> return Val("instruction takes no operands")
-            x64_byte(s.code.bytes, 0x0f)
-            x64_byte(s.code.bytes, 0x01)
-            x64_byte(s.code.bytes, 0xd0)
-            x64_asm_wrote(s, 0)
-            x64_asm_wrote(s, 2)
+            x64_byte(^s.code.bytes, 0x0f)
+            x64_byte(^s.code.bytes, 0x01)
+            x64_byte(^s.code.bytes, 0xd0)
+            x64_asm_wrote(^s, 0)
+            x64_asm_wrote(^s, 2)
         }
         mnemonic == "cld" || mnemonic == "std" -> {
             // The direction flag of a string move; System V requires it clear at
             // every call and return, so a template that sets it clears it again.
             if rest != "" -> return Val("instruction takes no operands")
-            x64_byte(s.code.bytes, if mnemonic == "cld" -> 0xfc else -> 0xfd)
+            x64_byte(^s.code.bytes, if mnemonic == "cld" -> 0xfc else -> 0xfd)
         }
         mnemonic == "rep" -> {
             // String moves and stores: rcx counts and rdi writes, both advance;
@@ -393,10 +393,10 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             if rest != "movsb" && rest != "movsq" && rest != "stosb" && rest != "stosq" {
                 return Val("unsupported rep instruction")
             }
-            x64_byte(s.code.bytes, 0xf3)
-            if rest == "movsq" || rest == "stosq" -> x64_byte(s.code.bytes, 0x48)
+            x64_byte(^s.code.bytes, 0xf3)
+            if rest == "movsq" || rest == "stosq" -> x64_byte(^s.code.bytes, 0x48)
             x64_byte(
-                s.code.bytes,
+                ^s.code.bytes,
                 if {
                     rest == "movsb" -> 0xa4
                     rest == "movsq" -> 0xa5
@@ -404,9 +404,9 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                     else -> 0xab
                 },
             )
-            x64_asm_wrote(s, 1)
-            if rest == "movsb" || rest == "movsq" -> x64_asm_wrote(s, 6)
-            x64_asm_wrote(s, 7)
+            x64_asm_wrote(^s, 1)
+            if rest == "movsb" || rest == "movsq" -> x64_asm_wrote(^s, 6)
+            x64_asm_wrote(^s, 7)
         }
         mnemonic == "mov" || mnemonic == "movzx" -> {
             if operands.len() != 2 -> return Val("expected two operands")
@@ -416,8 +416,8 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             // to syscalls. No other explicit frame-register use is admitted.
             if mnemonic == "mov" && dst >= 0 && second == "rsp" {
                 if s.depth == 0 -> return Val("rsp address requires template-owned pushed storage")
-                x64_mov_rr(s.code, dst, X64_RSP)
-                x64_asm_wrote(s, dst)
+                x64_mov_rr(^s.code, dst, X64_RSP)
+                x64_asm_wrote(^s, dst)
                 loop comment in parts.slice(1, parts.len()) {
                     if comment.trim().starts_with("->") {
                         return Val("rsp address cannot be a return anchor")
@@ -434,12 +434,12 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                             loop byte in gs_bytes -> s.code.bytes.push(byte)
                         }
                         mnemonic == "mov" && src >= 0 -> {
-                            x64_mov_rr(s.code, dst, src)
+                            x64_mov_rr(^s.code, dst, src)
                             value = s.values[src]
                         }
                         x64_asm_memory(s, second, if mnemonic == "mov" -> "qword" else -> "byte") == .Val(mem) -> {
-                            if mnemonic == "mov" -> x64_load(s.code, dst, mem.base, mem.disp) else {
-                                x64_load_u8(s.code, dst, mem.base, mem.disp)
+                            if mnemonic == "mov" -> x64_load(^s.code, dst, mem.base, mem.disp) else {
+                                x64_load_u8(^s.code, dst, mem.base, mem.disp)
                             }
                         }
                         mnemonic == "mov" -> {
@@ -447,7 +447,7 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                             if imm < -9223372036854775808 || imm > 9223372036854775807 {
                                 return Val("immediate is outside a machine word")
                             }
-                            x64_mov_ri(s.code, dst, imm)
+                            x64_mov_ri(^s.code, dst, imm)
                             if imm >= 0 -> value = imm
                         }
                         else -> {
@@ -457,19 +457,19 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                     written = dst
                 }
                 mnemonic == "mov" && src >= 0 && x64_asm_memory(s, first, "qword") == .Val(mem) -> {
-                    x64_store(s.code, mem.base, mem.disp, src)
+                    x64_store(^s.code, mem.base, mem.disp, src)
                 }
                 mnemonic == "mov" && x64_asm_byte_register(second) >= 0 && x64_asm_memory(s, first, "byte") == .Val(mem) -> {
                     byte_reg: x64_asm_byte_register(second)
-                    x64_store_u8(s.code, mem.base, mem.disp, byte_reg)
+                    x64_store_u8(^s.code, mem.base, mem.disp, byte_reg)
                 }
                 mnemonic == "mov" && x64_asm_dword_register(first) >= 0 && x64_asm_memory(s, second, "dword") == .Val(mem) -> {
                     dword_reg: x64_asm_dword_register(first)
-                    x64_load_indexed(s.code, dword_reg, mem.base, -1, 1, mem.disp, 4)
+                    x64_load_indexed(^s.code, dword_reg, mem.base, -1, 1, mem.disp, 4)
                     written = dword_reg
                 }
                 mnemonic == "mov" && x64_asm_dword_register(second) >= 0 && x64_asm_memory(s, first, "dword") == .Val(mem) -> {
-                    x64_store_indexed(s.code, mem.base, -1, 1, mem.disp, x64_asm_dword_register(second), 4)
+                    x64_store_indexed(^s.code, mem.base, -1, 1, mem.disp, x64_asm_dword_register(second), 4)
                 }
                 else -> { return Val("unsupported mov operands or stale placeholder") }
             }
@@ -484,10 +484,10 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                 mnemonic == "shr" -> X64Shift.Shr
                 else -> X64Shift.Sar
             }
-            if second == "cl" -> x64_shift_cl(s.code, shift, dst) else {
+            if second == "cl" -> x64_shift_cl(^s.code, shift, dst) else {
                 count: Int.parse(second) ?? return Val("expected an imm8 count or cl")
                 if count < 0 || count > 63 -> return Val("shift count is outside 0 through 63")
-                x64_shift_ri(s.code, shift, dst, count)
+                x64_shift_ri(^s.code, shift, dst, count)
             }
             written = dst
         }
@@ -503,7 +503,7 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
                 "or" -> X64Alu.Or
                 else -> X64Alu.Xor
             }
-            x64_alu_rr(s.code, alu, dst, src)
+            x64_alu_rr(^s.code, alu, dst, src)
             written = dst
             // `xor r, r` zeroes r.
             if mnemonic == "xor" && dst == src -> value = 0
@@ -515,20 +515,20 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             if reg < 0 || (mnemonic == "cmpxchg" && mem.disp != 0) {
                 return Val("unsupported atomic operand")
             }
-            if mnemonic != "xchg" -> x64_byte(s.code.bytes, 0xf0)
-            x64_rex(s.code.bytes, true, reg, mem.base)
+            if mnemonic != "xchg" -> x64_byte(^s.code.bytes, 0xf0)
+            x64_rex(^s.code.bytes, true, reg, mem.base)
             if {
                 mnemonic == "cmpxchg" -> {
-                    x64_byte(s.code.bytes, 0x0f)
-                    x64_byte(s.code.bytes, 0xb1)
+                    x64_byte(^s.code.bytes, 0x0f)
+                    x64_byte(^s.code.bytes, 0xb1)
                 }
                 mnemonic == "xadd" -> {
-                    x64_byte(s.code.bytes, 0x0f)
-                    x64_byte(s.code.bytes, 0xc1)
+                    x64_byte(^s.code.bytes, 0x0f)
+                    x64_byte(^s.code.bytes, 0xc1)
                 }
-                else -> { x64_byte(s.code.bytes, 0x87) }
+                else -> { x64_byte(^s.code.bytes, 0x87) }
             }
-            x64_modrm_mem(s.code, reg, mem.base, mem.disp)
+            x64_modrm_mem(^s.code, reg, mem.base, mem.disp)
             written = if mnemonic == "cmpxchg" -> X64_RAX else -> reg
         }
         mnemonic == "movups" -> {
@@ -538,13 +538,13 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             if {
                 dst >= 0 -> {
                     mem: x64_asm_memory(s, second, "xmmword") ?? return Val("unsupported vector address or stale placeholder")
-                    x64_vector_load(s.code, dst, mem.base, mem.disp)
+                    x64_vector_load(^s.code, dst, mem.base, mem.disp)
                 }
                 else -> {
                     mem: x64_asm_memory(s, first, "xmmword") ?? return Val("unsupported vector address or stale placeholder")
                     src: x64_asm_xmm(second)
                     if src < 0 -> return Val("expected an xmm register source")
-                    x64_vector_store(s.code, mem.base, mem.disp, src)
+                    x64_vector_store(^s.code, mem.base, mem.disp, src)
                 }
             }
         }
@@ -555,7 +555,7 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             dst: x64_asm_reg(s, first, false)
             src: x64_asm_xmm(operands[1].trim())
             if dst < 0 || src < 0 -> return Val("expected a general register and an xmm register")
-            x64_sse(s.code, 0x66, false, 0xd7, dst, src)
+            x64_sse(^s.code, 0x66, false, 0xd7, dst, src)
             written = dst
         }
         x64_asm_sse(mnemonic) == .Val(form) -> {
@@ -565,13 +565,13 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             dst: x64_asm_xmm(first)
             src: x64_asm_xmm(operands[1].trim())
             if dst < 0 || src < 0 -> return Val("expected xmm register operands")
-            if form.escape == 0 -> x64_sse(s.code, form.prefix, false, form.opcode, dst, src) else {
-                x64_sse_escaped(s.code, form.prefix, form.escape, form.opcode, dst, src)
+            if form.escape == 0 -> x64_sse(^s.code, form.prefix, false, form.opcode, dst, src) else {
+                x64_sse_escaped(^s.code, form.prefix, form.escape, form.opcode, dst, src)
             }
             if form.immediate {
                 imm: Int.parse(operands[2].trim()) ?? return Val("expected a byte immediate")
                 if imm < 0 || imm > 255 -> return Val("expected a byte immediate")
-                x64_byte(s.code.bytes, imm)
+                x64_byte(^s.code.bytes, imm)
             }
         }
         x64_asm_sse_shift(mnemonic) >= 0 -> {
@@ -581,13 +581,13 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? Never! {
             if dst < 0 -> return Val("expected an xmm register operand")
             imm: Int.parse(operands[1].trim()) ?? return Val("expected a byte immediate")
             if imm < 0 || imm > 255 -> return Val("expected a byte immediate")
-            x64_sse(s.code, 0x66, false, 0x73, x64_asm_sse_shift(mnemonic), dst)
-            x64_byte(s.code.bytes, imm)
+            x64_sse(^s.code, 0x66, false, 0x73, x64_asm_sse_shift(mnemonic), dst)
+            x64_byte(^s.code.bytes, imm)
         }
         else -> { return Val("listed mnemonic `{mnemonic}` has no encoder") }
     }
     if written >= 0 {
-        x64_asm_wrote(s, written)
+        x64_asm_wrote(^s, written)
         s.values[written] = value
     }
     loop comment in parts.slice(1, parts.len()) {
@@ -715,7 +715,7 @@ x64_assemble_template: fn(template: String, names: [String], returns: Bool, rail
             i += X64_CLONE_CHILD.len()
             next
         }
-        if x64_asm_line(s, raw.trim()) == .Val(reason) {
+        if x64_asm_line(^s, raw.trim()) == .Val(reason) {
             return X64AsmResult{code: [U8]{}, regs: regs, result: -1, error: Val("inline asm: {reason} (line {i + 1}: {raw.trim()})")}
         }
         i += 1

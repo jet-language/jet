@@ -71,7 +71,7 @@ ssl_mfl_code_to_length: fn(mfl: Int) -> Int Never! {
 /// as C keeps it; the hostname is kept only for a client's session, as C
 /// copies it only there.
 ssl_session_copy: fn(dst: ^ssldefs.SSLSession, src: ssldefs.SSLSession) ssldefs.SSLError! {
-    ssldefs.ssl_session_wipe(dst)
+    ssldefs.ssl_session_wipe(^dst)
     dst = ssldefs.SSLSession{
         valid: true,
         mfl_code: src.mfl_code,
@@ -103,7 +103,7 @@ ssl_session_copy: fn(dst: ^ssldefs.SSLSession, src: ssldefs.SSLSession) ssldefs.
         .Val(chain) -> {
             if chain.len() > 0 {
                 ^peer: [x509crt.X509Crt]{}
-                x509crt.x509_crt_parse_der(peer, chain[0].raw) ?? return Err(.X509(err))
+                x509crt.x509_crt_parse_der(^peer, chain[0].raw) ?? return Err(.X509(err))
                 dst.peer_cert = Val(peer)
             }
         }
@@ -124,7 +124,7 @@ ssl_optimize_checksum: fn(ssl: ^ssldefs.SSLContext, cs: suites.SSLCiphersuite) N
 /// `total_hs_len` bytes (mbedtls_ssl_add_hs_hdr_to_checksum).
 ssl_add_hs_hdr_to_checksum: fn(hs: ^ssldefs.SSLHandshake, hs_type: Int, total_hs_len: Int) Never! {
     hdr: [U8]{ssldefs.ssl_byte(hs_type), ssldefs.ssl_byte(total_hs_len >> 16), ssldefs.ssl_byte(total_hs_len >> 8), ssldefs.ssl_byte(total_hs_len)}
-    ssl_update_checksum(hs, hdr, 0, 4)
+    ssl_update_checksum(^hs, hdr, 0, 4)
 }
 
 /// Add a handshake message, header and msg[off..<off+len], to the
@@ -132,8 +132,8 @@ ssl_add_hs_hdr_to_checksum: fn(hs: ^ssldefs.SSLHandshake, hs_type: Int, total_hs
 /// handshake rather than the context, so the message can be the context's
 /// in_buf or out_buf.
 ssl_add_hs_msg_to_checksum: fn(hs: ^ssldefs.SSLHandshake, hs_type: Int, msg: [U8], off: Int, len: Int) Never! {
-    ssl_add_hs_hdr_to_checksum(hs, hs_type, len)
-    ssl_update_checksum(hs, msg, off, len)
+    ssl_add_hs_hdr_to_checksum(^hs, hs_type, len)
+    ssl_update_checksum(^hs, msg, off, len)
 }
 
 /// Restart both transcript hashes (mbedtls_ssl_reset_checksum).
@@ -148,13 +148,13 @@ ssl_reset_checksum: fn(ssl: ^ssldefs.SSLContext) Never! {
 ssl_update_checksum: fn(hs: ^ssldefs.SSLHandshake, buf: [U8], off: Int, len: Int) Never! {
     if hs.checksum_md != 2 {
         if hs.fin_sha256.in_place() == {
-            .Val(c) -> { hashes.hash_update_range(c, buf, off, len) }
+            .Val(c) -> { hashes.hash_update_range(^c, buf, off, len) }
             None -> {}
         }
     }
     if hs.checksum_md != 1 {
         if hs.fin_sha384.in_place() == {
-            .Val(c) -> { hashes.hash_update_range(c, buf, off, len) }
+            .Val(c) -> { hashes.hash_update_range(^c, buf, off, len) }
             None -> {}
         }
     }
@@ -180,22 +180,22 @@ ssl_handshake_params_init: fn() -> ssldefs.SSLHandshake Never! {
 /// and session, the handshake state reset and the transcript restarted.
 ssl_handshake_init: fn(ssl: ^ssldefs.SSLContext) Never! {
     if ssl.transform_negotiate >= 0 {
-        ssldefs.ssl_transform_wipe(ssl.tpool[ssl.transform_negotiate])
+        ssldefs.ssl_transform_wipe(^ssl.tpool[ssl.transform_negotiate])
         ssl.tpool[ssl.transform_negotiate] = ssldefs.SSLTransform{valid: true}
-    } else { ssl.transform_negotiate = ssldefs.ssl_transform_alloc(ssl) }
+    } else { ssl.transform_negotiate = ssldefs.ssl_transform_alloc(^ssl) }
     if ssl.session_negotiate >= 0 {
-        ssldefs.ssl_session_wipe(ssl.spool[ssl.session_negotiate])
+        ssldefs.ssl_session_wipe(^ssl.spool[ssl.session_negotiate])
         ssl.spool[ssl.session_negotiate] = ssldefs.SSLSession{valid: true, verify_result: 0xFFFFFFFF}
-    } else { ssl.session_negotiate = ssldefs.ssl_session_alloc(ssl) }
-    if ssl.has_handshake -> ssl_handshake_free(ssl)
+    } else { ssl.session_negotiate = ssldefs.ssl_session_alloc(^ssl) }
+    if ssl.has_handshake -> ssl_handshake_free(^ssl)
     ssl.handshake = ssl_handshake_params_init()
     ssl.has_handshake = true
-    ssl_reset_checksum(ssl)
+    ssl_reset_checksum(^ssl)
     ssl.handshake.new_session_tickets_count = ssl.conf.new_session_tickets_count
     if sslmsg.ssl_is_dtls(ssl) {
         ssl.handshake.alt_transform_out = ssl.transform_out
         ssl.handshake.retransmit_state = if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT -> ssldefs.SSL_RETRANS_PREPARING else -> ssldefs.SSL_RETRANS_WAITING
-        sslmsg.ssl_set_timer(ssl, 0)
+        sslmsg.ssl_set_timer(^ssl, 0)
     }
 }
 
@@ -263,9 +263,9 @@ ssl_setup: fn(ssl: ^ssldefs.SSLContext, conf: ^^ssldefs.SSLConfig) ssldefs.SSLEr
     ssl.cur_out_ctr = ssldefs.ssl_zeros(ssldefs.SSL_SEQUENCE_NUMBER_LEN)
     ssl.own_verify_data = ssldefs.ssl_zeros(ssldefs.SSL_VERIFY_DATA_MAX_LEN)
     ssl.peer_verify_data = ssldefs.ssl_zeros(ssldefs.SSL_VERIFY_DATA_MAX_LEN)
-    sslmsg.ssl_reset_in_pointers(ssl)
-    sslmsg.ssl_reset_out_pointers(ssl)
-    ssl_handshake_init(ssl)
+    sslmsg.ssl_reset_in_pointers(^ssl)
+    sslmsg.ssl_reset_out_pointers(^ssl)
+    ssl_handshake_init(^ssl)
 }
 
 /// Reset the record layer for a new connection
@@ -273,9 +273,9 @@ ssl_setup: fn(ssl: ^ssldefs.SSLContext, conf: ^^ssldefs.SSLConfig) ssldefs.SSLEr
 /// being read and the bad-MAC count, for a DTLS client reconnecting from
 /// the same port.
 ssl_session_reset_msg_layer: fn(ssl: ^ssldefs.SSLContext, partial: Bool) Never! {
-    sslmsg.ssl_set_timer(ssl, 0)
-    sslmsg.ssl_reset_in_pointers(ssl)
-    sslmsg.ssl_reset_out_pointers(ssl)
+    sslmsg.ssl_set_timer(^ssl, 0)
+    sslmsg.ssl_reset_in_pointers(^ssl)
+    sslmsg.ssl_reset_out_pointers(^ssl)
     ssl.in_offt = -1
     ssl.nb_zero = 0
     ssl.in_msgtype = 0
@@ -288,7 +288,7 @@ ssl_session_reset_msg_layer: fn(ssl: ^ssldefs.SSLContext, partial: Bool) Never! 
     ssl.in_epoch = 0
     if !partial {
         ssl.in_left = 0
-        ssldefs.ssl_fill(ssl.in_buf, 0, ssl.in_buf.len(), U8{0})
+        ssldefs.ssl_fill(^ssl.in_buf, 0, ssl.in_buf.len(), U8{0})
     }
     ssl.send_alert = 0
     ssl.alert_reason = None
@@ -296,16 +296,16 @@ ssl_session_reset_msg_layer: fn(ssl: ^ssldefs.SSLContext, partial: Bool) Never! 
     ssl.out_msgtype = 0
     ssl.out_msglen = 0
     ssl.out_left = 0
-    ssldefs.ssl_fill(ssl.out_buf, 0, ssl.out_buf.len(), U8{0})
-    ssldefs.ssl_fill(ssl.cur_out_ctr, 0, ssl.cur_out_ctr.len(), U8{0})
+    ssldefs.ssl_fill(^ssl.out_buf, 0, ssl.out_buf.len(), U8{0})
+    ssldefs.ssl_fill(^ssl.cur_out_ctr, 0, ssl.cur_out_ctr.len(), U8{0})
     ssl.transform_out = -1
-    sslmsg.ssl_dtls_replay_reset(ssl)
-    ssldefs.ssl_transform_release(ssl, ssl.transform)
+    sslmsg.ssl_dtls_replay_reset(^ssl)
+    ssldefs.ssl_transform_release(^ssl, ssl.transform)
     ssl.transform = -1
-    ssldefs.ssl_transform_release(ssl, ssl.transform_application)
+    ssldefs.ssl_transform_release(^ssl, ssl.transform_application)
     ssl.transform_application = -1
     if ssl.has_handshake {
-        ssldefs.ssl_transform_release(ssl, ssl.handshake.transform_handshake)
+        ssldefs.ssl_transform_release(^ssl, ssl.handshake.transform_handshake)
         ssl.handshake.transform_handshake = -1
     }
 }
@@ -315,26 +315,26 @@ ssl_session_reset_msg_layer: fn(ssl: ^ssldefs.SSLContext, partial: Bool) Never! 
 /// ssl_session_reset_msg_layer for `partial`, which also keeps the
 /// client's transport ID.
 ssl_session_reset_int: fn(ssl: ^ssldefs.SSLContext, partial: Bool) Never! {
-    sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_HELLO_REQUEST)
+    sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_HELLO_REQUEST)
     ssl.tls_version = ssl.conf.max_tls_version
-    ssl_session_reset_msg_layer(ssl, partial)
+    ssl_session_reset_msg_layer(^ssl, partial)
     ssl.renego_status = ssldefs.SSL_INITIAL_HANDSHAKE
     ssl.renego_records_seen = 0
     ssl.verify_data_len = 0
-    ssldefs.ssl_fill(ssl.own_verify_data, 0, ssl.own_verify_data.len(), U8{0})
-    ssldefs.ssl_fill(ssl.peer_verify_data, 0, ssl.peer_verify_data.len(), U8{0})
+    ssldefs.ssl_fill(^ssl.own_verify_data, 0, ssl.own_verify_data.len(), U8{0})
+    ssldefs.ssl_fill(^ssl.peer_verify_data, 0, ssl.peer_verify_data.len(), U8{0})
     ssl.secure_renegotiation = ssldefs.SSL_LEGACY_RENEGOTIATION
     ssl.session_in = -1
     ssl.session_out = -1
-    ssldefs.ssl_session_release(ssl, ssl.session)
+    ssldefs.ssl_session_release(^ssl, ssl.session)
     ssl.session = -1
     ssl.alpn_chosen = None
     if !partial -> ssl.cli_id = None
-    ssl_handshake_init(ssl)
+    ssl_handshake_init(^ssl)
 }
 
 /// mbedtls_ssl_session_reset.
-ssl_session_reset: fn(ssl: ^ssldefs.SSLContext) Never! { ssl_session_reset_int(ssl, false) }
+ssl_session_reset: fn(ssl: ^ssldefs.SSLContext) Never! { ssl_session_reset_int(^ssl, false) }
 
 /// Free what the handshake holds (mbedtls_ssl_handshake_free): its
 /// secrets are wiped, its buffered and in-flight messages and its TLS 1.3
@@ -343,21 +343,21 @@ ssl_handshake_free: fn(ssl: ^ssldefs.SSLContext) Never! {
     if !ssl.has_handshake {
         return
     }
-    ssldefs.ssl_wipe(ssl.handshake.premaster)
-    ssldefs.ssl_wipe(ssl.handshake.randbytes)
-    ssldefs.ssl_wipe(ssl.handshake.tls13_early_secret)
-    ssldefs.ssl_wipe(ssl.handshake.tls13_handshake_secret)
-    ssldefs.ssl_wipe(ssl.handshake.tls13_app_secret)
-    ssldefs.ssl_wipe(ssl.handshake.client_handshake_traffic_secret)
-    ssldefs.ssl_wipe(ssl.handshake.server_handshake_traffic_secret)
-    ssldefs.ssl_wipe(ssl.handshake.finished_digest)
+    ssldefs.ssl_wipe(^ssl.handshake.premaster)
+    ssldefs.ssl_wipe(^ssl.handshake.randbytes)
+    ssldefs.ssl_wipe(^ssl.handshake.tls13_early_secret)
+    ssldefs.ssl_wipe(^ssl.handshake.tls13_handshake_secret)
+    ssldefs.ssl_wipe(^ssl.handshake.tls13_app_secret)
+    ssldefs.ssl_wipe(^ssl.handshake.client_handshake_traffic_secret)
+    ssldefs.ssl_wipe(^ssl.handshake.server_handshake_traffic_secret)
+    ssldefs.ssl_wipe(^ssl.handshake.finished_digest)
     if ssl.handshake.psk.in_place() == {
-        .Val(p) -> { ssldefs.ssl_wipe(p) }
+        .Val(p) -> { ssldefs.ssl_wipe(^p) }
         None -> {}
     }
-    sslmsg.ssl_flight_free(ssl.handshake)
-    sslmsg.ssl_buffering_free(ssl)
-    ssldefs.ssl_transform_release(ssl, ssl.handshake.transform_handshake)
+    sslmsg.ssl_flight_free(^ssl.handshake)
+    sslmsg.ssl_buffering_free(^ssl)
+    ssldefs.ssl_transform_release(^ssl, ssl.handshake.transform_handshake)
     ssl.handshake = ssldefs.SSLHandshake{}
 }
 
@@ -367,21 +367,21 @@ ssl_handshake_free: fn(ssl: ^ssldefs.SSLContext) Never! {
 /// configuration's PSK (mbedtls_ssl_config_free's part, since the context
 /// owns its configuration).
 ssl_free: fn(ssl: ^ssldefs.SSLContext) Never! {
-    ssldefs.ssl_wipe(ssl.out_buf)
-    ssldefs.ssl_wipe(ssl.in_buf)
-    ssldefs.ssl_transform_release(ssl, ssl.transform)
+    ssldefs.ssl_wipe(^ssl.out_buf)
+    ssldefs.ssl_wipe(^ssl.in_buf)
+    ssldefs.ssl_transform_release(^ssl, ssl.transform)
     if ssl.has_handshake {
-        ssl_handshake_free(ssl)
+        ssl_handshake_free(^ssl)
         ssl.has_handshake = false
-        ssldefs.ssl_transform_release(ssl, ssl.transform_negotiate)
-        ssldefs.ssl_session_release(ssl, ssl.session_negotiate)
+        ssldefs.ssl_transform_release(^ssl, ssl.transform_negotiate)
+        ssldefs.ssl_session_release(^ssl, ssl.session_negotiate)
     }
-    ssldefs.ssl_transform_release(ssl, ssl.transform_application)
-    ssldefs.ssl_session_release(ssl, ssl.session)
-    loop i in 0..<ssl.tpool.len() -> ssldefs.ssl_transform_release(ssl, i)
-    loop i in 0..<ssl.spool.len() -> ssldefs.ssl_session_release(ssl, i)
+    ssldefs.ssl_transform_release(^ssl, ssl.transform_application)
+    ssldefs.ssl_session_release(^ssl, ssl.session)
+    loop i in 0..<ssl.tpool.len() -> ssldefs.ssl_transform_release(^ssl, i)
+    loop i in 0..<ssl.spool.len() -> ssldefs.ssl_session_release(^ssl, i)
     if ssl.conf.psk.in_place() == {
-        .Val(p) -> { ssldefs.ssl_wipe(p) }
+        .Val(p) -> { ssldefs.ssl_wipe(^p) }
         None -> {}
     }
     ssl = ssldefs.SSLContext{}
@@ -394,7 +394,7 @@ ssl_free: fn(ssl: ^ssldefs.SSLContext) Never! {
 /// mbedtls_timing's callbacks or none); it starts canceled.
 ssl_set_timer_cb: fn(ssl: ^ssldefs.SSLContext, enabled: Bool) Never! {
     ssl.timer.enabled = enabled
-    sslmsg.ssl_set_timer(ssl, 0)
+    sslmsg.ssl_set_timer(^ssl, 0)
 }
 
 /// Offer to resume `session` (mbedtls_ssl_set_session).
@@ -408,7 +408,7 @@ ssl_set_session: fn(ssl: ^ssldefs.SSLContext, session: ssldefs.SSLSession) sslde
             return Err(.BadInputData)
         }
     }
-    ssl_session_copy(ssl.spool[ssl.session_negotiate], session) ?? return Err(err)
+    ssl_session_copy(^ssl.spool[ssl.session_negotiate], session) ?? return Err(err)
     ssl.handshake.resume = 1
 }
 
@@ -484,9 +484,9 @@ ssl_own_key_sign_ext: fn<R: RNG>(ssl: ^ssldefs.SSLContext, kind: oids.PKType, md
     i: ssl_own_key_cert(ssl)
     if i < 0 -> return Err(.BadInput)
     if ssl_own_key_cert_is_hs(ssl) {
-        return pk.pk_sign_ext(kind, ssl.handshake.sni_key_cert[i].key, md, hash, sig_size, rng)
+        return pk.pk_sign_ext(kind, ^ssl.handshake.sni_key_cert[i].key, md, hash, sig_size, ^rng)?
     }
-    pk.pk_sign_ext(kind, ssl.conf.key_cert[i].key, md, hash, sig_size, rng)
+    pk.pk_sign_ext(kind, ^ssl.conf.key_cert[i].key, md, hash, sig_size, ^rng)?
 }
 
 /// A signature with the own private key (mbedtls_pk_sign on
@@ -495,9 +495,9 @@ ssl_own_key_sign: fn<R: RNG>(ssl: ^ssldefs.SSLContext, md: hashes.Md?, hash: [U8
     i: ssl_own_key_cert(ssl)
     if i < 0 -> return Err(.BadInput)
     if ssl_own_key_cert_is_hs(ssl) {
-        return pk.pk_sign(ssl.handshake.sni_key_cert[i].key, md, hash, sig_size, rng)
+        return pk.pk_sign(^ssl.handshake.sni_key_cert[i].key, md, hash, sig_size, ^rng)?
     }
-    pk.pk_sign(ssl.conf.key_cert[i].key, md, hash, sig_size, rng)
+    pk.pk_sign(^ssl.conf.key_cert[i].key, md, hash, sig_size, ^rng)?
 }
 
 /// The own private key's type, None without a key set up
@@ -551,9 +551,9 @@ ssl_own_key_decrypt_fixed: fn<R: RNG>(ssl: ^ssldefs.SSLContext, input: [U8], len
     i: ssl_own_key_cert(ssl)
     if i < 0 -> return Err(.BadInput)
     if ssl_own_key_cert_is_hs(ssl) {
-        return pk.pk_decrypt_fixed(ssl.handshake.sni_key_cert[i].key, input, len, rng)
+        return pk.pk_decrypt_fixed(^ssl.handshake.sni_key_cert[i].key, input, len, ^rng)?
     }
-    pk.pk_decrypt_fixed(ssl.conf.key_cert[i].key, input, len, rng)
+    pk.pk_decrypt_fixed(^ssl.conf.key_cert[i].key, input, len, ^rng)?
 }
 
 /// Give the handshake an ECDH context if it has none yet (C's
@@ -578,7 +578,7 @@ ssl_dhm_ready: fn(ssl: ^ssldefs.SSLContext) Never! {
 /// Set an ECDH context's group and one side's key from an EC key
 /// (mbedtls_ecdh_get_params); the failure, None on success.
 ssl_ecdh_get_params_failure: fn(ctx: ^ecdh.ECDHContext, key: ecp.Keypair, side: ecdh.ECDHSide) -> ecp.EcpError? Never! {
-    if ecdh.ecdh_get_params(ctx, key, side) == {
+    if ecdh.ecdh_get_params(^ctx, key, side) == {
         .Ok(_) -> None
         .Err(e) -> Val(e)
     }
@@ -587,9 +587,9 @@ ssl_ecdh_get_params_failure: fn(ctx: ^ecdh.ECDHContext, key: ecp.Keypair, side: 
 /// Keep a computed shared secret as the premaster secret and wipe the copy
 /// (the DH and ECDH calc_secret calls writing into handshake->premaster).
 ssl_set_premaster: fn(ssl: ^ssldefs.SSLContext, secret: ^[U8]) Never! {
-    ssldefs.ssl_copy_into(ssl.handshake.premaster, 0, secret, 0, secret.len())
+    ssldefs.ssl_copy_into(^ssl.handshake.premaster, 0, secret, 0, secret.len())
     ssl.handshake.pmslen = secret.len()
-    ssldefs.ssl_wipe(secret)
+    ssldefs.ssl_wipe(^secret)
 }
 
 /// Whether a PSK and its identity are configured
@@ -604,7 +604,7 @@ ssl_conf_has_static_psk: fn(conf: ssldefs.SSLConfig) -> Bool Never! {
 // Drop the configured PSK and identity (ssl_conf_remove_psk).
 ssl_conf_remove_psk: fn(conf: ^ssldefs.SSLConfig) Never! {
     if conf.psk.in_place() == {
-        .Val(p) -> { ssldefs.ssl_wipe(p) }
+        .Val(p) -> { ssldefs.ssl_wipe(^p) }
         None -> {}
     }
     conf.psk = None
@@ -619,7 +619,7 @@ ssl_conf_psk: fn(conf: ^ssldefs.SSLConfig, psk: [U8], psk_identity: [U8]) ssldef
     conf.psk = Val(psk.copy())
     // ssl_conf_set_psk_identity: the length is written in two bytes.
     if psk_identity.len() == 0 || (psk_identity.len() >> 16) != 0 || psk_identity.len() > ssldefs.SSL_OUT_CONTENT_LEN {
-        ssl_conf_remove_psk(conf)
+        ssl_conf_remove_psk(^conf)
         return Err(.BadInputData)
     }
     conf.psk_identity = Val(psk_identity.copy())
@@ -632,7 +632,7 @@ ssl_set_hs_psk: fn(ssl: ^ssldefs.SSLContext, psk: [U8]) ssldefs.SSLError! {
     if psk.len() > ssldefs.SSL_PSK_MAX_LEN -> return Err(.BadInputData)
     // ssl_remove_psk.
     if ssl.handshake.psk.in_place() == {
-        .Val(p) -> { ssldefs.ssl_wipe(p) }
+        .Val(p) -> { ssldefs.ssl_wipe(^p) }
         None -> {}
     }
     ssl.handshake.psk = Val(psk.copy())
@@ -774,7 +774,7 @@ ssl_config_defaults: fn(conf: ^ssldefs.SSLConfig, endpoint: Int, transport: Int,
     conf.renego_max_records = ssldefs.SSL_RENEGO_MAX_RECORDS_DEFAULT
     conf.renego_period = [U8]{0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
     if endpoint == ssldefs.SSL_IS_SERVER {
-        ssl_conf_dh_param_bin(conf, dhm.RFC3526_MODP_2048_P, dhm.RFC3526_MODP_2048_G) ?? return Err(err)
+        ssl_conf_dh_param_bin(^conf, dhm.RFC3526_MODP_2048_P, dhm.RFC3526_MODP_2048_G) ?? return Err(err)
     }
     conf.new_session_tickets_count = ssldefs.SSL_TLS1_3_DEFAULT_NEW_SESSION_TICKETS
     conf.tls13_kex_modes = ssldefs.SSL_TLS1_3_KEY_EXCHANGE_MODE_ALL
@@ -998,7 +998,7 @@ ssl_get_peer_cert_der: fn(ssl: ssldefs.SSLContext) -> [[U8]]? Never! {
 ssl_get_session: fn(ssl: ^ssldefs.SSLContext, dst: ^ssldefs.SSLSession) ssldefs.SSLError! {
     if ssl.session < 0 || ssl.conf.endpoint != ssldefs.SSL_IS_CLIENT -> return Err(.BadInputData)
     if ssl.spool[ssl.session].exported == 1 -> return Err(.FeatureUnavailable)
-    ssl_session_copy(dst, ssl.spool[ssl.session]) ?? return Err(err)
+    ssl_session_copy(^dst, ssl.spool[ssl.session]) ?? return Err(err)
     ssl.spool[ssl.session].exported = 1
 }
 
@@ -1444,14 +1444,14 @@ ssl_chk_buf: fn(cur: Int, end: Int, need: Int) ssldefs.SSLError! {
 /// left to read (MBEDTLS_SSL_CHK_BUF_READ_PTR).
 ssl_chk_buf_read: fn(ssl: ^ssldefs.SSLContext, cur: Int, end: Int, need: Int) ssldefs.SSLError! {
     if !ssl_chk_buf_ptr(cur, end, need) {
-        sslmsg.ssl_pend_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, .DecodeError)
+        sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, .DecodeError)
         return Err(.DecodeError)
     }
 }
 
 /// Send a fatal alert where C ignores whether it could be sent.
 ssl_send_fatal_alert: fn<R: RNG>(ssl: ^ssldefs.SSLContext, message: Int, rng: ^R) Never! {
-    sslmsg.ssl_send_alert_message(ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, message, rng) ?? ()
+    sslmsg.ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, message, ^rng) ?? ()
 }
 
 // ---------------------------------------------------------------------------
@@ -1460,9 +1460,9 @@ ssl_send_fatal_alert: fn<R: RNG>(ssl: ^ssldefs.SSLContext, message: Int, rng: ^R
 // Flush what is pending, and go on sending a DTLS flight being sent
 // (ssl_prepare_handshake_step).
 ssl_prepare_handshake_step: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    sslmsg.ssl_flush_output(ssl) ?? return Err(err)
+    sslmsg.ssl_flush_output(^ssl) ?? return Err(err)
     if sslmsg.ssl_is_dtls(ssl) && ssl.handshake.retransmit_state == ssldefs.SSL_RETRANS_SENDING {
-        sslmsg.ssl_flight_transmit(ssl, rng) ?? return Err(err)
+        sslmsg.ssl_flight_transmit(^ssl, ^rng) ?? return Err(err)
     }
 }
 
@@ -1471,20 +1471,20 @@ ssl_prepare_handshake_step: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldef
 ssl_handshake_step_endpoint: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT {
         if ssl.state == ssldefs.SSL_HELLO_REQUEST {
-            sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_CLIENT_HELLO)
+            sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_CLIENT_HELLO)
             return
         }
-        if ssl.state == ssldefs.SSL_CLIENT_HELLO -> return sslcli.ssl_write_client_hello(ssl, rng)
+        if ssl.state == ssldefs.SSL_CLIENT_HELLO -> return sslcli.ssl_write_client_hello(^ssl, ^rng)?
         if ssl.tls_version == ssldefs.SSL_VERSION_TLS1_3 {
-            return cli13.ssl_tls13_handshake_client_step(ssl, rng)
+            return cli13.ssl_tls13_handshake_client_step(^ssl, ^rng)?
         }
-        return cli12.ssl_handshake_client_step(ssl, rng)
+        return cli12.ssl_handshake_client_step(^ssl, ^rng)?
     }
     if ssl.conf.endpoint == ssldefs.SSL_IS_SERVER {
         if ssl.tls_version == ssldefs.SSL_VERSION_TLS1_3 {
-            return srv13.ssl_tls13_handshake_server_step(ssl, rng)
+            return srv13.ssl_tls13_handshake_server_step(^ssl, ^rng)?
         }
-        return srv12.ssl_handshake_server_step(ssl, rng)
+        return srv12.ssl_handshake_server_step(^ssl, ^rng)?
     }
     Err(.BadInputData)
 }
@@ -1499,17 +1499,17 @@ ssl_handshake_step: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLErr
     if !ssl.has_conf || !ssl.has_handshake || ssl.state == ssldefs.SSL_HANDSHAKE_OVER {
         return Err(.BadInputData)
     }
-    ssl_prepare_handshake_step(ssl, rng) ?? return Err(err)
-    sslmsg.ssl_handle_pending_alert(ssl, rng) ?? return Err(err)
-    if ssl_handshake_step_endpoint(ssl, rng) == {
+    ssl_prepare_handshake_step(^ssl, ^rng) ?? return Err(err)
+    sslmsg.ssl_handle_pending_alert(^ssl, ^rng) ?? return Err(err)
+    if ssl_handshake_step_endpoint(^ssl, ^rng) == {
         .Err(e) -> {
-            if ssl.send_alert != 0 -> return sslmsg.ssl_handle_pending_alert(ssl, rng)
+            if ssl.send_alert != 0 -> return sslmsg.ssl_handle_pending_alert(^ssl, ^rng)?
             return Err(e)
         }
         .Ok(_) -> {}
     }
     if ssl.state == ssldefs.SSL_HANDSHAKE_OVER && ssl.tls_version == ssldefs.SSL_VERSION_TLS1_3 {
-        ssl_handshake_free(ssl)
+        ssl_handshake_free(^ssl)
     }
 }
 
@@ -1518,7 +1518,7 @@ ssl_handshake_step: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLErr
 ssl_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     if !ssl.has_conf -> return Err(.BadInputData)
     if sslmsg.ssl_is_dtls(ssl) && !ssl.timer.enabled -> return Err(.BadInputData)
-    loop ssl.state != ssldefs.SSL_HANDSHAKE_OVER { ssl_handshake_step(ssl, rng) ?? return Err(err) }
+    loop ssl.state != ssldefs.SSL_HANDSHAKE_OVER { ssl_handshake_step(^ssl, ^rng) ?? return Err(err) }
 }
 
 // Write a HelloRequest (ssl_write_hello_request).
@@ -1526,13 +1526,13 @@ ssl_write_hello_request: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.S
     ssl.out_msglen = 4
     ssl.out_msgtype = ssldefs.SSL_MSG_HANDSHAKE
     ssl.out_buf[ssl.out_msg] = ssldefs.ssl_byte(ssldefs.SSL_HS_HELLO_REQUEST)
-    sslmsg.ssl_write_handshake_msg(ssl, rng) ?? return Err(err)
+    sslmsg.ssl_write_handshake_msg(^ssl, ^rng) ?? return Err(err)
 }
 
 /// Start a renegotiation on the client, or on the server once the client
 /// asked for one (mbedtls_ssl_start_renegotiation).
 ssl_start_renegotiation: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    ssl_handshake_init(ssl)
+    ssl_handshake_init(^ssl)
     // RFC 6347 4.2.2: the HelloRequest has message_seq 0, so the
     // ServerHello that answers it has 1.
     if sslmsg.ssl_is_dtls(ssl) && ssl.renego_status == ssldefs.SSL_RENEGOTIATION_PENDING {
@@ -1540,9 +1540,9 @@ ssl_start_renegotiation: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.S
             ssl.handshake.in_msg_seq = 1
         }
     }
-    sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_HELLO_REQUEST)
+    sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_HELLO_REQUEST)
     ssl.renego_status = ssldefs.SSL_RENEGOTIATION_IN_PROGRESS
-    ssl_handshake(ssl, rng) ?? return Err(err)
+    ssl_handshake(^ssl, ^rng) ?? return Err(err)
 }
 
 /// Ask for a renegotiation, or go on with one (mbedtls_ssl_renegotiate): a
@@ -1553,14 +1553,14 @@ ssl_renegotiate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError!
         if !sslmsg.ssl_is_handshake_over(ssl) -> return Err(.BadInputData)
         ssl.renego_status = ssldefs.SSL_RENEGOTIATION_PENDING
         // A HelloRequest written before is still to go.
-        if ssl.out_left != 0 -> return sslmsg.ssl_flush_output(ssl)
-        return ssl_write_hello_request(ssl, rng)
+        if ssl.out_left != 0 -> return sslmsg.ssl_flush_output(^ssl)?
+        return ssl_write_hello_request(^ssl, ^rng)?
     }
     if ssl.renego_status != ssldefs.SSL_RENEGOTIATION_IN_PROGRESS {
         if !sslmsg.ssl_is_handshake_over(ssl) -> return Err(.BadInputData)
-        return ssl_start_renegotiation(ssl, rng)
+        return ssl_start_renegotiation(^ssl, ^rng)?
     }
-    ssl_handshake(ssl, rng) ?? return Err(err)
+    ssl_handshake(^ssl, ^rng) ?? return Err(err)
 }
 
 /// Resend a DTLS HelloRequest the client has not answered
@@ -1580,7 +1580,7 @@ ssl_resend_hello_request: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.
             return
         }
     }
-    ssl_write_hello_request(ssl, rng) ?? return Err(err)
+    ssl_write_hello_request(^ssl, ^rng) ?? return Err(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -1593,27 +1593,27 @@ ssl_tls_prf_generic: fn(md: hashes.Md, secret: [#Secret U8], label: [U8], random
     key: hashes.hmac_key(md, secret)
     // A(1) = HMAC(secret, label || random).
     ^first: hashes.hash_clone(key.inner)
-    hashes.hash_update(first, label)
-    hashes.hash_update(first, random)
-    ^a: hashes.hmac_finish(key, first)
+    hashes.hash_update(^first, label)
+    hashes.hash_update(^first, random)
+    ^a: hashes.hmac_finish(key, ^first)
     ^out: [U8]{}
     ^i: 0
     loop i < dlen {
         // HMAC(secret, A(i) || label || random), then A(i + 1) = HMAC(secret, A(i)).
         ^inner: hashes.hash_clone(key.inner)
-        hashes.hash_update(inner, a)
-        hashes.hash_update(inner, label)
-        hashes.hash_update(inner, random)
-        ^h_i: hashes.hmac_finish(key, inner)
+        hashes.hash_update(^inner, a)
+        hashes.hash_update(^inner, label)
+        hashes.hash_update(^inner, random)
+        ^h_i: hashes.hmac_finish(key, ^inner)
         ^next_a: hashes.hmac_mac(key, a)
-        ssldefs.ssl_wipe(a)
+        ssldefs.ssl_wipe(^a)
         a = next_a
         k: if i + md_len > dlen -> dlen %% md_len else -> md_len
         loop j in 0..<k -> out.push(h_i[j])
-        ssldefs.ssl_wipe(h_i)
+        ssldefs.ssl_wipe(^h_i)
         i += md_len
     }
-    ssldefs.ssl_wipe(a)
+    ssldefs.ssl_wipe(^a)
     out
 }
 
@@ -1673,7 +1673,7 @@ ssl_get_handshake_transcript: fn(ssl: ssldefs.SSLContext, md: hashes.Md) -> [U8]
         if ssl.handshake.fin_sha384 == {
             .Val(c) -> {
                 ^c384: hashes.hash_clone(c)
-                return Ok(hashes.hash_finish(c384))
+                return Ok(hashes.hash_finish(^c384))
             }
             None -> return Err(.InternalError)
         }
@@ -1682,7 +1682,7 @@ ssl_get_handshake_transcript: fn(ssl: ssldefs.SSLContext, md: hashes.Md) -> [U8]
         if ssl.handshake.fin_sha256 == {
             .Val(c) -> {
                 ^c256: hashes.hash_clone(c)
-                return Ok(hashes.hash_finish(c256))
+                return Ok(hashes.hash_finish(^c256))
             }
             None -> return Err(.InternalError)
         }
@@ -1694,7 +1694,7 @@ ssl_get_handshake_transcript: fn(ssl: ssldefs.SSLContext, md: hashes.Md) -> [U8]
 /// secret takes (ssl_calc_verify_tls_sha256 and _sha384).
 ssl_calc_verify: fn(ssl: ssldefs.SSLContext) -> [U8] ssldefs.SSLError! {
     md: ssl.handshake.calc_verify_md ?? return Err(.InternalError)
-    ssl_get_handshake_transcript(ssl, md)
+    ssl_get_handshake_transcript(ssl, md)?
 }
 
 // The master secret of the negotiated session, from the premaster secret,
@@ -1713,38 +1713,38 @@ ssl_compute_master: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
     md: ssl.handshake.tls_prf_md ?? return Err(.InternalError)
     ^pms: ssldefs.ssl_bytes_of(ssl.handshake.premaster, 0, ssl.handshake.pmslen)
     ssl.spool[ssl.session_negotiate].master = ssl_tls_prf_generic(md, pms, lbl, seed, 48)
-    ssldefs.ssl_wipe(pms)
-    ssldefs.ssl_wipe(ssl.handshake.premaster)
+    ssldefs.ssl_wipe(^pms)
+    ssldefs.ssl_wipe(^ssl.handshake.premaster)
 }
 
 /// Compute the master secret and fill the negotiated transform with the
 /// keys it expands to (mbedtls_ssl_derive_keys).
 ssl_derive_keys: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
-    ssl_set_handshake_prfs(ssl.handshake, cs.mac)
-    ssl_compute_master(ssl) ?? return Err(err)
+    ssl_set_handshake_prfs(^ssl.handshake, cs.mac)
+    ssl_compute_master(^ssl) ?? return Err(err)
     // The master secret takes client || server random, the key expansion
     // server || client (RFC 5246 6.3 and 8.1).
     ^tmp: ssl.handshake.randbytes.copy()
-    ssldefs.ssl_copy_into(ssl.handshake.randbytes, 0, tmp, 32, 32)
-    ssldefs.ssl_copy_into(ssl.handshake.randbytes, 32, tmp, 0, 32)
-    ssldefs.ssl_wipe(tmp)
+    ssldefs.ssl_copy_into(^ssl.handshake.randbytes, 0, tmp, 32, 32)
+    ssldefs.ssl_copy_into(^ssl.handshake.randbytes, 32, tmp, 0, 32)
+    ssldefs.ssl_wipe(^tmp)
     md: ssl.handshake.tls_prf_md ?? return Err(.InternalError)
     sn: ssl.session_negotiate
-    ssl_tls12_populate_transform(ssl, ssl.transform_negotiate, ssl.spool[sn].ciphersuite, ssl.spool[sn].master.copy(), ssl.spool[sn].encrypt_then_mac, md, ssl.handshake.randbytes.copy(), ssl.tls_version, ssl.conf.endpoint) ?? return Err(err)
+    ssl_tls12_populate_transform(^ssl, ssl.transform_negotiate, ssl.spool[sn].ciphersuite, ssl.spool[sn].master.copy(), ssl.spool[sn].encrypt_then_mac, md, ssl.handshake.randbytes.copy(), ssl.tls_version, ssl.conf.endpoint) ?? return Err(err)
     // The randoms are not needed any more.
-    ssldefs.ssl_wipe(ssl.handshake.randbytes)
+    ssldefs.ssl_wipe(^ssl.handshake.randbytes)
 }
 
 // Key one cipher context for `op`, CBC without padding as the record layer
 // pads; the failure, None for none.
 ssl_tls12_key_cipher: fn(ctx: ^layer.CipherContext, key: [U8], op: layer.CipherOperation) -> layer.CipherLayerError? Never! {
-    if layer.cipher_setkey(ctx, key, op) == {
+    if layer.cipher_setkey(^ctx, key, op) == {
         .Err(e) -> return Val(e)
         .Ok(_) -> {}
     }
     if ctx.info.mode == .CBC {
-        if layer.cipher_set_padding_mode(ctx, cipher.CBCPadding.Unpadded) == {
+        if layer.cipher_set_padding_mode(^ctx, cipher.CBCPadding.Unpadded) == {
             .Err(e) -> return Val(e)
             .Ok(_) -> {}
         }
@@ -1757,10 +1757,10 @@ ssl_tls12_key_cipher: fn(ctx: ^layer.CipherContext, key: [U8], op: layer.CipherO
 ssl_tls12_key_ciphers: fn(enc: ^layer.CipherContext, dec: ^layer.CipherContext, keyblk: [U8], key1: Int, key2: Int, keylen: Int) -> layer.CipherLayerError? Never! {
     ^k1: ssldefs.ssl_bytes_of(keyblk, key1, keylen)
     ^k2: ssldefs.ssl_bytes_of(keyblk, key2, keylen)
-    ^failure: ssl_tls12_key_cipher(enc, k1, .Encrypt)
-    if failure == None -> failure = ssl_tls12_key_cipher(dec, k2, .Decrypt)
-    ssldefs.ssl_wipe(k1)
-    ssldefs.ssl_wipe(k2)
+    ^failure: ssl_tls12_key_cipher(^enc, k1, .Encrypt)
+    if failure == None -> failure = ssl_tls12_key_cipher(^dec, k2, .Decrypt)
+    ssldefs.ssl_wipe(^k1)
+    ssldefs.ssl_wipe(^k2)
     failure
 }
 
@@ -1810,14 +1810,14 @@ ssl_tls12_populate_transform: fn(ssl: ^ssldefs.SSLContext, tix: Int, ciphersuite
                 ssl.tpool[tix].minlen = mac_key_len + block_size - mac_key_len %% block_size
             }
             if tls_version != ssldefs.SSL_VERSION_TLS1_2 {
-                ssldefs.ssl_wipe(keyblk)
+                ssldefs.ssl_wipe(^keyblk)
                 return Err(.InternalError)
             }
             ssl.tpool[tix].minlen += info.iv_size
         }
     }
     if endpoint != ssldefs.SSL_IS_CLIENT && endpoint != ssldefs.SSL_IS_SERVER {
-        ssldefs.ssl_wipe(keyblk)
+        ssldefs.ssl_wipe(^keyblk)
         return Err(.InternalError)
     }
     // The key block is client MAC key, server MAC key, client key, server
@@ -1841,8 +1841,8 @@ ssl_tls12_populate_transform: fn(ssl: ^ssldefs.SSLContext, tix: Int, ciphersuite
     }
     ssl.tpool[tix].iv_enc = ssldefs.ssl_zeros(16)
     ssl.tpool[tix].iv_dec = ssldefs.ssl_zeros(16)
-    ssldefs.ssl_copy_into(ssl.tpool[tix].iv_enc, 0, keyblk, iv_enc, iv_copy_len)
-    ssldefs.ssl_copy_into(ssl.tpool[tix].iv_dec, 0, keyblk, iv_dec, iv_copy_len)
+    ssldefs.ssl_copy_into(^ssl.tpool[tix].iv_enc, 0, keyblk, iv_enc, iv_copy_len)
+    ssldefs.ssl_copy_into(^ssl.tpool[tix].iv_dec, 0, keyblk, iv_dec, iv_copy_len)
     if ssl.f_export_keys == {
         .Val(cb) -> {
             call: cb.call
@@ -1852,9 +1852,9 @@ ssl_tls12_populate_transform: fn(ssl: ^ssldefs.SSLContext, tix: Int, ciphersuite
     }
     ^enc: layer.cipher_setup(info)
     ^dec: layer.cipher_setup(info)
-    if ssl_tls12_key_ciphers(enc, dec, keyblk, key1, key2, keylen) == {
+    if ssl_tls12_key_ciphers(^enc, ^dec, keyblk, key1, key2, keylen) == {
         .Val(e) -> {
-            ssldefs.ssl_wipe(keyblk)
+            ssldefs.ssl_wipe(^keyblk)
             return Err(.Cipher(e))
         }
         None -> {}
@@ -1866,10 +1866,10 @@ ssl_tls12_populate_transform: fn(ssl: ^ssldefs.SSLContext, tix: Int, ciphersuite
         ^mk_dec: ssldefs.ssl_bytes_of(keyblk, mac_dec, mac_key_len)
         ssl.tpool[tix].md_enc = Val(hashes.hmac_key(cs.mac, mk_enc))
         ssl.tpool[tix].md_dec = Val(hashes.hmac_key(cs.mac, mk_dec))
-        ssldefs.ssl_wipe(mk_enc)
-        ssldefs.ssl_wipe(mk_dec)
+        ssldefs.ssl_wipe(^mk_enc)
+        ssldefs.ssl_wipe(^mk_dec)
     }
-    ssldefs.ssl_wipe(keyblk)
+    ssldefs.ssl_wipe(^keyblk)
 }
 
 /// The premaster secret of a PSK key exchange: the other secret, then the
@@ -1890,10 +1890,10 @@ ssl_psk_derive_premaster: fn<R: RNG>(ssl: ^ssldefs.SSLContext, key_ex: suites.SS
         .PSK -> {
             // The other secret is as many zeros as the PSK has bytes.
             if end - p < 2 -> return Err(.BadInputData)
-            ssldefs.ssl_put_u16(ssl.handshake.premaster, p, psk.len())
+            ssldefs.ssl_put_u16(^ssl.handshake.premaster, p, psk.len())
             p += 2
             if end < p || end - p < psk.len() -> return Err(.BadInputData)
-            ssldefs.ssl_fill(ssl.handshake.premaster, p, psk.len(), U8{0})
+            ssldefs.ssl_fill(^ssl.handshake.premaster, p, psk.len(), U8{0})
             p += psk.len()
         }
         .RSAPSK -> {
@@ -1905,40 +1905,40 @@ ssl_psk_derive_premaster: fn<R: RNG>(ssl: ^ssldefs.SSLContext, key_ex: suites.SS
         }
         .DHEPSK -> {
             ^secret: if ssl.handshake.dhm_ctx.in_place() == {
-                .Val(ctx) -> dhm.dhm_calc_secret(ctx, rng) ?? return Err(.DHM(err))
+                .Val(ctx) -> dhm.dhm_calc_secret(^ctx, ^rng) ?? return Err(.DHM(err))
                 None -> {
                     return Err(.InternalError)
                 }
             }
             if secret.len() > end - (p + 2) {
-                ssldefs.ssl_wipe(secret)
+                ssldefs.ssl_wipe(^secret)
                 return Err(.DHM(.BadInput))
             }
-            ssldefs.ssl_put_u16(ssl.handshake.premaster, p, secret.len())
-            ssldefs.ssl_copy_into(ssl.handshake.premaster, p + 2, secret, 0, secret.len())
+            ssldefs.ssl_put_u16(^ssl.handshake.premaster, p, secret.len())
+            ssldefs.ssl_copy_into(^ssl.handshake.premaster, p + 2, secret, 0, secret.len())
             p += 2 + secret.len()
-            ssldefs.ssl_wipe(secret)
+            ssldefs.ssl_wipe(^secret)
         }
         .ECDHEPSK -> {
             plen: end - (p + 2)
             ^z: if ssl.handshake.ecdh_ctx.in_place() == {
-                .Val(ctx) -> ecdh.ecdh_calc_secret(ctx, plen, rng) ?? return Err(.ECP(err))
+                .Val(ctx) -> ecdh.ecdh_calc_secret(^ctx, plen, ^rng) ?? return Err(.ECP(err))
                 None -> {
                     return Err(.InternalError)
                 }
             }
-            ssldefs.ssl_put_u16(ssl.handshake.premaster, p, z.len())
-            ssldefs.ssl_copy_into(ssl.handshake.premaster, p + 2, z, 0, z.len())
+            ssldefs.ssl_put_u16(^ssl.handshake.premaster, p, z.len())
+            ssldefs.ssl_copy_into(^ssl.handshake.premaster, p + 2, z, 0, z.len())
             p += 2 + z.len()
-            ssldefs.ssl_wipe(z)
+            ssldefs.ssl_wipe(^z)
         }
         .NoExchange | .RSA | .DHERSA | .ECDHERSA | .ECDHEECDSA | .ECDHRSA | .ECDHECDSA -> return Err(.InternalError)
     }
     if end - p < 2 -> return Err(.BadInputData)
-    ssldefs.ssl_put_u16(ssl.handshake.premaster, p, psk.len())
+    ssldefs.ssl_put_u16(^ssl.handshake.premaster, p, psk.len())
     p += 2
     if end < p || end - p < psk.len() -> return Err(.BadInputData)
-    ssldefs.ssl_copy_into(ssl.handshake.premaster, p, psk, 0, psk.len())
+    ssldefs.ssl_copy_into(^ssl.handshake.premaster, p, psk, 0, psk.len())
     p += psk.len()
     ssl.handshake.pmslen = p
 }
@@ -1951,11 +1951,11 @@ ssl_psk_derive_premaster: fn<R: RNG>(ssl: ^ssldefs.SSLContext, key_ex: suites.SS
 ssl_write_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
     if !suites.ssl_ciphersuite_uses_srv_cert(cs) {
-        sslmsg.ssl_handshake_increment_state(ssl)
+        sslmsg.ssl_handshake_increment_state(^ssl)
         return
     }
     if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT && ssl.handshake.client_auth == 0 {
-        sslmsg.ssl_handshake_increment_state(ssl)
+        sslmsg.ssl_handshake_increment_state(^ssl)
         return
     }
     // 0: handshake type, 1..3: length, 4..6: certificate list length, then
@@ -1967,16 +1967,16 @@ ssl_write_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSL
     loop der in list {
         n: der.len()
         if n > ssldefs.SSL_OUT_CONTENT_LEN - 3 - i -> return Err(.BufferTooSmall)
-        ssldefs.ssl_put_u24(ssl.out_buf, ssl.out_msg + i, n)
-        ssldefs.ssl_copy_into(ssl.out_buf, ssl.out_msg + i + 3, der, 0, n)
+        ssldefs.ssl_put_u24(^ssl.out_buf, ssl.out_msg + i, n)
+        ssldefs.ssl_copy_into(^ssl.out_buf, ssl.out_msg + i + 3, der, 0, n)
         i += 3 + n
     }
-    ssldefs.ssl_put_u24(ssl.out_buf, ssl.out_msg + 4, i - 7)
+    ssldefs.ssl_put_u24(^ssl.out_buf, ssl.out_msg + 4, i - 7)
     ssl.out_msglen = i
     ssl.out_msgtype = ssldefs.SSL_MSG_HANDSHAKE
     ssl.out_buf[ssl.out_msg] = ssldefs.ssl_byte(ssldefs.SSL_HS_CERTIFICATE)
-    sslmsg.ssl_handshake_increment_state(ssl)
-    sslmsg.ssl_write_handshake_msg(ssl, rng) ?? return Err(err)
+    sslmsg.ssl_handshake_increment_state(^ssl)
+    sslmsg.ssl_write_handshake_msg(^ssl, ^rng) ?? return Err(err)
 }
 
 // Parse the Certificate message into `chain` (ssl_parse_certificate_chain).
@@ -1985,36 +1985,36 @@ ssl_parse_certificate_chain: fn<R: RNG>(ssl: ^ssldefs.SSLContext, chain: ^[x509c
     m: ssl.in_msg
     hdr: sslmsg.ssl_hs_hdr_len(ssl)
     if ssl.in_msgtype != ssldefs.SSL_MSG_HANDSHAKE || ssldefs.ssl_u8(ssl.in_buf, m) != ssldefs.SSL_HS_CERTIFICATE {
-        ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_UNEXPECTED_MESSAGE, rng)
+        ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_UNEXPECTED_MESSAGE, ^rng)
         return Err(.UnexpectedMessage)
     }
     if ssl.in_hslen < hdr + 3 + 3 {
-        ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, rng)
+        ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, ^rng)
         return Err(.DecodeError)
     }
     ^i: hdr
     // The certificate list's length is 3 bytes, the first of them 0.
     n0: ssldefs.ssl_get_u16(ssl.in_buf, m + i + 1)
     if ssldefs.ssl_u8(ssl.in_buf, m + i) != 0 || ssl.in_hslen != n0 + 3 + hdr {
-        ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, rng)
+        ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, ^rng)
         return Err(.DecodeError)
     }
     i += 3
     ^crt_cnt: 0
     loop i < ssl.in_hslen {
         if i + 3 > ssl.in_hslen {
-            ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, rng)
+            ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, ^rng)
             return Err(.DecodeError)
         }
         // Certificates are below 64 KiB, so their length's first byte is 0.
         if ssldefs.ssl_u8(ssl.in_buf, m + i) != 0 {
-            ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_UNSUPPORTED_CERT, rng)
+            ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_UNSUPPORTED_CERT, ^rng)
             return Err(.BadCertificate)
         }
         n: ssldefs.ssl_get_u16(ssl.in_buf, m + i + 1)
         i += 3
         if n < 128 || i + n > ssl.in_hslen {
-            ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, rng)
+            ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, ^rng)
             return Err(.DecodeError)
         }
         first: crt_cnt == 0
@@ -2034,12 +2034,12 @@ ssl_parse_certificate_chain: fn<R: RNG>(ssl: ^ssldefs.SSLContext, chain: ^[x509c
                 }
             }
             if !same {
-                ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_ACCESS_DENIED, rng)
+                ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_ACCESS_DENIED, ^rng)
                 return Err(.BadCertificate)
             }
             ssl.spool[ssl.session].peer_cert = None
         }
-        if x509crt.x509_crt_parse_der(chain, ssldefs.ssl_bytes_of(ssl.in_buf, m + i, n)) == {
+        if x509crt.x509_crt_parse_der(^chain, ssldefs.ssl_bytes_of(ssl.in_buf, m + i, n)) == {
             .Err(e) -> {
                 if e == {
                     // An unknown signature algorithm is let through.
@@ -2047,17 +2047,17 @@ ssl_parse_certificate_chain: fn<R: RNG>(ssl: ^ssldefs.SSLContext, chain: ^[x509c
                         if o == {
                             .Val(_) -> {}
                             None -> {
-                                ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_BAD_CERT, rng)
+                                ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_BAD_CERT, ^rng)
                                 return Err(.X509(e))
                             }
                         }
                     }
                     .UnknownVersion -> {
-                        ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_UNSUPPORTED_CERT, rng)
+                        ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_UNSUPPORTED_CERT, ^rng)
                         return Err(.X509(e))
                     }
                     .FeatureUnavailable(_) | .UnknownOid | .InvalidFormat(_) | .InvalidVersion(_) | .InvalidSerial(_) | .InvalidAlg(_) | .InvalidAlgOid(_) | .InvalidName(_) | .InvalidDate(_) | .InvalidSignature(_) | .InvalidExtensions(_) | .SigMismatch | .CertVerifyFailed(_) | .CertUnknownFormat | .BadInput | .BufferTooSmall | .FatalError | .Callback(_) | .Asn1(_) | .PK(_) | .PEM(_) | .OID(_) -> {
-                        ssl_send_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_BAD_CERT, rng)
+                        ssl_send_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_BAD_CERT, ^rng)
                         return Err(.X509(e))
                     }
                 }
@@ -2100,25 +2100,25 @@ ssl_parse_certificate_coordinate: fn(ssl: ^ssldefs.SSLContext, cs: suites.SSLCip
 ssl_parse_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     authmode: if ssl.handshake.sni_authmode != ssldefs.SSL_VERIFY_UNSET -> ssl.handshake.sni_authmode else -> ssl.conf.authmode
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
-    if ssl_parse_certificate_coordinate(ssl, cs, authmode) {
-        sslmsg.ssl_handshake_increment_state(ssl)
+    if ssl_parse_certificate_coordinate(^ssl, cs, authmode) {
+        sslmsg.ssl_handshake_increment_state(^ssl)
         return
     }
-    sslmsg.ssl_read_record(ssl, true, rng) ?? return Err(err)
+    sslmsg.ssl_read_record(^ssl, true, ^rng) ?? return Err(err)
     sn: ssl.session_negotiate
     if ssl_srv_check_client_no_crt_notification(ssl) {
         ssl.spool[sn].verify_result = x509.X509_BADCERT_MISSING
         if authmode != ssldefs.SSL_VERIFY_OPTIONAL -> return Err(.NoClientCertificate)
-        sslmsg.ssl_handshake_increment_state(ssl)
+        sslmsg.ssl_handshake_increment_state(^ssl)
         return
     }
     // A session that failed to resume may hold a certificate.
     ssl.spool[sn].peer_cert = None
     ^chain: [x509crt.X509Crt]{}
-    ssl_parse_certificate_chain(ssl, chain, rng) ?? return Err(err)
-    ssl_verify_certificate(ssl, authmode, chain, Val(cs), rng) ?? return Err(err)
+    ssl_parse_certificate_chain(^ssl, ^chain, ^rng) ?? return Err(err)
+    ssl_verify_certificate(^ssl, authmode, ^chain, Val(cs), ^rng) ?? return Err(err)
     ssl.spool[sn].peer_cert = Val(chain)
-    sslmsg.ssl_handshake_increment_state(ssl)
+    sslmsg.ssl_handshake_increment_state(^ssl)
 }
 
 // The verify_data of the Finished message `from` sends, the PRF of the
@@ -2130,16 +2130,16 @@ ssl_calc_finished: fn(ssl: ssldefs.SSLContext, from: Int) -> [U8] ssldefs.SSLErr
     session: if ssl.session_negotiate >= 0 -> ssl.session_negotiate else -> ssl.session
     sender: if from == ssldefs.SSL_IS_CLIENT -> "client finished" else -> "server finished"
     out: ssl_tls_prf_generic(md, ssl.spool[session].master, sender.bytes(), padbuf, 12)
-    ssldefs.ssl_wipe(padbuf)
+    ssldefs.ssl_wipe(^padbuf)
     Ok(out)
 }
 
 /// Drop the handshake and make the negotiated transform current
 /// (mbedtls_ssl_handshake_wrapup_free_hs_transform).
 ssl_handshake_wrapup_free_hs_transform: fn(ssl: ^ssldefs.SSLContext) Never! {
-    ssl_handshake_free(ssl)
+    ssl_handshake_free(^ssl)
     ssl.has_handshake = false
-    ssldefs.ssl_transform_release(ssl, ssl.transform)
+    ssldefs.ssl_transform_release(^ssl, ssl.transform)
     ssl.transform = ssl.transform_negotiate
     ssl.transform_negotiate = -1
 }
@@ -2157,7 +2157,7 @@ ssl_handshake_wrapup: fn(ssl: ^ssldefs.SSLContext) Never! {
     if ssl.session >= 0 {
         // RFC 7366 3.1: encrypt-then-MAC is kept across renegotiation.
         ssl.spool[ssl.session_negotiate].encrypt_then_mac = ssl.spool[ssl.session].encrypt_then_mac
-        ssldefs.ssl_session_release(ssl, ssl.session)
+        ssldefs.ssl_session_release(^ssl, ssl.session)
     }
     ssl.session = ssl.session_negotiate
     ssl.session_negotiate = -1
@@ -2176,39 +2176,39 @@ ssl_handshake_wrapup: fn(ssl: ^ssldefs.SSLContext) Never! {
     }
     if sslmsg.ssl_is_dtls(ssl) && ssl.handshake.flight.len() != 0 {
         // Cancel the timer, the handshake is freed when the peer is heard.
-        sslmsg.ssl_set_timer(ssl, 0)
-    } else { ssl_handshake_wrapup_free_hs_transform(ssl) }
-    sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_HANDSHAKE_OVER)
+        sslmsg.ssl_set_timer(^ssl, 0)
+    } else { ssl_handshake_wrapup_free_hs_transform(^ssl) }
+    sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_HANDSHAKE_OVER)
 }
 
 /// Write the Finished message, switching to the negotiated transform
 /// (mbedtls_ssl_write_finished). DTLS keeps the previous epoch to resend
 /// the flight with.
 ssl_write_finished: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    sslmsg.ssl_update_out_pointers(ssl, ssl.transform_negotiate)
+    sslmsg.ssl_update_out_pointers(^ssl, ssl.transform_negotiate)
     ^buf: ssl_calc_finished(ssl, ssl.conf.endpoint) ?? return Err(err)
     hash_len: 12
-    ssldefs.ssl_copy_into(ssl.out_buf, ssl.out_msg + 4, buf, 0, hash_len)
+    ssldefs.ssl_copy_into(^ssl.out_buf, ssl.out_msg + 4, buf, 0, hash_len)
     ssl.verify_data_len = hash_len
-    ssldefs.ssl_copy_into(ssl.own_verify_data, 0, buf, 0, hash_len)
-    ssldefs.ssl_wipe(buf)
+    ssldefs.ssl_copy_into(^ssl.own_verify_data, 0, buf, 0, hash_len)
+    ssldefs.ssl_wipe(^buf)
     ssl.out_msglen = 4 + hash_len
     ssl.out_msgtype = ssldefs.SSL_MSG_HANDSHAKE
     ssl.out_buf[ssl.out_msg] = ssldefs.ssl_byte(ssldefs.SSL_HS_FINISHED)
     // In a resumed handshake the server's Finished comes first.
     if ssl.handshake.resume != 0 {
         if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT {
-            sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_HANDSHAKE_WRAPUP)
+            sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_HANDSHAKE_WRAPUP)
         }
         if ssl.conf.endpoint == ssldefs.SSL_IS_SERVER {
-            sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_CLIENT_CHANGE_CIPHER_SPEC)
+            sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_CLIENT_CHANGE_CIPHER_SPEC)
         }
-    } else { sslmsg.ssl_handshake_increment_state(ssl) }
+    } else { sslmsg.ssl_handshake_increment_state(^ssl) }
     // Switch to the new epoch, or reset the sequence number.
     if sslmsg.ssl_is_dtls(ssl) {
         ssl.handshake.alt_transform_out = ssl.transform_out
-        ssldefs.ssl_copy_into(ssl.handshake.alt_out_ctr, 0, ssl.cur_out_ctr, 0, ssldefs.SSL_SEQUENCE_NUMBER_LEN)
-        ssldefs.ssl_fill(ssl.cur_out_ctr, 2, ssldefs.SSL_SEQUENCE_NUMBER_LEN - 2, U8{0})
+        ssldefs.ssl_copy_into(^ssl.handshake.alt_out_ctr, 0, ssl.cur_out_ctr, 0, ssldefs.SSL_SEQUENCE_NUMBER_LEN)
+        ssldefs.ssl_fill(^ssl.cur_out_ctr, 2, ssldefs.SSL_SEQUENCE_NUMBER_LEN - 2, U8{0})
         ^i: 2
         loop i > 0 {
             v: (Int{ssl.cur_out_ctr[i - 1]} + 1) & 0xFF
@@ -2218,20 +2218,20 @@ ssl_write_finished: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLErr
         }
         // The epoch must not wrap.
         if i == 0 -> return Err(.CounterWrapping)
-    } else { ssldefs.ssl_fill(ssl.cur_out_ctr, 0, ssldefs.SSL_SEQUENCE_NUMBER_LEN, U8{0}) }
+    } else { ssldefs.ssl_fill(^ssl.cur_out_ctr, 0, ssldefs.SSL_SEQUENCE_NUMBER_LEN, U8{0}) }
     ssl.transform_out = ssl.transform_negotiate
     ssl.session_out = ssl.session_negotiate
-    if sslmsg.ssl_is_dtls(ssl) -> sslmsg.ssl_send_flight_completed(ssl)
-    sslmsg.ssl_write_handshake_msg(ssl, rng) ?? return Err(err)
-    if sslmsg.ssl_is_dtls(ssl) -> sslmsg.ssl_flight_transmit(ssl, rng) ?? return Err(err)
+    if sslmsg.ssl_is_dtls(ssl) -> sslmsg.ssl_send_flight_completed(^ssl)
+    sslmsg.ssl_write_handshake_msg(^ssl, ^rng) ?? return Err(err)
+    if sslmsg.ssl_is_dtls(ssl) -> sslmsg.ssl_flight_transmit(^ssl, ^rng) ?? return Err(err)
 }
 
 /// Read and check the peer's Finished message (mbedtls_ssl_parse_finished).
 ssl_parse_finished: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     ^buf: ssl_calc_finished(ssl, ssl.conf.endpoint ~ 1) ?? return Err(err)
-    if sslmsg.ssl_read_record(ssl, true, rng) == {
+    if sslmsg.ssl_read_record(^ssl, true, ^rng) == {
         .Err(e) -> {
-            ssldefs.ssl_wipe(buf)
+            ssldefs.ssl_wipe(^buf)
             return Err(e)
         }
         .Ok(_) -> {}
@@ -2241,24 +2241,24 @@ ssl_parse_finished: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLErr
     ^failure: ssl_parse_finished_check(ssl, buf, hdr, hash_len)
     if failure == {
         .Val(alert) -> {
-            ssldefs.ssl_wipe(buf)
-            ssl_send_fatal_alert(ssl, alert.alert, rng)
+            ssldefs.ssl_wipe(^buf)
+            ssl_send_fatal_alert(^ssl, alert.alert, ^rng)
             return Err(alert.reason)
         }
         None -> {}
     }
     ssl.verify_data_len = hash_len
-    ssldefs.ssl_copy_into(ssl.peer_verify_data, 0, buf, 0, hash_len)
-    ssldefs.ssl_wipe(buf)
+    ssldefs.ssl_copy_into(^ssl.peer_verify_data, 0, buf, 0, hash_len)
+    ssldefs.ssl_wipe(^buf)
     if ssl.handshake.resume != 0 {
         if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT {
-            sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_CLIENT_CHANGE_CIPHER_SPEC)
+            sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_CLIENT_CHANGE_CIPHER_SPEC)
         }
         if ssl.conf.endpoint == ssldefs.SSL_IS_SERVER {
-            sslmsg.ssl_handshake_set_state(ssl, ssldefs.SSL_HANDSHAKE_WRAPUP)
+            sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_HANDSHAKE_WRAPUP)
         }
-    } else { sslmsg.ssl_handshake_increment_state(ssl) }
-    if sslmsg.ssl_is_dtls(ssl) -> sslmsg.ssl_recv_flight_completed(ssl)
+    } else { sslmsg.ssl_handshake_increment_state(^ssl) }
+    if sslmsg.ssl_is_dtls(ssl) -> sslmsg.ssl_recv_flight_completed(^ssl)
 }
 
 // An alert to send and the error to fail with.
@@ -2290,9 +2290,9 @@ ssl_parse_finished_check: fn(ssl: ssldefs.SSLContext, expected: [U8], hdr: Int, 
 /// (mbedtls_ssl_get_key_exchange_md_tls1_2).
 ssl_get_key_exchange_md_tls1_2: fn(ssl: ssldefs.SSLContext, buf: [U8], off: Int, len: Int, md: hashes.Md) -> [U8] Never! {
     ^ctx: hashes.hash_start(md)
-    hashes.hash_update(ctx, ssl.handshake.randbytes)
-    hashes.hash_update_range(ctx, buf, off, len)
-    hashes.hash_finish(ctx)
+    hashes.hash_update(^ctx, ssl.handshake.randbytes)
+    hashes.hash_update_range(^ctx, buf, off, len)
+    hashes.hash_finish(^ctx)
 }
 
 /// The hash the peer prefers with signature algorithm `sig_alg`, a TLS 1.2
@@ -2333,15 +2333,15 @@ ssl_write_sig_alg_ext: fn(ssl: ^ssldefs.SSLContext, p: Int, end: Int) -> Int ssl
     loop sig_alg in sig_algs {
         if !ssl_sig_alg_is_supported(ssl, sig_alg) -> next
         ssl_chk_buf(q, end, 2) ?? return Err(err)
-        ssldefs.ssl_put_u16(ssl.out_buf, q, sig_alg)
+        ssldefs.ssl_put_u16(^ssl.out_buf, q, sig_alg)
         q += 2
     }
     supported_sig_alg_len: q - p - 6
     if supported_sig_alg_len == 0 -> return Err(.InternalError)
-    ssldefs.ssl_put_u16(ssl.out_buf, p, ssldefs.TLS_EXT_SIG_ALG)
-    ssldefs.ssl_put_u16(ssl.out_buf, p + 2, supported_sig_alg_len + 2)
-    ssldefs.ssl_put_u16(ssl.out_buf, p + 4, supported_sig_alg_len)
-    ssl_tls13_set_hs_sent_ext_mask(ssl, ssldefs.TLS_EXT_SIG_ALG)
+    ssldefs.ssl_put_u16(^ssl.out_buf, p, ssldefs.TLS_EXT_SIG_ALG)
+    ssldefs.ssl_put_u16(^ssl.out_buf, p + 2, supported_sig_alg_len + 2)
+    ssldefs.ssl_put_u16(^ssl.out_buf, p + 4, supported_sig_alg_len)
+    ssl_tls13_set_hs_sent_ext_mask(^ssl, ssldefs.TLS_EXT_SIG_ALG)
     Ok(q - p)
 }
 
@@ -2350,14 +2350,14 @@ ssl_write_sig_alg_ext: fn(ssl: ^ssldefs.SSLContext, p: Int, end: Int) -> Int ssl
 /// those we support and offer are kept.
 ssl_parse_sig_alg_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.SSLError! {
     ^p: buf
-    ssl_chk_buf_read(ssl, p, end, 2) ?? return Err(err)
+    ssl_chk_buf_read(^ssl, p, end, 2) ?? return Err(err)
     supported_sig_algs_len: ssldefs.ssl_get_u16(ssl.in_buf, p)
     p += 2
     ssl.handshake.received_sig_algs = [Int]{}
-    ssl_chk_buf_read(ssl, p, end, supported_sig_algs_len) ?? return Err(err)
+    ssl_chk_buf_read(^ssl, p, end, supported_sig_algs_len) ?? return Err(err)
     supported_sig_algs_end: p + supported_sig_algs_len
     loop p < supported_sig_algs_end {
-        ssl_chk_buf_read(ssl, p, supported_sig_algs_end, 2) ?? return Err(err)
+        ssl_chk_buf_read(^ssl, p, supported_sig_algs_end, 2) ?? return Err(err)
         sig_alg: ssldefs.ssl_get_u16(ssl.in_buf, p)
         p += 2
         if ssl.tls_version == ssldefs.SSL_VERSION_TLS1_2 && !(ssl_sig_alg_is_supported(ssl, sig_alg) && ssl_sig_alg_is_offered(ssl, sig_alg)) {
@@ -2368,11 +2368,11 @@ ssl_parse_sig_alg_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.
         }
     }
     if p != end {
-        sslmsg.ssl_pend_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, .DecodeError)
+        sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, .DecodeError)
         return Err(.DecodeError)
     }
     if ssl.handshake.received_sig_algs.len() == 0 {
-        sslmsg.ssl_pend_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_HANDSHAKE_FAILURE, .HandshakeFailure)
+        sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_HANDSHAKE_FAILURE, .HandshakeFailure)
         return Err(.HandshakeFailure)
     }
 }
@@ -2382,15 +2382,15 @@ ssl_parse_sig_alg_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.
 /// RFC 6066 3).
 ssl_parse_server_name_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.SSLError! {
     ^p: buf
-    ssl_chk_buf_read(ssl, p, end, 2) ?? return Err(err)
+    ssl_chk_buf_read(^ssl, p, end, 2) ?? return Err(err)
     server_name_list_len: ssldefs.ssl_get_u16(ssl.in_buf, p)
     p += 2
-    ssl_chk_buf_read(ssl, p, end, server_name_list_len) ?? return Err(err)
+    ssl_chk_buf_read(^ssl, p, end, server_name_list_len) ?? return Err(err)
     server_name_list_end: p + server_name_list_len
     loop p < server_name_list_end {
-        ssl_chk_buf_read(ssl, p, server_name_list_end, 3) ?? return Err(err)
+        ssl_chk_buf_read(^ssl, p, server_name_list_end, 3) ?? return Err(err)
         hostname_len: ssldefs.ssl_get_u16(ssl.in_buf, p + 1)
-        ssl_chk_buf_read(ssl, p, server_name_list_end, hostname_len + 3) ?? return Err(err)
+        ssl_chk_buf_read(^ssl, p, server_name_list_end, hostname_len + 3) ?? return Err(err)
         if ssldefs.ssl_u8(ssl.in_buf, p) == ssldefs.TLS_EXT_SERVERNAME_HOSTNAME {
             name: ssldefs.ssl_bytes_of(ssl.in_buf, p + 3, hostname_len)
             ssl.handshake.sni_name = Val(name)
@@ -2398,9 +2398,9 @@ ssl_parse_server_name_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssld
                 .Val(cb) -> {
                     call: cb.call
                     if call(name) == {
-                        .Ok(ov) -> { ssl_apply_hs_override(ssl, ov) }
+                        .Ok(ov) -> { ssl_apply_hs_override(^ssl, ov) }
                         .Err(_) -> {
-                            sslmsg.ssl_pend_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_UNRECOGNIZED_NAME, .UnrecognizedName)
+                            sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_UNRECOGNIZED_NAME, .UnrecognizedName)
                             return Err(.UnrecognizedName)
                         }
                     }
@@ -2420,18 +2420,18 @@ ssl_parse_alpn_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.SSL
     ours: ssl.conf.alpn_list ?? return
     ^p: buf
     // Extension data length, then at least one name and its length.
-    ssl_chk_buf_read(ssl, p, end, 4) ?? return Err(err)
+    ssl_chk_buf_read(^ssl, p, end, 4) ?? return Err(err)
     protocol_name_list_len: ssldefs.ssl_get_u16(ssl.in_buf, p)
     p += 2
-    ssl_chk_buf_read(ssl, p, end, protocol_name_list_len) ?? return Err(err)
+    ssl_chk_buf_read(^ssl, p, end, protocol_name_list_len) ?? return Err(err)
     protocol_name_list_end: p + protocol_name_list_len
     // Validate the peer's list: empty names are not allowed.
     loop p < protocol_name_list_end {
         protocol_name_len: ssldefs.ssl_u8(ssl.in_buf, p)
         p += 1
-        ssl_chk_buf_read(ssl, p, protocol_name_list_end, protocol_name_len) ?? return Err(err)
+        ssl_chk_buf_read(^ssl, p, protocol_name_list_end, protocol_name_len) ?? return Err(err)
         if protocol_name_len == 0 {
-            sslmsg.ssl_pend_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_ILLEGAL_PARAMETER, .IllegalParameter)
+            sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_ILLEGAL_PARAMETER, .IllegalParameter)
             return Err(.IllegalParameter)
         }
         p += protocol_name_len
@@ -2450,7 +2450,7 @@ ssl_parse_alpn_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.SSL
             q += protocol_name_len
         }
     }
-    sslmsg.ssl_pend_fatal_alert(ssl, ssldefs.SSL_ALERT_MSG_NO_APPLICATION_PROTOCOL, .NoApplicationProtocol)
+    sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_NO_APPLICATION_PROTOCOL, .NoApplicationProtocol)
     Err(.NoApplicationProtocol)
 }
 
@@ -2462,13 +2462,13 @@ ssl_write_alpn_ext: fn(ssl: ^ssldefs.SSLContext, p: Int, end: Int) -> Int ssldef
     name: chosen.bytes()
     protocol_name_len: name.len()
     ssl_chk_buf(p, end, 7 + protocol_name_len) ?? return Err(err)
-    ssldefs.ssl_put_u16(ssl.out_buf, p, ssldefs.TLS_EXT_ALPN)
+    ssldefs.ssl_put_u16(^ssl.out_buf, p, ssldefs.TLS_EXT_ALPN)
     // Extension length, list length, name length, name.
-    ssldefs.ssl_put_u16(ssl.out_buf, p + 2, protocol_name_len + 3)
-    ssldefs.ssl_put_u16(ssl.out_buf, p + 4, protocol_name_len + 1)
+    ssldefs.ssl_put_u16(^ssl.out_buf, p + 2, protocol_name_len + 3)
+    ssldefs.ssl_put_u16(^ssl.out_buf, p + 4, protocol_name_len + 1)
     ssl.out_buf[p + 6] = ssldefs.ssl_byte(protocol_name_len)
-    ssldefs.ssl_copy_into(ssl.out_buf, p + 7, name, 0, protocol_name_len)
-    ssl_tls13_set_hs_sent_ext_mask(ssl, ssldefs.TLS_EXT_ALPN)
+    ssldefs.ssl_copy_into(^ssl.out_buf, p + 7, name, 0, protocol_name_len)
+    ssl_tls13_set_hs_sent_ext_mask(^ssl, ssldefs.TLS_EXT_ALPN)
     Ok(7 + protocol_name_len)
 }
 
@@ -2583,7 +2583,7 @@ ssl_verify_chain: fn(ssl: ^ssldefs.SSLContext, chain: ^[x509crt.X509Crt], cn: [U
     now: x509.x509_time_gmtime(ssldefs.ssl_time())
     if ssl.handshake.sni_ca_chain.in_place() == {
         .Val(c) -> {
-            if x509crt.x509_crt_verify_with_profile_at(chain, c, sni_crl, profile, cn, vrfy, now) == {
+            if x509crt.x509_crt_verify_with_profile_at(^chain, ^c, sni_crl, profile, cn, vrfy, now) == {
                 .Err(e) -> return Val(e)
                 .Ok(_) -> return None
             }
@@ -2592,7 +2592,7 @@ ssl_verify_chain: fn(ssl: ^ssldefs.SSLContext, chain: ^[x509crt.X509Crt], cn: [U
     }
     if ssl.conf.ca_chain.in_place() == {
         .Val(c) -> {
-            if x509crt.x509_crt_verify_with_profile_at(chain, c, conf_crl, profile, cn, vrfy, now) == {
+            if x509crt.x509_crt_verify_with_profile_at(^chain, ^c, conf_crl, profile, cn, vrfy, now) == {
                 .Err(e) -> return Val(e)
                 .Ok(_) -> return None
             }
@@ -2600,7 +2600,7 @@ ssl_verify_chain: fn(ssl: ^ssldefs.SSLContext, chain: ^[x509crt.X509Crt], cn: [U
         None -> {}
     }
     ^empty: [x509crt.X509Crt]{}
-    if x509crt.x509_crt_verify_with_profile_at(chain, empty, conf_crl, profile, cn, vrfy, now) == {
+    if x509crt.x509_crt_verify_with_profile_at(^chain, ^empty, conf_crl, profile, cn, vrfy, now) == {
         .Err(e) -> Val(e)
         .Ok(_) -> None
     }
@@ -2629,7 +2629,7 @@ ssl_verify_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, authmode: Int, chai
     have_ca_chain: ssl.handshake.sni_ca_chain != None || ssl.conf.ca_chain != None
     ^failed: false
     ^reason: ssldefs.SSLError.InternalError
-    if ssl_verify_chain(ssl, chain, cn, vrfy) == {
+    if ssl_verify_chain(^ssl, ^chain, cn, vrfy) == {
         .Val(e) -> {
             failed = true
             reason = ssldefs.SSLError.X509(e)
@@ -2658,7 +2658,7 @@ ssl_verify_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, authmode: Int, chai
             }
         }
         ^flags: ssl.spool[sn].verify_result
-        usage_ok: ssl_check_cert_usage(chain[0], ciphersuite_info, ssl.conf.endpoint, ssl.tls_version, flags)
+        usage_ok: ssl_check_cert_usage(chain[0], ciphersuite_info, ssl.conf.endpoint, ssl.tls_version, ^flags)
         ssl.spool[sn].verify_result = flags
         if !usage_ok && !failed {
             failed = true
@@ -2677,7 +2677,7 @@ ssl_verify_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, authmode: Int, chai
     }
     if failed {
         alert: ssl_verify_alert(ssl.spool[sn].verify_result)
-        ssl_send_fatal_alert(ssl, alert, rng)
+        ssl_send_fatal_alert(^ssl, alert, ^rng)
         return Err(reason)
     }
 }
@@ -2701,7 +2701,7 @@ ssl_export_keying_material: fn(ssl: ssldefs.SSLContext, key_len: Int, label: [U8
         if context == {
             .Val(c) -> {
                 if c.len() > 0xFFFF -> return Err(.BadInputData)
-                ssldefs.ssl_push_u16(prf_input, c.len())
+                ssldefs.ssl_push_u16(^prf_input, c.len())
                 prf_input.extend(c.copy())
             }
             None -> {}
@@ -2712,7 +2712,7 @@ ssl_export_keying_material: fn(ssl: ssldefs.SSLContext, key_len: Int, label: [U8
         // The label fits an HkdfLabel (RFC 8446 7.1); the context is hashed.
         if label.len() > 249 -> return Err(.BadInputData)
         secret: ssldefs.ssl_bytes_of(ssl.spool[ssl.session].app_secrets.exporter_master_secret, 0, hashes.md_size(hash_alg))
-        return keys13.ssl_tls13_exporter(hash_alg, secret, label, context ?? [U8]{}, key_len)
+        return keys13.ssl_tls13_exporter(hash_alg, secret, label, context ?? [U8]{}, key_len)?
     }
     Err(.BadProtocolVersion)
 }
@@ -2850,7 +2850,7 @@ vec_md_named: fn(name: String) -> hashes.Md? Never! {
 /// for; the vectors' results do not depend on it.
 vec_rng: fn() -> drbg.HMACDrbg Never! {
     ^g: drbg.hmac_drbg_new(.SHA256)
-    drbg.hmac_drbg_seed_buf(g, "Jet test vector blinding".bytes())
+    drbg.hmac_drbg_seed_buf(^g, "Jet test vector blinding".bytes())
     g
 }
 
@@ -3076,7 +3076,7 @@ vec_wy_verdict: fn(t: ^VecTally, file: String, c: Dyn, accepted: Bool, lenient_d
         t.lenient += 1
         return
     }
-    vec_check(t, false, "{file} tcId {vec_int(c, "tcId")} ({result}: {comment})")
+    vec_check(^t, false, "{file} tcId {vec_int(c, "tcId")} ({result}: {comment})")
 }
 
 // ---------------------------------------------------------------------------
@@ -3099,11 +3099,11 @@ vec_gcm_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
 // pends.
 vec_certificate_verify: fn(key: ^^pk.PKContext, algorithm: Int, signature: [U8], signed: [U8]) -> Int {
     ^conf: ssldefs.SSLConfig{}
-    ssl_config_defaults(conf, ssldefs.SSL_IS_CLIENT, ssldefs.SSL_TRANSPORT_STREAM, ssldefs.SSL_PRESET_DEFAULT) ?? panic("defaults: {err}")
+    ssl_config_defaults(^conf, ssldefs.SSL_IS_CLIENT, ssldefs.SSL_TRANSPORT_STREAM, ssldefs.SSL_PRESET_DEFAULT) ?? panic("defaults: {err}")
     ^ssl: ssldefs.SSLContext{}
-    ssl_setup(ssl, conf) ?? panic("setup: {err}")
+    ssl_setup(^ssl, conf) ?? panic("setup: {err}")
     ssl.tls_version = ssldefs.SSL_VERSION_TLS1_3
-    sn: ssldefs.ssl_session_alloc(ssl)
+    sn: ssldefs.ssl_session_alloc(^ssl)
     ssl.session_negotiate = sn
     ^crt: x509crt.x509_crt_new()
     crt.pk = key
@@ -3113,7 +3113,7 @@ vec_certificate_verify: fn(key: ^^pk.PKContext, algorithm: Int, signature: [U8],
     ^body: [U8]{ssldefs.ssl_byte(algorithm >> 8), ssldefs.ssl_byte(algorithm), ssldefs.ssl_byte(signature.len() >> 8), ssldefs.ssl_byte(signature.len())}
     body.extend(signature.copy())
     ssl.in_buf = body.copy()
-    if gen13.ssl_tls13_parse_certificate_verify(ssl, 0, body.len(), signed) == .Err(_) {
+    if gen13.ssl_tls13_parse_certificate_verify(^ssl, 0, body.len(), signed) == .Err(_) {
         return ssl.alert_type
     }
     0
@@ -3122,14 +3122,14 @@ vec_certificate_verify: fn(key: ^^pk.PKContext, algorithm: Int, signature: [U8],
 vec_localhost_key: fn() -> pk.PKContext {
     ^rng: vec_rng()
     pem_key: core.files.read_bytes("Tests/Fixtures/TLS/localhost.key.pem") ?? panic("{err}")
-    pkparse.pk_parse_key(pem_key, None, rng) ?? panic("localhost.key.pem: {err}")
+    pkparse.pk_parse_key(pem_key, None, ^rng) ?? panic("localhost.key.pem: {err}")
 }
 
 vec_ec_key: fn(id: ecp.GroupID) -> pk.PKContext {
     ^rng: vec_rng()
     ^key: pk.pk_new()
-    pk.pk_setup(key, Val(oids.PKType.ECKey)) ?? panic("pk_setup: {err}")
-    key.ec = ecp.gen_key(id, rng) ?? panic("gen_key: {err}")
+    pk.pk_setup(^key, Val(oids.PKType.ECKey)) ?? panic("pk_setup: {err}")
+    key.ec = ecp.gen_key(id, ^rng) ?? panic("gen_key: {err}")
     key
 }
 
@@ -3251,10 +3251,10 @@ vec_chacha_open: fn(key: [U8], nonce: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
 /// field-size bytes otherwise.
 vec_ecdh: fn(id: ecp.GroupID, private: [U8], public: [U8]) -> [U8]? {
     ^key: ecp.keypair_new()
-    ecp.read_key(id, key, private) ?? return None
+    ecp.read_key(id, ^key, private) ?? return None
     q: ecp.point_read_binary(key.grp, public) ?? return None
     ^rng: vec_rng()
-    z: ecdh.ecdh_compute_shared(key.grp, q, key.d, rng) ?? return None
+    z: ecdh.ecdh_compute_shared(key.grp, q, key.d, ^rng) ?? return None
     size: (key.grp.pbits + 7) >> 3
     if ecp.group_type(key.grp) == .Montgomery {
         return Val(bn.write_binary_le(z, size) ?? return None)
@@ -3370,9 +3370,9 @@ vec_pk_verify: fn(der: [U8], md: hashes.Md, msg: [U8], sig: [U8], pss: Int?) -> 
     hash: hashes.hash(md, msg)
     if pss == {
         .Val(salt) -> {
-            pk.pk_verify_ext(.RSASSAPSS, Val(pk.PSSOptions{mgf1_hash_id: Val(md), expected_salt_len: salt}), ctx, Val(md), hash, sig) ?? return false
+            pk.pk_verify_ext(.RSASSAPSS, Val(pk.PSSOptions{mgf1_hash_id: Val(md), expected_salt_len: salt}), ^ctx, Val(md), hash, sig) ?? return false
         }
-        None -> pk.pk_verify(ctx, Val(md), hash, sig) ?? return false
+        None -> pk.pk_verify(^ctx, Val(md), hash, sig) ?? return false
     }
     true
 }
@@ -3448,8 +3448,8 @@ vec_pk_verify: fn(der: [U8], md: hashes.Md, msg: [U8], sig: [U8], pss: Int?) -> 
 /// made through the PK layer as a TLS server signs, is `want`.
 vec_pk_signs: fn(der: [U8], md: hashes.Md, msg: [U8], want: [U8]) -> Bool {
     ^rng: vec_rng()
-    ^ctx: pkparse.pk_parse_key(der, None, rng) ?? return false
-    sig: pk.pk_sign(ctx, Val(md), hashes.hash(md, msg), 1024, rng) ?? return false
+    ^ctx: pkparse.pk_parse_key(der, None, ^rng) ?? return false
+    sig: pk.pk_sign(^ctx, Val(md), hashes.hash(md, msg), 1024, ^rng) ?? return false
     sig == want
 }
 
@@ -3473,9 +3473,9 @@ vec_pk_signs: fn(der: [U8], md: hashes.Md, msg: [U8], want: [U8]) -> Bool {
 /// the parts do not form a key.
 vec_rsa_key: fn(n: [U8], e: [U8]) -> rsa.RSAContext? {
     ^ctx: rsa.rsa_new()
-    rsa.rsa_import_raw(ctx, .N, n) ?? return None
-    rsa.rsa_import_raw(ctx, .E, e) ?? return None
-    rsa.rsa_complete(ctx) ?? return None
+    rsa.rsa_import_raw(^ctx, .N, n) ?? return None
+    rsa.rsa_import_raw(^ctx, .E, e) ?? return None
+    rsa.rsa_complete(^ctx) ?? return None
     Val(ctx)
 }
 
@@ -3485,10 +3485,10 @@ vec_rsa_verifies: fn(n: [U8], e: [U8], md: hashes.Md, hash: [U8], sig: [U8], pss
     ^ctx: vec_rsa_key(n, e) ?? return false
     if pss == {
         .Val(salt) -> {
-            rsa.rsa_set_padding(ctx, .PKCSV21, Val(md))
-            rsa.rsa_rsassa_pss_verify_ext(ctx, Val(md), hash, Val(md), salt, sig) ?? return false
+            rsa.rsa_set_padding(^ctx, .PKCSV21, Val(md))
+            rsa.rsa_rsassa_pss_verify_ext(^ctx, Val(md), hash, Val(md), salt, sig) ?? return false
         }
-        None -> rsa.rsa_pkcs1_verify(ctx, Val(md), hash, sig) ?? return false
+        None -> rsa.rsa_pkcs1_verify(^ctx, Val(md), hash, sig) ?? return false
     }
     true
 }
@@ -3843,7 +3843,7 @@ CtRand: struct {
     // not carry an HMAC_DRBG's own spread.
     impl RNG {
         fill: fn(^self, out: ^[U8]) -> Bool Never! {
-            loop i in 0..<out.len() -> out[i] = U8{ct_next(self) & U64{255}}
+            loop i in 0..<out.len() -> out[i] = U8{ct_next(^self) & U64{255}}
             true
         }
     }
@@ -3860,7 +3860,7 @@ CtRand: struct {
 
 ct_bytes: fn(r: ^CtRand, n: Int) -> [U8] Never! {
     ^out: [U8]{}
-    loop _ in 0..<n -> out.push(U8{ct_next(r) & U64{255}})
+    loop _ in 0..<n -> out.push(U8{ct_next(^r) & U64{255}})
     out
 }
 
@@ -3900,17 +3900,17 @@ ct_measure: fn(what: String, seed: U64, samples: Int, batch: Int, fixed: [U8], o
     ^inputs: [[U8]]{}
     ^random: [Bool]{}
     loop i in 0..<samples {
-        pick: if i %% 2 == 0 -> ct_next(r) & U64{1} == U64{1} else -> !random[i - 1]
+        pick: if i %% 2 == 0 -> ct_next(^r) & U64{1} == U64{1} else -> !random[i - 1]
         random.push(pick)
-        if pick -> inputs.push(ct_bytes(r, fixed.len())) else -> inputs.push(fixed.copy())
+        if pick -> inputs.push(ct_bytes(^r, fixed.len())) else -> inputs.push(fixed.copy())
     }
     ^sink: 0
-    loop i in 0..<32 -> sink ~= op(inputs[i %% samples])
+    loop i in 0..<32 -> sink ~= op(inputs[i %% samples])?
     ^times: [Int]{}
     loop i in 0..<samples {
         x: inputs[i]
         watch: core.time.start()
-        loop _ in 0..<batch -> sink ~= op(x)
+        loop _ in 0..<batch -> sink ~= op(x)?
         times.push(core.time.elapsed(watch).ns)
     }
     ^sorted: times.copy()
@@ -3931,7 +3931,7 @@ ct_dudect_measures: fn(what: String, bound: Float, samples: Int, batch: Int, fix
     seeds: [U64]{U64{88172645463325252}, U64{2463534242}, U64{6364136223846793005}}
     ^found: [Float]{}
     loop seed in seeds {
-        t: ct_measure(what, seed, samples, batch, fixed, op)
+        t: ct_measure(what, seed, samples, batch, fixed, op)?
         found.push(t)
         if ct_abs(t) < bound -> return found
     }
@@ -3940,7 +3940,7 @@ ct_dudect_measures: fn(what: String, bound: Float, samples: Int, batch: Int, fix
 
 /// `ct_dudect_measures`, failing when every t reaches `bound` in size.
 ct_dudect_within: fn(what: String, bound: Float, samples: Int, batch: Int, fixed: [U8], op: fn([U8]) -> Int) -[Time, IO]> Float {
-    found: ct_dudect_measures(what, bound, samples, batch, fixed, op)
+    found: ct_dudect_measures(what, bound, samples, batch, fixed, op)?
     last: found[found.len() - 1]
     if ct_abs(last) < bound -> return last
     panic("{what}: Welch's t is {found} between the two classes over {samples} runs in each of {found.len()} measurements; the bound is {bound}")
@@ -3948,7 +3948,7 @@ ct_dudect_within: fn(what: String, bound: Float, samples: Int, batch: Int, fixed
 
 /// `ct_dudect_within` dudect's leak threshold, 10.
 ct_dudect: fn(what: String, samples: Int, batch: Int, fixed: [U8], op: fn([U8]) -> Int) -[Time, IO]> Float {
-    ct_dudect_within(what, Float{10}, samples, batch, fixed, op)
+    ct_dudect_within(what, Float{10}, samples, batch, fixed, op)?
 }
 
 /// `bytes` with the last byte's low bit flipped: a tag that differs from
@@ -4010,7 +4010,7 @@ ct_early_exit: fn(a: [U8], b: [U8]) -> Int Never! {
 ct_aes: fn(key: [U8], block: [U8]) -> Int Never! {
     k: cipher.aes_key(key, false) ?? return 0
     ^out: ct_take(block, 0, 16)
-    cipher.encrypt_block(k, block, 0, out, 0)
+    cipher.encrypt_block(k, block, 0, ^out, 0)
     Int{out[0]}
 }
 
@@ -4077,7 +4077,7 @@ ct_ecdsa_sign: fn(id: ecp.GroupID, key: [U8], hash: [U8]) -> Int {
     grp: ecp.group_load(id) ?? return 0
     d: bn.read_binary(ct_scalar(key)) ?? return 0
     ^rng: vec_rng()
-    sig: ecdsa.ecdsa_sign(grp, d, hash, rng) ?? return 0
+    sig: ecdsa.ecdsa_sign(grp, d, hash, ^rng) ?? return 0
     ct_opened(Val(bn.write_binary(sig.s, key.len()) ?? return 0))
 }
 
@@ -4091,8 +4091,8 @@ ct_ecdsa_sign: fn(id: ecp.GroupID, key: [U8], hash: [U8]) -> Int {
 
 ct_rsa_sign: fn(der: [U8], hash: [U8]) -> Int {
     ^rng: vec_rng()
-    ^ctx: pkparse.pk_parse_key(der, None, rng) ?? return 0
-    sig: pk.pk_sign(ctx, Val(hashes.Md.SHA256), hash, 1024, rng) ?? return 0
+    ^ctx: pkparse.pk_parse_key(der, None, ^rng) ?? return 0
+    sig: pk.pk_sign(^ctx, Val(hashes.Md.SHA256), hash, 1024, ^rng) ?? return 0
     sig.len()
 }
 
@@ -4240,17 +4240,17 @@ ct_rsa_kx_sealed: fn(key: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, r: ^CtRand, kind
     if kind == 1 || kind == 2 {
         // The block's private-key image is no EME-PKCS1-v1_5 encoding: the
         // raw public operation turns it into the ciphertext.
-        ^block: ct_bytes(r, key.len)
+        ^block: ct_bytes(^r, key.len)
         loop i in 0..<block.len() -> block[i] = block[i] | U8{1}
         block[0] = if kind == 1 -> U8{1} else -> U8{0}
         block[1] = U8{2}
         if kind == 1 -> block[key.len - 49] = U8{0}
-        return rsa.rsa_public(key, block) ?? panic("raw public operation: {err}")
+        return rsa.rsa_public(^key, block) ?? panic("raw public operation: {err}")
     }
-    ^pms: ct_bytes(r, if kind == 3 -> 47 else -> 48)
+    ^pms: ct_bytes(^r, if kind == 3 -> 47 else -> 48)
     pms[0] = U8{3}
     pms[1] = if kind == 4 -> U8{2} else -> U8{3}
-    rsa.rsa_pkcs1_encrypt(key, rng, pms) ?? panic("encrypt: {err}")
+    rsa.rsa_pkcs1_encrypt(^key, ^rng, pms) ?? panic("encrypt: {err}")
 }
 
 /// A TLS 1.2 server whose own RSA key is `key` and whose ClientKeyExchange
@@ -4258,16 +4258,16 @@ ct_rsa_kx_sealed: fn(key: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, r: ^CtRand, kind
 /// section 7.4.7.1).
 ct_rsa_kx_server: fn(key: rsa.RSAContext, sealed: [U8]) -> ssldefs.SSLContext {
     ^own: pk.pk_new()
-    pk.pk_setup(own, pk.pk_info_from_type(.RSA)) ?? panic("own key: {err}")
+    pk.pk_setup(^own, pk.pk_info_from_type(.RSA)) ?? panic("own key: {err}")
     own.rsa = rsa.rsa_copy(key)
     ^crt: x509crt.x509_crt_new()
-    pk.pk_setup(crt.pk, pk.pk_info_from_type(.RSA)) ?? panic("certificate key: {err}")
+    pk.pk_setup(^crt.pk, pk.pk_info_from_type(.RSA)) ?? panic("certificate key: {err}")
     crt.pk.rsa = rsa.rsa_copy(key)
     ^ssl: ssldefs.SSLContext{}
     ssl.conf.key_cert.push(ssldefs.SSLKeyCert{cert: [x509crt.X509Crt]{crt}, key: own})
     ssl.in_buf = ssldefs.ssl_zeros(2 + sealed.len())
-    ssldefs.ssl_put_u16(ssl.in_buf, 0, sealed.len())
-    ssldefs.ssl_copy_into(ssl.in_buf, 2, sealed, 0, sealed.len())
+    ssldefs.ssl_put_u16(^ssl.in_buf, 0, sealed.len())
+    ssldefs.ssl_copy_into(^ssl.in_buf, 2, sealed, 0, sealed.len())
     ssl.handshake.premaster = ssldefs.ssl_zeros(48)
     ssl.spool.push(ssldefs.SSLSession{})
     ssl.session_negotiate = 0
@@ -4278,7 +4278,7 @@ ct_rsa_kx_server: fn(key: rsa.RSAContext, sealed: [U8]) -> ssldefs.SSLContext {
 /// The premaster secret a server takes from its ClientKeyExchange: the
 /// client's, or a random one in its place.
 ct_rsa_kx_premaster: fn(ssl: ^ssldefs.SSLContext, rng: ^drbg.HMACDrbg) -> [U8] {
-    srv12.ssl_srv12_parse_encrypted_pms(ssl, 0, ssl.in_buf.len(), 0, rng) ?? panic("premaster: {err}")
+    srv12.ssl_srv12_parse_encrypted_pms(^ssl, 0, ssl.in_buf.len(), 0, ^rng) ?? panic("premaster: {err}")
     ssl.handshake.premaster.copy()
 }
 
@@ -4317,7 +4317,7 @@ ct_rsa_kx_premaster: fn(ssl: ^ssldefs.SSLContext, rng: ^drbg.HMACDrbg) -> [U8] {
 /// nonzero padding, 0, version 3.3, 46 drawn bytes); 1 a first byte of 1;
 /// 2 no zero after the padding; 3 a 47-byte message; 4 version 3.2.
 ct_rsa_kx_block: fn(r: ^CtRand, len: Int, kind: Int) -> [U8] {
-    ^block: ct_bytes(r, len)
+    ^block: ct_bytes(^r, len)
     loop i in 0..<len -> block[i] = block[i] | U8{1}
     block[0] = if kind == 1 -> U8{1} else -> U8{0}
     block[1] = U8{2}
@@ -4336,8 +4336,8 @@ ct_rsa_kx_block: fn(r: ^CtRand, len: Int, kind: Int) -> [U8] {
 /// of the premaster taken.
 ct_rsa_kx_after_private: fn<R: RNG>(ssl: ^ssldefs.SSLContext, block: [U8], rng: ^R) -> Int {
     ^buf: block.copy()
-    ^fixed: rsa.v15_fixed_of_block(buf, 48)
-    srv12.ssl_srv12_take_premaster(ssl, fixed.out, fixed.bad, 0, rng) ?? panic("premaster: {err}")
+    ^fixed: rsa.v15_fixed_of_block(^buf, 48)
+    srv12.ssl_srv12_take_premaster(^ssl, ^fixed.out, fixed.bad, 0, ^rng) ?? panic("premaster: {err}")
     Int{ssl.handshake.premaster[2]}
 }
 
@@ -4355,9 +4355,9 @@ ct_rsa_kx_block_turn: fn(blocks: ^CtKxBlocks, ssl: ^ssldefs.SSLContext, x: [U8],
     k: blocks.turn %% 16
     blocks.turn += 1
     if x[0] == (U8{255}) && x[1] == (U8{255}) {
-        return ct_rsa_kx_after_private(ssl, blocks.good[k], rng)
+        return ct_rsa_kx_after_private(^ssl, blocks.good[k], ^rng)
     }
-    ct_rsa_kx_after_private(ssl, blocks.bad[k], rng)
+    ct_rsa_kx_after_private(^ssl, blocks.bad[k], ^rng)
 }
 
 // The same server timed from its private operation's output on: the
@@ -4410,7 +4410,7 @@ ct_oaep_db: fn(r: ^CtRand, len: Int, label: [U8], kind: Int) -> [U8] {
     loop _ in 32..<(len - message - 1) -> db.push(U8{0})
     separator: if kind == 3 -> U8{2} else -> U8{1}
     db.push(separator)
-    loop b in ct_bytes(r, message) -> db.push(b)
+    loop b in ct_bytes(^r, message) -> db.push(b)
     db
 }
 
@@ -4418,14 +4418,14 @@ ct_oaep_db: fn(r: ^CtRand, len: Int, label: [U8], kind: Int) -> [U8] {
 /// (RFC 8017 section 7.1.1 step 3): 0, the masked seed and the masked DB of
 /// ct_oaep_db, `len` bytes; kind 1 has a first byte of 1.
 ct_oaep_block: fn(r: ^CtRand, len: Int, label: [U8], kind: Int) -> [U8] {
-    seed: ct_bytes(r, 32)
+    seed: ct_bytes(^r, 32)
     ^block: [U8]{U8{0}}
     if kind == 1 -> block[0] = U8{1}
     loop b in seed -> block.push(b)
-    loop b in ct_oaep_db(r, len - 33, label, kind) -> block.push(b)
-    rsa.mgf_mask(block, 33, len - 33, seed, .SHA256)
+    loop b in ct_oaep_db(^r, len - 33, label, kind) -> block.push(b)
+    rsa.mgf_mask(^block, 33, len - 33, seed, .SHA256)
     masked: cipher.bytes_of(block, 33, len - 33)
-    rsa.mgf_mask(block, 1, 32, masked, .SHA256)
+    rsa.mgf_mask(^block, 1, 32, masked, .SHA256)
     block
 }
 
@@ -4436,7 +4436,7 @@ ct_oaep_block: fn(r: ^CtRand, len: Int, label: [U8], kind: Int) -> [U8] {
 ct_oaep_after_private: fn(block: [U8], label: [U8]) -> Int {
     ^buf: block.copy()
     lhash: hashes.hash(.SHA256, label)
-    decoded: rsa.rsaes_oaep_unpadding(buf, .SHA256, lhash, 32)
+    decoded: rsa.rsaes_oaep_unpadding(^buf, .SHA256, lhash, 32)
     Int{decoded.out[0]}
 }
 
@@ -4444,8 +4444,8 @@ ct_oaep_after_private: fn(block: [U8], label: [U8]) -> Int {
 /// good (kind 0) or bad of a kind 1 to 4 (ct_oaep_block). Public, as a
 /// ciphertext on the wire is.
 ct_oaep_sealed: fn(key: ^rsa.RSAContext, r: ^CtRand, label: [U8], kind: Int) -> [U8] {
-    block: ct_oaep_block(r, key.len, label, kind)
-    rsa.rsa_public(key, block) ?? panic("public operation: {err}")
+    block: ct_oaep_block(^r, key.len, label, kind)
+    rsa.rsa_public(^key, block) ?? panic("public operation: {err}")
 }
 
 /// The blocks an OAEP timing after the private operation takes in turn: 16
@@ -4515,12 +4515,12 @@ ct_rsa_key: fn() -> rsa.RSAContext {
     q: bn.read_string(16, "C000DF51A7C77AE8D7C7370C1FF55B69E211C2B9E5DB1ED0BF61D0D9899620F4910E4168387E3C30AA1E00C339A795088452DD96A9A5EA5D9DCA68DA636032AF") ?? panic("Q")
     d: bn.read_string(16, "24BF6185468786FDD303083D25E64EFC66CA472BC44D253102F8B4A9D3BFA75091386C0077937FE33FA3252D28855837AE1B484A8A9A45F7EE8C0C634F99E8CDDF79C5CE07EE72C7F123142198164234CABB724CF78B8173B9F880FC86322407AF1FEDFDDE2BEB674CA15F3E81A1521E071513A1E85B5DFA031F21ECAE91A34D") ?? panic("D")
     e: bn.read_string(16, "10001") ?? panic("E")
-    rsa.rsa_import(ctx, .N, n) ?? panic("import N")
-    rsa.rsa_import(ctx, .P, p) ?? panic("import P")
-    rsa.rsa_import(ctx, .Q, q) ?? panic("import Q")
-    rsa.rsa_import(ctx, .D, d) ?? panic("import D")
-    rsa.rsa_import(ctx, .E, e) ?? panic("import E")
-    rsa.rsa_complete(ctx) ?? panic("complete")
+    rsa.rsa_import(^ctx, .N, n) ?? panic("import N")
+    rsa.rsa_import(^ctx, .P, p) ?? panic("import P")
+    rsa.rsa_import(^ctx, .Q, q) ?? panic("import Q")
+    rsa.rsa_import(^ctx, .D, d) ?? panic("import D")
+    rsa.rsa_import(^ctx, .E, e) ?? panic("import E")
+    rsa.rsa_complete(^ctx) ?? panic("complete")
     ctx
 }
 
@@ -4564,7 +4564,7 @@ ct_pkcs8_rsa_der: fn(pkcs1: [U8]) -> [U8] Never! {
 /// The bit length of the key pk_parse_key reads from `key`, 0 when it
 /// refuses it.
 ct_parsed_bits: fn(key: [U8], rng: ^drbg.HMACDrbg) -> Int {
-    ^ctx: pkparse.pk_parse_key(key, None, rng) ?? return 0
+    ^ctx: pkparse.pk_parse_key(key, None, ^rng) ?? return 0
     pk.pk_get_bitlen(ctx)
 }
 
@@ -4573,7 +4573,7 @@ ct_parsed_bits: fn(key: [U8], rng: ^drbg.HMACDrbg) -> Int {
 ct_rsa_key_der: fn() -> [U8] {
     ^buf: cipher.zero_bytes(2048)
     ^at: buf.len()
-    len: rsa.rsa_write_key(ct_rsa_key(), buf, at, 0) ?? panic("RSAPrivateKey: {err}")
+    len: rsa.rsa_write_key(ct_rsa_key(), ^buf, ^at, 0) ?? panic("RSAPrivateKey: {err}")
     cipher.bytes_of(buf, at, len)
 }
 
@@ -4586,12 +4586,12 @@ ct_rsa_redrawn: fn(r: ^CtRand, der: [U8]) -> [U8] {
     ^out: der.copy()
     end: out.len()
     ^p: 0
-    ^_: asn1.get_tag(out, p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? panic("RSAPrivateKey: {err}")
-    ^_: asn1.get_int(out, p, end) ?? panic("version: {err}")
+    ^_: asn1.get_tag(out, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? panic("RSAPrivateKey: {err}")
+    ^_: asn1.get_int(out, ^p, end) ?? panic("version: {err}")
     loop part in 0..<8 {
-        len: asn1.get_tag(out, p, end, asn1.ASN1_INTEGER) ?? panic("INTEGER {part}: {err}")
+        len: asn1.get_tag(out, ^p, end, asn1.ASN1_INTEGER) ?? panic("INTEGER {part}: {err}")
         // n and e (parts 0 and 1) are public; p and q are parts 3 and 4.
-        if part >= 2 -> ct_redraw_integer(r, out, p, len, part == 3 || part == 4)
+        if part >= 2 -> ct_redraw_integer(^r, ^out, p, len, part == 3 || part == 4)
         p += len
     }
     out
@@ -4605,7 +4605,7 @@ ct_redraw_integer: fn(r: ^CtRand, buf: ^[U8], at: Int, len: Int, odd: Bool) {
     if buf[lead] == (U8{0}) -> lead += 1
     ^top: U8{0x80}
     loop top & buf[lead] == (U8{0}) -> top = top >> 1
-    fresh: ct_bytes(r, at + len - lead)
+    fresh: ct_bytes(^r, at + len - lead)
     loop i in 0..<fresh.len() -> buf[lead + i] = fresh[i]
     buf[lead] = buf[lead] & top - U8{1} | top
     if odd -> buf[at + len - 1] = buf[at + len - 1] | U8{1}
@@ -4627,37 +4627,37 @@ ct_redraw_integer: fn(r: ^CtRand, buf: ^[U8], at: Int, len: Int, odd: Bool) {
 
 #Unsafe("`r` draws test keys and nonces, each used for this run only")
 ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8]) {
-    mac: ct_bytes(r, 32)
+    mac: ct_bytes(^r, 32)
     flipped: ct_last_flipped(mac)
     assert(ctime.memcmp(mac, 0, flipped, 0, 32) != 0)
     assert(!core.crypto.constant_time_equal_bytes(mac, flipped))
-    block: ct_bytes(r, 16)
-    assert(ct_aes(ct_bytes(r, 16), block) >= 0)
-    assert(ct_aes(ct_bytes(r, 32), block) >= 0)
-    key: ct_bytes(r, 32)
-    iv: ct_bytes(r, 12)
-    xiv: ct_bytes(r, 24)
-    aad: ct_bytes(r, 13)
-    plain: ct_bytes(r, 64)
+    block: ct_bytes(^r, 16)
+    assert(ct_aes(ct_bytes(^r, 16), block) >= 0)
+    assert(ct_aes(ct_bytes(^r, 32), block) >= 0)
+    key: ct_bytes(^r, 32)
+    iv: ct_bytes(^r, 12)
+    xiv: ct_bytes(^r, 24)
+    aad: ct_bytes(^r, 13)
+    plain: ct_bytes(^r, 64)
     gcm: vec_gcm_seal(key, iv, aad, plain) ?? panic("GCM seal failed")
     assert_eq(ct_opened(vec_gcm_open(key, iv, aad, gcm)), 64)
     chacha: vec_chacha_seal(key, iv, aad, plain) ?? panic("ChaCha20-Poly1305 seal failed")
     assert_eq(ct_opened(vec_chacha_open(key, iv, aad, chacha)), 64)
     assert_eq(hashes.hmac(hashes.Md.SHA256, key, plain).len(), 32)
-    assert_eq(hashes.hmac(hashes.Md.SHA384, ct_bytes(r, 48), plain).len(), 48)
+    assert_eq(hashes.hmac(hashes.Md.SHA384, ct_bytes(^r, 48), plain).len(), 48)
     ^base: [U8]{9}
     loop _ in 1..<32 -> base.push(U8{0})
-    assert_eq(ct_opened(vec_ecdh(.Curve25519, ct_bytes(r, 32), base)), 32)
-    assert_eq(ct_opened(vec_ecdh(.Secp256r1, ct_scalar(ct_bytes(r, 32)), ct_generator(.Secp256r1, 32))), 32)
-    assert_eq(ct_opened(vec_ecdh(.Secp384r1, ct_scalar(ct_bytes(r, 48)), ct_generator(.Secp384r1, 48))), 48)
-    assert(ct_ecdsa_sign(.Secp256r1, ct_bytes(r, 32), ct_bytes(r, 32)) > 0)
-    assert(ct_ecdsa_sign(.Secp384r1, ct_bytes(r, 48), ct_bytes(r, 48)) > 0)
-    sig: rsa.rsa_pkcs1_sign(ctx, rng, Val(hashes.Md.SHA256), ct_bytes(r, 32)) ?? panic("RSA sign failed")
+    assert_eq(ct_opened(vec_ecdh(.Curve25519, ct_bytes(^r, 32), base)), 32)
+    assert_eq(ct_opened(vec_ecdh(.Secp256r1, ct_scalar(ct_bytes(^r, 32)), ct_generator(.Secp256r1, 32))), 32)
+    assert_eq(ct_opened(vec_ecdh(.Secp384r1, ct_scalar(ct_bytes(^r, 48)), ct_generator(.Secp384r1, 48))), 48)
+    assert(ct_ecdsa_sign(.Secp256r1, ct_bytes(^r, 32), ct_bytes(^r, 32)) > 0)
+    assert(ct_ecdsa_sign(.Secp384r1, ct_bytes(^r, 48), ct_bytes(^r, 48)) > 0)
+    sig: rsa.rsa_pkcs1_sign(^ctx, ^rng, Val(hashes.Md.SHA256), ct_bytes(^r, 32)) ?? panic("RSA sign failed")
     assert_eq(sig.len(), 128)
-    assert_eq(ct_base64_decoded(ct_bytes(r, 64)), 48)
+    assert_eq(ct_base64_decoded(ct_bytes(^r, 64)), 48)
     #Unsafe("test keys and nonces, each used for this run only") {
-        assert_eq(ct_opened(vec_expert_x25519(ct_bytes(r, 32), base)), 32)
-        assert_eq(vec_expert_ed25519_sign(ct_bytes(r, 32), plain), 64)
+        assert_eq(ct_opened(vec_expert_x25519(ct_bytes(^r, 32), base)), 32)
+        assert_eq(vec_expert_ed25519_sign(ct_bytes(^r, 32), plain), 64)
         sealed: vec_expert_gcm_seal(key, iv, aad, plain) ?? panic("expert GCM seal failed")
         assert_eq(ct_opened(vec_expert_gcm_open(key, iv, aad, sealed)), 64)
         xsealed: vec_expert_xchacha_seal(key, xiv, aad, plain) ?? panic("expert XChaCha20-Poly1305 seal failed")
@@ -4666,75 +4666,75 @@ ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8
     // The paths the tests below time: the bitsliced AES and the portable
     // GHASH, HKDF and the TLS 1.3 key schedule, the TLS 1.2 PRF (extended
     // master secret and Finished) and HMAC_DRBG.
-    assert_eq(ct_aes_portable(ct_bytes(r, 32), ct_bytes(r, 64)).len(), 64)
-    assert_eq(ct_ghash_portable(ct_bytes(r, 16), ct_bytes(r, 64)).len(), 16)
-    assert_eq(ct_opened(hashes.hkdf(.SHA256, ct_bytes(r, 32), ct_bytes(r, 32), ct_bytes(r, 16), 32)), 32)
-    assert_eq(ct_opened(hashes.hkdf(.SHA384, ct_bytes(r, 48), ct_bytes(r, 48), ct_bytes(r, 16), 48)), 48)
-    assert_eq(ct_tls13_schedule(ct_bytes(r, 32), ct_bytes(r, 32), ct_bytes(r, 32)).len(), 16)
-    assert_eq(ssl_tls_prf_generic(.SHA256, ct_bytes(r, 48), "extended master secret".bytes(), ct_bytes(r, 32), 48).len(), 48)
-    assert_eq(ssl_tls_prf_generic(.SHA384, ct_bytes(r, 48), "client finished".bytes(), ct_bytes(r, 48), 12).len(), 12)
-    assert_eq(ct_drbg(ct_bytes(r, 48)).len(), 32)
+    assert_eq(ct_aes_portable(ct_bytes(^r, 32), ct_bytes(^r, 64)).len(), 64)
+    assert_eq(ct_ghash_portable(ct_bytes(^r, 16), ct_bytes(^r, 64)).len(), 16)
+    assert_eq(ct_opened(hashes.hkdf(.SHA256, ct_bytes(^r, 32), ct_bytes(^r, 32), ct_bytes(^r, 16), 32)), 32)
+    assert_eq(ct_opened(hashes.hkdf(.SHA384, ct_bytes(^r, 48), ct_bytes(^r, 48), ct_bytes(^r, 16), 48)), 48)
+    assert_eq(ct_tls13_schedule(ct_bytes(^r, 32), ct_bytes(^r, 32), ct_bytes(^r, 32)).len(), 16)
+    assert_eq(ssl_tls_prf_generic(.SHA256, ct_bytes(^r, 48), "extended master secret".bytes(), ct_bytes(^r, 32), 48).len(), 48)
+    assert_eq(ssl_tls_prf_generic(.SHA384, ct_bytes(^r, 48), "client finished".bytes(), ct_bytes(^r, 48), 12).len(), 12)
+    assert_eq(ct_drbg(ct_bytes(^r, 48)).len(), 32)
     // The record layer: a TLS 1.3 AES-128-GCM record sealed and opened,
     // its tag forged, and a TLS 1.2 AES-128-CBC-SHA256 record, MAC then
     // encrypt, sealed and opened (ssl_decrypt_buf's Lucky Thirteen path).
-    keys: ct_record_keys(r)
+    keys: ct_record_keys(^r)
     ^layer: ct_record_layer(keys)
-    sealed13: ct_record_seal(layer, ct_bytes(r, 64), 0)
+    sealed13: ct_record_seal(^layer, ct_bytes(^r, 64), 0)
     real: ct_take(sealed13, sealed13.len() - 16, 16)
     assert_eq(ct_record_open(keys, sealed13, real), 64)
     assert(ct_record_open(keys, sealed13, ct_last_flipped(real)) < 0)
-    ^cbc: ct_cbc_layer(ct_bytes(r, 48), ct_bytes(r, 64))
-    sealed12: ct_record_seal(cbc, ct_bytes(r, 64), 16)
-    assert_eq(ct_cbc_open(cbc.tpool[1], sealed12, [U8]{}), 64)
+    ^cbc: ct_cbc_layer(ct_bytes(^r, 48), ct_bytes(^r, 64))
+    sealed12: ct_record_seal(^cbc, ct_bytes(^r, 64), 16)
+    assert_eq(ct_cbc_open(^cbc.tpool[1], sealed12, [U8]{}), 64)
     // RSA-PSS signing, a TLS 1.3 CertificateVerify's.
-    pss: rsa.rsa_rsassa_pss_sign_no_mode_check(ctx, rng, Val(hashes.Md.SHA256), ct_bytes(r, 32)) ?? panic("RSA-PSS sign: {err}")
+    pss: rsa.rsa_rsassa_pss_sign_no_mode_check(^ctx, ^rng, Val(hashes.Md.SHA256), ct_bytes(^r, 32)) ?? panic("RSA-PSS sign: {err}")
     assert_eq(pss.len(), 128)
     // A TLS 1.2 RSA key exchange: the client's premaster encrypted, and the
     // server's decryption with implicit rejection of a good premaster and
     // of a bad padding.
-    kx_good_sealed: ct_rsa_kx_sealed(ctx, rng, r, 0)
+    kx_good_sealed: ct_rsa_kx_sealed(^ctx, ^rng, ^r, 0)
     ^kx_good: ct_rsa_kx_server(ctx, kx_good_sealed)
-    assert_eq(ct_rsa_kx_premaster(kx_good, rng).len(), 48)
-    kx_bad_sealed: ct_rsa_kx_sealed(ctx, rng, r, 1)
+    assert_eq(ct_rsa_kx_premaster(^kx_good, ^rng).len(), 48)
+    kx_bad_sealed: ct_rsa_kx_sealed(^ctx, ^rng, ^r, 1)
     ^kx_bad: ct_rsa_kx_server(ctx, kx_bad_sealed)
-    assert_eq(ct_rsa_kx_premaster(kx_bad, rng).len(), 48)
+    assert_eq(ct_rsa_kx_premaster(^kx_bad, ^rng).len(), 48)
     // An RSAES-OAEP decryption of a good block and of a bad one: after the
     // private operation only the decoding's verdict shows.
     oaep_label: "jet oaep".bytes()
     ^oaep: rsa.rsa_copy(ctx)
-    rsa.rsa_set_padding(oaep, .PKCSV21, Val(hashes.Md.SHA256))
-    oaep_good_sealed: ct_oaep_sealed(oaep, r, oaep_label, 0)
-    oaep_good: rsa.rsa_rsaes_oaep_decrypt(oaep, rng, oaep_label, oaep_good_sealed, 32) ?? panic("OAEP decrypt: {err}")
+    rsa.rsa_set_padding(^oaep, .PKCSV21, Val(hashes.Md.SHA256))
+    oaep_good_sealed: ct_oaep_sealed(^oaep, ^r, oaep_label, 0)
+    oaep_good: rsa.rsa_rsaes_oaep_decrypt(^oaep, ^rng, oaep_label, oaep_good_sealed, 32) ?? panic("OAEP decrypt: {err}")
     assert_eq(oaep_good.len(), 32)
-    oaep_bad_sealed: ct_oaep_sealed(oaep, r, oaep_label, 2)
-    assert(rsa.rsa_rsaes_oaep_decrypt(oaep, rng, oaep_label, oaep_bad_sealed, 32) == .Err(.InvalidPadding))
+    oaep_bad_sealed: ct_oaep_sealed(^oaep, ^r, oaep_label, 2)
+    assert(rsa.rsa_rsaes_oaep_decrypt(^oaep, ^rng, oaep_label, oaep_bad_sealed, 32) == .Err(.InvalidPadding))
     // Private-key parsing (pk_parse_key): a P-256 key as SEC1, as PKCS#8
     // and as SEC1 in PEM, an X25519 key as PKCS#8, and an RSA key at
     // ct_rsa_key's layout with its private INTEGERs drawn from r, as
     // PKCS#1 and as PKCS#8. Each parse also runs the PEM header scans and
     // the DER attempts before the one that takes the key.
-    ec_d: ct_scalar(ct_bytes(r, 32))
-    assert_eq(ct_parsed_bits(ct_sec1_der(ec_d), rng), 256)
-    assert_eq(ct_parsed_bits(ct_pkcs8_p256_der(ec_d), rng), 256)
-    assert_eq(ct_parsed_bits(pem.pem_write_buffer("-----BEGIN EC PRIVATE KEY-----\n", "-----END EC PRIVATE KEY-----\n", ct_sec1_der(ec_d)), rng), 256)
-    assert_eq(ct_parsed_bits(ct_pkcs8_x25519_der(ct_bytes(r, 32)), rng), 255)
-    rsa_redrawn: ct_rsa_redrawn(r, rsa_der)
-    assert_eq(ct_parsed_bits(rsa_redrawn, rng), 1024)
-    assert_eq(ct_parsed_bits(ct_pkcs8_rsa_der(rsa_redrawn), rng), 1024)
+    ec_d: ct_scalar(ct_bytes(^r, 32))
+    assert_eq(ct_parsed_bits(ct_sec1_der(ec_d), ^rng), 256)
+    assert_eq(ct_parsed_bits(ct_pkcs8_p256_der(ec_d), ^rng), 256)
+    assert_eq(ct_parsed_bits(pem.pem_write_buffer("-----BEGIN EC PRIVATE KEY-----\n", "-----END EC PRIVATE KEY-----\n", ct_sec1_der(ec_d)), ^rng), 256)
+    assert_eq(ct_parsed_bits(ct_pkcs8_x25519_der(ct_bytes(^r, 32)), ^rng), 255)
+    rsa_redrawn: ct_rsa_redrawn(^r, rsa_der)
+    assert_eq(ct_parsed_bits(rsa_redrawn, ^rng), 1024)
+    assert_eq(ct_parsed_bits(ct_pkcs8_rsa_der(rsa_redrawn), ^rng), 1024)
     // core.crypto's own paths beside the expert ones above: the envelope
     // (X25519, HKDF-SHA256, XChaCha20-Poly1305) sealed to and opened by a
     // test identity, a key wrapped and unwrapped, Ed25519 signing, X25519,
     // HMAC, HKDF and PBKDF2, each digest over secret bytes with its hex
     // (SHA-256 through the Hasher, as HMAC and HKDF run it), secret equality
     // and Argon2id password hashing.
-    identity: X25519SecretKey.from_bytes(ct_bytes(r, 32)) ?? panic("identity")
+    identity: X25519SecretKey.from_bytes(ct_bytes(^r, 32)) ?? panic("identity")
     boxed: core.crypto.privateencrypt(identity, plain) ?? panic("envelope seal")
     assert_eq((core.crypto.privatedecrypt(identity, boxed) ?? panic("envelope open")).len(), 64)
-    holder: X25519SecretKey.from_bytes(ct_bytes(r, 32)) ?? panic("holder")
+    holder: X25519SecretKey.from_bytes(ct_bytes(^r, 32)) ?? panic("holder")
     holder_public: core.crypto.x25519_public(holder) ?? panic("holder public key")
-    wrapped: core.crypto.wrap(Secret.from_bytes(ct_bytes(r, 32)), holder_public) ?? panic("wrap")
+    wrapped: core.crypto.wrap(Secret.from_bytes(ct_bytes(^r, 32)), holder_public) ?? panic("wrap")
     assert_eq((core.crypto.unwrap(holder, wrapped) ?? panic("unwrap")).bytes.len(), 32)
-    signer: SigningKey.from_bytes(ct_bytes(r, 32)) ?? panic("signer")
+    signer: SigningKey.from_bytes(ct_bytes(^r, 32)) ?? panic("signer")
     assert_eq((core.crypto.sign(signer, plain) ?? panic("sign")).bytes.len(), 64)
     assert_eq((core.crypto.x25519(identity, holder_public) ?? panic("x25519")).bytes.len(), 32)
     assert_eq(core.crypto.hmac_sha256(key, plain).len(), 32)
@@ -4752,9 +4752,9 @@ ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8
     ^hasher: Hasher.new()
     hasher.update(plain)
     assert_eq(hasher.digest().bytes().len(), 64)
-    password: Secret.from_bytes(ct_bytes(r, 16))
-    assert(!core.crypto.constant_time_equal(password, Secret.from_bytes(ct_bytes(r, 16))))
-    stored: core.crypto.password_hash_with_salt(password, ct_bytes(r, 16)) ?? panic("password hash")
+    password: Secret.from_bytes(ct_bytes(^r, 16))
+    assert(!core.crypto.constant_time_equal(password, Secret.from_bytes(ct_bytes(^r, 16))))
+    stored: core.crypto.password_hash_with_salt(password, ct_bytes(^r, 16)) ?? panic("password hash")
     assert(stored.text.bytes().len() > 0)
 }
 
@@ -4776,9 +4776,9 @@ ct_ecdsa_nonce: fn(id: ecp.GroupID, key: [U8], hash: [U8], seed: [U8]) -> Int {
     grp: ecp.group_load(id) ?? return 0
     d: bn.read_binary(ct_scalar(key)) ?? return 0
     ^nonces: drbg.hmac_drbg_new(.SHA256)
-    drbg.hmac_drbg_seed_buf(nonces, seed)
+    drbg.hmac_drbg_seed_buf(^nonces, seed)
     ^blind: vec_rng()
-    sig: ecdsa.ecdsa_sign_blinded(grp, d, hash, nonces, blind) ?? return 0
+    sig: ecdsa.ecdsa_sign_blinded(grp, d, hash, ^nonces, ^blind) ?? return 0
     ct_opened(Val(bn.write_binary(sig.s, key.len()) ?? return 0))
 }
 
@@ -4800,7 +4800,7 @@ ct_points: fn(id: ecp.GroupID, size: Int, count: Int) -> [[U8]] {
     ^rng: vec_rng()
     ^out: [[U8]]{}
     loop _ in 0..<count {
-        pair: ecp.gen_key(id, rng) ?? panic("gen_key {id}: {err}")
+        pair: ecp.gen_key(id, ^rng) ?? panic("gen_key {id}: {err}")
         out.push(ecp.point_write_binary(pair.grp, pair.q, .Uncompressed, 1 + 2 * size) ?? panic("point {id}: {err}"))
     }
     out
@@ -4825,8 +4825,8 @@ ct_points: fn(id: ecp.GroupID, size: Int, count: Int) -> [[U8]] {
 
 ct_rsa_pss_sign: fn(der: [U8], hash: [U8]) -> Int {
     ^rng: vec_rng()
-    ^ctx: pkparse.pk_parse_key(der, None, rng) ?? return 0
-    sig: pk.pk_sign_ext(.RSASSAPSS, ctx, Val(hashes.Md.SHA256), hash, 1024, rng) ?? return 0
+    ^ctx: pkparse.pk_parse_key(der, None, ^rng) ?? return 0
+    sig: pk.pk_sign_ext(.RSASSAPSS, ^ctx, Val(hashes.Md.SHA256), hash, 1024, ^rng) ?? return 0
     sig.len()
 }
 
@@ -4875,7 +4875,7 @@ ct_aes_portable: fn(key: [U8], blocks: [U8]) -> [U8] Never! {
     k: cipher.aes_key(key, false) ?? return [U8]{}
     ^iv: cipher.zero_bytes(16)
     ^out: [U8]{}
-    cipher.blocks_portable(k, cipher.ECB_ENC, iv, blocks, 0, blocks.len() /% 16, out)
+    cipher.blocks_portable(k, cipher.ECB_ENC, ^iv, blocks, 0, blocks.len() /% 16, ^out)
     out
 }
 
@@ -4884,7 +4884,7 @@ ct_aes_portable: fn(key: [U8], blocks: [U8]) -> [U8] Never! {
 ct_ghash_portable: fn(key: [U8], data: [U8]) -> [U8] Never! {
     k: aead.gcm_key(cipher.aes_key(key, false) ?? return [U8]{})
     ^y: cipher.zero_bytes(16)
-    aead.ghash_portable(k.g, y, data, 0, data.len() /% 16)
+    aead.ghash_portable(k.g, ^y, data, 0, data.len() /% 16)
     y
 }
 
@@ -4966,9 +4966,9 @@ ct_tls13_schedule: fn(early: [U8], shared: [U8], transcript: [U8]) -> [U8] {
 /// HMAC_DRBG seeded with `seed`, and the 32 bytes it generates first.
 ct_drbg: fn(seed: [U8]) -> [U8] {
     ^g: drbg.hmac_drbg_new(.SHA256)
-    drbg.hmac_drbg_seed_buf(g, seed)
+    drbg.hmac_drbg_seed_buf(^g, seed)
     ^none: ecp.NoRNG{}
-    drbg.hmac_drbg_random(g, none, 32) ?? [U8]{}
+    drbg.hmac_drbg_random(^g, ^none, 32) ?? [U8]{}
 }
 
 #Test("dudect: HMAC_DRBG seeding and generation take as long on fixed and random seeds") {
@@ -4979,17 +4979,17 @@ ct_drbg: fn(seed: [U8]) -> [U8] {
 
 /// TLS 1.3 AES-128-GCM traffic keys and IVs drawn from `r`.
 ct_record_keys: fn(r: ^CtRand) -> keys13.SSLKeySet Never! {
-    keys13.SSLKeySet{client_write_key: ct_bytes(r, 16), server_write_key: ct_bytes(r, 16), client_write_iv: ct_bytes(r, 12), server_write_iv: ct_bytes(r, 12), key_len: 16, iv_len: 12}
+    keys13.SSLKeySet{client_write_key: ct_bytes(^r, 16), server_write_key: ct_bytes(^r, 16), client_write_iv: ct_bytes(^r, 12), server_write_iv: ct_bytes(^r, 12), key_len: 16, iv_len: 12}
 }
 
 /// A TLS 1.3 record layer under the AES-128-GCM traffic keys `keys`:
 /// transform 0 is the server's, which seals, and 1 the client's, which opens.
 ct_record_layer: fn(keys: keys13.SSLKeySet) -> ssldefs.SSLContext {
     ^ssl: ssldefs.SSLContext{}
-    server: ssldefs.ssl_transform_alloc(ssl)
-    keys13.ssl_tls13_populate_transform(ssl, server, ssldefs.SSL_IS_SERVER, suites.TLS1_3_AES_128_GCM_SHA256, keys) ?? panic("server transform: {err}")
-    client: ssldefs.ssl_transform_alloc(ssl)
-    keys13.ssl_tls13_populate_transform(ssl, client, ssldefs.SSL_IS_CLIENT, suites.TLS1_3_AES_128_GCM_SHA256, keys) ?? panic("client transform: {err}")
+    server: ssldefs.ssl_transform_alloc(^ssl)
+    keys13.ssl_tls13_populate_transform(^ssl, server, ssldefs.SSL_IS_SERVER, suites.TLS1_3_AES_128_GCM_SHA256, keys) ?? panic("server transform: {err}")
+    client: ssldefs.ssl_transform_alloc(^ssl)
+    keys13.ssl_tls13_populate_transform(^ssl, client, ssldefs.SSL_IS_CLIENT, suites.TLS1_3_AES_128_GCM_SHA256, keys) ?? panic("client transform: {err}")
     assert(server == 0 && client == 1)
     ssl
 }
@@ -4999,10 +4999,10 @@ ct_record_layer: fn(keys: keys13.SSLKeySet) -> ssldefs.SSLContext {
 /// then the explicit IV, the ciphertext and its tag or MAC.
 ct_record_seal: fn(ssl: ^ssldefs.SSLContext, plain: [U8], head: Int) -> [U8] {
     ^buf: ssldefs.ssl_zeros(5 + head + plain.len() + 64)
-    ssldefs.ssl_copy_into(buf, 5 + head, plain, 0, plain.len())
+    ssldefs.ssl_copy_into(^buf, 5 + head, plain, 0, plain.len())
     ^rec: ssldefs.SSLRecord{ctr: ssldefs.ssl_zeros(8), rtype: ssldefs.SSL_MSG_APPLICATION_DATA, ver: [U8]{3, 3}, buf_start: 5, buf_len: buf.len() - 5, data_offset: head, data_len: plain.len(), cid_len: 0}
     ^rng: vec_rng()
-    sslmsg.ssl_encrypt_buf(ssl.tpool[0], rec, buf, rng) ?? panic("seal: {err}")
+    sslmsg.ssl_encrypt_buf(^ssl.tpool[0], ^rec, ^buf, ^rng) ?? panic("seal: {err}")
     assert_eq(rec.data_offset, 0)
     ssldefs.ssl_bytes_of(buf, 0, 5 + rec.data_len)
 }
@@ -5012,9 +5012,9 @@ ct_record_seal: fn(ssl: ^ssldefs.SSLContext, plain: [U8], head: Int) -> [U8] {
 ct_record_open: fn(keys: keys13.SSLKeySet, sealed: [U8], tag: [U8]) -> Int {
     ^ssl: ct_record_layer(keys)
     ^buf: sealed.copy()
-    ssldefs.ssl_copy_into(buf, buf.len() - tag.len(), tag, 0, tag.len())
+    ssldefs.ssl_copy_into(^buf, buf.len() - tag.len(), tag, 0, tag.len())
     ^rec: ssldefs.SSLRecord{ctr: ssldefs.ssl_zeros(8), rtype: ssldefs.SSL_MSG_APPLICATION_DATA, ver: [U8]{3, 3}, buf_start: 0, buf_len: buf.len(), data_offset: 5, data_len: buf.len() - 5, cid_len: 0}
-    if sslmsg.ssl_decrypt_buf(ssl.tpool[1], rec, buf) == .Err(e) -> return ssldefs.ssl_error_code(e)
+    if sslmsg.ssl_decrypt_buf(^ssl.tpool[1], ^rec, ^buf) == .Err(e) -> return ssldefs.ssl_error_code(e)
     rec.data_len
 }
 
@@ -5036,10 +5036,10 @@ ct_record_open: fn(keys: keys13.SSLKeySet, sealed: [U8], tag: [U8]) -> Int {
 /// client's, which opens.
 ct_cbc_layer: fn(master: [U8], randbytes: [U8]) -> ssldefs.SSLContext {
     ^ssl: ssldefs.SSLContext{}
-    server: ssldefs.ssl_transform_alloc(ssl)
-    ssl_tls12_populate_transform(ssl, server, suites.TLS_RSA_WITH_AES_128_CBC_SHA256, master, ssldefs.SSL_ETM_DISABLED, .SHA256, randbytes, ssldefs.SSL_VERSION_TLS1_2, ssldefs.SSL_IS_SERVER) ?? panic("server transform: {err}")
-    client: ssldefs.ssl_transform_alloc(ssl)
-    ssl_tls12_populate_transform(ssl, client, suites.TLS_RSA_WITH_AES_128_CBC_SHA256, master, ssldefs.SSL_ETM_DISABLED, .SHA256, randbytes, ssldefs.SSL_VERSION_TLS1_2, ssldefs.SSL_IS_CLIENT) ?? panic("client transform: {err}")
+    server: ssldefs.ssl_transform_alloc(^ssl)
+    ssl_tls12_populate_transform(^ssl, server, suites.TLS_RSA_WITH_AES_128_CBC_SHA256, master, ssldefs.SSL_ETM_DISABLED, .SHA256, randbytes, ssldefs.SSL_VERSION_TLS1_2, ssldefs.SSL_IS_SERVER) ?? panic("server transform: {err}")
+    client: ssldefs.ssl_transform_alloc(^ssl)
+    ssl_tls12_populate_transform(^ssl, client, suites.TLS_RSA_WITH_AES_128_CBC_SHA256, master, ssldefs.SSL_ETM_DISABLED, .SHA256, randbytes, ssldefs.SSL_VERSION_TLS1_2, ssldefs.SSL_IS_CLIENT) ?? panic("client transform: {err}")
     assert(server == 0 && client == 1)
     ssl
 }
@@ -5054,18 +5054,18 @@ ct_cbc_record: fn(t: ^ssldefs.SSLTransform, plain: [U8], pad: Int, iv: [U8], mac
     rec: ssldefs.SSLRecord{ctr: ssldefs.ssl_zeros(8), rtype: ssldefs.SSL_MSG_APPLICATION_DATA, ver: [U8]{3, 3}, data_len: plain.len(), cid_len: 0}
     add_data: sslmsg.ssl_extract_add_data_from_record(rec, t.tls_version, t.taglen)
     ^body: plain.copy()
-    ssldefs.ssl_push_all(body, sslmsg.ssl_mac_of(t.md_enc, add_data, plain, 0, plain.len()) ?? panic("no MAC key"))
+    ssldefs.ssl_push_all(^body, sslmsg.ssl_mac_of(t.md_enc, add_data, plain, 0, plain.len()) ?? panic("no MAC key"))
     if !mac_ok -> body[plain.len()] = body[plain.len()] ~ U8{1}
     loop _ in 0..pad -> body.push(ssldefs.ssl_byte(pad))
     assert(body.len() %% 16 == 0)
     ^enc: [U8]{}
     if t.cipher_enc.in_place() == {
-        .Val(c) -> { enc = layer.cipher_crypt(c, iv, body) ?? panic("encrypt: {err}") }
+        .Val(c) -> { enc = layer.cipher_crypt(^c, iv, body) ?? panic("encrypt: {err}") }
         None -> panic("no cipher")
     }
     ^out: [U8]{23, 3, 3, 0, 0}
-    ssldefs.ssl_push_all(out, iv)
-    ssldefs.ssl_push_all(out, enc)
+    ssldefs.ssl_push_all(^out, iv)
+    ssldefs.ssl_push_all(^out, enc)
     out
 }
 
@@ -5075,9 +5075,9 @@ ct_cbc_record: fn(t: ^ssldefs.SSLTransform, plain: [U8], pad: Int, iv: [U8], mac
 /// cipher, so one transform opens every record alike.
 ct_cbc_open: fn(t: ^ssldefs.SSLTransform, sealed: [U8], tail: [U8]) -> Int {
     ^buf: sealed.copy()
-    ssldefs.ssl_copy_into(buf, buf.len() - tail.len(), tail, 0, tail.len())
+    ssldefs.ssl_copy_into(^buf, buf.len() - tail.len(), tail, 0, tail.len())
     ^rec: ssldefs.SSLRecord{ctr: ssldefs.ssl_zeros(8), rtype: ssldefs.SSL_MSG_APPLICATION_DATA, ver: [U8]{3, 3}, buf_start: 0, buf_len: buf.len(), data_offset: 5, data_len: buf.len() - 5, cid_len: 0}
-    if sslmsg.ssl_decrypt_buf(t, rec, buf) == .Err(e) -> return ssldefs.ssl_error_code(e)
+    if sslmsg.ssl_decrypt_buf(^t, ^rec, ^buf) == .Err(e) -> return ssldefs.ssl_error_code(e)
     rec.data_len
 }
 
@@ -5113,7 +5113,7 @@ ct_cbc_open: fn(t: ^ssldefs.SSLTransform, sealed: [U8], tail: [U8]) -> Int {
 ct_exp_mod: fn(grp: ecp.EcpGroup, base: bn.Mpi, e: [U8]) -> Int {
     x: bn.read_binary(e) ?? return 0
     ^rr: bn.mpi()
-    out: bn.exp_mod(base, x, grp.p, rr) ?? return 0
+    out: bn.exp_mod(base, x, grp.p, ^rr) ?? return 0
     ct_opened(Val(bn.write_binary(out, 32) ?? return 0))
 }
 

@@ -502,9 +502,9 @@ x64_image_perf_map: fn(bytes: [U8], pid: Int) -> String {
     separators: " \n".bytes()
     ^out: [U8]{}
     loop function in read.functions {
-        loader_hex_push(out, function.start)
+        loader_hex_push(^out, function.start)
         out.push(separators[0])
-        loader_hex_push(out, function.size)
+        loader_hex_push(^out, function.size)
         out.push(separators[0])
         loop byte in function.name.bytes() -> out.push(byte)
         out.push(separators[1])
@@ -578,7 +578,7 @@ x64_executable_load: fn(exe: X64Executable) -> X64LoadedImage {
     if file < 0 {
         // copy: x64_executable_complete reads the whole image part into its own copy.
         ^whole: exe.copy()
-        failure: x64_executable_complete(whole)
+        failure: x64_executable_complete(^whole)
         if failure != "" -> return loader_failed(failure)
         return x64_image_load(x64_executable_bytes(whole))
     }
@@ -609,7 +609,7 @@ x64_executable_load: fn(exe: X64Executable) -> X64LoadedImage {
                 }
             }
         }
-        failure = loader_view(image, exe, file, memfd)
+        failure = loader_view(^image, exe, file, memfd)
     }
     if !held -> loader_close(file)
     if memfd >= 0 -> loader_close(memfd)
@@ -733,12 +733,12 @@ loader_view: fn(image: ^X64LoadedImage, exe: X64Executable, file: Int, memfd: In
         loop k in 0..<2 {
             at: table.len()
             table.extend(own.headers[64 * k..<64 * k + 64])
-            link_put32(table, at, names[k])
-            link_put64(table, at + 24, symbols_at + loader_u64(own.headers, 64 * k + 24) - own.from)
+            link_put32(^table, at, names[k])
+            link_put64(^table, at + 24, symbols_at + loader_u64(own.headers, 64 * k + 24) - own.from)
         }
-        link_put32(table, 64 * count + 40, count + 1)
-        link_put64(header, 40, table_at)
-        link_put16(header, 60, count + 2)
+        link_put32(^table, 64 * count + 40, count + 1)
+        link_put64(^header, 40, table_at)
+        link_put16(^header, 60, count + 2)
         image.file_size = table_at + table.len()
     }
     view: os_map(image.file_size, OS_PROT_READ + OS_PROT_WRITE)
@@ -1031,7 +1031,7 @@ x64_self_read: fn(at: Int, size: Int) -> [U8]? {
     if fd < 0 -> return None
     ^bytes: [U8]{}
     if size == 0 -> return Val(bytes)
-    link_pad_to(bytes, size, 0)
+    link_pad_to(^bytes, size, 0)
     if loader_pread(fd, mem.address_of(bytes[0]), size, at) != "" -> return None
     Val(bytes)
 }
@@ -1042,7 +1042,7 @@ x64_self_read: fn(at: Int, size: Int) -> [U8]? {
 x64_self_read_into: fn(at: Int, into: ^[U8], size: Int) -> Bool {
     if at < 0 || size < 0 -> return false
     if size == 0 -> return true
-    if into.len() < size -> link_pad_to(into, size, 0)
+    if into.len() < size -> link_pad_to(^into, size, 0)
     fd: loader_self_fd()
     if fd < 0 -> return false
     loader_pread(fd, mem.address_of(into[0]), size, at) == ""
@@ -1067,7 +1067,7 @@ x64_executable_keep: fn(exe: X64Executable, path: String) -> String {
     if exe.image_end > 0 && exe.image_stamp.len() == 0 {
         // copy: the caller's executable stays whole to run.
         ^whole: exe.copy()
-        complete: x64_executable_complete(whole)
+        complete: x64_executable_complete(^whole)
         if complete != "" -> return complete
         return x64_executable_keep(x64_executable_whole(x64_executable_bytes(whole)), path)
     }
@@ -1077,32 +1077,32 @@ x64_executable_keep: fn(exe: X64Executable, path: String) -> String {
     image_size: if exe.image_end > 0 -> exe.image.len() + exe.image_gap else -> 0
     left: if exe.image_end > 0 && exe.image_symbols_left -> 1 else -> 0
     words: [Int]{LOADER_KEPT_MAGIC, exe.image_end, exe.tail_at, exe.patch_at.len(), exe.tail.len(), stamp_len, image_path.len(), exe.image_at, image_size, left}
-    loop value in words -> loader_kept_word(out, value)
+    loop value in words -> loader_kept_word(^out, value)
     if exe.image_end > 0 {
-        loop value in exe.image_stamp -> loader_kept_word(out, value)
+        loop value in exe.image_stamp -> loader_kept_word(^out, value)
     }
-    loader_kept_run(out, image_path)
+    loader_kept_run(^out, image_path)
     loop (k, at) in exe.patch_at {
-        loader_kept_word(out, at)
-        loader_kept_word(out, exe.patch_bytes[k].len())
-        loader_kept_run(out, exe.patch_bytes[k])
+        loader_kept_word(^out, at)
+        loader_kept_word(^out, exe.patch_bytes[k].len())
+        loader_kept_run(^out, exe.patch_bytes[k])
     }
-    loader_kept_run(out, exe.tail)
+    loader_kept_run(^out, exe.tail)
     loader_files.write_bytes(path, out) ?? return "{err}"
     ""
 }
 
 loader_kept_word: fn(out: ^[U8], value: Int) Never! {
     at: out.len()
-    link_pad_to(out, at + 8, 0)
-    link_put64(out, at, value)
+    link_pad_to(^out, at + 8, 0)
+    link_put64(^out, at, value)
 }
 
 // `bytes`, then zeros up to the next word.
 loader_kept_run: fn(out: ^[U8], bytes: [U8]) Never! {
     out.extend(bytes[0..<bytes.len()])
     end: out.len() + (8 - out.len() % 8) % 8
-    link_pad_to(out, end, 0)
+    link_pad_to(^out, end, 0)
 }
 
 // The executable kept in the file `path` (x64_executable_keep), bound to
@@ -1113,28 +1113,28 @@ loader_kept_run: fn(out: ^[U8], bytes: [U8]) Never! {
 x64_executable_kept: fn(path: String) -> X64Executable? {
     bytes: loader_files.read_bytes(path) ?? return None
     ^reader: LoaderKeptReader{bytes: bytes, at: 0, failed: false}
-    if loader_kept_next(reader) != LOADER_KEPT_MAGIC -> return None
-    image_end: loader_kept_next(reader)
-    tail_at: loader_kept_next(reader)
-    patches: loader_kept_next(reader)
-    tail_len: loader_kept_next(reader)
-    stamp_len: loader_kept_next(reader)
-    path_len: loader_kept_next(reader)
-    image_at: loader_kept_next(reader)
-    image_size: loader_kept_next(reader)
-    left: loader_kept_next(reader)
+    if loader_kept_next(^reader) != LOADER_KEPT_MAGIC -> return None
+    image_end: loader_kept_next(^reader)
+    tail_at: loader_kept_next(^reader)
+    patches: loader_kept_next(^reader)
+    tail_len: loader_kept_next(^reader)
+    stamp_len: loader_kept_next(^reader)
+    path_len: loader_kept_next(^reader)
+    image_at: loader_kept_next(^reader)
+    image_size: loader_kept_next(^reader)
+    left: loader_kept_next(^reader)
     if reader.failed || patches > reader.bytes.len() || stamp_len > 8 || left > 1 -> return None
     ^stamp: [Int]{}
-    loop _ in 0..<stamp_len -> stamp.push(loader_kept_next(reader))
-    image_path: String.from_bytes(loader_kept_take(reader, path_len)) ?? return None
+    loop _ in 0..<stamp_len -> stamp.push(loader_kept_next(^reader))
+    image_path: String.from_bytes(loader_kept_take(^reader, path_len)) ?? return None
     ^patch_at: [Int]{}
     ^patch_bytes: [[U8]]{}
     loop _ in 0..<patches {
-        patch_at.push(loader_kept_next(reader))
-        size: loader_kept_next(reader)
-        patch_bytes.push(loader_kept_take(reader, size))
+        patch_at.push(loader_kept_next(^reader))
+        size: loader_kept_next(^reader)
+        patch_bytes.push(loader_kept_take(^reader, size))
     }
-    tail: loader_kept_take(reader, tail_len)
+    tail: loader_kept_take(^reader, tail_len)
     if reader.failed || reader.at != reader.bytes.len() -> return None
     if image_end == 0 -> return Val(x64_executable_whole(tail))
     // A bound program's ELF header is its patch at file offset 0
@@ -1265,7 +1265,7 @@ x64_executable_write: fn(exe: X64Executable, path: String) -> String {
     if exe.image_stamp.len() == 0 || exe.image_at != 0 || exe.image_stamp[2] != exe.image.len() + exe.image_gap || exe.image_stamp[2] > exe.tail_at + exe.tail.len() {
         // copy: the caller's executable stays whole to run.
         ^whole: exe.copy()
-        complete: x64_executable_complete(whole)
+        complete: x64_executable_complete(^whole)
         if complete != "" -> return complete
         loader_files.write_bytes(path, x64_executable_bytes(whole)) ?? return "{err}"
         return ""
@@ -1296,7 +1296,7 @@ x64_executable_write: fn(exe: X64Executable, path: String) -> String {
     // The image file's bytes past its loaded segments read as zeros up to
     // the program part; the program part overwrites the rest.
     ^zeros: [U8]{}
-    link_pad_to(zeros, exe.tail_at - exe.image_end, 0)
+    link_pad_to(^zeros, exe.tail_at - exe.image_end, 0)
     if zeros.len() > 0 -> loader_files.write_at(path, exe.image_end, zeros) ?? return "{err}"
     if exe.image_symbols_left {
         loader_files.write_at(path, exe.tail_at, named) ?? return "{err}"
@@ -1518,7 +1518,7 @@ loader_mm_record: fn(rows: ^[Int], map: Int, stack: Int, arg_start: Int, arg_end
     words: [Int]{start_code, end_code, start_data, end_data, start_brk, brk, stack, arg_start, arg_end, env_start, env_end, 0, -4294967296}
     loop (k, word) in words { os_store_word(map + k * 8, word) }
     // PR_SET_MM, PR_SET_MM_MAP
-    loader_record(rows, OS_SYS_PRCTL, 35, 14, map, 104, 0, 0, 0)
+    loader_record(^rows, OS_SYS_PRCTL, 35, 14, map, 104, 0, 0, 0)
 }
 
 // The main stack's size: RLIMIT_STACK's soft limit, between 128 KiB and
@@ -1578,12 +1578,12 @@ loader_unmap_records: fn(rows: ^[Int], kept: [Int]) Never! {
             }
         }
         if soonest < 0 -> break
-        if soonest > at -> loader_record(rows, OS_SYS_MUNMAP, at, soonest - at, 0, 0, 0, 0, 0)
+        if soonest > at -> loader_record(^rows, OS_SYS_MUNMAP, at, soonest - at, 0, 0, 0, 0, 0)
         if soonest_end > at -> at = soonest_end
         last = soonest
     }
     if at < LOADER_TASK_END {
-        loader_record(rows, OS_SYS_MUNMAP, at, LOADER_TASK_END - at, 0, 0, 0, 0, 0)
+        loader_record(^rows, OS_SYS_MUNMAP, at, LOADER_TASK_END - at, 0, 0, 0, 0, 0)
     }
 }
 
@@ -1603,8 +1603,8 @@ loader_executor_fill: fn(executor: Int) -> Int {
 // jet's end. A jet that ends between the fork and this record still
 // orphans the child.
 loader_fork_records: fn(rows: ^[Int], launch: X64Launch) Never! {
-    loader_record(rows, OS_SYS_FORK, 0, 0, 0, 0, 0, 0, 1)
-    if launch.parent_death -> loader_record(rows, OS_SYS_PRCTL, 1, 15, 0, 0, 0, 0, 0)
+    loader_record(^rows, OS_SYS_FORK, 0, 0, 0, 0, 0, 0, 1)
+    if launch.parent_death -> loader_record(^rows, OS_SYS_PRCTL, 1, 15, 0, 0, 0, 0, 0)
 }
 
 // The records that make child descriptor i this process's fds[i] (-1: stays
@@ -1617,12 +1617,12 @@ loader_fd_records: fn(rows: ^[Int], fds: [Int]) Never! {
         if fd >= spare -> spare = fd + 1
     }
     loop (k, fd) in fds {
-        if fd >= 0 -> loader_record(rows, OS_SYS_DUP2, fd, spare + k, 0, 0, 0, 0, 0)
+        if fd >= 0 -> loader_record(^rows, OS_SYS_DUP2, fd, spare + k, 0, 0, 0, 0, 0)
     }
     loop (k, fd) in fds {
-        if fd >= 0 -> loader_record(rows, OS_SYS_DUP2, spare + k, k, 0, 0, 0, 0, 0)
+        if fd >= 0 -> loader_record(^rows, OS_SYS_DUP2, spare + k, k, 0, 0, 0, 0, 0)
     }
-    loader_record(rows, OS_SYS_CLOSE_RANGE, fds.len(), 0xffffffff, 0, 0, 0, 0, 0)
+    loader_record(^rows, OS_SYS_CLOSE_RANGE, fds.len(), 0xffffffff, 0, 0, 0, 0, 0)
 }
 
 // Build everything the executor needs to start `image` with `launch`.
@@ -1658,14 +1658,14 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     }
 
     ^rows: [Int]{}
-    if fork -> loader_fork_records(rows, launch)
-    if fds.len() > 0 -> loader_fd_records(rows, fds) else {
+    if fork -> loader_fork_records(^rows, launch)
+    if fds.len() > 0 -> loader_fd_records(^rows, fds) else {
         listed: loader_files.list_dir("/proc/self/fd") ?? return loader_plan_failed(plan, "couldn't list /proc/self/fd: {err}")
         loop entry in listed {
             fd: Int.parse(entry.name) ?? next
             flags: Int{os_fcntl_i64(I64{fd}, I64{1}, I64{0})}
             if !os_failed(flags) && flags & 1 != 0 {
-                loader_record(rows, OS_SYS_CLOSE, fd, 0, 0, 0, 0, 0, 0)
+                loader_record(^rows, OS_SYS_CLOSE, fd, 0, 0, 0, 0, 0, 0)
             }
         }
     }
@@ -1679,14 +1679,14 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
             }
         }
         if handler != 0 && handler != 1 {
-            loader_record(rows, OS_SYS_RT_SIGACTION, signal, data + LOADER_DATA_DEFAULT, 0, 8, 0, 0, 0)
+            loader_record(^rows, OS_SYS_RT_SIGACTION, signal, data + LOADER_DATA_DEFAULT, 0, 8, 0, 0, 0)
         }
     }
-    loader_record(rows, OS_SYS_SIGALTSTACK, data + LOADER_DATA_ALTSTACK, 0, 0, 0, 0, 0, 0)
+    loader_record(^rows, OS_SYS_SIGALTSTACK, data + LOADER_DATA_ALTSTACK, 0, 0, 0, 0, 0, 0)
     // SIG_SETMASK to the empty set.
-    loader_record(rows, OS_SYS_RT_SIGPROCMASK, 2, data + LOADER_DATA_MASK, 0, 8, 0, 0, 0)
+    loader_record(^rows, OS_SYS_RT_SIGPROCMASK, 2, data + LOADER_DATA_MASK, 0, 8, 0, 0, 0)
     // PR_SET_NAME
-    loader_record(rows, OS_SYS_PRCTL, 15, data + LOADER_DATA_NAME, 0, 0, 0, 0, 0)
+    loader_record(^rows, OS_SYS_PRCTL, 15, data + LOADER_DATA_NAME, 0, 0, 0, 0, 0)
 
     // The main stack, with a guard page below it.
     stack_size: loader_stack_size()
@@ -1781,7 +1781,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
         loop (k, word) in words { os_store_word(sp + k * 8, word) }
     }
     #Unsafe("the data page's mm-map room is this plan's own") {
-        loader_mm_record(rows, data + LOADER_DATA_MM, sp, arg_start, env_start, env_start, env_end)
+        loader_mm_record(^rows, data + LOADER_DATA_MM, sp, arg_start, env_start, env_start, env_end)
     }
 
     // Last, as execve drops the old address space: every mapping goes but
@@ -1801,8 +1801,8 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     plan.plan = block
     kept.push(block)
     kept.push(block + plan.plan_size)
-    loader_unmap_records(rows, kept)
-    loader_record(rows, OS_SYS_ARCH_PRCTL, 0x1002, 0, 0, 0, 0, 0, 0)
+    loader_unmap_records(^rows, kept)
+    loader_record(^rows, OS_SYS_ARCH_PRCTL, 0x1002, 0, 0, 0, 0, 0, 0)
     #Unsafe("the block is this plan's own fresh mapping of plan_size bytes") {
         os_store_word(block, rows.len() /% 8)
         loop (k, word) in rows { os_store_word(block + 8 + k * 8, word) }
@@ -1881,15 +1881,15 @@ loader_spawn_memfd: fn(exe: X64Executable, launch: X64Launch, fds: [Int], memfd:
     exec: loader_exec_block("/proc/self/fd/{image_fd}", launch.argv, launch.env)
     if exec.failure != "" -> return X64Spawned{pid: -1, failure: exec.failure}
     ^rows: [Int]{}
-    loader_fork_records(rows, launch)
-    loader_fd_records(rows, moved)
+    loader_fork_records(^rows, launch)
+    loader_fd_records(^rows, moved)
     // F_SETFD FD_CLOEXEC: execve opens the image through the link, and the
     // program keeps no descriptor of it.
-    loader_record(rows, OS_SYS_FCNTL, image_fd, 2, 1, 0, 0, 0, 0)
+    loader_record(^rows, OS_SYS_FCNTL, image_fd, 2, 1, 0, 0, 0, 0)
     // execve keeps the signal mask; the program starts with none blocked.
-    loader_record(rows, OS_SYS_RT_SIGPROCMASK, 2, exec.block, 0, 8, 0, 0, 0)
-    loader_record(rows, OS_SYS_EXECVE, exec.path, exec.argv, exec.envp, 0, 0, 0, 0)
-    loader_record(rows, OS_SYS_EXIT_GROUP, 127, 0, 0, 0, 0, 0, 0)
+    loader_record(^rows, OS_SYS_RT_SIGPROCMASK, 2, exec.block, 0, 8, 0, 0, 0)
+    loader_record(^rows, OS_SYS_EXECVE, exec.path, exec.argv, exec.envp, 0, 0, 0, 0)
+    loader_record(^rows, OS_SYS_EXIT_GROUP, 127, 0, 0, 0, 0, 0, 0)
     started: loader_spawn_records(rows, launch)
     ^_: os_unmap(exec.block, exec.size)
     started
@@ -2556,7 +2556,7 @@ x64_trace_command: fn(path: String, argv: [String], env: [String]?) -> X64Trace 
     }
     if os_failed(set) {
         // The program stopped before its first instruction, so it never ran.
-        x64_trace_close(trace)
+        x64_trace_close(^trace)
         trace.failure = "the kernel refused the trace's options (errno {-set})"
         return trace
     }
@@ -2582,7 +2582,7 @@ loader_trace_start: fn(path: String, argv: [String], env: [String]?, input: Int,
         trace.failure = exec.failure
         return trace
     }
-    ends: loader_trace_ends(trace)
+    ends: loader_trace_ends(^trace)
     theirs: ends.channel
     life: ends.lifeline
     ^helper: -1
@@ -2830,7 +2830,7 @@ x64_trace_attach: fn(pid: Int) -> X64Trace {
         return trace
     }
     trace.scratch = scratch
-    ends: loader_trace_ends(trace)
+    ends: loader_trace_ends(^trace)
     theirs: ends.channel
     life: ends.lifeline
     null: loader_open("/dev/null")
@@ -3100,7 +3100,7 @@ x64_trace_read: fn(trace: X64Trace, address: Int, count: Int, chunk: Int{OS_PAGE
             os_store_word(iov + 16, address + bytes.len())
             os_store_word(iov + 24, want)
             got = os_syscall(OS_SYS_PROCESS_VM_READV, trace.thread, iov, 1, iov + 16, 1, 0)
-            if got > 0 && !mem.list_append<U8>(bytes, mem.Ptr<U8>.from_addr(trace.scratch + LOADER_TRACE_BYTES), got) {
+            if got > 0 && !mem.list_append<U8>(^bytes, mem.Ptr<U8>.from_addr(trace.scratch + LOADER_TRACE_BYTES), got) {
                 got = 0
             }
         }
@@ -3173,7 +3173,7 @@ x64_trace_fp_registers: fn(trace: X64Trace) -> [U8]? {
     ^bytes: [U8]{}
     #Unsafe("the helper's PTRACE_GETFPREGS writes the 512-byte block at LOADER_TRACE_BYTES of the trace's scratch page, inside it, and the block is copied from there") {
         if !os_failed(x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_GETFPREGS, trace.thread, 0, trace.scratch + LOADER_TRACE_BYTES, 0, 0)) {
-            if !mem.list_append<U8>(bytes, mem.Ptr<U8>.from_addr(trace.scratch + LOADER_TRACE_BYTES), X64_TRACE_FP_BYTES) {
+            if !mem.list_append<U8>(^bytes, mem.Ptr<U8>.from_addr(trace.scratch + LOADER_TRACE_BYTES), X64_TRACE_FP_BYTES) {
                 bytes = [U8]{}
             }
         }
@@ -3485,9 +3485,9 @@ x64_sampler_open: fn(threads: [Int], period_ns: Int) -> X64Sampler {
         return sampler
     }
     #Unsafe("`attr` is the fresh zeroed page just mapped: the attribute block at its start, the clock's two words at its middle") {
-        loader_sampler_origin(sampler, attr + 2048)
+        loader_sampler_origin(^sampler, attr + 2048)
         loader_sampler_attr(attr, period_ns, LOADER_PERF_ATTR_FLAGS)
-        loop thread in threads { loader_sampler_add(sampler, attr, thread, -1) }
+        loop thread in threads { loader_sampler_add(^sampler, attr, thread, -1) }
     }
     ^_: os_unmap(attr, OS_PAGE_SIZE)
     sampler
@@ -3678,7 +3678,7 @@ x64_sampled_start: fn(path: String, argv: [String], env: [String]?, cpus: [Int],
     attr: run.command.page + LOADER_COUNTED_ATTR
     #Unsafe("the attribute block goes to the command's fresh page's attribute words") {
         loader_sampler_attr(attr, period_ns, LOADER_PERF_COMMAND_FLAGS)
-        loop cpu in cpus { loader_sampler_add(run.sampler, attr, run.command.child, cpu) }
+        loop cpu in cpus { loader_sampler_add(^run.sampler, attr, run.command.child, cpu) }
     }
     if run.sampler.rings.len() == 0 {
         // The child reads its go pipe's end and exits unrun.
@@ -3690,7 +3690,7 @@ x64_sampled_start: fn(path: String, argv: [String], env: [String]?, cpus: [Int],
         return run
     }
     #Unsafe("clock_gettime writes the command's page's read words") {
-        loader_sampler_origin(run.sampler, run.command.page + LOADER_COUNTED_READ)
+        loader_sampler_origin(^run.sampler, run.command.page + LOADER_COUNTED_READ)
     }
     run.failure = loader_command_go(run.command, path)
     run
@@ -3719,7 +3719,7 @@ x64_sampled_reaped: fn(run: ^X64SampledRun) -> Bool {
 
 // Stop sampling the reaped command: its rings, events and page go.
 x64_sampled_close: fn(run: ^X64SampledRun) {
-    x64_sampler_close(run.sampler)
+    x64_sampler_close(^run.sampler)
     if run.command.page != 0 {
         ^_: os_unmap(run.command.page, OS_PAGE_SIZE)
         run.command.page = 0

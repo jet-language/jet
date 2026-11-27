@@ -112,7 +112,7 @@ sema_window_collect_rows: fn(items: [Item], rows: ^[SemaWindowFunctionRow]) {
                 rows.push(SemaWindowFunctionRow{name: func.name, params: loop param in func.params -> param.name, writes: loop param in func.params -> param.convention == AccessConvention.Write})
             }
             .CodeModule(definition) -> {
-                if definition.body == .Val(body) -> sema_window_collect_rows(body, rows)
+                if definition.body == .Val(body) -> sema_window_collect_rows(body, ^rows)
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -124,10 +124,10 @@ sema_window_collect_rows: fn(items: [Item], rows: ^[SemaWindowFunctionRow]) {
 sema_window_collect_candidates: fn(items: [Item], rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, candidates: ^[SemaWindowCandidate]) {
     loop item in items {
         if item == {
-            .Func(func) -> { sema_window_function_candidates(func, rows, positions, candidates) }
+            .Func(func) -> { sema_window_function_candidates(func, rows, positions, ^candidates) }
             .CodeModule(definition) -> {
                 if definition.body == .Val(body) {
-                    sema_window_collect_candidates(body, rows, positions, candidates)
+                    sema_window_collect_candidates(body, rows, positions, ^candidates)
                 }
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -146,7 +146,7 @@ SemaWindowPositions: struct {
 sema_window_positions: fn(rows: [SemaWindowFunctionRow]) -> SemaWindowPositions Never! {
     ^positions: SemaWindowPositions{names: name_table_sized(rows.len() * 2 + 2), rows: [[Int]]{[Int]{}}}
     loop (index, row) in rows {
-        id: name_index(name_intern(positions.names, row.name))
+        id: name_index(name_intern(^positions.names, row.name))
         if id == positions.rows.len() -> positions.rows.push([Int]{})
         positions.rows[id].push(index)
     }
@@ -164,10 +164,10 @@ sema_window_position_id: fn(positions: SemaWindowPositions, name: String) -> Int
 // other modules, inline or file, bundle-wide.
 sema_fixed_length_write_params: fn(items: [Item]) -> [SemaWindowParam] Never! {
     ^rows: [SemaWindowFunctionRow]{}
-    sema_window_collect_rows(items, rows)
+    sema_window_collect_rows(items, ^rows)
     positions: sema_window_positions(rows)
     ^candidates: [SemaWindowCandidate]{}
-    sema_window_collect_candidates(items, rows, positions, candidates)
+    sema_window_collect_candidates(items, rows, positions, ^candidates)
     sema_window_fixed_length_params(rows, candidates)
 }
 
@@ -179,12 +179,12 @@ SEMA_WINDOW_MIN_BYTES_PER_THREAD: 131072
 sema_fixed_length_write_params_in_graph: fn(graph: SemaRegistrationGraph) -> [SemaWindowParam] Never! {
     ^rows: [SemaWindowFunctionRow]{}
     loop module_index in 0..<graph.modules.len() {
-        sema_window_collect_rows(graph.modules[module_index].program.items, rows)
+        sema_window_collect_rows(graph.modules[module_index].program.items, ^rows)
     }
     positions: sema_window_positions(rows)
     ^candidates: [SemaWindowCandidate]{}
     loop module_index in 0..<graph.modules.len() {
-        sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, candidates)
+        sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, ^candidates)
     }
     sema_window_fixed_length_params(rows, candidates)
 }
@@ -194,7 +194,7 @@ sema_fixed_length_write_params_in_graph_threads: fn(graph: SemaRegistrationGraph
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<graph.modules.len() {
-        sema_window_collect_rows(graph.modules[module_index].program.items, rows)
+        sema_window_collect_rows(graph.modules[module_index].program.items, ^rows)
         bytes: graph.modules[module_index].source.count_bytes()
         weights.push(bytes)
         work += bytes
@@ -204,7 +204,7 @@ sema_fixed_length_write_params_in_graph_threads: fn(graph: SemaRegistrationGraph
     ^candidates: [SemaWindowCandidate]{}
     if workers <= 1 {
         loop module_index in 0..<graph.modules.len() {
-            sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, candidates)
+            sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, ^candidates)
         }
     } else {
         ^parts: sema_window_collect_candidate_parts(graph, rows, positions, compiler_threads_partition(weights, workers), 0)
@@ -238,7 +238,7 @@ sema_window_collect_candidate_parts: fn(graph: SemaRegistrationGraph, rows: [Sem
 sema_window_collect_candidate_range: fn(graph: SemaRegistrationGraph, rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, from: Int, to: Int) -> [SemaWindowCandidate] Never! {
     ^candidates: [SemaWindowCandidate]{}
     loop module_index in from..<to {
-        sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, candidates)
+        sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, ^candidates)
     }
     candidates
 }
@@ -257,7 +257,7 @@ sema_window_function_candidates: fn(func: Func, rows: [SemaWindowFunctionRow], p
         }
         if !is_list -> next
         ^scan: SemaWindowScan{resizes: false, onward: [SemaWindowEdge]{}}
-        sema_window_scan_body(func.body, func.params[param_index].name, scan)
+        sema_window_scan_body(func.body, func.params[param_index].name, ^scan)
         if scan.resizes -> next
         onward: loop edge in scan.onward -> {
             slot: sema_window_edge_slot(rows, positions, edge) ?? next
@@ -338,7 +338,7 @@ sema_window_is_param: fn(expr: Expr, param: String) -> Bool Never! {
 }
 
 sema_window_scan_args: fn(args: [CallArg], param: String, scan: ^SemaWindowScan) {
-    loop arg in args -> sema_window_scan_expr(arg.expr, param, scan)
+    loop arg in args -> sema_window_scan_expr(arg.expr, param, ^scan)
 }
 
 // A method that receives the whole parameter: the fact cannot read a method's
@@ -351,99 +351,99 @@ sema_window_args_pass_param: fn(args: [CallArg], param: String) -> Bool Never! {
 }
 
 sema_window_scan_optional: fn(expr: Expr?, param: String, scan: ^SemaWindowScan) {
-    if expr == .Val(value) -> sema_window_scan_expr(value, param, scan)
+    if expr == .Val(value) -> sema_window_scan_expr(value, param, ^scan)
 }
 
 sema_window_scan_body: fn(body: [Stmt], param: String, scan: ^SemaWindowScan) {
-    loop statement in body -> sema_window_scan_statement(statement, param, scan)
+    loop statement in body -> sema_window_scan_statement(statement, param, ^scan)
 }
 
 sema_window_scan_statement: fn(statement: Stmt, param: String, scan: ^SemaWindowScan) {
     if statement == {
         .Expr(expr) | .BreakValue(expr, _) | .Yield(expr, _) | .DeferClose(expr, _) -> {
-            sema_window_scan_expr(expr, param, scan)
+            sema_window_scan_expr(expr, param, ^scan)
         }
-        .Val(binding) -> { sema_window_scan_expr(binding.init, param, scan) }
+        .Val(binding) -> { sema_window_scan_expr(binding.init, param, ^scan) }
         .Assign(target, _, _, value) -> {
             if target == {
                 .Local(name, _) -> {
                     if name == param -> scan.resizes = true
                 }
                 .Index(base, index, _, _) -> {
-                    sema_window_scan_expr(base, param, scan)
-                    sema_window_scan_expr(index, param, scan)
+                    sema_window_scan_expr(base, param, ^scan)
+                    sema_window_scan_expr(index, param, ^scan)
                 }
-                .Field(base, _, _) -> sema_window_scan_expr(base, param, scan)
+                .Field(base, _, _) -> sema_window_scan_expr(base, param, ^scan)
             }
-            sema_window_scan_expr(value, param, scan)
+            sema_window_scan_expr(value, param, ^scan)
         }
-        .Return(value, _) -> { sema_window_scan_optional(value, param, scan) }
-        .BreakLabelValue(_, _, value, _) -> { sema_window_scan_expr(value, param, scan) }
+        .Return(value, _) -> { sema_window_scan_optional(value, param, ^scan) }
+        .BreakLabelValue(_, _, value, _) -> { sema_window_scan_expr(value, param, ^scan) }
         .While(cond, body, _, _, _) -> {
-            sema_window_scan_expr(cond, param, scan)
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_expr(cond, param, ^scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .For(_, _, _, kind, body, _, _, _, _) -> {
             if kind == {
                 .Range(start, end, step, _) -> {
-                    sema_window_scan_expr(start, param, scan)
-                    sema_window_scan_expr(end, param, scan)
-                    sema_window_scan_optional(step, param, scan)
+                    sema_window_scan_expr(start, param, ^scan)
+                    sema_window_scan_expr(end, param, ^scan)
+                    sema_window_scan_optional(step, param, ^scan)
                 }
                 .In(collection, step, _) -> {
-                    sema_window_scan_expr(collection, param, scan)
-                    sema_window_scan_optional(step, param, scan)
+                    sema_window_scan_expr(collection, param, ^scan)
+                    sema_window_scan_optional(step, param, ^scan)
                 }
             }
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            sema_window_scan_expr(subject, param, scan)
+            sema_window_scan_expr(subject, param, ^scan)
             loop arm in arms {
-                sema_window_scan_expr(arm.cond, param, scan)
-                sema_window_scan_body(arm.body, param, scan)
+                sema_window_scan_expr(arm.cond, param, ^scan)
+                sema_window_scan_body(arm.body, param, ^scan)
             }
-            if else_body == .Val(body) -> sema_window_scan_body(body, param, scan)
+            if else_body == .Val(body) -> sema_window_scan_body(body, param, ^scan)
         }
         .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Live(body, _) -> {
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .Switched(_, body, _) | .Policy(_, body, _) | .ContextBlock(_, body, _) -> {
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .Region(_, _, body, _) | .Layout(_, _, body, _) -> {
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_body(body, param, ^scan)
         }
-        .ComptimeBlock(body, _, _) -> { sema_window_scan_body(body, param, scan) }
-        .Transact(_, _, body, _, _) -> { sema_window_scan_body(body, param, scan) }
-        .AuthorityScope(_, _, _, body, _) -> { sema_window_scan_body(body, param, scan) }
+        .ComptimeBlock(body, _, _) -> { sema_window_scan_body(body, param, ^scan) }
+        .Transact(_, _, body, _, _) -> { sema_window_scan_body(body, param, ^scan) }
+        .AuthorityScope(_, _, _, body, _) -> { sema_window_scan_body(body, param, ^scan) }
         .CountedLoop(init, cond, step, body, _, _, _) -> {
-            sema_window_scan_expr(init.init, param, scan)
-            sema_window_scan_expr(cond, param, scan)
-            if step == .Val(inner) -> sema_window_scan_statement(inner, param, scan)
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_expr(init.init, param, ^scan)
+            sema_window_scan_expr(cond, param, ^scan)
+            if step == .Val(inner) -> sema_window_scan_statement(inner, param, ^scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .Unsafe(_, audit, body, _) | .Impure(_, audit, body, _) -> {
-            sema_window_scan_optional(audit, param, scan)
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_optional(audit, param, ^scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .TaskGroup(_, _, args, body, _) -> {
-            sema_window_scan_optional(args.limit, param, scan)
-            sema_window_scan_optional(args.stack, param, scan)
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_optional(args.limit, param, ^scan)
+            sema_window_scan_optional(args.stack, param, ^scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .AssumeDet(_, reason, body, _) -> {
-            sema_window_scan_expr(reason, param, scan)
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_expr(reason, param, ^scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            sema_window_scan_expr(cond, param, scan)
-            sema_window_scan_body(then_body, param, scan)
-            if else_body == .Val(body) -> sema_window_scan_body(body, param, scan)
+            sema_window_scan_expr(cond, param, ^scan)
+            sema_window_scan_body(then_body, param, ^scan)
+            if else_body == .Val(body) -> sema_window_scan_body(body, param, ^scan)
         }
         .ScopeMember(_, _, args, _, body, _, _, _) -> {
-            loop arg in args -> sema_window_scan_expr(arg, param, scan)
-            sema_window_scan_body(body, param, scan)
+            loop arg in args -> sema_window_scan_expr(arg, param, ^scan)
+            sema_window_scan_body(body, param, ^scan)
         }
         .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
     }
@@ -456,20 +456,20 @@ sema_window_scan_expr: fn(expr: Expr, param: String, scan: ^SemaWindowScan) {
             if access == PlaceAccess.Write && sema_window_is_param(inner, param) {
                 scan.resizes = true
             }
-            sema_window_scan_expr(inner, param, scan)
+            sema_window_scan_expr(inner, param, ^scan)
         }
         .MethodCall(receiver, method, _, _, _, args, _) -> {
             if sema_window_is_param(receiver, param) && sema_window_method_may_resize(method) {
                 scan.resizes = true
             }
             if sema_window_args_pass_param(args, param) -> scan.resizes = true
-            sema_window_scan_expr(receiver, param, scan)
-            sema_window_scan_args(args, param, scan)
+            sema_window_scan_expr(receiver, param, ^scan)
+            sema_window_scan_args(args, param, ^scan)
         }
         .OptMethodCall(receiver, _, _, _, args, _, _) -> {
             if sema_window_args_pass_param(args, param) -> scan.resizes = true
-            sema_window_scan_expr(receiver, param, scan)
-            sema_window_scan_args(args, param, scan)
+            sema_window_scan_expr(receiver, param, ^scan)
+            sema_window_scan_args(args, param, ^scan)
         }
         .Call(call, _) -> {
             loop index in 0..<call.args.len() {
@@ -477,118 +477,118 @@ sema_window_scan_expr: fn(expr: Expr, param: String, scan: ^SemaWindowScan) {
                     scan.onward.push(SemaWindowEdge{callee: call.name, index: index})
                 }
             }
-            sema_window_scan_args(call.args, param, scan)
+            sema_window_scan_args(call.args, param, ^scan)
         }
         // A function value's parameters only read: a marked one can't be a value.
         .CallValue(callee, args, _, _) -> {
-            sema_window_scan_expr(callee, param, scan)
-            sema_window_scan_args(args, param, scan)
+            sema_window_scan_expr(callee, param, ^scan)
+            sema_window_scan_args(args, param, ^scan)
         }
         .Str(parts, _, _) -> {
             loop part in parts {
-                if part == .Interp(value, _) -> sema_window_scan_expr(value, param, scan)
+                if part == .Interp(value, _) -> sema_window_scan_expr(value, param, ^scan)
             }
         }
         .ListLit(elements, _, _) -> {
-            loop element in elements -> sema_window_scan_expr(element, param, scan)
+            loop element in elements -> sema_window_scan_expr(element, param, ^scan)
         }
         .CompareChain(operands, _, _, _, _) -> {
-            loop operand in operands -> sema_window_scan_expr(operand, param, scan)
+            loop operand in operands -> sema_window_scan_expr(operand, param, ^scan)
         }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
-                sema_window_scan_expr(entry.key, param, scan)
-                sema_window_scan_expr(entry.value, param, scan)
+                sema_window_scan_expr(entry.key, param, ^scan)
+                sema_window_scan_expr(entry.value, param, ^scan)
             }
         }
         .MemberSpread(base, _, _, _) | .Spread(base, _, _) | .Deref(base, _, _) | .RawOf(base, _, _) | .Copy(base, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
+            sema_window_scan_expr(base, param, ^scan)
         }
         .Field(base, _, _, _) | .OptField(base, _, _, _, _, _) | .Tainted(base, _, _, _) | .Present(base, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
+            sema_window_scan_expr(base, param, ^scan)
         }
         .Ok(base, _, _) | .Err(base, _, _) | .Paren(base, _, _) | .Unary(_, base, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
+            sema_window_scan_expr(base, param, ^scan)
         }
-        .PatternTest(subject, _, _, _) -> { sema_window_scan_expr(subject, param, scan) }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_window_scan_expr(addr, param, scan) }
+        .PatternTest(subject, _, _, _) -> { sema_window_scan_expr(subject, param, ^scan) }
+        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_window_scan_expr(addr, param, ^scan) }
         .Pipe(head, steps, _, _) -> {
-            sema_window_scan_expr(head, param, scan)
-            loop step in steps -> sema_window_scan_expr(step.value, param, scan)
+            sema_window_scan_expr(head, param, ^scan)
+            loop step in steps -> sema_window_scan_expr(step.value, param, ^scan)
         }
         .Index(base, index, _, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
-            sema_window_scan_expr(index, param, scan)
+            sema_window_scan_expr(base, param, ^scan)
+            sema_window_scan_expr(index, param, ^scan)
         }
         .Slice(base, start, end, range, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
-            sema_window_scan_expr(start, param, scan)
-            sema_window_scan_expr(end, param, scan)
-            sema_window_scan_optional(range, param, scan)
+            sema_window_scan_expr(base, param, ^scan)
+            sema_window_scan_expr(start, param, ^scan)
+            sema_window_scan_expr(end, param, ^scan)
+            sema_window_scan_optional(range, param, ^scan)
         }
         .Range(start, end, _, _, _) | .Binary(_, start, end, _, _) -> {
-            sema_window_scan_expr(start, param, scan)
-            sema_window_scan_expr(end, param, scan)
+            sema_window_scan_expr(start, param, ^scan)
+            sema_window_scan_expr(end, param, ^scan)
         }
         .Try(value, _, _, context, _) -> {
-            sema_window_scan_expr(value, param, scan)
-            sema_window_scan_optional(context, param, scan)
+            sema_window_scan_expr(value, param, ^scan)
+            sema_window_scan_optional(context, param, ^scan)
         }
         .OrFallback(value, fallback, _, _, _) -> {
-            sema_window_scan_expr(value, param, scan)
+            sema_window_scan_expr(value, param, ^scan)
             if fallback == {
-                .Value(inner) -> { sema_window_scan_expr(inner, param, scan) }
+                .Value(inner) -> { sema_window_scan_expr(inner, param, ^scan) }
                 .Block(body, inner, _) -> {
-                    sema_window_scan_body(body, param, scan)
-                    sema_window_scan_optional(inner, param, scan)
+                    sema_window_scan_body(body, param, ^scan)
+                    sema_window_scan_optional(inner, param, ^scan)
                 }
-                .Return(inner, _) -> { sema_window_scan_optional(inner, param, scan) }
-                .Panic(_, args) -> sema_window_scan_args(args, param, scan)
+                .Return(inner, _) -> { sema_window_scan_optional(inner, param, ^scan) }
+                .Panic(_, args) -> sema_window_scan_args(args, param, ^scan)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
         .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_window_scan_expr(cond, param, scan)
-            sema_window_scan_body(then_body, param, scan)
-            sema_window_scan_expr(then_value, param, scan)
-            sema_window_scan_body(else_body, param, scan)
-            sema_window_scan_expr(else_value, param, scan)
+            sema_window_scan_expr(cond, param, ^scan)
+            sema_window_scan_body(then_body, param, ^scan)
+            sema_window_scan_expr(then_value, param, ^scan)
+            sema_window_scan_body(else_body, param, ^scan)
+            sema_window_scan_expr(else_value, param, ^scan)
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_window_scan_expr(field.value, param, scan)
+            loop field in fields -> sema_window_scan_expr(field.value, param, ^scan)
         }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_window_scan_expr(field.value, param, scan)
+            loop field in fields -> sema_window_scan_expr(field.value, param, ^scan)
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { sema_window_scan_expr(value, param, scan) }
-                    .Named(_, value) -> sema_window_scan_expr(value, param, scan)
+                    .Positional(value) -> { sema_window_scan_expr(value, param, ^scan) }
+                    .Named(_, value) -> sema_window_scan_expr(value, param, ^scan)
                 }
             }
         }
         .Lambda(lambda, _) -> {
             if lambda.body == {
-                .Expr(value) -> { sema_window_scan_expr(value, param, scan) }
-                .Block(body) -> sema_window_scan_body(body, param, scan)
+                .Expr(value) -> { sema_window_scan_expr(value, param, ^scan) }
+                .Block(body) -> sema_window_scan_body(body, param, ^scan)
             }
         }
         .TypedLit(_, body, _, _) -> {
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_window_scan_expr(field.value, param, scan)
+                    loop field in fields -> sema_window_scan_expr(field.value, param, ^scan)
                 }
                 .Elements(elements) -> {
-                    loop element in elements -> sema_window_scan_expr(element, param, scan)
+                    loop element in elements -> sema_window_scan_expr(element, param, ^scan)
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_window_scan_expr(entry.key, param, scan)
-                        sema_window_scan_expr(entry.value, param, scan)
+                        sema_window_scan_expr(entry.key, param, ^scan)
+                        sema_window_scan_expr(entry.value, param, ^scan)
                     }
                 }
-                .Value(value) -> sema_window_scan_expr(value, param, scan)
+                .Value(value) -> sema_window_scan_expr(value, param, ^scan)
                 .ByteText(_) | .Empty -> {}
             }
         }

@@ -132,26 +132,26 @@ read_bignum: fn(data: [U8], p: ^Int, end: Int) -> bn.Mpi DHMError! {
 
 // BadInput unless 2 <= param <= p - 2.
 check_range: fn(param: bn.Mpi, p: bn.Mpi) DHMError! {
-    u: bn.sub_int(p, 2)
+    u: bn.sub_int(p, 2)?
     if bn.cmp_int(param, 2) < 0 || bn.cmp_mpi(param, u) > 0 -> return Err(.BadInput)
 }
 
 /// Read p, g and the peer's gy from data[p..end] and check gy's range
 /// (mbedtls_dhm_read_params).
 dhm_read_params: fn(ctx: ^DHMContext, data: [U8], p: ^Int, end: Int) DHMError! {
-    np: read_bignum(data, p, end)
-    bn.set_mpi(ctx.p, np)
-    ng: read_bignum(data, p, end)
-    bn.set_mpi(ctx.g, ng)
-    ngy: read_bignum(data, p, end)
-    bn.set_mpi(ctx.gy, ngy)
-    check_range(ctx.gy, ctx.p)
+    np: read_bignum(data, ^p, end)?
+    bn.set_mpi(^ctx.p, np)?
+    ng: read_bignum(data, ^p, end)?
+    bn.set_mpi(^ctx.g, ng)?
+    ngy: read_bignum(data, ^p, end)?
+    bn.set_mpi(^ctx.gy, ngy)?
+    check_range(ctx.gy, ctx.p)?
 }
 
 // A uniform r in 2..m - 2.
 random_below: fn<R: RNG>(m: bn.Mpi, rng: ^R) -> bn.Mpi bn.MpiError! {
-    r: bn.random(3, m, rng)
-    out: bn.sub_int(r, 1)
+    r: bn.random(3, m, ^rng)?
+    out: bn.sub_int(r, 1)?
     Ok(out)
 }
 
@@ -160,10 +160,10 @@ random_below: fn<R: RNG>(m: bn.Mpi, rng: ^R) -> bn.Mpi bn.MpiError! {
 // in range; any other bignum error stays bare for the caller to wrap.
 private_value: fn<R: RNG>(p: bn.Mpi, x_size: Int, rng: ^R) -> bn.Mpi DHMError! {
     if x_size < bn.size(p) {
-        small: bn.fill_random(x_size, rng)
+        small: bn.fill_random(x_size, ^rng)?
         return Ok(small)
     }
-    x: random_below(p, rng) ?? return Err(
+    x: random_below(p, ^rng) ?? return Err(
         if err == {
             .NotAcceptable -> DHMError.MakeParamsFailed(None)
             .BadInput | .InvalidCharacter | .BufferTooSmall | .NegativeValue | .DivisionByZero | .AllocFailed | .Random | .FileIO -> DHMError.Mpi(err)
@@ -175,11 +175,11 @@ private_value: fn<R: RNG>(p: bn.Mpi, x_size: Int, rng: ^R) -> bn.Mpi DHMError! {
 // A fresh private value x and gx = g^x mod p, range-checked.
 make_common: fn<R: RNG>(ctx: ^DHMContext, x_size: Int, rng: ^R) DHMError! {
     if bn.cmp_int(ctx.p, 0) == 0 || x_size < 0 -> return Err(.BadInput)
-    x: private_value(ctx.p, x_size, rng)
-    bn.set_mpi(ctx.x, x)
-    gx: bn.exp_mod(ctx.g, ctx.x, ctx.p, ctx.rp)
-    bn.set_mpi(ctx.gx, gx)
-    check_range(ctx.gx, ctx.p)
+    x: private_value(ctx.p, x_size, ^rng)?
+    bn.set_mpi(^ctx.x, x)?
+    gx: bn.exp_mod(ctx.g, ctx.x, ctx.p, ^ctx.rp)?
+    bn.set_mpi(^ctx.gx, gx)?
+    check_range(ctx.gx, ctx.p)?
 }
 
 // A number as its 2-byte length and its bytes without leading zeros.
@@ -187,7 +187,7 @@ push_number: fn(out: ^[U8], x: bn.Mpi) bn.MpiError! {
     n: bn.size(x)
     out.push(U8{(n >> 8) & 0xFF})
     out.push(U8{n & 0xFF})
-    bytes: bn.write_binary(x, n)
+    bytes: bn.write_binary(x, n)?
     out.extend(bytes)
 }
 
@@ -196,20 +196,20 @@ push_number: fn(out: ^[U8], x: bn.Mpi) bn.MpiError! {
 /// g and g^x, each with a 2-byte length and no leading zero bytes
 /// (mbedtls_dhm_make_params).
 dhm_make_params: fn<R: RNG>(ctx: ^DHMContext, x_size: Int, rng: ^R) -> [U8] DHMError! {
-    if make_common(ctx, x_size, rng) == .Err(e) {
+    if make_common(^ctx, x_size, ^rng) == .Err(e) {
         return Err(if e == .Mpi(m) -> DHMError.MakeParamsFailed(Val(m)) else -> e.copy())
     }
     ^out: [U8]{}
-    push_number(out, ctx.p) ?? return Err(.MakeParamsFailed(Val(err)))
-    push_number(out, ctx.g) ?? return Err(.MakeParamsFailed(Val(err)))
-    push_number(out, ctx.gx) ?? return Err(.MakeParamsFailed(Val(err)))
+    push_number(^out, ctx.p) ?? return Err(.MakeParamsFailed(Val(err)))
+    push_number(^out, ctx.g) ?? return Err(.MakeParamsFailed(Val(err)))
+    push_number(^out, ctx.gx) ?? return Err(.MakeParamsFailed(Val(err)))
     Ok(out)
 }
 
 /// Set the group from p and g (mbedtls_dhm_set_group).
 dhm_set_group: fn(ctx: ^DHMContext, p: bn.Mpi, g: bn.Mpi) DHMError! {
-    bn.set_mpi(ctx.p, p) ?? return Err(.SetGroupFailed(err))
-    bn.set_mpi(ctx.g, g) ?? return Err(.SetGroupFailed(err))
+    bn.set_mpi(^ctx.p, p) ?? return Err(.SetGroupFailed(err))
+    bn.set_mpi(^ctx.g, g) ?? return Err(.SetGroupFailed(err))
 }
 
 /// Take the peer's public value, 1 to p's length big-endian bytes
@@ -217,14 +217,14 @@ dhm_set_group: fn(ctx: ^DHMContext, p: bn.Mpi, g: bn.Mpi) DHMError! {
 dhm_read_public: fn(ctx: ^DHMContext, input: [U8]) DHMError! {
     if input.len() < 1 || input.len() > dhm_get_len(ctx) -> return Err(.BadInput)
     gy: bn.read_binary(input) ?? return Err(.ReadPublicFailed(err))
-    bn.set_mpi(ctx.gy, gy)
+    bn.set_mpi(^ctx.gy, gy)?
 }
 
 /// Make a private value of x_size bytes and return g^x as olen big-endian
 /// bytes, 1 <= olen <= p's length (mbedtls_dhm_make_public).
 dhm_make_public: fn<R: RNG>(ctx: ^DHMContext, x_size: Int, olen: Int, rng: ^R) -> [U8] DHMError! {
     if olen < 1 || olen > dhm_get_len(ctx) -> return Err(.BadInput)
-    if make_common(ctx, x_size, rng) == .Err(e) {
+    if make_common(^ctx, x_size, ^rng) == .Err(e) {
         return Err(
             if e == {
                 .MakeParamsFailed(_) -> DHMError.MakePublicFailed(None)
@@ -242,45 +242,45 @@ dhm_make_public: fn<R: RNG>(ctx: ^DHMContext, x_size: Int, olen: Int, rng: ^R) -
 // none.
 update_blinding: fn<R: RNG>(ctx: ^DHMContext, rng: ^R) bn.MpiError! {
     if bn.cmp_mpi(ctx.x, ctx.px) != 0 {
-        bn.set_mpi(ctx.px, ctx.x)
-        bn.lset(ctx.vi, 1)
-        bn.lset(ctx.vf, 1)
+        bn.set_mpi(^ctx.px, ctx.x)?
+        bn.lset(^ctx.vi, 1)?
+        bn.lset(^ctx.vf, 1)?
         return
     }
     if bn.cmp_int(ctx.vi, 1) != 0 {
-        vi_sq: bn.mul_mpi(ctx.vi, ctx.vi)
-        vi: bn.mod_mpi(vi_sq, ctx.p)
-        bn.set_mpi(ctx.vi, vi)
-        vf_sq: bn.mul_mpi(ctx.vf, ctx.vf)
-        vf: bn.mod_mpi(vf_sq, ctx.p)
-        bn.set_mpi(ctx.vf, vf)
+        vi_sq: bn.mul_mpi(ctx.vi, ctx.vi)?
+        vi: bn.mod_mpi(vi_sq, ctx.p)?
+        bn.set_mpi(^ctx.vi, vi)?
+        vf_sq: bn.mul_mpi(ctx.vf, ctx.vf)?
+        vf: bn.mod_mpi(vf_sq, ctx.p)?
+        bn.set_mpi(^ctx.vf, vf)?
         return
     }
-    fresh_vi: random_below(ctx.p, rng)
-    bn.set_mpi(ctx.vi, fresh_vi)
+    fresh_vi: random_below(ctx.p, ^rng)?
+    bn.set_mpi(^ctx.vi, fresh_vi)?
     // vf = vi^-x = (vi^-1)^x mod p.
-    inv: bn.gcd_modinv_odd(ctx.vi, ctx.p, true)
-    fresh_vf: bn.exp_mod(inv.i, ctx.x, ctx.p, ctx.rp)
-    bn.set_mpi(ctx.vf, fresh_vf)
+    inv: bn.gcd_modinv_odd(ctx.vi, ctx.p, true)?
+    fresh_vf: bn.exp_mod(inv.i, ctx.x, ctx.p, ^ctx.rp)?
+    bn.set_mpi(^ctx.vf, fresh_vf)?
 }
 
 // k = ((gy * vi)^x * vf) mod p.
 calc_core: fn<R: RNG>(ctx: ^DHMContext, rng: ^R) bn.MpiError! {
-    update_blinding(ctx, rng)
-    gy_vi: bn.mul_mpi(ctx.gy, ctx.vi)
-    gyb: bn.mod_mpi(gy_vi, ctx.p)
-    kb: bn.exp_mod(gyb, ctx.x, ctx.p, ctx.rp)
-    k_vf: bn.mul_mpi(kb, ctx.vf)
-    k: bn.mod_mpi(k_vf, ctx.p)
-    bn.set_mpi(ctx.k, k)
+    update_blinding(^ctx, ^rng)?
+    gy_vi: bn.mul_mpi(ctx.gy, ctx.vi)?
+    gyb: bn.mod_mpi(gy_vi, ctx.p)?
+    kb: bn.exp_mod(gyb, ctx.x, ctx.p, ^ctx.rp)?
+    k_vf: bn.mul_mpi(kb, ctx.vf)?
+    k: bn.mod_mpi(k_vf, ctx.p)?
+    bn.set_mpi(^ctx.k, k)?
 }
 
 /// The shared secret gy^x mod p without leading zero bytes, as TLS 1.2
 /// requires (RFC 5246 section 8.1.2), after checking gy's range
 /// (mbedtls_dhm_calc_secret).
 dhm_calc_secret: fn<R: RNG>(ctx: ^DHMContext, rng: ^R) -> [U8] DHMError! {
-    check_range(ctx.gy, ctx.p)
-    calc_core(ctx, rng) ?? return Err(.CalcSecretFailed(err))
+    check_range(ctx.gy, ctx.p)?
+    calc_core(^ctx, ^rng) ?? return Err(.CalcSecretFailed(err))
     out: bn.write_binary(ctx.k, bn.size(ctx.k)) ?? return Err(.CalcSecretFailed(err))
     Ok(out)
 }
@@ -291,14 +291,14 @@ dhm_calc_secret: fn<R: RNG>(ctx: ^DHMContext, rng: ^R) -> [U8] DHMError! {
 dhm_parse_der: fn(der: [U8]) -> DHMContext DHMError! {
     ^ctx: dhm_new()
     ^p: 0
-    len: asn1.get_tag(der, p, der.len(), asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.InvalidFormat(err))
+    len: asn1.get_tag(der, ^p, der.len(), asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.InvalidFormat(err))
     end: p + len
-    prime: asn1.get_mpi(der, p, end) ?? return Err(.InvalidFormat(err))
-    bn.set_mpi(ctx.p, prime)
-    generator: asn1.get_mpi(der, p, end) ?? return Err(.InvalidFormat(err))
-    bn.set_mpi(ctx.g, generator)
+    prime: asn1.get_mpi(der, ^p, end) ?? return Err(.InvalidFormat(err))
+    bn.set_mpi(^ctx.p, prime)?
+    generator: asn1.get_mpi(der, ^p, end) ?? return Err(.InvalidFormat(err))
+    bn.set_mpi(^ctx.g, generator)?
     if p != end {
-        _: asn1.get_mpi(der, p, end) ?? return Err(.InvalidFormat(err))
+        _: asn1.get_mpi(der, ^p, end) ?? return Err(.InvalidFormat(err))
         if p != end -> return Err(.InvalidFormat(.LengthMismatch))
     }
     Ok(ctx)
@@ -308,7 +308,7 @@ dhm_parse_der: fn(der: [U8]) -> DHMContext DHMError! {
 /// when the input ends in a NUL byte and holds that block, as a text file
 /// read for parsing does; DER otherwise.
 dhm_parse_dhm: fn(input: [U8]) -> DHMContext DHMError! {
-    if input.len() == 0 || input[input.len() - 1] != (U8{0}) -> return dhm_parse_der(input)
+    if input.len() == 0 || input[input.len() - 1] != (U8{0}) -> return dhm_parse_der(input)?
     if pem.pem_read_buffer("-----BEGIN DH PARAMETERS-----", "-----END DH PARAMETERS-----", input, None) == {
         .Ok(block) -> dhm_parse_der(block.der)
         .Err(.NoHeaderFooterPresent) -> dhm_parse_der(input)

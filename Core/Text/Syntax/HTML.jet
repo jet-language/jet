@@ -273,7 +273,7 @@ priv html_collect_attr: fn(a: Attr, slots: ^[Int]) Never! {
 }
 
 priv html_collect_attrs: fn(attrs: [Attr], slots: ^[Int]) Never! {
-    loop a in attrs -> html_collect_attr(a, slots)
+    loop a in attrs -> html_collect_attr(a, ^slots)
 }
 
 priv html_skip_tag_head: fn(bytes: [U8], pos: ^Int) Never! {
@@ -304,39 +304,39 @@ priv html_collect_nodes: fn(nodes: Nodes, parts: [String], bytes: [U8], pos: ^In
         if entry.item == {
             .Element(elem) -> {
                 open_name: elem.open.slice(1, elem.open.len())
-                html_collect_attrs(elem.attrs, slots)
-                html_skip_tag_head(bytes, pos)
+                html_collect_attrs(elem.attrs, ^slots)
+                html_skip_tag_head(bytes, ^pos)
                 if elem.tail == .Full(body, close) {
-                    if html_collect_nodes(body, parts, bytes, pos, slots) == .Val(err) -> return Val(err)
+                    if html_collect_nodes(body, parts, bytes, ^pos, ^slots) == .Val(err) -> return Val(err)
                     close_offset: pos
                     close_name: close.slice(2, close.len())
                     if html_ascii_lower(open_name) != html_ascii_lower(close_name) {
                         spot: html_spot_in_parts(parts, close_offset)
                         return Val(HTMLSyntaxError{reason: "expected `</{open_name}>`, found `{close}>`", part: spot.part, offset: spot.offset})
                     }
-                    html_skip_tag_head(bytes, pos)
+                    html_skip_tag_head(bytes, ^pos)
                 }
             }
             .Void(v) -> {
-                html_collect_attrs(v.attrs, slots)
-                html_skip_tag_head(bytes, pos)
+                html_collect_attrs(v.attrs, ^slots)
+                html_skip_tag_head(bytes, ^pos)
             }
             .Script(s) -> {
-                html_collect_attrs(s.attrs, slots)
-                html_skip_tag_head(bytes, pos)
+                html_collect_attrs(s.attrs, ^slots)
+                html_skip_tag_head(bytes, ^pos)
                 loop _ in s.holes -> slots.push(HTML_SLOT_RAW_TEXT)
                 pos += s.body.bytes().len()
             }
             .Style(s) -> {
-                html_collect_attrs(s.attrs, slots)
-                html_skip_tag_head(bytes, pos)
+                html_collect_attrs(s.attrs, ^slots)
+                html_skip_tag_head(bytes, ^pos)
                 loop _ in s.holes -> slots.push(HTML_SLOT_RAW_TEXT)
                 pos += s.body.bytes().len()
             }
             .TagHole(th) -> {
                 slots.push(HTML_SLOT_TAG_NAME)
-                html_collect_attrs(th.attrs, slots)
-                html_skip_tag_head(bytes, pos)
+                html_collect_attrs(th.attrs, ^slots)
+                html_skip_tag_head(bytes, ^pos)
             }
             .Comment(text) -> pos += text.bytes().len()
             .Doctype(text) -> pos += text.bytes().len()
@@ -374,7 +374,7 @@ priv html_find_tag_mismatch: fn(parts: [String]) -> HTMLSyntaxError? Never! {
             next
         }
         if i + 1 < bytes.len() && (Int{bytes[i + 1]}) == 33 {
-            html_skip_tag_head(bytes, i)
+            html_skip_tag_head(bytes, ^i)
             next
         }
         if i + 1 < bytes.len() && (Int{bytes[i + 1]}) == 47 {
@@ -399,7 +399,7 @@ priv html_find_tag_mismatch: fn(parts: [String]) -> HTMLSyntaxError? Never! {
                     return Val(HTMLSyntaxError{reason: "expected `</{top}>`, found `</{close_name}>`", part: spot.part, offset: spot.offset})
                 }
             }
-            html_skip_tag_head(bytes, i)
+            html_skip_tag_head(bytes, ^i)
             next
         }
         open_start: i
@@ -413,7 +413,7 @@ priv html_find_tag_mismatch: fn(parts: [String]) -> HTMLSyntaxError? Never! {
         if j > i + 1 {
             open_name: String.from_bytes(bytes.slice(i + 1, j)) ?? ""
             lower: html_ascii_lower(open_name)
-            html_skip_tag_head(bytes, i)
+            html_skip_tag_head(bytes, ^i)
             self_close: i >= 2 && (Int{bytes[i - 2]}) == 47 && (Int{bytes[i - 1]}) == 62
             if lower == "script" || lower == "style" {
                 end_tag: "</{lower}>"
@@ -460,7 +460,7 @@ html_check_parts: fn(parts: [String]) -> [Int] HTMLSyntaxError! {
     bytes: joined.bytes()
     ^pos: 0
     ^slots: [Int]{}
-    if html_collect_nodes(parsed.body, parts, bytes, pos, slots) == .Val(err) {
+    if html_collect_nodes(parsed.body, parts, bytes, ^pos, ^slots) == .Val(err) {
         return Err(err)
     }
     Ok(slots)

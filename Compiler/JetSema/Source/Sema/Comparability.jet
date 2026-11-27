@@ -86,7 +86,7 @@ sema_comparability_definition: fn(environment: SemaScopeEnvironment, program: Se
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
     // Its diagnostics are the program check's to report.
     ^ignored: [Diagnostic]{}
-    sema_checked_type_def(graph, program.boxed_edges, graph.modules[row.module_index], None, graph.modules[row.module_index].nominals[row.row], ignored)
+    sema_checked_type_def(graph, program.boxed_edges, graph.modules[row.module_index], None, graph.modules[row.module_index].nominals[row.row], ^ignored)
 }
 
 // A registered `trait_name` implementation, generic bound, or derive. An
@@ -131,7 +131,7 @@ sema_comparability_implements: fn(environment: SemaScopeEnvironment, program: Se
             return false
         }
         ^visited: [[Bool]]{}
-        return !sema_comparability_auto_blocked(graph, resolved.target_module_identity, item, "Equatable", visited)
+        return !sema_comparability_auto_blocked(graph, resolved.target_module_identity, item, "Equatable", ^visited)
     }
     false
 }
@@ -151,7 +151,7 @@ sema_comparability_auto_blocked: fn(graph: SemaRegistrationGraph, module_identit
         .Struct(definition) -> {
             loop field in definition.fields {
                 if field.computed != None -> next
-                if sema_comparability_auto_blocked_type(graph, module_identity, field.ty, trait_name, visited) {
+                if sema_comparability_auto_blocked_type(graph, module_identity, field.ty, trait_name, ^visited) {
                     return true
                 }
             }
@@ -161,13 +161,13 @@ sema_comparability_auto_blocked: fn(graph: SemaRegistrationGraph, module_identit
                 if variant.payload == {
                     .Unit -> {}
                     .Single(ty, _) -> {
-                        if sema_comparability_auto_blocked_type(graph, module_identity, ty, trait_name, visited) {
+                        if sema_comparability_auto_blocked_type(graph, module_identity, ty, trait_name, ^visited) {
                             return true
                         }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if sema_comparability_auto_blocked_type(graph, module_identity, field.ty, trait_name, visited) {
+                            if sema_comparability_auto_blocked_type(graph, module_identity, field.ty, trait_name, ^visited) {
                                 return true
                             }
                         }
@@ -182,28 +182,28 @@ sema_comparability_auto_blocked: fn(graph: SemaRegistrationGraph, module_identit
 
 sema_comparability_auto_blocked_type: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, trait_name: String, visited: ^[[Bool]]) -> Bool Never! {
     if ty == {
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> sema_comparability_auto_blocked_type(graph, module_identity, inner, trait_name, visited)
-        .Map(key, _, value) -> sema_comparability_auto_blocked_type(graph, module_identity, key, trait_name, visited) || sema_comparability_auto_blocked_type(graph, module_identity, value, trait_name, visited)
-        .Result(ok, err) -> sema_comparability_auto_blocked_type(graph, module_identity, ok, trait_name, visited) || sema_comparability_auto_blocked_type(graph, module_identity, err, trait_name, visited)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> sema_comparability_auto_blocked_type(graph, module_identity, inner, trait_name, ^visited)
+        .Map(key, _, value) -> sema_comparability_auto_blocked_type(graph, module_identity, key, trait_name, ^visited) || sema_comparability_auto_blocked_type(graph, module_identity, value, trait_name, ^visited)
+        .Result(ok, err) -> sema_comparability_auto_blocked_type(graph, module_identity, ok, trait_name, ^visited) || sema_comparability_auto_blocked_type(graph, module_identity, err, trait_name, ^visited)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_comparability_auto_blocked_type(graph, module_identity, field.ty, trait_name, visited) {
+                if sema_comparability_auto_blocked_type(graph, module_identity, field.ty, trait_name, ^visited) {
                     return true
                 }
             }
             false
         }
-        .Named(name) -> sema_comparability_auto_blocked_named(graph, module_identity, ty, name, trait_name, visited)
+        .Named(name) -> sema_comparability_auto_blocked_named(graph, module_identity, ty, name, trait_name, ^visited)
         // A generic type renders by its own selection, then each argument in
         // turn. Equality on one keeps its registered rule
         // (sema_comparability_equatable_arguments).
         .Apply(name, args) -> {
             if trait_name == "Equatable" -> return false
-            if sema_comparability_auto_blocked_named(graph, module_identity, ty, name, trait_name, visited) {
+            if sema_comparability_auto_blocked_named(graph, module_identity, ty, name, trait_name, ^visited) {
                 return true
             }
             loop argument in args {
-                if sema_comparability_auto_blocked_type(graph, module_identity, argument, trait_name, visited) {
+                if sema_comparability_auto_blocked_type(graph, module_identity, argument, trait_name, ^visited) {
                     return true
                 }
             }
@@ -229,14 +229,14 @@ sema_comparability_auto_blocked_named: fn(graph: SemaRegistrationGraph, module_i
         return sema_comparability_core_declaration_unrendered(graph, module_identity, ty, resolved, trait_name)
     }
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
-    if !sema_comparability_first_visit(visited, row.module_index, row.row) -> return false
+    if !sema_comparability_first_visit(^visited, row.module_index, row.row) -> return false
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(field_item) {
         // A plain alias compares as the type it names.
         if field_item == .TypeAlias(definition) {
             if definition.choices.len() == 0 {
-                return sema_comparability_auto_blocked_type(graph, resolved.target_module_identity, definition.target, trait_name, visited)
+                return sema_comparability_auto_blocked_type(graph, resolved.target_module_identity, definition.target, trait_name, ^visited)
             }
         }
         if sema_comparability_generated_block(field_item, trait_name) -> return false
@@ -248,7 +248,7 @@ sema_comparability_auto_blocked_named: fn(graph: SemaRegistrationGraph, module_i
             }
             return sema_type_bound_satisfied(graph, ty, trait_name, module_identity) != (Val(true))
         }
-        return sema_comparability_auto_blocked(graph, resolved.target_module_identity, field_item, trait_name, visited)
+        return sema_comparability_auto_blocked(graph, resolved.target_module_identity, field_item, trait_name, ^visited)
     }
     false
 }
@@ -283,7 +283,7 @@ sema_comparability_struct_or_enum: fn(item: Item) -> Bool Never! {
 // holds only when every field qualifies.
 sema_comparability_rendering_blocked: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, trait_name: String) -> Bool Never! {
     ^visited: [[Bool]]{}
-    sema_comparability_auto_blocked(graph, module_identity, item, trait_name, visited)
+    sema_comparability_auto_blocked(graph, module_identity, item, trait_name, ^visited)
 }
 
 // A runtime handle whose registration has no `jet_rt_handle_eq_<runtime>`
@@ -362,11 +362,11 @@ sema_comparability_generated_in: fn(blocks: [TraitImplBlock], trait_name: String
 sema_comparability_native_ordering: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: Type, aliases: ^[String], query: ^SemaComparabilityQuery) -> Bool Never! {
     if ty == {
         .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> sema_comparability_native_ordering(environment, program, module_identity, inner, aliases, query)
-        .Result(ok, err) -> sema_comparability_native_ordering(environment, program, module_identity, ok, aliases, query) && sema_comparability_native_ordering(environment, program, module_identity, err, aliases, query)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> sema_comparability_native_ordering(environment, program, module_identity, inner, ^aliases, ^query)
+        .Result(ok, err) -> sema_comparability_native_ordering(environment, program, module_identity, ok, ^aliases, ^query) && sema_comparability_native_ordering(environment, program, module_identity, err, ^aliases, ^query)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_comparability_native_ordering(environment, program, module_identity, field.ty, aliases, query) {
+                if !sema_comparability_native_ordering(environment, program, module_identity, field.ty, ^aliases, ^query) {
                     return false
                 }
             }
@@ -383,7 +383,7 @@ sema_comparability_native_ordering: fn(environment: SemaScopeEnvironment, progra
             if definition.kind == {
                 .Alias(target) -> {
                     aliases.push(definition.key)
-                    ordered: sema_comparability_native_ordering(environment, program, definition.module_identity, target, aliases, query)
+                    ordered: sema_comparability_native_ordering(environment, program, definition.module_identity, target, ^aliases, ^query)
                     ^_: aliases.pop()
                     ordered
                 }
@@ -401,16 +401,16 @@ sema_comparability_structural: fn(environment: SemaScopeEnvironment, program: Se
         .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
         .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> {
             ^aliases: [String]{}
-            sema_comparability_native_ordering(environment, program, module_identity, inner, aliases, query)
+            sema_comparability_native_ordering(environment, program, module_identity, inner, ^aliases, ^query)
         }
         .Result(ok, err) -> {
             ^aliases: [String]{}
-            sema_comparability_native_ordering(environment, program, module_identity, ok, aliases, query) && sema_comparability_native_ordering(environment, program, module_identity, err, aliases, query)
+            sema_comparability_native_ordering(environment, program, module_identity, ok, ^aliases, ^query) && sema_comparability_native_ordering(environment, program, module_identity, err, ^aliases, ^query)
         }
         .Tuple(fields) -> {
             ^aliases: [String]{}
             loop field in fields {
-                if !sema_comparability_native_ordering(environment, program, module_identity, field.ty, aliases, query) {
+                if !sema_comparability_native_ordering(environment, program, module_identity, field.ty, ^aliases, ^query) {
                     return false
                 }
             }
@@ -421,20 +421,20 @@ sema_comparability_structural: fn(environment: SemaScopeEnvironment, program: Se
             if leaf == "U8" || leaf == "Ordering" || sema_comparability_encoding_value(leaf) {
                 return true
             }
-            sema_comparability_named_fields(environment, program, module_identity, name, query)
+            sema_comparability_named_fields(environment, program, module_identity, name, ^query)
         }
         .Apply(name, args) -> {
             ^leaf: sema_serde_named_leaf(name)
             if leaf == "KeyRef" -> return true
             if sema_comparability_sealed_crypto_plan(leaf) -> return false
             loop arg in args {
-                if !sema_comparability_structural(environment, program, module_identity, arg, query) {
+                if !sema_comparability_structural(environment, program, module_identity, arg, ^query) {
                     return false
                 }
             }
             true
         }
-        .InlineRange(base, _, _) -> sema_comparability_structural(environment, program, module_identity, base, query)
+        .InlineRange(base, _, _) -> sema_comparability_structural(environment, program, module_identity, base, ^query)
         .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -446,7 +446,7 @@ sema_comparability_named_fields: fn(environment: SemaScopeEnvironment, program: 
     if !sema_comparability_ordering_selected(program, module_identity, name) -> return false
     if query.visited.get(definition.key) != None -> return true
     query.visited[definition.key] = true
-    sema_comparability_definition_incomparable_field(environment, program, definition, query) == None
+    sema_comparability_definition_incomparable_field(environment, program, definition, ^query) == None
 }
 
 // A declared struct or enum orders structurally only while it selects
@@ -478,7 +478,7 @@ sema_comparability_definition_incomparable_field: fn(environment: SemaScopeEnvir
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
-                if !sema_comparability_structural(environment, program, owner, field.ty, query) {
+                if !sema_comparability_structural(environment, program, owner, field.ty, ^query) {
                     return Val(field.name)
                 }
             }
@@ -487,13 +487,13 @@ sema_comparability_definition_incomparable_field: fn(environment: SemaScopeEnvir
             loop variant in variants {
                 if variant.payload == {
                     .Single(payload) -> {
-                        if !sema_comparability_structural(environment, program, owner, payload, query) {
+                        if !sema_comparability_structural(environment, program, owner, payload, ^query) {
                             return Val("payload")
                         }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if !sema_comparability_structural(environment, program, owner, field.ty, query) {
+                            if !sema_comparability_structural(environment, program, owner, field.ty, ^query) {
                                 return Val(field.name)
                             }
                         }
@@ -512,13 +512,13 @@ sema_comparability_incomparable_field: fn(check: SemaBodyCheck, module_identity:
         .Named(name) -> {
             definition: sema_comparability_definition(check.environment.*, check.program.*, module_identity, name) ?? return None
             if query.visited.get(definition.key) == None -> query.visited[definition.key] = true
-            sema_comparability_definition_incomparable_field(check.environment.*, check.program.*, definition, query)
+            sema_comparability_definition_incomparable_field(check.environment.*, check.program.*, definition, ^query)
         }
-        .Option(inner) -> sema_comparability_incomparable_field(check, module_identity, inner, query)
+        .Option(inner) -> sema_comparability_incomparable_field(check, module_identity, inner, ^query)
         .Result(ok, err) -> {
-            ^found: sema_comparability_incomparable_field(check, module_identity, ok, query)
+            ^found: sema_comparability_incomparable_field(check, module_identity, ok, ^query)
             if found != None -> return found
-            sema_comparability_incomparable_field(check, module_identity, err, query)
+            sema_comparability_incomparable_field(check, module_identity, err, ^query)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -527,13 +527,13 @@ sema_comparability_incomparable_field: fn(check: SemaBodyCheck, module_identity:
 // Structural ordering only.
 sema_types_comparable: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type) -> Bool Never! {
     ^query: sema_comparability_query()
-    sema_comparability_structural(environment, program, environment.module_identity, ty, query)
+    sema_comparability_structural(environment, program, environment.module_identity, ty, ^query)
 }
 
 // The first field (or `payload`) that blocks comparing values of `ty`.
 sema_incomparable_field: fn(check: SemaBodyCheck, ty: Type) -> String? {
     ^query: sema_comparability_query()
-    sema_comparability_incomparable_field(check, check.environment.module_identity, ty, query)
+    sema_comparability_incomparable_field(check, check.environment.module_identity, ty, ^query)
 }
 
 // A registered `Comparable` implementation, bound, or derive, else the
@@ -726,7 +726,7 @@ sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Spa
 // again while it is still being decided lies on a cycle and answers false.
 sema_type_map_key_eligible: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type) -> Bool Never! {
     ^query: sema_comparability_query()
-    sema_comparability_map_key(environment, program, environment.module_identity, ty, query)
+    sema_comparability_map_key(environment, program, environment.module_identity, ty, ^query)
 }
 
 // E0502: every map written in a declared type needs a key-eligible key. False
@@ -734,8 +734,8 @@ sema_type_map_key_eligible: fn(environment: SemaScopeEnvironment, program: SemaP
 sema_type_check_declared_map_keys: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type, span: Span, diagnostics: ^[Diagnostic]) -> Bool Never! {
     if ty == {
         .Map(key, key_span, value) -> {
-            ^valid: sema_type_check_declared_map_keys(environment, program, key, span, diagnostics)
-            if !sema_type_check_declared_map_keys(environment, program, value, span, diagnostics) {
+            ^valid: sema_type_check_declared_map_keys(environment, program, key, span, ^diagnostics)
+            if !sema_type_check_declared_map_keys(environment, program, value, span, ^diagnostics) {
                 valid = false
             }
             if !sema_type_map_key_eligible(environment, program, key) {
@@ -744,10 +744,10 @@ sema_type_check_declared_map_keys: fn(environment: SemaScopeEnvironment, program
             }
             valid
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_type_check_declared_map_keys(environment, program, inner, span, diagnostics)
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_type_check_declared_map_keys(environment, program, inner, span, ^diagnostics)
         .Result(ok, err) -> {
-            ^valid: sema_type_check_declared_map_keys(environment, program, ok, span, diagnostics)
-            if !sema_type_check_declared_map_keys(environment, program, err, span, diagnostics) {
+            ^valid: sema_type_check_declared_map_keys(environment, program, ok, span, ^diagnostics)
+            if !sema_type_check_declared_map_keys(environment, program, err, span, ^diagnostics) {
                 valid = false
             }
             valid
@@ -755,7 +755,7 @@ sema_type_check_declared_map_keys: fn(environment: SemaScopeEnvironment, program
         .Apply(_, members) | .Union(members) -> {
             ^valid: true
             loop member in members {
-                if !sema_type_check_declared_map_keys(environment, program, member, span, diagnostics) {
+                if !sema_type_check_declared_map_keys(environment, program, member, span, ^diagnostics) {
                     valid = false
                 }
             }
@@ -764,11 +764,11 @@ sema_type_check_declared_map_keys: fn(environment: SemaScopeEnvironment, program
         .Fn(params, ret, _, _, _, _) -> {
             ^valid: true
             loop param in params {
-                if !sema_type_check_declared_map_keys(environment, program, param, span, diagnostics) {
+                if !sema_type_check_declared_map_keys(environment, program, param, span, ^diagnostics) {
                     valid = false
                 }
             }
-            if ret == .Val(result) && !sema_type_check_declared_map_keys(environment, program, result, span, diagnostics) {
+            if ret == .Val(result) && !sema_type_check_declared_map_keys(environment, program, result, span, ^diagnostics) {
                 valid = false
             }
             valid
@@ -776,7 +776,7 @@ sema_type_check_declared_map_keys: fn(environment: SemaScopeEnvironment, program
         .Tuple(fields) -> {
             ^valid: true
             loop field in fields {
-                if !sema_type_check_declared_map_keys(environment, program, field.ty, span, diagnostics) {
+                if !sema_type_check_declared_map_keys(environment, program, field.ty, span, ^diagnostics) {
                     valid = false
                 }
             }
@@ -790,11 +790,11 @@ sema_comparability_map_key: fn(environment: SemaScopeEnvironment, program: SemaP
     if ty == {
         .Int | .Bool | .String | .Char | .IntN(_, _) -> true
         // A list orders item by item, a shorter prefix first.
-        .List(inner) -> sema_comparability_map_key(environment, program, module_identity, inner, query)
-        .Tagged(_, inner) -> sema_comparability_map_key(environment, program, module_identity, inner, query)
+        .List(inner) -> sema_comparability_map_key(environment, program, module_identity, inner, ^query)
+        .Tagged(_, inner) -> sema_comparability_map_key(environment, program, module_identity, inner, ^query)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_comparability_map_key(environment, program, module_identity, field.ty, query) {
+                if !sema_comparability_map_key(environment, program, module_identity, field.ty, ^query) {
                     return false
                 }
             }
@@ -805,7 +805,7 @@ sema_comparability_map_key: fn(environment: SemaScopeEnvironment, program: SemaP
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
             if query.visited.get(definition.key) == .Val(answer) -> return answer
             query.visited[definition.key] = false
-            ^eligible: sema_comparability_definition_map_key(environment, program, definition, query)
+            ^eligible: sema_comparability_definition_map_key(environment, program, definition, ^query)
             query.visited[definition.key] = eligible
             eligible
         }
@@ -817,13 +817,13 @@ sema_comparability_definition_map_key: fn(environment: SemaScopeEnvironment, pro
     // A KeyBy type is a key exactly when its key is; a key that reaches its
     // own type is a cycle and answers false.
     if sema_comparability_key_type(program, definition) == .Val(key) {
-        return sema_comparability_map_key(environment, program, definition.module_identity, key, query)
+        return sema_comparability_map_key(environment, program, definition.module_identity, key, ^query)
     }
     if sema_comparability_written_order(program, definition) != None -> return false
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
-                if !sema_comparability_map_key(environment, program, definition.module_identity, field.ty, query) {
+                if !sema_comparability_map_key(environment, program, definition.module_identity, field.ty, ^query) {
                     return false
                 }
             }
@@ -840,7 +840,7 @@ sema_comparability_definition_map_key: fn(environment: SemaScopeEnvironment, pro
         }
         // A distinct type is a key exactly when its base is: it hashes and
         // orders as the base value it wraps.
-        .Distinct(base, _) -> sema_comparability_map_key(environment, program, definition.module_identity, base, query)
+        .Distinct(base, _) -> sema_comparability_map_key(environment, program, definition.module_identity, base, ^query)
         .Alias(_) | .UnitFamily(_, _) -> false
     }
 }
@@ -984,17 +984,17 @@ sema_comparability_written_order_of: fn(environment: SemaScopeEnvironment, progr
 // one reuses its answer.
 sema_type_hashable: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type) -> Bool Never! {
     ^query: sema_comparability_query()
-    sema_comparability_hashable(environment, program, environment.module_identity, ty, query)
+    sema_comparability_hashable(environment, program, environment.module_identity, ty, ^query)
 }
 
 sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: Type, query: ^SemaComparabilityQuery) -> Bool Never! {
     if ty == {
         .Int | .Bool | .String | .Char | .IntN(_, _) -> true
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_comparability_hashable(environment, program, module_identity, inner, query)
-        .Result(ok, err) -> sema_comparability_hashable(environment, program, module_identity, ok, query) && sema_comparability_hashable(environment, program, module_identity, err, query)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_comparability_hashable(environment, program, module_identity, inner, ^query)
+        .Result(ok, err) -> sema_comparability_hashable(environment, program, module_identity, ok, ^query) && sema_comparability_hashable(environment, program, module_identity, err, ^query)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_comparability_hashable(environment, program, module_identity, field.ty, query) {
+                if !sema_comparability_hashable(environment, program, module_identity, field.ty, ^query) {
                     return false
                 }
             }
@@ -1002,7 +1002,7 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
         }
         .Union(members) -> {
             loop member in members {
-                if !sema_comparability_hashable(environment, program, module_identity, member, query) {
+                if !sema_comparability_hashable(environment, program, module_identity, member, ^query) {
                     return false
                 }
             }
@@ -1013,7 +1013,7 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
             if query.visited.get(definition.key) == .Val(answer) -> return answer
             query.visited[definition.key] = false
-            ^eligible: sema_comparability_definition_hashable(environment, program, definition, ty, [SemaInferenceBinding]{}, query)
+            ^eligible: sema_comparability_definition_hashable(environment, program, definition, ty, [SemaInferenceBinding]{}, ^query)
             query.visited[definition.key] = eligible
             eligible
         }
@@ -1029,7 +1029,7 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
             if query.visited.get(key) == .Val(answer) -> return answer
             query.visited[key] = false
             bindings: loop (index, param) in definition.generic_params -> SemaInferenceBinding{name: param.name, ty: args[index], source: "hashable owner"}
-            ^eligible: sema_comparability_definition_hashable(environment, program, definition, ty, bindings, query)
+            ^eligible: sema_comparability_definition_hashable(environment, program, definition, ty, bindings, ^query)
             query.visited[key] = eligible
             eligible
         }
@@ -1040,19 +1040,19 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
 sema_comparability_definition_hashable: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, definition: TTypeDef, ty: Type, bindings: [SemaInferenceBinding], query: ^SemaComparabilityQuery) -> Bool Never! {
     ^owner: definition.module_identity
     if sema_comparability_key_type(program, definition) == .Val(key) {
-        return sema_comparability_hashable(environment, program, owner, key, query)
+        return sema_comparability_hashable(environment, program, owner, key, ^query)
     }
     if sema_comparability_written_order(program, definition) != None -> return false
     if definition.kind == {
-        .Distinct(base, _) -> sema_type_equatable(environment, program, ty) && sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(base, bindings), query)
+        .Distinct(base, _) -> sema_type_equatable(environment, program, ty) && sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(base, bindings), ^query)
         .Alias(target) -> {
             if bindings.len() == 0 && definition.generic_params.len() > 0 -> return false
-            sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(target, bindings), query)
+            sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(target, bindings), ^query)
         }
         .Struct(fields, _) -> {
             if !sema_type_equatable(environment, program, ty) -> return false
             loop field in fields {
-                if !sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(field.ty, bindings), query) {
+                if !sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(field.ty, bindings), ^query) {
                     return false
                 }
             }
@@ -1064,13 +1064,13 @@ sema_comparability_definition_hashable: fn(environment: SemaScopeEnvironment, pr
                 if variant.payload == {
                     .Unit -> {}
                     .Single(value) -> {
-                        if !sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(value, bindings), query) {
+                        if !sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(value, bindings), ^query) {
                             return false
                         }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if !sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(field.ty, bindings), query) {
+                            if !sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(field.ty, bindings), ^query) {
                                 return false
                             }
                         }

@@ -41,8 +41,8 @@ sema_call_reflection_leaf_name: fn(name: String) -> String Never! { symbol_key_l
 sema_call_reflection_name_args: fn(ty: Type, span: Span, value_span: Span, check: ^SemaBodyCheck) -> [TExpr]? {
     ^args: [TExpr]{}
     ^open: [String]{}
-    sema_call_reflection_names(ty, span, check, args)
-    if !sema_call_reflection_level_args(ty, span, value_span, check, open, args) {
+    sema_call_reflection_names(ty, span, check, ^args)
+    if !sema_call_reflection_level_args(ty, span, value_span, ^check, ^open, ^args) {
         return None
     }
     ^held: ""
@@ -72,7 +72,7 @@ sema_call_reflection_names: fn(ty: Type, span: Span, check: SemaBodyCheck, args:
     count_at: args.len()
     args.push(sema_tree_node(Type.Int, TExprKind.IntLit{value: 0, width: None}, span))
     if ty == .TraitObject(bounds) {
-        count: sema_call_reflection_declared_impls(bounds, span, check.program.*, args)
+        count: sema_call_reflection_declared_impls(bounds, span, check.program.*, ^args)
         args[count_at] = sema_tree_node(Type.Int, TExprKind.IntLit{value: count, width: None}, span)
     }
 }
@@ -123,8 +123,8 @@ sema_call_reflection_level_args: fn(ty: Type, span: Span, value_span: Span, chec
         return true
     }
     open.push(path)
-    ^ok: sema_call_reflection_field_args(ty, span, value_span, check, open, args)
-    if ok -> ok = sema_call_reflection_case_args(ty, open.len() - 1, span, value_span, check, open, args)
+    ^ok: sema_call_reflection_field_args(ty, span, value_span, ^check, ^open, ^args)
+    if ok -> ok = sema_call_reflection_case_args(ty, open.len() - 1, span, value_span, ^check, ^open, ^args)
     ^_: open.pop()
     ok
 }
@@ -142,7 +142,7 @@ sema_call_reflection_field_args: fn(ty: Type, span: Span, value_span: Span, chec
     ^count: 0
     loop field in definition.fields {
         if field.computed != None -> next
-        field_ty: sema_shared_access_field_type(ty, field.name, check.environment.*, check.program.*, check.scopes) ?? {
+        field_ty: sema_shared_access_field_type(ty, field.name, check.environment.*, check.program.*, ^check.scopes) ?? {
             check.diagnostics.push(sema_error("E0112", value_span, "field `{field.name}` of {sema_type_show(ty)} can't be captured", "`reflect.of` captures every stored field of the value or refuses the value, and this field's type is unknown here", "pass one of the value's other fields instead"))
             return false
         }
@@ -155,8 +155,8 @@ sema_call_reflection_field_args: fn(ty: Type, span: Span, value_span: Span, chec
             return false
         }
         args.push(sema_call_reflection_text(field.name, span))
-        sema_call_reflection_names(field_ty, span, check, args)
-        if !sema_call_reflection_level_args(field_ty, span, value_span, check, open, args) {
+        sema_call_reflection_names(field_ty, span, check, ^args)
+        if !sema_call_reflection_level_args(field_ty, span, value_span, ^check, ^open, ^args) {
             return false
         }
         count += 1
@@ -185,7 +185,7 @@ sema_call_reflection_case_args: fn(ty: Type, path_index: Int, span: Span, value_
             if case.payload != None -> members = 1
             args.push(sema_tree_node(Type.Int, TExprKind.IntLit{value: members, width: None}, span))
             if case.payload == .Val(member_ty) {
-                if !sema_call_reflection_case_member(ty, case.name, "value", member_ty, span, value_span, check, open, args) {
+                if !sema_call_reflection_case_member(ty, case.name, "value", member_ty, span, value_span, ^check, ^open, ^args) {
                     return false
                 }
             }
@@ -210,7 +210,7 @@ sema_call_reflection_case_args: fn(ty: Type, path_index: Int, span: Span, value_
         args.push(sema_call_reflection_text("{open[path_index]}.{declared}", span))
         args.push(sema_tree_node(Type.Int, TExprKind.IntLit{value: members.len(), width: None}, span))
         loop (index, member_ty) in members {
-            if !sema_call_reflection_case_member(ty, leaf, labels[index], member_ty, span, value_span, check, open, args) {
+            if !sema_call_reflection_case_member(ty, leaf, labels[index], member_ty, span, value_span, ^check, ^open, ^args) {
                 return false
             }
         }
@@ -232,8 +232,8 @@ sema_call_reflection_case_member: fn(ty: Type, leaf: String, label: String, memb
         return false
     }
     args.push(sema_call_reflection_text(label, span))
-    sema_call_reflection_names(member_ty, span, check, args)
-    sema_call_reflection_level_args(member_ty, span, value_span, check, open, args)
+    sema_call_reflection_names(member_ty, span, check, ^args)
+    sema_call_reflection_level_args(member_ty, span, value_span, ^check, ^open, ^args)
 }
 
 // The built-in cases of an outcome type, in the order its patterns name them,
@@ -592,10 +592,10 @@ sema_call_reflection_cases_refusal: fn(owner: Symbol, written: String, args: [Ty
         ^visited: [SemaRegistrationRowRef]{}
         caller: sema_type_module_row(graph, check.environment.module_identity)
         loop arg in args {
-            refusal: sema_call_reflection_cases_reach(graph, arg, caller, [TypeParam]{}, written, span, check, visited)
+            refusal: sema_call_reflection_cases_reach(graph, arg, caller, [TypeParam]{}, written, span, check, ^visited)
             if refusal != None -> return refusal
         }
-        return sema_call_reflection_cases_row(graph, row, written, span, check, visited)
+        return sema_call_reflection_cases_row(graph, row, written, span, check, ^visited)
     }
     None
 }
@@ -612,38 +612,38 @@ sema_call_reflection_cases_reach: fn(graph: SemaRegistrationGraph, ty: Type, cal
         }
         .Apply(_, args) -> {
             loop arg in args {
-                refusal: sema_call_reflection_cases_reach(graph, arg, caller, params, written, span, check, visited)
+                refusal: sema_call_reflection_cases_reach(graph, arg, caller, params, written, span, check, ^visited)
                 if refusal != None -> return refusal
             }
         }
-        .List(element) -> return sema_call_reflection_cases_reach(graph, element, caller, params, written, span, check, visited)
-        .Shared(inner) -> return sema_call_reflection_cases_reach(graph, inner, caller, params, written, span, check, visited)
-        .Option(inner) -> return sema_call_reflection_cases_reach(graph, inner, caller, params, written, span, check, visited)
-        .FixedList(element, _) -> return sema_call_reflection_cases_reach(graph, element, caller, params, written, span, check, visited)
-        .Tagged(_, inner) -> return sema_call_reflection_cases_reach(graph, inner, caller, params, written, span, check, visited)
-        .InlineRange(base, _, _) -> return sema_call_reflection_cases_reach(graph, base, caller, params, written, span, check, visited)
-        .Quantity(base, _) -> return sema_call_reflection_cases_reach(graph, base, caller, params, written, span, check, visited)
-        .Case(_, payload) -> return sema_call_reflection_cases_reach(graph, payload, caller, params, written, span, check, visited)
+        .List(element) -> return sema_call_reflection_cases_reach(graph, element, caller, params, written, span, check, ^visited)
+        .Shared(inner) -> return sema_call_reflection_cases_reach(graph, inner, caller, params, written, span, check, ^visited)
+        .Option(inner) -> return sema_call_reflection_cases_reach(graph, inner, caller, params, written, span, check, ^visited)
+        .FixedList(element, _) -> return sema_call_reflection_cases_reach(graph, element, caller, params, written, span, check, ^visited)
+        .Tagged(_, inner) -> return sema_call_reflection_cases_reach(graph, inner, caller, params, written, span, check, ^visited)
+        .InlineRange(base, _, _) -> return sema_call_reflection_cases_reach(graph, base, caller, params, written, span, check, ^visited)
+        .Quantity(base, _) -> return sema_call_reflection_cases_reach(graph, base, caller, params, written, span, check, ^visited)
+        .Case(_, payload) -> return sema_call_reflection_cases_reach(graph, payload, caller, params, written, span, check, ^visited)
         .Map(key, _, value) -> {
-            refusal: sema_call_reflection_cases_reach(graph, key, caller, params, written, span, check, visited)
+            refusal: sema_call_reflection_cases_reach(graph, key, caller, params, written, span, check, ^visited)
             if refusal != None -> return refusal
-            return sema_call_reflection_cases_reach(graph, value, caller, params, written, span, check, visited)
+            return sema_call_reflection_cases_reach(graph, value, caller, params, written, span, check, ^visited)
         }
         .Result(ok, err) -> {
-            refusal: sema_call_reflection_cases_reach(graph, ok, caller, params, written, span, check, visited)
+            refusal: sema_call_reflection_cases_reach(graph, ok, caller, params, written, span, check, ^visited)
             if refusal != None -> return refusal
-            return sema_call_reflection_cases_reach(graph, err, caller, params, written, span, check, visited)
+            return sema_call_reflection_cases_reach(graph, err, caller, params, written, span, check, ^visited)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                refusal: sema_call_reflection_cases_reach(graph, field.ty, caller, params, written, span, check, visited)
+                refusal: sema_call_reflection_cases_reach(graph, field.ty, caller, params, written, span, check, ^visited)
                 if refusal != None -> return refusal
             }
             return None
         }
         .Union(members) -> {
             loop member in members {
-                refusal: sema_call_reflection_cases_reach(graph, member, caller, params, written, span, check, visited)
+                refusal: sema_call_reflection_cases_reach(graph, member, caller, params, written, span, check, ^visited)
                 if refusal != None -> return refusal
             }
             return None
@@ -651,7 +651,7 @@ sema_call_reflection_cases_reach: fn(graph: SemaRegistrationGraph, ty: Type, cal
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> return None
     }
     row: sema_type_resolve_nominal_row_at(graph, ty, caller) ?? return None
-    sema_call_reflection_cases_row(graph, row, written, span, check, visited)
+    sema_call_reflection_cases_row(graph, row, written, span, check, ^visited)
 }
 
 // The declaration at `row` within a case catalog's reach: readable from the
@@ -675,19 +675,19 @@ sema_call_reflection_cases_row: fn(graph: SemaRegistrationGraph, row: SemaRegist
             if !sema_expression_field_visible(field.is_pub, field.is_package_pub, registered.module_identity, definition.inline_module, span, false, check.environment.*, check.program.*) {
                 return Val(sema_call_reflection_cases_private(written, "{nominal.symbol.name}.{field.name}", span))
             }
-            refusal: sema_call_reflection_cases_reach(graph, field.ty, row.module_index, definition.type_params, written, span, check, visited)
+            refusal: sema_call_reflection_cases_reach(graph, field.ty, row.module_index, definition.type_params, written, span, check, ^visited)
             if refusal != None -> return refusal
         }
     }
     if item == .Enum(definition) {
         loop variant in definition.variants {
             if variant.payload == .Single(ty, _) {
-                refusal: sema_call_reflection_cases_reach(graph, ty, row.module_index, definition.type_params, written, span, check, visited)
+                refusal: sema_call_reflection_cases_reach(graph, ty, row.module_index, definition.type_params, written, span, check, ^visited)
                 if refusal != None -> return refusal
             }
             if variant.payload == .Named(fields) {
                 loop field in fields {
-                    refusal: sema_call_reflection_cases_reach(graph, field.ty, row.module_index, definition.type_params, written, span, check, visited)
+                    refusal: sema_call_reflection_cases_reach(graph, field.ty, row.module_index, definition.type_params, written, span, check, ^visited)
                     if refusal != None -> return refusal
                 }
             }
@@ -799,7 +799,7 @@ sema_call_reflection_marker_lookup: fn(
     expected: Type?,
     check: ^SemaBodyCheck,
 ) -> SemaMethodSpecialCheck {
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 1 || args[0].label != None {
@@ -825,7 +825,7 @@ sema_call_reflection_marker_lookup: fn(
         check.diagnostics.push(sema_error("E1134", args[0].span, "{shown} is not a marker", "`marker(T)` reads the marker `T` written on a reflected item, so `T` names a struct with an `impl Marker` block or a Prelude marker", "name a marker struct visible here or a Prelude marker such as `Codable`"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_effect_record_intrinsic_effects(check, "{owner}.marker", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(^check, "{owner}.marker", span, [EffectRowEntry]{}) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^host_args: [TExpr]{sema_call_reflection_text(marker.name, span)}
@@ -834,22 +834,22 @@ sema_call_reflection_marker_lookup: fn(
         default: param.value ?? next
         if prelude {
             ^refusals: [Diagnostic]{}
-            sema_body_check_swap_diagnostics(check, refusals)
-            refused_checked: sema_check_expression(default, None, check)
-            sema_body_check_swap_diagnostics(check, refusals)
+            sema_body_check_swap_diagnostics(^check, ^refusals)
+            refused_checked: sema_check_expression(default, None, ^check)
+            sema_body_check_swap_diagnostics(^check, ^refusals)
             checked: refused_checked ?? next
             if refusals.len() > 0 -> next
             host_args.push(sema_call_reflection_text(param.name, span))
             host_args.push(checked)
             next
         }
-        checked: sema_check_expression(default, None, check) ?? next
+        checked: sema_check_expression(default, None, ^check) ?? next
         host_args.push(sema_call_reflection_text(param.name, span))
         host_args.push(checked)
     }
     marker_type: if prelude -> Type.Named{name: IR_PRELUDE_MARKER_RECORD} else -> sema_call_resolved_type(Type.Named{name: written}, check.environment.*, check.program.*)
     ^value: sema_tree_node(Type.Option{inner: marker_type}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "marker", args: host_args}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_try_reflection_metadata_method: fn(
@@ -866,11 +866,11 @@ sema_call_try_reflection_metadata_method: fn(
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if method == "marker" {
-        return sema_call_reflection_marker_lookup(owner, receiver, receiver_value, args, span, expected, check)
+        return sema_call_reflection_marker_lookup(owner, receiver, receiver_value, args, span, expected, ^check)
     }
     if args.len() != 1 {
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
-        if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+        if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` expects one String argument, got {args.len()}", "metadata predicates inspect one trait or method name", "call `.{method}(name)` with one String"))
@@ -878,21 +878,21 @@ sema_call_try_reflection_metadata_method: fn(
     }
     ^params: [SemaCallParam]{SemaCallParam{label: "name", name: "name", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
     ^checked_args: args
-    binding: sema_call_bind_args("{owner}.{method}", params, checked_args, span, check.diagnostics) ?? {
-        loop argument in checked_args -> ^_: sema_check_expression(argument.expr, None, check)
+    binding: sema_call_bind_args("{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+        loop argument in checked_args -> ^_: sema_check_expression(argument.expr, None, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    typed: sema_call_typecheck_bound_arguments("{owner}.{method}", params, None, false, binding, checked_args, check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^ownership: sema_ownership_check_method_call(check, "{owner}.{method}", receiver, AccessConvention.Read, params, checked_args, span)
+    typed: sema_call_typecheck_bound_arguments("{owner}.{method}", params, None, false, binding, ^checked_args, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ^ownership: sema_ownership_check_method_call(^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_effect_record_intrinsic_effects(check, "{owner}.{method}", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(^check, "{owner}.{method}", span, [EffectRowEntry]{}) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     result_type: sema_call_reflection_method_return(owner, method, [Type]{Type.String}) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     ^value: sema_tree_node(result_type, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: typed.values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_reflection_handle_operation: fn(owner: String, method: String) -> BodyHandleOp? {
@@ -924,7 +924,7 @@ sema_call_try_reflection_handle_method: fn(
     expected: Type?,
     check: ^SemaBodyCheck,
 ) -> SemaMethodSpecialCheck {
-    ^metadata: sema_call_try_reflection_metadata_method(receiver, receiver_value, method, args, span, expected, check)
+    ^metadata: sema_call_try_reflection_metadata_method(receiver, receiver_value, method, args, span, expected, ^check)
     if metadata.handled -> return metadata
     owner: if receiver_value.ty == {
         .Named(name) -> name
@@ -932,15 +932,15 @@ sema_call_try_reflection_handle_method: fn(
     }
     operation: sema_call_reflection_handle_operation(owner, method)
     if operation == None -> return SemaMethodSpecialCheck{handled: false, value: None}
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 0 {
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` takes no arguments, got {args.len()}", "reflection handle accessors only inspect their existing value", "call `.{method}()` with no arguments"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     result_type: sema_call_reflection_method_return(owner, method, [Type]{}) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     ^value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }

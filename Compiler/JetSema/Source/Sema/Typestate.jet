@@ -43,7 +43,7 @@ sema_state_table_new: fn() -> SemaStateTable Never! {
 
 // The id of `key` in `table`, with its columns grown to cover it.
 sema_state_table_id: fn(table: ^SemaStateTable, key: String) -> Int Never! {
-    id: name_index(name_intern(table.keys, key))
+    id: name_index(name_intern(^table.keys, key))
     if id == table.results.len() {
         table.needs.push([SemaStateNeed]{})
         table.results.push("")
@@ -98,7 +98,7 @@ SemaStateWalk: struct {
 SemaStatePlane: struct {
     impl SemaFlowPlane {
         flow_join: fn(self, binding: Int, one: ^^SemaFlowFact, other: ^^SemaFlowFact, splits: ^[SemaFlowSplit]) -> SemaFlowFact Never! {
-            sema_state_join(binding, one, other, splits)
+            sema_state_join(binding, one, other, ^splits)
         }
     }
 }
@@ -110,7 +110,7 @@ sema_state_flow_start: fn() -> SemaFlowWalk<SemaStatePlane> Never! {
 
 // The id of local `name`, interned.
 sema_state_local_id: fn(walk: ^SemaStateWalk, name: String) -> Int Never! {
-    name_index(name_intern(walk.locals, name))
+    name_index(name_intern(^walk.locals, name))
 }
 
 // The id of local `name`; 0 (tracked by no facts) when the module never
@@ -132,30 +132,30 @@ sema_state_met: fn(facts: SemaFlowFacts, id: Int) -> [String] Never! {
 // Local `id`'s fact with `known` and `met`; unheld when both are empty.
 sema_state_put: fn(facts: ^SemaFlowFacts, id: Int, known: String, met: [String]) Never! {
     if known == "" && met.len() == 0 {
-        sema_flow_drop(facts, id)
+        sema_flow_drop(^facts, id)
         return
     }
-    sema_flow_put(facts, id, SemaFlowFact{held: true, one: known, many: met})
+    sema_flow_put(^facts, id, SemaFlowFact{held: true, one: known, many: met})
 }
 
 sema_state_put_known: fn(facts: ^SemaFlowFacts, id: Int, state: String) Never! {
     met: sema_state_met(facts, id)
-    sema_state_put(facts, id, state, met)
+    sema_state_put(^facts, id, state, met)
 }
 
 sema_state_put_met: fn(facts: ^SemaFlowFacts, id: Int, states: [String]) Never! {
     known: sema_state_known(facts, id)
-    sema_state_put(facts, id, known, states)
+    sema_state_put(^facts, id, known, states)
 }
 
 sema_state_drop_known: fn(facts: ^SemaFlowFacts, id: Int) Never! {
     met: sema_state_met(facts, id)
-    sema_state_put(facts, id, "", met)
+    sema_state_put(^facts, id, "", met)
 }
 
 sema_state_drop_met: fn(facts: ^SemaFlowFacts, id: Int) Never! {
     known: sema_state_known(facts, id)
-    sema_state_put(facts, id, known, [String]{})
+    sema_state_put(^facts, id, known, [String]{})
 }
 
 // The program's state table: every registered module's state-typed
@@ -165,7 +165,7 @@ sema_state_drop_met: fn(facts: ^SemaFlowFacts, id: Int) Never! {
 // (Finalize.jet sema_finalize_side_checks) and join in module order.
 sema_state_table_of: fn(graph: SemaRegistrationGraph) -> SemaStateTable Never! {
     ^table: sema_state_table_new()
-    loop registered in graph.modules -> sema_state_table_add_items(table, registered.program.items)
+    loop registered in graph.modules -> sema_state_table_add_items(^table, registered.program.items)
     table
 }
 
@@ -191,42 +191,42 @@ sema_typestate_check_module: fn(graph: SemaRegistrationGraph, table: SemaStateTa
     loop item in graph.modules[registration].program.items {
         if item == {
             .Func(function) -> {
-                sema_state_check_function(walk, graph.interner, function, module_row.functions, body_by_start, empty_tree)
+                sema_state_check_function(^walk, graph.interner, function, module_row.functions, body_by_start, empty_tree)
             }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_state_check_function(walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
+                    sema_state_check_function(^walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_state_check_function(walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
+                    sema_state_check_function(^walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        sema_state_check_function(walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
+                        sema_state_check_function(^walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_state_check_function(walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
+                    sema_state_check_function(^walk, graph.interner, method, module_row.functions, body_by_start, empty_tree)
                 }
             }
             .Test(test) -> {
-                sema_state_start(walk)
+                sema_state_start(^walk)
                 ^body_idx: sema_state_body_index(module_row.functions, body_by_start, test.span)
                 walk.typed = body_idx >= 0
                 if body_idx >= 0 {
-                    sema_state_block(walk, graph.interner, module_row.functions[body_idx].tree, test.body)
-                } else { sema_state_block(walk, graph.interner, empty_tree, test.body) }
+                    sema_state_block(^walk, graph.interner, module_row.functions[body_idx].tree, test.body)
+                } else { sema_state_block(^walk, graph.interner, empty_tree, test.body) }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     ^found: walk.diagnostics.move()
     if found.len() > 0 {
-        sema_attach_diagnostic_source_locations(found, 0, graph.modules[registration].source_segments)
+        sema_attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
     }
     found
 }
@@ -245,16 +245,16 @@ sema_state_start: fn(walk: ^SemaStateWalk) Never! { walk.flow = sema_state_flow_
 // `self` and every other parameter typed by states start in them, so a chain
 // of moves on `self` checks.
 sema_state_check_function: fn(walk: ^SemaStateWalk, interner: Interner, function: Func, bodies: [FnBody], body_by_start: [Int:Int], empty_tree: BodyTree) Never! {
-    sema_state_start(walk)
+    sema_state_start(^walk)
     body_idx: sema_state_body_index(bodies, body_by_start, function.span)
     walk.typed = body_idx >= 0
     loop typed in function.state_types {
         if typed.position < 0 || typed.position >= function.params.len() -> next
-        id: sema_state_local_id(walk, function.params[typed.position].name)
-        sema_state_put_known(walk.flow.current, id, sema_state_set_value(typed.states))
+        id: sema_state_local_id(^walk, function.params[typed.position].name)
+        sema_state_put_known(^walk.flow.current, id, sema_state_set_value(typed.states))
     }
-    if body_idx >= 0 -> sema_state_block(walk, interner, bodies[body_idx].tree, function.body) else {
-        sema_state_block(walk, interner, empty_tree, function.body)
+    if body_idx >= 0 -> sema_state_block(^walk, interner, bodies[body_idx].tree, function.body) else {
+        sema_state_block(^walk, interner, empty_tree, function.body)
     }
 }
 
@@ -286,7 +286,7 @@ sema_state_table_add_typed: fn(table: ^SemaStateTable, key: String, function: Fu
     }
     receiver: function.params.len() > 0 && function.params[0].name == "self"
     ^needs: [SemaStateNeed]{}
-    id: sema_state_table_id(table, key)
+    id: sema_state_table_id(^table, key)
     loop typed in function.state_types {
         if typed.position == -1 {
             table.results[id] = sema_state_set_value(typed.states)
@@ -304,30 +304,30 @@ sema_state_table_add_typed: fn(table: ^SemaStateTable, key: String, function: Fu
 sema_state_table_add_items: fn(table: ^SemaStateTable, items: [Item]) Never! {
     loop item in items {
         if item == {
-            .Func(function) -> { sema_state_table_add_typed(table, function.name, function) }
+            .Func(function) -> { sema_state_table_add_typed(^table, function.name, function) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_state_table_add_method(table, implementation.type_name, method)
+                    sema_state_table_add_method(^table, implementation.type_name, method)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_state_table_add_method(table, definition.name, method)
+                    sema_state_table_add_method(^table, definition.name, method)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        sema_state_table_add_method(table, definition.name, method)
+                        sema_state_table_add_method(^table, definition.name, method)
                     }
                 }
             }
             .Enum(definition) -> {
                 if definition.state == .Val(state) {
-                    _: name_intern(table.owners, definition.name)
-                    id: sema_state_table_id(table, definition.name)
+                    _: name_intern(^table.owners, definition.name)
+                    id: sema_state_table_id(^table, definition.name)
                     table.cases[id] = loop entry in state.states -> entry.name
                 }
                 loop method in definition.methods {
-                    sema_state_table_add_method(table, definition.name, method)
+                    sema_state_table_add_method(^table, definition.name, method)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -339,8 +339,8 @@ sema_state_table_add_method: fn(table: ^SemaStateTable, type_name: String, metho
     if method.state_types.len() == 0 {
         return
     }
-    _: name_intern(table.owners, type_name)
-    sema_state_table_add_typed(table, "{type_name}.{method.name}", method)
+    _: name_intern(^table.owners, type_name)
+    sema_state_table_add_typed(^table, "{type_name}.{method.name}", method)
 }
 
 sema_state_nominal: fn(ty: Type) -> String? Never! {
@@ -389,7 +389,7 @@ sema_state_static_type: fn(receiver: Expr) -> String? Never! {
 sema_state_block: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, statements: [Stmt]) Never! {
     loop statement in statements {
         if walk.flow.ended -> break
-        sema_state_statement(walk, interner, tree, statement)
+        sema_state_statement(^walk, interner, tree, statement)
     }
 }
 
@@ -401,21 +401,21 @@ sema_state_possible: fn(fact: SemaFlowFact) -> [String] Never! {
 }
 
 sema_state_set: fn(walk: ^SemaStateWalk, name: String, state: String) Never! {
-    id: sema_state_local_id(walk, name)
-    sema_state_put(walk.flow.current, id, state, [String]{})
+    id: sema_state_local_id(^walk, name)
+    sema_state_put(^walk.flow.current, id, state, [String]{})
 }
 
 sema_state_forget: fn(walk: ^SemaStateWalk, name: String) Never! {
     id: sema_state_local_find(walk, name)
-    sema_flow_drop(walk.flow.current, id)
+    sema_flow_drop(^walk.flow.current, id)
 }
 
 // Walk one path from `before`; when it falls through to the end of `body`,
 // its facts join `paths`.
 sema_state_path: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, before: SemaFlowFacts, body: [Stmt], paths: ^[SemaFlowFacts]) Never! {
-    sema_flow_restore(walk.flow, before)
-    sema_state_block(walk, interner, tree, body)
-    sema_flow_reach(walk.flow, paths)
+    sema_flow_restore(^walk.flow, before)
+    sema_state_block(^walk, interner, tree, body)
+    sema_flow_reach(walk.flow, ^paths)
 }
 
 // The typestate plane's join (SemaFlowPlane): a state survives only when
@@ -442,21 +442,21 @@ sema_state_join: fn(binding: Int, left: SemaFlowFact, right: SemaFlowFact, split
 // L0152.
 sema_state_merge: fn(walk: ^SemaStateWalk, paths: ^^[SemaFlowFacts], span: Span) Never! {
     ^splits: [SemaFlowSplit]{}
-    sema_flow_meet(walk.flow, paths, splits)
-    sema_state_report(walk, splits, span)
+    sema_flow_meet(^walk.flow, paths, ^splits)
+    sema_state_report(^walk, splits, span)
 }
 
 // A loop's body, met by the one loop rule (sema_flow_loop_leave).
 sema_state_loop: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, body: [Stmt], span: Span) Never! {
-    entered: sema_flow_loop_enter(walk.flow)
-    sema_state_block(walk, interner, tree, body)
-    sema_state_after_loop(walk, entered, span)
+    entered: sema_flow_loop_enter(^walk.flow)
+    sema_state_block(^walk, interner, tree, body)
+    sema_state_after_loop(^walk, entered, span)
 }
 
 sema_state_after_loop: fn(walk: ^SemaStateWalk, entered: ^^SemaFlowLoop, span: Span) Never! {
     ^splits: [SemaFlowSplit]{}
-    sema_flow_loop_leave(walk.flow, entered, splits)
-    sema_state_report(walk, splits, span)
+    sema_flow_loop_leave(^walk.flow, entered, ^splits)
+    sema_state_report(^walk, splits, span)
 }
 
 // One L0152 per diverging local, in name order; the first split by state
@@ -485,7 +485,7 @@ sema_state_report: fn(walk: ^SemaStateWalk, splits: [SemaFlowSplit], span: Span)
 }
 
 sema_state_switch: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span) Never! {
-    sema_state_expr(walk, interner, tree, subject)
+    sema_state_expr(^walk, interner, tree, subject)
     before: walk.flow.current.copy()
     // A local of an enum with a state list is in the arm's case inside that
     // arm; the narrowing ends with the arm.
@@ -493,29 +493,29 @@ sema_state_switch: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, 
     cases: sema_state_subject_cases(walk, interner, tree, subject)
     ^paths: [SemaFlowFacts]{}
     loop arm in arms {
-        sema_flow_restore(walk.flow, before)
+        sema_flow_restore(^walk.flow, before)
         ^narrowed: String?{None}
         if cases.len() > 0 -> narrowed = sema_state_arm_case(arm.cond, cases)
         if narrowed == .Val(arm_state) {
-            id: sema_state_local_id(walk, local)
-            sema_state_put_known(walk.flow.current, id, arm_state)
+            id: sema_state_local_id(^walk, local)
+            sema_state_put_known(^walk.flow.current, id, arm_state)
         }
-        sema_state_expr(walk, interner, tree, arm.cond)
-        sema_state_block(walk, interner, tree, arm.body)
-        if narrowed != None -> sema_state_end_narrowing(walk, before, local)
-        sema_flow_reach(walk.flow, paths)
+        sema_state_expr(^walk, interner, tree, arm.cond)
+        sema_state_block(^walk, interner, tree, arm.body)
+        if narrowed != None -> sema_state_end_narrowing(^walk, before, local)
+        sema_flow_reach(walk.flow, ^paths)
     }
-    if else_body == .Val(body) -> sema_state_path(walk, interner, tree, before, body, paths)
+    if else_body == .Val(body) -> sema_state_path(^walk, interner, tree, before, body, ^paths)
     exhaustive: sema_flow_arms_exhaustive(arms, walk.open_switches, span)
-    sema_state_arms_merge(walk, before, paths, else_body != None, exhaustive, span)
+    sema_state_arms_merge(^walk, before, paths, else_body != None, exhaustive, span)
 }
 
 // The arm paths meet by the one arm-table rule (sema_flow_arms_meet), and
 // every split is L0152.
 sema_state_arms_merge: fn(walk: ^SemaStateWalk, before: ^^SemaFlowFacts, paths: ^^[SemaFlowFacts], has_else: Bool, exhaustive: Bool, span: Span) Never! {
     ^splits: [SemaFlowSplit]{}
-    sema_flow_arms_meet(walk.flow, before, paths, has_else, exhaustive, splits)
-    sema_state_report(walk, splits, span)
+    sema_flow_arms_meet(^walk.flow, before, paths, has_else, exhaustive, ^splits)
+    sema_state_report(^walk, splits, span)
 }
 
 // The cases of the state list of the enum a local subject has; empty for any
@@ -531,10 +531,10 @@ sema_state_end_narrowing: fn(walk: ^SemaStateWalk, before: SemaFlowFacts, local:
     id: sema_state_local_find(walk, local)
     state: sema_state_known(before, id)
     if state == "" {
-        sema_state_drop_known(walk.flow.current, id)
+        sema_state_drop_known(^walk.flow.current, id)
         return
     }
-    sema_state_put_known(walk.flow.current, id, state)
+    sema_state_put_known(^walk.flow.current, id, state)
 }
 
 // The case (or `|`-joined cases) an arm's pattern names, when each is one of
@@ -590,7 +590,7 @@ sema_state_case: fn(walk: SemaStateWalk, interner: Interner, tree: BodyTree, val
 // untracked.
 sema_state_rebind: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, name: String, value: Expr, aliases: Bool) Never! {
     if sema_state_result(walk, interner, tree, value) == .Val(to) {
-        sema_state_set(walk, name, to)
+        sema_state_set(^walk, name, to)
         return
     }
     if aliases {
@@ -598,114 +598,114 @@ sema_state_rebind: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, 
             id: sema_state_local_find(walk, source)
             state: sema_state_known(walk.flow.current, id)
             if state != "" {
-                sema_state_set(walk, name, state)
+                sema_state_set(^walk, name, state)
                 return
             }
             possible: sema_state_met(walk.flow.current, id)
             if possible.len() > 0 {
-                target: sema_state_local_id(walk, name)
-                sema_state_drop_known(walk.flow.current, target)
-                sema_state_put_met(walk.flow.current, target, possible)
+                target: sema_state_local_id(^walk, name)
+                sema_state_drop_known(^walk.flow.current, target)
+                sema_state_put_met(^walk.flow.current, target, possible)
                 return
             }
         }
     }
-    sema_state_forget(walk, name)
+    sema_state_forget(^walk, name)
 }
 
 sema_state_statement: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, statement: Stmt) Never! {
     if statement == {
-        .Expr(value) -> { sema_state_expr(walk, interner, tree, value) }
-        .Yield(value, _) -> { sema_state_expr(walk, interner, tree, value) }
-        .DeferClose(value, _) -> { sema_state_expr(walk, interner, tree, value) }
+        .Expr(value) -> { sema_state_expr(^walk, interner, tree, value) }
+        .Yield(value, _) -> { sema_state_expr(^walk, interner, tree, value) }
+        .DeferClose(value, _) -> { sema_state_expr(^walk, interner, tree, value) }
         .BreakValue(value, _) -> {
-            sema_state_expr(walk, interner, tree, value)
-            sema_flow_leave_loop(walk.flow)
+            sema_state_expr(^walk, interner, tree, value)
+            sema_flow_leave_loop(^walk.flow)
         }
         .BreakLabelValue(_, _, value, _) -> {
-            sema_state_expr(walk, interner, tree, value)
-            sema_flow_leave_loop(walk.flow)
+            sema_state_expr(^walk, interner, tree, value)
+            sema_flow_leave_loop(^walk.flow)
         }
         .Val(binding) -> {
-            sema_state_expr(walk, interner, tree, binding.init)
+            sema_state_expr(^walk, interner, tree, binding.init)
             if binding.name.len() > 0 {
-                sema_state_rebind(walk, interner, tree, binding.name, binding.init, true)
+                sema_state_rebind(^walk, interner, tree, binding.name, binding.init, true)
             }
         }
         .Assign(target, op, _, value) -> {
-            sema_state_expr(walk, interner, tree, value)
+            sema_state_expr(^walk, interner, tree, value)
             if op == None {
                 if target == .Local(name, _) {
-                    sema_state_rebind(walk, interner, tree, name, value, false)
+                    sema_state_rebind(^walk, interner, tree, name, value, false)
                 }
             }
         }
         .Return(value, _) -> {
-            if value == .Val(returned) -> sema_state_expr(walk, interner, tree, returned)
-            sema_flow_end(walk.flow)
+            if value == .Val(returned) -> sema_state_expr(^walk, interner, tree, returned)
+            sema_flow_end(^walk.flow)
         }
         .While(cond, body, span, _, _) -> {
-            sema_state_expr(walk, interner, tree, cond)
-            sema_state_loop(walk, interner, tree, body, span)
+            sema_state_expr(^walk, interner, tree, cond)
+            sema_state_loop(^walk, interner, tree, body, span)
         }
         .For(_, _, _, kind, body, span, _, _, _) -> {
             if kind == {
                 .Range(start, end, step, _) -> {
-                    sema_state_expr(walk, interner, tree, start)
-                    sema_state_expr(walk, interner, tree, end)
-                    if step == .Val(value) -> sema_state_expr(walk, interner, tree, value)
+                    sema_state_expr(^walk, interner, tree, start)
+                    sema_state_expr(^walk, interner, tree, end)
+                    if step == .Val(value) -> sema_state_expr(^walk, interner, tree, value)
                 }
                 .In(collection, step, _) -> {
-                    sema_state_expr(walk, interner, tree, collection)
-                    if step == .Val(value) -> sema_state_expr(walk, interner, tree, value)
+                    sema_state_expr(^walk, interner, tree, collection)
+                    if step == .Val(value) -> sema_state_expr(^walk, interner, tree, value)
                 }
             }
-            sema_state_loop(walk, interner, tree, body, span)
+            sema_state_loop(^walk, interner, tree, body, span)
         }
         .Switch(subject, arms, else_body, span) -> {
-            sema_state_switch(walk, interner, tree, subject, arms, else_body, span)
+            sema_state_switch(^walk, interner, tree, subject, arms, else_body, span)
         }
         .ComptimeSwitch(subject, arms, else_body, span) -> {
-            sema_state_switch(walk, interner, tree, subject, arms, else_body, span)
+            sema_state_switch(^walk, interner, tree, subject, arms, else_body, span)
         }
         .CountedLoop(init, cond, step, body, span, _, _) -> {
-            sema_state_expr(walk, interner, tree, init.init)
-            sema_state_expr(walk, interner, tree, cond)
-            entered: sema_flow_loop_enter(walk.flow)
-            sema_state_block(walk, interner, tree, body)
-            if step == .Val(advance) -> sema_state_statement(walk, interner, tree, advance)
-            sema_state_after_loop(walk, entered, span)
+            sema_state_expr(^walk, interner, tree, init.init)
+            sema_state_expr(^walk, interner, tree, cond)
+            entered: sema_flow_loop_enter(^walk.flow)
+            sema_state_block(^walk, interner, tree, body)
+            if step == .Val(advance) -> sema_state_statement(^walk, interner, tree, advance)
+            sema_state_after_loop(^walk, entered, span)
         }
-        .Loop(body, span, _, _) -> { sema_state_loop(walk, interner, tree, body, span) }
-        .Unsafe(_, _, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Impure(_, _, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Reactive(body, _) -> sema_state_block(walk, interner, tree, body)
-        .Shield(body, _) | .Defer(body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Switched(_, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Region(_, _, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Policy(_, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .TaskGroup(_, _, _, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Layout(_, _, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .AuthorityScope(_, _, _, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Transact(_, _, body, _, _) -> { sema_state_block(walk, interner, tree, body) }
-        .AssumeDet(_, _, body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .ScopeMember(_, _, _, _, body, _, _, _) -> { sema_state_block(walk, interner, tree, body) }
-        .Live(body, _) -> { sema_state_block(walk, interner, tree, body) }
-        .ComptimeBlock(body, _, _) -> { sema_state_block(walk, interner, tree, body) }
+        .Loop(body, span, _, _) -> { sema_state_loop(^walk, interner, tree, body, span) }
+        .Unsafe(_, _, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Impure(_, _, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Reactive(body, _) -> sema_state_block(^walk, interner, tree, body)
+        .Shield(body, _) | .Defer(body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Switched(_, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Region(_, _, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Policy(_, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .TaskGroup(_, _, _, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Layout(_, _, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .AuthorityScope(_, _, _, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Transact(_, _, body, _, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .AssumeDet(_, _, body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .ScopeMember(_, _, _, _, body, _, _, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .Live(body, _) -> { sema_state_block(^walk, interner, tree, body) }
+        .ComptimeBlock(body, _, _) -> { sema_state_block(^walk, interner, tree, body) }
         .ComptimeIf(cond, _, then_body, else_body, span, _) -> {
-            sema_state_expr(walk, interner, tree, cond)
+            sema_state_expr(^walk, interner, tree, cond)
             before: walk.flow.current.copy()
             ^paths: [SemaFlowFacts]{}
-            sema_state_path(walk, interner, tree, before, then_body, paths)
-            if else_body == .Val(body) -> sema_state_path(walk, interner, tree, before, body, paths)
-            sema_state_arms_merge(walk, before, paths, else_body != None, false, span)
+            sema_state_path(^walk, interner, tree, before, then_body, ^paths)
+            if else_body == .Val(body) -> sema_state_path(^walk, interner, tree, before, body, ^paths)
+            sema_state_arms_merge(^walk, before, paths, else_body != None, false, span)
         }
         .ContextBlock(fields, body, _) -> {
-            loop field in fields -> sema_state_expr(walk, interner, tree, field.value)
-            sema_state_block(walk, interner, tree, body)
+            loop field in fields -> sema_state_expr(^walk, interner, tree, field.value)
+            sema_state_block(^walk, interner, tree, body)
         }
         .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {
-            sema_flow_leave_loop(walk.flow)
+            sema_flow_leave_loop(^walk.flow)
         }
     }
 }
@@ -820,12 +820,12 @@ sema_state_method: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, 
     ^typed_owner: sema_state_node_type(walk, interner, tree, sema_state_expr_id(receiver))
     if typed_owner == None -> typed_owner = sema_state_static_type(receiver)
     if typed_owner == .Val(typed_name) {
-        sema_state_check_needs(walk, interner, tree, "{typed_name}.{method}", method, Val(receiver), args, method_span)
+        sema_state_check_needs(^walk, interner, tree, "{typed_name}.{method}", method, Val(receiver), args, method_span)
     }
 }
 
 sema_state_call: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, name: String, args: [Expr]) Never! {
-    sema_state_check_needs(walk, interner, tree, name, name, None, args, expr_span(args[0]))
+    sema_state_check_needs(^walk, interner, tree, name, name, None, args, expr_span(args[0]))
 }
 
 // The local a receiver or first argument names, if it is a bare local or a
@@ -839,116 +839,116 @@ sema_state_local: fn(value: Expr) -> String? Never! {
 }
 
 sema_state_exprs: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, values: [Expr]) Never! {
-    loop value in values -> sema_state_expr(walk, interner, tree, value)
+    loop value in values -> sema_state_expr(^walk, interner, tree, value)
 }
 
 // Walk an expression for typestate violations.
 sema_state_expr: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, value: Expr) Never! {
     if value == {
         .MethodCall(receiver, method, method_span, _, _, args, _) -> {
-            sema_state_expr(walk, interner, tree, receiver)
-            loop arg in args -> sema_state_expr(walk, interner, tree, arg.expr)
+            sema_state_expr(^walk, interner, tree, receiver)
+            loop arg in args -> sema_state_expr(^walk, interner, tree, arg.expr)
             if !sema_state_table_empty(walk.table) {
-                sema_state_method(walk, interner, tree, receiver, method, method_span, loop arg in args -> arg.expr)
+                sema_state_method(^walk, interner, tree, receiver, method, method_span, loop arg in args -> arg.expr)
             }
         }
         .OptMethodCall(receiver, _, _, _, args, _, _) -> {
-            sema_state_expr(walk, interner, tree, receiver)
-            loop arg in args -> sema_state_expr(walk, interner, tree, arg.expr)
+            sema_state_expr(^walk, interner, tree, receiver)
+            loop arg in args -> sema_state_expr(^walk, interner, tree, arg.expr)
         }
         .Call(call, _) -> {
-            loop arg in call.args -> sema_state_expr(walk, interner, tree, arg.expr)
+            loop arg in call.args -> sema_state_expr(^walk, interner, tree, arg.expr)
             if call.args.len() > 0 && !sema_state_table_empty(walk.table) {
-                sema_state_call(walk, interner, tree, call.name, loop arg in call.args -> arg.expr)
+                sema_state_call(^walk, interner, tree, call.name, loop arg in call.args -> arg.expr)
             }
         }
-        .Tainted(inner, _, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Unary(_, inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Deref(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .RawOf(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Copy(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Place(inner, _, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Field(inner, _, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Present(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Ok(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Err(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Paren(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .Spread(inner, _, _) -> { sema_state_expr(walk, interner, tree, inner) }
-        .MemberSpread(base, _, _, _) -> { sema_state_expr(walk, interner, tree, base) }
-        .OptField(base, _, _, _, _, _) -> { sema_state_expr(walk, interner, tree, base) }
+        .Tainted(inner, _, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Unary(_, inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Deref(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .RawOf(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Copy(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Place(inner, _, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Field(inner, _, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Present(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Ok(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Err(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Paren(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .Spread(inner, _, _) -> { sema_state_expr(^walk, interner, tree, inner) }
+        .MemberSpread(base, _, _, _) -> { sema_state_expr(^walk, interner, tree, base) }
+        .OptField(base, _, _, _, _, _) -> { sema_state_expr(^walk, interner, tree, base) }
         .Try(inner, _, _, context, _) -> {
-            sema_state_expr(walk, interner, tree, inner)
-            if context == .Val(note) -> sema_state_expr(walk, interner, tree, note)
+            sema_state_expr(^walk, interner, tree, inner)
+            if context == .Val(note) -> sema_state_expr(^walk, interner, tree, note)
         }
         .Binary(_, left, right, _, _) -> {
             loop operand in expr_binary_operands(walk.tables, left, right) {
-                sema_state_expr(walk, interner, tree, operand)
+                sema_state_expr(^walk, interner, tree, operand)
             }
         }
-        .CompareChain(operands, _, _, _, _) -> { sema_state_exprs(walk, interner, tree, operands) }
+        .CompareChain(operands, _, _, _, _) -> { sema_state_exprs(^walk, interner, tree, operands) }
         .CallValue(callee, args, _, _) -> {
-            sema_state_expr(walk, interner, tree, callee)
-            loop arg in args -> sema_state_expr(walk, interner, tree, arg.expr)
+            sema_state_expr(^walk, interner, tree, callee)
+            loop arg in args -> sema_state_expr(^walk, interner, tree, arg.expr)
         }
         .Index(base, position, _, _, _) -> {
-            sema_state_expr(walk, interner, tree, base)
-            sema_state_expr(walk, interner, tree, position)
+            sema_state_expr(^walk, interner, tree, base)
+            sema_state_expr(^walk, interner, tree, position)
         }
         .Slice(base, start, end, range, _, _) -> {
-            sema_state_expr(walk, interner, tree, base)
-            if range == .Val(whole) -> sema_state_expr(walk, interner, tree, whole) else {
-                sema_state_expr(walk, interner, tree, start)
-                sema_state_expr(walk, interner, tree, end)
+            sema_state_expr(^walk, interner, tree, base)
+            if range == .Val(whole) -> sema_state_expr(^walk, interner, tree, whole) else {
+                sema_state_expr(^walk, interner, tree, start)
+                sema_state_expr(^walk, interner, tree, end)
             }
         }
         .Range(start, end, _, _, _) -> {
-            sema_state_expr(walk, interner, tree, start)
-            sema_state_expr(walk, interner, tree, end)
+            sema_state_expr(^walk, interner, tree, start)
+            sema_state_expr(^walk, interner, tree, end)
         }
-        .ListLit(elements, _, _) -> { sema_state_exprs(walk, interner, tree, elements) }
+        .ListLit(elements, _, _) -> { sema_state_exprs(^walk, interner, tree, elements) }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
-                sema_state_expr(walk, interner, tree, entry.key)
-                sema_state_expr(walk, interner, tree, entry.value)
+                sema_state_expr(^walk, interner, tree, entry.key)
+                sema_state_expr(^walk, interner, tree, entry.value)
             }
         }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_state_expr(walk, interner, tree, field.value)
+            loop field in fields -> sema_state_expr(^walk, interner, tree, field.value)
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_state_expr(walk, interner, tree, field.value)
+            loop field in fields -> sema_state_expr(^walk, interner, tree, field.value)
         }
         .TypedLit(_, body, _, _) -> {
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_state_expr(walk, interner, tree, field.value)
+                    loop field in fields -> sema_state_expr(^walk, interner, tree, field.value)
                 }
-                .Elements(elements) -> { sema_state_exprs(walk, interner, tree, elements) }
+                .Elements(elements) -> { sema_state_exprs(^walk, interner, tree, elements) }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_state_expr(walk, interner, tree, entry.key)
-                        sema_state_expr(walk, interner, tree, entry.value)
+                        sema_state_expr(^walk, interner, tree, entry.key)
+                        sema_state_expr(^walk, interner, tree, entry.value)
                     }
                 }
-                .Value(inner) -> sema_state_expr(walk, interner, tree, inner)
+                .Value(inner) -> sema_state_expr(^walk, interner, tree, inner)
                 .ByteText(_) | .Empty -> {}
             }
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
             loop arg in args {
                 if arg == {
-                    .Positional(inner) -> { sema_state_expr(walk, interner, tree, inner) }
-                    .Named(_, inner) -> sema_state_expr(walk, interner, tree, inner)
+                    .Positional(inner) -> { sema_state_expr(^walk, interner, tree, inner) }
+                    .Named(_, inner) -> sema_state_expr(^walk, interner, tree, inner)
                 }
             }
         }
         .Str(parts, _, _) -> {
             loop part in parts {
-                if part == .Interp(inner, _) -> sema_state_expr(walk, interner, tree, inner)
+                if part == .Interp(inner, _) -> sema_state_expr(^walk, interner, tree, inner)
             }
         }
         .If(cond, then_body, then_value, else_body, else_value, span, _) -> {
-            sema_state_expr(walk, interner, tree, cond)
+            sema_state_expr(^walk, interner, tree, cond)
             before: walk.flow.current
             ^paths: [SemaFlowFacts]{}
             // A value `if door == { .Locked(_) -> … }` nests its arms as `if`s
@@ -960,47 +960,47 @@ sema_state_expr: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, va
                 narrowed = sema_state_pattern_case(pattern, sema_state_subject_cases(walk, interner, tree, subject))
             }
             if narrowed == .Val(arm_state) {
-                id: sema_state_local_id(walk, local)
-                sema_state_put_known(walk.flow.current, id, arm_state)
+                id: sema_state_local_id(^walk, local)
+                sema_state_put_known(^walk.flow.current, id, arm_state)
             }
-            sema_state_block(walk, interner, tree, then_body)
-            if !walk.flow.ended -> sema_state_expr(walk, interner, tree, then_value)
-            if narrowed != None -> sema_state_end_narrowing(walk, before, local)
-            sema_flow_reach(walk.flow, paths)
-            sema_flow_restore(walk.flow, before)
-            sema_state_block(walk, interner, tree, else_body)
-            if !walk.flow.ended -> sema_state_expr(walk, interner, tree, else_value)
-            sema_flow_reach(walk.flow, paths)
-            sema_state_merge(walk, paths, span)
+            sema_state_block(^walk, interner, tree, then_body)
+            if !walk.flow.ended -> sema_state_expr(^walk, interner, tree, then_value)
+            if narrowed != None -> sema_state_end_narrowing(^walk, before, local)
+            sema_flow_reach(walk.flow, ^paths)
+            sema_flow_restore(^walk.flow, before)
+            sema_state_block(^walk, interner, tree, else_body)
+            if !walk.flow.ended -> sema_state_expr(^walk, interner, tree, else_value)
+            sema_flow_reach(walk.flow, ^paths)
+            sema_state_merge(^walk, paths, span)
         }
-        .PatternTest(subject, _, _, _) -> { sema_state_expr(walk, interner, tree, subject) }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_state_expr(walk, interner, tree, addr) }
+        .PatternTest(subject, _, _, _) -> { sema_state_expr(^walk, interner, tree, subject) }
+        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_state_expr(^walk, interner, tree, addr) }
         .Pipe(head, steps, _, _) -> {
-            sema_state_expr(walk, interner, tree, head)
-            loop step in steps -> sema_state_expr(walk, interner, tree, step.value)
+            sema_state_expr(^walk, interner, tree, head)
+            loop step in steps -> sema_state_expr(^walk, interner, tree, step.value)
         }
         .OrFallback(inner, fallback, _, _, _) -> {
-            sema_state_expr(walk, interner, tree, inner)
+            sema_state_expr(^walk, interner, tree, inner)
             ^paths: [SemaFlowFacts]{walk.flow.current.copy()}
             if fallback == {
-                .Value(other) -> { sema_state_expr(walk, interner, tree, other) }
+                .Value(other) -> { sema_state_expr(^walk, interner, tree, other) }
                 .Block(body, result, _) -> {
-                    sema_state_block(walk, interner, tree, body)
+                    sema_state_block(^walk, interner, tree, body)
                     if !walk.flow.ended {
-                        if result == .Val(other) -> sema_state_expr(walk, interner, tree, other)
+                        if result == .Val(other) -> sema_state_expr(^walk, interner, tree, other)
                     }
                 }
                 .Return(result, _) -> {
-                    if result == .Val(other) -> sema_state_expr(walk, interner, tree, other)
-                    sema_flow_end(walk.flow)
+                    if result == .Val(other) -> sema_state_expr(^walk, interner, tree, other)
+                    sema_flow_end(^walk.flow)
                 }
-                .Panic(_, _) -> sema_flow_end(walk.flow)
+                .Panic(_, _) -> sema_flow_end(^walk.flow)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {
-                    sema_flow_leave_loop(walk.flow)
+                    sema_flow_leave_loop(^walk.flow)
                 }
             }
-            sema_flow_reach(walk.flow, paths)
-            sema_state_merge(walk, paths, expr_span(value))
+            sema_flow_reach(walk.flow, ^paths)
+            sema_state_merge(^walk, paths, expr_span(value))
         }
         .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Lambda(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }

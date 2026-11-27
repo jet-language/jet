@@ -74,7 +74,7 @@ CLIRecordCursor: struct {
     }
 
     string: fn(^self) -> String RecordDecodeError! {
-        length: self.u32()
+        length: self.u32()?
         if length > CLI_SCHEMA_MAX_STRING_BYTES {
             return Err(RecordDecodeError.Malformed{why: "string too long"})
         }
@@ -88,9 +88,9 @@ CLIRecordCursor: struct {
     }
 
     optional_string: fn(^self) -> String? RecordDecodeError! {
-        if self.byte() == {
+        if self.byte()? == {
             CLI_SCHEMA_BYTE_0 -> Ok(None)
-            CLI_SCHEMA_BYTE_1 -> Ok(Val(self.string()))
+            CLI_SCHEMA_BYTE_1 -> Ok(Val(self.string()?))
             else -> Err(RecordDecodeError.Malformed{why: "invalid optional string bit"})
         }
     }
@@ -125,48 +125,48 @@ decode_record: fn(record: View<U8>) -> CLICommandSchema RecordDecodeError! {
         }
     }
     ^cursor: CLIRecordCursor{bytes: payload, at: 0}
-    entry_type: cursor.string()
-    description: cursor.optional_string()
-    standard: if cursor.byte() == {
+    entry_type: cursor.string()?
+    description: cursor.optional_string()?
+    standard: if cursor.byte()? == {
         CLI_SCHEMA_BYTE_0 -> false
         CLI_SCHEMA_BYTE_1 -> true
         else -> {
             return Err(RecordDecodeError.Malformed{why: "invalid standard bit"})
         }
     }
-    version_text: cursor.optional_string()
-    count: cursor.u32()
+    version_text: cursor.optional_string()?
+    count: cursor.u32()?
     if count > CLI_SCHEMA_MAX_INPUTS {
         return Err(RecordDecodeError.Malformed{why: "too many inputs"})
     }
     ^inputs: [CLIInputSchema]{}
     inputs.try_reserve(count) ?? ()
-    loop _ in 0..<count -> inputs.push(cli_schema_decode_input(cursor))
-    command_count: cursor.u32()
+    loop _ in 0..<count -> inputs.push(cli_schema_decode_input(^cursor)?)
+    command_count: cursor.u32()?
     if command_count > CLI_SCHEMA_MAX_INPUTS {
         return Err(RecordDecodeError.Malformed{why: "too many commands"})
     }
     ^commands: [CLISubcommandSchema]{}
     commands.try_reserve(command_count) ?? ()
     loop _ in 0..<command_count {
-        name: cursor.string()
-        command_description: cursor.optional_string()
-        input_count: cursor.u32()
+        name: cursor.string()?
+        command_description: cursor.optional_string()?
+        input_count: cursor.u32()?
         if input_count > CLI_SCHEMA_MAX_INPUTS {
             return Err(RecordDecodeError.Malformed{why: "too many command inputs"})
         }
         ^command_inputs: [CLIInputSchema]{}
         command_inputs.try_reserve(input_count) ?? ()
-        loop _ in 0..<input_count -> command_inputs.push(cli_schema_decode_input(cursor))
+        loop _ in 0..<input_count -> command_inputs.push(cli_schema_decode_input(^cursor)?)
         commands.push(CLISubcommandSchema{name: name, description: command_description, inputs: command_inputs.move()})
     }
-    job_count: cursor.u32()
+    job_count: cursor.u32()?
     if job_count > CLI_SCHEMA_MAX_JOBS {
         return Err(RecordDecodeError.Malformed{why: "too many jobs"})
     }
     ^jobs: [JobFact]{}
     jobs.try_reserve(job_count) ?? ()
-    loop _ in 0..<job_count -> jobs.push(cli_schema_decode_job(cursor))
+    loop _ in 0..<job_count -> jobs.push(cli_schema_decode_job(^cursor)?)
     if cursor.at != cursor.bytes.len() {
         return Err(RecordDecodeError.Malformed{why: "trailing payload bytes"})
     }
@@ -174,16 +174,16 @@ decode_record: fn(record: View<U8>) -> CLICommandSchema RecordDecodeError! {
 }
 
 cli_schema_decode_input: fn(cursor: ^CLIRecordCursor) -> CLIInputSchema RecordDecodeError! {
-    field: cursor.string()
-    flag: cursor.string()
-    short: cursor.optional_string()
-    env: cursor.optional_string()
-    help: cursor.string()
-    metavar: cursor.optional_string()
-    shape: if cursor.byte() == {
+    field: cursor.string()?
+    flag: cursor.string()?
+    short: cursor.optional_string()?
+    env: cursor.optional_string()?
+    help: cursor.string()?
+    metavar: cursor.optional_string()?
+    shape: if cursor.byte()? == {
         CLI_SCHEMA_BYTE_0 -> CLIInputShape.Flag
         CLI_SCHEMA_BYTE_1 -> {
-            kind: if cursor.byte() == {
+            kind: if cursor.byte()? == {
                 CLI_SCHEMA_BYTE_0 -> CLIValueKind.Bool
                 CLI_SCHEMA_BYTE_1 -> CLIValueKind.Int
                 CLI_SCHEMA_BYTE_2 -> CLIValueKind.Float
@@ -193,17 +193,17 @@ cli_schema_decode_input: fn(cursor: ^CLIRecordCursor) -> CLIInputSchema RecordDe
                     return Err(RecordDecodeError.Malformed{why: "unknown input kind"})
                 }
             }
-            optional: if cursor.byte() == {
+            optional: if cursor.byte()? == {
                 CLI_SCHEMA_BYTE_0 -> false
                 CLI_SCHEMA_BYTE_1 -> true
                 else -> {
                     return Err(RecordDecodeError.Malformed{why: "invalid optional bit"})
                 }
             }
-            default: if cursor.byte() == {
+            default: if cursor.byte()? == {
                 CLI_SCHEMA_BYTE_0 -> None
                 CLI_SCHEMA_BYTE_1 -> Val(CLIDefault.TypeDefault)
-                CLI_SCHEMA_BYTE_2 -> Val(CLIDefault.Recorded{value: cursor.string()})
+                CLI_SCHEMA_BYTE_2 -> Val(CLIDefault.Recorded{value: cursor.string()?})
                 else -> {
                     return Err(RecordDecodeError.Malformed{why: "unknown default kind"})
                 }
@@ -214,10 +214,10 @@ cli_schema_decode_input: fn(cursor: ^CLIRecordCursor) -> CLIInputSchema RecordDe
             return Err(RecordDecodeError.Malformed{why: "unknown input shape"})
         }
     }
-    positional: if cursor.byte() == {
+    positional: if cursor.byte()? == {
         CLI_SCHEMA_BYTE_0 -> None
         CLI_SCHEMA_BYTE_1 -> {
-            order: cursor.u32()
+            order: cursor.u32()?
             if order > 65535 {
                 return Err(RecordDecodeError.Malformed{why: "positional order out of range"})
             }
@@ -231,17 +231,17 @@ cli_schema_decode_input: fn(cursor: ^CLIRecordCursor) -> CLIInputSchema RecordDe
 }
 
 cli_schema_decode_strings: fn(cursor: ^CLIRecordCursor, maximum: Int, refusal: String) -> [String] RecordDecodeError! {
-    count: cursor.u32()
+    count: cursor.u32()?
     if count > maximum -> return Err(RecordDecodeError.Malformed{why: refusal})
     ^values: [String]{}
     values.try_reserve(count) ?? ()
-    loop _ in 0..<count -> values.push(cursor.string())
+    loop _ in 0..<count -> values.push(cursor.string()?)
     Ok(values)
 }
 
 cli_schema_decode_job: fn(cursor: ^CLIRecordCursor) -> JobFact RecordDecodeError! {
-    name: cursor.string()
-    scope: if cursor.byte() == {
+    name: cursor.string()?
+    scope: if cursor.byte()? == {
         CLI_SCHEMA_BYTE_0 -> JobScope.Dev
         CLI_SCHEMA_BYTE_1 -> JobScope.Ship
         CLI_SCHEMA_BYTE_2 -> JobScope.Internal
@@ -249,41 +249,41 @@ cli_schema_decode_job: fn(cursor: ^CLIRecordCursor) -> JobFact RecordDecodeError
             return Err(RecordDecodeError.Malformed{why: "unknown job scope"})
         }
     }
-    doc: cursor.optional_string()
-    schedule: cursor.optional_string()
-    after: cli_schema_decode_strings(cursor, CLI_SCHEMA_MAX_JOBS, "too many job dependencies")
-    inputs: cli_schema_decode_strings(cursor, CLI_SCHEMA_MAX_INPUTS, "too many job inputs")
-    outputs: cli_schema_decode_strings(cursor, CLI_SCHEMA_MAX_INPUTS, "too many job outputs")
-    parallel: cursor.u32()
+    doc: cursor.optional_string()?
+    schedule: cursor.optional_string()?
+    after: cli_schema_decode_strings(^cursor, CLI_SCHEMA_MAX_JOBS, "too many job dependencies")?
+    inputs: cli_schema_decode_strings(^cursor, CLI_SCHEMA_MAX_INPUTS, "too many job inputs")?
+    outputs: cli_schema_decode_strings(^cursor, CLI_SCHEMA_MAX_INPUTS, "too many job outputs")?
+    parallel: cursor.u32()?
     if parallel == 0 {
         return Err(RecordDecodeError.Malformed{why: "job parallel bound must be positive"})
     }
-    argument_count: cursor.u32()
+    argument_count: cursor.u32()?
     if argument_count > CLI_SCHEMA_MAX_INPUTS {
         return Err(RecordDecodeError.Malformed{why: "too many job arguments"})
     }
     ^arguments: [JobArgumentSchema]{}
     arguments.try_reserve(argument_count) ?? ()
     loop _ in 0..<argument_count {
-        argument_name: cursor.string()
-        label: cursor.string()
-        ty: cursor.string()
-        required: if cursor.byte() == {
+        argument_name: cursor.string()?
+        label: cursor.string()?
+        ty: cursor.string()?
+        required: if cursor.byte()? == {
             CLI_SCHEMA_BYTE_0 -> false
             CLI_SCHEMA_BYTE_1 -> true
             else -> {
                 return Err(RecordDecodeError.Malformed{why: "invalid job argument required bit"})
             }
         }
-        default: cursor.optional_string()
-        variadic: if cursor.byte() == {
+        default: cursor.optional_string()?
+        variadic: if cursor.byte()? == {
             CLI_SCHEMA_BYTE_0 -> false
             CLI_SCHEMA_BYTE_1 -> true
             else -> {
                 return Err(RecordDecodeError.Malformed{why: "invalid job argument variadic bit"})
             }
         }
-        zone: if cursor.byte() == {
+        zone: if cursor.byte()? == {
             CLI_SCHEMA_BYTE_0 -> ParamZone.PositionalOnly
             CLI_SCHEMA_BYTE_1 -> ParamZone.Either
             CLI_SCHEMA_BYTE_2 -> ParamZone.LabelOnly
@@ -293,17 +293,17 @@ cli_schema_decode_job: fn(cursor: ^CLIRecordCursor) -> JobFact RecordDecodeError
         }
         arguments.push(JobArgumentSchema{name: argument_name, label: label, ty: ty, required: required, default: default, variadic: variadic, zone: zone})
     }
-    packages: cli_schema_decode_strings(cursor, CLI_SCHEMA_MAX_INPUTS, "too many job packages")
-    cwd: cursor.optional_string()
-    skip: if cursor.byte() == {
+    packages: cli_schema_decode_strings(^cursor, CLI_SCHEMA_MAX_INPUTS, "too many job packages")?
+    cwd: cursor.optional_string()?
+    skip: if cursor.byte()? == {
         CLI_SCHEMA_BYTE_0 -> None
-        CLI_SCHEMA_BYTE_1 -> Val(JobSkip.Always{reason: cursor.string()})
-        CLI_SCHEMA_BYTE_2 -> Val(JobSkip.UnlessPlatform{platform: cursor.string()})
+        CLI_SCHEMA_BYTE_1 -> Val(JobSkip.Always{reason: cursor.string()?})
+        CLI_SCHEMA_BYTE_2 -> Val(JobSkip.UnlessPlatform{platform: cursor.string()?})
         else -> {
             return Err(RecordDecodeError.Malformed{why: "unknown job skip rule"})
         }
     }
-    cache: if cursor.byte() == {
+    cache: if cursor.byte()? == {
         CLI_SCHEMA_BYTE_0 -> JobCachePolicy.Uncached
         CLI_SCHEMA_BYTE_1 -> JobCachePolicy.Local
         CLI_SCHEMA_BYTE_2 -> JobCachePolicy.Shared
@@ -311,14 +311,14 @@ cli_schema_decode_job: fn(cursor: ^CLIRecordCursor) -> JobFact RecordDecodeError
             return Err(RecordDecodeError.Malformed{why: "unknown job cache policy"})
         }
     }
-    limit_count: cursor.u32()
+    limit_count: cursor.u32()?
     if limit_count > CLI_SCHEMA_MAX_INPUTS {
         return Err(RecordDecodeError.Malformed{why: "too many job limits"})
     }
     ^limit_map: [String:String]{}
     loop _ in 0..<limit_count {
-        key: cursor.string()
-        limit_map[key] = cursor.string()
+        key: cursor.string()?
+        limit_map[key] = cursor.string()?
     }
     ^names: limit_map.keys().to_list()
     names.sort()
@@ -332,7 +332,7 @@ cli_schema_put_u32: fn(out: ^[U8], value: Int) Never! {
 
 cli_schema_put_string: fn(out: ^[U8], value: String) Never! {
     bytes: value.bytes()
-    cli_schema_put_u32(out, bytes.len())
+    cli_schema_put_u32(^out, bytes.len())
     out.extend(bytes)
 }
 
@@ -341,18 +341,18 @@ cli_schema_put_optional_string: fn(out: ^[U8], value: String?) Never! {
         None -> { out.push(U8{0}) }
         .Val(text) -> {
             out.push(U8{1})
-            cli_schema_put_string(out, text)
+            cli_schema_put_string(^out, text)
         }
     }
 }
 
 cli_schema_encode_input: fn(out: ^[U8], input: CLIInputSchema) Never! {
-    cli_schema_put_string(out, input.field)
-    cli_schema_put_string(out, input.flag)
-    cli_schema_put_optional_string(out, input.short)
-    cli_schema_put_optional_string(out, input.env)
-    cli_schema_put_string(out, input.help)
-    cli_schema_put_optional_string(out, input.metavar)
+    cli_schema_put_string(^out, input.field)
+    cli_schema_put_string(^out, input.flag)
+    cli_schema_put_optional_string(^out, input.short)
+    cli_schema_put_optional_string(^out, input.env)
+    cli_schema_put_string(^out, input.help)
+    cli_schema_put_optional_string(^out, input.metavar)
     if input.shape == {
         .Flag -> { out.push(U8{0}) }
         .Value(kind, optional, default) -> {
@@ -372,7 +372,7 @@ cli_schema_encode_input: fn(out: ^[U8], input: CLIInputSchema) Never! {
                 .Val(.TypeDefault) -> { out.push(U8{1}) }
                 .Val(.Recorded(text)) -> {
                     out.push(U8{2})
-                    cli_schema_put_string(out, text)
+                    cli_schema_put_string(^out, text)
                 }
             }
         }
@@ -381,18 +381,18 @@ cli_schema_encode_input: fn(out: ^[U8], input: CLIInputSchema) Never! {
         None -> { out.push(U8{0}) }
         .Val(order) -> {
             out.push(U8{1})
-            cli_schema_put_u32(out, Int{order})
+            cli_schema_put_u32(^out, Int{order})
         }
     }
 }
 
 cli_schema_encode_strings: fn(out: ^[U8], values: [String]) Never! {
-    cli_schema_put_u32(out, values.len())
-    loop value in values -> cli_schema_put_string(out, value)
+    cli_schema_put_u32(^out, values.len())
+    loop value in values -> cli_schema_put_string(^out, value)
 }
 
 cli_schema_encode_job: fn(out: ^[U8], job: JobFact) Never! {
-    cli_schema_put_string(out, job.name)
+    cli_schema_put_string(^out, job.name)
     out.push(
         if job.scope == {
             .Dev -> U8{0}
@@ -400,19 +400,19 @@ cli_schema_encode_job: fn(out: ^[U8], job: JobFact) Never! {
             .Internal -> U8{2}
         },
     )
-    cli_schema_put_optional_string(out, job.doc)
-    cli_schema_put_optional_string(out, job.schedule)
-    cli_schema_encode_strings(out, job.after)
-    cli_schema_encode_strings(out, job.inputs)
-    cli_schema_encode_strings(out, job.outputs)
-    cli_schema_put_u32(out, job.parallel)
-    cli_schema_put_u32(out, job.arguments.len())
+    cli_schema_put_optional_string(^out, job.doc)
+    cli_schema_put_optional_string(^out, job.schedule)
+    cli_schema_encode_strings(^out, job.after)
+    cli_schema_encode_strings(^out, job.inputs)
+    cli_schema_encode_strings(^out, job.outputs)
+    cli_schema_put_u32(^out, job.parallel)
+    cli_schema_put_u32(^out, job.arguments.len())
     loop argument in job.arguments {
-        cli_schema_put_string(out, argument.name)
-        cli_schema_put_string(out, argument.label)
-        cli_schema_put_string(out, argument.ty)
+        cli_schema_put_string(^out, argument.name)
+        cli_schema_put_string(^out, argument.label)
+        cli_schema_put_string(^out, argument.ty)
         out.push(if argument.required -> U8{1} else -> U8{0})
-        cli_schema_put_optional_string(out, argument.default)
+        cli_schema_put_optional_string(^out, argument.default)
         out.push(if argument.variadic -> U8{1} else -> U8{0})
         out.push(
             if argument.zone == {
@@ -422,17 +422,17 @@ cli_schema_encode_job: fn(out: ^[U8], job: JobFact) Never! {
             },
         )
     }
-    cli_schema_encode_strings(out, job.packages)
-    cli_schema_put_optional_string(out, job.cwd)
+    cli_schema_encode_strings(^out, job.packages)
+    cli_schema_put_optional_string(^out, job.cwd)
     if job.skip == {
         None -> { out.push(U8{0}) }
         .Val(.Always(reason)) -> {
             out.push(U8{1})
-            cli_schema_put_string(out, reason)
+            cli_schema_put_string(^out, reason)
         }
         .Val(.UnlessPlatform(platform)) -> {
             out.push(U8{2})
-            cli_schema_put_string(out, platform)
+            cli_schema_put_string(^out, platform)
         }
     }
     out.push(
@@ -442,38 +442,38 @@ cli_schema_encode_job: fn(out: ^[U8], job: JobFact) Never! {
             .Shared -> U8{2}
         },
     )
-    cli_schema_put_u32(out, job.limits.len())
+    cli_schema_put_u32(^out, job.limits.len())
     ^order: (loop index in 0..<job.limits.len() -> index)
     order.sort_by(fn(a: Int, b: Int) { job.limits[a].key <=> job.limits[b].key })
     loop index in order {
-        cli_schema_put_string(out, job.limits[index].key)
-        cli_schema_put_string(out, job.limits[index].value)
+        cli_schema_put_string(^out, job.limits[index].key)
+        cli_schema_put_string(^out, job.limits[index].value)
     }
 }
 
 encode_record: fn(schema: CLICommandSchema) -> [U8] Never! {
     ^payload: [U8]{}
-    cli_schema_put_string(payload, schema.entry_type)
-    cli_schema_put_optional_string(payload, schema.description)
+    cli_schema_put_string(^payload, schema.entry_type)
+    cli_schema_put_optional_string(^payload, schema.description)
     payload.push(if schema.standard -> U8{1} else -> U8{0})
-    cli_schema_put_optional_string(payload, schema.version)
-    cli_schema_put_u32(payload, schema.inputs.len())
-    loop input in schema.inputs -> cli_schema_encode_input(payload, input)
-    cli_schema_put_u32(payload, schema.commands.len())
+    cli_schema_put_optional_string(^payload, schema.version)
+    cli_schema_put_u32(^payload, schema.inputs.len())
+    loop input in schema.inputs -> cli_schema_encode_input(^payload, input)
+    cli_schema_put_u32(^payload, schema.commands.len())
     loop command in schema.commands {
-        cli_schema_put_string(payload, command.name)
-        cli_schema_put_optional_string(payload, command.description)
-        cli_schema_put_u32(payload, command.inputs.len())
-        loop input in command.inputs -> cli_schema_encode_input(payload, input)
+        cli_schema_put_string(^payload, command.name)
+        cli_schema_put_optional_string(^payload, command.description)
+        cli_schema_put_u32(^payload, command.inputs.len())
+        loop input in command.inputs -> cli_schema_encode_input(^payload, input)
     }
-    cli_schema_put_u32(payload, schema.jobs.len())
-    loop job in schema.jobs -> cli_schema_encode_job(payload, job)
+    cli_schema_put_u32(^payload, schema.jobs.len())
+    loop job in schema.jobs -> cli_schema_encode_job(^payload, job)
     ^record: [U8]{}
     record.try_reserve(46 + payload.len()) ?? ()
     record.extend(CLI_SCHEMA_MAGIC)
     record.push(U8{Int{RECORD_VERSION} & 255})
     record.push(U8{Int{RECORD_VERSION} >> 8})
-    cli_schema_put_u32(record, payload.len())
+    cli_schema_put_u32(^record, payload.len())
     record.extend(sha256_bytes(payload[0..<payload.len()]))
     record.extend(payload)
     record

@@ -209,12 +209,12 @@ jfmt_policy_value_display: fn(value: PolicyValue) -> String Never! {
 // One `#Policy(…)` declaration entry, shared by block markers and the
 // standalone policy rule.
 jfmt_fmt_policy_entry: fn(f: ^JetFmt, declaration: PolicyDeclaration) {
-    jfmt_write(f, jfmt_policy_key_name(declaration.key))
+    jfmt_write(^f, jfmt_policy_key_name(declaration.key))
     if declaration.value == {
-        .Limit(limit) -> jfmt_write(f, "({limit})")
+        .Limit(limit) -> jfmt_write(^f, "({limit})")
         .On | .Off | .Explicit | .Arithmetic(_) | .NoEager | .Only -> {
-            jfmt_write(f, ": ")
-            jfmt_write(f, jfmt_policy_value_display(declaration.value))
+            jfmt_write(^f, ": ")
+            jfmt_write(^f, jfmt_policy_value_display(declaration.value))
         }
         .Enabled | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Track | .Skip | .Allow -> {}
     }
@@ -381,22 +381,22 @@ jfmt_fmt_statement_switch_attr: fn(f: ^JetFmt, marker: Marker, body: [Stmt]) {
         break
     }
     if body_is_block || body.len() != 1 {
-        jfmt_write(f, "#")
-        jfmt_fmt_marker(f, marker)
-        jfmt_write(f, " {{")
-        jfmt_newline(f)
+        jfmt_write(^f, "#")
+        jfmt_fmt_marker(^f, marker)
+        jfmt_write(^f, " {{")
+        jfmt_newline(^f)
         f.indent += 1
-        jfmt_fmt_block_stmts(f, body)
+        jfmt_fmt_block_stmts(^f, body)
         f.indent -= 1
-        jfmt_end_block(f)
+        jfmt_end_block(^f)
         return
     }
-    jfmt_write(f, "#")
-    jfmt_fmt_marker(f, marker)
-    jfmt_write(f, " ")
+    jfmt_write(^f, "#")
+    jfmt_fmt_marker(^f, marker)
+    jfmt_write(^f, " ")
     saved_force_control_braces: f.force_control_braces
     f.force_control_braces = true
-    jfmt_fmt_stmt(f, body[0])
+    jfmt_fmt_stmt(^f, body[0])
     f.force_control_braces = saved_force_control_braces
 }
 
@@ -413,7 +413,7 @@ jfmt_fmt_statement_switch_attr: fn(f: ^JetFmt, marker: Marker, body: [Stmt]) {
 // around the value.
 jfmt_fmt_expanded_compound: fn(f: ^JetFmt, target: LValue, op_span: Span, value: Expr, grouping: Int) -> Bool {
     if value == .Paren(inner, _, _) {
-        return jfmt_fmt_expanded_compound(f, target, op_span, inner, grouping + 1)
+        return jfmt_fmt_expanded_compound(^f, target, op_span, inner, grouping + 1)
     }
     if value == .Binary(op, left, right, _, _) {
         place: jfmt_lvalue_place_text(target) ?? return false
@@ -424,9 +424,9 @@ jfmt_fmt_expanded_compound: fn(f: ^JetFmt, target: LValue, op_span: Span, value:
         // The text from the operator to the right operand goes away, so a
         // comment there keeps the assignment as written.
         if jfmt_comment_between(f, op_span.start, right_start) -> return false
-        jfmt_note_compound_rewrite(f, op_span.start, right_start, grouping, jfmt_compound_spell(op))
-        jfmt_write(f, " {jfmt_compound_spell(op)} ")
-        jfmt_fmt_expr(f, right, JFMT_PREC_OR_FALLBACK)
+        jfmt_note_compound_rewrite(^f, op_span.start, right_start, grouping, jfmt_compound_spell(op))
+        jfmt_write(^f, " {jfmt_compound_spell(op)} ")
+        jfmt_fmt_expr(^f, right, JFMT_PREC_OR_FALLBACK)
         return true
     }
     false
@@ -474,7 +474,7 @@ jfmt_text_operand: fn(expr: Expr) -> Bool Never! {
     false
 }
 
-jfmt_fmt_block_stmts: fn(f: ^JetFmt, body: [Stmt]) { jfmt_fmt_block_lines(f, body, [Marker]{}) }
+jfmt_fmt_block_stmts: fn(f: ^JetFmt, body: [Stmt]) { jfmt_fmt_block_lines(^f, body, [Marker]{}) }
 
 // Where `stmt` starts for the gap before it: an expression statement or an
 // assigned field or element starts at its leftmost operand (jfmt_expr_start),
@@ -491,7 +491,7 @@ jfmt_stmt_gap_next: fn(stmt: Stmt) -> Int Never! {
 // A block's statements and, for a function body, its `#X: value` marker
 // lines, each printed where it was written.
 jfmt_fmt_block_lines: fn(f: ^JetFmt, body: [Stmt], markers: [Marker]) {
-    if f.simplify && markers.len() == 0 -> jfmt_note_inline_temporaries(f, body)
+    if f.simplify && markers.len() == 0 -> jfmt_note_inline_temporaries(^f, body)
     ^index: 0
     ^marker_index: 0
     ^previous_end: Int?{None}
@@ -500,14 +500,14 @@ jfmt_fmt_block_lines: fn(f: ^JetFmt, body: [Stmt], markers: [Marker]) {
             marker: markers[marker_index]
             if {
                 previous_end == .Val(end) -> {
-                    jfmt_newline(f)
+                    jfmt_newline(^f)
                     gap_start: jfmt_statement_gap_start(f, end, marker.span.start)
-                    jfmt_emit_leading_statement_gap(f, gap_start, marker.span.start)
+                    jfmt_emit_leading_statement_gap(^f, gap_start, marker.span.start)
                 }
-                else -> { jfmt_emit_leading(f, marker.span.start) }
+                else -> { jfmt_emit_leading(^f, marker.span.start) }
             }
-            jfmt_fmt_inbody_marker(f, marker)
-            jfmt_emit_trailing(f, marker.span.end)
+            jfmt_fmt_inbody_marker(^f, marker)
+            jfmt_emit_trailing(^f, marker.span.end)
             previous_end = Val(marker.span.end)
             marker_index += 1
             next
@@ -517,24 +517,24 @@ jfmt_fmt_block_lines: fn(f: ^JetFmt, body: [Stmt], markers: [Marker]) {
         source_start: if fence == .Val(fact) -> fact.span.start else -> jfmt_stmt_start(stmt)
         if {
             previous_end == .Val(end) -> {
-                jfmt_newline(f)
+                jfmt_newline(^f)
                 gap_next: if fence == None -> jfmt_stmt_gap_next(stmt) else -> source_start
                 gap_start: jfmt_statement_gap_start(f, end, gap_next)
-                jfmt_emit_leading_statement_gap(f, gap_start, source_start)
+                jfmt_emit_leading_statement_gap(^f, gap_start, source_start)
             }
-            else -> { jfmt_emit_leading(f, source_start) }
+            else -> { jfmt_emit_leading(^f, source_start) }
         }
         if {
             fence == .Val(fact) -> {
-                jfmt_fmt_fenced_statement(f, fact)
-                jfmt_emit_trailing(f, fact.span.end)
+                jfmt_fmt_fenced_statement(^f, fact)
+                jfmt_emit_trailing(^f, fact.span.end)
                 previous_end = Val(fact.span.end)
                 index += fact.copies
             }
             else -> {
-                jfmt_fmt_stmt(f, stmt)
+                jfmt_fmt_stmt(^f, stmt)
                 end: jfmt_statement_source_end(f, stmt)
-                jfmt_emit_trailing(f, end)
+                jfmt_emit_trailing(^f, end)
                 previous_end = Val(end)
                 index += 1
             }
@@ -542,7 +542,7 @@ jfmt_fmt_block_lines: fn(f: ^JetFmt, body: [Stmt], markers: [Marker]) {
     }
     if previous_end == .Val(end) {
         first_start: if markers.len() > 0 && (body.len() == 0 || markers[0].span.start < jfmt_stmt_start(body[0])) -> markers[0].span.start else -> jfmt_stmt_start(body[0])
-        jfmt_emit_block_close_comments(f, first_start, end)
+        jfmt_emit_block_close_comments(^f, first_start, end)
     }
 }
 
@@ -574,11 +574,11 @@ jfmt_emit_block_close_comments: fn(f: ^JetFmt, first_start: Int, last_end: Int) 
             previous -= 1
         }
         gap_start: if previous >= 0 -> f.source_toks[previous].span.end else -> last_end
-        jfmt_newline(f)
+        jfmt_newline(^f)
         if span.start > gap_start && jfmt_source_has_blank_line(f.src_bytes, gap_start, span.start) {
-            jfmt_newline(f)
+            jfmt_newline(^f)
         }
-        jfmt_write(f, text)
+        jfmt_write(^f, text)
         f.comment_i += 1
     }
 }
@@ -612,17 +612,17 @@ jfmt_fmt_fenced_statement: fn(f: ^JetFmt, fact: FencedStatement) {
     }
     ^cursor: fact.span.start
     loop fence in fact.fences {
-        jfmt_write_fence_fragment(f, cursor, fence.span.start, preserve_layout)
-        jfmt_fmt_fenced_names(f, fence)
+        jfmt_write_fence_fragment(^f, cursor, fence.span.start, preserve_layout)
+        jfmt_fmt_fenced_names(^f, fence)
         cursor = fence.span.end
     }
-    jfmt_write_fence_fragment(f, cursor, fact.span.end, preserve_layout)
-    if preserve_layout -> jfmt_skip_verbatim_comments(f, fact.span.end)
+    jfmt_write_fence_fragment(^f, cursor, fact.span.end, preserve_layout)
+    if preserve_layout -> jfmt_skip_verbatim_comments(^f, fact.span.end)
 }
 
 jfmt_fmt_fenced_names: fn(f: ^JetFmt, fence: FencedNames) {
     if fence.range == .Val(range) {
-        jfmt_write(f, "<: {range.start}..{range.end} :>")
+        jfmt_write(^f, "<: {range.start}..{range.end} :>")
         return
     }
 
@@ -639,7 +639,7 @@ jfmt_fmt_fenced_names: fn(f: ^JetFmt, fence: FencedNames) {
         }
         if same && jfmt_src_range_valid(f, first_span.start, first_span.end) {
             range_text: jfmt_src_text(f, first_span.start, first_span.end)
-            jfmt_write(f, "<: {range_text} :>")
+            jfmt_write(^f, "<: {range_text} :>")
             return
         }
     }
@@ -647,7 +647,7 @@ jfmt_fmt_fenced_names: fn(f: ^JetFmt, fence: FencedNames) {
     // R4: a listed ascending integer run becomes a range.
     if f.simplify {
         if jfmt_consecutive_expr_int_range(f, fence) == .Val(range) {
-            jfmt_write(f, "<: {range.start}..{range.end} :>")
+            jfmt_write(^f, "<: {range.start}..{range.end} :>")
             return
         }
     }
@@ -662,28 +662,28 @@ jfmt_fmt_fenced_names: fn(f: ^JetFmt, fence: FencedNames) {
     }
     inline: "<: {names.join(", ")} :>"
     if f.col + jfmt_char_count(inline) <= JFMT_MAX_WIDTH {
-        jfmt_write(f, inline)
+        jfmt_write(^f, inline)
         return
     }
 
-    jfmt_write(f, "<:")
-    jfmt_newline(f)
+    jfmt_write(^f, "<:")
+    jfmt_newline(^f)
     f.indent += 1
     // The parser refuses a fence that ends after a comma (E0371).
     loop (index, name) in names {
-        jfmt_write(f, name)
-        if index < names.len() - 1 -> jfmt_write(f, ",")
-        jfmt_newline(f)
+        jfmt_write(^f, name)
+        if index < names.len() - 1 -> jfmt_write(^f, ",")
+        jfmt_newline(^f)
     }
     f.indent -= 1
-    jfmt_write(f, ":>")
+    jfmt_write(^f, ":>")
 }
 
 jfmt_write_fence_fragment: fn(f: ^JetFmt, start: Int, end: Int, preserve_layout: Bool) {
     if preserve_layout {
         if jfmt_src_range_valid(f, start, end) {
             text: jfmt_src_text(f, start, end)
-            jfmt_write(f, text)
+            jfmt_write(^f, text)
         }
         return
     }
@@ -697,17 +697,17 @@ jfmt_write_fence_fragment: fn(f: ^JetFmt, start: Int, end: Int, preserve_layout:
     loop span in literal_spans {
         if jfmt_src_range_valid(f, cursor, span.start) {
             fragment: jfmt_src_text(f, cursor, span.start)
-            jfmt_write_normalized_source_fragment(f, fragment)
+            jfmt_write_normalized_source_fragment(^f, fragment)
         }
         if jfmt_src_range_valid(f, span.start, span.end) {
             literal: jfmt_src_text(f, span.start, span.end)
-            jfmt_write(f, literal)
+            jfmt_write(^f, literal)
         }
         cursor = span.end
     }
     if jfmt_src_range_valid(f, cursor, end) {
         fragment: jfmt_src_text(f, cursor, end)
-        jfmt_write_normalized_source_fragment(f, fragment)
+        jfmt_write_normalized_source_fragment(^f, fragment)
     }
 }
 
@@ -730,13 +730,13 @@ jfmt_write_normalized_source_fragment: fn(f: ^JetFmt, fragment: String) {
     }
     if word.len() > 0 -> words.push(String.from_bytes(word) ?? "")
     if words.len() == 0 {
-        if starts_with_space -> jfmt_write(f, " ")
+        if starts_with_space -> jfmt_write(^f, " ")
         return
     }
     ^normalized: words.join(" ")
     if starts_with_space -> normalized = " {normalized}"
     if ends_with_space -> normalized = "{normalized} "
-    jfmt_write(f, normalized)
+    jfmt_write(^f, normalized)
 }
 
 // Emit leading comments and preserve section breaks on either side of,
@@ -749,22 +749,22 @@ jfmt_emit_leading_statement_gap: fn(f: ^JetFmt, start: Int, end: Int) {
         span: f.comments[f.comment_i].span
         if span.start >= end -> break
         if span.start < start {
-            jfmt_emit_comment_line(f, text)
+            jfmt_emit_comment_line(^f, text)
             f.comment_i += 1
             f.pending_blank = false
             if span.end > cursor -> cursor = span.end
             next
         }
         if jfmt_src_range_valid(f, cursor, span.start) && jfmt_source_has_blank_line(f.src_bytes, cursor, span.start) {
-            jfmt_newline(f)
+            jfmt_newline(^f)
         }
-        jfmt_emit_comment_line(f, text)
+        jfmt_emit_comment_line(^f, text)
         f.comment_i += 1
         f.pending_blank = false
         cursor = span.end
     }
     if jfmt_src_range_valid(f, cursor, end) && jfmt_source_has_blank_line(f.src_bytes, cursor, end) {
-        jfmt_newline(f)
+        jfmt_newline(^f)
     }
 }
 
@@ -791,73 +791,73 @@ jfmt_source_has_blank_line: fn(bytes: [U8], start: Int, end: Int) -> Bool Never!
 // fenced statement (`<: … :>`) prints from its source, as in a body of lines.
 jfmt_fmt_stmt_inline: fn(f: ^JetFmt, stmt: Stmt) {
     if jfmt_fenced_statement_for(f, stmt) == .Val(fact) {
-        jfmt_fmt_fenced_statement(f, fact)
+        jfmt_fmt_fenced_statement(^f, fact)
         return
     }
-    jfmt_fmt_stmt(f, stmt)
+    jfmt_fmt_stmt(^f, stmt)
 }
 
 jfmt_fmt_marker_arg_separator: fn(f: ^JetFmt, first: ^Bool, multiline: Bool) {
     if {
         first -> first = false
         multiline -> {
-            jfmt_write(f, ",")
-            jfmt_newline(f)
+            jfmt_write(^f, ",")
+            jfmt_newline(^f)
         }
-        else -> { jfmt_write(f, ", ") }
+        else -> { jfmt_write(^f, ", ") }
     }
 }
 
 jfmt_fmt_block_marker: fn(f: ^JetFmt, marker: JetFmtBlockMarker, source_start: Int) {
-    jfmt_write(f, "#")
-    if marker.negated -> jfmt_write(f, "!")
-    jfmt_write(f, marker.name)
+    jfmt_write(^f, "#")
+    if marker.negated -> jfmt_write(^f, "!")
+    jfmt_write(^f, marker.name)
     if marker.args.len() > 0 {
-        jfmt_write(f, "(")
+        jfmt_write(^f, "(")
         source: jfmt_source_list_span_after(f, source_start, JFMT_DELIM_PAREN)
         multiline: if source == .Val(list) -> jfmt_source_span_multiline(f, list.span) else -> false
-        if multiline -> jfmt_newline(f)
+        if multiline -> jfmt_newline(^f)
         ^first: true
         loop argument in marker.args {
             if argument == {
                 .Expr(label, value) -> {
-                    jfmt_fmt_marker_arg_separator(f, first, multiline)
+                    jfmt_fmt_marker_arg_separator(^f, ^first, multiline)
                     if label == .Val(text) {
-                        jfmt_write(f, text)
-                        jfmt_write(f, ": ")
+                        jfmt_write(^f, text)
+                        jfmt_write(^f, ": ")
                     }
-                    jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                    jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
                 }
                 .Ident(value) -> {
-                    jfmt_fmt_marker_arg_separator(f, first, multiline)
-                    jfmt_write(f, value)
+                    jfmt_fmt_marker_arg_separator(^f, ^first, multiline)
+                    jfmt_write(^f, value)
                 }
                 .Idents(label, values) -> {
-                    jfmt_fmt_marker_arg_separator(f, first, multiline)
+                    jfmt_fmt_marker_arg_separator(^f, ^first, multiline)
                     if label == .Val(text) {
-                        jfmt_write(f, text)
-                        jfmt_write(f, ": ")
+                        jfmt_write(^f, text)
+                        jfmt_write(^f, ": ")
                     }
-                    jfmt_write(f, values.join(", "))
+                    jfmt_write(^f, values.join(", "))
                 }
                 .Text(value) -> {
-                    jfmt_fmt_marker_arg_separator(f, first, multiline)
-                    jfmt_write(f, "\"")
-                    jfmt_write(f, jfmt_escape_str_lit(value))
-                    jfmt_write(f, "\"")
+                    jfmt_fmt_marker_arg_separator(^f, ^first, multiline)
+                    jfmt_write(^f, "\"")
+                    jfmt_write(^f, jfmt_escape_str_lit(value))
+                    jfmt_write(^f, "\"")
                 }
                 .Policy(declarations) -> {
                     loop declaration in declarations {
-                        jfmt_fmt_marker_arg_separator(f, first, multiline)
-                        jfmt_fmt_policy_entry(f, declaration)
+                        jfmt_fmt_marker_arg_separator(^f, ^first, multiline)
+                        jfmt_fmt_policy_entry(^f, declaration)
                     }
                 }
             }
         }
-        if multiline && !f.at_line_start -> jfmt_newline(f)
-        jfmt_write(f, ")")
+        if multiline && !f.at_line_start -> jfmt_newline(^f)
+        jfmt_write(^f, ")")
     }
-    jfmt_write(f, " {{")
+    jfmt_write(^f, " {{")
 }
 
 // The body after the ` {` of a block statement whose source ends at `end`:
@@ -865,15 +865,15 @@ jfmt_fmt_block_marker: fn(f: ^JetFmt, marker: JetFmtBlockMarker, source_start: I
 // open it onto a blank line.
 jfmt_fmt_block_body: fn(f: ^JetFmt, body: [Stmt], end: Int) {
     if body.len() == 0 && jfmt_empty_block_before(f, end) == .Val(braces) {
-        jfmt_fmt_empty_block(f, braces)
+        jfmt_fmt_empty_block(^f, braces)
         return
     }
-    jfmt_fmt_body(f, body)
+    jfmt_fmt_body(^f, body)
 }
 
 jfmt_fmt_loop_label: fn(f: ^JetFmt, label: NamedSpan?) {
     // Loop labels use declaration spelling.
-    if label == .Val(named) -> jfmt_write(f, "{named.name}: ")
+    if label == .Val(named) -> jfmt_write(^f, "{named.name}: ")
 }
 
 // `#Allow(…) stmt` and `#Unregistered stmt`: the rows whose target starts
@@ -888,7 +888,7 @@ jfmt_fmt_statement_rules: fn(f: ^JetFmt, stmt: Stmt) {
         .Assign(_, _, _, _) -> jfmt_stmt_gap_next(stmt)
         .Val(_) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> jfmt_stmt_start(stmt)
     }
-    jfmt_fmt_rules_before(f, RuleSite.Statement, start)
+    jfmt_fmt_rules_before(^f, RuleSite.Statement, start)
 }
 
 // `} else #if …` chains when the source spells it so; a braced else body
@@ -914,20 +914,20 @@ jfmt_fmt_stmt: fn(f: ^JetFmt, stmt: Stmt) {
         .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
     }
     if !is_switched {
-        jfmt_fmt_statement_rules(f, stmt)
+        jfmt_fmt_statement_rules(^f, stmt)
         if jfmt_block_marker(stmt, f.policy_declarations) == .Val(marker) {
-            jfmt_fmt_block_marker(f, marker, jfmt_stmt_span(stmt).start)
+            jfmt_fmt_block_marker(^f, marker, jfmt_stmt_span(stmt).start)
         }
     }
     if stmt == {
         .DeferClose(close, span) -> {
             if jfmt_defer_is_marker(f, span) {
-                jfmt_write(f, "#Defer {{ ")
-                jfmt_fmt_expr(f, close, JFMT_PREC_OR_FALLBACK)
-                jfmt_write(f, " }}")
+                jfmt_write(^f, "#Defer {{ ")
+                jfmt_fmt_expr(^f, close, JFMT_PREC_OR_FALLBACK)
+                jfmt_write(^f, " }}")
             } else {
-                jfmt_write(f, "defer ")
-                jfmt_fmt_expr(f, close, JFMT_PREC_OR_FALLBACK)
+                jfmt_write(^f, "defer ")
+                jfmt_fmt_expr(^f, close, JFMT_PREC_OR_FALLBACK)
             }
         }
         .Expr(e) -> {
@@ -938,70 +938,70 @@ jfmt_fmt_stmt: fn(f: ^JetFmt, stmt: Stmt) {
             if {
                 unsafe_assert -> {
                     if e == .Call(call, _) {
-                        jfmt_write(f, "assert")
+                        jfmt_write(^f, "assert")
                         loop index in 0..<call.args.len() {
-                            jfmt_write(f, if index == 0 -> " " else -> ", ")
-                            if call.args[index].expr == .Ident(name, _, _) -> jfmt_write(f, name)
+                            jfmt_write(^f, if index == 0 -> " " else -> ", ")
+                            if call.args[index].expr == .Ident(name, _, _) -> jfmt_write(^f, name)
                         }
                     }
                 }
                 else -> {
-                    saved_head: jfmt_expr_stmt_begin(f)
-                    jfmt_fmt_expr(f, e, JFMT_PREC_OR_FALLBACK)
+                    saved_head: jfmt_expr_stmt_begin(^f)
+                    jfmt_fmt_expr(^f, e, JFMT_PREC_OR_FALLBACK)
                     f.stmt_head_at = saved_head
                 }
             }
         }
-        .Val(b) -> { jfmt_fmt_binding(f, b) }
+        .Val(b) -> { jfmt_fmt_binding(^f, b) }
         .Assign(target, op, op_span, value) -> {
-            jfmt_fmt_lvalue(f, target)
+            jfmt_fmt_lvalue(^f, target)
             if {
                 op == .Val(compound) -> {
                     // An operator with no compound form assigns its method call.
                     if {
                         jfmt_bin_op_method(compound) == .Val(method) -> {
-                            jfmt_write(f, " = ")
-                            jfmt_fmt_lvalue(f, target)
-                            jfmt_write(f, ".{method}(")
-                            jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
-                            jfmt_write(f, ")")
+                            jfmt_write(^f, " = ")
+                            jfmt_fmt_lvalue(^f, target)
+                            jfmt_write(^f, ".{method}(")
+                            jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
+                            jfmt_write(^f, ")")
                         }
                         compound == BinOp.BitAnd && value == .Unary(.Complement, cleared, _, _) -> {
                             // `x &= ~m` clears bits and prints as `x &~= m`.
-                            jfmt_write(f, " &~= ")
-                            jfmt_fmt_expr(f, cleared, JFMT_PREC_OR_FALLBACK)
+                            jfmt_write(^f, " &~= ")
+                            jfmt_fmt_expr(^f, cleared, JFMT_PREC_OR_FALLBACK)
                         }
                         else -> {
-                            jfmt_write(f, " {jfmt_compound_spell(compound)} ")
-                            jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                            jfmt_write(^f, " {jfmt_compound_spell(compound)} ")
+                            jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
                         }
                     }
                 }
-                !jfmt_fmt_expanded_compound(f, target, op_span, value, 0) -> {
-                    jfmt_write(f, " = ")
-                    jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                !jfmt_fmt_expanded_compound(^f, target, op_span, value, 0) -> {
+                    jfmt_write(^f, " = ")
+                    jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
                 }
             }
         }
         .Return(expr, _) -> {
-            jfmt_write(f, "return")
+            jfmt_write(^f, "return")
             if expr == .Val(e) {
-                jfmt_write(f, " ")
-                jfmt_fmt_expr(f, e, JFMT_PREC_OR_FALLBACK)
+                jfmt_write(^f, " ")
+                jfmt_fmt_expr(^f, e, JFMT_PREC_OR_FALLBACK)
             }
         }
         .Yield(e, _) -> {
-            jfmt_write(f, "yield ")
-            jfmt_fmt_expr(f, e, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, "yield ")
+            jfmt_fmt_expr(^f, e, JFMT_PREC_OR_FALLBACK)
         }
         .While(cond, body, _, arrow_body, label) -> {
-            jfmt_fmt_loop_label(f, label)
-            jfmt_write(f, "loop ")
-            jfmt_fmt_cond(f, cond)
-            jfmt_fmt_effect_loop_body(f, body, expr_span(cond).end, arrow_body, expr_span(cond).end)
+            jfmt_fmt_loop_label(^f, label)
+            jfmt_write(^f, "loop ")
+            jfmt_fmt_cond(^f, cond)
+            jfmt_fmt_effect_loop_body(^f, body, expr_span(cond).end, arrow_body, expr_span(cond).end)
         }
         .For(var, var_span, var2, kind, body, span, arrow_body, label, _) -> {
-            jfmt_fmt_for_stmt(f, var, var_span, var2, kind, body, span, arrow_body, label)
+            jfmt_fmt_for_stmt(^f, var, var_span, var2, kind, body, span, arrow_body, label)
         }
         // Multi-arm dispatch renders as
         // `if subject OP { head -> body }` (the `Stmt.Switch` IR is shared
@@ -1009,196 +1009,196 @@ jfmt_fmt_stmt: fn(f: ^JetFmt, stmt: Stmt) {
         // arm heads carry no repeated `subject OP`.
         .Switch(subject, arms, else_body, span) -> {
             hole_end: jfmt_hole_table_end(f, span.start)
-            if hole_end >= 0 -> jfmt_write_verbatim(f, span.start, hole_end, false) else {
-                jfmt_write(f, "if")
-                jfmt_write(f, " ")
+            if hole_end >= 0 -> jfmt_write_verbatim(^f, span.start, hole_end, false) else {
+                jfmt_write(^f, "if")
+                jfmt_write(^f, " ")
                 if {
                     parser_is_subjectless_guard(subject, span) -> {
                         if {
                             jfmt_switch_was_classic_if(f, arms, span) -> {
                                 if {
                                     f.simplify && arms.len() > 1 -> {
-                                        jfmt_fmt_guard_dispatch(f, arms, else_body, span)
+                                        jfmt_fmt_guard_dispatch(^f, arms, else_body, span)
                                     }
                                     else -> {
-                                        jfmt_fmt_classic_switch(f, arms, else_body, span.start)
+                                        jfmt_fmt_classic_switch(^f, arms, else_body, span.start)
                                     }
                                 }
                             }
-                            else -> { jfmt_fmt_guard_dispatch(f, arms, else_body, span) }
+                            else -> { jfmt_fmt_guard_dispatch(^f, arms, else_body, span) }
                         }
                     }
-                    else -> { jfmt_fmt_dispatch(f, subject, arms, else_body, span) }
+                    else -> { jfmt_fmt_dispatch(^f, subject, arms, else_body, span) }
                 }
             }
         }
-        .Break(_) -> { jfmt_write(f, "break") }
+        .Break(_) -> { jfmt_write(^f, "break") }
         .BreakValue(value, _) -> {
-            jfmt_write(f, "break ")
-            jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, "break ")
+            jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
         }
-        .Continue(_) -> { jfmt_write(f, "next") }
+        .Continue(_) -> { jfmt_write(^f, "next") }
         .BreakLabel(name, _) -> {
-            if jfmt_is_generated_label(name) -> jfmt_write(f, "break") else {
-                jfmt_write(f, "break({name})")
+            if jfmt_is_generated_label(name) -> jfmt_write(^f, "break") else {
+                jfmt_write(^f, "break({name})")
             }
         }
         .BreakLabelValue(name, _, value, _) -> {
             if {
                 jfmt_is_generated_label(name) -> {
-                    jfmt_write(f, "break ")
-                    jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                    jfmt_write(^f, "break ")
+                    jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
                 }
                 else -> {
-                    jfmt_write(f, "break({name}, ")
-                    jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
-                    jfmt_write(f, ")")
+                    jfmt_write(^f, "break({name}, ")
+                    jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
+                    jfmt_write(^f, ")")
                 }
             }
         }
         .ContinueLabel(name, _) -> {
-            if jfmt_is_generated_label(name) -> jfmt_write(f, "next") else {
-                jfmt_write(f, "next({name})")
+            if jfmt_is_generated_label(name) -> jfmt_write(^f, "next") else {
+                jfmt_write(^f, "next({name})")
             }
         }
         // `loop ^name: value, condition [, afterthought]`.
         .CountedLoop(init, cond, step, body, _, arrow_body, label) -> {
-            jfmt_fmt_loop_label(f, label)
-            jfmt_write(f, "loop ")
+            jfmt_fmt_loop_label(^f, label)
+            jfmt_write(^f, "loop ")
             step_width: if step == .Val(step_stmt) -> jfmt_saturating_sub(jfmt_stmt_end(step_stmt), jfmt_stmt_start(step_stmt)) + 2 else -> 0
             header_width: jfmt_saturating_sub(expr_span(init.init).end, init.name_span.start) + jfmt_saturating_sub(expr_span(cond).end, expr_span(cond).start) + step_width + 5
             wrap: f.col + header_width > JFMT_MAX_WIDTH
-            jfmt_fmt_binding(f, init)
-            jfmt_loop_clause_separator(f, expr_span(cond).start, wrap)
-            jfmt_fmt_cond(f, cond)
+            jfmt_fmt_binding(^f, init)
+            jfmt_loop_clause_separator(^f, expr_span(cond).start, wrap)
+            jfmt_fmt_cond(^f, cond)
             if step == .Val(step_stmt) {
-                jfmt_loop_clause_separator(f, jfmt_stmt_span(step_stmt).start, wrap)
-                jfmt_fmt_stmt(f, step_stmt)
+                jfmt_loop_clause_separator(^f, jfmt_stmt_span(step_stmt).start, wrap)
+                jfmt_fmt_stmt(^f, step_stmt)
             }
-            if wrap && step == None -> jfmt_write(f, ",")
+            if wrap && step == None -> jfmt_write(^f, ",")
             header_end: if step == .Val(step_stmt) -> jfmt_stmt_span(step_stmt).end else -> expr_span(cond).end
-            jfmt_fmt_effect_loop_body(f, body, header_end, arrow_body, header_end)
+            jfmt_fmt_effect_loop_body(^f, body, header_end, arrow_body, header_end)
         }
         .Loop(inner, span, arrow_body, label) -> {
-            jfmt_fmt_loop_label(f, label)
-            jfmt_write(f, "loop")
-            jfmt_fmt_effect_loop_body(f, inner, 0, arrow_body, span.start)
+            jfmt_fmt_loop_label(^f, label)
+            jfmt_write(^f, "loop")
+            jfmt_fmt_effect_loop_body(^f, inner, 0, arrow_body, span.start)
         }
-        .Unsafe(_, _, body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .Unsafe(_, _, body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // `#Impure("reason") { … }` round-trips verbatim.
-        .Impure(_, _, body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
-        .Switched(marker, body, _) -> { jfmt_fmt_statement_switch_attr(f, marker, body) }
+        .Impure(_, _, body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
+        .Switched(marker, body, _) -> { jfmt_fmt_statement_switch_attr(^f, marker, body) }
         // `#Reactive { … }` round-trips verbatim.
-        .Reactive(body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .Reactive(body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // `#Shield { … }` round-trips verbatim.
-        .Shield(body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .Shield(body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // `defer statement` stays one line; a braced or longer body keeps its braces.
         // `#Defer { … }` round-trips verbatim.
         .Defer(body, span) -> {
             if {
                 jfmt_defer_is_marker(f, span) -> {
-                    jfmt_write(f, "#Defer {{")
-                    jfmt_fmt_block_body(f, body, span.end)
+                    jfmt_write(^f, "#Defer {{")
+                    jfmt_fmt_block_body(^f, body, span.end)
                 }
                 body.len() == 1 && !jfmt_defer_braced(f, span) -> {
-                    jfmt_write(f, "defer ")
-                    jfmt_fmt_stmt(f, body[0])
+                    jfmt_write(^f, "defer ")
+                    jfmt_fmt_stmt(^f, body[0])
                 }
                 else -> {
-                    jfmt_write(f, "defer {{")
-                    jfmt_fmt_block_body(f, body, span.end)
+                    jfmt_write(^f, "defer {{")
+                    jfmt_fmt_block_body(^f, body, span.end)
                 }
             }
         }
         // `#Region(r) { … }`.
-        .Region(_, _, body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
-        .Policy(_, body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .Region(_, _, body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
+        .Policy(_, body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // `task.group g(limit: n, stack: bytes) { … }`.
         .TaskGroup(name, _, args, body, _) -> {
-            jfmt_write(f, "task.group {name}")
+            jfmt_write(^f, "task.group {name}")
             if args.limit != None || args.stack != None {
-                jfmt_write(f, "(")
+                jfmt_write(^f, "(")
                 if args.limit == .Val(value) {
-                    jfmt_write(f, "limit: ")
-                    jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                    jfmt_write(^f, "limit: ")
+                    jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
                 }
                 if args.stack == .Val(value) {
-                    if args.limit != None -> jfmt_write(f, ", ")
-                    jfmt_write(f, "stack: ")
-                    jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                    if args.limit != None -> jfmt_write(^f, ", ")
+                    jfmt_write(^f, "stack: ")
+                    jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
                 }
-                jfmt_write(f, ")")
+                jfmt_write(^f, ")")
             }
-            jfmt_write(f, " {{")
-            jfmt_newline(f)
+            jfmt_write(^f, " {{")
+            jfmt_newline(^f)
             f.indent += 1
-            jfmt_fmt_block_stmts(f, body)
+            jfmt_fmt_block_stmts(^f, body)
             f.indent -= 1
-            jfmt_end_block(f)
+            jfmt_end_block(^f)
         }
         // `name: Layout{ … }` — typed-literal element
         // body (comma-separated Constraints). Re-sugar `h`/`v` calls back
         // to `box.anchor` / `self.anchor`.
         .Layout(name, _, body, span) -> {
-            jfmt_write(f, "{name}: Layout{{")
+            jfmt_write(^f, "{name}: Layout{{")
             ^resugared: [Stmt]{}
             loop statement in body -> resugared.push(jfmt_resugar_layout_stmt(name, statement))
             source: jfmt_source_list_span_after(f, span.start, JFMT_DELIM_BRACE)
             multiline: if source == .Val(list) -> jfmt_source_span_multiline(f, list.span) else -> false
-            if !multiline && resugared.len() > 0 -> jfmt_write(f, " ")
-            comma_multiline: jfmt_comma_begin(f, resugared.len(), source)
+            if !multiline && resugared.len() > 0 -> jfmt_write(^f, " ")
+            comma_multiline: jfmt_comma_begin(^f, resugared.len(), source)
             loop index in 0..<resugared.len() {
                 item_span: jfmt_stmt_span(resugared[index])
-                jfmt_comma_before(f, index, comma_multiline, item_span.start)
-                jfmt_fmt_stmt(f, resugared[index])
-                jfmt_comma_after(f, comma_multiline, item_span.end)
+                jfmt_comma_before(^f, index, comma_multiline, item_span.start)
+                jfmt_fmt_stmt(^f, resugared[index])
+                jfmt_comma_after(^f, comma_multiline, item_span.end)
             }
-            jfmt_comma_end(f, comma_multiline, source)
-            if multiline && resugared.len() > 0 -> jfmt_write(f, "}}") else -> jfmt_end_block(f)
+            jfmt_comma_end(^f, comma_multiline, source)
+            if multiline && resugared.len() > 0 -> jfmt_write(^f, "}}") else -> jfmt_end_block(^f)
         }
         // `#FX(Net, DB) { … }` effect-restriction region.
-        .AuthorityScope(_, _, _, body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .AuthorityScope(_, _, _, body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // `#run { … }` shared-preparation block.
         .ComptimeBlock(body, is_template_loop, _) -> {
             // A template loop prints as `#loop …`.
             if {
                 is_template_loop && body.len() == 1 -> {
-                    jfmt_write(f, "#")
-                    jfmt_fmt_template_loop_stmt(f, body[0])
+                    jfmt_write(^f, "#")
+                    jfmt_fmt_template_loop_stmt(^f, body[0])
                 }
                 else -> {
-                    jfmt_write(f, "#run {{")
-                    jfmt_newline(f)
+                    jfmt_write(^f, "#run {{")
+                    jfmt_newline(^f)
                     f.indent += 1
-                    jfmt_fmt_block_stmts(f, body)
+                    jfmt_fmt_block_stmts(^f, body)
                     f.indent -= 1
-                    jfmt_end_block(f)
+                    jfmt_end_block(^f)
                 }
             }
         }
         // Format like `if` with a `#` lead.
         .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            jfmt_write(f, "#if ")
-            jfmt_fmt_cond(f, cond)
-            jfmt_write(f, " {{")
-            jfmt_newline(f)
+            jfmt_write(^f, "#if ")
+            jfmt_fmt_cond(^f, cond)
+            jfmt_write(^f, " {{")
+            jfmt_newline(^f)
             f.indent += 1
-            jfmt_fmt_block_stmts(f, then_body)
+            jfmt_fmt_block_stmts(^f, then_body)
             f.indent -= 1
-            jfmt_end_block(f)
+            jfmt_end_block(^f)
             if else_body == .Val(eb) {
                 if {
                     jfmt_comptime_else_chain(f, eb) -> {
-                        jfmt_write(f, " else ")
-                        jfmt_fmt_stmt(f, eb[0])
+                        jfmt_write(^f, " else ")
+                        jfmt_fmt_stmt(^f, eb[0])
                     }
                     else -> {
-                        jfmt_write(f, " else {{")
-                        jfmt_newline(f)
+                        jfmt_write(^f, " else {{")
+                        jfmt_newline(^f)
                         f.indent += 1
-                        jfmt_fmt_block_stmts(f, eb)
+                        jfmt_fmt_block_stmts(^f, eb)
                         f.indent -= 1
-                        jfmt_end_block(f)
+                        jfmt_end_block(^f)
                     }
                 }
             }
@@ -1206,50 +1206,50 @@ jfmt_fmt_stmt: fn(f: ^JetFmt, stmt: Stmt) {
         // `#if #build.target.os == { … }` — the OS-dispatch switch. Formats
         // exactly like a `Stmt.Switch` (arm grammar) with a `#` lead.
         .ComptimeSwitch(subject, arms, else_body, span) -> {
-            jfmt_write(f, "#if ")
-            jfmt_fmt_dispatch(f, subject, arms, else_body, span)
+            jfmt_write(^f, "#if ")
+            jfmt_fmt_dispatch(^f, subject, arms, else_body, span)
         }
         // `#Context(field: value, …) { … }`.
-        .ContextBlock(_, body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .ContextBlock(_, body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // `#Live { … }`.
-        .Live(body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .Live(body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // `#Nondeterministic("reason") { … }`.
-        .AssumeDet(_, _, body, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .AssumeDet(_, _, body, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // – `#Transact(name) { … }` (the handle is optional).
-        .Transact(_, _, body, _, span) -> { jfmt_fmt_block_body(f, body, span.end) }
+        .Transact(_, _, body, _, span) -> { jfmt_fmt_block_body(^f, body, span.end) }
         // A scope-member statement `.name { … }` /
         // `.name(args) { … }`, or a declared `#Name { … }` block.
         .ScopeMember(name, _, args, args_span, body, dsl, _, _) -> {
-            if dsl -> jfmt_write(f, "#{name}") else -> jfmt_write(f, ".{name}")
+            if dsl -> jfmt_write(^f, "#{name}") else -> jfmt_write(^f, ".{name}")
             if args.len() > 0 {
-                jfmt_write(f, "(")
+                jfmt_write(^f, "(")
                 source: if args_span == .Val(span) -> jfmt_source_list_span_after(f, span.start, JFMT_DELIM_PAREN) else -> None
-                multiline: jfmt_comma_begin(f, args.len(), source)
+                multiline: jfmt_comma_begin(^f, args.len(), source)
                 loop index in 0..<args.len() {
                     arg: args[index]
                     arg_span: expr_span(arg)
-                    jfmt_comma_before(f, index, multiline, arg_span.start)
+                    jfmt_comma_before(^f, index, multiline, arg_span.start)
                     ^single_field: false
                     if arg == .TupleLit(fields, _, _, _) {
                         if fields.len() == 1 {
-                            jfmt_write(f, fields[0].name)
-                            jfmt_write(f, ": ")
-                            jfmt_fmt_expr(f, fields[0].value, JFMT_PREC_OR_FALLBACK)
+                            jfmt_write(^f, fields[0].name)
+                            jfmt_write(^f, ": ")
+                            jfmt_fmt_expr(^f, fields[0].value, JFMT_PREC_OR_FALLBACK)
                             single_field = true
                         }
                     }
-                    if !single_field -> jfmt_fmt_expr(f, arg, JFMT_PREC_OR_FALLBACK)
-                    jfmt_comma_after(f, multiline, arg_span.end)
+                    if !single_field -> jfmt_fmt_expr(^f, arg, JFMT_PREC_OR_FALLBACK)
+                    jfmt_comma_after(^f, multiline, arg_span.end)
                 }
-                jfmt_comma_end(f, multiline, source)
-                jfmt_write(f, ")")
+                jfmt_comma_end(^f, multiline, source)
+                jfmt_write(^f, ")")
             }
-            jfmt_write(f, " {{")
-            jfmt_newline(f)
+            jfmt_write(^f, " {{")
+            jfmt_newline(^f)
             f.indent += 1
-            jfmt_fmt_block_stmts(f, body)
+            jfmt_fmt_block_stmts(^f, body)
             f.indent -= 1
-            jfmt_end_block(f)
+            jfmt_end_block(^f)
         }
     }
 }
@@ -1269,10 +1269,10 @@ jfmt_defer_braced: fn(f: JetFmt, span: Span) -> Bool Never! {
 }
 
 jfmt_fmt_for_stmt: fn(f: ^JetFmt, var: String, var_span: Span, var2: NamedSpan?, kind: ForKind, body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?) {
-    header_end: jfmt_fmt_for_head(f, var, var_span, var2, kind, body, span, label)
+    header_end: jfmt_fmt_for_head(^f, var, var_span, var2, kind, body, span, label)
     if ast_loop_destructures(var, body) {
-        jfmt_fmt_effect_loop_body(f, body[1..<body.len()], header_end, arrow_body, header_end)
-    } else { jfmt_fmt_effect_loop_body(f, body, header_end, arrow_body, header_end) }
+        jfmt_fmt_effect_loop_body(^f, body[1..<body.len()], header_end, arrow_body, header_end)
+    } else { jfmt_fmt_effect_loop_body(^f, body, header_end, arrow_body, header_end) }
 }
 
 // A template loop's body is template text, kept as written: a braced body
@@ -1280,21 +1280,21 @@ jfmt_fmt_for_stmt: fn(f: ^JetFmt, var: String, var_span: Span, var2: NamedSpan?,
 // one line keeps its braces, and an arrow body stays an arrow.
 jfmt_fmt_template_loop_stmt: fn(f: ^JetFmt, stmt: Stmt) {
     if stmt == .For(var, var_span, var2, kind, body, span, arrow_body, label, _) {
-        header_end: jfmt_fmt_for_head(f, var, var_span, var2, kind, body, span, label)
+        header_end: jfmt_fmt_for_head(^f, var, var_span, var2, kind, body, span, label)
         statements: if ast_loop_destructures(var, body) -> body[1..<body.len()] else -> body
         if {
             arrow_body -> {
-                jfmt_fmt_effect_loop_body(f, statements, header_end, arrow_body, header_end)
+                jfmt_fmt_effect_loop_body(^f, statements, header_end, arrow_body, header_end)
             }
             jfmt_source_span_multiline(f, Span{start: header_end, end: span.end}) -> {
-                jfmt_write(f, " {{")
-                jfmt_fmt_body_expanded(f, statements)
+                jfmt_write(^f, " {{")
+                jfmt_fmt_body_expanded(^f, statements)
             }
-            else -> jfmt_fmt_control_body_after_header(f, statements, true, header_end)
+            else -> jfmt_fmt_control_body_after_header(^f, statements, true, header_end)
         }
         return
     }
-    jfmt_fmt_stmt(f, stmt)
+    jfmt_fmt_stmt(^f, stmt)
 }
 
 // A destructuring loop head (`loop {a, b} in rows`) prints its pattern
@@ -1303,7 +1303,7 @@ jfmt_fmt_loop_head_pattern: fn(f: ^JetFmt, var: String, body: [Stmt]) -> Bool {
     if !ast_loop_destructures(var, body) -> return false
     if body[0] == .Val(binding) {
         if binding.pattern == .Val(pattern) {
-            jfmt_fmt_bind_pattern(f, pattern, false)
+            jfmt_fmt_bind_pattern(^f, pattern, false)
             return true
         }
     }
@@ -1313,31 +1313,31 @@ jfmt_fmt_loop_head_pattern: fn(f: ^JetFmt, var: String, body: [Stmt]) -> Bool {
 // `loop` through the last clause of a `for` loop head; returns where the
 // head ends in the source.
 jfmt_fmt_for_head: fn(f: ^JetFmt, var: String, var_span: Span, var2: NamedSpan?, kind: ForKind, body: [Stmt], span: Span, label: NamedSpan?) -> Int {
-    jfmt_fmt_loop_label(f, label)
+    jfmt_fmt_loop_label(^f, label)
     marked_loop: if kind == .In(_, _, mark) -> mark != None else -> false
-    jfmt_write(f, if marked_loop -> "loop? " else -> "loop ")
+    jfmt_write(^f, if marked_loop -> "loop? " else -> "loop ")
     // The bindingless form writes its subject bare. The parser records the
     // implicit binding under INTERNAL_LOOP_ITEM, so `loop it in words` prints
     // its authored name while a bindingless loop omits it.
     bindingless: var2 == None && var == INTERNAL_LOOP_ITEM
-    destructures: jfmt_fmt_loop_head_pattern(f, var, body)
+    destructures: jfmt_fmt_loop_head_pattern(^f, var, body)
     if !bindingless && !destructures {
         if {
             var2 == .Val(second) -> {
-                jfmt_write(f, "(")
+                jfmt_write(^f, "(")
                 source: jfmt_source_list_span_after(f, span.start, JFMT_DELIM_PAREN)
                 names: [String]{var, second.name}
                 spans: [Span]{var_span, second.span}
-                multiline: jfmt_comma_begin(f, 2, source)
+                multiline: jfmt_comma_begin(^f, 2, source)
                 loop index in 0..<2 {
-                    jfmt_comma_before(f, index, multiline, spans[index].start)
-                    jfmt_write(f, names[index])
-                    jfmt_comma_after(f, multiline, spans[index].end)
+                    jfmt_comma_before(^f, index, multiline, spans[index].start)
+                    jfmt_write(^f, names[index])
+                    jfmt_comma_after(^f, multiline, spans[index].end)
                 }
-                jfmt_comma_end(f, multiline, source)
-                jfmt_write(f, ")")
+                jfmt_comma_end(^f, multiline, source)
+                jfmt_write(^f, ")")
             }
-            else -> { jfmt_write(f, var) }
+            else -> { jfmt_write(^f, var) }
         }
     }
     clause_width: if kind == {
@@ -1355,26 +1355,26 @@ jfmt_fmt_for_head: fn(f: ^JetFmt, var: String, var_span: Span, var2: NamedSpan?,
         .Range(start, _, _, _) -> expr_span(start).start
         .In(collection, _, _) -> expr_span(collection).start
     }
-    if bindingless -> jfmt_maybe_wrap_loop_clause(f, wrap) else {
-        jfmt_loop_source_separator(f, first_clause_start, wrap)
+    if bindingless -> jfmt_maybe_wrap_loop_clause(^f, wrap) else {
+        jfmt_loop_source_separator(^f, first_clause_start, wrap)
     }
     ^header_end: 0
     if kind == {
         .Range(start, end, step, exclusive) -> {
-            jfmt_fmt_expr(f, start, JFMT_PREC_OR_FALLBACK)
-            jfmt_write(f, if exclusive -> "..<" else -> "..")
-            jfmt_fmt_expr(f, end, JFMT_PREC_OR_FALLBACK)
+            jfmt_fmt_expr(^f, start, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, if exclusive -> "..<" else -> "..")
+            jfmt_fmt_expr(^f, end, JFMT_PREC_OR_FALLBACK)
             if step == .Val(value) {
-                jfmt_loop_clause_separator(f, expr_span(value).start, wrap)
-                jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                jfmt_loop_clause_separator(^f, expr_span(value).start, wrap)
+                jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
             }
             header_end = if step == .Val(value) -> expr_span(value).end else -> expr_span(end).end
         }
         .In(collection, step, _) -> {
-            jfmt_fmt_expr(f, collection, JFMT_PREC_OR_FALLBACK)
+            jfmt_fmt_expr(^f, collection, JFMT_PREC_OR_FALLBACK)
             if step == .Val(value) {
-                jfmt_loop_clause_separator(f, expr_span(value).start, wrap)
-                jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+                jfmt_loop_clause_separator(^f, expr_span(value).start, wrap)
+                jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
             }
             header_end = if step == .Val(value) -> expr_span(value).end else -> expr_span(collection).end
         }
@@ -1389,7 +1389,7 @@ jfmt_fmt_for_head: fn(f: ^JetFmt, var: String, var_span: Span, var2: NamedSpan?,
 jfmt_fmt_cond: fn(f: ^JetFmt, cond: Expr) {
     saved: f.in_condition
     f.in_condition = true
-    jfmt_fmt_expr(f, cond, JFMT_PREC_OR_FALLBACK)
+    jfmt_fmt_expr(^f, cond, JFMT_PREC_OR_FALLBACK)
     f.in_condition = saved
 }
 
@@ -1398,22 +1398,22 @@ jfmt_fmt_cond: fn(f: ^JetFmt, cond: Expr) {
 // expression (no leading statements, no inner comment, author wrote it on
 // one line, fits width 100), keep it as `{ value }`. Otherwise expand.
 jfmt_fmt_value_block: fn(f: ^JetFmt, stmts: [Stmt], value: Expr, inline: Bool) {
-    jfmt_write(f, "{{")
-    if inline && jfmt_try_inline_value_block(f, stmts, value) {
+    jfmt_write(^f, "{{")
+    if inline && jfmt_try_inline_value_block(^f, stmts, value) {
         return
     }
-    jfmt_newline(f)
+    jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_block_stmts(f, stmts)
+    jfmt_fmt_block_stmts(^f, stmts)
     // A block that ends in a statement (`{ return false }`) has no value
     // line; an empty one would read as a missing value.
     has_value: if value == .NoElse(_, _) -> false else -> true
     if has_value {
-        if stmts.len() > 0 -> jfmt_newline(f)
-        jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+        if stmts.len() > 0 -> jfmt_newline(^f)
+        jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
     }
     f.indent -= 1
-    jfmt_end_block(f)
+    jfmt_end_block(^f)
 }
 
 // Is this if-expression branch (no statements, just `value`)
@@ -1433,11 +1433,11 @@ jfmt_value_block_inlineable: fn(f: JetFmt, stmts: [Stmt], value: Expr) -> Bool {
 jfmt_fmt_effect_loop_body: fn(f: ^JetFmt, body: [Stmt], header_end: Int, arrow_body: Bool, open_from: Int) {
     if arrow_body && body.len() == 1 {
         mark: jfmt_mark(f)
-        jfmt_write(f, " ")
-        jfmt_write(f, "->")
-        jfmt_write(f, " ")
+        jfmt_write(^f, " ")
+        jfmt_write(^f, "->")
+        jfmt_write(^f, " ")
         body_at: f.out.len()
-        jfmt_fmt_stmt_inline(f, body[0])
+        jfmt_fmt_stmt_inline(^f, body[0])
         if f.col <= JFMT_MAX_WIDTH && !jfmt_out_since_has_newline(f, mark.out_len) {
             return
         }
@@ -1446,7 +1446,7 @@ jfmt_fmt_effect_loop_body: fn(f: ^JetFmt, body: [Stmt], header_end: Int, arrow_b
         if body_at < f.out.len() && f.out[body_at] == 40 {
             return
         }
-        jfmt_rollback(f, mark)
+        jfmt_rollback(^f, mark)
     }
     // An expression in an author-braced loop may return a non-Unit value.
     // The formatter has no sema type information, so collapsing that body
@@ -1465,7 +1465,7 @@ jfmt_fmt_effect_loop_body: fn(f: ^JetFmt, body: [Stmt], header_end: Int, arrow_b
     explicit_drop: single_expr && !at_value_tail && jfmt_is_explicit_drop(body[0])
     preserve_braced_expr: !arrow_body && single_expr && !explicit_drop && jfmt_single_stmt_braces(f, body[0]) != None
     force_braces: preserve_braced_expr || (!arrow_body && body.len() == 1 && jfmt_is_loop_exit_stmt(body[0]))
-    jfmt_fmt_control_body_after_header(f, body, force_braces, open_from)
+    jfmt_fmt_control_body_after_header(^f, body, force_braces, open_from)
 }
 
 jfmt_is_explicit_drop: fn(stmt: Stmt) -> Bool {
@@ -1487,16 +1487,16 @@ jfmt_fmt_dispatch: fn(f: ^JetFmt, subject: Expr, arms: [SwitchArm], else_body: [
     if jfmt_switch_written_on_one_line(f, span.start, arms) {
         // Inside a one-line trial the expanded form would fail it as well.
         if f.one_line_trials > 0 {
-            jfmt_fmt_dispatch_table(f, subject, arms, else_body, true)
+            jfmt_fmt_dispatch_table(^f, subject, arms, else_body, true)
             return
         }
-        mark: jfmt_one_line_trial_begin(f)
-        jfmt_fmt_dispatch_table(f, subject, arms, else_body, true)
-        if jfmt_one_line_trial_end(f, mark) {
+        mark: jfmt_one_line_trial_begin(^f)
+        jfmt_fmt_dispatch_table(^f, subject, arms, else_body, true)
+        if jfmt_one_line_trial_end(^f, mark) {
             return
         }
     }
-    jfmt_fmt_dispatch_table(f, subject, arms, else_body, false)
+    jfmt_fmt_dispatch_table(^f, subject, arms, else_body, false)
 }
 
 // A hole table (`if n % <> == 0 { 15 -> … }`) keeps its source as written,
@@ -1545,57 +1545,57 @@ jfmt_switch_written_on_one_line: fn(f: JetFmt, start: Int, arms: [SwitchArm]) ->
 jfmt_fmt_dispatch_table: fn(f: ^JetFmt, subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, compact: Bool) {
     table_op: jfmt_dispatch_op_from_source(f, subject) ?? jfmt_dispatch_op(f, subject, arms)
     statement_table: jfmt_table_is_statements(f, arms, else_body)
-    jfmt_fmt_expr(f, subject, JFMT_PREC_OR_FALLBACK)
-    jfmt_write(f, " ")
-    jfmt_write(f, jfmt_bin_op_spell(table_op))
-    jfmt_write(f, " ")
-    jfmt_table_open(f, compact)
+    jfmt_fmt_expr(^f, subject, JFMT_PREC_OR_FALLBACK)
+    jfmt_write(^f, " ")
+    jfmt_write(^f, jfmt_bin_op_spell(table_op))
+    jfmt_write(^f, " ")
+    jfmt_table_open(^f, compact)
     loop index in 0..<arms.len() {
         arm: arms[index]
         if compact {
-            if index > 0 -> jfmt_write(f, ", ")
-            jfmt_fmt_switch_arm(f, subject, table_op, arm, false, statement_table)
+            if index > 0 -> jfmt_write(^f, ", ")
+            jfmt_fmt_switch_arm(^f, subject, table_op, arm, false, statement_table)
             next
         }
         if {
             index > 0 -> {
-                jfmt_newline(f)
-                jfmt_emit_leading_statement_gap(f, arms[index - 1].span.end, arm.span.start)
+                jfmt_newline(^f)
+                jfmt_emit_leading_statement_gap(^f, arms[index - 1].span.end, arm.span.start)
             }
-            else -> { jfmt_emit_leading(f, arm.span.start) }
+            else -> { jfmt_emit_leading(^f, arm.span.start) }
         }
         // One arm per line: braces keep a leading-dot next arm from reading
         // as a chain on this arm's expression.
         next_starts_with_dot: index + 1 < arms.len() && jfmt_arm_head_starts_with_dot(arms[index + 1].cond)
-        jfmt_fmt_switch_arm(f, subject, table_op, arm, next_starts_with_dot, statement_table)
-        jfmt_emit_trailing(f, arm.span.end)
+        jfmt_fmt_switch_arm(^f, subject, table_op, arm, next_starts_with_dot, statement_table)
+        jfmt_emit_trailing(^f, arm.span.end)
     }
     if else_body == .Val(else_b) {
-        jfmt_fmt_dispatch_else_lead(f, arms, compact)
-        jfmt_write(f, "else")
-        jfmt_write(f, " ")
-        jfmt_write(f, "->")
-        jfmt_fmt_arm_body(f, else_b, false, statement_table)
-        jfmt_fmt_dispatch_else_trail(f, arms, compact)
+        jfmt_fmt_dispatch_else_lead(^f, arms, compact)
+        jfmt_write(^f, "else")
+        jfmt_write(^f, " ")
+        jfmt_write(^f, "->")
+        jfmt_fmt_arm_body(^f, else_b, false, statement_table)
+        jfmt_fmt_dispatch_else_trail(^f, arms, compact)
     }
-    jfmt_table_close(f, compact)
+    jfmt_table_close(^f, compact)
 }
 
 // The trivia before an `else ->` arm, shared by both dispatch shapes.
 jfmt_fmt_dispatch_else_lead: fn(f: ^JetFmt, arms: [SwitchArm], compact: Bool) {
     if compact {
-        if arms.len() > 0 -> jfmt_write(f, ", ")
+        if arms.len() > 0 -> jfmt_write(^f, ", ")
         return
     }
     if {
         arms.len() > 0 -> {
-            jfmt_newline(f)
+            jfmt_newline(^f)
             last: arms[arms.len() - 1]
             if jfmt_dispatch_else_start(f, last.span.end) == .Val(else_start) {
-                jfmt_emit_leading_statement_gap(f, last.span.end, else_start)
+                jfmt_emit_leading_statement_gap(^f, last.span.end, else_start)
             }
         }
-        jfmt_dispatch_else_start(f, 0) == .Val(else_start) -> { jfmt_emit_leading(f, else_start) }
+        jfmt_dispatch_else_start(f, 0) == .Val(else_start) -> { jfmt_emit_leading(^f, else_start) }
     }
 }
 
@@ -1607,8 +1607,8 @@ jfmt_fmt_dispatch_else_trail: fn(f: ^JetFmt, arms: [SwitchArm], compact: Bool) {
     }
     else_start: jfmt_dispatch_else_start(f, arms[arms.len() - 1].span.end) ?? return
     ^else_arm: jfmt_table_else_arm(f, else_start)
-    span: jfmt_table_arm_source(f, else_arm) ?? return
-    jfmt_emit_trailing(f, span.end)
+    span: jfmt_table_arm_source(f, ^else_arm) ?? return
+    jfmt_emit_trailing(^f, span.end)
 }
 
 jfmt_fmt_guard_dispatch: fn(f: ^JetFmt, arms: [SwitchArm], else_body: [Stmt]?, span: Span) {
@@ -1618,50 +1618,50 @@ jfmt_fmt_guard_dispatch: fn(f: ^JetFmt, arms: [SwitchArm], else_body: [Stmt]?, s
     if jfmt_switch_written_on_one_line(f, span.start, arms) {
         // Inside a one-line trial the expanded form would fail it as well.
         if f.one_line_trials > 0 {
-            jfmt_fmt_guard_dispatch_table(f, arms, else_body, true)
+            jfmt_fmt_guard_dispatch_table(^f, arms, else_body, true)
             return
         }
-        mark: jfmt_one_line_trial_begin(f)
-        jfmt_fmt_guard_dispatch_table(f, arms, else_body, true)
-        if jfmt_one_line_trial_end(f, mark) {
+        mark: jfmt_one_line_trial_begin(^f)
+        jfmt_fmt_guard_dispatch_table(^f, arms, else_body, true)
+        if jfmt_one_line_trial_end(^f, mark) {
             return
         }
     }
-    jfmt_fmt_guard_dispatch_table(f, arms, else_body, false)
+    jfmt_fmt_guard_dispatch_table(^f, arms, else_body, false)
 }
 
 jfmt_fmt_guard_dispatch_table: fn(f: ^JetFmt, arms: [SwitchArm], else_body: [Stmt]?, compact: Bool) {
     statement_table: jfmt_table_is_statements(f, arms, else_body)
-    jfmt_table_open(f, compact)
+    jfmt_table_open(^f, compact)
     loop index in 0..<arms.len() {
         arm: arms[index]
         if {
             compact -> {
-                if index > 0 -> jfmt_write(f, ", ")
+                if index > 0 -> jfmt_write(^f, ", ")
             }
             index > 0 -> {
-                jfmt_newline(f)
-                jfmt_emit_leading_statement_gap(f, arms[index - 1].span.end, arm.span.start)
+                jfmt_newline(^f)
+                jfmt_emit_leading_statement_gap(^f, arms[index - 1].span.end, arm.span.start)
             }
-            else -> { jfmt_emit_leading(f, arm.span.start) }
+            else -> { jfmt_emit_leading(^f, arm.span.start) }
         }
-        if !jfmt_fmt_readiness_head(f, arm.cond) {
-            jfmt_fmt_expr(f, arm.cond, JFMT_PREC_OR_FALLBACK)
+        if !jfmt_fmt_readiness_head(^f, arm.cond) {
+            jfmt_fmt_expr(^f, arm.cond, JFMT_PREC_OR_FALLBACK)
         }
-        jfmt_write(f, " ")
-        jfmt_write(f, "->")
-        jfmt_fmt_arm_body(f, arm.body, false, statement_table)
-        if !compact -> jfmt_emit_trailing(f, arm.span.end)
+        jfmt_write(^f, " ")
+        jfmt_write(^f, "->")
+        jfmt_fmt_arm_body(^f, arm.body, false, statement_table)
+        if !compact -> jfmt_emit_trailing(^f, arm.span.end)
     }
     if else_body == .Val(body) {
-        jfmt_fmt_dispatch_else_lead(f, arms, compact)
-        jfmt_write(f, "else")
-        jfmt_write(f, " ")
-        jfmt_write(f, "->")
-        jfmt_fmt_arm_body(f, body, false, statement_table)
-        jfmt_fmt_dispatch_else_trail(f, arms, compact)
+        jfmt_fmt_dispatch_else_lead(^f, arms, compact)
+        jfmt_write(^f, "else")
+        jfmt_write(^f, " ")
+        jfmt_write(^f, "->")
+        jfmt_fmt_arm_body(^f, body, false, statement_table)
+        jfmt_fmt_dispatch_else_trail(^f, arms, compact)
     }
-    jfmt_table_close(f, compact)
+    jfmt_table_close(^f, compact)
 }
 
 // The parser stores a readiness head in a private one-field
@@ -1672,14 +1672,14 @@ jfmt_fmt_readiness_head: fn(f: ^JetFmt, cond: Expr) -> Bool {
     head: jfmt_readiness_head_of(cond) ?? return false
     if head == {
         .Receive(binding, source) -> {
-            jfmt_write(f, binding)
-            jfmt_write(f, ", ")
-            jfmt_fmt_expr(f, source, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, binding)
+            jfmt_write(^f, ", ")
+            jfmt_fmt_expr(^f, source, JFMT_PREC_OR_FALLBACK)
         }
         .After(duration) -> {
-            jfmt_write(f, "after")
-            jfmt_write(f, " ")
-            jfmt_fmt_expr(f, duration, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, "after")
+            jfmt_write(^f, " ")
+            jfmt_fmt_expr(^f, duration, JFMT_PREC_OR_FALLBACK)
         }
     }
     true
@@ -1743,23 +1743,23 @@ jfmt_fmt_classic_switch: fn(f: ^JetFmt, arms: [SwitchArm], else_body: [Stmt]?, s
         // After a braced arm, `else if c -> x` would leave the chain's next
         // `else` without a `}` to follow; the arm keeps braces, as `else` does.
         after_braces: index > 0 && jfmt_out_trimmed_ends_with_close(f)
-        if index > 0 -> jfmt_write(f, " else if ")
-        jfmt_emit_classic_if_condition_trivia(f, expr_span(arm.cond).start)
+        if index > 0 -> jfmt_write(^f, " else if ")
+        jfmt_emit_classic_if_condition_trivia(^f, expr_span(arm.cond).start)
         preserve_loop_exit_braces: jfmt_authored_braced_loop_exit(f, arm.body)
         tail_braces: start == f.value_tail_at && !jfmt_arm_body_was_braceless(f, arm.body)
-        jfmt_fmt_cond(f, arm.cond)
+        jfmt_fmt_cond(^f, arm.cond)
         paren_cond: if arm.cond == {
             .Paren(_, _, _) -> true
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
         }
-        jfmt_fmt_control_body_after_header(f, arm.body, paren_cond || preserve_loop_exit_braces || after_braces || tail_braces, expr_span(arm.cond).end)
+        jfmt_fmt_control_body_after_header(^f, arm.body, paren_cond || preserve_loop_exit_braces || after_braces || tail_braces, expr_span(arm.cond).end)
     }
     if else_body == .Val(body) {
         then_used_braces: jfmt_out_trimmed_ends_with_close(f)
-        jfmt_write(f, " else")
+        jfmt_write(^f, " else")
         braced_exit: jfmt_authored_braced_loop_exit(f, body)
         else_from: jfmt_classic_else_from(f, expr_span(arms[arms.len() - 1].cond).end)
-        jfmt_fmt_control_body_after_header(f, body, then_used_braces || braced_exit, else_from)
+        jfmt_fmt_control_body_after_header(^f, body, then_used_braces || braced_exit, else_from)
     }
 }
 
@@ -1783,18 +1783,18 @@ jfmt_authored_braced_loop_exit: fn(f: JetFmt, body: [Stmt]) -> Bool {
 jfmt_emit_classic_if_condition_trivia: fn(f: ^JetFmt, condition_start: Int) {
     loop f.comment_i < f.comments.len() && f.comments[f.comment_i].span.start < condition_start {
         text: f.comments[f.comment_i].text.copy()
-        jfmt_write(f, text)
+        jfmt_write(^f, text)
         f.comment_i += 1
-        if text.starts_with(COMMENT_PREFIX) -> jfmt_newline(f) else -> jfmt_write(f, " ")
+        if text.starts_with(COMMENT_PREFIX) -> jfmt_newline(^f) else -> jfmt_write(^f, " ")
     }
 }
 
 jfmt_fmt_switch_arm: fn(f: ^JetFmt, subject: Expr, table_op: BinOp, arm: SwitchArm, force_braces: Bool, statement_table: Bool) {
-    jfmt_fmt_switch_cond(f, subject, table_op, arm.cond, JFMT_PREC_OR_FALLBACK)
-    jfmt_write(f, " ")
-    jfmt_write(f, "->")
-    jfmt_fmt_arm_body(f, arm.body, force_braces, statement_table)
-    if arm.through != None -> jfmt_write(f, " #Through")
+    jfmt_fmt_switch_cond(^f, subject, table_op, arm.cond, JFMT_PREC_OR_FALLBACK)
+    jfmt_write(^f, " ")
+    jfmt_write(^f, "->")
+    jfmt_fmt_arm_body(^f, arm.body, force_braces, statement_table)
+    if arm.through != None -> jfmt_write(^f, " #Through")
 }
 
 jfmt_dispatch_else_start: fn(f: JetFmt, after: Int) -> Int? Never! {
@@ -1820,16 +1820,16 @@ jfmt_dispatch_else_start: fn(f: JetFmt, after: Int) -> Int? Never! {
 // value arm (`-> None`) a line that does nothing.
 jfmt_fmt_arm_body: fn(f: ^JetFmt, body: [Stmt], force_braces: Bool, statement_table: Bool) {
     if body.len() == 0 {
-        jfmt_write(f, " {{}}")
+        jfmt_write(^f, " {{}}")
         return
     }
     if statement_table && (jfmt_arm_body_was_braceless(f, body) || jfmt_arm_body_is_written_exit(f, body)) {
-        jfmt_write(f, " ")
-        jfmt_fmt_stmt_inline(f, body[0])
+        jfmt_write(^f, " ")
+        jfmt_fmt_stmt_inline(^f, body[0])
         return
     }
     if body.len() == 0 {
-        jfmt_write(f, " {{}}")
+        jfmt_write(^f, " {{}}")
         return
     }
     was_braceless: jfmt_arm_body_was_braceless(f, body)
@@ -1843,31 +1843,31 @@ jfmt_fmt_arm_body: fn(f: ^JetFmt, body: [Stmt], force_braces: Bool, statement_ta
     force: force_braces && !first_is_return
     if was_braceless && force {
         mark: jfmt_mark(f)
-        jfmt_write(f, " {{ ")
-        jfmt_fmt_stmt_inline(f, body[0])
-        jfmt_write(f, " }}")
+        jfmt_write(^f, " {{ ")
+        jfmt_fmt_stmt_inline(^f, body[0])
+        jfmt_write(^f, " }}")
         if f.col <= JFMT_MAX_WIDTH {
             return
         }
-        jfmt_rollback(f, mark)
-        jfmt_write(f, " {{")
-        jfmt_fmt_body_expanded(f, body)
+        jfmt_rollback(^f, mark)
+        jfmt_write(^f, " {{")
+        jfmt_fmt_body_expanded(^f, body)
         return
     }
     if was_braceless {
         mark: jfmt_mark(f)
-        jfmt_write(f, " ")
-        jfmt_fmt_stmt_inline(f, body[0])
+        jfmt_write(^f, " ")
+        jfmt_fmt_stmt_inline(^f, body[0])
         if f.col <= JFMT_MAX_WIDTH {
             return
         }
-        jfmt_rollback(f, mark)
-        jfmt_write(f, " {{")
-        jfmt_fmt_body_expanded(f, body)
+        jfmt_rollback(^f, mark)
+        jfmt_write(^f, " {{")
+        jfmt_fmt_body_expanded(^f, body)
         return
     }
-    jfmt_write(f, " {{")
-    jfmt_fmt_body(f, body)
+    jfmt_write(^f, " {{")
+    jfmt_fmt_body(^f, body)
 }
 
 // Whether a table's parse depends on a `return` or `break` written right
@@ -1910,34 +1910,34 @@ jfmt_stmt_is_direct_exit: fn(statement: Stmt) -> Bool Never! {
 // unknown; an empty body found there stays `{}` (jfmt_fmt_empty_block).
 jfmt_fmt_control_body_after_header: fn(f: ^JetFmt, body: [Stmt], force_braces: Bool, open_from: Int) {
     if body.len() == 0 && open_from >= 0 && jfmt_empty_block_after(f, open_from) == .Val(braces) {
-        jfmt_write(f, " {{")
-        jfmt_fmt_empty_block(f, braces)
+        jfmt_write(^f, " {{")
+        jfmt_fmt_empty_block(^f, braces)
         return
     }
     if force_braces || f.force_control_braces {
-        jfmt_write(f, " {{")
-        jfmt_fmt_control_body(f, body)
+        jfmt_write(^f, " {{")
+        jfmt_fmt_control_body(^f, body)
         return
     }
     if body.len() == 1 && jfmt_is_simple_stmt(body[0]) {
         comment_free: if jfmt_single_stmt_braces(f, body[0]) == .Val(braces) -> !jfmt_span_has_comment(f, braces.open, braces.close) else -> true
         if !comment_free {
-            jfmt_write(f, " {{")
-            jfmt_fmt_control_body(f, body)
+            jfmt_write(^f, " {{")
+            jfmt_fmt_control_body(^f, body)
             return
         }
         mark: jfmt_mark(f)
-        jfmt_write(f, " ")
-        jfmt_write(f, "->")
-        jfmt_write(f, " ")
-        jfmt_fmt_stmt_inline(f, body[0])
+        jfmt_write(^f, " ")
+        jfmt_write(^f, "->")
+        jfmt_write(^f, " ")
+        jfmt_fmt_stmt_inline(^f, body[0])
         if f.col <= JFMT_MAX_WIDTH && !jfmt_out_since_has_newline(f, mark.out_len) {
             return
         }
-        jfmt_rollback(f, mark)
+        jfmt_rollback(^f, mark)
     }
-    jfmt_write(f, " {{")
-    jfmt_fmt_control_body(f, body)
+    jfmt_write(^f, " {{")
+    jfmt_fmt_control_body(^f, body)
 }
 
 jfmt_arm_head_starts_with_dot: fn(cond: Expr) -> Bool Never! {
@@ -1983,9 +1983,9 @@ jfmt_fmt_switch_cond: fn(f: ^JetFmt, subject: Expr, table_op: BinOp, cond: Expr,
     if jfmt_is_all_subject_alts(f, subject, table_op, cond) {
         // Parens required when inside && or || context.
         needs_paren: prec > JFMT_PREC_OR_FALLBACK
-        if needs_paren -> jfmt_write(f, "(")
-        jfmt_fmt_arm_alternates(f, subject, table_op, cond)
-        if needs_paren -> jfmt_write(f, ")")
+        if needs_paren -> jfmt_write(^f, "(")
+        jfmt_fmt_arm_alternates(^f, subject, table_op, cond)
+        if needs_paren -> jfmt_write(^f, ")")
         return
     }
     if cond == {
@@ -1994,24 +1994,24 @@ jfmt_fmt_switch_cond: fn(f: ^JetFmt, subject: Expr, table_op: BinOp, cond: Expr,
                 op == BinOp.And || op == BinOp.Or -> {
                     my_prec: jfmt_prec_of_bin(op)
                     needs_paren: prec > my_prec
-                    if needs_paren -> jfmt_write(f, "(")
+                    if needs_paren -> jfmt_write(^f, "(")
                     // E0082 (amendment): an `&&` operand of `||`
                     // always prints with its grouping parentheses.
                     lhs_slot: jfmt_switch_cond_slot(op, lhs, my_prec)
                     rhs_slot: jfmt_switch_cond_slot(op, rhs, jfmt_prec_add_rhs(my_prec))
-                    jfmt_fmt_switch_cond(f, subject, table_op, lhs, lhs_slot)
-                    jfmt_write(f, " ")
-                    jfmt_write(f, jfmt_bin_op_spell(op))
-                    jfmt_write(f, " ")
-                    jfmt_fmt_switch_cond(f, subject, table_op, rhs, rhs_slot)
-                    if needs_paren -> jfmt_write(f, ")")
+                    jfmt_fmt_switch_cond(^f, subject, table_op, lhs, lhs_slot)
+                    jfmt_write(^f, " ")
+                    jfmt_write(^f, jfmt_bin_op_spell(op))
+                    jfmt_write(^f, " ")
+                    jfmt_fmt_switch_cond(^f, subject, table_op, rhs, rhs_slot)
+                    if needs_paren -> jfmt_write(^f, ")")
                 }
                 op == table_op && jfmt_same_subject(f, lhs, subject) -> {
                     // Only strip the table's distributed marker — predicate arms
                     // like `code >= 500` under `if code == { … }` print in full.
-                    jfmt_fmt_expr(f, rhs, JFMT_PREC_CMP)
+                    jfmt_fmt_expr(^f, rhs, JFMT_PREC_CMP)
                 }
-                else -> { jfmt_fmt_expr(f, cond, prec) }
+                else -> { jfmt_fmt_expr(^f, cond, prec) }
             }
         }
         // A pattern arm head is bare — the comparison marker on the
@@ -2019,13 +2019,13 @@ jfmt_fmt_switch_cond: fn(f: ^JetFmt, subject: Expr, table_op: BinOp, cond: Expr,
         // another value (`&& form == .Counted`) prints in full.
         .PatternTest(test_subject, pattern, _, _) -> {
             if jfmt_same_dispatch_subject(f, test_subject, subject) {
-                jfmt_fmt_pattern(f, pattern)
+                jfmt_fmt_pattern(^f, pattern)
                 return
             }
-            jfmt_fmt_expr(f, cond, prec)
+            jfmt_fmt_expr(^f, cond, prec)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            jfmt_fmt_expr(f, cond, prec)
+            jfmt_fmt_expr(^f, cond, prec)
         }
     }
 }
@@ -2082,7 +2082,7 @@ jfmt_dispatch_token_op: fn(kind: Int) -> BinOp? Never! {
 // Prefers a consistent OP across pure distributed leaves; defaults to `==`.
 jfmt_dispatch_op: fn(f: JetFmt, subject: Expr, arms: [SwitchArm]) -> BinOp Never! {
     ^found: BinOp?{None}
-    loop arm in arms -> jfmt_collect_dispatch_ops(f, subject, arm.cond, found)
+    loop arm in arms -> jfmt_collect_dispatch_ops(f, subject, arm.cond, ^found)
     found ?? BinOp.Eq
 }
 
@@ -2095,8 +2095,8 @@ jfmt_collect_dispatch_ops: fn(f: JetFmt, subject: Expr, e: Expr, found: ^BinOp?)
                 if found == None -> found = Val(op)
             }
             op == BinOp.And || op == BinOp.Or -> {
-                jfmt_collect_dispatch_ops(f, subject, lhs, found)
-                jfmt_collect_dispatch_ops(f, subject, rhs, found)
+                jfmt_collect_dispatch_ops(f, subject, lhs, ^found)
+                jfmt_collect_dispatch_ops(f, subject, rhs, ^found)
             }
         }
     }
@@ -2126,13 +2126,13 @@ jfmt_is_subject_alt_leaf: fn(f: JetFmt, subject: Expr, table_op: BinOp, e: Expr)
 jfmt_fmt_arm_alternates: fn(f: ^JetFmt, subject: Expr, table_op: BinOp, e: Expr) {
     if e == .Binary(op, lhs, rhs, _, _) {
         if op == BinOp.Or {
-            jfmt_fmt_arm_alternates(f, subject, table_op, lhs)
-            jfmt_write(f, " | ")
-            jfmt_fmt_arm_alternates(f, subject, table_op, rhs)
+            jfmt_fmt_arm_alternates(^f, subject, table_op, lhs)
+            jfmt_write(^f, " | ")
+            jfmt_fmt_arm_alternates(^f, subject, table_op, rhs)
             return
         }
         if op == table_op {
-            jfmt_fmt_expr(f, rhs, JFMT_PREC_CMP)
+            jfmt_fmt_expr(^f, rhs, JFMT_PREC_CMP)
             return
         }
     }
@@ -2164,22 +2164,22 @@ jfmt_same_subject: fn(f: JetFmt, a: Expr, subject: Expr) -> Bool Never! {
 
 jfmt_fmt_binding: fn(f: ^JetFmt, b: Binding) {
     if b.meta == .Val(meta) {
-        jfmt_fmt_meta_attr(f, meta)
-        jfmt_write(f, " ")
+        jfmt_fmt_meta_attr(^f, meta)
+        jfmt_write(^f, " ")
     }
     // `#Track name: value`, `#Meta(category: "speed") name: value`: the marker
     // keeps its arguments.
     loop marker in b.markers {
-        jfmt_write(f, "#")
-        jfmt_fmt_marker(f, marker)
-        jfmt_write(f, " ")
+        jfmt_write(^f, "#")
+        jfmt_fmt_marker(^f, marker)
+        jfmt_write(^f, " ")
     }
     // Compile time is always the explicit
     // `name: #run value`.
     if b.is_comptime {
-        jfmt_write(f, b.name)
-        jfmt_write(f, ": ")
-        jfmt_fmt_prepared_value(f, b.init)
+        jfmt_write(^f, b.name)
+        jfmt_write(^f, ": ")
+        jfmt_fmt_prepared_value(^f, b.init)
         return
     }
     if {
@@ -2188,40 +2188,40 @@ jfmt_fmt_binding: fn(f: ^JetFmt, b: Binding) {
                 // This statement has no binding sigil in its surface form; the
                 // successful pattern captures are the locals. The subject keeps
                 // the grouping parens its author wrote (#6898 c20).
-                jfmt_fmt_expr(f, b.init, JFMT_PREC_CMP)
-                jfmt_write(f, " == ")
-                jfmt_fmt_pattern(f, pattern)
-                jfmt_write(f, " ")
-                jfmt_write(f, "??")
-                jfmt_write(f, " ")
-                jfmt_fmt_or_fallback(f, fallback)
+                jfmt_fmt_expr(^f, b.init, JFMT_PREC_CMP)
+                jfmt_write(^f, " == ")
+                jfmt_fmt_pattern(^f, pattern)
+                jfmt_write(^f, " ")
+                jfmt_write(^f, "??")
+                jfmt_write(^f, " ")
+                jfmt_fmt_or_fallback(^f, fallback)
                 return
             }
             // S74: a destructuring target stands in for the name.
-            jfmt_fmt_bind_pattern(f, pattern_value, b.mutable)
+            jfmt_fmt_bind_pattern(^f, pattern_value, b.mutable)
         }
         else -> {
-            if b.mutable -> jfmt_write(f, "^")
-            jfmt_write(f, b.name)
+            if b.mutable -> jfmt_write(^f, "^")
+            jfmt_write(^f, b.name)
         }
     }
     // Bindings are always bare (`name: …` / `^name: …`).
     // Types ride the value (`Type{ … }`), never the binding name.
-    jfmt_write(f, ": ")
+    jfmt_write(^f, ": ")
     // Print `Type{ uninit }` from the binding's type.
     if {
         b.uninit -> {
             if {
                 b.ty == .Val(ty) -> {
-                    jfmt_fmt_type(f, ty)
-                    jfmt_write(f, "{{ ")
-                    jfmt_write(f, "uninit")
-                    jfmt_write(f, " }}")
+                    jfmt_fmt_type(^f, ty)
+                    jfmt_write(^f, "{{ ")
+                    jfmt_write(^f, "uninit")
+                    jfmt_write(^f, " }}")
                 }
-                else -> { jfmt_write(f, "uninit") }
+                else -> { jfmt_write(^f, "uninit") }
             }
         }
-        else -> { jfmt_fmt_expr(f, b.init, JFMT_PREC_OR_FALLBACK) }
+        else -> { jfmt_fmt_expr(^f, b.init, JFMT_PREC_OR_FALLBACK) }
     }
 }
 
@@ -2232,20 +2232,20 @@ jfmt_fmt_binding: fn(f: ^JetFmt, b: Binding) {
 // takes the braces.
 jfmt_fmt_prepared_value: fn(f: ^JetFmt, value: Expr) {
     if jfmt_is_record_body(f, value, false) {
-        jfmt_write(f, "#run {{")
-        jfmt_fmt_record_body(f, value)
+        jfmt_write(^f, "#run {{")
+        jfmt_fmt_record_body(^f, value)
         return
     }
     if jfmt_prepared_operand(value) && !jfmt_value_was_braced(f, value) {
-        jfmt_write(f, "#run ")
-        jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+        jfmt_write(^f, "#run ")
+        jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
         return
     }
-    jfmt_write(f, "#run {{ ")
-    saved_head: jfmt_expr_stmt_begin(f)
-    jfmt_fmt_expr(f, value, JFMT_PREC_OR_FALLBACK)
+    jfmt_write(^f, "#run {{ ")
+    saved_head: jfmt_expr_stmt_begin(^f)
+    jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
     f.stmt_head_at = saved_head
-    jfmt_write(f, " }}")
+    jfmt_write(^f, " }}")
 }
 
 jfmt_prepared_operand: fn(value: Expr) -> Bool {
@@ -2262,9 +2262,9 @@ jfmt_prepared_operand: fn(value: Expr) -> Bool {
 // ones written `^name` (`{^lo, hi}: bounds`).
 jfmt_fmt_bind_names: fn(f: ^JetFmt, elems: [BindName], mutable: Bool) {
     loop index in 0..<elems.len() {
-        if index > 0 -> jfmt_write(f, ", ")
-        if mutable || elems[index].mutable -> jfmt_write(f, "^")
-        jfmt_write(f, elems[index].name)
+        if index > 0 -> jfmt_write(^f, ", ")
+        if mutable || elems[index].mutable -> jfmt_write(^f, "^")
+        jfmt_write(^f, elems[index].name)
     }
 }
 
@@ -2272,14 +2272,14 @@ jfmt_fmt_bind_names: fn(f: ^JetFmt, elems: [BindName], mutable: Bool) {
 jfmt_fmt_bind_renamed: fn(f: ^JetFmt, elem: BindName, mutable: Bool) {
     marked: mutable || elem.mutable
     if elem.rename == .Val(rename) {
-        jfmt_write(f, elem.name)
-        jfmt_write(f, ": ")
-        if marked -> jfmt_write(f, "^")
-        jfmt_write(f, rename.name)
+        jfmt_write(^f, elem.name)
+        jfmt_write(^f, ": ")
+        if marked -> jfmt_write(^f, "^")
+        jfmt_write(^f, rename.name)
         return
     }
-    if marked -> jfmt_write(f, "^")
-    jfmt_write(f, elem.name)
+    if marked -> jfmt_write(^f, "^")
+    jfmt_write(^f, elem.name)
 }
 
 jfmt_fmt_bind_pattern: fn(f: ^JetFmt, pat: BindPattern, mutable: Bool) {
@@ -2287,22 +2287,22 @@ jfmt_fmt_bind_pattern: fn(f: ^JetFmt, pat: BindPattern, mutable: Bool) {
         .Struct(type_name, _, fields, rest, _) -> {
             // Emit `Type{x, y}`.
             // Preserve a `field: rename` and a trailing `..`.
-            jfmt_write(f, type_name)
-            jfmt_write(f, "{{")
+            jfmt_write(^f, type_name)
+            jfmt_write(^f, "{{")
             loop index in 0..<fields.len() {
-                if index > 0 -> jfmt_write(f, ", ")
-                jfmt_fmt_bind_renamed(f, fields[index], mutable)
+                if index > 0 -> jfmt_write(^f, ", ")
+                jfmt_fmt_bind_renamed(^f, fields[index], mutable)
             }
             if rest != None {
-                if fields.len() > 0 -> jfmt_write(f, ", ")
-                jfmt_write(f, "..")
+                if fields.len() > 0 -> jfmt_write(^f, ", ")
+                jfmt_write(^f, "..")
             }
-            jfmt_write(f, "}}")
+            jfmt_write(^f, "}}")
         }
         .List(elems, _) -> {
-            jfmt_write(f, "[")
-            jfmt_fmt_bind_names(f, elems, mutable)
-            jfmt_write(f, "]")
+            jfmt_write(^f, "[")
+            jfmt_fmt_bind_names(^f, elems, mutable)
+            jfmt_write(^f, "]")
         }
         // `{min, max}` destructures a record; `{ member: local, … }`
         // renames its members.
@@ -2312,17 +2312,17 @@ jfmt_fmt_bind_pattern: fn(f: ^JetFmt, pat: BindPattern, mutable: Bool) {
                 if elem.rename != None -> renamed = true
             }
             if !renamed {
-                jfmt_write(f, "{{")
-                jfmt_fmt_bind_names(f, elems, mutable)
-                jfmt_write(f, "}}")
+                jfmt_write(^f, "{{")
+                jfmt_fmt_bind_names(^f, elems, mutable)
+                jfmt_write(^f, "}}")
                 return
             }
-            jfmt_write(f, "{{ ")
+            jfmt_write(^f, "{{ ")
             loop index in 0..<elems.len() {
-                if index > 0 -> jfmt_write(f, ", ")
-                jfmt_fmt_bind_renamed(f, elems[index], mutable)
+                if index > 0 -> jfmt_write(^f, ", ")
+                jfmt_fmt_bind_renamed(^f, elems[index], mutable)
             }
-            jfmt_write(f, " }}")
+            jfmt_write(^f, " }}")
         }
         .Refutable(_, _, _, _) -> panic("refutable bindings use statement syntax")
     }
@@ -2330,18 +2330,18 @@ jfmt_fmt_bind_pattern: fn(f: ^JetFmt, pat: BindPattern, mutable: Bool) {
 
 jfmt_fmt_lvalue: fn(f: ^JetFmt, lv: LValue) {
     if lv == {
-        .Local(name, _) -> { jfmt_write(f, name) }
+        .Local(name, _) -> { jfmt_write(^f, name) }
         .Index(base, index, _, _) -> {
-            jfmt_fmt_expr(f, base, JFMT_PREC_POSTFIX)
-            jfmt_write(f, "[")
-            jfmt_fmt_expr(f, index, JFMT_PREC_OR_FALLBACK)
-            jfmt_write(f, "]")
+            jfmt_fmt_expr(^f, base, JFMT_PREC_POSTFIX)
+            jfmt_write(^f, "[")
+            jfmt_fmt_expr(^f, index, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, "]")
         }
         // `place.field` field-assignment target.
         .Field(base, field, _) -> {
-            jfmt_fmt_expr(f, base, JFMT_PREC_POSTFIX)
-            jfmt_write(f, ".")
-            jfmt_write(f, field)
+            jfmt_fmt_expr(^f, base, JFMT_PREC_POSTFIX)
+            jfmt_write(^f, ".")
+            jfmt_write(^f, field)
         }
     }
 }

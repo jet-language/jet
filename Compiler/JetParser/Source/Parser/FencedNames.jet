@@ -136,7 +136,7 @@ ParserFenceNumberedRange: struct {
 // Colon declaration heads first take the keyword-first order the item parsers
 // read (parser_colon_declarations).
 parser_prepare_tokens: fn(input: ^^[Token], tables: ^TokenTables) -> ParserFenceExpansion {
-    parser_prepare_declared(parser_colon_declarations(input, tables), tables)
+    parser_prepare_declared(parser_colon_declarations(input, tables), ^tables)
 }
 
 // Ordinary source has no fences: keep the token list untouched, since the
@@ -162,7 +162,7 @@ parser_prepare_declared: fn(input: ^^[Token], tables: ^TokenTables) -> ParserFen
     loop token in tokens {
         if !parser_is_trivia(token.kind) -> code.push(token)
     }
-    parser_fence_expand(code, tables)
+    parser_fence_expand(code, ^tables)
 }
 
 parser_fence_reserve: fn(budget: ^ParserFenceBudget, entries: Int, bytes: Int) -> Bool Never! {
@@ -177,12 +177,12 @@ parser_fence_reserve: fn(budget: ^ParserFenceBudget, entries: Int, bytes: Int) -
 
 parser_fence_single_token_cost: fn(token: Token, tables: TokenTables) -> ParserFenceCost Never! {
     ^pending: [[Token]]{}
-    ^cost: ParserFenceCost{valid: true, count: 1, bytes: PARSER_FENCE_TOKEN_BYTES + parser_fence_token_extra_bytes(token, tables, pending)}
+    ^cost: ParserFenceCost{valid: true, count: 1, bytes: PARSER_FENCE_TOKEN_BYTES + parser_fence_token_extra_bytes(token, tables, ^pending)}
     loop pending.len() > 0 {
         batch: pending.pop() ?? [Token]{}
         loop nested in batch {
             cost.count += 1
-            cost.bytes += PARSER_FENCE_TOKEN_BYTES + parser_fence_token_extra_bytes(nested, tables, pending)
+            cost.bytes += PARSER_FENCE_TOKEN_BYTES + parser_fence_token_extra_bytes(nested, tables, ^pending)
         }
     }
     cost
@@ -195,7 +195,7 @@ parser_fence_token_cost: fn(tokens: [Token], tables: TokenTables) -> ParserFence
         batch: pending.pop() ?? [Token]{}
         loop token in batch {
             cost.count += 1
-            cost.bytes += PARSER_FENCE_TOKEN_BYTES + parser_fence_token_extra_bytes(token, tables, pending)
+            cost.bytes += PARSER_FENCE_TOKEN_BYTES + parser_fence_token_extra_bytes(token, tables, ^pending)
         }
     }
     cost
@@ -266,7 +266,7 @@ parser_fence_expand: fn(tokens: [Token], tables: ^TokenTables) -> ParserFenceExp
         if kind == TOKEN_LBRACE && top_level -> lambda_head = false
         if boundary {
             lambda_head = false
-            parser_fence_flush_segment(expansion, segment.move(), brace_depth, tables)
+            parser_fence_flush_segment(^expansion, segment.move(), brace_depth, ^tables)
             segment = [Token]{}
             expansion.tokens.push(token.copy())
             if kind == TOKEN_LBRACE -> brace_depth += 1
@@ -284,7 +284,7 @@ parser_fence_expand: fn(tokens: [Token], tables: ^TokenTables) -> ParserFenceExp
             kind == TOKEN_RBRACE && nested_brace_depth > 0 -> nested_brace_depth -= 1
         }
     }
-    if segment.len() > 0 -> parser_fence_flush_segment(expansion, segment.move(), brace_depth, tables)
+    if segment.len() > 0 -> parser_fence_flush_segment(^expansion, segment.move(), brace_depth, ^tables)
     expansion
 }
 
@@ -310,13 +310,13 @@ parser_fence_flush_segment: fn(expansion: ^ParserFenceExpansion, segment: ^^[Tok
         }
     } ?? false
     if !has_fence {
-        parser_fence_push_owned_tokens(expansion.tokens, segment)
+        parser_fence_push_owned_tokens(^expansion.tokens, segment)
         return
     }
-    result: parser_fence_expand_segment(segment, brace_depth, expansion.budget, tables)
+    result: parser_fence_expand_segment(segment, brace_depth, expansion.budget, ^tables)
     expansion.budget = ParserFenceBudget{entries: result.budget.entries, bytes: result.budget.bytes}
     if !result.valid {
-        parser_fence_push_owned_tokens(expansion.tokens, segment)
+        parser_fence_push_owned_tokens(^expansion.tokens, segment)
         loop diagnostic in result.diagnostics -> expansion.diagnostics.push(diagnostic)
         return
     }
@@ -403,7 +403,7 @@ parser_fence_expand_segment: fn(segment: [Token], brace_depth: Int, budget: Pars
         close: closes[fence_index]
         ^content: [Token]{}
         loop content_index in (open + 1)..<close -> content.push(segment[content_index])
-        parsed: parser_fence_parse_entries(content, segment[open].span, binding_target && fence_index == 0, used, tables)
+        parsed: parser_fence_parse_entries(content, segment[open].span, binding_target && fence_index == 0, used, ^tables)
         used = ParserFenceBudget{entries: parsed.budget.entries, bytes: parsed.budget.bytes}
         if parsed.diagnostic == {
             .Val(diagnostic) -> { diagnostics.push(diagnostic) }
@@ -433,7 +433,7 @@ parser_fence_expand_segment: fn(segment: [Token], brace_depth: Int, budget: Pars
     if !cost.valid {
         return parser_fence_segment_failure(statement_span, [Diagnostic]{parser_fence_rejected_entry(statement_span, "a fenced statement is too large to expand")}, used)
     }
-    if !parser_fence_reserve(used, cost.count, cost.bytes) {
+    if !parser_fence_reserve(^used, cost.count, cost.bytes) {
         return parser_fence_segment_failure(statement_span, [Diagnostic]{parser_fence_rejected_entry(statement_span, "a fenced statement exceeds the expansion resource budget")}, used)
     }
     ^expanded: [Token]{}
@@ -488,13 +488,13 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
                     return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(range_span, "a fenced range expands to too many entries"), used)
                 }
                 count: end - start + 1
-                if !parser_fence_reserve(used, count, count * (PARSER_FENCE_TOKEN_BYTES + 20)) {
+                if !parser_fence_reserve(^used, count, count * (PARSER_FENCE_TOKEN_BYTES + 20)) {
                     return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(range_span, "a fenced range exceeds the expansion resource budget"), used)
                 }
                 ^values: [[Token]]{}
                 ^value_names: [NamedSpan]{}
                 loop offset in 0..<count {
-                    values.push([Token]{parser_fence_int_token(tables, start + offset, range_span)})
+                    values.push([Token]{parser_fence_int_token(^tables, start + offset, range_span)})
                     value_names.push(NamedSpan{name: "", span: range_span})
                 }
                 return ParserFenceEntries{names: FencedNames{span: open_span, names: value_names, range: None}, entries: values, diagnostic: None, budget: used}
@@ -517,14 +517,14 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
                     loop named in numbered.names {
                         bytes += PARSER_FENCE_TOKEN_BYTES + named.name.len() + named.name.len()
                     }
-                    if !parser_fence_reserve(used, numbered.names.len(), bytes) {
+                    if !parser_fence_reserve(^used, numbered.names.len(), bytes) {
                         return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(range_span, "a fenced name range exceeds the expansion resource budget"), used)
                     }
                     range: NameRange{start: numbered.names[0].name, end: numbered.names[numbered.names.len() - 1].name}
                     ^range_entries: [[Token]]{}
                     ^range_names: [NamedSpan]{}
                     loop named in numbered.names {
-                        range_entries.push([Token]{parser_fence_ident_token(tables, named.name, named.span)})
+                        range_entries.push([Token]{parser_fence_ident_token(^tables, named.name, named.span)})
                         range_names.push(NamedSpan{name: named.name, span: named.span})
                     }
                     return ParserFenceEntries{names: FencedNames{span: open_span, names: range_names, range: Val(range)}, entries: range_entries, diagnostic: None, budget: used}
@@ -553,7 +553,7 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
             next
         }
         token_cost: parser_fence_single_token_cost(token, tables)
-        if !parser_fence_reserve(used, 1, token_cost.bytes) {
+        if !parser_fence_reserve(^used, 1, token_cost.bytes) {
             return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(token.span, "a fenced entry exceeds the expansion resource budget"), used)
         }
         current.push(token.copy())
@@ -570,7 +570,7 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
         span: Span{start: entry[0].span.start, end: entry[entry.len() - 1].span.end}
         if entry.len() == 1 && entry[0].kind == TOKEN_IDENT {
             name: token_decoded(tables, entry[0])
-            if !parser_fence_reserve(used, 0, name.len()) {
+            if !parser_fence_reserve(^used, 0, name.len()) {
                 return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(span, "a fenced name exceeds the expansion resource budget"), used)
             }
             // `add_new` is true only for a name not seen before.
@@ -642,7 +642,7 @@ parser_fence_numbered_name: fn(name: String) -> ParserFenceNumberedName? {
 
 parser_fence_ident_token: fn(tables: ^TokenTables, name: String, span: Span) -> Token Never! {
     ^token: parser_synthetic_token(TOKEN_IDENT, span)
-    spelled: name_intern(tables.names, name)
+    spelled: name_intern(^tables.names, name)
     token.text = spelled
     token.decoded = spelled
     token
@@ -650,7 +650,7 @@ parser_fence_ident_token: fn(tables: ^TokenTables, name: String, span: Span) -> 
 
 parser_fence_int_token: fn(tables: ^TokenTables, value: Int, span: Span) -> Token Never! {
     ^token: parser_synthetic_token(TOKEN_INT, span)
-    spelled: name_intern(tables.names, "{value}")
+    spelled: name_intern(^tables.names, "{value}")
     token.text = spelled
     token.decoded = spelled
     tables.literals.push(TokenLiteral{integer: Val(value), decimal: None, suffix: name_empty(), interpolations: 0, string_parts: [StringPart]{}, head: -1, head_decoded: name_empty(), deferred: [Diagnostic]{}, escapes: [TextEscape]{}})

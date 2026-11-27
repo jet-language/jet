@@ -193,7 +193,7 @@ pair_definition: fn(spec: Dyn) -> Dyn {
     if !is_custom_pair(spec) -> return compound_pair()
     ^out: Dyn.object()
     loop field in PS_DEFINITION_FIELDS.concat(["inputs"]) {
-        put_present(out, field, value_at(spec, field))
+        put_present(^out, field, value_at(spec, field))
     }
     out
 }
@@ -391,7 +391,7 @@ compute_statistics: fn(surface: [Float], plain: [Float], options: BootstrapOptio
         ratios.push(surface[index] / plain[index])
         differences.push(surface[index] - plain[index])
     }
-    bootstrap: paired_bootstrap(surface, plain, options)
+    bootstrap: paired_bootstrap(surface, plain, options)?
     Ok(SurfaceStatistics{surface_median: surface_median, plain_median: plain_median, ratio: surface_median / plain_median, ratios: ratios, differences: differences, bootstrap: bootstrap})
 }
 
@@ -486,17 +486,17 @@ pair_identity_issues: fn(receipt: Dyn, row: Dyn, spec: Dyn, out: ^[SurfaceIssue]
     differs: fn(path: String, other: String) -> Bool { dyn_at(row, path) != dyn_at(pair, other) }
     relabeled: fn(path: String) -> Bool { truthy_at(spec, path) && dyn_at(spec, path) != dyn_at(pair, path) }
     inputs: dyn_at(receipt, "input")
-    flag(out, texts_differ(receipt, "schema", PS_SCHEMA) || number_at(receipt, "version") != Val(1.0), "stale-identity", "receipt schema/version is not the current performance-surface contract")
-    flag(out, differs("id", "id"), "stale-identity", "pair id must be {js_text(dyn_at(pair, "id"))}")
-    flag(out, differs("canonical", "surface") || differs("surface", "surface") || relabeled("surface"), "identity-mismatch", "surface spelling identity differs from {js_text(dyn_at(pair, "surface"))}")
-    flag(out, differs("alternate", "plain") || differs("plain", "plain") || relabeled("plain"), "identity-mismatch", "plain spelling identity differs from {js_text(dyn_at(pair, "plain"))}")
-    flag(out, differs("surface_program", "surface_program") || differs("plain_program", "plain_program"), "identity-mismatch", "surface/plain program identities do not match the pair")
-    flag(out, differs("surface_source", "surface_source") || differs("plain_source", "plain_source"), "stale-identity", "source spelling is stale or differs from the ratified pair")
-    flag(out, texts_differ(row, "surface_source_sha256", sha_hex(text_or_empty(pair, "surface_source"))) || texts_differ(row, "plain_source_sha256", sha_hex(text_or_empty(pair, "plain_source"))), "stale-identity", "source digest does not match the ratified pair")
-    flag(out, texts_differ(receipt, "target", PS_TARGET) || texts_differ(receipt, "metric", PS_METRIC) || texts_differ(receipt, "tier", PS_TIER), "identity-mismatch", "receipt target, tier, or metric differs from {PS_TARGET} ({PS_TIER}) / {PS_METRIC}")
-    flag(out, dyn_at(inputs, "range") != dyn_at(pair, "input_range") || json.canonical(inputs) != json.canonical(dyn_at(pair, "inputs")), "stale-identity", "workload inputs differ from the pair's {js_text(dyn_at(pair, "input_range"))}")
-    flag(out, dyn_at(receipt, "output_oracle") != dyn_at(pair, "expected_output") || differs("expected_output", "expected_output"), "wrong-output", "output oracle is not the exact {js_text(dyn_at(pair, "id"))} pair oracle")
-    flag(out, int_at(receipt, "warmups") != Val(PS_WARMUPS) || int_at(receipt, "trials") != Val(PS_TRIALS), "stale-identity", "receipt must contain exactly {PS_WARMUPS} warmups and {PS_TRIALS} trial pairs")
+    flag(^out, texts_differ(receipt, "schema", PS_SCHEMA) || number_at(receipt, "version") != Val(1.0), "stale-identity", "receipt schema/version is not the current performance-surface contract")
+    flag(^out, differs("id", "id"), "stale-identity", "pair id must be {js_text(dyn_at(pair, "id"))}")
+    flag(^out, differs("canonical", "surface") || differs("surface", "surface") || relabeled("surface"), "identity-mismatch", "surface spelling identity differs from {js_text(dyn_at(pair, "surface"))}")
+    flag(^out, differs("alternate", "plain") || differs("plain", "plain") || relabeled("plain"), "identity-mismatch", "plain spelling identity differs from {js_text(dyn_at(pair, "plain"))}")
+    flag(^out, differs("surface_program", "surface_program") || differs("plain_program", "plain_program"), "identity-mismatch", "surface/plain program identities do not match the pair")
+    flag(^out, differs("surface_source", "surface_source") || differs("plain_source", "plain_source"), "stale-identity", "source spelling is stale or differs from the ratified pair")
+    flag(^out, texts_differ(row, "surface_source_sha256", sha_hex(text_or_empty(pair, "surface_source"))) || texts_differ(row, "plain_source_sha256", sha_hex(text_or_empty(pair, "plain_source"))), "stale-identity", "source digest does not match the ratified pair")
+    flag(^out, texts_differ(receipt, "target", PS_TARGET) || texts_differ(receipt, "metric", PS_METRIC) || texts_differ(receipt, "tier", PS_TIER), "identity-mismatch", "receipt target, tier, or metric differs from {PS_TARGET} ({PS_TIER}) / {PS_METRIC}")
+    flag(^out, dyn_at(inputs, "range") != dyn_at(pair, "input_range") || json.canonical(inputs)? != json.canonical(dyn_at(pair, "inputs"))?, "stale-identity", "workload inputs differ from the pair's {js_text(dyn_at(pair, "input_range"))}")
+    flag(^out, dyn_at(receipt, "output_oracle") != dyn_at(pair, "expected_output") || differs("expected_output", "expected_output"), "wrong-output", "output oracle is not the exact {js_text(dyn_at(pair, "id"))} pair oracle")
+    flag(^out, int_at(receipt, "warmups") != Val(PS_WARMUPS) || int_at(receipt, "trials") != Val(PS_TRIALS), "stale-identity", "receipt must contain exactly {PS_WARMUPS} warmups and {PS_TRIALS} trial pairs")
 }
 
 // Whether `text` is 64 hexadecimal digits.
@@ -507,30 +507,30 @@ is_hex64: fn(text: String) -> Bool {
 identity_issues: fn(receipt: Dyn, row: Dyn, out: ^[SurfaceIssue]) {
     artifact_sha: first_present([dyn_at(receipt, "artifact_sha256"), dyn_at(receipt, "artifact/sha256")])
     hex: is_hex64(text_at(artifact_sha, "") ?? "")
-    flag(out, !hex, "missing-identity", "compiler artifact SHA-256 is missing")
-    flag(out, !nonempty_at(receipt, "revision"), "missing-identity", "compiler revision is missing")
-    flag(out, !nonempty_at(receipt, "toolchain/rustc") || !nonempty_at(receipt, "toolchain/node"), "missing-identity", "toolchain identity is missing")
-    flag(out, !nonempty_at(receipt, "host/hostname") || !nonempty_at(receipt, "host/cpu_affinity"), "missing-identity", "host or CPU affinity identity is missing")
-    flag(out, truthy_at(row, "artifact_sha256") && truthy_at(artifact_sha, "") && dyn_at(row, "artifact_sha256") != artifact_sha, "stale-identity", "pair artifact digest differs from receipt artifact digest")
-    flag(out, truthy_at(row, "revision") && truthy_at(receipt, "revision") && dyn_at(row, "revision") != dyn_at(receipt, "revision"), "stale-identity", "pair revision differs from receipt revision")
+    flag(^out, !hex, "missing-identity", "compiler artifact SHA-256 is missing")
+    flag(^out, !nonempty_at(receipt, "revision"), "missing-identity", "compiler revision is missing")
+    flag(^out, !nonempty_at(receipt, "toolchain/rustc") || !nonempty_at(receipt, "toolchain/node"), "missing-identity", "toolchain identity is missing")
+    flag(^out, !nonempty_at(receipt, "host/hostname") || !nonempty_at(receipt, "host/cpu_affinity"), "missing-identity", "host or CPU affinity identity is missing")
+    flag(^out, truthy_at(row, "artifact_sha256") && truthy_at(artifact_sha, "") && dyn_at(row, "artifact_sha256") != artifact_sha, "stale-identity", "pair artifact digest differs from receipt artifact digest")
+    flag(^out, truthy_at(row, "revision") && truthy_at(receipt, "revision") && dyn_at(row, "revision") != dyn_at(receipt, "revision"), "stale-identity", "pair revision differs from receipt revision")
 }
 
 sample_issues: fn(sample: Dyn, expected: String, location: String, out: ^[SurfaceIssue]) {
-    flag(out, (sample_time(sample) ?? 0.0) <= 0.0, "missing-sample", "{location} has no positive wall_time_ms sample")
+    flag(^out, (sample_time(sample) ?? 0.0) <= 0.0, "missing-sample", "{location} has no positive wall_time_ms sample")
     if !sample_succeeded(sample) {
-        flag(out, is_true(sample, "timed_out"), "timeout", "{location} timed out")
-        flag(out, member(sample, "signal") != None, "signal", "{location} terminated by {js_text(dyn_at(sample, "signal"))}")
-        flag(out, number_at(sample, "status") != Val(0.0), "nonzero", "{location} did not exit successfully")
-        flag(out, truthy_at(sample, "error_code"), "process-failure", "{location} failed with {js_text(dyn_at(sample, "error_code"))}")
+        flag(^out, is_true(sample, "timed_out"), "timeout", "{location} timed out")
+        flag(^out, member(sample, "signal") != None, "signal", "{location} terminated by {js_text(dyn_at(sample, "signal"))}")
+        flag(^out, number_at(sample, "status") != Val(0.0), "nonzero", "{location} did not exit successfully")
+        flag(^out, truthy_at(sample, "error_code"), "process-failure", "{location} failed with {js_text(dyn_at(sample, "error_code"))}")
     }
-    flag(out, !sample_output_matches(sample, expected), "wrong-output", "{location} stdout does not exactly match the output oracle")
-    flag(out, is_true(sample, "contaminated"), "contamination", "{location} run directory contains generated or unexpected files")
-    flag(out, items_at(sample, "directory_entries").len() != 0, "contamination", "{location} run directory contains unexpected entries")
+    flag(^out, !sample_output_matches(sample, expected), "wrong-output", "{location} stdout does not exactly match the output oracle")
+    flag(^out, is_true(sample, "contaminated"), "contamination", "{location} run directory contains generated or unexpected files")
+    flag(^out, items_at(sample, "directory_entries").len() != 0, "contamination", "{location} run directory contains unexpected entries")
 }
 
 sample_clean: fn(sample: Dyn, expected: String) -> Bool {
     ^found: [SurfaceIssue]{}
-    sample_issues(sample, expected, "", found)
+    sample_issues(sample, expected, "", ^found)
     found.len() == 0
 }
 
@@ -541,8 +541,8 @@ context_issues: fn(receipt: Dyn, row: Dyn, pair: Dyn, out: ^[SurfaceIssue]) {
         return
     }
     differs: fn(path: String) -> Bool { dyn_at(row, path) != dyn_at(context, path) }
-    flag(out, dyn_at(context, "context_sha256") != context_digest(context), "stale-identity", "shared pair measurement context digest is stale")
-    flag(out, json.canonical(dyn_at(context, "inputs")) != json.canonical(dyn_at(pair, "inputs")) || texts_differ(context, "tier", PS_TIER) || texts_differ(context, "target", PS_TARGET) || texts_differ(context, "metric", PS_METRIC) || dyn_at(context, "artifact_sha256") != dyn_at(receipt, "artifact_sha256") || texts_differ(context, "environment_sha256", environment_digest(receipt)), "identity-mismatch", "plain and surface arms do not share the declared input, tier, artifact, or environment identity")
+    flag(^out, dyn_at(context, "context_sha256") != context_digest(context), "stale-identity", "shared pair measurement context digest is stale")
+    flag(^out, json.canonical(dyn_at(context, "inputs"))? != json.canonical(dyn_at(pair, "inputs"))? || texts_differ(context, "tier", PS_TIER) || texts_differ(context, "target", PS_TARGET) || texts_differ(context, "metric", PS_METRIC) || dyn_at(context, "artifact_sha256") != dyn_at(receipt, "artifact_sha256") || texts_differ(context, "environment_sha256", environment_digest(receipt)), "identity-mismatch", "plain and surface arms do not share the declared input, tier, artifact, or environment identity")
     sampling: dyn_at(context, "sampling")
     contract: texts_differ(sampling, "strategy", "balanced_seeded_fisher_yates") || int_at(sampling, "warmups") != Val(PS_WARMUPS) || int_at(sampling, "trials") != Val(PS_TRIALS) || int_at(sampling, "warmup_seed") != Val(PS_SEED) || int_at(sampling, "trial_seed") != Val(PS_SEED + 1)
     fresh: is_true(sampling, "fresh_process_per_arm") && is_true(sampling, "one_build_per_arm") && is_true(sampling, "fresh_directory_per_sample")
@@ -551,15 +551,15 @@ context_issues: fn(receipt: Dyn, row: Dyn, pair: Dyn, out: ^[SurfaceIssue]) {
             out.push(SurfaceIssue{kind: "missing-sample", cause: "shared pair sampling contract is missing or stale"})
         }
         row != Dyn.Null -> {
-            flag(out, json.canonical(dyn_at(row, "warmup_orders")) != json.canonical(dyn_at(sampling, "warmup_orders")), "unpaired-row", "warmup order vector differs from the shared sampling contract")
-            flag(out, json.canonical(dyn_at(row, "trial_orders")) != json.canonical(dyn_at(sampling, "trial_orders")), "unpaired-row", "trial order vector differs from the shared sampling contract")
+            flag(^out, json.canonical(dyn_at(row, "warmup_orders"))? != json.canonical(dyn_at(sampling, "warmup_orders"))?, "unpaired-row", "warmup order vector differs from the shared sampling contract")
+            flag(^out, json.canonical(dyn_at(row, "trial_orders"))? != json.canonical(dyn_at(sampling, "trial_orders"))?, "unpaired-row", "trial order vector differs from the shared sampling contract")
         }
         else -> {}
     }
-    flag(out, texts_differ(context, "output_validation/encoding", "utf8") || !is_true(context, "output_validation/exact") || dyn_at(context, "output_validation/oracle") != dyn_at(pair, "expected_output"), "wrong-output", "shared pair output validation is not exact UTF-8 stdout against the oracle")
-    unbound: dyn_at(row, "measurement_context_sha256") != dyn_at(context, "context_sha256") || json.canonical(dyn_at(row, "measurement_context")) != json.canonical(context) || differs("artifact_sha256") || differs("tier") || differs("target") || dyn_at(row, "input_range") != dyn_at(context, "inputs/range") || differs("environment_sha256")
-    flag(out, unbound, "identity-mismatch", "pair row is not bound to the shared measurement context")
-    flag(out, dyn_at(receipt, "artifact_sha256_after") != dyn_at(receipt, "artifact_sha256"), "stale-identity", "compiler artifact changed or disappeared during measurement")
+    flag(^out, texts_differ(context, "output_validation/encoding", "utf8") || !is_true(context, "output_validation/exact") || dyn_at(context, "output_validation/oracle") != dyn_at(pair, "expected_output"), "wrong-output", "shared pair output validation is not exact UTF-8 stdout against the oracle")
+    unbound: dyn_at(row, "measurement_context_sha256") != dyn_at(context, "context_sha256") || json.canonical(dyn_at(row, "measurement_context"))? != json.canonical(context)? || differs("artifact_sha256") || differs("tier") || differs("target") || dyn_at(row, "input_range") != dyn_at(context, "inputs/range") || differs("environment_sha256")
+    flag(^out, unbound, "identity-mismatch", "pair row is not bound to the shared measurement context")
+    flag(^out, dyn_at(receipt, "artifact_sha256_after") != dyn_at(receipt, "artifact_sha256"), "stale-identity", "compiler artifact changed or disappeared during measurement")
 }
 
 binding_issues: fn(sample: Dyn, source: String, context: Dyn, location: String, pair: Dyn, out: ^[SurfaceIssue]) {
@@ -568,18 +568,18 @@ binding_issues: fn(sample: Dyn, source: String, context: Dyn, location: String, 
         return
     }
     differs: fn(path: String, other: String) -> Bool { dyn_at(sample, path) != dyn_at(context, other) }
-    flag(out, texts_differ(sample, "source_file", "main.jet") || texts_differ(sample, "source_sha256", sha_hex(source)), "identity-mismatch", "{location} source file or digest is not bound to its declared program")
+    flag(^out, texts_differ(sample, "source_file", "main.jet") || texts_differ(sample, "source_sha256", sha_hex(source)), "identity-mismatch", "{location} source file or digest is not bound to its declared program")
     shared: differs("pair_context_sha256", "context_sha256") || differs("artifact_sha256", "artifact_sha256") || differs("environment_sha256", "environment_sha256") || differs("tier", "tier") || differs("target", "target")
-    flag(out, shared || dyn_at(sample, "input_range") != dyn_at(pair, "input_range") || dyn_at(sample, "output_oracle") != dyn_at(pair, "expected_output"), "identity-mismatch", "{location} does not share the pair input, tier, artifact, environment, or output identity")
+    flag(^out, shared || dyn_at(sample, "input_range") != dyn_at(pair, "input_range") || dyn_at(sample, "output_oracle") != dyn_at(pair, "expected_output"), "identity-mismatch", "{location} does not share the pair input, tier, artifact, environment, or output identity")
 }
 
 // The output, process and binding issues of the two samples of one row.
 arm_issues: fn(surface: Dyn, plain: Dyn, pair: Dyn, context: Dyn, place: String, out: ^[SurfaceIssue]) {
     oracle: text_or_empty(pair, "expected_output")
-    sample_issues(surface, oracle, "{place} surface", out)
-    sample_issues(plain, oracle, "{place} plain", out)
-    binding_issues(surface, text_or_empty(pair, "surface_source"), context, "{place} surface", pair, out)
-    binding_issues(plain, text_or_empty(pair, "plain_source"), context, "{place} plain", pair, out)
+    sample_issues(surface, oracle, "{place} surface", ^out)
+    sample_issues(plain, oracle, "{place} plain", ^out)
+    binding_issues(surface, text_or_empty(pair, "surface_source"), context, "{place} surface", pair, ^out)
+    binding_issues(plain, text_or_empty(pair, "plain_source"), context, "{place} plain", pair, ^out)
 }
 
 count_label: fn(orders: [Dyn], label: String) -> Int {
@@ -600,7 +600,7 @@ stale_entries: fn(vector: [Dyn], computed: [Float], what: String, out: ^[Surface
         return
     }
     loop index in 0..<PS_TRIALS {
-        flag(out, !close_enough(number_at(vector[index], ""), computed.get(index)), "wrong-ratio", "{what} vector entry {index} is stale")
+        flag(^out, !close_enough(number_at(vector[index], ""), computed.get(index)), "wrong-ratio", "{what} vector entry {index} is stale")
     }
 }
 
@@ -608,9 +608,9 @@ stale_entries: fn(vector: [Dyn], computed: [Float], what: String, out: ^[Surface
 // raw samples.
 statistics_issues: fn(row: Dyn, found: SurfaceStatistics, out: ^[SurfaceIssue]) {
     declared: fn(field: String, inner: String) -> Float? { number_at(first_present([dyn_at(row, field), dyn_at(row, "statistics/{inner}")]), "") }
-    flag(out, !close_enough(declared("surface_wall_time_ms", "surface_median_ms"), Val(found.surface_median)), "wrong-ratio", "reported surface median differs from all raw samples")
-    flag(out, !close_enough(declared("plain_wall_time_ms", "plain_median_ms"), Val(found.plain_median)), "wrong-ratio", "reported plain median differs from all raw samples")
-    flag(out, !close_enough(declared("ratio", "ratio"), Val(found.ratio)), "wrong-ratio", "reported ratio is not median(surface)/median(plain)")
+    flag(^out, !close_enough(declared("surface_wall_time_ms", "surface_median_ms"), Val(found.surface_median)), "wrong-ratio", "reported surface median differs from all raw samples")
+    flag(^out, !close_enough(declared("plain_wall_time_ms", "plain_median_ms"), Val(found.plain_median)), "wrong-ratio", "reported plain median differs from all raw samples")
+    flag(^out, !close_enough(declared("ratio", "ratio"), Val(found.ratio)), "wrong-ratio", "reported ratio is not median(surface)/median(plain)")
 }
 
 // What is wrong with a performance-surface receipt held to the pair `spec`
@@ -620,10 +620,10 @@ validate_performance_surface: fn(receipt: Dyn, spec: Dyn) -> Dyn {
     ^issues: [SurfaceIssue]{}
     rows: items_at(receipt, "pairs")
     row: row_for(rows, dyn_at(pair, "id"))
-    flag(issues, rows.len() != 1, "unpaired-row", "receipt must contain exactly one configured performance surface pair")
-    pair_identity_issues(receipt, row, spec, issues)
-    identity_issues(receipt, row, issues)
-    context_issues(receipt, row, pair, issues)
+    flag(^issues, rows.len() != 1, "unpaired-row", "receipt must contain exactly one configured performance surface pair")
+    pair_identity_issues(receipt, row, spec, ^issues)?
+    identity_issues(receipt, row, ^issues)
+    context_issues(receipt, row, pair, ^issues)?
     loop issue in items_at(receipt, "preflight_issues") {
         issues.push(SurfaceIssue{kind: "unavailable", cause: "measurement preflight failed: {js_text(issue)}"})
     }
@@ -631,9 +631,9 @@ validate_performance_surface: fn(receipt: Dyn, spec: Dyn) -> Dyn {
         issues.push(SurfaceIssue{kind: "missing-sample", cause: "receipt has no performance surface pair row"})
         return validation_tree(receipt, pair, issues, "unavailable", Dyn.Null, None)
     }
-    flag(issues, value_at(receipt, "status") != None && dyn_at(receipt, "status") != Dyn.Text("pass"), "unavailable", "receipt status is {js_text(dyn_at(receipt, "status"))}")
-    flag(issues, texts_differ(row, "timing_status", "measured"), "unavailable", "pair timing status is {shown_or_missing(row, "timing_status")}")
-    flag(issues, !is_true(row, "surface_output_matches") || !is_true(row, "plain_output_matches"), "wrong-output", "pair output validation flags are not both true")
+    flag(^issues, value_at(receipt, "status") != None && dyn_at(receipt, "status") != Dyn.Text("pass"), "unavailable", "receipt status is {js_text(dyn_at(receipt, "status"))}")
+    flag(^issues, texts_differ(row, "timing_status", "measured"), "unavailable", "pair timing status is {shown_or_missing(row, "timing_status")}")
+    flag(^issues, !is_true(row, "surface_output_matches") || !is_true(row, "plain_output_matches"), "wrong-output", "pair output validation flags are not both true")
     loop issue in items_at(row, "preflight_issues") {
         issues.push(SurfaceIssue{kind: "unavailable", cause: "pair preflight failed: {js_text(issue)}"})
     }
@@ -641,25 +641,25 @@ validate_performance_surface: fn(receipt: Dyn, spec: Dyn) -> Dyn {
     context: dyn_at(receipt, "measurement_context")
     warmup_orders: first_array([dyn_at(row, "warmup_orders"), dyn_at(receipt, "warmup_orders")])
     warmup_rows: items_at(row, "warmups")
-    flag(issues, !balanced(warmup_orders, PS_WARMUPS) || warmup_rows.len() != PS_WARMUPS, "missing-sample", "warmup order or sample vector is missing or not balanced")
+    flag(^issues, !balanced(warmup_orders, PS_WARMUPS) || warmup_rows.len() != PS_WARMUPS, "missing-sample", "warmup order or sample vector is missing or not balanced")
     loop index in 0..<PS_WARMUPS {
         warmup: warmup_rows.get(index) ?? Dyn.Null
         if !(warmup == .Object(_)) || dyn_at(warmup, "order") != (warmup_orders.get(index) ?? Dyn.Null) {
             issues.push(SurfaceIssue{kind: "unpaired-row", cause: "warmup row {index} does not match its declared order"})
             next
         }
-        arm_issues(arm_sample(warmup, "surface"), arm_sample(warmup, "plain"), pair, context, "warmup {index}", issues)
+        arm_issues(arm_sample(warmup, "surface"), arm_sample(warmup, "plain"), pair, context, "warmup {index}", ^issues)
     }
 
     trial_rows: first_array([dyn_at(row, "trial_pairs"), dyn_at(row, "trials"), dyn_at(receipt, "trial_pairs")])
     trial_orders: first_array([dyn_at(row, "trial_orders"), dyn_at(receipt, "trial_orders")])
-    flag(issues, trial_rows.len() != PS_TRIALS || trial_orders.len() != PS_TRIALS, "missing-sample", "receipt must contain exactly {PS_TRIALS} matched trial rows and order labels")
+    flag(^issues, trial_rows.len() != PS_TRIALS || trial_orders.len() != PS_TRIALS, "missing-sample", "receipt must contain exactly {PS_TRIALS} matched trial rows and order labels")
     surface_vector: items_at(row, "surface_trials_ms")
     plain_vector: items_at(row, "plain_trials_ms")
     ratio_vector: first_array([dyn_at(row, "paired_ratios"), dyn_at(row, "ratios")])
     difference_vector: first_array([dyn_at(row, "paired_differences_ms"), dyn_at(row, "differences_ms")])
-    flag(issues, surface_vector.len() != PS_TRIALS || plain_vector.len() != PS_TRIALS, "missing-sample", "raw surface/plain vectors do not contain all 100 samples")
-    flag(issues, ratio_vector.len() != PS_TRIALS || difference_vector.len() != PS_TRIALS, "missing-sample", "paired ratio/difference vectors do not contain all 100 samples")
+    flag(^issues, surface_vector.len() != PS_TRIALS || plain_vector.len() != PS_TRIALS, "missing-sample", "raw surface/plain vectors do not contain all 100 samples")
+    flag(^issues, ratio_vector.len() != PS_TRIALS || difference_vector.len() != PS_TRIALS, "missing-sample", "paired ratio/difference vectors do not contain all 100 samples")
     ^orders: [Dyn]{}
     ^surface_times: [Float]{}
     ^plain_times: [Float]{}
@@ -669,11 +669,11 @@ validate_performance_surface: fn(receipt: Dyn, spec: Dyn) -> Dyn {
             issues.push(SurfaceIssue{kind: "unpaired-row", cause: "trial row {index} is missing"})
             next
         }
-        flag(issues, value_at(trial, "index") != None && number_at(trial, "index") != Val(Float.from_int(index)), "unpaired-row", "trial row {index} has stale index {js_text(dyn_at(trial, "index"))}")
-        flag(issues, !is_true(trial, "paired"), "unpaired-row", "trial row {index} is not marked paired")
+        flag(^issues, value_at(trial, "index") != None && number_at(trial, "index") != Val(Float.from_int(index)), "unpaired-row", "trial row {index} has stale index {js_text(dyn_at(trial, "index"))}")
+        flag(^issues, !is_true(trial, "paired"), "unpaired-row", "trial row {index} is not marked paired")
         order: dyn_at(trial, "order")
         orders.push(order.copy())
-        flag(issues, !PS_ORDERS.contains(text_at(order, "") ?? "") || order != (trial_orders.get(index) ?? Dyn.Null), "unpaired-row", "trial row {index} has no valid shared order label")
+        flag(^issues, !PS_ORDERS.contains(text_at(order, "") ?? "") || order != (trial_orders.get(index) ?? Dyn.Null), "unpaired-row", "trial row {index} has no valid shared order label")
         surface: arm_sample(trial, "surface")
         plain: arm_sample(trial, "plain")
         if surface == Dyn.Null || plain == Dyn.Null {
@@ -684,26 +684,26 @@ validate_performance_surface: fn(receipt: Dyn, spec: Dyn) -> Dyn {
         plain_time: sample_time(plain)
         if surface_time == .Val(time) -> surface_times.push(time)
         if plain_time == .Val(time) -> plain_times.push(time)
-        arm_issues(surface, plain, pair, context, "trial {index}", issues)
+        arm_issues(surface, plain, pair, context, "trial {index}", ^issues)
         if surface_time == .Val(surface_ms) && plain_time == .Val(plain_ms) {
-            flag(issues, !close_enough(number_at(trial, "ratio"), Val(surface_ms / plain_ms)), "wrong-ratio", "trial {index} ratio is not surface/plain")
-            flag(issues, !close_enough(number_at(trial, "difference_ms"), Val(surface_ms - plain_ms)), "wrong-ratio", "trial {index} difference is not surface minus plain")
+            flag(^issues, !close_enough(number_at(trial, "ratio"), Val(surface_ms / plain_ms)), "wrong-ratio", "trial {index} ratio is not surface/plain")
+            flag(^issues, !close_enough(number_at(trial, "difference_ms"), Val(surface_ms - plain_ms)), "wrong-ratio", "trial {index} difference is not surface minus plain")
         }
     }
-    flag(issues, orders.len() != PS_TRIALS || count_label(orders, "surface_first") != PS_TRIALS /% 2 || json.canonical(Dyn.Array(orders)) != json.canonical(Dyn.Array(trial_orders)), "unpaired-row", "trial order labels are missing or not balanced")
-    flag(issues, surface_times.len() != PS_TRIALS || plain_times.len() != PS_TRIALS, "missing-sample", "one or more trial arms has no usable timing sample")
+    flag(^issues, orders.len() != PS_TRIALS || count_label(orders, "surface_first") != PS_TRIALS /% 2 || json.canonical(Dyn.Array(orders))? != json.canonical(Dyn.Array(trial_orders))?, "unpaired-row", "trial order labels are missing or not balanced")
+    flag(^issues, surface_times.len() != PS_TRIALS || plain_times.len() != PS_TRIALS, "missing-sample", "one or more trial arms has no usable timing sample")
 
     confidence: first_present([dyn_at(row, "confidence"), dyn_at(row, "bootstrap"), dyn_at(receipt, "confidence"), dyn_at(receipt, "bootstrap")])
     if {
         confidence == .Object(_) -> {
             contract: texts_differ(confidence, "method", "paired_index_bootstrap") || int_at(confidence, "resamples") != Val(PS_RESAMPLES) || int_at(confidence, "seed") != Val(PS_SEED) || texts_differ(confidence, "quantile", "nearest_rank_one_based") || int_at(confidence, "lower_rank") != Val(PS_LOWER_RANK) || int_at(confidence, "upper_rank") != Val(PS_UPPER_RANK)
-            flag(issues, contract, "missing-confidence", "paired-bootstrap confidence method, seed, resamples, or ranks differ from the predeclared contract")
-            flag(issues, !close_enough(number_at(confidence, "confidence"), Val(PS_LEVEL)), "missing-confidence", "paired-bootstrap confidence level is missing or not 95%")
-            flag(issues, bound_missing(confidence), "missing-confidence", "paired-bootstrap ratio/difference bounds are missing")
+            flag(^issues, contract, "missing-confidence", "paired-bootstrap confidence method, seed, resamples, or ranks differ from the predeclared contract")
+            flag(^issues, !close_enough(number_at(confidence, "confidence"), Val(PS_LEVEL)), "missing-confidence", "paired-bootstrap confidence level is missing or not 95%")
+            flag(^issues, bound_missing(confidence), "missing-confidence", "paired-bootstrap ratio/difference bounds are missing")
             lower: number_at(confidence, "ratio_lower95")
             upper: number_at(confidence, "ratio_upper95")
-            flag(issues, lower != None && upper != None && (lower ?? 0.0) > (upper ?? 0.0), "missing-confidence", "paired-bootstrap ratio bounds are reversed")
-            flag(issues, (upper ?? 0.0) >= 1.0, "overlapping-confidence", "paired-bootstrap ratio upper 95% bound overlaps or reaches 1")
+            flag(^issues, lower != None && upper != None && (lower ?? 0.0) > (upper ?? 0.0), "missing-confidence", "paired-bootstrap ratio bounds are reversed")
+            flag(^issues, (upper ?? 0.0) >= 1.0, "overlapping-confidence", "paired-bootstrap ratio upper 95% bound overlaps or reaches 1")
         }
         else -> {
             issues.push(SurfaceIssue{kind: "missing-confidence", cause: "paired-bootstrap confidence evidence is missing"})
@@ -720,16 +720,16 @@ validate_performance_surface: fn(receipt: Dyn, spec: Dyn) -> Dyn {
         }
         if compute_statistics(surface_times, plain_times, options) == {
             .Ok(found) -> {
-                statistics_issues(row, found, issues)
-                stale_entries(surface_vector, surface_times, "surface timing", issues)
-                stale_entries(plain_vector, plain_times, "plain timing", issues)
-                stale_entries(ratio_vector, found.ratios, "paired ratio", issues)
-                stale_entries(difference_vector, found.differences, "paired difference", issues)
+                statistics_issues(row, found, ^issues)
+                stale_entries(surface_vector, surface_times, "surface timing", ^issues)
+                stale_entries(plain_vector, plain_times, "plain timing", ^issues)
+                stale_entries(ratio_vector, found.ratios, "paired ratio", ^issues)
+                stale_entries(difference_vector, found.differences, "paired difference", ^issues)
                 loop bound in PS_BOUNDS {
-                    flag(issues, !close_enough(number_at(confidence, bound.field), number_at(found.bootstrap, bound.field)), "wrong-confidence", "reported paired-bootstrap {bound.label} differs from all raw samples")
+                    flag(^issues, !close_enough(number_at(confidence, bound.field), number_at(found.bootstrap, bound.field)), "wrong-confidence", "reported paired-bootstrap {bound.label} differs from all raw samples")
                 }
                 loop field in ["ratio_bootstrap_sha256", "difference_bootstrap_sha256"] {
-                    flag(issues, !(confidence == .Object(_)) || dyn_at(confidence, field) != dyn_at(found.bootstrap, field), "wrong-confidence", "reported paired-bootstrap {field} differs from all raw samples")
+                    flag(^issues, !(confidence == .Object(_)) || dyn_at(confidence, field) != dyn_at(found.bootstrap, field), "wrong-confidence", "reported paired-bootstrap {field} differs from all raw samples")
                 }
                 statistics = Val(found)
             }
@@ -748,7 +748,7 @@ validate_performance_surface: fn(receipt: Dyn, spec: Dyn) -> Dyn {
     declared: text_at(row, "verdict") ?? ""
     if {
         ["win", "loss", "inconclusive"].contains(declared) -> {
-            flag(issues, declared != computed, "wrong-verdict", "declared {declared} but strict comparator computes {computed}")
+            flag(^issues, declared != computed, "wrong-verdict", "declared {declared} but strict comparator computes {computed}")
         }
         else -> {
             issues.push(SurfaceIssue{kind: "missing-verdict", cause: "pair verdict is missing or invalid"})
@@ -790,7 +790,7 @@ validation_tree: fn(receipt: Dyn, pair: Dyn, issues: [SurfaceIssue], verdict: St
     out["verdict"] = Dyn.Text(verdict.copy())
     out["findings"] = Dyn.Array(findings)
     out["pair"] = row
-    put_present(out, "statistics", statistics)
+    put_present(^out, "statistics", statistics)
     out
 }
 
@@ -844,7 +844,7 @@ validate_manifest_pair: fn(spec: Dyn, evidence: Dyn, measurement: Dyn) -> [Strin
         ["tier", "target", "artifact_binding", "environment_binding", "sampling", "output_validation"] {
         if differs_at(measurement, field, dyn_at(contract, field)) -> bound = false
     }
-    if !(measurement == .Object(_)) || json.canonical(dyn_at(measurement, "inputs")) != json.canonical(compound_inputs()) || !bound {
+    if !(measurement == .Object(_)) || json.canonical(dyn_at(measurement, "inputs"))? != json.canonical(compound_inputs())? || !bound {
         issues.push("manifest pair measurement contract does not bind shared inputs, tier, artifact, environment, sampling, and exact output validation")
     }
     issues
@@ -1159,7 +1159,7 @@ measure_pair: fn(options: SurfaceOptions, build: fn(ArmBuild) -> Dyn, run: fn(Ar
     compound: manifest_row(options.manifest, PS_PAIR_ID)
     ^issues: if {
         is_custom_pair(options.pair) -> definition_issues(pair)
-        options.manifest != Dyn.Null -> validate_manifest_pair(compound, dyn_at(options.manifest, "performance_surface_pairs/evidence"), dyn_at(options.manifest, "performance_surface_pairs/pair_measurement"))
+        options.manifest != Dyn.Null -> validate_manifest_pair(compound, dyn_at(options.manifest, "performance_surface_pairs/evidence"), dyn_at(options.manifest, "performance_surface_pairs/pair_measurement"))?
         else -> [String]{}
     }
     if !truthy_at(identity, "artifact") -> issues.push("compiler artifact is missing")
@@ -1175,7 +1175,7 @@ measure_pair: fn(options: SurfaceOptions, build: fn(ArmBuild) -> Dyn, run: fn(Ar
     ^builds: [Dyn]{}
     if issues.len() == 0 && files.exists(compiler) {
         loop arm in 0..<2 {
-            built: build(ArmBuild{binary: compiler.copy(), source: sources[arm].copy(), scratch_root: scratch.copy(), label: PS_ARMS[arm].copy(), timeout_ms: options.timeout_ms})
+            built: build(ArmBuild{binary: compiler.copy(), source: sources[arm].copy(), scratch_root: scratch.copy(), label: PS_ARMS[arm].copy(), timeout_ms: options.timeout_ms})?
             first_line: (text_at(built, "stderr") ?? "").trim().partition("\n").head
             reason: if first_line == "" -> "status {js_text(dyn_at(built, "status"))}" else -> first_line
             if !truthy_at(built, "executable") {
@@ -1195,7 +1195,7 @@ measure_pair: fn(options: SurfaceOptions, build: fn(ArmBuild) -> Dyn, run: fn(Ar
         loop turn in 0..<2 {
             arm: (first + turn) %% 2
             label: "{if warmup -> "warmup" else -> "trial"}-{index}-{PS_ARMS[arm]}"
-            samples[arm] = if can_run -> run(ArmRun{executable: text_or_empty(builds[arm], "executable"), source: sources[arm].copy(), expected_output: text_or_empty(pair, "expected_output"), scratch_root: scratch.copy(), label: label, timeout_ms: options.timeout_ms, context: context.copy()}) else -> empty_sample(label, sources[arm], context)
+            samples[arm] = if can_run -> run(ArmRun{executable: text_or_empty(builds[arm], "executable"), source: sources[arm].copy(), expected_output: text_or_empty(pair, "expected_output"), scratch_root: scratch.copy(), label: label, timeout_ms: options.timeout_ms, context: context.copy()})? else -> empty_sample(label, sources[arm], context)
         }
         if {
             warmup -> {
@@ -1244,7 +1244,7 @@ measure_pair: fn(options: SurfaceOptions, build: fn(ArmBuild) -> Dyn, run: fn(Ar
         ^shown: Dyn.object()
         loop field in
             ["source_sha256", "executable_sha256", "status", "signal", "error_code", "stderr"] {
-            put_present(shown, field, value_at(builds[arm], field))
+            put_present(^shown, field, value_at(builds[arm], field))
         }
         built[PS_ARMS[arm].copy()] = shown
     }
@@ -1284,7 +1284,7 @@ measure_pair: fn(options: SurfaceOptions, build: fn(ArmBuild) -> Dyn, run: fn(Ar
     receipt["verdict"] = Dyn.Text(verdict.copy())
     receipt["verdict_reason"] = Dyn.Text(verdict_reason(verdict, dyn_at(row, "confidence")))
     receipt["preflight_issues"] = texts(issues)
-    validation: validate_performance_surface(receipt, first_present([options.pair, compound]))
+    validation: validate_performance_surface(receipt, first_present([options.pair, compound]))?
     receipt["validation"] = Dyn{[String:Dyn]{"status": dyn_at(validation, "status"), "valid": dyn_at(validation, "valid"), "findings": dyn_at(validation, "findings")}}
     SurfaceMeasure{receipt: receipt, validation: validation, pair: row}
 }
@@ -1407,7 +1407,7 @@ default_jet_binary: fn() -> String {
 // measurement written to its output and canonical files, printed as one
 // line): its exit code, or what stopped it.
 performance_surface_main: fn(repo_dir: String, argv: [String]) -> Int Err! {
-    args: parse_surface_args(argv)
+    args: parse_surface_args(argv)?
     if args.help {
         print(PS_HELP)
         return Ok(0)
@@ -1426,7 +1426,7 @@ performance_surface_main: fn(repo_dir: String, argv: [String]) -> Int Err! {
     artifact_path: resolve(args.artifact ?? default_jet_binary())
     // Without --scratch or $JET_TEST_SCRATCH_DIR, pairs run under the scratch
     // root of the dev tool roots (Tools/Agent/roots.env).
-    scratch_root: args.scratch ?? process.env_get("JET_TEST_SCRATCH_DIR") ?? files.join(dev_tool_root(repo_dir, "JET_SCRATCH_ROOT"), "perf-surface-pair")
+    scratch_root: args.scratch ?? process.env_get("JET_TEST_SCRATCH_DIR") ?? files.join(dev_tool_root(repo_dir, "JET_SCRATCH_ROOT")?, "perf-surface-pair")
     options: SurfaceOptions{
         repo_dir: repo_dir,
         artifact_path: artifact_path,
@@ -1441,7 +1441,7 @@ performance_surface_main: fn(repo_dir: String, argv: [String]) -> Int Err! {
         historical_receipts: texts(history.links),
         prior_canonical_receipt: if history.links.get(0) == .Val(first) -> Dyn.Text(first) else -> Dyn.Null,
     }
-    measured: measure_pair(options, build_arm, run_arm)
+    measured: measure_pair(options, build_arm, run_arm)?
     ^receipt: measured.receipt
     if history.issue == .Val(issue) {
         // The receipt and its pair row share one preflight list.
@@ -1457,7 +1457,7 @@ performance_surface_main: fn(repo_dir: String, argv: [String]) -> Int Err! {
     receipt["historical_receipts"] = texts(history.links)
     receipt["historical_receipt_sha256"] = history.digests
     receipt["prior_canonical_receipt"] = options.prior_canonical_receipt
-    receipt["validation"] = validate_performance_surface(receipt, validation_spec)
+    receipt["validation"] = validate_performance_surface(receipt, validation_spec)?
     text: "{json.stringify(receipt, 2)}\n"
     files.write(unique_path(resolve(args.output ?? snapshot_path(canonical_path, generated_at))), text) ?? return Err("{err}")
     files.write(canonical_path, text) ?? return Err("{err}")
@@ -1499,7 +1499,7 @@ command_line: fn() -> String {
 #Test("a manifest's compound row holds when it states the pair and its contracts") {
     ^pair: compound_pair()
     evidence: Dyn{[String:Dyn]{"target": PS_TARGET, "metric": PS_METRIC, "warmups": 10, "trials": 100, "output_oracle": PS_ORACLE}}
-    assert_eq(validate_manifest_pair(pair, evidence, pair_measurement()), [String]{})
+    assert_eq(validate_manifest_pair(pair, evidence, pair_measurement())?, [String]{})
     pair["surface"] = "x"
-    assert_eq(validate_manifest_pair(pair, Dyn.Null, Dyn.Null), ["manifest pair labels are stale", "manifest target or metric is stale", "manifest warmup/trial counts are stale", "manifest output oracle is stale", "manifest pair measurement contract does not bind shared inputs, tier, artifact, environment, sampling, and exact output validation"])
+    assert_eq(validate_manifest_pair(pair, Dyn.Null, Dyn.Null)?, ["manifest pair labels are stale", "manifest target or metric is stale", "manifest warmup/trial counts are stale", "manifest output oracle is stale", "manifest pair measurement contract does not bind shared inputs, tier, artifact, environment, sampling, and exact output validation"])
 }

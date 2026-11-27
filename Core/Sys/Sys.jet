@@ -88,11 +88,11 @@ set: fn(name: String, value: String) -[Env]> Never! {
 }
 
 unset: fn(name: String) -[Env]> Bool EnvError! {
-    validate_env_name(name)
-    sys_rt.env_remove(name)
+    validate_env_name(name)?
+    sys_rt.env_remove(name)?
 }
 
-vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot()) }
+vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot())? }
 
 /// The process environment as a map: every variable whose name and value are
 /// UTF-8 text (one that is not is left out, as `get` reads it as unset).
@@ -169,7 +169,7 @@ priv __env_compose: fn(
         }
         value: values[index]
         if has_nul(value) -> return Err(env_process_error(name, EnvError.InvalidValue))
-        remove_process_entries(entries, name.bytes())
+        remove_process_entries(^entries, name.bytes())
         entries.push({name: name.bytes(), value: value.bytes()})
     }
     loop name in removals {
@@ -177,7 +177,7 @@ priv __env_compose: fn(
             .Err(error) -> return Err(env_process_error(name, error))
             .Ok(_) -> {}
         }
-        remove_process_entries(entries, name.bytes())
+        remove_process_entries(^entries, name.bytes())
     }
     Ok(entries)
 }
@@ -195,7 +195,7 @@ env_process_error: fn(name: String, error: EnvError) -> IOError Never! {
 
 remove_process_entries: fn(entries: ^[{name: [U8], value: [U8]}], name: [U8]) Never! {
     loop {
-        if !remove_entry(entries, name) {
+        if !remove_entry(^entries, name) {
             return
         }
     }
@@ -232,7 +232,7 @@ remove_entry: fn(entries: ^[{name: [U8], value: [U8]}], key: [U8]) -> Bool Never
 }
 
 replace_entry: fn(entries: ^[{name: [U8], value: [U8]}], key: [U8], value: [U8]) Never! {
-    _: remove_entry(entries, key)
+    _: remove_entry(^entries, key)
     entries.push({name: key, value: value})
 }
 
@@ -590,7 +590,7 @@ env_text: fn(text: String, vars: [String:String], source: String{"env text"}) ->
     loop raw in text.lines() {
         number += 1
         ^line: EnvLine{raw: raw.bytes(), at: 0}
-        reason: env_line(line, scope) ?? next
+        reason: env_line(^line, ^scope) ?? next
         return Err(
             IOError.InvalidInput(
                 IOContext{
@@ -631,9 +631,9 @@ EnvScope: struct {
 /// ```
 env_line: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
     loop {
-        env_blanks(line)
+        env_blanks(^line)
         if line.at >= line.raw.len() || line.raw[line.at] == (U8{35}) -> return None
-        reason: env_command(line, scope)
+        reason: env_command(^line, ^scope)
         if reason != None -> return reason
         if line.at >= line.raw.len() || line.raw[line.at] != (U8{59}) -> return None
         line.at += 1
@@ -653,11 +653,11 @@ env_line: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
 /// env_command(command, scope) != None // => true
 /// ```
 env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
-    keyword: env_keyword(line)
+    keyword: env_keyword(^line)
     ^later: [{name: String, value: String?}]{}
     ^count: 0
     loop {
-        env_blanks(line)
+        env_blanks(^line)
         if line.at >= line.raw.len() || line.raw[line.at] == (U8{59}) || line.raw[line.at] == (U8{35}) {
             break
         }
@@ -682,14 +682,14 @@ env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
         if append {
             loop byte in (env_lookup(name, scope) ?? "").bytes() -> value.push(byte)
         }
-        reason: env_word(line, scope, value, true, false)
+        reason: env_word(^line, ^scope, ^value, true, false)
         if reason != None -> return reason
         text: String.from_bytes(value) ?? return Val("the value of {name} is not UTF-8")
         if keyword != "" {
             later.push({name: name, value: Val(text)})
             next
         }
-        refused: env_assign(scope, name, text)
+        refused: env_assign(^scope, name, text)
         if refused != None -> return refused
     }
     if count == 0 && keyword != "" {
@@ -698,7 +698,7 @@ env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
     if count == 0 -> return Val("a `;` ends a command, and none is before it")
     loop item in later {
         if item.value == .Val(text) {
-            refused: env_assign(scope, item.name, text)
+            refused: env_assign(^scope, item.name, text)
             if refused != None -> return refused
         }
         if keyword == "readonly" && !scope.readonly.contains(item.name) {
@@ -773,12 +773,12 @@ env_word: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: B
         }
         if c == (U8{34}) {
             line.at += 1
-            reason: env_double(line, scope, out, live)
+            reason: env_double(^line, ^scope, ^out, live)
             if reason != None -> return reason
             next
         }
         if c == (U8{36}) {
-            reason: env_dollar(line, scope, out, live)
+            reason: env_dollar(^line, ^scope, ^out, live)
             if reason != None -> return reason
             next
         }
@@ -789,7 +789,7 @@ env_word: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: B
             next
         }
         if c == (U8{126}) && (line.at == first || line.raw[line.at - 1] == (U8{58})) {
-            reason: env_tilde(line, scope, out, live, braced)
+            reason: env_tilde(^line, ^scope, ^out, live, braced)
             if reason != None -> return reason
             next
         }
@@ -849,7 +849,7 @@ env_double: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
             return None
         }
         if c == (U8{36}) {
-            reason: env_dollar(line, scope, out, live)
+            reason: env_dollar(^line, ^scope, ^out, live)
             if reason != None -> return reason
             next
         }
@@ -881,7 +881,7 @@ env_dollar: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
     after: if line.at + 1 < line.raw.len() -> line.raw[line.at + 1] else -> U8{32}
     if after == (U8{123}) {
         line.at += 2
-        return env_braced(line, scope, out, live)
+        return env_braced(^line, ^scope, ^out, live)
     }
     if after == (U8{40}) -> return Val("a `$(` command is not run here")
     if after == (U8{48}) || ([U8]{35, 63, 42, 64, 33, 36, 45, 39}).contains(after) {
@@ -952,7 +952,7 @@ env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
     unset: value == None || (colon && value == Val(""))
     takes: if op == (U8{43}) -> !unset else -> unset
     ^word: [U8]{}
-    reason: env_word(line, scope, word, live && takes, true)
+    reason: env_word(^line, ^scope, ^word, live && takes, true)
     if reason != None -> return reason
     line.at += 1
     if !live -> return None
@@ -966,7 +966,7 @@ env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
     if op == (U8{63}) -> return Val("{name}: {String.from_bytes(word) ?? ""}")
     if op == (U8{61}) {
         text: String.from_bytes(word) ?? return Val("the value of {name} is not UTF-8")
-        refused: env_assign(scope, name, text)
+        refused: env_assign(^scope, name, text)
         if refused != None -> return refused
     }
     loop byte in word -> out.push(byte)
@@ -1126,56 +1126,56 @@ SYS_LIMIT_AS: 9
 /// This program's CPU-time limit; None is unlimited. The kernel counts whole
 /// seconds, so a fractional Duration rounds up when set.
 cpu_time_limit: fn() -[Env]> {soft: Duration?, hard: Duration?} IOError! {
-    row: limit_read(SYS_LIMIT_CPU, "cpu_time_limit")
+    row: limit_read(SYS_LIMIT_CPU, "cpu_time_limit")?
     Ok({soft: limit_duration(row.soft), hard: limit_duration(row.hard)})
 }
 
 /// This program's address-space limit in bytes; None is unlimited.
 memory_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_AS, "memory_limit")
+    limit_read(SYS_LIMIT_AS, "memory_limit")?
 }
 
 /// This program's open-file limit; None is unlimited.
 open_file_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_NOFILE, "open_file_limit")
+    limit_read(SYS_LIMIT_NOFILE, "open_file_limit")?
 }
 
 /// This program's core-file size limit in bytes; None is unlimited.
 core_file_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_CORE, "core_file_limit")
+    limit_read(SYS_LIMIT_CORE, "core_file_limit")?
 }
 
 /// This program's stack size limit in bytes; None is unlimited.
 stack_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_STACK, "stack_limit")
+    limit_read(SYS_LIMIT_STACK, "stack_limit")?
 }
 
 /// Set this program's CPU-time limit; children inherit it. None is unlimited.
 set_cpu_time_limit: fn(soft: Duration?, hard: Duration?) -[Env, Exec]> IOError! {
-    low: limit_seconds(soft, "set_cpu_time_limit")
-    high: limit_seconds(hard, "set_cpu_time_limit")
-    limit_write(SYS_LIMIT_CPU, low, high, "set_cpu_time_limit")
+    low: limit_seconds(soft, "set_cpu_time_limit")?
+    high: limit_seconds(hard, "set_cpu_time_limit")?
+    limit_write(SYS_LIMIT_CPU, low, high, "set_cpu_time_limit")?
 }
 
 /// Set this program's address-space limit in bytes; children inherit it.
 set_memory_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_AS, soft, hard, "set_memory_limit")
+    limit_write(SYS_LIMIT_AS, soft, hard, "set_memory_limit")?
 }
 
 /// Set this program's open-file limit; children inherit it.
 set_open_file_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_NOFILE, soft, hard, "set_open_file_limit")
+    limit_write(SYS_LIMIT_NOFILE, soft, hard, "set_open_file_limit")?
 }
 
 /// Set this program's core-file size limit in bytes; `(0, hard)` turns off
 /// core dumps for this program and the children it starts afterwards.
 set_core_file_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_CORE, soft, hard, "set_core_file_limit")
+    limit_write(SYS_LIMIT_CORE, soft, hard, "set_core_file_limit")?
 }
 
 /// Set this program's stack size limit in bytes; children inherit it.
 set_stack_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_STACK, soft, hard, "set_stack_limit")
+    limit_write(SYS_LIMIT_STACK, soft, hard, "set_stack_limit")?
 }
 
 /// CPU time and peak memory of this program, or the sum over every child it
@@ -1204,7 +1204,7 @@ usage: fn(of: UsageOf{.Program}) -[Env]> ResourceUsage IOError! {
 lock_memory: fn(future: Bool{false}) -[Env]> IOError! {
     // MCL_CURRENT 1 | MCL_ONFAULT 4, plus MCL_FUTURE 2.
     flags: if future -> 7 else -> 5
-    call_unit(sys_rt.mlockall(flags), "lock_memory", .Write, None)
+    call_unit(sys_rt.mlockall(flags), "lock_memory", .Write, None)?
 }
 
 /// How the kernel shares the CPU among processes (sched(7)). `Normal` is the
@@ -1483,13 +1483,13 @@ limit_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOError {
 
 getpgid: fn(pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getpgid: inspect a process group") {
-        return call_value(sys_rt.getpgid(pid), "getpgid", .Resolve, None)
+        return call_value(sys_rt.getpgid(pid), "getpgid", .Resolve, None)?
     }
 }
 
 getsid: fn(pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getsid: inspect a process session") {
-        return call_value(sys_rt.getsid(pid), "getsid", .Resolve, None)
+        return call_value(sys_rt.getsid(pid), "getsid", .Resolve, None)?
     }
 }
 
@@ -1503,7 +1503,7 @@ getpriority: fn(which: Int) -[Env]> Int IOError! {
 
 #Unsafe("posix setpriority: the caller owns the scheduling priority of the process it changes")
 setpriority: fn(which: Int, priority: Int) -[Env]> IOError! {
-    call_unit(sys_rt.setpriority(which, priority), "setpriority", .Write, None)
+    call_unit(sys_rt.setpriority(which, priority), "setpriority", .Write, None)?
 }
 
 #Unsafe("posix utime: the caller owns the file whose timestamps it rewrites")
@@ -1511,7 +1511,7 @@ utime: fn(path: String, atime: Int, mtime: Int) -[FS, Env]> IOError! {
     if is_unix() && has_nul(path) {
         return Err(syscall_input(.Write, Val(path), "path contains NUL"))
     }
-    call_unit(sys_rt.utime(path, atime, mtime), "utime", .Write, Val(path))
+    call_unit(sys_rt.utime(path, atime, mtime), "utime", .Write, Val(path))?
 }
 
 sync: fn() -[FS, Env]> Never! { sys_rt.sync() }
@@ -1529,7 +1529,7 @@ set_current_dir: fn(path: String) -[FS, Env]> IOError! {
 #Unsafe("posix pipe: the caller owns both returned descriptors and closes each exactly once")
 pipe: fn() -[FS, Env]> [Int] IOError! {
     row: sys_rt.pipe()
-    _: call_value({available: row.available, value: row.value, errno: row.errno}, "pipe", .Resolve, None)
+    _: call_value({available: row.available, value: row.value, errno: row.errno}, "pipe", .Resolve, None)?
     Ok([Int]{row.read_fd, row.write_fd})
 }
 
@@ -1554,24 +1554,24 @@ Fd: struct {
     // (fewer at its end; none past it). Both bounds are in the types, so a
     // runtime value comes through `Int(lo..hi).from_int(n)?` first.
     read_at: fn(self, offset: Int(0..9223372036854775807), max: Int(1..16777216)) -[Env]> [U8] IOError! {
-        sys_rt.fd_read_at(self.token, offset, max)
+        sys_rt.fd_read_at(self.token, offset, max)?
     }
 
     // The size in bytes of the file behind the descriptor.
-    size: fn(self) -[Env]> Int IOError! { sys_rt.fd_size(self.token) }
+    size: fn(self) -[Env]> Int IOError! { sys_rt.fd_size(self.token)? }
 
     // A second descriptor for the same open file, owned on its own.
-    duplicate: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)}) }
+    duplicate: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)?}) }
 
     // The foreground process group of the terminal the descriptor is open
     // on. A descriptor that is no terminal fails (ENOTTY).
-    process_group: fn(self) -[Env]> Int IOError! { sys_rt.fd_process_group(self.token) }
+    process_group: fn(self) -[Env]> Int IOError! { sys_rt.fd_process_group(self.token)? }
 
     // Makes `group`, a process group of this terminal's session, the
     // terminal's foreground group (job control: a shell hands it the
     // terminal, then takes it back).
     set_process_group: fn(self, group: Int(1..2147483647)) -[Env]> IOError! {
-        sys_rt.fd_set_process_group(self.token, group)
+        sys_rt.fd_set_process_group(self.token, group)?
     }
 
     // At most `max` bytes, 1 B to 16 MiB, read from a pipe or socket once
@@ -1579,7 +1579,7 @@ Fd: struct {
     // limit). Empty means the writer closed its end; a wait that runs out
     // fails with `.TimedOut`.
     read: fn(self, max: Int(1..16777216), timeout_ns: Int) -[Env]> [U8] IOError! {
-        sys_rt.fd_read(self.token, max, timeout_ns)
+        sys_rt.fd_read(self.token, max, timeout_ns)?
     }
 
     // Writes the first of `bytes`, at most 4096, once a pipe or socket has
@@ -1588,14 +1588,14 @@ Fd: struct {
     // wait that runs out fails with `.TimedOut`, a closed reader with
     // `.Closed`.
     write: fn(self, bytes: [U8], timeout_ns: Int) -[Env]> Int IOError! {
-        sys_rt.fd_write(self.token, bytes, timeout_ns)
+        sys_rt.fd_write(self.token, bytes, timeout_ns)?
     }
 }
 
 // A new pipe: its read end, then its write end. Both block, so either can
 // go to another process; `Fd.read` and `Fd.write` wait with a timeout.
 open_pipe: fn() -[Env]> [Fd] IOError! {
-    packed: sys_rt.fd_pipe()
+    packed: sys_rt.fd_pipe()?
     Ok([Fd]{Fd{token: packed_word(packed, 0)}, Fd{token: packed_word(packed, 1)}})
 }
 
@@ -1603,7 +1603,7 @@ open_pipe: fn() -[Env]> [Fd] IOError! {
 // what the other writes. Both block, so either can go to another process;
 // `Fd.read` and `Fd.write` wait with a timeout.
 open_socket_pair: fn() -[Env]> [Fd] IOError! {
-    packed: sys_rt.fd_socket_pair()
+    packed: sys_rt.fd_socket_pair()?
     Ok([Fd]{Fd{token: packed_word(packed, 0)}, Fd{token: packed_word(packed, 1)}})
 }
 
@@ -1623,7 +1623,7 @@ PseudoTerminal: struct {
 // can claim it first. Neither end becomes this process's controlling
 // terminal.
 open_pseudoterminal: fn() -[Env]> PseudoTerminal IOError! {
-    packed: sys_rt.fd_pseudoterminal()
+    packed: sys_rt.fd_pseudoterminal()?
     Ok(PseudoTerminal{primary: Fd{token: packed_word(packed, 0)}, secondary: Fd{token: packed_word(packed, 1)}, path: "/dev/pts/{packed_word(packed, 2)}"})
 }
 
@@ -1655,7 +1655,7 @@ SharedMemory: struct {
         if !shared_range_valid(self, offset, count) {
             return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
         }
-        sys_rt.shared_write(self.token, offset, bytes)
+        sys_rt.shared_write(self.token, offset, bytes)?
     }
 
     // `count` bytes from byte `offset`.
@@ -1663,7 +1663,7 @@ SharedMemory: struct {
         if !shared_range_valid(self, offset, count) {
             return Err(syscall_input(.Read, None, "shared memory read is out of bounds"))
         }
-        sys_rt.shared_read(self.token, offset, count)
+        sys_rt.shared_read(self.token, offset, count)?
     }
 
     // Copies the rectangle at (`x`, `y`), `width` by `height` pixels, of an
@@ -1690,7 +1690,7 @@ SharedMemory: struct {
             return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
         }
         order: if format == .XRGB8888 -> 0 else -> 1
-        sys_rt.shared_write_pixels(self.token, offset, rgba, row, x, y, width, height, order)
+        sys_rt.shared_write_pixels(self.token, offset, rgba, row, x, y, width, height, order)?
     }
 
     // Stores `count` little-endian copies of the 32-bit `value` from byte
@@ -1700,7 +1700,7 @@ SharedMemory: struct {
         if !shared_range_valid(self, offset, bytes) {
             return Err(syscall_input(.Write, None, "shared memory fill is out of bounds"))
         }
-        sys_rt.shared_fill(self.token, offset, count, value)
+        sys_rt.shared_fill(self.token, offset, count, value)?
     }
 
     // The signed 64-bit word at byte `offset`, read atomically. A word
@@ -1714,7 +1714,7 @@ SharedMemory: struct {
         if !shared_word_valid(self, offset) {
             return Err(syscall_input(.Read, None, "a shared word is 8 aligned bytes inside the memory"))
         }
-        sys_rt.shared_load(self.token, offset)
+        sys_rt.shared_load(self.token, offset)?
     }
 
     // Stores `value` atomically into the word at byte `offset`.
@@ -1725,7 +1725,7 @@ SharedMemory: struct {
         if !shared_word_fits(value) {
             return Err(syscall_input(.Write, None, "a shared word holds a signed 64-bit value"))
         }
-        sys_rt.shared_store(self.token, offset, value)
+        sys_rt.shared_store(self.token, offset, value)?
     }
 
     // Atomically replaces the word at byte `offset` with `replacement` if it
@@ -1737,12 +1737,12 @@ SharedMemory: struct {
         if !shared_word_fits(expected) || !shared_word_fits(replacement) {
             return Err(syscall_input(.Write, None, "a shared word holds a signed 64-bit value"))
         }
-        swapped: sys_rt.shared_compare_exchange(self.token, offset, expected, replacement)
+        swapped: sys_rt.shared_compare_exchange(self.token, offset, expected, replacement)?
         Ok(swapped == 1)
     }
 
     // A new descriptor for this memory, to pass to another process.
-    descriptor: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)}) }
+    descriptor: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)?}) }
 }
 
 FD_READ_MAX: 16777216
@@ -1751,7 +1751,7 @@ SHARED_MEMORY_MAX: 1073741824
 
 // `size` zeroed bytes of shared memory, 1 B to 1 GiB.
 shared_memory: fn(size: Int(1..1073741824)) -[Env]> SharedMemory IOError! {
-    Ok(SharedMemory{token: sys_rt.shared_create(size), size: size})
+    Ok(SharedMemory{token: sys_rt.shared_create(size)?, size: size})
 }
 
 // How SharedMemory bounds its accesses: not part of the sys surface. Offsets
@@ -1805,7 +1805,7 @@ mkfifo: fn(path: String, mode: Int) -[FS, Env]> IOError! {
     if is_unix() && has_nul(path) {
         return Err(syscall_input(.Resolve, Val(path), "path contains NUL"))
     }
-    call_unit(sys_rt.mkfifo(path, mode), "mkfifo", .Resolve, Val(path))
+    call_unit(sys_rt.mkfifo(path, mode), "mkfifo", .Resolve, Val(path))?
 }
 
 /// The kind of device file `mknod` makes: a character device reads and
@@ -1838,34 +1838,34 @@ mknod: fn(path: String, mode: Int, kind: DeviceKind, major: Int, minor: Int) -[F
         .Character -> 8192
         .Block -> 24576
     }
-    call_unit(sys_rt.mknod(path, mode + file_type, dev), "mknod", .Resolve, Val(path))
+    call_unit(sys_rt.mknod(path, mode + file_type, dev), "mknod", .Resolve, Val(path))?
 }
 
 #Unsafe("posix fork: the caller handles both the parent and the child return and reaps the child")
-fork: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.fork(), "fork", .Resolve, None) }
+fork: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.fork(), "fork", .Resolve, None)? }
 
 #Unsafe("posix setsid: the caller owns the process session topology it changes")
-setsid: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.setsid(), "setsid", .Write, None) }
+setsid: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.setsid(), "setsid", .Write, None)? }
 
 #Unsafe("posix wait: the caller owns the child processes it reaps")
 wait: fn() -[Env, Time.Wait]> Int IOError! {
     row: sys_rt.wait()
-    _: call_value({available: row.available, value: row.value, errno: row.errno}, "wait", .Close, None)
+    _: call_value({available: row.available, value: row.value, errno: row.errno}, "wait", .Close, None)?
     Ok(row.status)
 }
 
 #Unsafe("posix waitpid: the caller owns the child process it reaps")
 waitpid: fn(pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
     row: sys_rt.waitpid(pid, options)
-    _: call_value({available: row.available, value: row.value, errno: row.errno}, "waitpid", .Close, None)
+    _: call_value({available: row.available, value: row.value, errno: row.errno}, "waitpid", .Close, None)?
     Ok(row.status)
 }
 
 #Unsafe("posix setuid: the caller drops or changes process credentials deliberately")
-setuid: fn(uid: Int) -[Env]> IOError! { call_unit(sys_rt.setuid(uid), "setuid", .Write, None) }
+setuid: fn(uid: Int) -[Env]> IOError! { call_unit(sys_rt.setuid(uid), "setuid", .Write, None)? }
 
 #Unsafe("posix setgid: the caller drops or changes process credentials deliberately")
-setgid: fn(gid: Int) -[Env]> IOError! { call_unit(sys_rt.setgid(gid), "setgid", .Write, None) }
+setgid: fn(gid: Int) -[Env]> IOError! { call_unit(sys_rt.setgid(gid), "setgid", .Write, None)? }
 
 /// A process's real, effective and saved user or group IDs. The kernel
 /// checks access against `effective`; `saved` lets a privileged program give
@@ -1877,10 +1877,10 @@ Ids: struct {
 }
 
 /// This program's real, effective and saved user IDs (getresuid).
-user_ids: fn() -[Env]> Ids IOError! { ids_of(0, "user_ids") }
+user_ids: fn() -[Env]> Ids IOError! { ids_of(0, "user_ids")? }
 
 /// This program's real, effective and saved group IDs (getresgid).
-group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids") }
+group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids")? }
 
 /// Set this program's real, effective and saved user IDs together
 /// (setresuid); `None` keeps an ID. Every thread changes at once. Without
@@ -1890,7 +1890,7 @@ group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids") }
 /// `setreuid` names the saved ID that it sets implicitly.
 #Unsafe("posix set_user_ids: the caller drops or changes process credentials deliberately")
 set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
-    set_ids(0, real, effective, saved, "set_user_ids")
+    set_ids(0, real, effective, saved, "set_user_ids")?
 }
 
 /// Set this program's real, effective and saved group IDs together
@@ -1898,7 +1898,7 @@ set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[E
 /// stay as they are; `initgroups` sets them.
 #Unsafe("posix set_group_ids: the caller drops or changes process credentials deliberately")
 set_group_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
-    set_ids(1, real, effective, saved, "set_group_ids")
+    set_ids(1, real, effective, saved, "set_group_ids")?
 }
 
 /// One account of the user database, a line of /etc/passwd.
@@ -1925,7 +1925,7 @@ Group: struct {
 /// outside 0..4294967294 is skipped.
 users: fn() -[FS.Read]> [User] IOError! {
     ^out: [User]{}
-    loop line in database_lines(files.read_bytes("/etc/passwd")) {
+    loop line in database_lines(files.read_bytes("/etc/passwd")?) {
         out.push(passwd_entry(line) ?? next)
     }
     Ok(out)
@@ -1933,7 +1933,7 @@ users: fn() -[FS.Read]> [User] IOError! {
 
 /// The first account in /etc/passwd named `name`, as `users` reads it.
 user: fn(name: String) -[FS.Read]> User? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/passwd")) {
+    loop line in database_lines(files.read_bytes("/etc/passwd")?) {
         entry: passwd_entry(line) ?? next
         if entry.name == name -> return Ok(Val(entry))
     }
@@ -1942,7 +1942,7 @@ user: fn(name: String) -[FS.Read]> User? IOError! {
 
 /// The first account in /etc/passwd with user ID `uid`, as `users` reads it.
 user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/passwd")) {
+    loop line in database_lines(files.read_bytes("/etc/passwd")?) {
         entry: passwd_entry(line) ?? next
         if entry.uid == uid -> return Ok(Val(entry))
     }
@@ -1952,7 +1952,7 @@ user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
 /// Every group in /etc/group, in file order, skipping lines as `users` does.
 groups: fn() -[FS.Read]> [Group] IOError! {
     ^out: [Group]{}
-    loop line in database_lines(files.read_bytes("/etc/group")) {
+    loop line in database_lines(files.read_bytes("/etc/group")?) {
         out.push(group_entry(line) ?? next)
     }
     Ok(out)
@@ -1960,7 +1960,7 @@ groups: fn() -[FS.Read]> [Group] IOError! {
 
 /// The first group in /etc/group named `name`, as `groups` reads it.
 group: fn(name: String) -[FS.Read]> Group? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/group")) {
+    loop line in database_lines(files.read_bytes("/etc/group")?) {
         entry: group_entry(line) ?? next
         if entry.name == name -> return Ok(Val(entry))
     }
@@ -1969,7 +1969,7 @@ group: fn(name: String) -[FS.Read]> Group? IOError! {
 
 /// The first group in /etc/group with group ID `gid`, as `groups` reads it.
 group_by_id: fn(gid: Int) -[FS.Read]> Group? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/group")) {
+    loop line in database_lines(files.read_bytes("/etc/group")?) {
         entry: group_entry(line) ?? next
         if entry.gid == gid -> return Ok(Val(entry))
     }
@@ -1988,10 +1988,10 @@ priv id_rows: module {
 
     // The route keeps an ID given as -1.
     set_ids: fn(group: Int, real: Int?, effective: Int?, saved: Int?, operation: String) IOError! {
-        id_input(real, operation)
-        id_input(effective, operation)
-        id_input(saved, operation)
-        call_unit(sys_rt.set_resid(group, real ?? -1, effective ?? -1, saved ?? -1), operation, .Write, None)
+        id_input(real, operation)?
+        id_input(effective, operation)?
+        id_input(saved, operation)?
+        call_unit(sys_rt.set_resid(group, real ?? -1, effective ?? -1, saved ?? -1), operation, .Write, None)?
     }
 
     // 4294967295 is (uid_t)-1, which the kernel reads as "keep".
@@ -2096,16 +2096,16 @@ priv id_rows: module {
 }
 
 #Unsafe("posix setpgrp: the caller owns the process group topology it changes")
-setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None) }
+setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)? }
 
 #Unsafe("posix setpgid: the caller owns the process group topology it changes")
 setpgid: fn(pid: Int, pgid: Int) -[Env]> IOError! {
-    call_unit(sys_rt.setpgid(pid, pgid), "setpgid", .Write, None)
+    call_unit(sys_rt.setpgid(pid, pgid), "setpgid", .Write, None)?
 }
 
 #Unsafe("posix kill: the caller owns or is entitled to signal the target process")
 kill: fn(pid: Int, signal: Int) -[Env]> IOError! {
-    call_unit(sys_rt.kill(pid, signal), "kill", .Write, None)
+    call_unit(sys_rt.kill(pid, signal), "kill", .Write, None)?
 }
 
 /// Restores signal `number`'s default action (SIG_DFL), so the signal raised
@@ -2113,7 +2113,7 @@ kill: fn(pid: Int, signal: Int) -[Env]> IOError! {
 /// signal number, the fault signals too.
 #Unsafe("posix signal reset: the caller owns the process signal disposition it resets")
 reset_signal: fn(number: Int) -[Env]> IOError! {
-    call_unit(sys_rt.reset_signal(number), "reset_signal", .Write, None)
+    call_unit(sys_rt.reset_signal(number), "reset_signal", .Write, None)?
 }
 
 #Unsafe("posix initgroups: the caller changes supplementary groups deliberately")
@@ -2121,7 +2121,7 @@ initgroups: fn(user: String, group: Int) -[Env]> IOError! {
     if is_unix() && has_nul(user) {
         return Err(syscall_input(.Write, None, "username contains NUL"))
     }
-    call_unit(sys_rt.initgroups(user, group), "initgroups", .Write, None)
+    call_unit(sys_rt.initgroups(user, group), "initgroups", .Write, None)?
 }
 
 platform: fn() -[Env]> String Never! { "{name()}-{arch()}" }
@@ -2524,7 +2524,7 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
     }
     ^cursor: host_path.components(path)
     loop {
-        part: host_path.next(path, cursor) ?? break
+        part: host_path.next(path, ^cursor) ?? break
         if part.kind == .ParentDir {
             return Err(config_error("Jet.EnvDecodeFailed: Dotenv.file must be project-relative"))
         }
@@ -2723,14 +2723,14 @@ config_entries: fn(prefix: String, dotenv: String?, allow: [String], process: [{
                 name: slice_ascii(line.bytes(), 0, equal).trim().copy()
                 if config_allowed(name, allow) {
                     value: config_dotenv_value(slice_ascii(line.bytes(), equal + 1, line.bytes().len()))
-                    config_put(values, name, value)
+                    config_put(^values, name, value)
                 }
             }
             start = end + 1
         }
     }
     loop entry in process {
-        if config_allowed(entry.name, allow) -> config_put(values, entry.name, entry.value)
+        if config_allowed(entry.name, allow) -> config_put(^values, entry.name, entry.value)
     }
     // Same bytewise uppercase-name order as the native BTreeMap, including
     // punctuation. Lowercase sorting would move '_' before alphabetic keys.

@@ -15,7 +15,7 @@ ExprPlacement: enum {
 
 connect_expr_to_input: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: ExprNode, ordinal: Int, role: String, owner_node_id: String, input_pin: String, x: Int, y: Int) {
     inline_span: ast_expr_span(g.tables, expr)
-    connect_expr_to_input_with_span(g, index, src, expr, inline_span, ordinal, role, owner_node_id, input_pin, x, y)
+    connect_expr_to_input_with_span(^g, index, src, expr, inline_span, ordinal, role, owner_node_id, input_pin, x, y)
 }
 
 // Compound-assignment sema gives the binary node the target span; its
@@ -50,23 +50,23 @@ binding_init_span: fn(tables: ASTTables, src: String, binding: Binding) -> Span 
 
 connect_expr_to_input_with_span: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: ExprNode, inline_span: Span, ordinal: Int, role: String, owner_node_id: String, input_pin: String, x: Int, y: Int) {
     provider_y: data_provider_y(y, ordinal)
-    if project_value_node(g, index, src, expr, ordinal, role, x, provider_y) == .Val(out) {
-        add_inline(g, owner_node_id, ordinal, role, src, inline_span)
+    if project_value_node(^g, index, src, expr, ordinal, role, x, provider_y) == .Val(out) {
+        add_inline(^g, owner_node_id, ordinal, role, src, inline_span)
         wire_span: ast_expr_span(g.tables, expr)
-        add_wire_with_span(g, out, input_pin, "data", Val(wire_span))
+        add_wire_with_span(^g, out, input_pin, "data", Val(wire_span))
         return
     }
     if pure_leaf(g.tables, expr) && !is_binary(g.tables, expr) {
-        add_inline(g, owner_node_id, ordinal, role, src, inline_span)
-        wire_ident_refs(g, expr, input_pin)
+        add_inline(^g, owner_node_id, ordinal, role, src, inline_span)
+        wire_ident_refs(^g, expr, input_pin)
         return
     }
-    out: project_expr_node(g, index, src, expr, ordinal, x, provider_y, ExprPlacement.Data) ?? return
+    out: project_expr_node(^g, index, src, expr, ordinal, x, provider_y, ExprPlacement.Data) ?? return
     if details_composite_expr(g.tables, expr) {
-        add_inline(g, owner_node_id, ordinal, role, src, inline_span)
+        add_inline(^g, owner_node_id, ordinal, role, src, inline_span)
     }
     wire_span: ast_expr_span(g.tables, expr)
-    add_wire_with_span(g, out, input_pin, "data", Val(wire_span))
+    add_wire_with_span(^g, out, input_pin, "data", Val(wire_span))
 }
 
 is_binary: fn(tables: ASTTables, expr: ExprNode) -> Bool Never! {
@@ -91,7 +91,7 @@ data_provider_y: fn(y: Int, ordinal: Int) -> Int Never! { y + 96 + (ordinal % 2)
 // not a plain value.
 project_value_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: ExprNode, ordinal: Int, role: String, x: Int, y: Int) -> String? {
     if ast_expr(g.tables, expr) == {
-        .Place(inner, _, _, _) -> project_value_node(g, index, src, inner, ordinal, role, x, y)
+        .Place(inner, _, _, _) -> project_value_node(^g, index, src, inner, ordinal, role, x, y)
         .Ident(name, span, _) -> {
             key: getter_key(index, name, span)
             if g.getter_pins.get(key) == .Val(pin) -> return Val(pin)
@@ -103,18 +103,18 @@ project_value_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Exp
                     break
                 }
             }
-            add_node(g, node_id, "variable_get", name, span, x, y, [String]{"read"}, [String]{"edit_inline_expr", "source_jump"})
+            add_node(^g, node_id, "variable_get", name, span, x, y, [String]{"read"}, [String]{"edit_inline_expr", "source_jump"})
             ty: expr_type(g, index, expr)
-            pin: add_pin(g, node_id, name, "output", ty, "", false)
+            pin: add_pin(^g, node_id, name, "output", ty, "", false)
             g.getter_pins[key] = pin
             Val(pin)
         }
         .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Str(_, _, _) | .Char(_, _, _) | .Absent(_, _) | .Todo(_, _, _) -> {
             span: ast_expr_span(g.tables, expr)
             node_id: "{g.graph_id}:value:{ordinal}:{role}:{span.start}-{span.end}"
-            add_node(g, node_id, "constant", snippet(src, span), span, x, y, [String]{"const"}, [String]{"edit_inline_expr", "source_jump"})
+            add_node(^g, node_id, "constant", snippet(src, span), span, x, y, [String]{"const"}, [String]{"edit_inline_expr", "source_jump"})
             ty: expr_type(g, index, expr)
-            Val(add_pin(g, node_id, "value", "output", ty, "", false))
+            Val(add_pin(^g, node_id, "value", "output", ty, "", false))
         }
         .Field(_, _, _, _) | .Paren(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> None
     }
@@ -176,28 +176,28 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
     if ast_expr(g.tables, expr) == {
         .Binary(op, left, right, span, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:operator:{span.start}-{span.end}"
-            add_node(g, node_id, "expression", jfmt_bin_op_spell(op), span, x, y, [String]{}, [String]{"edit_inline_expr", "source_jump"})
-            add_inline(g, node_id, ordinal, "value", src, span)
+            add_node(^g, node_id, "expression", jfmt_bin_op_spell(op), span, x, y, [String]{}, [String]{"edit_inline_expr", "source_jump"})
+            add_inline(^g, node_id, ordinal, "value", src, span)
             left_type: expr_type(g, index, left)
-            left_input: add_pin(g, node_id, "left", "input", left_type, "", false)
-            connect_expr_to_input(g, index, src, left, ordinal * 1000 + 1, "left", node_id, left_input, x - 220, y)
+            left_input: add_pin(^g, node_id, "left", "input", left_type, "", false)
+            connect_expr_to_input(^g, index, src, left, ordinal * 1000 + 1, "left", node_id, left_input, x - 220, y)
             right_type: expr_type(g, index, right)
-            right_input: add_pin(g, node_id, "right", "input", right_type, "", false)
-            connect_expr_to_input(g, index, src, right, ordinal * 1000 + 2, "right", node_id, right_input, x - 220, y + 74)
+            right_input: add_pin(^g, node_id, "right", "input", right_type, "", false)
+            connect_expr_to_input(^g, index, src, right, ordinal * 1000 + 2, "right", node_id, right_input, x - 220, y + 74)
             ty: expr_type(g, index, expr)
-            Val(add_pin(g, node_id, "result", "output", ty, "", false))
+            Val(add_pin(^g, node_id, "result", "output", ty, "", false))
         }
         .Call(call, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:call:{call.name}"
             exec: placement == .Exec || call_has_effects(index, call.name)
-            add_node(g, node_id, if exec -> "function_exec" else -> "function_pure", call.name, call.name_span, x, y, effect_badges(index, call.name), [String]{"insert_call", "source_jump"})
+            add_node(^g, node_id, if exec -> "function_exec" else -> "function_pure", call.name, call.name_span, x, y, effect_badges(index, call.name), [String]{"insert_call", "source_jump"})
             loop (i, arg) in call.args {
                 arg_type: expr_type(g, index, arg.expr)
-                input: add_pin(g, node_id, "arg{i + 1}", "input", arg_type, access_sigil(arg.convention), false)
-                connect_expr_to_input(g, index, src, arg.expr, ordinal * 1000 + i + 1, "arg{i + 1}", node_id, input, x - 220, y + i * 74)
+                input: add_pin(^g, node_id, "arg{i + 1}", "input", arg_type, access_sigil(arg.convention), false)
+                connect_expr_to_input(^g, index, src, arg.expr, ordinal * 1000 + i + 1, "arg{i + 1}", node_id, input, x - 220, y + i * 74)
             }
             ret: call_ret(index, call.name) ?? "Void"
-            Val(add_pin(g, node_id, "result", "output", ret, "", ret.ends_with("?")))
+            Val(add_pin(^g, node_id, "result", "output", ret, "", ret.ends_with("?")))
         }
         .MethodCall(receiver, method, method_span, _, _, args, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:method:{method}"
@@ -207,50 +207,50 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
             if ((method == "image" || method == "sound") && game_assets_receiver(g.tables, receiver)) || method == "component" {
                 affordances.push("edit_game_selection")
             }
-            add_node(g, node_id, if variant_like -> "variant" else -> archetype, if variant_like -> method else -> ".{method}", method_span, x, y, [String]{}, affordances)
+            add_node(^g, node_id, if variant_like -> "variant" else -> archetype, if variant_like -> method else -> ".{method}", method_span, x, y, [String]{}, affordances)
             receiver_type: expr_type(g, index, receiver)
-            recv_pin: add_pin(g, node_id, "self", "input", receiver_type, "", false)
-            connect_expr_to_input(g, index, src, receiver, ordinal * 1000 + 1, "self", node_id, recv_pin, x - 220, y)
+            recv_pin: add_pin(^g, node_id, "self", "input", receiver_type, "", false)
+            connect_expr_to_input(^g, index, src, receiver, ordinal * 1000 + 1, "self", node_id, recv_pin, x - 220, y)
             loop (i, arg) in args {
                 arg_type: expr_type(g, index, arg.expr)
-                input: add_pin(g, node_id, "arg{i + 1}", "input", arg_type, access_sigil(arg.convention), false)
-                connect_expr_to_input(g, index, src, arg.expr, ordinal * 1000 + i + 2, "arg{i + 1}", node_id, input, x - 220, y + (i + 1) * 74)
+                input: add_pin(^g, node_id, "arg{i + 1}", "input", arg_type, access_sigil(arg.convention), false)
+                connect_expr_to_input(^g, index, src, arg.expr, ordinal * 1000 + i + 2, "arg{i + 1}", node_id, input, x - 220, y + (i + 1) * 74)
             }
-            Val(add_pin(g, node_id, "result", "output", "unknown", "", false))
+            Val(add_pin(^g, node_id, "result", "output", "unknown", "", false))
         }
         .Try(inner, span, _, _, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:fallible"
-            add_node(g, node_id, "fallible", "?", span, x, y, [String]{"fallible"}, [String]{"add_fallback_rail", "source_jump"})
+            add_node(^g, node_id, "fallible", "?", span, x, y, [String]{"fallible"}, [String]{"add_fallback_rail", "source_jump"})
             inner_type: expr_type(g, index, inner)
-            input: add_pin(g, node_id, "value", "input", inner_type, "", true)
-            if project_expr_node(g, index, src, inner, ordinal, x - 180, y, ExprPlacement.Data) == .Val(out) {
-                add_wire(g, out, input, "fallible")
+            input: add_pin(^g, node_id, "value", "input", inner_type, "", true)
+            if project_expr_node(^g, index, src, inner, ordinal, x - 180, y, ExprPlacement.Data) == .Val(out) {
+                add_wire(^g, out, input, "fallible")
             }
-            Val(add_pin(g, node_id, "ok", "output", "unknown", "", false))
+            Val(add_pin(^g, node_id, "ok", "output", "unknown", "", false))
         }
-        .OrFallback(value, _, _, _, _) -> project_expr_node(g, index, src, value, ordinal, x, y, placement)
+        .OrFallback(value, _, _, _, _) -> project_expr_node(^g, index, src, value, ordinal, x, y, placement)
         .ListLit(items, span, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:list"
-            add_node(g, node_id, "expression", "list", span, x, y, [String]{"multi-input"}, [String]{"append_multi_input", "edit_inline_expr", "source_jump"})
+            add_node(^g, node_id, "expression", "list", span, x, y, [String]{"multi-input"}, [String]{"append_multi_input", "edit_inline_expr", "source_jump"})
             loop (i, item) in items {
                 item_type: expr_type(g, index, item)
-                input: add_pin(g, node_id, "item{i + 1}", "input", item_type, "", false)
+                input: add_pin(^g, node_id, "item{i + 1}", "input", item_type, "", false)
                 item_span: ast_expr_span(g.tables, item)
-                set_pin_source_span(g, input, item_span)
-                set_pin_append(g, input, "remove_multi_input_element", i)
-                connect_expr_to_input(g, index, src, item, ordinal * 1000 + i + 1, "item{i + 1}", node_id, input, x - 220, y + i * 74)
+                set_pin_source_span(^g, input, item_span)
+                set_pin_append(^g, input, "remove_multi_input_element", i)
+                connect_expr_to_input(^g, index, src, item, ordinal * 1000 + i + 1, "item{i + 1}", node_id, input, x - 220, y + i * 74)
             }
             ty: expr_type(g, index, expr)
-            Val(add_pin(g, node_id, "value", "output", ty, "", false))
+            Val(add_pin(^g, node_id, "value", "output", ty, "", false))
         }
         .Field(_, _, _, _) | .Paren(_, _, _) | .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:expr"
             span: ast_expr_span(g.tables, expr)
             title: expr_title(g.tables, expr)
-            add_node(g, node_id, "expression", title, span, x, y, [String]{"expression"}, [String]{"edit_inline_expr", "source_jump"})
-            add_inline(g, node_id, ordinal, "value", src, span)
+            add_node(^g, node_id, "expression", title, span, x, y, [String]{"expression"}, [String]{"edit_inline_expr", "source_jump"})
+            add_inline(^g, node_id, ordinal, "value", src, span)
             ty: expr_type(g, index, expr)
-            Val(add_pin(g, node_id, "value", "output", ty, "", false))
+            Val(add_pin(^g, node_id, "value", "output", ty, "", false))
         }
     }
 }

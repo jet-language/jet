@@ -108,10 +108,10 @@ sql_tokens: fn(sql: String) -> [String] Err! {
             next
         }
         if quote != 0 {
-            sql_text.append_cp(token, ch)
+            sql_text.append_cp(^token, ch)
             if ch == quote {
                 if peek == quote {
-                    sql_text.append_cp(token, peek)
+                    sql_text.append_cp(^token, peek)
                     at += sql_text.utf8_width_at(raw, at)
                 } else { quote = 0 }
             }
@@ -119,44 +119,44 @@ sql_tokens: fn(sql: String) -> [String] Err! {
         }
         if ch == 45 && peek == 45 {
             at += sql_text.utf8_width_at(raw, at)
-            token = push_token(tokens, token)
+            token = push_token(^tokens, token)
             line_comment = true
             next
         }
         if ch == 47 && peek == 42 {
             at += sql_text.utf8_width_at(raw, at)
-            token = push_token(tokens, token)
+            token = push_token(^tokens, token)
             block_comment = true
             next
         }
         if {
             ch == 39 || ch == 34 -> {
                 quote = ch
-                sql_text.append_cp(token, ch)
+                sql_text.append_cp(^token, ch)
             }
-            sql_assets.asset_contains(whitespace, ch) -> token = push_token(tokens, token)
+            sql_assets.asset_contains(whitespace, ch) -> token = push_token(^tokens, token)
             ch == 44 || ch == 40 || ch == 41 || ch == 59 -> {
-                token = push_token(tokens, token)
+                token = push_token(^tokens, token)
                 ^single: [U8]{}
-                sql_text.append_cp(single, ch)
+                sql_text.append_cp(^single, ch)
                 tokens.push(String.from_bytes(single) ?? panic("SQL punctuation builder produced invalid UTF-8"))
             }
             ch == 61 || ch == 33 || ch == 62 || ch == 60 -> {
-                token = push_token(tokens, token)
+                token = push_token(^tokens, token)
                 ^op: [U8]{}
-                sql_text.append_cp(op, ch)
+                sql_text.append_cp(^op, ch)
                 if peek == 61 {
-                    sql_text.append_cp(op, peek)
+                    sql_text.append_cp(^op, peek)
                     at += sql_text.utf8_width_at(raw, at)
                 }
                 tokens.push(String.from_bytes(op) ?? panic("SQL operator builder produced invalid UTF-8"))
             }
-            else -> sql_text.append_cp(token, ch)
+            else -> sql_text.append_cp(^token, ch)
         }
     }
     if quote != 0 -> return Err(sql_error("SQL string literal is missing its closing quote"))
     if block_comment -> return Err(sql_error("SQL block comment is missing its closing `*/`"))
-    _: push_token(tokens, token)
+    _: push_token(^tokens, token)
     tokens
 }
 
@@ -172,7 +172,7 @@ unquote: fn(value: String) -> String Never! {
     loop at < end {
         cp: sql_text.scalar_at(raw, at)
         at += sql_text.utf8_width_at(raw, at)
-        sql_text.append_cp(out, cp)
+        sql_text.append_cp(^out, cp)
         if cp == first && at < end && sql_text.scalar_at(raw, at) == first -> at += 1
     }
     String.from_bytes(out) ?? panic("SQL unquote builder produced invalid UTF-8")
@@ -385,7 +385,7 @@ compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool Neve
 // reads against their row schema's field names.
 priv __validate_query_fields: fn(query: JetSQLQuery, fields: [String], label: String) Err! {
     names: Set.from(fields)
-    validate_sql_query_schema(query, fn(field: String) { names.has(field) }, label)
+    validate_sql_query_schema(query, fn(field: String) { names.has(field) }, label)?
 }
 
 // Numeric nonfinite inputs are skipped even for MIN/MAX; COUNT(column) counts
@@ -401,7 +401,7 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
     ^selected: JetSQLValue?{None}
     loop index in group {
         name: field ?? next
-        found: cell(index, name)
+        found: cell(index, name)?
         value: found ?? next
         if value == .Null -> next
         if function == .Count {
@@ -475,7 +475,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
         ^keep: true
         if query.filter == .Val(filter) {
             keep = false
-            found: cell(index, filter.field)
+            found: cell(index, filter.field)?
             if found == .Val(left) {
                 keep = sql_compare(left, filter.operator, JetSQLValue.literal(filter.value))
             }
@@ -493,7 +493,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
             loop at in 0..<selected.len() {
                 ^pieces: [String]{}
                 one: selected[at..<at + 1]  // #4500: no singleton allocation.
-                loop group in query.group_by { pieces.push(sql_group_key(one, query, group, cell)) }
+                loop group in query.group_by { pieces.push(sql_group_key(one, query, group, cell)?) }
                 key: pieces.join("|")
                 ^position: 0
                 if positions.get(key) == .Val(found) -> position = found else {
@@ -517,12 +517,12 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
     ^projected: [internal.SQLOrderedRow]{}
     loop at in 0..<grouped.len() {
         // copy: the group's row indices stay in `grouped` (an element has no hole to leave); a small [U64] list per group.
-        row: sql_project_group(fields, query, grouped[at].copy(), cell)
+        row: sql_project_group(fields, query, grouped[at].copy(), cell)?
         ^order: JetSQLValue?{None}
         if query.order == .Val(clause) {
             order = sql_output_value(row, clause.field)
             if order == None && row.source_indices.len() != 0 {
-                order = cell(row.source_indices[0], clause.field)
+                order = cell(row.source_indices[0], clause.field)?
             }
         }
         projected.push(internal.SQLOrderedRow{row: row, order: order})
@@ -636,7 +636,7 @@ priv internal: module {
     validate_sql_query_schema: fn(query: JetSQLQuery, has_field: fn(String) -> Bool, label: String) Err! {
         ^missing: String?{None}
         sql_query_fields(query, fn(field: String) {
-            if missing == None && !has_field(field) -> missing = Val(field.copy())
+            if missing == None && !has_field(field)? -> missing = Val(field.copy())
         })
         if missing == .Val(field) -> return Err("{label} references unknown field `{field}`")
         Ok()
@@ -930,7 +930,7 @@ priv internal: module {
         field: group_field(query, key) ?? return Err(err)
         ^value: JetSQLValue.Null
         if group.len() != 0 {
-            found: cell(group[0], field)
+            found: cell(group[0], field)?
             value = found ?? JetSQLValue.Null
         }
         "{field}={value_key(value)}"
@@ -987,7 +987,7 @@ priv internal: module {
                     loop field in fields {
                         ^value: JetSQLValue.Null
                         if group.len() != 0 {
-                            found: cell(group[0], field)
+                            found: cell(group[0], field)?
                             value = found ?? JetSQLValue.Null
                         }
                         projected.push({field: field.copy(), value: value})
@@ -996,13 +996,13 @@ priv internal: module {
                 .Field(field, alias) -> {
                     ^value: JetSQLValue.Null
                     if group.len() != 0 {
-                        found: cell(group[0], field)
+                        found: cell(group[0], field)?
                         value = found ?? JetSQLValue.Null
                     }
                     projected.push({field: alias ?? field.copy(), value: value})
                 }
                 .Aggregate(function, field, _) -> {
-                    projected.push({field: item.output_name(), value: sql_aggregate_value(group, function, field, cell)})
+                    projected.push({field: item.output_name(), value: sql_aggregate_value(group, function, field, cell)?})
                 }
             }
         }

@@ -55,7 +55,7 @@ SemaCopyLowering: enum {
 // SemaCopyLowering picks from NodeKind: each lowering is the body node a
 // copy becomes. While the compiler builds, SEMA_COPY_LOWERING_COUNT stops the
 // build naming any case NodeKind lacks.
-SEMA_COPY_LOWERING_COUNT: #run effect_vocabulary_view_count("Sema/Ownership/Copy.jet", embed_file("Copy.jet"), "SemaCopyLowering", "Facts/Body.jet", embed_file("toolchain:Compiler/JetFoundation/Source/Facts/Body.jet"), "NodeKind", [String]{})
+SEMA_COPY_LOWERING_COUNT: #run effect_vocabulary_view_count("Sema/Ownership/Copy.jet", embed_file("Copy.jet"), "SemaCopyLowering", "Facts/Body.jet", embed_file("toolchain:Compiler/JetFoundation/Source/Facts/Body.jet"), "NodeKind", [String]{})?
 
 SemaCopyMemoryKind: enum {
     NoEvent,
@@ -215,7 +215,7 @@ sema_copy_walk: fn() -> SemaCopyWalk Never! {
 // The id of walk key `key` in `walk.keys`, its `finished` and `pending` rows
 // grown to it.
 sema_copy_walk_key_id: fn(walk: ^SemaCopyWalk, key: String) -> Int Never! {
-    id: name_index(name_intern(walk.keys, key))
+    id: name_index(name_intern(^walk.keys, key))
     loop walk.finished.len() <= id {
         walk.finished.push(None)
         walk.pending.push(-1)
@@ -295,7 +295,7 @@ sema_copy_facts_table_threads: fn(graph: SemaRegistrationGraph, threads: Compile
             ^entry: SemaCopyTypeFacts?{None}
             if graph.modules[module_index].nominals[row].generic_params.len() == 0 && graph.modules[module_index].nominals[row].kind != SemaRegistrationNominalKind.Trait {
                 walk.tainted = false
-                facts: sema_copy_nominal_facts(graph.modules[module_index].nominals[row], SemaRegistrationRowRef{module_index: module_index, row: row}, Type.Named{name: graph.modules[module_index].nominals[row].symbol.name}, graph, table, -1, [TGenericParam]{}, walk)
+                facts: sema_copy_nominal_facts(graph.modules[module_index].nominals[row], SemaRegistrationRowRef{module_index: module_index, row: row}, Type.Named{name: graph.modules[module_index].nominals[row].symbol.name}, graph, table, -1, [TGenericParam]{}, ^walk)
                 if !walk.tainted -> entry = Val(facts)
             }
             module_rows.push(entry)
@@ -321,7 +321,7 @@ sema_copy_facts_table: fn(graph: SemaRegistrationGraph) -> SemaCopyFactsTable Ne
             ^entry: SemaCopyTypeFacts?{None}
             if graph.modules[module_index].nominals[row].generic_params.len() == 0 && graph.modules[module_index].nominals[row].kind != SemaRegistrationNominalKind.Trait {
                 walk.tainted = false
-                facts: sema_copy_nominal_facts(graph.modules[module_index].nominals[row], SemaRegistrationRowRef{module_index: module_index, row: row}, Type.Named{name: graph.modules[module_index].nominals[row].symbol.name}, graph, table, -1, [TGenericParam]{}, walk)
+                facts: sema_copy_nominal_facts(graph.modules[module_index].nominals[row], SemaRegistrationRowRef{module_index: module_index, row: row}, Type.Named{name: graph.modules[module_index].nominals[row].symbol.name}, graph, table, -1, [TGenericParam]{}, ^walk)
                 if !walk.tainted -> entry = Val(facts)
             }
             module_rows.push(entry)
@@ -583,27 +583,27 @@ sema_copy_type_facts: fn(
     if ty == {
         .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .Measure(_) -> sema_copy_type_facts_known(true, true, false, false, false, false, true)
         .String -> sema_copy_type_facts_known(false, true, true, false, false, false, true)
-        .Case(_, payload) -> sema_copy_type_facts(payload, graph, table, caller, generic_params, walk)
+        .Case(_, payload) -> sema_copy_type_facts(payload, graph, table, caller, generic_params, ^walk)
         .List(inner) -> {
-            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, walk)
+            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(false, nested.cloneable, true, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .Map(key, _, value) -> {
-            key_facts: sema_copy_type_facts(key, graph, table, caller, generic_params, walk)
-            value_facts: sema_copy_type_facts(value, graph, table, caller, generic_params, walk)
+            key_facts: sema_copy_type_facts(key, graph, table, caller, generic_params, ^walk)
+            value_facts: sema_copy_type_facts(value, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(false, key_facts.cloneable && value_facts.cloneable, true, key_facts.observable_clock || value_facts.observable_clock, false, key_facts.dynamic_loan || value_facts.dynamic_loan, key_facts.complete && value_facts.complete), key_facts.holds_resource || value_facts.holds_resource)
         }
         .Shared(inner) -> {
-            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, walk)
+            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, ^walk)
             sema_copy_type_facts_known(false, true, true, nested.observable_clock, false, nested.dynamic_loan, nested.complete)
         }
         .Option(inner) -> {
-            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, walk)
+            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(false, nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .Result(ok, err) -> {
-            ok_facts: sema_copy_type_facts(ok, graph, table, caller, generic_params, walk)
-            err_facts: sema_copy_type_facts(err, graph, table, caller, generic_params, walk)
+            ok_facts: sema_copy_type_facts(ok, graph, table, caller, generic_params, ^walk)
+            err_facts: sema_copy_type_facts(err, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(false, ok_facts.cloneable && err_facts.cloneable, ok_facts.heap || err_facts.heap, ok_facts.observable_clock || err_facts.observable_clock, false, ok_facts.dynamic_loan || err_facts.dynamic_loan, ok_facts.complete && err_facts.complete), ok_facts.holds_resource || err_facts.holds_resource)
         }
         .Fn(_, _, _, _, _, _) -> sema_copy_type_facts_known(false, false, false, false, false, false, true)
@@ -617,7 +617,7 @@ sema_copy_type_facts: fn(
             ^complete: true
             ^holds: false
             loop field in fields {
-                nested: sema_copy_type_facts(field.ty, graph, table, caller, generic_params, walk)
+                nested: sema_copy_type_facts(field.ty, graph, table, caller, generic_params, ^walk)
                 copyable = copyable && nested.copyable
                 cloneable = cloneable && nested.cloneable
                 heap = heap || nested.heap
@@ -629,15 +629,15 @@ sema_copy_type_facts: fn(
             sema_copy_facts_holding(sema_copy_type_facts_known(copyable, cloneable, heap, clock, false, dynamic_loan, complete), holds)
         }
         .FixedList(inner, _) -> {
-            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, walk)
+            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(false, nested.cloneable, true, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .InlineRange(base, _, _) -> {
-            nested: sema_copy_type_facts(base, graph, table, caller, generic_params, walk)
+            nested: sema_copy_type_facts(base, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(sema_copy_copyable_scalar(ty), nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .Tagged(marker, inner) -> {
-            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, walk)
+            nested: sema_copy_type_facts(inner, graph, table, caller, generic_params, ^walk)
             deterministic: marker == TagMarker.Internal{internal_tag: InternalTag.DeterministicClock} && sema_call_is_clock_type(inner)
             sema_copy_facts_holding(sema_copy_type_facts_known(sema_copy_copyable_scalar(ty), nested.cloneable, nested.heap, if deterministic -> false else -> nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
@@ -649,7 +649,7 @@ sema_copy_type_facts: fn(
             ^complete: true
             ^holds: false
             loop member in members {
-                nested: sema_copy_type_facts(member, graph, table, caller, generic_params, walk)
+                nested: sema_copy_type_facts(member, graph, table, caller, generic_params, ^walk)
                 cloneable = cloneable && nested.cloneable
                 heap = heap || nested.heap
                 clock = clock || nested.observable_clock
@@ -660,17 +660,17 @@ sema_copy_type_facts: fn(
             sema_copy_facts_holding(sema_copy_type_facts_known(false, cloneable, heap, clock, false, dynamic_loan, complete), holds)
         }
         .Quantity(base, _) -> {
-            nested: sema_copy_type_facts(base, graph, table, caller, generic_params, walk)
+            nested: sema_copy_type_facts(base, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(sema_copy_copyable_scalar(ty), nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .Named(name) -> {
-            ^facts: sema_copy_named_facts(ty, name, graph, table, caller, generic_params, walk)
+            ^facts: sema_copy_named_facts(ty, name, graph, table, caller, generic_params, ^walk)
             // Core's Clock reads ambient time, whatever its declared fields
             // say: a value that holds one observes it.
             if sema_call_is_clock_type(ty) -> facts.observable_clock = true
             facts
         }
-        .Apply(name, args) -> sema_copy_apply_facts(ty, name, args, graph, table, caller, generic_params, walk)
+        .Apply(name, args) -> sema_copy_apply_facts(ty, name, args, graph, table, caller, generic_params, ^walk)
     }
 }
 
@@ -713,7 +713,7 @@ sema_copy_named_facts: fn(
             }
             return SemaCopyTypeFacts{copyable: sema_copy_copyable_scalar(ty), cloneable: known.cloneable, heap: known.heap, observable_clock: known.observable_clock, resource: known.resource, holds_resource: known.holds_resource, dynamic_loan: known.dynamic_loan, complete: known.complete}
         }
-        return sema_copy_nominal_facts(graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, walk)
+        return sema_copy_nominal_facts(graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
     }
     // Core-only naming does not remove the runtime enum's Copy capability.
     if name == "IOOperation" {
@@ -726,7 +726,7 @@ sema_copy_named_facts: fn(
         // A compiler value is one word naming it in the evaluator's host
         // table; a copy copies that word.
         ir_host_value_name(name) -> sema_copy_type_facts_known(false, true, false, false, false, false, true)
-        else -> sema_copy_core_row_facts(ty, name, graph, table, caller, generic_params, walk) ?? sema_copy_type_facts_known(false, false, false, false, false, false, false)
+        else -> sema_copy_core_row_facts(ty, name, graph, table, caller, generic_params, ^walk) ?? sema_copy_type_facts_known(false, false, false, false, false, false, false)
     }
 }
 
@@ -775,7 +775,7 @@ sema_copy_core_row_facts: fn(
         // A row names Core's types bare; they stay Core's beside a program
         // type of the same name (sema_type_core_row_form).
         core_part: sema_type_core_row_form(graph, part, caller)
-        nested: sema_copy_type_facts(core_part, graph, table, caller, generic_params, walk)
+        nested: sema_copy_type_facts(core_part, graph, table, caller, generic_params, ^walk)
         cloneable = cloneable && nested.cloneable
         heap = heap || nested.heap
         clock = clock || nested.observable_clock
@@ -799,7 +799,7 @@ sema_copy_nominal_facts: fn(
 ) -> SemaCopyTypeFacts Never! {
     key: nominal.identity_key
     if walk.active.contains(key) {
-        if !walk.table || !sema_copy_walk_back_edge(walk, key, actual) -> walk.tainted = true
+        if !walk.table || !sema_copy_walk_back_edge(^walk, key, actual) -> walk.tainted = true
         return sema_copy_type_facts_known(false, true, false, false, false, false, true)
     }
     if nominal.kind == SemaRegistrationNominalKind.ForeignHandle {
@@ -808,7 +808,7 @@ sema_copy_nominal_facts: fn(
             .SourceAST(_) | .CompilerBuiltinTrait(_) -> return sema_copy_type_facts_known(false, false, false, false, false, false, false)
         }
     }
-    finished_key: sema_copy_walk_key_id(walk, sema_copy_walk_key(key, actual))
+    finished_key: sema_copy_walk_key_id(^walk, sema_copy_walk_key(key, actual))
     if walk.finished[finished_key] == .Val(known) {
         if known.tainted -> walk.tainted = true
         pending_index: walk.pending[finished_key]
@@ -838,7 +838,7 @@ sema_copy_nominal_facts: fn(
     move_only: sema_copy_nominal_declares(nominal, MarkerHook.MoveOnly)
     distinct: nominal.kind == SemaRegistrationNominalKind.Distinct
     ^declared_types: sema_copy_nominal_declared_types(nominal, bindings, graph)
-    ^result: sema_copy_nominal_combine(actual, declared_types, distinct, resource, single_use, move_only, complete, graph, table, caller, generic_params, walk)
+    ^result: sema_copy_nominal_combine(actual, declared_types, distinct, resource, single_use, move_only, complete, graph, table, caller, generic_params, ^walk)
     ^_: walk.active.pop()
     if walk.table {
         ^_: walk.path_ids.pop()
@@ -846,7 +846,7 @@ sema_copy_nominal_facts: fn(
         ^_: walk.path_index.pop()
         self_loop: walk.path_self.pop() ?? false
         ^member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), distinct: distinct, resource: resource, single_use: single_use, move_only: move_only, complete: complete}
-        return sema_copy_scc_finish(member, result, self_loop, outer_tainted, outer_low, graph, table, caller, generic_params, walk)
+        return sema_copy_scc_finish(member, result, self_loop, outer_tainted, outer_low, graph, table, caller, generic_params, ^walk)
     }
     walk.finished[finished_key] = Val(SemaCopyWalkRow{facts: result, tainted: walk.tainted})
     walk.tainted = outer_tainted || walk.tainted
@@ -879,7 +879,7 @@ sema_copy_nominal_combine: fn(
     ^complete: complete_parts
     ^holds: resource || single_use
     loop declared in declared_types {
-        nested: sema_copy_type_facts(declared, graph, table, caller, generic_params, walk)
+        nested: sema_copy_type_facts(declared, graph, table, caller, generic_params, ^walk)
         cloneable = cloneable && nested.cloneable
         heap = heap || nested.heap
         clock = clock || nested.observable_clock
@@ -977,7 +977,7 @@ sema_copy_scc_finish: fn(
     loop changed {
         changed = false
         loop member_index in 0..<members.len() {
-            facts: sema_copy_nominal_combine(members[member_index].actual, members[member_index].declared, members[member_index].distinct, members[member_index].resource, members[member_index].single_use, members[member_index].move_only, members[member_index].complete, graph, table, caller, generic_params, walk)
+            facts: sema_copy_nominal_combine(members[member_index].actual, members[member_index].declared, members[member_index].distinct, members[member_index].resource, members[member_index].single_use, members[member_index].move_only, members[member_index].complete, graph, table, caller, generic_params, ^walk)
             if walk.finished[members[member_index].key] == .Val(previous) {
                 if !sema_copy_facts_same(previous.facts, facts) {
                     walk.finished[members[member_index].key] = Val(SemaCopyWalkRow{facts: facts, tainted: false})
@@ -1002,7 +1002,7 @@ sema_copy_apply_nested_facts: fn(
 ) -> SemaCopyTypeFacts Never! {
     ^nested: sema_copy_type_facts_known(false, true, false, false, false, false, true)
     loop arg in args {
-        nested = sema_copy_nested_join(nested, sema_copy_type_facts(arg, graph, table, caller, generic_params, walk))
+        nested = sema_copy_nested_join(nested, sema_copy_type_facts(arg, graph, table, caller, generic_params, ^walk))
     }
     nested
 }
@@ -1025,13 +1025,13 @@ sema_copy_stored_nested_facts: fn(
             ^nested: sema_copy_type_facts_known(false, true, false, false, false, false, true)
             loop (index, parameter) in nominal.generic_params {
                 if sema_comparability_stored_parameter(item, parameter.name) {
-                    nested = sema_copy_nested_join(nested, sema_copy_type_facts(args[index], graph, table, caller, generic_params, walk))
+                    nested = sema_copy_nested_join(nested, sema_copy_type_facts(args[index], graph, table, caller, generic_params, ^walk))
                 }
             }
             return nested
         }
     }
-    sema_copy_apply_nested_facts(args, graph, table, caller, generic_params, walk)
+    sema_copy_apply_nested_facts(args, graph, table, caller, generic_params, ^walk)
 }
 
 // Arguments' facts so far, joined with one more argument's.
@@ -1056,8 +1056,8 @@ sema_copy_apply_facts: fn(
     // A bare head taints a query, not the table's walk (sema_copy_named_facts).
     if !walk.table && !name.contains(".") -> walk.tainted = true
     if !carrier && sema_type_resolve_nominal_row_at(graph, ty, caller) == .Val(row) {
-        nested: sema_copy_stored_nested_facts(graph.modules[row.module_index].nominals[row.row], args, graph, table, caller, generic_params, walk)
-        nominal_facts: sema_copy_nominal_facts(graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, walk)
+        nested: sema_copy_stored_nested_facts(graph.modules[row.module_index].nominals[row.row], args, graph, table, caller, generic_params, ^walk)
+        nominal_facts: sema_copy_nominal_facts(graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
         return SemaCopyTypeFacts{
             copyable: sema_copy_copyable_scalar(ty),
             cloneable: nominal_facts.cloneable && nested.cloneable,
@@ -1070,7 +1070,7 @@ sema_copy_apply_facts: fn(
         }
     }
     if !walk.table -> walk.tainted = true
-    nested: sema_copy_apply_nested_facts(args, graph, table, caller, generic_params, walk)
+    nested: sema_copy_apply_nested_facts(args, graph, table, caller, generic_params, ^walk)
     if sema_copy_apply_is_noncloneable(name) {
         return sema_copy_facts_holding(sema_copy_type_facts_known(false, false, nested.heap, nested.observable_clock, false, dynamic_loan || nested.dynamic_loan, true), nested.holds_resource)
     }
@@ -1101,13 +1101,13 @@ sema_copy_classify: fn(
     graph: program.registration_graph
     caller: sema_type_module_row(graph, env.module_identity)
     ^source_walk: sema_copy_walk()
-    source_facts: sema_copy_type_facts(source, program.registration_graph, program.copy_facts, caller, generic_params, source_walk)
+    source_facts: sema_copy_type_facts(source, program.registration_graph, program.copy_facts, caller, generic_params, ^source_walk)
     // Only a materialized view copies into a different type; otherwise the
     // target is the source and its facts are the ones just walked.
     ^target_facts: source_facts
     if materializes_view {
         ^target_walk: sema_copy_walk()
-        target_facts = sema_copy_type_facts(owned.ty, program.registration_graph, program.copy_facts, caller, generic_params, target_walk)
+        target_facts = sema_copy_type_facts(owned.ty, program.registration_graph, program.copy_facts, caller, generic_params, ^target_walk)
     }
     lowering: if {
         materializes_view -> SemaCopyLowering.MaterializeView
@@ -1162,7 +1162,7 @@ sema_copy_observable_clock: fn(ty: Type, check: SemaBodyCheck, generic_params: [
     graph: check.program.registration_graph
     caller: sema_type_module_row(graph, check.environment.module_identity)
     ^walk: sema_copy_walk()
-    sema_copy_type_facts(ty, check.program.registration_graph, check.program.copy_facts, caller, generic_params, walk).observable_clock
+    sema_copy_type_facts(ty, check.program.registration_graph, check.program.copy_facts, caller, generic_params, ^walk).observable_clock
 }
 
 // Whether a semantic copy of `ty` forks: `ty` is a Clock, bare or tagged,
@@ -1179,7 +1179,7 @@ sema_copy_holds_fork: fn(ty: Type, check: SemaBodyCheck, generic_params: [TGener
     graph: check.program.registration_graph
     caller: sema_type_module_row(graph, check.environment.module_identity)
     ^seen: name_table_sized(16)
-    sema_copy_holds_fork_walk(ty, check.program.registration_graph, caller, generic_params, seen)
+    sema_copy_holds_fork_walk(ty, check.program.registration_graph, caller, generic_params, ^seen)
 }
 
 // Whether `ty` names a deterministic Clock (the type `Clock.new(…)` gives)
@@ -1220,16 +1220,16 @@ sema_copy_holds_fork_walk: fn(ty: Type, graph: SemaRegistrationGraph, caller: In
     if sema_call_is_clock_type(ty) -> return true
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) -> false
-        .List(inner) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, seen)
-        .Option(inner) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, seen)
-        .FixedList(inner, _) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, seen)
-        .InlineRange(base, _, _) -> sema_copy_holds_fork_walk(base, graph, caller, generic_params, seen)
-        .Tagged(_, inner) | .Case(_, inner) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, seen)
-        .Map(key, _, value) -> sema_copy_holds_fork_walk(key, graph, caller, generic_params, seen) || sema_copy_holds_fork_walk(value, graph, caller, generic_params, seen)
-        .Result(ok, err) -> sema_copy_holds_fork_walk(ok, graph, caller, generic_params, seen) || sema_copy_holds_fork_walk(err, graph, caller, generic_params, seen)
+        .List(inner) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, ^seen)
+        .Option(inner) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, ^seen)
+        .FixedList(inner, _) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, ^seen)
+        .InlineRange(base, _, _) -> sema_copy_holds_fork_walk(base, graph, caller, generic_params, ^seen)
+        .Tagged(_, inner) | .Case(_, inner) -> sema_copy_holds_fork_walk(inner, graph, caller, generic_params, ^seen)
+        .Map(key, _, value) -> sema_copy_holds_fork_walk(key, graph, caller, generic_params, ^seen) || sema_copy_holds_fork_walk(value, graph, caller, generic_params, ^seen)
+        .Result(ok, err) -> sema_copy_holds_fork_walk(ok, graph, caller, generic_params, ^seen) || sema_copy_holds_fork_walk(err, graph, caller, generic_params, ^seen)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_copy_holds_fork_walk(field.ty, graph, caller, generic_params, seen) {
+                if sema_copy_holds_fork_walk(field.ty, graph, caller, generic_params, ^seen) {
                     return true
                 }
             }
@@ -1237,7 +1237,7 @@ sema_copy_holds_fork_walk: fn(ty: Type, graph: SemaRegistrationGraph, caller: In
         }
         .Union(members) -> {
             loop member in members {
-                if sema_copy_holds_fork_walk(member, graph, caller, generic_params, seen) {
+                if sema_copy_holds_fork_walk(member, graph, caller, generic_params, ^seen) {
                     return true
                 }
             }
@@ -1247,9 +1247,9 @@ sema_copy_holds_fork_walk: fn(ty: Type, graph: SemaRegistrationGraph, caller: In
             loop parameter in generic_params {
                 if parameter.name == name -> return false
             }
-            sema_copy_holds_fork_nominal(ty, graph, caller, generic_params, seen)
+            sema_copy_holds_fork_nominal(ty, graph, caller, generic_params, ^seen)
         }
-        .Apply(_, _) -> sema_copy_holds_fork_nominal(ty, graph, caller, generic_params, seen)
+        .Apply(_, _) -> sema_copy_holds_fork_nominal(ty, graph, caller, generic_params, ^seen)
     }
 }
 
@@ -1259,10 +1259,10 @@ sema_copy_holds_fork_nominal: fn(ty: Type, graph: SemaRegistrationGraph, caller:
     row: sema_copy_fork_row_at(ty, graph, caller) ?? return false
     instance: "{graph.modules[row.module_index].nominals[row.row].identity_key}<{type_name(ty)}>"
     known: name_count(seen)
-    ^_: name_intern(seen, instance)
+    ^_: name_intern(^seen, instance)
     if name_count(seen) == known -> return false
     loop part in sema_copy_fork_parts(graph.modules[row.module_index].nominals[row.row], ty, graph) {
-        if sema_copy_holds_fork_walk(part, graph, caller, generic_params, seen) -> return true
+        if sema_copy_holds_fork_walk(part, graph, caller, generic_params, ^seen) -> return true
     }
     false
 }
@@ -1358,16 +1358,16 @@ sema_copy_holds_declared: fn(ty: Type, graph: SemaRegistrationGraph, caller: Int
             if seen.contains(shown) || seen.len() >= SEMA_COPY_DECLARED_WALK -> return false
             seen.push(shown)
             loop part in sema_copy_fork_parts(nominal, ty, graph) {
-                if sema_copy_holds_declared(part, graph, caller, seen, hook) -> return true
+                if sema_copy_holds_declared(part, graph, caller, ^seen, hook) -> return true
             }
             false
         }
-        .List(inner) | .FixedList(inner, _) | .Option(inner) | .Tagged(_, inner) -> sema_copy_holds_declared(inner, graph, caller, seen, hook)
-        .Result(ok, err) -> sema_copy_holds_declared(ok, graph, caller, seen, hook) || sema_copy_holds_declared(err, graph, caller, seen, hook)
-        .Map(key, _, value) -> sema_copy_holds_declared(key, graph, caller, seen, hook) || sema_copy_holds_declared(value, graph, caller, seen, hook)
+        .List(inner) | .FixedList(inner, _) | .Option(inner) | .Tagged(_, inner) -> sema_copy_holds_declared(inner, graph, caller, ^seen, hook)
+        .Result(ok, err) -> sema_copy_holds_declared(ok, graph, caller, ^seen, hook) || sema_copy_holds_declared(err, graph, caller, ^seen, hook)
+        .Map(key, _, value) -> sema_copy_holds_declared(key, graph, caller, ^seen, hook) || sema_copy_holds_declared(value, graph, caller, ^seen, hook)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_copy_holds_declared(field.ty, graph, caller, seen, hook) -> return true
+                if sema_copy_holds_declared(field.ty, graph, caller, ^seen, hook) -> return true
             }
             false
         }
@@ -1379,7 +1379,7 @@ sema_copy_holds_declared: fn(ty: Type, graph: SemaRegistrationGraph, caller: Int
 sema_copy_holds_declared_in: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, hook: MarkerHook) -> Bool {
     graph: program.registration_graph
     ^seen: [String]{}
-    sema_copy_holds_declared(ty, graph, sema_type_module_row(graph, environment.module_identity), seen, hook)
+    sema_copy_holds_declared(ty, graph, sema_type_module_row(graph, environment.module_identity), ^seen, hook)
 }
 
 // Whether a value of `ty` acts when it goes: a resource or a value holding
@@ -1402,7 +1402,7 @@ sema_copy_acts_when_dropped: fn(ty: Type, check: SemaBodyCheck, generic_params: 
     graph: check.program.registration_graph
     caller: sema_type_module_row(graph, check.environment.module_identity)
     ^walk: sema_copy_walk()
-    facts: sema_copy_type_facts(ty, check.program.registration_graph, check.program.copy_facts, caller, generic_params, walk)
+    facts: sema_copy_type_facts(ty, check.program.registration_graph, check.program.copy_facts, caller, generic_params, ^walk)
     facts.resource || facts.holds_resource || facts.dynamic_loan
 }
 
@@ -1446,7 +1446,7 @@ sema_copy_move_only_field_why: fn(holder: String, ty: Type, graph: SemaRegistrat
         if field.computed -> next
         part: sema_inference_substitute_type_bindings(sema_type_resolve_member_type(graph, nominal, field.ty), bindings)
         ^seen: [String]{}
-        if !sema_copy_holds_declared(part, graph, caller, seen, MarkerHook.MoveOnly) -> next
+        if !sema_copy_holds_declared(part, graph, caller, ^seen, MarkerHook.MoveOnly) -> next
         what: if {
             sema_ownership_is_window_type(part) -> "a mutable view"
             sema_copy_declares_at(part, graph, caller, MarkerHook.MoveOnly) -> "a `#MoveOnly` `{type_name(part)}`"

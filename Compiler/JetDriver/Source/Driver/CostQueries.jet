@@ -176,7 +176,7 @@ jet_driver_cost_cover: fn(functions: [FnBody], callees: JetDriverCostCallees) ->
                 if callees.bodies[row] == .Val(target) {
                     if jet_driver_cost_reports(functions[target]) && functions[target].generic_params.len() > 0 {
                         specialization: "{functions[target].name}__generic__{jet_driver_cost_type_suffix(type_args)}"
-                        key: (target << 32) | name_index(name_intern(specializations, specialization))
+                        key: (target << 32) | name_index(name_intern(^specializations, specialization))
                         if covered.get(key) == None {
                             covered[key] = true
                             cover.covered.push(JetDriverCostCovered{position: target, name: specialization})
@@ -220,8 +220,8 @@ jet_driver_cost_report: fn(functions: [FnBody], covered: [JetDriverCostCovered],
     loop (at, row) in covered {
         depths: jet_driver_cost_loop_depths(functions[row.position].tree)
         report.functions.push(row.name)
-        jet_driver_cost_function_sites(functions[row.position], interner, row.name, nodes[at], depths, report.sites)
-        jet_driver_cost_stop_polls(functions[row.position], row.position, row.name, nodes[at], depths, callees, callers, report.sites)
+        jet_driver_cost_function_sites(functions[row.position], interner, row.name, nodes[at], depths, ^report.sites)
+        jet_driver_cost_stop_polls(functions[row.position], row.position, row.name, nodes[at], depths, callees, callers, ^report.sites)
     }
     report
 }
@@ -239,7 +239,7 @@ jet_driver_cost_stop_polls: fn(function: FnBody, position: Int, name: String, no
     loop statement in tree.stmts {
         span: jet_driver_cost_loop_span(statement) ?? next
         ^iterated: [Int]{}
-        jet_driver_cost_iterated(tree, statement, iterated)
+        jet_driver_cost_iterated(tree, statement, ^iterated)
         // The loop's body is at the least depth of what it runs.
         ^depth: 0
         loop id in iterated {
@@ -295,7 +295,7 @@ jet_driver_cost_place: fn(load: JetDriverLoadResult, report: ^TCostReport) {
     loop index in 0..<report.sites.len() {
         location: jet_driver_source_location_for_load_module(load, report.sites[index].module_identity, report.sites[index].span) ?? next
         offset: report.sites[index].span.start - location.aggregate_start + location.source_start
-        report.sites[index].line = jet_driver_foreign_line(lines, load.source_files, location.source_path, offset)
+        report.sites[index].line = jet_driver_foreign_line(^lines, load.source_files, location.source_path, offset)
         report.sites[index].path = location.source_path
     }
 }
@@ -313,7 +313,7 @@ jet_driver_cost_lints: fn(load: JetDriverLoadResult, report: TCostReport) -> [Di
         operation: jet_driver_cost_operation(site)
         key: "{site.module_identity:Debug} {site.span.start} {site.span.end} {operation}"
         known: name_count(seen)
-        ^_: name_intern(seen, key)
+        ^_: name_intern(^seen, key)
         if name_count(seen) == known -> next
         lints.push(jet_driver_diagnostic_at_loaded_site(load, site.module_identity, "L2510", site.span, "{operation} inside a loop", "A repeated copy or representation fallback can make a growing value's cost super-linear.", "To keep the loop's cost linear, {jet_driver_cost_fix(site.kind)}."))
     }
@@ -336,7 +336,7 @@ jet_driver_cost_loop_depth_array: fn(tree: BodyTree) -> [Int] Never! {
     ^iterated: [Int]{}
     loop i in 0..<tree.stmts.len() {
         iterated.clear()
-        jet_driver_cost_iterated(tree, tree.stmts[i], iterated)
+        jet_driver_cost_iterated(tree, tree.stmts[i], ^iterated)
         loop id in iterated {
             at: body_node_index(tree, id)
             depths[at] = depths[at] + 1
@@ -382,7 +382,7 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
     ^grown_nodes: [Int:Bool]{}
     ^grown_updates: [Int:Bool]{}
     growth_loaded: jet_driver_cost_has_growth_candidate(tree, interner, depths)
-    if growth_loaded -> jet_driver_cost_growth(tree, interner, grown_nodes, grown_updates)
+    if growth_loaded -> jet_driver_cost_growth(tree, interner, ^grown_nodes, ^grown_updates)
     ^shared_loaded: false
     ^shared: [Int:Bool]{}
     nodes: jet_driver_cost_nodes(function)
@@ -463,7 +463,7 @@ jet_driver_cost_sites_to_lints: fn(load: JetDriverLoadResult, sites: [TCostSite]
         operation: jet_driver_cost_operation(site)
         key: "{site.module_identity:Debug} {site.span.start} {site.span.end} {operation}"
         known: name_count(seen)
-        ^_: name_intern(seen, key)
+        ^_: name_intern(^seen, key)
         if name_count(seen) == known -> next
         lints.push(jet_driver_diagnostic_at_loaded_site(load, site.module_identity, "L2511", site.span, "{operation} inside a loop", jet_driver_cost_tidy_why(site.kind), jet_driver_cost_tidy_fix(site.kind)))
     }
@@ -476,7 +476,7 @@ jet_driver_cost_sites_to_lints: fn(load: JetDriverLoadResult, sites: [TCostSite]
 // without keeping a cost report, and a function without a loop is not walked.
 jet_driver_cost_copy_lints: fn(load: JetDriverLoadResult, functions: [FnBody], interner: Interner) -> [Diagnostic] {
     ^sites: [TCostSite]{}
-    loop function in functions -> jet_driver_cost_tidy_function_sites(function, interner, sites)
+    loop function in functions -> jet_driver_cost_tidy_function_sites(function, interner, ^sites)
     jet_driver_cost_sites_to_lints(load, sites)
 }
 
@@ -562,7 +562,7 @@ jet_driver_cost_fix: fn(kind: TCostKind) -> String Never! {
 jet_driver_cost_nodes: fn(function: FnBody) -> [Int] Never! {
     ^nodes: [Int]{}
     loop statement in function.body {
-        jet_driver_cost_reach_statement(function.tree, statement, nodes)
+        jet_driver_cost_reach_statement(function.tree, statement, ^nodes)
     }
     nodes
 }
@@ -585,13 +585,13 @@ jet_driver_cost_type_suffix: fn(type_args: [Type]) -> String Never! {
 // entered, in pre-order onto `found`.
 jet_driver_cost_reach: fn(tree: BodyTree, expression: Int, found: ^[Int]) Never! {
     found.push(expression)
-    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(child: Int) { jet_driver_cost_reach(tree, child, found) })
+    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(child: Int) { jet_driver_cost_reach(tree, child, ^found) })
 }
 
 // Pushes every expression of statement `statement` of `tree` in pre-order
 // onto `found`.
 jet_driver_cost_reach_statement: fn(tree: BodyTree, statement: Int, found: ^[Int]) Never! {
-    body_each_stmt_child(tree, tree.stmts[statement - tree.stmt_base], fn(child: Int) { jet_driver_cost_reach(tree, child, found) })
+    body_each_stmt_child(tree, tree.stmts[statement - tree.stmt_base], fn(child: Int) { jet_driver_cost_reach(tree, child, ^found) })
 }
 
 // Pushes onto `found` every expression a loop statement runs once per
@@ -599,20 +599,20 @@ jet_driver_cost_reach_statement: fn(tree: BodyTree, statement: Int, found: ^[Int
 // step. A statement that is no loop pushes none.
 jet_driver_cost_iterated: fn(tree: BodyTree, statement: StmtKind, found: ^[Int]) Never! {
     if statement == .Loop(_, body, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, found)
+        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
     } else if statement == .While(_, condition, body, _) {
-        jet_driver_cost_reach(tree, condition, found)
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, found)
+        jet_driver_cost_reach(tree, condition, ^found)
+        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
     } else if statement == .CountedLoop(_, _, condition, step, _, body, _) {
-        jet_driver_cost_reach(tree, condition, found)
-        if step == .Val(row) -> jet_driver_cost_reach_statement(tree, row, found)
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, found)
+        jet_driver_cost_reach(tree, condition, ^found)
+        if step == .Val(row) -> jet_driver_cost_reach_statement(tree, row, ^found)
+        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
     } else if statement == .ForRange(_, _, _, _, _, _, body, _, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, found)
+        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
     } else if statement == .Range(_, _, _, _, _, _, _, _, body, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, found)
+        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
     } else if statement == .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, found)
+        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
     }
 }
 
@@ -623,7 +623,7 @@ jet_driver_cost_loop_depths: fn(tree: BodyTree) -> [Int:Int] Never! {
     ^iterated: [Int]{}
     loop i in 0..<tree.stmts.len() {
         iterated.clear()
-        jet_driver_cost_iterated(tree, tree.stmts[i], iterated)
+        jet_driver_cost_iterated(tree, tree.stmts[i], ^iterated)
         loop id in iterated -> depths[id] = (depths.get(id) ?? 0) + 1
     }
     depths
@@ -670,11 +670,11 @@ jet_driver_cost_function_sites: fn(function: FnBody, interner: Interner, name: S
     tree: function.tree
     ^consumed: [Int:Bool]{}
     ^removed: [Int:Bool]{}
-    jet_driver_cost_consumed(tree, consumed, removed)
+    jet_driver_cost_consumed(tree, ^consumed, ^removed)
     shared: jet_driver_cost_shared_edits(tree, interner)
     ^grown_nodes: [Int:Bool]{}
     ^grown_updates: [Int:Bool]{}
-    jet_driver_cost_growth(tree, interner, grown_nodes, grown_updates)
+    jet_driver_cost_growth(tree, interner, ^grown_nodes, ^grown_updates)
     loop id in nodes {
         node: body_node(tree, id)
         fact: body_cost_fact(interner, tree, node) ?? jet_driver_cost_grown_shift(grown_nodes, id) ?? next
@@ -745,7 +745,7 @@ jet_driver_cost_growth: fn(tree: BodyTree, interner: Interner, nodes: ^[Int:Bool
             binds.values.push(value)
         }
         ^iterated: [Int]{}
-        jet_driver_cost_iterated(tree, statement, iterated)
+        jet_driver_cost_iterated(tree, statement, ^iterated)
         if iterated.len() == 0 -> next
         ^condition: Int?{None}
         if statement == .While(_, held, _, _) -> condition = Val(held)
@@ -980,7 +980,7 @@ jet_driver_cost_shared_edits: fn(tree: BodyTree, interner: Interner) -> [Int:Boo
     ^edits: [Int:Bool]{}
     loop statement in tree.stmts {
         ^iterated: [Int]{}
-        jet_driver_cost_iterated(tree, statement, iterated)
+        jet_driver_cost_iterated(tree, statement, ^iterated)
         ^shares: [String]{}
         ^inside: [Int:Bool]{}
         loop id in iterated {

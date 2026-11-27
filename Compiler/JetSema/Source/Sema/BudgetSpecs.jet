@@ -126,7 +126,7 @@ BudgetFieldEntry: struct {
 // diagnostic carries its module's source location.
 sema_budget_located_specs_graph: fn(graph: SemaRegistrationGraph) -> [LocatedBudgetSpec] BudgetSpecError! {
     ^specs: [LocatedBudgetSpec]{}
-    findings: sema_budget_graph_findings(graph, specs)
+    findings: sema_budget_graph_findings(graph, ^specs)
     if findings.len() > 0 {
         diagnostics: loop finding in findings -> sema_diagnostic_with_source_location(finding.diagnostic, graph.modules[finding.module_index].source_segments)
         return Err(BudgetSpecError{diagnostics: diagnostics})
@@ -138,7 +138,7 @@ sema_budget_located_specs_graph: fn(graph: SemaRegistrationGraph) -> [LocatedBud
 // its span belongs to.
 sema_budget_validate_graph: fn(graph: SemaRegistrationGraph) -> [BudgetLocatedDiagnostic] Never! {
     ^specs: [LocatedBudgetSpec]{}
-    sema_budget_graph_findings(graph, specs)
+    sema_budget_graph_findings(graph, ^specs)
 }
 
 // One budget diagnostic and the `graph.modules` position of its source.
@@ -156,7 +156,7 @@ sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBud
     ^group_specs: [String:[LocatedBudgetSpec]]{}
     loop (module_index, row) in graph.modules {
         ^module_diagnostics: [Diagnostic]{}
-        module_specs: sema_budget_elaborate_items(row.program.items, module_diagnostics)
+        module_specs: sema_budget_elaborate_items(row.program.items, ^module_diagnostics)
         loop diagnostic in module_diagnostics {
             findings.push(BudgetLocatedDiagnostic{module_index: module_index, diagnostic: diagnostic})
         }
@@ -180,11 +180,11 @@ sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBud
         ^catalog: sema_budget_empty_catalog()
         loop row in graph.modules {
             if row.package_identity == package {
-                sema_budget_catalog_extend(catalog, sema_budget_attachment_catalog(row.program.tables, row.program.items))
+                sema_budget_catalog_extend(^catalog, sema_budget_attachment_catalog(row.program.tables, row.program.items))
             }
         }
-        sema_budget_validate_resolution(grouped, catalog, findings)
-        sema_budget_validate_collisions(grouped, findings)
+        sema_budget_validate_resolution(grouped, catalog, ^findings)
+        sema_budget_validate_collisions(grouped, ^findings)
     }
     findings
 }
@@ -193,7 +193,7 @@ sema_budget_elaborate_items: fn(items: [Item], diagnostics: ^[Diagnostic]) -> [B
     ^specs: [BudgetSpec]{}
     loop item in items {
         if item == .Module(declaration) {
-            sema_budget_validate_module(declaration, specs, diagnostics)
+            sema_budget_validate_module(declaration, ^specs, ^diagnostics)
         }
     }
     specs
@@ -208,11 +208,11 @@ sema_budget_set_insert: fn(set: ^[String], value: String) Never! {
 }
 
 sema_budget_catalog_extend: fn(catalog: ^BudgetAttachmentCatalog, other: BudgetAttachmentCatalog) Never! {
-    loop value in other.envs -> sema_budget_set_insert(catalog.envs, value)
-    loop value in other.services -> sema_budget_set_insert(catalog.services, value)
-    loop value in other.targets -> sema_budget_set_insert(catalog.targets, value)
-    loop value in other.scenes -> sema_budget_set_insert(catalog.scenes, value)
-    loop value in other.tests -> sema_budget_set_insert(catalog.tests, value)
+    loop value in other.envs -> sema_budget_set_insert(^catalog.envs, value)
+    loop value in other.services -> sema_budget_set_insert(^catalog.services, value)
+    loop value in other.targets -> sema_budget_set_insert(^catalog.targets, value)
+    loop value in other.scenes -> sema_budget_set_insert(^catalog.scenes, value)
+    loop value in other.tests -> sema_budget_set_insert(^catalog.tests, value)
 }
 
 sema_budget_attachment_catalog: fn(tables: ASTTables, items: [Item]) -> BudgetAttachmentCatalog Never! {
@@ -227,23 +227,23 @@ sema_budget_attachment_catalog: fn(tables: ASTTables, items: [Item]) -> BudgetAt
                     }
                 }
                 if measured && definition.name == .Val(name) {
-                    sema_budget_set_insert(catalog.tests, name)
+                    sema_budget_set_insert(^catalog.tests, name)
                 }
             }
             .Func(function) -> {
-                sema_budget_scene_attachments(tables, function.body, catalog.scenes)
+                sema_budget_scene_attachments(tables, function.body, ^catalog.scenes)
             }
             .Module(declaration) -> {
                 loop contribution in declaration.contributions {
                     if contribution.namespace == {
-                        .Env -> sema_budget_set_insert(catalog.envs, contribution.path)
-                        .Image -> sema_budget_set_insert(catalog.targets, contribution.path)
+                        .Env -> sema_budget_set_insert(^catalog.envs, contribution.path)
+                        .Image -> sema_budget_set_insert(^catalog.targets, contribution.path)
                         .Perf | .Profile -> {}
                     }
                     if contribution.value == {
                         .Env(env) -> {
                             loop service in env.services {
-                                sema_budget_set_insert(catalog.services, service.name)
+                                sema_budget_set_insert(^catalog.services, service.name)
                             }
                         }
                         .Expr(_) | .Image(_) | .Profile(_) | .Perf(_) -> {}
@@ -259,30 +259,30 @@ sema_budget_attachment_catalog: fn(tables: ASTTables, items: [Item]) -> BudgetAt
 sema_budget_scene_attachments: fn(tables: ASTTables, stmts: [Stmt], scenes: ^[String]) Never! {
     loop stmt in stmts {
         if stmt == {
-            .Val(binding) -> { sema_budget_scene_expr(tables, binding.init, scenes) }
-            .Expr(expr) -> { sema_budget_scene_expr(tables, expr, scenes) }
-            .DeferClose(close, _) -> { sema_budget_scene_expr(tables, close, scenes) }
+            .Val(binding) -> { sema_budget_scene_expr(tables, binding.init, ^scenes) }
+            .Expr(expr) -> { sema_budget_scene_expr(tables, expr, ^scenes) }
+            .DeferClose(close, _) -> { sema_budget_scene_expr(tables, close, ^scenes) }
             .Return(value, _) -> {
-                if value == .Val(expr) -> sema_budget_scene_expr(tables, expr, scenes)
+                if value == .Val(expr) -> sema_budget_scene_expr(tables, expr, ^scenes)
             }
-            .Assign(_, _, _, value) -> { sema_budget_scene_expr(tables, value, scenes) }
+            .Assign(_, _, _, value) -> { sema_budget_scene_expr(tables, value, ^scenes) }
             .While(cond, body, _, _, _) -> {
-                sema_budget_scene_expr(tables, cond, scenes)
-                sema_budget_scene_attachments(tables, body, scenes)
+                sema_budget_scene_expr(tables, cond, ^scenes)
+                sema_budget_scene_attachments(tables, body, ^scenes)
             }
-            .Loop(body, _, _, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .Unsafe(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .Impure(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .Reactive(body, _) -> sema_budget_scene_attachments(tables, body, scenes)
+            .Loop(body, _, _, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .Unsafe(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .Impure(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .Reactive(body, _) -> sema_budget_scene_attachments(tables, body, ^scenes)
             .Shield(body, _) | .Defer(body, _) -> {
-                sema_budget_scene_attachments(tables, body, scenes)
+                sema_budget_scene_attachments(tables, body, ^scenes)
             }
-            .Switched(_, body, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .Region(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .Policy(_, body, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .TaskGroup(_, _, _, body, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .Layout(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, scenes) }
-            .AuthorityScope(_, _, _, body, _) -> sema_budget_scene_attachments(tables, body, scenes)
+            .Switched(_, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .Region(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .Policy(_, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .TaskGroup(_, _, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .Layout(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
+            .AuthorityScope(_, _, _, body, _) -> sema_budget_scene_attachments(tables, body, ^scenes)
             .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) -> {}
         }
     }
@@ -297,20 +297,20 @@ sema_budget_scene_expr: fn(tables: ASTTables, expr: Expr, scenes: ^[String]) Nev
             }
             if method == "new" && scene_receiver && args.len() == 1 {
                 if sema_budget_string_value(args[0].expr) == .Val(name) {
-                    sema_budget_set_insert(scenes, name)
+                    sema_budget_set_insert(^scenes, name)
                 }
             }
-            sema_budget_scene_expr(tables, receiver, scenes)
-            loop arg in args -> sema_budget_scene_expr(tables, arg.expr, scenes)
+            sema_budget_scene_expr(tables, receiver, ^scenes)
+            loop arg in args -> sema_budget_scene_expr(tables, arg.expr, ^scenes)
         }
         .Call(call, _) -> {
-            loop arg in call.args -> sema_budget_scene_expr(tables, arg.expr, scenes)
+            loop arg in call.args -> sema_budget_scene_expr(tables, arg.expr, ^scenes)
         }
-        .Field(base, _, _, _) -> { sema_budget_scene_expr(tables, base, scenes) }
-        .Unary(_, operand, _, _) -> { sema_budget_scene_expr(tables, operand, scenes) }
+        .Field(base, _, _, _) -> { sema_budget_scene_expr(tables, base, ^scenes) }
+        .Unary(_, operand, _, _) -> { sema_budget_scene_expr(tables, operand, ^scenes) }
         .Binary(_, left, right, _, _) -> {
             loop operand in expr_binary_operands(tables, left, right) {
-                sema_budget_scene_expr(tables, operand, scenes)
+                sema_budget_scene_expr(tables, operand, ^scenes)
             }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
@@ -419,7 +419,7 @@ sema_budget_validate_module: fn(declaration: ModuleDecl, specs: ^[BudgetSpec], d
             diagnostics.push(sema_budget_invalid("role `{contribution.path}`", "performance role names are nonempty lowercase snake_case", "rename the role using lowercase words joined by `_`", contribution.path_span))
             next
         }
-        workloads: sema_budget_compile_workload_catalog(contribution.path, perf.compile_workloads, diagnostics)
+        workloads: sema_budget_compile_workload_catalog(contribution.path, perf.compile_workloads, ^diagnostics)
         loop entry in perf.budgets {
             if sema_budget_elaborate(contribution.path, entry, workloads) == {
                 .Ok(spec) -> { specs.push(spec) }
@@ -449,20 +449,20 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
         map[field.name] = BudgetFieldEntry{value: field.value, span: field.name_span}
         field_spans[field.name] = field.name_span
     }
-    name_entry: sema_budget_required(map, "name", span)
+    name_entry: sema_budget_required(map, "name", span)?
     name: sema_budget_string_value(name_entry.value) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` must be constant quoted text", "write `name: \"lowercase-kebab-name\"`", expr_span(name_entry.value))))
     if name == "" {
         return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` cannot be empty", "give this budget a stable name", expr_span(name_entry.value))))
     }
-    metric_expr: sema_budget_required(map, "metric", span).value
-    metric_pair: sema_budget_closed_metric(name, metric_expr)
+    metric_expr: sema_budget_required(map, "metric", span)?.value
+    metric_pair: sema_budget_closed_metric(name, metric_expr)?
     metric: metric_pair.metric
     metric_variant: metric_pair.variant
-    limit_expr: sema_budget_required(map, "limit", span).value
+    limit_expr: sema_budget_required(map, "limit", span)?.value
     limit: sema_budget_enum_variant(limit_expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`limit` must be a typed comparison limit", "use `.AtMost(value)`, `.AtLeast(value)`, `.RegressionAtMost(percent)`, or `.ImprovementAtLeast(percent)`", expr_span(limit_expr))))
     deterministic: metric_variant == "BinarySize" || metric_variant == "ArtifactSize" || metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount"
     comparison_fact: if map.get("comparison") == {
-        .Val(written) -> sema_budget_closed_comparison(name, written.value)
+        .Val(written) -> sema_budget_closed_comparison(name, written.value)?
         .None -> if deterministic -> BudgetComparisonFact{kind: "Absolute", baseline: None} else -> BudgetComparisonFact{kind: "", baseline: None}
     }
     comparison: comparison_fact.kind
@@ -485,15 +485,15 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
     if !deterministic && comparison == "Absolute" {
         return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics cannot use `.Absolute`", "use `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", expr_span(metric_expr))))
     }
-    limit_fact: sema_budget_normalize_limit(name, metric_variant, limit, limit_expr)
+    limit_fact: sema_budget_normalize_limit(name, metric_variant, limit, limit_expr)?
     scope: if map.get("scope") == {
-        .Val(written) -> sema_budget_closed_scope(name, written.value)
+        .Val(written) -> sema_budget_closed_scope(name, written.value)?
         .None -> "Package"
     }
     provider_written: map.get("provider")
     ^provider: ""
     if provider_written == .Val(written) {
-        provider = sema_budget_closed_provider(name, written.value)
+        provider = sema_budget_closed_provider(name, written.value)?
     } else if metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount" {
         provider = "CompilerFacts"
     } else if metric_variant == "BinarySize" || metric_variant == "ArtifactSize" {
@@ -521,7 +521,7 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
         }
     }
     applicability: if map.get("applies") == {
-        .Val(written) -> sema_budget_parse_applicability(name, written.value)
+        .Val(written) -> sema_budget_parse_applicability(name, written.value)?
         .None -> BudgetApplicability{targets: BudgetAxis.Current, profiles: BudgetAxis.Current}
     }
     ^enforcement: "Fail"
@@ -535,7 +535,7 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
             return Err(sema_budget_fail(sema_budget_invalid(name, "`enforcement` must be `.Fail` or `.Warn`", "use `.Fail`, or `.Warn` for a statistical budget", expr_span(written.value))))
         }
     }
-    sema_budget_validate_scope_provider_pair(name, metric_variant, scope, provider, span)
+    sema_budget_validate_scope_provider_pair(name, metric_variant, scope, provider, span)?
     Ok(
         BudgetSpec{
             role: role,
@@ -789,7 +789,7 @@ sema_budget_parse_applicability: fn(name: String, expr: Expr) -> BudgetApplicabi
         if field.name != "targets" && field.name != "profiles" {
             return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is not a BudgetApplies field", "use only `targets` and `profiles`", expr_span(field.value))))
         }
-        axis: sema_budget_parse_axis(name, field.name, field.value)
+        axis: sema_budget_parse_axis(name, field.name, field.value)?
         previous: if field.name == "targets" -> targets else -> profiles
         if field.name == "targets" -> targets = Val(axis) else -> profiles = Val(axis)
         if previous != None {
@@ -817,8 +817,8 @@ sema_budget_parse_axis: fn(name: String, axis: String, expr: Expr) -> BudgetAxis
             }
             ^selectors: [String]{}
             loop selector in values {
-                key: if axis == "targets" -> sema_budget_target_selector(name, selector) else -> sema_budget_profile_selector(name, selector)
-                sema_budget_set_insert(selectors, key)
+                key: if axis == "targets" -> sema_budget_target_selector(name, selector)? else -> sema_budget_profile_selector(name, selector)?
+                sema_budget_set_insert(^selectors, key)
             }
             selectors.sort()
             return Ok(BudgetAxis.Only{selectors: selectors})
@@ -964,7 +964,7 @@ sema_budget_normalize_limit: fn(name: String, metric: String, limit: String, exp
         return Ok(BudgetLimitFact{kind: limit, quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw})
     }
     if metric == "Throughput" {
-        rate: sema_budget_normalize_rate(name, value)
+        rate: sema_budget_normalize_rate(name, value)?
         return Ok(BudgetLimitFact{kind: limit, quantity: rate.quantity, raw: rate.raw})
     }
     allowed: if {

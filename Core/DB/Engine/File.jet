@@ -72,7 +72,7 @@ file_open: fn(f: ^SQLFile, path: String?, flags: Int, psow: Bool{true}, modeof: 
 // bytes; nSpill 0 opens the file at once and a negative nSpill never
 // spills.
 journal_open: fn(f: ^SQLFile, name: String?, flags: Int, spill: Int) -[DB]> Int Never! {
-    if spill == 0 -> return file_open(f, name, flags)
+    if spill == 0 -> return file_open(^f, name, flags)
     f.os = os.os_closed_file()
     f.mem = true
     f.data = [U8]{}
@@ -99,7 +99,7 @@ file_close: fn(f: ^SQLFile) -[DB]> Never! {
         f.data = [U8]{}
         return
     }
-    os.os_close(f.os)
+    os.os_close(^f.os)
 }
 
 // memjrnlCreateFile: move the content to a real file. On failure the
@@ -108,9 +108,9 @@ mem_create_file: fn(f: ^SQLFile) -[DB]> Int Never! {
     ^real: os.os_open(f.name, f.open_flags) ?? return err.code
     n: f.data.len()
     if n > 0 {
-        rc: file_rc(os.os_write(real, f.data, n, 0))
+        rc: file_rc(os.os_write(^real, f.data, n, 0))
         if rc != base.OK {
-            os.os_close(real)
+            os.os_close(^real)
             return rc
         }
     }
@@ -129,19 +129,19 @@ file_read: fn(f: ^SQLFile, buf: ^[U8], amt: Int, offset: Int) -[DB]> Int Never! 
         loop i in 0..<amt -> buf[i] = f.data[offset + i]
         return base.OK
     }
-    file_rc(os.os_read(f.os, buf, amt, offset))
+    file_rc(os.os_read(^f.os, ^buf, amt, offset))
 }
 
 // sqlite3OsWrite of data[0..<amt].
 file_write: fn(f: ^SQLFile, data: [U8], amt: Int, offset: Int) -[DB]> Int Never! {
-    if !f.mem -> return file_rc(os.os_write(f.os, data, amt, offset))
+    if !f.mem -> return file_rc(os.os_write(^f.os, data, amt, offset))
     // memjrnlWrite.
     if f.spill > 0 && amt + offset > f.spill {
-        rc: mem_create_file(f)
+        rc: mem_create_file(^f)
         if rc != base.OK -> return rc
-        return file_rc(os.os_write(f.os, data, amt, offset))
+        return file_rc(os.os_write(^f.os, data, amt, offset))
     }
-    if offset > 0 && offset != f.data.len() -> mem_truncate(f, offset)
+    if offset > 0 && offset != f.data.len() -> mem_truncate(^f, offset)
     if offset == 0 && f.data.len() > 0 {
         // The header rewrite: into the first chunk, past the end point
         // only where a later append overwrites it.
@@ -163,16 +163,16 @@ mem_truncate: fn(f: ^SQLFile, size: Int) Never! {
 // sqlite3OsTruncate.
 file_truncate: fn(f: ^SQLFile, size: Int) -[DB]> Int Never! {
     if f.mem {
-        mem_truncate(f, size)
+        mem_truncate(^f, size)
         return base.OK
     }
-    file_rc(os.os_truncate(f.os, size))
+    file_rc(os.os_truncate(^f.os, size))
 }
 
 // sqlite3OsSync; an in-memory journal has nothing to sync.
 file_sync: fn(f: ^SQLFile, flags: Int) -[DB]> Int Never! {
     if f.mem -> return base.OK
-    file_rc(os.os_sync(f.os, flags))
+    file_rc(os.os_sync(^f.os, flags))
 }
 
 // sqlite3OsFileSize into size.
@@ -181,7 +181,7 @@ file_size: fn(f: ^SQLFile, size: ^Int) -[DB]> Int Never! {
         size = f.data.len()
         return base.OK
     }
-    got: os.os_file_size(f.os) ?? return err.code
+    got: os.os_file_size(^f.os) ?? return err.code
     size = got
     base.OK
 }
@@ -189,20 +189,20 @@ file_size: fn(f: ^SQLFile, size: ^Int) -[DB]> Int Never! {
 // sqlite3OsLock; an in-memory journal has no lock methods.
 file_lock: fn(f: ^SQLFile, level: Int) -[DB]> Int Never! {
     if f.mem -> return base.OK
-    file_rc(os.os_lock(f.os, level))
+    file_rc(os.os_lock(^f.os, level))
 }
 
 // sqlite3OsUnlock.
 file_unlock: fn(f: ^SQLFile, level: Int) -[DB]> Int Never! {
     if f.mem -> return base.OK
-    file_rc(os.os_unlock(f.os, level))
+    file_rc(os.os_unlock(^f.os, level))
 }
 
 // sqlite3OsCheckReservedLock into locked.
 file_check_reserved_lock: fn(f: ^SQLFile, locked: ^Bool) -[DB]> Int Never! {
     locked = false
     if f.mem -> return base.OK
-    got: os.os_check_reserved_lock(f.os) ?? return err.code
+    got: os.os_check_reserved_lock(^f.os) ?? return err.code
     locked = got
     base.OK
 }
@@ -210,13 +210,13 @@ file_check_reserved_lock: fn(f: ^SQLFile, locked: ^Bool) -[DB]> Int Never! {
 // sqlite3OsSectorSize.
 file_sector_size: fn(f: ^SQLFile) -> Int Never! {
     if f.mem -> return 0
-    os.os_sector_size(f.os)
+    os.os_sector_size(^f.os)
 }
 
 // sqlite3SectorSize (pager.c): the sector size clamped to 512 below 32
 // and to MAX_SECTOR_SIZE above it.
 sector_size_of: fn(f: ^SQLFile) -> Int Never! {
-    r: file_sector_size(f)
+    r: file_sector_size(^f)
     if r < 32 -> return 512
     if r > MAX_SECTOR_SIZE -> return MAX_SECTOR_SIZE
     r
@@ -225,7 +225,7 @@ sector_size_of: fn(f: ^SQLFile) -> Int Never! {
 // sqlite3OsDeviceCharacteristics.
 file_device_characteristics: fn(f: ^SQLFile) -> Int Never! {
     if f.mem || !os.os_is_open(f.os) -> return 0
-    os.os_device_characteristics(f.os)
+    os.os_device_characteristics(^f.os)
 }
 
 // sqlite3OsFileControl(SQLITE_FCNTL_SIZE_HINT); a hint, so its errors are
@@ -234,7 +234,7 @@ file_size_hint: fn(f: ^SQLFile, size: Int) -[DB]> Never! {
     if f.mem || !os.os_is_open(f.os) {
         return
     }
-    os.os_size_hint(f.os, size) ?? ()
+    os.os_size_hint(^f.os, size) ?? ()
 }
 
 // sqlite3OsFileControl(SQLITE_FCNTL_HAS_MOVED).
@@ -255,7 +255,7 @@ file_exists: fn(path: String) -[DB]> Bool Never! { os.os_access(path, os.ACCESS_
 // setting: whether the -wal file outlives the last connection.
 file_persist_wal: fn(f: ^SQLFile) -> Bool Never! {
     if f.mem || !os.os_is_open(f.os) -> return false
-    os.os_persist_wal(f.os, -1) != 0
+    os.os_persist_wal(^f.os, -1) != 0
 }
 
 // sqlite3OsShmMap of wal-index region `region`, `sz_region` bytes; mapped
@@ -264,24 +264,24 @@ file_persist_wal: fn(f: ^SQLFile) -> Bool Never! {
 file_shm_map: fn(f: ^SQLFile, region: Int, sz_region: Int, extend: Bool, mapped: ^Bool) -[DB]> Int Never! {
     mapped = false
     if f.mem -> return base.IOERR_SHMMAP
-    os.os_shm_map(f.os, region, sz_region, extend, mapped)
+    os.os_shm_map(^f.os, region, sz_region, extend, ^mapped)
 }
 
 // Read n bytes of the shared memory at `offset` into buf[at..] (a load
 // from the mapping sqlite3OsShmMap returns).
 file_shm_read: fn(f: ^SQLFile, offset: Int, buf: ^[U8], at: Int, n: Int) -[DB]> Int Never! {
-    os.os_shm_read(f.os, offset, buf, at, n)
+    os.os_shm_read(^f.os, offset, ^buf, at, n)
 }
 
 // Write data[at..<at+n] to the shared memory at `offset` (a store into the
 // mapping).
 file_shm_write: fn(f: ^SQLFile, offset: Int, data: [U8], at: Int, n: Int) -[DB]> Int Never! {
-    os.os_shm_write(f.os, offset, data, at, n)
+    os.os_shm_write(^f.os, offset, data, at, n)
 }
 
 // sqlite3OsShmLock.
 file_shm_lock: fn(f: ^SQLFile, ofst: Int, n: Int, flags: Int) -[DB]> Int Never! {
-    os.os_shm_lock(f.os, ofst, n, flags)
+    os.os_shm_lock(^f.os, ofst, n, flags)
 }
 
 // sqlite3OsShmUnmap.
@@ -289,7 +289,7 @@ file_shm_unmap: fn(f: ^SQLFile, delete: Bool) -[DB]> Never! {
     if f.mem {
         return
     }
-    os.os_shm_unmap(f.os, delete)
+    os.os_shm_unmap(^f.os, delete)
 }
 
 #Test("an in-memory journal appends, rewrites its header and truncates") {

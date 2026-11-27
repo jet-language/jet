@@ -64,7 +64,7 @@ sema_string_view_copies_marker: fn(marker: Marker) -> Bool Never! {
 // A package or module `copies: .Explicit` declaration, or the function's own
 // `#Policy(copies: .Explicit)` marker.
 sema_string_view_apply_copies_policy: fn(table: ^SemaScopeTable, graph: SemaRegistrationGraph, module_identity: ModuleID, markers: [Marker]) Never! {
-    position: sema_scope_module_policy(table, graph, module_identity)
+    position: sema_scope_module_policy(^table, graph, module_identity)
     table.copies_explicit = table.policy_rows[position].copies_explicit
     loop marker in markers {
         if sema_string_view_copies_marker(marker) -> table.copies_explicit = true
@@ -133,7 +133,7 @@ sema_string_view_lower_init: fn(init: TExpr) -> TExpr? {
         .Slice(base, _, _, _, _) -> {
             if base.ty != Type.String -> return None
             ^viewed: init
-            tree_expr_retype(viewed, view_type)
+            tree_expr_retype(^viewed, view_type)
             return Val(viewed)
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> return None
@@ -143,7 +143,7 @@ sema_string_view_lower_init: fn(init: TExpr) -> TExpr? {
 // A read view fact from the binding into its owner.
 sema_string_view_record_binding: fn(check: ^SemaBodyCheck, name: String, name_span: Span, places: [SemaOwnershipPlace]) -> Bool Never! {
     ^fact: SemaOwnershipCallViewFact{output_path: [String]{}, access: AccessConvention.Read, places: places}
-    sema_ownership_record_call_view_batch(check.state, name, name_span, [SemaOwnershipCallViewFact]{fact}, check.scopes)
+    sema_ownership_record_call_view_batch(^check.state, name, name_span, [SemaOwnershipCallViewFact]{fact}, check.scopes)
 }
 
 sema_string_view_binding: fn(scopes: SemaScopeTable, name: String) -> Bool Never! {
@@ -212,7 +212,7 @@ sema_string_view_check_read: fn(name: String, span: Span, check: ^SemaBodyCheck)
     if !check.scopes.copies_explicit || check.context.allow_string_view_read || !sema_string_view_binding(check.scopes, name) {
         return
     }
-    sema_string_view_unsupported_use(name, "be used directly here", span, check)
+    sema_string_view_unsupported_use(name, "be used directly here", span, ^check)
 }
 
 // A string view, or a read view local, read at an owning destination is
@@ -222,18 +222,18 @@ sema_string_view_materialize: fn(name: String, span: Span, expected: Type?, chec
     ^previous_read: check.context.allow_string_view_read
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    ^checked_value: sema_expr_check_identifier(name, span, None, check)
+    ^checked_value: sema_expr_check_identifier(name, span, None, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_read
     checked: checked_value ?? return None
     ^facts: sema_copy_classify(checked.ty, SemaCopyIntent.Materialize, check.environment.*, check.program.*, check.context.generic_params, true)
     if !facts.accepted {
-        return sema_expr_expected(checked, expected, check.environment.*, check.program.*, check.diagnostics)
+        return sema_expr_expected(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
     if sema_copy_effect_name(facts) != None || sema_copy_memory_operation(facts) != None {
         check.context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
     }
-    sema_expr_expected_owned(sema_tree_node(facts.target, TExprKind.MaterializeView{value: checked}, span), expected, check.environment.*, check.program.*, check.diagnostics)
+    sema_expr_expected_owned(sema_tree_node(facts.target, TExprKind.MaterializeView{value: checked}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
 // The owning `String` destinations that materialize a string view.
@@ -277,7 +277,7 @@ sema_string_view_stable_owner: fn(check: SemaBodyCheck, name: String) -> Bool Ne
 sema_string_view_check_field: fn(value: Expr, field_ty: Type, check: ^SemaBodyCheck) -> TExpr? {
     ^previous_read: check.context.allow_string_view_read
     check.context.allow_string_view_read = true
-    ^checked_value: sema_check_expression_with_lambda_escapes(value, None, check, Val(true))
+    ^checked_value: sema_check_expression_with_lambda_escapes(value, None, ^check, Val(true))
     check.context.allow_string_view_read = previous_read
     checked: checked_value ?? return None
     if checked.ty != Type.String -> return Val(checked)
@@ -290,10 +290,10 @@ sema_string_view_check_field: fn(value: Expr, field_ty: Type, check: ^SemaBodyCh
         // The refusal does not end the check: the field still holds the
         // view, so the enclosing return or binding judges its owner too.
         if !sema_string_view_stable_owner(check, view_name) {
-            sema_string_view_unsupported_use(view_name, "be stored in a struct field", span, check)
+            sema_string_view_unsupported_use(view_name, "be stored in a struct field", span, ^check)
         }
         ^viewed: checked
-        tree_expr_retype(viewed, field_ty)
+        tree_expr_retype(^viewed, field_ty)
         return Val(viewed)
     }
     if sema_string_view_call_sources(value, check.scopes, check.state).len() > 0 {
@@ -319,14 +319,14 @@ sema_string_view_return_source: fn(value: Expr, check: SemaBodyCheck) -> Bool {
 sema_string_view_return_value: fn(value: Expr, success: Type, check: ^SemaBodyCheck) -> TExpr? {
     ^previous_read: check.context.allow_string_view_read
     check.context.allow_string_view_read = true
-    ^checked_value: sema_check_expression(value, None, check)
+    ^checked_value: sema_check_expression(value, None, ^check)
     check.context.allow_string_view_read = previous_read
     checked: checked_value ?? return None
     if checked.ty != Type.String -> return Val(checked)
     ^lowered: sema_string_view_lower_init(checked)
     if lowered != None -> return lowered
     ^viewed: checked
-    tree_expr_retype(viewed, success)
+    tree_expr_retype(^viewed, success)
     Val(viewed)
 }
 
@@ -338,7 +338,7 @@ sema_string_view_record_return: fn(value: Expr, check: ^SemaBodyCheck) -> Bool {
     ^places: [SemaOwnershipPlace]{}
     if value == .Ident(name, name_span, _) {
         if !sema_string_view_binding(check.scopes, name) {
-            sema_string_view_return_boundary(span, check.diagnostics)
+            sema_string_view_return_boundary(span, ^check.diagnostics)
             return false
         }
         index: sema_scope_resolve_index(check.scopes, name) ?? return false
@@ -349,17 +349,17 @@ sema_string_view_record_return: fn(value: Expr, check: ^SemaBodyCheck) -> Bool {
         loop place in places {
             owner: sema_scope_resolve(check.scopes, place.root) ?? return false
             if owner.kind != SymbolKind.Parameter {
-                sema_string_view_unsupported_use(name, "be returned", name_span, check)
+                sema_string_view_unsupported_use(name, "be returned", name_span, ^check)
                 return false
             }
         }
     } else { places = sema_string_view_call_sources(value, check.scopes, check.state) }
     if places.len() == 0 {
-        sema_string_view_return_boundary(span, check.diagnostics)
+        sema_string_view_return_boundary(span, ^check.diagnostics)
         return false
     }
     ^provenance: check.context.return_view_provenance ?? ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-    ^valid: sema_ownership_record_view_returns(check.state, places, AccessConvention.Read, [String]{}, check.context.return_view_receiver_key, check.context.return_view_parameter_keys, check.scopes, provenance, span, check.diagnostics)
+    ^valid: sema_ownership_record_view_returns(check.state, places, AccessConvention.Read, [String]{}, check.context.return_view_receiver_key, check.context.return_view_parameter_keys, check.scopes, ^provenance, span, ^check.diagnostics)
     check.context.return_view_provenance = Val(provenance)
     valid
 }

@@ -100,7 +100,7 @@ native_panel_frame: fn(session: ^NativeSession) -> NativePanelFrame? NativeDebug
     if frames.len() == 0 -> return Ok(None)
     levels: native_levels(session.image, frames)
     level: if session.selected < levels.len() -> levels[session.selected] else -> levels[0]
-    Ok(Val(native_panel_level(session, frames, level.frame, level.site)))
+    Ok(Val(native_panel_level(^session, frames, level.frame, level.site)))
 }
 
 // The machine frame `index` of the stop's task, as the editor adapter's
@@ -108,7 +108,7 @@ native_panel_frame: fn(session: ^NativeSession) -> NativePanelFrame? NativeDebug
 native_panel_machine: fn(session: ^NativeSession, index: Int) -> NativePanelFrame? NativeDebugError! {
     frames: session.unwind() ?? return Err(err)
     if index < 0 || index >= frames.len() -> return Ok(None)
-    Ok(Val(native_panel_level(session, frames, index, -1)))
+    Ok(Val(native_panel_level(^session, frames, index, -1)))
 }
 
 // The machine frame `index` among `frames`, at the inlined run `site` (-1:
@@ -133,7 +133,7 @@ native_panel_jet_frame: fn(session: ^NativeSession) -> NativePanelJet? NativeDeb
     levels: native_levels(session.image, frames)
     from: if session.selected < levels.len() -> session.selected else -> 0
     loop index in from..<levels.len() {
-        at: native_panel_level(session, frames, levels[index].frame, levels[index].site)
+        at: native_panel_level(^session, frames, levels[index].frame, levels[index].site)
         function: native_function_at(session.image, at.lookup) ?? next
         return Ok(Val(NativePanelJet{at: at, function: function.name, moved: index != from}))
     }
@@ -152,12 +152,12 @@ native_panel_memory: fn(session: NativeSession) -> NativeMemory Never! {
 // known only in the stopped thread's innermost frame of a live program.
 native_registers: fn(session: ^NativeSession, all: Bool{false}) -> [NativeRegisterRow] NativeDebugError! {
     ^at: NativePanelFrame?{None}
-    if native_panel_frame(session) == {
+    if native_panel_frame(^session) == {
         .Ok(found) -> { at = found }
         .Err(error) -> return Err(error)
     }
     frame: at ?? return Ok([NativeRegisterRow]{})
-    Ok(native_registers_at(session, frame, all: all))
+    Ok(native_registers_at(^session, frame, all: all))
 }
 
 // The registers of `frame` (native_registers), which the Canvas Debug view
@@ -172,7 +172,7 @@ native_registers_at: fn(session: ^NativeSession, frame: NativePanelFrame, all: B
         ^label: held.get(index) ?? ""
         if known && label == "" {
             label = if {
-                index == X64_TRACE_RIP -> native_panel_code(session, value)
+                index == X64_TRACE_RIP -> native_panel_code(^session, value)
                 index == X64_TRACE_EFLAGS -> native_panel_flags(value)
                 else -> native_memory_points(spans, value)
             }
@@ -233,7 +233,7 @@ NATIVE_PANEL_DWARF_XMM0: 17
 
 // The code at `pc`, as `fib+14`; "" for an address no code is known at.
 native_panel_code: fn(session: ^NativeSession, pc: Int) -> String Never! {
-    rows: native_listing_window(session, pc, 0, 1)
+    rows: native_listing_window(^session, pc, 0, 1)
     if rows.len() == 0 || !rows[0].valid -> return ""
     rows[0].symbol
 }
@@ -345,23 +345,23 @@ native_memory_view: fn(session: NativeSession, at: NativePanelFrame?, address: I
                     done = if page - address > count -> count else -> page - address
                 }
             }
-            session.restore_code(address, bytes)
+            session.restore_code(address, ^bytes)
         }
     }
     ^debugger: loop _ in 0..<count -> false
     if session.dump == None {
         loop placed in session.placed {
-            native_memory_mark(debugger, address, placed.low, placed.high - placed.low)
+            native_memory_mark(^debugger, address, placed.low, placed.high - placed.low)
         }
         if session.eval_room != 0 {
-            native_memory_mark(debugger, address, session.eval_room, NATIVE_EVAL_ROOM_SIZE + session.eval_code)
+            native_memory_mark(^debugger, address, session.eval_room, NATIVE_EVAL_ROOM_SIZE + session.eval_code)
         }
     }
     owned: if at == .Val(frame) -> native_memory_spans(session, frame) else -> [NativeMemorySpan]{}
     ^secret: loop _ in 0..<count -> false
     if session.dump != None {
         loop span in owned {
-            if span.secret -> native_memory_mark(secret, address, span.address, span.size)
+            if span.secret -> native_memory_mark(^secret, address, span.address, span.size)
         }
     }
     NativeMemoryView{address: address, bytes: bytes, mapped: mapped, debugger: debugger, secret: secret, spans: owned}
@@ -383,7 +383,7 @@ native_registers_answer: fn(session: ^NativeSession, operand: String) -> NativeA
     if operand != "" && operand != "--all" {
         return Ok(NativeAnswer{text: "`registers` takes `--all` or nothing, as `registers --all`\n", refused: true})
     }
-    rows: native_registers(session, all: operand == "--all") ?? return Err(err)
+    rows: native_registers(^session, all: operand == "--all") ?? return Err(err)
     if rows.len() == 0 -> return Ok(NativeAnswer{text: "No frame to read registers in\n"})
     ^text: ""
     loop row in rows -> text = "{text}{native_register_text(row)}\n"
@@ -545,7 +545,7 @@ native_memory_aim: fn(session: ^NativeSession, place: String, path: NativeWatchP
     split: native_memory_offset(place)
     base: split.base
     ^selected: NativePanelFrame?{None}
-    if native_panel_frame(session) == {
+    if native_panel_frame(^session) == {
         .Ok(found) -> { selected = found }
         .Err(error) -> return Err(error)
     }
@@ -563,8 +563,8 @@ native_memory_aim: fn(session: ^NativeSession, place: String, path: NativeWatchP
     if native_memory_address(base) == .Val(address) {
         return Ok(NativeMemoryAim{address: address + split.offset, heading: place, limit: -1, at: selected})
     }
-    if base.starts_with(".") -> return native_memory_section(session, base, split.offset, selected)
-    native_memory_place(session, place, path)
+    if base.starts_with(".") -> return native_memory_section(^session, base, split.offset, selected)?
+    native_memory_place(^session, place, path)?
 }
 
 // The local, field or List item WHERE of `ask` names, its offset split
@@ -645,7 +645,7 @@ native_memory_section: fn(session: ^NativeSession, name: String, offset: Int, at
 // address; a local the image can't show answers as `locals` shows it.
 native_memory_place: fn(session: ^NativeSession, place: String, path: NativeWatchPath) -> NativeMemoryAim NativeDebugError! {
     ^found_frame: NativePanelJet?{None}
-    if native_panel_jet_frame(session) == {
+    if native_panel_jet_frame(^session) == {
         .Ok(found) -> { found_frame = found }
         .Err(error) -> return Err(error)
     }
@@ -729,7 +729,7 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
     if ask.refusal != "" {
         return Ok(NativeMemoryRead{aim: native_memory_answered("{native_memory_refusal(ask.refusal)}\n"), view: None, after: ""})
     }
-    aim: native_memory_aim(session, ask.place, path) ?? return Err(err)
+    aim: native_memory_aim(^session, ask.place, path) ?? return Err(err)
     if aim.answer != "" -> return Ok(NativeMemoryRead{aim: aim, view: None, after: ""})
     asked: if ask.count > 0 -> ask.count else -> NATIVE_MEMORY_DEFAULT.div_euclid(ask.size)
     ^values: asked
@@ -758,13 +758,13 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
 // An answer stops at a section's end, and at NATIVE_MEMORY_SHOWN bytes,
 // and says where.
 native_memory_answer: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: NativeWatchPath) -> NativeAnswer NativeDebugError! {
-    read: native_memory_read(session, ask, path) ?? return Err(err)
+    read: native_memory_read(^session, ask, path) ?? return Err(err)
     if read.aim.answer != "" {
         return Ok(NativeAnswer{text: read.aim.answer, refused: read.aim.refused})
     }
     heading: "{x64_hex(read.aim.address)}  {read.aim.heading}\n"
     view: read.view ?? return Ok(NativeAnswer{text: "{heading}{read.after}"})
-    rows: if ask.typed -> native_memory_value_rows(session, view, ask.type_name, ask.size) else -> native_memory_byte_rows(session, view)
+    rows: if ask.typed -> native_memory_value_rows(session, view, ask.type_name, ask.size) else -> native_memory_byte_rows(^session, view)
     redacted: if session.dump != None -> "the dump was written redacted: ## marks a #Secret local's bytes, and its zeroed copies read 00\n" else -> ""
     Ok(NativeAnswer{text: "{heading}{rows}{read.after}{redacted}"})
 }

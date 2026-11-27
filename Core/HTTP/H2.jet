@@ -423,8 +423,8 @@ H2Exchange: struct {
 h2_start: fn(method: String, scheme: String, authority: String, path: String, headers: [H2Header], body: [U8]) -> H2Exchange Never! {
     ^out: H2_PREFACE.bytes()
     ^settings: [U8]{}
-    h2_setting(settings, H2_SETTING_ENABLE_PUSH, 0)
-    h2_frame(out, H2_SETTINGS, 0, 0, settings)
+    h2_setting(^settings, H2_SETTING_ENABLE_PUSH, 0)
+    h2_frame(^out, H2_SETTINGS, 0, 0, settings)
     ^fields: [H2Header]{
         H2Header{name: ":method", value: method.copy()},
         H2Header{name: ":scheme", value: scheme.copy()},
@@ -457,8 +457,8 @@ h2_start: fn(method: String, scheme: String, authority: String, path: String, he
         initial_window: H2_INITIAL_WINDOW,
         max_frame: H2_INITIAL_FRAME,
     }
-    h2_headers(x.out, H2_STREAM, hpack_encode(fields), body.len() == 0, x.max_frame)
-    h2_send_body(x)
+    h2_headers(^x.out, H2_STREAM, hpack_encode(fields), body.len() == 0, x.max_frame)
+    h2_send_body(^x)
     x
 }
 
@@ -480,7 +480,7 @@ h2_feed: fn(x: ^H2Exchange, bytes: [U8]) H2Error! {
         stream: (Int{x.input[at + 5]} * 16777216 + Int{x.input[at + 6]} * 65536 + Int{x.input[at + 7]} * 256 + Int{x.input[at + 8]}) & H2_MAX_WINDOW
         payload: x.input.slice(at + 9, at + 9 + size)
         x.input_at = at + 9 + size
-        _: h2_frame_take(x, kind, flags, stream, payload) ?? return Err(err)
+        _: h2_frame_take(^x, kind, flags, stream, payload) ?? return Err(err)
     }
     if x.input_at > 0 {
         x.input = x.input.slice(x.input_at, x.input.len())
@@ -494,14 +494,14 @@ priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, paylo
     if x.block_stream != 0 && (kind != H2_CONTINUATION || stream != x.block_stream) {
         return Err(h2_fail("the server interrupted a header block with a frame of type {kind}"))
     }
-    if kind == H2_DATA -> return h2_data(x, flags, stream, payload)
-    if kind == H2_HEADERS -> return h2_headers_take(x, flags, stream, payload)
+    if kind == H2_DATA -> return h2_data(^x, flags, stream, payload)?
+    if kind == H2_HEADERS -> return h2_headers_take(^x, flags, stream, payload)?
     if kind == H2_CONTINUATION {
         if x.block_stream == 0 {
             return Err(h2_fail("the server sent a CONTINUATION frame that continues no header block"))
         }
         x.block.extend(payload.copy())
-        if flags & H2_END_HEADERS != 0 -> return h2_block_end(x)
+        if flags & H2_END_HEADERS != 0 -> return h2_block_end(^x)?
         return Ok()
     }
     if kind == H2_RST_STREAM {
@@ -513,7 +513,7 @@ priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, paylo
         }
         return Ok()
     }
-    if kind == H2_SETTINGS -> return h2_settings(x, flags, stream, payload)
+    if kind == H2_SETTINGS -> return h2_settings(^x, flags, stream, payload)?
     if kind == H2_PUSH_PROMISE {
         return Err(h2_fail("the server sent PUSH_PROMISE, which the client turned off"))
     }
@@ -521,7 +521,7 @@ priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, paylo
         if stream != 0 || payload.len() != 8 {
             return Err(h2_fail("the server sent a malformed PING frame"))
         }
-        if flags & H2_ACK == 0 -> h2_frame(x.out, H2_PING, H2_ACK, 0, payload)
+        if flags & H2_ACK == 0 -> h2_frame(^x.out, H2_PING, H2_ACK, 0, payload)
         return Ok()
     }
     if kind == H2_GOAWAY {
@@ -534,7 +534,7 @@ priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, paylo
         }
         return Ok()
     }
-    if kind == H2_WINDOW_UPDATE -> return h2_window_update(x, stream, payload)
+    if kind == H2_WINDOW_UPDATE -> return h2_window_update(^x, stream, payload)?
     // PRIORITY, and the frame types of extensions, change nothing here.
     Ok()
 }
@@ -559,9 +559,9 @@ priv h2_data: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8]) H2Error
     }
     if payload.len() > 0 {
         ^increment: [U8]{}
-        h2_put_u32(increment, payload.len())
-        h2_frame(x.out, H2_WINDOW_UPDATE, 0, 0, increment)
-        h2_frame(x.out, H2_WINDOW_UPDATE, 0, H2_STREAM, increment)
+        h2_put_u32(^increment, payload.len())
+        h2_frame(^x.out, H2_WINDOW_UPDATE, 0, 0, increment)
+        h2_frame(^x.out, H2_WINDOW_UPDATE, 0, H2_STREAM, increment)
     }
     Ok()
 }
@@ -577,7 +577,7 @@ priv h2_headers_take: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8])
     x.block_stream = stream
     x.block = fragment
     x.block_ends = flags & H2_END_STREAM != 0
-    if flags & H2_END_HEADERS != 0 -> return h2_block_end(x)
+    if flags & H2_END_HEADERS != 0 -> return h2_block_end(^x)?
     Ok()
 }
 
@@ -588,7 +588,7 @@ priv h2_block_end: fn(x: ^H2Exchange) H2Error! {
     if x.block_bytes > H2_HEADER_BLOCK_MAX {
         return Err(h2_fail("the response's header fields are longer than {H2_HEADER_BLOCK_MAX} bytes"))
     }
-    fields: hpack_decode(x.decoder, x.block) ?? return Err(err)
+    fields: hpack_decode(^x.decoder, x.block) ?? return Err(err)
     x.block_stream = 0
     x.block = [U8]{}
     if x.status == 0 {
@@ -645,8 +645,8 @@ priv h2_settings: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8]) H2E
             return Err(h2_fail("the server set ENABLE_PUSH to {value}"))
         }
     }
-    h2_frame(x.out, H2_SETTINGS, H2_ACK, 0, [U8]{})
-    h2_send_body(x)
+    h2_frame(^x.out, H2_SETTINGS, H2_ACK, 0, [U8]{})
+    h2_send_body(^x)
     Ok()
 }
 
@@ -666,7 +666,7 @@ priv h2_window_update: fn(x: ^H2Exchange, stream: Int, payload: [U8]) H2Error! {
         }
         x.stream_window += increment
     }
-    h2_send_body(x)
+    h2_send_body(^x)
     Ok()
 }
 
@@ -680,7 +680,7 @@ priv h2_send_body: fn(x: ^H2Exchange) Never! {
         if size > x.stream_window -> size = x.stream_window
         if size > x.max_frame -> size = x.max_frame
         end: x.sent + size
-        h2_frame(x.out, H2_DATA, if end == total -> H2_END_STREAM else -> 0, H2_STREAM, x.request_body.slice(x.sent, end))
+        h2_frame(^x.out, H2_DATA, if end == total -> H2_END_STREAM else -> 0, H2_STREAM, x.request_body.slice(x.sent, end))
         x.sent = end
         x.connection_window -= size
         x.stream_window -= size
@@ -728,7 +728,7 @@ h2_frame: fn(out: ^[U8], kind: Int, flags: Int, stream: Int, payload: [U8]) Neve
     out.push(U8{size & 255})
     out.push(U8{kind})
     out.push(U8{flags})
-    h2_put_u32(out, stream)
+    h2_put_u32(^out, stream)
     out.extend(payload.copy())
 }
 
@@ -737,14 +737,14 @@ h2_frame: fn(out: ^[U8], kind: Int, flags: Int, stream: Int, payload: [U8]) Neve
 h2_headers: fn(out: ^[U8], stream: Int, block: [U8], end_stream: Bool, max_frame: Int) Never! {
     end: if end_stream -> H2_END_STREAM else -> 0
     if block.len() <= max_frame {
-        h2_frame(out, H2_HEADERS, end + H2_END_HEADERS, stream, block)
+        h2_frame(^out, H2_HEADERS, end + H2_END_HEADERS, stream, block)
         return
     }
-    h2_frame(out, H2_HEADERS, end, stream, block.slice(0, max_frame))
+    h2_frame(^out, H2_HEADERS, end, stream, block.slice(0, max_frame))
     ^at: max_frame
     loop at < block.len() {
         next: if block.len() - at > max_frame -> at + max_frame else -> block.len()
-        h2_frame(out, H2_CONTINUATION, if next == block.len() -> H2_END_HEADERS else -> 0, stream, block.slice(at, next))
+        h2_frame(^out, H2_CONTINUATION, if next == block.len() -> H2_END_HEADERS else -> 0, stream, block.slice(at, next))
         at = next
     }
 }
@@ -753,7 +753,7 @@ h2_headers: fn(out: ^[U8], stream: Int, block: [U8], end_stream: Bool, max_frame
 h2_setting: fn(out: ^[U8], id: Int, value: Int) Never! {
     out.push(U8{(id >> 8) & 255})
     out.push(U8{id & 255})
-    h2_put_u32(out, value)
+    h2_put_u32(^out, value)
 }
 
 priv h2_put_u32: fn(out: ^[U8], value: Int) Never! {
@@ -792,15 +792,15 @@ hpack_encode: fn(fields: [H2Header]) -> [U8] Never! {
     ^out: [U8]{}
     loop field in fields {
         out.push(U8{16})
-        hpack_string(out, field.name.bytes())
-        hpack_string(out, field.value.bytes())
+        hpack_string(^out, field.name.bytes())
+        hpack_string(^out, field.value.bytes())
     }
     out
 }
 
 /// Appends a string literal without Huffman coding.
 priv hpack_string: fn(out: ^[U8], raw: [U8]) Never! {
-    hpack_integer(out, 0, 7, raw.len())
+    hpack_integer(^out, 0, 7, raw.len())
     out.extend(raw.copy())
 }
 
@@ -840,7 +840,7 @@ hpack_decode: fn(d: ^HpackDecoder, block: [U8]) -> [H2Header] H2Error! {
         } else if first >= 64 {
             field: hpack_literal(d, block, at, 6) ?? return Err(err)
             at = field.next
-            hpack_add(d, field.field)
+            hpack_add(^d, field.field)
             fields.push(field.field.copy())
         } else if first >= 32 {
             if fields.len() > 0 {
@@ -852,7 +852,7 @@ hpack_decode: fn(d: ^HpackDecoder, block: [U8]) -> [H2Header] H2Error! {
                 return Err(h2_fail("a header block set its table size to {size.value}, more than {d.limit}"))
             }
             d.max = size.value
-            hpack_evict(d, 0)
+            hpack_evict(^d, 0)
         } else {
             field: hpack_literal(d, block, at, 4) ?? return Err(err)
             at = field.next
@@ -942,7 +942,7 @@ priv hpack_entry: fn(d: HpackDecoder, index: Int) -> H2Header H2Error! {
 /// room from; a field larger than the table empties it.
 priv hpack_add: fn(d: ^HpackDecoder, field: H2Header) Never! {
     size: hpack_size(field)
-    hpack_evict(d, size)
+    hpack_evict(^d, size)
     if size <= d.max {
         d.dynamic.push(field.copy())
         d.size += size
@@ -1138,10 +1138,10 @@ priv h2_test_frames: fn(bytes: [U8], skip: Int) -> String Never! {
 /// A server's response head and body as frames on stream 1.
 priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
     ^out: [U8]{}
-    h2_frame(out, H2_SETTINGS, 0, 0, [U8]{})
+    h2_frame(^out, H2_SETTINGS, 0, 0, [U8]{})
     block: hpack_encode([H2Header]{H2Header{name: ":status", value: status}, H2Header{name: "apns-id", value: "a-1"}})
-    h2_frame(out, H2_HEADERS, H2_END_HEADERS, H2_STREAM, block)
-    h2_frame(out, H2_DATA, H2_END_STREAM, H2_STREAM, body.bytes())
+    h2_frame(^out, H2_HEADERS, H2_END_HEADERS, H2_STREAM, block)
+    h2_frame(^out, H2_DATA, H2_END_STREAM, H2_STREAM, body.bytes())
     out
 }
 

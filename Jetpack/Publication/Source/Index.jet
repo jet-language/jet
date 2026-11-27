@@ -105,10 +105,10 @@ publication_validate_takeover: fn(repo: String, entries: [PublicationIndexEntry]
     if !publication_is_takeover(entries, candidate) {
         return
     }
-    publication_require_takeover_review(repo, candidate.name, candidate.version)
+    publication_require_takeover_review(repo, candidate.name, candidate.version)?
     ^all: entries.copy()
     all.push(candidate.copy())
-    _: publication_verify_index_entry(all, candidate, true, "registry")
+    _: publication_verify_index_entry(all, candidate, true, "registry")?
 }
 
 // The IOError kinds Publication reports. Core keeps the IOContext and
@@ -161,13 +161,13 @@ publication_validate_index_component: fn(value: String, label: String) IOError! 
 }
 
 publication_index_entry_path: fn(repo: String, name: String) -> String IOError! {
-    publication_validate_index_component(name, "package name")
+    publication_validate_index_component(name, "package name")?
     Ok(files.join(files.join(files.join(repo, "index"), name), "{name}.jsonl"))
 }
 
 publication_read_entries: fn(repo: String, name: String) -[FS]> [PublicationIndexEntry] IOError! {
-    path: publication_index_entry_path(repo, name)
-    text: publication_index_read_or_empty(path)
+    path: publication_index_entry_path(repo, name)?
+    text: publication_index_read_or_empty(path)?
     ^out: [PublicationIndexEntry]{}
     ^line_number: 0
     loop raw in text.lines() {
@@ -197,14 +197,14 @@ publication_package_names: fn(repo: String) -[FS]> [String] IOError! {
     }
     ^names: [String]{}
     loop directory in directories {
-        metadata: files.stat(directory.path)
+        metadata: files.stat(directory.path)?
         if metadata.is_symlink {
             return Err(publication_index_error(.InvalidInput, directory.path, "registry index package directory must not be a symlink"))
         }
         if !metadata.is_dir -> next
         name: directory.name
-        publication_validate_index_component(name, "package name")
-        path: publication_index_entry_path(repo, name)
+        publication_validate_index_component(name, "package name")?
+        path: publication_index_entry_path(repo, name)?
         info: files.stat(path) ?? {
             if err == {
                 .NotFound(_) -> {}
@@ -222,7 +222,7 @@ publication_package_names: fn(repo: String) -[FS]> [String] IOError! {
 }
 
 publication_find_entry: fn(repo: String, name: String, version: String) -[FS]> PublicationIndexEntry? IOError! {
-    loop entry in publication_read_entries(repo, name) {
+    loop entry in publication_read_entries(repo, name)? {
         if entry.version == version -> return Ok(Val(entry))
     }
     Ok(None)
@@ -230,7 +230,7 @@ publication_find_entry: fn(repo: String, name: String, version: String) -[FS]> P
 
 publication_non_yanked_entries: fn(repo: String, name: String) -[FS]> [PublicationIndexEntry] IOError! {
     ^out: [PublicationIndexEntry]{}
-    loop entry in publication_read_entries(repo, name) {
+    loop entry in publication_read_entries(repo, name)? {
         if !entry.yanked -> out.push(entry)
     }
     Ok(out)
@@ -240,8 +240,8 @@ publication_non_yanked_entries: fn(repo: String, name: String) -[FS]> [Publicati
 // fsync before action, cleanup on every result.
 publication_with_index_lock: fn<T>(repo: String, name: String, action: fn() -[FS, Env, Time]> T IOError!) -[FS, Env, Time]> T IOError! {
     root: files.join(repo, "index")
-    files.create_dir_all(root)
-    info: files.stat(root)
+    files.create_dir_all(root)?
+    info: files.stat(root)?
     if info.is_symlink || !info.is_dir {
         return Err(publication_index_error(.InvalidInput, root, "registry index root is not a real directory"))
     }
@@ -296,7 +296,7 @@ publication_index_atomic_replace: fn(repo: String, path: String, bytes: [U8]) -[
             return Err(publication_index_error(.InvalidInput, path, "registry index path must be a regular file"))
         }
     }
-    info: files.stat(parent)
+    info: files.stat(parent)?
     if info.is_symlink || !info.is_dir {
         return Err(publication_index_error(.InvalidInput, parent, "registry index parent is not a real directory"))
     }
@@ -305,29 +305,29 @@ publication_index_atomic_replace: fn(repo: String, path: String, bytes: [U8]) -[
 }
 
 publication_write_index_entry: fn(repo: String, entry: PublicationIndexEntry) -[FS, Env, Time]> IOError! {
-    publication_validate_index_component(entry.name, "package name")
-    publication_validate_index_component(entry.version, "package version")
-    _: publication_with_index_lock<Bool>(repo, entry.name, fn() { publication_write_index_entry_locked(repo, entry) })
+    publication_validate_index_component(entry.name, "package name")?
+    publication_validate_index_component(entry.version, "package version")?
+    _: publication_with_index_lock<Bool>(repo, entry.name, fn() { publication_write_index_entry_locked(repo, entry)? })?
 }
 
 publication_write_index_entry_locked: fn(repo: String, entry: PublicationIndexEntry) -[FS, Env, Time]> Bool IOError! {
-    path: publication_index_entry_path(repo, entry.name)
+    path: publication_index_entry_path(repo, entry.name)?
     parent: files.dirname(path)
     if parent != "" {
-        files.create_dir_all(parent)
-        info: files.stat(parent)
+        files.create_dir_all(parent)?
+        info: files.stat(parent)?
         if info.is_symlink || !info.is_dir {
             return Err(publication_index_error(.InvalidInput, parent, "registry index package directory is not a real directory"))
         }
     }
-    text: publication_index_read_or_empty(path)
+    text: publication_index_read_or_empty(path)?
     ^entries: [PublicationIndexEntry]{}
     loop line in text.lines() {
         if line.trim() == "" -> next
         existing: publication_index_parse_line(line) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record"))
         if existing.name == entry.name && existing.version == entry.version {
             if existing == entry {
-                publication_finalize_oci_referrers(repo, entry)
+                publication_finalize_oci_referrers(repo, entry)?
                 return Ok(true)
             }
             return Err(publication_index_error(.AlreadyExists, path, "registry version {entry.name} {entry.version} is immutable"))
@@ -339,20 +339,20 @@ publication_write_index_entry_locked: fn(repo: String, entry: PublicationIndexEn
     }
     separator: if text != "" && !text.ends_with("\n") -> "\n" else -> ""
     // Evidence must finish BEFORE the new immutable version becomes visible.
-    publication_finalize_oci_referrers(repo, entry)
-    publication_index_atomic_replace(repo, path, "{text}{separator}{publication_index_to_jsonl(entry)}\n".bytes())
+    publication_finalize_oci_referrers(repo, entry)?
+    publication_index_atomic_replace(repo, path, "{text}{separator}{publication_index_to_jsonl(entry)}\n".bytes())?
     Ok(true)
 }
 
 publication_mark_yanked: fn(repo: String, name: String, version: String) -[FS, Env, Time]> Bool IOError! {
-    publication_validate_index_component(name, "package name")
-    publication_validate_index_component(version, "package version")
-    publication_with_index_lock<Bool>(repo, name, fn() { publication_mark_yanked_locked(repo, name, version) })
+    publication_validate_index_component(name, "package name")?
+    publication_validate_index_component(version, "package version")?
+    publication_with_index_lock<Bool>(repo, name, fn() { publication_mark_yanked_locked(repo, name, version)? })?
 }
 
 publication_mark_yanked_locked: fn(repo: String, name: String, version: String) -[FS, Env, Time]> Bool IOError! {
-    path: publication_index_entry_path(repo, name)
-    text: publication_index_read_or_empty(path)
+    path: publication_index_entry_path(repo, name)?
+    text: publication_index_read_or_empty(path)?
     ^found: false
     ^output: [String]{}
     loop line in text.lines() {
@@ -367,7 +367,7 @@ publication_mark_yanked_locked: fn(repo: String, name: String, version: String) 
     if found {
         // A final empty item gives join the trailing newline without another copy.
         output.push("")
-        publication_index_atomic_replace(repo, path, output.join("\n").bytes())
+        publication_index_atomic_replace(repo, path, output.join("\n").bytes())?
     }
     Ok(found)
 }

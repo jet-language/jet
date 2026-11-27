@@ -152,14 +152,14 @@ sema_grammar_print_kinds: fn(plan: SemaGrammarItemsPlan, n: Int, kinds: ^[Int]) 
         kinds.push(node.token)
         return
     }
-    loop child in node.children -> sema_grammar_print_kinds(plan, child, kinds)
+    loop child in node.children -> sema_grammar_print_kinds(plan, child, ^kinds)
 }
 
 // The fields set under node `n`, each once, in the order first met.
 sema_grammar_print_fields_in: fn(plan: SemaGrammarItemsPlan, scope: SemaGrammarPrintScope, n: Int, found: ^[Int]) Never! {
     f: scope.field_of[n]
     if f >= 0 && !found.contains(f) -> found.push(f)
-    loop child in plan.nodes[n].children -> sema_grammar_print_fields_in(plan, scope, child, found)
+    loop child in plan.nodes[n].children -> sema_grammar_print_fields_in(plan, scope, child, ^found)
 }
 
 // The tests that node `n` has something to print: a list field under it
@@ -168,7 +168,7 @@ sema_grammar_print_fields_in: fn(plan: SemaGrammarItemsPlan, scope: SemaGrammarP
 // under it is either.
 sema_grammar_print_tests: fn(plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, lists_only: Bool, span: Span) -> [Expr] Never! {
     ^found: [Int]{}
-    sema_grammar_print_fields_in(plan, scope, n, found)
+    sema_grammar_print_fields_in(plan, scope, n, ^found)
     ^tests: [Expr]{}
     loop f in found {
         field: fields[f]
@@ -200,7 +200,7 @@ sema_grammar_print_held: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fie
         return
     }
     ^kinds: [Int]{}
-    sema_grammar_print_kinds(plan, n, kinds)
+    sema_grammar_print_kinds(plan, n, ^kinds)
     ^args: [Expr]{sema_serde_items_ident(SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(SEMA_GRAMMAR_PEN, span), sema_serde_items_ident(SEMA_GRAMMAR_SCANNER, span), sema_serde_items_ident(SEMA_GRAMMAR_PRINTER, span), sema_serde_items_string(field.name, span), value}
     if kinds.len() == 1 {
         args.push(sema_grammar_number(kinds[0], span))
@@ -220,7 +220,7 @@ sema_grammar_print_field_at: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan,
     field: fields[f]
     if field.kind == .Flag {
         ^kinds: [Int]{}
-        sema_grammar_print_kinds(plan, n, kinds)
+        sema_grammar_print_kinds(plan, n, ^kinds)
         loop kind in kinds -> body.push(sema_grammar_print_token(kind, span))
         return
     }
@@ -229,21 +229,21 @@ sema_grammar_print_field_at: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan,
         count: sema_serde_items_method_call(sema_grammar_print_field(fields, scope, f, span), "len", [Expr]{}, span)
         body.push(sema_serde_items_if(sema_grammar_compare(.Ge, sema_serde_items_ident(index, span), count, span), [Stmt]{sema_grammar_print_fail("print_missing", field.name, span)}, span))
         element: Expr.Index{base: sema_grammar_print_field(fields, scope, f, span), index: sema_serde_items_ident(index, span), span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}
-        sema_grammar_print_held(gen, plan, fields, f, n, element, place.move(), body)
+        sema_grammar_print_held(gen, plan, fields, f, n, element, place.move(), ^body)
         body.push(Stmt.Assign{target: LValue.Local{name: index, name_span: span}, op: Val(BinOp.Add), op_span: span, value: sema_grammar_number(1, span)})
         return
     }
     if field.optional {
         held: "__jet_held_{n}"
         ^present: [Stmt]{}
-        sema_grammar_print_held(gen, plan, fields, f, n, sema_serde_items_ident(held, span), place.move(), present)
+        sema_grammar_print_held(gen, plan, fields, f, n, sema_serde_items_ident(held, span), place.move(), ^present)
         present_test: Expr.PatternTest{subject: sema_grammar_print_field(fields, scope, f, span), pattern: sema_serde_items_variant_pattern("Val", [String]{held}, span), span: span, id: AST_NODE_GENERATED}
         absent_test: Expr.PatternTest{subject: sema_grammar_print_field(fields, scope, f, span), pattern: sema_serde_items_variant_pattern("None", [String]{}, span), span: span, id: AST_NODE_GENERATED}
         arms: [SwitchArm]{SwitchArm{cond: present_test, body: present, span: span}, SwitchArm{cond: absent_test, body: [Stmt]{sema_grammar_print_fail("print_missing", field.name, span)}, span: span}}
         body.push(Stmt.Switch{subject: sema_grammar_print_field(fields, scope, f, span), arms: arms, else_body: None, span: span})
         return
     }
-    sema_grammar_print_held(gen, plan, fields, f, n, sema_grammar_print_field(fields, scope, f, span), place.move(), body)
+    sema_grammar_print_held(gen, plan, fields, f, n, sema_grammar_print_field(fields, scope, f, span), place.move(), ^body)
 }
 
 // `^__jet_index_<list>: 0` for each list field.
@@ -273,23 +273,23 @@ sema_grammar_print_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, 
     node: plan.nodes[n]
     f: scope.field_of[n]
     if f >= 0 {
-        sema_grammar_print_field_at(gen, plan, fields, scope, f, n, None, body)
+        sema_grammar_print_field_at(gen, plan, fields, scope, f, n, None, ^body)
         return
     }
     if node.kind == {
-        "Alt" -> loop child in node.children -> sema_grammar_print_element(gen, plan, fields, scope, child, body)
-        "Choice" -> sema_grammar_print_choice(gen, plan, fields, scope, n, body)
+        "Alt" -> loop child in node.children -> sema_grammar_print_element(gen, plan, fields, scope, child, ^body)
+        "Choice" -> sema_grammar_print_choice(gen, plan, fields, scope, n, ^body)
         "Optional" -> {
             ^tests: sema_grammar_print_tests(plan, fields, scope, n, false, span)
             if tests.len() == 0 -> return
             ^taken: [Stmt]{}
-            sema_grammar_print_element(gen, plan, fields, scope, node.children[0], taken)
+            sema_grammar_print_element(gen, plan, fields, scope, node.children[0], ^taken)
             body.push(sema_serde_items_if(sema_grammar_print_any(tests.move(), span), taken, span))
         }
-        "Star" -> sema_grammar_print_repeat(gen, plan, fields, scope, n, body)
+        "Star" -> sema_grammar_print_repeat(gen, plan, fields, scope, n, ^body)
         "Plus" -> {
-            sema_grammar_print_element(gen, plan, fields, scope, node.children[0], body)
-            sema_grammar_print_repeat(gen, plan, fields, scope, n, body)
+            sema_grammar_print_element(gen, plan, fields, scope, node.children[0], ^body)
+            sema_grammar_print_repeat(gen, plan, fields, scope, n, ^body)
         }
         "Ref" -> if node.token >= 0 -> body.push(sema_grammar_print_token(node.token, span))
         "Literal" -> body.push(sema_grammar_print_token(node.token, span))
@@ -305,7 +305,7 @@ sema_grammar_print_repeat: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, f
     ^tests: sema_grammar_print_tests(plan, fields, scope, n, true, span)
     if tests.len() == 0 -> return
     ^again: [Stmt]{}
-    sema_grammar_print_element(gen, plan, fields, scope, plan.nodes[n].children[0], again)
+    sema_grammar_print_element(gen, plan, fields, scope, plan.nodes[n].children[0], ^again)
     body.push(Stmt.While{cond: sema_grammar_print_any(tests.move(), span), body: again, span: span, arrow_body: false, label: None})
 }
 
@@ -315,14 +315,14 @@ sema_grammar_print_choice: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, f
     span: gen.span
     alts: plan.nodes[n].children
     if alts.len() == 1 {
-        sema_grammar_print_element(gen, plan, fields, scope, alts[0], body)
+        sema_grammar_print_element(gen, plan, fields, scope, alts[0], ^body)
         return
     }
     ^arms: [SwitchArm]{}
     ^otherwise: [Stmt]?{None}
     loop (i, alt) in alts {
         ^printed: [Stmt]{}
-        sema_grammar_print_element(gen, plan, fields, scope, alt, printed)
+        sema_grammar_print_element(gen, plan, fields, scope, alt, ^printed)
         ^tests: sema_grammar_print_tests(plan, fields, scope, alt, false, span)
         if tests.len() == 0 || i == alts.len() - 1 {
             otherwise = Val(printed.move())
@@ -342,9 +342,9 @@ sema_grammar_print_alt: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fiel
         f: scope.field_of[kid]
         ^place: sema_grammar_print_place(plan, op_rule_index, op_index, k, kids.len(), f, span)
         if place != None {
-            sema_grammar_print_field_at(gen, plan, fields, scope, f, kid, place.move(), body)
+            sema_grammar_print_field_at(gen, plan, fields, scope, f, kid, place.move(), ^body)
         } else {
-            sema_grammar_print_element(gen, plan, fields, scope, kid, body)
+            sema_grammar_print_element(gen, plan, fields, scope, kid, ^body)
         }
     }
 }
@@ -390,9 +390,9 @@ sema_grammar_print_case: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, cas
         return
     }
     scope: SemaGrammarPrintScope{field_of: sema_grammar_field_of(plan, case.fields), in_struct: false}
-    sema_grammar_print_counters(case.fields, body, span)
-    sema_grammar_print_alt(gen, plan, case.fields, scope, case.alt, op_rule_index, op_index, body)
-    sema_grammar_print_done(case.fields, scope, body, span)
+    sema_grammar_print_counters(case.fields, ^body, span)
+    sema_grammar_print_alt(gen, plan, case.fields, scope, case.alt, op_rule_index, op_index, ^body)
+    sema_grammar_print_done(case.fields, scope, ^body, span)
 }
 
 // The pattern locals of case `case`: the wrapped value, or each field.
@@ -458,7 +458,7 @@ sema_grammar_print_functions: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan
                 looser: if o.kind == "Prefix" -> sema_grammar_compare(.Le, sema_grammar_number(o.level, span), sema_serde_items_ident(SEMA_GRAMMAR_FOLLOW, span), span) else -> sema_grammar_compare(.Lt, sema_grammar_number(o.level, span), sema_serde_items_ident(SEMA_GRAMMAR_LEVEL, span), span)
                 arm.push(sema_serde_items_if(looser, sema_grammar_print_grouped(gen, plan, r, case), span))
             }
-            sema_grammar_print_case(gen, plan, case, operator_index, op_index, arm)
+            sema_grammar_print_case(gen, plan, case, operator_index, op_index, ^arm)
             arms.push(arm)
         }
         ^level_params: sema_grammar_print_params(gen, r, span)
@@ -473,15 +473,15 @@ sema_grammar_print_functions: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan
         ^arms: [[Stmt]]{}
         loop case in shape.cases {
             ^arm: [Stmt]{}
-            sema_grammar_print_case(gen, plan, case, -1, -1, arm)
+            sema_grammar_print_case(gen, plan, case, -1, -1, ^arm)
             arms.push(arm)
         }
         body.push(sema_grammar_print_cases(shape, arms.move(), span))
     } else {
         scope: SemaGrammarPrintScope{field_of: sema_grammar_field_of(plan, shape.fields), in_struct: true}
-        sema_grammar_print_counters(shape.fields, body, span)
-        sema_grammar_print_element(gen, plan, shape.fields, scope, plan.rules[r].body, body)
-        sema_grammar_print_done(shape.fields, scope, body, span)
+        sema_grammar_print_counters(shape.fields, ^body, span)
+        sema_grammar_print_element(gen, plan, shape.fields, scope, plan.rules[r].body, ^body)
+        sema_grammar_print_done(shape.fields, scope, ^body, span)
     }
     items.push(sema_grammar_free_function(sema_grammar_print_function(gen, plan, r), sema_grammar_print_params(gen, r, span), sema_grammar_bool_never(), body.move(), sema_grammar_span_at(gen, 2 * rules + r)))
 }
@@ -547,5 +547,5 @@ sema_grammar_printer_item: fn(gen: SemaGrammarGen, printer_value: ^^CtValue?) ->
 sema_grammar_printer_items: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, printer_value: ^^CtValue?, items: ^[Item]) Never! {
     if plan.shapes.len() == 0 -> return
     items.push(sema_grammar_printer_item(gen, printer_value.move()))
-    loop shape in plan.shapes -> sema_grammar_print_functions(gen, plan, shape, items)
+    loop shape in plan.shapes -> sema_grammar_print_functions(gen, plan, shape, ^items)
 }

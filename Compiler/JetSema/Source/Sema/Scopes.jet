@@ -1408,7 +1408,7 @@ sema_intern_type: fn(program: SemaProgramTables, context: ^SemaCheckContext, ty:
     if shared.id != 0 -> return shared
     if context.is_snapshot -> return type_none()
     if context.type_delta.len() == 0 -> context.type_delta.push(sema_program_fork_delta(program))
-    delta_type_intern_syntax(graph.interner, context.type_delta[0], ty)
+    delta_type_intern_syntax(graph.interner, ^context.type_delta[0], ty)
 }
 
 // Always interns `ty` into a non-zero TypeID in `(program, context.type_delta)`,
@@ -1420,7 +1420,7 @@ sema_intern_type_force: fn(program: SemaProgramTables, context: ^SemaCheckContex
     shared: type_find_syntax(graph.interner, ty)
     if shared.id != 0 -> return shared
     if context.type_delta.len() == 0 -> context.type_delta.push(sema_program_fork_delta(program))
-    delta_type_intern_syntax(graph.interner, context.type_delta[0], ty)
+    delta_type_intern_syntax(graph.interner, ^context.type_delta[0], ty)
 }
 
 // Written form of `id` in `(program, context.type_delta)`.
@@ -1460,13 +1460,13 @@ sema_symbol_find: fn(program: SemaProgramTables, key: String) -> SymbolID? Never
 // run-wide one when a registration holds its key, else one of the checking
 // body's own keys (`context.arena.tree.symbols`).
 sema_symbol_id: fn(program: SemaProgramTables, context: ^SemaCheckContext, kind: SymbolKind, module_name: String, owner: String, name: String) -> SymbolID Never! {
-    sema_symbol_id_of(program, context, symbol_key_text(kind, module_name, owner, name))
+    sema_symbol_id_of(program, ^context, symbol_key_text(kind, module_name, owner, name))
 }
 
 // The id of the declaration keyed `key` (symbol_key_text), as sema_symbol_id.
 sema_symbol_id_of: fn(program: SemaProgramTables, context: ^SemaCheckContext, key: String) -> SymbolID Never! {
     if sema_symbol_find(program, key) == .Val(found) -> return found
-    symbol_local_keys_intern(context.arena.tree.symbols, key)
+    symbol_local_keys_intern(^context.arena.tree.symbols, key)
 }
 
 // The id keyed `key`, a run-wide one or one of the checking body's own; None
@@ -1533,7 +1533,7 @@ sema_program_tables_with: fn(graph: ^^SemaRegistrationGraph, checked_types: [TTy
     ^name_rows: [[Int]]{[Int]{}}
     ^has_computed: false
     loop (index, definition) in checked_types {
-        id: name_index(name_intern(names, definition.name))
+        id: name_index(name_intern(^names, definition.name))
         if id == name_rows.len() -> name_rows.push([Int]{})
         name_rows[id].push(index)
         if !has_computed && definition.kind == .Struct(fields, _) {
@@ -1828,8 +1828,8 @@ sema_body_check_swap_context: fn(check: ^SemaBodyCheck, context: ^SemaCheckConte
 
 // Both swaps: a check on another state and context.
 sema_body_check_swap: fn(check: ^SemaBodyCheck, state: ^SemaOwnershipState, context: ^SemaCheckContext) Never! {
-    sema_body_check_swap_state(check, state)
-    sema_body_check_swap_context(check, context)
+    sema_body_check_swap_state(^check, ^state)
+    sema_body_check_swap_context(^check, ^context)
 }
 
 // sema_body_check_swap_state for the findings list: a check whose findings
@@ -1968,7 +1968,7 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext Ne
         fresh_expr_ids: source.fresh_expr_ids,
         is_snapshot: true,
     }
-    sema_comptime_body_sources_index(snapshot)
+    sema_comptime_body_sources_index(^snapshot)
     sema_comptime_body_work_count(source.comptime_body_values, SemaComptimeBodyWorkOperation.ContextSnapshot)
     snapshot
 }
@@ -2208,7 +2208,7 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     loop context.comptime_requests.len() > mark.comptime_requests {
         ^_: context.comptime_requests.pop()
     }
-    sema_comptime_body_sources_truncate(context, mark.comptime_body_sources)
+    sema_comptime_body_sources_truncate(^context, mark.comptime_body_sources)
     loop context.recorded_calls.len() > mark.recorded_calls -> ^_: context.recorded_calls.pop()
     loop context.compute_calls.len() > mark.compute_calls -> ^_: context.compute_calls.pop()
     loop context.autodiff_obligations.len() > mark.autodiff_obligations {
@@ -2355,7 +2355,7 @@ sema_check_context_return_expr_ids: fn(copied: SemaCheckContext, target: ^SemaCh
 sema_check_context_rollback_keep_expr_ids: fn(context: ^SemaCheckContext, mark: ^^SemaCheckContextMark) Never! {
     kept: loop index in mark.filed_expr_ids..<context.filed_expr_ids.len() -> context.filed_expr_ids[index]
     next_expr_id: context.next_expr_id
-    sema_check_context_rollback(context, mark.move())
+    sema_check_context_rollback(^context, mark.move())
     loop id in kept {
         context.filed_expr_id_set[id] = true
         context.filed_expr_ids.push(id)
@@ -2374,7 +2374,7 @@ sema_check_context_rollback_keep_calls: fn(context: ^SemaCheckContext, mark: ^^S
         calls.push(fact)
     }
     calls.reverse()
-    sema_check_context_rollback_keep_expr_ids(context, mark.move())
+    sema_check_context_rollback_keep_expr_ids(^context, mark.move())
     context.call_facts.extend(calls.move())
 }
 
@@ -2551,7 +2551,7 @@ sema_scope_enter: fn(table: ^SemaScopeTable, state: ^SemaOwnershipState, owner: 
     id: table.frames.len()
     table.frames.push(SemaScopeFrame{parent: parent, owner: owner})
     table.current = id
-    sema_ownership_enter_scope(state)
+    sema_ownership_enter_scope(^state)
     id
 }
 
@@ -2560,7 +2560,7 @@ sema_scope_leave: fn(table: ^SemaScopeTable, state: ^SemaOwnershipState) Never! 
         return
     }
     leaving: table.current
-    sema_ownership_leave_scope(state)
+    sema_ownership_leave_scope(^state)
     table.current = table.frames[leaving].parent
 }
 
@@ -2582,7 +2582,7 @@ sema_scope_add_module_symbol: fn(table: ^SemaScopeTable, symbol: Symbol, key: St
             }
         }
     }
-    sema_scope_push_binding(table, SemaScopeBinding{frame: 0, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
     true
 }
 
@@ -2595,13 +2595,13 @@ sema_scope_bind_definition_site: fn(table: ^SemaScopeTable, graph: SemaRegistrat
     module_index: sema_registration_module_index_text(graph, func.definition_module) ?? return
     loop symbol in graph.modules[module_index].symbols {
         if !func.site_names.contains(symbol.name) {
-            sema_scope_push_binding(table, SemaScopeBinding{frame: 0, symbol: symbol.copy(), key: symbol_table_key(graph.symbols, symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
+            sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: symbol.copy(), key: symbol_table_key(graph.symbols, symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
         }
     }
     loop import in graph.modules[module_index].imports {
         loop binding in import.bindings {
             if !func.site_names.contains(binding.symbol.name) {
-                sema_scope_push_binding(table, SemaScopeBinding{frame: 0, symbol: sema_registration_binding_symbol(graph, binding), key: symbol_table_key(graph.symbols, binding.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
+                sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: sema_registration_binding_symbol(graph, binding), key: symbol_table_key(graph.symbols, binding.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
             }
         }
     }
@@ -2615,7 +2615,7 @@ sema_scope_add_compiler_builtin: fn(table: ^SemaScopeTable, graph: SemaRegistrat
             return true
         }
     }
-    sema_scope_push_binding(table, SemaScopeBinding{frame: 0, symbol: nominal.symbol, key: symbol_table_key(graph.symbols, nominal.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: true})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: nominal.symbol, key: symbol_table_key(graph.symbols, nominal.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: true})
     true
 }
 
@@ -2734,12 +2734,12 @@ sema_scope_seed_unit_policy: fn(table: ^SemaScopeTable, graph: SemaRegistrationG
     // Module installation is the graph-lifetime boundary, not a function check.
     table.policy_modules = [U32:Int]{}
     table.policy_rows = [SemaScopeModulePolicy]{}
-    position: sema_scope_module_policy(table, graph, module_identity)
+    position: sema_scope_module_policy(^table, graph, module_identity)
     table.unit_explicit_units = table.policy_rows[position].unit_explicit_units
 }
 
 sema_scope_apply_unit_policy_for_function: fn(table: ^SemaScopeTable, graph: SemaRegistrationGraph, module_identity: ModuleID, function_span: Span) Never! {
-    position: sema_scope_module_policy(table, graph, module_identity)
+    position: sema_scope_module_policy(^table, graph, module_identity)
     table.unit_explicit_units = table.policy_rows[position].unit_explicit_units
     if table.policy_rows[position].function_unit_starts.get(function_span.start) == .Val(slot) {
         if table.policy_rows[position].function_unit_ends[slot].get(function_span.end) ?? false {
@@ -2803,7 +2803,7 @@ sema_scope_pop_loop_label: fn(table: ^SemaScopeTable) Never! {
 // Appends one binding and records its position under its name.
 sema_scope_push_binding: fn(table: ^SemaScopeTable, binding: ^^SemaScopeBinding) Never! {
     position: table.bindings.len()
-    id: name_index(name_intern(table.name_slots, binding.symbol.name))
+    id: name_index(name_intern(^table.name_slots, binding.symbol.name))
     loop table.name_positions.len() <= id -> table.name_positions.push([Int]{})
     table.name_positions[id].push(position)
     table.bindings.push(binding.move())
@@ -3424,7 +3424,7 @@ sema_scope_record_module_write: fn(place: Expr, span: Span, check: ^SemaBodyChec
     }
     if kind == SymbolKind.Parameter && check.scopes.bindings[index].access == AccessConvention.Write {
         // The `^` mark is what lends this write, so the write uses it (E0518).
-        sema_ownership_note_binding_write(check.state, check.scopes.bindings[index])
+        sema_ownership_note_binding_write(^check.state, check.scopes.bindings[index])
         return
     }
     check.context.module_writes.push(TEffectSpan{name: name, span: span, held: true})
@@ -3487,7 +3487,7 @@ sema_scope_record_module_constant_read: fn(environment: SemaScopeEnvironment, pr
     if environment.function_name == "" -> return
     if sema_scope_module_storage_binding(environment, program, symbol) != None {
         context.module_reads.push(TEffectSpan{name: name, span: span, storage: true})
-        sema_taskgroup_note_global_access(context, symbol, name, span, AccessConvention.Read)
+        sema_taskgroup_note_global_access(^context, symbol, name, span, AccessConvention.Read)
         return
     }
     if sema_scope_type_is_changeable_holder(ty) {
@@ -3526,7 +3526,7 @@ sema_scope_declare_local: fn(table: ^SemaScopeTable, symbol: Symbol, key: String
         if sema_scope_name_blocks_binding(previous.kind) -> return false
     }
     frame: table.current
-    sema_scope_push_binding(table, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: mutable, access: access, integer_bounds: integer_bounds, string_view: string_view, compiler_builtin: false})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: mutable, access: access, integer_bounds: integer_bounds, string_view: string_view, compiler_builtin: false})
     true
 }
 
@@ -3542,7 +3542,7 @@ sema_scope_mark_place_alias: fn(table: ^SemaScopeTable, name: String) Never! {
 // SemaScopeBinding.loop_item).
 sema_scope_mark_loop_item: fn(table: ^SemaScopeTable, name: String) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].loop_item = true
 }
 
@@ -3550,7 +3550,7 @@ sema_scope_mark_loop_item: fn(table: ^SemaScopeTable, name: String) Never! {
 // reads (see SemaScopeBinding.element_places).
 sema_scope_mark_element_places: fn(table: ^SemaScopeTable, name: String, places: ^^[SemaOwnershipPlace]) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].element_places = places.move()
 }
 
@@ -3558,7 +3558,7 @@ sema_scope_mark_element_places: fn(table: ^SemaScopeTable, name: String, places:
 // (see SemaScopeBinding.map_slot).
 sema_scope_mark_map_slot: fn(table: ^SemaScopeTable, name: String) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].map_slot = true
 }
 
@@ -3566,7 +3566,7 @@ sema_scope_mark_map_slot: fn(table: ^SemaScopeTable, name: String) Never! {
 // SemaScopeBinding.fresh_cell).
 sema_scope_mark_fresh_cell: fn(table: ^SemaScopeTable, name: String, init: Expr) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].fresh_cell = Val(init)
 }
 
@@ -3574,7 +3574,7 @@ sema_scope_mark_fresh_cell: fn(table: ^SemaScopeTable, name: String, init: Expr)
 // (see SemaScopeBinding.authority_rights).
 sema_scope_mark_authority_rights: fn(table: ^SemaScopeTable, name: String, rights: ^^SemaAuthorityRights) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].authority_rights = Val(rights)
 }
 
@@ -3582,7 +3582,7 @@ sema_scope_mark_authority_rights: fn(table: ^SemaScopeTable, name: String, right
 // SemaScopeBinding.own_cell).
 sema_scope_mark_own_cell: fn(table: ^SemaScopeTable, name: String) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].own_cell = true
 }
 
@@ -3592,7 +3592,7 @@ sema_scope_mark_lambda_binding: fn(table: ^SemaScopeTable, name: String, stateme
     if statement == .Let(_, _, init, _, _, _) {
         if init.kind == .Lambda(lambda) {
             index: sema_scope_resolve_index(table, name) ?? return
-            sema_scope_note_binding_edit(table, index)
+            sema_scope_note_binding_edit(^table, index)
             // copy: the statement keeps its lambda; the binding keeps its own facts.
             table.bindings[index].lambda_effects = Val(lambda.effects.copy())
         }
@@ -3617,7 +3617,7 @@ sema_scope_local_lambda_effects: fn(table: SemaScopeTable, callee: Expr) -> TEff
 // SemaScopeBinding.number_literal).
 sema_scope_mark_number_literal: fn(table: ^SemaScopeTable, name: String, literal: ^^Expr?) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].number_literal = literal
 }
 
@@ -3625,7 +3625,7 @@ sema_scope_mark_number_literal: fn(table: ^SemaScopeTable, name: String, literal
 // SemaScopeBinding.unit_magnitude).
 sema_scope_mark_unit_magnitude: fn(table: ^SemaScopeTable, name: String, magnitude: Float) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].unit_magnitude = Val(magnitude)
 }
 
@@ -3633,7 +3633,7 @@ sema_scope_mark_unit_magnitude: fn(table: ^SemaScopeTable, name: String, magnitu
 // SemaScopeBinding.closure).
 sema_scope_mark_closure: fn(table: ^SemaScopeTable, name: String, info: ^^TComptimeValue) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].closure = Val(info)
 }
 
@@ -3641,7 +3641,7 @@ sema_scope_mark_closure: fn(table: ^SemaScopeTable, name: String, info: ^^TCompt
 // (see SemaScopeBinding.changeable_mark_at).
 sema_scope_mark_changeable_mark_at: fn(table: ^SemaScopeTable, name: String, at: Span) Never! {
     index: sema_scope_resolve_index(table, name) ?? return
-    sema_scope_note_binding_edit(table, index)
+    sema_scope_note_binding_edit(^table, index)
     table.bindings[index].changeable_mark_at = Val(at)
 }
 
@@ -3650,7 +3650,7 @@ sema_scope_mark_changeable_mark_at: fn(table: ^SemaScopeTable, name: String, at:
 // skips the duplicate-name rule that ordinary declarations obey.
 sema_scope_refine_local: fn(table: ^SemaScopeTable, symbol: Symbol, key: String) Never! {
     frame: table.current
-    sema_scope_push_binding(table, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
 }
 
 // Where sema_scope_resolve_declaration finds the declaration `id` names. A
@@ -3716,7 +3716,7 @@ SemaScopeDeclarationKind: enum {
     Other,
 }
 
-SEMA_SCOPE_DECLARATION_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Scopes.jet", embed_file("Scopes.jet"), "SemaScopeDeclarationKind", "AST/Items.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Items.jet"), "Item", [String]{"Other"})
+SEMA_SCOPE_DECLARATION_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Scopes.jet", embed_file("Scopes.jet"), "SemaScopeDeclarationKind", "AST/Items.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Items.jet"), "Item", [String]{"Other"})?
 
 sema_scope_item_kind: fn(item: Item) -> SemaScopeDeclarationKind Never! {
     if item == {

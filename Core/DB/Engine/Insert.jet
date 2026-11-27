@@ -59,18 +59,18 @@ table_affinity_str: fn(db: conn.Conn, t: Int) -> [U8] Never! {
 table_affinity: fn(p: ^cg.Parse, t: Int, i_reg: Int) Never! {
     if p.db.tables[t].tab_flags & ast.TF_STRICT != 0 {
         if i_reg == 0 {
-            cg.v_append_p4(p, conn.P4.Table(t))
+            cg.v_append_p4(^p, conn.P4.Table(t))
             last: cg.v_last_addr(p)
             if last < 0 {
                 return
             }
             prev: cg.v_op_at(p, last)
-            cg.v_change_opcode(p, last, opc.OP_TYPE_CHECK)
-            _: cg.op3(p, opc.OP_MAKE_RECORD, prev.p1, prev.p2, prev.p3)
+            cg.v_change_opcode(^p, last, opc.OP_TYPE_CHECK)
+            _: cg.op3(^p, opc.OP_MAKE_RECORD, prev.p1, prev.p2, prev.p3)
         } else {
             n_nv_col: p.db.tables[t].n_nv_col
-            _: cg.op2(p, opc.OP_TYPE_CHECK, i_reg, n_nv_col)
-            cg.v_append_p4(p, conn.P4.Table(t))
+            _: cg.op2(^p, opc.OP_TYPE_CHECK, i_reg, n_nv_col)
+            cg.v_append_p4(^p, conn.P4.Table(t))
         }
         return
     }
@@ -81,8 +81,8 @@ table_affinity: fn(p: ^cg.Parse, t: Int, i_reg: Int) Never! {
     }
     n: z.len()
     if n > 0 {
-        if i_reg != 0 -> _: cg.op4(p, opc.OP_AFFINITY, i_reg, n, 0, conn.P4.Text(z)) else {
-            cg.v_change_p4(p, -1, conn.P4.Text(z))
+        if i_reg != 0 -> _: cg.op4(^p, opc.OP_AFFINITY, i_reg, n, 0, conn.P4.Text(z)) else {
+            cg.v_change_p4(^p, -1, conn.P4.Text(z))
         }
     }
 }
@@ -136,7 +136,7 @@ ColumnFlagWalker: struct {
 // the registers from i_reg_store, compute its STORED and VIRTUAL columns,
 // each after the generated columns it uses.
 compute_generated_columns: fn(p: ^cg.Parse, a: ^ast.AST, i_reg_store: Int, t: Int) -[DB]> Never! {
-    table_affinity(p, t, i_reg_store)
+    table_affinity(^p, t, i_reg_store)
     if p.db.tables[t].tab_flags & ast.TF_HAS_STORED != 0 {
         last: cg.v_last_addr(p)
         if last >= 0 {
@@ -185,7 +185,7 @@ compute_generated_columns: fn(p: ^cg.Parse, a: ^ast.AST, i_reg_store: Int, t: In
             loop c in 0..<n_col -> w.col_flags.push(p.db.tables[t].cols[c].col_flags)
             w.e_code = 0
             ce: cat.column_expr(p.db, a, t, i)
-            _: ast.walk_expr<ColumnFlagWalker>(w, a, ce)
+            _: ast.walk_expr<ColumnFlagWalker>(^w, ^a, ce)
             p.db.tables[t].cols[i].col_flags = util.clear_bits(p.db.tables[t].cols[i].col_flags, conn.COLFLAG_BUSY)
             if w.e_code & conn.COLFLAG_NOTAVAIL != 0 {
                 redo = i
@@ -193,13 +193,13 @@ compute_generated_columns: fn(p: ^cg.Parse, a: ^ast.AST, i_reg_store: Int, t: In
             }
             progress = true
             x: cat.table_column_to_storage(p.db, t, i) + i_reg_store
-            ex.expr_code_generated_column(p, a, t, i, x)
+            ex.expr_code_generated_column(^p, ^a, t, i, x)
             p.db.tables[t].cols[i].col_flags = util.clear_bits(p.db.tables[t].cols[i].col_flags, conn.COLFLAG_NOTAVAIL)
         }
         if redo < 0 || !progress -> break
     }
     if redo >= 0 {
-        ast.error(a, "generated column loop on \"{ast.text(p.db.tables[t].cols[redo].name)}\"")
+        ast.error(^a, "generated column loop on \"{ast.text(p.db.tables[t].cols[redo].name)}\"")
     }
     p.f.i_self_tab = 0
 }
@@ -224,14 +224,14 @@ autoinc_begin: fn(p: ^cg.Parse, a: ^ast.AST, i_db: Int, t: Int) -> Int Never! {
     if x < 0 {
         // The table name, then the largest rowid, then the sqlite_sequence
         // rowid and the original value.
-        _: cg.top_alloc_mem(p)
-        reg_ctr: cg.top_alloc_mem(p)
-        _: cg.top_alloc_mem(p)
-        _: cg.top_alloc_mem(p)
+        _: cg.top_alloc_mem(^p)
+        reg_ctr: cg.top_alloc_mem(^p)
+        _: cg.top_alloc_mem(^p)
+        _: cg.top_alloc_mem(^p)
         prior: cg.top_ainc(p)
         p.aincs.push(cg.AutoincInfo{next: prior, tab: t, i_db: i_db, reg_ctr: reg_ctr})
         x = p.aincs.len() - 1
-        cg.top_set_ainc(p, x)
+        cg.top_set_ainc(^p, x)
     }
     p.aincs[x].reg_ctr
 }
@@ -245,11 +245,11 @@ autoincrement_begin: fn(p: ^cg.Parse, a: ^ast.AST) Never! {
         info: p.aincs[x]
         mem_id: info.reg_ctr
         seq: p.db.schemas[p.db.dbs[info.i_db].schema].seq_tab
-        ex.open_table(p, a, 0, info.i_db, seq, opc.OP_OPEN_READ)
+        ex.open_table(^p, ^a, 0, info.i_db, seq, opc.OP_OPEN_READ)
         name: p.db.tables[info.tab].name.copy()
-        _: cg.v_load_string(p, mem_id - 1, name)
+        _: cg.v_load_string(^p, mem_id - 1, name)
         first: cg.v_op_list(
-            p,
+            ^p,
             [aux.VdbeOpList]{
                 dl.op_list_item(opc.OP_NULL, 0, mem_id, mem_id + 2),
                 dl.op_list_item(opc.OP_REWIND, 0, 10, 0),
@@ -306,7 +306,7 @@ CheckConstraintWalker: struct {
 // (ai_chng[i] >= 0), or the rowid when chng_rowid.
 expr_references_updated_column: fn(a: ^ast.AST, e: Int, ai_chng: [Int], chng_rowid: Bool) -> Bool Never! {
     ^w: CheckConstraintWalker{ai_col: ai_chng.copy(), e_code: 0}
-    _: ast.walk_expr<CheckConstraintWalker>(w, a, e)
+    _: ast.walk_expr<CheckConstraintWalker>(^w, ^a, e)
     if !chng_rowid -> w.e_code = util.clear_bits(w.e_code, 2)
     w.e_code != 0
 }
@@ -360,27 +360,27 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
                 } else if b2nd_pass && !is_generated { next }
                 i_reg: cat.table_column_to_storage(p.db, t, i) + reg_new_data + 1
                 if on_error == ast.OE_REPLACE {
-                    addr1: cg.op1(p, opc.OP_NOT_NULL, i_reg)
+                    addr1: cg.op1(^p, opc.OP_NOT_NULL, i_reg)
                     n_seen_replace += 1
                     dflt: cat.column_expr(p.db, a, t, i)
-                    ex.expr_code_copy(p, a, dflt, i_reg)
-                    cg.v_jump_here(p, addr1)
+                    ex.expr_code_copy(^p, ^a, dflt, i_reg)
+                    cg.v_jump_here(^p, addr1)
                 } else if on_error == ast.OE_ABORT || on_error == ast.OE_ROLLBACK || on_error == ast.OE_FAIL {
-                    if on_error == ast.OE_ABORT -> cg.may_abort(p)
+                    if on_error == ast.OE_ABORT -> cg.may_abort(^p)
                     ^msg: p.db.tables[t].name.copy()
                     msg.push(U8{46})
                     loop b in p.db.tables[t].cols[i].name -> msg.push(b)
-                    _: cg.op3(p, opc.OP_HALT_IF_NULL, base.CONSTRAINT_NOTNULL, on_error, i_reg)
-                    cg.v_append_p4(p, conn.P4.Text(msg))
-                    cg.v_change_p5(p, cg.P5_CONSTRAINT_NOT_NULL)
-                } else { _: cg.op2(p, opc.OP_IS_NULL, i_reg, ignore_dest) }
+                    _: cg.op3(^p, opc.OP_HALT_IF_NULL, base.CONSTRAINT_NOTNULL, on_error, i_reg)
+                    cg.v_append_p4(^p, conn.P4.Text(msg))
+                    cg.v_change_p5(^p, cg.P5_CONSTRAINT_NOT_NULL)
+                } else { _: cg.op2(^p, opc.OP_IS_NULL, i_reg, ignore_dest) }
             }
             if n_generated == 0 && n_seen_replace == 0 -> break
             if b2nd_pass -> break
             b2nd_pass = true
             if n_seen_replace > 0 && p.db.tables[t].tab_flags & ast.TF_HAS_GENERATED != 0 {
                 // A REPLACE default may change what generated columns compute.
-                compute_generated_columns(p, a, reg_new_data + 1, t)
+                compute_generated_columns(^p, ^a, reg_new_data + 1, t)
             }
         }
     }
@@ -392,21 +392,21 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         ^on_error: if override_error != ast.OE_DEFAULT -> override_error else -> ast.OE_ABORT
         loop i in 0..<ast.list_len(a, chk) {
             e: ast.list_expr(a, chk, i)
-            if has_ai_chng && !expr_references_updated_column(a, e, chng, pk_chng) -> next
+            if has_ai_chng && !expr_references_updated_column(^a, e, chng, pk_chng) -> next
             if !b_affinity_done {
-                table_affinity(p, t, reg_new_data + 1)
+                table_affinity(^p, t, reg_new_data + 1)
                 b_affinity_done = true
             }
-            all_ok: cg.v_make_label(p)
-            e_copy: ast.expr_dup(a, e, 0)
-            if !p.db.malloc_failed -> ex.expr_if_true(p, a, e_copy, all_ok, cg.JUMPIFNULL)
-            ast.expr_delete(a, e_copy)
-            if on_error == ast.OE_IGNORE -> _: cg.goto(p, ignore_dest) else {
+            all_ok: cg.v_make_label(^p)
+            e_copy: ast.expr_dup(^a, e, 0)
+            if !p.db.malloc_failed -> ex.expr_if_true(^p, ^a, e_copy, all_ok, cg.JUMPIFNULL)
+            ast.expr_delete(^a, e_copy)
+            if on_error == ast.OE_IGNORE -> _: cg.goto(^p, ignore_dest) else {
                 z_name: a.lists[chk].items[i].ename
                 if on_error == ast.OE_REPLACE -> on_error = ast.OE_ABORT
-                cg.halt_constraint(p, base.CONSTRAINT_CHECK, on_error, z_name, cg.P5_CONSTRAINT_CHECK)
+                cg.halt_constraint(^p, base.CONSTRAINT_CHECK, on_error, z_name, cg.P5_CONSTRAINT_CHECK)
             }
-            cg.v_resolve_label(p, all_ok)
+            cg.v_resolve_label(^p, all_ok)
         }
         p.f.i_self_tab = 0
     }
@@ -416,37 +416,37 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
     ^ipk_top: 0
     ^ipk_bottom: 0
     if pk_chng && pk < 0 {
-        addr_rowid_ok: cg.v_make_label(p)
+        addr_rowid_ok: cg.v_make_label(^p)
         ^on_error: p.db.tables[t].key_conf
         if override_error != ast.OE_DEFAULT -> on_error = override_error else if on_error == ast.OE_DEFAULT {
             on_error = ast.OE_ABORT
         }
         if on_error == ast.OE_REPLACE && on_error != override_error && p.db.tables[t].index >= 0 {
-            ipk_top = cg.op0(p, opc.OP_GOTO) + 1
+            ipk_top = cg.op0(^p, opc.OP_GOTO) + 1
         }
         if is_update {
             // The rowid may not have changed after all.
-            _: cg.op3(p, opc.OP_EQ, reg_new_data, addr_rowid_ok, reg_old_data)
-            cg.v_change_p5(p, conn.CMP_NOTNULL)
+            _: cg.op3(^p, opc.OP_EQ, reg_new_data, addr_rowid_ok, reg_old_data)
+            cg.v_change_p5(^p, conn.CMP_NOTNULL)
         }
-        _: cg.op3(p, opc.OP_NOT_EXISTS, i_data_cur, addr_rowid_ok, reg_new_data)
+        _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, addr_rowid_ok, reg_new_data)
         if on_error == ast.OE_REPLACE {
             // The new row overwrites the table entry; its index entries go.
             if p.db.tables[t].index >= 0 {
-                cg.multi_write(p)
-                dl.generate_row_index_delete(p, a, t, i_data_cur, i_idx_cur, None, -1)
+                cg.multi_write(^p)
+                dl.generate_row_index_delete(^p, ^a, t, i_data_cur, i_idx_cur, None, -1)
             }
             seen_replace = true
-        } else if on_error == ast.OE_IGNORE { _: cg.goto(p, ignore_dest) } else {
+        } else if on_error == ast.OE_IGNORE { _: cg.goto(^p, ignore_dest) } else {
             if on_error != ast.OE_ROLLBACK && on_error != ast.OE_ABORT && on_error != ast.OE_FAIL {
                 on_error = ast.OE_ABORT
             }
-            cg.rowid_constraint(p, on_error, t)
+            cg.rowid_constraint(^p, on_error, t)
         }
-        cg.v_resolve_label(p, addr_rowid_ok)
+        cg.v_resolve_label(^p, addr_rowid_ok)
         if ipk_top != 0 {
-            ipk_bottom = cg.op0(p, opc.OP_GOTO)
-            cg.v_jump_here(p, ipk_top - 1)
+            ipk_bottom = cg.op0(^p, opc.OP_GOTO)
+            cg.v_jump_here(^p, ipk_top - 1)
         }
     }
 
@@ -461,9 +461,9 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         idx = p.db.indexes[cur].next
         ix += 1
         if a_reg_idx[k] == 0 -> next
-        addr_unique_ok: cg.v_make_label(p)
+        addr_unique_ok: cg.v_make_label(^p)
         if !b_affinity_done {
-            table_affinity(p, t, reg_new_data + 1)
+            table_affinity(^p, t, reg_new_data + 1)
             b_affinity_done = true
         }
         i_this_cur: i_idx_cur + k
@@ -471,9 +471,9 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         // Skip a partial index whose WHERE clause is not true.
         pw: p.db.indexes[cur].part_idx_where
         if pw >= 0 {
-            _: cg.op2(p, opc.OP_NULL, 0, a_reg_idx[k])
+            _: cg.op2(^p, opc.OP_NULL, 0, a_reg_idx[k])
             p.f.i_self_tab = -(reg_new_data + 1)
-            ex.expr_if_false_dup(p, a, pw, addr_unique_ok, cg.JUMPIFNULL)
+            ex.expr_if_false_dup(^p, ^a, pw, addr_unique_ok, cg.JUMPIFNULL)
             p.f.i_self_tab = 0
         }
 
@@ -485,26 +485,26 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
             if i_field == conn.XN_EXPR {
                 p.f.i_self_tab = -(reg_new_data + 1)
                 ie: ast.list_expr(a, p.db.indexes[cur].col_expr, i)
-                ex.expr_code_copy(p, a, ie, reg_idx + i)
+                ex.expr_code_copy(^p, ^a, ie, reg_idx + i)
                 p.f.i_self_tab = 0
             } else if i_field == conn.XN_ROWID || i_field == p.db.tables[t].ipkey {
-                _: cg.op2(p, opc.OP_INT_COPY, reg_new_data, reg_idx + i)
+                _: cg.op2(^p, opc.OP_INT_COPY, reg_new_data, reg_idx + i)
             } else {
                 x: cat.table_column_to_storage(p.db, t, i_field) + reg_new_data + 1
-                _: cg.op2(p, opc.OP_SCOPY, x, reg_idx + i)
+                _: cg.op2(^p, opc.OP_SCOPY, x, reg_idx + i)
             }
         }
-        _: cg.op3(p, opc.OP_MAKE_RECORD, reg_idx, n_column, a_reg_idx[k])
+        _: cg.op3(^p, opc.OP_MAKE_RECORD, reg_idx, n_column, a_reg_idx[k])
 
         // An UPDATE that leaves a WITHOUT ROWID PRIMARY KEY unchanged
         // cannot collide on it.
         if is_update && cur == pk && !pk_chng {
-            cg.v_resolve_label(p, addr_unique_ok)
+            cg.v_resolve_label(^p, addr_unique_ok)
             next
         }
         ^on_error: p.db.indexes[cur].on_error
         if on_error == ast.OE_NONE {
-            cg.v_resolve_label(p, addr_unique_ok)
+            cg.v_resolve_label(^p, addr_unique_ok)
             next
         }
         if override_error != ast.OE_DEFAULT -> on_error = override_error else if on_error == ast.OE_DEFAULT {
@@ -514,29 +514,29 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         // A REPLACE on the PRIMARY KEY of a WITHOUT ROWID table with no
         // other index needs no collision check: the insert overwrites.
         if k == 0 && idx < 0 && cur == pk && on_error == ast.OE_REPLACE {
-            cg.v_resolve_label(p, addr_unique_ok)
+            cg.v_resolve_label(^p, addr_unique_ok)
             next
         }
 
         n_key_col: p.db.indexes[cur].n_key_col
-        _: cg.op4_int(p, opc.OP_NO_CONFLICT, i_this_cur, addr_unique_ok, reg_idx, n_key_col)
+        _: cg.op4_int(^p, opc.OP_NO_CONFLICT, i_this_cur, addr_unique_ok, reg_idx, n_key_col)
 
         // The key of the conflicting row.
-        reg_r: if cur == pk -> reg_idx else -> cg.get_temp_range(p, n_pk_field)
+        reg_r: if cur == pk -> reg_idx else -> cg.get_temp_range(^p, n_pk_field)
         if is_update || on_error == ast.OE_REPLACE {
             if has_rowid {
-                _: cg.op2(p, opc.OP_IDX_ROWID, i_this_cur, reg_r)
+                _: cg.op2(^p, opc.OP_IDX_ROWID, i_this_cur, reg_r)
                 if is_update {
                     // A conflict only when that row is not this one.
-                    _: cg.op3(p, opc.OP_EQ, reg_r, addr_unique_ok, reg_old_data)
-                    cg.v_change_p5(p, conn.CMP_NOTNULL)
+                    _: cg.op3(^p, opc.OP_EQ, reg_r, addr_unique_ok, reg_old_data)
+                    cg.v_change_p5(^p, conn.CMP_NOTNULL)
                 }
             } else {
                 pk_n_key: p.db.indexes[pk].n_key_col
                 if cur != pk {
                     loop i in 0..<pk_n_key {
                         x: cat.table_column_to_index(p.db, cur, p.db.indexes[pk].ai_column[i])
-                        _: cg.op3(p, opc.OP_COLUMN, i_this_cur, x, reg_r + i)
+                        _: cg.op3(^p, opc.OP_COLUMN, i_this_cur, x, reg_r + i)
                     }
                 }
                 if is_update {
@@ -547,14 +547,14 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
                     reg_cmp: if p.db.indexes[cur].idx_type == ast.IDXTYPE_PRIMARYKEY -> reg_idx else -> reg_r
                     loop i in 0..<pk_n_key {
                         coll_name: p.db.indexes[pk].coll[i].copy()
-                        coll: cat.locate_coll_seq(p, a, coll_name)
+                        coll: cat.locate_coll_seq(^p, ^a, coll_name)
                         if i == pk_n_key - 1 {
                             addr_jump = addr_unique_ok
                             op = opc.OP_EQ
                         }
                         x: cat.table_column_to_storage(p.db, t, p.db.indexes[pk].ai_column[i])
-                        _: cg.op4(p, op, reg_old_data + 1 + x, addr_jump, reg_cmp + i, conn.P4.Coll(coll))
-                        cg.v_change_p5(p, conn.CMP_NOTNULL)
+                        _: cg.op4(^p, op, reg_old_data + 1 + x, addr_jump, reg_cmp + i, conn.P4.Coll(coll))
+                        cg.v_change_p5(^p, conn.CMP_NOTNULL)
                     }
                 }
             }
@@ -562,27 +562,27 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
 
         // What a duplicate does.
         if on_error == ast.OE_ROLLBACK || on_error == ast.OE_ABORT || on_error == ast.OE_FAIL {
-            cg.unique_constraint(p, on_error, cur)
-        } else if on_error == ast.OE_IGNORE { _: cg.goto(p, ignore_dest) } else {
+            cg.unique_constraint(^p, on_error, cur)
+        } else if on_error == ast.OE_IGNORE { _: cg.goto(^p, ignore_dest) } else {
             e_mode: if cur == pk -> we.ONEPASS_SINGLE else -> we.ONEPASS_OFF
-            dl.generate_row_delete(p, a, t, i_data_cur, i_idx_cur, reg_r, n_pk_field, false, e_mode, i_this_cur)
+            dl.generate_row_delete(^p, ^a, t, i_data_cur, i_idx_cur, reg_r, n_pk_field, false, e_mode, i_this_cur)
             seen_replace = true
         }
-        cg.v_resolve_label(p, addr_unique_ok)
-        if reg_r != reg_idx -> cg.release_temp_range(p, reg_r, n_pk_field)
+        cg.v_resolve_label(^p, addr_unique_ok)
+        if reg_r != reg_idx -> cg.release_temp_range(^p, reg_r, n_pk_field)
     }
 
     // The deferred REPLACE rowid check runs last.
     if ipk_top != 0 {
-        _: cg.goto(p, ipk_top)
-        cg.v_jump_here(p, ipk_bottom)
+        _: cg.goto(^p, ipk_top)
+        cg.v_jump_here(^p, ipk_bottom)
     }
 
     // The table record.
     if has_rowid {
         n_nv_col: p.db.tables[t].n_nv_col
-        _: cg.op3(p, opc.OP_MAKE_RECORD, reg_new_data + 1, n_nv_col, a_reg_idx[ix])
-        if !b_affinity_done -> table_affinity(p, t, 0)
+        _: cg.op3(^p, opc.OP_MAKE_RECORD, reg_new_data + 1, n_nv_col, a_reg_idx[ix])
+        if !b_affinity_done -> table_affinity(^p, t, 0)
     }
     seen_replace
 }
@@ -606,15 +606,15 @@ complete_insertion: fn(p: ^cg.Parse, a: ast.AST, t: Int, i_data_cur: Int, i_idx_
         if p.db.indexes[cur].part_idx_where >= 0 {
             // A row outside the partial index has a NULL record.
             skip: cg.v_current_addr(p) + 2
-            _: cg.op2(p, opc.OP_IS_NULL, a_reg_idx[k], skip)
+            _: cg.op2(^p, opc.OP_IS_NULL, a_reg_idx[k], skip)
         }
         ^pik: if use_seek -> conn.OPFLAG_USESEEKRESULT else -> 0
         if p.db.indexes[cur].idx_type == ast.IDXTYPE_PRIMARYKEY && !has_rowid {
             pik = pik | conn.OPFLAG_NCHANGE | update_flags & conn.OPFLAG_SAVEPOSITION
         }
         n: if p.db.indexes[cur].uniq_not_null -> p.db.indexes[cur].n_key_col else -> p.db.indexes[cur].n_column
-        _: cg.op4_int(p, opc.OP_IDX_INSERT, i_idx_cur + k, a_reg_idx[k], a_reg_idx[k] + 1, n)
-        cg.v_change_p5(p, pik)
+        _: cg.op4_int(^p, opc.OP_IDX_INSERT, i_idx_cur + k, a_reg_idx[k], a_reg_idx[k] + 1, n)
+        cg.v_change_p5(^p, pik)
     }
     if !has_rowid {
         return
@@ -625,9 +625,9 @@ complete_insertion: fn(p: ^cg.Parse, a: ast.AST, t: Int, i_data_cur: Int, i_idx_
     }
     if append_bias -> pik |= conn.OPFLAG_APPEND
     if use_seek -> pik |= conn.OPFLAG_USESEEKRESULT
-    _: cg.op3(p, opc.OP_INSERT, i_data_cur, a_reg_idx[i], reg_new_data)
-    if a.ctx.nested == 0 -> cg.v_append_p4(p, conn.P4.Table(t))
-    cg.v_change_p5(p, pik)
+    _: cg.op3(^p, opc.OP_INSERT, i_data_cur, a_reg_idx[i], reg_new_data)
+    if a.ctx.nested == 0 -> cg.v_append_p4(^p, conn.P4.Table(t))
+    cg.v_change_p5(^p, pik)
 }
 
 // sqlite3Insert: code INSERT INTO src (column) select, or VALUES or
@@ -644,43 +644,43 @@ insert: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select0: Int, column: Int, on_er
         if select >= 0 && a.selects[select].sel_flags & ast.SF_VALUES != 0 && a.selects[select].prior < 0 {
             list = a.selects[select].elist
             a.selects[select].elist = -1
-            ast.select_delete(a, select)
+            ast.select_delete(^a, select)
             select = -1
         }
-        insert_body(p, a, src, select, list, column, on_error, upsert)
+        insert_body(^p, ^a, src, select, list, column, on_error, upsert)
     }
-    ast.src_list_delete(a, src)
-    ast.expr_list_delete(a, list)
-    ast.upsert_delete(a, upsert)
-    ast.select_delete(a, select)
+    ast.src_list_delete(^a, src)
+    ast.expr_list_delete(^a, list)
+    ast.upsert_delete(^a, upsert)
+    ast.select_delete(^a, select)
 }
 
 // The body of sqlite3Insert up to its insert_cleanup label.
 insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, column: Int, on_error: Int, upsert: Int) -[DB]> Never! {
-    t: dl.src_list_lookup(p, a, src)
+    t: dl.src_list_lookup(^p, ^a, src)
     if t < 0 {
         return
     }
     si: ast.src_item(a, src, 0)
     i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
-    if cg.auth_check(p, a, conn.AUTH_INSERT, Val(p.db.tables[t].name.copy()), None, Val(p.db.dbs[i_db].name.copy())) != 0 {
+    if cg.auth_check(^p, ^a, conn.AUTH_INSERT, Val(p.db.tables[t].name.copy()), None, Val(p.db.dbs[i_db].name.copy())) != 0 {
         return
     }
     without_rowid: !ex.has_rowid(p.db, t)
     ^g: p.up
-    if g.view_get_column_names(p, a, t) != 0 {
+    if g.view_get_column_names(^p, ^a, t) != 0 {
         return
     }
-    if dl.is_read_only(p, a, t) {
+    if dl.is_read_only(p, ^a, t) {
         return
     }
 
-    cg.get_vdbe(p)
-    if a.ctx.nested == 0 -> cg.v_count_changes(p)
-    cg.begin_write_operation(p, a, select >= 0, i_db)
+    cg.get_vdbe(^p)
+    if a.ctx.nested == 0 -> cg.v_count_changes(^p)
+    cg.begin_write_operation(^p, ^a, select >= 0, i_db)
 
     // The AUTOINCREMENT counter, read from sqlite_sequence.
-    reg_autoinc: autoinc_begin(p, a, i_db, t)
+    reg_autoinc: autoinc_begin(^p, ^a, i_db, t)
 
     // The registers of the new row: the rowid, then the columns.
     n_col: p.db.tables[t].cols.len()
@@ -708,7 +708,7 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
                     if i != j -> b_id_list_in_order = false
                     if j == p.db.tables[t].ipkey -> ipk_column = i
                     if p.db.tables[t].cols[j].col_flags & (conn.COLFLAG_STORED | conn.COLFLAG_VIRTUAL) != 0 {
-                        ast.error(a, "cannot INSERT into generated column \"{ast.text(p.db.tables[t].cols[j].name)}\"")
+                        ast.error(^a, "cannot INSERT into generated column \"{ast.text(p.db.tables[t].cols[j].name)}\"")
                         return
                     }
                     found = true
@@ -721,7 +721,7 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
                     b_id_list_in_order = false
                 } else {
                     z_tab: wh.src_item_text(a, si)
-                    ast.error(a, "table {z_tab} has no column named {ast.text(z_name)}")
+                    ast.error(^a, "table {z_tab} has no column named {ast.text(z_name)}")
                     p.f.check_schema = true
                     return
                 }
@@ -741,33 +741,33 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         p.f.n_mem += 1
         reg_yield: p.f.n_mem
         addr_top: cg.v_current_addr(p) + 1
-        _: cg.op3(p, opc.OP_INIT_COROUTINE, reg_yield, 0, addr_top)
+        _: cg.op3(^p, opc.OP_INIT_COROUTINE, reg_yield, 0, addr_top)
         dest = ex.select_dest_init(cg.SRT_COROUTINE, reg_yield)
         dest.i_sdst = if b_id_list_in_order -> reg_data else -> 0
         dest.n_sdst = n_col
-        rc: sel.select(p, a, select, dest)
+        rc: sel.select(^p, ^a, select, ^dest)
         reg_from_select = dest.i_sdst
         if rc != 0 || cg.n_err(a) != 0 {
             return
         }
-        cg.v_end_coroutine(p, reg_yield)
-        cg.v_jump_here(p, addr_top - 1)
+        cg.v_end_coroutine(^p, reg_yield)
+        cg.v_jump_here(^p, addr_top - 1)
         n_column = ast.list_len(a, a.selects[select].elist)
         if reads_table(p, i_db, t) -> use_temp_table = true
         if use_temp_table {
             src_tab = p.f.n_tab
             p.f.n_tab += 1
-            reg_rec: cg.get_temp_reg(p)
-            reg_temp_rowid: cg.get_temp_reg(p)
-            _: cg.op2(p, opc.OP_OPEN_EPHEMERAL, src_tab, n_column)
-            addr_l: cg.op1(p, opc.OP_YIELD, dest.i_sd_parm)
-            _: cg.op3(p, opc.OP_MAKE_RECORD, reg_from_select, n_column, reg_rec)
-            _: cg.op2(p, opc.OP_NEW_ROWID, src_tab, reg_temp_rowid)
-            _: cg.op3(p, opc.OP_INSERT, src_tab, reg_rec, reg_temp_rowid)
-            _: cg.goto(p, addr_l)
-            cg.v_jump_here(p, addr_l)
-            cg.release_temp_reg(p, reg_rec)
-            cg.release_temp_reg(p, reg_temp_rowid)
+            reg_rec: cg.get_temp_reg(^p)
+            reg_temp_rowid: cg.get_temp_reg(^p)
+            _: cg.op2(^p, opc.OP_OPEN_EPHEMERAL, src_tab, n_column)
+            addr_l: cg.op1(^p, opc.OP_YIELD, dest.i_sd_parm)
+            _: cg.op3(^p, opc.OP_MAKE_RECORD, reg_from_select, n_column, reg_rec)
+            _: cg.op2(^p, opc.OP_NEW_ROWID, src_tab, reg_temp_rowid)
+            _: cg.op3(^p, opc.OP_INSERT, src_tab, reg_rec, reg_temp_rowid)
+            _: cg.goto(^p, addr_l)
+            cg.v_jump_here(^p, addr_l)
+            cg.release_temp_reg(^p, reg_rec)
+            cg.release_temp_reg(^p, reg_temp_rowid)
         }
     } else {
         // A single-row VALUES clause, or DEFAULT VALUES.
@@ -775,9 +775,9 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         if list >= 0 {
             n_column = ast.list_len(a, list)
             mark: p.ncs.len()
-            nc: rs.nc_push(p, rs.nc_new(-1, 0))
-            rc: rs.resolve_expr_list_names(p, a, nc, list)
-            rs.nc_release(p, mark)
+            nc: rs.nc_push(^p, rs.nc_new(-1, 0))
+            rc: rs.resolve_expr_list_names(^p, ^a, nc, list)
+            rs.nc_release(^p, mark)
             if rc != 0 {
                 return
             }
@@ -803,12 +803,12 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         }
         if n_column != n_col - n_hidden {
             z_tab: wh.src_item_text(a, si)
-            ast.error(a, "table {z_tab} has {n_col - n_hidden} columns but {n_column} values were supplied")
+            ast.error(^a, "table {z_tab} has {n_col - n_hidden} columns but {n_column} values were supplied")
             return
         }
     }
     if column >= 0 && n_column != n_id {
-        ast.error(a, "{n_column} values for {n_id} columns")
+        ast.error(^a, "{n_column} values for {n_id} columns")
         return
     }
 
@@ -817,12 +817,12 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
     if p.db.flags & conn.SQLITE_COUNT_ROWS != 0 && a.ctx.nested == 0 && p.f.trigger_tab < 0 && !p.f.b_returning {
         p.f.n_mem += 1
         reg_row_count = p.f.n_mem
-        _: cg.op2(p, opc.OP_INTEGER, 0, reg_row_count)
+        _: cg.op2(^p, opc.OP_INTEGER, 0, reg_row_count)
     }
 
     // Open the table and its indices; a register for each index record
     // and, last, the table record.
-    opened: dl.open_table_and_indices(p, a, t, opc.OP_OPEN_WRITE, 0, -1, None)
+    opened: dl.open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, 0, -1, None)
     i_data_cur: opened.data_cur
     i_idx_cur: opened.idx_cur
     ^a_reg_idx: [Int]{}
@@ -836,7 +836,7 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
     p.f.n_mem += 1
     a_reg_idx.push(p.f.n_mem)
     if upsert >= 0 {
-        ast.error(a, "ON CONFLICT DO UPDATE (upsert) is not supported in this build")
+        ast.error(^a, "ON CONFLICT DO UPDATE (upsert) is not supported in this build")
         return
     }
 
@@ -844,14 +844,14 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
     ^addr_ins_top: 0
     ^addr_cont: 0
     if use_temp_table {
-        addr_ins_top = cg.op1(p, opc.OP_REWIND, src_tab)
+        addr_ins_top = cg.op1(^p, opc.OP_REWIND, src_tab)
         addr_cont = cg.v_current_addr(p)
     } else if select >= 0 {
-        addr_ins_top = cg.op1(p, opc.OP_YIELD, dest.i_sd_parm)
+        addr_ins_top = cg.op1(^p, opc.OP_YIELD, dest.i_sd_parm)
         addr_cont = addr_ins_top
         // The SELECT's INTEGER PRIMARY KEY goes to the rowid register now,
         // before its own slot is set to NULL below.
-        if ipk_column >= 0 -> _: cg.op2(p, opc.OP_COPY, reg_from_select + ipk_column, reg_rowid)
+        if ipk_column >= 0 -> _: cg.op2(^p, opc.OP_COPY, reg_from_select + ipk_column, reg_rowid)
     }
 
     // The ordinary columns, in storage order from reg_data. The rowid and
@@ -863,7 +863,7 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         i_reg_store += 1
         if i == p.db.tables[t].ipkey {
             // The INTEGER PRIMARY KEY is the rowid: its slot holds NULL.
-            _: cg.op1(p, opc.OP_SOFT_NULL, store)
+            _: cg.op1(^p, opc.OP_SOFT_NULL, store)
             next
         }
         col_flags: p.db.tables[t].cols[i].col_flags
@@ -876,7 +876,7 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
             } else if col_flags & conn.COLFLAG_STORED != 0 { next } else if column < 0 {
                 // A hidden column not named gets its default.
                 dflt: cat.column_expr(p.db, a, t, i)
-                ex.expr_code_factorable(p, a, dflt, store)
+                ex.expr_code_factorable(^p, ^a, dflt, store)
                 next
             }
         }
@@ -887,78 +887,78 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
             if j >= n_id {
                 // A column the IDLIST does not name gets its default.
                 dflt: cat.column_expr(p.db, a, t, i)
-                ex.expr_code_factorable(p, a, dflt, store)
+                ex.expr_code_factorable(^p, ^a, dflt, store)
                 next
             }
             k = j
         } else if n_column == 0 {
             // DEFAULT VALUES.
             dflt: cat.column_expr(p.db, a, t, i)
-            ex.expr_code_factorable(p, a, dflt, store)
+            ex.expr_code_factorable(^p, ^a, dflt, store)
             next
         } else { k = i - n_hidden }
-        if use_temp_table -> _: cg.op3(p, opc.OP_COLUMN, src_tab, k, store) else if select >= 0 {
-            if reg_from_select != reg_data -> _: cg.op2(p, opc.OP_SCOPY, reg_from_select + k, store)
+        if use_temp_table -> _: cg.op3(^p, opc.OP_COLUMN, src_tab, k, store) else if select >= 0 {
+            if reg_from_select != reg_data -> _: cg.op2(^p, opc.OP_SCOPY, reg_from_select + k, store)
         } else {
             x: ast.list_expr(a, list, k)
-            y: ex.expr_code_target(p, a, x, store)
+            y: ex.expr_code_target(^p, ^a, x, store)
             if y != store {
                 op: if ast.has(a, x, ast.EP_SUBQUERY) -> opc.OP_COPY else -> opc.OP_SCOPY
-                _: cg.op2(p, op, y, store)
+                _: cg.op2(^p, op, y, store)
             }
         }
     }
 
     // The new rowid: the one given, or OP_NewRowid when it is NULL or
     // there is none.
-    end_of_loop: cg.v_make_label(p)
+    end_of_loop: cg.v_make_label(^p)
     ^append_flag: false
     if ipk_column >= 0 {
-        if use_temp_table -> _: cg.op3(p, opc.OP_COLUMN, src_tab, ipk_column, reg_rowid) else if select < 0 {
+        if use_temp_table -> _: cg.op3(^p, opc.OP_COLUMN, src_tab, ipk_column, reg_rowid) else if select < 0 {
             ipk: ast.list_expr(a, list, ipk_column)
             if a.exprs[ipk].op == tk.TK_NULL {
-                _: cg.op3(p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
+                _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
                 append_flag = true
-            } else { ex.expr_code(p, a, ipk, reg_rowid) }
+            } else { ex.expr_code(^p, ^a, ipk, reg_rowid) }
         }
         if !append_flag {
-            addr1: cg.op1(p, opc.OP_NOT_NULL, reg_rowid)
-            _: cg.op3(p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
-            cg.v_jump_here(p, addr1)
-            _: cg.op1(p, opc.OP_MUST_BE_INT, reg_rowid)
+            addr1: cg.op1(^p, opc.OP_NOT_NULL, reg_rowid)
+            _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
+            cg.v_jump_here(^p, addr1)
+            _: cg.op1(^p, opc.OP_MUST_BE_INT, reg_rowid)
         }
-    } else if without_rowid { _: cg.op2(p, opc.OP_NULL, 0, reg_rowid) } else {
-        _: cg.op3(p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
+    } else if without_rowid { _: cg.op2(^p, opc.OP_NULL, 0, reg_rowid) } else {
+        _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
         append_flag = true
     }
     // autoIncStep: track the largest rowid.
-    if reg_autoinc > 0 -> _: cg.op2(p, opc.OP_MEM_MAX, reg_autoinc, reg_rowid)
+    if reg_autoinc > 0 -> _: cg.op2(^p, opc.OP_MEM_MAX, reg_autoinc, reg_rowid)
 
     // The generated columns, which may use the rowid.
-    if tflags & ast.TF_HAS_GENERATED != 0 -> compute_generated_columns(p, a, reg_rowid + 1, t)
+    if tflags & ast.TF_HAS_GENERATED != 0 -> compute_generated_columns(^p, ^a, reg_rowid + 1, t)
 
     // Check the constraints and write the row.
-    is_replace: generate_constraint_checks(p, a, t, a_reg_idx, i_data_cur, i_idx_cur, reg_ins, 0, ipk_column >= 0, on_error, end_of_loop, None)
+    is_replace: generate_constraint_checks(^p, ^a, t, a_reg_idx, i_data_cur, i_idx_cur, reg_ins, 0, ipk_column >= 0, on_error, end_of_loop, None)
     b_use_seek: !is_replace || !aux.has_sub_program(p.f.v)
-    complete_insertion(p, a, t, i_data_cur, i_idx_cur, reg_ins, a_reg_idx, 0, append_flag, b_use_seek)
+    complete_insertion(^p, a, t, i_data_cur, i_idx_cur, reg_ins, a_reg_idx, 0, append_flag, b_use_seek)
 
-    if reg_row_count != 0 -> _: cg.op2(p, opc.OP_ADD_IMM, reg_row_count, 1)
+    if reg_row_count != 0 -> _: cg.op2(^p, opc.OP_ADD_IMM, reg_row_count, 1)
 
     // The bottom of the insertion loop.
-    cg.v_resolve_label(p, end_of_loop)
+    cg.v_resolve_label(^p, end_of_loop)
     if use_temp_table {
-        _: cg.op2(p, opc.OP_NEXT, src_tab, addr_cont)
-        cg.v_jump_here(p, addr_ins_top)
-        _: cg.op1(p, opc.OP_CLOSE, src_tab)
+        _: cg.op2(^p, opc.OP_NEXT, src_tab, addr_cont)
+        cg.v_jump_here(^p, addr_ins_top)
+        _: cg.op1(^p, opc.OP_CLOSE, src_tab)
     } else if select >= 0 {
-        _: cg.goto(p, addr_cont)
-        cg.v_jump_here(p, addr_ins_top)
+        _: cg.goto(^p, addr_cont)
+        cg.v_jump_here(^p, addr_ins_top)
     }
 
     // Store the largest rowids AUTOINCREMENT tables reached in
     // sqlite_sequence.
-    if a.ctx.nested == 0 && p.f.trigger_tab < 0 -> dl.autoincrement_end(p, a)
+    if a.ctx.nested == 0 && p.f.trigger_tab < 0 -> dl.autoincrement_end(^p, ^a)
 
     // Return the number of rows inserted.
-    if reg_row_count != 0 -> dl.code_change_count(p, reg_row_count, "rows inserted")
+    if reg_row_count != 0 -> dl.code_change_count(^p, reg_row_count, "rows inserted")
 }

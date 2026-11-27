@@ -203,7 +203,7 @@ hex_value: fn(text: String) -> Int TableError! {
 hex_list: fn(text: String) -> [Int] TableError! {
     ^out: [Int]{}
     loop word in text.trim().split(" ") {
-        if word != "" -> out.push(hex_value(word))
+        if word != "" -> out.push(hex_value(word)?)
     }
     Ok(out)
 }
@@ -220,8 +220,8 @@ prop_rows: fn(text: String) -> [PropRow] TableError! {
         parts: line.split(";").to_list()
         if parts.len() < 2 -> next
         span: parts[0].trim().partition("..")
-        a: hex_value(span.head.trim())
-        b: if span.sep == "" -> a else -> hex_value(span.tail.trim())
+        a: hex_value(span.head.trim())?
+        b: if span.sep == "" -> a else -> hex_value(span.tail.trim())?
         ^fields: [String]{}
         loop at in 1..<parts.len() -> fields.push(parts[at].trim().copy())
         rows.push(PropRow{a: a, b: b, fields: fields})
@@ -319,7 +319,7 @@ pinned_digest: fn(sums: String, name: String) -> String TableError! {
 read_pinned: fn(name: String, sums: String) -[FS]> String TableError! {
     path: "{UCD_DIR}/{name}"
     bytes: files.read_bytes(path) ?? return Err(fail("cannot read {path}: {err}"))
-    expected: pinned_digest(sums, name)
+    expected: pinned_digest(sums, name)?
     actual: crypto.sha256(bytes).hex()
     if actual != expected -> return Err(fail("{path} sha256 {actual}, SHA256SUMS pins {expected}"))
     String.from_bytes(bytes) ?? return Err(fail("{path} is not UTF-8"))
@@ -332,7 +332,7 @@ parse_unicode_data: fn(text: String, ucd: ^Ucd) TableError! {
         if raw == "" -> next
         f: raw.split(";").to_list()
         if f.len() < 14 -> next
-        cp: hex_value(f[0])
+        cp: hex_value(f[0])?
         name: f[1].copy()
         gc: f[2].copy()
         first: name.ends_with(", First>")
@@ -361,16 +361,16 @@ parse_unicode_data: fn(text: String, ucd: ^Ucd) TableError! {
         if last -> next
         ccc: decimal(f[3])
         if ccc != 0 -> ucd.ccc.push(Span{a: cp, b: cp, label: ccc})
-        if f[12] != "" -> put(ucd.upper, cp, [Int]{hex_value(f[12])})
-        if f[13] != "" -> put(ucd.lower, cp, [Int]{hex_value(f[13])})
-        if f.len() > 14 && f[14] != "" -> put(ucd.title, cp, [Int]{hex_value(f[14])})
+        if f[12] != "" -> put(^ucd.upper, cp, [Int]{hex_value(f[12])?})
+        if f[13] != "" -> put(^ucd.lower, cp, [Int]{hex_value(f[13])?})
+        if f.len() > 14 && f[14] != "" -> put(^ucd.title, cp, [Int]{hex_value(f[14])?})
         decomposition: f[5].trim()
         if decomposition != "" {
             tagged: decomposition.starts_with("<")
             rest: if tagged -> decomposition.partition(">").tail.trim() else -> decomposition
-            cps: hex_list(rest)
-            put(ucd.compat, cp, cps.copy())
-            if !tagged -> put(ucd.canon, cp, cps)
+            cps: hex_list(rest)?
+            put(^ucd.compat, cp, cps.copy())
+            if !tagged -> put(^ucd.canon, cp, cps)
         }
     }
     if pending >= 0 -> return Err(fail("unterminated UnicodeData First/Last range"))
@@ -391,10 +391,10 @@ parse_special_casing: fn(text: String, ucd: ^Ucd) TableError! {
         ^f: [String]{}
         loop part in line.split(";") -> f.push(part.trim().copy())
         if f.len() < 5 || f[4] != "" -> next
-        cp: hex_value(f[0])
-        put(ucd.lower, cp, hex_list(f[1]))
-        put(ucd.title, cp, hex_list(f[2]))
-        put(ucd.upper, cp, hex_list(f[3]))
+        cp: hex_value(f[0])?
+        put(^ucd.lower, cp, hex_list(f[1])?)
+        put(^ucd.title, cp, hex_list(f[2])?)
+        put(^ucd.upper, cp, hex_list(f[3])?)
     }
     Ok()
 }
@@ -408,12 +408,12 @@ parse_case_folding: fn(text: String, ucd: ^Ucd) TableError! {
         ^f: [String]{}
         loop part in line.split(";") -> f.push(part.trim().copy())
         if f.len() < 3 -> next
-        cp: hex_value(f[0])
-        mapping: hex_list(f[2])
+        cp: hex_value(f[0])?
+        mapping: hex_list(f[2])?
         status: f[1].copy()
-        if status == "C" || status == "F" -> put(ucd.fold, cp, mapping.copy())
+        if status == "C" || status == "F" -> put(^ucd.fold, cp, mapping.copy())
         if (status == "C" || status == "S") && mapping.len() == 1 {
-            put(ucd.simple_fold, cp, mapping)
+            put(^ucd.simple_fold, cp, mapping)
         }
     }
     Ok()
@@ -422,7 +422,7 @@ parse_case_folding: fn(text: String, ucd: ^Ucd) TableError! {
 read_ucd: fn() -[FS]> Ucd TableError! {
     sums: files.read(SUMS_PATH) ?? return Err(fail("cannot read {SUMS_PATH}: {err}"))
     ^texts: [String:String]{}
-    loop name in INPUTS -> texts[name] = read_pinned(name, sums)
+    loop name in INPUTS -> texts[name] = read_pinned(name, sums)?
     ^ucd: Ucd{
         ccc: [Span]{},
         canon: new_mapping(),
@@ -453,26 +453,26 @@ read_ucd: fn() -[FS]> Ucd TableError! {
         default_ignorable: [Span]{},
         white_space: [Span]{},
     }
-    parse_unicode_data(texts.get("UnicodeData.txt") ?? "", ucd)
-    parse_special_casing(texts.get("SpecialCasing.txt") ?? "", ucd)
-    parse_case_folding(texts.get("CaseFolding.txt") ?? "", ucd)
+    parse_unicode_data(texts.get("UnicodeData.txt") ?? "", ^ucd)?
+    parse_special_casing(texts.get("SpecialCasing.txt") ?? "", ^ucd)?
+    parse_case_folding(texts.get("CaseFolding.txt") ?? "", ^ucd)?
     // Full_Composition_Exclusion is the complete exclusion set; it supersedes
     // CompositionExclusions.txt, which is only verified.
-    ucd.exclusions = spans_where(prop_rows(texts.get("DerivedNormalizationProps.txt") ?? ""), 0, "Full_Composition_Exclusion")
+    ucd.exclusions = spans_where(prop_rows(texts.get("DerivedNormalizationProps.txt") ?? "")?, 0, "Full_Composition_Exclusion")
     // East_Asian_Width: 0 narrow (N, Na, H), 1 ambiguous (A), 2 wide (W, F).
-    loop row in prop_rows(texts.get("EastAsianWidth.txt") ?? "") {
+    loop row in prop_rows(texts.get("EastAsianWidth.txt") ?? "")? {
         width: row.fields[0].copy()
         class: if width == "A" -> 1 else -> (if width == "W" || width == "F" -> 2 else -> 0)
         ucd.east_asian_width.push(Span{a: row.a, b: row.b, label: class})
     }
-    emoji: prop_rows(texts.get("Emoji/emoji-data.txt") ?? "")
+    emoji: prop_rows(texts.get("Emoji/emoji-data.txt") ?? "")?
     ucd.extended_pictographic = spans_where(emoji, 0, "Extended_Pictographic")
     ucd.emoji_presentation = spans_where(emoji, 0, "Emoji_Presentation")
     ucd.emoji = spans_where(emoji, 0, "Emoji")
-    ucd.grapheme = merge_tagged(tagged_rows(prop_rows(texts.get("Auxiliary/GraphemeBreakProperty.txt") ?? ""), 0, GRAPHEME_TAGS))
-    ucd.word = merge_tagged(tagged_rows(prop_rows(texts.get("Auxiliary/WordBreakProperty.txt") ?? ""), 0, WORD_TAGS))
-    ucd.sentence = merge_tagged(tagged_rows(prop_rows(texts.get("Auxiliary/SentenceBreakProperty.txt") ?? ""), 0, SENTENCE_TAGS))
-    core: prop_rows(texts.get("DerivedCoreProperties.txt") ?? "")
+    ucd.grapheme = merge_tagged(tagged_rows(prop_rows(texts.get("Auxiliary/GraphemeBreakProperty.txt") ?? "")?, 0, GRAPHEME_TAGS))
+    ucd.word = merge_tagged(tagged_rows(prop_rows(texts.get("Auxiliary/WordBreakProperty.txt") ?? "")?, 0, WORD_TAGS))
+    ucd.sentence = merge_tagged(tagged_rows(prop_rows(texts.get("Auxiliary/SentenceBreakProperty.txt") ?? "")?, 0, SENTENCE_TAGS))
+    core: prop_rows(texts.get("DerivedCoreProperties.txt") ?? "")?
     ^incb: [PropRow]{}
     loop row in core {
         if row.fields.len() >= 2 && row.fields[0] == "InCB" {
@@ -486,7 +486,7 @@ read_ucd: fn() -[FS]> Ucd TableError! {
     ucd.lowercase = spans_where(core, 0, "Lowercase")
     ucd.uppercase = spans_where(core, 0, "Uppercase")
     ucd.default_ignorable = spans_where(core, 0, "Default_Ignorable_Code_Point")
-    ucd.white_space = spans_where(prop_rows(texts.get("PropList.txt") ?? ""), 0, "White_Space")
+    ucd.white_space = spans_where(prop_rows(texts.get("PropList.txt") ?? "")?, 0, "White_Space")
     Ok(ucd)
 }
 
@@ -567,9 +567,9 @@ digits_for: fn(max: Int) -> Int {
 table_text: fn(leaves: [Leaf], key_digits: Int, value_digits: Int) -> String TableError! {
     ^out: [U8]{}
     loop leaf in leaves {
-        table_digits(out, leaf.lo, key_digits)
-        table_digits(out, leaf.hi, key_digits)
-        if value_digits > 0 -> table_digits(out, leaf.value, value_digits)
+        table_digits(^out, leaf.lo, key_digits)?
+        table_digits(^out, leaf.hi, key_digits)?
+        if value_digits > 0 -> table_digits(^out, leaf.value, value_digits)?
     }
     Ok(String.from_bytes_lossy(out))
 }
@@ -585,7 +585,7 @@ ascii_line: fn(values: [Int], test: String) -> String TableError! {
     }
     digits: digits_for(high)
     ^out: [U8]{}
-    loop value in values -> table_digits(out, value, digits)
+    loop value in values -> table_digits(^out, value, digits)?
     Ok("    if (cp < I64{{{ASCII_SCALARS}}}) {{\n        return unicode_table_dense(rt_static_text(\"{String.from_bytes_lossy(out)}\"), cp, I64{{{digits}}}){test}\n    }}\n")
 }
 
@@ -613,9 +613,9 @@ value_lookup: fn(signature: String, leaves: [Leaf], missing: Int, scalar_keys: B
     if scalar_keys {
         ^values: [Int]{}
         loop cp in 0..<ASCII_SCALARS -> values.push(leaf_value(leaves, cp, missing))
-        ascii = ascii_line(values, "")
+        ascii = ascii_line(values, "")?
     }
-    Ok("{signature}{ascii}    unicode_table_value(rt_static_text(\"{table_text(leaves, key_digits, value_digits)}\"), I64{{{leaves.len()}}}, I64{{{key_digits}}}, I64{{{value_digits}}}, cp, I64{{{missing}}})\n}}\n")
+    Ok("{signature}{ascii}    unicode_table_value(rt_static_text(\"{table_text(leaves, key_digits, value_digits)?}\"), I64{{{leaves.len()}}}, I64{{{key_digits}}}, I64{{{value_digits}}}, cp, I64{{{missing}}})\n}}\n")
 }
 
 // A mapping's records and pool: adjacent one-scalar mappings with the same
@@ -662,21 +662,21 @@ mapping_table: fn(mapping: Mapping) -> MappingTable TableError! {
 
 // The lookup `function` of a mapping: cp maps to itself outside every record.
 mapping_lookup: fn(function: String, mapping: Mapping) -> String TableError! {
-    table: mapping_table(mapping)
+    table: mapping_table(mapping)?
     ^pool: [U8]{}
-    loop packed in table.pool -> table_digits(pool, packed, POOL_DIGITS)
-    records: table_text(table.leaves, SCALAR_DIGITS, SCALAR_DIGITS)
+    loop packed in table.pool -> table_digits(^pool, packed, POOL_DIGITS)?
+    records: table_text(table.leaves, SCALAR_DIGITS, SCALAR_DIGITS)?
     ^ascii: [Int]{}
     loop cp in 0..<ASCII_SCALARS {
         seq: mapping.seqs.get(cp) ?? [Int]{cp}
         if seq.len() != 1 -> return Err(fail("{function}: ASCII scalar {cp} has a full mapping"))
         ascii.push(seq[0])
     }
-    Ok("{function}: fn(cp: I64) -> I64 Never! {{\n{ascii_line(ascii, "")}    unicode_table_mapping(rt_static_text(\"{records}\"), I64{{{table.leaves.len()}}}, rt_static_text(\"{String.from_bytes_lossy(pool)}\"), cp)\n}}\n")
+    Ok("{function}: fn(cp: I64) -> I64 Never! {{\n{ascii_line(ascii, "")?}    unicode_table_mapping(rt_static_text(\"{records}\"), I64{{{table.leaves.len()}}}, rt_static_text(\"{String.from_bytes_lossy(pool)}\"), cp)\n}}\n")
 }
 
 jet_mapping: fn(name: String, mapping: Mapping) -> String TableError! {
-    Ok(mapping_lookup("unicode_{name}_mapping", mapping))
+    Ok(mapping_lookup("unicode_{name}_mapping", mapping)?)
 }
 
 jet_property: fn(name: String, spans: [Span]) -> String TableError! {
@@ -684,7 +684,7 @@ jet_property: fn(name: String, spans: [Span]) -> String TableError! {
     loop span in merge_pairs(spans) -> leaves.push(Leaf{lo: span.a, hi: span.b, value: 1})
     ^ascii: [Int]{}
     loop cp in 0..<ASCII_SCALARS -> ascii.push(leaf_value(leaves, cp, 0))
-    Ok("unicode_is_{name}: fn(cp: I64) -> Bool Never! {{\n{ascii_line(ascii, " != I64{{0}}")}    unicode_table_find(rt_static_text(\"{table_text(leaves, SCALAR_DIGITS, 0)}\"), I64{{{leaves.len()}}}, I64{{{SCALAR_DIGITS}}}, I64{{0}}, cp) >= I64{{0}}\n}}\n")
+    Ok("unicode_is_{name}: fn(cp: I64) -> Bool Never! {{\n{ascii_line(ascii, " != I64{{0}}")?}    unicode_table_find(rt_static_text(\"{table_text(leaves, SCALAR_DIGITS, 0)?}\"), I64{{{leaves.len()}}}, I64{{{SCALAR_DIGITS}}}, I64{{0}}, cp) >= I64{{0}}\n}}\n")
 }
 
 jet_tagged: fn(name: String, spans: [Span], missing: Int) -> String TableError! {
@@ -692,7 +692,7 @@ jet_tagged: fn(name: String, spans: [Span], missing: Int) -> String TableError! 
     loop span in spans {
         if span.label != missing -> leaves.push(Leaf{lo: span.a, hi: span.b, value: span.label})
     }
-    Ok(value_lookup("unicode_{name}: fn(cp: I64) -> I64 Never! {{\n", leaves, missing, true))
+    Ok(value_lookup("unicode_{name}: fn(cp: I64) -> I64 Never! {{\n", leaves, missing, true)?)
 }
 
 pascal: fn(name: String) -> String {
@@ -724,15 +724,15 @@ runtime_outputs: fn(ucd: Ucd, sums: String) -> [Output] TableError! {
         HEADER,
         "// Static range tables: I64 only, no allocation or Core indexing.\n",
         "// Full mappings pack three 21-bit scalar lanes (low lane first).\n",
-        jet_mapping("lower", ucd.lower),
+        jet_mapping("lower", ucd.lower)?,
         "\n",
-        jet_mapping("upper", ucd.upper),
+        jet_mapping("upper", ucd.upper)?,
         "\n",
-        jet_property("white_space", ucd.white_space),
+        jet_property("white_space", ucd.white_space)?,
         "\n",
-        jet_property("cased", ucd.cased),
+        jet_property("cased", ucd.cased)?,
         "\n",
-        jet_property("case_ignorable", ucd.case_ignorable),
+        jet_property("case_ignorable", ucd.case_ignorable)?,
     }.join("")
     limit: byte_len(tables)
     loop cp in ucd.canon.cps {
@@ -741,7 +741,7 @@ runtime_outputs: fn(ucd: Ucd, sums: String) -> [Output] TableError! {
         }
     }
     ^header_lines: [String]{HEADER}
-    loop name in INPUTS -> header_lines.push("// SHA256 {name}: {pinned_digest(sums, name)}\n")
+    loop name in INPUTS -> header_lines.push("// SHA256 {name}: {pinned_digest(sums, name)?}\n")
     header_lines.push("// NFC canonical-only tables; static range tables, no allocation/Core indexing.\n")
     header_lines.push("// Canonical mappings pack two 21-bit scalar lanes (low lane first).\n")
     pairs: compose_pairs(ucd)
@@ -754,11 +754,11 @@ runtime_outputs: fn(ucd: Ucd, sums: String) -> [Output] TableError! {
     loop span in merge_tagged(ucd.ccc) -> ccc.push(Leaf{lo: span.a, hi: span.b, value: span.label})
     normalize: [String]{
         header_lines.join(""),
-        mapping_lookup("unicode_canonical_mapping", ucd.canon),
+        mapping_lookup("unicode_canonical_mapping", ucd.canon)?,
         "\n",
-        value_lookup("unicode_normal_ccc: fn(cp: I64) -> I64 Never! {{\n", ccc, 0, true),
+        value_lookup("unicode_normal_ccc: fn(cp: I64) -> I64 Never! {{\n", ccc, 0, true)?,
         "\n",
-        value_lookup("unicode_normal_compose_key: fn(cp: I64) -> I64 Never! {{\n", compose, -1, false),
+        value_lookup("unicode_normal_compose_key: fn(cp: I64) -> I64 Never! {{\n", compose, -1, false)?,
         "\n",
         "unicode_normal_compose: fn(a: I64, b: I64) -> I64 Never! {{\n    unicode_normal_compose_key((a << I64{{21}}) | b)\n}}\n",
     }.join("")
@@ -768,21 +768,21 @@ runtime_outputs: fn(ucd: Ucd, sums: String) -> [Output] TableError! {
     ^zero_width: with_tags(general, [Int]{2, 3})
     loop span in ucd.default_ignorable -> zero_width.push(span.copy())
     lookups: [String]{
-        jet_mapping("title", ucd.title),
-        jet_mapping("fold", ucd.fold),
-        jet_property("lowercase", ucd.lowercase),
-        jet_property("uppercase", ucd.uppercase),
+        jet_mapping("title", ucd.title)?,
+        jet_mapping("fold", ucd.fold)?,
+        jet_property("lowercase", ucd.lowercase)?,
+        jet_property("uppercase", ucd.uppercase)?,
         // General_Category Cc: jet_text_is_control.
-        jet_property("control", with_tags(general, [Int]{0})),
+        jet_property("control", with_tags(general, [Int]{0}))?,
         // jet_text_is_zero_width_scalar: Mn, Me or Default_Ignorable_Code_Point.
-        jet_property("zero_width", zero_width),
+        jet_property("zero_width", zero_width)?,
         // jet_text_eaw_class == 2: East_Asian_Width W or F.
-        jet_property("east_asian_wide", with_tags(merge_tagged(ucd.east_asian_width), [Int]{2})),
-        jet_property("emoji", ucd.emoji),
-        jet_property("emoji_presentation", ucd.emoji_presentation),
-        jet_property("extended_pictographic", ucd.extended_pictographic),
-        jet_tagged("incb_class", ucd.incb, 0),
-        jet_tagged("grapheme_class", ucd.grapheme, 0),
+        jet_property("east_asian_wide", with_tags(merge_tagged(ucd.east_asian_width), [Int]{2}))?,
+        jet_property("emoji", ucd.emoji)?,
+        jet_property("emoji_presentation", ucd.emoji_presentation)?,
+        jet_property("extended_pictographic", ucd.extended_pictographic)?,
+        jet_tagged("incb_class", ucd.incb, 0)?,
+        jet_tagged("grapheme_class", ucd.grapheme, 0)?,
     }
     text_header: [String]{
         HEADER,
@@ -823,7 +823,7 @@ push_le: fn(out: ^[U8], value: Int, width: Int) TableError! {
 // Flat rows of `widths.len()` fields, each field little-endian at its width.
 records: fn(rows: [Int], widths: [Int]) -> [U8] TableError! {
     ^out: [U8]{}
-    loop at in 0..<rows.len() -> push_le(out, rows[at], widths[at % widths.len()])
+    loop at in 0..<rows.len() -> push_le(^out, rows[at], widths[at % widths.len()])?
     Ok(out)
 }
 
@@ -833,13 +833,13 @@ records: fn(rows: [Int], widths: [Int]) -> [U8] TableError! {
 jucd: fn(kind: Int, count: Int, stride: Int, body: [U8], pool: [U8]) -> [U8] TableError! {
     ^out: [U8]{}
     loop byte in "JUCD".bytes() -> out.push(byte)
-    push_le(out, 1, 2)
-    push_le(out, 0, 2)
-    push_le(out, 17, 3)
-    push_le(out, 0, 1)
+    push_le(^out, 1, 2)?
+    push_le(^out, 0, 2)?
+    push_le(^out, 17, 3)?
+    push_le(^out, 0, 1)?
     pool_offset: 40 + body.len()
     header: [Int]{kind, count, stride, 40, pool_offset, pool.len(), pool_offset + pool.len()}
-    loop value in header -> push_le(out, value, 4)
+    loop value in header -> push_le(^out, value, 4)?
     loop byte in body -> out.push(byte)
     loop byte in pool -> out.push(byte)
     Ok(out)
@@ -875,7 +875,7 @@ asset: fn(assets: ^[Asset], symbol: String, kind: Int, rows: [Int], widths: [Int
     ^stride: 0
     loop width in widths -> stride += width
     count: rows.len() /% widths.len()
-    bytes: jucd(kind, count, stride, records(rows, widths), pool)
+    bytes: jucd(kind, count, stride, records(rows, widths)?, pool)?
     size: bytes.len()
     digest: crypto.sha256(bytes).hex()
     assets.push(Asset{symbol: symbol, unit: lower_ascii(symbol), kind: kind, count: count, stride: stride, bytes: size, sha256: digest, data: bytes})
@@ -893,8 +893,8 @@ mapping_asset: fn(assets: ^[Asset], name: String, mapping: Mapping) TableError! 
         index.push(entry.seq.len())
         loop scalar in entry.seq -> pool.push(scalar)
     }
-    asset(assets, "UNICODE_{name}_POOL", 1, pool, [Int]{3}, [U8]{})
-    asset(assets, "UNICODE_{name}_INDEX", 4, index, [Int]{3, 4, 4}, [U8]{})
+    asset(^assets, "UNICODE_{name}_POOL", 1, pool, [Int]{3}, [U8]{})?
+    asset(^assets, "UNICODE_{name}_INDEX", 4, index, [Int]{3, 4, 4}, [U8]{})?
 }
 
 core_assets: fn(ucd: Ucd) -> [Asset] TableError! {
@@ -909,20 +909,20 @@ core_assets: fn(ucd: Ucd) -> [Asset] TableError! {
         index.push(if ucd.canon.seqs.has_key(entry.cp) -> 1 else -> 0)
         loop scalar in entry.seq -> pool.push(scalar)
     }
-    asset(assets, "UNICODE_DECOMP_POOL", 1, pool, [Int]{3}, [U8]{})
-    asset(assets, "UNICODE_DECOMP_INDEX", 5, index, [Int]{3, 2, 1, 1}, [U8]{})
-    asset(assets, "UNICODE_CCC", 3, span_rows(merge_tagged(ucd.ccc), true), [Int]{3, 3, 1}, [U8]{})
-    asset(assets, "UNICODE_COMPOSE_PAIRS", 6, compose_pairs(ucd), [Int]{3, 3, 3}, [U8]{})
-    mapping_asset(assets, "FOLD", ucd.fold)
-    mapping_asset(assets, "LOWER", ucd.lower)
-    mapping_asset(assets, "UPPER", ucd.upper)
-    mapping_asset(assets, "TITLE", ucd.title)
+    asset(^assets, "UNICODE_DECOMP_POOL", 1, pool, [Int]{3}, [U8]{})?
+    asset(^assets, "UNICODE_DECOMP_INDEX", 5, index, [Int]{3, 2, 1, 1}, [U8]{})?
+    asset(^assets, "UNICODE_CCC", 3, span_rows(merge_tagged(ucd.ccc), true), [Int]{3, 3, 1}, [U8]{})?
+    asset(^assets, "UNICODE_COMPOSE_PAIRS", 6, compose_pairs(ucd), [Int]{3, 3, 3}, [U8]{})?
+    mapping_asset(^assets, "FOLD", ucd.fold)?
+    mapping_asset(^assets, "LOWER", ucd.lower)?
+    mapping_asset(^assets, "UPPER", ucd.upper)?
+    mapping_asset(^assets, "TITLE", ucd.title)?
     ^simple: [Int]{}
     loop entry in entries(ucd.simple_fold) {
         simple.push(entry.cp)
         simple.push(entry.seq[0])
     }
-    asset(assets, "UNICODE_SIMPLE_FOLD", 7, simple, [Int]{3, 3}, [U8]{})
+    asset(^assets, "UNICODE_SIMPLE_FOLD", 7, simple, [Int]{3, 3}, [U8]{})?
     ranges: [String]{"WHITE_SPACE", "CASED", "CASE_IGNORABLE", "LETTER", "LOWERCASE", "UPPERCASE", "NUMERIC", "ALPHABETIC", "DEFAULT_IGNORABLE", "COMPOSITION_EXCLUSIONS", "EXTENDED_PICTOGRAPHIC", "EMOJI_PRESENTATION", "EMOJI"}
     loop name in ranges {
         spans: if name == {
@@ -940,7 +940,7 @@ core_assets: fn(ucd: Ucd) -> [Asset] TableError! {
             "EMOJI_PRESENTATION" -> ucd.emoji_presentation.copy()
             else -> ucd.emoji.copy()
         }
-        asset(assets, "UNICODE_{name}", 2, span_rows(spans, false), [Int]{3, 3}, [U8]{})
+        asset(^assets, "UNICODE_{name}", 2, span_rows(spans, false), [Int]{3, 3}, [U8]{})?
     }
     tagged: [String]{"GENERAL_CATEGORY", "EAST_ASIAN_WIDTH", "GRAPHEME_BREAK", "WORD_BREAK", "SENTENCE_BREAK", "INCB"}
     loop name in tagged {
@@ -952,7 +952,7 @@ core_assets: fn(ucd: Ucd) -> [Asset] TableError! {
             "SENTENCE_BREAK" -> ucd.sentence.copy()
             else -> ucd.incb.copy()
         }
-        asset(assets, "UNICODE_{name}", 3, span_rows(spans, true), [Int]{3, 3, 1}, [U8]{})
+        asset(^assets, "UNICODE_{name}", 3, span_rows(spans, true), [Int]{3, 3, 1}, [U8]{})?
     }
     // Names: [scalar, pool offset, length] rows over one UTF-8 pool; every
     // row decodes back to its UnicodeData name.
@@ -969,7 +969,7 @@ core_assets: fn(ucd: Ucd) -> [Asset] TableError! {
         decoded: String.from_bytes(name_pool[offset..<name_pool.len()]) ?? ""
         if decoded != row.name -> return Err(fail("name pool drift: {row.cp}"))
     }
-    asset(assets, "UNICODE_NAME_INDEX", 8, name_rows, [Int]{3, 4, 4}, name_pool)
+    asset(^assets, "UNICODE_NAME_INDEX", 8, name_rows, [Int]{3, 4, 4}, name_pool)?
     Ok(assets)
 }
 
@@ -977,7 +977,7 @@ manifest: fn(assets: [Asset], sums: String) -> String TableError! {
     ^lines: [String]{"{{", "  \"schema\": 1,", "  \"unicode\": \"17.0.0\",", "  \"byteOrder\": \"little\",", "  \"inputs\": {{"}
     loop at in 0..<INPUTS.len() {
         comma: if at + 1 < INPUTS.len() -> "," else -> ""
-        lines.push("    \"{INPUTS[at]}\": \"{pinned_digest(sums, INPUTS[at])}\"{comma}")
+        lines.push("    \"{INPUTS[at]}\": \"{pinned_digest(sums, INPUTS[at])?}\"{comma}")
     }
     lines.push("  }},")
     lines.push("  \"assets\": [")
@@ -1021,13 +1021,13 @@ string_kernel: fn(assets: [Asset]) -[FS]> String TableError! {
 
 generated: fn() -[FS]> [Output] TableError! {
     sums: files.read(SUMS_PATH) ?? return Err(fail("cannot read {SUMS_PATH}: {err}"))
-    ucd: read_ucd()
-    ^outputs: runtime_outputs(ucd, sums)
-    assets: core_assets(ucd)
+    ucd: read_ucd()?
+    ^outputs: runtime_outputs(ucd, sums)?
+    assets: core_assets(ucd)?
     ^segmentation: [String]{}
     loop symbol in
         ([String]{"UNICODE_WORD_BREAK", "UNICODE_SENTENCE_BREAK", "UNICODE_EXTENDED_PICTOGRAPHIC", "UNICODE_ALPHABETIC", "UNICODE_NUMERIC"}) {
-        segmentation.push(segmentation_entry(assets, symbol))
+        segmentation.push(segmentation_entry(assets, symbol)?)
     }
     outputs.push(text_output("Core/Text/SegmentationTables.jet", [String]{HEADER, "// Compiler-private data part; JUCD schema 1, Unicode 17.0.0, little-endian.\n// Each table embeds the core.text runtime asset's binary file when the program is built.\n", segmentation.join("\n")}.join("")))
     ^modules: [String]{}
@@ -1037,8 +1037,8 @@ generated: fn() -[FS]> [Output] TableError! {
         modules.push("{item.unit}: module")
     }
     outputs.push(text_output("{ASSET_DIR}/Assets.jet", "{HEADER}{modules.join("\n\n")}\n"))
-    outputs.push(text_output("{ASSET_DIR}/manifest.json", manifest(assets, sums)))
-    outputs.push(text_output(STRING_KERNEL, string_kernel(assets)))
+    outputs.push(text_output("{ASSET_DIR}/manifest.json", manifest(assets, sums)?))
+    outputs.push(text_output(STRING_KERNEL, string_kernel(assets)?))
     Ok(outputs)
 }
 
@@ -1047,7 +1047,7 @@ tables_main: fn(args: [String]) -[FS]> String TableError! {
     if args.len() > 1 || (args.len() == 1 && !check) {
         return Err(fail("usage: jet Tools/Agent/UnicodeTables.jet [--check]"))
     }
-    outputs: generated()
+    outputs: generated()?
     ^stale: [String]{}
     loop output in outputs {
         current: files.read_bytes(output.path) ?? [U8]{}
@@ -1069,16 +1069,16 @@ run: fn() { print(tables_main(process.args()) ?? process.fail(1, err.message)) }
     leaves: [Leaf]{Leaf{lo: 1, hi: 2, value: 5}, Leaf{lo: 70, hi: 70, value: 57}}
     assert_eq(value_lookup("f: fn(cp: I64) -> I64 Never! {{\n", leaves, -1, false) ?? err.message, "f: fn(cp: I64) -> I64 Never! {{\n    unicode_table_value(rt_static_text(\"$#%#()$)$]\"), I64{{2}}, I64{{2}}, I64{{1}}, cp, I64{{-1}})\n}}\n")
     ^out: [U8]{}
-    table_digits(out, 63, 1) ?? panic(err.message)
+    table_digits(^out, 63, 1) ?? panic(err.message)
     assert_eq(String.from_bytes_lossy(out), "c")
 }
 
 #Test("one-scalar mappings with one delta coalesce; full mappings pack three lanes into the pool") {
     ^mapping: new_mapping()
-    put(mapping, 65, [Int]{97})
-    put(mapping, 66, [Int]{98})
-    put(mapping, 223, [Int]{115, 115})
-    put(mapping, 300, [Int]{300})
+    put(^mapping, 65, [Int]{97})
+    put(^mapping, 66, [Int]{98})
+    put(^mapping, 223, [Int]{115, 115})
+    put(^mapping, 300, [Int]{300})
     table: mapping_table(mapping) ?? panic(err.message)
     assert_eq(table.leaves.len(), 3)
     assert_eq(table.leaves[0].hi, 66)

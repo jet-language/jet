@@ -81,10 +81,10 @@ sema_failure_solve: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleRe
     }
     if imports.len() > 0 {
         ^taken: name_table_sized(candidates.len() + imports.len() + 1)
-        loop facts in candidates -> ^_: name_intern(taken, facts.function_key)
+        loop facts in candidates -> ^_: name_intern(^taken, facts.function_key)
         loop key in imports.move() {
             if name_find(taken, key) != None -> next
-            ^_: name_intern(taken, key)
+            ^_: name_intern(^taken, key)
             candidates.push(SemaFunctionFailureFacts{function_key: key, direct: false, edges: [String]{}})
         }
     }
@@ -133,7 +133,7 @@ sema_failure_candidate_part: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
     loop module_index in from..<to {
         source_index: sema_registration_module_index(graph, modules[module_index].module_identity) ?? next
         loop facts in modules[module_index].failure_facts {
-            sema_failure_add_candidate(graph, source_index, facts, address_taken, candidates)
+            sema_failure_add_candidate(graph, source_index, facts, address_taken, ^candidates)
         }
     }
     candidates
@@ -272,7 +272,7 @@ sema_failure_fixpoint: fn(candidates: [SemaFunctionFailureFacts]) -> [String] Ne
     ^keys: name_table_sized(candidates.len() + 1)
     ^inferred: [Bool]{false}
     ids: loop facts in candidates -> {
-        id: name_index(name_intern(keys, facts.function_key))
+        id: name_index(name_intern(^keys, facts.function_key))
         if id == inferred.len() -> inferred.push(true)
         id
     }
@@ -399,7 +399,7 @@ sema_failure_domain_dedupe: fn(diagnostics: ^[Diagnostic], seen: ^NameTable) Nev
             repeats.push(index)
             next
         }
-        ^_: name_intern(seen, key)
+        ^_: name_intern(^seen, key)
     }
     loop repeats.pop() == .Val(index) -> ^_: diagnostics.remove(index, .Slot)
 }
@@ -428,7 +428,17 @@ sema_comptime_failure_closure_add: fn(graph: SemaRegistrationGraph, closure: ^Se
             closure.facts.push(facts.copy())
         }
     }
-    sema_comptime_push_obligations(result, closure.obligations)
+    sema_comptime_push_obligations(result, ^closure.obligations)
+}
+
+sema_diagnostics_have_pending_obligations: fn(diagnostics: [Diagnostic], start: Int) -> Bool Never! {
+    mark: sema_failure_obligation_mark()
+    stale: sema_failure_marks_stale_mark()
+    loop index in start..<diagnostics.len() {
+        detail: diagnostics[index].detail ?? ""
+        if detail.starts_with(mark) || detail.starts_with(stale) -> return true
+    }
+    false
 }
 
 // Settles the closure's obligations with a solve over its rows; each one
@@ -436,18 +446,38 @@ sema_comptime_failure_closure_add: fn(graph: SemaRegistrationGraph, closure: ^Se
 // carrier, as every function compile-time evaluation reached does in the
 // bundle (sema_failure_project_infallible). Returns whether every obligation
 // was discharged.
-sema_comptime_failure_closure_settle: fn(graph: SemaRegistrationGraph, closure: SemaComptimeFailureClosure, diagnostics: ^[Diagnostic]) -> Bool Never! {
-    if closure.obligations.len() == 0 -> return true
+sema_comptime_failure_closure_settle: fn(graph: SemaRegistrationGraph, closure: SemaComptimeFailureClosure, diagnostics: ^[Diagnostic], item_start: Int) -> Bool Never! {
+    has_diag_pending: sema_diagnostics_have_pending_obligations(diagnostics, item_start)
+    if closure.obligations.len() == 0 && !has_diag_pending -> return true
     ^candidates: [SemaFunctionFailureFacts]{}
     loop (index, facts) in closure.facts {
-        sema_failure_add_candidate(graph, closure.owners[index], facts, closure.address_taken, candidates)
+        sema_failure_add_candidate(graph, closure.owners[index], facts, closure.address_taken, ^candidates)
     }
     ^solved: name_table_sized(4)
-    loop key in sema_failure_fixpoint(candidates) -> ^_: name_intern(solved, key)
-    ^obligations: closure.obligations
-    if !sema_failure_settle_obligations(obligations, solved) -> return true
-    loop diagnostic in obligations -> diagnostics.push(diagnostic)
-    false
+    loop key in sema_failure_fixpoint(candidates) -> ^_: name_intern(^solved, key)
+    ^all_discharged: true
+    if has_diag_pending {
+        ^item_held: [Diagnostic]{}
+        loop diagnostics.len() > item_start {
+            diagnostic: diagnostics.pop() ?? break
+            item_held.push(diagnostic)
+        }
+        ^item_diags: [Diagnostic]{}
+        loop item_held.len() > 0 {
+            diagnostic: item_held.pop() ?? break
+            item_diags.push(diagnostic)
+        }
+        if sema_failure_settle_obligations(^item_diags, solved) -> all_discharged = false
+        loop diagnostic in item_diags -> diagnostics.push(diagnostic)
+    }
+    if closure.obligations.len() > 0 {
+        ^obligations: closure.obligations
+        if sema_failure_settle_obligations(^obligations, solved) {
+            loop diagnostic in obligations -> diagnostics.push(diagnostic)
+            all_discharged = false
+        }
+    }
+    all_discharged
 }
 
 // The diagnostic `diagnostic` defers to the failure solve: the key of the
@@ -465,9 +495,10 @@ sema_failure_obligation_callee: fn(diagnostic: Diagnostic, mark: String) -> Stri
 // that keeps it is checked again (`sema_failure_recheck_modules`).
 sema_check_function_failed: fn(diagnostics: [Diagnostic], start: Int, pending_obligations: Bool) -> Bool Never! {
     mark: sema_failure_obligation_mark()
+    stale: sema_failure_marks_stale_mark()
     loop index in start..<diagnostics.len() {
         if diagnostics[index].severity != DIAGNOSTIC_ERROR -> next
-        if pending_obligations && sema_failure_obligation_callee(diagnostics[index], mark) != None -> next
+        if pending_obligations && (sema_failure_obligation_callee(diagnostics[index], mark) != None || sema_failure_obligation_callee(diagnostics[index], stale) != None) -> next
         // Provisional crypto-misuse reports (E2702) are suppressed if the
         // effect pass reports an error, and C callback safety rejections
         // (E3203) still need the effect pass to check callback effect bounds.
@@ -514,7 +545,7 @@ sema_failure_recheck_modules: fn(graph: SemaRegistrationGraph, modules: [SemaGra
     loop _ in modules -> declaring.push(false)
     loop module_index in unions.modules -> declaring[module_index] = true
     ^plain_keys: name_table_sized(infallible.len() + 1)
-    loop key in infallible -> ^_: name_intern(plain_keys, key)
+    loop key in infallible -> ^_: name_intern(^plain_keys, key)
     mark: sema_failure_obligation_mark()
     ^selected: [Int]{}
     loop (module_index, module_result) in modules {
@@ -548,13 +579,13 @@ sema_failure_reconcile_infallible: fn(modules: ^[SemaGraphModuleResult], project
     ^keys: name_table_sized(projected.len() + 1)
     ^ids: [U32:Bool]{}
     loop key in projected {
-        ^_: name_intern(keys, key)
+        ^_: name_intern(^keys, key)
         if symbol_find(symbols, key) == .Val(id) -> ids[id.id] = true
     }
     loop module_index in 0..<modules.len() {
         loop function_index in 0..<modules[module_index].functions.len() {
             if name_find(keys, modules[module_index].functions[function_index].key) != None {
-                sema_failure_reconcile_function(modules[module_index].functions[function_index])
+                sema_failure_reconcile_function(^modules[module_index].functions[function_index])
             }
         }
         loop fact_index in 0..<modules[module_index].call_facts.len() {

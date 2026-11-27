@@ -45,10 +45,10 @@ publication_registry_root_key_is_hex: fn(public_key: String) -> Bool Never! {
 // A held authority refuses symlinks, hard links and ancestor swaps. Do not
 // fall back to files.read after its security refusal.
 publication_read_registry_root_key_at: fn(path: String) -[FS, Env]> String IOError! {
-    ^held: foundation_open_file_authority(files.dirname(path), files.basename(path))
-    bytes: held.read_bounded(4096)
+    ^held: foundation_open_file_authority(files.dirname(path), files.basename(path))?
+    bytes: held.read_bounded(4096)?
     text: String.from_bytes(bytes) ?? return Err(publication_read_error(.InvalidInput, path, "registry root key is not UTF-8"))
-    held.revalidate()
+    held.revalidate()?
     Ok(text.trim())
 }
 
@@ -62,7 +62,7 @@ publication_check_registry_root_pin: fn(path: String, public_key: String) -[FS, 
     if info.is_symlink || !info.is_file {
         return Err(publication_read_error(.InvalidInput, path, "registry root key is not a regular file"))
     }
-    existing: publication_read_registry_root_key_at(path)
+    existing: publication_read_registry_root_key_at(path)?
     if existing != public_key {
         return Err(publication_read_error(.PermissionDenied, path, "registry root key pin changed"))
     }
@@ -74,7 +74,7 @@ publication_ensure_registry_root_key: fn(registry_name: String, public_key: Stri
         return Err(publication_read_error(.InvalidInput, registry_name, "registry root key is not a 32-byte hexadecimal public key"))
     }
     path: publication_configured_registry_root_key_path(registry_name)
-    if publication_check_registry_root_pin(path, public_key) -> return Ok(path)
+    if publication_check_registry_root_pin(path, public_key)? -> return Ok(path)
     if (sys.get(ENV_JET_REGISTRY_ROOT_KEY) ?? "") != "" {
         return Err(publication_read_error(.NotFound, path, "configured registry root key is unavailable at {path}"))
     }
@@ -82,14 +82,14 @@ publication_ensure_registry_root_key: fn(registry_name: String, public_key: Stri
     if parent == "" {
         return Err(publication_read_error(.InvalidInput, path, "registry root key has no parent"))
     }
-    authority: foundation_open_directory_authority(parent, true)
+    authority: foundation_open_directory_authority(parent, true)?
     lock_name: "{files.basename(path).removesuffix(".pub")}.lock"
-    lock: publication_acquire_registry_lock(parent, lock_name, 20, 30000, "registry root-key pin is busy")
+    lock: publication_acquire_registry_lock(parent, lock_name, 20, 30000, "registry root-key pin is busy")?
     // Recheck under the lock: the final key is never an empty create-new file.
     if publication_install_registry_root_pin(path, public_key) == {
         .Ok(installed) -> {
             close(lock)
-            authority.revalidate()
+            authority.revalidate()?
             Ok(installed)
         }
         .Err(error) -> {
@@ -100,7 +100,7 @@ publication_ensure_registry_root_key: fn(registry_name: String, public_key: Stri
 }
 
 publication_install_registry_root_pin: fn(path: String, public_key: String) -[FS, Env, Time]> String IOError! {
-    if publication_check_registry_root_pin(path, public_key) -> return Ok(path)
+    if publication_check_registry_root_pin(path, public_key)? -> return Ok(path)
     policy: FoundationPublicationPolicy{mode: 384, create: .CreateNew, destination_links: .Refuse, create_root: false}
     foundation_write_file_nofollow_at_root(files.dirname(path), files.basename(path), "{public_key}\n".bytes(), None, policy) ?? return Err(err.error)
     Ok(path)
@@ -112,7 +112,7 @@ publication_read_registry_root_key: fn(registry_name: String) -[FS, Env]> String
     if info.is_symlink || !info.is_file {
         return Err(publication_read_error(.InvalidInput, path, "registry root key is not a regular file"))
     }
-    key: publication_read_registry_root_key_at(path)
+    key: publication_read_registry_root_key_at(path)?
     if !publication_registry_root_key_is_hex(key) {
         return Err(publication_read_error(.InvalidInput, path, "registry root key is malformed"))
     }

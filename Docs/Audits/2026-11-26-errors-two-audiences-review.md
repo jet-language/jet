@@ -2,7 +2,20 @@
 
 - **Date:** 2026-11-26
 - **Scope:** Proposal item P12 — errors with two audiences (`Describe` trait with `public()` and `detail()`, chosen by each boundary) across Prelude, Core error types, HTTP, CLI, job reports, and MCP/tool-result boundaries.
-- **Verdict:** **PASS WITH CUTOVER CONDITIONS** — Jet already separates user display (`Display`) from developer inspection (`Debug`) and stores structured causes and context metadata on the native `Err` handle (`Compiler/JetRuntime/Source/Err.jet`, `ErrReport.jet`). However, today every external boundary either collapses caller and operator text into one `"{err}"` string (leaking file paths, SQL fragments, host addresses, OS codes, and causes) or silently drops the failure on HTTP 500 without recording operator detail (`Core/HTTP/Server.jet:1186-1193`). Introducing one ambient `Describe` trait in `Compiler/Prelude/Traits.jet`, safe default `Describe` semantics on `Err`, `Describe` implementations on Core's error types, and cutting over every Core boundary so callers receive `public()` while operators receive `detail()` closes both failure modes at the root.
+- **Verdict:** **PASS WITH CUTOVER CONDITIONS** — Jet already separates user display (`Display`) from developer inspection (`Debug`) and stores structured causes and context metadata on the native `Err` handle (`Compiler/JetRuntime/Source/Err.jet`, `ErrReport.jet`). However, before this cutover, external boundaries either collapsed caller and operator text into one `"{err}"` string (leaking file paths, SQL fragments, host addresses, OS codes, and causes) or dropped operator details on HTTP 500 responses (`Core/HTTP/Server.jet`, `Core/Web/Web.jet`). Introducing one ambient `Describe` trait in `Core/Prelude/Prelude.jet` (re-exported bare across Core), safe default `Describe` semantics on `Err`, `Describe` implementations across Core's error types, deleting `service_error_show` and unrecorded `error_response`, and routing HTTP/Web/CLI/Jobs/MCP boundaries through `public()` and `detail()` closes both failure modes at the root.
+
+---
+
+## 0. Strongest Existing Solutions (with Primary Sources)
+
+1. **Rust `std::fmt::Display` / `std::fmt::Debug` + `thiserror` / `anyhow`** (`https://doc.rust-lang.org/std/error/trait.Error.html`, `https://docs.rs/anyhow/latest/anyhow/`):
+   Rust separates human-facing `Display` from programmer `Debug` and walks `.source()` chains (`anyhow`'s `{:#}` / `{:?}`), but `Display` is still routinely populated with file paths, SQL fragments, and OS error strings because `std::io::Error` and `thiserror` templates target developers rather than untrusted HTTP/API callers. Jet keeps `Display`/`Debug` for general formatting and introduces `Describe` (`public()` vs `detail()`) specifically for the trust boundary between untrusted external callers and operators.
+2. **Go `%w` error wrapping (`errors.Is`, `errors.As`, `Unwrap`)** (`https://pkg.go.dev/errors`):
+   Go chains causes cleanly with `fmt.Errorf("...: %w", err)`, but `err.Error()` flattens the entire wrapped chain into one string — making accidental internal-detail leakage into HTTP responses a perennial production hazard unless every handler manually maps errors. Jet's `Err.public()` refuses to echo `self.message` or `self.cause` by default, while `Err.detail()` preserves the entire `caused by:` chain.
+3. **Java `Throwable.getMessage()` / `toString()` + SLF4J / Logback** (`https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Throwable.html`):
+   Java relies on convention (logging `Throwable` with stack traces to SLF4J while returning generic messages from controllers) with no type-level contract separating caller-safe text from operator diagnostics. Jet encodes the split once in `Describe`.
+4. **RFC 9457 — Problem Details for HTTP APIs** (`https://www.rfc-editor.org/rfc/rfc9457`):
+   Standardizes client-safe HTTP problem payloads (`type`, `title`, `status`, `detail`) while explicitly warning (§5 Security Considerations) never to expose sensitive server internals, stack traces, or host details in client responses. Jet's `HTTPMux` and `web.App` enforce this split at the server boundary (`public()` to caller, `HTTPErrorRecord` with `detail()` to operator sinks).
 
 ---
 
@@ -53,7 +66,7 @@
 
 ### Attack 2: Cause-Chain Recursion & Ownership on `Err`
 - **Attack:** `Err` is backed by the native `Err96` handle (`Compiler/JetIR/Source/BuildExpr.jet:5154-5162`), checked strictly by `ir_default_err_drift`. Adding fields to `Err` would break `IR_DEFAULT_ERR_ABI` and every runtime consumer. Walking `self.cause` recursively could also stack-overflow on deep chains or trigger unnecessary `.copy()` churn in `Compiler/Prelude/Errors.jet`.
-- **Resolution:** Keep `Err`'s exact 4-field layout intact (`message`, `code`, `cause`, `__jet___memo_error_metadata`). Implement `impl Describe` inside `Err: struct { ... }` in `Compiler/Prelude/Errors.jet` (keeping `SEMA_PRELUDE_ERROR_PROGRAM.items.len() == 7`), walking `^next_cause: self.cause` iteratively in a flat `loop` with zero `.copy()` calls.
+- **Resolution:** Keep `Err`'s exact 4-field layout intact (`message`, `code`, `cause`, `__jet___memo_error_metadata`). Implement `impl Describe for Err` in `Core/Prelude/Prelude.jet` (keeping `SEMA_PRELUDE_ERROR_PROGRAM.items.len() == 7`), walking `^next_cause: self.cause` iteratively in a flat `loop` with zero `.copy()` calls.
 
 ### Attack 3: HTTP 500 Silent Drop & Header/Body Leakage
 - **Attack:** Today `Core/HTTP/Server.jet:1186-1193` returns `status_page(500)` (`"500 Internal Server Error"`) and silently discards `error: HTTPError`, so operators never see why a 500 happened. Conversely, naive handlers returning `response(500, "{err}")` leak paths, SQL, and causes directly to clients.

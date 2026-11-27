@@ -429,7 +429,9 @@ App: struct {
     __action: fn(self, kind: String, name: String, handler: ^^fn(__AppCall) -[Net, FS.Read]> __AppReply Err!, at: SourceLocation{#caller}) -> App Never! {
         reply: app_handler(handler)
         served: reply.copy()
-        http_server.route_add(app_table(self), "POST", "/actions/{name}", http_server.__handler(fn(request: HTTPRequest) { Ok(app_action_response(served, request)) }), "", at)
+        table: app_table(self)
+        action_table: table.copy()
+        http_server.route_add(table, "POST", "/actions/{name}", http_server.__handler(fn(request: HTTPRequest) { Ok(app_action_response(action_table, served, request)) }), "", at)
         ^guard: self.__state.guard_edit()
         last: guard.value.routes.len() - 1
         if last >= 0 && (kind == "action" || kind == "form") && guard.value.routes[last].form == "" {
@@ -735,7 +737,7 @@ App: struct {
         if route == .Val(row) {
             if row.preload && row.loader == .Val(loader) -> loaded = Val(loader.run(call))
             if row.pending != None {
-                shown = app_response_text(app_boundary(200, row.pending, "Loading", "", call))
+                shown = app_response_text(app_boundary(app_table(self), 200, row.pending, "Loading", "", call))
             }
         }
         ^guard: self.__state.guard_edit()
@@ -806,7 +808,7 @@ App: struct {
         app_install_routes(self)
         app_uploads_clean(app_service_routes(self))
         app_screen_routes(self)
-        http_server.server_bind(address, app_table(self), tls, deadline)
+        http_server.server_bind(address, app_table(self), tls, deadline)?
     }
 
     // Answer the one connection `listener` accepts next. The first call
@@ -820,7 +822,7 @@ App: struct {
         app_install_routes(self)
         app_uploads_clean(app_service_routes(self))
         app_screen_routes(self)
-        http_server.server_serve_once(listener, app_table(self))
+        http_server.server_serve_once(listener, app_table(self))?
     }
 }
 
@@ -909,12 +911,12 @@ priv app_request_layer_claimed: fn(app: App) -> Bool Never! {
 // handlers decided: the next layer or route gets the request they hand on, a
 // `.Cancel` is 403 and a `.Fail` is its own response.
 priv app_request_layer: fn(next: HTTPHandler) -[Net, FS.Read]> HTTPHandler Never! {
-    http_server.__handler(fn(asked: HTTPRequest) { app_request_answer(next, asked.copy()) })
+    http_server.__handler(fn(asked: HTTPRequest) { app_request_answer(next, asked.copy())? })
 }
 
 priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
     if requests.run(asked) == {
-        .Continue(kept) -> next.handle(kept)
+        .Continue(kept) -> next.handle(kept)?
         .Cancel -> Ok(http_server.response(403, "Forbidden"))
         .Fail(reply) -> Ok(reply)
     }
@@ -945,7 +947,7 @@ bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Setting
     app_uploads_clean(app_service_routes(app))
     app_screen_routes(app)
     _: app_trace_start(app)
-    http_server.server_bind(address, app_table(app), tls, deadline)
+    http_server.server_bind(address, app_table(app), tls, deadline)?
 }
 
 // The stop report of a `build` that fails on the decoded settings: the app
@@ -1061,8 +1063,10 @@ priv app_service_routes: fn(app: App) -> [Shared<AppUploadEndpoint>] Never! {
         } else if service.mounted == .Val(mounted) {
             reads: mounted.copy()
             writes: mounted.copy()
-            http_server.route_add(table, "GET", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(reads, request)) }), "", at)
-            http_server.route_add(table, "POST", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(writes, request)) }), "", at)
+            read_table: table.copy()
+            write_table: table.copy()
+            http_server.route_add(table, "GET", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(read_table, reads, request)) }), "", at)
+            http_server.route_add(table, "POST", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(write_table, writes, request)) }), "", at)
         }
     }
 }
@@ -1199,7 +1203,7 @@ priv app_dev_reload_response: fn(boot: String) -> HTTPResponse Never! {
 C_APP_DEV_RELOAD_SCRIPT: "<script>(function(){{var boot=null;new EventSource(\"/__jet/reload\").onmessage=function(event){{if(boot===null){{boot=event.data}}else if(event.data!==boot){{location.reload()}}}}}})()</script>"
 
 priv app_dev_layer: fn(next: HTTPHandler) -> HTTPHandler Never! {
-    http_server.__handler(fn(request: HTTPRequest) { app_dev_page(next, request) })
+    http_server.__handler(fn(request: HTTPRequest) { app_dev_page(next, request)? })
 }
 
 // An HTML page gets the live-reload script before its closing body tag.
@@ -1239,34 +1243,35 @@ priv app_page_response: fn(app: App, path: String, request: HTTPRequest) -[Net, 
 priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded: __AppReply?) -[Net, FS.Read]> HTTPResponse Never! {
     path: route.path
     ^call: __AppCall{request: request, data: ""}
+    table: app_table(app)
     if loaded == .Val(reply) {
         if reply == {
             .JSON(text) -> call.data = text
-            .Rejected(message) -> return app_boundary(400, route.error, "Route error", message, call)
+            .Rejected(message) -> return app_boundary(table, 400, route.error, "Route error", message, call)
             .Failed(failure) -> {
                 public_msg: failure.public()
-                _: app_table(app).respond_error(call.request, 500, failure)
-                return app_boundary(500, route.error, "Route error", public_msg, call)
+                _: table.respond_error(call.request, 500, failure)
+                return app_boundary(table, 500, route.error, "Route error", public_msg, call)
             }
-            .Page(_) -> return app_boundary(500, route.error, "Route error", "the loader of `{path}` rendered a page instead of data", call)
+            .Page(_) -> return app_boundary(table, 500, route.error, "Route error", "the loader of `{path}` rendered a page instead of data", call)
         }
     }
     if route.handler.run(call) == {
         .Page(rendered) -> {
             placed: app_images(app, rendered.body)
             if placed.failure != "" {
-                return app_boundary(500, route.error, "Route error", placed.failure, call)
+                return app_boundary(table, 500, route.error, "Route error", placed.failure, call)
             }
             linked: app_asset_links(app, placed.body)
             app_html(200, WebPage{title: "{rendered.title}", body: linked}, app_route_data(path, request.path, call.data))
         }
-        .Rejected(message) -> app_boundary(400, route.error, "Route error", message, call)
+        .Rejected(message) -> app_boundary(table, 400, route.error, "Route error", message, call)
         .Failed(failure) -> {
             public_msg: failure.public()
-            _: app_table(app).respond_error(call.request, 500, failure)
-            app_boundary(500, route.error, "Route error", public_msg, call)
+            _: table.respond_error(call.request, 500, failure)
+            app_boundary(table, 500, route.error, "Route error", public_msg, call)
         }
-        .JSON(_) -> app_boundary(500, route.error, "Route error", "the handler of `{path}` returned data instead of a page", call)
+        .JSON(_) -> app_boundary(table, 500, route.error, "Route error", "the handler of `{path}` returned data instead of a page", call)
     }
 }
 
@@ -1299,7 +1304,7 @@ priv app_asset_links: fn(app: App, body: String) -[FS.Read]> String Never! {
 
 priv app_not_found_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
     state: app_state(app)
-    app_boundary(404, state.not_found, "Not found", "no web route matches `{request.path}`", __AppCall{request: request, data: ""})
+    app_boundary(app_table(app), 404, state.not_found, "Not found", "no web route matches `{request.path}`", __AppCall{request: request, data: ""})
 }
 
 priv app_navigation: fn(app: App) -> AppNavigation Never! {
@@ -1727,7 +1732,7 @@ priv install_icon_bytes: fn(data: [U8], icon: InstallIcon) -> [U8] ImageError! {
             pixels.push(U8{255})
         }
     }
-    codec.encode(codec.Image{width: icon.size, height: icon.size, pixels: pixels}, .PNG, C_IMAGE_LIMITS)
+    codec.encode(codec.Image{width: icon.size, height: icon.size, pixels: pixels}, .PNG, C_IMAGE_LIMITS)?
 }
 
 // A side of `side` pixels of an image whose longest side is `longest`,
@@ -2474,12 +2479,16 @@ priv image_response: fn(bytes: [U8], format: ImageFormat) -> HTTPResponse Never!
 
 // The boundary's page, or a page of `title` and `message` without one; a
 // boundary that fails itself shows both messages.
-priv app_boundary: fn(status: Int, boundary: AppHandler?, title: String, message: String, call: __AppCall) -[Net, FS.Read]> HTTPResponse Never! {
+priv app_boundary: fn(table: HTTPMux, status: Int, boundary: AppHandler?, title: String, message: String, call: __AppCall) -[Net, FS.Read]> HTTPResponse Never! {
     handler: boundary ?? return app_html(status, WebPage{title: title, body: message}, "")
     if handler.run(call) == {
         .Page(rendered) -> app_html(status, rendered, "")
         .Rejected(failure) -> app_html(status, WebPage{title: title, body: "{message}\n{failure}"}, "")
-        .Failed(failure) -> app_html(status, WebPage{title: title, body: "{message}\n{failure.public()}"}, "")
+        .Failed(failure) -> {
+            public_msg: failure.public()
+            _: table.respond_error(call.request, 500, failure)
+            app_html(status, WebPage{title: title, body: "{message}\n{public_msg}"}, "")
+        }
         .JSON(_) -> app_html(status, WebPage{title: title, body: message}, "")
     }
 }
@@ -2567,24 +2576,32 @@ priv app_route_data: fn(route: String, url: String, data: String) -> String Neve
 
 // A server function call: same-origin POST only; the JSON result answers
 // with a content security policy.
-priv app_action_response: fn(handler: AppHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
+priv app_action_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
     if !app_same_origin(request) {
         return app_json(403, app_error_json("cross-origin server function call"))
     }
-    if handler.run(__AppCall{request: request, data: ""}) == {
+    if handler.run(__AppCall{request: request.copy(), data: ""}) == {
         .JSON(text) -> app_json(200, text)
         .Rejected(message) -> app_json(400, app_error_json(message))
-        .Failed(failure) -> app_json(500, app_error_json(failure.public()))
+        .Failed(failure) -> {
+            public_msg: failure.public()
+            _: table.respond_error(request, 500, failure)
+            app_json(500, app_error_json(public_msg))
+        }
         .Page(_) -> app_json(500, app_error_json("a server function rendered a page"))
     }
 }
 
-priv app_mount_response: fn(handler: AppHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
-    if handler.run(__AppCall{request: request, data: ""}) == {
+priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
+    if handler.run(__AppCall{request: request.copy(), data: ""}) == {
         .JSON(text) -> app_json(200, text)
         .Page(rendered) -> app_html(200, rendered, "")
         .Rejected(message) -> app_json(400, app_error_json(message))
-        .Failed(failure) -> app_json(500, app_error_json(failure.public()))
+        .Failed(failure) -> {
+            public_msg: failure.public()
+            _: table.respond_error(request, 500, failure)
+            app_json(500, app_error_json(public_msg))
+        }
     }
 }
 
@@ -2904,7 +2921,8 @@ priv app_upload_routes: fn(table: HTTPMux, path: String, held: Shared<AppUploadE
     admits: held.copy()
     answers: held.copy()
     spools: app_upload_spool(held.copy())
-    http_server.__route_add_admitted(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_upload_response(answers, request)) }), fn(request: HTTPRequest) { app_upload_admit(admits, request) }, spools, at)
+    upload_table: table.copy()
+    http_server.__route_add_admitted(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_upload_response(upload_table, answers, request)) }), fn(request: HTTPRequest) { app_upload_admit(admits, request) }, spools, at)
     blob: "{calls.BLOB_PATH}/:id"
     loop route in http_server.mux_routes(table) {
         if route.method == "GET" && route.pattern == blob {
@@ -2989,15 +3007,15 @@ priv app_upload_query: fn(request: HTTPRequest, name: String, otherwise: String)
 // A call of an upload endpoint whose head it admitted (`app_upload_admit`),
 // acting for the session's account when the endpoint is signed-in. No one
 // keeps its answer: `Cache-Control: private, no-store`.
-priv app_upload_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
+priv app_upload_response: fn(table: HTTPMux, held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
     entry: held.guard_read()
     if !entry.value.upload.signed_in {
-        return app_upload_call(entry.value, request).__with_header("cache-control", "private, no-store")
+        return app_upload_call(table, entry.value, request).__with_header("cache-control", "private, no-store")
     }
     ^answered: app_json(401, app_error_json("`{request.path}` needs a signed-in caller"))
     if app_session_account(request) == .Val(account) {
         calls.callers.begin_account(account)
-        answered = app_upload_call(entry.value, request)
+        answered = app_upload_call(table, entry.value, request)
         calls.callers.end()
     }
     answered.__with_header("cache-control", "private, no-store")
@@ -3012,12 +3030,21 @@ priv app_upload_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPReque
 // ends (jet_builtins.FileStep.Finish), the staged file is removed, and so is
 // each blob that a run kept and then rolled back. A call that failed once
 // `keep` refused the file's media is answered 415 with its error.
-priv app_upload_call: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
-    staged: request.__spooled ?? return app_json(500, app_error_json("the upload was not staged"))
-    claimed: endpoint.upload.files(calls.FileJob{step: .Claim(staged)}) ?? return app_json(500, app_error_json("the upload can't be staged"))
-    if claimed.status != 200 -> return app_json(500, app_error_json("the upload can't be staged"))
+priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
+    staged: request.__spooled ?? {
+        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload was not staged"})
+        return app_json(500, app_error_json("An internal error occurred."))
+    }
+    claimed: endpoint.upload.files(calls.FileJob{step: .Claim(staged)}) ?? {
+        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be staged: {err}"})
+        return app_json(500, app_error_json("An internal error occurred."))
+    }
+    if claimed.status != 200 {
+        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be staged (status {claimed.status})"})
+        return app_json(500, app_error_json("An internal error occurred."))
+    }
     last: Shared{""}
-    answered: app_upload_run(endpoint, request, claimed.bytes, last.copy())
+    answered: app_upload_run(table, endpoint, request, claimed.bytes, last.copy())
     finished: endpoint.upload.files(calls.FileJob{step: .Finish}) ?? return answered
     reply: last.guard_read()
     if finished.status == 415 && app_reply_failed(reply.value) -> return app_json(415, reply.value)
@@ -3027,7 +3054,7 @@ priv app_upload_call: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -[Ne
 // Runs the method of an upload endpoint on the query's `args` and the
 // claimed upload of `bytes` bytes, in a transaction; `last` keeps the reply
 // of its last run.
-priv app_upload_run: fn(endpoint: AppUploadEndpoint, request: HTTPRequest, bytes: Int, last: Shared<String>) -[Net, FS.Read]> HTTPResponse Never! {
+priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest, bytes: Int, last: Shared<String>) -[Net, FS.Read]> HTTPResponse Never! {
     args: app_upload_query(request, "args", "[]") ?? return app_json(422, app_invalid_json(err))
     name: app_upload_query(request, "name", "upload") ?? return app_json(422, app_invalid_json(err))
     given: live_json.parse(args) ?? return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
@@ -3039,7 +3066,10 @@ priv app_upload_run: fn(endpoint: AppUploadEndpoint, request: HTTPRequest, bytes
     if at > items.len() {
         return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call has {items.len()} arguments besides its upload, short of {at}"}}))
     }
-    file: live_json.parse("{{\"name\":{app_json_string(name)},\"bytes\":{bytes}}}") ?? return app_json(500, app_error_json("the upload can't be described: {err}"))
+    file: live_json.parse("{{\"name\":{app_json_string(name)},\"bytes\":{bytes}}}") ?? {
+        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be described: {err}"})
+        return app_json(500, app_error_json("An internal error occurred."))
+    }
     ^spliced: [Dyn]{}
     loop index in 0..<items.len() {
         if index == at -> spliced.push(file.copy())
@@ -3502,14 +3532,14 @@ C_APP_TRACE_BATCH: 512
 // The OTEL_* variables the export reads, by name; an unset one is absent.
 #Builtin.Role(.AppTraceEnv) priv __app_trace_env: fn() -> [String:String] Never! {
     ^values: [String:String]{}
-    app_trace_env_put(values, "OTEL_SDK_DISABLED")
-    app_trace_env_put(values, "OTEL_TRACES_EXPORTER")
-    app_trace_env_put(values, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
-    app_trace_env_put(values, "OTEL_EXPORTER_OTLP_ENDPOINT")
-    app_trace_env_put(values, "OTEL_SERVICE_NAME")
-    app_trace_env_put(values, "OTEL_BSP_SCHEDULE_DELAY")
-    app_trace_env_put(values, "OTEL_BSP_MAX_QUEUE_SIZE")
-    app_trace_env_put(values, "OTEL_BSP_MAX_EXPORT_BATCH_SIZE")
+    app_trace_env_put(^values, "OTEL_SDK_DISABLED")
+    app_trace_env_put(^values, "OTEL_TRACES_EXPORTER")
+    app_trace_env_put(^values, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    app_trace_env_put(^values, "OTEL_EXPORTER_OTLP_ENDPOINT")
+    app_trace_env_put(^values, "OTEL_SERVICE_NAME")
+    app_trace_env_put(^values, "OTEL_BSP_SCHEDULE_DELAY")
+    app_trace_env_put(^values, "OTEL_BSP_MAX_QUEUE_SIZE")
+    app_trace_env_put(^values, "OTEL_BSP_MAX_EXPORT_BATCH_SIZE")
     values
 }
 
@@ -3616,15 +3646,15 @@ priv app_trace_install: fn(app: App, settings: AppTraceSettings, epoch_ns: Int) 
 }
 
 priv app_trace_handler: fn(export: AppTraceExport, next: HTTPHandler) -> HTTPHandler Never! {
-    http_server.__handler(fn(request: HTTPRequest) { app_trace_apply(export, next, request) })
+    http_server.__handler(fn(request: HTTPRequest) { app_trace_apply(export, next, request)? })
 }
 
 // One request through the layer: a traced row's answer is timed and queued
 // as a server span; any other request passes straight through.
 priv app_trace_apply: fn(export: AppTraceExport, next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
-    row: app_trace_row(export.rows, request) ?? return next.handle(request)
+    row: app_trace_row(export.rows, request) ?? return next.handle(request)?
     start: rt.clock_mono_ns()
-    ^answered: next.handle(request) ?? return app_trace_failed(export, export.rows[row], request, start, err)
+    ^answered: next.handle(request) ?? return app_trace_failed(export, export.rows[row], request, start, err)?
     app_trace_push(export, app_trace_span(export, export.rows[row], request, start, rt.clock_mono_ns(), answered.status))
     Ok(answered)
 }
@@ -3632,7 +3662,7 @@ priv app_trace_apply: fn(export: AppTraceExport, next: HTTPHandler, request: HTT
 // A traced request whose handler failed: its span has the status the server
 // answers that failure with.
 priv app_trace_failed: fn(export: AppTraceExport, row: AppTraceRow, request: HTTPRequest, start: Int, error: HTTPError) -> HTTPResponse HTTPError! {
-    status: http_server.error_response(error).status
+    status: http_server.http_error_status(error)
     app_trace_push(export, app_trace_span(export, row, request, start, rt.clock_mono_ns(), status))
     Err(error)
 }
@@ -3837,10 +3867,10 @@ priv app_json_string: fn(value: String) -> String Never! {
         if n == 34 || n == 92 {
             out.push(U8{92})
             out.push(byte)
-        } else if n == 10 { app_push(out, "\\n") } else if n == 13 { app_push(out, "\\r") } else if n == 9 {
-            app_push(out, "\\t")
+        } else if n == 10 { app_push(^out, "\\n") } else if n == 13 { app_push(^out, "\\r") } else if n == 9 {
+            app_push(^out, "\\t")
         } else if n < 32 {
-            app_push(out, "\\u00")
+            app_push(^out, "\\u00")
             out.push(app_hex_digit(n >> 4))
             out.push(app_hex_digit(n & 15))
         } else { out.push(byte) }
@@ -3853,9 +3883,9 @@ priv app_html_attr: fn(value: String) -> String Never! {
     ^out: [U8]{}
     loop byte in value.bytes() {
         n: Int{byte}
-        if n == 38 -> app_push(out, "&amp;") else if n == 60 -> app_push(out, "&lt;") else if n == 62 {
-            app_push(out, "&gt;")
-        } else if n == 34 { app_push(out, "&quot;") } else { out.push(byte) }
+        if n == 38 -> app_push(^out, "&amp;") else if n == 60 -> app_push(^out, "&lt;") else if n == 62 {
+            app_push(^out, "&gt;")
+        } else if n == 34 { app_push(^out, "&quot;") } else { out.push(byte) }
     }
     String.from_bytes(out) ?? ""
 }
@@ -3864,7 +3894,7 @@ priv app_html_attr: fn(value: String) -> String Never! {
 priv app_script_safe: fn(text: String) -> String Never! {
     ^out: [U8]{}
     loop byte in text.bytes() {
-        if byte == (U8{60}) -> app_push(out, "\\u003c") else -> out.push(byte)
+        if byte == (U8{60}) -> app_push(^out, "\\u003c") else -> out.push(byte)
     }
     String.from_bytes(out) ?? ""
 }
@@ -3981,8 +4011,8 @@ Mount: struct {
 // contract and are not API operations.
 openapi: fn(source: App | HTTPRouter) -> String OpenAPIError! {
     if source == {
-        .HTTPRouter(router) -> openapi_mux(web_http.router_mux(router))
-        .App(app) -> openapi_mux(app_table(app))
+        .HTTPRouter(router) -> openapi_mux(web_http.router_mux(router))?
+        .App(app) -> openapi_mux(app_table(app))?
     }
 }
 
@@ -3997,7 +4027,7 @@ priv openapi_mux: fn(mux: HTTPMux) -> String OpenAPIError! {
         if route.contract == "" -> next
         routes.push(openapi_route_input(route.contract, route.method, route.pattern) ?? return Err(err))
     }
-    openapi_document(routes, "Jet HTTP Router", "1")
+    openapi_document(routes, "Jet HTTP Router", "1")?
 }
 
 // Why `web.openapi` could not render a document: a route's checked contract
@@ -4225,7 +4255,7 @@ priv openapi_integer: fn(fields: [{key: String, value: Dyn}], name: String) -> I
 priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String OpenAPIError! {
     fields: openapi_object(value) ?? return Err(err)
     if openapi_member(fields, "type") == .Val(kind) {
-        return openapi_typed_schema(kind, fields, path, errors)
+        return openapi_typed_schema(kind, fields, path, ^errors)?
     }
     if openapi_member(fields, "anyOf") == .Val(any_of) {
         items: if any_of == {
@@ -4236,9 +4266,9 @@ priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String O
         }
         if items.len() == 2 && openapi_is_object(items[1]) {
             ^probe: [String]{}
-            second: openapi_schema(items[1], path, probe) ?? return Err(err)
+            second: openapi_schema(items[1], path, ^probe) ?? return Err(err)
             if second == "{{\"type\":\"null\"}}" {
-                inner: openapi_schema(items[0], path, errors) ?? return Err(err)
+                inner: openapi_schema(items[0], path, ^errors) ?? return Err(err)
                 return Ok("{{\"anyOf\":[{inner},{{\"type\":\"null\"}}]}}")
             }
         }
@@ -4252,7 +4282,7 @@ priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String O
         }
         if items.len() == 0 -> errors.push(openapi_problem(path, "oneOf needs at least one schema"))
         ^rendered: [String]{}
-        loop item in items { rendered.push(openapi_schema(item, path, errors) ?? return Err(err)) }
+        loop item in items { rendered.push(openapi_schema(item, path, ^errors) ?? return Err(err)) }
         return Ok("{{\"oneOf\":[{rendered.join(",")}]}}")
     }
     Ok("{{}}")
@@ -4272,7 +4302,7 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
     if name == "string" -> return Ok("{{\"type\":\"string\"}}")
     if name == "array" {
         items: openapi_field(fields, "items") ?? return Err(err)
-        item: openapi_schema(items, path, errors) ?? return Err(err)
+        item: openapi_schema(items, path, ^errors) ?? return Err(err)
         return Ok("{{\"type\":\"array\",\"items\":{item}}}")
     }
     if name != "object" -> return Err(openapi_fault("unsupported OpenAPI schema type `{name}`"))
@@ -4309,7 +4339,7 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
     ^rendered: [String]{}
     ^required_names: [String]{}
     loop property in properties {
-        schema: openapi_schema(property.value, "{path}.{property.key}", errors) ?? return Err(err)
+        schema: openapi_schema(property.value, "{path}.{property.key}", ^errors) ?? return Err(err)
         rendered.push("{app_json_string(property.key)}:{schema}")
         if required.contains(property.key) -> required_names.push(app_json_string(property.key))
     }
@@ -4325,7 +4355,7 @@ priv openapi_parameter: fn(value: Dyn) -> OpenAPIParameter OpenAPIError! {
     name: openapi_text(fields, "name") ?? return Err(err)
     schema_value: openapi_field(fields, "schema") ?? return Err(err)
     ^schema_errors: [String]{}
-    schema: openapi_schema(schema_value, name, schema_errors) ?? return Err(err)
+    schema: openapi_schema(schema_value, name, ^schema_errors) ?? return Err(err)
     required: openapi_bool(fields, "required") ?? return Err(err)
     catch_all: openapi_bool(fields, "catch_all") ?? return Err(err)
     Ok(OpenAPIParameter{location: location, name: name, schema: schema, schema_errors: schema_errors, required: required, catch_all: catch_all})
@@ -4337,7 +4367,7 @@ priv openapi_body: fn(value: Dyn) -> OpenAPIBody OpenAPIError! {
     content_type: openapi_text(fields, "content_type") ?? return Err(err)
     schema_value: openapi_field(fields, "schema") ?? return Err(err)
     ^schema_errors: [String]{}
-    schema: openapi_schema(schema_value, "requestBody", schema_errors) ?? return Err(err)
+    schema: openapi_schema(schema_value, "requestBody", ^schema_errors) ?? return Err(err)
     Ok(OpenAPIBody{required: required, content_type: content_type, schema: schema, schema_errors: schema_errors})
 }
 
@@ -4351,7 +4381,7 @@ priv openapi_response: fn(value: Dyn) -> OpenAPIResponse OpenAPIError! {
     ^schema_errors: [String]{}
     ^schema: String?{None}
     if !(schema_value == Dyn.Null) {
-        schema = Val(openapi_schema(schema_value, "response", schema_errors) ?? return Err(err))
+        schema = Val(openapi_schema(schema_value, "response", ^schema_errors) ?? return Err(err))
     }
     description: openapi_text(fields, "description") ?? return Err(err)
     content_type: if openapi_optional_text(fields, "content_type") == {

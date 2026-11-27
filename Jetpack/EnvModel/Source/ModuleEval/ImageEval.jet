@@ -72,12 +72,12 @@ envmodel_plan_image: fn(plan: ^EnvValueProgram, lit: ImageLit, globals: [String:
                     .Base -> {
                         if expr == .Call(call, _) {
                             if call.name == IMAGE_BASE_FN && call.args.len() == 1 {
-                                envmodel_value_plan(plan, call.args[0].expr, siblings, globals)
+                                envmodel_value_plan(^plan, call.args[0].expr, siblings, globals)?
                             }
                         }
                     }
                     .Expose | .EnvVars | .Files | .Services | .Health | .Entrypoint | .User -> {
-                        envmodel_value_plan(plan, expr, siblings, globals)
+                        envmodel_value_plan(^plan, expr, siblings, globals)?
                     }
                 }
             }
@@ -120,28 +120,28 @@ envmodel_evaluate_image: fn(path: String, lit: ImageLit, scope: ModuleEvalScope)
                     }
                 }
             }
-            .Platform(os, arch, span) -> { target = Val(envmodel_check_platform(os, arch, span)) }
+            .Platform(os, arch, span) -> { target = Val(envmodel_check_platform(os, arch, span)?) }
             .Other(expr) -> {
                 known: EnvModelImageField.parse(field.name) ?? return Err(envmodel_image_bad_field(field.name, field.name_span))
                 if known == {
                     .Kind -> {
-                        kind_word = Val(envmodel_bare_enum_word(expr, field.name_span))
+                        kind_word = Val(envmodel_bare_enum_word(expr, field.name_span)?)
                         kind_span = field.name_span
                     }
-                    .Expose -> { expose = envmodel_eval_expose(expr, scope, field.name_span) }
-                    .EnvVars -> { env_vars = envmodel_eval_env_vars(expr, scope, field.name_span) }
-                    .Files -> { image_files = envmodel_eval_files(expr, scope, field.name_span) }
-                    .Base -> { base = Val(envmodel_eval_base(expr, scope, field.name_span)) }
+                    .Expose -> { expose = envmodel_eval_expose(expr, scope, field.name_span)? }
+                    .EnvVars -> { env_vars = envmodel_eval_env_vars(expr, scope, field.name_span)? }
+                    .Files -> { image_files = envmodel_eval_files(expr, scope, field.name_span)? }
+                    .Base -> { base = Val(envmodel_eval_base(expr, scope, field.name_span)?) }
                     .Services -> {
-                        services = envmodel_eval_names(expr, IMAGE_FIELD_SERVICES, scope, field.name_span)
+                        services = envmodel_eval_names(expr, IMAGE_FIELD_SERVICES, scope, field.name_span)?
                     }
                     .Health -> {
-                        health = Val(envmodel_eval_string(expr, IMAGE_FIELD_HEALTH, scope, field.name_span))
+                        health = Val(envmodel_eval_string(expr, IMAGE_FIELD_HEALTH, scope, field.name_span)?)
                     }
                     .Entrypoint -> {
-                        entrypoint = Val(envmodel_eval_string(expr, IMAGE_FIELD_ENTRYPOINT, scope, field.name_span))
+                        entrypoint = Val(envmodel_eval_string(expr, IMAGE_FIELD_ENTRYPOINT, scope, field.name_span)?)
                     }
-                    .User -> user = Val(envmodel_eval_user(expr, scope, field.name_span))
+                    .User -> user = Val(envmodel_eval_user(expr, scope, field.name_span)?)
                 }
             }
         }
@@ -173,14 +173,14 @@ envmodel_evaluate_image: fn(path: String, lit: ImageLit, scope: ModuleEvalScope)
 }
 
 envmodel_eval_string: fn(expr: Expr, field: String, scope: ModuleEvalScope, span: Span) -> String EnvModelEvalError! {
-    if envmodel_value_of(expr, scope) == {
+    if envmodel_value_of(expr, scope)? == {
         .Str(text) -> Ok(text)
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> Err(envmodel_image_field_shape(field, "a string", span))
     }
 }
 
 envmodel_eval_names: fn(expr: Expr, field: String, scope: ModuleEvalScope, span: Span) -> [String] EnvModelEvalError! {
-    items: if envmodel_value_of(expr, scope) == {
+    items: if envmodel_value_of(expr, scope)? == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(field, "a list of strings", span))
@@ -199,7 +199,7 @@ envmodel_eval_names: fn(expr: Expr, field: String, scope: ModuleEvalScope, span:
 }
 
 envmodel_eval_user: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> Int EnvModelEvalError! {
-    if envmodel_value_of(expr, scope) == {
+    if envmodel_value_of(expr, scope)? == {
         .Int(number) -> {
             if number < 0 || number > 4294967295 {
                 return Err(envmodel_image_field_shape(IMAGE_FIELD_USER, "a non-negative integer", span))
@@ -228,7 +228,7 @@ envmodel_bare_enum_word: fn(expr: Expr, span: Span) -> String EnvModelEvalError!
 // config's `ExposedPorts` (and so the built image's digest) don't depend on
 // declaration order.
 envmodel_eval_expose: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [Int] EnvModelEvalError! {
-    items: if envmodel_value_of(expr, scope) == {
+    items: if envmodel_value_of(expr, scope)? == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(IMAGE_FIELD_EXPOSE, "a list of ports, e.g. `expose: [8080, 443]`", span))
@@ -258,7 +258,7 @@ envmodel_eval_expose: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [Int
 // `env_vars: [KEY: "value"]` — a map literal, sorted by key so the OCI
 // config doesn't depend on declaration order.
 envmodel_eval_env_vars: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [ImageEnvVar] EnvModelEvalError! {
-    entries: if envmodel_value_of(expr, scope) == {
+    entries: if envmodel_value_of(expr, scope)? == {
         .Map(entries) -> entries
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(IMAGE_FIELD_ENV_VARS, "a map, e.g. `env_vars: [RUST_LOG: \"info\"]`", span))
@@ -287,7 +287,7 @@ envmodel_eval_env_vars: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [I
 // `files: [String]` — extra project-relative paths, sorted so
 // the tar layer is byte-identical regardless of declaration order.
 envmodel_eval_files: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [String] EnvModelEvalError! {
-    items: if envmodel_value_of(expr, scope) == {
+    items: if envmodel_value_of(expr, scope)? == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(IMAGE_FIELD_FILES, "a list of paths, e.g. `files: [\"config/app.toml\"]`", span))
@@ -320,7 +320,7 @@ envmodel_eval_base: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> String
         }
     }
     if call.name != IMAGE_BASE_FN || call.args.len() != 1 -> return Err(shape)
-    if envmodel_value_of(call.args[0].expr, scope) == {
+    if envmodel_value_of(call.args[0].expr, scope)? == {
         .Str(text) -> Ok(text)
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> Err(shape)
     }

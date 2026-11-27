@@ -125,12 +125,12 @@ parse_source: fn(source: [U8]) -> ParseResult {
 // `LexedChunk`s and parses each chunk directly with its own `TokenTables`,
 // `tokens`, `line_starts` and chunk source slice, joining in source order.
 parse_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult {
-    parser_join_effect_impls(parser_parse_source_lines_threads(source, false, threads))
+    parser_join_effect_impls(parser_parse_source_lines_threads(source, false, threads)?)
 }
 
 // `parse_generated_source` on the admitted compiler threads.
 parse_generated_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult {
-    parser_join_effect_impls(parser_parse_source_lines_threads(source, true, threads))
+    parser_join_effect_impls(parser_parse_source_lines_threads(source, true, threads)?)
 }
 
 // `text` as exactly one type: read as the type of a struct's one field, it
@@ -199,7 +199,7 @@ parse_lexed_with_source: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int]) ->
 // then an item head, delimiters nesting within every run), where the cut
 // scan itself runs in parallel; `[0, tokens.len()]` scans on this thread.
 parse_lexed_with_source_threads: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], threads: CompilerThreads) -> ParseResult {
-    parser_join_effect_impls(parser_parse_lexed_lines_threads(lexed, source, line_starts, runs, false, threads))
+    parser_join_effect_impls(parser_parse_lexed_lines_threads(lexed, source, line_starts, runs, false, threads)?)
 }
 
 // Parse a Jetpack config surface: the config lexer keeps `$NAME` as one
@@ -221,8 +221,8 @@ parser_join_effect_impls: fn(input: ^^ParseResult) -> ParseResult {
     effects: parser_effect_impls_outside(result.program.items)
     if !derives && !effects -> return result
     ^items: result.program.items.move()
-    if derives -> parser_join_derive_visibility(items)
-    if effects -> parser_attach_effect_impls(items, result.diagnostics)
+    if derives -> parser_join_derive_visibility(^items)
+    if effects -> parser_attach_effect_impls(^items, ^result.diagnostics)
     result.program.items = items.move()
     result
 }
@@ -236,7 +236,7 @@ parser_parse_lexed_lines: fn(input: ^^Lexed, source: [U8], line_starts: [Int], a
     source_end: if lexed.tokens.len() > 0 -> lexed.tokens[lexed.tokens.len() - 1].span.start else -> 0
     tokens: lexed.tokens.move()
     lexed.tokens = [Token]{}
-    prepared: parser_prepare_tokens(tokens, lexed.tables)
+    prepared: parser_prepare_tokens(tokens, ^lexed.tables)
     parser_parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move())
 }
 
@@ -245,7 +245,7 @@ parser_parse_lexed_lines: fn(input: ^^Lexed, source: [U8], line_starts: [Int], a
 // `ColonDeclarations`, validation, parsing, and post-passes, and falls back
 // to one-thread parsing on fences, whole-file directives, or parse errors.
 parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, threads: CompilerThreads) -> ParseResult {
-    ^lexed_chunks: lex_chunks_threads(source, false, allow_reserved_identifiers, threads)
+    ^lexed_chunks: lex_chunks_threads(source, false, allow_reserved_identifiers, threads)?
     chunk_count: lexed_chunks.chunks.len()
     if chunk_count == 0 {
         return if allow_reserved_identifiers -> parse_generated_layout(source) else -> parse_source_layout(source)
@@ -253,8 +253,8 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
     if chunk_count == 1 && lexed_chunks.chunks.pop() == .Val(popped) {
         ^only: popped
         ^diagnostics: only.diagnostics.move()
-        compiler_transfer_rows<Diagnostic>(diagnostics, only.bidi_diagnostics)
-        compiler_transfer_rows<Diagnostic>(diagnostics, only.terminator_diagnostics)
+        compiler_transfer_rows<Diagnostic>(^diagnostics, ^only.bidi_diagnostics)
+        compiler_transfer_rows<Diagnostic>(^diagnostics, ^only.terminator_diagnostics)
         return parser_parse_lexed_lines(Lexed{tokens: only.tokens.move(), tables: only.tables.move(), diagnostics: diagnostics.move()}, source, only.line_starts.move(), false)
     }
     if lexed_chunks.has_fences {
@@ -277,9 +277,9 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
     ^index: 0
     loop raw_chunk in lexed_chunks.chunks.move() {
         ^chunk: raw_chunk.move()
-        compiler_transfer_rows<Diagnostic>(lexer_diagnostics, chunk.diagnostics)
-        compiler_transfer_rows<Diagnostic>(bidi_diagnostics, chunk.bidi_diagnostics)
-        compiler_transfer_rows<Diagnostic>(terminator_diagnostics, chunk.terminator_diagnostics)
+        compiler_transfer_rows<Diagnostic>(^lexer_diagnostics, ^chunk.diagnostics)
+        compiler_transfer_rows<Diagnostic>(^bidi_diagnostics, ^chunk.bidi_diagnostics)
+        compiler_transfer_rows<Diagnostic>(^terminator_diagnostics, ^chunk.terminator_diagnostics)
         chunk_line_count: chunk.line_starts.len()
         empty_colon: ParserColonLocal{candidates: [ParserColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true}
         prepared: ParserChunkPrepared{tokens: chunk.tokens.move(), tables: chunk.tables.move(), source: [U8]{}, source_offset: chunk.start, line_starts: chunk.line_starts.move(), line_base: line_base, colon: empty_colon, marker_scopes: [ParserMarkerScope]{}, whole: false, fences: false}
@@ -287,10 +287,10 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
         line_base += chunk_line_count
         index += 1
     }
-    compiler_transfer_rows<Diagnostic>(lexer_diagnostics, bidi_diagnostics)
-    compiler_transfer_rows<Diagnostic>(lexer_diagnostics, terminator_diagnostics)
-    ^_: parser_prepare_direct_slots(source, slots, 0)
-    outcome: parser_finish_prepared_slots(slots, source, source_end, false, lexer_diagnostics, [FencedStatement]{})
+    compiler_transfer_rows<Diagnostic>(^lexer_diagnostics, ^bidi_diagnostics)
+    compiler_transfer_rows<Diagnostic>(^lexer_diagnostics, ^terminator_diagnostics)
+    ^_: parser_prepare_direct_slots(source, slots, 0)?
+    outcome: parser_finish_prepared_slots(slots, source, source_end, false, lexer_diagnostics, [FencedStatement]{})?
     if outcome.ok -> return outcome.result.move()
     if allow_reserved_identifiers -> parse_generated_layout(source) else -> parse_source_layout(source)
 }
@@ -308,9 +308,9 @@ parser_parse_lexed_lines_threads: fn(input: ^^Lexed, source: [U8], line_starts: 
     tables: lexed.tables.move()
     diagnostics: lexed.diagnostics.move()
     if runs.len() <= 2 || tables.has_fences {
-        return parser_parse_tokens_threads(tokens, tables, diagnostics, source_end, line_starts, source, allow_environment_reads, threads)
+        return parser_parse_tokens_threads(tokens, tables, diagnostics, source_end, line_starts, source, allow_environment_reads, threads)?
     }
-    parser_parse_runs_threads(tokens, tables, diagnostics, source_end, line_starts, source, runs, allow_environment_reads, threads)
+    parser_parse_runs_threads(tokens, tables, diagnostics, source_end, line_starts, source, runs, allow_environment_reads, threads)?
 }
 
 // The item-run route: groups `runs` into admitted worker chunks, slices each
@@ -325,13 +325,13 @@ parser_parse_runs_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lex
     count: tokens.len()
     workers: compiler_threads_admit(threads, count, count, PARSER_CHUNK_MIN_TOKENS, (source.len() /% 16 + 1) * PARSER_CHUNK_SCRATCH_PER_SOURCE_BYTE, 0)
     if workers <= 1 {
-        prepared: parser_prepare_tokens(tokens.move(), tables)
+        prepared: parser_prepare_tokens(tokens.move(), ^tables)
         return parser_parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, tables.move())
     }
     if runs.len() - 1 <= workers {
-        return parser_parse_run_chunks(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, runs, threads, allow_environment_reads: allow_environment_reads)
+        return parser_parse_run_chunks(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, runs, threads, allow_environment_reads: allow_environment_reads)?
     }
-    parser_parse_run_chunks(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, parser_group_run_bounds(runs, workers), threads, allow_environment_reads: allow_environment_reads)
+    parser_parse_run_chunks(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, parser_group_run_bounds(runs, workers), threads, allow_environment_reads: allow_environment_reads)?
 }
 
 // parser_parse_runs_threads over the chunk token `bounds` (`[0, b1, …,
@@ -341,7 +341,7 @@ parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer
     ^tables: tables_input.move()
     diagnostics: lexer_diagnostics.move()
     if bounds.len() <= 2 {
-        return parser_parse_tokens_threads(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, allow_environment_reads, threads)
+        return parser_parse_tokens_threads(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, allow_environment_reads, threads)?
     }
     byte_bounds: parser_chunk_byte_bounds(tokens, bounds, source)
     chunk_count: bounds.len() - 1
@@ -352,13 +352,13 @@ parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer
         line_hi: if line_starts.len() > 0 -> if chunk + 1 == chunk_count -> line_starts.len() else -> parser_line_starts_lower_bound(line_starts, byte_bounds[chunk + 1]) else -> 0
         slots.push(Shared{ParserChunkSlot{index: chunk, is_last: chunk + 1 == chunk_count, tok_start: bounds[chunk], tok_end: bounds[chunk + 1], byte_start: byte_bounds[chunk], byte_end: byte_bounds[chunk + 1], line_idx_start: line_lo, line_idx_end: line_hi, needs_colon: true, prepared: [ParserChunkPrepared]{}, chosen_heads: [Int]{}, outputs: [ParserChunkOutput]{}}})
     }
-    ^_: parser_prepare_sliced_slots(tokens, tables, source, line_starts, true, slots, 0)
-    outcome: parser_finish_prepared_slots(slots, source, source_end, allow_environment_reads, diagnostics, [FencedStatement]{})
+    ^_: parser_prepare_sliced_slots(tokens, tables, source, line_starts, true, slots, 0)?
+    outcome: parser_finish_prepared_slots(slots, source, source_end, allow_environment_reads, diagnostics, [FencedStatement]{})?
     if outcome.ok -> return outcome.result.move()
     if outcome.fences {
-        return parser_parse_tokens_threads(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, allow_environment_reads, threads)
+        return parser_parse_tokens_threads(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, allow_environment_reads, threads)?
     }
-    prepared: parser_prepare_tokens(tokens.move(), tables)
+    prepared: parser_prepare_tokens(tokens.move(), ^tables)
     parser_parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, tables.move())
 }
 
@@ -366,8 +366,8 @@ parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer
 // then chunked parsing when `parser_chunk_bounds` admits multiple chunks.
 parser_parse_tokens_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult {
     ^tables: tables_input.move()
-    prepared: parser_prepare_tokens(input, tables)
-    parser_parse_expansion_threads(prepared, tables, lexer_diagnostics, source_end, line_starts, source, allow_environment_reads, threads)
+    prepared: parser_prepare_tokens(input, ^tables)
+    parser_parse_expansion_threads(prepared, tables, lexer_diagnostics, source_end, line_starts, source, allow_environment_reads, threads)?
 }
 
 parser_parse_expansion_threads: fn(input: ^^ParserFenceExpansion, tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult {
@@ -378,7 +378,7 @@ parser_parse_expansion_threads: fn(input: ^^ParserFenceExpansion, tables_input: 
     if bounds.len() <= 2 {
         return parser_parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, tables)
     }
-    parser_parse_chunked(prepared, bounds, diagnostics, source_end, line_starts, source, allow_environment_reads, tables)
+    parser_parse_chunked(prepared, bounds, diagnostics, source_end, line_starts, source, allow_environment_reads, tables)?
 }
 
 parser_line_starts: fn(source: [U8]) -> [Int] Never! {
@@ -410,7 +410,7 @@ parse_tokens: fn(tokens: [Token], tables: TokenTables) -> ParseResult {
         else -> 0
     }
     ^owned_tables: tables.copy()
-    prepared: parser_prepare_tokens(tokens.copy(), owned_tables)
+    prepared: parser_prepare_tokens(tokens.copy(), ^owned_tables)
     parser_join_effect_impls(parser_parse_prepared(prepared, [Diagnostic]{}, source_end, [Int]{}, [U8]{}, false, owned_tables))
 }
 
@@ -430,7 +430,7 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     ^state: JetParserState{tokens: tokens.move(), tables: [TokenTables]{tables.move()}, position: 0, diagnostics: leading.move(), source_end: source_end, block_spans: [Span]{}, pending_type_gt: false, pending_type_gt_span: Span{start: source_end, end: source_end}, statement_start: -1, line_starts: line_starts, sources: [[U8]]{source}, allow_environment_reads: allow_environment_reads, words: word_ids}
     state.marker_scopes = parser_marker_scopes(state.tokens, state.tables[0])
     state.bound_size_rows = parser_bound_size_rows(state.tokens, state.tables[0])
-    ^program: parser_parse_program(state)
+    ^program: parser_parse_program(^state)
     program.has_scope_member = state.has_scope_member
     program.block_spans = state.block_spans
     program.else_arms = state.else_arms
@@ -444,9 +444,9 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     program.fenced_statements = prepared.fenced_statements
     program.used_import_names = parser_used_import_names(state.tokens, state.tables[0], program.imports, program.items)
     // After the names an import reads: a re-export spells its target.
-    program.items = parser_reexport_declarations(program.items.move(), program.imports)
+    program.items = parser_reexport_declarations(program.items.move(), ^program.imports)
     program.debug_sites = parser_debug_trace_sites(state.tokens, state.tables[0], source)
-    parser_state_marker_migration(program, source, state.diagnostics)
+    parser_state_marker_migration(program, source, ^state.diagnostics)
     ParseResult{program: program, diagnostics: state.diagnostics}
 }
 
@@ -703,7 +703,7 @@ parser_chunk_remap_name: fn(old: Name, old_names: NameTable, new_names: ^NameTab
     if id <= 0 -> return name_empty()
     mapped: name_map[id]
     if mapped >= 0 -> return Name{id: U32{mapped}}
-    new_id: name_index(name_intern_bytes(new_names, old_names.bytes, name_start(old_names, id), old_names.ends[id]))
+    new_id: name_index(name_intern_bytes(^new_names, old_names.bytes, name_start(old_names, id), old_names.ends[id]))
     name_map[id] = new_id
     Name{id: U32{new_id}}
 }
@@ -712,9 +712,9 @@ parser_chunk_remap_name: fn(old: Name, old_names: NameTable, new_names: ^NameTab
 // tokens and typed-head readings) into `new_tables`.
 parser_chunk_remap_literal: fn(old_row: Int, old_tables: TokenTables, new_tables: ^TokenTables, name_map: ^[Int]) -> Int Never! {
     literal: old_tables.literals[old_row]
-    head: if literal.head >= 0 -> parser_chunk_remap_literal(literal.head, old_tables, new_tables, name_map) else -> -1
-    head_decoded: parser_chunk_remap_name(literal.head_decoded, old_tables.names, new_tables.names, name_map)
-    suffix: parser_chunk_remap_name(literal.suffix, old_tables.names, new_tables.names, name_map)
+    head: if literal.head >= 0 -> parser_chunk_remap_literal(literal.head, old_tables, ^new_tables, ^name_map) else -> -1
+    head_decoded: parser_chunk_remap_name(literal.head_decoded, old_tables.names, ^new_tables.names, ^name_map)
+    suffix: parser_chunk_remap_name(literal.suffix, old_tables.names, ^new_tables.names, ^name_map)
     ^parts: [StringPart]{}
     if literal.string_parts.len() > 0 {
         parts.try_reserve(literal.string_parts.len()) ?? ()
@@ -723,13 +723,13 @@ parser_chunk_remap_literal: fn(old_row: Int, old_tables: TokenTables, new_tables
             if part.tokens.len() > 0 {
                 nested.try_reserve(part.tokens.len()) ?? ()
                 loop tok in part.tokens {
-                    text: parser_chunk_remap_name(tok.text, old_tables.names, new_tables.names, name_map)
-                    decoded: parser_chunk_remap_name(tok.decoded, old_tables.names, new_tables.names, name_map)
-                    lit: if tok.literal >= 0 -> parser_chunk_remap_literal(tok.literal, old_tables, new_tables, name_map) else -> tok.literal
+                    text: parser_chunk_remap_name(tok.text, old_tables.names, ^new_tables.names, ^name_map)
+                    decoded: parser_chunk_remap_name(tok.decoded, old_tables.names, ^new_tables.names, ^name_map)
+                    lit: if tok.literal >= 0 -> parser_chunk_remap_literal(tok.literal, old_tables, ^new_tables, ^name_map) else -> tok.literal
                     nested.push(Token{kind: tok.kind, span: tok.span, text: text, decoded: decoded, literal: lit})
                 }
             }
-            parts.push(StringPart{kind: part.kind, span: part.span, text: parser_chunk_remap_name(part.text, old_tables.names, new_tables.names, name_map), byte: part.byte, tokens: nested.move()})
+            parts.push(StringPart{kind: part.kind, span: part.span, text: parser_chunk_remap_name(part.text, old_tables.names, ^new_tables.names, ^name_map), byte: part.byte, tokens: nested.move()})
         }
     }
     new_tables.literals.push(TokenLiteral{integer: literal.integer, decimal: literal.decimal, suffix: suffix, interpolations: literal.interpolations, string_parts: parts.move(), head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
@@ -753,9 +753,9 @@ parser_slice_chunk_tokens_and_tables: fn(tokens: [Token], tok_start: Int, tok_en
     if total_names > 0 -> name_map[0] = 0
     loop index in tok_start..<tok_end {
         tok: tokens[index]
-        text: parser_chunk_remap_name(tok.text, old_tables.names, local_tables.names, name_map)
-        decoded: parser_chunk_remap_name(tok.decoded, old_tables.names, local_tables.names, name_map)
-        lit: if tok.literal >= 0 -> parser_chunk_remap_literal(tok.literal, old_tables, local_tables, name_map) else -> tok.literal
+        text: parser_chunk_remap_name(tok.text, old_tables.names, ^local_tables.names, ^name_map)
+        decoded: parser_chunk_remap_name(tok.decoded, old_tables.names, ^local_tables.names, ^name_map)
+        lit: if tok.literal >= 0 -> parser_chunk_remap_literal(tok.literal, old_tables, ^local_tables, ^name_map) else -> tok.literal
         local_tokens.push(Token{kind: tok.kind, span: tok.span, text: text, decoded: decoded, literal: lit})
     }
     {tokens: local_tokens.move(), tables: local_tables.move()}
@@ -861,7 +861,7 @@ parser_prepare_sliced_slot: fn(tokens: [Token], tables: TokenTables, source: [U8
     chunk_tables: sliced.tables.move()
     chunk_source: if source.len() > 0 && permit.value.byte_end > permit.value.byte_start -> source.slice(permit.value.byte_start, permit.value.byte_end) else -> [U8]{}
     chunk_lines: if line_starts.len() > 0 && permit.value.line_idx_end > permit.value.line_idx_start -> line_starts.slice(permit.value.line_idx_start, permit.value.line_idx_end) else -> [Int]{}
-    colon: if permit.value.needs_colon -> parser_colon_declarations_local(chunk_tokens, chunk_tables) else -> ParserColonLocal{candidates: [ParserColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true}
+    colon: if permit.value.needs_colon -> parser_colon_declarations_local(^chunk_tokens, chunk_tables) else -> ParserColonLocal{candidates: [ParserColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true}
     checked: parser_chunk_validate_tokens(chunk_tokens, chunk_tables, permit.value.index == 0, permit.value.is_last, expect_leading_semi)
     whole: checked.whole || !colon.clean || parser_bound_size_rows(chunk_tokens, chunk_tables) != 0
     scopes: if whole || checked.fences -> [ParserMarkerScope]{} else -> parser_marker_scopes_chunk(chunk_tokens, chunk_tables)
@@ -876,7 +876,7 @@ parser_prepare_sliced_slots: fn(tokens: [Token], tables: TokenTables, source: [U
     ^prepared: 0
     task.group parser_prepare_slice_threads {
         head: task parser_prepare_sliced_slot(tokens, tables, source, line_starts, expect_leading_semi, slots[from])
-        prepared = parser_prepare_sliced_slots(tokens, tables, source, line_starts, expect_leading_semi, slots, from + 1)
+        prepared = parser_prepare_sliced_slots(tokens, tables, source, line_starts, expect_leading_semi, slots, from + 1)?
         prepared += compiler_threads_joined(head)
     }
     prepared
@@ -888,11 +888,11 @@ parser_prepare_sliced_slots: fn(tokens: [Token], tables: TokenTables, source: [U
 // validates boundaries/rules, and collects chunk-local `ParserMarkerScope`s.
 parser_prepare_direct_slot: fn(source: [U8], slot: Shared<ParserChunkSlot>) -> Int {
     ^permit: slot.guard_edit()
-    data: compiler_threads_taken(permit.value.prepared)
+    data: compiler_threads_taken(^permit.value.prepared)
     ^chunk_tokens: data.tokens.move()
     chunk_tables: data.tables.move()
     chunk_source: if source.len() > 0 && permit.value.byte_end > permit.value.byte_start -> source.slice(permit.value.byte_start, permit.value.byte_end) else -> [U8]{}
-    colon: parser_colon_declarations_local(chunk_tokens, chunk_tables)
+    colon: parser_colon_declarations_local(^chunk_tokens, chunk_tables)
     checked: parser_chunk_validate_tokens(chunk_tokens, chunk_tables, permit.value.index == 0, permit.value.is_last, true)
     whole: checked.whole || !colon.clean || parser_bound_size_rows(chunk_tokens, chunk_tables) != 0
     scopes: if whole || checked.fences -> [ParserMarkerScope]{} else -> parser_marker_scopes_chunk(chunk_tokens, chunk_tables)
@@ -905,7 +905,7 @@ parser_prepare_direct_slots: fn(source: [U8], slots: [Shared<ParserChunkSlot>], 
     ^prepared: 0
     task.group parser_prepare_direct_threads {
         head: task parser_prepare_direct_slot(source, slots[from])
-        prepared = parser_prepare_direct_slots(source, slots, from + 1)
+        prepared = parser_prepare_direct_slots(source, slots, from + 1)?
         prepared += compiler_threads_joined(head)
     }
     prepared
@@ -989,7 +989,7 @@ parser_chunk_scan_imports: fn(tokens: [Token], tables: TokenTables, imports: [Im
         if token.literal >= 0 {
             loop part in tables.literals[token.literal].string_parts {
                 if part.kind == STRING_PART_INTERPOLATION {
-                    parser_chunk_scan_interp_idents(part.tokens, tables, indexed_spans, has_spans, ident_seen)
+                    parser_chunk_scan_interp_idents(part.tokens, tables, indexed_spans, has_spans, ^ident_seen)
                 }
             }
         }
@@ -1011,7 +1011,7 @@ parser_chunk_scan_interp_idents: fn(tokens: [Token], tables: TokenTables, indexe
         if token.literal < 0 -> next
         loop part in tables.literals[token.literal].string_parts {
             if part.kind == STRING_PART_INTERPOLATION {
-                parser_chunk_scan_interp_idents(part.tokens, tables, indexed_spans, has_spans, ident_seen)
+                parser_chunk_scan_interp_idents(part.tokens, tables, indexed_spans, has_spans, ^ident_seen)
             }
         }
     }
@@ -1022,19 +1022,19 @@ parser_chunk_scan_interp_idents: fn(tokens: [Token], tables: TokenTables, indexe
 // `line_starts` slice, and runs all chunk-local post-passes on this thread.
 parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, slot: Shared<ParserChunkSlot>) -> Int {
     ^permit: slot.guard_edit()
-    data: compiler_threads_taken(permit.value.prepared)
+    data: compiler_threads_taken(^permit.value.prepared)
     ^chosen: [Int]{}
-    compiler_transfer_rows<Int>(chosen, permit.value.chosen_heads)
+    compiler_transfer_rows<Int>(^chosen, ^permit.value.chosen_heads)
     chunk_tokens: if chosen.len() > 0 -> parser_colon_insert_module_heads(data.tokens.move(), chosen) else -> data.tokens.move()
     word_ids: parser_word_ids_for(data.tables)
     ^state: JetParserState{tokens: chunk_tokens.move(), tables: [TokenTables]{data.tables.move()}, position: 0, diagnostics: [Diagnostic]{}, source_end: source_end, block_spans: [Span]{}, pending_type_gt: false, pending_type_gt_span: Span{start: source_end, end: source_end}, statement_start: -1, line_starts: data.line_starts.move(), sources: [[U8]]{data.source.move()}, source_offset: data.source_offset, line_base: data.line_base, allow_environment_reads: allow_environment_reads, words: word_ids}
     if marker_scopes.len() > 0 -> state.marker_scopes = marker_scopes.copy()
-    program: parser_parse_program(state)
+    program: parser_parse_program(^state)
     debug_sites: parser_debug_trace_sites_at(state.tokens, state.tables[0], state.sources[0], state.source_offset)
     import_scan: parser_chunk_scan_imports(state.tokens, state.tables[0], program.imports, program.items)
     has_reexport: parser_has_reexport_candidate(program.items)
     ^state_sites: [StateMarkerSite]{}
-    parser_state_marker_sites(program.items, state_sites)
+    parser_state_marker_sites(program.items, ^state_sites)
     kept_tables: state.tables.move()
     permit.value.outputs.push(ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), import_scan: import_scan.move(), has_reexport: has_reexport, state_marker_sites: state_sites.move(), tables: kept_tables.move()})
     1
@@ -1047,7 +1047,7 @@ parser_parse_slot_parts: fn(marker_scopes: [ParserMarkerScope], source_end: Int,
     ^parsed: 0
     task.group parser_chunk_threads {
         head: task parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, slots[from])
-        parsed = parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, slots, from + 1)
+        parsed = parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, slots, from + 1)?
         parsed += compiler_threads_joined(head)
     }
     parsed
@@ -1059,13 +1059,13 @@ parser_reduce_used_import_names: fn(imports: [ImportDecl], items: [Item], output
     ^used: [String]{}
     // The chunks' import scans already left import spans out.
     ^spans: [Span]{}
-    parser_import_roots(imports, items, used, candidates, spans)
+    parser_import_roots(imports, items, ^used, ^candidates, ^spans)
     if candidates.len() == 0 {
         used.sort()
         return used
     }
     ^used_set: name_table_sized(32)
-    loop name in used -> ^_: name_intern(used_set, name)
+    loop name in used -> ^_: name_intern(^used_set, name)
     ^any_low_level: false
     loop idx in 0..<outputs.len() {
         if outputs[idx].import_scan.low_level_tier -> any_low_level = true
@@ -1095,11 +1095,11 @@ parser_reduce_used_import_names: fn(imports: [ImportDecl], items: [Item], output
             }
         }
         if found {
-            ^_: name_intern(used_set, candidate)
+            ^_: name_intern(^used_set, candidate)
             used.push(candidate)
         }
     }
-    if any_low_level -> parser_collect_core_mem_gate_names(imports, used)
+    if any_low_level -> parser_collect_core_mem_gate_names(imports, ^used)
     used.sort()
     used
 }
@@ -1121,7 +1121,7 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
         if permit.value.prepared[0].whole -> whole = true
         if permit.value.prepared[0].fences -> fences = true
         if permit.value.prepared[0].colon.candidates.len() > 0 -> any_candidates = true
-        compiler_transfer_rows<ParserMarkerScope>(marker_scopes, permit.value.prepared[0].marker_scopes)
+        compiler_transfer_rows<ParserMarkerScope>(^marker_scopes, ^permit.value.prepared[0].marker_scopes)
     }
     if fences || whole {
         return ParserChunksOutcome{ok: false, fences: fences, result: parser_chunks_unjoined(fenced_statements.move())}
@@ -1154,11 +1154,11 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
         loop chunk in 0..<chunk_count {
             if chosen_by_chunk[chunk].len() > 0 {
                 ^permit: slots[chunk].guard_edit()
-                compiler_transfer_rows<Int>(permit.value.chosen_heads, chosen_by_chunk[chunk])
+                compiler_transfer_rows<Int>(^permit.value.chosen_heads, ^chosen_by_chunk[chunk])
             }
         }
     }
-    ^_: parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, slots, 0)
+    ^_: parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, slots, 0)?
     ^outputs: [ParserChunkOutput]{}
     outputs.try_reserve(chunk_count) ?? ()
     ^failed: false
@@ -1171,7 +1171,7 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
     ^any_reexport: false
     loop slot in slots {
         permit: slot.guard_edit()
-        ^output: compiler_threads_taken(permit.value.outputs)
+        ^output: compiler_threads_taken(^permit.value.outputs)
         loop diagnostic in output.diagnostics {
             if diagnostic.severity == DIAGNOSTIC_ERROR -> failed = true
         }
@@ -1209,19 +1209,19 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
     ^state_marker_sites: [StateMarkerSite]{}
     loop index in 0..<outputs.len() {
         if outputs[index].has_scope_member -> program.has_scope_member = true
-        compiler_transfer_rows<ImportDecl>(program.imports, outputs[index].program.imports)
-        compiler_transfer_rows<Item>(program.items, outputs[index].program.items)
-        compiler_transfer_rows<Stmt>(program.script_body, outputs[index].program.script_body)
-        compiler_transfer_rows<PolicyDeclaration>(program.policy_declarations, outputs[index].program.policy_declarations)
-        compiler_transfer_rows<UserPolicyDecl>(program.user_policy_declarations, outputs[index].program.user_policy_declarations)
-        compiler_transfer_rows<AppliedRuleApplication>(program.rule_facts, outputs[index].program.rule_facts)
-        compiler_transfer_rows<Diagnostic>(diagnostics, outputs[index].diagnostics)
-        compiler_transfer_rows<Span>(block_spans, outputs[index].block_spans)
-        compiler_transfer_rows<ElseArmSpan>(else_arms, outputs[index].else_arms)
-        compiler_transfer_rows<PolicyDeclaration>(block_policy_declarations, outputs[index].block_policy_declarations)
-        compiler_transfer_rows<AppliedRuleApplication>(statement_rules, outputs[index].statement_rules)
-        compiler_transfer_rows<DebugTraceSite>(debug_sites, outputs[index].debug_sites)
-        compiler_transfer_rows<StateMarkerSite>(state_marker_sites, outputs[index].state_marker_sites)
+        compiler_transfer_rows<ImportDecl>(^program.imports, ^outputs[index].program.imports)
+        compiler_transfer_rows<Item>(^program.items, ^outputs[index].program.items)
+        compiler_transfer_rows<Stmt>(^program.script_body, ^outputs[index].program.script_body)
+        compiler_transfer_rows<PolicyDeclaration>(^program.policy_declarations, ^outputs[index].program.policy_declarations)
+        compiler_transfer_rows<UserPolicyDecl>(^program.user_policy_declarations, ^outputs[index].program.user_policy_declarations)
+        compiler_transfer_rows<AppliedRuleApplication>(^program.rule_facts, ^outputs[index].program.rule_facts)
+        compiler_transfer_rows<Diagnostic>(^diagnostics, ^outputs[index].diagnostics)
+        compiler_transfer_rows<Span>(^block_spans, ^outputs[index].block_spans)
+        compiler_transfer_rows<ElseArmSpan>(^else_arms, ^outputs[index].else_arms)
+        compiler_transfer_rows<PolicyDeclaration>(^block_policy_declarations, ^outputs[index].block_policy_declarations)
+        compiler_transfer_rows<AppliedRuleApplication>(^statement_rules, ^outputs[index].statement_rules)
+        compiler_transfer_rows<DebugTraceSite>(^debug_sites, ^outputs[index].debug_sites)
+        compiler_transfer_rows<StateMarkerSite>(^state_marker_sites, ^outputs[index].state_marker_sites)
     }
     program.block_spans = block_spans.move()
     program.else_arms = else_arms.move()
@@ -1233,11 +1233,11 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
     program.fenced_statements = fenced_statements.move()
     program.used_import_names = parser_reduce_used_import_names(program.imports, program.items, outputs)
     if any_reexport {
-        program.items = parser_reexport_declarations(program.items.move(), program.imports)
+        program.items = parser_reexport_declarations(program.items.move(), ^program.imports)
     }
     program.debug_sites = debug_sites.move()
     if state_marker_sites.len() > 0 {
-        parser_state_marker_migration_from_sites(program, state_marker_sites.move(), source, diagnostics)
+        parser_state_marker_migration_from_sites(program, state_marker_sites.move(), source, ^diagnostics)
     }
     ParserChunksOutcome{ok: true, fences: false, result: ParseResult{program: program.move(), diagnostics: diagnostics.move()}}
 }
@@ -1266,8 +1266,8 @@ parser_parse_chunked: fn(input: ^^ParserFenceExpansion, bounds: [Int], lexer_dia
         line_hi: if line_starts.len() > 0 -> if chunk + 1 == chunk_count -> line_starts.len() else -> parser_line_starts_lower_bound(line_starts, byte_bounds[chunk + 1]) else -> 0
         slots.push(Shared{ParserChunkSlot{index: chunk, is_last: chunk + 1 == chunk_count, tok_start: bounds[chunk], tok_end: bounds[chunk + 1], byte_start: byte_bounds[chunk], byte_end: byte_bounds[chunk + 1], line_idx_start: line_lo, line_idx_end: line_hi, needs_colon: false, prepared: [ParserChunkPrepared]{}, chosen_heads: [Int]{}, outputs: [ParserChunkOutput]{}}})
     }
-    ^_: parser_prepare_sliced_slots(tokens, owned_tables, source, line_starts, false, slots, 0)
-    outcome: parser_finish_prepared_slots(slots, source, source_end, allow_environment_reads, lexer_diagnostics, prepared.fenced_statements.move())
+    ^_: parser_prepare_sliced_slots(tokens, owned_tables, source, line_starts, false, slots, 0)?
+    outcome: parser_finish_prepared_slots(slots, source, source_end, allow_environment_reads, lexer_diagnostics, prepared.fenced_statements.move())?
     if outcome.ok -> return outcome.result.move()
     // Recovery after an error skips to the next plausible item, which can
     // lie past the chunk's end: the one-thread parse owns every diagnostic.
@@ -1288,7 +1288,7 @@ parser_import_roots: fn(imports: [ImportDecl], items: [Item], used: ^[String], c
         spans.push(declaration.span)
         if declaration.kind == {
             .Unqualified(module_alias, _, imported_items, _, _) -> {
-                root: name_index(name_intern(roots, module_alias))
+                root: name_index(name_intern(^roots, module_alias))
                 loop rooted.len() <= root -> rooted.push(false)
                 if !rooted[root] {
                     rooted[root] = true
@@ -1320,7 +1320,7 @@ parser_used_import_names: fn(tokens: [Token], tables: TokenTables, imports: [Imp
     ^candidates: [String]{}
     ^used: [String]{}
     ^import_spans: [Span]{}
-    parser_import_roots(imports, program_items, used, candidates, import_spans)
+    parser_import_roots(imports, program_items, ^used, ^candidates, ^import_spans)
     if candidates.len() == 0 {
         used.sort()
         return used
@@ -1341,10 +1341,10 @@ parser_used_import_names: fn(tokens: [Token], tables: TokenTables, imports: [Imp
     loop name in used {
         if name_find(tables.names, name) == .Val(found) -> used_ids[name_index(found)] = true
     }
-    parser_collect_used_import_names(tokens, tables, indexed_spans, candidate_ids, used_ids, used)
-    parser_collect_marker_import_names(tokens, tables, candidates, used)
+    parser_collect_used_import_names(tokens, tables, indexed_spans, candidate_ids, ^used_ids, ^used)
+    parser_collect_marker_import_names(tokens, tables, candidates, ^used)
     if parser_low_level_tier_spelled(tokens, tables) {
-        parser_collect_core_mem_gate_names(imports, used)
+        parser_collect_core_mem_gate_names(imports, ^used)
     }
     // A set, in name order: a layout change that reorders spellings (`jet
     // fmt` putting union members in canonical order) keeps the same tree.
@@ -1515,8 +1515,8 @@ parser_collect_used_import_names: fn(tokens: [Token], tables: TokenTables, index
         if token.literal < 0 -> next
         loop part in tables.literals[token.literal].string_parts {
             if part.kind == STRING_PART_INTERPOLATION {
-                parser_collect_used_import_names(part.tokens, tables, indexed_spans, candidate_ids, used_ids, used)
-                parser_collect_selector_import_names(part.tokens, tables, candidate_ids, used_ids, used)
+                parser_collect_used_import_names(part.tokens, tables, indexed_spans, candidate_ids, ^used_ids, ^used)
+                parser_collect_selector_import_names(part.tokens, tables, candidate_ids, ^used_ids, ^used)
             }
         }
     }
@@ -1552,7 +1552,7 @@ parser_debug_trace_sites_at: fn(tokens: [Token], tables: TokenTables, source: [U
     ^sites: [DebugTraceSite]{}
     if source.len() == 0 -> return sites
     debug: name_find(tables.names, "debug") ?? return sites
-    parser_collect_debug_trace_sites_at(tokens, tables, debug, source, source_offset, sites)
+    parser_collect_debug_trace_sites_at(tokens, tables, debug, source, source_offset, ^sites)
     sites
 }
 
@@ -1564,7 +1564,7 @@ parser_collect_debug_trace_sites_at: fn(tokens: [Token], tables: TokenTables, de
         if token.literal >= 0 {
             loop part in tables.literals[token.literal].string_parts {
                 if part.kind == STRING_PART_INTERPOLATION {
-                    parser_collect_debug_trace_sites_at(part.tokens, tables, debug, source, source_offset, sites)
+                    parser_collect_debug_trace_sites_at(part.tokens, tables, debug, source, source_offset, ^sites)
                 }
             }
         }
@@ -1685,54 +1685,54 @@ parser_debug_line_between_at: fn(source: [U8], source_offset: Int, start: Int, e
 
 parser_parse_program: fn(state: ^JetParserState) -> Program {
     ^program: ast_program()
-    loop parser_current_kind(state) != TOKEN_EOF {
-        parser_skip_semicolons(state)
-        if parser_current_kind(state) == TOKEN_EOF -> break
+    loop parser_current_kind(^state) != TOKEN_EOF {
+        parser_skip_semicolons(^state)
+        if parser_current_kind(^state) == TOKEN_EOF -> break
         before: state.position
-        unit_start: parser_current(state).span.start
-        parser_begin_node_unit(state, unit_start)
+        unit_start: parser_current(^state).span.start
+        parser_begin_node_unit(^state, unit_start)
         if {
             // A top-level `@` is a misspelled applied rule.
-            parser_current_kind(state) == TOKEN_AT -> {
-                at: parser_bump(state)
-                parser_add_error_code(state, "E0063", at.span, "applied rules use `#`, not `@`", "`#` marks attributes, instructions, and properties; prefix `@` marks compile-time names and fact reads, while infix `@` stays a package-source separator", "replace the leading `@` with `#`")
-                parser_sync_top(state)
+            parser_current_kind(^state) == TOKEN_AT -> {
+                at: parser_bump(^state)
+                parser_add_error_code(^state, "E0063", at.span, "applied rules use `#`, not `@`", "`#` marks attributes, instructions, and properties; prefix `@` marks compile-time names and fact reads, while infix `@` stays a package-source separator", "replace the leading `@` with `#`")
+                parser_sync_top(^state)
             }
-            parser_user_policy_ahead(state) -> {
-                declaration: parser_parse_user_policy(state)
+            parser_user_policy_ahead(^state) -> {
+                declaration: parser_parse_user_policy(^state)
                 if declaration.valid -> program.user_policy_declarations.push(declaration.value)
             }
-            parser_section_label_ahead(state) -> parser_report_section_label(state)
-            parser_file_directive_ahead(state) -> parser_parse_file_directive(state, program)
-            parser_file_cap_ahead(state) -> parser_parse_file_cap(state, program)
-            parser_policy_file_decl_ahead(state) -> parser_parse_policy_file_decl(state, program)
-            parser_unattached_marker_at_end(state) -> {
-                marker: parser_parse_marker(state)
+            parser_section_label_ahead(^state) -> parser_report_section_label(^state)
+            parser_file_directive_ahead(^state) -> parser_parse_file_directive(^state, ^program)
+            parser_file_cap_ahead(^state) -> parser_parse_file_cap(^state, ^program)
+            parser_policy_file_decl_ahead(^state) -> parser_parse_policy_file_decl(^state, ^program)
+            parser_unattached_marker_at_end(^state) -> {
+                marker: parser_parse_marker(^state)
                 program.rule_facts.push(AppliedRuleApplication{marker: marker, target: None, site: Val(RuleSite.File)})
             }
-            parser_persist_binding_ahead(state) -> {
+            parser_persist_binding_ahead(^state) -> {
                 errors_before: state.diagnostics.len()
-                item: parser_parse_persist_binding(state)
+                item: parser_parse_persist_binding(^state)
                 if {
-                    parser_error_since(state, errors_before) -> parser_sync_top(state)
+                    parser_error_since(state, errors_before) -> parser_sync_top(^state)
                     item == .Val(value) -> { program.items.push(value) }
-                    else -> { parser_sync_top(state) }
+                    else -> { parser_sync_top(^state) }
                 }
             }
-            parser_marked_module_binding_ahead(state) -> {
+            parser_marked_module_binding_ahead(^state) -> {
                 ^markers: [Marker]{}
-                loop parser_current_kind(state) == TOKEN_HASH {
-                    markers.push(parser_parse_marker(state))
+                loop parser_current_kind(^state) == TOKEN_HASH {
+                    markers.push(parser_parse_marker(^state))
                     // A marker on its own line still marks the binding below.
-                    parser_skip_semicolons(state)
+                    parser_skip_semicolons(^state)
                 }
-                parser_check_step_limit(state, markers)
-                start: parser_current(state).span
+                parser_check_step_limit(^state, markers)
+                start: parser_current(^state).span
                 errors_before: state.diagnostics.len()
-                statement: parser_parse_binding_statement(state)
+                statement: parser_parse_binding_statement(^state)
                 definition_option: parser_module_binding_def(statement, start, parser_previous_end(state))
                 if {
-                    parser_error_since(state, errors_before) -> parser_sync_top(state)
+                    parser_error_since(state, errors_before) -> parser_sync_top(^state)
                     definition_option == .Val(definition) -> {
                         ^declared: definition.copy()
                         loop marker in markers {
@@ -1741,17 +1741,17 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
                         }
                         program.items.push(Item.Const{value: declared})
                     }
-                    else -> { parser_sync_top(state) }
+                    else -> { parser_sync_top(^state) }
                 }
-                if state.position == before -> parser_bump(state)
+                if state.position == before -> parser_bump(^state)
             }
-            parser_item_ahead(state) -> {
-                declaration: parser_parse_item_or_import(state)
+            parser_item_ahead(^state) -> {
+                declaration: parser_parse_item_or_import(^state)
                 loop import in declaration.imports -> program.imports.push(import)
                 if declaration.imports.len() == 0 {
                     if declaration.item == {
                         .Val(value) -> {
-                            if !parser_aborting(state) {
+                            if !parser_aborting(^state) {
                                 program.items.push(value)
                                 loop companion in declaration.companions {
                                     program.items.push(companion)
@@ -1760,8 +1760,8 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
                         }
                         .None -> {
                             if !declaration.handled {
-                                parser_add_error_here(state, "expected a declaration", "a declaration modifier must be followed by an item", "add an item declaration or remove the modifier")
-                                parser_recover_statement(state)
+                                parser_add_error_here(^state, "expected a declaration", "a declaration modifier must be followed by an item", "add an item declaration or remove the modifier")
+                                parser_recover_statement(^state)
                             }
                         }
                     }
@@ -1770,48 +1770,48 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
             // The binding parser reads one named module binding; a
             // destructuring head or a failed binding reports and resynchronizes
             // at the next item.
-            parser_module_binding_ahead(state) -> {
-                start: parser_current(state).span
-                destructuring: parser_kind_at(state, 1) == TOKEN_LBRACE
+            parser_module_binding_ahead(^state) -> {
+                start: parser_current(^state).span
+                destructuring: parser_kind_at(^state, 1) == TOKEN_LBRACE
                 errors_before: state.diagnostics.len()
-                statement: if destructuring -> parser_parse_statement(state) else -> parser_parse_binding_statement(state)
+                statement: if destructuring -> parser_parse_statement(^state) else -> parser_parse_binding_statement(^state)
                 item: parser_module_binding_item(statement, start, parser_previous_end(state))
                 if {
                     destructuring -> {
-                        parser_add_error_code(state, "E0003", start, "module globals bind one name at a time", "a module binding is a named value available to every function in the file", "write `name: value` or `^name: value`")
-                        parser_sync_top(state)
+                        parser_add_error_code(^state, "E0003", start, "module globals bind one name at a time", "a module binding is a named value available to every function in the file", "write `name: value` or `^name: value`")
+                        parser_sync_top(^state)
                     }
-                    parser_error_since(state, errors_before) -> { parser_sync_top(state) }
+                    parser_error_since(state, errors_before) -> { parser_sync_top(^state) }
                     item == .Val(value) -> {
                         if value == .Const(definition) {
-                            parser_report_parenthesized_reexport(state, definition)
+                            parser_report_parenthesized_reexport(^state, definition)
                         }
                         program.items.push(value)
                     }
-                    else -> { parser_sync_top(state) }
+                    else -> { parser_sync_top(^state) }
                 }
-                if state.position == before -> parser_bump(state)
+                if state.position == before -> parser_bump(^state)
             }
-            parser_unknown_top_word_ahead(state) -> {
-                parser_report_unknown_word(state, true)
-                parser_sync_top(state)
+            parser_unknown_top_word_ahead(^state) -> {
+                parser_report_unknown_word(^state, true)
+                parser_sync_top(^state)
             }
             else -> {
                 // Resynchronize a failed script line like a block line and
                 // step over a token the line could not consume.
-                program.script_body.push(parser_parse_statement(state))
-                parser_recover_aborted_statement(state, before)
-                if state.position == before -> parser_bump(state)
+                program.script_body.push(parser_parse_statement(^state))
+                parser_recover_aborted_statement(^state, before)
+                if state.position == before -> parser_bump(^state)
             }
         }
-        parser_recover_aborted_item(state, before)
+        parser_recover_aborted_item(^state, before)
         // An abort that no item or line took ends with its item.
         state.abort_mark = 0
-        parser_skip_semicolons(state)
+        parser_skip_semicolons(^state)
         if state.position == before {
-            token: parser_current(state)
-            parser_add_error_code(state, "E0003", token.span, "the parser could not advance through this source item", "top-level recovery prevents repeated diagnostics at one token", "remove or complete this item")
-            parser_bump(state)
+            token: parser_current(^state)
+            parser_add_error_code(^state, "E0003", token.span, "the parser could not advance through this source item", "top-level recovery prevents repeated diagnostics at one token", "remove or complete this item")
+            parser_bump(^state)
         }
     }
     program
@@ -1820,45 +1820,45 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
 // Imported group heads cannot reveal their file members until the loader has
 // the defining module. Retain an unattached head for that ordinary replay.
 parser_unattached_marker_at_end: fn(state: ^JetParserState) -> Bool Never! {
-    if parser_current_kind(state) != TOKEN_HASH -> return false
+    if parser_current_kind(^state) != TOKEN_HASH -> return false
     ^offset: 1
-    if parser_kind_at(state, offset) == TOKEN_BANG -> offset += 1
-    if parser_kind_at(state, offset) != TOKEN_IDENT -> return false
+    if parser_kind_at(^state, offset) == TOKEN_BANG -> offset += 1
+    if parser_kind_at(^state, offset) != TOKEN_IDENT -> return false
     offset += 1
-    loop parser_kind_at(state, offset) == TOKEN_DOT && parser_kind_at(state, offset + 1) == TOKEN_IDENT {
+    loop parser_kind_at(^state, offset) == TOKEN_DOT && parser_kind_at(^state, offset + 1) == TOKEN_IDENT {
         offset += 2
     }
-    if parser_kind_at(state, offset) == TOKEN_LPAREN {
+    if parser_kind_at(^state, offset) == TOKEN_LPAREN {
         ^depth: 1
         offset += 1
         loop depth > 0 {
-            kind: parser_kind_at(state, offset)
+            kind: parser_kind_at(^state, offset)
             if kind == TOKEN_EOF -> return false
             if kind == TOKEN_LPAREN -> depth += 1
             if kind == TOKEN_RPAREN -> depth -= 1
             offset += 1
         }
     }
-    loop parser_kind_at(state, offset) == TOKEN_SEMI -> offset += 1
-    parser_kind_at(state, offset) == TOKEN_EOF
+    loop parser_kind_at(^state, offset) == TOKEN_SEMI -> offset += 1
+    parser_kind_at(^state, offset) == TOKEN_EOF
 }
 
 // The offset just past one `#[!]Name(.Name)*(…)` marker head at `start`
 // (relative to the cursor), or -1 when none starts there.
 parser_marker_head_end: fn(state: ^JetParserState, start: Int) -> Int Never! {
-    if parser_kind_at(state, start) != TOKEN_HASH -> return -1
+    if parser_kind_at(^state, start) != TOKEN_HASH -> return -1
     ^offset: start + 1
-    if parser_kind_at(state, offset) == TOKEN_BANG -> offset += 1
-    if parser_kind_at(state, offset) != TOKEN_IDENT -> return -1
+    if parser_kind_at(^state, offset) == TOKEN_BANG -> offset += 1
+    if parser_kind_at(^state, offset) != TOKEN_IDENT -> return -1
     offset += 1
-    loop parser_kind_at(state, offset) == TOKEN_DOT && parser_kind_at(state, offset + 1) == TOKEN_IDENT {
+    loop parser_kind_at(^state, offset) == TOKEN_DOT && parser_kind_at(^state, offset + 1) == TOKEN_IDENT {
         offset += 2
     }
-    if parser_kind_at(state, offset) == TOKEN_LPAREN {
+    if parser_kind_at(^state, offset) == TOKEN_LPAREN {
         ^depth: 1
         offset += 1
         loop depth > 0 {
-            kind: parser_kind_at(state, offset)
+            kind: parser_kind_at(^state, offset)
             if kind == TOKEN_EOF -> return -1
             if kind == TOKEN_LPAREN -> depth += 1
             if kind == TOKEN_RPAREN -> depth -= 1
@@ -1875,29 +1875,29 @@ parser_marker_head_end: fn(state: ^JetParserState, start: Int) -> Int Never! {
 // carries them as its own markers (a `#ContextKey request_id: 0` is a key by
 // its marker).
 parser_marked_module_binding_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    ^offset: parser_marker_head_end(state, 0)
+    ^offset: parser_marker_head_end(^state, 0)
     if offset < 0 -> return false
     ^head_end: offset
-    loop parser_kind_at(state, offset) == TOKEN_SEMI -> offset += 1
-    loop parser_kind_at(state, offset) == TOKEN_HASH {
-        offset = parser_marker_head_end(state, offset)
+    loop parser_kind_at(^state, offset) == TOKEN_SEMI -> offset += 1
+    loop parser_kind_at(^state, offset) == TOKEN_HASH {
+        offset = parser_marker_head_end(^state, offset)
         if offset < 0 -> return false
         head_end = offset
-        loop parser_kind_at(state, offset) == TOKEN_SEMI -> offset += 1
+        loop parser_kind_at(^state, offset) == TOKEN_SEMI -> offset += 1
     }
-    if parser_changeable_name_ahead(state, offset) -> offset += 1
-    if parser_kind_at(state, offset) != TOKEN_IDENT -> return false
-    if parser_kind_at(state, offset + 1) != TOKEN_COLON -> return false
-    name: parser_lookahead(state, offset)
+    if parser_changeable_name_ahead(^state, offset) -> offset += 1
+    if parser_kind_at(^state, offset) != TOKEN_IDENT -> return false
+    if parser_kind_at(^state, offset + 1) != TOKEN_COLON -> return false
+    name: parser_lookahead(^state, offset)
     bytes: parser_value(state, name).bytes()
     if bytes.len() == 0 || !((bytes[0] >= 97 && bytes[0] <= 122) || bytes[0] == 95) -> return false
     // Markers on lines of their own above a function or another item take
     // the item route, which attaches them the same way.
-    if offset == head_end || (offset == head_end + 1 && parser_kind_at(state, head_end) == TOKEN_CARET) {
+    if offset == head_end || (offset == head_end + 1 && parser_kind_at(^state, head_end) == TOKEN_CARET) {
         return true
     }
-    value: parser_kind_at(state, offset + 2)
-    !parser_is_item_keyword(value) && !parser_prep_verb_ahead(state, offset + 2, TOKEN_KW_FN)
+    value: parser_kind_at(^state, offset + 2)
+    !parser_is_item_keyword(value) && !parser_prep_verb_ahead(^state, offset + 2, TOKEN_KW_FN)
 }
 
 // File rules bare
@@ -1908,41 +1908,41 @@ parser_marked_module_binding_ahead: fn(state: ^JetParserState) -> Bool Never! {
 // `module` it heads (the Target row's sites); before any other item it is the
 // file ceiling. `#Target(OS.X)` attaches to the `impl` it heads.
 parser_file_directive_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if parser_current_kind(state) != TOKEN_HASH -> return false
-    if parser_kind_at(state, 1) == TOKEN_LBRACKET -> return parser_file_marker_group_ahead(state)
-    name: parser_lookahead(state, 1)
-    if name.kind != TOKEN_IDENT || parser_kind_at(state, 2) == TOKEN_DOT -> return false
+    if parser_current_kind(^state) != TOKEN_HASH -> return false
+    if parser_kind_at(^state, 1) == TOKEN_LBRACKET -> return parser_file_marker_group_ahead(^state)
+    name: parser_lookahead(^state, 1)
+    if name.kind != TOKEN_IDENT || parser_kind_at(^state, 2) == TOKEN_DOT -> return false
     rule: parser_value(state, name)
     if rule == "NoPrelude" || rule == "HTML" -> return true
     if rule != "Target" -> return false
-    if parser_target_selects_file_web_at(state, 1) || !parser_hash_leads_to_item(state) {
+    if parser_target_selects_file_web_at(^state, 1) || !parser_hash_leads_to_item(^state) {
         return true
     }
-    !parser_target_names_os_at(state, 1) && !parser_hash_leads_to_function_or_module(state)
+    !parser_target_names_os_at(^state, 1) && !parser_hash_leads_to_function_or_module(^state)
 }
 
 // `#FX(…)` above a `use` line at file scope caps the whole file; nothing
 // else follows a file's head that way, so the cap would otherwise drop.
 parser_file_cap_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if parser_kind_at(state, 1) != TOKEN_IDENT || parser_value_at(state, 1) != MARKER_FX {
+    if parser_kind_at(^state, 1) != TOKEN_IDENT || parser_value_at(^state, 1) != MARKER_FX {
         return false
     }
-    ^offset: parser_marker_head_end(state, 0)
+    ^offset: parser_marker_head_end(^state, 0)
     if offset < 0 -> return false
-    loop parser_kind_at(state, offset) == TOKEN_SEMI -> offset += 1
-    parser_kind_at(state, offset) == TOKEN_KW_USE
+    loop parser_kind_at(^state, offset) == TOKEN_SEMI -> offset += 1
+    parser_kind_at(^state, offset) == TOKEN_KW_USE
 }
 
 // The file's cap; a second one is E0999. Its owner is filled in by sema,
 // which knows the file's name.
 parser_parse_file_cap: fn(state: ^JetParserState, program: ^Program) {
-    marker: parser_parse_marker(state)
-    parser_skip_semicolons(state)
+    marker: parser_parse_marker(^state)
+    parser_skip_semicolons(^state)
     if program.file_cap != None {
-        parser_report_repeated_file_marker(state, MARKER_FX, marker.span)
+        parser_report_repeated_file_marker(^state, MARKER_FX, marker.span)
         return
     }
-    ^cap: parser_module_fx_cap(state, marker, "") ?? return
+    ^cap: parser_module_fx_cap(^state, marker, "") ?? return
     cap.scope = "file"
     program.file_cap = Val(cap)
 }
@@ -1950,7 +1950,7 @@ parser_parse_file_cap: fn(state: ^JetParserState, program: ^Program) {
 // `#Target(OS.…)`: an OS gate, never a web ceiling. `name_offset` is the
 // offset of the `Target` name.
 parser_target_names_os_at: fn(state: ^JetParserState, name_offset: Int) -> Bool Never! {
-    parser_kind_at(state, name_offset + 1) == TOKEN_LPAREN && parser_kind_at(state, name_offset + 2) == TOKEN_IDENT && parser_value_at(state, name_offset + 2) == "OS"
+    parser_kind_at(^state, name_offset + 1) == TOKEN_LPAREN && parser_kind_at(^state, name_offset + 2) == TOKEN_IDENT && parser_value_at(^state, name_offset + 2) == "OS"
 }
 
 parser_is_file_rule: fn(name: String) -> Bool Never! {
@@ -1964,19 +1964,19 @@ parser_file_marker_group_ahead: fn(state: ^JetParserState) -> Bool Never! {
     ^offset: 2
     ^every_entry_fits_function: true
     loop {
-        if parser_kind_at(state, offset) == TOKEN_BANG -> offset += 1
-        name: parser_lookahead(state, offset)
-        if name.kind != TOKEN_IDENT || parser_kind_at(state, offset + 1) == TOKEN_DOT || !parser_is_file_rule(parser_value(state, name)) {
+        if parser_kind_at(^state, offset) == TOKEN_BANG -> offset += 1
+        name: parser_lookahead(^state, offset)
+        if name.kind != TOKEN_IDENT || parser_kind_at(^state, offset + 1) == TOKEN_DOT || !parser_is_file_rule(parser_value(state, name)) {
             return false
         }
-        if parser_value(state, name) != "Target" || parser_target_selects_file_web_at(state, offset) {
+        if parser_value(state, name) != "Target" || parser_target_selects_file_web_at(^state, offset) {
             every_entry_fits_function = false
         }
         offset += 1
-        if parser_kind_at(state, offset) == TOKEN_LPAREN {
+        if parser_kind_at(^state, offset) == TOKEN_LPAREN {
             ^depth: 0
             loop {
-                kind: parser_kind_at(state, offset)
+                kind: parser_kind_at(^state, offset)
                 if kind == TOKEN_EOF -> return false
                 offset += 1
                 if kind == TOKEN_LPAREN -> depth += 1
@@ -1986,32 +1986,32 @@ parser_file_marker_group_ahead: fn(state: ^JetParserState) -> Bool Never! {
                 }
             }
         }
-        if parser_kind_at(state, offset) == TOKEN_COMMA {
+        if parser_kind_at(^state, offset) == TOKEN_COMMA {
             offset += 1
             next
         }
-        if parser_kind_at(state, offset) != TOKEN_RBRACKET -> return false
+        if parser_kind_at(^state, offset) != TOKEN_RBRACKET -> return false
         offset += 1
         break
     }
-    loop parser_kind_at(state, offset) == TOKEN_SEMI -> offset += 1
-    after: parser_kind_at(state, offset)
+    loop parser_kind_at(^state, offset) == TOKEN_SEMI -> offset += 1
+    after: parser_kind_at(^state, offset)
     if !every_entry_fits_function -> return true
     if after == TOKEN_KW_STRUCT || after == TOKEN_KW_ENUM -> return false
-    function_follows: after == TOKEN_KW_FN || parser_prep_verb_ahead(state, offset, TOKEN_KW_FN) || after == TOKEN_HASH
+    function_follows: after == TOKEN_KW_FN || parser_prep_verb_ahead(^state, offset, TOKEN_KW_FN) || after == TOKEN_HASH
     !(every_entry_fits_function && function_follows)
 }
 
 // `#Target(Web)` (or a path ending in `Target.Web`) is the file default, never
 // a marker on the next item. `name_offset` is the offset of the `Target` name.
 parser_target_selects_file_web_at: fn(state: ^JetParserState, name_offset: Int) -> Bool Never! {
-    if parser_kind_at(state, name_offset + 1) != TOKEN_LPAREN -> return false
+    if parser_kind_at(^state, name_offset + 1) != TOKEN_LPAREN -> return false
     ^previous: ""
     ^last: ""
     ^count: 0
     ^offset: name_offset + 2
     loop {
-        token: parser_lookahead(state, offset)
+        token: parser_lookahead(^state, offset)
         if token.kind == TOKEN_RPAREN -> break
         if token.kind != TOKEN_IDENT && token.kind != TOKEN_DOT -> return false
         if token.kind == TOKEN_IDENT {
@@ -2033,29 +2033,29 @@ parser_parse_file_directive: fn(state: ^JetParserState, program: ^Program) {
     ^chunks: 0
     ^bracket_chunks: 0
     ^heads_module: false
-    ^sequence: parser_current(state).span
-    loop parser_file_directive_ahead(state) && !parser_aborting(state) {
+    ^sequence: parser_current(^state).span
+    loop parser_file_directive_ahead(^state) && !parser_aborting(^state) {
         if {
-            parser_kind_at(state, 1) == TOKEN_LBRACKET -> {
-                group: parser_parse_marker_group_list(state)
+            parser_kind_at(^state, 1) == TOKEN_LBRACKET -> {
+                group: parser_parse_marker_group_list(^state)
                 loop marker in group.markers -> markers.push(marker)
                 sequence.end = group.span.end
                 bracket_chunks += 1
             }
             else -> {
-                marker: parser_parse_marker(state)
+                marker: parser_parse_marker(^state)
                 markers.push(marker.copy())
                 sequence.end = marker.span.end
-                heads_module = parser_current_kind(state) == TOKEN_KW_MODULE
-                parser_skip_semicolons(state)
+                heads_module = parser_current_kind(^state) == TOKEN_KW_MODULE
+                parser_skip_semicolons(^state)
             }
         }
         chunks += 1
     }
-    parser_report_adjacent_markers(state, markers, chunks, bracket_chunks, sequence, "file")
+    parser_report_adjacent_markers(^state, markers, chunks, bracket_chunks, sequence, "file")
     single: chunks == 1 && bracket_chunks == 0
     loop marker in markers {
-        parser_apply_file_marker(state, program, marker, single, single && heads_module)
+        parser_apply_file_marker(^state, ^program, marker, single, single && heads_module)
     }
 }
 
@@ -2066,18 +2066,18 @@ parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: 
     if marker.name == {
         "NoPrelude" -> {
             if program.no_prelude {
-                parser_report_repeated_file_marker(state, "NoPrelude", repeat_span)
+                parser_report_repeated_file_marker(^state, "NoPrelude", repeat_span)
                 return
             }
             program.no_prelude = true
         }
-        "Target" -> parser_apply_file_target(state, program, marker, single, heads_module)
+        "Target" -> parser_apply_file_target(^state, ^program, marker, single, heads_module)
         "HTML" -> {
             if program.html_path != None {
-                parser_add_error(state, marker.span, "only one `#HTML(…)` marker is allowed per file", "a file may declare at most one companion host page", "remove the duplicate `#HTML(…)` marker")
+                parser_add_error(^state, marker.span, "only one `#HTML(…)` marker is allowed per file", "a file may declare at most one companion host page", "remove the duplicate `#HTML(…)` marker")
                 return
             }
-            values: parser_bind_marker_arguments(state, marker, [String]{"page"}, 1) ?? return
+            values: parser_bind_marker_arguments(^state, marker, [String]{"page"}, 1) ?? return
             page: values[0] ?? return
             program.html_path = parser_html_page_path(page)
         }
@@ -2086,7 +2086,7 @@ parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: 
 }
 
 parser_report_repeated_file_marker: fn(state: ^JetParserState, name: String, span: Span) {
-    parser_add_error_code(state, "E0999", span, "`#{name}` is already applied to this file", "`#{name}` is not a repeatable rule, so the second copy adds nothing and can only disagree with the first", "remove the repeated marker")
+    parser_add_error_code(^state, "E0999", span, "`#{name}` is already applied to this file", "`#{name}` is not a repeatable rule, so the second copy adds nothing and can only disagree with the first", "remove the repeated marker")
 }
 
 // The companion page is `Path{"page.html"}` or a plain literal string; any
@@ -2101,39 +2101,39 @@ parser_html_page_path: fn(page: Expr) -> String? {
 // `#Target(Web)` picks the file's default CLI backend, `#Target(Wasm|JS)` caps
 // its web partition, and `#Target(OS.…)` only gates an `impl`.
 parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: Marker, single: Bool, heads_module: Bool) {
-    values: parser_bind_marker_arguments(state, marker, [String]{"target"}, 1) ?? return
+    values: parser_bind_marker_arguments(^state, marker, [String]{"target"}, 1) ?? return
     target: values[0] ?? return
     name: parser_marker_target_path(target) ?? {
-        parser_marker_shape_error(state, marker)
+        parser_marker_shape_error(^state, marker)
         return
     }
     kept: name.split(".").to_list()
-    here: parser_current(state).span
+    here: parser_current(^state).span
     if kept.len() == 2 && kept[0] == "OS" {
         os: kept[1]
         if target_os_named(os) == None {
-            parser_add_error(state, expr_span(target), "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
+            parser_add_error(^state, expr_span(target), "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
             return
         }
         if {
             single -> {
-                parser_add_error(state, here, "`#Target(OS.{os})` isn't valid here", "`OS.Linux`/`OS.MacOS`/`OS.Windows` gates a whole `impl` block, not a module, function, or any other item", "write `#Target(OS.{os}) impl Type.Trait {{ … }}`")
+                parser_add_error(^state, here, "`#Target(OS.{os})` isn't valid here", "`OS.Linux`/`OS.MacOS`/`OS.Windows` gates a whole `impl` block, not a module, function, or any other item", "write `#Target(OS.{os}) impl Type.Trait {{ … }}`")
             }
-            else -> { parser_report_grouped_target_conflict(state, marker) }
+            else -> { parser_report_grouped_target_conflict(^state, marker) }
         }
         return
     }
     if name == "Web" {
         if heads_module {
-            parser_add_error(state, here, "`#Target(Web)` isn't valid on a module", "`Web` is a file-level default-backend marker, not a partition ceiling", "move `#Target(Web)` to the top of the file, outside any module; use `#Target(Wasm)` or `#Target(JS)` on a module")
+            parser_add_error(^state, here, "`#Target(Web)` isn't valid on a module", "`Web` is a file-level default-backend marker, not a partition ceiling", "move `#Target(Web)` to the top of the file, outside any module; use `#Target(Wasm)` or `#Target(JS)` on a module")
             return
         }
         if program.default_target != None {
             if {
                 single -> {
-                    parser_add_error(state, here, "only one `#Target(Web)` marker is allowed per file", "a file may declare at most one default backend", "remove the duplicate `#Target(Web)` marker")
+                    parser_add_error(^state, here, "only one `#Target(Web)` marker is allowed per file", "a file may declare at most one default backend", "remove the duplicate `#Target(Web)` marker")
                 }
-                else -> { parser_report_grouped_target_conflict(state, marker) }
+                else -> { parser_report_grouped_target_conflict(^state, marker) }
             }
             return
         }
@@ -2146,15 +2146,15 @@ parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: 
         else -> WebBucket?{None}
     }
     if bucket == None {
-        parser_add_error(state, expr_span(target), "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
+        parser_add_error(^state, expr_span(target), "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
         return
     }
     if program.web_target_ceiling != None {
         if {
             single -> {
-                parser_add_error(state, here, "only one `#Target(…)` ceiling is allowed per file", "a file may declare at most one web partition ceiling", "remove the duplicate `#Target(Wasm)` or `#Target(JS)` marker")
+                parser_add_error(^state, here, "only one `#Target(…)` ceiling is allowed per file", "a file may declare at most one web partition ceiling", "remove the duplicate `#Target(Wasm)` or `#Target(JS)` marker")
             }
-            else -> { parser_report_grouped_target_conflict(state, marker) }
+            else -> { parser_report_grouped_target_conflict(^state, marker) }
         }
         return
     }
@@ -2162,33 +2162,33 @@ parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: 
 }
 
 parser_report_grouped_target_conflict: fn(state: ^JetParserState, marker: Marker) {
-    parser_add_error(state, marker.span, "this grouped `#Target` duplicates or cannot attach at file scope", "a file marker list may contain one file target and one companion `#HTML` marker", "remove the duplicate, or move an OS target directly onto its `impl`")
+    parser_add_error(^state, marker.span, "this grouped `#Target` duplicates or cannot attach at file scope", "a file marker list may contain one file target and one companion `#HTML` marker", "remove the duplicate, or move an OS target directly onto its `impl`")
 }
 
 // A `priv:` section label would let one line flip the visibility of
 // everything below it; E0415 rejects the label itself.
 parser_section_label_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    parser_kind_at(state, 1) == TOKEN_COLON && parser_current_kind(state) == TOKEN_KW_PRIV
+    parser_kind_at(^state, 1) == TOKEN_COLON && parser_current_kind(^state) == TOKEN_KW_PRIV
 }
 
 parser_report_section_label: fn(state: ^JetParserState) {
-    first: parser_bump(state)
-    colon: parser_bump(state)
+    first: parser_bump(^state)
+    colon: parser_bump(^state)
     label: parser_cover(first.span, colon.span)
     deletion: parser_deletion_edit(state, label)
-    parser_add_error_code_edit(state, "E0415", label, "section visibility labels like `priv:` are not supported", "moving an item above or below a label would silently change its visibility", "delete the label; group internal declarations in a `priv module`", deletion)
+    parser_add_error_code_edit(^state, "E0415", label, "section visibility labels like `priv:` are not supported", "moving an item above or below a label would silently change its visibility", "delete the label; group internal declarations in a `priv module`", deletion)
 }
 
 parser_item_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    kind: parser_current_kind(state)
+    kind: parser_current_kind(^state)
     if {
-        parser_item_declaration_ahead_at(state, 0) -> true
-        parser_template_loop_ahead(state) -> true
+        parser_item_declaration_ahead_at(^state, 0) -> true
+        parser_template_loop_ahead(^state) -> true
         parser_is_item_keyword(kind) -> true
-        parser_prep_verb_ahead(state, 0, TOKEN_KW_USE) -> true
+        parser_prep_verb_ahead(^state, 0, TOKEN_KW_USE) -> true
         kind == TOKEN_KW_PRIV -> true
-        parser_type_alias_ahead_at(state, 0) -> true
-        kind == TOKEN_HASH -> parser_hash_leads_to_item(state)
+        parser_type_alias_ahead_at(^state, 0) -> true
+        kind == TOKEN_HASH -> parser_hash_leads_to_item(^state)
         else -> false
     }
 }
@@ -2214,13 +2214,13 @@ parser_constant_name: fn(name: String) -> Bool Never! {
 // values `#package`, `#here` and `#caller` written as one word, which is no
 // marker path (`#here.Name`); sema decides where `#caller` is legal.
 parser_site_value_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    word: parser_value_at(state, 1)
+    word: parser_value_at(^state, 1)
     if word != "build" && word != "phase" && word != "program" && word != "package" && word != "here" && word != "caller" {
         return false
     }
-    if parser_lookahead(state, 0).span.end != parser_lookahead(state, 1).span.start -> return false
-    if parser_kind_at(state, 2) == TOKEN_DOT && parser_kind_at(state, 3) == TOKEN_IDENT {
-        next: parser_value_at(state, 3)
+    if parser_lookahead(^state, 0).span.end != parser_lookahead(^state, 1).span.start -> return false
+    if parser_kind_at(^state, 2) == TOKEN_DOT && parser_kind_at(^state, 3) == TOKEN_IDENT {
+        next: parser_value_at(^state, 3)
         if next != "" && next.bytes()[0] >= (U8{65}) && next.bytes()[0] <= (U8{90}) -> return false
     }
     true
@@ -2232,35 +2232,35 @@ parser_site_value_ahead: fn(state: ^JetParserState) -> Bool Never! {
 parser_report_unknown_fact_root: fn(state: ^JetParserState, name: String, span: Span) {
     body: if name.starts_with("$") -> name.slice(1..<name.len()) else -> name
     if body != "" && parser_constant_name(body) {
-        parser_add_error(state, span, "`$NAME` is an environment read for config surfaces only", "Jet reserves `$NAME` for typed environment access in `env.jet` and deploy/config files; ordinary program code does not read the environment with `$`", "move the read to `env.jet` or a deploy/config file, or use an explicit program API for runtime environment access")
+        parser_add_error(^state, span, "`$NAME` is an environment read for config surfaces only", "Jet reserves `$NAME` for typed environment access in `env.jet` and deploy/config files; ordinary program code does not read the environment with `$`", "move the read to `env.jet` or a deploy/config file, or use an explicit program API for runtime environment access")
         return
     }
-    parser_add_error(state, span, "`{name}` is not a name", "Jet program source has no `$` words; only config surfaces read `$NAME` from the environment", "write the name without the `$`")
+    parser_add_error(^state, span, "`{name}` is not a name", "Jet program source has no `$` words; only config surfaces read `$NAME` from the environment", "write the name without the `$`")
 }
 
 // After `#Static` / `#Inline`, a constant binding `NAME: …` is a declaration.
 parser_marked_const_ahead: fn(state: ^JetParserState, offset: Int) -> Bool Never! {
-    token: parser_lookahead(state, offset)
-    if token.kind != TOKEN_IDENT || parser_kind_at(state, offset + 1) != TOKEN_COLON -> return false
+    token: parser_lookahead(^state, offset)
+    if token.kind != TOKEN_IDENT || parser_kind_at(^state, offset + 1) != TOKEN_COLON -> return false
     parser_constant_name(parser_value(state, token))
 }
 
 // Newline terminators between the markers and before the item are skipped, so
 // `#[A, B]` on its own line still attaches to the item below.
 parser_hash_leads_to_item: fn(state: ^JetParserState) -> Bool Never! {
-    offset: parser_hash_item_offset(state)
+    offset: parser_hash_item_offset(^state)
     if offset < 0 -> return false
-    kind: parser_kind_at(state, offset)
-    parser_item_declaration_ahead_at(state, offset) || parser_marked_const_ahead(state, offset) || parser_type_alias_ahead_at(state, offset) || parser_is_item_keyword(kind) || kind == TOKEN_KW_PRIV
+    kind: parser_kind_at(^state, offset)
+    parser_item_declaration_ahead_at(^state, offset) || parser_marked_const_ahead(^state, offset) || parser_type_alias_ahead_at(^state, offset) || parser_is_item_keyword(kind) || kind == TOKEN_KW_PRIV
 }
 
 // The marker run ahead heads a function (`fn`, `#run fn`) or a `module`.
 parser_hash_leads_to_function_or_module: fn(state: ^JetParserState) -> Bool Never! {
-    ^offset: parser_hash_item_offset(state)
+    ^offset: parser_hash_item_offset(^state)
     if offset < 0 -> return false
-    if parser_kind_at(state, offset) == TOKEN_KW_PRIV -> offset += 1
-    kind: parser_kind_at(state, offset)
-    kind == TOKEN_KW_FN || kind == TOKEN_KW_MODULE || parser_prep_verb_ahead(state, offset, TOKEN_KW_FN)
+    if parser_kind_at(^state, offset) == TOKEN_KW_PRIV -> offset += 1
+    kind: parser_kind_at(^state, offset)
+    kind == TOKEN_KW_FN || kind == TOKEN_KW_MODULE || parser_prep_verb_ahead(^state, offset, TOKEN_KW_FN)
 }
 
 // The offset of the item after the marker run at the cursor (newline
@@ -2268,15 +2268,15 @@ parser_hash_leads_to_function_or_module: fn(state: ^JetParserState) -> Bool Neve
 parser_hash_item_offset: fn(state: ^JetParserState) -> Int Never! {
     ^offset: 0
     loop {
-        loop parser_kind_at(state, offset) == TOKEN_SEMI -> offset += 1
-        if parser_item_declaration_ahead_at(state, offset) -> return offset
-        if parser_kind_at(state, offset) != TOKEN_HASH -> break
+        loop parser_kind_at(^state, offset) == TOKEN_SEMI -> offset += 1
+        if parser_item_declaration_ahead_at(^state, offset) -> return offset
+        if parser_kind_at(^state, offset) != TOKEN_HASH -> break
         offset += 1
-        if parser_kind_at(state, offset) == TOKEN_LBRACKET {
+        if parser_kind_at(^state, offset) == TOKEN_LBRACKET {
             offset += 1
             ^nesting: 1
-            loop nesting > 0 && parser_kind_at(state, offset) != TOKEN_EOF {
-                kind: parser_kind_at(state, offset)
+            loop nesting > 0 && parser_kind_at(^state, offset) != TOKEN_EOF {
+                kind: parser_kind_at(^state, offset)
                 if kind == {
                     TOKEN_LBRACKET -> nesting += 1
                     TOKEN_RBRACKET -> nesting -= 1
@@ -2286,17 +2286,17 @@ parser_hash_item_offset: fn(state: ^JetParserState) -> Int Never! {
             }
             next
         }
-        if parser_kind_at(state, offset) == TOKEN_BANG -> offset += 1
-        if parser_kind_at(state, offset) != TOKEN_IDENT -> return -1
+        if parser_kind_at(^state, offset) == TOKEN_BANG -> offset += 1
+        if parser_kind_at(^state, offset) != TOKEN_IDENT -> return -1
         offset += 1
-        loop parser_kind_at(state, offset) == TOKEN_DOT && parser_kind_at(state, offset + 1) == TOKEN_IDENT {
+        loop parser_kind_at(^state, offset) == TOKEN_DOT && parser_kind_at(^state, offset + 1) == TOKEN_IDENT {
             offset += 2
         }
-        if parser_kind_at(state, offset) == TOKEN_LPAREN {
+        if parser_kind_at(^state, offset) == TOKEN_LPAREN {
             ^nesting: 1
             offset += 1
-            loop nesting > 0 && parser_kind_at(state, offset) != TOKEN_EOF {
-                kind: parser_kind_at(state, offset)
+            loop nesting > 0 && parser_kind_at(^state, offset) != TOKEN_EOF {
+                kind: parser_kind_at(^state, offset)
                 if kind == {
                     TOKEN_LPAREN -> nesting += 1
                     TOKEN_RPAREN -> nesting -= 1
@@ -2306,6 +2306,6 @@ parser_hash_item_offset: fn(state: ^JetParserState) -> Int Never! {
             }
         }
     }
-    loop parser_kind_at(state, offset) == TOKEN_SEMI -> offset += 1
+    loop parser_kind_at(^state, offset) == TOKEN_SEMI -> offset += 1
     offset
 }

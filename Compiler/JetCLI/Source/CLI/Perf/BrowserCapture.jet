@@ -45,11 +45,11 @@ jet_cli_perf_browser_symbol: fn(value: String) -> Bool Never! {
 jet_cli_perf_browser_status: fn(value: Dyn, action: String, required: [String], optional: [String]) JetCLIReadError! {
     ^fields: [String]{"schema", "action", "ok", "reports"}
     loop field in required -> fields.push(field.copy())
-    jet_cli_perf_object(value, fields, optional, "browser relay status")
-    if jet_cli_perf_text(jet_cli_perf_field(value, "schema")) != JET_CLI_STATUS_SCHEMA || jet_cli_perf_text(jet_cli_perf_field(value, "action")) != action || !jet_cli_perf_bool(jet_cli_perf_field(value, "ok")) {
+    jet_cli_perf_object(value, fields, optional, "browser relay status")?
+    if jet_cli_perf_text(jet_cli_perf_field(value, "schema")?)? != JET_CLI_STATUS_SCHEMA || jet_cli_perf_text(jet_cli_perf_field(value, "action")?)? != action || !jet_cli_perf_bool(jet_cli_perf_field(value, "ok")?)? {
         return Err(jet_cli_read_error("browser relay status header is invalid"))
     }
-    if jet_cli_perf_array(jet_cli_perf_field(value, "reports")).len() != 0 {
+    if jet_cli_perf_array(jet_cli_perf_field(value, "reports")?)?.len() != 0 {
         return Err(jet_cli_read_error("browser relay has unexpected reports"))
     }
 }
@@ -60,12 +60,12 @@ jet_cli_perf_browser_decode: fn(text: String, pid: Int, started: String) -> JetC
         return Err(jet_cli_read_error("browser relay has no header"))
     }
     header: perf_json.parse(lines[0]) ?? return Err(jet_cli_read_error("browser relay header is not JSON"))
-    jet_cli_perf_browser_status(header, "browser.relay", [String]{"nonce", "pid", "started", "sources"}, [String]{"source_map"})
-    nonce: jet_cli_perf_text(jet_cli_perf_field(header, "nonce"))
-    if nonce == "" || jet_cli_perf_uint(jet_cli_perf_field(header, "pid")) != (U64{pid}) || jet_cli_perf_text(jet_cli_perf_field(header, "started")) != started {
+    jet_cli_perf_browser_status(header, "browser.relay", [String]{"nonce", "pid", "started", "sources"}, [String]{"source_map"})?
+    nonce: jet_cli_perf_text(jet_cli_perf_field(header, "nonce")?)?
+    if nonce == "" || jet_cli_perf_uint(jet_cli_perf_field(header, "pid")?)? != (U64{pid}) || jet_cli_perf_text(jet_cli_perf_field(header, "started")?)? != started {
         return Err(jet_cli_read_error("browser relay process identity mismatch"))
     }
-    sources_text: jet_cli_perf_hex_text(jet_cli_perf_text(jet_cli_perf_field(header, "sources")))
+    sources_text: jet_cli_perf_hex_text(jet_cli_perf_text(jet_cli_perf_field(header, "sources")?)?)?
     ^sources: [SourceIdentity]{}
     ^paths: [String:Int]{}
     ^symbols: [String:String]{}
@@ -75,7 +75,7 @@ jet_cli_perf_browser_decode: fn(text: String, pid: Int, started: String) -> JetC
         fields: line.split("\t").to_list()
         if {
             fields.len() == 3 && fields[0] == "source" -> {
-                path: jet_cli_perf_hex_text(fields[1])
+                path: jet_cli_perf_hex_text(fields[1])?
                 if path == "" || perf_text.has_control(path) || paths.has_key(path) || !jet_cli_perf_digest(fields[2]) {
                     return Err(jet_cli_read_error("browser source identity is invalid or duplicated"))
                 }
@@ -86,8 +86,8 @@ jet_cli_perf_browser_decode: fn(text: String, pid: Int, started: String) -> JetC
                 sources.push(SourceIdentity{path: path, sha256: fields[2], symbols: [{name: String, kind: String}]{}})
             }
             fields.len() == 4 && fields[0] == "symbol" -> {
-                path: jet_cli_perf_hex_text(fields[1])
-                name: jet_cli_perf_hex_text(fields[2])
+                path: jet_cli_perf_hex_text(fields[1])?
+                name: jet_cli_perf_hex_text(fields[2])?
                 if !paths.has_key(path) || symbols.has_key(name) || !jet_cli_perf_browser_symbol(name) || (fields[3] != "fn" && fields[3] != "handler") {
                     return Err(jet_cli_read_error("browser symbol identity is invalid or duplicated"))
                 }
@@ -106,7 +106,7 @@ jet_cli_perf_browser_decode: fn(text: String, pid: Int, started: String) -> JetC
     }
     ^maps: [TraceSourceMap]{}
     if jet_cli_perf_optional(header, "source_map") == .Val(encoded) {
-        map: jet_cli_perf_hex_text(jet_cli_perf_text(encoded))
+        map: jet_cli_perf_hex_text(jet_cli_perf_text(encoded)?)?
         maps.push(TraceSourceMap{kind: "js", path: "app.js", sha256: sha256_hex(map), map: map})
     }
     ^rows: [TraceBrowser]{}
@@ -119,9 +119,9 @@ jet_cli_perf_browser_decode: fn(text: String, pid: Int, started: String) -> JetC
             next
         }
         row: perf_json.parse(lines[index]) ?? return Err(jet_cli_read_error("browser relay row is not JSON"))
-        action: jet_cli_perf_text(jet_cli_perf_field(row, "action"))
+        action: jet_cli_perf_text(jet_cli_perf_field(row, "action")?)?
         if action == "browser.relay.truncated" {
-            jet_cli_perf_browser_status(row, action, [String]{}, [String]{})
+            jet_cli_perf_browser_status(row, action, [String]{}, [String]{})?
             if truncated {
                 return Err(jet_cli_read_error("browser relay repeats its truncation marker"))
             }
@@ -131,34 +131,34 @@ jet_cli_perf_browser_decode: fn(text: String, pid: Int, started: String) -> JetC
         if truncated {
             return Err(jet_cli_read_error("browser relay rows follow its truncation marker"))
         }
-        jet_cli_perf_browser_status(row, "browser.relay.row", [String]{"class", "duration_ns", "start_ns", "symbol"}, [String]{})
-        class: jet_cli_perf_text(jet_cli_perf_field(row, "class"))
-        name: jet_cli_perf_text(jet_cli_perf_field(row, "symbol"))
+        jet_cli_perf_browser_status(row, "browser.relay.row", [String]{"class", "duration_ns", "start_ns", "symbol"}, [String]{})?
+        class: jet_cli_perf_text(jet_cli_perf_field(row, "class")?)?
+        name: jet_cli_perf_text(jet_cli_perf_field(row, "symbol")?)?
         if !([String]{"event", "wasm", "dom"}).contains(class) || !symbols.has_key(name) {
             return Err(jet_cli_read_error("browser relay row has no checked compiler attribution"))
         }
         if rows.len() >= 4096 {
             return Err(jet_cli_read_error("browser relay exceeds its row bound"))
         }
-        rows.push(TraceBrowser{class: class, duration_ns: jet_cli_perf_uint(jet_cli_perf_field(row, "duration_ns")), start_ns: jet_cli_perf_uint(jet_cli_perf_field(row, "start_ns")), symbol: JetSymbolRef{path: symbols[name], name: name}})
+        rows.push(TraceBrowser{class: class, duration_ns: jet_cli_perf_uint(jet_cli_perf_field(row, "duration_ns")?)?, start_ns: jet_cli_perf_uint(jet_cli_perf_field(row, "start_ns")?)?, symbol: JetSymbolRef{path: symbols[name], name: name}})
     }
     Ok(JetCLIPerfBrowser{rows: rows, sources: sources, source_maps: maps, truncated: truncated})
 }
 
 jet_cli_perf_browser_read: fn(pid: Int) -[FS.Read, Env, Time.Wait]> JetCLIPerfBrowser JetCLIReadError! {
-    started: jet_cli_perf_process_start(pid)
+    started: jet_cli_perf_process_start(pid)?
     path: perf_files.join(perf_sys.temp_dir(), "jet-browser-trace-{pid}.relay")
-    bytes: jet_cli_perf_read_private(path, 1048576)
+    bytes: jet_cli_perf_read_private(path, 1048576)?
     text: String.from_bytes(bytes) ?? return Err(jet_cli_read_error("browser relay is not UTF-8"))
-    capture: jet_cli_perf_browser_decode(text, pid, started)
-    if jet_cli_perf_process_start(pid) != started {
+    capture: jet_cli_perf_browser_decode(text, pid, started)?
+    if jet_cli_perf_process_start(pid)? != started {
         return Err(jet_cli_read_error("browser process identity changed during capture"))
     }
     Ok(capture)
 }
 
 jet_cli_perf_browser_request: fn(pid: Int) -[FS, Env, Time.Wait]> String JetCLIReadError! {
-    started: jet_cli_perf_process_start(pid)
+    started: jet_cli_perf_process_start(pid)?
     path: perf_files.join(perf_sys.temp_dir(), "jet-browser-trace-{pid}.request")
     if perf_files.remove(path) == {
         .Ok(_) -> {}

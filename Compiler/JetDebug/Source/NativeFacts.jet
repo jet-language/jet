@@ -238,7 +238,7 @@ native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? Never! {
         length: link_debug_le(info, at, 4)
         end: at + 4 + length
         if length < 8 || end > info.len() -> break
-        native_image_unit(image, info, abbrev, ranges, line_table, at, end)
+        native_image_unit(^image, info, abbrev, ranges, line_table, at, end)
         at = end
     }
     // Units need not come in address order; native_function_at searches.
@@ -271,10 +271,10 @@ native_image_of_types: fn(debug: X64ModuleDebug) -> NativeImage Never! {
                     made.target = target
                 }
             }
-            .Struct(members) -> { made.group = native_image_members(image, members) }
+            .Struct(members) -> { made.group = native_image_members(^image, members) }
             .Union(members) -> {
                 made.tag = NATIVE_TAG_UNION
-                made.group = native_image_members(image, members)
+                made.group = native_image_members(^image, members)
             }
             .Enum(enumerators) -> {
                 made.tag = NATIVE_TAG_ENUM
@@ -283,7 +283,7 @@ native_image_of_types: fn(debug: X64ModuleDebug) -> NativeImage Never! {
                 image.enumerators.push(loop enumerator in enumerators -> NativeEnumerator{name: enumerator.name, value: enumerator.value})
             }
             .Variants(discriminant, variants) -> {
-                made.group = native_image_members(image, [X64DebugMember]{discriminant})
+                made.group = native_image_members(^image, [X64DebugMember]{discriminant})
                 made.variants = image.variants.len()
                 arms: loop variant in variants -> NativeVariant{value: variant.value, member: NativeMember{name: variant.member.name, offset: variant.member.offset, ty: variant.member.ty, die: -1}}
                 image.variants.push(NativeVariants{discriminant: image.members[made.group][0], arms: arms})
@@ -427,7 +427,7 @@ NATIVE_CFI_LOST: 2
 native_frames_read: fn(elf: [U8]) -> NativeFrames Never! {
     sections: native_elf_codes(elf, ".eh_frame")
     ^fdes: [NativeFde]{}
-    loop (section, code) in sections -> native_frames_index(fdes, code, section)
+    loop (section, code) in sections -> native_frames_index(^fdes, code, section)
     fdes.sort_by(fn(left: NativeFde, right: NativeFde) { left.start <=> right.start })
     NativeFrames{sections: sections, fdes: fdes}
 }
@@ -498,11 +498,11 @@ native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? Never! {
         cursor += 1
     }
     cursor += 1
-    code_align: link_debug_uleb(bytes, cursor)
-    data_align: x64_jetline_sleb(bytes, cursor)
+    code_align: link_debug_uleb(bytes, ^cursor)
+    data_align: x64_jetline_sleb(bytes, ^cursor)
     if {
         version == 1 -> cursor += 1
-        else -> ^_: link_debug_uleb(bytes, cursor)
+        else -> ^_: link_debug_uleb(bytes, ^cursor)
     }
     ^cie: NativeCie{code_align: code_align, data_align: data_align, encoding: 0, augmented: false, from: 0, to: end}
     if letters.len() > 0 {
@@ -511,7 +511,7 @@ native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? Never! {
         // encoding, S none.
         if letters[0] != 0x7a -> return None
         cie.augmented = true
-        size: link_debug_uleb(bytes, cursor)
+        size: link_debug_uleb(bytes, ^cursor)
         ^data: cursor
         loop letter in letters[1..<letters.len()] {
             if letter == {
@@ -550,7 +550,7 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
     cie: native_cie_read(bytes, fde.at + 4 - link_debug_le(bytes, fde.at + 4, 4)) ?? return None
     ^instructions: fde.at + 8 + 2 * native_eh_size(cie.encoding)
     if cie.augmented {
-        skip: link_debug_uleb(bytes, instructions)
+        skip: link_debug_uleb(bytes, ^instructions)
         instructions += skip
     }
     end: fde.at + 4 + link_debug_le(bytes, fde.at, 4)
@@ -571,8 +571,8 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
             ^advance: 0
             if {
                 op >> 6 == 1 -> advance = (op & 0x3f) * cie.code_align
-                op >> 6 == 2 -> native_cfi_rule(row, log, op & 0x3f, NATIVE_CFI_SAVED, link_debug_uleb(bytes, at) * cie.data_align)
-                op >> 6 == 3 -> native_cfi_restore(row, log, cie_end, op & 0x3f)
+                op >> 6 == 2 -> native_cfi_rule(^row, ^log, op & 0x3f, NATIVE_CFI_SAVED, link_debug_uleb(bytes, ^at) * cie.data_align)
+                op >> 6 == 3 -> native_cfi_restore(^row, ^log, cie_end, op & 0x3f)
                 op == 0x00 -> {}
                 op == 0x02 || op == 0x03 || op == 0x04 -> {
                     width: if op == {
@@ -584,44 +584,44 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
                     at += width
                 }
                 op == 0x05 -> {
-                    register: link_debug_uleb(bytes, at)
-                    native_cfi_rule(row, log, register, NATIVE_CFI_SAVED, link_debug_uleb(bytes, at) * cie.data_align)
+                    register: link_debug_uleb(bytes, ^at)
+                    native_cfi_rule(^row, ^log, register, NATIVE_CFI_SAVED, link_debug_uleb(bytes, ^at) * cie.data_align)
                 }
-                op == 0x06 -> native_cfi_restore(row, log, cie_end, link_debug_uleb(bytes, at))
-                op == 0x07 -> native_cfi_rule(row, log, link_debug_uleb(bytes, at), NATIVE_CFI_LOST, 0)
-                op == 0x08 -> native_cfi_rule(row, log, link_debug_uleb(bytes, at), NATIVE_CFI_SAME, 0)
-                op == 0x0a -> native_cfi_log(log, NATIVE_CFI_LOG_MARK, 0, 0)
+                op == 0x06 -> native_cfi_restore(^row, ^log, cie_end, link_debug_uleb(bytes, ^at))
+                op == 0x07 -> native_cfi_rule(^row, ^log, link_debug_uleb(bytes, ^at), NATIVE_CFI_LOST, 0)
+                op == 0x08 -> native_cfi_rule(^row, ^log, link_debug_uleb(bytes, ^at), NATIVE_CFI_SAME, 0)
+                op == 0x0a -> native_cfi_log(^log, NATIVE_CFI_LOG_MARK, 0, 0)
                 op == 0x0b -> {
-                    if !native_cfi_undo(row, log, if cie_end < 0 -> 0 else -> cie_end) {
+                    if !native_cfi_undo(^row, ^log, if cie_end < 0 -> 0 else -> cie_end) {
                         return None
                     }
                 }
                 op == 0x0c -> {
-                    register: link_debug_uleb(bytes, at)
-                    native_cfi_rule(row, log, NATIVE_CFI_LOG_FRAME, register, link_debug_uleb(bytes, at))
+                    register: link_debug_uleb(bytes, ^at)
+                    native_cfi_rule(^row, ^log, NATIVE_CFI_LOG_FRAME, register, link_debug_uleb(bytes, ^at))
                 }
                 op == 0x0d -> {
                     offset: row.offset
-                    native_cfi_rule(row, log, NATIVE_CFI_LOG_FRAME, link_debug_uleb(bytes, at), offset)
+                    native_cfi_rule(^row, ^log, NATIVE_CFI_LOG_FRAME, link_debug_uleb(bytes, ^at), offset)
                 }
                 op == 0x0e -> {
                     register: row.register
-                    native_cfi_rule(row, log, NATIVE_CFI_LOG_FRAME, register, link_debug_uleb(bytes, at))
+                    native_cfi_rule(^row, ^log, NATIVE_CFI_LOG_FRAME, register, link_debug_uleb(bytes, ^at))
                 }
                 op == 0x11 -> {
-                    register: link_debug_uleb(bytes, at)
-                    native_cfi_rule(row, log, register, NATIVE_CFI_SAVED, x64_jetline_sleb(bytes, at) * cie.data_align)
+                    register: link_debug_uleb(bytes, ^at)
+                    native_cfi_rule(^row, ^log, register, NATIVE_CFI_SAVED, x64_jetline_sleb(bytes, ^at) * cie.data_align)
                 }
                 op == 0x12 -> {
-                    register: link_debug_uleb(bytes, at)
-                    native_cfi_rule(row, log, NATIVE_CFI_LOG_FRAME, register, x64_jetline_sleb(bytes, at) * cie.data_align)
+                    register: link_debug_uleb(bytes, ^at)
+                    native_cfi_rule(^row, ^log, NATIVE_CFI_LOG_FRAME, register, x64_jetline_sleb(bytes, ^at) * cie.data_align)
                 }
                 op == 0x13 -> {
                     register: row.register
-                    native_cfi_rule(row, log, NATIVE_CFI_LOG_FRAME, register, x64_jetline_sleb(bytes, at) * cie.data_align)
+                    native_cfi_rule(^row, ^log, NATIVE_CFI_LOG_FRAME, register, x64_jetline_sleb(bytes, ^at) * cie.data_align)
                 }
                 // DW_CFA_GNU_args_size.
-                op == 0x2e -> ^_: link_debug_uleb(bytes, at)
+                op == 0x2e -> ^_: link_debug_uleb(bytes, ^at)
                 else -> return None
             }
             location += advance
@@ -645,7 +645,7 @@ NATIVE_CFI_LOG_MARK: -2
 // the return address's column has no rule.
 native_cfi_rule: fn(row: ^NativeCfiRow, log: ^[Int], register: Int, rule: Int, offset: Int) Never! {
     if register == NATIVE_CFI_LOG_FRAME {
-        native_cfi_log(log, NATIVE_CFI_LOG_FRAME, row.register, row.offset)
+        native_cfi_log(^log, NATIVE_CFI_LOG_FRAME, row.register, row.offset)
         row.register = rule
         row.offset = offset
         return
@@ -653,7 +653,7 @@ native_cfi_rule: fn(row: ^NativeCfiRow, log: ^[Int], register: Int, rule: Int, o
     if register < 0 || register >= NATIVE_CFI_REGISTERS {
         return
     }
-    native_cfi_log(log, register, row.rules[register], row.offsets[register])
+    native_cfi_log(^log, register, row.rules[register], row.offsets[register])
     row.rules[register] = rule
     row.offsets[register] = offset
 }
@@ -674,7 +674,7 @@ native_cfi_restore: fn(row: ^NativeCfiRow, log: ^[Int], cie_end: Int, register: 
         return
     }
     if cie_end < 0 {
-        native_cfi_rule(row, log, register, NATIVE_CFI_SAME, 0)
+        native_cfi_rule(^row, ^log, register, NATIVE_CFI_SAME, 0)
         return
     }
     ^at: cie_end
@@ -682,7 +682,7 @@ native_cfi_restore: fn(row: ^NativeCfiRow, log: ^[Int], cie_end: Int, register: 
         if log[at] == register {
             rule: log[at + 1]
             offset: log[at + 2]
-            native_cfi_rule(row, log, register, rule, offset)
+            native_cfi_rule(^row, ^log, register, rule, offset)
             return
         }
         at += 3
@@ -806,7 +806,7 @@ native_image_unit: fn(image: ^NativeImage, info: [U8], abbrev: [U8], ranges: [U8
     ^open: [NativeDie]{}
     loop at < end {
         offset: at
-        code: link_debug_uleb(info, at)
+        code: link_debug_uleb(info, ^at)
         if code < 0 {
             return
         }
@@ -825,14 +825,14 @@ native_image_unit: fn(image: ^NativeImage, info: [U8], abbrev: [U8], ranges: [U8
             if at < 0 || at > end {
                 return
             }
-            native_die_attribute(die, table.attributes[k], form, info, value_at, start, image, ranges, bases)
+            native_die_attribute(^die, table.attributes[k], form, info, value_at, start, image, ranges, ^bases)
         }
         if die.tag == NATIVE_TAG_COMPILE_UNIT {
             if die.low >= 0 -> bases.low = die.low
             image.level = native_producer_level(die.producer)
             bases.files = native_line_files(line_table, bases.line)
         }
-        native_image_die(image, die, open, bases)
+        native_image_die(^image, die, open, bases)
         if die.children -> open.push(die)
     }
 }
@@ -846,7 +846,7 @@ native_image_unit: fn(image: ^NativeImage, info: [U8], abbrev: [U8], ranges: [U8
 native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8], at: Int, unit: Int, image: NativeImage, ranges: [U8], bases: ^NativeUnitBases) Never! {
     if form == 0x18 && (attribute == 0x02 || attribute == 0x7e) {
         ^cursor: at
-        length: link_debug_uleb(info, cursor)
+        length: link_debug_uleb(info, ^cursor)
         if length < 0 || cursor + length > info.len() {
             return
         }
@@ -859,15 +859,15 @@ native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8],
         0x01 | 0x07 -> link_debug_addr(info, at)
         0x1b -> {
             ^cursor: at
-            native_address_slot(image.addresses, bases.addr, link_debug_uleb(info, cursor))
+            native_address_slot(image.addresses, bases.addr, link_debug_uleb(info, ^cursor))
         }
         0x22 -> {
             ^cursor: at
-            native_list_offset(image.loclists, bases.lists, link_debug_uleb(info, cursor))
+            native_list_offset(image.loclists, bases.lists, link_debug_uleb(info, ^cursor))
         }
         0x23 -> {
             ^cursor: at
-            native_list_offset(ranges, bases.ranges, link_debug_uleb(info, cursor))
+            native_list_offset(ranges, bases.ranges, link_debug_uleb(info, ^cursor))
         }
         0x0b -> link_debug_le(info, at, 1)
         0x05 -> link_debug_le(info, at, 2)
@@ -875,11 +875,11 @@ native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8],
         0x13 -> unit + link_debug_le(info, at, 4)
         0x0d -> {
             ^cursor: at
-            x64_jetline_sleb(info, cursor)
+            x64_jetline_sleb(info, ^cursor)
         }
         0x0f -> {
             ^cursor: at
-            link_debug_uleb(info, cursor)
+            link_debug_uleb(info, ^cursor)
         }
         else -> 1
     }
@@ -906,7 +906,7 @@ native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8],
         0x73 -> bases.addr = value
         0x8c -> bases.lists = value
         0x74 -> bases.ranges = value
-        0x55 -> native_die_ranges(die, image.addresses, ranges, value, bases.addr)
+        0x55 -> native_die_ranges(^die, image.addresses, ranges, value, bases.addr)
         else -> {}
     }
 }
@@ -950,24 +950,24 @@ native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int,
         ^end: -1
         if kind == {
             // DW_RLE_base_addressx, DW_RLE_base_address.
-            0x01 -> base = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, at))
+            0x01 -> base = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, ^at))
             0x05 -> {
                 base = link_debug_addr(ranges, at)
                 at += 8
             }
             // DW_RLE_startx_endx, DW_RLE_startx_length.
             0x02 -> {
-                start = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, at))
-                end = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, at))
+                start = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, ^at))
+                end = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, ^at))
             }
             0x03 -> {
-                start = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, at))
-                end = start + link_debug_uleb(ranges, at)
+                start = native_address_slot(addresses, addr_base, link_debug_uleb(ranges, ^at))
+                end = start + link_debug_uleb(ranges, ^at)
             }
             // DW_RLE_offset_pair, from the base.
             0x04 -> {
-                from: link_debug_uleb(ranges, at)
-                to: link_debug_uleb(ranges, at)
+                from: link_debug_uleb(ranges, ^at)
+                to: link_debug_uleb(ranges, ^at)
                 if base < 0 {
                     return
                 }
@@ -983,7 +983,7 @@ native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int,
             0x07 -> {
                 start = link_debug_addr(ranges, at)
                 at += 8
-                end = start + link_debug_uleb(ranges, at)
+                end = start + link_debug_uleb(ranges, ^at)
             }
             else -> return
         }
@@ -1030,10 +1030,10 @@ native_line_files: fn(bytes: [U8], start: Int) -> [String] Never! {
         at += 1
         ^pairs: [Int]{}
         loop _ in 0..<formats {
-            pairs.push(link_debug_uleb(bytes, at))
-            pairs.push(link_debug_uleb(bytes, at))
+            pairs.push(link_debug_uleb(bytes, ^at))
+            pairs.push(link_debug_uleb(bytes, ^at))
         }
-        count: link_debug_uleb(bytes, at)
+        count: link_debug_uleb(bytes, ^at)
         if count < 0 || at > end -> return [String]{}
         loop _ in 0..<count {
             ^path: ""
@@ -1236,13 +1236,13 @@ native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange]
         if kind == {
             0x00 -> return ranges
             0x01 -> {
-                unit_base = native_address_slot(image.addresses, variable.addr_base, link_debug_uleb(bytes, at))
+                unit_base = native_address_slot(image.addresses, variable.addr_base, link_debug_uleb(bytes, ^at))
                 if unit_base < 0 -> return ranges
                 next
             }
             0x04 -> {
-                start = unit_base + link_debug_uleb(bytes, at)
-                end = unit_base + link_debug_uleb(bytes, at)
+                start = unit_base + link_debug_uleb(bytes, ^at)
+                end = unit_base + link_debug_uleb(bytes, ^at)
             }
             0x06 -> {
                 unit_base = link_debug_addr(bytes, at)
@@ -1257,11 +1257,11 @@ native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange]
             0x08 -> {
                 start = link_debug_addr(bytes, at)
                 at += 8
-                end = start + link_debug_uleb(bytes, at)
+                end = start + link_debug_uleb(bytes, ^at)
             }
             else -> return ranges
         }
-        length: link_debug_uleb(bytes, at)
+        length: link_debug_uleb(bytes, ^at)
         if length < 0 || at + length > bytes.len() -> return ranges
         ranges.push(NativeRange{start: start, end: end, from: at, to: at + length})
         at += length

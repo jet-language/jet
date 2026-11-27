@@ -152,7 +152,7 @@ parse_invocation: fn(args: [String]) -[FS]> Invocation LaunchError! {
             }
             name == "root" -> root = Val(value.copy())
             name == "cwd" -> cwd = Val(value.copy())
-            name == "network" -> network = Val(network_policy(value))
+            name == "network" -> network = Val(network_policy(value)?)
             name == "external-write" -> {
                 if value != "disabled" {
                     return Err(launch_error("unsupported external-write authority `{value}`"))
@@ -171,9 +171,9 @@ parse_invocation: fn(args: [String]) -[FS]> Invocation LaunchError! {
     if !separator -> return Err(launch_error("missing `--` command separator"))
     task_text: task_id ?? return Err(launch_error("missing --task-id"))
     root_text: root ?? return Err(launch_error("missing --root"))
-    root_path: canonical_directory("root", root_text)
+    root_path: canonical_directory("root", root_text)?
     cwd_text: cwd ?? return Err(launch_error("missing --cwd"))
-    cwd_path: canonical_directory("cwd", cwd_text)
+    cwd_path: canonical_directory("cwd", cwd_text)?
     if root_path == "/" || root_path == "" {
         return Err(launch_error("root must not be a filesystem root"))
     }
@@ -346,9 +346,9 @@ capability_check: fn() -[FS, Env, Exec, Time, Time.Wait]> LaunchError! {
     }
     bwrap: find_on_path("bwrap") ?? return Err(launch_error("Linux peer isolation unavailable: bubblewrap (`bwrap`) is not available on PATH"))
     ip: find_on_path("ip") ?? return Err(launch_error("Linux peer isolation unavailable: `ip` is required to enable loopback-only networking"))
-    launcher: launcher_path()
-    filter: socket_filter()
-    root: probe_root()
+    launcher: launcher_path()?
+    filter: socket_filter()?
+    root: probe_root()?
     if probe_policies(bwrap, ip, launcher, filter, root) == .Err(error) {
         files.remove_all(root).drop("the capability probe root is scratch")
         return Err(error)
@@ -496,9 +496,9 @@ sandbox_spec: fn(bwrap: String, filter_path: String, root: String, cwd: String, 
 run_linux: fn(invocation: Invocation) -[FS, Env, Exec, IO, Time, Time.Wait]> ChildEnd LaunchError! {
     bwrap: find_on_path("bwrap") ?? return Err(launch_error("Linux peer isolation unavailable: bubblewrap disappeared from PATH"))
     ip: find_on_path("ip") ?? return Err(launch_error("Linux peer isolation unavailable: `ip` disappeared from PATH"))
-    launcher: launcher_path()
-    command: resolve_program(invocation.command)
-    filter: socket_filter()
+    launcher: launcher_path()?
+    command: resolve_program(invocation.command)?
+    filter: socket_filter()?
     stamp: "{sys.pid()}-{time.unix_ns()}"
     status_file: "{invocation.root}/.compiled-workload-peer-status-{stamp}"
     filter_path: "{invocation.root}/.compiled-workload-peer-seccomp-{stamp}"
@@ -571,7 +571,7 @@ read_linux_signal: fn(path: String) -[FS]> Int LaunchError! {
 // child as the leader of its own process group and, once the leader exits,
 // kills whatever is left in that group.
 run_child: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ChildEnd LaunchError! {
-    receipt: spec.stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? return Err(launch_error("native peer isolation child could not start: {err}"))
+    receipt: spec.copy().stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? return Err(launch_error("native peer isolation child could not start: {err}"))
     Ok(child_end(receipt))
 }
 

@@ -1079,7 +1079,7 @@ read_use: fn(tokens: [Token], start: Int, aliases: ^[String:String], undo: ^[Und
                     member: token(tokens, at)
                     at += 1
                     if is_identifier(member) {
-                        bind(aliases, undo, .Alias, member, "{path}.{member}")
+                        bind(^aliases, ^undo, .Alias, member, "{path}.{member}")
                     }
                 }
                 at += 1
@@ -1087,7 +1087,7 @@ read_use: fn(tokens: [Token], start: Int, aliases: ^[String:String], undo: ^[Und
             else -> {
                 path: expand(imported.parts, aliases)
                 name: if alias != "" -> alias.copy() else -> imported.parts[imported.parts.len() - 1].copy()
-                bind(aliases, undo, .Alias, name, path)
+                bind(^aliases, ^undo, .Alias, name, path)
                 at = imported.end
             }
         }
@@ -1136,12 +1136,12 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
                 next
             }
             "}}" -> {
-                if marks.len() > 0 -> restore(aliases, receivers, undo, marks.pop() ?? 0)
+                if marks.len() > 0 -> restore(^aliases, ^receivers, ^undo, marks.pop() ?? 0)
                 i += 1
                 next
             }
             "use" -> {
-                i = read_use(tokens, i + 1, aliases, undo)
+                i = read_use(tokens, i + 1, ^aliases, ^undo)
                 next
             }
             else -> {}
@@ -1193,7 +1193,7 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
                         typed = bound_type(table, row)
                     }
                 }
-                if typed != "" -> bind(receivers, undo, .Receiver, value, typed)
+                if typed != "" -> bind(^receivers, ^undo, .Receiver, value, typed)
             }
         }
         previous: token(tokens, i - 1)
@@ -1347,7 +1347,7 @@ doctest_programs: fn(source: String) -> [String] Never! {
         trimmed: line.trim_start()
         if trimmed.starts_with("///") {
             if open && gap {
-                fenced_programs(block, programs)
+                fenced_programs(block, ^programs)
                 block = ""
             }
             ^content: trimmed.remove_prefix("///")
@@ -1360,7 +1360,7 @@ doctest_programs: fn(source: String) -> [String] Never! {
         }
         if line.trim() != "" -> gap = true
     }
-    fenced_programs(block, programs)
+    fenced_programs(block, ^programs)
     raw: source.bytes()
     ^at: 0
     loop {
@@ -1368,7 +1368,7 @@ doctest_programs: fn(source: String) -> [String] Never! {
         if opener < 0 -> break
         close: find_at(raw, opener + 3, raw.len(), "*/")
         if close < 0 -> break
-        fenced_programs(strip_stars(bytes_between(raw, opener + 3, close)), programs)
+        fenced_programs(strip_stars(bytes_between(raw, opener + 3, close)), ^programs)
         at = close + 2
     }
     programs
@@ -1421,7 +1421,7 @@ embedded_programs: fn(source: String) -> [String] Never! {
                 closer: "\"{"#".repeat(hashes)}"
                 close: find_at(raw, body, raw.len(), closer)
                 if close >= 0 {
-                    candidate(span(raw, body, close), programs)
+                    candidate(span(raw, body, close), ^programs)
                     at = close + closer.bytes().len()
                     next
                 }
@@ -1432,7 +1432,7 @@ embedded_programs: fn(source: String) -> [String] Never! {
             if end >= 0 {
                 literal: span(raw, at, end)
                 parsed: json.parse(literal) ?? Dyn.Null
-                if parsed == .Text(decoded) -> candidate(decoded, programs)
+                if parsed == .Text(decoded) -> candidate(decoded, ^programs)
                 at = end
                 next
             }
@@ -1440,7 +1440,7 @@ embedded_programs: fn(source: String) -> [String] Never! {
         if b == BACKTICK {
             end: quoted_end(raw, at, BACKTICK)
             if end >= 0 {
-                candidate(span(raw, at + 1, end - 1), programs)
+                candidate(span(raw, at + 1, end - 1), ^programs)
                 at = end
                 next
             }
@@ -1472,7 +1472,7 @@ files_under: fn(root: String, path: String, found: ^[String]) -[FS]> CoverageErr
         if meta.is_symlink -> next
         if {
             meta.is_dir || (directories.get(name) ?? false) -> {
-                files_under(root, child, found) ?? return Err(err)
+                files_under(root, child, ^found) ?? return Err(err)
             }
             meta.is_file -> found.push(child.copy())
         }
@@ -1596,7 +1596,7 @@ with_bare: fn(aliases: [String:String], bare: [Alias]) -> [String:String] Never!
 census: fn(root: String) -[FS]> Report CoverageError! {
     parts: part_paths(root) ?? return Err(err)
     ^listed: [String]{}
-    files_under(root, "Core", listed) ?? return Err(err)
+    files_under(root, "Core", ^listed) ?? return Err(err)
     named: source_modules(root)
     ^paths: [String]{}
     ^path_units: [String]{}
@@ -1636,7 +1636,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
         if programs.len() == 0 -> next
         initial: with_bare(initial_aliases(table, path_units[index]), bare)
         loop at in 0..<programs.len() {
-            record(functions, seen, table, programs[at], "{paths[index]}#doctest-{at + 1}", DOCTESTS, initial)
+            record(^functions, ^seen, table, programs[at], "{paths[index]}#doctest-{at + 1}", DOCTESTS, initial)
         }
     }
     plain: with_bare(initial_aliases(table, ""), bare)
@@ -1644,7 +1644,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     ^written: [String:Bool]{}
     loop kind in kinds {
         ^found: [String]{}
-        files_under(root, if kind == EXAMPLES -> "Examples" else -> "Tests", found) ?? return Err(err)
+        files_under(root, if kind == EXAMPLES -> "Examples" else -> "Tests", ^found) ?? return Err(err)
         loop path in found {
             suffix: extension(path)
             if suffix == ".case" {
@@ -1653,23 +1653,23 @@ census: fn(root: String) -[FS]> Report CoverageError! {
                     if written.has_key(template) || !files.exists("{root}/{template}") -> next
                     written[template.copy()] = true
                     program: read_source(root, template) ?? return Err(err)
-                    record(functions, seen, table, program, template, kind, plain)
+                    record(^functions, ^seen, table, program, template, kind, plain)
                 }
                 next
             }
             if suffix != ".jet" && !HOST_EXTENSIONS.contains(suffix) -> next
             source: read_source(root, path) ?? return Err(err)
             if suffix == ".jet" {
-                record(functions, seen, table, source, path, kind, plain)
+                record(^functions, ^seen, table, source, path, kind, plain)
                 next
             }
             programs: embedded_programs(source)
             loop at in 0..<programs.len() {
-                record(functions, seen, table, programs[at], "{path}#program-{at + 1}", kind, plain)
+                record(^functions, ^seen, table, programs[at], "{path}#program-{at + 1}", kind, plain)
             }
         }
     }
-    routed(root, functions, table) ?? return Err(err)
+    routed(root, ^functions, table) ?? return Err(err)
     ^units: [String]{}
     ^known: [String:Bool]{}
     loop row in functions {
@@ -1832,7 +1832,7 @@ ratchet_decision: fn(rows: [Untested], previous: Previous) -> Decision Never! {
             slot >= 0 && alive[slot] -> {
                 alive[slot] = false
                 removable -= 1
-                keep_row(kept_at, kept, own, row)
+                keep_row(^kept_at, ^kept, own, row)
             }
             else -> pending.push(row.copy())
         }
@@ -1851,7 +1851,7 @@ ratchet_decision: fn(rows: [Untested], previous: Previous) -> Decision Never! {
             moved >= 0 -> {
                 alive[moved] = false
                 removable -= 1
-                keep_row(kept_at, kept, "{row.unit}\t{key}", row)
+                keep_row(^kept_at, ^kept, "{row.unit}\t{key}", row)
             }
             else -> unlisted.push(row.copy())
         }

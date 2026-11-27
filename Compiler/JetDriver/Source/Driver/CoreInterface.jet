@@ -218,7 +218,7 @@ jet_driver_core_interface_units: fn(rows: ^^[JetDriverCoreSource], threads: Comp
         jobs.push(JetDriverCoreInterfaceJob{path: row.path.move(), module_name: row.module_name.move(), owned_members: row.owned_members.move(), runtime: row.runtime, text: text})
     }
     workers: compiler_threads_admit(threads, jobs.len(), work, JET_DRIVER_CORE_INTERFACE_BYTES_PER_THREAD, 0, 0)
-    if workers <= 1 -> return jet_driver_core_interface_part(jobs, catalog, threads)
+    if workers <= 1 -> return jet_driver_core_interface_part(jobs, catalog, threads)?
     // Consecutive parts of the units, each moved out of `jobs`; the parts
     // are held last first.
     bounds: compiler_threads_partition(weights, workers)
@@ -234,7 +234,7 @@ jet_driver_core_interface_units: fn(rows: ^^[JetDriverCoreSource], threads: Comp
         parts.push(held.move())
     }
     ^made: JetDriverCoreInterfaceMade{units: [JetDriverCoreInterfaceUnit]{}, problem: None}
-    done: jet_driver_core_interface_parts(parts, catalog)
+    done: jet_driver_core_interface_parts(^parts, catalog)?
     loop part in done.move() {
         loop unit in part.units.move() -> made.units.push(unit)
         if part.problem != None {
@@ -253,12 +253,12 @@ jet_driver_core_interface_parts: fn(parts: ^[[JetDriverCoreInterfaceJob]], catal
     ^made: [JetDriverCoreInterfaceMade]{}
     part: parts.pop() ?? return made
     if parts.len() == 0 {
-        made.push(jet_driver_core_interface_part(part, catalog, compiler_threads_single()))
+        made.push(jet_driver_core_interface_part(part, catalog, compiler_threads_single())?)
         return made
     }
     task.group core_interface_threads {
-        head: task jet_driver_core_interface_part(part, catalog, compiler_threads_single())
-        rest: jet_driver_core_interface_parts(parts, catalog)
+        head: task jet_driver_core_interface_part(part, catalog, compiler_threads_single())?
+        rest: jet_driver_core_interface_parts(^parts, catalog)?
         made.push(compiler_threads_joined(head))
         loop done in rest.move() -> made.push(done)
     }
@@ -270,7 +270,7 @@ jet_driver_core_interface_parts: fn(parts: ^[[JetDriverCoreInterfaceJob]], catal
 jet_driver_core_interface_part: fn(jobs: ^^[JetDriverCoreInterfaceJob], catalog: SemaUnitsCatalogNames, threads: CompilerThreads) -> JetDriverCoreInterfaceMade {
     ^made: JetDriverCoreInterfaceMade{units: [JetDriverCoreInterfaceUnit]{}, problem: None}
     loop job in jobs.move() {
-        jet_driver_core_interface_rows(job, catalog, threads, made)
+        jet_driver_core_interface_rows(job, catalog, threads, ^made)?
         if made.problem != None -> return made
     }
     made
@@ -287,9 +287,9 @@ jet_driver_core_interface_part: fn(jobs: ^^[JetDriverCoreInterfaceJob], catalog:
 // put their problem instead.
 jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: SemaUnitsCatalogNames, threads: CompilerThreads, made: ^JetDriverCoreInterfaceMade) {
     text: row.text
-    open: jet_driver_core_open_parse(text, threads)
+    open: jet_driver_core_open_parse(text, threads)?
     ^loaded: name_table()
-    whole: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, None, threads, name_table(), loaded, keep_dropped: true)
+    whole: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, None, threads, name_table(), ^loaded, keep_dropped: true)?
     text_hash: jet_driver_core_interface_text_hash(text)
     whole_rows: JetDriverCoreInterfaceUnit{
         path: row.path,
@@ -304,13 +304,13 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
         holds: false,
     }
     ^own: name_table()
-    parsed: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, Val(whole_rows), threads, name_table(), own)
+    parsed: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, Val(whole_rows), threads, name_table(), ^own)?
     // A heads parse gives back the rows it took; one that fell back to
     // the whole text gave the same words, demand and lines, but no
     // bodies, so its bodies come from the text parsed whole again.
     words: parsed.words.move() ?? jet_driver_unit_no_words()
     ^bodies: parsed.lazy.move()
-    if !parsed.from_heads -> bodies = jet_driver_core_open_parse(text, threads).bodies
+    if !parsed.from_heads -> bodies = jet_driver_core_open_parse(text, threads)?.bodies
     ^ready: JetDriverCoreReadyWrite{regions: [JetDriverCoreFragment]{}, held: [JetDriverCoreFragment]{}, bytes: [U8]{}, used_import_names: [String]{}}
     ^mentions: SemaUnitSourceMentions?{None}
     if parsed.from_heads {
@@ -322,7 +322,7 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
             held_parse = jet_driver_core_whole_parse(whole.parsed.move(), whole.dropped.move(), whole.dropped_at)
         } else {
             hold: if parsed.holds -> Val(JetDriverReachHoldRow{module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime}) else -> JetDriverReachHoldRow?{None}
-            held_parse = jet_driver_reach_parse_source(jet_driver_core_ready_source(text, threads), hold, threads).parsed
+            held_parse = jet_driver_reach_parse_source(jet_driver_core_ready_source(text, threads)?, hold, threads)?.parsed
         }
         ready = jet_driver_core_ready_write(row, parsed.parsed.program.items, bodies, words.held, held_parse.move(), open.parsed.move()) ?? {
             made.problem = Val(err.message)
@@ -453,7 +453,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
             write.regions.push(JetDriverCoreFragment{at: write.bytes.len(), size: 0})
             next
         }
-        fragment: jet_driver_core_ready_put(write.bytes, part, row.path) ?? return Err(err)
+        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) ?? return Err(err)
         write.regions.push(fragment)
     }
     loop declaration in held {
@@ -476,7 +476,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
         loop site in open.program.debug_sites {
             if site.name_start >= from && site.name_start < to -> part.debug_sites.push(site)
         }
-        fragment: jet_driver_core_ready_put(write.bytes, part, row.path) ?? return Err(err)
+        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) ?? return Err(err)
         write.held.push(fragment)
     }
     Ok(write)
@@ -486,8 +486,8 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
 // as each whole parse the ready parses are cut from reads them.
 jet_driver_core_ready_source: fn(text: String, threads: CompilerThreads) -> [U8] {
     ^source: text.bytes()
-    carrier: jet_driver_inline_package_threads(text, source, threads)
-    if carrier.found -> jet_driver_blank_bytes(source, carrier.start, carrier.end)
+    carrier: jet_driver_inline_package_threads(text, source, threads)?
+    if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
     source
 }
 
@@ -497,7 +497,7 @@ jet_driver_core_ready_source: fn(text: String, threads: CompilerThreads) -> [U8]
 // build's error.
 jet_driver_core_ready_put: fn(bytes: ^[U8], part: Program, path: String) -> JetDriverCoreFragment JetDriverCoreInterfaceError! {
     ^out: body_codec_out()
-    body_codec_put_program(out, part)
+    body_codec_put_program(^out, part)
     if out.symbols.len() > 0 || out.decls.len() > 0 || out.modules.len() > 0 {
         return Err(JetDriverCoreInterfaceError{message: "a ready parse of the Core unit {path} names one compile's own ids"})
     }
@@ -537,7 +537,7 @@ jet_driver_core_interface_fit: fn(reader: JetDriverCoreInterfaceReader, window: 
     if at < 0 || size < 0 || at + size > total -> return None
     want: max(size, min(JET_DRIVER_CORE_INTERFACE_WINDOW, total - at))
     window.size = 0
-    if !reader.read_into(at, window.bytes, want) -> return None
+    if !reader.read_into(at, ^window.bytes, want) -> return None
     window.at = at
     window.size = want
     window.reads += 1
@@ -610,7 +610,7 @@ jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window
         ^found: false
         if place.size > 0 {
             if reader == .Val(file) {
-                if jet_driver_core_interface_fit(file, window, place.at, place.size) == .Val(from) {
+                if jet_driver_core_interface_fit(file, ^window, place.at, place.size) == .Val(from) {
                     bytes = window.bytes[from..<from + place.size]
                     found = true
                 }
@@ -636,7 +636,7 @@ jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window
         rows.reverse()
         parts.push(rows.move())
     }
-    decoded: jet_driver_core_ready_parts(parts)
+    decoded: jet_driver_core_ready_parts(^parts)?
     ^programs: [JetDriverCoreReadyRead]{}
     loop part in decoded.move() {
         loop program in part.move() -> programs.push(program)
@@ -657,7 +657,7 @@ jet_driver_core_ready_parts: fn(parts: ^[[JetDriverCoreReadyRecord]]) -> [[JetDr
     }
     task.group core_ready_threads {
         head: task jet_driver_core_ready_part(part.move())
-        rest: jet_driver_core_ready_parts(parts)
+        rest: jet_driver_core_ready_parts(^parts)?
         decoded.push(compiler_threads_joined(head))
         loop done in rest.move() -> decoded.push(done)
     }
@@ -678,7 +678,7 @@ jet_driver_core_ready_part: fn(records: ^^[JetDriverCoreReadyRecord]) -> [JetDri
         input.at = 0
         input.end = bytes.len()
         input.failed = false
-        program: body_codec_get_program(bytes, input)
+        program: body_codec_get_program(bytes, ^input)
         if input.failed || input.at != input.end {
             decoded.push(JetDriverCoreReadyRead{owner: record.owner, slot: record.slot, part: None})
             next
@@ -693,7 +693,7 @@ jet_driver_core_ready_part: fn(records: ^^[JetDriverCoreReadyRecord]) -> [JetDri
 // compile reads back.
 jet_driver_core_heads_bytes: fn(program: Program) -> [U8] Never! {
     ^out: body_codec_out()
-    body_codec_put_program(out, program)
+    body_codec_put_program(^out, program)
     if out.symbols.len() > 0 || out.decls.len() > 0 || out.modules.len() > 0 -> return [U8]{}
     out.bytes.move()
 }
@@ -702,7 +702,7 @@ jet_driver_core_heads_bytes: fn(program: Program) -> [U8] Never! {
 // don't read back as one whole program.
 jet_driver_core_heads_program: fn(bytes: [U8]) -> Program? Never! {
     ^input: BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
-    program: body_codec_get_program(bytes, input)
+    program: body_codec_get_program(bytes, ^input)
     if input.failed || input.at != input.end -> return None
     Val(program)
 }
@@ -719,8 +719,8 @@ JetDriverCoreOpenParse: struct {
 }
 
 jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDriverCoreOpenParse {
-    source: jet_driver_core_ready_source(text, threads)
-    lexed: lex_generated_threads(source, threads)
+    source: jet_driver_core_ready_source(text, threads)?
+    lexed: lex_generated_threads(source, threads)?
     // Each brace token's byte, in source order, and whether it opens.
     ^braces: [Int]{}
     ^opens: [Bool]{}
@@ -729,13 +729,13 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
         braces.push(token.span.start)
         opens.push(token.kind == TOKEN_LBRACE)
     }
-    parsed: parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, lexed.runs, threads)
+    parsed: parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, lexed.runs, threads)?
     ^spans: [Span]{}
     loop item in parsed.program.items {
         if item == {
             .Func(value) -> {
                 if !jet_driver_core_body_blank(value) && !(value.params.len() == 0 && value.body.len() == 1) {
-                    jet_driver_core_body_push(spans, braces, opens, value.name_span.end, value.span.end)
+                    jet_driver_core_body_push(^spans, braces, opens, value.name_span.end, value.span.end)
                 }
             }
             .Struct(value) -> {
@@ -743,14 +743,14 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
                 loop method in value.methods {
                     if method.span.start < last_const -> next
                     if !jet_driver_core_body_blank(method) {
-                        jet_driver_core_body_push(spans, braces, opens, method.name_span.end, method.span.end)
+                        jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                     }
                 }
                 loop block in value.trait_impls {
                     loop method in block.methods {
                         if method.span.start < last_const -> next
                         if !jet_driver_core_body_blank(method) {
-                            jet_driver_core_body_push(spans, braces, opens, method.name_span.end, method.span.end)
+                            jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                         }
                     }
                 }
@@ -760,14 +760,14 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
                 loop method in value.methods {
                     if method.span.start < last_const -> next
                     if !jet_driver_core_body_blank(method) {
-                        jet_driver_core_body_push(spans, braces, opens, method.name_span.end, method.span.end)
+                        jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                     }
                 }
                 loop block in value.trait_impls {
                     loop method in block.methods {
                         if method.span.start < last_const -> next
                         if !jet_driver_core_body_blank(method) {
-                            jet_driver_core_body_push(spans, braces, opens, method.name_span.end, method.span.end)
+                            jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                         }
                     }
                 }
@@ -775,14 +775,14 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
             .Impl(value) -> {
                 loop method in value.methods {
                     if !jet_driver_core_body_blank(method) {
-                        jet_driver_core_body_push(spans, braces, opens, method.name_span.end, method.span.end)
+                        jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                     }
                 }
             }
             .Trait(value) -> {
                 loop method in value.methods {
                     if method.default_body == .Val(body) && body.len() > 0 {
-                        jet_driver_core_body_push(spans, braces, opens, method.name_span.end, method.span.end)
+                        jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                     }
                 }
             }
@@ -847,96 +847,96 @@ jet_driver_core_interface_put: fn(out: ^[U8], value: Int) Never! {
 }
 
 jet_driver_core_interface_put_flag: fn(out: ^[U8], value: Bool) Never! {
-    jet_driver_core_interface_put(out, if value -> 1 else -> 0)
+    jet_driver_core_interface_put(^out, if value -> 1 else -> 0)
 }
 
 jet_driver_core_interface_put_string: fn(out: ^[U8], value: String) Never! {
     bytes: value.bytes()
-    jet_driver_core_interface_put(out, bytes.len())
+    jet_driver_core_interface_put(^out, bytes.len())
     out.extend(bytes)
 }
 
 jet_driver_core_interface_put_strings: fn(out: ^[U8], values: [String]) Never! {
-    jet_driver_core_interface_put(out, values.len())
-    loop value in values -> jet_driver_core_interface_put_string(out, value)
+    jet_driver_core_interface_put(^out, values.len())
+    loop value in values -> jet_driver_core_interface_put_string(^out, value)
 }
 
 jet_driver_core_interface_put_ints: fn(out: ^[U8], values: [Int]) Never! {
-    jet_driver_core_interface_put(out, values.len())
-    loop value in values -> jet_driver_core_interface_put(out, value)
+    jet_driver_core_interface_put(^out, values.len())
+    loop value in values -> jet_driver_core_interface_put(^out, value)
 }
 
 jet_driver_core_interface_put_demand: fn(out: ^[U8], demand: JetDriverCoreIdentifierDemand) Never! {
-    jet_driver_core_interface_put_strings(out, demand.bare_names)
-    jet_driver_core_interface_put_flag(out, demand.option_or_err)
-    jet_driver_core_interface_put_flag(out, demand.math_receiver)
-    jet_driver_core_interface_put_strings(out, demand.source_modules)
-    jet_driver_core_interface_put_strings(out, demand.typed_head_modules)
-    jet_driver_core_interface_put_flag(out, demand.format_selector)
-    jet_driver_core_interface_put_flag(out, demand.test_suite)
-    jet_driver_core_interface_put_flag(out, demand.stream_event_time)
-    jet_driver_core_interface_put_flag(out, demand.unit_family)
-    jet_driver_core_interface_put_strings(out, demand.conversion_receivers)
-    jet_driver_core_interface_put_flag(out, demand.rounded_conversion)
-    jet_driver_core_interface_put_flag(out, demand.codec_decode)
-    jet_driver_core_interface_put_flag(out, demand.prelude_failure)
-    jet_driver_core_interface_put_strings(out, demand.core_paths)
-    jet_driver_core_interface_put_strings(out, demand.input_methods)
+    jet_driver_core_interface_put_strings(^out, demand.bare_names)
+    jet_driver_core_interface_put_flag(^out, demand.option_or_err)
+    jet_driver_core_interface_put_flag(^out, demand.math_receiver)
+    jet_driver_core_interface_put_strings(^out, demand.source_modules)
+    jet_driver_core_interface_put_strings(^out, demand.typed_head_modules)
+    jet_driver_core_interface_put_flag(^out, demand.format_selector)
+    jet_driver_core_interface_put_flag(^out, demand.test_suite)
+    jet_driver_core_interface_put_flag(^out, demand.stream_event_time)
+    jet_driver_core_interface_put_flag(^out, demand.unit_family)
+    jet_driver_core_interface_put_strings(^out, demand.conversion_receivers)
+    jet_driver_core_interface_put_flag(^out, demand.rounded_conversion)
+    jet_driver_core_interface_put_flag(^out, demand.codec_decode)
+    jet_driver_core_interface_put_flag(^out, demand.prelude_failure)
+    jet_driver_core_interface_put_strings(^out, demand.core_paths)
+    jet_driver_core_interface_put_strings(^out, demand.input_methods)
 }
 
 jet_driver_core_interface_put_words: fn(out: ^[U8], words: JetDriverUnitWords) Never! {
-    jet_driver_core_interface_put_strings(out, words.words)
-    jet_driver_core_interface_put_ints(out, words.items)
-    jet_driver_core_interface_put_strings(out, words.members)
-    jet_driver_core_interface_put_ints(out, words.owners)
-    jet_driver_core_interface_put_strings(out, words.names)
-    jet_driver_core_interface_put(out, words.cascades.len())
-    loop cascade in words.cascades -> jet_driver_core_interface_put_flag(out, cascade)
-    jet_driver_core_interface_put_strings(out, words.traits)
-    jet_driver_core_interface_put(out, words.spells.len())
-    loop row in words.spells -> jet_driver_core_interface_put_ints(out, row)
-    jet_driver_core_interface_put(out, words.held.len())
+    jet_driver_core_interface_put_strings(^out, words.words)
+    jet_driver_core_interface_put_ints(^out, words.items)
+    jet_driver_core_interface_put_strings(^out, words.members)
+    jet_driver_core_interface_put_ints(^out, words.owners)
+    jet_driver_core_interface_put_strings(^out, words.names)
+    jet_driver_core_interface_put(^out, words.cascades.len())
+    loop cascade in words.cascades -> jet_driver_core_interface_put_flag(^out, cascade)
+    jet_driver_core_interface_put_strings(^out, words.traits)
+    jet_driver_core_interface_put(^out, words.spells.len())
+    loop row in words.spells -> jet_driver_core_interface_put_ints(^out, row)
+    jet_driver_core_interface_put(^out, words.held.len())
     loop declaration in words.held {
-        jet_driver_core_interface_put(out, declaration.position)
-        jet_driver_core_interface_put_string(out, declaration.name)
-        jet_driver_core_interface_put(out, declaration.name_start)
-        jet_driver_core_interface_put(out, declaration.span.start)
-        jet_driver_core_interface_put(out, declaration.span.end)
-        jet_driver_core_interface_put_flag(out, declaration.constant)
+        jet_driver_core_interface_put(^out, declaration.position)
+        jet_driver_core_interface_put_string(^out, declaration.name)
+        jet_driver_core_interface_put(^out, declaration.name_start)
+        jet_driver_core_interface_put(^out, declaration.span.start)
+        jet_driver_core_interface_put(^out, declaration.span.end)
+        jet_driver_core_interface_put_flag(^out, declaration.constant)
     }
 }
 
 // One unit's block.
 jet_driver_core_interface_unit_bytes: fn(unit: JetDriverCoreInterfaceUnit) -> [U8] Never! {
     ^out: [U8]{}
-    jet_driver_core_interface_put_string(out, unit.path)
-    jet_driver_core_interface_put_string(out, unit.module_name)
-    jet_driver_core_interface_put(out, unit.text_bytes)
-    jet_driver_core_interface_put(out, Int{unit.text_hash & U64{4294967295}})
-    jet_driver_core_interface_put(out, Int{(unit.text_hash >> 32) & U64{4294967295}})
-    jet_driver_core_interface_put(out, unit.lines)
-    jet_driver_core_interface_put_demand(out, unit.demand)
-    jet_driver_core_interface_put_words(out, unit.words)
-    jet_driver_core_interface_put(out, unit.bodies.len())
+    jet_driver_core_interface_put_string(^out, unit.path)
+    jet_driver_core_interface_put_string(^out, unit.module_name)
+    jet_driver_core_interface_put(^out, unit.text_bytes)
+    jet_driver_core_interface_put(^out, Int{unit.text_hash & U64{4294967295}})
+    jet_driver_core_interface_put(^out, Int{(unit.text_hash >> 32) & U64{4294967295}})
+    jet_driver_core_interface_put(^out, unit.lines)
+    jet_driver_core_interface_put_demand(^out, unit.demand)
+    jet_driver_core_interface_put_words(^out, unit.words)
+    jet_driver_core_interface_put(^out, unit.bodies.len())
     loop body in unit.bodies {
-        jet_driver_core_interface_put(out, body.start)
-        jet_driver_core_interface_put(out, body.end)
+        jet_driver_core_interface_put(^out, body.start)
+        jet_driver_core_interface_put(^out, body.end)
     }
-    jet_driver_core_interface_put_flag(out, unit.holds)
-    jet_driver_core_interface_put(out, unit.heads.len())
+    jet_driver_core_interface_put_flag(^out, unit.holds)
+    jet_driver_core_interface_put(^out, unit.heads.len())
     out.extend(unit.heads)
-    jet_driver_core_interface_put_fragments(out, unit.regions)
-    jet_driver_core_interface_put_fragments(out, unit.held_parses)
-    jet_driver_core_interface_put_strings(out, unit.used_import_names)
-    jet_driver_core_interface_put_mentions(out, unit.mentions)
+    jet_driver_core_interface_put_fragments(^out, unit.regions)
+    jet_driver_core_interface_put_fragments(^out, unit.held_parses)
+    jet_driver_core_interface_put_strings(^out, unit.used_import_names)
+    jet_driver_core_interface_put_mentions(^out, unit.mentions)
     out
 }
 
 jet_driver_core_interface_put_fragments: fn(out: ^[U8], fragments: [JetDriverCoreFragment]) Never! {
-    jet_driver_core_interface_put(out, fragments.len())
+    jet_driver_core_interface_put(^out, fragments.len())
     loop fragment in fragments {
-        jet_driver_core_interface_put(out, fragment.at)
-        jet_driver_core_interface_put(out, fragment.size)
+        jet_driver_core_interface_put(^out, fragment.at)
+        jet_driver_core_interface_put(^out, fragment.size)
     }
 }
 
@@ -944,37 +944,37 @@ jet_driver_core_interface_put_fragments: fn(out: ^[U8], fragments: [JetDriverCor
 // the unqualified names and the suffixes, the identifiers in name order.
 jet_driver_core_interface_put_mentions: fn(out: ^[U8], mentions: SemaUnitSourceMentions?) Never! {
     if mentions == .Val(row) {
-        jet_driver_core_interface_put_flag(out, true)
+        jet_driver_core_interface_put_flag(^out, true)
         ^order: (loop id in 1..<name_count(row.names) -> id)
         order.sort_by(fn(left: Int, right: Int) { row.names.texts[left] <=> row.names.texts[right] })
-        jet_driver_core_interface_put(out, order.len())
+        jet_driver_core_interface_put(^out, order.len())
         ^unqualified: 0
         loop id in order {
-            jet_driver_core_interface_put_string(out, row.names.texts[id])
-            jet_driver_core_interface_put_span(out, Val(row.spans[id]))
+            jet_driver_core_interface_put_string(^out, row.names.texts[id])
+            jet_driver_core_interface_put_span(^out, Val(row.spans[id]))
             if row.unqualified[id] -> unqualified += 1
         }
-        jet_driver_core_interface_put(out, unqualified)
+        jet_driver_core_interface_put(^out, unqualified)
         loop id in order {
-            if row.unqualified[id] -> jet_driver_core_interface_put_string(out, row.names.texts[id])
+            if row.unqualified[id] -> jet_driver_core_interface_put_string(^out, row.names.texts[id])
         }
-        jet_driver_core_interface_put(out, row.suffixes.len())
+        jet_driver_core_interface_put(^out, row.suffixes.len())
         loop suffix in row.suffixes {
-            jet_driver_core_interface_put_string(out, suffix.text)
-            jet_driver_core_interface_put_span(out, suffix.from_span)
-            jet_driver_core_interface_put_span(out, suffix.digit_span)
+            jet_driver_core_interface_put_string(^out, suffix.text)
+            jet_driver_core_interface_put_span(^out, suffix.from_span)
+            jet_driver_core_interface_put_span(^out, suffix.digit_span)
         }
         return
     }
-    jet_driver_core_interface_put_flag(out, false)
+    jet_driver_core_interface_put_flag(^out, false)
 }
 
 // A span or none: a flag, then its start and end.
 jet_driver_core_interface_put_span: fn(out: ^[U8], span: Span?) Never! {
-    jet_driver_core_interface_put_flag(out, span != None)
+    jet_driver_core_interface_put_flag(^out, span != None)
     if span == .Val(value) {
-        jet_driver_core_interface_put(out, value.start)
-        jet_driver_core_interface_put(out, value.end)
+        jet_driver_core_interface_put(^out, value.start)
+        jet_driver_core_interface_put(^out, value.end)
     }
 }
 
@@ -988,15 +988,15 @@ jet_driver_core_interface_bytes: fn(units: [JetDriverCoreInterfaceUnit]) -> [U8]
         header += 12 + unit.path.bytes().len()
     }
     ^out: [U8]{}
-    jet_driver_core_interface_put(out, JET_DRIVER_CORE_INTERFACE_MAGIC)
-    jet_driver_core_interface_put(out, JET_DRIVER_CORE_INTERFACE_VERSION)
-    jet_driver_core_interface_put(out, units.len())
-    jet_driver_core_interface_put(out, header)
+    jet_driver_core_interface_put(^out, JET_DRIVER_CORE_INTERFACE_MAGIC)
+    jet_driver_core_interface_put(^out, JET_DRIVER_CORE_INTERFACE_VERSION)
+    jet_driver_core_interface_put(^out, units.len())
+    jet_driver_core_interface_put(^out, header)
     ^at: header
     loop (index, unit) in units {
-        jet_driver_core_interface_put_string(out, unit.path)
-        jet_driver_core_interface_put(out, at)
-        jet_driver_core_interface_put(out, blocks[index].len())
+        jet_driver_core_interface_put_string(^out, unit.path)
+        jet_driver_core_interface_put(^out, at)
+        jet_driver_core_interface_put(^out, blocks[index].len())
         at += blocks[index].len() + unit.fragments.len()
     }
     loop (index, block) in blocks.move() {
@@ -1025,13 +1025,13 @@ jet_driver_core_interface_u32: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCu
 }
 
 jet_driver_core_interface_int: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> Int Never! {
-    value: jet_driver_core_interface_u32(bytes, cursor)
+    value: jet_driver_core_interface_u32(bytes, ^cursor)
     if value >= 2147483648 -> return value - 4294967296
     value
 }
 
 jet_driver_core_interface_flag: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> Bool Never! {
-    value: jet_driver_core_interface_u32(bytes, cursor)
+    value: jet_driver_core_interface_u32(bytes, ^cursor)
     if value > 1 -> cursor.failed = true
     value == 1
 }
@@ -1039,7 +1039,7 @@ jet_driver_core_interface_flag: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceC
 // A list's length, each element at least `least` bytes: a length the rest
 // of the block can't hold fails the read.
 jet_driver_core_interface_count: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor, least: Int) -> Int Never! {
-    count: jet_driver_core_interface_u32(bytes, cursor)
+    count: jet_driver_core_interface_u32(bytes, ^cursor)
     if count * least > cursor.end - cursor.at {
         cursor.failed = true
         return 0
@@ -1048,11 +1048,11 @@ jet_driver_core_interface_count: fn(bytes: [U8], cursor: ^JetDriverCoreInterface
 }
 
 jet_driver_core_interface_string: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> String Never! {
-    size: jet_driver_core_interface_count(bytes, cursor, 1)
+    size: jet_driver_core_interface_count(bytes, ^cursor, 1)
     if cursor.failed -> return ""
     at: cursor.at
     cursor.at = at + size
-    text: String.from_bytes(bytes[at..<at + size]) ?? return jet_driver_core_interface_malformed(cursor)
+    text: String.from_bytes(bytes[at..<at + size]) ?? return jet_driver_core_interface_malformed(^cursor)
     text
 }
 
@@ -1063,16 +1063,16 @@ jet_driver_core_interface_malformed: fn(cursor: ^JetDriverCoreInterfaceCursor) -
 }
 
 jet_driver_core_interface_strings: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> [String] Never! {
-    count: jet_driver_core_interface_count(bytes, cursor, 4)
+    count: jet_driver_core_interface_count(bytes, ^cursor, 4)
     ^values: [String]{}
-    loop _ in 0..<count -> values.push(jet_driver_core_interface_string(bytes, cursor))
+    loop _ in 0..<count -> values.push(jet_driver_core_interface_string(bytes, ^cursor))
     values
 }
 
 jet_driver_core_interface_ints: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> [Int] Never! {
-    count: jet_driver_core_interface_count(bytes, cursor, 4)
+    count: jet_driver_core_interface_count(bytes, ^cursor, 4)
     ^values: [Int]{}
-    loop _ in 0..<count -> values.push(jet_driver_core_interface_int(bytes, cursor))
+    loop _ in 0..<count -> values.push(jet_driver_core_interface_int(bytes, ^cursor))
     values
 }
 
@@ -1080,21 +1080,21 @@ jet_driver_core_interface_ints: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceC
 // at least, are `bytes`; None when it is not one this compiler reads.
 jet_driver_core_interface_entries: fn(bytes: [U8]) -> [JetDriverCoreInterfaceEntry]? Never! {
     ^cursor: JetDriverCoreInterfaceCursor{at: 0, end: bytes.len(), failed: false}
-    if jet_driver_core_interface_u32(bytes, cursor) != JET_DRIVER_CORE_INTERFACE_MAGIC {
+    if jet_driver_core_interface_u32(bytes, ^cursor) != JET_DRIVER_CORE_INTERFACE_MAGIC {
         return None
     }
-    if jet_driver_core_interface_u32(bytes, cursor) != JET_DRIVER_CORE_INTERFACE_VERSION {
+    if jet_driver_core_interface_u32(bytes, ^cursor) != JET_DRIVER_CORE_INTERFACE_VERSION {
         return None
     }
-    count: jet_driver_core_interface_count(bytes, cursor, 12)
-    header: jet_driver_core_interface_u32(bytes, cursor)
+    count: jet_driver_core_interface_count(bytes, ^cursor, 12)
+    header: jet_driver_core_interface_u32(bytes, ^cursor)
     if cursor.failed || header > bytes.len() -> return None
     cursor.end = header
     ^entries: [JetDriverCoreInterfaceEntry]{}
     loop _ in 0..<count {
-        path: jet_driver_core_interface_string(bytes, cursor)
-        at: jet_driver_core_interface_u32(bytes, cursor)
-        size: jet_driver_core_interface_u32(bytes, cursor)
+        path: jet_driver_core_interface_string(bytes, ^cursor)
+        at: jet_driver_core_interface_u32(bytes, ^cursor)
+        size: jet_driver_core_interface_u32(bytes, ^cursor)
         if at < header -> cursor.failed = true
         entries.push(JetDriverCoreInterfaceEntry{path: path, at: at, size: size})
     }
@@ -1129,7 +1129,7 @@ jet_driver_core_interface_block: fn(reader: JetDriverCoreInterfaceReader, index:
         index.read = true
         head: reader.read(0, 16) ?? return [U8]{}
         ^cursor: JetDriverCoreInterfaceCursor{at: 12, end: 16, failed: false}
-        header: jet_driver_core_interface_u32(head, cursor)
+        header: jet_driver_core_interface_u32(head, ^cursor)
         if header < 16 -> return [U8]{}
         directory: reader.read(0, header) ?? return [U8]{}
         index.entries = jet_driver_core_interface_entries(directory) ?? return [U8]{}
@@ -1175,21 +1175,21 @@ jet_driver_core_interface_same_held: fn(rows: [JetDriverReachDeclaration], held:
 }
 
 jet_driver_core_interface_read_demand: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> JetDriverCoreIdentifierDemand Never! {
-    bare_names: jet_driver_core_interface_strings(bytes, cursor)
-    option_or_err: jet_driver_core_interface_flag(bytes, cursor)
-    math_receiver: jet_driver_core_interface_flag(bytes, cursor)
-    source_modules: jet_driver_core_interface_strings(bytes, cursor)
-    typed_head_modules: jet_driver_core_interface_strings(bytes, cursor)
-    format_selector: jet_driver_core_interface_flag(bytes, cursor)
-    test_suite: jet_driver_core_interface_flag(bytes, cursor)
-    stream_event_time: jet_driver_core_interface_flag(bytes, cursor)
-    unit_family: jet_driver_core_interface_flag(bytes, cursor)
-    conversion_receivers: jet_driver_core_interface_strings(bytes, cursor)
-    rounded_conversion: jet_driver_core_interface_flag(bytes, cursor)
-    codec_decode: jet_driver_core_interface_flag(bytes, cursor)
-    prelude_failure: jet_driver_core_interface_flag(bytes, cursor)
-    core_paths: jet_driver_core_interface_strings(bytes, cursor)
-    input_methods: jet_driver_core_interface_strings(bytes, cursor)
+    bare_names: jet_driver_core_interface_strings(bytes, ^cursor)
+    option_or_err: jet_driver_core_interface_flag(bytes, ^cursor)
+    math_receiver: jet_driver_core_interface_flag(bytes, ^cursor)
+    source_modules: jet_driver_core_interface_strings(bytes, ^cursor)
+    typed_head_modules: jet_driver_core_interface_strings(bytes, ^cursor)
+    format_selector: jet_driver_core_interface_flag(bytes, ^cursor)
+    test_suite: jet_driver_core_interface_flag(bytes, ^cursor)
+    stream_event_time: jet_driver_core_interface_flag(bytes, ^cursor)
+    unit_family: jet_driver_core_interface_flag(bytes, ^cursor)
+    conversion_receivers: jet_driver_core_interface_strings(bytes, ^cursor)
+    rounded_conversion: jet_driver_core_interface_flag(bytes, ^cursor)
+    codec_decode: jet_driver_core_interface_flag(bytes, ^cursor)
+    prelude_failure: jet_driver_core_interface_flag(bytes, ^cursor)
+    core_paths: jet_driver_core_interface_strings(bytes, ^cursor)
+    input_methods: jet_driver_core_interface_strings(bytes, ^cursor)
     JetDriverCoreIdentifierDemand{
         bare_names: bare_names,
         option_or_err: option_or_err,
@@ -1210,22 +1210,22 @@ jet_driver_core_interface_read_demand: fn(bytes: [U8], cursor: ^JetDriverCoreInt
 }
 
 jet_driver_core_interface_read_words: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> JetDriverUnitWords Never! {
-    words: jet_driver_core_interface_strings(bytes, cursor)
-    items: jet_driver_core_interface_ints(bytes, cursor)
-    members: jet_driver_core_interface_strings(bytes, cursor)
-    owners: jet_driver_core_interface_ints(bytes, cursor)
-    names: jet_driver_core_interface_strings(bytes, cursor)
-    cascades: loop _ in 0..<jet_driver_core_interface_count(bytes, cursor, 4) -> jet_driver_core_interface_flag(bytes, cursor)
-    traits: jet_driver_core_interface_strings(bytes, cursor)
-    spells: loop _ in 0..<jet_driver_core_interface_count(bytes, cursor, 4) -> jet_driver_core_interface_ints(bytes, cursor)
+    words: jet_driver_core_interface_strings(bytes, ^cursor)
+    items: jet_driver_core_interface_ints(bytes, ^cursor)
+    members: jet_driver_core_interface_strings(bytes, ^cursor)
+    owners: jet_driver_core_interface_ints(bytes, ^cursor)
+    names: jet_driver_core_interface_strings(bytes, ^cursor)
+    cascades: loop _ in 0..<jet_driver_core_interface_count(bytes, ^cursor, 4) -> jet_driver_core_interface_flag(bytes, ^cursor)
+    traits: jet_driver_core_interface_strings(bytes, ^cursor)
+    spells: loop _ in 0..<jet_driver_core_interface_count(bytes, ^cursor, 4) -> jet_driver_core_interface_ints(bytes, ^cursor)
     ^held: [JetDriverReachDeclaration]{}
-    loop _ in 0..<jet_driver_core_interface_count(bytes, cursor, 24) {
-        position: jet_driver_core_interface_int(bytes, cursor)
-        name: jet_driver_core_interface_string(bytes, cursor)
-        name_start: jet_driver_core_interface_int(bytes, cursor)
-        start: jet_driver_core_interface_int(bytes, cursor)
-        end: jet_driver_core_interface_int(bytes, cursor)
-        constant: jet_driver_core_interface_flag(bytes, cursor)
+    loop _ in 0..<jet_driver_core_interface_count(bytes, ^cursor, 24) {
+        position: jet_driver_core_interface_int(bytes, ^cursor)
+        name: jet_driver_core_interface_string(bytes, ^cursor)
+        name_start: jet_driver_core_interface_int(bytes, ^cursor)
+        start: jet_driver_core_interface_int(bytes, ^cursor)
+        end: jet_driver_core_interface_int(bytes, ^cursor)
+        constant: jet_driver_core_interface_flag(bytes, ^cursor)
         held.push(JetDriverReachDeclaration{position: position, name: name, name_start: name_start, span: Span{start: start, end: end}, constant: constant})
     }
     JetDriverUnitWords{words: words, items: items, members: members, owners: owners, names: names, cascades: cascades, traits: traits, spells: spells, held: held}
@@ -1237,28 +1237,28 @@ jet_driver_core_interface_read_words: fn(bytes: [U8], cursor: ^JetDriverCoreInte
 jet_driver_core_interface_unit: fn(bytes: [U8], entry: JetDriverCoreInterfaceEntry) -> JetDriverCoreInterfaceUnit? Never! {
     if entry.at < 0 || entry.size < 0 || entry.at + entry.size > bytes.len() -> return None
     ^cursor: JetDriverCoreInterfaceCursor{at: entry.at, end: entry.at + entry.size, failed: false}
-    path: jet_driver_core_interface_string(bytes, cursor)
-    module_name: jet_driver_core_interface_string(bytes, cursor)
-    text_bytes: jet_driver_core_interface_u32(bytes, cursor)
-    low: jet_driver_core_interface_u32(bytes, cursor)
-    high: jet_driver_core_interface_u32(bytes, cursor)
-    lines: jet_driver_core_interface_u32(bytes, cursor)
-    demand: jet_driver_core_interface_read_demand(bytes, cursor)
-    words: jet_driver_core_interface_read_words(bytes, cursor)
+    path: jet_driver_core_interface_string(bytes, ^cursor)
+    module_name: jet_driver_core_interface_string(bytes, ^cursor)
+    text_bytes: jet_driver_core_interface_u32(bytes, ^cursor)
+    low: jet_driver_core_interface_u32(bytes, ^cursor)
+    high: jet_driver_core_interface_u32(bytes, ^cursor)
+    lines: jet_driver_core_interface_u32(bytes, ^cursor)
+    demand: jet_driver_core_interface_read_demand(bytes, ^cursor)
+    words: jet_driver_core_interface_read_words(bytes, ^cursor)
     ^bodies: [Span]{}
-    loop _ in 0..<jet_driver_core_interface_count(bytes, cursor, 8) {
-        start: jet_driver_core_interface_u32(bytes, cursor)
-        end: jet_driver_core_interface_u32(bytes, cursor)
+    loop _ in 0..<jet_driver_core_interface_count(bytes, ^cursor, 8) {
+        start: jet_driver_core_interface_u32(bytes, ^cursor)
+        end: jet_driver_core_interface_u32(bytes, ^cursor)
         bodies.push(Span{start: start, end: end})
     }
-    holds: jet_driver_core_interface_flag(bytes, cursor)
-    size: jet_driver_core_interface_count(bytes, cursor, 1)
+    holds: jet_driver_core_interface_flag(bytes, ^cursor)
+    size: jet_driver_core_interface_count(bytes, ^cursor, 1)
     heads_at: cursor.at
     if !cursor.failed -> cursor.at = heads_at + size
-    regions: jet_driver_core_interface_fragments(bytes, cursor)
-    held_parses: jet_driver_core_interface_fragments(bytes, cursor)
-    used_import_names: jet_driver_core_interface_strings(bytes, cursor)
-    mentions: jet_driver_core_interface_read_mentions(bytes, cursor)
+    regions: jet_driver_core_interface_fragments(bytes, ^cursor)
+    held_parses: jet_driver_core_interface_fragments(bytes, ^cursor)
+    used_import_names: jet_driver_core_interface_strings(bytes, ^cursor)
+    mentions: jet_driver_core_interface_read_mentions(bytes, ^cursor)
     if cursor.failed || cursor.at != cursor.end || path != entry.path -> return None
     Val(JetDriverCoreInterfaceUnit{
         path: path,
@@ -1281,43 +1281,43 @@ jet_driver_core_interface_unit: fn(bytes: [U8], entry: JetDriverCoreInterfaceEnt
 
 jet_driver_core_interface_fragments: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> [JetDriverCoreFragment] Never! {
     ^fragments: [JetDriverCoreFragment]{}
-    loop _ in 0..<jet_driver_core_interface_count(bytes, cursor, 8) {
-        at: jet_driver_core_interface_u32(bytes, cursor)
-        size: jet_driver_core_interface_u32(bytes, cursor)
+    loop _ in 0..<jet_driver_core_interface_count(bytes, ^cursor, 8) {
+        at: jet_driver_core_interface_u32(bytes, ^cursor)
+        size: jet_driver_core_interface_u32(bytes, ^cursor)
         fragments.push(JetDriverCoreFragment{at: at, size: size})
     }
     fragments
 }
 
 jet_driver_core_interface_read_mentions: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> SemaUnitSourceMentions? Never! {
-    if !jet_driver_core_interface_flag(bytes, cursor) -> return None
+    if !jet_driver_core_interface_flag(bytes, ^cursor) -> return None
     ^names: name_table_sized(16)
     ^spans: [Span]{Span{start: 0, end: 0}}
-    loop _ in 0..<jet_driver_core_interface_count(bytes, cursor, 8) {
-        name: jet_driver_core_interface_string(bytes, cursor)
-        span: jet_driver_core_interface_read_span(bytes, cursor) ?? return jet_driver_core_interface_no_mentions(cursor)
-        id: name_index(name_intern(names, name))
+    loop _ in 0..<jet_driver_core_interface_count(bytes, ^cursor, 8) {
+        name: jet_driver_core_interface_string(bytes, ^cursor)
+        span: jet_driver_core_interface_read_span(bytes, ^cursor) ?? return jet_driver_core_interface_no_mentions(^cursor)
+        id: name_index(name_intern(^names, name))
         if id == spans.len() -> spans.push(span) else -> spans[id] = span
     }
     ^unqualified: (loop _ in spans -> false)
-    loop name in jet_driver_core_interface_strings(bytes, cursor) {
-        found: name_find(names, name) ?? return jet_driver_core_interface_no_mentions(cursor)
+    loop name in jet_driver_core_interface_strings(bytes, ^cursor) {
+        found: name_find(names, name) ?? return jet_driver_core_interface_no_mentions(^cursor)
         unqualified[name_index(found)] = true
     }
     ^suffixes: [SemaUnitSuffixMention]{}
-    loop _ in 0..<jet_driver_core_interface_count(bytes, cursor, 12) {
-        text: jet_driver_core_interface_string(bytes, cursor)
-        from_span: jet_driver_core_interface_read_span(bytes, cursor)
-        digit_span: jet_driver_core_interface_read_span(bytes, cursor)
+    loop _ in 0..<jet_driver_core_interface_count(bytes, ^cursor, 12) {
+        text: jet_driver_core_interface_string(bytes, ^cursor)
+        from_span: jet_driver_core_interface_read_span(bytes, ^cursor)
+        digit_span: jet_driver_core_interface_read_span(bytes, ^cursor)
         suffixes.push(SemaUnitSuffixMention{text: text, from_span: from_span, digit_span: digit_span})
     }
     Val(SemaUnitSourceMentions{names: names.move(), spans: spans.move(), unqualified: unqualified.move(), suffixes: suffixes.move()})
 }
 
 jet_driver_core_interface_read_span: fn(bytes: [U8], cursor: ^JetDriverCoreInterfaceCursor) -> Span? Never! {
-    if !jet_driver_core_interface_flag(bytes, cursor) -> return None
-    start: jet_driver_core_interface_u32(bytes, cursor)
-    end: jet_driver_core_interface_u32(bytes, cursor)
+    if !jet_driver_core_interface_flag(bytes, ^cursor) -> return None
+    start: jet_driver_core_interface_u32(bytes, ^cursor)
+    end: jet_driver_core_interface_u32(bytes, ^cursor)
     Val(Span{start: start, end: end})
 }
 
@@ -1465,7 +1465,7 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
     ^places: [JetDriverCoreReadyPlace]{}
     loop (at, row) in lazy {
         ^kept: [Int:Bool]{}
-        loop item in modules[row.loaded].program.items -> jet_driver_core_blanked_ends(item, kept)
+        loop item in modules[row.loaded].program.items -> jet_driver_core_blanked_ends(item, ^kept)
         ^read: [Bool]{}
         loop _ in 0..<row.item_ends.len() + 1 -> read.push(false)
         // The end of a kept body that comes back from each region read.
@@ -1495,7 +1495,7 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
     // The regions' ready parses in `places` order, each with its plan and
     // region; popped in that order.
     reads_before: window.reads
-    ^parts: jet_driver_core_ready_programs(request.core_interface, window, places, request.compiler_threads)
+    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, places, request.compiler_threads)?
     done.fragment_reads = window.reads - reads_before
     parts.reverse()
     loop (owner, plan) in plans {
@@ -1507,21 +1507,21 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
             part: read.part.move() ?? return jet_driver_core_restore_missing(done, name, modules[row.loaded].program.items, plan.wanted[read.slot])
             done.fragments += 1
             done.fragment_bytes += part.size
-            jet_driver_core_restore_join(fresh, part.program.move(), plan.stripped)
+            jet_driver_core_restore_join(^fresh, part.program.move(), plan.stripped)
         }
         ^funcs: [Int:Func]{}
         ^sigs: [Int:TraitMethodSig]{}
         items: fresh.items.move()
         fresh.items = [Item]{}
-        loop item in items.move() -> jet_driver_core_restore_index(item, funcs, sigs)
-        done.bodies += jet_driver_core_restore_items(modules[row.loaded].program.items, funcs, sigs)
+        loop item in items.move() -> jet_driver_core_restore_index(item, ^funcs, ^sigs)
+        done.bodies += jet_driver_core_restore_items(^modules[row.loaded].program.items, funcs, sigs)
         done.problem = jet_driver_core_restore_check(modules[row.loaded], plan.wanted_ends)
         if done.problem != None -> return done
         if {
             row.item_ends.len() > 0 -> {
-                jet_driver_core_restore_regions(modules[row.loaded].program, fresh.move(), row, row.item_ends, plan.read)
+                jet_driver_core_restore_regions(^modules[row.loaded].program, fresh.move(), row, row.item_ends, plan.read)
             }
-            else -> jet_driver_core_restore_whole(modules[row.loaded].program, fresh.move(), row)
+            else -> jet_driver_core_restore_whole(^modules[row.loaded].program, fresh.move(), row)
         }
     }
     done
@@ -1604,7 +1604,7 @@ jet_driver_core_stripped: fn(stripped: [Span], at: Int) -> Bool Never! {
 // compile stops as an internal compiler error instead.
 jet_driver_core_restore_check: fn(module_row: JetDriverLoadedModule, ends: [Int]) -> String? Never! {
     ^blank: [Int:Bool]{}
-    loop item in module_row.program.items -> jet_driver_core_blanked_ends(item, blank)
+    loop item in module_row.program.items -> jet_driver_core_blanked_ends(item, ^blank)
     loop end in ends {
         if blank.get(end) != None {
             return Val("the restore of Core module `{module_row.module_name}` left its kept function `{jet_driver_core_blank_name(module_row.program.items, end)}` with no body")
@@ -1764,11 +1764,11 @@ jet_driver_core_blanked_ends: fn(item: Item, ends: ^[Int:Bool]) Never! {
     if item == .Func(value) {
         if jet_driver_core_body_blank(value) -> ends[value.span.end] = true
     } else if item == .Struct(value) {
-        jet_driver_core_blanked_method_ends(value.methods, value.trait_impls, ends)
+        jet_driver_core_blanked_method_ends(value.methods, value.trait_impls, ^ends)
     } else if item == .Enum(value) {
-        jet_driver_core_blanked_method_ends(value.methods, value.trait_impls, ends)
+        jet_driver_core_blanked_method_ends(value.methods, value.trait_impls, ^ends)
     } else if item == .Impl(value) {
-        jet_driver_core_blanked_method_ends(value.methods, [TraitImplBlock]{}, ends)
+        jet_driver_core_blanked_method_ends(value.methods, [TraitImplBlock]{}, ^ends)
     } else if item == .Trait(value) {
         loop method in value.methods {
             if method.default_body == .Val(body) && body.len() == 0 -> ends[method.span.end] = true
@@ -1810,11 +1810,11 @@ jet_driver_core_restore_index: fn(item: ^^Item, funcs: ^[Int:Func], sigs: ^[Int:
     if item == .Func(value) {
         if !jet_driver_core_body_blank(value) -> funcs[value.span.start] = value
     } else if item == .Struct(value) {
-        jet_driver_core_restore_index_methods(value.methods, value.trait_impls, funcs)
+        jet_driver_core_restore_index_methods(value.methods, value.trait_impls, ^funcs)
     } else if item == .Enum(value) {
-        jet_driver_core_restore_index_methods(value.methods, value.trait_impls, funcs)
+        jet_driver_core_restore_index_methods(value.methods, value.trait_impls, ^funcs)
     } else if item == .Impl(value) {
-        jet_driver_core_restore_index_methods(value.methods, [TraitImplBlock]{}, funcs)
+        jet_driver_core_restore_index_methods(value.methods, [TraitImplBlock]{}, ^funcs)
     } else if item == .Trait(value) {
         loop method in value.methods {
             if method.default_body == .Val(body) && body.len() > 0 {
@@ -1849,18 +1849,18 @@ jet_driver_core_restore_items: fn(items: ^[Item], funcs: [Int:Func], sigs: [Int:
         } else if items[position] == .Struct(value) {
             if !jet_driver_core_restorable(value.methods, value.trait_impls, funcs) -> next
             ^updated: value
-            restored += jet_driver_core_restore_methods(updated.methods, updated.trait_impls, funcs)
+            restored += jet_driver_core_restore_methods(^updated.methods, ^updated.trait_impls, funcs)
             items[position] = Item.Struct{value: updated}
         } else if items[position] == .Enum(value) {
             if !jet_driver_core_restorable(value.methods, value.trait_impls, funcs) -> next
             ^updated: value
-            restored += jet_driver_core_restore_methods(updated.methods, updated.trait_impls, funcs)
+            restored += jet_driver_core_restore_methods(^updated.methods, ^updated.trait_impls, funcs)
             items[position] = Item.Enum{value: updated}
         } else if items[position] == .Impl(value) {
             if !jet_driver_core_restorable(value.methods, [TraitImplBlock]{}, funcs) -> next
             ^updated: value
             ^blocks: [TraitImplBlock]{}
-            restored += jet_driver_core_restore_methods(updated.methods, blocks, funcs)
+            restored += jet_driver_core_restore_methods(^updated.methods, ^blocks, funcs)
             items[position] = Item.Impl{value: updated}
         } else if items[position] == .Trait(value) {
             ^restorable: false

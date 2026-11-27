@@ -140,10 +140,10 @@ char_columns: fn(lexer: GrammarLexer, c: Int, fold: Bool) -> [Int] Never! {
     ^set: empty_set(set_words(lexer.columns))
     loop f in folded_cases(c, fold) {
         i: interval_of(lexer, f)
-        if !lexer.masked -> set_add(set, i) else if f < 128 {
-            set_add(set, i * 8 + ascii_property_bits(f))
+        if !lexer.masked -> set_add(^set, i) else if f < 128 {
+            set_add(^set, i * 8 + ascii_property_bits(f))
         } else {
-            loop bits in 0..<8 -> set_add(set, i * 8 + bits)
+            loop bits in 0..<8 -> set_add(^set, i * 8 + bits)
         }
     }
     set
@@ -172,7 +172,7 @@ class_columns: fn(lexer: GrammarLexer, class: GrammarClass, any: Bool) -> [Int] 
             if !possible_column(lexer, i, bits) -> next
             ^member: any || in_ranges || (wanted & bits) != 0
             if !any && class.negated -> member = !member
-            if member -> set_add(set, i * width + bits)
+            if member -> set_add(^set, i * width + bits)
         }
     }
     set
@@ -194,43 +194,43 @@ read_edge: fn(nfa: ^TokenNfa, from: Int, set: [Int], to: Int) Never! {
 /// Builds node `n` of a token rule into `nfa`, references inlined.
 build_piece: fn(work: GrammarWork, lexer: GrammarLexer, nfa: ^TokenNfa, n: Int) -> TokenPiece Never! {
     node: work.tree.nodes[n]
-    start: new_state(nfa)
-    end: new_state(nfa)
+    start: new_state(^nfa)
+    end: new_state(^nfa)
     kind: node.kind
     if kind == .Choice {
         loop child in node.children {
-            alt: build_piece(work, lexer, nfa, child)
+            alt: build_piece(work, lexer, ^nfa, child)
             nfa.empty[start].push(alt.start)
             nfa.empty[alt.end].push(end)
         }
     } else if kind == .Alt {
         ^at: start
         loop child in node.children {
-            part: build_piece(work, lexer, nfa, child)
+            part: build_piece(work, lexer, ^nfa, child)
             nfa.empty[at].push(part.start)
             at = part.end
         }
         nfa.empty[at].push(end)
     } else if kind == .Ref {
         if node.rule >= 0 {
-            body: build_piece(work, lexer, nfa, work.tree.rules[node.rule].body)
+            body: build_piece(work, lexer, ^nfa, work.tree.rules[node.rule].body)
             nfa.empty[start].push(body.start)
             nfa.empty[body.end].push(end)
         }
     } else if kind == .Literal {
         ^at: start
         loop c in code_points(node.text) {
-            next_state: new_state(nfa)
-            read_edge(nfa, at, char_columns(lexer, c, node.fold), next_state)
+            next_state: new_state(^nfa)
+            read_edge(^nfa, at, char_columns(lexer, c, node.fold), next_state)
             at = next_state
         }
         nfa.empty[at].push(end)
     } else if kind == .Class {
-        read_edge(nfa, start, class_columns(lexer, work.tree.classes[node.class], false), end)
+        read_edge(^nfa, start, class_columns(lexer, work.tree.classes[node.class], false), end)
     } else if kind == .Any {
-        read_edge(nfa, start, class_columns(lexer, GrammarClass{ranges: [Int]{}, properties: [Int]{}, negated: false}, true), end)
+        read_edge(^nfa, start, class_columns(lexer, GrammarClass{ranges: [Int]{}, properties: [Int]{}, negated: false}, true), end)
     } else if kind == .Optional || kind == .Star || kind == .Plus {
-        item: build_piece(work, lexer, nfa, node.children[0])
+        item: build_piece(work, lexer, ^nfa, node.children[0])
         nfa.empty[start].push(item.start)
         nfa.empty[item.end].push(end)
         if kind != .Plus -> nfa.empty[start].push(end)
@@ -275,12 +275,12 @@ state_key: fn(states: [Int]) -> String Never! {
 /// Adds the DFA of token rule `rule` to `lexer`; its first state.
 build_dfa: fn(work: ^GrammarWork, lexer: ^GrammarLexer, rule: Int) -> Int Never! {
     ^nfa: TokenNfa{empty: [[Int]]{}, moves: [[Int]]{}, edge_to: [Int]{}, edge_set: [[Int]]{}, stop: [Bool]{}}
-    final: new_state(nfa)
-    begin: new_state(nfa)
+    final: new_state(^nfa)
+    begin: new_state(^nfa)
     // The rule's alternatives are built one by one, so an alternative that
     // ends in a non-greedy repeat and its literal can stop the token.
     loop alt in work.tree.nodes[work.tree.rules[rule].body].children {
-        piece: build_piece(work, lexer, nfa, alt)
+        piece: build_piece(work, lexer, ^nfa, alt)
         nfa.empty[begin].push(piece.start)
         nfa.empty[piece.end].push(final)
         kids: work.tree.nodes[alt].children
@@ -499,7 +499,7 @@ check_pair: fn(work: ^GrammarWork, lexer: GrammarLexer, a: Int, b: Int, checked:
         return
     }
     _: checked.add(key, true)
-    text: shared_text(work, lexer, low, high)
+    text: shared_text(^work, lexer, low, high)
     if text == "" {
         return
     }
@@ -533,14 +533,14 @@ check_literals: fn(work: ^GrammarWork, a: Int, b: Int) Never! {
 /// repeats.
 plan_tokens: fn(work: ^GrammarWork) -> GrammarLexer Never! {
     ^lexer: column_bounds(work)
-    report_lazy_repeats(work)
-    if report_token_cycles(work) -> return lexer
+    report_lazy_repeats(^work)
+    if report_token_cycles(^work) -> return lexer
     loop token in work.tokens {
         if token.rule < 0 {
             lexer.starts.push(-1)
             next
         }
-        start: build_dfa(work, lexer, token.rule)
+        start: build_dfa(^work, ^lexer, token.rule)
         lexer.starts.push(start)
         if lexer.accept[start] > 0 {
             rule: work.tree.rules[token.rule]
@@ -553,7 +553,7 @@ plan_tokens: fn(work: ^GrammarWork) -> GrammarLexer Never! {
     }
     ^checked: [Int:Bool]{}
     loop a in skips {
-        loop b in skips -> check_pair(work, lexer, a, b, checked)
+        loop b in skips -> check_pair(^work, lexer, a, b, ^checked)
     }
     ^used: [Bool]{}
     loop _ in work.tokens -> used.push(false)
@@ -562,15 +562,15 @@ plan_tokens: fn(work: ^GrammarWork) -> GrammarLexer Never! {
     }
     loop (k, held) in used {
         if !held -> next
-        loop s in skips -> check_pair(work, lexer, k, s, checked)
+        loop s in skips -> check_pair(^work, lexer, k, s, ^checked)
     }
     loop decision in work.decisions {
         loop step in decision.steps {
             loop a in step.kinds {
                 loop b in step.kinds {
                     if a < b {
-                        check_pair(work, lexer, a, b, checked)
-                        check_literals(work, a, b)
+                        check_pair(^work, lexer, a, b, ^checked)
+                        check_literals(^work, a, b)
                     }
                 }
             }

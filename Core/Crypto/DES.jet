@@ -695,18 +695,18 @@ check_key: fn(key: [U8], size: Int) DESError! {
 
 /// A DES key schedule for encryption (mbedtls_des_setkey_enc).
 des_setkey_enc: fn(key: [U8]) -> DESKey DESError! {
-    check_key(key, DES_KEY_SIZE)
+    check_key(key, DES_KEY_SIZE)?
     ^sk: subkeys(32)
-    setkey(sk, 0, key, 0)
+    setkey(^sk, 0, key, 0)
     Ok(DESKey{sk: sk})
 }
 
 /// A DES key schedule for decryption: the encryption subkeys in reverse
 /// round order (mbedtls_des_setkey_dec).
 des_setkey_dec: fn(key: [U8]) -> DESKey DESError! {
-    check_key(key, DES_KEY_SIZE)
+    check_key(key, DES_KEY_SIZE)?
     ^sk: subkeys(32)
-    setkey(sk, 0, key, 0)
+    setkey(^sk, 0, key, 0)
     loop i in 0..<8 {
         j: 2 * i
         a: sk[j]
@@ -722,8 +722,8 @@ des_setkey_dec: fn(key: [U8]) -> DESKey DESError! {
 // The encryption and decryption schedules of a two-key (K1 K2 K1) Triple-DES
 // key (des3_set2key).
 set2key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
-    setkey(esk, 0, key, 0)
-    setkey(dsk, 32, key, 8)
+    setkey(^esk, 0, key, 0)
+    setkey(^dsk, 32, key, 8)
     loop i in 0..<16 {
         j: 2 * i
         dsk[j] = esk[30 - j]
@@ -740,9 +740,9 @@ set2key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
 // The encryption and decryption schedules of a three-key Triple-DES key
 // (des3_set3key).
 set3key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
-    setkey(esk, 0, key, 0)
-    setkey(dsk, 32, key, 8)
-    setkey(esk, 64, key, 16)
+    setkey(^esk, 0, key, 0)
+    setkey(^dsk, 32, key, 8)
+    setkey(^esk, 64, key, 16)
     loop i in 0..<16 {
         j: 2 * i
         dsk[j] = esk[94 - j]
@@ -757,10 +757,10 @@ set3key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
 // One Triple-DES schedule: `size` key bytes, the half `mode` runs; the
 // other half is wiped.
 des3_key: fn(key: [U8], size: Int, mode: DESMode) -> DESKey DESError! {
-    check_key(key, size)
+    check_key(key, size)?
     ^esk: subkeys(96)
     ^dsk: subkeys(96)
-    if size == 16 -> set2key(esk, dsk, key) else -> set3key(esk, dsk, key)
+    if size == 16 -> set2key(^esk, ^dsk, key) else -> set3key(^esk, ^dsk, key)
     if mode == .Decrypt {
         loop i in 0..<96 -> esk[i] = U32{0}
         return Ok(DESKey{sk: dsk})
@@ -771,17 +771,17 @@ des3_key: fn(key: [U8], size: Int, mode: DESMode) -> DESKey DESError! {
 
 /// A two-key (112-bit) Triple-DES schedule for encryption
 /// (mbedtls_des3_set2key_enc).
-des3_set2key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Encrypt) }
+des3_set2key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Encrypt)? }
 
 /// A two-key Triple-DES schedule for decryption (mbedtls_des3_set2key_dec).
-des3_set2key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Decrypt) }
+des3_set2key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Decrypt)? }
 
 /// A three-key (168-bit) Triple-DES schedule for encryption
 /// (mbedtls_des3_set3key_enc).
-des3_set3key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Encrypt) }
+des3_set3key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Encrypt)? }
 
 /// A three-key Triple-DES schedule for decryption (mbedtls_des3_set3key_dec).
-des3_set3key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Decrypt) }
+des3_set3key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Decrypt)? }
 
 expanded_sbox: fn(table: [U64], t: U32, shift: Int) -> U32 Never! {
     wrapping(U32{ctime.table_entry(table, 1, U64{(t >> shift) & U32{0x3F}})})
@@ -851,8 +851,8 @@ crypt_block: fn(k: DESKey, src: [U8], off: Int, out: ^[U8], at: Int) Never! {
     t = ((y >> 4) ~ x) & U32{0x0F0F0F0F}
     x ~= t
     y ~= t << 4
-    put_be32(out, at, y)
-    put_be32(out, at + 4, x)
+    put_be32(^out, at, y)
+    put_be32(^out, at + 4, x)
 }
 
 /// One 8-byte block through a DES or Triple-DES key in the key's direction
@@ -860,7 +860,7 @@ crypt_block: fn(k: DESKey, src: [U8], off: Int, out: ^[U8], at: Int) Never! {
 des_crypt_ecb: fn(k: DESKey, block: [U8]) -> [U8] DESError! {
     if block.len() != DES_BLOCK_SIZE -> return Err(.InvalidInputLength)
     ^out: cipher.zero_bytes(DES_BLOCK_SIZE)
-    crypt_block(k, block, 0, out, 0)
+    crypt_block(k, block, 0, ^out, 0)
     Ok(out)
 }
 
@@ -877,10 +877,10 @@ des_crypt_cbc: fn(k: DESKey, mode: DESMode, iv: ^[U8], input: [U8]) -> [U8] DESE
         at: DES_BLOCK_SIZE * b
         if mode == .Encrypt {
             loop i in 0..<DES_BLOCK_SIZE -> block[i] = input[at + i] ~ iv[i]
-            crypt_block(k, block, 0, out, at)
+            crypt_block(k, block, 0, ^out, at)
             loop i in 0..<DES_BLOCK_SIZE -> iv[i] = out[at + i]
         } else {
-            crypt_block(k, input, at, out, at)
+            crypt_block(k, input, at, ^out, at)
             loop i in 0..<DES_BLOCK_SIZE {
                 out[at + i] = out[at + i] ~ iv[i]
                 iv[i] = input[at + i]

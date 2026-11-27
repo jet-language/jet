@@ -185,7 +185,7 @@ find_reduce_action: fn(stateno: Int, look: Int) -> Int Never! {
 // yyStackOverflow: pop everything and report the %stack_overflow error.
 stack_overflow: fn(p: ^SQLParser, a: ^ast.AST) Never! {
     p.tos = 0
-    ast.error(a, "parser stack overflow")
+    ast.error(^a, "parser stack overflow")
 }
 
 // yy_shift.
@@ -193,7 +193,7 @@ shift: fn(p: ^SQLParser, a: ^ast.AST, new_state: Int, major: Int, minor: ast.SQL
     p.tos += 1
     if p.tos > tables.YYSTACKDEPTH - 1 {
         p.tos -= 1
-        stack_overflow(p, a)
+        stack_overflow(^p, ^a)
         return
     }
     state: if new_state > tables.YY_MAX_SHIFT -> new_state + tables.YY_MIN_REDUCE - tables.YY_MIN_SHIFTREDUCE else -> new_state
@@ -205,8 +205,8 @@ syntax_error: fn(a: ^ast.AST, t: ast.SQLTok) Never! {
     if sql_byte(a.ctx.sql, t.z) != 0 {
         txt: ast.tok_text(a, t)
         off: ast.tok_offset(a, t)
-        ast.error_at(a, "near \"{txt}\": syntax error", off)
-    } else { ast.error(a, "incomplete input") }
+        ast.error_at(^a, "near \"{txt}\": syntax error", off)
+    } else { ast.error(^a, "incomplete input") }
 }
 
 // sqlite3Parser: feed one token (major 0 ends the input). The grammar has
@@ -221,12 +221,12 @@ parse_token: fn<B: SQLBuilder>(p: ^SQLParser, b: ^B, a: ^ast.AST, major: Int, mi
         if act >= tables.YY_MIN_REDUCE {
             rule: act - tables.YY_MIN_REDUCE
             if tables.YY_RULE_NRHS[rule] == 0 && p.tos >= tables.YYSTACKDEPTH - 1 {
-                stack_overflow(p, a)
+                stack_overflow(^p, ^a)
                 break
             }
-            act = reduce<B>(p, b, a, rule, minor)
+            act = reduce<B>(^p, ^b, ^a, rule, minor)
         } else if act <= tables.YY_MAX_SHIFTREDUCE {
-            shift(p, a, act, major, minor)
+            shift(^p, ^a, act, major, minor)
             p.errcnt -= 1
             break
         } else if act == tables.YY_ACCEPT_ACTION {
@@ -234,7 +234,7 @@ parse_token: fn<B: SQLBuilder>(p: ^SQLParser, b: ^B, a: ^ast.AST, major: Int, mi
             p.errcnt = -1
             return
         } else {
-            if p.errcnt <= 0 -> syntax_error(a, minor)
+            if p.errcnt <= 0 -> syntax_error(^a, minor)
             p.errcnt = 3
             if end_of_input {
                 p.tos = 0
@@ -253,10 +253,10 @@ reduce: fn<B: SQLBuilder>(p: ^SQLParser, b: ^B, a: ^ast.AST, rule: Int, look: as
     lhs: m + nrhs + 1
     keep: p.stack[lhs].minor
     ^value: keep
-    if rule < 100 -> value = actions_ddl<B>(b, a, p.stack, m, rule, look, keep) else if rule < 178 {
-        value = actions_query<B>(b, a, p.stack, m, rule, keep)
-    } else if rule < 258 { value = actions_expr<B>(b, a, p.stack, m, rule, keep) } else if rule < tables.YYNRULE_WITH_ACTION {
-        value = actions_trigger<B>(b, a, p.stack, m, rule, keep)
+    if rule < 100 -> value = actions_ddl<B>(^b, ^a, p.stack, m, rule, look, keep) else if rule < 178 {
+        value = actions_query<B>(^b, ^a, p.stack, m, rule, keep)
+    } else if rule < 258 { value = actions_expr<B>(^b, ^a, p.stack, m, rule, keep) } else if rule < tables.YYNRULE_WITH_ACTION {
+        value = actions_trigger<B>(^b, ^a, p.stack, m, rule, keep)
     }
     goto: tables.YY_RULE_LHS[rule]
     act: find_reduce_action(p.stack[m + nrhs].stateno, goto)
@@ -279,7 +279,7 @@ token_expr: fn(a: ^ast.AST, op: Int, t: ast.SQLTok) -> Int Never! {
         e.token = Val(dequote(z))
     } else { e.token = Val(z) }
     e.height = 1
-    ast.push_expr(a, e)
+    ast.push_expr(^a, e)
 }
 
 // parserDoubleLinkSelect: point each SELECT of a compound at the next and
@@ -301,13 +301,13 @@ double_link_select: fn(a: ^ast.AST, p: Int) Never! {
         if a.selects[lp].order_by >= 0 || a.selects[lp].limit >= 0 {
             what: if a.selects[lp].order_by >= 0 -> "ORDER BY" else -> "LIMIT"
             op: ast.select_op_name(a.selects[nxt].op)
-            ast.error(a, "{what} clause should come after {op} not before")
+            ast.error(^a, "{what} clause should come after {op} not before")
             break
         }
     }
     mx: a.limits[ast.LIMIT_COMPOUND_SELECT]
     if a.selects[p].sel_flags & ast.SF_MULTI_VALUE == 0 && mx > 0 && cnt > mx {
-        ast.error(a, "too many terms in compound SELECT")
+        ast.error(^a, "too many terms in compound SELECT")
     }
 }
 
@@ -315,8 +315,8 @@ double_link_select: fn(a: ^ast.AST, p: Int) Never! {
 attach_with_to_select: fn(a: ^ast.AST, sel: Int, w: Int) -> Int Never! {
     if sel >= 0 {
         a.selects[sel].with_clause = w
-        double_link_select(a, sel)
-    } else { ast.with_delete(a, w) }
+        double_link_select(^a, sel)
+    } else { ast.with_delete(^a, w) }
     sel
 }
 
@@ -325,7 +325,7 @@ attach_with_to_select: fn(a: ^ast.AST, sel: Int, w: Int) -> Int Never! {
 binary_to_unary_if_null: fn(a: ^ast.AST, y: Int, e: Int, op: Int) Never! {
     if e >= 0 && y >= 0 && a.exprs[y].op == tk.TK_NULL && !ast.in_rename(a) {
         a.exprs[e].op = op
-        ast.expr_delete(a, a.exprs[e].right)
+        ast.expr_delete(^a, a.exprs[e].right)
         a.exprs[e].right = -1
     }
 }
@@ -333,13 +333,13 @@ binary_to_unary_if_null: fn(a: ^ast.AST, y: Int, e: Int, op: Int) Never! {
 // parserAddExprIdListTerm: one name of an index-column-style list; COLLATE
 // or a sort order is an error outside a legacy schema.
 add_expr_id_list_term: fn(a: ^ast.AST, prior: Int, name: ast.SQLTok, has_collate: Int, sort_order: Int) -> Int Never! {
-    p: ast.expr_list_append(a, prior, -1)
+    p: ast.expr_list_append(^a, prior, -1)
     if (has_collate != 0 || sort_order != ast.SO_UNDEFINED) && !a.init_busy {
         txt: ast.tok_text(a, name)
-        ast.error(a, "syntax error after column name \"{txt}\"")
+        ast.error(^a, "syntax error after column name \"{txt}\"")
     }
     nb: ast.tok_bytes(a, name)
-    ast.expr_list_set_name(a, p, nb, true)
+    ast.expr_list_set_name(^a, p, nb, true)
     p
 }
 
@@ -370,12 +370,12 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
         }
         // cmdx ::= cmd
         2 -> {
-            b.finish_coding(a)
+            b.finish_coding(^a)
             keep
         }
         // cmd ::= BEGIN transtype trans_opt
         3 -> {
-            b.begin_transaction(a, sv(s, m - 1))
+            b.begin_transaction(^a, sv(s, m - 1))
             keep
         }
         // transtype ::=
@@ -384,27 +384,27 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
         5 | 6 | 7 -> tv(sm(s, m))
         // cmd ::= COMMIT|END trans_opt, cmd ::= ROLLBACK trans_opt
         8 | 9 -> {
-            b.end_transaction(a, sm(s, m - 1))
+            b.end_transaction(^a, sm(s, m - 1))
             keep
         }
         // cmd ::= SAVEPOINT nm
         10 -> {
-            b.savepoint(a, base.SAVEPOINT_BEGIN, st(s, m))
+            b.savepoint(^a, base.SAVEPOINT_BEGIN, st(s, m))
             keep
         }
         // cmd ::= RELEASE savepoint_opt nm
         11 -> {
-            b.savepoint(a, base.SAVEPOINT_RELEASE, st(s, m))
+            b.savepoint(^a, base.SAVEPOINT_RELEASE, st(s, m))
             keep
         }
         // cmd ::= ROLLBACK trans_opt TO savepoint_opt nm
         12 -> {
-            b.savepoint(a, base.SAVEPOINT_ROLLBACK, st(s, m))
+            b.savepoint(^a, base.SAVEPOINT_ROLLBACK, st(s, m))
             keep
         }
         // create_table ::= createkw temp TABLE ifnotexists nm dbnm
         13 -> {
-            b.start_table(a, st(s, m - 1), st(s, m), sv(s, m - 4), 0, 0, sv(s, m - 2))
+            b.start_table(^a, st(s, m - 1), st(s, m), sv(s, m - 4), 0, 0, sv(s, m - 2))
             keep
         }
         // createkw ::= CREATE (disableLookaside; the slot keeps the token)
@@ -418,13 +418,13 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
         17 -> tv(if a.init_busy -> 0 else -> 1)
         // create_table_args ::= LP columnlist conslist_opt RP table_option_set
         19 -> {
-            b.end_table(a, st(s, m - 2), st(s, m - 1), sv(s, m), -1)
+            b.end_table(^a, st(s, m - 2), st(s, m - 1), sv(s, m), -1)
             keep
         }
         // create_table_args ::= AS select
         20 -> {
-            b.end_table(a, no_tok(), no_tok(), 0, sv(s, m))
-            ast.select_delete(a, sv(s, m))
+            b.end_table(^a, no_tok(), no_tok(), 0, sv(s, m))
+            ast.select_delete(^a, sv(s, m))
             keep
         }
         // table_option_set ::=
@@ -438,7 +438,7 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
                 return tv(ast.TF_WITHOUT_ROWID | ast.TF_NO_VISIBLE_ROWID)
             }
             txt: span_text(a, t)
-            ast.error(a, "unknown table option: {txt}")
+            ast.error(^a, "unknown table option: {txt}")
             tv(0)
         }
         // table_option ::= nm
@@ -446,12 +446,12 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
             t: st(s, m)
             if ast.tok_is(a, t, "strict".bytes()) -> return tv(ast.TF_STRICT)
             txt: span_text(a, t)
-            ast.error(a, "unknown table option: {txt}")
+            ast.error(^a, "unknown table option: {txt}")
             tv(0)
         }
         // columnname ::= nm typetoken
         25 -> {
-            b.add_column(a, st(s, m - 1), st(s, m))
+            b.add_column(^a, st(s, m - 1), st(s, m))
             keep
         }
         // typetoken ::=, conslist_opt ::=, as ::=
@@ -486,78 +486,78 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
         // ccons ::= DEFAULT scantok term
         33 -> {
             t: st(s, m - 1)
-            b.add_default_value(a, sv(s, m), t.z, t.z + t.n)
+            b.add_default_value(^a, sv(s, m), t.z, t.z + t.n)
             keep
         }
         // ccons ::= DEFAULT LP expr RP
         34 -> {
-            b.add_default_value(a, sv(s, m - 1), st(s, m - 2).z + 1, st(s, m).z)
+            b.add_default_value(^a, sv(s, m - 1), st(s, m - 2).z + 1, st(s, m).z)
             keep
         }
         // ccons ::= DEFAULT PLUS scantok term
         35 -> {
             t: st(s, m - 1)
-            b.add_default_value(a, sv(s, m), st(s, m - 2).z, t.z + t.n)
+            b.add_default_value(^a, sv(s, m), st(s, m - 2).z, t.z + t.n)
             keep
         }
         // ccons ::= DEFAULT MINUS scantok term
         36 -> {
-            e: ast.pexpr(a, tk.TK_UMINUS, sv(s, m), -1)
+            e: ast.pexpr(^a, tk.TK_UMINUS, sv(s, m), -1)
             t: st(s, m - 1)
-            b.add_default_value(a, e, st(s, m - 2).z, t.z + t.n)
+            b.add_default_value(^a, e, st(s, m - 2).z, t.z + t.n)
             keep
         }
         // ccons ::= DEFAULT scantok ID|INDEXED
         37 -> {
             t: st(s, m)
-            e: token_expr(a, tk.TK_STRING, t)
-            ^_: ast.expr_id_to_true_false(a, e)
-            b.add_default_value(a, e, t.z, t.z + t.n)
+            e: token_expr(^a, tk.TK_STRING, t)
+            ^_: ast.expr_id_to_true_false(^a, e)
+            b.add_default_value(^a, e, t.z, t.z + t.n)
             keep
         }
         // ccons ::= NOT NULL onconf
         38 -> {
-            b.add_not_null(a, sv(s, m))
+            b.add_not_null(^a, sv(s, m))
             keep
         }
         // ccons ::= PRIMARY KEY sortorder onconf autoinc
         39 -> {
-            b.add_primary_key(a, -1, sv(s, m - 1), sv(s, m), sv(s, m - 2))
+            b.add_primary_key(^a, -1, sv(s, m - 1), sv(s, m), sv(s, m - 2))
             keep
         }
         // ccons ::= UNIQUE onconf
         40 -> {
-            b.create_index(a, no_tok(), no_tok(), -1, -1, sv(s, m), no_tok(), -1, 0, 0, ast.IDXTYPE_UNIQUE)
+            b.create_index(^a, no_tok(), no_tok(), -1, -1, sv(s, m), no_tok(), -1, 0, 0, ast.IDXTYPE_UNIQUE)
             keep
         }
         // ccons ::= CHECK LP expr RP
         41 -> {
-            b.add_check_constraint(a, sv(s, m - 1), st(s, m - 2).z, st(s, m).z)
+            b.add_check_constraint(^a, sv(s, m - 1), st(s, m - 2).z, st(s, m).z)
             keep
         }
         // ccons ::= REFERENCES nm eidlist_opt refargs
         42 -> {
-            b.create_foreign_key(a, -1, st(s, m - 2), sv(s, m - 1), sv(s, m))
+            b.create_foreign_key(^a, -1, st(s, m - 2), sv(s, m - 1), sv(s, m))
             keep
         }
         // ccons ::= defer_subclause
         43 -> {
-            b.defer_foreign_key(a, sv(s, m))
+            b.defer_foreign_key(^a, sv(s, m))
             keep
         }
         // ccons ::= COLLATE ID|STRING
         44 -> {
-            b.add_collate_type(a, st(s, m))
+            b.add_collate_type(^a, st(s, m))
             keep
         }
         // generated ::= LP expr RP
         45 -> {
-            b.add_generated(a, sv(s, m - 1), no_tok())
+            b.add_generated(^a, sv(s, m - 1), no_tok())
             keep
         }
         // generated ::= LP expr RP ID
         46 -> {
-            b.add_generated(a, sv(s, m - 2), st(s, m))
+            b.add_generated(^a, sv(s, m - 2), st(s, m))
             keep
         }
         // autoinc ::= AUTOINCR
@@ -598,24 +598,24 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
         }
         // tcons ::= PRIMARY KEY LP sortlist autoinc RP onconf
         68 -> {
-            b.add_primary_key(a, sv(s, m - 3), sv(s, m), sv(s, m - 2), 0)
+            b.add_primary_key(^a, sv(s, m - 3), sv(s, m), sv(s, m - 2), 0)
             keep
         }
         // tcons ::= UNIQUE LP sortlist RP onconf
         69 -> {
-            b.create_index(a, no_tok(), no_tok(), -1, sv(s, m - 2), sv(s, m), no_tok(), -1, 0, 0, ast.IDXTYPE_UNIQUE)
+            b.create_index(^a, no_tok(), no_tok(), -1, sv(s, m - 2), sv(s, m), no_tok(), -1, 0, 0, ast.IDXTYPE_UNIQUE)
             keep
         }
         // tcons ::= CHECK LP expr RP onconf
         70 -> {
-            b.add_check_constraint(a, sv(s, m - 2), st(s, m - 3).z, st(s, m - 1).z)
+            b.add_check_constraint(^a, sv(s, m - 2), st(s, m - 3).z, st(s, m - 1).z)
             keep
         }
         // tcons ::= FOREIGN KEY LP eidlist RP REFERENCES nm eidlist_opt
         //           refargs defer_subclause_opt
         71 -> {
-            b.create_foreign_key(a, sv(s, m - 6), st(s, m - 3), sv(s, m - 2), sv(s, m - 1))
-            b.defer_foreign_key(a, sv(s, m))
+            b.create_foreign_key(^a, sv(s, m - 6), st(s, m - 3), sv(s, m - 2), sv(s, m - 1))
+            b.defer_foreign_key(^a, sv(s, m))
             keep
         }
         // onconf ::=, orconf ::=
@@ -628,31 +628,31 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
         78 -> tv(ast.OE_REPLACE)
         // cmd ::= DROP TABLE ifexists fullname
         79 -> {
-            b.drop_table(a, sv(s, m), 0, sv(s, m - 1))
+            b.drop_table(^a, sv(s, m), 0, sv(s, m - 1))
             keep
         }
         // cmd ::= createkw temp VIEW ifnotexists nm dbnm eidlist_opt AS select
         82 -> {
-            b.create_view(a, st(s, m - 8), st(s, m - 4), st(s, m - 3), sv(s, m - 2), sv(s, m), sv(s, m - 7), sv(s, m - 5))
+            b.create_view(^a, st(s, m - 8), st(s, m - 4), st(s, m - 3), sv(s, m - 2), sv(s, m), sv(s, m - 7), sv(s, m - 5))
             keep
         }
         // cmd ::= DROP VIEW ifexists fullname
         83 -> {
-            b.drop_table(a, sv(s, m), 1, sv(s, m - 1))
+            b.drop_table(^a, sv(s, m), 1, sv(s, m - 1))
             keep
         }
         // cmd ::= select
         84 -> {
-            b.select_output(a, sv(s, m))
-            ast.select_delete(a, sv(s, m))
+            b.select_output(^a, sv(s, m))
+            ast.select_delete(^a, sv(s, m))
             keep
         }
         // select ::= WITH wqlist selectnowith,
         // select ::= WITH RECURSIVE wqlist selectnowith
-        85 | 86 -> tv(attach_with_to_select(a, sv(s, m), sv(s, m - 1)))
+        85 | 86 -> tv(attach_with_to_select(^a, sv(s, m), sv(s, m - 1)))
         // select ::= selectnowith
         87 -> {
-            if sv(s, m) >= 0 -> double_link_select(a, sv(s, m))
+            if sv(s, m) >= 0 -> double_link_select(^a, sv(s, m))
             keep
         }
         // selectnowith ::= selectnowith multiselect_op oneselect
@@ -661,9 +661,9 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
             lhs: sv(s, m - 2)
             op: sv(s, m - 1)
             if rhs >= 0 && a.selects[rhs].prior >= 0 {
-                double_link_select(a, rhs)
-                from: ast.src_list_append_from_term(a, -1, None, None, [U8]{}, rhs, -1, -1)
-                rhs = ast.select_new(a, -1, from, -1, -1, -1, -1, 0, -1)
+                double_link_select(^a, rhs)
+                from: ast.src_list_append_from_term(^a, -1, None, None, [U8]{}, rhs, -1, -1)
+                rhs = ast.select_new(^a, -1, from, -1, -1, -1, -1, 0, -1)
             }
             if rhs >= 0 {
                 a.selects[rhs].op = op
@@ -673,7 +673,7 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
                 }
                 a.selects[rhs].sel_flags = util.clear_bits(a.selects[rhs].sel_flags, ast.SF_MULTI_VALUE)
                 if op != tk.TK_ALL -> a.ctx.has_compound = true
-            } else { ast.select_delete(a, lhs) }
+            } else { ast.select_delete(^a, lhs) }
             tv(rhs)
         }
         // multiselect_op ::= UNION, multiselect_op ::= EXCEPT|INTERSECT
@@ -682,22 +682,22 @@ actions_ddl: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, r
         90 -> tv(tk.TK_ALL)
         // oneselect ::= SELECT distinct selcollist from where_opt groupby_opt
         //               having_opt orderby_opt limit_opt
-        92 -> tv(ast.select_new(a, sv(s, m - 6), sv(s, m - 5), sv(s, m - 4), sv(s, m - 3), sv(s, m - 2), sv(s, m - 1), sv(s, m - 7), sv(s, m)))
+        92 -> tv(ast.select_new(^a, sv(s, m - 6), sv(s, m - 5), sv(s, m - 4), sv(s, m - 3), sv(s, m - 2), sv(s, m - 1), sv(s, m - 7), sv(s, m)))
         // oneselect ::= SELECT distinct selcollist from where_opt groupby_opt
         //               having_opt window_clause orderby_opt limit_opt
         93 -> {
-            sel: ast.select_new(a, sv(s, m - 7), sv(s, m - 6), sv(s, m - 5), sv(s, m - 4), sv(s, m - 3), sv(s, m - 1), sv(s, m - 8), sv(s, m))
+            sel: ast.select_new(^a, sv(s, m - 7), sv(s, m - 6), sv(s, m - 5), sv(s, m - 4), sv(s, m - 3), sv(s, m - 1), sv(s, m - 8), sv(s, m))
             if sel >= 0 -> a.selects[sel].win_defn = sv(s, m - 2) else {
-                ast.window_list_delete(a, sv(s, m - 2))
+                ast.window_list_delete(^a, sv(s, m - 2))
             }
             tv(sel)
         }
         // values ::= VALUES LP nexprlist RP
-        94 -> tv(ast.select_new(a, sv(s, m - 1), -1, -1, -1, -1, -1, ast.SF_VALUES, -1))
+        94 -> tv(ast.select_new(^a, sv(s, m - 1), -1, -1, -1, -1, -1, ast.SF_VALUES, -1))
         // values ::= values COMMA LP nexprlist RP
         95 -> {
             left: sv(s, m - 4)
-            right: ast.select_new(a, sv(s, m - 1), -1, -1, -1, -1, -1, ast.SF_VALUES | ast.SF_MULTI_VALUE, -1)
+            right: ast.select_new(^a, sv(s, m - 1), -1, -1, -1, -1, -1, ast.SF_VALUES | ast.SF_MULTI_VALUE, -1)
             if left >= 0 {
                 a.selects[left].sel_flags = util.clear_bits(a.selects[left].sel_flags, ast.SF_MULTI_VALUE)
             }
@@ -722,28 +722,28 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
     if rule == {
         // selcollist ::= sclp scanpt expr scanpt as
         100 -> {
-            l: ast.expr_list_append(a, sv(s, m - 4), sv(s, m - 2))
+            l: ast.expr_list_append(^a, sv(s, m - 4), sv(s, m - 2))
             alias: st(s, m)
             if alias.n > 0 {
                 nb: ast.tok_bytes(a, alias)
-                ast.expr_list_set_name(a, l, nb, true)
+                ast.expr_list_set_name(^a, l, nb, true)
             }
-            ast.expr_list_set_span(a, l, sv(s, m - 3), sv(s, m - 1))
+            ast.expr_list_set_span(^a, l, sv(s, m - 3), sv(s, m - 1))
             tv(l)
         }
         // selcollist ::= sclp scanpt STAR
         101 -> {
-            e: ast.expr(a, tk.TK_ASTERISK, [U8]{})
-            ast.expr_set_error_offset(a, e, st(s, m).z)
-            tv(ast.expr_list_append(a, sv(s, m - 2), e))
+            e: ast.expr(^a, tk.TK_ASTERISK, [U8]{})
+            ast.expr_set_error_offset(^a, e, st(s, m).z)
+            tv(ast.expr_list_append(^a, sv(s, m - 2), e))
         }
         // selcollist ::= sclp scanpt nm DOT STAR
         102 -> {
-            right: ast.pexpr(a, tk.TK_ASTERISK, -1, -1)
-            ast.expr_set_error_offset(a, right, st(s, m).z)
-            left: token_expr(a, tk.TK_ID, st(s, m - 2))
-            dot: ast.pexpr(a, tk.TK_DOT, left, right)
-            tv(ast.expr_list_append(a, sv(s, m - 4), dot))
+            right: ast.pexpr(^a, tk.TK_ASTERISK, -1, -1)
+            ast.expr_set_error_offset(^a, right, st(s, m).z)
+            left: token_expr(^a, tk.TK_ID, st(s, m - 2))
+            dot: ast.pexpr(^a, tk.TK_DOT, left, right)
+            tv(ast.expr_list_append(^a, sv(s, m - 4), dot))
         }
         // as ::= AS nm, dbnm ::= DOT nm
         103 | 115 -> st(s, m)
@@ -753,7 +753,7 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
         105 | 108 -> tv(-1)
         // from ::= FROM seltablist
         106 -> {
-            ast.src_list_shift_join_type(a, sv(s, m))
+            ast.src_list_shift_join_type(^a, sv(s, m))
             tv(sv(s, m))
         }
         // stl_prefix ::= seltablist joinop
@@ -772,7 +772,7 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
             tb: opt(a, st(s, m - 3))
             db: opt(a, st(s, m - 2))
             alias: ast.tok_bytes(a, st(s, m - 1))
-            tv(ast.src_list_append_from_term(a, sv(s, m - 4), tb, db, alias, -1, ou.z, ou.n))
+            tv(ast.src_list_append_from_term(^a, sv(s, m - 4), tb, db, alias, -1, ou.z, ou.n))
         }
         // seltablist ::= stl_prefix nm dbnm as indexed_by on_using
         110 -> {
@@ -780,8 +780,8 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
             tb: opt(a, st(s, m - 4))
             db: opt(a, st(s, m - 3))
             alias: ast.tok_bytes(a, st(s, m - 2))
-            l: ast.src_list_append_from_term(a, sv(s, m - 5), tb, db, alias, -1, ou.z, ou.n)
-            ast.src_list_indexed_by(a, l, st(s, m - 1))
+            l: ast.src_list_append_from_term(^a, sv(s, m - 5), tb, db, alias, -1, ou.z, ou.n)
+            ast.src_list_indexed_by(^a, l, st(s, m - 1))
             tv(l)
         }
         // seltablist ::= stl_prefix nm dbnm LP exprlist RP as on_using
@@ -790,34 +790,34 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
             tb: opt(a, st(s, m - 6))
             db: opt(a, st(s, m - 5))
             alias: ast.tok_bytes(a, st(s, m - 1))
-            l: ast.src_list_append_from_term(a, sv(s, m - 7), tb, db, alias, -1, ou.z, ou.n)
-            ast.src_list_func_args(a, l, sv(s, m - 3))
+            l: ast.src_list_append_from_term(^a, sv(s, m - 7), tb, db, alias, -1, ou.z, ou.n)
+            ast.src_list_func_args(^a, l, sv(s, m - 3))
             tv(l)
         }
         // seltablist ::= stl_prefix LP select RP as on_using
         112 -> {
             ou: st(s, m)
             alias: ast.tok_bytes(a, st(s, m - 1))
-            tv(ast.src_list_append_from_term(a, sv(s, m - 5), None, None, alias, sv(s, m - 3), ou.z, ou.n))
+            tv(ast.src_list_append_from_term(^a, sv(s, m - 5), None, None, alias, sv(s, m - 3), ou.z, ou.n))
         }
         // seltablist ::= stl_prefix LP seltablist RP as on_using
-        113 -> nested_from_term(a, s, m)
+        113 -> nested_from_term(^a, s, m)
         // fullname ::= nm, xfullname ::= nm
         116 | 118 -> {
             tb: opt(a, st(s, m))
-            tv(ast.src_list_append(a, -1, tb, None))
+            tv(ast.src_list_append(^a, -1, tb, None))
         }
         // fullname ::= nm DOT nm, xfullname ::= nm DOT nm
         117 | 119 -> {
             tb: opt(a, st(s, m - 2))
             db: opt(a, st(s, m))
-            tv(ast.src_list_append(a, -1, tb, db))
+            tv(ast.src_list_append(^a, -1, tb, db))
         }
         // xfullname ::= nm DOT nm AS nm
         120 -> {
             tb: opt(a, st(s, m - 4))
             db: opt(a, st(s, m - 2))
-            l: ast.src_list_append(a, -1, tb, db)
+            l: ast.src_list_append(^a, -1, tb, db)
             if l >= 0 {
                 alias: opt(a, st(s, m))
                 si: ast.src_item(a, l, 0)
@@ -828,7 +828,7 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
         // xfullname ::= nm AS nm
         121 -> {
             tb: opt(a, st(s, m - 2))
-            l: ast.src_list_append(a, -1, tb, None)
+            l: ast.src_list_append(^a, -1, tb, None)
             if l >= 0 {
                 alias: opt(a, st(s, m))
                 si: ast.src_item(a, l, 0)
@@ -839,11 +839,11 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
         // joinop ::= COMMA|JOIN
         122 -> tv(ast.JT_INNER)
         // joinop ::= JOIN_KW JOIN
-        123 -> tv(ast.join_type(a, st(s, m - 1), no_tok(), no_tok()))
+        123 -> tv(ast.join_type(^a, st(s, m - 1), no_tok(), no_tok()))
         // joinop ::= JOIN_KW nm JOIN
-        124 -> tv(ast.join_type(a, st(s, m - 2), st(s, m - 1), no_tok()))
+        124 -> tv(ast.join_type(^a, st(s, m - 2), st(s, m - 1), no_tok()))
         // joinop ::= JOIN_KW nm nm JOIN
-        125 -> tv(ast.join_type(a, st(s, m - 3), st(s, m - 2), st(s, m - 1)))
+        125 -> tv(ast.join_type(^a, st(s, m - 3), st(s, m - 2), st(s, m - 1)))
         // on_using ::= ON expr
         126 -> ast.SQLTok{z: sv(s, m), n: -1}
         // on_using ::= USING LP idlist RP
@@ -860,14 +860,14 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
         133 | 143 -> tv(sv(s, m))
         // sortlist ::= sortlist COMMA expr sortorder nulls
         134 -> {
-            l: ast.expr_list_append(a, sv(s, m - 4), sv(s, m - 2))
-            ast.expr_list_set_sort_order(a, l, sv(s, m - 1), sv(s, m))
+            l: ast.expr_list_append(^a, sv(s, m - 4), sv(s, m - 2))
+            ast.expr_list_set_sort_order(^a, l, sv(s, m - 1), sv(s, m))
             tv(l)
         }
         // sortlist ::= expr sortorder nulls
         135 -> {
-            l: ast.expr_list_append(a, -1, sv(s, m - 2))
-            ast.expr_list_set_sort_order(a, l, sv(s, m - 1), sv(s, m))
+            l: ast.expr_list_append(^a, -1, sv(s, m - 2))
+            ast.expr_list_set_sort_order(^a, l, sv(s, m - 1), sv(s, m))
             tv(l)
         }
         // sortorder ::= ASC
@@ -886,92 +886,92 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
         // where_opt_ret ::= WHERE expr
         145 | 152 | 154 -> tv(sv(s, m))
         // limit_opt ::= LIMIT expr
-        147 -> tv(ast.pexpr(a, tk.TK_LIMIT, sv(s, m), -1))
+        147 -> tv(ast.pexpr(^a, tk.TK_LIMIT, sv(s, m), -1))
         // limit_opt ::= LIMIT expr OFFSET expr
-        148 -> tv(ast.pexpr(a, tk.TK_LIMIT, sv(s, m - 2), sv(s, m)))
+        148 -> tv(ast.pexpr(^a, tk.TK_LIMIT, sv(s, m - 2), sv(s, m)))
         // limit_opt ::= LIMIT expr COMMA expr
-        149 -> tv(ast.pexpr(a, tk.TK_LIMIT, sv(s, m), sv(s, m - 2)))
+        149 -> tv(ast.pexpr(^a, tk.TK_LIMIT, sv(s, m), sv(s, m - 2)))
         // cmd ::= with DELETE FROM xfullname indexed_opt where_opt_ret
         150 -> {
-            ast.src_list_indexed_by(a, sv(s, m - 2), st(s, m - 1))
-            b.delete_from(a, sv(s, m - 2), sv(s, m), -1, -1)
+            ast.src_list_indexed_by(^a, sv(s, m - 2), st(s, m - 1))
+            b.delete_from(^a, sv(s, m - 2), sv(s, m), -1, -1)
             keep
         }
         // where_opt_ret ::= RETURNING selcollist
         155 -> {
-            b.add_returning(a, sv(s, m))
+            b.add_returning(^a, sv(s, m))
             tv(-1)
         }
         // where_opt_ret ::= WHERE expr RETURNING selcollist
         156 -> {
-            b.add_returning(a, sv(s, m))
+            b.add_returning(^a, sv(s, m))
             tv(sv(s, m - 2))
         }
         // cmd ::= with UPDATE orconf xfullname indexed_opt SET setlist from
         //         where_opt_ret
         157 -> {
             ^src: sv(s, m - 5)
-            ast.src_list_indexed_by(a, src, st(s, m - 4))
-            ast.expr_list_check_length(a, sv(s, m - 2), "set list")
+            ast.src_list_indexed_by(^a, src, st(s, m - 4))
+            ast.expr_list_check_length(^a, sv(s, m - 2), "set list")
             ^from: sv(s, m - 1)
             if from >= 0 {
                 if ast.src_len(a, from) > 1 {
-                    sub: ast.select_new(a, -1, from, -1, -1, -1, -1, ast.SF_NESTED_FROM, -1)
-                    from = ast.src_list_append_from_term(a, -1, None, None, [U8]{}, sub, -1, -1)
+                    sub: ast.select_new(^a, -1, from, -1, -1, -1, -1, ast.SF_NESTED_FROM, -1)
+                    from = ast.src_list_append_from_term(^a, -1, None, None, [U8]{}, sub, -1, -1)
                 }
-                src = ast.src_list_append_list(a, src, from)
+                src = ast.src_list_append_list(^a, src, from)
             }
-            b.update(a, src, sv(s, m - 2), sv(s, m), sv(s, m - 6), -1, -1, -1)
+            b.update(^a, src, sv(s, m - 2), sv(s, m), sv(s, m - 6), -1, -1, -1)
             keep
         }
         // setlist ::= setlist COMMA nm EQ expr
         158 -> {
-            l: ast.expr_list_append(a, sv(s, m - 4), sv(s, m))
+            l: ast.expr_list_append(^a, sv(s, m - 4), sv(s, m))
             nb: ast.tok_bytes(a, st(s, m - 2))
-            ast.expr_list_set_name(a, l, nb, true)
+            ast.expr_list_set_name(^a, l, nb, true)
             tv(l)
         }
         // setlist ::= setlist COMMA LP idlist RP EQ expr
-        159 -> tv(ast.expr_list_append_vector(a, sv(s, m - 6), sv(s, m - 3), sv(s, m)))
+        159 -> tv(ast.expr_list_append_vector(^a, sv(s, m - 6), sv(s, m - 3), sv(s, m)))
         // setlist ::= nm EQ expr
         160 -> {
-            l: ast.expr_list_append(a, -1, sv(s, m))
+            l: ast.expr_list_append(^a, -1, sv(s, m))
             nb: ast.tok_bytes(a, st(s, m - 2))
-            ast.expr_list_set_name(a, l, nb, true)
+            ast.expr_list_set_name(^a, l, nb, true)
             tv(l)
         }
         // setlist ::= LP idlist RP EQ expr
-        161 -> tv(ast.expr_list_append_vector(a, -1, sv(s, m - 3), sv(s, m)))
+        161 -> tv(ast.expr_list_append_vector(^a, -1, sv(s, m - 3), sv(s, m)))
         // cmd ::= with insert_cmd INTO xfullname idlist_opt select upsert
         162 -> {
-            b.insert(a, sv(s, m - 3), sv(s, m - 1), sv(s, m - 2), sv(s, m - 5), sv(s, m))
+            b.insert(^a, sv(s, m - 3), sv(s, m - 1), sv(s, m - 2), sv(s, m - 5), sv(s, m))
             keep
         }
         // cmd ::= with insert_cmd INTO xfullname idlist_opt DEFAULT VALUES
         //         returning
         163 -> {
-            b.insert(a, sv(s, m - 4), -1, sv(s, m - 3), sv(s, m - 6), -1)
+            b.insert(^a, sv(s, m - 4), -1, sv(s, m - 3), sv(s, m - 6), -1)
             keep
         }
         // upsert ::=
         164 -> tv(-1)
         // upsert ::= RETURNING selcollist
         165 -> {
-            b.add_returning(a, sv(s, m))
+            b.add_returning(^a, sv(s, m))
             tv(-1)
         }
         // upsert ::= ON CONFLICT LP sortlist RP where_opt DO UPDATE SET
         //            setlist where_opt upsert
-        166 -> tv(ast.upsert_new(a, sv(s, m - 8), sv(s, m - 6), sv(s, m - 2), sv(s, m - 1), sv(s, m)))
+        166 -> tv(ast.upsert_new(^a, sv(s, m - 8), sv(s, m - 6), sv(s, m - 2), sv(s, m - 1), sv(s, m)))
         // upsert ::= ON CONFLICT LP sortlist RP where_opt DO NOTHING upsert
-        167 -> tv(ast.upsert_new(a, sv(s, m - 5), sv(s, m - 3), -1, -1, sv(s, m)))
+        167 -> tv(ast.upsert_new(^a, sv(s, m - 5), sv(s, m - 3), -1, -1, sv(s, m)))
         // upsert ::= ON CONFLICT DO NOTHING returning
-        168 -> tv(ast.upsert_new(a, -1, -1, -1, -1, -1))
+        168 -> tv(ast.upsert_new(^a, -1, -1, -1, -1, -1))
         // upsert ::= ON CONFLICT DO UPDATE SET setlist where_opt returning
-        169 -> tv(ast.upsert_new(a, -1, -1, sv(s, m - 2), sv(s, m - 1), -1))
+        169 -> tv(ast.upsert_new(^a, -1, -1, sv(s, m - 2), sv(s, m - 1), -1))
         // returning ::= RETURNING selcollist
         170 -> {
-            b.add_returning(a, sv(s, m))
+            b.add_returning(^a, sv(s, m))
             keep
         }
         // insert_cmd ::= INSERT orconf
@@ -985,12 +985,12 @@ actions_query: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int,
         // idlist ::= idlist COMMA nm
         175 -> {
             nm: opt(a, st(s, m))
-            tv(ast.id_list_append(a, sv(s, m - 2), nm))
+            tv(ast.id_list_append(^a, sv(s, m - 2), nm))
         }
         // idlist ::= nm
         176 -> {
             nm: opt(a, st(s, m))
-            tv(ast.id_list_append(a, -1, nm))
+            tv(ast.id_list_append(^a, -1, nm))
         }
         // expr ::= LP expr RP
         177 -> tv(sv(s, m - 1))
@@ -1009,7 +1009,7 @@ nested_from_term: fn(a: ^ast.AST, s: [SQLStackEntry], m: Int) -> ast.SQLTok Neve
     if prefix < 0 && alias_tok.n == 0 && ou.z < 0 && ou.n < 0 -> return tv(inner)
     alias: ast.tok_bytes(a, alias_tok)
     if inner >= 0 && ast.src_len(a, inner) == 1 {
-        l: ast.src_list_append_from_term(a, prefix, None, None, alias, -1, ou.z, ou.n)
+        l: ast.src_list_append_from_term(^a, prefix, None, None, alias, -1, ou.z, ou.n)
         if l >= 0 {
             nw: ast.src_item(a, l, ast.src_len(a, l) - 1)
             old: ast.src_item(a, inner, 0)
@@ -1030,40 +1030,40 @@ nested_from_term: fn(a: ^ast.AST, s: [SQLStackEntry], m: Int) -> ast.SQLTok Neve
             a.items[old].database = None
             a.items[old].select = -1
         }
-        ast.src_list_delete(a, inner)
+        ast.src_list_delete(^a, inner)
         return tv(l)
     }
-    ast.src_list_shift_join_type(a, inner)
-    sub: ast.select_new(a, -1, inner, -1, -1, -1, -1, ast.SF_NESTED_FROM, -1)
-    tv(ast.src_list_append_from_term(a, prefix, None, None, alias, sub, ou.z, ou.n))
+    ast.src_list_shift_join_type(^a, inner)
+    sub: ast.select_new(^a, -1, inner, -1, -1, -1, -1, ast.SF_NESTED_FROM, -1)
+    tv(ast.src_list_append_from_term(^a, prefix, None, None, alias, sub, ou.z, ou.n))
 }
 
 // Rules 178-257: expressions, CREATE INDEX, DROP INDEX, VACUUM, PRAGMA.
 actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, rule: Int, keep: ast.SQLTok) -[DB]> ast.SQLTok Never! {
     if rule == {
         // expr ::= ID|INDEXED|JOIN_KW
-        178 -> tv(token_expr(a, tk.TK_ID, st(s, m)))
+        178 -> tv(token_expr(^a, tk.TK_ID, st(s, m)))
         // expr ::= nm DOT nm
         179 -> {
-            t1: token_expr(a, tk.TK_ID, st(s, m - 2))
-            t2: token_expr(a, tk.TK_ID, st(s, m))
-            tv(ast.pexpr(a, tk.TK_DOT, t1, t2))
+            t1: token_expr(^a, tk.TK_ID, st(s, m - 2))
+            t2: token_expr(^a, tk.TK_ID, st(s, m))
+            tv(ast.pexpr(^a, tk.TK_DOT, t1, t2))
         }
         // expr ::= nm DOT nm DOT nm
         180 -> {
-            t1: token_expr(a, tk.TK_ID, st(s, m - 4))
-            t2: token_expr(a, tk.TK_ID, st(s, m - 2))
-            t3: token_expr(a, tk.TK_ID, st(s, m))
-            t4: ast.pexpr(a, tk.TK_DOT, t2, t3)
-            tv(ast.pexpr(a, tk.TK_DOT, t1, t4))
+            t1: token_expr(^a, tk.TK_ID, st(s, m - 4))
+            t2: token_expr(^a, tk.TK_ID, st(s, m - 2))
+            t3: token_expr(^a, tk.TK_ID, st(s, m))
+            t4: ast.pexpr(^a, tk.TK_DOT, t2, t3)
+            tv(ast.pexpr(^a, tk.TK_DOT, t1, t4))
         }
         // term ::= NULL|FLOAT|BLOB, term ::= STRING
-        181 | 182 -> tv(token_expr(a, sm(s, m), st(s, m)))
+        181 | 182 -> tv(token_expr(^a, sm(s, m), st(s, m)))
         // term ::= INTEGER
         183 -> {
             t: st(s, m)
             z: ast.tok_bytes(a, t)
-            e: ast.expr_alloc(a, tk.TK_INTEGER, Val(z), true)
+            e: ast.expr_alloc(^a, tk.TK_INTEGER, Val(z), true)
             if e >= 0 -> a.exprs[e].w = t.z
             tv(e)
         }
@@ -1071,17 +1071,17 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
         184 -> {
             t: st(s, m)
             if !(sql_byte(a.ctx.sql, t.z) == 35 && is_digit(sql_byte(a.ctx.sql, t.z + 1))) {
-                e: token_expr(a, tk.TK_VARIABLE, t)
-                ast.expr_assign_var_number(a, e, t.n)
+                e: token_expr(^a, tk.TK_VARIABLE, t)
+                ast.expr_assign_var_number(^a, e, t.n)
                 return tv(e)
             }
             if a.ctx.nested == 0 {
                 txt: ast.tok_text(a, t)
                 off: ast.tok_offset(a, t)
-                ast.error_at(a, "near \"{txt}\": syntax error", off)
+                ast.error_at(^a, "near \"{txt}\": syntax error", off)
                 return tv(-1)
             }
-            e: ast.pexpr(a, tk.TK_REGISTER, -1, -1)
+            e: ast.pexpr(^a, tk.TK_REGISTER, -1, -1)
             z: ast.tok_bytes(a, t)
             if e >= 0 && get_int32(z[1..<z.len()].copy()) == .Val(v) -> a.exprs[e].itable = v
             tv(e)
@@ -1089,68 +1089,68 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
         // expr ::= expr COLLATE ID|STRING
         185 -> {
             nb: ast.tok_bytes(a, st(s, m))
-            tv(ast.expr_add_collate_token(a, sv(s, m - 2), nb, true))
+            tv(ast.expr_add_collate_token(^a, sv(s, m - 2), nb, true))
         }
         // expr ::= CAST LP expr AS typetoken RP
         186 -> {
             z: ast.tok_bytes(a, st(s, m - 1))
-            e: ast.expr_alloc(a, tk.TK_CAST, Val(z), true)
-            ast.attach_subtrees(a, e, sv(s, m - 3), -1)
+            e: ast.expr_alloc(^a, tk.TK_CAST, Val(z), true)
+            ast.attach_subtrees(^a, e, sv(s, m - 3), -1)
             tv(e)
         }
         // expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP
-        187 -> tv(ast.expr_function(a, sv(s, m - 1), st(s, m - 4), sv(s, m - 2)))
+        187 -> tv(ast.expr_function(^a, sv(s, m - 1), st(s, m - 4), sv(s, m - 2)))
         // expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP
         188 -> {
-            f: ast.expr_function(a, sv(s, m - 4), st(s, m - 7), sv(s, m - 5))
-            ast.expr_add_function_order_by(a, f, sv(s, m - 1))
+            f: ast.expr_function(^a, sv(s, m - 4), st(s, m - 7), sv(s, m - 5))
+            ast.expr_add_function_order_by(^a, f, sv(s, m - 1))
             tv(f)
         }
         // expr ::= ID|INDEXED|JOIN_KW LP STAR RP
-        189 -> tv(ast.expr_function(a, -1, st(s, m - 3), 0))
+        189 -> tv(ast.expr_function(^a, -1, st(s, m - 3), 0))
         // expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP filter_over
         190 -> {
-            f: ast.expr_function(a, sv(s, m - 2), st(s, m - 5), sv(s, m - 3))
-            ast.window_attach(a, f, sv(s, m))
+            f: ast.expr_function(^a, sv(s, m - 2), st(s, m - 5), sv(s, m - 3))
+            ast.window_attach(^a, f, sv(s, m))
             tv(f)
         }
         // expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP
         //          filter_over
         191 -> {
-            f: ast.expr_function(a, sv(s, m - 5), st(s, m - 8), sv(s, m - 6))
-            ast.window_attach(a, f, sv(s, m))
-            ast.expr_add_function_order_by(a, f, sv(s, m - 2))
+            f: ast.expr_function(^a, sv(s, m - 5), st(s, m - 8), sv(s, m - 6))
+            ast.window_attach(^a, f, sv(s, m))
+            ast.expr_add_function_order_by(^a, f, sv(s, m - 2))
             tv(f)
         }
         // expr ::= ID|INDEXED|JOIN_KW LP STAR RP filter_over
         192 -> {
-            f: ast.expr_function(a, -1, st(s, m - 4), 0)
-            ast.window_attach(a, f, sv(s, m))
+            f: ast.expr_function(^a, -1, st(s, m - 4), 0)
+            ast.window_attach(^a, f, sv(s, m))
             tv(f)
         }
         // term ::= CTIME_KW
-        193 -> tv(ast.expr_function(a, -1, st(s, m), 0))
+        193 -> tv(ast.expr_function(^a, -1, st(s, m), 0))
         // expr ::= LP nexprlist COMMA expr RP
         194 -> {
-            l: ast.expr_list_append(a, sv(s, m - 3), sv(s, m - 1))
-            e: ast.pexpr(a, tk.TK_VECTOR, -1, -1)
+            l: ast.expr_list_append(^a, sv(s, m - 3), sv(s, m - 1))
+            e: ast.pexpr(^a, tk.TK_VECTOR, -1, -1)
             if e < 0 {
-                ast.expr_list_delete(a, l)
+                ast.expr_list_delete(^a, l)
                 return tv(e)
             }
             a.exprs[e].x = l
             if ast.list_len(a, l) > 0 {
                 first: ast.list_expr(a, l, 0)
                 ff: a.exprs[first].flags
-                ast.set_flags(a, e, ff & ast.EP_PROPAGATE)
+                ast.set_flags(^a, e, ff & ast.EP_PROPAGATE)
             }
             tv(e)
         }
         // expr ::= expr AND expr
-        195 -> tv(ast.expr_and(a, sv(s, m - 2), sv(s, m)))
+        195 -> tv(ast.expr_and(^a, sv(s, m - 2), sv(s, m)))
         // expr ::= expr OR|LT|GT|GE|LE|EQ|NE|BITAND|BITOR|LSHIFT|RSHIFT|PLUS|
         //          MINUS|STAR|SLASH|REM|CONCAT expr
-        196 | 197 | 198 | 199 | 200 | 201 | 202 -> tv(ast.pexpr(a, sm(s, m - 1), sv(s, m - 2), sv(s, m)))
+        196 | 197 | 198 | 199 | 200 | 201 | 202 -> tv(ast.pexpr(^a, sm(s, m - 1), sv(s, m - 2), sv(s, m)))
         // likeop ::= NOT LIKE_KW|MATCH
         203 -> {
             t: st(s, m)
@@ -1161,11 +1161,11 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
             op: st(s, m - 1)
             not: op.n & LIKE_NOT_BIT != 0
             name: ast.SQLTok{z: op.z, n: util.clear_bits(op.n, LIKE_NOT_BIT)}
-            l1: ast.expr_list_append(a, -1, sv(s, m))
-            l: ast.expr_list_append(a, l1, sv(s, m - 2))
-            ^e: ast.expr_function(a, l, name, 0)
-            if not -> e = ast.pexpr(a, tk.TK_NOT, e, -1)
-            if e >= 0 -> ast.set_flags(a, e, ast.EP_INFIX_FUNC)
+            l1: ast.expr_list_append(^a, -1, sv(s, m))
+            l: ast.expr_list_append(^a, l1, sv(s, m - 2))
+            ^e: ast.expr_function(^a, l, name, 0)
+            if not -> e = ast.pexpr(^a, tk.TK_NOT, e, -1)
+            if e >= 0 -> ast.set_flags(^a, e, ast.EP_INFIX_FUNC)
             tv(e)
         }
         // expr ::= expr likeop expr ESCAPE expr
@@ -1173,51 +1173,51 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
             op: st(s, m - 3)
             not: op.n & LIKE_NOT_BIT != 0
             name: ast.SQLTok{z: op.z, n: util.clear_bits(op.n, LIKE_NOT_BIT)}
-            l1: ast.expr_list_append(a, -1, sv(s, m - 2))
-            l2: ast.expr_list_append(a, l1, sv(s, m - 4))
-            l: ast.expr_list_append(a, l2, sv(s, m))
-            ^e: ast.expr_function(a, l, name, 0)
-            if not -> e = ast.pexpr(a, tk.TK_NOT, e, -1)
-            if e >= 0 -> ast.set_flags(a, e, ast.EP_INFIX_FUNC)
+            l1: ast.expr_list_append(^a, -1, sv(s, m - 2))
+            l2: ast.expr_list_append(^a, l1, sv(s, m - 4))
+            l: ast.expr_list_append(^a, l2, sv(s, m))
+            ^e: ast.expr_function(^a, l, name, 0)
+            if not -> e = ast.pexpr(^a, tk.TK_NOT, e, -1)
+            if e >= 0 -> ast.set_flags(^a, e, ast.EP_INFIX_FUNC)
             tv(e)
         }
         // expr ::= expr ISNULL|NOTNULL
-        206 -> tv(ast.pexpr(a, sm(s, m), sv(s, m - 1), -1))
+        206 -> tv(ast.pexpr(^a, sm(s, m), sv(s, m - 1), -1))
         // expr ::= expr NOT NULL
-        207 -> tv(ast.pexpr(a, tk.TK_NOTNULL, sv(s, m - 2), -1))
+        207 -> tv(ast.pexpr(^a, tk.TK_NOTNULL, sv(s, m - 2), -1))
         // expr ::= expr IS expr
         208 -> {
-            e: ast.pexpr(a, tk.TK_IS, sv(s, m - 2), sv(s, m))
-            binary_to_unary_if_null(a, sv(s, m), e, tk.TK_ISNULL)
+            e: ast.pexpr(^a, tk.TK_IS, sv(s, m - 2), sv(s, m))
+            binary_to_unary_if_null(^a, sv(s, m), e, tk.TK_ISNULL)
             tv(e)
         }
         // expr ::= expr IS NOT expr
         209 -> {
-            e: ast.pexpr(a, tk.TK_ISNOT, sv(s, m - 3), sv(s, m))
-            binary_to_unary_if_null(a, sv(s, m), e, tk.TK_NOTNULL)
+            e: ast.pexpr(^a, tk.TK_ISNOT, sv(s, m - 3), sv(s, m))
+            binary_to_unary_if_null(^a, sv(s, m), e, tk.TK_NOTNULL)
             tv(e)
         }
         // expr ::= expr IS NOT DISTINCT FROM expr
         210 -> {
-            e: ast.pexpr(a, tk.TK_IS, sv(s, m - 5), sv(s, m))
-            binary_to_unary_if_null(a, sv(s, m), e, tk.TK_ISNULL)
+            e: ast.pexpr(^a, tk.TK_IS, sv(s, m - 5), sv(s, m))
+            binary_to_unary_if_null(^a, sv(s, m), e, tk.TK_ISNULL)
             tv(e)
         }
         // expr ::= expr IS DISTINCT FROM expr
         211 -> {
-            e: ast.pexpr(a, tk.TK_ISNOT, sv(s, m - 4), sv(s, m))
-            binary_to_unary_if_null(a, sv(s, m), e, tk.TK_NOTNULL)
+            e: ast.pexpr(^a, tk.TK_ISNOT, sv(s, m - 4), sv(s, m))
+            binary_to_unary_if_null(^a, sv(s, m), e, tk.TK_NOTNULL)
             tv(e)
         }
         // expr ::= NOT expr, expr ::= BITNOT expr
-        212 | 213 -> tv(ast.pexpr(a, sm(s, m - 1), sv(s, m), -1))
+        212 | 213 -> tv(ast.pexpr(^a, sm(s, m - 1), sv(s, m), -1))
         // expr ::= PLUS|MINUS expr
-        214 -> tv(ast.pexpr(a, if sm(s, m - 1) == tk.TK_PLUS -> tk.TK_UPLUS else -> tk.TK_UMINUS, sv(s, m), -1))
+        214 -> tv(ast.pexpr(^a, if sm(s, m - 1) == tk.TK_PLUS -> tk.TK_UPLUS else -> tk.TK_UMINUS, sv(s, m), -1))
         // expr ::= expr PTR expr
         215 -> {
-            l1: ast.expr_list_append(a, -1, sv(s, m - 2))
-            l: ast.expr_list_append(a, l1, sv(s, m))
-            tv(ast.expr_function(a, l, st(s, m - 1), 0))
+            l1: ast.expr_list_append(^a, -1, sv(s, m - 2))
+            l: ast.expr_list_append(^a, l1, sv(s, m))
+            tv(ast.expr_function(^a, l, st(s, m - 1), 0))
         }
         // between_op ::= BETWEEN, in_op ::= IN
         216 | 219 -> tv(0)
@@ -1225,68 +1225,68 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
         217 | 220 | 245 -> tv(1)
         // expr ::= expr between_op expr AND expr
         218 -> {
-            l1: ast.expr_list_append(a, -1, sv(s, m - 2))
-            l: ast.expr_list_append(a, l1, sv(s, m))
-            ^e: ast.pexpr(a, tk.TK_BETWEEN, sv(s, m - 4), -1)
-            if e >= 0 -> a.exprs[e].x = l else -> ast.expr_list_delete(a, l)
-            if sv(s, m - 3) != 0 -> e = ast.pexpr(a, tk.TK_NOT, e, -1)
+            l1: ast.expr_list_append(^a, -1, sv(s, m - 2))
+            l: ast.expr_list_append(^a, l1, sv(s, m))
+            ^e: ast.pexpr(^a, tk.TK_BETWEEN, sv(s, m - 4), -1)
+            if e >= 0 -> a.exprs[e].x = l else -> ast.expr_list_delete(^a, l)
+            if sv(s, m - 3) != 0 -> e = ast.pexpr(^a, tk.TK_NOT, e, -1)
             tv(e)
         }
         // expr ::= expr in_op LP exprlist RP
-        221 -> in_list(a, sv(s, m - 4), sv(s, m - 3), sv(s, m - 1))
+        221 -> in_list(^a, sv(s, m - 4), sv(s, m - 3), sv(s, m - 1))
         // expr ::= LP select RP
         222 -> {
-            e: ast.pexpr(a, tk.TK_SELECT, -1, -1)
-            ast.pexpr_add_select(a, e, sv(s, m - 1))
+            e: ast.pexpr(^a, tk.TK_SELECT, -1, -1)
+            ast.pexpr_add_select(^a, e, sv(s, m - 1))
             tv(e)
         }
         // expr ::= expr in_op LP select RP
         223 -> {
-            ^e: ast.pexpr(a, tk.TK_IN, sv(s, m - 4), -1)
-            ast.pexpr_add_select(a, e, sv(s, m - 1))
-            if sv(s, m - 3) != 0 -> e = ast.pexpr(a, tk.TK_NOT, e, -1)
+            ^e: ast.pexpr(^a, tk.TK_IN, sv(s, m - 4), -1)
+            ast.pexpr_add_select(^a, e, sv(s, m - 1))
+            if sv(s, m - 3) != 0 -> e = ast.pexpr(^a, tk.TK_NOT, e, -1)
             tv(e)
         }
         // expr ::= expr in_op nm dbnm paren_exprlist
         224 -> {
             tb: opt(a, st(s, m - 2))
             db: opt(a, st(s, m - 1))
-            src: ast.src_list_append(a, -1, tb, db)
-            sel: ast.select_new(a, -1, src, -1, -1, -1, -1, 0, -1)
-            if sv(s, m) >= 0 -> ast.src_list_func_args(a, if sel >= 0 -> src else -> -1, sv(s, m))
-            ^e: ast.pexpr(a, tk.TK_IN, sv(s, m - 4), -1)
-            ast.pexpr_add_select(a, e, sel)
-            if sv(s, m - 3) != 0 -> e = ast.pexpr(a, tk.TK_NOT, e, -1)
+            src: ast.src_list_append(^a, -1, tb, db)
+            sel: ast.select_new(^a, -1, src, -1, -1, -1, -1, 0, -1)
+            if sv(s, m) >= 0 -> ast.src_list_func_args(^a, if sel >= 0 -> src else -> -1, sv(s, m))
+            ^e: ast.pexpr(^a, tk.TK_IN, sv(s, m - 4), -1)
+            ast.pexpr_add_select(^a, e, sel)
+            if sv(s, m - 3) != 0 -> e = ast.pexpr(^a, tk.TK_NOT, e, -1)
             tv(e)
         }
         // expr ::= EXISTS LP select RP
         225 -> {
-            e: ast.pexpr(a, tk.TK_EXISTS, -1, -1)
-            ast.pexpr_add_select(a, e, sv(s, m - 1))
+            e: ast.pexpr(^a, tk.TK_EXISTS, -1, -1)
+            ast.pexpr_add_select(^a, e, sv(s, m - 1))
             tv(e)
         }
         // expr ::= CASE case_operand case_exprlist case_else END
         226 -> {
-            e: ast.pexpr(a, tk.TK_CASE, sv(s, m - 3), -1)
+            e: ast.pexpr(^a, tk.TK_CASE, sv(s, m - 3), -1)
             if e < 0 {
-                ast.expr_list_delete(a, sv(s, m - 2))
-                ast.expr_delete(a, sv(s, m - 1))
+                ast.expr_list_delete(^a, sv(s, m - 2))
+                ast.expr_delete(^a, sv(s, m - 1))
                 return tv(e)
             }
-            x: if sv(s, m - 1) >= 0 -> ast.expr_list_append(a, sv(s, m - 2), sv(s, m - 1)) else -> sv(s, m - 2)
+            x: if sv(s, m - 1) >= 0 -> ast.expr_list_append(^a, sv(s, m - 2), sv(s, m - 1)) else -> sv(s, m - 2)
             a.exprs[e].x = x
-            ast.set_height_and_flags(a, e)
+            ast.set_height_and_flags(^a, e)
             tv(e)
         }
         // case_exprlist ::= case_exprlist WHEN expr THEN expr
         227 -> {
-            l: ast.expr_list_append(a, sv(s, m - 4), sv(s, m - 2))
-            tv(ast.expr_list_append(a, l, sv(s, m)))
+            l: ast.expr_list_append(^a, sv(s, m - 4), sv(s, m - 2))
+            tv(ast.expr_list_append(^a, l, sv(s, m)))
         }
         // case_exprlist ::= WHEN expr THEN expr
         228 -> {
-            l: ast.expr_list_append(a, -1, sv(s, m - 2))
-            tv(ast.expr_list_append(a, l, sv(s, m)))
+            l: ast.expr_list_append(^a, -1, sv(s, m - 2))
+            tv(ast.expr_list_append(^a, l, sv(s, m)))
         }
         // case_else ::= ELSE expr
         229 -> tv(sv(s, m))
@@ -1295,17 +1295,17 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
         // exprlist ::=, paren_exprlist ::=
         232 | 235 -> tv(-1)
         // nexprlist ::= nexprlist COMMA expr
-        233 -> tv(ast.expr_list_append(a, sv(s, m - 2), sv(s, m)))
+        233 -> tv(ast.expr_list_append(^a, sv(s, m - 2), sv(s, m)))
         // nexprlist ::= expr
-        234 -> tv(ast.expr_list_append(a, -1, sv(s, m)))
+        234 -> tv(ast.expr_list_append(^a, -1, sv(s, m)))
         // paren_exprlist ::= LP exprlist RP
         236 -> tv(sv(s, m - 1))
         // cmd ::= createkw uniqueflag INDEX ifnotexists nm dbnm ON nm LP
         //         sortlist RP where_opt
         237 -> {
             tb: opt(a, st(s, m - 4))
-            src: ast.src_list_append(a, -1, tb, None)
-            b.create_index(a, st(s, m - 7), st(s, m - 6), src, sv(s, m - 2), sv(s, m - 10), st(s, m - 11), sv(s, m), ast.SO_ASC, sv(s, m - 8), ast.IDXTYPE_APPDEF)
+            src: ast.src_list_append(^a, -1, tb, None)
+            b.create_index(^a, st(s, m - 7), st(s, m - 6), src, sv(s, m - 2), sv(s, m - 10), st(s, m - 11), sv(s, m), ast.SO_ASC, sv(s, m - 8), ast.IDXTYPE_APPDEF)
             keep
         }
         // uniqueflag ::= UNIQUE
@@ -1317,24 +1317,24 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
         // eidlist_opt ::= LP eidlist RP
         241 -> tv(sv(s, m - 1))
         // eidlist ::= eidlist COMMA nm collate sortorder
-        242 -> tv(add_expr_id_list_term(a, sv(s, m - 4), st(s, m - 2), sv(s, m - 1), sv(s, m)))
+        242 -> tv(add_expr_id_list_term(^a, sv(s, m - 4), st(s, m - 2), sv(s, m - 1), sv(s, m)))
         // eidlist ::= nm collate sortorder
-        243 -> tv(add_expr_id_list_term(a, -1, st(s, m - 2), sv(s, m - 1), sv(s, m)))
+        243 -> tv(add_expr_id_list_term(^a, -1, st(s, m - 2), sv(s, m - 1), sv(s, m)))
         // collate ::=
         244 -> tv(0)
         // cmd ::= DROP INDEX ifexists fullname
         246 -> {
-            b.drop_index(a, sv(s, m), sv(s, m - 1))
+            b.drop_index(^a, sv(s, m), sv(s, m - 1))
             keep
         }
         // cmd ::= VACUUM vinto
         247 -> {
-            b.vacuum(a, no_tok(), sv(s, m))
+            b.vacuum(^a, no_tok(), sv(s, m))
             keep
         }
         // cmd ::= VACUUM nm vinto
         248 -> {
-            b.vacuum(a, st(s, m - 1), sv(s, m))
+            b.vacuum(^a, st(s, m - 1), sv(s, m))
             keep
         }
         // vinto ::= INTO expr
@@ -1343,27 +1343,27 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
         250 -> tv(-1)
         // cmd ::= PRAGMA nm dbnm
         251 -> {
-            b.pragma(a, st(s, m - 1), st(s, m), no_tok(), 0)
+            b.pragma(^a, st(s, m - 1), st(s, m), no_tok(), 0)
             keep
         }
         // cmd ::= PRAGMA nm dbnm EQ nmnum
         252 -> {
-            b.pragma(a, st(s, m - 3), st(s, m - 2), st(s, m), 0)
+            b.pragma(^a, st(s, m - 3), st(s, m - 2), st(s, m), 0)
             keep
         }
         // cmd ::= PRAGMA nm dbnm LP nmnum RP
         253 -> {
-            b.pragma(a, st(s, m - 4), st(s, m - 3), st(s, m - 1), 0)
+            b.pragma(^a, st(s, m - 4), st(s, m - 3), st(s, m - 1), 0)
             keep
         }
         // cmd ::= PRAGMA nm dbnm EQ minus_num
         254 -> {
-            b.pragma(a, st(s, m - 3), st(s, m - 2), st(s, m), 1)
+            b.pragma(^a, st(s, m - 3), st(s, m - 2), st(s, m), 1)
             keep
         }
         // cmd ::= PRAGMA nm dbnm LP minus_num RP
         255 -> {
-            b.pragma(a, st(s, m - 4), st(s, m - 3), st(s, m - 1), 1)
+            b.pragma(^a, st(s, m - 4), st(s, m - 3), st(s, m - 1), 1)
             keep
         }
         // plus_num ::= PLUS INTEGER|FLOAT, minus_num ::= MINUS INTEGER|FLOAT
@@ -1379,38 +1379,38 @@ actions_expr: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: Int, 
 in_list: fn(a: ^ast.AST, lhs: Int, not: Int, list: Int) -> ast.SQLTok Never! {
     ^e: lhs
     if list < 0 {
-        ast.expr_unmap_and_delete(a, e)
-        e = ast.expr(a, tk.TK_STRING, (if not != 0 -> "true" else -> "false").bytes())
-        if e >= 0 -> ^_: ast.expr_id_to_true_false(a, e)
+        ast.expr_unmap_and_delete(^a, e)
+        e = ast.expr(^a, tk.TK_STRING, (if not != 0 -> "true" else -> "false").bytes())
+        if e >= 0 -> ^_: ast.expr_id_to_true_false(^a, e)
         return tv(e)
     }
     ^rhs: ast.list_expr(a, list, 0)
     n: ast.list_len(a, list)
-    if n == 1 && ast.expr_is_constant(a, rhs) && a.exprs[e].op != tk.TK_VECTOR {
+    if n == 1 && ast.expr_is_constant(^a, rhs) && a.exprs[e].op != tk.TK_VECTOR {
         a.lists[list].items[0].expr = -1
-        ast.expr_list_delete(a, list)
-        rhs = ast.pexpr(a, tk.TK_UPLUS, rhs, -1)
-        e = ast.pexpr(a, tk.TK_EQ, e, rhs)
+        ast.expr_list_delete(^a, list)
+        rhs = ast.pexpr(^a, tk.TK_UPLUS, rhs, -1)
+        e = ast.pexpr(^a, tk.TK_EQ, e, rhs)
     } else if n == 1 && a.exprs[rhs].op == tk.TK_SELECT {
-        e = ast.pexpr(a, tk.TK_IN, e, -1)
-        ast.pexpr_add_select(a, e, a.exprs[rhs].x)
+        e = ast.pexpr(^a, tk.TK_IN, e, -1)
+        ast.pexpr_add_select(^a, e, a.exprs[rhs].x)
         a.exprs[rhs].x = -1
-        ast.expr_list_delete(a, list)
+        ast.expr_list_delete(^a, list)
     } else {
-        e = ast.pexpr(a, tk.TK_IN, e, -1)
-        if e < 0 -> ast.expr_list_delete(a, list) else if a.exprs[a.exprs[e].left].op == tk.TK_VECTOR {
+        e = ast.pexpr(^a, tk.TK_IN, e, -1)
+        if e < 0 -> ast.expr_list_delete(^a, list) else if a.exprs[a.exprs[e].left].op == tk.TK_VECTOR {
             nexpr: ast.list_len(a, a.exprs[a.exprs[e].left].x)
-            sel: ast.expr_list_to_values(a, nexpr, list)
+            sel: ast.expr_list_to_values(^a, nexpr, list)
             if sel >= 0 {
-                double_link_select(a, sel)
-                ast.pexpr_add_select(a, e, sel)
+                double_link_select(^a, sel)
+                ast.pexpr_add_select(^a, e, sel)
             }
         } else {
             a.exprs[e].x = list
-            ast.set_height_and_flags(a, e)
+            ast.set_height_and_flags(^a, e)
         }
     }
-    if not != 0 -> e = ast.pexpr(a, tk.TK_NOT, e, -1)
+    if not != 0 -> e = ast.pexpr(^a, tk.TK_NOT, e, -1)
     tv(e)
 }
 
@@ -1422,14 +1422,14 @@ actions_trigger: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: In
         258 -> {
             d: st(s, m - 3)
             e: st(s, m)
-            b.finish_trigger(a, sv(s, m - 1), ast.SQLTok{z: d.z, n: e.z - d.z + e.n})
+            b.finish_trigger(^a, sv(s, m - 1), ast.SQLTok{z: d.z, n: e.z - d.z + e.n})
             keep
         }
         // trigger_decl ::= temp TRIGGER ifnotexists nm dbnm trigger_time
         //                  trigger_event ON fullname foreach_clause when_clause
         259 -> {
             ev: st(s, m - 4)
-            b.begin_trigger(a, st(s, m - 7), st(s, m - 6), sv(s, m - 5), ev.z, ev.n, sv(s, m - 2), sv(s, m), sv(s, m - 10), sv(s, m - 8))
+            b.begin_trigger(^a, st(s, m - 7), st(s, m - 6), sv(s, m - 5), ev.z, ev.n, sv(s, m - 2), sv(s, m), sv(s, m - 10), sv(s, m - 8))
             if st(s, m - 6).n == 0 -> return st(s, m - 7)
             st(s, m - 6)
         }
@@ -1466,48 +1466,48 @@ actions_trigger: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: In
         }
         // trnm ::= nm DOT nm
         270 -> {
-            ast.error(a, "qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers")
+            ast.error(^a, "qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers")
             st(s, m)
         }
         // tridxby ::= INDEXED BY nm
         271 -> {
-            ast.error(a, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers")
+            ast.error(^a, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers")
             keep
         }
         // tridxby ::= NOT INDEXED
         272 -> {
-            ast.error(a, "the NOT INDEXED clause is not allowed on UPDATE or DELETE statements within triggers")
+            ast.error(^a, "the NOT INDEXED clause is not allowed on UPDATE or DELETE statements within triggers")
             keep
         }
         // trigger_cmd ::= UPDATE orconf trnm tridxby SET setlist from
         //                 where_opt scanpt
         273 -> {
             nb: ast.tok_bytes(a, st(s, m - 6))
-            tv(ast.trigger_update_step(a, nb, sv(s, m - 2), sv(s, m - 3), sv(s, m - 1), sv(s, m - 7), st(s, m - 8).z, sv(s, m)))
+            tv(ast.trigger_update_step(^a, nb, sv(s, m - 2), sv(s, m - 3), sv(s, m - 1), sv(s, m - 7), st(s, m - 8).z, sv(s, m)))
         }
         // trigger_cmd ::= scanpt insert_cmd INTO trnm idlist_opt select upsert
         //                 scanpt
         274 -> {
             nb: ast.tok_bytes(a, st(s, m - 4))
-            tv(ast.trigger_insert_step(a, nb, sv(s, m - 3), sv(s, m - 2), sv(s, m - 6), sv(s, m - 1), sv(s, m - 7), sv(s, m)))
+            tv(ast.trigger_insert_step(^a, nb, sv(s, m - 3), sv(s, m - 2), sv(s, m - 6), sv(s, m - 1), sv(s, m - 7), sv(s, m)))
         }
         // trigger_cmd ::= DELETE FROM trnm tridxby where_opt scanpt
         275 -> {
             nb: ast.tok_bytes(a, st(s, m - 3))
-            tv(ast.trigger_delete_step(a, nb, sv(s, m - 1), st(s, m - 5).z, sv(s, m)))
+            tv(ast.trigger_delete_step(^a, nb, sv(s, m - 1), st(s, m - 5).z, sv(s, m)))
         }
         // trigger_cmd ::= scanpt select scanpt
-        276 -> tv(ast.trigger_select_step(a, sv(s, m - 1), sv(s, m - 2), sv(s, m)))
+        276 -> tv(ast.trigger_select_step(^a, sv(s, m - 1), sv(s, m - 2), sv(s, m)))
         // expr ::= RAISE LP IGNORE RP
         277 -> {
-            e: ast.pexpr(a, tk.TK_RAISE, -1, -1)
+            e: ast.pexpr(^a, tk.TK_RAISE, -1, -1)
             if e >= 0 -> a.exprs[e].aff = ast.OE_IGNORE
             tv(e)
         }
         // expr ::= RAISE LP raisetype COMMA nm RP
         278 -> {
             z: ast.tok_bytes(a, st(s, m - 1))
-            e: ast.expr_alloc(a, tk.TK_RAISE, Val(z), true)
+            e: ast.expr_alloc(^a, tk.TK_RAISE, Val(z), true)
             if e >= 0 -> a.exprs[e].aff = sv(s, m - 3)
             tv(e)
         }
@@ -1519,42 +1519,42 @@ actions_trigger: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: In
         281 -> tv(ast.OE_FAIL)
         // cmd ::= DROP TRIGGER ifexists fullname
         282 -> {
-            b.drop_trigger(a, sv(s, m), sv(s, m - 1))
+            b.drop_trigger(^a, sv(s, m), sv(s, m - 1))
             keep
         }
         // cmd ::= ATTACH database_kw_opt expr AS expr key_opt
         283 -> {
-            b.attach(a, sv(s, m - 3), sv(s, m - 1), sv(s, m))
+            b.attach(^a, sv(s, m - 3), sv(s, m - 1), sv(s, m))
             keep
         }
         // cmd ::= DETACH database_kw_opt expr
         284 -> {
-            b.detach(a, sv(s, m))
+            b.detach(^a, sv(s, m))
             keep
         }
         // cmd ::= REINDEX
         287 -> {
-            b.reindex(a, no_tok(), no_tok())
+            b.reindex(^a, no_tok(), no_tok())
             keep
         }
         // cmd ::= REINDEX nm dbnm
         288 -> {
-            b.reindex(a, st(s, m - 1), st(s, m))
+            b.reindex(^a, st(s, m - 1), st(s, m))
             keep
         }
         // cmd ::= ANALYZE
         289 -> {
-            b.analyze(a, no_tok(), no_tok())
+            b.analyze(^a, no_tok(), no_tok())
             keep
         }
         // cmd ::= ANALYZE nm dbnm
         290 -> {
-            b.analyze(a, st(s, m - 1), st(s, m))
+            b.analyze(^a, st(s, m - 1), st(s, m))
             keep
         }
         // cmd ::= ALTER TABLE fullname RENAME TO nm
         291 -> {
-            b.alter_rename_table(a, sv(s, m - 3), st(s, m))
+            b.alter_rename_table(^a, sv(s, m - 3), st(s, m))
             keep
         }
         // cmd ::= ALTER TABLE add_column_fullname ADD kwcolumn_opt columnname
@@ -1562,52 +1562,52 @@ actions_trigger: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: In
         292 -> {
             t: st(s, m - 1)
             last: a.ctx.last_token
-            b.alter_finish_add_column(a, ast.SQLTok{z: t.z, n: last.z - t.z + last.n})
+            b.alter_finish_add_column(^a, ast.SQLTok{z: t.z, n: last.z - t.z + last.n})
             keep
         }
         // cmd ::= ALTER TABLE fullname DROP kwcolumn_opt nm
         293 -> {
-            b.alter_drop_column(a, sv(s, m - 3), st(s, m))
+            b.alter_drop_column(^a, sv(s, m - 3), st(s, m))
             keep
         }
         // add_column_fullname ::= fullname
         294 -> {
-            b.alter_begin_add_column(a, sv(s, m))
+            b.alter_begin_add_column(^a, sv(s, m))
             keep
         }
         // cmd ::= ALTER TABLE fullname RENAME kwcolumn_opt nm TO nm
         295 -> {
-            b.alter_rename_column(a, sv(s, m - 5), st(s, m - 2), st(s, m))
+            b.alter_rename_column(^a, sv(s, m - 5), st(s, m - 2), st(s, m))
             keep
         }
         // cmd ::= create_vtab
         296 -> {
-            b.vtab_finish_parse(a, no_tok())
+            b.vtab_finish_parse(^a, no_tok())
             keep
         }
         // cmd ::= create_vtab LP vtabarglist RP
         297 -> {
-            b.vtab_finish_parse(a, st(s, m))
+            b.vtab_finish_parse(^a, st(s, m))
             keep
         }
         // create_vtab ::= createkw VIRTUAL TABLE ifnotexists nm dbnm USING nm
         298 -> {
-            b.vtab_begin_parse(a, st(s, m - 3), st(s, m - 2), st(s, m), sv(s, m - 4))
+            b.vtab_begin_parse(^a, st(s, m - 3), st(s, m - 2), st(s, m), sv(s, m - 4))
             keep
         }
         // vtabarg ::=
         299 -> {
-            b.vtab_arg_init(a)
+            b.vtab_arg_init(^a)
             keep
         }
         // vtabargtoken ::= ANY, vtabargtoken ::= lp anylist RP, lp ::= LP
         300 | 301 | 302 -> {
-            b.vtab_arg_extend(a, st(s, m))
+            b.vtab_arg_extend(^a, st(s, m))
             keep
         }
         // with ::= WITH wqlist, with ::= WITH RECURSIVE wqlist
         303 | 304 -> {
-            ast.with_push(a, sv(s, m))
+            ast.with_push(^a, sv(s, m))
             keep
         }
         // wqas ::= AS
@@ -1619,16 +1619,16 @@ actions_trigger: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: In
         // wqitem ::= nm eidlist_opt wqas LP select RP
         308 -> {
             nm: opt(a, st(s, m - 5))
-            tv(ast.cte_new(a, nm, sv(s, m - 4), sv(s, m - 1), sv(s, m - 3)))
+            tv(ast.cte_new(^a, nm, sv(s, m - 4), sv(s, m - 1), sv(s, m - 3)))
         }
         // wqlist ::= wqitem
-        309 -> tv(ast.with_add(a, -1, sv(s, m)))
+        309 -> tv(ast.with_add(^a, -1, sv(s, m)))
         // wqlist ::= wqlist COMMA wqitem
-        310 -> tv(ast.with_add(a, sv(s, m - 2), sv(s, m)))
+        310 -> tv(ast.with_add(^a, sv(s, m - 2), sv(s, m)))
         // windowdefn_list ::= windowdefn_list COMMA windowdefn
         311 -> {
             w: sv(s, m)
-            ast.window_chain(a, w, sv(s, m - 2))
+            ast.window_chain(^a, w, sv(s, m - 2))
             a.windows[w].next_win = sv(s, m - 2)
             tv(w)
         }
@@ -1642,37 +1642,37 @@ actions_trigger: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: In
             tv(w)
         }
         // window ::= PARTITION BY nexprlist orderby_opt frame_opt
-        313 -> tv(ast.window_assemble(a, sv(s, m), sv(s, m - 2), sv(s, m - 1), None))
+        313 -> tv(ast.window_assemble(^a, sv(s, m), sv(s, m - 2), sv(s, m - 1), None))
         // window ::= nm PARTITION BY nexprlist orderby_opt frame_opt
         314 -> {
             base_name: ast.tok_bytes(a, st(s, m - 5))
-            tv(ast.window_assemble(a, sv(s, m), sv(s, m - 2), sv(s, m - 1), Val(base_name)))
+            tv(ast.window_assemble(^a, sv(s, m), sv(s, m - 2), sv(s, m - 1), Val(base_name)))
         }
         // window ::= ORDER BY sortlist frame_opt
-        315 -> tv(ast.window_assemble(a, sv(s, m), -1, sv(s, m - 1), None))
+        315 -> tv(ast.window_assemble(^a, sv(s, m), -1, sv(s, m - 1), None))
         // window ::= nm ORDER BY sortlist frame_opt
         316 -> {
             base_name: ast.tok_bytes(a, st(s, m - 4))
-            tv(ast.window_assemble(a, sv(s, m), -1, sv(s, m - 1), Val(base_name)))
+            tv(ast.window_assemble(^a, sv(s, m), -1, sv(s, m - 1), Val(base_name)))
         }
         // window ::= nm frame_opt
         317 -> {
             base_name: ast.tok_bytes(a, st(s, m - 1))
-            tv(ast.window_assemble(a, sv(s, m), -1, -1, Val(base_name)))
+            tv(ast.window_assemble(^a, sv(s, m), -1, -1, Val(base_name)))
         }
         // frame_opt ::=
-        318 -> tv(ast.window_alloc(a, 0, tk.TK_UNBOUNDED, -1, tk.TK_CURRENT, -1, 0))
+        318 -> tv(ast.window_alloc(^a, 0, tk.TK_UNBOUNDED, -1, tk.TK_CURRENT, -1, 0))
         // frame_opt ::= range_or_rows frame_bound_s frame_exclude_opt
         319 -> {
             fb: st(s, m - 1)
-            tv(ast.window_alloc(a, sv(s, m - 2), fb.z, fb.n, tk.TK_CURRENT, -1, sv(s, m)))
+            tv(ast.window_alloc(^a, sv(s, m - 2), fb.z, fb.n, tk.TK_CURRENT, -1, sv(s, m)))
         }
         // frame_opt ::= range_or_rows BETWEEN frame_bound_s AND frame_bound_e
         //               frame_exclude_opt
         320 -> {
             fs: st(s, m - 3)
             fe: st(s, m - 1)
-            tv(ast.window_alloc(a, sv(s, m - 5), fs.z, fs.n, fe.z, fe.n, sv(s, m)))
+            tv(ast.window_alloc(^a, sv(s, m - 5), fs.z, fs.n, fe.z, fe.n, sv(s, m)))
         }
         // range_or_rows ::= RANGE|ROWS|GROUPS
         321 -> tv(sm(s, m))
@@ -1696,7 +1696,7 @@ actions_trigger: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, s: [SQLStackEntry], m: In
         // filter_over ::= filter_clause over_clause
         334 -> {
             w: sv(s, m)
-            if w >= 0 -> a.windows[w].filter = sv(s, m - 1) else -> ast.expr_delete(a, sv(s, m - 1))
+            if w >= 0 -> a.windows[w].filter = sv(s, m - 1) else -> ast.expr_delete(^a, sv(s, m - 1))
             tv(w)
         }
         // filter_over ::= over_clause
@@ -1762,12 +1762,12 @@ run_parser: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST) -[DB]> Int Never! {
                 x: ast.SQLTok{z: pos, n: n}
                 txt: ast.tok_text(a, x)
                 off: ast.tok_offset(a, x)
-                ast.error_at(a, "unrecognized token: \"{txt}\"", off)
+                ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
                 break
             }
         }
         a.ctx.last_token = ast.SQLTok{z: pos, n: n}
-        parse_token<B>(p, b, a, kind, ast.SQLTok{z: pos, n: n})
+        parse_token<B>(^p, ^b, ^a, kind, ast.SQLTok{z: pos, n: n})
         last = kind
         pos += n
         if a.ctx.rc != base.OK -> break
@@ -1987,8 +1987,8 @@ new_recorder: fn() -> SQLRecorder Never! { SQLRecorder{log: [String]{}, sel: -1}
 
 // Parse `sql` into a fresh arena with the recorder.
 parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int Never! {
-    ast.begin_statement(a, sql.bytes())
-    run_parser<SQLRecorder>(r, a)
+    ast.begin_statement(^a, sql.bytes())
+    run_parser<SQLRecorder>(^r, ^a)
 }
 
 #Test("a SELECT parses into one statement") {

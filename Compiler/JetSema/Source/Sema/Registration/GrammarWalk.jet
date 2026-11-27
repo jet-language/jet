@@ -251,7 +251,7 @@ sema_grammar_walk_repeat: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, n:
     ok: "__jet_ok_{n}"
     label: "__jet_try_{n}"
     ^attempt: [Stmt]{}
-    sema_grammar_walk_element(gen, plan, SemaGrammarWalk{check: true, refuse_node: n}, node.children[0], attempt)
+    sema_grammar_walk_element(gen, plan, SemaGrammarWalk{check: true, refuse_node: n}, node.children[0], ^attempt)
     attempt.push(sema_serde_items_assign_local(ok, sema_grammar_flag(true, span), span))
     attempt.push(Stmt.Break{span: span})
     started: sema_serde_items_binding(ok, None, sema_grammar_flag(false, span), true, span)
@@ -278,17 +278,17 @@ sema_grammar_walk_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, w
     node: plan.nodes[n]
     branch: "__jet_branch_{n}"
     if node.kind == {
-        "Alt" -> loop child in node.children -> sema_grammar_walk_element(gen, plan, walk, child, body)
+        "Alt" -> loop child in node.children -> sema_grammar_walk_element(gen, plan, walk, child, ^body)
         "Choice" -> {
             if node.children.len() == 1 {
-                sema_grammar_walk_element(gen, plan, walk, node.children[0], body)
+                sema_grammar_walk_element(gen, plan, walk, node.children[0], ^body)
                 return
             }
             body.push(sema_grammar_decide(branch, plan.decision_of[n], span))
             ^arms: [[Stmt]]{}
             loop alt in node.children {
                 ^arm: [Stmt]{}
-                sema_grammar_walk_element(gen, plan, walk, alt, arm)
+                sema_grammar_walk_element(gen, plan, walk, alt, ^arm)
                 arms.push(arm)
             }
             body.push(sema_grammar_walk_branches(walk, branch, arms.move(), span))
@@ -297,7 +297,7 @@ sema_grammar_walk_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, w
             body.push(sema_grammar_decide(branch, plan.decision_of[n], span))
             body.push(sema_grammar_walk_failed(walk, branch, span))
             ^taken: [Stmt]{}
-            sema_grammar_walk_element(gen, plan, walk, node.children[0], taken)
+            sema_grammar_walk_element(gen, plan, walk, node.children[0], ^taken)
             body.push(sema_grammar_when(branch, 0, taken, span))
         }
         "Star" -> {
@@ -306,7 +306,7 @@ sema_grammar_walk_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, w
                 return
             }
             ^repeat: [Stmt]{sema_grammar_decide(branch, plan.decision_of[n], span), sema_grammar_walk_failed(walk, branch, span), sema_grammar_when(branch, 1, [Stmt]{Stmt.Break{span: span}}, span)}
-            sema_grammar_walk_element(gen, plan, walk, node.children[0], repeat)
+            sema_grammar_walk_element(gen, plan, walk, node.children[0], ^repeat)
             body.push(Stmt.Loop{body: repeat, span: span, arrow_body: false, label: None})
         }
         "Plus" -> {
@@ -315,7 +315,7 @@ sema_grammar_walk_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, w
                 return
             }
             ^repeat: [Stmt]{}
-            sema_grammar_walk_element(gen, plan, walk, node.children[0], repeat)
+            sema_grammar_walk_element(gen, plan, walk, node.children[0], ^repeat)
             repeat.push(sema_grammar_decide(branch, plan.decision_of[n], span))
             repeat.push(sema_grammar_walk_failed(walk, branch, span))
             repeat.push(sema_grammar_when(branch, 1, [Stmt]{Stmt.Break{span: span}}, span))
@@ -323,14 +323,14 @@ sema_grammar_walk_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, w
         }
         "Ref" -> {
             if node.token >= 0 {
-                sema_grammar_walk_token(gen, plan, walk, node.token, body)
+                sema_grammar_walk_token(gen, plan, walk, node.token, ^body)
                 return
             }
             body.push(sema_grammar_walk_check(walk, sema_grammar_walk_call(walk, sema_grammar_walk_function(gen, plan, walk, node.rule), [Expr]{}, span), span))
         }
-        "Literal" -> sema_grammar_walk_token(gen, plan, walk, node.token, body)
-        "Hole" -> sema_grammar_walk_token(gen, plan, walk, node.token, body)
-        "End" -> sema_grammar_walk_token(gen, plan, walk, node.token, body)
+        "Literal" -> sema_grammar_walk_token(gen, plan, walk, node.token, ^body)
+        "Hole" -> sema_grammar_walk_token(gen, plan, walk, node.token, ^body)
+        "End" -> sema_grammar_walk_token(gen, plan, walk, node.token, ^body)
         // A class or `.` is a token rule's alone: no parser rule holds one.
         else -> {}
     }
@@ -347,7 +347,7 @@ sema_grammar_walk_alt: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk:
             body.push(sema_grammar_walk_check(walk, sema_grammar_walk_call(walk, sema_grammar_walk_level_function(gen, plan, walk, rule), [Expr]{sema_grammar_number(operands[k], span)}, span), span))
             next
         }
-        sema_grammar_walk_element(gen, plan, walk, kids[k], body)
+        sema_grammar_walk_element(gen, plan, walk, kids[k], ^body)
     }
 }
 
@@ -355,7 +355,7 @@ sema_grammar_walk_alt: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk:
 // returns true.
 sema_grammar_walk_finish: fn(walk: SemaGrammarWalk, rule: Int, body: ^[Stmt], span: Span) Never! {
     body.push(sema_grammar_leave(span))
-    sema_grammar_walk_event(walk, "close", rule, body, span)
+    sema_grammar_walk_event(walk, "close", rule, ^body, span)
     body.push(sema_serde_items_return(sema_grammar_flag(true, span), span))
 }
 
@@ -372,8 +372,8 @@ sema_grammar_walk_free_function: fn(walk: SemaGrammarWalk, name: String, params:
 sema_grammar_walk_operator_body: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, rule: Int, op_rule: SemaGrammarOperatorRule) -> [Stmt] Never! {
     span: gen.span
     ^body: [Stmt]{}
-    sema_grammar_walk_enter(walk, body, span)
-    sema_grammar_walk_event(walk, "open", rule, body, span)
+    sema_grammar_walk_enter(walk, ^body, span)
+    sema_grammar_walk_event(walk, "open", rule, ^body, span)
     primary: plan.nodes[op_rule.primary]
     ^primary_arms: [[Stmt]]{}
     single_primary: primary.children.len() == 1
@@ -385,9 +385,9 @@ sema_grammar_walk_operator_body: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsP
         ^arm: [Stmt]{}
         empty_operands: [Int]{}
         if op_index >= 0 {
-            if single_primary -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, body) else -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, arm)
+            if single_primary -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, ^body) else -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, ^arm)
         } else {
-            if single_primary -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, empty_operands, 0, body) else -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, empty_operands, 0, arm)
+            if single_primary -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, empty_operands, 0, ^body) else -> sema_grammar_walk_alt(gen, plan, walk, rule, alt, empty_operands, 0, ^arm)
         }
         primary_arms.push(arm)
     }
@@ -409,10 +409,10 @@ sema_grammar_walk_operator_body: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsP
             stop: sema_serde_items_if(looser, [Stmt]{Stmt.Break{span: span}}, span)
             if single_tail {
                 repeat.push(stop)
-                sema_grammar_walk_alt(gen, plan, walk, rule, op.alt, op.operands, 1, repeat)
+                sema_grammar_walk_alt(gen, plan, walk, rule, op.alt, op.operands, 1, ^repeat)
             } else {
                 arm.push(stop)
-                sema_grammar_walk_alt(gen, plan, walk, rule, op.alt, op.operands, 1, arm)
+                sema_grammar_walk_alt(gen, plan, walk, rule, op.alt, op.operands, 1, ^arm)
             }
         }
         tail_arms.push(arm)
@@ -422,7 +422,7 @@ sema_grammar_walk_operator_body: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsP
         repeat.push(sema_grammar_walk_branches(walk, "__jet_tail", tail_arms.move(), span))
     }
     body.push(Stmt.Loop{body: repeat, span: span, arrow_body: false, label: None})
-    sema_grammar_walk_finish(walk, rule, body, span)
+    sema_grammar_walk_finish(walk, rule, ^body, span)
     body
 }
 
@@ -451,10 +451,10 @@ sema_grammar_walk_functions: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan,
         return
     }
     ^body: [Stmt]{}
-    sema_grammar_walk_enter(walk, body, span)
-    sema_grammar_walk_event(walk, "open", r, body, span)
-    sema_grammar_walk_element(gen, plan, walk, plan.rules[r].body, body)
-    sema_grammar_walk_finish(walk, r, body, span)
+    sema_grammar_walk_enter(walk, ^body, span)
+    sema_grammar_walk_event(walk, "open", r, ^body, span)
+    sema_grammar_walk_element(gen, plan, walk, plan.rules[r].body, ^body)
+    sema_grammar_walk_finish(walk, r, ^body, span)
     items.push(sema_grammar_walk_free_function(walk, sema_grammar_walk_function(gen, plan, walk, r), sema_grammar_walk_params(gen, walk, span), body.move(), sema_grammar_span_at(gen, first)))
 }
 
@@ -523,8 +523,8 @@ sema_grammar_check_method: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, s
 // when the grammar has holes, its check function.
 sema_grammar_walk_items: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, items: ^[Item]) Never! {
     into: SemaGrammarWalk{check: false, refuse_node: -1}
-    loop shape in plan.shapes -> sema_grammar_walk_functions(gen, plan, into, shape, items)
+    loop shape in plan.shapes -> sema_grammar_walk_functions(gen, plan, into, shape, ^items)
     if !sema_grammar_has_holes(plan) -> return
     check: SemaGrammarWalk{check: true, refuse_node: -1}
-    loop shape in plan.shapes -> sema_grammar_walk_functions(gen, plan, check, shape, items)
+    loop shape in plan.shapes -> sema_grammar_walk_functions(gen, plan, check, shape, ^items)
 }

@@ -124,26 +124,26 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     kit_exec_write(files.join(root, entry.path), "run: fn() {{ print(\"hello\") }}\n")
     env: kit_test_golden_env(root)
     tier: kit_golden_tiers()[2]
-    missing: kit_golden_run_entry(entry, tier, env, files.join(root, "missing"), kit_test_golden_bless())
+    missing: kit_golden_run_entry(entry, tier, env, files.join(root, "missing"), kit_test_golden_bless())?
     assert_eq(missing.verdict.status, "FAIL")
     assert(missing.verdict.detail.contains("missing expected stream"))
     kit_exec_write(files.join(root, "{entry.expected}.case"), "requires: os:!{sys.family()}\n")
-    host_skip: kit_golden_run_entry(entry, tier, env, files.join(root, "host-skip"), kit_test_golden_bless())
+    host_skip: kit_golden_run_entry(entry, tier, env, files.join(root, "host-skip"), kit_test_golden_bless())?
     assert_eq(host_skip.verdict.status, "SKIP-HOST")
     kit_exec_write(files.join(root, "{entry.expected}.case"), "run: none\n")
-    compile_only: kit_golden_run_entry(entry, tier, env, files.join(root, "compile-only"), kit_test_golden_bless())
+    compile_only: kit_golden_run_entry(entry, tier, env, files.join(root, "compile-only"), kit_test_golden_bless())?
     assert_eq(compile_only.verdict.status, "PASS")
     kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_INPUT=echo\n")
     kit_exec_write(files.join(root, "{entry.expected}.stdin"), "fed\n")
     kit_exec_write(files.join(root, "{entry.expected}.out"), "fed\n")
-    stdin: kit_golden_run_entry(entry, tier, env, files.join(root, "stdin"), kit_test_golden_bless())
+    stdin: kit_golden_run_entry(entry, tier, env, files.join(root, "stdin"), kit_test_golden_bless())?
     assert_eq(stdin.verdict.status, "PASS")
     kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_WARNING=1\n")
-    warning: kit_golden_run_entry(entry, tier, env, files.join(root, "warning"), kit_test_golden_bless())
+    warning: kit_golden_run_entry(entry, tier, env, files.join(root, "warning"), kit_test_golden_bless())?
     assert_eq(warning.verdict.status, "FAIL")
     assert(warning.verdict.detail.contains("Jet.BranchArmTable"))
     kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_ICE=1\n")
-    ice: kit_golden_run_entry(entry, tier, env, files.join(root, "ice"), kit_test_golden_bless())
+    ice: kit_golden_run_entry(entry, tier, env, files.join(root, "ice"), kit_test_golden_bless())?
     assert_eq(ice.verdict.status, "ERROR")
     assert(ice.verdict.detail.contains("internal compiler error (exit 101)"))
     assert_eq(stdin.run.stdout, "fed\n")
@@ -151,18 +151,18 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     kit_exec_write(files.join(root, "{entry.expected}.out"), "hello\n")
     kit_exec_write(files.join(root, "{entry.expected}.stderr.out"), "notice\n")
     kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_STDERR=1\n")
-    assert_eq(kit_golden_run_entry(entry, tier, env, files.join(root, "stderr"), kit_test_golden_bless()).verdict.status, "PASS")
+    assert_eq(kit_golden_run_entry(entry, tier, env, files.join(root, "stderr"), kit_test_golden_bless())?.verdict.status, "PASS")
     files.remove(files.join(root, "{entry.expected}.stderr.out")) ?? panic("remove stderr")
     kit_exec_write(files.join(root, "{entry.expected}.case"), "")
     ^options: kit_test_checkout_options(root)
     options.tiers = ["o1", "o2"]
     context: KitCtx{options: options, env: env, root: root, scratch: files.join(root, "tiers"), bless: kit_test_golden_bless(), known: kit_known_load(options.ledger)}
-    outcomes: kit_golden_run_suite(entry, context)
+    outcomes: kit_golden_run_suite(entry, context)?
     assert_eq(outcomes.len(), 2)
     assert_eq(outcomes[0].verdict.status, "PASS")
     assert_eq(outcomes[1].verdict.status, "FAIL")
     ^results: outcomes.map(fn(outcome) { KitCaseResult{suite: "golden", case: entry.path, tier: outcome.tier, status: outcome.verdict.status, detail: outcome.verdict.detail, exit: outcome.run.code} })
-    kit_golden_mark_tier_splits(results)
+    kit_golden_mark_tier_splits(^results)
     assert(results[0].detail.contains("tier-split"))
     assert(results[1].detail.contains("tier-split"))
     files.remove_all(root) ?? panic("remove driver scratch")
@@ -179,20 +179,20 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     context: KitCtx{options: options, env: kit_test_golden_env(root), root: root, scratch: files.join(root, "tiers"), bless: kit_test_golden_bless(), known: kit_known_load(options.ledger)}
     // o2 (`--release`) prints the release value; its own file pins it.
     kit_exec_write(files.join(root, "{entry.expected}.o2.out"), "wrong tier\n")
-    loop outcome in kit_golden_run_suite(entry, context) {
+    loop outcome in kit_golden_run_suite(entry, context)? {
         assert_eq(outcome.verdict.status, "PASS")
     }
     // A rejected build fails until a `.err.out` expects the rejection.
     kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_REJECT=1\n")
-    loop outcome in kit_golden_run_suite(entry, context) {
+    loop outcome in kit_golden_run_suite(entry, context)? {
         assert_eq(outcome.verdict.status, "FAIL")
     }
     kit_exec_write(files.join(root, "{entry.expected}.o1.err.out"), "Error: Jet.StrayCharacter: rejected\n")
-    rejected: kit_golden_run_suite(entry, context)
+    rejected: kit_golden_run_suite(entry, context)?
     assert_eq(rejected[0].verdict.status, "PASS")
     assert_eq(rejected[1].verdict.status, "FAIL")
     kit_exec_write(files.join(root, "{entry.expected}.o1.err.out"), "Error: Jet.StrayCharacter: other\n")
-    assert_eq(kit_golden_run_suite(entry, context)[0].verdict.status, "FAIL")
+    assert_eq(kit_golden_run_suite(entry, context)?[0].verdict.status, "FAIL")
     files.remove_all(root) ?? panic("remove tier-expected scratch")
 }
 
@@ -207,24 +207,24 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     context: KitCtx{options: options, env: kit_test_golden_env(root), root: root, scratch: files.join(root, "tiers"), bless: kit_test_golden_bless(), known: kit_known_load(options.ledger)}
     // The shared file holds o1's level; o0 and o2 test at their own.
     kit_exec_write(files.join(root, "{entry.expected}.test.out"), "at -O1: pass\n1 passed, 0 failed, 0 skipped\n")
-    shared: kit_golden_run_suite(entry, context)
+    shared: kit_golden_run_suite(entry, context)?
     assert_eq(shared.map(fn(outcome) { outcome.verdict.status }), ["FAIL", "PASS", "FAIL"])
     kit_exec_write(files.join(root, "{entry.expected}.o0.test.out"), "at -O0: pass\n1 passed, 0 failed, 0 skipped\n")
     kit_exec_write(files.join(root, "{entry.expected}.o2.test.out"), "at --release: pass\n1 passed, 0 failed, 0 skipped\n")
-    loop outcome in kit_golden_run_suite(entry, context) {
+    loop outcome in kit_golden_run_suite(entry, context)? {
         assert_eq(outcome.verdict.status, "PASS")
     }
     // A summary that counts a failure expects exit 1, so a passing run fails.
     kit_exec_write(files.join(root, "{entry.expected}.o0.test.out"), "at -O0: pass\n0 passed, 1 failed, 0 skipped\n")
-    exit: kit_golden_run_suite(entry, context)[0].verdict
+    exit: kit_golden_run_suite(entry, context)?[0].verdict
     assert_eq(exit.status, "FAIL")
     assert(exit.detail.contains("jet test exit 0; expected 1"))
     // The sidecar's environment reaches `jet test`: the failing run exits 1 as its summary says.
     kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_TEST_FAIL=1\n")
     kit_exec_write(files.join(root, "{entry.expected}.o1.test.out"), "at -O1: FAIL\n0 passed, 1 failed, 0 skipped\n")
-    assert_eq(kit_golden_run_suite(entry, context)[1].verdict.status, "PASS")
+    assert_eq(kit_golden_run_suite(entry, context)?[1].verdict.status, "PASS")
     kit_exec_write(files.join(root, "{entry.expected}.o1.test.out"), "at -O1: FAIL\n")
-    unknown: kit_golden_run_suite(entry, context)[1].verdict
+    unknown: kit_golden_run_suite(entry, context)?[1].verdict
     assert_eq(unknown.status, "FAIL")
     assert(unknown.detail.contains("ends in no test summary"))
     assert_eq(kit_golden_test_exit("a: pass\n1 passed, 0 failed, 0 skipped, 1 expected-fail, 1 unexpected-pass\n"), Val(1))
@@ -242,10 +242,10 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     // Without the header the program runs from its staged project directory.
     kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_WHERE=1\n")
     kit_exec_write(files.join(root, "{entry.expected}.out"), "project\n")
-    assert_eq(kit_golden_run_entry(entry, tier, env, files.join(root, "project"), kit_test_golden_bless()).verdict.status, "PASS")
+    assert_eq(kit_golden_run_entry(entry, tier, env, files.join(root, "project"), kit_test_golden_bless())?.verdict.status, "PASS")
     kit_exec_write(files.join(root, "{entry.expected}.case"), "repo-cwd: the program reads its repository path\nenv: JET_TESTKIT_WHERE=1\n")
     kit_exec_write(files.join(root, "{entry.expected}.out"), "source root\n")
-    assert_eq(kit_golden_run_entry(entry, tier, env, files.join(root, "source-root"), kit_test_golden_bless()).verdict.status, "PASS")
+    assert_eq(kit_golden_run_entry(entry, tier, env, files.join(root, "source-root"), kit_test_golden_bless())?.verdict.status, "PASS")
     loop source in
         ["repo-cwd:\nstep: true\n", "repo-cwd: one\nrepo-cwd: two\nstep: true\n", "step: true\nrepo-cwd: late\n"] {
         assert(kit_steps_parse_case(source).error.contains("repo-cwd needs one nonempty header reason"))
@@ -253,7 +253,7 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     // A case has no staged source root, so it refuses the header.
     cases_root: cases_test_root("repo-cwd")
     cases_test_source(cases_root, "rooted", "repo-cwd: cases have no staged source root\nstep: printf ok\n")
-    refused: kit_cases_run(cases_test_entry("rooted"), cases_test_context(cases_root, files.join(cases_root, "scratch")))
+    refused: kit_cases_run(cases_test_entry("rooted"), cases_test_context(cases_root, files.join(cases_root, "scratch")))?
     assert_eq(refused[0].verdict.status, "REFUSED")
     files.remove_all(cases_root) ?? panic("remove repo-cwd cases scratch")
     files.remove_all(root) ?? panic("remove repo-cwd scratch")
@@ -305,7 +305,7 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     ^options: kit_test_checkout_options(root)
     options.tiers = ["o1", "o2"]
     context: KitCtx{options: options, env: kit_test_golden_env(root), root: root, scratch: files.join(root, "scratch"), bless: options.bless, known: kit_known_load(options.ledger)}
-    failed: kit_golden_run_suite(entry, context)
+    failed: kit_golden_run_suite(entry, context)?
     assert_eq(failed.len(), 2)
     loop outcome in failed {
         assert_eq(outcome.verdict.status, "KNOWN-FAILING")
@@ -315,11 +315,11 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     kit_exec_write(files.join(root, "{entry.expected}.out"), "hello\n")
     // o2 (`--release`) prints the release value; its own file pins it.
     kit_exec_write(files.join(root, "{entry.expected}.o2.out"), "wrong tier\n")
-    loop outcome in kit_golden_run_suite(entry, context) {
+    loop outcome in kit_golden_run_suite(entry, context)? {
         assert_eq(outcome.verdict.status, "UNEXPECTED-PASS")
     }
     kit_exec_write(files.join(root, "{entry.expected}.case"), "# KNOWN-FAILING #4868\n")
-    loop outcome in kit_golden_run_suite(entry, context) {
+    loop outcome in kit_golden_run_suite(entry, context)? {
         assert_eq(outcome.verdict.status, "UNEXPECTED-PASS")
         assert(outcome.verdict.detail.contains("#4868"))
     }

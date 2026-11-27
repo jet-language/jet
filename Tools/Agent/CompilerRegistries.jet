@@ -415,7 +415,7 @@ code_mask: fn(raw: [U8]) -> [U8] Never! {
         b: raw[i]
         if starts_at(raw, i, "//") {
             loop i < n && raw[i] != (U8{10}) -> i += 1
-            blank_bytes(out, raw, start, i)
+            blank_bytes(^out, raw, start, i)
         } else if starts_at(raw, i, "/*") {
             i += 2
             ^depth: 1
@@ -428,11 +428,11 @@ code_mask: fn(raw: [U8]) -> [U8] Never! {
                     i += 2
                 } else { i += 1 }
             }
-            blank_bytes(out, raw, start, i)
+            blank_bytes(^out, raw, start, i)
         } else if starts_at(raw, i, "\"\"\"") {
             end: index_of(raw, "\"\"\"", i + 3)
             i = if end < 0 -> n else -> end + 3
-            blank_bytes(out, raw, start, i)
+            blank_bytes(^out, raw, start, i)
         } else if b == (U8{34}) || b == (U8{96}) || b == (U8{39}) {
             i += 1
             loop i < n {
@@ -444,7 +444,7 @@ code_mask: fn(raw: [U8]) -> [U8] Never! {
                 i += 1
                 if closing -> break
             }
-            blank_bytes(out, raw, start, i)
+            blank_bytes(^out, raw, start, i)
         } else {
             out.push(b)
             i += 1
@@ -654,7 +654,7 @@ unblock_uses: fn(text: String) -> String Never! {
 
 blank_match: fn(found: Match) -> String Never! {
     ^out: [U8]{}
-    blank_bytes(out, found.text.bytes(), 0, found.text.bytes().len())
+    blank_bytes(^out, found.text.bytes(), 0, found.text.bytes().len())
     String.from_bytes(out) ?? ""
 }
 
@@ -1270,7 +1270,7 @@ jet_tool: fn(lane: ^Lane, script: String, args: [String]) -[Env, Exec, FS, IO, T
     loop arg in args -> argv.push(arg.copy())
     binary: jet_cli()
     cwd: lane.out.copy()
-    execute(lane, binary, argv, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+    execute(^lane, binary, argv, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
 }
 
 exact: fn(ran: Ran, stdout: String, stderr: String) Problem! {
@@ -1283,7 +1283,7 @@ exact: fn(ran: Ran, stdout: String, stderr: String) Problem! {
 front: fn(lane: ^Lane, args: [String], prefix: String, cwd: String, extra: [Setting]) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     files.create_dir_all(files.dirname(prefix)) ?? return Err(problem("`{prefix}` cannot be prepared: {err}"))
     binary: lane.jet.copy()
-    ran: execute(lane, binary, args, cwd, extra, 0, front_timeout_ms()) ?? return Err(err)
+    ran: execute(^lane, binary, args, cwd, extra, 0, front_timeout_ms()) ?? return Err(err)
     files.write("{prefix}.front.log", "{ran.stdout}{ran.stderr}") ?? return Err(problem("`{prefix}.front.log` cannot be written: {err}"))
     record: Dyn.Object([String:Dyn]{"command": Dyn.Text(lane.jet.copy()), "args": texts(args), "cwd": Dyn.Text(cwd.copy()), "status": Dyn.Int(ran.code), "signal": Dyn.Null, "error": Dyn.Null, "stdout": Dyn.Text(ran.stdout.copy()), "stderr": Dyn.Text(ran.stderr.copy())})
     text: json.to_string_pretty(record) ?? return Err(problem("the front record cannot be encoded: {err}"))
@@ -1305,7 +1305,7 @@ library: fn(lane: ^Lane, file: String, prefix: String, lifecycle: String) -[Env,
         }
     }
     hooks: [Setting]{Setting{name: "JET_FRONT_LIBRARY_OBJECT_OUTPUT", value: prefix.copy()}, Setting{name: "JET_FRONT_LIBRARY_LIFECYCLE", value: lifecycle.copy()}}
-    front(lane, [String]{"doc", file}, prefix, files.dirname(file), hooks) ?? return Err(err)
+    front(^lane, [String]{"doc", file}, prefix, files.dirname(file), hooks) ?? return Err(err)
     if files.exists("{prefix}.issues") -> return Err(problem(files.read("{prefix}.issues") ?? ""))
     loop suffix in ([String]{".o", ".exports", ".abi.json", ".threads"}) {
         if !files.exists("{prefix}{suffix}") {
@@ -1318,14 +1318,14 @@ library: fn(lane: ^Lane, file: String, prefix: String, lifecycle: String) -[Env,
 // The runtime imports jet_rt_fault_report, which Jet's linker writes into each
 // image; this platform link assembles it from the shared report source.
 link: fn(lane: ^Lane, source: String, object: String, binary: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
-    link_with(lane, STRICT_CFLAGS, source, object, binary)
+    link_with(^lane, STRICT_CFLAGS, source, object, binary)?
 }
 
 link_with: fn(lane: ^Lane, cflags: [String], source: String, object: String, binary: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
-    report_object: fault_report(lane) ?? return Err(err)
+    report_object: fault_report(^lane) ?? return Err(err)
     ^args: cflags.copy()
     args.extend([String]{source, object, report_object, "-lpthread", "-ldl", "-lm", "-o", binary})
-    execute(lane, process.env_nonempty("CC") ?? "cc", args, lane.out.copy(), [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+    execute(^lane, process.env_nonempty("CC") ?? "cc", args, lane.out.copy(), [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
     Ok()
 }
 
@@ -1338,7 +1338,7 @@ fault_report: fn(lane: ^Lane) -[Env, Exec, FS, IO, Time, Time.Wait]> String Prob
     report: "{cwd}/fault-report.S"
     report_object: "{cwd}/fault-report.o"
     files.write(report, "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{repo}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n") ?? return Err(problem("`{report}` cannot be written: {err}"))
-    execute(lane, "as", [String]{"--64", "-o", report_object, report}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+    execute(^lane, "as", [String]{"--64", "-o", report_object, report}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
     report_object
 }
 
@@ -1349,9 +1349,9 @@ pack_roots_inputs: fn(lane: ^Lane) -[Env, Exec, FS, IO, Time, Time.Wait]> Proble
     loop name in PACK_ROOTS_INPUTS {
         object: if name == "object" -> "runtime.o" else -> "{name}.o"
         source: "{lane.repo}/{BE}LinkPackRoots.fixture/runtime-pack-roots-{name}.s"
-        execute(lane, "as", [String]{"--64", "-o", "{cwd}/{object}", source}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        execute(^lane, "as", [String]{"--64", "-o", "{cwd}/{object}", source}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
     }
-    execute(lane, "ar", [String]{"rcs", "{cwd}/runtime.a", "{cwd}/archive.o"}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+    execute(^lane, "ar", [String]{"rcs", "{cwd}/runtime.a", "{cwd}/archive.o"}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
     Ok()
 }
 
@@ -1366,15 +1366,15 @@ runner_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wai
         label: if call.mode == "" -> "run" else -> call.mode.copy()
         ^args: [String]{"-A", script.copy()}
         if call.witness == "" {
-            report_object: fault_report(lane) ?? return Err(err)
+            report_object: fault_report(^lane) ?? return Err(err)
             args.extend([String]{"{out}/{label}", lane.object.copy(), report_object, "-lpthread", "-ldl", "-lm"})
         } else {
             binary: "{out}/{label}.bin"
-            link(lane, "{lane.repo}/{call.witness}", lane.object.copy(), binary) ?? return Err(err)
+            link(^lane, "{lane.repo}/{call.witness}", lane.object.copy(), binary) ?? return Err(err)
             if call.mode != "" -> args.extend([String]{call.mode.copy(), "{out}/{label}"})
             args.push(binary)
         }
-        ran: execute(lane, lane.jet.copy(), args, lane.repo.copy(), [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        ran: execute(^lane, lane.jet.copy(), args, lane.repo.copy(), [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
         exact(ran, call.expected, "") ?? return Err(problem("{found.name} {label}: {err.message}"))
     }
     Ok()
@@ -1435,7 +1435,7 @@ run_transport: fn(entry: Dyn, repo: String, jet: String, log_dir: String, runtim
     files.create_dir_all(log_dir) ?? return Err(problem("`{log_dir}` cannot be created: {err}"))
     staged: stage_toolchain(jet, runtime, "{log_dir}/toolchain") ?? return Err(err)
     ^lane: Lane{id: id.copy(), out: out.copy(), repo: repo.copy(), log_dir: log_dir.copy(), jet: staged, object: runtime.object.copy(), evidence: [Dyn]{}}
-    if drive(lane, found) == {
+    if drive(^lane, found) == {
         .Ok(_) -> {}
         .Err(failure) -> return {ran: Ran{code: 1, signal: None, timed_out: false, stdout: "", stderr: "{failure.message}\n"}, evidence: lane.evidence.copy()}
     }
@@ -1461,7 +1461,7 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
             unit_args.push("--test")
             unit_args.push(name.copy())
         }
-        jet_tool(lane, found.runner, unit_args) ?? return Err(err)
+        jet_tool(^lane, found.runner, unit_args) ?? return Err(err)
         assembled: files.read("{raw}/unit.jet") ?? return Err(problem("`{raw}/unit.jet` cannot be read: {err}"))
         unit: if found.name == "CollectionsStop" -> collections_stop_unit(assembled) ?? return Err(err) else -> assembled.copy()
         entry: if found.call == .Val(call) -> "\n#Export(c) jet_rt_plain_fixture: fn() {{ {call}() }}\n" else -> ""
@@ -1488,23 +1488,23 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
         }
         lifecycle: "{native}/lifecycle.list"
         files.write(lifecycle, kept.join("\n")) ?? return Err(problem("`{lifecycle}` cannot be written: {err}"))
-        library(lane, fixture, "{native}/fixture", lifecycle) ?? return Err(err)
+        library(^lane, fixture, "{native}/fixture", lifecycle) ?? return Err(err)
         generated: "{native}/driver.c"
         driver: if found.witness != "" -> "{repo}/{found.witness}" else -> generated.copy()
         if found.witness == "" {
             files.write(generated, codec_driver(found.name, export)) ?? return Err(problem("`{generated}` cannot be written: {err}"))
         }
         binary: "{native}/driver"
-        link_with(lane, found.cflags, driver, "{native}/fixture.o", binary) ?? return Err(err)
-        if found.name == "Scheduler" -> return scheduler_verdict(lane, binary)
+        link_with(^lane, found.cflags, driver, "{native}/fixture.o", binary) ?? return Err(err)
+        if found.name == "Scheduler" -> return scheduler_verdict(^lane, binary)?
         if found.fragments == WORLD_SENTRY {
-            return world_sentry_verdict(lane, binary, "{native}/fixture.o")
+            return world_sentry_verdict(^lane, binary, "{native}/fixture.o")?
         }
-        if found.name == "Channel" -> return channel_verdict(lane, binary)
+        if found.name == "Channel" -> return channel_verdict(^lane, binary)?
         if found.name == "SharedPublication" {
-            return publication_verdict(lane, binary, "{native}/fixture.o", found.expected)
+            return publication_verdict(^lane, binary, "{native}/fixture.o", found.expected)?
         }
-        if CRYPTO.contains(found.name) -> return crypto_verdict(lane, found.name, binary)
+        if CRYPTO.contains(found.name) -> return crypto_verdict(^lane, found.name, binary)?
         expected: if found.expected_file != "" -> files.read("{repo}/{found.expected_file}") ?? return Err(problem("`{found.expected_file}` cannot be read: {err}")) else -> found.expected.copy()
         args: if found.name == {
             // The file-leaf export writes, reads back and removes the path given.
@@ -1513,33 +1513,33 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
             "Alloc" -> [String]{"isolated"}
             else -> [String]{}
         }
-        ran: execute(lane, binary, args, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
-        return exact(ran, expected, "")
+        ran: execute(^lane, binary, args, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        return exact(ran, expected, "")?
     }
-    if found.kind == "c" -> return c_verdict(lane, found)
-    if found.kind == "runner" -> return runner_verdict(lane, found)
+    if found.kind == "c" -> return c_verdict(^lane, found)?
+    if found.kind == "runner" -> return runner_verdict(^lane, found)?
     if found.kind == "indices" || found.kind == "roots" {
-        if found.kind == "roots" -> pack_roots_inputs(lane) ?? return Err(err)
+        if found.kind == "roots" -> pack_roots_inputs(^lane) ?? return Err(err)
         expected: if found.kind == "indices" -> "link section indexes: pass\n" else -> "runtime pack object roots: pass\n"
-        ran: execute(lane, staged, [String]{"run", "-A", "{repo}/{found.runner}"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        ran: execute(^lane, staged, [String]{"run", "-A", "{repo}/{found.runner}"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
         exact(ran, expected, "") ?? return Err(err)
         if found.kind == "indices" -> return Ok()
     }
     if found.kind == "link" {
-        pack_roots_inputs(lane) ?? return Err(err)
-        linked: execute(lane, staged, [String]{"run", "-A", "{repo}/{found.runner}", "--", "{out}/consumer", "{out}/consumer.o", "{out}/runtime.o", "{out}/runtime.a"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        pack_roots_inputs(^lane) ?? return Err(err)
+        linked: execute(^lane, staged, [String]{"run", "-A", "{repo}/{found.runner}", "--", "{out}/consumer", "{out}/consumer.o", "{out}/runtime.o", "{out}/runtime.a"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
         receipt: regex.compile("linked .+: [0-9]+ bytes; read [0-9]+ ms, link [0-9]+ ms, write [0-9]+ ms\\n") ?? return Err(problem("linker pattern: {err}"))
         if !receipt.full_match(linked.stdout) || linked.stderr != "" {
             return Err(problem("linker artifact receipt differs"))
         }
     }
     if found.kind == "roots" || found.kind == "link" {
-        consumer: execute(lane, "{out}/consumer", [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
-        return exact(consumer, "", "")
+        consumer: execute(^lane, "{out}/consumer", [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        return exact(consumer, "", "")?
     }
     if found.kind == "cli" {
-        ran: execute(lane, staged, [String]{"run", "-A", "{repo}/{found.runner}", "--", staged.copy(), "{out}/scratch"}, repo, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
-        return exact(ran, found.expected, "")
+        ran: execute(^lane, staged, [String]{"run", "-A", "{repo}/{found.runner}", "--", staged.copy(), "{out}/scratch"}, repo, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        return exact(ran, found.expected, "")?
     }
     Err(problem("unimplemented transport {found.kind}"))
 }
@@ -1551,15 +1551,15 @@ scheduler_verdict: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Ti
     out: lane.out.copy()
     repo: lane.repo.copy()
     loop threads in ([String]{"1", "2", "8"}) {
-        ran: execute(lane, binary, [String]{}, out, [Setting]{Setting{name: "JET_SCHEDULER_THREADS", value: threads.copy()}}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        ran: execute(^lane, binary, [String]{}, out, [Setting]{Setting{name: "JET_SCHEDULER_THREADS", value: threads.copy()}}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
         exact(ran, "", "") ?? return Err(problem("JET_SCHEDULER_THREADS={threads}: {err.message}"))
     }
     header: trap_literal(repo, "trap_msg_header_panic") ?? return Err(err)
     canceled: scheduler_literal(repo, "scheduler_msg_canceled") ?? return Err(err)
     prelude: trap_literal(repo, "trap_msg_prelude_end") ?? return Err(err)
     footer: trap_literal(repo, "trap_footer_e3001") ?? return Err(err)
-    panicked: execute(lane, binary, [String]{"root-panic"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
-    exact(panicked, "", "{header}{canceled}{prelude}{footer}")
+    panicked: execute(^lane, binary, [String]{"root-panic"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+    exact(panicked, "", "{header}{canceled}{prelude}{footer}")?
 }
 
 // The world/sentry host runs the world, sentry, test-scope and allocation
@@ -1578,28 +1578,28 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
     loop name in WORLD_SENTRY_LINKED {
         source: "{repo}/{RT}{name}.c"
         host: "{out}/native/{name}"
-        if link(lane, source, object, host) == {
+        if link(^lane, source, object, host) == {
             .Err(failed) -> { failures.push("{name} link: {failed.message}") }
             .Ok(_) -> {
                 expected: puts_lines(source) ?? {
                     failures.push("{name}: {err.message}")
                     next
                 }
-                failures.extend(step_failures(name, execute(lane, host, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), expected, ""))
+                failures.extend(step_failures(name, execute(^lane, host, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), expected, ""))
             }
         }
     }
     ledgers: "{out}/ledgers"
     files.remove_all(ledgers) ?? ()
     silent: Setting{name: "JET_MEMORY_LEDGER", value: "{ledgers}/checks/ledger.jsonl"}
-    failures.extend(step_failures("witnesses", execute(lane, binary, [String]{}, out, [Setting]{silent}, 0, TRANSPORT_TIMEOUT_MS), "", ""))
-    failures.extend(step_failures("source-gate", execute(lane, binary, [String]{"source-gate"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), "", ""))
+    failures.extend(step_failures("witnesses", execute(^lane, binary, [String]{}, out, [Setting]{silent}, 0, TRANSPORT_TIMEOUT_MS), "", ""))
+    failures.extend(step_failures("source-gate", execute(^lane, binary, [String]{"source-gate"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), "", ""))
     returned: "{ledgers}/return/ledger.jsonl"
     stopped: "{ledgers}/stop/ledger.jsonl"
     recorded: Setting{name: "JET_MEMORY_LEDGER", value: returned.copy()}
-    failures.extend(step_failures("ledger", execute(lane, binary, [String]{"ledger"}, out, [Setting]{recorded}, 0, TRANSPORT_TIMEOUT_MS), "*", "*"))
+    failures.extend(step_failures("ledger", execute(^lane, binary, [String]{"ledger"}, out, [Setting]{recorded}, 0, TRANSPORT_TIMEOUT_MS), "*", "*"))
     stopping: Setting{name: "JET_MEMORY_LEDGER", value: stopped.copy()}
-    failures.extend(step_failures("ledger-stop", execute(lane, binary, [String]{"ledger-stop"}, out, [Setting]{stopping}, 70, TRANSPORT_TIMEOUT_MS), "", "Jet.UseAfterLifetime"))
+    failures.extend(step_failures("ledger-stop", execute(^lane, binary, [String]{"ledger-stop"}, out, [Setting]{stopping}, 70, TRANSPORT_TIMEOUT_MS), "", "Jet.UseAfterLifetime"))
     ^texts: [String]{}
     loop path in ([String]{returned, stopped}) {
         text: files.read(path) ?? {
@@ -1630,7 +1630,7 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
 channel_verdict: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     out: lane.out.copy()
     ^failures: [String]{}
-    if execute(lane, binary, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) == {
+    if execute(^lane, binary, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) == {
         .Err(failed) -> { failures.push("witnesses: {failed.message}") }
         .Ok(ran) -> {
             if ran.stderr != "" {
@@ -1645,7 +1645,7 @@ channel_verdict: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time
     stops: [[String]]{[String]{"select-closed", "select closed"}, [String]{"select-empty", "select: no arms registered"}}
     loop stop in stops {
         mode: stop[0].copy()
-        if execute(lane, binary, [String]{mode.copy()}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) == {
+        if execute(^lane, binary, [String]{mode.copy()}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) == {
             .Err(failed) -> { failures.push("{mode}: {failed.message}") }
             .Ok(ran) -> {
                 if ran.stdout != "" {
@@ -1665,12 +1665,12 @@ channel_verdict: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time
 // Shared weak host, linked against the same object, its three lines.
 publication_verdict: fn(lane: ^Lane, binary: String, object: String, expected: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     out: lane.out.copy()
-    ^failures: step_failures("publication", execute(lane, binary, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), expected, "")
+    ^failures: step_failures("publication", execute(^lane, binary, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), expected, "")
     host: "{out}/native/{PUBLICATION_LINKED}"
-    if link(lane, "{lane.repo}/{RT}{PUBLICATION_LINKED}.c", object, host) == {
+    if link(^lane, "{lane.repo}/{RT}{PUBLICATION_LINKED}.c", object, host) == {
         .Err(failed) -> { failures.push("{PUBLICATION_LINKED} link: {failed.message}") }
         .Ok(_) -> {
-            failures.extend(step_failures(PUBLICATION_LINKED, execute(lane, host, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), WEAK_EXPECTED, ""))
+            failures.extend(step_failures(PUBLICATION_LINKED, execute(^lane, host, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), WEAK_EXPECTED, ""))
         }
     }
     if failures.len() > 0 {
@@ -1716,7 +1716,7 @@ step_failures: fn(step: String, result: Ran Problem!, stdout: String, stderr: St
 // stops, and for AgeV1 every frozen open and seal vector.
 crypto_verdict: fn(lane: ^Lane, name: String, binary: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     ^failures: [String]{}
-    if name == "AgeV1" -> failures.extend(age_failures(lane, binary) ?? return Err(err)) else {
+    if name == "AgeV1" -> failures.extend(age_failures(^lane, binary) ?? return Err(err)) else {
         expected: witness_stdout(lane.repo, name) ?? return Err(err)
         if expected == "" -> failures.push("{name}: the witness commits no stdout literal")
         if CRYPTO_FROZEN.contains(name) {
@@ -1726,9 +1726,9 @@ crypto_verdict: fn(lane: ^Lane, name: String, binary: String) -[Env, Exec, FS, I
             }
         }
         timeout: if name == "CryptoEd25519Signature" -> 300000 else -> 60000
-        failures.extend(step_failures(name, execute(lane, binary, [String]{}, lane.out.copy(), [Setting]{}, 0, timeout), expected, ""))
+        failures.extend(step_failures(name, execute(^lane, binary, [String]{}, lane.out.copy(), [Setting]{}, 0, timeout), expected, ""))
         if name == "CryptoOSEntropy" {
-            failures.extend(world_entropy_failures(lane, binary) ?? return Err(err))
+            failures.extend(world_entropy_failures(^lane, binary) ?? return Err(err))
         }
     }
     if failures.len() > 0 -> return Err(problem("crypto verdict: {failures.join("; ")}"))
@@ -1747,7 +1747,7 @@ world_entropy_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Tim
         failures.push("CryptoOSEntropy: the frozen World stop reference is damaged")
     }
     loop count in WORLD_ENTROPY_COUNTS {
-        failures.extend(step_failures("world {count}", execute(lane, binary, [String]{"world", count.copy()}, lane.out.copy(), [Setting]{}, code, 60000), "", expected))
+        failures.extend(step_failures("world {count}", execute(^lane, binary, [String]{"world", count.copy()}, lane.out.copy(), [Setting]{}, code, 60000), "", expected))
     }
     Ok(failures)
 }
@@ -1776,7 +1776,7 @@ age_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wa
         files.write_bytes(path, cipher) ?? return Err(problem("`{path}` cannot be written: {err}"))
         valid: if field(test, "valid") == .Bool(true) -> "1" else -> "0"
         plain: if field(test, "plainSha256") == .Text(digest) -> digest.copy() else -> "-"
-        failures.extend(step_failures("open {name}", execute(lane, binary, [String]{"open", text_field(test, "identity"), path, valid, plain}, lane.out.copy(), [Setting]{}, 0, 60000), "", ""))
+        failures.extend(step_failures("open {name}", execute(^lane, binary, [String]{"open", text_field(test, "identity"), path, valid, plain}, lane.out.copy(), [Setting]{}, 0, 60000), "", ""))
     }
     loop test in array_field(frozen, "seals") {
         name: text_field(test, "name")
@@ -1788,7 +1788,7 @@ age_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wa
         capture_path: "{material}/{name}.capture.age"
         files.write_bytes(plain_path, plain) ?? return Err(problem("`{plain_path}` cannot be written: {err}"))
         files.write_bytes(cipher_path, cipher) ?? return Err(problem("`{cipher_path}` cannot be written: {err}"))
-        sealed: step_failures("seal {name}", execute(lane, binary, [String]{"seal", text_field(test, "identity"), plain_path, cipher_path, "{count}", capture_path.copy()}, lane.out.copy(), [Setting]{}, 0, 60000), "", "")
+        sealed: step_failures("seal {name}", execute(^lane, binary, [String]{"seal", text_field(test, "identity"), plain_path, cipher_path, "{count}", capture_path.copy()}, lane.out.copy(), [Setting]{}, 0, 60000), "", "")
         if sealed.len() > 0 {
             failures.extend(sealed)
             next
@@ -1808,7 +1808,7 @@ witness_stdout: fn(repo: String, name: String) -[FS]> String Problem! {
     if files.exists(stdout_file) {
         return files.read(stdout_file) ?? return Err(problem("`{stdout_file}` cannot be read: {err}"))
     }
-    puts_lines("{repo}/{RT}{name}Witness.c")
+    puts_lines("{repo}/{RT}{name}Witness.c")?
 }
 
 // The lines the C source at `path` `puts`, each ending in a newline.
@@ -1828,10 +1828,10 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
     repo: lane.repo.copy()
     // The runtime unit with this fixture's test fragment, as the package's
     // Source/Runtime.jet beside its manifest.
-    jet_tool(lane, found.runner, [String]{"--root", "{repo}/Compiler", "unit", "{out}/library", "--test", found.name}) ?? return Err(err)
+    jet_tool(^lane, found.runner, [String]{"--root", "{repo}/Compiler", "unit", "{out}/library", "--test", found.name}) ?? return Err(err)
     files.create_dir_all("{out}/library/Source") ?? return Err(problem("`{out}/library/Source` cannot be created: {err}"))
     files.rename("{out}/library/unit.jet", "{out}/library/Source/Runtime.jet") ?? return Err(problem("`{out}/library/unit.jet` cannot be moved: {err}"))
-    library(lane, "{out}/library/Source/Runtime.jet", "{out}/jet_runtime_jet", "{repo}/Compiler/JetRuntime/lifecycle.list") ?? return Err(err)
+    library(^lane, "{out}/library/Source/Runtime.jet", "{out}/jet_runtime_jet", "{repo}/Compiler/JetRuntime/lifecycle.list") ?? return Err(err)
     source: if found.name == {
         "VaultHooks" | "VaultProvider" -> "{repo}/{RT}{found.name}Witness.c"
         "Thread" -> "{repo}/{RT}thread-fixture.c"
@@ -1844,13 +1844,13 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
         files.write(source, text) ?? return Err(problem("`{source}` cannot be written: {err}"))
     }
     binary: "{out}/driver"
-    link(lane, source, "{out}/jet_runtime_jet.o", binary) ?? return Err(err)
+    link(^lane, source, "{out}/jet_runtime_jet.o", binary) ?? return Err(err)
     if found.name == "HostFault" {
-        plain: execute(lane, binary, [String]{}, out, [Setting]{}, 101, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        plain: execute(^lane, binary, [String]{}, out, [Setting]{}, 101, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
         exact(plain, "", "A\n") ?? return Err(err)
         unreachable: trap_literal(repo, "trap_msg_unreachable") ?? return Err(err)
-        trapped: execute(lane, binary, [String]{"unreachable"}, out, [Setting]{}, 101, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
-        return exact(trapped, "", "{unreachable}A\n")
+        trapped: execute(^lane, binary, [String]{"unreachable"}, out, [Setting]{}, 101, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        return exact(trapped, "", "{unreachable}A\n")?
     }
     if found.name == "TrapReport" {
         header: trap_literal(repo, "trap_msg_header_panic") ?? return Err(err)
@@ -1858,8 +1858,8 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
         footer: trap_literal(repo, "trap_footer_e3001") ?? return Err(err)
         simple: "{header}registry boom{prelude}{footer}"
         loop kind in 0..<5 {
-            direct: execute(lane, binary, [String]{"{kind}", "direct"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
-            captured: execute(lane, binary, [String]{"{kind}", "captured"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+            direct: execute(^lane, binary, [String]{"{kind}", "direct"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+            captured: execute(^lane, binary, [String]{"{kind}", "captured"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
             stop: if kind == 1 -> "Stop: Jet.ArithmeticOrBoundsFailure:" else -> "Stop: Jet.Panic:"
             if direct.stdout != "" || !direct.stderr.starts_with(stop) {
                 return Err(problem("trap report process-edge verdict differs"))
@@ -1879,7 +1879,7 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
         else -> ""
     }
     loop args in driver_runs(found, out) {
-        ran: execute(lane, binary, args, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
+        ran: execute(^lane, binary, args, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) ?? return Err(err)
         exact(ran, expected, "") ?? return Err(err)
     }
     Ok()
@@ -2209,7 +2209,7 @@ run_registries: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Ti
             result["reason"] = Dyn.Text("runtime prerequisite: {loaded.error}")
             tally.blocked += 1
         } else {
-            if run_entry(result, entry, manifest, repo, jet, log_dir, loaded.runtime, adapter, runs) == {
+            if run_entry(^result, entry, manifest, repo, jet, log_dir, loaded.runtime, adapter, ^runs) == {
                 .Ok(_) -> {
                     result["status"] = Dyn.Text("PASS")
                     tally.passed += 1

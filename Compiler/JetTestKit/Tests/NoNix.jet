@@ -47,7 +47,7 @@ no_nix_test_assets: fn(root: String) {
         cases_test_source(root, name, "env: CASE_VALUE=value\nenv: LC_ALL=C\nstep: jetpack -c 'set -eu; test ! -e /nix/store; {relation} /proc/self/net/dev -ef /proc/{pid}/net/dev; read line; echo \"$line|$CASE_VALUE|$1\"' scenario 'argument with spaces'\nisolate: no-nix network={name}\nstdin: input.stdin\nstdout: = expected.out\nstderr: empty\n")
         ^context: cases_test_context(root, files.join(root, "scratch-{name}"))
         context.env.jet = cases_test_real_jet("to build the no-nix launcher")
-        outcome: kit_cases_run(cases_test_entry(name), context)[0]
+        outcome: kit_cases_run(cases_test_entry(name), context)?[0]
         assert_eq(outcome.verdict.status, "PASS")
         assert_eq(outcome.run.code, 0)
     }
@@ -79,7 +79,7 @@ no_nix_test_assets: fn(root: String) {
     loop byte in "/nix/store/aaaaaaaa-glibc/lib/ld-linux-x86-64.so.2".bytes() -> bytes.push(byte)
     bytes.push(U8{0})
     loop byte in "tail".bytes() -> bytes.push(byte)
-    no_nix_test_interp(bytes, interpreter_offset, "/nix/store/aaaaaaaa-glibc/lib/ld-linux-x86-64.so.2".bytes().len() + 1)
+    no_nix_test_interp(^bytes, interpreter_offset, "/nix/store/aaaaaaaa-glibc/lib/ld-linux-x86-64.so.2".bytes().len() + 1)
     source: files.join(root, "image")
     destination: files.join(root, "patched")
     files.write_bytes(source, bytes) ?? panic("write ELF")
@@ -104,18 +104,18 @@ no_nix_test_assets: fn(root: String) {
 no_nix_test_elf64: fn(body: [U8]) -> [U8] {
     ^bytes: [U8]{127, 69, 76, 70, 2, 1, 1}
     loop bytes.len() < 120 -> bytes.push(U8{0})
-    no_nix_test_put(bytes, 32, 8, 64)
-    no_nix_test_put(bytes, 54, 2, 56)
-    no_nix_test_put(bytes, 56, 2, 1)
+    no_nix_test_put(^bytes, 32, 8, 64)
+    no_nix_test_put(^bytes, 54, 2, 56)
+    no_nix_test_put(^bytes, 56, 2, 1)
     loop byte in body -> bytes.push(byte)
     bytes
 }
 
 // Make the image's one program header PT_INTERP over `size` bytes at `offset`.
 no_nix_test_interp: fn(bytes: ^[U8], offset: Int, size: Int) {
-    no_nix_test_put(bytes, 64, 4, 3)
-    no_nix_test_put(bytes, 72, 8, offset)
-    no_nix_test_put(bytes, 96, 8, size)
+    no_nix_test_put(^bytes, 64, 4, 3)
+    no_nix_test_put(^bytes, 72, 8, offset)
+    no_nix_test_put(^bytes, 96, 8, size)
 }
 
 no_nix_test_put: fn(bytes: ^[U8], offset: Int, width: Int, value: Int) {
@@ -132,7 +132,7 @@ no_nix_test_put: fn(bytes: ^[U8], offset: Int, width: Int, value: Int) {
     kit_exec_write(files.join(root, "Tests/Cases/group/cleared.out"), "case|step|fallback")
     kit_exec_write(files.join(root, "Tests/Cases/group/inherited.out"), "1")
     context: cases_test_context(root, files.join(root, "scratch"))
-    assert_eq(kit_cases_run(cases_test_entry("cleared"), context)[0].verdict.status, "PASS")
+    assert_eq(kit_cases_run(cases_test_entry("cleared"), context)?[0].verdict.status, "PASS")
     loop (i, source) in
         ["env-clear: true\n", "step: jet -c true\nenv-clear: false\n", "step: jet -c true\nenv-clear: true\nenv-clear: true\n", "copy: a b\nenv-clear: true\n"] {
         cases_test_source(root, "clear-bad-{i}", source)
@@ -146,7 +146,7 @@ no_nix_test_put: fn(bytes: ^[U8], offset: Int, width: Int, value: Int) {
     kit_exec_write(files.join(root, "Tests/Cases/group/cleared.out"), "step|fallback")
     cases_test_source(root, "child", "env: CASE_VALUE=case\nspawn child: jet -c 'set -eu; test -z \"${{HOME+x}}\"; test -z \"${{NO_COLOR+x}}\"; printf \"%s|%s\" \"$CASE_VALUE\" \"$1\"' scenario {{env:HOME|fallback}}\nenv-clear: true\nenv: CASE_VALUE=step\nwait: child\nstdout: = cleared.out\nstderr: empty\n")
     context: cases_test_context(root, files.join(root, "scratch"))
-    assert_eq(kit_cases_run(cases_test_entry("child"), context)[0].verdict.status, "PASS")
+    assert_eq(kit_cases_run(cases_test_entry("child"), context)?[0].verdict.status, "PASS")
     loop action in
         ["copy: a b", "remove: a", "concat: a b", "write: a b", "inventory before: .", "step: printf x\ncapture: x stdout doc $", "spawn child: printf x\nwait: child"] {
         loop modifier in ["env-clear: true", "isolate: no-nix"] {

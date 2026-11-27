@@ -133,13 +133,13 @@ sema_frame_schedule_build: fn(operations: [FrameOperation]) -> SemaFrameSchedule
                     if unknown_alias {
                         conservative.push("{left.name} and {right.name} keep source order because aliasing is unknown")
                         if !conflict {
-                            sema_frame_push_dependency(dependencies, dependency_keys, left_index, right_index, "unknown resource", "unknown aliasing")
+                            sema_frame_push_dependency(^dependencies, ^dependency_keys, left_index, right_index, "unknown resource", "unknown aliasing")
                         }
                     }
                     if conflict {
                         ^resource: if unknown_alias -> "unknown resource" else -> sema_frame_resource_label(left_access.resource)
                         ^reason: "{left.name} {sema_frame_mode_name(left_access.mode)} -> {right.name} {sema_frame_mode_name(right_access.mode)}"
-                        sema_frame_push_dependency(dependencies, dependency_keys, left_index, right_index, resource, reason)
+                        sema_frame_push_dependency(^dependencies, ^dependency_keys, left_index, right_index, resource, reason)
                     }
                     if left_access.resource == {
                         .Named(resource) -> {
@@ -159,16 +159,16 @@ sema_frame_schedule_build: fn(operations: [FrameOperation]) -> SemaFrameSchedule
                 }
             }
             if left.external_effect || right.external_effect {
-                sema_frame_push_dependency(dependencies, dependency_keys, left_index, right_index, "external effect", "visible external effects preserve source order")
+                sema_frame_push_dependency(^dependencies, ^dependency_keys, left_index, right_index, "external effect", "visible external effects preserve source order")
             }
         }
     }
-    ^async_error: sema_frame_check_async_uses(operations, events, dependencies, dependency_keys)
+    ^async_error: sema_frame_check_async_uses(operations, events, ^dependencies, ^dependency_keys)
     if async_error != None -> return SemaFrameScheduleBuild{schedule: None, error: async_error}
     ^retentions: sema_frame_retentions(operations, events)
-    ^reuse: sema_frame_reuse(operations, events, conservative)
-    sema_frame_sort_dependencies(dependencies)
-    sema_frame_sort_transfers(transfers)
+    ^reuse: sema_frame_reuse(operations, events, ^conservative)
+    sema_frame_sort_dependencies(^dependencies)
+    sema_frame_sort_transfers(^transfers)
     conservative = sema_frame_strings_sorted_unique(conservative)
     SemaFrameScheduleBuild{
         schedule: Val(FrameSchedule{operations: operations, dependencies: dependencies, transfers: transfers, reuse: reuse, retentions: retentions, conservative: conservative}),
@@ -303,12 +303,12 @@ sema_frame_check_async_uses: fn(operations: [FrameOperation], events: [FrameEven
                 if event_index < 0 {
                     return Val("operation `{operation.name}` has no completion event `{token}`")
                 }
-                sema_frame_push_dependency(dependencies, keys, index, event_index, "completion", "{operation.name} completes at event {token}")
+                sema_frame_push_dependency(^dependencies, ^keys, index, event_index, "completion", "{operation.name} completes at event {token}")
                 loop later_index in event_index + 1..<operations.len() {
                     ^later_operation: operations[later_index]
                     loop access in later_operation.accesses {
                         if sema_frame_operation_overlaps(operation, access) {
-                            sema_frame_push_dependency(dependencies, keys, event_index, later_index, "completion", "event {token} releases submitted owners")
+                            sema_frame_push_dependency(^dependencies, ^keys, event_index, later_index, "completion", "event {token} releases submitted owners")
                         }
                     }
                 }
@@ -378,7 +378,7 @@ sema_frame_reuse: fn(operations: [FrameOperation], events: [FrameEventIndex], co
             }
         }
     }
-    sema_frame_sort_uses(uses)
+    sema_frame_sort_uses(^uses)
     candidates: loop usage in uses if usage.temporary -> usage
     ^reuse: [FrameReuse]{}
     loop right in candidates {
@@ -426,7 +426,7 @@ sema_frame_reuse: fn(operations: [FrameOperation], events: [FrameEventIndex], co
         }
         reuse.push(FrameReuse{previous_resource: left.resource, next_resource: right.resource, previous_last_use: left.last, next_first_use: right.first, legal: legal, reason: reason_text})
     }
-    sema_frame_sort_reuse(reuse)
+    sema_frame_sort_reuse(^reuse)
     reuse
 }
 

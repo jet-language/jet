@@ -313,7 +313,7 @@ sema_call_core_source_target: fn(environment: SemaScopeEnvironment, program: Sem
         diagnostics.push(sema_call_not_callable(member, sema_registration_export_ty(graph, export) ?? Type.Named{name: "Unknown"}, span))
         return None
     }
-    sema_call_export_function_target(environment, program, export, row, type_args, span, diagnostics)
+    sema_call_export_function_target(environment, program, export, row, type_args, span, ^diagnostics)
 }
 
 // The registered function row an export names; None when it names no function.
@@ -333,7 +333,7 @@ sema_call_export_function_row: fn(environment: SemaScopeEnvironment, program: Se
 sema_call_export_function_target: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, export: SemaRegistrationExport, row: SemaRegistrationRowRef, type_args: [Type], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
     graph: program.registration_graph
     registered: graph.modules[row.module_index].functions[row.row]
-    ^target: sema_call_direct_target_from_registration(registered, program.registration_graph, environment.module_identity, environment.package_identity, environment.generic_params, type_args, span, diagnostics) ?? return None
+    ^target: sema_call_direct_target_from_registration(registered, program.registration_graph, environment.module_identity, environment.package_identity, environment.generic_params, type_args, span, ^diagnostics) ?? return None
     // As for a field, the signature names types as the owning module sees
     // them (`Stat` is `core.files`' own, `Slot` is `slots`' own), so it
     // resolves there with its type parameters kept, before the caller's
@@ -352,25 +352,25 @@ sema_call_export_function_target: fn(environment: SemaScopeEnvironment, program:
 sema_call_try_source_module_call: fn(alias: String, alias_span: Span, member: String, shown: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck Never! {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     imported: sema_call_source_import_target(check.environment.*, check.program.*, alias) ?? return unhandled
-    if !sema_call_core_record_import_reference(check, imported, alias_span) -> return unhandled
+    if !sema_call_core_record_import_reference(^check, imported, alias_span) -> return unhandled
     graph: check.program.registration_graph
     module_index: sema_registration_module_index_text(graph, imported.module_identity) ?? return unhandled
     // A Core source module imported by its bare name (`use app`) is called
     // here, not through the Core module-method route.
     ^unbuilt: SemaCoreUnbuiltCall?{None}
     if module_is_core(graph.modules[module_index].module_identity) {
-        sema_call_core_unbuilt_note(graph.modules[module_index].module_name, member, span, check, unbuilt)
+        sema_call_core_unbuilt_note(graph.modules[module_index].module_name, member, span, check, ^unbuilt)
     }
     if module_is_core(graph.modules[module_index].module_identity) {
-        if sema_app_field_error_refused(graph.modules[module_index].module_name, member, args, check) {
+        if sema_app_field_error_refused(graph.modules[module_index].module_name, member, args, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         // Before the live route, which `notify` takes: a device call is
         // checked for its target and purpose whichever route checks it.
-        sema_call_app_device(graph.modules[module_index].module_name, member, alias, span, args, check.environment.*, check.program.*, check.context.function_name, check.diagnostics)
-        sema_call_perf_name(graph.modules[module_index].module_name, member, args, check.diagnostics)
+        sema_call_app_device(graph.modules[module_index].module_name, member, alias, span, args, check.environment.*, check.program.*, check.context.function_name, ^check.diagnostics)
+        sema_call_perf_name(graph.modules[module_index].module_name, member, args, ^check.diagnostics)
         if sema_live_member(graph.modules[module_index].module_name, member) {
-            live: sema_call_live(member, alias, args, type_args, span, expected, check)
+            live: sema_call_live(member, alias, args, type_args, span, expected, ^check)
             return SemaMethodSpecialCheck{handled: true, value: live.value}
         }
     }
@@ -382,36 +382,36 @@ sema_call_try_source_module_call: fn(alias: String, alias_span: Span, member: St
         } else {
             check.diagnostics.push(sema_call_import_member_unknown(graph.modules[module_index].module_name, shown, alias_span))
         }
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
         return failed
     }
     // A `#Import c.lib: module` member is a registered foreign row of the
     // synthetic library module, called directly like a source function.
     ^direct: SemaCallDirectTarget?{None}
     if sema_call_export_function_row(check.environment.*, check.program.*, export) == .Val(row) {
-        direct = Val(sema_call_export_function_target(check.environment.*, check.program.*, export, row, type_args, span, check.diagnostics) ?? return failed)
+        direct = Val(sema_call_export_function_target(check.environment.*, check.program.*, export, row, type_args, span, ^check.diagnostics) ?? return failed)
     } else if sema_call_export_foreign_target(graph, export) == .Val(foreign) {
         if type_args.len() > 0 {
             check.diagnostics.push(sema_call_not_generic_diagnostic(member, span))
-            loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+            loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
             return failed
         }
         direct = Val(foreign)
     }
     target: direct ?? {
         check.diagnostics.push(sema_call_import_member_unknown(graph.modules[module_index].module_name, shown, span))
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
         return failed
     }
-    place: sema_call_try_memory_place(target, args, span, expected, check)
+    place: sema_call_try_memory_place(target, args, span, expected, ^check)
     if place.handled {
-        sema_call_core_unbuilt_settle(unbuilt, before, check.diagnostics)
+        sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics)
         return place
     }
     check.scopes.ownership_call_depth += 1
-    ^value: sema_call_core_check_source_owned(target, "{alias}.{shown}", type_args, args, span, expected, check)
+    ^value: sema_call_core_check_source_owned(target, "{alias}.{shown}", type_args, args, span, expected, ^check)
     check.scopes.ownership_call_depth -= 1
-    sema_call_core_unbuilt_settle(unbuilt, before, check.diagnostics)
+    sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics)
     return SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -629,18 +629,18 @@ sema_call_core_no_os_refused: fn(check: ^SemaBodyCheck, module_name: String, mem
 // Resolve a Core call against source exports.
 sema_call_core_resolve_route: fn(check: ^SemaBodyCheck, module_name: String, member: String, type_args: [Type], actual_arity: Int, span: Span) -> SemaCoreCallRoute? {
     ^diagnostic_count: check.diagnostics.len()
-    if sema_call_core_no_os_refused(check, module_name, member, span) -> return None
+    if sema_call_core_no_os_refused(^check, module_name, member, span) -> return None
     if sema_call_core_typed_decode_call(module_name, member, type_args) == .Val(role) {
-        return sema_call_core_typed_decode_route(check, module_name, role, type_args, span)
+        return sema_call_core_typed_decode_route(^check, module_name, role, type_args, span)
     }
     source_identity: sema_call_core_module_identity(check.environment.*, check.program.*, module_name)
     source: if source_identity == {
-        .Val(identity) -> sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, false, check.diagnostics)
+        .Val(identity) -> sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, false, ^check.diagnostics)
         .None -> None
     }
     if source == {
         .Val(target) -> {
-            sema_call_core_tolerant_form_lint(check, module_name, member, member, span)
+            sema_call_core_tolerant_form_lint(^check, module_name, member, member, span)
             return Val(SemaCoreCallRoute.Source{target: target})
         }
         .None -> {}
@@ -678,15 +678,15 @@ sema_call_core_resolve_import_route: fn(check: ^SemaBodyCheck, alias: String, re
         return None
     }
     member: sema_call_core_import_member(imported, requested_member) ?? return None
-    if !sema_call_core_record_import_reference(check, imported, alias_span) -> return None
+    if !sema_call_core_record_import_reference(^check, imported, alias_span) -> return None
     if imported.module_name == "core.mem" {
         if shared_lifetime_core_member(member) == .Val(lifetime) {
             return Val(SemaCoreCallRoute.SharedSite{lifetime: lifetime})
         }
     }
-    if sema_call_core_no_os_refused(check, imported.module_name, member, span) -> return None
+    if sema_call_core_no_os_refused(^check, imported.module_name, member, span) -> return None
     if sema_call_core_typed_decode_call(imported.module_name, member, type_args) == .Val(role) {
-        return sema_call_core_typed_decode_route(check, imported.module_name, role, type_args, span)
+        return sema_call_core_typed_decode_route(^check, imported.module_name, role, type_args, span)
     }
     ^diagnostic_count: check.diagnostics.len()
     // `core.term` owns only the one-argument print and eprint wrappers; other
@@ -694,12 +694,12 @@ sema_call_core_resolve_import_route: fn(check: ^SemaBodyCheck, alias: String, re
     variadic_term: imported.module_name == "core.term" && (member == "print" || member == "eprint") && actual_arity != 1
     source_identity: if variadic_term -> None else -> sema_call_core_import_source_identity(check.environment.*, check.program.*, imported)
     source: if source_identity == {
-        .Val(identity) -> sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, false, check.diagnostics)
+        .Val(identity) -> sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, false, ^check.diagnostics)
         .None -> None
     }
     if source == {
         .Val(target) -> {
-            sema_call_core_tolerant_form_lint(check, imported.module_name, member, requested_member, span)
+            sema_call_core_tolerant_form_lint(^check, imported.module_name, member, requested_member, span)
             return Val(SemaCoreCallRoute.Source{target: target})
         }
         .None -> {}
@@ -716,13 +716,13 @@ sema_call_core_resolve_import_route: fn(check: ^SemaBodyCheck, alias: String, re
 sema_call_core_resolve_import_path_route: fn(check: ^SemaBodyCheck, alias: String, module_name: String, member: String, type_args: [Type], actual_arity: Int, span: Span, alias_span: Span) -> SemaCoreCallRoute? {
     imported: sema_call_core_import_target(check.environment.*, check.program.*, alias) ?? return None
     if imported.item != None -> return None
-    if !sema_call_core_record_import_reference(check, imported, alias_span) -> return None
+    if !sema_call_core_record_import_reference(^check, imported, alias_span) -> return None
     if module_name == "core.mem" {
         if shared_lifetime_core_member(member) == .Val(lifetime) {
             return Val(SemaCoreCallRoute.SharedSite{lifetime: lifetime})
         }
     }
-    sema_call_core_resolve_route(check, module_name, member, type_args, actual_arity, span)
+    sema_call_core_resolve_route(^check, module_name, member, type_args, actual_arity, span)
 }
 
 // `("core.term", "print")` and `("core.term", "progress")`: an imported
@@ -740,7 +740,7 @@ sema_call_core_variadic_term: fn(check: ^SemaBodyCheck, alias: String, requested
     }
     member: sema_call_core_import_member(imported, requested_member) ?? return None
     if member != "print" && (member != "progress" || actual_arity == 0) -> return None
-    if !sema_call_core_record_import_reference(check, imported, alias_span) -> return None
+    if !sema_call_core_record_import_reference(^check, imported, alias_span) -> return None
     Val(member)
 }
 
@@ -770,7 +770,7 @@ sema_call_try_core_math_abs: fn(module_name: String, member: String, type_args: 
         return unhandled
     }
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(args[0].expr, None, check, probe_diagnostics) ?? return unhandled
+    probed: sema_probe_expression(args[0].expr, None, ^check, ^probe_diagnostics) ?? return unhandled
     ^type_name: ""
     ^result_ty: Type.Float
     if probed.ty == Type.Float -> type_name = "Float"
@@ -784,9 +784,9 @@ sema_call_try_core_math_abs: fn(module_name: String, member: String, type_args: 
     }
     if probed.ty == (Type.Named{name: "Complex"}) -> type_name = "Complex"
     if type_name == "" -> return unhandled
-    value: sema_check_expression(args[0].expr, None, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    value: sema_check_expression(args[0].expr, None, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     magnitude: sema_tree_node(result_ty, TExprKind.MathBuiltin{type_name: type_name, function: "abs", args: [TExpr]{value}}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `("core.math", "is_nan" | "is_inf" | "is_finite")`:
@@ -801,9 +801,9 @@ sema_call_try_core_math_float_class: fn(module_name: String, member: String, typ
     }
     if sema_expr_decimal_literal_operand(args[0].expr, false) -> return unhandled
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(args[0].expr, None, check, probe_diagnostics) ?? return unhandled
+    probed: sema_probe_expression(args[0].expr, None, ^check, ^probe_diagnostics) ?? return unhandled
     if probed.ty == Type.Float || probed.ty == Type.Float32 -> return unhandled
-    value: sema_check_expression(args[0].expr, None, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    value: sema_check_expression(args[0].expr, None, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{member}` needs Float or F32, not {sema_type_show(value.ty)}", "floating-point classification only applies to floats", "pass a Float or F32 value"))
     SemaDirectSpecialCheck{handled: true, value: None}
 }
@@ -823,14 +823,14 @@ sema_call_try_core_math_sqrt: fn(module_name: String, member: String, type_args:
     }
     if sema_expr_decimal_literal_operand(args[0].expr, false) -> return unhandled
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(args[0].expr, None, check, probe_diagnostics) ?? return unhandled
+    probed: sema_probe_expression(args[0].expr, None, ^check, ^probe_diagnostics) ?? return unhandled
     if probed.ty == Type.Float || probed.ty == Type.Float32 -> return unhandled
     failed: SemaDirectSpecialCheck{handled: true, value: None}
-    value: sema_check_expression(args[0].expr, None, check) ?? return failed
+    value: sema_check_expression(args[0].expr, None, ^check) ?? return failed
     if sema_expression_is_float_measurement(value.ty, check) {
         measured: value.ty.copy()
-        root: sema_expression_measurement_source_call("MeasurementSqrt", [TExpr]{value}, measured, span, check) ?? return failed
-        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(root, expected, check.environment.*, check.program.*, check.diagnostics)}
+        root: sema_expression_measurement_source_call("MeasurementSqrt", [TExpr]{value}, measured, span, ^check) ?? return failed
+        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(root, expected, check.environment.*, check.program.*, ^check.diagnostics)}
     }
     check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`sqrt` needs Float, F32, or Measurement<Float>, not {sema_type_show(value.ty)}", "math functions preserve their numeric knowledge grade", "pass a Float or F32 value, or use `sqrt` with a measurement"))
     failed
@@ -855,26 +855,26 @@ sema_call_try_core_math_f32: fn(module_name: String, member: String, type_args: 
     loop (index, argument) in args {
         if argument.label != None || argument.spread -> return unhandled
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(argument.expr, None, check, probe_diagnostics) ?? return unhandled
+        probed: sema_probe_expression(argument.expr, None, ^check, ^probe_diagnostics) ?? return unhandled
         width: if sema_call_core_math_f32_whole(member, index) -> Type.Int else -> Type.Float32
         if probed.ty != width -> return unhandled
     }
     failed: SemaDirectSpecialCheck{handled: true, value: None}
     ^values: [TExpr]{}
     loop (index, argument) in args {
-        value: sema_check_expression(argument.expr, None, check) ?? return failed
+        value: sema_check_expression(argument.expr, None, ^check) ?? return failed
         keep: kept != None || sema_call_core_math_f32_whole(member, index)
         values.push(if keep -> value else -> sema_expr_numeric_conversion(value, Type.Float, span, 0) ?? return failed)
     }
     if kept == {
         .Val(result) -> {
-            answer: sema_call_core_role_source(sema_call_core_f32_role(module_name, member) ?? return failed, values, result, span, check) ?? return failed
-            return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(answer, expected, check.environment.*, check.program.*, check.diagnostics)}
+            answer: sema_call_core_role_source(sema_call_core_f32_role(module_name, member) ?? return failed, values, result, span, ^check) ?? return failed
+            return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(answer, expected, check.environment.*, check.program.*, ^check.diagnostics)}
         }
         .None -> {}
     }
-    wide: sema_call_core_math_f32_wide(module_name, member, values, span, check) ?? return failed
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(sema_call_core_math_round_f32(wide, span), expected, check.environment.*, check.program.*, check.diagnostics)}
+    wide: sema_call_core_math_f32_wide(module_name, member, values, span, ^check) ?? return failed
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(sema_call_core_math_round_f32(wide, span), expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // The Float-typed call an F32-width `member` rounds to F32: the F32 source of
@@ -883,9 +883,9 @@ sema_call_try_core_math_f32: fn(module_name: String, member: String, type_args: 
 sema_call_core_math_f32_wide: fn(module_name: String, member: String, values: [TExpr], span: Span, check: ^SemaBodyCheck) -> TExpr? {
     if sema_call_core_math_f32_own(member) {
         role: sema_call_core_f32_role(module_name, member) ?? return None
-        return sema_call_core_role_source(role, values, Type.Float, span, check)
+        return sema_call_core_role_source(role, values, Type.Float, span, ^check)
     }
-    sema_call_core_source("core.math", member, values, Type.Float, false, span, check)
+    sema_call_core_source("core.math", member, values, Type.Float, false, span, ^check)
 }
 
 // The result type of an F32-width member whose F32 source takes the F32
@@ -1040,7 +1040,7 @@ sema_call_core_math_exact_crossing: fn(module_name: String, member: String, args
         ^crosses: false
         if !literal {
             ^probe_diagnostics: [Diagnostic]{}
-            probed: sema_probe_expression(argument.expr, None, check, probe_diagnostics)
+            probed: sema_probe_expression(argument.expr, None, ^check, ^probe_diagnostics)
             if probed == .Val(value) {
                 crosses = value.ty == (Type.Named{name: "Fraction"}) || value.ty == (Type.Named{name: "Decimal"})
             }
@@ -1077,13 +1077,13 @@ sema_call_core_typed_decode_call: fn(module_name: String, member: String, type_a
 // function filling `role` with `T`; a `T` without the Decode contract is E0905
 // at the call, the one report.
 sema_call_core_typed_decode_route: fn(check: ^SemaBodyCheck, module_name: String, role: String, type_args: [Type], span: Span) -> SemaCoreCallRoute? {
-    target_type: sema_data_core_target_type(type_args, "decode", span, check) ?? return None
+    target_type: sema_data_core_target_type(type_args, "decode", span, ^check) ?? return None
     if !sema_serde_type_is_admissible(check.environment.*, check.program.*, target_type, SemaSerdeDirection.Decode) {
         fix: sema_serde_shape_fix(target_type, "Decode") ?? "derive `Decode` on this type, or write its Decode implementation"
         check.diagnostics.push(sema_error("E0905", span, "`{type_name(target_type)}` does not implement `Decode`", "`{module_name}.decode<T>` can only decode into a type with the registered Decode contract", fix))
         return None
     }
-    target: sema_call_core_role_target(role, type_args, span, check.environment.*, check.program.*, check.diagnostics) ?? return None
+    target: sema_call_core_role_target(role, type_args, span, check.environment.*, check.program.*, ^check.diagnostics) ?? return None
     Val(SemaCoreCallRoute.Source{target: target})
 }
 
@@ -1126,7 +1126,7 @@ sema_call_core_tree: fn(record: CoreCallRecord, args: [TExpr], span: Span, type_
             check.diagnostics.push(sema_missing_core_role(role, span))
             return None
         }
-        return sema_call_core_run_source(record, filler.module_identity, filler.name, args, span, type_args, result_type, expected, check)
+        return sema_call_core_run_source(record, filler.module_identity, filler.name, args, span, type_args, result_type, expected, ^check)
     }
     member: core_call_source_member(record) ?? {
         check.diagnostics.push(sema_error("E0902", span, "Core call `{record.module_name}.{record.member}` names no Core declaration", "every Core call runs the Core function it names", "declare the call as a Core function"))
@@ -1137,13 +1137,13 @@ sema_call_core_tree: fn(record: CoreCallRecord, args: [TExpr], span: Span, type_
         check.diagnostics.push(sema_error("E0902", span, "source-owned Core module `{path.module_name}` is not loaded", "this declaration has no host implementation route", "load the owning Core source package"))
         return None
     }
-    sema_call_core_run_source(record, identity, path.member, args, span, type_args, result_type, expected, check)
+    sema_call_core_run_source(record, identity, path.member, args, span, type_args, result_type, expected, ^check)
 }
 
 // A source-owned Core call as a call of the Core function `name` of module
 // `identity` that runs it, on the normalized arguments.
 sema_call_core_run_source: fn(record: CoreCallRecord, identity: ModuleID, name: String, args: [TExpr], span: Span, type_args: [Type], result_type: Type, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, name, type_args, span, true, check.diagnostics) ?? {
+    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, name, type_args, span, true, ^check.diagnostics) ?? {
         check.diagnostics.push(sema_error("E0902", span, "source-owned Core call `{record.module_name}.{record.member}` has no checked source target", "this declaration must execute its owning Jet function", "load the matching Core source export"))
         return None
     }
@@ -1153,9 +1153,9 @@ sema_call_core_run_source: fn(record: CoreCallRecord, identity: ModuleID, name: 
         return None
     }
     source_args: sema_call_core_source_arguments(args, params, check)
-    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, check.diagnostics) ?? return None
+    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, ^check.diagnostics) ?? return None
     value: sema_tree_node(result_type, TExprKind.Call{callee: callee, type_args: type_args, args: source_args}, span)
-    sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, check.diagnostics)
+    sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
 // A call of the `module_name` source function `member` on checked arguments,
@@ -1164,7 +1164,7 @@ sema_call_core_run_source: fn(record: CoreCallRecord, identity: ModuleID, name: 
 // module-private member too.
 sema_call_core_source: fn(module_name: String, member: String, values: [TExpr], result: Type, registered: Bool, span: Span, check: ^SemaBodyCheck) -> TExpr? {
     identity: sema_call_core_module_identity(check.environment.*, check.program.*, module_name) ?? return None
-    sema_call_core_source_in(identity, member, values, result, registered, span, check)
+    sema_call_core_source_in(identity, member, values, result, registered, span, ^check)
 }
 
 // A call of the Core function that fills `role` on checked arguments, typed
@@ -1175,7 +1175,7 @@ sema_call_core_role_source: fn(role: String, values: [TExpr], result: Type, span
         check.diagnostics.push(sema_missing_core_role(role, span))
         return None
     }
-    sema_call_core_source_in(filler.module_identity, filler.name, values, result, true, span, check)
+    sema_call_core_source_in(filler.module_identity, filler.name, values, result, true, span, ^check)
 }
 
 // The checked source target of the Core function that fills `role`, with
@@ -1185,7 +1185,7 @@ sema_call_core_role_target: fn(role: String, type_args: [Type], span: Span, envi
         diagnostics.push(sema_missing_core_role(role, span))
         return None
     }
-    sema_call_core_source_target(environment, program, filler.module_identity, filler.name, type_args, span, true, diagnostics)
+    sema_call_core_source_target(environment, program, filler.module_identity, filler.name, type_args, span, true, ^diagnostics)
 }
 
 // The checked record of the Core module call `module_name.member` whose call
@@ -1193,7 +1193,7 @@ sema_call_core_role_target: fn(role: String, type_args: [Type], span: Span, envi
 // instantiated with `type_args`. Each argument is read or taken as that
 // function's parameter declares.
 sema_call_core_function_record: fn(module_name: String, member: String, role: String?, type_args: [Type], span: Span, check: ^SemaBodyCheck) -> CoreCallRecord? {
-    target: sema_call_core_function_target(module_name, member, role, type_args, span, check) ?? return None
+    target: sema_call_core_function_target(module_name, member, role, type_args, span, ^check) ?? return None
     params: sema_call_params_from_type(target.signature) ?? return None
     borrowed: loop param in params -> param.convention != AccessConvention.Move
     Val(core_call_source_function(module_name, member, role, borrowed))
@@ -1201,19 +1201,19 @@ sema_call_core_function_record: fn(module_name: String, member: String, role: St
 
 sema_call_core_function_target: fn(module_name: String, member: String, role: String?, type_args: [Type], span: Span, check: ^SemaBodyCheck) -> SemaCallDirectTarget? {
     if role == .Val(name) {
-        return sema_call_core_role_target(name, type_args, span, check.environment.*, check.program.*, check.diagnostics)
+        return sema_call_core_role_target(name, type_args, span, check.environment.*, check.program.*, ^check.diagnostics)
     }
     identity: sema_call_core_module_identity(check.environment.*, check.program.*, module_name) ?? {
         check.diagnostics.push(sema_error("E0902", span, "source-owned Core module `{module_name}` is not loaded", "this declaration has no host implementation route", "load the owning Core source package"))
         return None
     }
-    sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, true, check.diagnostics)
+    sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, true, ^check.diagnostics)
 }
 
 // The call sema_call_core_source makes, of `member` of the Core module `identity`.
 sema_call_core_source_in: fn(identity: ModuleID, member: String, values: [TExpr], result: Type, registered: Bool, span: Span, check: ^SemaBodyCheck) -> TExpr? {
-    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, member, [Type]{}, span, registered, check.diagnostics) ?? return None
-    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, check.diagnostics) ?? return None
+    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, member, [Type]{}, span, registered, ^check.diagnostics) ?? return None
+    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, ^check.diagnostics) ?? return None
     arguments: loop value in values -> TCallArg{value: value.copy(), template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
     Val(sema_tree_node(result, TExprKind.Call{callee: callee, type_args: [Type]{}, args: arguments}, span))
 }
@@ -1223,11 +1223,11 @@ sema_call_core_source_in: fn(identity: ModuleID, member: String, values: [TExpr]
 // type parameters (web.form's `input` and `typed<Model>`).
 sema_call_core_source_declared: fn(module_name: String, member: String, type_args: [Type], values: [TExpr], span: Span, check: ^SemaBodyCheck) -> TExpr? {
     identity: sema_call_core_module_identity(check.environment.*, check.program.*, module_name) ?? return None
-    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, false, check.diagnostics) ?? return None
+    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, member, type_args, span, false, ^check.diagnostics) ?? return None
     result: sema_call_signature_return(target.signature) ?? return None
     params: sema_call_params_from_type(target.signature) ?? return None
     if params.len() != values.len() -> return None
-    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, check.diagnostics) ?? return None
+    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, ^check.diagnostics) ?? return None
     Val(sema_tree_node(result, TExprKind.Call{callee: callee, type_args: type_args, args: sema_call_core_source_arguments(values, params, check)}, span))
 }
 
@@ -1258,7 +1258,7 @@ sema_call_core_source_function: fn(record: CoreCallRecord, check: SemaBodyCheck)
 // false for an adapter row, or one whose function this program has not loaded.
 sema_call_core_declared_effects: fn(record: CoreCallRecord, check: SemaBodyCheck, effects: ^[String]) -> Bool Never! {
     source: sema_call_core_source_function(record, check) ?? return false
-    sema_call_core_function_effects(source, check, effects)
+    sema_call_core_function_effects(source, check, ^effects)
 }
 
 // Push the effects Core function `source` declares; false when this program
@@ -1282,7 +1282,7 @@ sema_call_core_record_effects: fn(record: CoreCallRecord, span: Span, type_args:
     api: if record.module_name != "" -> "{record.module_name}.{record.member}" else -> record.member
     ^effect_bound: [EffectRowEntry]{}
     ^declared: [String]{}
-    if sema_call_core_declared_effects(record, check, declared) {
+    if sema_call_core_declared_effects(record, check, ^declared) {
         loop name in declared -> effect_bound.push(EffectRowEntry{name: name, span: span})
     }
     ^facts: SemaCallFacts{
@@ -1292,19 +1292,19 @@ sema_call_core_record_effects: fn(record: CoreCallRecord, span: Span, type_args:
         type_args: type_args,
         default_refs: default_refs,
     }
-    sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, check.context, api, span, facts, check.diagnostics)
+    sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
 }
 
 // Resolve source exports for a fixed Core call. The callee's canonical typed
 // contract is discovered here; callers never supply its Type.
 sema_call_core_check_fixed: fn(module_name: String, member: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    route: sema_call_core_resolve_route(check, module_name, member, type_args, args.len(), span) ?? return None
+    route: sema_call_core_resolve_route(^check, module_name, member, type_args, args.len(), span) ?? return None
     if route == {
         .SharedSite(lifetime) -> {
-            return sema_call_core_global_shared(lifetime, member, type_args, args, span, expected, check)
+            return sema_call_core_global_shared(lifetime, member, type_args, args, span, expected, ^check)
         }
         .Source(target) -> {
-            return sema_call_core_check_source_owned(target, "{module_name}.{member}", type_args, args, span, expected, check)
+            return sema_call_core_check_source_owned(target, "{module_name}.{member}", type_args, args, span, expected, ^check)
         }
     }
 }
@@ -1325,36 +1325,36 @@ sema_call_core_shared_reject: fn(member: String, span: Span, diagnostics: ^[Diag
 // double-underscore name there (E0067), so no caller-module test is kept here.
 sema_call_core_global_shared: fn(lifetime: SharedLifetime, member: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     if args.len() != 1 || type_args.len() != 0 {
-        return sema_call_core_shared_reject(member, span, check.diagnostics)
+        return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     }
     if args[0].label != None || args[0].spread {
-        return sema_call_core_shared_reject(member, span, check.diagnostics)
+        return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     }
     name: if args[0].expr == {
         .Ident(value, _, _) -> Val(value)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
-    } ?? return sema_call_core_shared_reject(member, span, check.diagnostics)
-    nearest: sema_scope_resolve_index(check.scopes, name) ?? return sema_call_core_shared_reject(member, span, check.diagnostics)
+    } ?? return sema_call_core_shared_reject(member, span, ^check.diagnostics)
+    nearest: sema_scope_resolve_index(check.scopes, name) ?? return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     if check.scopes.bindings[nearest].symbol.kind != SymbolKind.Function {
-        return sema_call_core_shared_reject(member, span, check.diagnostics)
+        return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     }
-    target: sema_call_resolve_direct(name, [Type]{}, check, args[0].span) ?? return sema_call_core_shared_reject(member, span, check.diagnostics)
+    target: sema_call_resolve_direct(name, [Type]{}, ^check, args[0].span) ?? return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     if target.generic_params.len() != 0 {
-        return sema_call_core_shared_reject(member, span, check.diagnostics)
+        return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     }
     if !sema_call_core_shared_initializer_declared(check, target) {
-        return sema_call_core_shared_reject(member, span, check.diagnostics)
+        return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     }
-    params: sema_call_params_from_type(target.signature) ?? return sema_call_core_shared_reject(member, span, check.diagnostics)
-    if params.len() != 0 -> return sema_call_core_shared_reject(member, span, check.diagnostics)
+    params: sema_call_params_from_type(target.signature) ?? return sema_call_core_shared_reject(member, span, ^check.diagnostics)
+    if params.len() != 0 -> return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     call: Call{name: name, name_span: span, type_args: [Type]{}, args: [CallArg]{}}
-    checked: sema_call_check_direct_target_owned(check, target, call, [SemaCallDefaultValue]{}, None) ?? return sema_call_core_shared_reject(member, span, check.diagnostics)
+    checked: sema_call_check_direct_target_owned(^check, target, call, [SemaCallDefaultValue]{}, None) ?? return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     if checked.facts.failure_carrier != TFailureCarrier.Infallible {
-        return sema_call_core_shared_reject(member, span, check.diagnostics)
+        return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     }
-    published: sema_call_core_shared_success(checked.value.ty) ?? return sema_call_core_shared_reject(member, span, check.diagnostics)
+    published: sema_call_core_shared_success(checked.value.ty) ?? return sema_call_core_shared_reject(member, span, ^check.diagnostics)
     before: check.context.call_facts.len()
-    if !sema_expr_record_call_fact(check, span, checked) -> return None
+    if !sema_expr_record_call_fact(^check, span, checked) -> return None
     if check.context.call_facts.len() != before + 1 {
         check.context.incomplete_reasons.push("checked Core publication call has no effect obligation")
         return None
@@ -1364,9 +1364,9 @@ sema_call_core_global_shared: fn(lifetime: SharedLifetime, member: String, type_
     detail.shared_member = member
     detail.shared_source = sema_scope_environment_module_text(check.environment.*, check.program.*)
     check.context.call_facts[before].detail = sema_call_site_detail_of(detail)
-    initializer: sema_call_callee_decl(check.program.*, target.symbol.id, span, check.diagnostics) ?? return None
-    value: sema_node(check.context, published, NodeKind.GlobalShared{initializer: initializer, lifetime: lifetime}, span)
-    sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)
+    initializer: sema_call_callee_decl(check.program.*, target.symbol.id, span, ^check.diagnostics) ?? return None
+    value: sema_node(^check.context, published, NodeKind.GlobalShared{initializer: initializer, lifetime: lifetime}, span)
+    sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
 // The shared global's initializer is read from this module's own items: a
@@ -1414,37 +1414,37 @@ sema_call_core_shared_success: fn(ty: Type) -> Type? Never! {
 
 sema_call_core_check_source_owned: fn(target: SemaCallDirectTarget, qualified_name: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     if sema_core_symbol_role(check.program.registration_graph, target.symbol) == SEMA_CORE_ROLE_REFLECT_OF {
-        return sema_call_check_reflect_of(target, args, span, expected, check)
+        return sema_call_check_reflect_of(target, args, span, expected, ^check)
     }
     ^call_args: args
     if sema_call_devtools_is_publish(target, check) {
-        call_args = sema_call_devtools_publish_args(args, span, check) ?? return None
+        call_args = sema_call_devtools_publish_args(args, span, ^check) ?? return None
     }
     if sema_data_is_db_decode(target, check) {
-        call_args = sema_data_db_decode_args(args, type_args, span, check) ?? return None
+        call_args = sema_data_db_decode_args(args, type_args, span, ^check) ?? return None
     }
     if sema_call_histories_is_call(target, check) {
         call_args = sema_call_histories_args(args, type_args, span, check)
     }
     ^call: Call{name: qualified_name, name_span: span, type_args: type_args, args: call_args}
-    checked: sema_call_check_direct_target_owned(check, target, call, [SemaCallDefaultValue]{}, expected) ?? return None
-    if !sema_data_encode_check_value(target, args, checked.value, check) -> return None
+    checked: sema_call_check_direct_target_owned(^check, target, call, [SemaCallDefaultValue]{}, expected) ?? return None
+    if !sema_data_encode_check_value(target, args, checked.value, ^check) -> return None
     // Every call's returned views compose with its arguments; a source-module
     // call (`stream.object_entries(v)`) publishes them like a direct call, so a
     // binding keeps the view's owner.
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: checked.return_view_facts})
-    if !sema_expr_record_call_fact(check, span, checked) -> return None
+    if !sema_expr_record_call_fact(^check, span, checked) -> return None
     // The parameter marked `#ColumnOf` (`table.column("name", …)`) names a
     // field of the result's row type, checked against it (E2475).
     graph: check.program.registration_graph
     if sema_web_param_marker(graph, sema_registration_symbol_key(graph, target.symbol.id), SEMA_WEB_MARKER_COLUMN_OF) == .Val(param) {
-        sema_call_web_table_column_schema(args, param, checked.value, check)
+        sema_call_web_table_column_schema(args, param, checked.value, ^check)
     }
     ^value: checked.value
     // A load of a literal plugin artifact whose Component the compiler read
     // is that Component's `Plugin<identity>`, whose exports are its methods.
     if sema_call_plugin_load_type(target, value, check) == .Val(loaded) {
-        tree_expr_retype(value, loaded)
+        tree_expr_retype(^value, loaded)
     }
     Val(value)
 }
@@ -1530,7 +1530,7 @@ sema_builtin_handle_reports_no_receiver_convention: fn(owner: String) -> Bool Ne
 }
 
 sema_handle_infer_args: fn(args: [CallArg], check: ^SemaBodyCheck) Never! {
-    loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+    loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
 }
 
 sema_handle_effect_fact: fn(check: ^SemaBodyCheck, api: String, span: Span, result_type: Type, effect_name: String) -> Bool Never! {
@@ -1543,7 +1543,7 @@ sema_handle_effect_fact: fn(check: ^SemaBodyCheck, api: String, span: Span, resu
         type_args: [Type]{},
         default_refs: [FunctionDefaultRef]{},
     }
-    sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, check.context, api, span, facts, check.diagnostics)
+    sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
 }
 
 sema_handle_fixed_list_assignable: fn(required: Type, offered: Type, check: SemaBodyCheck) -> Bool Never! {
@@ -1574,11 +1574,11 @@ sema_handle_argument_mismatch: fn(callee: String, required: Type, offered: Type,
 
 sema_handle_checked_args: fn(callee: String, params: [SemaCallParam], args: [CallArg], receiver_expr: Expr?, receiver_value: TExpr?, receiver_convention: AccessConvention, shift_argument: Int, span: Span, check: ^SemaBodyCheck) -> [TExpr]? {
     ^checked_args: args
-    binding: sema_call_bind_args(callee, params, checked_args, span, check.diagnostics) ?? {
-        sema_handle_infer_args(args, check)
+    binding: sema_call_bind_args(callee, params, ^checked_args, span, ^check.diagnostics) ?? {
+        sema_handle_infer_args(args, ^check)
         return None
     }
-    if !sema_call_validate_binding(callee, params, binding, checked_args, span, check.diagnostics) {
+    if !sema_call_validate_binding(callee, params, binding, checked_args, span, ^check.diagnostics) {
         return None
     }
     ^values: [TExpr]{}
@@ -1588,14 +1588,14 @@ sema_handle_checked_args: fn(callee: String, params: [SemaCallParam], args: [Cal
         required_declared: sema_call_parameter_type(params[slot]) ?? return None
         ^required: sema_call_resolved_type(required_declared, check.environment.*, check.program.*)
         value_start: check.diagnostics.len()
-        value: if shift_argument == index -> sema_check_expression(checked_args[index].expr, None, check) else -> sema_check_expression(checked_args[index].expr, Val(required), check)
+        value: if shift_argument == index -> sema_check_expression(checked_args[index].expr, None, ^check) else -> sema_check_expression(checked_args[index].expr, Val(required), ^check)
         checked: value ?? {
             // The parameter type is the value's hint: its own E0108 against
             // it becomes the handle call's argument mismatch.
             value_span: expr_span(checked_args[index].expr)
             if sema_value_mismatch_index(check.diagnostics, value_start, value_span) == .Val(mismatch_index) {
                 ^probe_diagnostics: [Diagnostic]{}
-                if sema_probe_expression(checked_args[index].expr, None, check, probe_diagnostics) == .Val(offered) {
+                if sema_probe_expression(checked_args[index].expr, None, ^check, ^probe_diagnostics) == .Val(offered) {
                     check.diagnostics[mismatch_index] = sema_handle_argument_mismatch(callee, required, sema_call_resolved_type(offered.ty, check.environment.*, check.program.*), value_span, check.program.*)
                 }
             }
@@ -1637,9 +1637,9 @@ sema_handle_checked_args: fn(callee: String, params: [SemaCallParam], args: [Cal
             if convention == AccessConvention.Write && sema_ownership_places_from_expr_in_state(expr, check.scopes, check.state).len() == 0 {
                 convention = AccessConvention.Read
             }
-            sema_ownership_check_handle_method_call(check, callee, expr, convention, params, checked_args, span)
+            sema_ownership_check_handle_method_call(^check, callee, expr, convention, params, ^checked_args, span)
         }
-        .None -> sema_ownership_check_call_arguments(check.state, callee, params, checked_args, check.scopes, check.diagnostics)
+        .None -> sema_ownership_check_call_arguments(^check.state, callee, params, ^checked_args, check.scopes, ^check.diagnostics)
     }
     if !ownership.accepted || !ownership.complete -> return None
     Val(values)
@@ -1647,8 +1647,8 @@ sema_handle_checked_args: fn(callee: String, params: [SemaCallParam], args: [Cal
 
 sema_handle_finish: fn(receiver: TExpr, operation: BodyHandleOp, args: [TExpr], result_type: Type, effect_name: String, api: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck Never! {
     ^value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver, operation: operation, args: args}, span)
-    checked: sema_expression_call_expected(value, expected, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_handle_effect_fact(check, api, span, result_type, effect_name) {
+    checked: sema_expression_call_expected(value, expected, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if !sema_handle_effect_fact(^check, api, span, result_type, effect_name) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}

@@ -214,15 +214,15 @@ p1_free_page: fn(c: ^PCache, s: Int) Never! {
 p1_remove_from_hash: fn(c: ^PCache, s: Int, free_flag: Bool) Never! {
     _: c.hash.remove(c.pages[s].key)
     c.npage -= 1
-    if free_flag -> p1_free_page(c, s)
+    if free_flag -> p1_free_page(^c, s)
 }
 
 // pcache1EnforceMaxPage: free unpinned pages past the group's limit.
 p1_enforce_max_page: fn(c: ^PCache) Never! {
     loop c.npurgeable > c.group_max_page && c.lru_tail != NO_PAGE {
         s: c.lru_tail
-        p1_pin(c, s)
-        p1_remove_from_hash(c, s, true)
+        p1_pin(^c, s)
+        p1_remove_from_hash(^c, s, true)
     }
 }
 
@@ -259,7 +259,7 @@ p1_cachesize: fn(c: ^PCache, max: Int) Never! {
     c.mx_pinned = c.group_max_page + 10 - c.group_min_page
     c.nmax = n
     c.n90pct = c.nmax * 9 /% 10
-    p1_enforce_max_page(c)
+    p1_enforce_max_page(^c)
 }
 
 // pcache1Shrink.
@@ -269,7 +269,7 @@ p1_shrink: fn(c: ^PCache) Never! {
     }
     saved: c.group_max_page
     c.group_max_page = 0
-    p1_enforce_max_page(c)
+    p1_enforce_max_page(^c)
     c.group_max_page = saved
 }
 
@@ -282,10 +282,10 @@ p1_fetch_stage2: fn(c: ^PCache, key: Int, create_flag: Int) -> Int Never! {
         // Recycle the least recently used page; every page of this cache
         // has the same szAlloc.
         s = c.lru_tail
-        p1_remove_from_hash(c, s, false)
-        p1_pin(c, s)
+        p1_remove_from_hash(^c, s, false)
+        p1_pin(^c, s)
     }
-    if s == NO_PAGE -> s = p1_alloc_page(c)
+    if s == NO_PAGE -> s = p1_alloc_page(^c)
     c.npage += 1
     c.pages[s].key = key
     c.pages[s].live = true
@@ -302,17 +302,17 @@ p1_fetch_stage2: fn(c: ^PCache, key: Int, create_flag: Int) -> Int Never! {
 // pcache1Fetch.
 p1_fetch: fn(c: ^PCache, key: Int, create_flag: Int) -> Int Never! {
     if c.hash.get(key) == .Val(s) {
-        if c.pages[s].unpinned -> p1_pin(c, s)
+        if c.pages[s].unpinned -> p1_pin(^c, s)
         return s
     }
-    if create_flag != 0 -> return p1_fetch_stage2(c, key, create_flag)
+    if create_flag != 0 -> return p1_fetch_stage2(^c, key, create_flag)
     NO_PAGE
 }
 
 // pcache1Unpin.
 p1_unpin: fn(c: ^PCache, s: Int, reuse_unlikely: Bool) Never! {
     if reuse_unlikely || c.npurgeable > c.group_max_page {
-        p1_remove_from_hash(c, s, true)
+        p1_remove_from_hash(^c, s, true)
         return
     }
     c.pages[s].lru_prev = NO_PAGE
@@ -340,26 +340,26 @@ p1_truncate_unsafe: fn(c: ^PCache, limit: Int) Never! {
     loop s in doomed {
         _: c.hash.remove(c.pages[s].key)
         c.npage -= 1
-        if c.pages[s].unpinned -> p1_pin(c, s)
-        p1_free_page(c, s)
+        if c.pages[s].unpinned -> p1_pin(^c, s)
+        p1_free_page(^c, s)
     }
 }
 
 // pcache1Truncate.
 p1_truncate: fn(c: ^PCache, limit: Int) Never! {
     if limit <= c.max_key {
-        p1_truncate_unsafe(c, limit)
+        p1_truncate_unsafe(^c, limit)
         c.max_key = limit - 1
     }
 }
 
 // pcache1Destroy.
 p1_destroy: fn(c: ^PCache) Never! {
-    if c.npage > 0 -> p1_truncate_unsafe(c, 0)
+    if c.npage > 0 -> p1_truncate_unsafe(^c, 0)
     c.group_max_page -= c.nmax
     c.group_min_page -= c.nmin
     c.mx_pinned = c.group_max_page + 10 - c.group_min_page
-    p1_enforce_max_page(c)
+    p1_enforce_max_page(^c)
     c.pages = [PgHdr]{}
     c.hash = [Int:Int]{}
     c.free = [Int]{}
@@ -404,7 +404,7 @@ manage_dirty_list: fn(c: ^PCache, s: Int, add_remove: Int) Never! {
 
 // pcacheUnpin.
 pcache_unpin: fn(c: ^PCache, s: Int) Never! {
-    if c.purgeable -> p1_unpin(c, s, false)
+    if c.purgeable -> p1_unpin(^c, s, false)
 }
 
 // numberOfCachePages: a negative cache size is a size in KiB.
@@ -430,7 +430,7 @@ pcache_open: fn(c: ^PCache, sz_page: Int, sz_extra: Int, purgeable: Bool) Never!
     c.sz_cache = 100
     c.sz_spill = 1
     c.open = false
-    pcache_set_page_size(c, sz_page)
+    pcache_set_page_size(^c, sz_page)
 }
 
 // sqlite3PcacheSetPageSize: a new pcache1 cache for the new page size.
@@ -438,11 +438,11 @@ pcache_set_page_size: fn(c: ^PCache, sz_page: Int) Never! {
     if c.sz_page == 0 {
         return
     }
-    if c.open -> p1_destroy(c)
+    if c.open -> p1_destroy(^c)
     c.sz_page = sz_page
-    p1_create(c, c.purgeable)
+    p1_create(^c, c.purgeable)
     n: pcache_pages_for(c)
-    p1_cachesize(c, n)
+    p1_cachesize(^c, n)
     c.open = true
 }
 
@@ -450,7 +450,7 @@ pcache_set_page_size: fn(c: ^PCache, sz_page: Int) Never! {
 // as far as eCreate allows.
 pcache_fetch: fn(c: ^PCache, pgno: Int, create_flag: Int) -> Int Never! {
     create: create_flag & c.create
-    p1_fetch(c, pgno, create)
+    p1_fetch(^c, pgno, create)
 }
 
 // The first half of sqlite3PcacheFetchStress: the dirty page the pager
@@ -472,7 +472,7 @@ pcache_stress_victim: fn(c: ^PCache) -> Int Never! {
 
 // The second half of sqlite3PcacheFetchStress: fetch with create flag 2,
 // which always yields a page.
-pcache_fetch_stress: fn(c: ^PCache, pgno: Int) -> Int Never! { p1_fetch(c, pgno, 2) }
+pcache_fetch_stress: fn(c: ^PCache, pgno: Int) -> Int Never! { p1_fetch(^c, pgno, 2) }
 
 // sqlite3PcacheFetchFinish (with pcacheFetchFinishWithInit).
 pcache_fetch_finish: fn(c: ^PCache, pgno: Int, s: Int) -> Int Never! {
@@ -496,8 +496,8 @@ pcache_release: fn(c: ^PCache, s: Int) Never! {
     c.nref_sum -= 1
     c.pages[s].nref -= 1
     if c.pages[s].nref == 0 {
-        if c.pages[s].flags & PGHDR_CLEAN != 0 -> pcache_unpin(c, s) else {
-            manage_dirty_list(c, s, DIRTYLIST_FRONT)
+        if c.pages[s].flags & PGHDR_CLEAN != 0 -> pcache_unpin(^c, s) else {
+            manage_dirty_list(^c, s, DIRTYLIST_FRONT)
         }
     }
 }
@@ -510,9 +510,9 @@ pcache_ref: fn(c: ^PCache, s: Int) Never! {
 
 // sqlite3PcacheDrop: discard a page with one reference.
 pcache_drop: fn(c: ^PCache, s: Int) Never! {
-    if c.pages[s].flags & PGHDR_DIRTY != 0 -> manage_dirty_list(c, s, DIRTYLIST_REMOVE)
+    if c.pages[s].flags & PGHDR_DIRTY != 0 -> manage_dirty_list(^c, s, DIRTYLIST_REMOVE)
     c.nref_sum -= 1
-    p1_unpin(c, s, true)
+    p1_unpin(^c, s, true)
 }
 
 // sqlite3PcacheMakeDirty.
@@ -524,7 +524,7 @@ pcache_make_dirty: fn(c: ^PCache, s: Int) Never! {
     ^f: flags &~ PGHDR_DONT_WRITE
     if f & PGHDR_CLEAN != 0 {
         c.pages[s].flags = f ~ (PGHDR_DIRTY | PGHDR_CLEAN)
-        manage_dirty_list(c, s, DIRTYLIST_ADD)
+        manage_dirty_list(^c, s, DIRTYLIST_ADD)
         return
     }
     c.pages[s].flags = f
@@ -532,14 +532,14 @@ pcache_make_dirty: fn(c: ^PCache, s: Int) Never! {
 
 // sqlite3PcacheMakeClean.
 pcache_make_clean: fn(c: ^PCache, s: Int) Never! {
-    manage_dirty_list(c, s, DIRTYLIST_REMOVE)
+    manage_dirty_list(^c, s, DIRTYLIST_REMOVE)
     c.pages[s].flags = c.pages[s].flags &~ (PGHDR_DIRTY | PGHDR_NEED_SYNC | PGHDR_WRITEABLE) | PGHDR_CLEAN
-    if c.pages[s].nref == 0 -> pcache_unpin(c, s)
+    if c.pages[s].nref == 0 -> pcache_unpin(^c, s)
 }
 
 // sqlite3PcacheCleanAll.
 pcache_clean_all: fn(c: ^PCache) Never! {
-    loop c.dirty != NO_PAGE -> pcache_make_clean(c, c.dirty)
+    loop c.dirty != NO_PAGE -> pcache_make_clean(^c, c.dirty)
 }
 
 // sqlite3PcacheClearWritable.
@@ -565,16 +565,16 @@ pcache_clear_sync_flags: fn(c: ^PCache) Never! {
 // sqlite3PcacheMove: give page s the number new_pgno, dropping any page
 // that had it.
 pcache_move: fn(c: ^PCache, s: Int, new_pgno: Int) Never! {
-    other: p1_fetch(c, new_pgno, 0)
+    other: p1_fetch(^c, new_pgno, 0)
     if other != NO_PAGE {
         c.pages[other].nref += 1
         c.nref_sum += 1
-        pcache_drop(c, other)
+        pcache_drop(^c, other)
     }
-    p1_rekey(c, s, new_pgno)
+    p1_rekey(^c, s, new_pgno)
     c.pages[s].pgno = new_pgno
     if c.pages[s].flags & PGHDR_DIRTY != 0 && c.pages[s].flags & PGHDR_NEED_SYNC != 0 {
-        manage_dirty_list(c, s, DIRTYLIST_FRONT)
+        manage_dirty_list(^c, s, DIRTYLIST_FRONT)
     }
 }
 
@@ -588,27 +588,27 @@ pcache_truncate: fn(c: ^PCache, pgno_in: Int) Never! {
     ^p: c.dirty
     loop p != NO_PAGE {
         next: c.pages[p].dirty_next
-        if c.pages[p].pgno > pgno -> pcache_make_clean(c, p)
+        if c.pages[p].pgno > pgno -> pcache_make_clean(^c, p)
         p = next
     }
     if pgno == 0 && c.nref_sum > 0 {
-        one: p1_fetch(c, 1, 0)
+        one: p1_fetch(^c, 1, 0)
         if one != NO_PAGE {
             loop i in 0..<c.sz_page -> c.pages[one].data[i] = U8{0}
             pgno = 1
         }
     }
-    p1_truncate(c, pgno + 1)
+    p1_truncate(^c, pgno + 1)
 }
 
 // sqlite3PcacheClose.
 pcache_close: fn(c: ^PCache) Never! {
-    if c.open -> p1_destroy(c)
+    if c.open -> p1_destroy(^c)
     c.open = false
 }
 
 // sqlite3PcacheClear.
-pcache_clear: fn(c: ^PCache) Never! { pcache_truncate(c, 0) }
+pcache_clear: fn(c: ^PCache) Never! { pcache_truncate(^c, 0) }
 
 // sqlite3PcacheDirtyList: the dirty pages sorted by page number
 // (pcacheSortDirtyList's merge sort gives the same order).
@@ -643,7 +643,7 @@ pcache_get_cachesize: fn(c: PCache) -> Int Never! { pcache_pages_for(c) }
 pcache_set_cachesize: fn(c: ^PCache, max_page: Int) Never! {
     c.sz_cache = max_page
     n: pcache_pages_for(c)
-    p1_cachesize(c, n)
+    p1_cachesize(^c, n)
 }
 
 // sqlite3PcacheSetSpillsize: set szSpill when max_page is not 0 and answer
@@ -660,7 +660,7 @@ pcache_set_spillsize: fn(c: ^PCache, max_page: Int) -> Int Never! {
 }
 
 // sqlite3PcacheShrink.
-pcache_shrink: fn(c: ^PCache) Never! { p1_shrink(c) }
+pcache_shrink: fn(c: ^PCache) Never! { p1_shrink(^c) }
 
 // sqlite3PCachePercentDirty.
 pcache_percent_dirty: fn(c: PCache) -> Int Never! {

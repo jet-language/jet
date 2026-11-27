@@ -77,7 +77,7 @@ set_pin_append: fn(g: ^GraphBuilder, pin_id: String, op: String, index: Int) {
 }
 
 add_wire: fn(g: ^GraphBuilder, from_pin: String, to_pin: String, kind: String) {
-    add_wire_with_span(g, from_pin, to_pin, kind, None)
+    add_wire_with_span(^g, from_pin, to_pin, kind, None)
 }
 
 add_wire_with_span: fn(g: ^GraphBuilder, from_pin: String, to_pin: String, kind: String, span: Span?) {
@@ -194,23 +194,23 @@ add_execution_overlay: fn(g: ^GraphBuilder, src: String, body: [StmtNode]) {
         if node_wants_exec(node) -> exec_nodes.push(node.copy())
     }
     loop node in exec_nodes {
-        if node.kind != "entry" -> ensure_exec_pin(g, node.id, "exec", "input", node.span, None)
+        if node.kind != "entry" -> ensure_exec_pin(^g, node.id, "exec", "input", node.span, None)
         if {
             node_has_arm_pins(g, node.id) -> {
-                ensure_exec_pin(g, node.id, "else", "output", node.span, Val("else"))
+                ensure_exec_pin(^g, node.id, "else", "output", node.span, Val("else"))
             }
             node.kind == "loop" -> {
-                ensure_exec_pin(g, node.id, "body", "output", node.span, Val("loop_body"))
-                ensure_exec_pin(g, node.id, "done", "output", node.span, Val("loop_done"))
+                ensure_exec_pin(^g, node.id, "body", "output", node.span, Val("loop_body"))
+                ensure_exec_pin(^g, node.id, "done", "output", node.span, Val("loop_done"))
             }
             node.kind == "return" -> {
-                ensure_exec_pin(g, node.id, "return", "output", node.span, Val("early_return"))
+                ensure_exec_pin(^g, node.id, "return", "output", node.span, Val("early_return"))
             }
             node.kind == "branch" || (node.kind == "function" && node.archetype == "control") -> {
-                ensure_exec_pin(g, node.id, "then", "output", node.span, None)
-                ensure_exec_pin(g, node.id, "else", "output", node.span, Val("else"))
+                ensure_exec_pin(^g, node.id, "then", "output", node.span, None)
+                ensure_exec_pin(^g, node.id, "else", "output", node.span, Val("else"))
             }
-            else -> ensure_exec_pin(g, node.id, "then", "output", node.span, None)
+            else -> ensure_exec_pin(^g, node.id, "then", "output", node.span, None)
         }
     }
     ^entry: NodeRec?{None}
@@ -222,9 +222,9 @@ add_execution_overlay: fn(g: ^GraphBuilder, src: String, body: [StmtNode]) {
         }
     }
     found: entry ?? return
-    flow: execution_block(g, src, body)
+    flow: execution_block(^g, src, body)
     if flow.entry == .Val(input) {
-        add_control_wire_once(g, "{found.id}:output:then", input.pin, found.span, input.span)
+        add_control_wire_once(^g, "{found.id}:output:then", input.pin, found.span, input.span)
     }
 }
 
@@ -257,12 +257,12 @@ execution_block: fn(g: ^GraphBuilder, src: String, stmts: [StmtNode]) -> Executi
     ^reachable: true
     loop stmt in stmts {
         if !reachable -> break
-        current: execution_stmt(g, src, stmt)
+        current: execution_stmt(^g, src, stmt)
         if {
             current.entry == .Val(entry) -> {
                 if flow.entry == None -> flow.entry = Val(entry)
                 loop previous in exits {
-                    add_control_wire_once(g, previous.pin, entry.pin, previous.span, entry.span)
+                    add_control_wire_once(^g, previous.pin, entry.pin, previous.span, entry.span)
                 }
                 exits = current.exits
                 reachable = exits.len() > 0
@@ -291,12 +291,12 @@ execution_arms: fn(g: ^GraphBuilder, src: String, stmt: StmtNode, arm_bodies: [[
             else -> ""
         }
         output: if output_name.len() > 0 -> exec_output(g, node.id, output_name) else -> None
-        append_branch_path(g, src, output, body, node.span, exits)
+        append_branch_path(^g, src, output, body, node.span, ^exits)
     }
     else_output: exec_output(g, node.id, "else")
     if {
         else_body == .Val(body) -> {
-            append_branch_path(g, src, else_output, body, node.span, exits)
+            append_branch_path(^g, src, else_output, body, node.span, ^exits)
         }
         else_output == .Val(output) -> {
             exits.push(ExecutionEndpoint{pin: output, span: node.span})
@@ -307,13 +307,13 @@ execution_arms: fn(g: ^GraphBuilder, src: String, stmt: StmtNode, arm_bodies: [[
 
 execution_loop: fn(g: ^GraphBuilder, src: String, stmt: StmtNode, body: [StmtNode]) -> ExecutionFlow {
     node: direct_execution_node(g, stmt) ?? return empty_flow()
-    body_flow: execution_block(g, src, body)
+    body_flow: execution_block(^g, src, body)
     if exec_output(g, node.id, "body") == .Val(output) {
         if body_flow.entry == .Val(body_entry) {
-            add_control_wire_once(g, output, body_entry.pin, node.span, body_entry.span)
+            add_control_wire_once(^g, output, body_entry.pin, node.span, body_entry.span)
         }
         loop exit in body_flow.exits {
-            add_control_wire_once(g, exit.pin, "{node.id}:input:exec", exit.span, node.span)
+            add_control_wire_once(^g, exit.pin, "{node.id}:input:exec", exit.span, node.span)
         }
     }
     ^exits: [ExecutionEndpoint]{}
@@ -327,21 +327,21 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
     if ast_stmt(g.tables, stmt) == {
         .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
             bodies: loop arm in arms -> arm.body
-            execution_arms(g, src, stmt, bodies, else_body)
+            execution_arms(^g, src, stmt, bodies, else_body)
         }
-        .ComptimeIf(_, _, then_body, else_body, _, _) -> execution_arms(g, src, stmt, [[StmtNode]]{then_body}, else_body)
-        .While(_, body, _, _, _) -> execution_loop(g, src, stmt, body)
-        .For(_, _, _, _, body, _, _, _, _) -> execution_loop(g, src, stmt, body)
-        .Loop(body, _, _, _) -> execution_loop(g, src, stmt, body)
-        .CountedLoop(_, _, _, body, _, _, _) -> execution_loop(g, src, stmt, body)
-        .Switched(marker, body, _) -> if switched_off(marker.name) -> empty_flow() else -> execution_block(g, src, body)
-        .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .AssumeDet(_, _, body, _) -> execution_block(g, src, body)
-        .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Live(body, _) -> execution_block(g, src, body)
-        .Region(_, _, body, _) | .Layout(_, _, body, _) | .Policy(_, body, _) | .ContextBlock(_, body, _) -> execution_block(g, src, body)
-        .TaskGroup(_, _, _, body, _) | .AuthorityScope(_, _, _, body, _) -> execution_block(g, src, body)
-        .ComptimeBlock(body, _, _) -> execution_block(g, src, body)
-        .Transact(_, _, body, _, _) -> execution_block(g, src, body)
-        .ScopeMember(_, _, _, _, body, _, _, _) -> execution_block(g, src, body)
+        .ComptimeIf(_, _, then_body, else_body, _, _) -> execution_arms(^g, src, stmt, [[StmtNode]]{then_body}, else_body)
+        .While(_, body, _, _, _) -> execution_loop(^g, src, stmt, body)
+        .For(_, _, _, _, body, _, _, _, _) -> execution_loop(^g, src, stmt, body)
+        .Loop(body, _, _, _) -> execution_loop(^g, src, stmt, body)
+        .CountedLoop(_, _, _, body, _, _, _) -> execution_loop(^g, src, stmt, body)
+        .Switched(marker, body, _) -> if switched_off(marker.name) -> empty_flow() else -> execution_block(^g, src, body)
+        .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .AssumeDet(_, _, body, _) -> execution_block(^g, src, body)
+        .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Live(body, _) -> execution_block(^g, src, body)
+        .Region(_, _, body, _) | .Layout(_, _, body, _) | .Policy(_, body, _) | .ContextBlock(_, body, _) -> execution_block(^g, src, body)
+        .TaskGroup(_, _, _, body, _) | .AuthorityScope(_, _, _, body, _) -> execution_block(^g, src, body)
+        .ComptimeBlock(body, _, _) -> execution_block(^g, src, body)
+        .Transact(_, _, body, _, _) -> execution_block(^g, src, body)
+        .ScopeMember(_, _, _, _, body, _, _, _) -> execution_block(^g, src, body)
         .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {
             node: direct_execution_node(g, stmt) ?? return empty_flow()
             ^exits: [ExecutionEndpoint]{}
@@ -362,10 +362,10 @@ stmt_is_terminal: fn(tables: ASTTables, stmt: StmtNode) -> Bool Never! {
 
 append_branch_path: fn(g: ^GraphBuilder, src: String, output: String?, body: [StmtNode], owner_span: Span, exits: ^[ExecutionEndpoint]) {
     pin: output ?? return
-    body_flow: execution_block(g, src, body)
+    body_flow: execution_block(^g, src, body)
     if {
         body_flow.entry == .Val(entry) -> {
-            add_control_wire_once(g, pin, entry.pin, owner_span, entry.span)
+            add_control_wire_once(^g, pin, entry.pin, owner_span, entry.span)
             loop exit in body_flow.exits -> exits.push(exit)
         }
         else -> { exits.push(ExecutionEndpoint{pin: pin, span: owner_span}) }
@@ -429,7 +429,7 @@ add_control_wire_once: fn(g: ^GraphBuilder, from_pin: String, to_pin: String, fr
             return
         }
     }
-    add_control_wire(g, from_pin, to_pin, from_span, to_span)
+    add_control_wire(^g, from_pin, to_pin, from_span, to_span)
 }
 
 node_wants_exec: fn(node: NodeRec) -> Bool Never! {

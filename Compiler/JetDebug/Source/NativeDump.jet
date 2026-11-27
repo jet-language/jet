@@ -218,7 +218,7 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
             ring_at = at
             ring_size = size
         }
-        if kind == NATIVE_DUMP_SECTION_TASKS -> native_dump_tasks(tasks, bytes, at, size)
+        if kind == NATIVE_DUMP_SECTION_TASKS -> native_dump_tasks(^tasks, bytes, at, size)
         if kind == NATIVE_DUMP_SECTION_CUT && size >= 32 {
             budget = native_dump_word(bytes, at)
             cut_off = native_dump_word(bytes, at + 16)
@@ -236,7 +236,7 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
     // The image's bytes follow the dump's in the memory's backing, and the
     // dump's own segments come first, so a writable one's bytes are the
     // stop's, not the image's.
-    native_dump_loaded(blocks, elf, bytes.len(), bias)
+    native_dump_loaded(^blocks, elf, bytes.len(), bias)
     // A dump whose tasks were not captured still has its stop.
     if tasks.len() == 0 {
         frame: native_dump_word(bytes, 56)
@@ -644,7 +644,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             "{native_debug_backtrace(frames, routines: false, count: count)}{frames_line}"
         }
         "locals" -> {
-            ^locals: native_dump_locals(session) ?? return Err(err)
+            ^locals: native_dump_locals(^session) ?? return Err(err)
             locals.sort_by(fn(left: NativeLocal, right: NativeLocal) { left.name <=> right.name })
             native_debug_locals_typed(locals)
         }
@@ -654,7 +654,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             if operand == "" {
                 return Ok(NativeAnswer{text: "Print needs a local's name, as `print total`\n"})
             }
-            locals: native_dump_locals(session) ?? return Err(err)
+            locals: native_dump_locals(^session) ?? return Err(err)
             loop local in locals {
                 if local.name == operand {
                     return Ok(NativeAnswer{text: "{local.name} = {local.value}\n"})
@@ -668,22 +668,22 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             index: native_dump_jet_frame(frames, wanted) ?? return Ok(NativeAnswer{text: "No frame {operand}; `bt` lists them\n"})
             selected: session.select_frame(index) ?? return Err(err)
             if !selected -> return Ok(NativeAnswer{text: "No frame {operand}; `bt` lists them\n"})
-            native_dump_frame(session, frames, index, file, lines) ?? return Err(err)
+            native_dump_frame(^session, frames, index, file, lines) ?? return Err(err)
         }
-        "tasks" -> native_dump_task_list(session, file)
-        "disassemble" | "disas" -> native_disassemble(session, operand, file, lines) ?? return Err(err)
+        "tasks" -> native_dump_task_list(^session, file)
+        "disassemble" | "disas" -> native_disassemble(^session, operand, file, lines) ?? return Err(err)
         "symbols" | "segments" -> native_image_listing(native_image_of(session), word) ?? return Err(err)
         "sections" -> {
             answer: native_image_sections_answer(native_image_of(session), operand, whole: session.scripted) ?? return Err(err)
             return Ok(answer)
         }
         "registers" -> {
-            return native_registers_answer(session, operand)
+            return native_registers_answer(^session, operand)?
         }
         "memory" -> {
             ask: native_memory_ask(operand)
             path: native_memory_dump_path(ask)
-            return native_memory_answer(session, ask, path)
+            return native_memory_answer(^session, ask, path)?
         }
         "task" -> {
             wanted: Int.parse(operand) ?? -1
@@ -692,7 +692,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             frames: session.backtrace() ?? return Err(err)
             stop: native_dump_jet_frame(frames, 0) ?? 0
             ^_: session.select_frame(stop) ?? return Err(err)
-            native_dump_frame(session, frames, stop, file, lines) ?? return Err(err)
+            native_dump_frame(^session, frames, stop, file, lines) ?? return Err(err)
         }
         "events" -> {
             last: if operand.starts_with("--last") -> Int.parse(operand.after("--last").trim()) ?? NATIVE_DUMP_EVENTS else -> NATIVE_DUMP_EVENTS
@@ -719,7 +719,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
 // The selected frame's locals, each #Secret one redacted.
 native_dump_locals: fn(session: ^NativeSession) -> [NativeLocal] NativeDebugError! {
     ^locals: session.locals() ?? return Err(err)
-    native_dump_redact(locals)
+    native_dump_redact(^locals)
     Ok(locals)
 }
 
@@ -788,7 +788,7 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
     if index >= frames.len() -> return Ok("No Jet frame in the dump\n")
     frame: frames[index]
     source: session.frame_source(frame, file, lines)
-    locals: native_dump_locals(session) ?? return Err(err)
+    locals: native_dump_locals(^session) ?? return Err(err)
     active: session.context_frames()
     frames_line: if active != "" -> "frames=[{active}]\n" else -> ""
     Ok("Stopped  {frame.file}:{frame.line}  in {frame.function}()\n{frame.line} | {source}        <- here\n{native_debug_locals_line(locals)}\n{frames_line}")

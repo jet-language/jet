@@ -146,7 +146,7 @@ sema_liveness_unused_imports: fn(program: Program, foreign_aliases: [String], so
                 span: if explicit_alias -> declaration.alias_span else -> declaration.span
                 edit: if explicit_alias -> TextEdit{span: span, new_text: "_{declaration.alias}"} else -> TextEdit{span: span, new_text: ""}
                 if !sema_liveness_member_owner(program, declaration.alias, declaration_index) {
-                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(edit), verdicts)
+                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(edit), ^verdicts)
                 }
             }
             .Module(_, path_span) -> {
@@ -156,7 +156,7 @@ sema_liveness_unused_imports: fn(program: Program, foreign_aliases: [String], so
                 span: if explicit_alias -> declaration.alias_span else -> Span{start: path_span.end - declaration.alias.len(), end: path_span.end}
                 edit: if explicit_alias -> TextEdit{span: span, new_text: "_{declaration.alias}"} else -> TextEdit{span: declaration.span, new_text: ""}
                 if !sema_liveness_member_owner(program, declaration.alias, declaration_index) {
-                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(edit), verdicts)
+                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(edit), ^verdicts)
                 }
             }
             .Unqualified(module_alias, module_alias_span, items, _, _) -> {
@@ -187,7 +187,7 @@ sema_liveness_unused_imports: fn(program: Program, foreign_aliases: [String], so
                             edit = Val(TextEdit{span: Span{start: module_alias_span.start, end: item_span.end}, new_text: "_{local}: {module_alias}.{item.original}"})
                         }
                     }
-                    sema_liveness_note_import(program, foreign_aliases, local, source, span, edit, verdicts)
+                    sema_liveness_note_import(program, foreign_aliases, local, source, span, edit, ^verdicts)
                 }
             }
         }
@@ -206,7 +206,7 @@ sema_liveness_note_import: fn(program: Program, foreign_aliases: [String], name:
     }
     ^diagnostic: sema_lint("L0103", span, "Import `{name}` is never used.", "An unused import adds a name and dependency to the file without contributing to checked code.", "Remove the import, or rename `{name}` to `_{name}` when the import is intentionally kept.")
     if edit == .Val(fix) -> diagnostic = diagnostic_with_edit(diagnostic, fix)
-    sema_liveness_verdict("L0103", name, source, span, "import is never read", diagnostic, verdicts)
+    sema_liveness_verdict("L0103", name, source, span, "import is never read", diagnostic, ^verdicts)
 }
 
 // ---------------------------------------------------------------------------:
@@ -326,23 +326,23 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
             if sema_liveness_is_root(function.declaration, is_entry) || sema_guest_runtime_binding(module_row.package_identity, function.declaration) {
                 next
             }
-            sema_liveness_add_candidate(candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: function.declaration.span, package_identity: module_row.package_identity, private: symbol.visibility == 0})
+            sema_liveness_add_candidate(^candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: function.declaration.span, package_identity: module_row.package_identity, private: symbol.visibility == 0})
         }
         loop constant in module_row.constants {
             symbol: constant.symbol
             if symbol.visibility != 1 || sema_liveness_ignored(sema_inline_member_source_name(symbol.name)) || symbol.span.start >= symbol.span.end {
                 next
             }
-            sema_liveness_add_candidate(candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: symbol.span, package_identity: module_row.package_identity, private: false})
+            sema_liveness_add_candidate(^candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: symbol.span, package_identity: module_row.package_identity, private: false})
         }
     }
     loop (source_index, checked) in modules {
         loop reference in checked.name_references {
-            sema_liveness_note_site(candidates, graph, source_index, reference.symbol.id, reference.span, "")
+            sema_liveness_note_site(^candidates, graph, source_index, reference.symbol.id, reference.span, "")
         }
         loop call in checked.call_facts {
             callee: call.callee ?? next
-            sema_liveness_note_site(candidates, graph, source_index, callee, call.span, call.caller_key)
+            sema_liveness_note_site(^candidates, graph, source_index, callee, call.span, call.caller_key)
         }
     }
     // An Output entry is an application root: the function it links (only
@@ -369,7 +369,7 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
             break false
         }
     } ?? true
-    member_uses: if members_known -> sema_liveness_member_uses(graph, modules, threads) else -> SemaLivenessMemberUses.empty()
+    member_uses: if members_known -> sema_liveness_member_uses(graph, modules, threads)? else -> SemaLivenessMemberUses.empty()
     application: sema_liveness_application(graph)
     ^foreign_aliases_by_module: [[String]]{}
     loop _ in 0..<graph.modules.len() -> foreign_aliases_by_module.push([String]{})
@@ -383,8 +383,8 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
     loop (module_index, module_row) in graph.modules {
         if module_row.source_origin != SemaSourceOrigin.Snapshot -> next
         start: verdicts.len()
-        sema_liveness_unused_imports(module_row.program, foreign_aliases_by_module[module_index], module_row.source_file, verdicts)
-        sema_liveness_unused_bindings(modules[module_index].diagnostics, module_row.source_file, verdicts)
+        sema_liveness_unused_imports(module_row.program, foreign_aliases_by_module[module_index], module_row.source_file, ^verdicts)
+        sema_liveness_unused_bindings(modules[module_index].diagnostics, module_row.source_file, ^verdicts)
         loop function in module_row.functions {
             if !references_known -> break
             symbol: function.symbol
@@ -395,9 +395,9 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
             if candidate.private {
                 edit: if sema_liveness_removable(function.declaration) -> TextEdit{span: function.declaration.span, new_text: ""} else -> TextEdit{span: symbol.span, new_text: "_{name}"}
                 diagnostic: sema_lint("L0104", symbol.span, "Private function `{name}` is never called or used as a value.", "A private function with no reachable reference is dead code; public functions stay exempt because other modules may use them.", "Remove the function, or rename `{name}` to `_{name}` when it is intentional.")
-                sema_liveness_verdict("L0104", name, module_row.source_file, symbol.span, "private function is never reached", diagnostic_with_edit(diagnostic, edit), verdicts)
+                sema_liveness_verdict("L0104", name, module_row.source_file, symbol.span, "private function is never reached", diagnostic_with_edit(diagnostic, edit), ^verdicts)
             } else {
-                sema_liveness_unreachable_export(name, module_row.source_file, symbol.span, verdicts)
+                sema_liveness_unreachable_export(name, module_row.source_file, symbol.span, ^verdicts)
             }
         }
         loop constant in module_row.constants {
@@ -405,11 +405,11 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
             symbol: constant.symbol
             row: candidates.ids.get(symbol.id.id) ?? next
             if candidates.rows[row].module_index != module_index || candidates.reached[row] -> next
-            sema_liveness_unreachable_export(sema_inline_member_source_name(symbol.name), module_row.source_file, symbol.span, verdicts)
+            sema_liveness_unreachable_export(sema_inline_member_source_name(symbol.name), module_row.source_file, symbol.span, ^verdicts)
         }
-        sema_liveness_unreachable_reexports(graph, module_index, verdicts)
+        sema_liveness_unreachable_reexports(graph, module_index, ^verdicts)
         if members_known {
-            sema_liveness_unused_members(graph, module_index, application, member_uses, verdicts)
+            sema_liveness_unused_members(graph, module_index, application, member_uses, ^verdicts)
         }
         loop position in start..<verdicts.len() {
             verdicts[position].diagnostic = sema_liveness_located(verdicts[position].diagnostic, module_row.source_segments)
@@ -435,7 +435,7 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
 
 sema_liveness_unreachable_export: fn(name: String, source: String, span: Span, verdicts: ^[SemaLivenessVerdict]) {
     diagnostic: sema_lint("L0105", span, "Package export `{name}` is unreachable.", "The package's explicit import graph and application roots contain no consumer for this package-scoped export; a library's public items remain open to external consumers.", "Remove the export, or rename `{name}` to `_{name}` when it is intentional.")
-    sema_liveness_verdict("L0105", name, source, span, "package export is unreachable", diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: "_{name}"}), verdicts)
+    sema_liveness_verdict("L0105", name, source, span, "package export is unreachable", diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: "_{name}"}), ^verdicts)
 }
 
 // `pub(package) use m.[name]` is reached when another module of the package
@@ -478,7 +478,7 @@ sema_liveness_unreachable_reexports: fn(graph: SemaRegistrationGraph, module_ind
                     }
                 } ?? false
                 if !consumed {
-                    sema_liveness_unreachable_export(local, module_row.source_file, span, verdicts)
+                    sema_liveness_unreachable_export(local, module_row.source_file, span, ^verdicts)
                 }
             }
         }
@@ -545,18 +545,18 @@ SemaLivenessMemberUses: struct {
 
 // Adds each spelling of `from` to `into`.
 sema_liveness_merge: fn(into: ^NameTable, from: NameTable) Never! {
-    loop text in from.texts -> ^_: name_intern(into, text)
+    loop text in from.texts -> ^_: name_intern(^into, text)
 }
 
 // Adds the pairs of `part` to `into`, each spelling renamed into
 // `into.spellings`.
 sema_liveness_merge_pairs: fn(into: ^SemaLivenessMemberUses, part: SemaLivenessMemberUses) -[Mem.Alloc]> Never! {
     loop (slot, _) in part.fields {
-        field: name_index(name_intern(into.spellings, part.spellings.texts[slot & 0xffffffff]))
+        field: name_index(name_intern(^into.spellings, part.spellings.texts[slot & 0xffffffff]))
         into.fields[((slot >> 32) << 32) | field] = true
     }
     loop (slot, _) in part.case_names {
-        into.case_names[name_pair_slot(into.spellings, part.spellings.texts[slot >> 32], part.spellings.texts[slot & 0xffffffff])] = true
+        into.case_names[name_pair_slot(^into.spellings, part.spellings.texts[slot >> 32], part.spellings.texts[slot & 0xffffffff])] = true
     }
 }
 
@@ -580,23 +580,23 @@ sema_liveness_application: fn(graph: SemaRegistrationGraph) -> String? Never! {
 // Each named type `ty` holds, by last name segment.
 sema_liveness_type_names: fn(ty: Type, names: ^NameTable) -[Mem.Alloc]> Never! {
     if ty == {
-        .Named(name) -> { ^_: name_intern(names, sema_call_reflection_leaf_name(name)) }
+        .Named(name) -> { ^_: name_intern(^names, sema_call_reflection_leaf_name(name)) }
         .Apply(name, args) -> {
-            ^_: name_intern(names, sema_call_reflection_leaf_name(name))
-            loop arg in args -> sema_liveness_type_names(arg, names)
+            ^_: name_intern(^names, sema_call_reflection_leaf_name(name))
+            loop arg in args -> sema_liveness_type_names(arg, ^names)
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> {
-            sema_liveness_type_names(inner, names)
+            sema_liveness_type_names(inner, ^names)
         }
         .Map(key, _, value) | .Result(key, value) -> {
-            sema_liveness_type_names(key, names)
-            sema_liveness_type_names(value, names)
+            sema_liveness_type_names(key, ^names)
+            sema_liveness_type_names(value, ^names)
         }
         .Tuple(fields) -> {
-            loop field in fields -> sema_liveness_type_names(field.ty, names)
+            loop field in fields -> sema_liveness_type_names(field.ty, ^names)
         }
         .Union(members) -> {
-            loop member in members -> sema_liveness_type_names(member, names)
+            loop member in members -> sema_liveness_type_names(member, ^names)
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
@@ -606,21 +606,21 @@ sema_liveness_type_names: fn(ty: Type, names: ^NameTable) -[Mem.Alloc]> Never! {
 sema_liveness_node_type_names: fn(interner: Interner, type_delta: [InternerDelta], tree: BodyTree, id: Int, names: ^NameTable) -[Mem.Alloc]> Never! {
     tid: checked_expr_type_id(tree.expr_types, id) ?? return
     ty: if type_delta.len() > 0 -> delta_type_syntax(interner, type_delta[0], tid) else -> type_syntax(interner, tid)
-    sema_liveness_type_names(ty, names)
+    sema_liveness_type_names(ty, ^names)
 }
 
 sema_liveness_note_field: fn(field: TFieldRef, uses: ^SemaLivenessMemberUses) -[Mem.Alloc]> Never! {
     if field.owner == .Val(owner) {
-        slot: sema_liveness_field_slot(owner, name_intern(uses.spellings, field.name))
+        slot: sema_liveness_field_slot(owner, name_intern(^uses.spellings, field.name))
         uses.fields[slot] = true
         return
     }
-    ^_: name_intern(uses.field_names, field.name)
+    ^_: name_intern(^uses.field_names, field.name)
 }
 
 // The case `case_name` of the type `type_name` is built by name.
 sema_liveness_note_case: fn(uses: ^SemaLivenessMemberUses, type_name: String, case_name: String) -[Mem.Alloc]> Never! {
-    slot: name_pair_slot(uses.spellings, type_name, case_name)
+    slot: name_pair_slot(^uses.spellings, type_name, case_name)
     uses.case_names[slot] = true
 }
 
@@ -643,29 +643,29 @@ sema_liveness_pattern_uses: fn(shape: BodyPatternShape, uses: ^SemaLivenessMembe
             loop field in fields {
                 if field == {
                     .Bind(name, _, _) | .Value(name, _, _) -> {
-                        ^_: name_intern(uses.field_names, name)
+                        ^_: name_intern(^uses.field_names, name)
                     }
                     .Nested(name, pattern, _) -> {
-                        ^_: name_intern(uses.field_names, name)
-                        sema_liveness_pattern_uses(pattern.shape, uses)
+                        ^_: name_intern(^uses.field_names, name)
+                        sema_liveness_pattern_uses(pattern.shape, ^uses)
                     }
                 }
             }
         }
         .Variant(_, bindings, _, _) | .List(bindings, _, _) -> {
             loop binding in bindings {
-                if binding == .Nested(pattern) -> sema_liveness_pattern_uses(pattern.shape, uses)
+                if binding == .Nested(pattern) -> sema_liveness_pattern_uses(pattern.shape, ^uses)
             }
         }
         .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
-            if inner == .Val(pattern) -> sema_liveness_pattern_uses(pattern.shape, uses)
+            if inner == .Val(pattern) -> sema_liveness_pattern_uses(pattern.shape, ^uses)
         }
         .Or(alternatives, _) -> {
-            loop alternative in alternatives -> sema_liveness_pattern_uses(alternative, uses)
+            loop alternative in alternatives -> sema_liveness_pattern_uses(alternative, ^uses)
         }
         .Map(entries, _, _) -> {
             loop entry in entries {
-                if entry.slot == .Nested(pattern) -> sema_liveness_pattern_uses(pattern.shape, uses)
+                if entry.slot == .Nested(pattern) -> sema_liveness_pattern_uses(pattern.shape, ^uses)
             }
         }
         .Absent(_) | .Range(_, _, _) | .Text(_, _) | .Binary(_, _) -> {}
@@ -676,10 +676,10 @@ sema_liveness_condition_uses: fn(condition: BodyIfCond, uses: ^SemaLivenessMembe
     if condition == {
         .Plain(_) -> {}
         .And(left, right) -> {
-            sema_liveness_condition_uses(left, uses)
-            sema_liveness_condition_uses(right, uses)
+            sema_liveness_condition_uses(left, ^uses)
+            sema_liveness_condition_uses(right, ^uses)
         }
-        .IfLet(pattern, _) -> sema_liveness_pattern_uses(pattern.shape, uses)
+        .IfLet(pattern, _) -> sema_liveness_pattern_uses(pattern.shape, ^uses)
     }
 }
 
@@ -689,36 +689,36 @@ sema_liveness_condition_uses: fn(condition: BodyIfCond, uses: ^SemaLivenessMembe
 sema_liveness_comptime_uses: fn(value: TComptimeValue, uses: ^SemaLivenessMemberUses) -[Mem.Alloc]> Never! {
     if value == {
         .Enum(type_name, variant, args) -> {
-            sema_liveness_note_case(uses, sema_call_reflection_leaf_name(type_name), variant)
-            loop arg in args -> sema_liveness_comptime_uses(arg.value, uses)
+            sema_liveness_note_case(^uses, sema_call_reflection_leaf_name(type_name), variant)
+            loop arg in args -> sema_liveness_comptime_uses(arg.value, ^uses)
         }
         .Struct(type_name, fields) -> {
             loop field in fields {
                 if type_name == "TypeInfo" && field.name == "name" && field.value == .String(reflected) {
                     leaf: sema_call_reflection_leaf_name(reflected)
-                    ^_: name_intern(uses.read_types, leaf)
-                    ^_: name_intern(uses.built_types, leaf)
+                    ^_: name_intern(^uses.read_types, leaf)
+                    ^_: name_intern(^uses.built_types, leaf)
                 }
                 if type_name == "FieldInfo" && field.name == "name" && field.value == .String(field_name) {
-                    ^_: name_intern(uses.field_names, field_name)
+                    ^_: name_intern(^uses.field_names, field_name)
                 }
                 if type_name == "FieldInfo" && field.name == "type" && field.value == .Struct(_, identity) {
                     loop part in identity {
                         if part.name == "name" && part.value == .String(written) && parse_type_text(written) == .Val(ty) {
-                            sema_liveness_type_names(ty, uses.read_types)
+                            sema_liveness_type_names(ty, ^uses.read_types)
                         }
                     }
                 }
-                sema_liveness_comptime_uses(field.value, uses)
+                sema_liveness_comptime_uses(field.value, ^uses)
             }
         }
         .List(values) -> {
-            loop item in values -> sema_liveness_comptime_uses(item, uses)
+            loop item in values -> sema_liveness_comptime_uses(item, ^uses)
         }
         .Map(entries) -> {
-            loop entry in entries -> sema_liveness_comptime_uses(entry.value, uses)
+            loop entry in entries -> sema_liveness_comptime_uses(entry.value, ^uses)
         }
-        .Present(inner) -> sema_liveness_comptime_uses(inner, uses)
+        .Present(inner) -> sema_liveness_comptime_uses(inner, ^uses)
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Failed(_) | .Unit | .Function(_) -> {}
     }
 }
@@ -732,8 +732,8 @@ sema_liveness_compares: fn(op: BinOp) -> Bool Never! {
 // through them (decoding, a default).
 sema_liveness_generic_uses: fn(type_args: [Type], uses: ^SemaLivenessMemberUses) -[Mem.Alloc]> Never! {
     loop ty in type_args {
-        sema_liveness_type_names(ty, uses.read_types)
-        sema_liveness_type_names(ty, uses.built_types)
+        sema_liveness_type_names(ty, ^uses.read_types)
+        sema_liveness_type_names(ty, ^uses.built_types)
     }
 }
 
@@ -752,39 +752,39 @@ sema_liveness_member_body_uses: fn(interner: Interner, function: FnBody, uses: ^
             written[target] = true
         }
         if statement == .StructDestructure(_, _, _, binds, _) {
-            loop bind in binds -> ^_: name_intern(uses.field_names, bind.field)
+            loop bind in binds -> ^_: name_intern(^uses.field_names, bind.field)
         }
         if statement == .RefutableBind(pattern, _, _, _) {
-            sema_liveness_pattern_uses(pattern.shape, uses)
+            sema_liveness_pattern_uses(pattern.shape, ^uses)
         }
-        if statement == .If(condition, _, _, _, _) -> sema_liveness_condition_uses(condition, uses)
+        if statement == .If(condition, _, _, _, _) -> sema_liveness_condition_uses(condition, ^uses)
         if statement == .Match(_, arms, _, _) {
-            loop arm in arms -> sema_liveness_pattern_uses(arm.pattern.shape, uses)
+            loop arm in arms -> sema_liveness_pattern_uses(arm.pattern.shape, ^uses)
         }
         if statement == .EnumMatch(_, arms, _, _, _) {
-            loop arm in arms -> sema_liveness_pattern_uses(arm.pattern.shape, uses)
+            loop arm in arms -> sema_liveness_pattern_uses(arm.pattern.shape, ^uses)
         }
     }
     loop node in tree.nodes {
         kind: node.kind
         if kind == .Field(_, field) && written.get(node.id) == None {
-            sema_liveness_note_field(field, uses)
+            sema_liveness_note_field(field, ^uses)
         }
-        if kind == .OptField(_, member, _) -> ^_: name_intern(uses.field_names, member)
+        if kind == .OptField(_, member, _) -> ^_: name_intern(^uses.field_names, member)
         if kind == .PoolSlot(_, _, _, field, _, _) && field == .Val(name) {
-            ^_: name_intern(uses.field_names, name)
+            ^_: name_intern(^uses.field_names, name)
         }
         if kind == .SharedGuardMap(_, path, _) {
-            loop field in path -> sema_liveness_note_field(field, uses)
+            loop field in path -> sema_liveness_note_field(field, ^uses)
         }
         if kind == .SharedGuardSplit(_, first, second, _) {
-            loop field in first -> sema_liveness_note_field(field, uses)
-            loop field in second -> sema_liveness_note_field(field, uses)
+            loop field in first -> sema_liveness_note_field(field, ^uses)
+            loop field in second -> sema_liveness_note_field(field, ^uses)
         }
         // A cell guard's projection names the fields it reads by path.
         if kind == .HostCall(call) && call == .CellGuardProject(_, paths, _, _, _) {
             loop path in paths {
-                loop name in path -> ^_: name_intern(uses.field_names, name)
+                loop name in path -> ^_: name_intern(^uses.field_names, name)
             }
         }
         // The program's compiler index (`b.program.types()`,
@@ -797,19 +797,19 @@ sema_liveness_member_body_uses: fn(interner: Interner, function: FnBody, uses: ^
                 }
             }
         }
-        if kind == .PatternMatches(_, pattern) -> sema_liveness_pattern_uses(pattern.shape, uses)
-        if kind == .IfExpr(condition, _, _, _, _) -> sema_liveness_condition_uses(condition, uses)
+        if kind == .PatternMatches(_, pattern) -> sema_liveness_pattern_uses(pattern.shape, ^uses)
+        if kind == .IfExpr(condition, _, _, _, _) -> sema_liveness_condition_uses(condition, ^uses)
         if kind == .EnumCtor(_, variant, _) -> uses.cases[variant.id] = true
         if kind == .EnumLit(enum_type, variant, _) {
-            sema_liveness_note_case(uses, sema_call_reflection_leaf_name(enum_type), variant)
+            sema_liveness_note_case(^uses, sema_call_reflection_leaf_name(enum_type), variant)
         }
-        if kind == .CtLit(value) -> sema_liveness_comptime_uses(value, uses)
+        if kind == .CtLit(value) -> sema_liveness_comptime_uses(value, ^uses)
         if kind == .Binary(op, _, _, lhs, _) && sema_liveness_compares(op) {
-            sema_liveness_node_type_names(interner, type_delta, tree, lhs, uses.read_types)
+            sema_liveness_node_type_names(interner, type_delta, tree, lhs, ^uses.read_types)
         }
         if kind == .CompareChain(operands, _, _) {
             loop operand in operands {
-                sema_liveness_node_type_names(interner, type_delta, tree, operand, uses.read_types)
+                sema_liveness_node_type_names(interner, type_delta, tree, operand, ^uses.read_types)
             }
         }
         if kind == .MethodCall(receiver, method, type_args, _) {
@@ -817,9 +817,9 @@ sema_liveness_member_body_uses: fn(interner: Interner, function: FnBody, uses: ^
             // `a.display()`, `a.debug()` and `a.to_string()` print it.
             name: method.name
             if name == "equal" || name == "compare" || name == "display" || name == "debug" || name == "to_string" {
-                sema_liveness_node_type_names(interner, type_delta, tree, receiver, uses.read_types)
+                sema_liveness_node_type_names(interner, type_delta, tree, receiver, ^uses.read_types)
             }
-            sema_liveness_generic_uses(type_args, uses)
+            sema_liveness_generic_uses(type_args, ^uses)
         }
         // A sort, search, extreme or grouping compares or hashes the key its
         // closure returns.
@@ -828,24 +828,24 @@ sema_liveness_member_body_uses: fn(interner: Interner, function: FnBody, uses: ^
                 tid: checked_expr_type_id(tree.expr_types, arg) ?? next
                 fn_ty: if has_delta -> delta_type_syntax(interner, type_delta[0], tid) else -> type_syntax(interner, tid)
                 if fn_ty == .Fn(_, returned, _, _, _, _) && returned == .Val(key) {
-                    sema_liveness_type_names(key, uses.read_types)
+                    sema_liveness_type_names(key, ^uses.read_types)
                 }
             }
         }
         // Printing a value shows every field it holds, so it reads them.
         if kind == .Print(value) {
-            sema_liveness_node_type_names(interner, type_delta, tree, value, uses.read_types)
+            sema_liveness_node_type_names(interner, type_delta, tree, value, ^uses.read_types)
         }
         if kind == .StrLit(parts) {
             loop part in parts {
                 if part == .Interpolation(value, _) {
-                    sema_liveness_node_type_names(interner, type_delta, tree, value, uses.read_types)
+                    sema_liveness_node_type_names(interner, type_delta, tree, value, ^uses.read_types)
                 }
             }
         }
-        if kind == .Call(_, type_args, _) -> sema_liveness_generic_uses(type_args, uses)
-        if kind == .IndirectCall(_, type_args, _, _) -> sema_liveness_generic_uses(type_args, uses)
-        if kind == .StaticCall(_, _, _, type_args, _) -> sema_liveness_generic_uses(type_args, uses)
+        if kind == .Call(_, type_args, _) -> sema_liveness_generic_uses(type_args, ^uses)
+        if kind == .IndirectCall(_, type_args, _, _) -> sema_liveness_generic_uses(type_args, ^uses)
+        if kind == .StaticCall(_, _, _, type_args, _) -> sema_liveness_generic_uses(type_args, ^uses)
         // A game scene's `component<T>()` and `query<A, B>()` hand their
         // types over as text (Calls/Game.jet); the scene stores, replays and
         // prints those values, so it reads and builds them.
@@ -855,7 +855,7 @@ sema_liveness_member_body_uses: fn(interner: Interner, function: FnBody, uses: ^
                     loop part in parts {
                         if part == .Literal(text) {
                             loop name in text.split(",") {
-                                sema_liveness_whole_type_uses(sema_call_reflection_leaf_name("{name}"), uses)
+                                sema_liveness_whole_type_uses(sema_call_reflection_leaf_name("{name}"), ^uses)
                             }
                         }
                     }
@@ -864,20 +864,20 @@ sema_liveness_member_body_uses: fn(interner: Interner, function: FnBody, uses: ^
         }
     }
     loop param in function.params {
-        if param.ty == .Map(key, _, _) -> sema_liveness_type_names(key, uses.read_types)
+        if param.ty == .Map(key, _, _) -> sema_liveness_type_names(key, ^uses.read_types)
         if param.ty == .Apply(name, args) && sema_call_reflection_leaf_name(name) == "Set" {
-            loop arg in args -> sema_liveness_type_names(arg, uses.read_types)
+            loop arg in args -> sema_liveness_type_names(arg, ^uses.read_types)
         }
     }
     loop row in tree.expr_types {
         k: if has_delta -> delta_type_kind(interner, type_delta[0], row.ty) else -> type_kind(interner, row.ty)
         if k == TypeKind.Map {
             ty: if has_delta -> delta_type_syntax(interner, type_delta[0], row.ty) else -> type_syntax(interner, row.ty)
-            if ty == .Map(key, _, _) -> sema_liveness_type_names(key, uses.read_types)
+            if ty == .Map(key, _, _) -> sema_liveness_type_names(key, ^uses.read_types)
         } else if k == TypeKind.Apply {
             ty: if has_delta -> delta_type_syntax(interner, type_delta[0], row.ty) else -> type_syntax(interner, row.ty)
             if ty == .Apply(name, args) && sema_call_reflection_leaf_name(name) == "Set" {
-                loop arg in args -> sema_liveness_type_names(arg, uses.read_types)
+                loop arg in args -> sema_liveness_type_names(arg, ^uses.read_types)
             }
         }
     }
@@ -896,14 +896,14 @@ sema_liveness_member_closure: fn(graph: SemaRegistrationGraph, types: ^NameTable
                 if name_find(types, sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name))) == None {
                     next
                 }
-                loop field in nominal.fields -> sema_liveness_type_names(field.ty, types)
+                loop field in nominal.fields -> sema_liveness_type_names(field.ty, ^types)
                 loop variant in nominal.variants {
                     if variant.payload_type == .Val(payload) {
-                        sema_liveness_type_names(payload, types)
+                        sema_liveness_type_names(payload, ^types)
                     }
                 }
                 if nominal.kind == SemaRegistrationNominalKind.TypeAlias && nominal.source == .SourceAST(item) && item == .TypeAlias(definition) {
-                    sema_liveness_type_names(definition.target, types)
+                    sema_liveness_type_names(definition.target, ^types)
                 }
             }
         }
@@ -912,11 +912,11 @@ sema_liveness_member_closure: fn(graph: SemaRegistrationGraph, types: ^NameTable
 }
 
 sema_liveness_member_uses_merge: fn(into: ^SemaLivenessMemberUses, part: SemaLivenessMemberUses) -[Mem.Alloc]> Never! {
-    sema_liveness_merge_pairs(into, part)
-    sema_liveness_merge(into.field_names, part.field_names)
+    sema_liveness_merge_pairs(^into, part)
+    sema_liveness_merge(^into.field_names, part.field_names)
     loop (id, _) in part.cases -> into.cases[id] = true
-    sema_liveness_merge(into.read_types, part.read_types)
-    sema_liveness_merge(into.built_types, part.built_types)
+    sema_liveness_merge(^into.read_types, part.read_types)
+    sema_liveness_merge(^into.built_types, part.built_types)
     if part.program_index -> into.program_index = true
 }
 
@@ -927,7 +927,7 @@ sema_liveness_member_uses_parts: fn(graph: SemaRegistrationGraph, modules: [Sema
     }
     task.group sema_liveness_member_threads {
         head: task sema_liveness_member_uses_range(graph, modules, markers, bounds[from], bounds[from + 1])
-        sema_liveness_member_uses_parts(graph, modules, markers, bounds, from + 1, workers, parts)
+        sema_liveness_member_uses_parts(graph, modules, markers, bounds, from + 1, workers, ^parts)?
         parts[from] = Val(compiler_threads_joined(head))
     }
 }
@@ -949,15 +949,15 @@ sema_liveness_member_uses: fn(graph: SemaRegistrationGraph, modules: [SemaGraphM
         bounds: compiler_threads_partition(weights, workers)
         ^parts: [SemaLivenessMemberUses?]{}
         loop _ in 0..<workers -> parts.push(None)
-        sema_liveness_member_uses_parts(graph, modules, markers, bounds, 0, workers, parts)
+        sema_liveness_member_uses_parts(graph, modules, markers, bounds, 0, workers, ^parts)?
         parts.reverse()
         loop parts.len() > 0 {
             ^taken: parts.pop() ?? break
-            if taken.move() == .Val(part) -> sema_liveness_member_uses_merge(uses, part)
+            if taken.move() == .Val(part) -> sema_liveness_member_uses_merge(^uses, part)
         }
     }
-    sema_liveness_member_closure(graph, uses.read_types)
-    sema_liveness_member_closure(graph, uses.built_types)
+    sema_liveness_member_closure(graph, ^uses.read_types)
+    sema_liveness_member_closure(graph, ^uses.built_types)
     uses
 }
 
@@ -969,17 +969,17 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
         // Foreign code reads and builds every type its signatures hold.
         loop foreign in module_row.foreign_functions {
             loop parameter in foreign.parameters {
-                sema_liveness_type_names(parameter.ty, uses.read_types)
-                sema_liveness_type_names(parameter.ty, uses.built_types)
+                sema_liveness_type_names(parameter.ty, ^uses.read_types)
+                sema_liveness_type_names(parameter.ty, ^uses.built_types)
             }
             if foreign.declaration.return_type == .Val(returned) {
-                sema_liveness_type_names(returned, uses.read_types)
-                sema_liveness_type_names(returned, uses.built_types)
+                sema_liveness_type_names(returned, ^uses.read_types)
+                sema_liveness_type_names(returned, ^uses.built_types)
             }
         }
         if module_row.source_origin != SemaSourceOrigin.Snapshot -> next
         // A test checked outside test mode left only its member uses.
-        sema_liveness_member_uses_merge(uses, checked.test_member_uses)
+        sema_liveness_member_uses_merge(^uses, checked.test_member_uses)
         // A value computed while compiling (a local's, Comptime/LocalValues.jet,
         // or a `T.reflect()` record) holds its result in place of the code
         // that made it, so the cases that code names are built and the types
@@ -990,10 +990,10 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
             if function.synthetic && (function.name == "equal" || function.name == "compare") {
                 next
             }
-            sema_liveness_member_body_uses(graph.interner, function, uses)
+            sema_liveness_member_body_uses(graph.interner, function, ^uses)
             // A failure the entry `run` returns is shown when it escapes.
             if function.name == "run" && module_row.module_identity == graph.entry_module_identity && function.failure_carrier == .Result(_, error) {
-                sema_liveness_type_names(error, uses.read_types)
+                sema_liveness_type_names(error, ^uses.read_types)
             }
             loop node in function.tree.nodes {
                 if node.kind == .CtLit(_) -> computed.push(node.span)
@@ -1032,7 +1032,7 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
             }
             if low == 0 || reference.span.end > joined[low - 1].end -> next
             if variant -> uses.cases[reference.symbol.id.id] = true else {
-                sema_liveness_whole_type_uses(sema_call_reflection_leaf_name(sema_inline_member_source_name(reference.symbol.name)), uses)
+                sema_liveness_whole_type_uses(sema_call_reflection_leaf_name(sema_inline_member_source_name(reference.symbol.name)), ^uses)
             }
         }
         // A constant is made while compiling: its value builds the cases its
@@ -1041,13 +1041,13 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
         // type its initializer names (`T.reflect()`) is reflected.
         loop constant in module_row.constants {
             if constant.ty == .Val(ty) {
-                sema_liveness_type_names(ty, uses.read_types)
-                sema_liveness_type_names(ty, uses.built_types)
+                sema_liveness_type_names(ty, ^uses.read_types)
+                sema_liveness_type_names(ty, ^uses.built_types)
             }
             loop site in comptime_walk_identifiers(constant.declaration.value) {
                 leaf: sema_call_reflection_leaf_name(site.name)
-                ^_: name_intern(uses.read_types, leaf)
-                ^_: name_intern(uses.built_types, leaf)
+                ^_: name_intern(^uses.read_types, leaf)
+                ^_: name_intern(^uses.built_types, leaf)
             }
         }
         // A generic module's enum argument is folded into the instance while
@@ -1057,10 +1057,10 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
                 loop arg in alias.args {
                     if arg == .Value(value, _) {
                         if value == .Field(base, member, _, _) && base == .Ident(enum_name, _, _) {
-                            sema_liveness_note_case(uses, enum_name, member)
+                            sema_liveness_note_case(^uses, enum_name, member)
                         }
                         if value == .EnumLit(enum_name, variant, _, _, _, _, _) {
-                            sema_liveness_note_case(uses, enum_name, variant)
+                            sema_liveness_note_case(^uses, enum_name, variant)
                         }
                     }
                 }
@@ -1070,45 +1070,45 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
             // A field default builds what its type holds wherever a literal
             // leaves the field out.
             loop field in nominal.fields {
-                if field.default != None -> sema_liveness_type_names(field.ty, uses.built_types)
+                if field.default != None -> sema_liveness_type_names(field.ty, ^uses.built_types)
             }
             if nominal.source == .SourceAST(item) {
                 type_name: sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name))
                 if item == .Struct(definition) {
                     loop block in definition.trait_impls {
                         if block.delegation_field == .Val(field) {
-                            ^_: name_intern(uses.field_names, field)
+                            ^_: name_intern(^uses.field_names, field)
                         }
                         if sema_call_reflection_leaf_name(block.trait_name) == "Effect" {
-                            sema_liveness_whole_type_uses(type_name, uses)
+                            sema_liveness_whole_type_uses(type_name, ^uses)
                         }
                     }
                     if definition.marker != None || definition.effect_impl != None || sema_liveness_carries_marker(definition.type_markers, definition.derives, markers) {
-                        sema_liveness_whole_type_uses(type_name, uses)
+                        sema_liveness_whole_type_uses(type_name, ^uses)
                     }
                 }
                 if item == .Enum(definition) {
                     if definition.effect_impl != None || sema_liveness_carries_marker(definition.type_markers, definition.derives, markers) {
-                        sema_liveness_whole_type_uses(type_name, uses)
+                        sema_liveness_whole_type_uses(type_name, ^uses)
                     }
                 }
             }
         }
         loop implementation in module_row.impls {
             if implementation.delegation_field == .Val(field) {
-                ^_: name_intern(uses.field_names, field)
+                ^_: name_intern(^uses.field_names, field)
             }
             if implementation.trait_name == .Val(trait_name) && sema_call_reflection_leaf_name(trait_name) == "Effect" {
-                sema_liveness_whole_type_uses(sema_call_reflection_leaf_name(implementation.target_type_name), uses)
+                sema_liveness_whole_type_uses(sema_call_reflection_leaf_name(implementation.target_type_name), ^uses)
             }
         }
         loop item in module_row.program.items {
             if item == .Func(function) {
-                sema_liveness_marked_signature_uses(function, markers, uses)
+                sema_liveness_marked_signature_uses(function, markers, ^uses)
             }
             if item == .Struct(definition) {
                 loop method in definition.methods {
-                    sema_liveness_marked_signature_uses(method, markers, uses)
+                    sema_liveness_marked_signature_uses(method, markers, ^uses)
                 }
             }
         }
@@ -1123,8 +1123,8 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
 // derive marks, which that template and those records reflect. Every field
 // counts as read and every case as built.
 sema_liveness_whole_type_uses: fn(type_name: String, uses: ^SemaLivenessMemberUses) -[Mem.Alloc]> Never! {
-    ^_: name_intern(uses.read_types, type_name)
-    ^_: name_intern(uses.built_types, type_name)
+    ^_: name_intern(^uses.read_types, type_name)
+    ^_: name_intern(^uses.built_types, type_name)
 }
 
 // A function a user marker marks: the marker's rules reflect its signature
@@ -1136,12 +1136,12 @@ sema_liveness_marked_signature_uses: fn(function: Func, markers: NameTable, uses
         return
     }
     loop parameter in function.params {
-        sema_liveness_type_names(parameter.ty, uses.read_types)
-        sema_liveness_type_names(parameter.ty, uses.built_types)
+        sema_liveness_type_names(parameter.ty, ^uses.read_types)
+        sema_liveness_type_names(parameter.ty, ^uses.built_types)
     }
     if function.return_type == .Val(returned) {
-        sema_liveness_type_names(returned, uses.read_types)
-        sema_liveness_type_names(returned, uses.built_types)
+        sema_liveness_type_names(returned, ^uses.read_types)
+        sema_liveness_type_names(returned, ^uses.built_types)
     }
 }
 
@@ -1171,17 +1171,17 @@ sema_liveness_user_markers: fn(graph: SemaRegistrationGraph) -[Mem.Alloc]> NameT
     loop module_row in graph.modules {
         loop nominal in module_row.nominals {
             if nominal.kind == SemaRegistrationNominalKind.Struct && nominal.source == .SourceAST(item) && item == .Struct(definition) && definition.marker != None {
-                ^_: name_intern(markers, sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name)))
+                ^_: name_intern(^markers, sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name)))
             }
         }
         if !module_is_core(module_row.module_identity) {
             loop declared in sema_marker_module_declarations(module_row.program.items, "", false) {
-                ^_: name_intern(markers, sema_call_reflection_leaf_name(declared.name))
+                ^_: name_intern(^markers, sema_call_reflection_leaf_name(declared.name))
             }
         }
         loop implementation in module_row.impls {
             if implementation.trait_name == .Val(trait_name) && sema_call_reflection_leaf_name(trait_name) == "Derive" {
-                ^_: name_intern(markers, sema_call_reflection_leaf_name(implementation.target_type_name))
+                ^_: name_intern(^markers, sema_call_reflection_leaf_name(implementation.target_type_name))
             }
         }
     }
@@ -1239,7 +1239,7 @@ sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int
                         next
                     }
                     diagnostic: sema_lint("L0106", symbol.span, "Field `{type_name}.{name}` is never read.", "Code may write this field, but nothing reads it, so it carries data no part of the program uses. Printing, encoding, derived equality or ordering, reflection and foreign code count as reads; derived cloning does not.", "Remove the field, or rename `{name}` to `_{name}` when it is intentional.")
-                    sema_liveness_verdict("L0106", "{type_name}.{name}", module_row.source_file, symbol.span, "field is never read", diagnostic_with_edit(diagnostic, TextEdit{span: symbol.span, new_text: "_{name}"}), verdicts)
+                    sema_liveness_verdict("L0106", "{type_name}.{name}", module_row.source_file, symbol.span, "field is never read", diagnostic_with_edit(diagnostic, TextEdit{span: symbol.span, new_text: "_{name}"}), ^verdicts)
                 }
             }
             if item == .Enum(definition) {
@@ -1255,7 +1255,7 @@ sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int
                         next
                     }
                     diagnostic: sema_lint("L0107", symbol.span, "Case `{type_name}.{name}` is never built.", "Code may match this case, but nothing creates it, so the arms that handle it never run. Decoding and foreign code count as building it; matching does not.", "Remove the case, or rename `{name}` to `_{name}` when it is intentional.")
-                    sema_liveness_verdict("L0107", "{type_name}.{name}", module_row.source_file, symbol.span, "case is never built", diagnostic_with_edit(diagnostic, TextEdit{span: symbol.span, new_text: "_{name}"}), verdicts)
+                    sema_liveness_verdict("L0107", "{type_name}.{name}", module_row.source_file, symbol.span, "case is never built", diagnostic_with_edit(diagnostic, TextEdit{span: symbol.span, new_text: "_{name}"}), ^verdicts)
                 }
             }
         }

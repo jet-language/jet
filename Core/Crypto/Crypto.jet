@@ -128,14 +128,14 @@ Hasher: struct {
     new: fn() -> Hasher Never! { {ctx: hashes.hash_start_with(hashes.SHA256Hash{}, .SHA256)} }
 
     update: fn(^self, bytes: [U8]) Never! {
-        hashes.hash_update_with(hashes.SHA256Hash{}, self.ctx, bytes)
+        hashes.hash_update_with(hashes.SHA256Hash{}, ^self.ctx, bytes)
     }
 
     /// The lowercase hex SHA-256 of everything absorbed so far; the hasher
     /// can keep absorbing afterwards.
     digest: fn(self) -> String Never! {
         ^done: hashes.hash_clone(self.ctx)
-        hex_encode(hashes.hash_finish_with(hashes.SHA256Hash{}, done))
+        hex_encode(hashes.hash_finish_with(hashes.SHA256Hash{}, ^done))
     }
 }
 
@@ -157,7 +157,7 @@ Secret: struct {
     /// zeroes every run of its bytes and a process end wipes them.
     from_bytes: fn(bytes: [U8]) -> Secret Never! {
         ^secret: Secret{bytes: bytes}
-        crypto_rt.secret_keep(secret.bytes)
+        crypto_rt.secret_keep(^secret.bytes)
         secret
     }
 
@@ -177,7 +177,7 @@ Secret: struct {
     impl Close {
         close: fn(^^self) {
             ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            core.crypto.wipe(^bytes)
         }
     }
 }
@@ -203,7 +203,7 @@ SigningKey: struct {
     impl Close {
         close: fn(^^self) {
             ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            core.crypto.wipe(^bytes)
         }
     }
 }
@@ -242,7 +242,7 @@ X25519SecretKey: struct {
     impl Close {
         close: fn(^^self) {
             ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            core.crypto.wipe(^bytes)
         }
     }
 }
@@ -273,7 +273,7 @@ SharedSecret: struct {
     impl Close {
         close: fn(^^self) {
             ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            core.crypto.wipe(^bytes)
         }
     }
 }
@@ -392,7 +392,7 @@ pbkdf2_hmac: fn(password: [U8], salt: [U8], iterations: Int, key_len: Int) -> [U
 
 // Zeroes the buffer in place through the runtime's wipe; this public entry
 // owns the user-facing signature.
-wipe: fn(bytes: ^[U8]) Never! { crypto_rt.wipe(bytes) }
+wipe: fn(bytes: ^[U8]) Never! { crypto_rt.wipe(^bytes) }
 
 /// Whether a and b hold the same bytes, in time that depends only on their
 /// lengths: the bytes fold into one U8 difference, with no branch on them.
@@ -482,7 +482,7 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
     ^out: [U8]{}
     loop b in header -> out.push(b)
     loop b in stanzas -> out.push(b)
-    _: append_be32(out, bytes.len()) ?? return Err(CryptoError.Length)
+    _: append_be32(^out, bytes.len()) ?? return Err(CryptoError.Length)
     loop b in body -> out.push(b)
     Ok(Sealed{bytes: out})
 }
@@ -588,7 +588,7 @@ append_be32: fn(out: ^[U8], n: Int) -> Bool CryptoError! {
 }
 
 open: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] CryptoError! {
-    open_sealed(identity, box, aad)
+    open_sealed(identity, box, aad)?
 }
 
 sign: fn(signing_key: SigningKey, bytes: [U8]) -> Signature CryptoError! {
@@ -726,7 +726,7 @@ all_zero: fn(bytes: [U8]) -> Bool Never! {
 }
 
 x25519_shared: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSecret CryptoError! {
-    x25519(secret_key, public_key)
+    x25519(secret_key, public_key)?
 }
 
 /// Generate a fresh X25519 private key for the beginner envelope helpers.
@@ -737,15 +737,15 @@ generatekey: fn() -[Rand]> X25519SecretKey CryptoError! {
 
 privateencrypt: fn(key: X25519SecretKey, bytes: [U8]) -[Rand]> Sealed CryptoError! {
     public: x25519_public(key) ?? return Err(CryptoError.KeyRejected)
-    seal([X25519PublicKey]{public}, bytes, [U8]{})
+    seal([X25519PublicKey]{public}, bytes, [U8]{})?
 }
 
 privatedecrypt: fn(key: X25519SecretKey, box: Sealed) -> [U8] CryptoError! {
-    open_sealed(key, box, [U8]{})
+    open_sealed(key, box, [U8]{})?
 }
 
 publicencrypt: fn(key: X25519PublicKey, bytes: [U8]) -[Rand]> Sealed CryptoError! {
-    seal([X25519PublicKey]{key}, bytes, [U8]{})
+    seal([X25519PublicKey]{key}, bytes, [U8]{})?
 }
 
 wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoError! {
@@ -775,7 +775,7 @@ wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoErro
     loop b in recipient.bytes -> header.push(b)
     loop b in eph_pk.bytes -> header.push(b)
     loop b in salt -> header.push(b)
-    _: append_be32(header, key.bytes.len()) ?? return Err(CryptoError.Length)
+    _: append_be32(^header, key.bytes.len()) ?? return Err(CryptoError.Length)
     // JETW1 AAD is the domain label followed by the 92-byte header; `unwrap`
     // authenticates the same bytes.
     ^wrap_aad: [U8]{}
@@ -826,7 +826,7 @@ unwrap: fn(recipient: X25519SecretKey, wrapped: WrappedKey) -> Secret CryptoErro
 password_hash: fn(password: Secret) -[Rand]> PasswordHash CryptoError! {
     if password.bytes.len() > 1048576 -> return Err(CryptoError.Length)
     salt: random.bytes(16) ?? return Err(CryptoError.Unavailable)
-    password_hash_with_salt(password, salt)
+    password_hash_with_salt(password, salt)?
 }
 
 password_hash_with_salt: fn(password: Secret, salt: [U8]) -> PasswordHash CryptoError! {
@@ -1101,14 +1101,14 @@ priv chacha20_core: module {
     chacha20_rounds: fn(state: [U32], w: ^[U32]) Never! {
         loop i in 0..<16 -> w[i] = state[i]
         loop _ in 0..<10 {
-            qr(w, 0, 4, 8, 12)
-            qr(w, 1, 5, 9, 13)
-            qr(w, 2, 6, 10, 14)
-            qr(w, 3, 7, 11, 15)
-            qr(w, 0, 5, 10, 15)
-            qr(w, 1, 6, 11, 12)
-            qr(w, 2, 7, 8, 13)
-            qr(w, 3, 4, 9, 14)
+            qr(^w, 0, 4, 8, 12)
+            qr(^w, 1, 5, 9, 13)
+            qr(^w, 2, 6, 10, 14)
+            qr(^w, 3, 7, 11, 15)
+            qr(^w, 0, 5, 10, 15)
+            qr(^w, 1, 6, 11, 12)
+            qr(^w, 2, 7, 8, 13)
+            qr(^w, 3, 4, 9, 14)
         }
     }
 }
@@ -1116,9 +1116,9 @@ priv chacha20_core: module {
 #Overflow(.Wrapping) chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] Never! {
     state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
-    chacha20_rounds(state, w)
+    chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop i in 0..<16 -> push_le32(out, w[i] + state[i])
+    loop i in 0..<16 -> push_le32(^out, w[i] + state[i])
     out
 }
 
@@ -1147,7 +1147,7 @@ priv chacha20_core: module {
     ^out: [U8]{}
     ^i: 0
     loop i < plain.len() {
-        chacha20_rounds(state, w)
+        chacha20_rounds(state, ^w)
         loop k in 0..<16 {
             word: w[k] + state[k]
             loop shift in 0..<4 {
@@ -1238,10 +1238,10 @@ hchacha20: fn(key: [U8], nonce16: [U8]) -> [U8] Never! {
         load_le32(nonce16, 12),
     }
     ^w: chacha20_words()
-    chacha20_rounds(state, w)
+    chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop k in 0..<4 -> push_le32(out, w[k])
-    loop k in 12..<16 -> push_le32(out, w[k])
+    loop k in 0..<4 -> push_le32(^out, w[k])
+    loop k in 12..<16 -> push_le32(^out, w[k])
     out
 }
 
@@ -1428,7 +1428,7 @@ blake3_raw: fn(input: [U8]) -> [U8] {
     loop {
         if count == 1 {
             ^out: [U8]{}
-            loop k in 0..<8 -> push_le32(out, cvs[k])
+            loop k in 0..<8 -> push_le32(^out, cvs[k])
             return out
         }
         ^next: [U32]{}
@@ -1479,14 +1479,14 @@ priv blake3_chunk: fn(data: [U8], chunk_index: Int, is_root: Bool) -> [U32] {
 blake3_root_chunk: fn(data: [U8]) -> [U8] {
     cv: blake3_chunk(data, 0, true)
     ^out: [U8]{}
-    loop k in 0..<8 -> push_le32(out, cv[k])
+    loop k in 0..<8 -> push_le32(^out, cv[k])
     out
 }
 
 priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
     ^block: [U8]{}
-    loop w in left -> push_le32(block, w)
-    loop w in right -> push_le32(block, w)
+    loop w in left -> push_le32(^block, w)
+    loop w in right -> push_le32(^block, w)
     ^flags: 4
     if is_root -> flags = (flags) | 8
     blake3_compress(C_BLAKE3_IV, block, 0, 64, flags)
@@ -1515,14 +1515,14 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
     }
     loop r in 0..<7 {
         base: r * 16
-        blake3_g(s, 0, 4, 8, 12, m[C_BLAKE3_MSG[base + 0]], m[C_BLAKE3_MSG[base + 1]])
-        blake3_g(s, 1, 5, 9, 13, m[C_BLAKE3_MSG[base + 2]], m[C_BLAKE3_MSG[base + 3]])
-        blake3_g(s, 2, 6, 10, 14, m[C_BLAKE3_MSG[base + 4]], m[C_BLAKE3_MSG[base + 5]])
-        blake3_g(s, 3, 7, 11, 15, m[C_BLAKE3_MSG[base + 6]], m[C_BLAKE3_MSG[base + 7]])
-        blake3_g(s, 0, 5, 10, 15, m[C_BLAKE3_MSG[base + 8]], m[C_BLAKE3_MSG[base + 9]])
-        blake3_g(s, 1, 6, 11, 12, m[C_BLAKE3_MSG[base + 10]], m[C_BLAKE3_MSG[base + 11]])
-        blake3_g(s, 2, 7, 8, 13, m[C_BLAKE3_MSG[base + 12]], m[C_BLAKE3_MSG[base + 13]])
-        blake3_g(s, 3, 4, 9, 14, m[C_BLAKE3_MSG[base + 14]], m[C_BLAKE3_MSG[base + 15]])
+        blake3_g(^s, 0, 4, 8, 12, m[C_BLAKE3_MSG[base + 0]], m[C_BLAKE3_MSG[base + 1]])
+        blake3_g(^s, 1, 5, 9, 13, m[C_BLAKE3_MSG[base + 2]], m[C_BLAKE3_MSG[base + 3]])
+        blake3_g(^s, 2, 6, 10, 14, m[C_BLAKE3_MSG[base + 4]], m[C_BLAKE3_MSG[base + 5]])
+        blake3_g(^s, 3, 7, 11, 15, m[C_BLAKE3_MSG[base + 6]], m[C_BLAKE3_MSG[base + 7]])
+        blake3_g(^s, 0, 5, 10, 15, m[C_BLAKE3_MSG[base + 8]], m[C_BLAKE3_MSG[base + 9]])
+        blake3_g(^s, 1, 6, 11, 12, m[C_BLAKE3_MSG[base + 10]], m[C_BLAKE3_MSG[base + 11]])
+        blake3_g(^s, 2, 7, 8, 13, m[C_BLAKE3_MSG[base + 12]], m[C_BLAKE3_MSG[base + 13]])
+        blake3_g(^s, 3, 4, 9, 14, m[C_BLAKE3_MSG[base + 14]], m[C_BLAKE3_MSG[base + 15]])
     }
     ^out: [U32]{}
     loop i in 0..<8 -> out.push(s[i] ~ s[i + 8])

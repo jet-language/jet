@@ -273,13 +273,13 @@ sema_stmt_return_lift_arm: fn(body: [Stmt], value: Expr, return_type: Type?, che
 
 sema_stmt_check_return_value: fn(value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
     diagnostic_start: check.diagnostics.len()
-    checked: sema_stmt_check_return_value_typed(value, return_type, check)
+    checked: sema_stmt_check_return_value_typed(value, return_type, ^check)
     if checked == .Val(returned) {
         if check.state.context_borrows.len() > 0 {
-            sema_ownership_check_returned_context_borrow_escape(returned, expr_span(value), check.state, check.diagnostics)
+            sema_ownership_check_returned_context_borrow_escape(returned, expr_span(value), check.state, ^check.diagnostics)
         }
     } else {
-        sema_stmt_value_return_mismatch(value, return_type, diagnostic_start, check)
+        sema_stmt_value_return_mismatch(value, return_type, diagnostic_start, ^check)
     }
     checked
 }
@@ -337,10 +337,10 @@ sema_stmt_returns_module_call: fn(value: Expr, check: SemaBodyCheck) -> Bool Nev
 
 priv sema_stmt_check_ok_view_payload: fn(ok_value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> {handled: Bool, value: TExpr?} {
     if sema_stmt_is_bare_range_place(ok_value, check.scopes, check.state) {
-        return {handled: true, value: sema_stmt_check_returned_value(Expr.Place{value: ok_value, access: PlaceAccess.Read, span: expr_span(ok_value), id: AST_NODE_GENERATED}, return_type, check)}
+        return {handled: true, value: sema_stmt_check_returned_value(Expr.Place{value: ok_value, access: PlaceAccess.Read, span: expr_span(ok_value), id: AST_NODE_GENERATED}, return_type, ^check)}
     }
-    if sema_stmt_whole_list_window(ok_value, check) == .Val(window) {
-        return {handled: true, value: sema_stmt_check_returned_value(window, return_type, check)}
+    if sema_stmt_whole_list_window(ok_value, ^check) == .Val(window) {
+        return {handled: true, value: sema_stmt_check_returned_value(window, return_type, ^check)}
     }
     {handled: false, value: None}
 }
@@ -348,8 +348,8 @@ priv sema_stmt_check_ok_view_payload: fn(ok_value: Expr, return_type: Type?, che
 // A returned value (a `return` or a value tail) with its ownership and view
 // obligations: the value moves out and its views must outlive the call.
 sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_stmt_never_contract_returns_err(value, value, check) -> return None
-    if sema_ownership_report_lending_view_escape(value, "be returned", check) {
+    if sema_stmt_never_contract_returns_err(value, value, ^check) -> return None
+    if sema_ownership_report_lending_view_escape(value, "be returned", ^check) {
         // The view-return check still runs on the lent view, whose loan names
         // no stable owner (E2305).
         if sema_stmt_return_success_is_view(return_type) {
@@ -357,7 +357,7 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
             success: if declared == .Result(ok, _) -> ok else -> declared
             access: sema_stmt_view_access(success) ?? AccessConvention.Read
             ^provenance: check.context.return_view_provenance ?? ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-            ^_: sema_ownership_record_view_returns(check.state, [SemaOwnershipPlace]{}, access, [String]{}, check.context.return_view_receiver_key, check.context.return_view_parameter_keys, check.scopes, provenance, expr_span(value), check.diagnostics)
+            ^_: sema_ownership_record_view_returns(check.state, [SemaOwnershipPlace]{}, access, [String]{}, check.context.return_view_receiver_key, check.context.return_view_parameter_keys, check.scopes, ^provenance, expr_span(value), ^check.diagnostics)
             check.context.return_view_provenance = Val(provenance)
         }
         return None
@@ -365,8 +365,8 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     // A returned arena view would outlive the
     // arena, which drops at scope end; `context.scratch` would outlive the
     // borrow of the task's arena.
-    if sema_ownership_report_arena_view_escape(check, value, "be returned") -> return None
-    if sema_stmt_context_scratch(value, check) {
+    if sema_ownership_report_arena_view_escape(^check, value, "be returned") -> return None
+    if sema_stmt_context_scratch(value, ^check) {
         check.diagnostics.push(sema_ownership_diag_scratch_escape(expr_span(value), "be returned"))
         return None
     }
@@ -374,11 +374,11 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     // acquired explicitly so the returned type stays a view instead of a
     // materialized list.
     if sema_stmt_return_is_view_boundary(return_type) && sema_stmt_is_bare_range_place(value, check.scopes, check.state) {
-        return sema_stmt_check_returned_value(Expr.Place{value: value, access: PlaceAccess.Read, span: expr_span(value), id: AST_NODE_GENERATED}, return_type, check)
+        return sema_stmt_check_returned_value(Expr.Place{value: value, access: PlaceAccess.Read, span: expr_span(value), id: AST_NODE_GENERATED}, return_type, ^check)
     }
     if sema_stmt_return_is_view_boundary(return_type) {
-        if sema_stmt_whole_list_window(value, check) == .Val(window) {
-            return sema_stmt_check_returned_value(window, return_type, check)
+        if sema_stmt_whole_list_window(value, ^check) == .Val(window) {
+            return sema_stmt_check_returned_value(window, return_type, ^check)
         }
     }
     // `Ok(place)` fills the same view success slot: return the window itself,
@@ -386,22 +386,22 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     // never materializes the view.
     if sema_stmt_return_is_view_boundary(return_type) && sema_stmt_return_type_is_result(return_type) {
         if value == .Ok(ok_value, _, _) {
-            ok_checked: sema_stmt_check_ok_view_payload(ok_value, return_type, check)
+            ok_checked: sema_stmt_check_ok_view_payload(ok_value, return_type, ^check)
             if ok_checked.handled -> return ok_checked.value
         } else if value == .Call(ok_call, _) && ok_call.name == "Ok" && ok_call.args.len() == 1 {
-            ok_checked: sema_stmt_check_ok_view_payload(ok_call.args[0].expr, return_type, check)
+            ok_checked: sema_stmt_check_ok_view_payload(ok_call.args[0].expr, return_type, ^check)
             if ok_checked.handled -> return ok_checked.value
         }
     }
     diagnostics_before: check.diagnostics.len()
-    checked: sema_stmt_check_return_value(value, return_type, check) ?? {
-        sema_stmt_report_ownerless_view_return(value, return_type, diagnostics_before, check)
+    checked: sema_stmt_check_return_value(value, return_type, ^check) ?? {
+        sema_stmt_report_ownerless_view_return(value, return_type, diagnostics_before, ^check)
         return None
     }
     if sema_stmt_returns_module_call(value, check) {
-        sema_stmt_lint_blocked_tail_call(expr_span(value), check)
+        sema_stmt_lint_blocked_tail_call(expr_span(value), ^check)
     }
-    if !sema_stmt_return_is_view_boundary(return_type) && !check.context.return_view_declared && !sema_copy_site_check_guard_owned(checked, check, false) {
+    if !sema_stmt_return_is_view_boundary(return_type) && !check.context.return_view_declared && !sema_copy_site_check_guard_owned(checked, ^check, false) {
         return None
     }
     if return_type != None && sema_contains_expiring_secret_loan(checked.ty) {
@@ -444,15 +444,15 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
             if err_call.name == "Err" && err_call.args.len() == 1 -> failure_exit = true
         }
     }
-    ^view_valid: materialized_string_view || failure_exit || if string_view_return -> sema_string_view_record_return(value, check) else -> sema_stmt_record_return_views(recorded_value, recorded_ty, check.scopes, check.state, check.context, check.diagnostics)
+    ^view_valid: materialized_string_view || failure_exit || if string_view_return -> sema_string_view_record_return(value, ^check) else -> sema_stmt_record_return_views(recorded_value, recorded_ty, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
     // A named `View<T>` boundary reads every bare place through a window, so
     // only other returns are audited.
     if return_type != None && !sema_stmt_return_is_view_boundary(return_type) {
-        sema_copy_site_check_borrowed_return(value, check)
+        sema_copy_site_check_borrowed_return(value, ^check)
     }
     // Neither a returned window nor its owning copy moves the window's owner;
     // nor does a one-value window over a map value.
-    moved: materialized_string_view || string_view_return || one_value_window || (!view_valid) || sema_stmt_move_direct(value, check, "`return`")
+    moved: materialized_string_view || string_view_return || one_value_window || (!view_valid) || sema_stmt_move_direct(value, ^check, "`return`")
     if !view_valid || !moved -> return None
     Val(checked)
 }
@@ -463,7 +463,7 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
 // it. Answers whether it reported.
 sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, check: ^SemaBodyCheck) -> Bool {
     if value == .Paren(inner, _, _) {
-        return sema_stmt_never_contract_returns_err(inner, returned, check)
+        return sema_stmt_never_contract_returns_err(inner, returned, ^check)
     }
     contract: check.scopes.return_type ?? return false
     ^denied: false
@@ -477,7 +477,7 @@ sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, check: ^Se
     ^failure: ""
     if value == .Err(payload, _, _) {
         found = true
-        failure = sema_stmt_denied_err_failure(payload, check)
+        failure = sema_stmt_denied_err_failure(payload, ^check)
     }
     if value == .Call(call, _) {
         if call.name != "Err" || call.args.len() != 1 || call.args[0].label != None -> return false
@@ -487,7 +487,7 @@ sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, check: ^Se
             }
         }
         found = true
-        failure = sema_stmt_denied_err_failure(call.args[0].expr, check)
+        failure = sema_stmt_denied_err_failure(call.args[0].expr, ^check)
     }
     if !found -> return false
     what: if failure == "" -> "This `Err` can't propagate into `Never` here" else -> "This `Err` fails with `{failure}`, which can't propagate into `Never` here"
@@ -507,7 +507,7 @@ sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, check: ^Se
 // contract to infer (`Err(.Empty)`).
 sema_stmt_denied_err_failure: fn(payload: Expr, check: ^SemaBodyCheck) -> String {
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(payload, None, check, probe_diagnostics) ?? return ""
+    probed: sema_probe_expression(payload, None, ^check, ^probe_diagnostics) ?? return ""
     if sema_expr_unwrap_tag(probed.ty) == Type.String -> return "Err"
     sema_failure_conversion_leaf(probed.ty)
 }
@@ -540,7 +540,7 @@ sema_stmt_report_ownerless_view_return: fn(value: Expr, return_type: Type?, at: 
 // call's carrier, and a value fits its success. The value stays the
 // callback's result, so its caller still judges it.
 sema_stmt_check_open_callback_return: fn(value: Expr, check: ^SemaBodyCheck) -> TExpr? {
-    checked: sema_check_expression(value, None, check) ?? return None
+    checked: sema_check_expression(value, None, ^check) ?? return None
     if check.context.callback_return_row == .Val(row) {
         // A Result row is a propagated call's carrier; a plain row is the
         // value an earlier `return` handed back.
@@ -598,7 +598,7 @@ sema_stmt_value_return_mismatch: fn(value: Expr, return_type: Type?, diagnostic_
     mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span) ?? return
     // The value's own type, inferred without the return type as a target.
     ^probe_diagnostics: [Diagnostic]{}
-    offered: sema_probe_expression(value, None, check, probe_diagnostics) ?? return
+    offered: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return
     check.diagnostics[mismatch_index] = sema_return_value_mismatch(sema_stmt_return_owner(check.context), sema_stmt_return_required_type(return_type), check.context.return_alias, offered.ty, value_span)
 }
 
@@ -628,7 +628,7 @@ sema_stmt_return_probed_carrier: fn(value: Expr, return_type: Type?, check: ^Sem
         return false
     }
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(value, None, check, probe_diagnostics) ?? return false
+    probed: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return false
     sema_stmt_return_types_are_carriers(probed.ty, required)
 }
 
@@ -656,14 +656,14 @@ sema_stmt_check_return_value_typed: fn(value: Expr, return_type: Type?, check: ^
     ^required: sema_stmt_return_required_type(return_type)
     if sema_stmt_return_if_mixes_carrier(value, return_type, check) {
         lifted: sema_stmt_return_lift_if_arms(value, return_type, check)
-        table: sema_check_expression(lifted, Val(required), check) ?? return None
+        table: sema_check_expression(lifted, Val(required), ^check) ?? return None
         if sema_stmt_type_is_fallible_result(table.ty) -> check.context.failure_direct_source = true
         return Val(table)
     }
     success: sema_stmt_return_success_type(return_type)
-    widened_call: sema_stmt_return_call_widening(value, success, check)
-    if widened_call == None && (sema_stmt_return_expr_is_carrier(value, return_type, check) || sema_stmt_return_probed_carrier(value, return_type, check)) {
-        carrier: sema_check_expression(value, Val(required), check) ?? return None
+    widened_call: sema_stmt_return_call_widening(value, success, ^check)
+    if widened_call == None && (sema_stmt_return_expr_is_carrier(value, return_type, check) || sema_stmt_return_probed_carrier(value, return_type, ^check)) {
+        carrier: sema_check_expression(value, Val(required), ^check) ?? return None
         // #3708: a fallible value returned as-is (not an `Ok`/`Err` written
         // here) is this body's own failure source.
         if !sema_stmt_is_written_carrier(value, Val(required), check.scopes) && sema_stmt_type_is_fallible_result(carrier.ty) {
@@ -672,9 +672,9 @@ sema_stmt_check_return_value_typed: fn(value: Expr, return_type: Type?, check: ^
         return Val(carrier)
     }
     if !sema_stmt_return_is_carrier(return_type) {
-        return sema_stmt_check_return_payload(value, required, widened_call, check)
+        return sema_stmt_check_return_payload(value, required, widened_call, ^check)
     }
-    payload: sema_stmt_check_return_payload(value, success, widened_call, check) ?? return None
+    payload: sema_stmt_check_return_payload(value, success, widened_call, ^check) ?? return None
     ^normalized: sema_expr_unwrap_tag(required)
     if normalized == {
         .Result(_, _) -> return Val(sema_tree_node(required, TExprKind.Ok{value: payload}, expr_span(value)))
@@ -690,7 +690,7 @@ sema_stmt_check_return_value_typed: fn(value: Expr, return_type: Type?, check: ^
 sema_stmt_return_call_widening: fn(value: Expr, success: Type, check: ^SemaBodyCheck) -> Type? {
     if !sema_expr_is_numeric(success) || !sema_stmt_return_call_shape(value) -> return None
     ^probe_diagnostics: [Diagnostic]{}
-    probe: sema_probe_expression(value, None, check, probe_diagnostics) ?? return None
+    probe: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return None
     ^own: probe.ty
     unwrapped: sema_expr_unwrap_tag(probe.ty)
     if unwrapped == .Result(ok, _) -> own = ok
@@ -709,21 +709,21 @@ sema_stmt_return_call_widening: fn(value: Expr, success: Type, check: ^SemaBodyC
 sema_stmt_check_return_payload: fn(value: Expr, success: Type, call_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
     numeric_source: if call_type == None -> sema_stmt_return_numeric_source(value, check) else -> None
     if (if call_type == .Val(_) -> call_type else -> numeric_source) == .Val(source) && sema_expr_is_numeric(success) && !type_identity_equal(source, success) && sema_expr_numeric_widening_to(source, success) != None {
-        checked: sema_check_expression(value, call_type, check) ?? return None
+        checked: sema_check_expression(value, call_type, ^check) ?? return None
         line: sema_source_line_at(check.environment.source_segments, checked.span) ?? 0
-        return sema_expr_numeric_literal_conversion(checked, success, checked.span, line, check.diagnostics)
+        return sema_expr_numeric_literal_conversion(checked, success, checked.span, line, ^check.diagnostics)
     }
     // A `View<str>` return reads a string view as itself.
     if sema_stmt_string_view_type(success) && sema_string_view_return_source(value, check) {
-        return sema_string_view_return_value(value, success, check)
+        return sema_string_view_return_value(value, success, ^check)
     }
     // A returned string view becomes an owned `String`.
     if sema_string_view_owning_read(value, success, check.scopes) {
         if value == .Ident(name, name_span, _) {
-            return sema_string_view_materialize(name, name_span, Val(success), check)
+            return sema_string_view_materialize(name, name_span, Val(success), ^check)
         }
     }
-    sema_check_expression(value, Val(success), check)
+    sema_check_expression(value, Val(success), ^check)
 }
 
 sema_stmt_return_call_shape: fn(value: Expr) -> Bool Never! {
@@ -963,11 +963,11 @@ sema_stmt_check_dead_value_tail: fn(tail: Expr, return_type: Type?, check: ^Sema
     }
     loop candidate in candidates {
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(tail, candidate, check, probe_diagnostics)
+        probed: sema_probe_expression(tail, candidate, ^check, ^probe_diagnostics)
         if probed != None && !sema_has_error_since(probe_diagnostics, 0) {
             expected = candidate
             break
         }
     }
-    sema_check_expression(tail, expected, check) != None
+    sema_check_expression(tail, expected, ^check) != None
 }

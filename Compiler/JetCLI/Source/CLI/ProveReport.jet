@@ -416,7 +416,7 @@ jet_cli_prove_groups: fn(members: [JetCLIProveMember], color: Bool, json: Bool) 
                     if owned[other] -> next
                     if other != index && !files.contains(candidate.absolute) -> next
                     owned[other] = true
-                    if jet_cli_prove_collect_tests(candidate, parse_source(candidate.source.bytes()).program.items, sites) {
+                    if jet_cli_prove_collect_tests(candidate, parse_source(candidate.source.bytes()).program.items, ^sites) {
                         has_tests = true
                     }
                 }
@@ -445,7 +445,7 @@ jet_cli_prove_collect_tests: fn(member: JetCLIProveMember, items: [Item], sites:
             }
             .CodeModule(nested) -> {
                 if nested.body == .Val(body) {
-                    if jet_cli_prove_collect_tests(member, body, sites) -> found = true
+                    if jet_cli_prove_collect_tests(member, body, ^sites) -> found = true
                 }
             }
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -470,7 +470,7 @@ jet_cli_prove_identity: fn(target: JetCLIProveTarget, members: [JetCLIProveMembe
         }
     }
     ^cache: WorkspaceDeclarationCache.new()
-    canonical: jet_cli_receipt_target_identity(cache, target.root, inputs, rooted: rooted) ?? return Err(jet_cli_prove_target_refusal(err.message))
+    canonical: jet_cli_receipt_target_identity(^cache, target.root, inputs, rooted: rooted) ?? return Err(jet_cli_prove_target_refusal(err.message))
     ^sources: [JetCLIProveField]{}
     ^locks: [JetCLIProveField]{}
     ^builds: [JetCLIProveField]{}
@@ -543,11 +543,11 @@ jet_cli_prove_field: fn(label: String, value: String) -> JetCLIProveField Never!
 // `proof_digest`: length-framed (label, value) pairs after ("schema", schema).
 jet_cli_prove_digest: fn(schema: String, fields: [JetCLIProveField]) -> String Never! {
     ^out: [U8]{}
-    jet_driver_run_receipt_frame(out, "schema".bytes())
-    jet_driver_run_receipt_frame(out, schema.bytes())
+    jet_driver_run_receipt_frame(^out, "schema".bytes())
+    jet_driver_run_receipt_frame(^out, schema.bytes())
     loop field in fields {
-        jet_driver_run_receipt_frame(out, field.label.bytes())
-        jet_driver_run_receipt_frame(out, field.value.bytes())
+        jet_driver_run_receipt_frame(^out, field.label.bytes())
+        jet_driver_run_receipt_frame(^out, field.value.bytes())
     }
     prove_crypto.sha256(out).hex()
 }
@@ -585,7 +585,7 @@ jet_cli_prove_evidence_id: fn(identity: JetCLIProveIdentity, kind: String, origi
     ^out: [U8]{}
     loop field in
         ([String]{identity.input_sha256, kind, origin, span, prove_crypto.sha256(claim.bytes()).hex()}) {
-        jet_driver_run_receipt_frame(out, field.bytes())
+        jet_driver_run_receipt_frame(^out, field.bytes())
     }
     prove_crypto.sha256(out).hex()
 }
@@ -609,7 +609,7 @@ jet_cli_prove_front: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
             span_key: if diagnostic.span == .Val(span) -> "{span.start}:{span.end}" else -> "-"
             ^framed: [U8]{}
             loop part in ([String]{diagnostic.code, origin_path, span_key, diagnostic.what}) {
-                jet_driver_run_receipt_frame(framed, part.bytes())
+                jet_driver_run_receipt_frame(^framed, part.bytes())
             }
             key: prove_crypto.sha256(framed).hex()
             if seen.contains(key) -> next
@@ -634,7 +634,7 @@ jet_cli_prove_front: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         if member_items.len() > 0 {
             loop item in member_items -> items.push(item)
         } else {
-            jet_cli_prove_facts(identity, members[index], items, contracts)
+            jet_cli_prove_facts(identity, members[index], ^items, ^contracts)
         }
     }
     loop item in unowned.move() -> items.push(item)
@@ -695,7 +695,7 @@ jet_cli_prove_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember
     before: items.len()
     parsed: parse_source(member.source.bytes())
     if jet_cli_errors(parsed.diagnostics).len() == 0 {
-        jet_cli_prove_item_facts(identity, member, parsed.program.items, items, contracts)
+        jet_cli_prove_item_facts(identity, member, parsed.program.items, ^items, ^contracts)
     }
     if items.len() > before {
         return
@@ -716,30 +716,30 @@ jet_cli_prove_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember
 jet_cli_prove_item_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember, declared: [Item], items: ^[JetCLIProveFrontItem], contracts: ^[JetCLIProveContract]) Never! {
     loop item in declared {
         if item == {
-            .Func(func) -> { jet_cli_prove_func_facts(identity, member, func, items, contracts) }
+            .Func(func) -> { jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts) }
             .Impl(block) -> {
                 loop func in block.methods {
-                    jet_cli_prove_func_facts(identity, member, func, items, contracts)
+                    jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts)
                 }
             }
             .Struct(definition) -> {
                 loop func in definition.methods {
-                    jet_cli_prove_func_facts(identity, member, func, items, contracts)
+                    jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts)
                 }
             }
             .Enum(definition) -> {
                 loop func in definition.methods {
-                    jet_cli_prove_func_facts(identity, member, func, items, contracts)
+                    jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts)
                 }
             }
             .Distinct(definition) -> {
                 if definition.range == .Val(range) {
-                    jet_cli_prove_fact(identity, member, "refinements", "refinement", range.span, "{definition.name} range [{range.lo}, {range.hi}]", items)
+                    jet_cli_prove_fact(identity, member, "refinements", "refinement", range.span, "{definition.name} range [{range.lo}, {range.hi}]", ^items)
                 }
             }
             .CodeModule(nested) -> {
                 if nested.body == .Val(body) {
-                    jet_cli_prove_item_facts(identity, member, body, items, contracts)
+                    jet_cli_prove_item_facts(identity, member, body, ^items, ^contracts)
                 }
             }
             .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -751,22 +751,22 @@ jet_cli_prove_func_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveM
     if func.declared_effects == .Val(effects) {
         span: if effects.len() > 0 -> effects[0].span else -> func.span
         names: loop entry in effects -> entry.name.copy()
-        jet_cli_prove_fact(identity, member, "effects", "effect", span, "{func.name} effect bound [{names.join(",")}]", items)
+        jet_cli_prove_fact(identity, member, "effects", "effect", span, "{func.name} effect bound [{names.join(",")}]", ^items)
     }
     if func.effect_via == .Val(via) {
-        jet_cli_prove_fact(identity, member, "effects", "effect", via.span, "{func.name} effects via {via.name}", items)
+        jet_cli_prove_fact(identity, member, "effects", "effect", via.span, "{func.name} effects via {via.name}", ^items)
     }
     if func.scrub_tag == .Val(scrubbed) {
-        jet_cli_prove_fact(identity, member, "taint", "taint", func.span, "{func.name} scrubs {scrubbed}", items)
+        jet_cli_prove_fact(identity, member, "taint", "taint", func.span, "{func.name} scrubs {scrubbed}", ^items)
     }
     if func.is_replayable {
-        jet_cli_prove_fact(identity, member, "replay", "replayability", func.replayable_span ?? func.span, "{func.name} is replayable", items)
+        jet_cli_prove_fact(identity, member, "replay", "replayability", func.replayable_span ?? func.span, "{func.name} is replayable", ^items)
     }
     loop clause in func.pre {
-        jet_cli_prove_contract(identity, member, func.name, "Pre", clause, contracts)
+        jet_cli_prove_contract(identity, member, func.name, "Pre", clause, ^contracts)
     }
     loop clause in func.post {
-        jet_cli_prove_contract(identity, member, func.name, "Post", clause, contracts)
+        jet_cli_prove_contract(identity, member, func.name, "Post", clause, ^contracts)
     }
 }
 
@@ -886,7 +886,7 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         artifact: prove_crypto.sha256(bytes).hex()
         jet_cli_evidence_persist_at(identity.authority_root, report, bytes, artifact, report.revision.source, true) ?? return Err(jet_cli_prove_evidence_refusal("couldn't record the test evidence of `{entry.path}`: {err.message}"))
         consumed.push(JetDriverRecordLink{kind: "evidence", artifact_id: artifact})
-        stopped: jet_cli_prove_test_items(identity, members, entry, group.sites, report.records, cwd, seed, items, observed)
+        stopped: jet_cli_prove_test_items(identity, members, entry, group.sites, report.records, cwd, seed, ^items, ^observed)
         if stopped && jet_cli_prove_exit_rank(JET_CLI_EXIT_RUNTIME_STOP) > jet_cli_prove_exit_rank(exit_code) {
             exit_code = JET_CLI_EXIT_RUNTIME_STOP
         }
@@ -1401,8 +1401,8 @@ jet_cli_prove_report: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMem
     ^deterministic: JetCLIProveBudgetCount{}
     ^statistical: JetCLIProveBudgetCount{}
     loop fact in budgets.facts {
-        if fact.statistical -> jet_cli_prove_budget_count(statistical, fact) else {
-            jet_cli_prove_budget_count(deterministic, fact)
+        if fact.statistical -> jet_cli_prove_budget_count(^statistical, fact) else {
+            jet_cli_prove_budget_count(^deterministic, fact)
         }
     }
     deterministic.selected += budgets.rejected.len()
@@ -1452,13 +1452,13 @@ jet_cli_prove_report: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMem
     candidate: "{{\"source\":{{\"sha256\":{jet_cli_prove_digest_json(identity.source_digest)},\"contentSha256\":{jet_cli_prove_digest_json(identity.source_digest)},\"inputSha256\":{jet_cli_prove_digest_json(identity.input_sha256)}}},\"compiler\":{{\"sha256\":{jet_cli_prove_digest_json(identity.build_digest)},\"version\":{foundation_json_quote(JET_VERSION)}}},\"configuration\":{{\"coreAbi\":{foundation_json_quote(identity.core_abi)},\"lockSha256\":{jet_cli_prove_digest_json(identity.lock_digest)},\"profile\":{foundation_json_quote(identity.profile)}}},\"generatedArtifact\":{{\"semanticMirSha256\":{jet_cli_prove_digest_json(identity.mir_hash)},\"optimizedMirSha256\":{jet_cli_prove_digest_json(identity.mir_hash)},\"mir\":{identity.mir_json}}},\"targetTool\":{{\"triple\":{triple},\"adapter\":\"mir-v1\"}},\"proofModel\":{{\"id\":\"jet-prove-v1\"}},\"proofChecker\":{{\"id\":\"jet-prove-v1\"}}}}"
     result: jet_cli_prove_result(exit_code, tests, contracts, budgets, solver)
     text: "{{\"derivations\":[{derivations.join(",")}],\"diagnostics\":[{diagnostics.join(",")}],\"evidence\":[{evidence.join(",")}],\"evidencePolicy\":\"allow_incomplete\",\"grade\":{quoted_grade},\"exitCode\":{exit_code},\"result\":\"{result}\",\"schemaVersion\":1,\"candidateIdentity\":{candidate},\"summaries\":{summaries},\"target\":{target},\"tool\":{tool}}}"
-    jet_cli_prove_canonical(text)
+    jet_cli_prove_canonical(text)?
 }
 
 // The report as A-canonical JSON text, without the trailing LF.
 jet_cli_prove_canonical: fn(text: String) -> String JetCLIReadError! {
     ^parser: CanonicalJSONParser{bytes: text.bytes(), at: 0}
-    value: canonical_json_value(parser) ?? return Err(jet_cli_read_error("ProofReport is not valid JSON: {err.message}"))
+    value: canonical_json_value(^parser) ?? return Err(jet_cli_read_error("ProofReport is not valid JSON: {err.message}"))
     if parser.at != parser.bytes.len() {
         return Err(jet_cli_read_error("ProofReport has trailing bytes"))
     }
@@ -1568,14 +1568,14 @@ jet_cli_prove_status_reports: fn(members: [JetCLIProveMember], front: JetCLIProv
         }
     }
     loop item in tests {
-        if item.state == 1 -> jet_cli_prove_append_stop_report(reports, item.code, item.path, item.line, item.message)
+        if item.state == 1 -> jet_cli_prove_append_stop_report(^reports, item.code, item.path, item.line, item.message)
     }
     loop contract in contracts {
         if contract.state == 1 {
             if contract.message == "" {
-                jet_cli_prove_append_stop_report(reports, "E3005", contract.path, contract.line, "#{contract.marker} contract failed")
+                jet_cli_prove_append_stop_report(^reports, "E3005", contract.path, contract.line, "#{contract.marker} contract failed")
             } else {
-                jet_cli_prove_append_stop_report(reports, "E3005", contract.path, contract.line, contract.message)
+                jet_cli_prove_append_stop_report(^reports, "E3005", contract.path, contract.line, contract.message)
             }
         }
     }
@@ -1809,7 +1809,7 @@ jet_cli_prove_write: fn(identity: JetCLIProveIdentity, report: String, consumed:
     ^index: jet_cli_record_index_load(root) ?? return Err(jet_cli_prove_artifact_refusal(err.message))
     record: JetCLIRecordIdentity{target_inputs_sha256: identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
     entry: jet_cli_comparison_index_entry(index, record, "proof", artifact_id, relative, bytes.len(), links, [JetDriverRecordLink]{}, true) ?? return Err(jet_cli_prove_artifact_refusal(err.message))
-    jet_cli_record_index_publish_and_store(index, root, entry) ?? return Err(jet_cli_prove_artifact_refusal(err.message))
+    jet_cli_record_index_publish_and_store(^index, root, entry) ?? return Err(jet_cli_prove_artifact_refusal(err.message))
 }
 
 // The folders the artifact goes in, below the authority root.

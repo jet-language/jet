@@ -56,7 +56,7 @@ sha1_pbe: fn(name: String) -> PBEAlg? Never! {
 /// empty.
 fill_block: fn(filler: [U8], v: Int) -> [U8] Never! {
     ^out: [U8]{}
-    cipher.reserve(out, v)
+    cipher.reserve(^out, v)
     loop i in 0..<v -> out.push(filler[i %% filler.len()])
     out
 }
@@ -92,17 +92,17 @@ pkcs12_derivation: fn(md: hashes.Md, password: [U8], salt: [U8], id: Int, iterat
     ^rounds: iterations
     if rounds < 1 -> rounds = 1
     ^out: [U8]{}
-    cipher.reserve(out, len)
+    cipher.reserve(^out, len)
     loop out.len() < len {
         // A = H^c(D || S || P).
         ^ctx: hashes.hash_start(md)
-        hashes.hash_update(ctx, diversifier)
-        if use_salt -> hashes.hash_update(ctx, salt_block)
-        if use_password -> hashes.hash_update(ctx, pwd_block)
-        ^a: hashes.hash_finish(ctx)
+        hashes.hash_update(^ctx, diversifier)
+        if use_salt -> hashes.hash_update(^ctx, salt_block)
+        if use_password -> hashes.hash_update(^ctx, pwd_block)
+        ^a: hashes.hash_finish(^ctx)
         loop _ in 1..<rounds {
             ^next: hashes.hash(md, a)
-            core.crypto.wipe(a)
+            core.crypto.wipe(^a)
             a = next.move()
         }
         ^use_len: len - out.len()
@@ -113,15 +113,15 @@ pkcs12_derivation: fn(md: hashes.Md, password: [U8], salt: [U8], id: Int, iterat
             ^b: fill_block(a, v)
             ^one: cipher.zero_bytes(v)
             one[v - 1] = U8{1}
-            add_block(b, one, v)
-            if use_salt -> add_block(salt_block, b, v)
-            if use_password -> add_block(pwd_block, b, v)
-            core.crypto.wipe(b)
+            add_block(^b, one, v)
+            if use_salt -> add_block(^salt_block, b, v)
+            if use_password -> add_block(^pwd_block, b, v)
+            core.crypto.wipe(^b)
         }
-        core.crypto.wipe(a)
+        core.crypto.wipe(^a)
     }
-    core.crypto.wipe(salt_block)
-    core.crypto.wipe(pwd_block)
+    core.crypto.wipe(^salt_block)
+    core.crypto.wipe(^pwd_block)
     Ok(out)
 }
 
@@ -138,17 +138,17 @@ parse_pbe_params: fn(data: [U8], params: asn1.ASN1Buf) -> PBEParams pkcs5.PBEErr
     }
     ^p: params.p
     end: params.p + params.len
-    salt_len: asn1.get_tag(data, p, end, asn1.ASN1_OCTET_STRING) ?? return Err(.InvalidFormat(Val(err)))
+    salt_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) ?? return Err(.InvalidFormat(Val(err)))
     salt: cipher.bytes_of(data, p, salt_len)
     p += salt_len
-    iterations: asn1.get_int(data, p, end) ?? return Err(.InvalidFormat(Val(err)))
+    iterations: asn1.get_int(data, ^p, end) ?? return Err(.InvalidFormat(Val(err)))
     if p != end -> return Err(.InvalidFormat(Val(.LengthMismatch)))
     Ok(PBEParams{salt: salt, iterations: iterations})
 }
 
 /// Wipe `secret` and pass `e` on.
 refuse: fn(secret: ^[U8], e: pkcs5.PBEError) -> [U8] pkcs5.PBEError! {
-    core.crypto.wipe(secret)
+    core.crypto.wipe(^secret)
     Err(e)
 }
 
@@ -158,34 +158,34 @@ refuse: fn(secret: ^[U8], e: pkcs5.PBEError) -> [U8] pkcs5.PBEError! {
 /// PasswordMismatch; other cipher failures pass through.
 pkcs12_pbe: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, info: layer.CipherInfo, md: hashes.Md, password: [U8], input: [U8]) -> [U8] pkcs5.PBEError! {
     if password.len() > 128 -> return Err(.BadInput)
-    pbe: parse_pbe_params(data, params)
+    pbe: parse_pbe_params(data, params)?
     // The password as a BMPString with its terminating NUL: each byte a
     // big-endian UTF-16 unit.
     ^unipwd: cipher.zero_bytes(2 * password.len() + 2)
     loop i in 0..<password.len() -> unipwd[2 * i + 1] = password[i]
-    ^key: pkcs12_derivation(md, unipwd, pbe.salt, PKCS12_DERIVE_KEY, pbe.iterations, info.key_bits /% 8) ?? return refuse(unipwd, err)
+    ^key: pkcs12_derivation(md, unipwd, pbe.salt, PKCS12_DERIVE_KEY, pbe.iterations, info.key_bits /% 8) ?? return refuse(^unipwd, err)?
     ^iv: [U8]{}
     if info.iv_size != 0 {
         if pkcs12_derivation(md, unipwd, pbe.salt, PKCS12_DERIVE_IV, pbe.iterations, info.iv_size) == {
             .Ok(derived) -> { iv = derived }
             .Err(e) -> {
-                core.crypto.wipe(key)
-                return refuse(unipwd, e)
+                core.crypto.wipe(^key)
+                return refuse(^unipwd, e)?
             }
         }
     }
-    core.crypto.wipe(unipwd)
+    core.crypto.wipe(^unipwd)
     ^ctx: layer.cipher_setup(info)
-    if layer.cipher_setkey(ctx, key, operation) == {
-        .Ok(_) -> { core.crypto.wipe(key) }
+    if layer.cipher_setkey(^ctx, key, operation) == {
+        .Ok(_) -> { core.crypto.wipe(^key) }
         .Err(e) -> {
-            core.crypto.wipe(key)
-            return refuse(iv, .Cipher(e))
+            core.crypto.wipe(^key)
+            return refuse(^iv, .Cipher(e))?
         }
     }
-    layer.cipher_set_padding_mode(ctx, .PKCS7) ?? return refuse(iv, .Cipher(err))
-    crypted: layer.cipher_crypt(ctx, iv, input) ?? return refuse(iv, if err == .InvalidPadding -> pkcs5.PBEError.PasswordMismatch else -> pkcs5.PBEError.Cipher(err))
-    core.crypto.wipe(iv)
+    layer.cipher_set_padding_mode(^ctx, .PKCS7) ?? return refuse(^iv, .Cipher(err))?
+    crypted: layer.cipher_crypt(^ctx, iv, input) ?? return refuse(^iv, if err == .InvalidPadding -> pkcs5.PBEError.PasswordMismatch else -> pkcs5.PBEError.Cipher(err))?
+    core.crypto.wipe(^iv)
     Ok(crypted)
 }
 

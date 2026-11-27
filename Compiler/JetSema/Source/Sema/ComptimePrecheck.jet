@@ -72,7 +72,7 @@ sema_comptime_symbol_waits: fn(symbol: Symbol) -> Bool Never! {
 sema_comptime_graph_with_values: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue]) -> SemaRegistrationGraph Never! {
     ^resolved: graph.move()
     ^trail: sema_graph_trail_init()
-    sema_comptime_graph_apply_values(resolved, values, trail)
+    sema_comptime_graph_apply_values(^resolved, values, ^trail)
     resolved
 }
 
@@ -172,13 +172,13 @@ sema_graph_module_rollback: fn(module_row: ^SemaRegistrationModule, mark: SemaGr
     if !appended || name == "" {
         return
     }
-    sema_registration_forget_symbol_position(module_row, name)
+    sema_registration_forget_symbol_position(^module_row, name)
 }
 
 // Undoes every edit `trail` recorded on `graph`, newest first, leaving the
 // trail empty.
 sema_graph_trail_undo: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTrail) Never! {
-    sema_graph_trail_undo_to(graph, trail, 0)
+    sema_graph_trail_undo_to(^graph, ^trail, 0)
 }
 
 // Undoes the edits `trail` recorded on `graph` after its first `kept`
@@ -237,7 +237,7 @@ sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
                 graph.modules[module_index].imports[import_index].bindings[binding] = old
             }
             .ModuleAppend(module_index, mark, name) -> {
-                sema_graph_module_rollback(graph.modules[module_index], mark, name)
+                sema_graph_module_rollback(^graph.modules[module_index], mark, name)
             }
             .NominalIndexes(symbol_rows, slots, buckets) -> {
                 graph.nominal_symbol_rows = symbol_rows
@@ -248,7 +248,7 @@ sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
             .Counting(old) -> { graph.counting = old }
             .CoreBodiesHeld(old) -> { graph.core_bodies_held = old }
             .FailureSolved(old) -> { graph.failure_solved = old }
-            .CodecBody(module_index, row) -> sema_codec_undo_body(graph, module_index, row)
+            .CodecBody(module_index, row) -> sema_codec_undo_body(^graph, module_index, row)
         }
     }
     if kept == 0 -> trail.nominal_indexes_saved = false
@@ -271,7 +271,7 @@ sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [Sem
         if !sema_comptime_module_takes_values(graph.modules[module_index], module_name, constants, graph.symbols) {
             next
         }
-        sema_comptime_module_apply_values(graph.modules[module_index], module_index, module_name, constants, graph.symbols, trail)
+        sema_comptime_module_apply_values(^graph.modules[module_index], module_index, module_name, constants, graph.symbols, ^trail)
     }
     loop import_index in 0..<graph.imports.len() {
         loop binding_index in 0..<graph.imports[import_index].bindings.len() {
@@ -319,7 +319,7 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
         module_name: module_text(graph.module_table, module_identity)
         loop position in 0..<graph.modules[module_index].symbols.len() {
             if sema_comptime_symbol_waits(graph.modules[module_index].symbols[position]) {
-                sema_comptime_value_site_add(sites, sema_comptime_value_slot(module_identity, graph.modules[module_index].symbols[position].id), SemaComptimeValueSite.Symbol{module_index: module_index, position: position})
+                sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, graph.modules[module_index].symbols[position].id), SemaComptimeValueSite.Symbol{module_index: module_index, position: position})
             }
         }
         loop position in 0..<graph.modules[module_index].constants.len() {
@@ -327,26 +327,26 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
             if constant.ty != None && constant.symbol.ty != None && constant.declaration.ty != None {
                 next
             }
-            sema_comptime_value_site_add(sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite.Constant{module_index: module_index, position: position})
+            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite.Constant{module_index: module_index, position: position})
         }
         loop import_index in 0..<graph.modules[module_index].imports.len() {
             loop binding in 0..<graph.modules[module_index].imports[import_index].bindings.len() {
                 row: graph.modules[module_index].imports[import_index].bindings[binding]
                 if sema_comptime_symbol_waits(row.symbol) {
-                    sema_comptime_value_site_add(sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.ModuleImport{module_index: module_index, import_index: import_index, binding: binding})
+                    sema_comptime_value_site_add(^sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.ModuleImport{module_index: module_index, import_index: import_index, binding: binding})
                 }
             }
         }
         loop position in 0..<graph.modules[module_index].program.items.len() {
             symbol: sema_comptime_constant_item_symbol(module_name, graph.modules[module_index].program.items[position], graph.symbols) ?? next
-            sema_comptime_value_site_add(sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite.Item{module_index: module_index, position: position})
+            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite.Item{module_index: module_index, position: position})
         }
     }
     loop import_index in 0..<graph.imports.len() {
         loop binding in 0..<graph.imports[import_index].bindings.len() {
             row: graph.imports[import_index].bindings[binding]
             if sema_comptime_symbol_waits(row.symbol) {
-                sema_comptime_value_site_add(sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.GraphImport{import_index: import_index, binding: binding})
+                sema_comptime_value_site_add(^sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.GraphImport{import_index: import_index, binding: binding})
             }
         }
     }
@@ -378,7 +378,7 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
                     }
                 }
                 .Constant(module_index, position) -> {
-                    sema_comptime_constant_apply_value(graph.modules[module_index], module_index, position, value, trail)
+                    sema_comptime_constant_apply_value(^graph.modules[module_index], module_index, position, value, ^trail)
                 }
                 .ModuleImport(module_index, import_index, binding) -> {
                     if sema_comptime_symbol_waits(graph.modules[module_index].imports[import_index].bindings[binding].symbol) {
@@ -580,7 +580,7 @@ sema_comptime_scopes_prepare: fn(comptime_scopes: ^SemaComptimeScopes, environme
             return
         }
         if sema_registration_module_index(graph, module_identity) == .Val(module_index) {
-            sema_comptime_scope_refresh(comptime_scopes.slots[same], graph, module_index)
+            sema_comptime_scope_refresh(^comptime_scopes.slots[same], graph, module_index)
             comptime_scopes.slots[same].version = version
             return
         }
@@ -590,7 +590,7 @@ sema_comptime_scopes_prepare: fn(comptime_scopes: ^SemaComptimeScopes, environme
     ^table: sema_scope_init(module_identity)
     ^diagnostics: [Diagnostic]{}
     ^constants: [SemaComptimeWaitingConstant]{}
-    applied: sema_registration_apply_graph_module_rows(graph, module_identity, table, diagnostics, constants)
+    applied: sema_registration_apply_graph_module_rows(graph, module_identity, ^table, ^diagnostics, ^constants)
     ^rebuilt: SemaComptimeModuleScope{module_identity: module_identity, table: table, applied: applied, diagnostics: diagnostics, constants: constants, version: version, used: comptime_scopes.entries}
     ^target: if same >= 0 -> same else -> unapplied
     if target < 0 && comptime_scopes.slots.len() < SEMA_COMPTIME_SCOPE_SLOTS {
@@ -707,7 +707,7 @@ sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs
     ^module_positions: [[Int]]{}
     loop (position, source) in sources {
         if source.checked_text != None -> next
-        row: sema_comptime_claim_module_slot(module_rows, source.module_identity, module_positions.len())
+        row: sema_comptime_claim_module_slot(^module_rows, source.module_identity, module_positions.len())
         if row == module_positions.len() {
             module_identities.push(source.module_identity)
             module_positions.push([Int]{})
@@ -723,16 +723,16 @@ sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs
         return checks
     }
     shared_state: Shared{SemaPrecheckShared{environments: [SemaScopeEnvironment]{}, programs: [SemaProgramTables]{}, available: [SemaComptimeAvailableConstants]{available}, sources: [[SemaComptimeItemSource]]{sources}, module_environments: [SemaScopeEnvironment]{}, comptime_scopes: [SemaComptimeScopes]{}}}
-    counting: sema_comptime_precheck_fill(shared_state, environments, programs)
+    counting: sema_comptime_precheck_fill(shared_state, ^environments, ^programs)
     ^start: 0
     loop start < module_positions.len() {
         end: sema_comptime_precheck_wave_end(shared_state, module_identities, start)
-        sema_comptime_precheck_wave(shared_state, module_identities, module_positions, start, end, sources, sema_comptime_available_version(available), threads, seed, checks, memory_plan)
+        sema_comptime_precheck_wave(shared_state, module_identities, module_positions, start, end, sources, sema_comptime_available_version(available), threads, seed, ^checks, ^memory_plan)?
         start = end
     }
     permit: shared_state.guard_edit()
-    ^environment: compiler_threads_taken(permit.value.environments)
-    ^program: compiler_threads_taken(permit.value.programs)
+    ^environment: compiler_threads_taken(^permit.value.environments)
+    ^program: compiler_threads_taken(^permit.value.programs)
     program.registration_graph.counting = counting
     environments.push(environment)
     programs.push(program)
@@ -773,10 +773,10 @@ sema_comptime_precheck_enter_one: fn(run: SemaPrecheckEnterRun, module_identity:
     inputs: run.state.guard_read()
     ^environment: inputs.value.environments[0]
     ^empty: sema_comptime_body_values_prefix(environment.comptime_body_publication, 0)
-    entered: sema_scope_environment_enter_comptime_module(environment, inputs.value.programs[0], module_identity, empty)
+    entered: sema_scope_environment_enter_comptime_module(^environment, inputs.value.programs[0], module_identity, empty)
     ^comptime_scopes: sema_comptime_scopes_init(None)
     if entered {
-        sema_comptime_scopes_prepare(comptime_scopes, environment, inputs.value.programs[0], version)
+        sema_comptime_scopes_prepare(^comptime_scopes, environment, inputs.value.programs[0], version)
     }
     kept: entered && comptime_scopes.slots[comptime_scopes.current].applied
     if !kept {
@@ -787,7 +787,7 @@ sema_comptime_precheck_enter_one: fn(run: SemaPrecheckEnterRun, module_identity:
     if sema_registration_module_index(graph, module_identity) == .Val(module_index) {
         scope_items = graph.modules[module_index].program.items.len()
     }
-    sema_comptime_precheck_scope_to_environment(comptime_scopes, environment, module_identity)
+    sema_comptime_precheck_scope_to_environment(^comptime_scopes, ^environment, module_identity)
     SemaPrecheckEntered{kept: true, scope_items: scope_items, environment: Val(environment.move()), scopes: Val(comptime_scopes.move())}
 }
 
@@ -808,7 +808,7 @@ sema_comptime_precheck_enter_store: fn(run: SemaPrecheckEnterRun, offset: Int, e
 
 sema_comptime_precheck_enter_take: fn(run: SemaPrecheckEnterRun, offset: Int) -> SemaPrecheckEntered {
     permit: run.out.guard_edit()
-    compiler_threads_taken(permit.value.entered[offset])
+    compiler_threads_taken(^permit.value.entered[offset])
 }
 
 sema_comptime_precheck_enter_worker: fn(run: SemaPrecheckEnterRun, module_identities: [ModuleID], start: Int, count: Int, version: Int, queue: SemaFinalizeCoreQueue) -> Int {
@@ -829,7 +829,7 @@ sema_comptime_precheck_enter_spawn: fn(run: SemaPrecheckEnterRun, module_identit
     }
     task.group sema_precheck_enter_threads {
         head: task sema_comptime_precheck_enter_worker(run, module_identities, start, count, version, queue)
-        sema_comptime_precheck_enter_spawn(run, module_identities, start, count, version, queue, from + 1, workers)
+        sema_comptime_precheck_enter_spawn(run, module_identities, start, count, version, queue, from + 1, workers)?
         ^_: compiler_threads_joined(head)
     }
 }
@@ -852,7 +852,7 @@ sema_comptime_precheck_wave: fn(shared_state: Shared<SemaPrecheckShared>, module
         loop _ in 0..<wave_modules -> empty_rows.push([SemaPrecheckEntered]{})
         run: SemaPrecheckEnterRun{state: shared_state, out: Shared{SemaPrecheckEnterBatch{entered: empty_rows.move()}}}
         queue: SemaFinalizeCoreQueue{next: 0}
-        sema_comptime_precheck_enter_spawn(run, module_identities, start, wave_modules, version, queue, 0, enter_workers)
+        sema_comptime_precheck_enter_spawn(run, module_identities, start, wave_modules, version, queue, 0, enter_workers)?
         permit: shared_state.guard_edit()
         loop offset in 0..<wave_modules {
             ^entered: sema_comptime_precheck_enter_take(run, offset)
@@ -877,7 +877,7 @@ sema_comptime_precheck_wave: fn(shared_state: Shared<SemaPrecheckShared>, module
     } else {
         loop row in start..<end {
             ^module_items: 0
-            if !sema_comptime_precheck_enter(shared_state, module_identities[row], version, module_items) {
+            if !sema_comptime_precheck_enter(shared_state, module_identities[row], version, ^module_items) {
                 next
             }
             if module_items > scope_items -> scope_items = module_items
@@ -908,7 +908,7 @@ sema_comptime_precheck_wave: fn(shared_state: Shared<SemaPrecheckShared>, module
         }
         plan: Shared{SemaPrecheckPlan{positions: positions.move(), modules: job_modules.move(), order: order.move(), next: 0}}
         ^done: [SemaPrecheckDone]{}
-        sema_comptime_precheck_claimers(shared_state, plan, threads, 0, workers, done, memory_plan)
+        sema_comptime_precheck_claimers(shared_state, plan, threads, 0, workers, ^done, ^memory_plan)?
         loop done.len() > 0 {
             ^row: done.pop() ?? break
             checks[row.position] = row.check.move()
@@ -990,8 +990,8 @@ SemaPrecheckDone: struct {
 // permit and serialize the threads. The result is its old flag.
 sema_comptime_precheck_fill: fn(shared_state: Shared<SemaPrecheckShared>, environments: ^[SemaScopeEnvironment], programs: ^[SemaProgramTables]) -> Bool {
     permit: shared_state.guard_edit()
-    ^environment: compiler_threads_taken(environments)
-    ^program: compiler_threads_taken(programs)
+    ^environment: compiler_threads_taken(^environments)
+    ^program: compiler_threads_taken(^programs)
     counting: sema_comptime_precheck_graph_counting(program)
     program.registration_graph.counting = false
     permit.value.environments.push(environment)
@@ -1019,12 +1019,12 @@ sema_comptime_precheck_enter: fn(shared_state: Shared<SemaPrecheckShared>, modul
     permit: shared_state.guard_edit()
     // The environment moves out of the shared state and back, so entering
     // never copies it.
-    ^environment: compiler_threads_taken(permit.value.environments)
+    ^environment: compiler_threads_taken(^permit.value.environments)
     ^empty: sema_comptime_body_values_prefix(environment.comptime_body_publication, 0)
-    entered: sema_scope_environment_enter_comptime_module(environment, permit.value.programs[0], module_identity, empty)
+    entered: sema_scope_environment_enter_comptime_module(^environment, permit.value.programs[0], module_identity, empty)
     ^comptime_scopes: sema_comptime_scopes_init(None)
     if entered {
-        sema_comptime_scopes_prepare(comptime_scopes, environment, permit.value.programs[0], version)
+        sema_comptime_scopes_prepare(^comptime_scopes, environment, permit.value.programs[0], version)
     }
     kept: entered && comptime_scopes.slots[comptime_scopes.current].applied
     if kept {
@@ -1035,7 +1035,7 @@ sema_comptime_precheck_enter: fn(shared_state: Shared<SemaPrecheckShared>, modul
         // copy: the module's checks read this entered environment while the
         // run's environment enters the wave's next module.
         ^module_environment: environment.copy()
-        sema_comptime_precheck_scope_to_environment(comptime_scopes, module_environment, module_identity)
+        sema_comptime_precheck_scope_to_environment(^comptime_scopes, ^module_environment, module_identity)
         permit.value.module_environments.push(module_environment)
         permit.value.comptime_scopes.push(comptime_scopes)
     }
@@ -1084,13 +1084,13 @@ sema_comptime_precheck_claimers: fn(shared_state: Shared<SemaPrecheckShared>, pl
     }
     if from >= workers {
         if memory_plan.len() == 0 {
-            sema_comptime_precheck_memory_plan(shared_state, threads, memory_plan)
+            sema_comptime_precheck_memory_plan(shared_state, threads, ^memory_plan)
         }
         return
     }
     task.group sema_precheck_threads {
         head: task sema_comptime_precheck_claimed(shared_state, plan)
-        sema_comptime_precheck_claimers(shared_state, plan, threads, from + 1, workers, done, memory_plan)
+        sema_comptime_precheck_claimers(shared_state, plan, threads, from + 1, workers, ^done, ^memory_plan)?
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             ^row: claimed.pop() ?? break
@@ -1104,7 +1104,7 @@ sema_comptime_precheck_claimers: fn(shared_state: Shared<SemaPrecheckShared>, pl
 sema_comptime_precheck_memory_plan: fn(shared_state: Shared<SemaPrecheckShared>, threads: CompilerThreads, memory_plan: ^[SemaFunctionMemoryPlan]) {
     inputs: shared_state.guard_read()
     // Passed straight through: a local binding of a guarded row would copy it.
-    sema_comptime_precheck_memory_plan_of(inputs.value.programs[0], threads, memory_plan)
+    sema_comptime_precheck_memory_plan_of(inputs.value.programs[0], threads, ^memory_plan)
 }
 
 sema_comptime_precheck_memory_plan_of: fn(program: SemaProgramTables, threads: CompilerThreads, memory_plan: ^[SemaFunctionMemoryPlan]) {
@@ -1132,7 +1132,7 @@ sema_comptime_precheck_claimed: fn(shared_state: Shared<SemaPrecheckShared>, pla
         }
         sema_host_hook_unwant(wanted)
         // Passed straight through: a local binding of a guarded row would copy it.
-        ^check: sema_check_comptime_item_in(inputs.value.module_environments[current], inputs.value.programs[0], comptime_scopes, inputs.value.available[0], inputs.value.sources[0][claim.position])
+        ^check: sema_check_comptime_item_in(inputs.value.module_environments[current], inputs.value.programs[0], ^comptime_scopes, inputs.value.available[0], inputs.value.sources[0][claim.position])
         if sema_host_hook_was_wanted(wanted) {
             claimed.push(SemaPrecheckDone{position: claim.position, check: None})
         } else {
@@ -1333,11 +1333,11 @@ SemaComptimeWalkClaim: struct {
 sema_comptime_function_precheck_slot: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, version: Int) -> SemaComptimeModuleScope? {
     // Shared, as a check's handle (Shared facts plus length and frontier ints).
     ^body_values: environment.comptime_body_publication
-    if !sema_scope_environment_enter_comptime_module(environment, program, module_identity, body_values) {
+    if !sema_scope_environment_enter_comptime_module(^environment, program, module_identity, body_values) {
         return None
     }
     ^comptime_scopes: sema_comptime_scopes_init(None)
-    sema_comptime_scopes_prepare(comptime_scopes, environment, program, version)
+    sema_comptime_scopes_prepare(^comptime_scopes, environment, program, version)
     if !comptime_scopes.slots[comptime_scopes.current].applied -> return None
     // Fresh scopes hold the one slot they just prepared.
     comptime_scopes.slots.pop()
@@ -1382,14 +1382,14 @@ sema_comptime_function_thread_program: fn(program: SemaProgramTables) -> SemaPro
 // (sema_comptime_walk_close): `workers` tasks, each claiming queued jobs
 // under watch (sema_comptime_walk_watched). The result is the number of
 // checks the threads made.
-sema_comptime_walk_run: fn(walk: SemaComptimeWalk) -> Int { sema_comptime_walk_threads(walk, 0) }
+sema_comptime_walk_run: fn(walk: SemaComptimeWalk) -> Int { sema_comptime_walk_threads(walk, 0)? }
 
 sema_comptime_walk_threads: fn(walk: SemaComptimeWalk, from: Int) -> Int {
     if from >= walk.workers -> return 0
     ^made: 0
     task.group sema_comptime_walk_group {
-        head: task sema_comptime_walk_watched(walk)
-        made += sema_comptime_walk_threads(walk, from + 1)
+        head: task sema_comptime_walk_watched(walk)?
+        made += sema_comptime_walk_threads(walk, from + 1)?
         made += compiler_threads_joined(head)
     }
     made
@@ -1434,11 +1434,11 @@ sema_comptime_walk_claimed: fn(walk: SemaComptimeWalk) -> Int {
     ^prep_env: inputs.value.environments[0]
     program: sema_comptime_function_thread_program(inputs.value.programs[0])
     ^made: 0
-    ^pending: sema_comptime_walk_claim(walk, prep_env, program, -1)
+    ^pending: sema_comptime_walk_claim(walk, ^prep_env, program, -1)
     loop {
         claim: pending ?? break
         // Passed straight through: a local binding of a guarded row would copy it.
-        pending = sema_comptime_walk_module(walk, claim, environment, prep_env, program, inputs.value.available[0], inputs.value.memory_plans[0], inputs.value.values[0], made)
+        pending = sema_comptime_walk_module(walk, claim, ^environment, ^prep_env, program, inputs.value.available[0], inputs.value.memory_plans[0], inputs.value.values[0], ^made)
     }
     made
 }
@@ -1458,11 +1458,11 @@ sema_comptime_walk_module: fn(walk: SemaComptimeWalk, first: SemaComptimeWalkCla
     ^job: first.job
     loop {
         sema_host_hook_unwant(wanted)
-        ^check: sema_comptime_function_precheck_one(environment, program, comptime_scopes, available, memory_plan, values, job)
+        ^check: sema_comptime_function_precheck_one(^environment, program, ^comptime_scopes, available, memory_plan, values, job)
         if sema_host_hook_was_wanted(wanted) -> check = None
         if check != None -> made += 1
         sema_comptime_walk_finish(walk, job, check)
-        claim: sema_comptime_walk_claim(walk, prep_env, program, first.slot) ?? return None
+        claim: sema_comptime_walk_claim(walk, ^prep_env, program, first.slot) ?? return None
         if claim.slot != first.slot -> return Val(claim)
         job = claim.job
     }
@@ -1489,7 +1489,7 @@ sema_comptime_walk_next_step: fn(walk: SemaComptimeWalk, preferred_slot: Int) ->
         }
         permit.value.slot_next[preferred_slot] = cursor
         if position >= 0 {
-            return sema_comptime_walk_claim_job(permit.value, position, preferred_slot)
+            return sema_comptime_walk_claim_job(^permit.value, position, preferred_slot)
         }
     }
     if permit.value.prep_next < permit.value.prep_slots.len() {
@@ -1509,7 +1509,7 @@ sema_comptime_walk_next_step: fn(walk: SemaComptimeWalk, preferred_slot: Int) ->
     }
     if position < 0 -> return sema_comptime_walk_stop_step()
     slot: permit.value.job_slots[position]
-    sema_comptime_walk_claim_job(permit.value, position, slot)
+    sema_comptime_walk_claim_job(^permit.value, position, slot)
 }
 
 // Claims queued job `position` of scope `slot` and steps to it.
@@ -1561,7 +1561,7 @@ sema_comptime_walk_claim: fn(walk: SemaComptimeWalk, prep_env: ^SemaScopeEnviron
     loop {
         step: sema_comptime_walk_next_step(walk, target)
         if step.is_prep {
-            ^prepared: sema_comptime_function_precheck_slot(prep_env, program, step.module_identity, step.version)
+            ^prepared: sema_comptime_function_precheck_slot(^prep_env, program, step.module_identity, step.version)
             sema_comptime_walk_install_slot(walk, step.slot, prepared)
             target = step.slot
             next
@@ -1624,7 +1624,7 @@ sema_comptime_walk_push: fn(walk: ^SemaComptimeWalk, environment: SemaScopeEnvir
     new_slots: loop index in 0..<missing_modules.len() -> {
         at: missing_at[index]
         rows: missing_rows[index]
-        sema_comptime_walk_evict(walk, rows, keep)
+        sema_comptime_walk_evict(^walk, rows, keep)
         new_slot: walk.slot_modules.len()
         walk.module_slots[at] = new_slot
         walk.slot_modules.push(at)
@@ -1742,7 +1742,7 @@ sema_comptime_walk_close: fn(walk: SemaComptimeWalk) {
 
 sema_comptime_function_precheck_one: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, memory_plan: SemaFunctionMemoryPlan, values: [SemaComptimeItemValue], job: SemaComptimeFunctionJob) -> SemaComptimeFunctionResult? {
     graph: program.registration_graph
-    Val(sema_check_comptime_function(graph, environment, program, comptime_scopes, available, memory_plan, values, job.module_identity, job.function_key))
+    Val(sema_check_comptime_function(graph, ^environment, program, ^comptime_scopes, available, memory_plan, values, job.module_identity, job.function_key))
 }
 
 sema_comptime_precheck_claim: fn(plan: SemaPrecheckPlan) -> SemaPrecheckClaim {

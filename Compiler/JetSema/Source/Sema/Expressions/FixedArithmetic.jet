@@ -152,10 +152,10 @@ sema_expr_fixed_mismatch: fn(op: BinOp, lhs: Type, rhs: Type, left: Expr, right:
 sema_expr_fixed_bind: fn(name: String, value: ^^TExpr, span: Span, check: ^SemaBodyCheck) -> TStmt {
     owner: sema_scope_local_owner_key(check.scopes)
     key: symbol_key_text(SymbolKind.Local, sema_scope_environment_module_text(check.environment.*, check.program.*), owner, name)
-    id: sema_symbol_id_of(check.program.*, check.context, key)
+    id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: name, module_identity: check.environment.module_identity, owner: Val(owner), span: span, ty: Val(value.ty), visibility: 0}
-    ^_: sema_scope_declare_local(check.scopes, symbol, key, false, AccessConvention.Read, None, false)
-    sema_ownership_declare_binding(check.state, symbol, false)
+    ^_: sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false)
+    sema_ownership_declare_binding(^check.state, symbol, false)
     ^local: checked_symbol_local(name, span, id, value.ty)
     local.generated = true
     TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: value, gc_promotion: None, gc_transferred: false, span: span}
@@ -164,10 +164,10 @@ sema_expr_fixed_bind: fn(name: String, value: ^^TExpr, span: Span, check: ^SemaB
 sema_expr_fixed_bind_read: fn(name: String, value: TExpr, span: Span, check: ^SemaBodyCheck) -> TStmt {
     owner: sema_scope_local_owner_key(check.scopes)
     key: symbol_key_text(SymbolKind.Local, sema_scope_environment_module_text(check.environment.*, check.program.*), owner, name)
-    id: sema_symbol_id_of(check.program.*, check.context, key)
+    id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: name, module_identity: check.environment.module_identity, owner: Val(owner), span: span, ty: Val(value.ty), visibility: 0}
-    ^_: sema_scope_declare_local(check.scopes, symbol, key, false, AccessConvention.Read, None, false)
-    sema_ownership_declare_binding(check.state, symbol, false)
+    ^_: sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false)
+    sema_ownership_declare_binding(^check.state, symbol, false)
     ^local: checked_symbol_local(name, span, id, value.ty)
     local.generated = true
     TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: value, gc_promotion: None, gc_transferred: false, span: span}
@@ -189,10 +189,10 @@ sema_expr_fixed_slot: fn(name: String, slot: Int?, lanes: Bool, span: Span) -> E
 // its elements.
 sema_expr_fixed_operand: fn(name: String, written: Expr, checked: ^^TExpr, slots: Bool, shape: SemaFixedShape, span: Span, check: ^SemaBodyCheck) -> TStmt? {
     if slots || !sema_expr_fixed_number_literal(written) {
-        return Val(sema_expr_fixed_bind(name, checked, span, check))
+        return Val(sema_expr_fixed_bind(name, checked, span, ^check))
     }
-    element: sema_check_expression(written, Val(shape.element), check) ?? return None
-    Val(sema_expr_fixed_bind(name, element, span, check))
+    element: sema_check_expression(written, Val(shape.element), ^check) ?? return None
+    Val(sema_expr_fixed_bind(name, element, span, ^check))
 }
 
 // The slots `[T#N]{…}` of a slot-by-slot operator, each checked in the block
@@ -203,8 +203,8 @@ sema_expr_fixed_slots: fn(slots: [Expr], shape: SemaFixedShape, lanes: String?, 
     values: loop slot in slots -> {
         // Every slot has one type, so a slot the operator refuses is
         // reported once, at the first.
-        value: sema_check_expression(slot, None, check) ?? {
-            sema_scope_leave(check.scopes, check.state)
+        value: sema_check_expression(slot, None, ^check) ?? {
+            sema_scope_leave(^check.scopes, ^check.state)
             return None
         }
         value
@@ -215,19 +215,19 @@ sema_expr_fixed_slots: fn(slots: [Expr], shape: SemaFixedShape, lanes: String?, 
     if lanes == .Val(holder) {
         at: "{span.start}_{span.end}"
         slots_name: "__jet_slots_value_{at}"
-        statements.push(sema_expr_fixed_bind(slots_name, list, span, check))
+        statements.push(sema_expr_fixed_bind(slots_name, list, span, ^check))
         argument: CallArg{convention: AccessConvention.Read, expr: Expr.Ident{name: slots_name, span: span, id: AST_NODE_GENERATED}, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
         rebuild: Expr.MethodCall{receiver: Expr.Ident{name: "{holder}", span: span, id: AST_NODE_GENERATED}, method: "__with_lanes", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{argument}, id: AST_NODE_GENERATED}
-        list = sema_check_expression(rebuild, None, check) ?? {
-            sema_scope_leave(check.scopes, check.state)
+        list = sema_check_expression(rebuild, None, ^check) ?? {
+            sema_scope_leave(^check.scopes, ^check.state)
             return None
         }
     }
-    sema_single_use_leave_scope(check)
-    sema_scope_rollback(check.scopes, mark)
+    sema_single_use_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
     value_ty: list.ty
     statements.push(TStmt.ExprStmt{value: list, span: span})
-    sema_expr_expected_owned(sema_tree_node(value_ty, TExprKind.InlineBlock{body: statements}, span), expected, check.environment.*, check.program.*, check.diagnostics)
+    sema_expr_expected_owned(sema_tree_node(value_ty, TExprKind.InlineBlock{body: statements}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
 // `lhs op rhs` slot by slot, where sema_expr_fixed_elementwise_applies holds;
@@ -247,14 +247,14 @@ sema_expr_check_fixed_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: ^^TExp
     at: "{span.start}_{span.end}"
     left_name: "__jet_slots_left_{at}"
     right_name: "__jet_slots_right_{at}"
-    mark: sema_scope_mark(check.scopes)
-    sema_scope_enter(check.scopes, check.state, "elementwise@{at}")
-    left_bound: sema_expr_fixed_operand(left_name, left, lhs, left_slots, shape, span, check) ?? {
-        sema_scope_leave(check.scopes, check.state)
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "elementwise@{at}")
+    left_bound: sema_expr_fixed_operand(left_name, left, lhs, left_slots, shape, span, ^check) ?? {
+        sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    right_bound: sema_expr_fixed_operand(right_name, right, rhs, right_slots, shape, span, check) ?? {
-        sema_scope_leave(check.scopes, check.state)
+    right_bound: sema_expr_fixed_operand(right_name, right, rhs, right_slots, shape, span, ^check) ?? {
+        sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
     body: [TStmt]{left_bound, right_bound}
@@ -264,20 +264,20 @@ sema_expr_check_fixed_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: ^^TExp
         right_lanes -> Val(right_name)
         else -> String?{None}
     }
-    sema_expr_fixed_slots(slots, shape, holder, body, mark, span, expected, check)
+    sema_expr_fixed_slots(slots, shape, holder, body, mark, span, expected, ^check)
 }
 
 // `-a` or `~a` slot by slot, where sema_expr_fixed_unary_applies holds.
 sema_expr_check_fixed_unary: fn(op: UnOp, value: ^^TExpr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     shape: sema_expr_fixed_shape(value.ty) ?? sema_expr_lane_shape(value.ty, check) ?? return None
     at: "{span.start}_{span.end}"
-    mark: sema_scope_mark(check.scopes)
-    sema_scope_enter(check.scopes, check.state, "elementwise@{at}")
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "elementwise@{at}")
     name: "__jet_slots_operand_{at}"
-    body: [TStmt]{sema_expr_fixed_bind(name, value, span, check)}
+    body: [TStmt]{sema_expr_fixed_bind(name, value, span, ^check)}
     slots: loop slot in 0..<shape.length -> Expr.Unary{op: op, operand: sema_expr_fixed_slot(name, Val(slot), shape.lanes, span), span: span, id: AST_NODE_GENERATED}
     holder: if shape.lanes -> Val(name) else -> String?{None}
-    sema_expr_fixed_slots(slots, shape, holder, body, mark, span, expected, check)
+    sema_expr_fixed_slots(slots, shape, holder, body, mark, span, expected, ^check)
 }
 
 // The slots `.swizzle(i, ...)` picks from: any fixed array `[T#N]` (N >= 1)
@@ -390,7 +390,7 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
             valid = false
             next
         }
-        checked_arg: sema_check_expression(arg.expr, Val(Type.Int), check) ?? {
+        checked_arg: sema_check_expression(arg.expr, Val(Type.Int), ^check) ?? {
             valid = false
             next
         }
@@ -419,7 +419,7 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
         graph: check.program.registration_graph
         caller: sema_type_module_row(graph, check.environment.module_identity)
         ^walk: sema_copy_walk()
-        copy_facts: sema_copy_type_facts(slots.element, check.program.registration_graph, check.program.copy_facts, caller, check.context.generic_params, walk)
+        copy_facts: sema_copy_type_facts(slots.element, check.program.registration_graph, check.program.copy_facts, caller, check.context.generic_params, ^walk)
         if !copy_facts.copyable {
             check.diagnostics.push(sema_error("E3110", span, "can't swizzle `{slots.shown}` because `{type_name(slots.element)}` is not copyable", "numeric swizzle reads slots by value and may repeat them, so the element type must be copyable", "swizzle a fixed array of a copyable type, or move elements explicitly"))
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -435,13 +435,13 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
     }
     at: "{span.start}_{span.end}"
     src_name: "__jet_swizzle_src_{at}"
-    mark: sema_scope_mark(check.scopes)
-    sema_scope_enter(check.scopes, check.state, "swizzle@{at}")
-    ^body: [TStmt]{sema_expr_fixed_bind_read(src_name, receiver_value, span, check)}
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "swizzle@{at}")
+    ^body: [TStmt]{sema_expr_fixed_bind_read(src_name, receiver_value, span, ^check)}
     picked: loop idx in indices -> {
         slot_expr: sema_expr_fixed_slot(src_name, Val(idx), slots.lanes, span)
-        checked_slot: sema_check_expression(slot_expr, None, check) ?? {
-            sema_scope_leave(check.scopes, check.state)
+        checked_slot: sema_check_expression(slot_expr, None, ^check) ?? {
+            sema_scope_leave(^check.scopes, ^check.state)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         checked_slot
@@ -450,18 +450,18 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
     ^result_expr: sema_tree_node(Type.FixedList{elem: slots.element, len: result_measure}, TExprKind.List{values: picked, trait_coercion: None}, span)
     if target_lane == .Val(lane_name) {
         lanes_name: "__jet_swizzle_lanes_{at}"
-        body.push(sema_expr_fixed_bind(lanes_name, result_expr, span, check))
+        body.push(sema_expr_fixed_bind(lanes_name, result_expr, span, ^check))
         argument: CallArg{convention: AccessConvention.Read, expr: Expr.Ident{name: lanes_name, span: span, id: AST_NODE_GENERATED}, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
         construct: Expr.MethodCall{receiver: Expr.Ident{name: lane_name, span: span, id: AST_NODE_GENERATED}, method: "from_array", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{argument}, id: AST_NODE_GENERATED}
-        result_expr = sema_check_expression(construct, None, check) ?? {
-            sema_scope_leave(check.scopes, check.state)
+        result_expr = sema_check_expression(construct, None, ^check) ?? {
+            sema_scope_leave(^check.scopes, ^check.state)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
-    sema_single_use_leave_scope(check)
-    sema_scope_rollback(check.scopes, mark)
+    sema_single_use_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
     result_ty: result_expr.ty
     body.push(TStmt.ExprStmt{value: result_expr, span: span})
-    built: sema_expr_expected_owned(sema_tree_node(result_ty, TExprKind.InlineBlock{body: body}, span), expected, check.environment.*, check.program.*, check.diagnostics)
+    built: sema_expr_expected_owned(sema_tree_node(result_ty, TExprKind.InlineBlock{body: body}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
     SemaMethodSpecialCheck{handled: true, value: built}
 }

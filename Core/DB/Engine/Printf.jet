@@ -204,7 +204,7 @@ str_new: fn(mx: Int) -> StrAccum Never! { str_accum_init(0, mx) }
 // sqlite3StrAccumSetError.
 str_accum_set_error: fn(p: ^StrAccum, e: Int) Never! {
     p.acc_error = e
-    if p.mx_alloc != 0 -> str_reset(p)
+    if p.mx_alloc != 0 -> str_reset(^p)
 }
 
 // sqlite3_str_reset.
@@ -219,14 +219,14 @@ str_reset: fn(p: ^StrAccum) Never! {
 str_accum_enlarge: fn(p: ^StrAccum, n: Int) -> Int Never! {
     if p.acc_error != 0 -> return 0
     if p.mx_alloc == 0 {
-        str_accum_set_error(p, base.TOOBIG)
+        str_accum_set_error(^p, base.TOOBIG)
         return p.n_alloc - p.text.len() - 1
     }
     ^sz: p.text.len() + n + 1
     if sz + p.text.len() <= p.mx_alloc -> sz += p.text.len()
     if sz > p.mx_alloc {
-        str_reset(p)
-        str_accum_set_error(p, base.TOOBIG)
+        str_reset(^p)
+        str_accum_set_error(^p, base.TOOBIG)
         return 0
     }
     p.n_alloc = sz
@@ -238,7 +238,7 @@ str_accum_enlarge: fn(p: ^StrAccum, n: Int) -> Int Never! {
 str_append_char: fn(p: ^StrAccum, n_in: Int, c: Int) Never! {
     ^n: n_in
     if p.text.len() + n >= p.n_alloc {
-        n = str_accum_enlarge(p, n)
+        n = str_accum_enlarge(^p, n)
         if n <= 0 {
             return
         }
@@ -250,7 +250,7 @@ str_append_char: fn(p: ^StrAccum, n_in: Int, c: Int) Never! {
 str_append: fn(p: ^StrAccum, z: [U8], at: Int, n_in: Int) Never! {
     ^n: n_in
     if p.text.len() + n >= p.n_alloc {
-        n = str_accum_enlarge(p, n)
+        n = str_accum_enlarge(^p, n)
         if n <= 0 {
             return
         }
@@ -259,7 +259,7 @@ str_append: fn(p: ^StrAccum, z: [U8], at: Int, n_in: Int) Never! {
 }
 
 // sqlite3_str_appendall.
-str_append_all: fn(p: ^StrAccum, z: [U8]) Never! { str_append(p, z, 0, c_len(z)) }
+str_append_all: fn(p: ^StrAccum, z: [U8]) Never! { str_append(^p, z, 0, c_len(z)) }
 
 // strlen of a C string: the bytes before the first 0x00.
 c_len: fn(z: [U8]) -> Int Never! {
@@ -273,7 +273,7 @@ c_len: fn(z: [U8]) -> Int Never! {
 temp_buf_ok: fn(p: ^StrAccum, n: Int) -> Bool Never! {
     if p.acc_error != 0 -> return false
     if n > p.n_alloc && n > p.mx_alloc {
-        str_accum_set_error(p, base.TOOBIG)
+        str_accum_set_error(^p, base.TOOBIG)
         return false
     }
     true
@@ -298,13 +298,13 @@ str_vappendf: fn<A: PrintfArgs>(p: ^StrAccum, fmt: [U8], args: ^A) Never! {
         if c != 37 {
             start: at
             loop at < fmt.len() && fmt[at] != (U8{0}) && fmt[at] != (U8{37}) -> at += 1
-            str_append(p, fmt, start, at - start)
+            str_append(^p, fmt, start, at - start)
             if sql_byte(fmt, at) == 0 -> break
         }
         at += 1
         c = sql_byte(fmt, at)
         if c == 0 {
-            str_append_char(p, 1, 37)
+            str_append_char(^p, 1, 37)
             break
         }
         // The flags, width and precision.
@@ -401,12 +401,12 @@ str_vappendf: fn<A: PrintfArgs>(p: ^StrAccum, fmt: [U8], args: ^A) Never! {
         if xtype == ET_POINTER || xtype == ET_ORDINAL || xtype == ET_RADIX || xtype == ET_DECIMAL {
             if xtype == ET_POINTER -> flag_long = 2
             if xtype != ET_DECIMAL -> thousand = 0
-            if !render_int(p, args, arg_list, info, xtype, flag_long, flag_prefix, flag_alternateform, flag_zeropad, thousand, width, precision, out) {
+            if !render_int(^p, ^args, arg_list, info, xtype, flag_long, flag_prefix, flag_alternateform, flag_zeropad, thousand, width, precision, ^out) {
                 return
             }
         } else if xtype == ET_FLOAT || xtype == ET_EXP || xtype == ET_GENERIC {
             realvalue: args.double_arg()
-            if !render_float(p, realvalue, info, xtype, flag_prefix, flag_alternateform, flag_altform2, flag_zeropad, flag_leftjustify, thousand, width, precision, out) {
+            if !render_float(^p, realvalue, info, xtype, flag_prefix, flag_alternateform, flag_altform2, flag_zeropad, flag_leftjustify, thousand, width, precision, ^out) {
                 return
             }
         } else if xtype == ET_SIZE {
@@ -415,7 +415,7 @@ str_vappendf: fn<A: PrintfArgs>(p: ^StrAccum, fmt: [U8], args: ^A) Never! {
         } else if xtype == ET_PERCENT { out.push(U8{37}) } else if xtype == ET_CHARX {
             if arg_list {
                 ^z: [U8]{}
-                if args.next_text(z) {
+                if args.next_text(^z) {
                     first: sql_byte(z, 0)
                     out.push(U8{first})
                     if first & 192 == 192 {
@@ -426,19 +426,19 @@ str_vappendf: fn<A: PrintfArgs>(p: ^StrAccum, fmt: [U8], args: ^A) Never! {
                         }
                     }
                 } else { out.push(U8{0}) }
-            } else { util.write_utf8(out, util.as_u64(args.int_arg()) & 4294967295) }
+            } else { util.write_utf8(^out, util.as_u64(args.int_arg()) & 4294967295) }
             if precision > 1 {
                 width -= precision - 1
                 if width > 1 && !flag_leftjustify {
-                    str_append_char(p, width - 1, 32)
+                    str_append_char(^p, width - 1, 32)
                     width = 0
                 }
-                loop _k in 0..<(precision - 1) -> str_append(p, out, 0, out.len())
+                loop _k in 0..<(precision - 1) -> str_append(^p, out, 0, out.len())
             }
             flag_altform2 = true
         } else if xtype == ET_STRING || xtype == ET_DYNSTRING {
             ^z: [U8]{}
-            _: args.next_text(z)
+            _: args.next_text(^z)
             ^length: 0
             if precision >= 0 {
                 if flag_altform2 {
@@ -461,7 +461,7 @@ str_vappendf: fn<A: PrintfArgs>(p: ^StrAccum, fmt: [U8], args: ^A) Never! {
             // %q, %Q and %w.
             q: if xtype == ET_SQLESCAPE3 -> 34 else -> 39
             ^esc: [U8]{}
-            isnull: !args.next_text(esc)
+            isnull: !args.next_text(^esc)
             if isnull -> esc = if xtype == ET_SQLESCAPE2 -> "NULL".bytes() else -> "(NULL)".bytes()
             ^k: precision
             ^i: 0
@@ -476,7 +476,7 @@ str_vappendf: fn<A: PrintfArgs>(p: ^StrAccum, fmt: [U8], args: ^A) Never! {
                 k -= 1
             }
             need_quote: !isnull && xtype == ET_SQLESCAPE2
-            if nq + i + 3 > PRINT_BUF_SIZE && !temp_buf_ok(p, nq + i + 3) {
+            if nq + i + 3 > PRINT_BUF_SIZE && !temp_buf_ok(^p, nq + i + 3) {
                 return
             }
             if need_quote -> out.push(U8{q})
@@ -494,10 +494,10 @@ str_vappendf: fn<A: PrintfArgs>(p: ^StrAccum, fmt: [U8], args: ^A) Never! {
         }
         width -= out.len()
         if width > 0 {
-            if !flag_leftjustify -> str_append_char(p, width, 32)
-            str_append(p, out, 0, out.len())
-            if flag_leftjustify -> str_append_char(p, width, 32)
-        } else { str_append(p, out, 0, out.len()) }
+            if !flag_leftjustify -> str_append_char(^p, width, 32)
+            str_append(^p, out, 0, out.len())
+            if flag_leftjustify -> str_append_char(^p, width, 32)
+        } else { str_append(^p, out, 0, out.len()) }
         at += 1
     }
 }
@@ -529,7 +529,7 @@ render_int: fn<A: PrintfArgs>(p: ^StrAccum, args: ^A, arg_list: Bool, info: Prin
     if precision >= PRINT_BUF_SIZE - 10 - PRINT_BUF_SIZE /% 3 {
         ^n: precision + 10
         if thousand != 0 -> n += precision /% 3
-        if !temp_buf_ok(p, n) -> return false
+        if !temp_buf_ok(^p, n) -> return false
     }
     // The digits, least significant first.
     ^rev: [U8]{}
@@ -621,7 +621,7 @@ render_float: fn(p: ^StrAccum, realvalue: Float, info: PrintfInfo, xtype_in: Int
     ^e2: if xtype == ET_EXP -> 0 else -> s.i_dp - 1
     ^need: (if e2 > 0 -> e2 else -> 0) + precision + width + 15
     if thousand != 0 && e2 > 0 -> need += (e2 + 2) /% 3
-    if need > PRINT_BUF_SIZE && !temp_buf_ok(p, need) -> return false
+    if need > PRINT_BUF_SIZE && !temp_buf_ok(^p, need) -> return false
     flag_dp: precision > 0 || flag_alternateform || flag_altform2
     if prefix != 0 -> out.push(U8{prefix})
     // Digits before the decimal point.
@@ -697,7 +697,7 @@ render_float: fn(p: ^StrAccum, realvalue: Float, info: PrintfInfo, xtype_in: Int
 mprintf: fn(fmt: [U8], args: [Mem], mx: Int) -> [U8]? Never! {
     ^acc: str_accum_init(PRINT_BUF_SIZE, mx)
     ^list: new_mem_list(args)
-    str_vappendf(acc, fmt, list)
+    str_vappendf(^acc, fmt, ^list)
     if acc.acc_error != 0 -> return None
     acc.text.copy()
 }
@@ -708,7 +708,7 @@ snprintf: fn(n: Int, fmt: [U8], args: [Mem]) -> [U8] Never! {
     if n <= 0 -> return [U8]{}
     ^acc: str_accum_init(n, 0)
     ^list: new_mem_list(args)
-    str_vappendf(acc, fmt, list)
+    str_vappendf(^acc, fmt, ^list)
     acc.text.copy()
 }
 
@@ -720,7 +720,7 @@ sql_printf_test: fn(fmt: String, args: [Mem]) -> String Never! {
     ^acc: str_new(MAX_LENGTH)
     acc.printf_flags = PRINTF_SQLFUNC
     ^list: new_mem_list(args)
-    str_vappendf(acc, fmt.bytes(), list)
+    str_vappendf(^acc, fmt.bytes(), ^list)
     String.from_bytes(acc.text) ?? "<bad utf8>"
 }
 

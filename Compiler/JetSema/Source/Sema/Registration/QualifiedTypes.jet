@@ -37,7 +37,7 @@ sema_registration_canonicalize_qualified_types: fn(graph: ^^SemaRegistrationGrap
         work += bytes
     }
     workers: compiler_threads_admit(threads, rows.len(), work, SEMA_QUALIFIED_MIN_BYTES_PER_THREAD, 0, 0)
-    ^keyed: sema_graph_scan(sema_graph_scan_new(owned, [SemaGraphModuleResult]{}, rows, compiler_threads_heaviest_first(weights)), workers)
+    ^keyed: sema_graph_scan(sema_graph_scan_new(owned, [SemaGraphModuleResult]{}, rows, compiler_threads_heaviest_first(weights)), workers)?
     ^jobs: SemaQualifiedJobs{keys: [[String:Type]]{}}
     loop _ in 0..<count -> jobs.keys.push([String:Type]{})
     ^found_keys: sema_registration_qualified_take(keyed.found)
@@ -47,12 +47,12 @@ sema_registration_canonicalize_qualified_types: fn(graph: ^^SemaRegistrationGrap
     }
     ^scan: sema_graph_scan_new(keyed.graph.move(), [SemaGraphModuleResult]{}, keyed.rows.move(), keyed.order.move())
     scan.qualified = Val(jobs.move())
-    ^rewritten: sema_graph_scan(scan, workers)
+    ^rewritten: sema_graph_scan(scan, workers)?
     owned = rewritten.graph.move()
     ^rewrites: sema_registration_qualified_take(rewritten.found)
     loop rewrites.len() > 0 {
         ^found: rewrites.pop() ?? break
-        sema_registration_qualified_apply(owned, rewritten.rows[rewrites.len()], found.types.move())
+        sema_registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], found.types.move())
     }
     owned
 }
@@ -103,12 +103,12 @@ sema_registration_qualified_take: fn(found: ^^[SemaGraphScanFound?]) -> [SemaQua
 // declaring module's symbol, written in that module's names.
 sema_registration_qualified_types: fn(graph: SemaRegistrationGraph, module_index: Int, jobs: SemaQualifiedJobs) -> [Type?] Never! {
     ^slots: [Type?]{}
-    sema_registration_qualified_function_types(graph.modules[module_index].functions, jobs, module_index, slots)
+    sema_registration_qualified_function_types(graph.modules[module_index].functions, jobs, module_index, ^slots)
     loop nominal in graph.modules[module_index].nominals {
-        sema_registration_qualified_function_types(nominal.methods, jobs, module_index, slots)
+        sema_registration_qualified_function_types(nominal.methods, jobs, module_index, ^slots)
     }
     loop implementation in graph.modules[module_index].impls {
-        sema_registration_qualified_function_types(implementation.methods, jobs, module_index, slots)
+        sema_registration_qualified_function_types(implementation.methods, jobs, module_index, ^slots)
     }
     loop symbol in graph.modules[module_index].symbols {
         slots.push(sema_registration_qualified_symbol_type(symbol, jobs, module_index))
@@ -149,21 +149,21 @@ sema_registration_qualified_apply: fn(graph: ^SemaRegistrationGraph, module_inde
         return
     }
     slots.reverse()
-    sema_registration_qualified_apply_functions(graph.modules[module_index].functions, slots)
+    sema_registration_qualified_apply_functions(^graph.modules[module_index].functions, ^slots)
     loop nominal in 0..<graph.modules[module_index].nominals.len() {
-        sema_registration_qualified_apply_functions(graph.modules[module_index].nominals[nominal].methods, slots)
+        sema_registration_qualified_apply_functions(^graph.modules[module_index].nominals[nominal].methods, ^slots)
     }
     loop implementation in 0..<graph.modules[module_index].impls.len() {
-        sema_registration_qualified_apply_functions(graph.modules[module_index].impls[implementation].methods, slots)
+        sema_registration_qualified_apply_functions(^graph.modules[module_index].impls[implementation].methods, ^slots)
     }
     loop position in 0..<graph.modules[module_index].symbols.len() {
-        if sema_registration_qualified_next(slots) == .Val(ty) {
+        if sema_registration_qualified_next(^slots) == .Val(ty) {
             graph.modules[module_index].symbols[position].ty = Val(ty)
         }
     }
     loop import_index in 0..<graph.modules[module_index].imports.len() {
         loop binding in 0..<graph.modules[module_index].imports[import_index].bindings.len() {
-            if sema_registration_qualified_next(slots) == .Val(ty) {
+            if sema_registration_qualified_next(^slots) == .Val(ty) {
                 graph.modules[module_index].imports[import_index].bindings[binding].symbol.ty = Val(ty)
             }
         }
@@ -180,9 +180,9 @@ sema_registration_qualified_rewrites: fn(slots: [Type?]) -> Bool Never! {
 
 sema_registration_qualified_apply_functions: fn(functions: ^[SemaRegistrationFunction], slots: ^[Type?]) {
     loop row in 0..<functions.len() {
-        if sema_registration_qualified_next(slots) == .Val(ty) -> functions[row].signature = ty
+        if sema_registration_qualified_next(^slots) == .Val(ty) -> functions[row].signature = ty
         loop parameter in 0..<functions[row].parameters.len() {
-            if sema_registration_qualified_next(slots) == .Val(ty) {
+            if sema_registration_qualified_next(^slots) == .Val(ty) {
                 functions[row].parameters[parameter].ty = ty
             }
         }
@@ -201,18 +201,18 @@ sema_registration_qualified_next: fn(slots: ^[Type?]) -> Type? { slots.pop() ?? 
 sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module_index: Int) -> [String:Type] Never! {
     ^names: [String]{}
     loop function in graph.modules[module_index].functions {
-        sema_registration_function_qualified_names(function, names)
+        sema_registration_function_qualified_names(function, ^names)
     }
     loop nominal in graph.modules[module_index].nominals {
-        loop method in nominal.methods -> sema_registration_function_qualified_names(method, names)
+        loop method in nominal.methods -> sema_registration_function_qualified_names(method, ^names)
     }
     loop implementation in graph.modules[module_index].impls {
         loop method in implementation.methods {
-            sema_registration_function_qualified_names(method, names)
+            sema_registration_function_qualified_names(method, ^names)
         }
     }
     loop symbol in graph.modules[module_index].symbols {
-        if symbol.ty == .Val(ty) -> sema_registration_type_qualified_names(ty, names)
+        if symbol.ty == .Val(ty) -> sema_registration_type_qualified_names(ty, ^names)
     }
     ^keys: [String:Type]{}
     identity: graph.modules[module_index].module_identity
@@ -282,9 +282,9 @@ sema_registration_function_spells_parameter: fn(function: SemaRegistrationFuncti
 }
 
 sema_registration_function_qualified_names: fn(function: SemaRegistrationFunction, names: ^[String]) Never! {
-    sema_registration_type_qualified_names(function.signature, names)
+    sema_registration_type_qualified_names(function.signature, ^names)
     loop parameter in function.parameters {
-        sema_registration_type_qualified_names(parameter.ty, names)
+        sema_registration_type_qualified_names(parameter.ty, ^names)
     }
 }
 
@@ -292,7 +292,7 @@ sema_registration_function_qualified_names: fn(function: SemaRegistrationFunctio
 sema_registration_canonical_type: fn(ty: Type, keys: [String:Type]) -> Type? Never! {
     if keys.len() == 0 -> return None
     ^names: [String]{}
-    sema_registration_type_qualified_names(ty, names)
+    sema_registration_type_qualified_names(ty, ^names)
     ^found: [String]{}
     actuals: loop name in names -> {
         resolved: keys.get(name) ?? next
@@ -301,7 +301,7 @@ sema_registration_canonical_type: fn(ty: Type, keys: [String:Type]) -> Type? Nev
     }
     if found.len() == 0 -> return None
     ^substituted: sema_inference_substitute_type(ty, found, actuals)
-    sema_registration_canonical_heads(substituted, keys)
+    sema_registration_canonical_heads(^substituted, keys)
     Val(substituted)
 }
 
@@ -310,38 +310,38 @@ sema_registration_canonical_type: fn(ty: Type, keys: [String:Type]) -> Type? Nev
 // already canonical.
 sema_registration_canonical_heads: fn(ty: ^Type, keys: [String:Type]) Never! {
     if ty.in_place() == {
-        .List(inner) -> sema_registration_canonical_heads(inner, keys)
+        .List(inner) -> sema_registration_canonical_heads(^inner, keys)
         .Map(key, _, value) -> {
-            sema_registration_canonical_heads(key, keys)
-            sema_registration_canonical_heads(value, keys)
+            sema_registration_canonical_heads(^key, keys)
+            sema_registration_canonical_heads(^value, keys)
         }
-        .Shared(inner) -> sema_registration_canonical_heads(inner, keys)
-        .Option(inner) -> sema_registration_canonical_heads(inner, keys)
+        .Shared(inner) -> sema_registration_canonical_heads(^inner, keys)
+        .Option(inner) -> sema_registration_canonical_heads(^inner, keys)
         .Result(ok, err) -> {
-            sema_registration_canonical_heads(ok, keys)
-            sema_registration_canonical_heads(err, keys)
+            sema_registration_canonical_heads(^ok, keys)
+            sema_registration_canonical_heads(^err, keys)
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop index in 0..<params.len() -> sema_registration_canonical_heads(params[index], keys)
-            if ret.in_place() == .Val(declared) -> sema_registration_canonical_heads(declared, keys)
+            loop index in 0..<params.len() -> sema_registration_canonical_heads(^params[index], keys)
+            if ret.in_place() == .Val(declared) -> sema_registration_canonical_heads(^declared, keys)
         }
         .Apply(name, args) -> {
-            loop index in 0..<args.len() -> sema_registration_canonical_heads(args[index], keys)
+            loop index in 0..<args.len() -> sema_registration_canonical_heads(^args[index], keys)
             if keys.get(name) == .Val(resolved) {
                 if resolved == .Named(key) -> name = key.copy()
             }
         }
         .Tuple(fields) -> {
-            loop index in 0..<fields.len() -> sema_registration_canonical_heads(fields[index].ty, keys)
+            loop index in 0..<fields.len() -> sema_registration_canonical_heads(^fields[index].ty, keys)
         }
-        .FixedList(element, _) -> sema_registration_canonical_heads(element, keys)
-        .InlineRange(base, _, _) -> sema_registration_canonical_heads(base, keys)
-        .Tagged(_, inner) -> sema_registration_canonical_heads(inner, keys)
+        .FixedList(element, _) -> sema_registration_canonical_heads(^element, keys)
+        .InlineRange(base, _, _) -> sema_registration_canonical_heads(^base, keys)
+        .Tagged(_, inner) -> sema_registration_canonical_heads(^inner, keys)
         .Union(members) -> {
-            loop index in 0..<members.len() -> sema_registration_canonical_heads(members[index], keys)
+            loop index in 0..<members.len() -> sema_registration_canonical_heads(^members[index], keys)
         }
-        .Case(_, payload) -> sema_registration_canonical_heads(payload, keys)
-        .Quantity(base, _) -> sema_registration_canonical_heads(base, keys)
+        .Case(_, payload) -> sema_registration_canonical_heads(^payload, keys)
+        .Quantity(base, _) -> sema_registration_canonical_heads(^base, keys)
         .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
 }
@@ -351,31 +351,31 @@ sema_registration_canonical_heads: fn(ty: ^Type, keys: [String:Type]) Never! {
 // (sema_registration_canonical_spelling).
 sema_registration_type_qualified_names: fn(ty: Type, names: ^[String]) Never! {
     if ty == {
-        .Named(name) -> sema_registration_push_qualified_name(name, names)
+        .Named(name) -> sema_registration_push_qualified_name(name, ^names)
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> {
-            sema_registration_type_qualified_names(inner, names)
+            sema_registration_type_qualified_names(inner, ^names)
         }
         .Map(key, _, value) -> {
-            sema_registration_type_qualified_names(key, names)
-            sema_registration_type_qualified_names(value, names)
+            sema_registration_type_qualified_names(key, ^names)
+            sema_registration_type_qualified_names(value, ^names)
         }
         .Result(ok, err) -> {
-            sema_registration_type_qualified_names(ok, names)
-            sema_registration_type_qualified_names(err, names)
+            sema_registration_type_qualified_names(ok, ^names)
+            sema_registration_type_qualified_names(err, ^names)
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params -> sema_registration_type_qualified_names(param, names)
-            if ret == .Val(declared) -> sema_registration_type_qualified_names(declared, names)
+            loop param in params -> sema_registration_type_qualified_names(param, ^names)
+            if ret == .Val(declared) -> sema_registration_type_qualified_names(declared, ^names)
         }
         .Apply(name, args) -> {
-            sema_registration_push_qualified_name(name, names)
-            loop arg in args -> sema_registration_type_qualified_names(arg, names)
+            sema_registration_push_qualified_name(name, ^names)
+            loop arg in args -> sema_registration_type_qualified_names(arg, ^names)
         }
         .Tuple(fields) -> {
-            loop field in fields -> sema_registration_type_qualified_names(field.ty, names)
+            loop field in fields -> sema_registration_type_qualified_names(field.ty, ^names)
         }
         .Union(members) -> {
-            loop member in members -> sema_registration_type_qualified_names(member, names)
+            loop member in members -> sema_registration_type_qualified_names(member, ^names)
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }

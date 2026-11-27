@@ -56,7 +56,7 @@ jet_cli_emit_ast_program: fn(program: Program, function: String?) -> [JetCLIEmit
     tables: program.tables
     ^nodes: [JetCLIEmitNode]{}
     if function == .Val(name) {
-        loop item in program.items -> jet_cli_emit_ast_find_functions(tables, item, name, nodes)
+        loop item in program.items -> jet_cli_emit_ast_find_functions(tables, item, name, ^nodes)
         return nodes
     }
     loop import in program.imports {
@@ -74,15 +74,15 @@ jet_cli_emit_ast_find_functions: fn(tables: ASTTables, item: Item, name: String,
         .Func(value) -> {
             if value.name == name -> found.push(jet_cli_emit_ast_func(tables, value))
         }
-        .Struct(value) -> { jet_cli_emit_ast_find_methods(tables, value.methods, name, found) }
-        .Enum(value) -> { jet_cli_emit_ast_find_methods(tables, value.methods, name, found) }
-        .Impl(value) -> { jet_cli_emit_ast_find_methods(tables, value.methods, name, found) }
+        .Struct(value) -> { jet_cli_emit_ast_find_methods(tables, value.methods, name, ^found) }
+        .Enum(value) -> { jet_cli_emit_ast_find_methods(tables, value.methods, name, ^found) }
+        .Impl(value) -> { jet_cli_emit_ast_find_methods(tables, value.methods, name, ^found) }
         .CodeModule(value) -> {
             body: value.body ?? [Item]{}
-            loop inner in body -> jet_cli_emit_ast_find_functions(tables, inner, name, found)
+            loop inner in body -> jet_cli_emit_ast_find_functions(tables, inner, name, ^found)
         }
         .GenericModule(value) -> {
-            loop inner in value.body -> jet_cli_emit_ast_find_functions(tables, inner, name, found)
+            loop inner in value.body -> jet_cli_emit_ast_find_functions(tables, inner, name, ^found)
         }
         .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
@@ -187,7 +187,7 @@ jet_cli_emit_ast_item: fn(tables: ASTTables, item: Item) -> JetCLIEmitNode Never
                 }
                 children.push(jet_cli_emit_node("field", "field {field.name}: {type_name(field.ty)}", inner))
             }
-            jet_cli_emit_ast_methods(tables, value.methods, children)
+            jet_cli_emit_ast_methods(tables, value.methods, ^children)
             jet_cli_emit_node("struct", "{value.name}{jet_cli_emit_ast_type_params(value.type_params)}: struct", children)
         }
         .Enum(value) -> {
@@ -203,7 +203,7 @@ jet_cli_emit_ast_item: fn(tables: ASTTables, item: Item) -> JetCLIEmitNode Never
                 }
                 children.push(jet_cli_emit_leaf("variant", "variant {variant.name}{payload}"))
             }
-            jet_cli_emit_ast_methods(tables, value.methods, children)
+            jet_cli_emit_ast_methods(tables, value.methods, ^children)
             jet_cli_emit_node("enum", "{value.name}{jet_cli_emit_ast_type_params(value.type_params)}: enum", children)
         }
         .Distinct(value) -> jet_cli_emit_leaf("distinct", "distinct {value.name}: {type_name(value.base)}")
@@ -234,7 +234,7 @@ jet_cli_emit_ast_item: fn(tables: ASTTables, item: Item) -> JetCLIEmitNode Never
         .EffectDecl(value) -> jet_cli_emit_leaf("effect", value.name)
         .Impl(value) -> {
             ^children: [JetCLIEmitNode]{}
-            jet_cli_emit_ast_methods(tables, value.methods, children)
+            jet_cli_emit_ast_methods(tables, value.methods, ^children)
             head: if value.trait_name == .Val(trait_name) -> "impl {trait_name} for {value.type_name}" else -> "impl {value.type_name}"
             jet_cli_emit_node("impl", head, children)
         }
@@ -369,7 +369,7 @@ jet_cli_emit_ast_stmt: fn(tables: ASTTables, statement: StmtNode) -> JetCLIEmitN
         }
         .Switch(subject, arms, else_body, _) -> {
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, subject)}
-            jet_cli_emit_ast_arms(tables, arms, else_body, children)
+            jet_cli_emit_ast_arms(tables, arms, else_body, ^children)
             jet_cli_emit_node("switch", "switch", children)
         }
         .Break(_) -> jet_cli_emit_leaf("break", "break")
@@ -420,7 +420,7 @@ jet_cli_emit_ast_stmt: fn(tables: ASTTables, statement: StmtNode) -> JetCLIEmitN
         }
         .ComptimeSwitch(subject, arms, else_body, _) -> {
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, subject)}
-            jet_cli_emit_ast_arms(tables, arms, else_body, children)
+            jet_cli_emit_ast_arms(tables, arms, else_body, ^children)
             jet_cli_emit_node("comptime-switch", "#if match", children)
         }
         .ComptimeBlock(body, _, _) -> jet_cli_emit_ast_body(tables, "comptime-block", "#run", body)
@@ -520,7 +520,7 @@ jet_cli_emit_ast_expr: fn(tables: ASTTables, expression: ExprNode) -> JetCLIEmit
         .Spread(value, _, _) -> jet_cli_emit_ast_unary(tables, "Spread", "spread", value)
         .MapLit(entries, _, _) -> {
             ^children: [JetCLIEmitNode]{}
-            jet_cli_emit_ast_pairs(tables, entries, children)
+            jet_cli_emit_ast_pairs(tables, entries, ^children)
             jet_cli_emit_node("MapLit", "map", children)
         }
         .Index(base, index, _, _, _) -> jet_cli_emit_node("Index", "index", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, base), jet_cli_emit_ast_expr(tables, index)})
@@ -533,7 +533,7 @@ jet_cli_emit_ast_expr: fn(tables: ASTTables, expression: ExprNode) -> JetCLIEmit
         .Ident(name, _, _) -> if pipe_value_is_name(name) -> jet_cli_emit_leaf("PipeValue", "pipe value <>") else -> jet_cli_emit_leaf("Ident", "ident {name}")
         .Call(call, _) -> {
             ^children: [JetCLIEmitNode]{}
-            jet_cli_emit_ast_args(tables, call.args, children)
+            jet_cli_emit_ast_args(tables, call.args, ^children)
             jet_cli_emit_node("Call", "call {call.name}{jet_cli_emit_ast_type_args(call.type_args)}", children)
         }
         .Unary(op, operand, _, _) -> jet_cli_emit_ast_unary(tables, "Unary", jet_cli_emit_ast_unary_op(op), operand)
@@ -551,30 +551,30 @@ jet_cli_emit_ast_expr: fn(tables: ASTTables, expression: ExprNode) -> JetCLIEmit
         .OptField(base, member, _, _, _, _) -> jet_cli_emit_ast_unary(tables, "OptField", "field ?.{member}", base)
         .MethodCall(receiver, method, _, _, type_args, args, _) -> {
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, receiver)}
-            jet_cli_emit_ast_args(tables, args, children)
+            jet_cli_emit_ast_args(tables, args, ^children)
             jet_cli_emit_node("MethodCall", "method .{method}{jet_cli_emit_ast_type_args(type_args)}", children)
         }
         .OptMethodCall(receiver, method, _, type_args, args, _, _) -> {
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, receiver)}
-            jet_cli_emit_ast_args(tables, args, children)
+            jet_cli_emit_ast_args(tables, args, ^children)
             jet_cli_emit_node("OptMethodCall", "method ?.{method}{jet_cli_emit_ast_type_args(type_args)}", children)
         }
         .StructLit(owner, type_args, _, _, fields, _, _, _) -> {
             ^children: [JetCLIEmitNode]{}
-            jet_cli_emit_ast_fields(tables, fields, children)
+            jet_cli_emit_ast_fields(tables, fields, ^children)
             jet_cli_emit_node("StructLit", "struct {owner}{jet_cli_emit_ast_type_args(type_args)}", children)
         }
         .TypedLit(head, body, _, _) -> {
             written: if head == .Val(ty) -> " {type_name(ty)}" else -> ""
             ^children: [JetCLIEmitNode]{}
             if body == {
-                .Fields(fields) -> { jet_cli_emit_ast_fields(tables, fields, children) }
+                .Fields(fields) -> { jet_cli_emit_ast_fields(tables, fields, ^children) }
                 .Elements(elements) -> {
                     loop element in elements {
                         children.push(jet_cli_emit_ast_expr(tables, element))
                     }
                 }
-                .Entries(entries) -> { jet_cli_emit_ast_pairs(tables, entries, children) }
+                .Entries(entries) -> { jet_cli_emit_ast_pairs(tables, entries, ^children) }
                 .Value(value) -> { children.push(jet_cli_emit_ast_expr(tables, value)) }
                 .ByteText(parts) -> {
                     children.push(jet_cli_emit_leaf("bytes", "bytes ({parts.len()} parts)"))
@@ -628,7 +628,7 @@ jet_cli_emit_ast_expr: fn(tables: ASTTables, expression: ExprNode) -> JetCLIEmit
         }
         .CallValue(callee, args, _, _) -> {
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, callee)}
-            jet_cli_emit_ast_args(tables, args, children)
+            jet_cli_emit_ast_args(tables, args, ^children)
             jet_cli_emit_node("CallValue", "call value", children)
         }
         .PtrFromAddr(alias, _, elem, address, _, _) -> jet_cli_emit_ast_unary(tables, "PtrFromAddr", "pointer {alias}: {type_name(elem)}", address)
@@ -705,7 +705,7 @@ jet_cli_emit_ast_fallback: fn(tables: ASTTables, fallback: OrFallback) -> JetCLI
         .Return(value, _) -> jet_cli_emit_ast_optional(tables, "fallback", "fallback return", value)
         .Panic(_, args) -> {
             ^children: [JetCLIEmitNode]{}
-            jet_cli_emit_ast_args(tables, args, children)
+            jet_cli_emit_ast_args(tables, args, ^children)
             jet_cli_emit_node("fallback", "fallback panic", children)
         }
         .Break(_) -> jet_cli_emit_leaf("fallback", "fallback break")

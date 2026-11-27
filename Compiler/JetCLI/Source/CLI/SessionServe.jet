@@ -213,10 +213,10 @@ jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetC
     } else {
         clean_argv: jet_cli_session_strip_policy_flag(argv)
         ^discovery: WorkspaceDeclarationCache.new()
-        plan: jet_cli_front(clean_argv, discovery)
+        plan: jet_cli_front(clean_argv, ^discovery)
         compiles: jet_cli_plan_compiles(plan)
         if compiles -> jet_cli_load_start()
-        done: if compiles -> (jet_cli_compile_on_worker(plan, discovery, None, false) ?? jet_cli_ice("session worker failed: {err}")) else -> (jet_cli_execute(plan, None, None, false) ?? jet_cli_ice("session execute failed: {err}"))
+        done: if compiles -> (jet_cli_compile_on_worker(plan, ^discovery, None, false) ?? jet_cli_ice("session worker failed: {err}")) else -> (jet_cli_execute(plan, None, None, false) ?? jet_cli_ice("session execute failed: {err}"))
         result = jet_cli_json_outcome(done.failure != None && jet_cli_settled_json(clean_argv), done)
     }
 
@@ -243,7 +243,7 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never!
     }
     ^reader: jet_cli_session_reader(client_fd)
     // 2. Authenticate client `hello` line (nonce + toolchain identity).
-    first: jet_cli_session_read_line(reader)
+    first: jet_cli_session_read_line(^reader)
     ^hello_text: ""
     if first == {
         .Line(text) -> { hello_text = text }
@@ -293,7 +293,7 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never!
     }
     // 3. Process requests on this authenticated connection until exit or EOF.
     loop {
-        next_line: jet_cli_session_read_line(reader)
+        next_line: jet_cli_session_read_line(^reader)
         if next_line == {
             .EOF | .ReadError(_) -> break
             .TooLong(bytes) -> {
@@ -332,8 +332,8 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never!
                     req_cwd: compiler_service_text(obj, "cwd") ?? ""
                     req_env: jet_cli_session_read_env_map(obj, "env")
                     output: jet_cli_session_invoke_local(argv, req_cwd, req_env)
-                    if !jet_cli_session_stream_output(client_fd, rid, seq, "invoke.output", "stdout", output.stdout) -> break
-                    if !jet_cli_session_stream_output(client_fd, rid, seq, "invoke.output", "stderr", output.stderr) -> break
+                    if !jet_cli_session_stream_output(client_fd, rid, ^seq, "invoke.output", "stdout", output.stdout) -> break
+                    if !jet_cli_session_stream_output(client_fd, rid, ^seq, "invoke.output", "stderr", output.stderr) -> break
                     status: if output.exit_code == 0 -> "ok" else -> "failed"
                     extra: "\"owner_pid\":{cli_sys.getpid()}"
                     if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(Val(rid), status, output.exit_code, "", "", extra)) -> break
@@ -354,7 +354,7 @@ jet_cli_session_owner_drain: fn(owner: ^JetSessionOwner) Never! {
     loop {
         client_fd: jet_cli_session_unix_accept(owner.listen_fd)
         if client_fd < 0 -> break
-        jet_cli_session_serve_client(owner, client_fd)
+        jet_cli_session_serve_client(^owner, client_fd)
     }
 }
 
@@ -366,7 +366,7 @@ jet_cli_session_owner_wait: fn(owner: ^JetSessionOwner, timeout_ms: Int) -> Bool
     mask: jet_cli_session_poll3(owner.listen_fd, owner.sig_fd, -1, timeout_ms)
     if mask < 0 -> return false
     if (mask & 2) != 0 -> return false
-    if (mask & 1) != 0 -> jet_cli_session_owner_drain(owner)
+    if (mask & 1) != 0 -> jet_cli_session_owner_drain(^owner)
     true
 }
 
@@ -380,7 +380,7 @@ jet_cli_session_owner_wait_with_fd: fn(owner: ^JetSessionOwner, extra_fd: Int) -
         mask: jet_cli_session_poll3(extra_fd, owner.listen_fd, owner.sig_fd, 50)
         if mask < 0 -> return false
         if (mask & 4) != 0 -> return false
-        if (mask & 2) != 0 -> jet_cli_session_owner_drain(owner)
+        if (mask & 2) != 0 -> jet_cli_session_owner_drain(^owner)
         if (mask & 1) != 0 -> return true
     }
 }
@@ -408,7 +408,7 @@ jet_cli_session_probe: fn(workspace_root: String) -> JetSessionProbe {
                 return JetSessionProbe.Unavailable{reason: "workspace session closed during handshake"}
             }
             ^reader: jet_cli_session_reader(fd)
-            line: jet_cli_session_read_line(reader)
+            line: jet_cli_session_read_line(^reader)
             jet_cli_session_close_fd(fd)
             if line == {
                 .Line(text) -> {
@@ -448,7 +448,7 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
         return None
     }
     ^reader: jet_cli_session_reader(fd)
-    hello_line: jet_cli_session_read_line(reader)
+    hello_line: jet_cli_session_read_line(^reader)
     if hello_line == {
         .Line(text) -> {
             obj: jet_cli_session_parse_object(text) ?? {
@@ -491,7 +491,7 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
             }
             if (mask & 1) == 0 -> next
         }
-        line: jet_cli_session_read_line(reader)
+        line: jet_cli_session_read_line(^reader)
         if line == {
             .EOF | .ReadError(_) | .TooLong(_) -> break
             .Line(text) -> {

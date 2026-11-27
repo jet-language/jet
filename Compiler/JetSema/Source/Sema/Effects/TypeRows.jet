@@ -56,11 +56,11 @@ sema_effect_type_shapes: fn(graph: SemaRegistrationGraph, source_module: SemaReg
             shape.sources.push(sema_effect_type_method_source(graph, function))
         }
         loop field in nominal.fields {
-            sema_effect_type_add_held(graph, module_identity, field.symbol.name, field.symbol.span, field.ty, shape.sources)
+            sema_effect_type_add_held(graph, module_identity, field.symbol.name, field.symbol.span, field.ty, ^shape.sources)
         }
         loop variant in nominal.variants {
             payload: variant.payload_type ?? next
-            sema_effect_type_add_held(graph, module_identity, variant.symbol.name, variant.symbol.span, payload, shape.sources)
+            sema_effect_type_add_held(graph, module_identity, variant.symbol.name, variant.symbol.span, payload, ^shape.sources)
         }
         shapes.push(shape)
         if nominal.source == .SourceAST(item) {
@@ -112,57 +112,57 @@ sema_effect_type_add_held: fn(graph: SemaRegistrationGraph, module_identity: Mod
             loop entry in row {
                 if entry.name.starts_with("!") || entry.name.starts_with("..") -> next
                 effect_name: sema_effect_parse_name(entry.name) ?? next
-                ^_: sema_effect_set_add(effects, effect_name)
+                ^_: sema_effect_set_add(^effects, effect_name)
             }
             if effects.len() > 0 {
                 sources.push(SemaEffectTypeSource{kind: "field", label: label.copy(), effects: effects, type_key: "", span: span})
             }
         }
         .Named(name) -> {
-            sema_effect_type_add_named(graph, module_identity, label, span, name, sources)
+            sema_effect_type_add_named(graph, module_identity, label, span, name, ^sources)
         }
         .Apply(name, args) -> {
-            sema_effect_type_add_named(graph, module_identity, label, span, name, sources)
+            sema_effect_type_add_named(graph, module_identity, label, span, name, ^sources)
             loop arg in args {
-                sema_effect_type_add_held(graph, module_identity, label, span, arg, sources)
+                sema_effect_type_add_held(graph, module_identity, label, span, arg, ^sources)
             }
         }
         .TraitObject(bounds) -> {
             loop bound_name in bounds {
-                sema_effect_type_add_named(graph, module_identity, label, span, bound_name, sources)
+                sema_effect_type_add_named(graph, module_identity, label, span, bound_name, ^sources)
             }
         }
         .List(element) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, element, sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, element, ^sources)
         }
         .FixedList(element, _) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, element, sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, element, ^sources)
         }
         .Map(key, _, value) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, key, sources)
-            sema_effect_type_add_held(graph, module_identity, label, span, value, sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, key, ^sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, value, ^sources)
         }
         .Shared(inner) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, inner, sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, inner, ^sources)
         }
         .Option(inner) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, inner, sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, inner, ^sources)
         }
         .Tagged(_, inner) | .Case(_, inner) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, inner, sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, inner, ^sources)
         }
         .Result(ok, err) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, ok, sources)
-            sema_effect_type_add_held(graph, module_identity, label, span, err, sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, ok, ^sources)
+            sema_effect_type_add_held(graph, module_identity, label, span, err, ^sources)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                sema_effect_type_add_held(graph, module_identity, label, span, field.ty, sources)
+                sema_effect_type_add_held(graph, module_identity, label, span, field.ty, ^sources)
             }
         }
         .Union(members) -> {
             loop member in members {
-                sema_effect_type_add_held(graph, module_identity, label, span, member, sources)
+                sema_effect_type_add_held(graph, module_identity, label, span, member, ^sources)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
@@ -190,13 +190,13 @@ sema_effect_type_add_named: fn(graph: SemaRegistrationGraph, module_identity: Mo
 }
 
 priv sema_effect_type_row_add_parts: fn(effects: ^[String], reaches: ^[SemaEffectTypeReach], effect_name: String, source: Int) -> Bool Never! {
-    if !sema_effect_set_add(effects, effect_name) -> return false
+    if !sema_effect_set_add(^effects, effect_name) -> return false
     reaches.push(SemaEffectTypeReach{name: effect_name.copy(), source: source})
     true
 }
 
 sema_effect_type_row_add: fn(row: ^SemaEffectTypeRow, effect_name: String, source: Int) -> Bool Never! {
-    sema_effect_type_row_add_parts(row.effects, row.reaches, effect_name, source)
+    sema_effect_type_row_add_parts(^row.effects, ^row.reaches, effect_name, source)
 }
 
 // Where a function's solved row is published:
@@ -238,11 +238,11 @@ sema_effect_graph_type_rows: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
             if rows[row_index].sources[position].function_key != "" {
                 found: solved_at.get(rows[row_index].sources[position].function_key) ?? next
                 loop effect_name in modules[found.module_row].functions[found.function_row].effects.solved {
-                    ^_: sema_effect_type_row_add_parts(rows[row_index].effects, rows[row_index].reaches, effect_name, position)
+                    ^_: sema_effect_type_row_add_parts(^rows[row_index].effects, ^rows[row_index].reaches, effect_name, position)
                 }
             } else {
                 loop effect_index in 0..<rows[row_index].sources[position].effects.len() {
-                    ^_: sema_effect_type_row_add_parts(rows[row_index].effects, rows[row_index].reaches, rows[row_index].sources[position].effects[effect_index], position)
+                    ^_: sema_effect_type_row_add_parts(^rows[row_index].effects, ^rows[row_index].reaches, rows[row_index].sources[position].effects[effect_index], position)
                 }
             }
         }
@@ -260,7 +260,7 @@ sema_effect_graph_type_rows: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
                 if from == target -> next
                 adds: rows[from].effects
                 loop effect_name in adds {
-                    if sema_effect_type_row_add(rows[target], effect_name, position) {
+                    if sema_effect_type_row_add(^rows[target], effect_name, position) {
                         changed = true
                     }
                 }

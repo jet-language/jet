@@ -113,8 +113,8 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
             at -= 1
         }
     }
-    ir_x64_relax_fuse(code, r, targets)
-    ir_x64_relax_shrink(r)
+    ir_x64_relax_fuse(^code, ^r, ^targets)
+    ir_x64_relax_shrink(^r)
     has_heads: r.heads.len() > 0
     site_count: r.sites.len()
     ^end_heads: [Int]{}
@@ -133,7 +133,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
     loop changed {
         changed = false
         if has_heads {
-            ir_x64_relax_pad(r)
+            ir_x64_relax_pad(^r)
             // A short branch the padding pushed out of reach goes back to long.
             loop index in 0..<site_count {
                 if !r.short[index] -> next
@@ -146,7 +146,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
                 }
             }
             if changed {
-                ir_x64_relax_shrink(r)
+                ir_x64_relax_shrink(^r)
                 next
             }
         }
@@ -166,7 +166,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
         }
         loop index in shorten -> r.short[index] = true
         if shorten.len() > 0 {
-            ir_x64_relax_shrink(r)
+            ir_x64_relax_shrink(^r)
             changed = true
         }
     }
@@ -180,7 +180,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
         if head < r.heads.len() && (branch >= site_count || r.heads[head] <= r.starts[branch]) {
             loop at in copied..<r.heads[head] -> out.push(code[at])
             copied = r.heads[head]
-            x64_nops(out, r.pads[head])
+            x64_nops(^out, r.pads[head])
             head += 1
             next
         }
@@ -207,7 +207,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
             }
             field: out.len()
             loop _ in 0..<4 -> out.push(U8{0})
-            x64_patch_rel32(out, field, target)
+            x64_patch_rel32(^out, field, target)
         }
         copied = end
     }
@@ -377,9 +377,9 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
     loop _ in 0..<20 -> code.push(U8{0x90})
     code.push(U8{0xe9})
     loop _ in 0..<4 -> code.push(U8{0})
-    x64_patch_rel32(code, 1, 33)
-    x64_patch_rel32(code, 29, 8)
-    r: ir_x64_relax(code, [Int]{1, 29}, [Int]{}, [Int]{8}, [Int]{33})
+    x64_patch_rel32(^code, 1, 33)
+    x64_patch_rel32(^code, 29, 8)
+    r: ir_x64_relax(^code, [Int]{1, 29}, [Int]{}, [Int]{8}, [Int]{33})
     assert_eq(r.align, 32)
     assert_eq(ir_x64_relaxed_at(r, 8), 32)
     assert_eq(code.len(), 54)
@@ -400,18 +400,18 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
         start: code.len()
         code.push(U8{0xe9})
         loop _ in 0..<4 -> code.push(U8{0})
-        x64_patch_rel32(code, start + 1, start + 8)
+        x64_patch_rel32(^code, start + 1, start + 8)
         sites.push(start + 1)
         loop _ in 0..<3 -> code.push(U8{0x90})
     }
     length: code.len()
-    r: ir_x64_relax(code, sites, [Int]{}, [Int]{80}, [Int]{120})
+    r: ir_x64_relax(^code, sites, [Int]{}, [Int]{80}, [Int]{120})
     ^offsets: [Int]{}
     loop at in 0..<(length + 1) -> offsets.push(at)
     loop at in 0..<(length + 1) -> offsets.push(length - at)
     loop k in 0..<(length + 1) -> offsets.push(k * 37 % (length + 1))
     ^walk: ir_x64_relax_walk()
-    loop at in offsets -> assert_eq(ir_x64_relaxed_next(r, walk, at), ir_x64_relaxed_at(r, at))
+    loop at in offsets -> assert_eq(ir_x64_relaxed_next(r, ^walk, at), ir_x64_relaxed_at(r, at))
 }
 
 // A forward jmp over 117 filler bytes and a one-byte loop: short, it would
@@ -422,9 +422,9 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
     loop _ in 0..<118 -> code.push(U8{0x90})
     code.push(U8{0xe9})
     loop _ in 0..<4 -> code.push(U8{0})
-    x64_patch_rel32(code, 1, 128)
-    x64_patch_rel32(code, 124, 122)
-    r: ir_x64_relax(code, [Int]{1, 124}, [Int]{}, [Int]{122}, [Int]{128})
+    x64_patch_rel32(^code, 1, 128)
+    x64_patch_rel32(^code, 124, 122)
+    r: ir_x64_relax(^code, [Int]{1, 124}, [Int]{}, [Int]{122}, [Int]{128})
     assert_eq(r.align, 16)
     assert_eq(ir_x64_relaxed_at(r, 122), 128)
     assert_eq(code.len(), 131)
@@ -439,9 +439,9 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
     ^code: [U8]{0x0f, 0x84, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0}
     loop _ in 0..<9 -> code.push(U8{0x90})
     code.push(U8{0xc3})
-    x64_patch_rel32(code, 2, 11)
-    x64_patch_rel32(code, 7, 20)
-    r: ir_x64_relax(code, [Int]{2, 7}, [Int]{}, [Int]{}, [Int]{})
+    x64_patch_rel32(^code, 2, 11)
+    x64_patch_rel32(^code, 7, 20)
+    r: ir_x64_relax(^code, [Int]{2, 7}, [Int]{}, [Int]{}, [Int]{})
     assert_eq(code.len(), 12)
     assert_eq(Int{code[0]}, 0x75)
     assert_eq(Int{code[1]}, 9)
@@ -458,10 +458,10 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
     loop _ in 0..<9 -> code.push(U8{0x90})
     code.push(U8{0xe9})
     loop _ in 0..<4 -> code.push(U8{0})
-    x64_patch_rel32(code, 2, 11)
-    x64_patch_rel32(code, 7, 20)
-    x64_patch_rel32(code, 21, 6)
-    r: ir_x64_relax(code, [Int]{2, 7, 21}, [Int]{}, [Int]{}, [Int]{})
+    x64_patch_rel32(^code, 2, 11)
+    x64_patch_rel32(^code, 7, 20)
+    x64_patch_rel32(^code, 21, 6)
+    r: ir_x64_relax(^code, [Int]{2, 7, 21}, [Int]{}, [Int]{}, [Int]{})
     assert_eq(code.len(), 15)
     assert_eq(Int{code[0]}, 0x74)
     assert_eq(Int{code[1]}, 2)
@@ -478,9 +478,9 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
     ^code: [U8]{0x0f, 0x84, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0}
     loop _ in 0..<9 -> code.push(U8{0x90})
     code.push(U8{0xc3})
-    x64_patch_rel32(code, 2, 11)
-    x64_patch_rel32(code, 7, 20)
-    r: ir_x64_relax(code, [Int]{2, 7}, [Int]{7}, [Int]{}, [Int]{})
+    x64_patch_rel32(^code, 2, 11)
+    x64_patch_rel32(^code, 7, 20)
+    r: ir_x64_relax(^code, [Int]{2, 7}, [Int]{7}, [Int]{}, [Int]{})
     assert_eq(code.len(), 17)
     assert_eq(Int{code[0]}, 0x74)
     assert_eq(Int{code[1]}, 5)

@@ -80,11 +80,11 @@ WebTable: struct<T> {
     // Zero or one typed server loader; `with_server_page` replaces it.
     server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!],
 
-    with_column: fn(^self, col: ^^WebTableColumn<T>) Never! { with_column<T>(self, col) }
+    with_column: fn(^self, col: ^^WebTableColumn<T>) Never! { with_column<T>(^self, col) }
 
-    paginate: fn(^self, index: Int, size: Int) Never! { paginate<T>(self, index, size) }
+    paginate: fn(^self, index: Int, size: Int) Never! { paginate<T>(^self, index, size) }
 
-    page: fn(self) -> WebTablePage<T> WebTableError! { page_state<T>(self) }
+    page: fn(self) -> WebTablePage<T> WebTableError! { page_state<T>(self)? }
 }
 
 // A new table is named, has no columns, and keys its rows by position unless a
@@ -97,7 +97,7 @@ new: fn<T>(name: String, rows: [T]) -> WebTable<T> Never! {
 
 new_keyed: fn<T, E>(name: String, rows: [T], key_fn: fn(T) -> String E!) -> WebTable<T> E! {
     ^keyed: [WebTableRow<T>]{}
-    loop row in rows -> keyed.push(WebTableRow<T>{key: key_fn(row), value: row})
+    loop row in rows -> keyed.push(WebTableRow<T>{key: key_fn(row)?, value: row})
     WebTable<T>{name: name, columns: [WebTableColumn<T>]{}, rows: keyed, state: default_state(), server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!]{}}
 }
 
@@ -134,7 +134,7 @@ page_state: fn<T>(table: WebTable<T>) -> WebTablePage<T> WebTableError! {
     if table.state.page_mode == WebTablePageMode.Server {
         if table.server_page.len() == 0 -> return Err(WebTableError.Invalid)
         loader: table.server_page[0]
-        ^loaded: loader(table.state)
+        ^loaded: loader(table.state)?
         if loaded.page_index != table.state.page_index || loaded.page_size != table.state.page_size || loaded.total_rows < 0 || loaded.total_rows > C_MAX_TABLE_ROWS || loaded.rows.len() > loaded.total_rows || loaded.rows.len() > loaded.page_size || loaded.row_keys.len() != loaded.rows.len() {
             return Err(WebTableError.Invalid)
         }
@@ -167,8 +167,8 @@ sort: fn<T, E>(rows: [T], descending: Bool, key_fn: fn(T) -> String E!) -> [T] E
     if n < 2 -> return out
     loop _i in 0..<n {
         loop j in 0..<(n - 1) {
-            ^a: key_fn(out[j])
-            ^b: key_fn(out[j + 1])
+            ^a: key_fn(out[j])?
+            ^b: key_fn(out[j + 1])?
             ^swap: a > b
             if descending -> swap = a < b
             if swap {
@@ -184,7 +184,7 @@ sort: fn<T, E>(rows: [T], descending: Bool, key_fn: fn(T) -> String E!) -> [T] E
 filter: fn<T, E>(rows: [T], predicate: fn(T) -> Bool E!) -> [T] E! {
     ^out: [T]{}
     loop row in rows {
-        if predicate(row) -> out.push(row.copy())
+        if predicate(row)? -> out.push(row.copy())
     }
     out
 }
@@ -248,7 +248,7 @@ toggle_selection: fn<T>(table: ^WebTable<T>, key: String) WebTableError! {
     loop item in table.state.selected {
         if item == key -> enabled = false
     }
-    set_selected<T>(table, key, enabled)
+    set_selected<T>(^table, key, enabled)?
 }
 
 focus: fn<T>(table: ^WebTable<T>, key: String) WebTableError! {
@@ -307,7 +307,7 @@ replace_row: fn<T>(table: ^WebTable<T>, key: String, row: T) WebTableError! {
 update_row: fn<T, E>(table: ^WebTable<T>, key: String, transform: fn(T) -> T E!) (E | WebTableError)! {
     loop i in 0..<table.rows.len() {
         if table.rows[i].key == key {
-            updated: transform(table.rows[i].value.copy())
+            updated: transform(table.rows[i].value.copy())?
             table.rows[i] = WebTableRow<T>{key: table.rows[i].key.copy(), value: updated}
             return Ok()
         }

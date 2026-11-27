@@ -90,25 +90,25 @@ sema_register_item: fn(scopes: ^SemaScopeTable, declarations: ^[SemaScopeDeclara
     if item == {
         .Struct(value) -> {
             loop method in value.methods {
-                ^_: symbol_mint(symbols, SymbolKind.Function, module_name, value.name, method.name)
+                ^_: symbol_mint(^symbols, SymbolKind.Function, module_name, value.name, method.name)
             }
         }
         .Enum(value) -> {
             loop method in value.methods {
-                ^_: symbol_mint(symbols, SymbolKind.Function, module_name, value.name, method.name)
+                ^_: symbol_mint(^symbols, SymbolKind.Function, module_name, value.name, method.name)
             }
         }
         .Impl(value) -> {
             loop method in value.methods {
-                ^_: symbol_mint(symbols, SymbolKind.Function, module_name, value.type_name, method.name)
+                ^_: symbol_mint(^symbols, SymbolKind.Function, module_name, value.type_name, method.name)
             }
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     ^symbol: sema_item_symbol(item, module_none(), module_name, source_file, source_origin, source_segments) ?? return false
     key: symbol_key_text(symbol.kind, module_name, "", symbol.name)
-    symbol.id = symbol_intern(symbols, key)
-    if sema_scope_add_module_symbol(scopes, symbol, key) {
+    symbol.id = symbol_intern(^symbols, key)
+    if sema_scope_add_module_symbol(^scopes, symbol, key) {
         declarations.push(SemaScopeDeclaration{symbol_id: symbol.id, item: item})
         return true
     }
@@ -335,7 +335,7 @@ sema_function_check: fn(func: Func, owner_key: String, function_kind: TFuncKind,
     ^generics: sema_function_check_generics(func, environment, program)
     environment.generic_params = generics.merged.copy()
     environment.function_name = func.name
-    ^checked: sema_function_check_passes(func, owner_key, function_kind, raw_protocol_return, environment, program, module_scopes, generics, host_hooks, diagnostics, call_facts, comptime_requests, name_references)
+    ^checked: sema_function_check_passes(func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     environment.generic_params = base_generic_params.move()
     checked
 }
@@ -354,7 +354,7 @@ sema_function_check_shared: fn(func: Func, owner_key: String, function_kind: TFu
     // check overwrites it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: module_scopes.location_function.copy()
     module_scopes.location_function = Val(func.name)
-    ^checked: sema_function_check_passes(func, owner_key, function_kind, raw_protocol_return, environment, program, module_scopes, generics, host_hooks, diagnostics, call_facts, comptime_requests, name_references)
+    ^checked: sema_function_check_passes(func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     module_scopes.location_function = previous_location
     checked
 }
@@ -385,7 +385,7 @@ SemaFunctionCheckGenerics: struct {
 sema_function_check_generics: fn(func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
     ^diagnostics: [Diagnostic]{}
     ^complete: true
-    ^own: sema_function_generic_params(func, program.registration_graph, environment.module_identity, diagnostics, complete)
+    ^own: sema_function_generic_params(func, program.registration_graph, environment.module_identity, ^diagnostics, ^complete)
     ^merged: sema_function_merge_generic_params(environment.generic_params, own)
     SemaFunctionCheckGenerics{own: own, merged: merged, diagnostics: diagnostics, complete: complete}
 }
@@ -409,12 +409,12 @@ sema_function_check_passes: fn(func: Func, owner_key: String, function_kind: TFu
         ^pass_name_references: [SemaNameReferenceFact]{}
         ^share_found: [SemaOwnershipShareSite]{}
         ^number_found: [SemaNumberRetype]{}
-        mark: sema_scope_mark(module_scopes)
-        ^checked: sema_function_check_pass(func, owner_key, function_kind, raw_protocol_return, environment, program, module_scopes, generics, host_hooks, share_known, share_found, number_known, number_found, pass_diagnostics, pass_call_facts, pass_comptime_requests, pass_name_references)
-        sema_scope_rollback(module_scopes, mark)
-        loop answer in checked.eval_answers.move() -> sema_eval_answer_put(eval_answers, answer)
-        shares: sema_function_accept_share_sites(share_known, share_found, environment, program)
-        retypes: sema_expr_number_accept_retypes(number_known, number_found.move())
+        mark: sema_scope_mark(^module_scopes)
+        ^checked: sema_function_check_pass(func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, share_known, ^share_found, number_known, ^number_found, ^pass_diagnostics, ^pass_call_facts, ^pass_comptime_requests, ^pass_name_references)
+        sema_scope_rollback(^module_scopes, mark)
+        loop answer in checked.eval_answers.move() -> sema_eval_answer_put(^eval_answers, answer)
+        shares: sema_function_accept_share_sites(^share_known, share_found, environment, program)
+        retypes: sema_expr_number_accept_retypes(^number_known, number_found.move())
         if !shares && !retypes {
             graph: program.registration_graph
             instance: sema_name_instance_span(graph, environment.module_identity, func.name)
@@ -471,8 +471,8 @@ sema_function_apply_scope_policies: fn(environment: SemaScopeEnvironment, progra
     if graph.mode == .Snapshot {
         return
     }
-    sema_scope_apply_unit_policy_for_function(scopes, graph, environment.module_identity, span)
-    sema_string_view_apply_copies_policy(scopes, graph, environment.module_identity, markers)
+    sema_scope_apply_unit_policy_for_function(^scopes, graph, environment.module_identity, span)
+    sema_string_view_apply_copies_policy(^scopes, graph, environment.module_identity, markers)
 }
 
 sema_function_static_roots: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID) -> [SymbolID] Never! {
@@ -618,17 +618,17 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // the context owns this pass's.
     ^function_generic_params: generics.own.copy()
     ^generic_params: generics.merged.copy()
-    sema_function_apply_scope_policies(updated, program, scopes, func.span, func.markers)
+    sema_function_apply_scope_policies(updated, program, ^scopes, func.span, func.markers)
     // A function a marker template of another module generated reads the
     // names that template wrote in the template's module; the caller's mark
     // drops those bindings after the pass.
     if func.definition_module != "" && func.definition_module != module_text {
         graph: program.registration_graph
-        sema_scope_bind_definition_site(scopes, graph, func)
+        sema_scope_bind_definition_site(^scopes, graph, func)
     }
     ^check: sema_body_check_init(@program, @updated)
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    sema_body_check_swap_scopes(check, scopes)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    sema_body_check_swap_scopes(^check, ^scopes)
     check.state.fixed_length_write_params = updated.fixed_length_write_params
     check.state.share_known = share_known
     check.state.static_roots = sema_function_static_roots(updated, program, module_identity)
@@ -637,7 +637,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // checks its body against the declared return, not the failure rail.
     ^effective_return: sema_checked_return_type(func.return_type, raw_protocol_return)
     effective_return = sema_function_resolve_declared(updated, program, effective_return, module_identity, generic_params)
-    sema_scope_enter(check.scopes, check.state, owner_key)
+    sema_scope_enter(^check.scopes, ^check.state, owner_key)
     check.scopes.return_type = Val(effective_return)
     check.scopes.failure_carrier = Val(sema_failure_carrier(Val(effective_return)))
     check.scopes.loop_depth = 0
@@ -683,12 +683,12 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         check.context.eval_walk = sema_eval_walk_open(program, module_identity, func.span, owner_key)
     }
     if !complete {
-        sema_check_unsupported(check.context, "the generic parameters of `{func.name}` could not be resolved against the registration graph")
+        sema_check_unsupported(^check.context, "the generic parameters of `{func.name}` could not be resolved against the registration graph")
     }
     // The declared signature's failure
     // domains and `Never` slots (E2417, E2422).
     generic_names: loop param in generic_params -> param.name
-    if !sema_check_function_failure_contracts(func, updated, program, generic_names, check.diagnostics) {
+    if !sema_check_function_failure_contracts(func, updated, program, generic_names, ^check.diagnostics) {
         complete = false
     }
     // E0104: a parameter or result type that writes a user generic type bare
@@ -700,10 +700,10 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         bare_start: check.diagnostics.len()
         loop param in func.params {
             if param.name == "self" -> next
-            sema_type_bare_generic_names(graph, caller, param.ty, param.ty_span, generic_names, check.diagnostics)
+            sema_type_bare_generic_names(graph, caller, param.ty, param.ty_span, generic_names, ^check.diagnostics)
         }
         if func.return_type == .Val(written_return) {
-            sema_type_bare_generic_names(graph, caller, written_return, func.return_type_span ?? func.name_span, generic_names, check.diagnostics)
+            sema_type_bare_generic_names(graph, caller, written_return, func.return_type_span ?? func.name_span, generic_names, ^check.diagnostics)
         }
         if check.diagnostics.len() > bare_start {
             complete = false
@@ -711,20 +711,20 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         }
     }
     // E2421: the public failure carrier, read from the declared signature.
-    sema_check_public_failure_carrier(func, updated, program, check.diagnostics)
+    sema_check_public_failure_carrier(func, updated, program, ^check.diagnostics)
     // E0939/E0940: the `#Memo` cache contract, also proven from the declared
     // signature.
-    sema_check_memoized_function(func, updated, program, generic_params, check.diagnostics)
+    sema_check_memoized_function(func, updated, program, generic_params, ^check.diagnostics)
     // E1411: a `#DevPanel` function's panel contract, also read from the
     // declared signature.
-    sema_check_devtools_panel(func, updated, program, check.diagnostics)
-    forward_defaults: sema_function_header_check_default_forward_refs(func, check.diagnostics)
+    sema_check_devtools_panel(func, updated, program, ^check.diagnostics)
+    forward_defaults: sema_function_header_check_default_forward_refs(func, ^check.diagnostics)
     if forward_defaults.len() > 0 -> complete = false
-    sema_function_header_lint_err_params(func, check.diagnostics)
+    sema_function_header_lint_err_params(func, ^check.diagnostics)
     if function_kind == .TopLevel && !module_is_core(module_identity) && !sema_module_no_prelude(updated, program) {
-        sema_function_header_lint_prelude_shadow(func, check.diagnostics)
+        sema_function_header_lint_prelude_shadow(func, ^check.diagnostics)
     }
-    if !sema_function_header_check_variadic_bound_shape(func, updated, program, check.diagnostics) {
+    if !sema_function_header_check_variadic_bound_shape(func, updated, program, ^check.diagnostics) {
         complete = false
     }
     // copy: a shared-facts handle and its frontier, not the facts.
@@ -733,18 +733,18 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     ^unsafe_gate_valid: true
     if func.is_unsafe {
         unsafe_source: sema_effect_source_from_function_key(func, owner_key)
-        unsafe_gate_valid = sema_effect_check_unsafe_function(unsafe_source, check.diagnostics)
+        unsafe_gate_valid = sema_effect_check_unsafe_function(unsafe_source, ^check.diagnostics)
         if !unsafe_gate_valid -> complete = false
     }
     is_method: if function_kind == {
         .Method(_, _) | .TraitMethod(_, _, _, _, _) -> true
         .TopLevel -> false
     }
-    if !sema_function_header_check_root_params(func, is_method, check.diagnostics) {
+    if !sema_function_header_check_root_params(func, is_method, ^check.diagnostics) {
         complete = false
     }
-    sema_function_header_lint_positional_bools(func, is_method, check.diagnostics)
-    if !sema_function_header_supported(func, check.context) -> complete = false
+    sema_function_header_lint_positional_bools(func, is_method, ^check.diagnostics)
+    if !sema_function_header_supported(func, ^check.context) -> complete = false
     // `self` is only a method's receiver; outside a type body or `impl` it
     // would silently be an ordinary parameter. An external `Type.method`
     // header left a function has an unresolved target, which E0301 reports;
@@ -767,7 +767,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         }
     }
     if func.is_pure && stand_in == None {
-        sema_check_pure_live_blocks(check.context.function_name, func.body, check.diagnostics)
+        sema_check_pure_live_blocks(check.context.function_name, func.body, ^check.diagnostics)
     }
 
     ^params: [TParameter]{}
@@ -790,10 +790,10 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         // A `group: Group` parameter is the caller's live group: a `task` in
         // this body spawns into it, and the caller's `task.group` joins it.
         if parameter_ty == (Type.Named{name: "Group"}) {
-            sema_taskgroup_push_parameter(check.context, func.params[param_index].name)
+            sema_taskgroup_push_parameter(^check.context, func.params[param_index].name)
         }
         // E0502: a map in a declared parameter type needs a key-eligible key.
-        if !(param_index == 0 && func.params[param_index].name == "self") && !sema_type_check_declared_map_keys(updated, program, parameter_ty, func.params[param_index].ty_span, check.diagnostics) {
+        if !(param_index == 0 && func.params[param_index].name == "self") && !sema_type_check_declared_map_keys(updated, program, parameter_ty, func.params[param_index].ty_span, ^check.diagnostics) {
             complete = false
         }
         ^default_expr: TExpr?{None}
@@ -810,38 +810,38 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
             default_context.next_expr_id = check.context.next_expr_id
             // The default's TypeIDs are the function's: it interns into the
             // function's type delta.
-            sema_check_delta_pass(check.context.type_delta, default_context.type_delta)
+            sema_check_delta_pass(^check.context.type_delta, ^default_context.type_delta)
             // The default's flat nodes are rows of the function's arena: the
             // two contexts trade arenas for the default's check and trade back.
             function_arena: check.context.arena
             check.context.arena = default_context.arena
             default_context.arena = function_arena
             // Checked on the live ownership state inside a fork and rolled back.
-            default_fork: sema_ownership_fork(check.state)
+            default_fork: sema_ownership_fork(^check.state)
             // A `#caller` default checks as the location literal each call
             // gets; a `#here` default is E2428.
             declared_default: func.params[param_index].default ?? Expr.Unit{span: func.params[param_index].name_span, id: AST_NODE_GENERATED}
-            sema_site_here_default_check(declared_default, check.diagnostics)
+            sema_site_here_default_check(declared_default, ^check.diagnostics)
             caller_default: if declared_default == .Ident(_, caller_span, _) && sema_site_is_caller(declared_default) -> Val(sema_site_location_expr("", updated, program, check.scopes, caller_span)) else -> Expr?{None}
-            sema_body_check_swap_context(check, default_context)
-            checked_default: sema_check_expression(caller_default ?? declared_default, Val(parameter_ty), check)
-            sema_body_check_swap_context(check, default_context)
-            sema_check_delta_pass(default_context.type_delta, check.context.type_delta)
+            sema_body_check_swap_context(^check, ^default_context)
+            checked_default: sema_check_expression(caller_default ?? declared_default, Val(parameter_ty), ^check)
+            sema_body_check_swap_context(^check, ^default_context)
+            sema_check_delta_pass(^default_context.type_delta, ^check.context.type_delta)
             default_arena: check.context.arena
             check.context.arena = default_context.arena
             default_context.arena = default_arena
-            sema_ownership_fork_rollback(check.state, default_fork)
-            sema_ownership_fork_close(check.state, default_fork)
+            sema_ownership_fork_rollback(^check.state, default_fork)
+            sema_ownership_fork_close(^check.state, default_fork)
             if {
                 checked_default == None -> {
                     complete = false
                     loop reason in default_context.incomplete_reasons {
-                        sema_check_unsupported(check.context, "default of `{func.params[param_index].name}`: {reason}")
+                        sema_check_unsupported(^check.context, "default of `{func.params[param_index].name}`: {reason}")
                     }
                 }
                 else -> {
                     default_expr = checked_default
-                    sema_check_context_merge_expr_ids(default_context, check.context)
+                    sema_check_context_merge_expr_ids(default_context, ^check.context)
                 }
             }
         }
@@ -851,7 +851,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         param_bounds: sema_expression_type_interval(parameter_ty)
         param_key: symbol_key_text(SymbolKind.Parameter, module_text, owner_key, func.params[param_index].name)
         ^param_symbol: Symbol{
-            id: sema_symbol_id(program, check.context, SymbolKind.Parameter, module_text, owner_key, func.params[param_index].name),
+            id: sema_symbol_id(program, ^check.context, SymbolKind.Parameter, module_text, owner_key, func.params[param_index].name),
             kind: SymbolKind.Parameter,
             name: func.params[param_index].name,
             module_identity: updated.module_identity,
@@ -867,12 +867,12 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
             }
         }
         if {
-            !sema_scope_declare_local(check.scopes, scope_symbol, param_key, param_mutable, func.params[param_index].convention, param_bounds, false) -> {
+            !sema_scope_declare_local(^check.scopes, scope_symbol, param_key, param_mutable, func.params[param_index].convention, param_bounds, false) -> {
                 check.diagnostics.push(sema_already_defined(func.params[param_index].name, func.params[param_index].name_span))
                 complete = false
             }
             else -> {
-                sema_ownership_declare_binding(check.state, param_symbol, true)
+                sema_ownership_declare_binding(^check.state, param_symbol, true)
                 if param_index == 0 && func.params[param_index].name == "self" && func.params[param_index].convention == AccessConvention.Move && func.name == "close" && sema_function_is_consuming_close_body(func, module_identity, program) {
                     check.state.close_receiver_id = SymbolID{id: param_symbol.id.id}
                 }
@@ -903,26 +903,26 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // `#Deadline` block around it would.
     marker_position_free: check.scopes.position_free
     check.scopes.position_free = true
-    markers_valid: sema_marker_rules_check_function_markers(func, check)
+    markers_valid: sema_marker_rules_check_function_markers(func, ^check)
     ^deadline_guards: [TContextGuard]{}
     loop marker in func.markers {
         if stand_in != None || !markers_valid || !sema_marker_is_hook(marker, MarkerHook.Deadline) || marker.negated || marker.args.len() != 1 {
             next
         }
         if marker.args[0] == .Expr(value) {
-            limit: sema_check_expression(value, None, check) ?? next
+            limit: sema_check_expression(value, None, ^check) ?? next
             deadline_guards.push(sema_stmt_deadline_guard(limit, marker.span))
         }
     }
     check.scopes.position_free = marker_position_free
     if stand_in == None && markers_valid {
         graph: program.registration_graph
-        sema_app_server_only_endpoint_check(func, graph, module_identity, check.diagnostics)
+        sema_app_server_only_endpoint_check(func, graph, module_identity, ^check.diagnostics)
     }
     if func.return_type == .Val(declared_return) {
         ^resolved_return: declared_return
         resolved_return = sema_function_resolve_declared(updated, program, declared_return, module_identity, generic_params)
-        if !sema_type_check_declared_map_keys(updated, program, resolved_return, func.return_type_span ?? func.name_span, check.diagnostics) {
+        if !sema_type_check_declared_map_keys(updated, program, resolved_return, func.return_type_span ?? func.name_span, ^check.diagnostics) {
             complete = false
         }
         // E1110: a group is call-stack-only spawn authority that flows down
@@ -936,12 +936,12 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // `#Kernel(.parallel)` (E1102); its effect and body obligations wait for
     // the effect rows (Kernel.jet).
     if func.kernel == .Val(kernel) {
-        if !sema_kernel_check_declaration(func, kernel, is_method, params, effective_return, updated, program, check.scopes, check.context, check.diagnostics) {
+        if !sema_kernel_check_declaration(func, kernel, is_method, params, effective_return, updated, program, check.scopes, check.context, ^check.diagnostics) {
             complete = false
         }
     }
     if func.is_unsafe && unsafe_gate_valid -> check.context.unsafe_depth = 1
-    contract: sema_contract_check_function(func, check)
+    contract: sema_contract_check_function(func, ^check)
     if !contract.complete -> complete = false
 
     ^body: [TStmt]{}
@@ -974,27 +974,27 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         // arm; imported Core bodies and generated functions have no user source
         // to fix, so only user code is linted (L0513, L0530).
         if returns_value {
-            sema_stmt_value_block_tail_lints(func.body, !func.compiler_generated && !module_is_core(updated.module_identity), updated, program, check.context.fallback_tables, check.diagnostics)
+            sema_stmt_value_block_tail_lints(func.body, !func.compiler_generated && !module_is_core(updated.module_identity), updated, program, ^check.context.fallback_tables, ^check.diagnostics)
         }
         check.context.declared_emit_types = sema_function_declared_emit_types(func, updated, program, module_identity, generic_params)
-        ^statements: sema_check_statements(func.body, Val(effective_return), check, 0)
+        ^statements: sema_check_statements(func.body, Val(effective_return), ^check, 0)
         check.context.declared_emit_types = [Type]{}
         // The caller's group joins every task this body spawned into a `Group`
         // parameter, so those handles owe no `join` here.
-        sema_taskgroup_mark_spawns_owned(check, SemaTaskGroupOrigin.Parameter)
+        sema_taskgroup_mark_spawns_owned(^check, SemaTaskGroupOrigin.Parameter)
         check.context.lost_tail_span = None
         check.context.value_tail_span = None
         check.context.fallback_tables = [Int]{}
         loop site in check.state.share_found -> share_found.push(site)
         loop retype in check.context.number_retypes_found -> number_found.push(retype)
         if !statements.complete -> complete = false
-        if !sema_check_never_fallthrough(func, updated, program, check.scopes, check.diagnostics) {
+        if !sema_check_never_fallthrough(func, updated, program, check.scopes, ^check.diagnostics) {
             complete = false
         }
-        sema_lint_inferred_never_return(func, owner_key, updated, program, check.diagnostics)
-        sema_function_header_external_target(func, check.diagnostics, diagnostics_start)
+        sema_lint_inferred_never_return(func, owner_key, updated, program, ^check.diagnostics)
+        sema_function_header_external_target(func, ^check.diagnostics, diagnostics_start)
         // A value body reports E0114 when it can reach its end without a value.
-        if returns_value && !sema_stmt_check_value_block_end(func.body, statements.value, Val(effective_return), func.span, check.context.function_name, check.scopes, check.diagnostics) {
+        if returns_value && !sema_stmt_check_value_block_end(func.body, statements.value, Val(effective_return), func.span, check.context.function_name, check.scopes, ^check.diagnostics) {
             complete = false
         }
         // Validation borrows the original checked rows. Once that loan ends the
@@ -1013,13 +1013,13 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // writes under that name's expression go unrecorded, so a used binding
     // would look unread and a reassigned changeable name unwritten.
     if !check.context.compiler_generated && stand_in == None && !sema_has_unresolved_name_since(check.diagnostics, diagnostics_start) {
-        sema_ownership_finalize_references(check)
-        sema_ownership_report_never_written(check)
+        sema_ownership_finalize_references(^check)
+        sema_ownership_report_never_written(^check)
         // E0518 judges a written body that checked whole: a refused write
         // records nothing, and a trait method's marks are the trait's, in an
         // `impl` block of its own or one written in its type's body.
         if func.body.len() > 0 && (function_kind == .TopLevel || function_kind == .Method(_, _)) && !sema_has_error_since(check.diagnostics, diagnostics_start) && !sema_function_trait_block_method(program, owner_key) {
-            sema_ownership_report_unwritten_marks(check, func.params)
+            sema_ownership_report_unwritten_marks(^check, func.params)
         }
     }
     // The context's facts move to the caller's lists; each emptied field is
@@ -1041,30 +1041,30 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // Each recorded call a return path returns is marked so
     // (Calls/Recorded.jet).
     if stand_in == None && check.context.recorded_calls.len() > 0 {
-        sema_recorded_mark_returned(func.body, check.context.recorded_calls)
+        sema_recorded_mark_returned(func.body, ^check.context.recorded_calls)
     }
-    if stand_in == None -> sema_single_use_leave_scope(check) else {
-        sema_scope_leave(check.scopes, check.state)
+    if stand_in == None -> sema_single_use_leave_scope(^check) else {
+        sema_scope_leave(^check.scopes, ^check.state)
     }
     ^source_line: sema_source_line_at(updated.source_segments, func.name_span)
     if source_line == None {
         complete = false
-        sema_check_unsupported(check.context, "no source segment covers the declaration of `{func.name}` at offset {func.name_span.start}")
+        sema_check_unsupported(^check.context, "no source segment covers the declaration of `{func.name}` at offset {func.name_span.start}")
     }
     ^return_view_provenance: ViewProvenanceMap?{None}
     if stand_in == None {
-        return_view_provenance = sema_function_return_view_provenance(func, check.context.return_view_provenance, check.diagnostics, complete)
+        return_view_provenance = sema_function_return_view_provenance(func, check.context.return_view_provenance, ^check.diagnostics, ^complete)
     }
     // The pass reports nothing further and checks no more code: the findings
     // and the scope table go back to the caller.
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    sema_body_check_swap_scopes(check, scopes)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    sema_body_check_swap_scopes(^check, ^scopes)
     if !complete {
-        sema_function_pass_hand_delta(scopes, check.context)
+        sema_function_pass_hand_delta(^scopes, ^check.context)
         return sema_function_result(None, owner_key, check.context.move())
     }
     source_line_value: source_line ?? {
-        sema_function_pass_hand_delta(scopes, check.context)
+        sema_function_pass_hand_delta(^scopes, ^check.context)
         return sema_function_result(None, owner_key, check.context.move())
     }
     source_file: sema_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
@@ -1081,7 +1081,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         line: sema_source_line_at(updated.source_segments, unsafe_span) ?? source_line_value
         unsafe_gate = Val(TUnsafeGate{file: sema_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, unsafe_span), line: line, reason: reason, enabled: true, fenced: false})
     }
-    sema_place_borrow_function(body, params, place_borrow_receiver, program, check.context)
+    sema_place_borrow_function(^body, params, place_borrow_receiver, program, check.context)
     memo: sema_function_header_memo_config(func)
     // `#Scalar` keeps every loop of the body on the scalar path: its loops
     // record no loop proof (LoopFacts.jet).
@@ -1159,16 +1159,16 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     ^arena_syntax: check.context.arena.arena_syntax.move()
     check.context.arena.tree = body_tree_new()
     check.context.arena.arena_syntax = [Type]{}
-    ^flat: body_flat_function(built.move(), arena_tree.move(), arena_syntax.move(), program, check.context)
+    ^flat: body_flat_function(built.move(), arena_tree.move(), arena_syntax.move(), program, ^check.context)
     if sema_footprint_has_receiver(func) {
         if sema_registration_module_index(graph, flat.module_identity) == .Val(module_index) {
             flat.receiver_footprint = sema_footprint_for_method_span(graph.modules[module_index], func.span)
         }
     }
     if stand_in == None && !func.compiler_generated && markers_valid && !sema_has_error_since(diagnostics, diagnostics_start) {
-        sema_every_field_check_function(func, flat, updated, program, function_generic_params, check.context.type_delta, diagnostics)
+        sema_every_field_check_function(func, flat, updated, program, function_generic_params, check.context.type_delta, ^diagnostics)
     }
-    sema_function_pass_hand_delta(scopes, check.context)
+    sema_function_pass_hand_delta(^scopes, ^check.context)
     if stand_in == None -> return sema_function_result(Val(flat), owner_key, check.context.move())
     flat.stand_in = true
     ^result: sema_function_result(Val(flat), owner_key, check.context.move())

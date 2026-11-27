@@ -86,11 +86,11 @@ diagnostic_escape_terminal_text: fn(value: String) -> String Never! {
         width: diagnostic_utf8_width(bytes, index)
         codepoint: diagnostic_codepoint_at(bytes, index, width)
         if {
-            codepoint == 10 -> diagnostic_push_text(out, "\\n")
-            codepoint == 13 -> diagnostic_push_text(out, "\\r")
-            codepoint == 9 -> diagnostic_push_text(out, "\\t")
+            codepoint == 10 -> diagnostic_push_text(^out, "\\n")
+            codepoint == 13 -> diagnostic_push_text(^out, "\\r")
+            codepoint == 9 -> diagnostic_push_text(^out, "\\t")
             diagnostic_is_terminal_control(codepoint) -> {
-                diagnostic_push_text(out, "\\u{{{diagnostic_lower_hex(codepoint, 4)}}}")
+                diagnostic_push_text(^out, "\\u{{{diagnostic_lower_hex(codepoint, 4)}}}")
             }
             else -> {
                 loop offset in 0..<width -> out.push(bytes[index + offset])
@@ -263,11 +263,11 @@ diagnostic_push_snippet: fn(out: ^[U8], diagnostic: Diagnostic, color: Bool, fil
     line: diagnostic_source_line(text, span.start)
     column: diagnostic_source_column(text, span.start)
     location: diagnostic_theme_dim(color, "--> {file}:{line}:{column}")
-    diagnostic_push_text(out, "  {location}\n")
+    diagnostic_push_text(^out, "  {location}\n")
     raw_line_text: diagnostic_line_text_at(text.bytes, span.start)
     line_text: diagnostic_escape_terminal_text(raw_line_text)
-    diagnostic_push_text(out, "    |\n")
-    diagnostic_push_text(out, "{diagnostic_right_align("{line}", 3)} | {line_text}\n")
+    diagnostic_push_text(^out, "    |\n")
+    diagnostic_push_text(^out, "{diagnostic_right_align("{line}", 3)} | {line_text}\n")
     // Width-aware underline: pad by the display width of everything before
     // the span, then draw carets as wide as the spanned text.
     prefix: diagnostic_escape_terminal_text(diagnostic_prefix_chars(raw_line_text, column - 1))
@@ -283,9 +283,9 @@ diagnostic_push_snippet: fn(out: ^[U8], diagnostic: Diagnostic, color: Bool, fil
     marks: diagnostic_theme_severity(color, diagnostic, "^".repeat(caret_len))
     if {
         message == .Val(label_text) -> {
-            diagnostic_push_text(out, "    | {pad}{marks} {diagnostic_escape_terminal_text(label_text)}\n")
+            diagnostic_push_text(^out, "    | {pad}{marks} {diagnostic_escape_terminal_text(label_text)}\n")
         }
-        else -> diagnostic_push_text(out, "    | {pad}{marks}\n")
+        else -> diagnostic_push_text(^out, "    | {pad}{marks}\n")
     }
 }
 
@@ -326,7 +326,7 @@ diagnostic_join_escaped: fn(parts: [String], separator: String) -> String Never!
 // source; a diagnostic's own origin replaces both.
 diagnostic_render: fn(diagnostic: Diagnostic, file: String, source: String, color: Bool) -> String Never! {
     ^sources: diagnostic_source_texts()
-    diagnostic_render_with(diagnostic, file, source, color, sources)
+    diagnostic_render_with(diagnostic, file, source, color, ^sources)
 }
 
 // diagnostic_render over the batch's indexed sources: a source is indexed the
@@ -338,45 +338,45 @@ diagnostic_render_with: fn(diagnostic: Diagnostic, file: String, source: String,
     fix: diagnostic_escape_terminal_text(diagnostic.fix)
     label: diagnostic_theme_severity(color, diagnostic, if diagnostic_is_warning(diagnostic) -> "Warning" else -> "Error")
     ^out: [U8]{}
-    diagnostic_push_text(out, "{label}: {diagnostic_headline(diagnostic.code, what)}\n")
+    diagnostic_push_text(^out, "{label}: {diagnostic_headline(diagnostic.code, what)}\n")
     if diagnostic.span != None || diagnostic.labels.len() > 0 {
-        position: diagnostic_source_position(sources, diagnostic.origin, source)
+        position: diagnostic_source_position(^sources, diagnostic.origin, source)
         if diagnostic.span == .Val(span) {
-            diagnostic_push_snippet(out, diagnostic, color, display, sources.texts[position], span, None)
+            diagnostic_push_snippet(^out, diagnostic, color, display, sources.texts[position], span, None)
         }
         loop secondary in diagnostic.labels {
-            diagnostic_push_snippet(out, diagnostic, color, display, sources.texts[position], secondary.span, Val(secondary.message))
+            diagnostic_push_snippet(^out, diagnostic, color, display, sources.texts[position], secondary.span, Val(secondary.message))
         }
     }
-    diagnostic_push_text(out, " {diagnostic_theme_bold(color, "Why:")} {why}\n")
-    diagnostic_push_text(out, " {diagnostic_theme_bold(color, "Fix:")} {fix}\n")
+    diagnostic_push_text(^out, " {diagnostic_theme_bold(color, "Why:")} {why}\n")
+    diagnostic_push_text(^out, " {diagnostic_theme_bold(color, "Fix:")} {fix}\n")
     if diagnostic.detail == .Val(detail) {
         if !diagnostic_has_structured_detail_key(detail) {
             ^first: true
             loop line in detail.split("\n") {
-                if !first -> diagnostic_push_text(out, "\n")
+                if !first -> diagnostic_push_text(^out, "\n")
                 first = false
-                diagnostic_push_text(out, diagnostic_escape_terminal_text(line))
+                diagnostic_push_text(^out, diagnostic_escape_terminal_text(line))
             }
-            if !detail.ends_with("\n") -> diagnostic_push_text(out, "\n")
+            if !detail.ends_with("\n") -> diagnostic_push_text(^out, "\n")
         }
     }
     if diagnostic.denial_kind == .Val(kind) {
-        diagnostic_push_text(out, " {diagnostic_theme_bold(color, "Denial:")} {diagnostic_escape_terminal_text(kind)}\n")
+        diagnostic_push_text(^out, " {diagnostic_theme_bold(color, "Denial:")} {diagnostic_escape_terminal_text(kind)}\n")
         if diagnostic.call_chain.len() > 0 {
-            diagnostic_push_text(out, " {diagnostic_theme_bold(color, "Call chain:")} {diagnostic_join_escaped(diagnostic.call_chain, " → ")}\n")
+            diagnostic_push_text(^out, " {diagnostic_theme_bold(color, "Call chain:")} {diagnostic_join_escaped(diagnostic.call_chain, " → ")}\n")
         }
         if diagnostic.scope_chain.len() > 0 {
-            diagnostic_push_text(out, " {diagnostic_theme_bold(color, "Scope chain:")} {diagnostic_join_escaped(diagnostic.scope_chain, " → ")}\n")
+            diagnostic_push_text(^out, " {diagnostic_theme_bold(color, "Scope chain:")} {diagnostic_join_escaped(diagnostic.scope_chain, " → ")}\n")
         }
         if diagnostic.nearest_granting_scope == .Val(scope) {
-            diagnostic_push_text(out, " {diagnostic_theme_bold(color, "Nearest granting scope:")} {diagnostic_escape_terminal_text(scope)}\n")
+            diagnostic_push_text(^out, " {diagnostic_theme_bold(color, "Nearest granting scope:")} {diagnostic_escape_terminal_text(scope)}\n")
         }
     }
     // A registered row has a reference page; a library diagnostic's code is its
     // type path, and any other code names no page.
     if diagnostic_registry_row(diagnostic.code) != None {
-        diagnostic_push_text(out, diagnostic_more_line(diagnostic.code))
+        diagnostic_push_text(^out, diagnostic_more_line(diagnostic.code))
     }
     String.from_bytes(out) ?? ""
 }
@@ -437,7 +437,7 @@ diagnostic_render_all: fn(file: String, source: String, diagnostics: [Diagnostic
     ^counts: [Int]{}
     ^seen: [String:[Int]]{}
     loop diagnostic in diagnostics {
-        block: diagnostic_render_with(diagnostic, file, source, color, sources)
+        block: diagnostic_render_with(diagnostic, file, source, color, ^sources)
         digest: sha256_hex(block)
         ^existing: -1
         if seen.get(digest) == .Val(bucket) {

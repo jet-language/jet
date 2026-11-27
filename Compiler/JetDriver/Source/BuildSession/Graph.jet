@@ -73,7 +73,7 @@ build_session_target_actions: fn(state: BuildSessionState, id: Int, selected: ^[
         current: pending.pop() ?? break
         if build_session_contains_int(seen, current) -> next
         seen.push(current)
-        loop action in state.targets[current].actions -> build_session_append_int(selected, action)
+        loop action in state.targets[current].actions -> build_session_append_int(^selected, action)
         loop dependency in state.targets[current].deps -> pending.push(dependency)
     }
 }
@@ -83,9 +83,9 @@ build_session_prerequisites: fn(state: BuildSessionState) -> [[Int]] Never! {
     loop _ in state.actions -> edges.push([Int]{})
     loop target in state.targets {
         ^dependencies: [Int]{}
-        loop dep in target.deps -> build_session_target_actions(state, dep, dependencies)
+        loop dep in target.deps -> build_session_target_actions(state, dep, ^dependencies)
         loop action in target.actions {
-            loop dep in dependencies -> build_session_append_int(edges[action], dep)
+            loop dep in dependencies -> build_session_append_int(^edges[action], dep)
         }
     }
     ^owners: [String:Int]{}
@@ -95,7 +95,7 @@ build_session_prerequisites: fn(state: BuildSessionState) -> [[Int]] Never! {
     loop (id, action) in state.actions {
         loop input in action.inputs {
             if owners.get(input) == .Val(owner) && owner != id {
-                build_session_append_int(edges[id], owner)
+                build_session_append_int(^edges[id], owner)
             }
         }
         edges[id].sort()
@@ -216,7 +216,7 @@ build_session_missing_producer: fn(path: String, user: String, start: Int, end: 
 
 build_session_file_push_target: fn(file_rows: ^[String:BuildGraphFile], path: String, target_id: Int, unique: Bool) Never! {
     ^row: file_rows.get(path) ?? BuildGraphFile{path: path, owner: None, consumers: [Int]{}, targets: [Int]{}}
-    if unique -> build_session_append_int(row.targets, target_id) else -> row.targets.push(target_id)
+    if unique -> build_session_append_int(^row.targets, target_id) else -> row.targets.push(target_id)
     file_rows[path] = row.move()
 }
 
@@ -248,16 +248,16 @@ build_session_project: fn(state: BuildSessionState) -> BuildGraph Never! {
         }
     }
     loop (id, target) in state.targets {
-        loop path in target.sources -> build_session_file_push_target(file_rows, path, id, false)
-        loop path in target.inputs -> build_session_file_push_target(file_rows, path, id, false)
-        loop path in target.outputs -> build_session_file_push_target(file_rows, path, id, false)
+        loop path in target.sources -> build_session_file_push_target(^file_rows, path, id, false)
+        loop path in target.inputs -> build_session_file_push_target(^file_rows, path, id, false)
+        loop path in target.outputs -> build_session_file_push_target(^file_rows, path, id, false)
         loop action_id in target.actions {
             action: state.actions[action_id]
             // `action_id` is one of this target's own actions, so the owner
             // search finds this target if no earlier one; the skip never runs.
             owner: build_session_action_target(state, action_id) ?? next
-            loop path in action.inputs -> build_session_file_push_target(file_rows, path, owner, true)
-            loop path in action.outputs -> build_session_file_push_target(file_rows, path, owner, true)
+            loop path in action.inputs -> build_session_file_push_target(^file_rows, path, owner, true)
+            loop path in action.outputs -> build_session_file_push_target(^file_rows, path, owner, true)
         }
     }
     ^paths: file_rows.keys().collect()
@@ -423,10 +423,10 @@ build_plan_selected_generated: fn(plan: BuildSessionPlan) -> [BuildSessionGenera
         if build_session_contains_int(selected_targets, current) -> next
         selected_targets.push(current)
         loop path in permit.value.targets[current].sources {
-            build_session_append_unique(paths, path)
+            build_session_append_unique(^paths, path)
         }
         loop action in permit.value.targets[current].actions {
-            build_session_append_int(selected_actions, action)
+            build_session_append_int(^selected_actions, action)
         }
         loop dependency in permit.value.targets[current].deps -> pending.push(dependency)
     }
@@ -435,17 +435,17 @@ build_plan_selected_generated: fn(plan: BuildSessionPlan) -> [BuildSessionGenera
     loop cursor < selected_actions.len() {
         current: selected_actions[cursor]
         cursor += 1
-        loop dep in prerequisites[current] -> build_session_append_int(selected_actions, dep)
+        loop dep in prerequisites[current] -> build_session_append_int(^selected_actions, dep)
     }
     // A selected step's inputs are its producers' promises too: a module
     // `build: fn` generated that a step reads is checked, as round 1, before
     // the step runs (Schedule.jet).
     loop action in selected_actions {
         loop output in permit.value.actions[action].outputs {
-            build_session_append_unique(paths, output)
+            build_session_append_unique(^paths, output)
         }
         loop input in permit.value.actions[action].inputs {
-            build_session_append_unique(paths, input)
+            build_session_append_unique(^paths, input)
         }
     }
     ^generated: [BuildSessionGeneratedModule]{}

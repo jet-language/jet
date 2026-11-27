@@ -106,7 +106,7 @@ jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, jso
         target == "" -> {
             directory: cli_files.cwd() ?? "."
             ^notices: [String]{}
-            if jet_cli_resolve_bare_entry("run", directory, jet_cli_option_value(jet_argv, "-p"), false, color, notices) == {
+            if jet_cli_resolve_bare_entry("run", directory, jet_cli_option_value(jet_argv, "-p"), false, color, ^notices) == {
                 .Entry(entry) -> {
                     file = entry.path
                     notice = notices.join("")
@@ -146,7 +146,7 @@ jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, jso
     if target != "" && !cli_files.is_dir(target) && !source.starts_with("#!") {
         if jet_cli_manifest_root(jet_cli_parent(jet_cli_inspect_absolute(file)) ?? ".") == .Val(root) {
             ^notices: [String]{}
-            if jet_cli_resolve_bare_entry("run", root, None, false, color, notices) == .Entry(entry) {
+            if jet_cli_resolve_bare_entry("run", root, None, false, color, ^notices) == .Entry(entry) {
                 site = jet_cli_inspect_absolute(file)
                 entry_file = entry.path
                 notice = notices.join("")
@@ -250,33 +250,33 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
                     names: loop cap in caps -> cap.name
                     scopes.push(jet_cli_effects_scope_rung("block", "#FX({names.join(", ")})", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
             .ComptimeBlock(body, _, span) -> {
                 if jet_cli_effects_holds(span, offset) {
                     scopes.push(jet_cli_effects_scope_rung("comptime", "Mem only; other effects need `#Impure(\"reason\")`", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
             .Impure(reason, _, body, span) -> {
                 if jet_cli_effects_holds(span, offset) {
                     scopes.push(jet_cli_effects_scope_rung("comptime", "`#Impure(\"{reason ?? "…"}\")` lifts the Mem-only rule", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
             .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
             .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
-                loop arm in arms -> jet_cli_effects_body_scopes(tables, arm.body, offset, scopes)
+                loop arm in arms -> jet_cli_effects_body_scopes(tables, arm.body, offset, ^scopes)
                 if else_body == .Val(body) {
-                    jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                    jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
                 }
             }
             .ComptimeIf(_, _, then_body, else_body, _, _) -> {
-                jet_cli_effects_body_scopes(tables, then_body, offset, scopes)
+                jet_cli_effects_body_scopes(tables, then_body, offset, ^scopes)
                 if else_body == .Val(body) {
-                    jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                    jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
                 }
             }
             .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
@@ -295,12 +295,12 @@ jet_cli_effects_note_expr: fn(tables: ASTTables, scopes: ^[JetCLIEffectsScope], 
                 scopes.push(JetCLIEffectsScope{rung: "function", text: text, span: lambda.span, lambda: true, direct: lambda.meta.effect_direct.copy(), edges: lambda.meta.effect_call_edges.copy()})
             }
             if lambda.body == .Block(body) {
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
         }
         .If(_, then_body, _, else_body, _, _, _) -> {
-            jet_cli_effects_body_scopes(tables, then_body, offset, scopes)
-            jet_cli_effects_body_scopes(tables, else_body, offset, scopes)
+            jet_cli_effects_body_scopes(tables, then_body, offset, ^scopes)
+            jet_cli_effects_body_scopes(tables, else_body, offset, ^scopes)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -355,7 +355,7 @@ jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offs
     loop item in items {
         if item == {
             .Func(function) -> {
-                jet_cli_effects_take(found, "{alias}.{namespace}{function.name}", function, caps, offset)
+                jet_cli_effects_take(^found, "{alias}.{namespace}{function.name}", function, caps, offset)
             }
             .Impl(definition) -> {
                 ^typed: jet_cli_effects_with_cap(caps, jet_cli_effects_type_cap(items, definition.type_name), "type")
@@ -363,30 +363,30 @@ jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offs
                     typed = jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, trait_name), "trait")
                 }
                 loop method in definition.methods {
-                    jet_cli_effects_take(found, "{alias}.{namespace}{definition.type_name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(^found, "{alias}.{namespace}{definition.type_name}.{method.name}", method, typed, offset)
                 }
             }
             .Struct(definition) -> {
                 typed: jet_cli_effects_with_cap(caps, definition.cap, "type")
                 loop method in definition.methods {
-                    jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
                 }
                 loop block in definition.trait_impls {
                     traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, block.trait_name), "trait")
                     loop method in block.methods {
-                        jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
+                        jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
                     }
                 }
             }
             .Enum(definition) -> {
                 typed: jet_cli_effects_with_cap(caps, definition.cap, "type")
                 loop method in definition.methods {
-                    jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
                 }
                 loop block in definition.trait_impls {
                     traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, block.trait_name), "trait")
                     loop method in block.methods {
-                        jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
+                        jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
                     }
                 }
             }
@@ -395,7 +395,7 @@ jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offs
                     ^inner: caps.copy()
                     if nested.cap == .Val(cap) -> inner.push(cap.copy())
                     if found.function == None -> found.caps = inner.copy()
-                    jet_cli_effects_locate(body, alias, "{namespace}{nested.name}__", offset, inner, found)
+                    jet_cli_effects_locate(body, alias, "{namespace}{nested.name}__", offset, inner, ^found)
                 }
             }
             .GenericModule(nested) -> {
@@ -408,7 +408,7 @@ jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offs
                     if nested.cap == .Val(cap) -> inner.push(cap.copy())
                     // copy: the site keeps the caps; the walk goes on with `inner`.
                     if found.function == None -> found.caps = inner.copy()
-                    jet_cli_effects_locate(nested.body, alias, "{namespace}{nested.name}__", offset, inner, found)
+                    jet_cli_effects_locate(nested.body, alias, "{namespace}{nested.name}__", offset, inner, ^found)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -473,7 +473,7 @@ jet_cli_effects_file_caps: fn(modules: [JetDriverDocModule], index: Int, depth: 
                 if definition.cap == .Val(cap) {
                     rungs.push(JetCLIEffectsRung{rung: "module", text: jet_cli_effects_cap_text(cap.entries), written: true, site: jet_cli_effects_site(parent, cap.span.start)})
                 }
-                jet_cli_effects_file_caps(modules, parent_index, depth + 1, rungs)
+                jet_cli_effects_file_caps(modules, parent_index, depth + 1, ^rungs)
             }
         }
     }
@@ -560,7 +560,7 @@ jet_cli_effects_function_reaches: fn(doc_module: JetDriverDocModule, key: String
                 site = jet_cli_effects_site(doc_module, witness.spans[0].start)
             }
         }
-        jet_cli_effects_reach_add(reaches, name, chain, site)
+        jet_cli_effects_reach_add(^reaches, name, chain, site)
     }
 }
 
@@ -576,7 +576,7 @@ jet_cli_effects_raw_summary: fn(summaries: [SemSummary], raw_key: String) -> Sem
 // callee reaches.
 jet_cli_effects_part_reaches: fn(doc_module: JetDriverDocModule, owner: String, direct: [EffectRowEntry], edges: [EffectRowEntry], summaries: [SemSummary], witnesses: SemWitnesses, reaches: ^[JetCLIEffectsReach]) {
     loop entry in direct {
-        jet_cli_effects_reach_add(reaches, entry.name, [String]{owner}, jet_cli_effects_site(doc_module, entry.span.start))
+        jet_cli_effects_reach_add(^reaches, entry.name, [String]{owner}, jet_cli_effects_site(doc_module, entry.span.start))
     }
     loop edge in edges {
         callee: jet_cli_effects_raw_summary(summaries, edge.name) ?? next
@@ -588,7 +588,7 @@ jet_cli_effects_part_reaches: fn(doc_module: JetDriverDocModule, owner: String, 
                 }
                 else -> { chain.push(callee.key) }
             }
-            jet_cli_effects_reach_add(reaches, name, chain, jet_cli_effects_site(doc_module, edge.span.start))
+            jet_cli_effects_reach_add(^reaches, name, chain, jet_cli_effects_site(doc_module, edge.span.start))
         }
     }
 }
@@ -618,7 +618,7 @@ jet_cli_effects_span_reaches: fn(doc_module: JetDriverDocModule, key: String, sp
         target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? next
         edges.push(EffectRowEntry{name: target, span: fact.span})
     }
-    jet_cli_effects_part_reaches(doc_module, key, direct, edges, summaries, witnesses, reaches)
+    jet_cli_effects_part_reaches(doc_module, key, direct, edges, summaries, witnesses, ^reaches)
 }
 
 // The span of the first call to `callee` inside `within`, else `within`.
@@ -691,7 +691,7 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     ^found: JetCLIEffectsSite{key: "", function: None, caps: [ModuleCap]{}}
     if {
         offset >= 0 -> {
-            jet_cli_effects_locate(doc_module.items, alias, "", offset, [ModuleCap]{}, found)
+            jet_cli_effects_locate(doc_module.items, alias, "", offset, [ModuleCap]{}, ^found)
         }
         else -> {
             // A whole file is its module, plus its `run` when it has one.
@@ -712,8 +712,8 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
             header = "Effects at {site}, in `{jet_cli_effects_source_name(function.name)}`, nearest first"
             ^scopes: [JetCLIEffectsScope]{}
             if offset >= 0 {
-                jet_cli_effects_body_scopes(doc_module.tables, function.body, offset, scopes)
-                ast_visit_body(doc_module.tables, function.body, fn(inner: ExprNode) { jet_cli_effects_note_expr(doc_module.tables, scopes, inner, offset) }, true)
+                jet_cli_effects_body_scopes(doc_module.tables, function.body, offset, ^scopes)
+                ast_visit_body(doc_module.tables, function.body, fn(inner: ExprNode) { jet_cli_effects_note_expr(doc_module.tables, ^scopes, inner, offset) }, true)
             }
             ordered: jet_cli_effects_scopes_sorted(scopes)
             loop scope in ordered {
@@ -726,7 +726,7 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
             }
             if {
                 ordered.len() == 0 -> {
-                    jet_cli_effects_function_reaches(doc_module, found.key, summaries, witnesses, reaches)
+                    jet_cli_effects_function_reaches(doc_module, found.key, summaries, witnesses, ^reaches)
                 }
                 ordered[0].lambda -> {
                     lambda_span: ordered[0].span
@@ -735,19 +735,19 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
                         span: jet_cli_effects_call_span(doc_module, edge, lambda_span)
                         EffectRowEntry{name: edge, span: span}
                     }
-                    jet_cli_effects_part_reaches(doc_module, found.key, direct, edges, summaries, witnesses, reaches)
+                    jet_cli_effects_part_reaches(doc_module, found.key, direct, edges, summaries, witnesses, ^reaches)
                 }
                 else -> {
-                    jet_cli_effects_span_reaches(doc_module, found.key, ordered[0].span, summaries, witnesses, reaches)
+                    jet_cli_effects_span_reaches(doc_module, found.key, ordered[0].span, summaries, witnesses, ^reaches)
                 }
             }
         }
         else -> {
             // A line outside every function: what the module's functions reach.
             ^views: [JetCLICallableView]{}
-            jet_cli_rights_collect(doc_module.items, alias, "", doc_module.path, views)
+            jet_cli_rights_collect(doc_module.items, alias, "", doc_module.path, ^views)
             loop view in jet_cli_rights_sorted(views) {
-                jet_cli_effects_function_reaches(doc_module, view.key, summaries, witnesses, reaches)
+                jet_cli_effects_function_reaches(doc_module, view.key, summaries, witnesses, ^reaches)
             }
         }
     }
@@ -763,7 +763,7 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     if doc_module.file_cap == .Val(head) {
         cap_rungs.push(JetCLIEffectsRung{rung: "module", text: jet_cli_effects_cap_text(head.entries), written: true, site: jet_cli_effects_site(doc_module, head.span.start)})
     }
-    jet_cli_effects_file_caps(modules, selected, 0, cap_rungs)
+    jet_cli_effects_file_caps(modules, selected, 0, ^cap_rungs)
     ^type_written: false
     loop rung in type_rungs {
         if rung.rung == "type" -> type_written = true
@@ -818,7 +818,7 @@ jet_cli_effects_cap_add: fn(rows: ^[JetCLIEffectsCapRow], row: ^^JetCLIEffectsCa
 // template's name.
 jet_cli_effects_function_caps: fn(doc_module: JetDriverDocModule, function: Func, rows: ^[JetCLIEffectsCapRow]) Never! {
     loop cap in function.module_caps {
-        jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "module", cap.owner))
+        jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", cap.owner))
     }
 }
 
@@ -827,53 +827,53 @@ jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], 
         if item == {
             .CodeModule(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "module", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", definition.name))
                 }
                 if definition.body == .Val(body) {
-                    jet_cli_effects_collect_caps(doc_module, body, rows)
+                    jet_cli_effects_collect_caps(doc_module, body, ^rows)
                 }
             }
             .GenericModule(nested) -> {
                 if nested.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "module", nested.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", nested.name))
                 }
-                jet_cli_effects_collect_caps(doc_module, nested.body, rows)
+                jet_cli_effects_collect_caps(doc_module, nested.body, ^rows)
             }
-            .Func(function) -> { jet_cli_effects_function_caps(doc_module, function, rows) }
+            .Func(function) -> { jet_cli_effects_function_caps(doc_module, function, ^rows) }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_effects_function_caps(doc_module, method, rows)
+                    jet_cli_effects_function_caps(doc_module, method, ^rows)
                 }
             }
             .Struct(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
                 }
                 loop method in definition.methods {
-                    jet_cli_effects_function_caps(doc_module, method, rows)
+                    jet_cli_effects_function_caps(doc_module, method, ^rows)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        jet_cli_effects_function_caps(doc_module, method, rows)
+                        jet_cli_effects_function_caps(doc_module, method, ^rows)
                     }
                 }
             }
             .Enum(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
                 }
                 loop method in definition.methods {
-                    jet_cli_effects_function_caps(doc_module, method, rows)
+                    jet_cli_effects_function_caps(doc_module, method, ^rows)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        jet_cli_effects_function_caps(doc_module, method, rows)
+                        jet_cli_effects_function_caps(doc_module, method, ^rows)
                     }
                 }
             }
             .Trait(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "trait", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "trait", definition.name))
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -892,7 +892,7 @@ jet_cli_effects_caps_report: fn(modules: [JetDriverDocModule], scope: String, js
         if doc_module.file_cap == .Val(head) {
             rows.push(jet_cli_effects_cap_row(doc_module, head, "file", ""))
         }
-        jet_cli_effects_collect_caps(doc_module, doc_module.items, rows)
+        jet_cli_effects_collect_caps(doc_module, doc_module.items, ^rows)
     }
     loop index in 1..<rows.len() {
         value: rows[index]

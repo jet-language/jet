@@ -110,7 +110,7 @@ ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) Never! {
     ^ownable: [Int:Int]{}
     ^found: [IRTailFound]{}
     loop id in candidates {
-        ^plan: ir_tail_sites(m, m.functions[id], 0, poll, trap, ownable)
+        ^plan: ir_tail_sites(m, m.functions[id], 0, poll, trap, ^ownable)
         if plan.calls.len() > 0 -> found.push(IRTailFound{id: id, plan: plan.move()})
     }
     if found.len() == 0 {
@@ -124,12 +124,12 @@ ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) Never! {
     ^keys: name_column_table()
     ^rows: name_column()
     loop idx in 0..<found.len() {
-        ir_tail_targets(found[idx].plan, keys, rows, count, variant_sources, variant_masks)
+        ir_tail_targets(^found[idx].plan, ^keys, ^rows, count, ^variant_sources, ^variant_masks)
     }
     ^item: 0
     loop item < variant_sources.len() {
-        ^plan: ir_tail_sites(m, m.functions[variant_sources[item]], variant_masks[item], poll, trap, ownable)
-        ir_tail_targets(plan, keys, rows, count, variant_sources, variant_masks)
+        ^plan: ir_tail_sites(m, m.functions[variant_sources[item]], variant_masks[item], poll, trap, ^ownable)
+        ir_tail_targets(^plan, ^keys, ^rows, count, ^variant_sources, ^variant_masks)
         variant_plans.push(plan.move())
         item += 1
     }
@@ -141,11 +141,11 @@ ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) Never! {
         v.key = "{v.key}#own<{variant_masks[variant]}>"
         v.symbol = "{base}.own{variant_masks[variant]}"
         v.symbol_hash = U64{0}
-        ir_tail_rewrite(v, variant_plans[variant], variant_masks[variant])
-        ir_function_bind(m, v.key, m.functions.len())
+        ir_tail_rewrite(^v, variant_plans[variant], variant_masks[variant])
+        ir_function_bind(^m, v.key, m.functions.len())
         m.functions.push(v)
     }
-    loop idx in 0..<found.len() { ir_tail_rewrite(m.functions[found[idx].id], found[idx].plan, 0) }
+    loop idx in 0..<found.len() { ir_tail_rewrite(^m.functions[found[idx].id], found[idx].plan, 0) }
 }
 
 // Fast read-only predicate: whether `f` contains any Return preceded (past
@@ -244,7 +244,7 @@ ir_tail_sites: fn(m: IRModule, f: IRFunction, owned: Int, poll: Int, trap: Int, 
     if f.asm != None -> return plan
     loop at in 0..<f.op.len() {
         if f.op[at] != .Return -> next
-        site: ir_tail_site(m, f, at, owned, poll, trap, ownable)
+        site: ir_tail_site(m, f, at, owned, poll, trap, ^ownable)
         if site.call < 0 -> next
         // Sites never overlap: a Return inside an earlier site's stop poll
         // has no Call shape of its own.
@@ -273,7 +273,7 @@ ir_tail_targets: fn(plan: ^IRTailPlan, keys: ^NameTable, rows: ^[Int], base_coun
             target = base_count + sources.len()
             sources.push(callee)
             masks.push(mask)
-            name_column_set(keys, rows, key, target)
+            name_column_set(^keys, ^rows, key, target)
         }
         plan.targets[site] = target
     }
@@ -348,7 +348,7 @@ ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, tr
     if dst >= 0 && m.types[f.slot_type[dst]].kind == .Aggregate -> return ir_tail_none()
     // Every argument in a register; the ones dropped after the call (or the
     // owned parameters) handed over, the others safe past the frame.
-    callee_own: ir_tail_ownable_cached(m, callee, ownable)
+    callee_own: ir_tail_ownable_cached(m, callee, ^ownable)
     ^general: 0
     ^floats: 0
     ^mask: 0
@@ -453,34 +453,34 @@ ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) Never! {
         line: f.code_line[at]
         if site < plan.calls.len() && at == plan.calls[site] {
             loop k in plan.drop_start[site]..<plan.drop_start[site + 1] {
-                ir_opt_code_put(code, .Drop, -1, plan.drops[k], -1, -1, line)
+                ir_opt_code_put(^code, .Drop, -1, plan.drops[k], -1, -1, line)
             }
             poll: plan.polls[site]
             if poll >= 0 {
                 // The stop edge as built, its Drops those of the values the
                 // jump would hand over, inside its cleanup scope if it has one.
                 stop: f.c[poll + 1] - 1
-                ir_opt_code_put(code, .Call, f.dst[poll], f.a[poll], f.b[poll], f.c[poll], f.code_line[poll])
-                ir_opt_code_put(code, .If, -1, f.a[poll + 1], -1, -1, f.code_line[poll])
+                ir_opt_code_put(^code, .Call, f.dst[poll], f.a[poll], f.b[poll], f.c[poll], f.code_line[poll])
+                ir_opt_code_put(^code, .If, -1, f.a[poll + 1], -1, -1, f.code_line[poll])
                 ^scoped: false
                 loop inner in (poll + 2)..<stop {
                     if f.op[inner] == .CallRuntime && f.dst[inner] >= 0 -> scoped = true
                 }
-                if !scoped -> ir_tail_put_handed(code, f, at, plan.masks[site], line)
+                if !scoped -> ir_tail_put_handed(^code, f, at, plan.masks[site], line)
                 loop inner in (poll + 2)..<stop {
                     if f.op[inner] == .Drop -> next
-                    ir_opt_code_put(code, f.op[inner], f.dst[inner], f.a[inner], f.b[inner], f.c[inner], f.code_line[inner])
+                    ir_opt_code_put(^code, f.op[inner], f.dst[inner], f.a[inner], f.b[inner], f.c[inner], f.code_line[inner])
                     if scoped && f.dst[inner] >= 0 {
-                        ir_tail_put_handed(code, f, at, plan.masks[site], line)
+                        ir_tail_put_handed(^code, f, at, plan.masks[site], line)
                     }
                 }
-                ir_opt_code_put(code, .Return, f.dst[stop], f.a[stop], f.b[stop], f.c[stop], f.code_line[stop])
-                ir_opt_code_put(code, .End, -1, -1, -1, -1, f.code_line[poll])
+                ir_opt_code_put(^code, .Return, f.dst[stop], f.a[stop], f.b[stop], f.c[stop], f.code_line[stop])
+                ir_opt_code_put(^code, .End, -1, -1, -1, -1, f.code_line[poll])
             }
-            ir_opt_code_put(code, .Call, f.dst[at], plan.targets[site], f.b[at], f.c[at], line)
+            ir_opt_code_put(^code, .Call, f.dst[at], plan.targets[site], f.b[at], f.c[at], line)
             ret: plan.returns[site]
             returned: if f.a[ret] >= 0 -> f.dst[at] else -> -1
-            ir_opt_code_put(code, .Return, -1, returned, IR_TAIL_JUMP, -1, f.code_line[ret])
+            ir_opt_code_put(^code, .Return, -1, returned, IR_TAIL_JUMP, -1, f.code_line[ret])
             at = ret + 1
             site += 1
             next
@@ -488,17 +488,17 @@ ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) Never! {
         if f.op[at] == .Return {
             loop slot in params {
                 if !ir_tail_returns(f, f.a[at], slot) {
-                    ir_opt_code_put(code, .Drop, -1, slot, -1, -1, line)
+                    ir_opt_code_put(^code, .Drop, -1, slot, -1, -1, line)
                 }
             }
         }
-        ir_opt_code_put(code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
+        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
         at += 1
     }
     count: f.op.len()
     if params.len() > 0 && (count == 0 || (f.op[count - 1] != .Return && f.op[count - 1] != .Unreachable)) {
-        loop slot in params -> ir_opt_code_put(code, .Drop, -1, slot, -1, -1, f.line)
-        ir_opt_code_put(code, .Return, -1, -1, -1, -1, f.line)
+        loop slot in params -> ir_opt_code_put(^code, .Drop, -1, slot, -1, -1, f.line)
+        ir_opt_code_put(^code, .Return, -1, -1, -1, -1, f.line)
     }
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -506,14 +506,14 @@ ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) Never! {
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
 }
 
 // Drops of the arguments of the Call at `call` that `mask` hands over.
 ir_tail_put_handed: fn(code: ^IROptCode, f: IRFunction, call: Int, mask: Int, line: Int) Never! {
     loop position in 0..<f.c[call] {
         if ir_tail_has(mask, position) {
-            ir_opt_code_put(code, .Drop, -1, f.args[f.b[call] + position], -1, -1, line)
+            ir_opt_code_put(^code, .Drop, -1, f.args[f.b[call] + position], -1, -1, line)
         }
     }
 }

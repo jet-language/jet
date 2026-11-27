@@ -30,22 +30,22 @@ trust_semantic_lock_load: fn(project: String) -[FS]> SemanticLockFile? {
 // under the project lock. A missing or unstamped machine half gains a build
 // stamp first.
 trust_semantic_lock_atomic_commit: fn(project: String, lock: SemanticLockFile) -[FS, Env, Exec, Time, Time.Wait]> TrustError! {
-    trust_revalidate_semantic_lock(lock)
+    trust_revalidate_semantic_lock(lock)?
     path: trust_semantic_lock_live_path(project)
-    _guard: env_runtime_project_lock(project, SEMANTIC_LOCK_SCOPE)
+    _guard: env_runtime_project_lock(project, SEMANTIC_LOCK_SCOPE)?
     existing: files.read(path) ?? ""
     stripped: trust_strip_semantic_sections(existing)
     ^machine: stripped.copy()
     if {
         stripped.trim() == "" -> {
             ^fresh: pkg_lock_parse("version = 1\n") ?? return Err(trust_lock_error(err))
-            pkg_lock_ensure_build_stamp(project, fresh)
+            pkg_lock_ensure_build_stamp(project, ^fresh)
             machine = pkg_lock_write(fresh)
         }
         else -> {
             ^parsed: pkg_lock_parse(stripped) ?? return Err(trust_lock_error(err))
             if parsed.build_stamp == None {
-                pkg_lock_ensure_build_stamp(project, parsed)
+                pkg_lock_ensure_build_stamp(project, ^parsed)
                 machine = pkg_lock_write(parsed)
             }
         }
@@ -58,7 +58,7 @@ trust_semantic_lock_atomic_commit: fn(project: String, lock: SemanticLockFile) -
 // Merge three ways, refuse conflicts before any write, then commit the merged
 // lock.
 trust_semantic_lock_merge_revalidate_commit: fn(project: String, base: SemanticLockFile, left: SemanticLockFile, right: SemanticLockFile) -[FS, Env, Exec, Time, Time.Wait]> SemanticLockFile TrustError! {
-    merged: trust_merge_for_commit(base, left, right)
-    trust_semantic_lock_atomic_commit(project, merged)
+    merged: trust_merge_for_commit(base, left, right)?
+    trust_semantic_lock_atomic_commit(project, merged)?
     Ok(merged)
 }

@@ -119,14 +119,14 @@ envmodel_files_from_value: fn(value: CtValue) -> [ManagedFile] ManagedFileError!
             }
         }
         .Struct(_, fields) -> {
-            unique: envmodel_checked_unique_fields(fields, "files")
+            unique: envmodel_checked_unique_fields(fields, "files")?
             loop name in envmodel_sorted_keys(unique) {
                 entries.push(ManagedFileEntry{destination: name.copy(), value: unique[name]})
             }
         }
         .List(values) -> {
             loop item in values {
-                fields: envmodel_checked_managed_fields(item, "list entry")
+                fields: envmodel_checked_managed_fields(item, "list entry")?
                 destination: envmodel_optional_string_field(fields, "destination") ?? return Err(ManagedFileError.InvalidEntry("a managed file list entry needs a string `destination`"))
                 entries.push(ManagedFileEntry{destination: destination, value: item})
             }
@@ -137,7 +137,7 @@ envmodel_files_from_value: fn(value: CtValue) -> [ManagedFile] ManagedFileError!
     }
     ^managed: [ManagedFile]{}
     loop entry in entries {
-        managed.push(envmodel_managed_file_from_value(entry.destination, entry.value))
+        managed.push(envmodel_managed_file_from_value(entry.destination, entry.value)?)
     }
     managed.sort_by(fn(file) { file.destination })
     loop index in 1..<managed.len() {
@@ -157,7 +157,7 @@ envmodel_managed_file_from_value: fn(destination: String, value: CtValue) -> Man
         .Str(text) -> { file.content = Val(text.bytes()) }
         .Bytes(bytes) -> file.content = Val(bytes)
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-            fields: envmodel_checked_managed_fields(value, file.destination)
+            fields: envmodel_checked_managed_fields(value, file.destination)?
             has_source: fields.get("source") != None
             has_content: fields.get("content") != None
             if has_source && has_content {
@@ -181,7 +181,7 @@ envmodel_managed_file_from_value: fn(destination: String, value: CtValue) -> Man
                     return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` source/content must be a string or bytes"))
                 }
             }
-            if fields.get("mode") == .Val(mode) -> file.mode = envmodel_file_mode(mode)
+            if fields.get("mode") == .Val(mode) -> file.mode = envmodel_file_mode(mode)?
             if fields.get("permissions") == .Val(permissions) {
                 if permissions == {
                     .Int(number) -> {
@@ -242,7 +242,7 @@ envmodel_checked_managed_fields: fn(value: CtValue, scope: String) -> [String:Ct
             return Err(ManagedFileError.InvalidEntry("managed file {scope} must be a typed record"))
         }
     }
-    unique: envmodel_checked_unique_fields(fields, "managed file {scope}")
+    unique: envmodel_checked_unique_fields(fields, "managed file {scope}")?
     loop name in envmodel_sorted_keys(unique) {
         if name == {
             "destination" | "source" | "content" | "mode" | "permissions" | "sensitive" | "generation" -> {}

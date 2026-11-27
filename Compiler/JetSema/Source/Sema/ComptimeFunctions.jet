@@ -240,7 +240,7 @@ sema_comptime_find_checked_function: fn(functions: [SemaComptimeFunctionResult],
 // The functions of `functions` but those whose keys `keys` holds.
 sema_comptime_functions_without: fn(functions: [SemaComptimeFunctionResult], keys: [String]) -> [SemaComptimeFunctionResult] Never! {
     ^dropped: name_table_sized(keys.len() + 1)
-    loop key in keys -> ^_: name_intern(dropped, key)
+    loop key in keys -> ^_: name_intern(^dropped, key)
     kept: loop function in functions if name_find(dropped, function.function_key) == None -> function.copy()
     kept
 }
@@ -261,7 +261,7 @@ sema_comptime_checked_function_rows: fn(functions: [SemaComptimeFunctionResult])
     ^rows: SemaComptimeFunctionRows{keys: name_table_sized(functions.len() * 2 + 2), first: [Int]{-1}, next: [Int]{}, modules: [U32]{}}
     ^last: [Int]{-1}
     loop (row, checked) in functions {
-        id: name_index(name_intern(rows.keys, checked.function_key))
+        id: name_index(name_intern(^rows.keys, checked.function_key))
         if id == rows.first.len() {
             rows.first.push(-1)
             last.push(-1)
@@ -304,8 +304,9 @@ sema_comptime_push_obligations: fn(result: SemaComptimeFunctionResult, diagnosti
         return
     }
     mark: sema_failure_obligation_mark()
+    stale: sema_failure_marks_stale_mark()
     loop diagnostic in result.diagnostics {
-        if sema_failure_obligation_callee(diagnostic, mark) != None {
+        if sema_failure_obligation_callee(diagnostic, mark) != None || sema_failure_obligation_callee(diagnostic, stale) != None {
             diagnostics.push(diagnostic.copy())
         }
     }
@@ -325,7 +326,7 @@ sema_comptime_replay_demand: fn(result: SemaComptimeFunctionResult, program: Sem
 // sema_comptime_append_checked_function into one module result in place,
 // carrying the function's exact-int, copy and probe facts as well.
 sema_comptime_append_checked_function_to_module: fn(result: SemaComptimeFunctionResult, module_row: ^SemaGraphModuleResult) -> Bool Never! {
-    if !sema_comptime_append_checked_function(result, module_row.functions, module_row.call_facts, module_row.comptime_requests, module_row.name_references) {
+    if !sema_comptime_append_checked_function(result, ^module_row.functions, ^module_row.call_facts, ^module_row.comptime_requests, ^module_row.name_references) {
         return false
     }
     module_row.exact_int_reachable = module_row.exact_int_reachable || result.exact_int_reachable
@@ -371,7 +372,7 @@ sema_comptime_foreign_row: fn(graph: SemaRegistrationGraph, function_key: String
         }
         ^reported: [Diagnostic]{}
         ^source: [U8]{}
-        return sema_checked_inline_foreign_row(graph, graph.modules[declaring], graph.modules[declaring].functions[index], source, reported)
+        return sema_checked_inline_foreign_row(graph, graph.modules[declaring], graph.modules[declaring].functions[index], ^source, ^reported)
     }
     None
 }
@@ -415,7 +416,7 @@ sema_comptime_normalize_owner: fn(environment: SemaScopeEnvironment, program: Se
 
 sema_comptime_owner_generic_params: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, owner: Type, module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
     graph: program.registration_graph
-    sema_function_owner_generic_params(graph, owner, module_identity, diagnostics, complete)
+    sema_function_owner_generic_params(graph, owner, module_identity, ^diagnostics, ^complete)
 }
 
 // The result of a comptime function check that could not run, with `reason`
@@ -473,7 +474,7 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     // copy: a handle copy (Shared facts plus length and frontier ints): this check reads a frozen
     // prefix while environment.comptime_body_publication keeps advancing.
     ^body_values: environment.comptime_body_publication.copy()
-    entered: sema_scope_environment_enter_comptime_module(environment, program, module_identity, body_values)
+    entered: sema_scope_environment_enter_comptime_module(^environment, program, module_identity, body_values)
     if !entered -> return unresolved
     ^diagnostics: [Diagnostic]{}
     ^memory_row: sema_function_memory_position(memory_plan, module_identity, sema_function_memory_owner(source.kind), source.declaration.name, source.declaration.span)
@@ -493,12 +494,12 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
         }
         .None -> { memory_complete = false }
     }
-    sema_comptime_scopes_prepare(comptime_scopes, environment, program, sema_comptime_available_version(available))
+    sema_comptime_scopes_prepare(^comptime_scopes, environment, program, sema_comptime_available_version(available))
     if !comptime_scopes.slots[comptime_scopes.current].applied {
         loop diagnostic in comptime_scopes.slots[comptime_scopes.current].diagnostics {
             diagnostics.push(diagnostic.copy())
         }
-        sema_attach_diagnostic_source_locations(diagnostics, 0, environment.source_segments)
+        sema_attach_diagnostic_source_locations(^diagnostics, 0, environment.source_segments)
         ^failed: sema_comptime_function_unresolved(module_identity, function_key, "the scope of module `{module_text(graph.module_table, module_identity)}` could not be applied")
         failed.diagnostics = diagnostics
         return failed
@@ -512,14 +513,14 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     if owner_type != None {
         owner: owner_type ?? Type.Named{name: "Unit"}
         normalized_owner_type: sema_comptime_normalize_owner(environment, program, owner, module_identity) ?? return unresolved
-        environment.generic_params = sema_comptime_owner_generic_params(environment, program, normalized_owner_type, module_identity, diagnostics, owner_generic_complete)
+        environment.generic_params = sema_comptime_owner_generic_params(environment, program, normalized_owner_type, module_identity, ^diagnostics, ^owner_generic_complete)
         function_kind = if source.kind == {
             .Method(convention, _) -> TFuncKind.Method{self_convention: convention, owner_type: normalized_owner_type}
             .TraitMethod(is_unsafe, convention, _, trait_symbol, codec) -> TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention, owner_type: normalized_owner_type, trait_name: trait_symbol, serde_codec: codec}
             .TopLevel -> source.kind
         }
     }
-    mark: sema_scope_mark(comptime_scopes.slots[comptime_scopes.current].table)
+    mark: sema_scope_mark(^comptime_scopes.slots[comptime_scopes.current].table)
     comptime_scopes.slots[comptime_scopes.current].table.comptime_execution_depth = 1
     // The demand this check records rides the result, for a body pass that
     // takes it to record again (SemaDemandCapture). A Core function's check
@@ -529,10 +530,10 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     sema_demand_capture_open(graph)
     module_index: sema_registration_module_index(graph, module_identity) ?? -1
     comptime_scopes.slots[comptime_scopes.current].table.type_delta = [InternerDelta]{}
-    loaded: if module_index >= 0 -> sema_core_body_loaded(program, comptime_scopes.host_hooks, module_index, source.symbol.id, comptime_scopes.slots[comptime_scopes.current].table.type_delta, diagnostics, call_facts, calls, name_references) else -> None
-    ^checked: loaded ?? sema_function_check(memory_func, sema_program_symbol_key(program, source.symbol.id), function_kind, source.raw_protocol_return, environment, program, comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, diagnostics, call_facts, calls, name_references)
+    loaded: if module_index >= 0 -> sema_core_body_loaded(program, comptime_scopes.host_hooks, module_index, source.symbol.id, ^comptime_scopes.slots[comptime_scopes.current].table.type_delta, ^diagnostics, ^call_facts, ^calls, ^name_references) else -> None
+    ^checked: loaded ?? sema_function_check(memory_func, sema_program_symbol_key(program, source.symbol.id), function_kind, source.raw_protocol_return, ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^diagnostics, ^call_facts, ^calls, ^name_references)
     ^fn_delta: [InternerDelta]{}
-    sema_drain_scope_delta(program, fn_delta, comptime_scopes.slots[comptime_scopes.current].table, checked.value, calls, 0)
+    sema_drain_scope_delta(program, ^fn_delta, ^comptime_scopes.slots[comptime_scopes.current].table, ^checked.value, ^calls, 0)
     // A propagation site that reaches `Err` from a Core error family member
     // converts through its module's Prelude routine, which a module check
     // injects after its bodies. A compile-time closure runs before that, so
@@ -549,7 +550,7 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
         ^bodies: [FnBody]{checked_function}
         ^conversion_requests: [SemaComptimeRequest]{}
         ^conversion_references: [SemaNameReferenceFact]{}
-        ^_: sema_inject_prelude_error_conversions(sema_scope_environment_module_text(environment, program), environment, program, comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, bodies, [Int:[SemaPreludeConversionDemand]]{}, fn_delta, diagnostics, conversion_call_facts, conversion_requests, conversion_references, conversion_reasons, false)
+        ^_: sema_inject_prelude_error_conversions(sema_scope_environment_module_text(environment, program), ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^bodies, [Int:[SemaPreludeConversionDemand]]{}, ^fn_delta, ^diagnostics, ^conversion_call_facts, ^conversion_requests, ^conversion_references, ^conversion_reasons, false)
         loop bodies.len() > 1 { conversions.push(bodies.pop() ?? break) }
         conversions.reverse()
         checked.value = bodies.pop()
@@ -567,7 +568,7 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
         }
     }
     demand: sema_demand_capture_close(graph)
-    sema_scope_rollback(comptime_scopes.slots[comptime_scopes.current].table, mark)
+    sema_scope_rollback(^comptime_scopes.slots[comptime_scopes.current].table, mark)
     ^waiting: [String]{}
     if available.counted_values >= values.len() {
         ^seen_wait: name_table()
@@ -575,14 +576,14 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
             if reference.symbol.kind != SymbolKind.Constant -> next
             key: symbol_table_key(graph.symbols, reference.symbol.id)
             if name_find(available.keys, key) != None || name_find(seen_wait, key) != None -> next
-            ^_: name_intern(seen_wait, key)
+            ^_: name_intern(^seen_wait, key)
             waiting.push(key)
         }
     } else {
         ^dependencies: sema_comptime_environment_dependencies(environment, program, name_references, values) ?? return unresolved
         waiting = sema_comptime_waiting_dependencies(available, dependencies)
     }
-    sema_attach_diagnostic_source_locations(diagnostics, 0, environment.source_segments)
+    sema_attach_diagnostic_source_locations(^diagnostics, 0, environment.source_segments)
     ^incomplete_reasons: [String]{}
     if !memory_complete -> incomplete_reasons.push("its memory plan row is missing or incomplete")
     if !owner_generic_complete {
@@ -608,7 +609,7 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     }
     if checked.value == .Val(body) {
         resolved_graph: program.registration_graph
-        sema_comptime_drop_close_keys(resolved_graph, fn_delta, body.tree, module_identity, reachable)
+        sema_comptime_drop_close_keys(resolved_graph, fn_delta, body.tree, module_identity, ^reachable)
     }
     SemaComptimeFunctionResult{
         module_identity: module_identity,

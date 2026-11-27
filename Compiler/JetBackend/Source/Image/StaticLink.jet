@@ -548,13 +548,13 @@ link_put16: fn(out: ^[U8], at: Int, value: Int) Never! {
 }
 
 link_put32: fn(out: ^[U8], at: Int, value: Int) Never! {
-    link_put16(out, at, value)
-    link_put16(out, at + 2, value >> 16)
+    link_put16(^out, at, value)
+    link_put16(^out, at + 2, value >> 16)
 }
 
 link_put64: fn(out: ^[U8], at: Int, value: Int) Never! {
-    link_put32(out, at, value)
-    link_put32(out, at + 4, value >> 32)
+    link_put32(^out, at, value)
+    link_put32(^out, at + 4, value >> 32)
 }
 
 link_align: fn(value: Int, align: Int) -> Int Never! {
@@ -695,7 +695,7 @@ link_sec_addr: fn(c: LinkContext, s: Int) -> Int Never! {
 // The id of symbol name `name`, interned when new, with its row in the
 // per-name columns.
 link_name: fn(c: ^LinkContext, name: String) -> Int Never! {
-    id: name_index(name_intern(c.names, name))
+    id: name_index(name_intern(^c.names, name))
     loop c.name_global.len() <= id {
         c.name_member.push(-1)
         c.name_global.push(-1)
@@ -718,7 +718,7 @@ link_global_named: fn(c: LinkContext, name: String) -> Int Never! {
 }
 
 link_intern: fn(c: ^LinkContext, name: String) -> Int Never! {
-    name_id: link_name(c, name)
+    name_id: link_name(^c, name)
     if c.name_global[name_id] >= 0 -> return c.name_global[name_id]
     id: c.g_name.len()
     c.name_global[name_id] = id
@@ -858,11 +858,11 @@ link_got_key: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
 // a report) when it is not an x86-64 ELF relocatable object.
 link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String) -> Bool Never! {
     if size < LINK_EHDR_SIZE || link_u32(c.bufs, b, base) != 0x464c457f || link_u8(c.bufs, b, base + 4) != 2 || link_u8(c.bufs, b, base + 5) != 1 {
-        link_error(c, "{name}: not a 64-bit little-endian ELF object")
+        link_error(^c, "{name}: not a 64-bit little-endian ELF object")
         return false
     }
     if link_u16(c.bufs, b, base + 16) != 1 || link_u16(c.bufs, b, base + 18) != 62 {
-        link_error(c, "{name}: not an x86-64 relocatable object")
+        link_error(^c, "{name}: not an x86-64 relocatable object")
         return false
     }
     obj: c.obj_name.len()
@@ -961,7 +961,7 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
         zb: link_sec_buf(c, obj, zs)
         zo: link_sec_offset(c, obj, zs)
         zsz: link_sec_size(c, obj, zs)
-        link_zone_spans(c, zb, zo, zsz, first)
+        link_zone_spans(^c, zb, zo, zsz, first)
     }
     loop _ in 0..<sym_count -> c.sym_global.push(-1)
     // COMDAT groups: a group whose signature was already loaded discards its
@@ -973,7 +973,7 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
         at: link_sec_offset(c, obj, gs)
         if (link_u32(c.bufs, gb, at) & 1) == 0 -> next
         text: link_cstr(c.bufs, strtab_buf, strtab + link_u32(c.bufs, symtab_buf, symtab_at + 24 * link_u32(c.bufs, b, h + 44)))
-        signature: link_name(c, text)
+        signature: link_name(^c, text)
         if !c.name_comdat[signature] {
             c.name_comdat[signature] = true
             next
@@ -993,14 +993,14 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
         if bind == 0 -> next
         section: link_sym_shndx(c, obj, k)
         symbol_name: link_cstr(c.bufs, strtab_buf, strtab + link_u32(c.bufs, symtab_buf, at))
-        g: link_intern(c, symbol_name)
+        g: link_intern(^c, symbol_name)
         c.sym_global[first_symbol + k] = g
         weak: bind == 2
         value: link_u64(c.bufs, symtab_buf, at + 8)
         symbol_size: link_u64(c.bufs, symtab_buf, at + 16)
         kind: c.g_kind[g]
         if {
-            section == LINK_UNDEF -> link_reference(c, g, weak)
+            section == LINK_UNDEF -> link_reference(^c, g, weak)
             section == LINK_COMMON -> {
                 if kind == LINK_G_NONE || kind == LINK_G_COMMON {
                     c.g_kind[g] = LINK_G_COMMON
@@ -1020,13 +1020,13 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
                 earlier: c.g_obj[g]
                 seen_in: if earlier >= 0 -> c.obj_name[earlier] else -> "the linker"
                 message: "duplicate symbol `{symbol_name}`: defined in {seen_in} and {name}"
-                link_error(c, message)
+                link_error(^c, message)
             }
         }
     }
     loop k in eh {
         s: first + k
-        if link_class(c, obj, s) == LINK_EH -> link_parse_eh(c, obj, s)
+        if link_class(c, obj, s) == LINK_EH -> link_parse_eh(^c, obj, s)
     }
     true
 }
@@ -1105,7 +1105,7 @@ link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) Never! {
         length: link_u32(c.bufs, b, base + off)
         if length == 0 -> break
         if length == 0xffffffff {
-            link_reloc_error(c, s, off, "64-bit .eh_frame records are not supported")
+            link_reloc_error(^c, s, off, "64-bit .eh_frame records are not supported")
             return
         }
         total: length + 4
@@ -1114,7 +1114,7 @@ link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) Never! {
         ^cie: -1
         if id != 0 {
             cie = starts.get(off + 4 - id) ?? -1
-            if cie < 0 -> link_reloc_error(c, s, off, "the FDE names no CIE")
+            if cie < 0 -> link_reloc_error(^c, s, off, "the FDE names no CIE")
         }
         first: k
         ^target: -1
@@ -1123,7 +1123,7 @@ link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) Never! {
             rel_off: link_u64(c.bufs, rb, at)
             if rel_off >= off + total -> break
             if rel_off < off {
-                link_reloc_error(c, s, rel_off, "relocations are not sorted by offset")
+                link_reloc_error(^c, s, rel_off, "relocations are not sorted by offset")
                 return
             }
             if id != 0 && rel_off == off + 8 -> target = link_u32(c.bufs, rb, at + 12)
@@ -1159,7 +1159,7 @@ link_pull: fn(c: ^LinkContext, key: Int) Never! {
     b: c.archive_buffer[index]
     start: c.archives[index].starts[member]
     size: c.archives[index].sizes[member]
-    ^_: link_load_object(c, b, start, size, name)
+    ^_: link_load_object(^c, b, start, size, name)
 }
 
 // Pull members until no queued strong reference can be satisfied.
@@ -1170,7 +1170,7 @@ link_resolve: fn(c: ^LinkContext) Never! {
         f: link_final(c, g)
         if c.g_kind[f] != LINK_G_NONE -> next
         key: c.name_member[c.g_name_id[f]]
-        if key >= 0 -> link_pull(c, key)
+        if key >= 0 -> link_pull(^c, key)
     }
 }
 
@@ -1313,7 +1313,7 @@ link_synth_rel32: fn(s: ^LinkSynth, name: String, kind: Int) Never! {
     s.rel_names.push(name.copy())
     s.rel_types.push(kind)
     s.rel_addends.push(-4)
-    link_synth_code(s, [Int]{0, 0, 0, 0})
+    link_synth_code(^s, [Int]{0, 0, 0, 0})
 }
 
 // A 32-bit field holding the distance from itself to `name` (data, not an
@@ -1323,7 +1323,7 @@ link_synth_pcrel_field: fn(s: ^LinkSynth, name: String) Never! {
     s.rel_names.push(name.copy())
     s.rel_types.push(LINK_R_PC32)
     s.rel_addends.push(0)
-    link_synth_code(s, [Int]{0, 0, 0, 0})
+    link_synth_code(^s, [Int]{0, 0, 0, 0})
 }
 
 link_synth_define: fn(s: ^LinkSynth, name: String, section: Int, value: Int) Never! {
@@ -1335,7 +1335,7 @@ link_synth_define: fn(s: ^LinkSynth, name: String, section: Int, value: Int) Nev
 link_synth_function: fn(s: ^LinkSynth, name: String) Never! {
     loop s.text.len() % 16 != 0 -> s.text.push(U8{0xcc})
     at: s.text.len()
-    link_synth_define(s, name, 1, at)
+    link_synth_define(^s, name, 1, at)
 }
 
 // The ELF relocatable object for `s`: .text, .data, .bss, .rela.text,
@@ -1351,74 +1351,74 @@ link_synth_object: fn(s: LinkSynth) -> [U8] Never! {
     ^index_of: [Int]{0}
     ^rel_ids: [Int]{}
     loop (k, name) in s.def_names {
-        elf64_u32(symtab, elf64_string(strtab, name))
+        elf64_u32(^symtab, elf64_string(^strtab, name))
         symtab.push(U8{if s.def_sections[k] == 1 -> 0x12 else -> 0x11})
         symtab.push(U8{0})
-        elf64_u16(symtab, s.def_sections[k])
-        elf64_u64(symtab, s.def_values[k])
-        elf64_u64(symtab, 0)
-        id: name_index(name_intern(names, name))
+        elf64_u16(^symtab, s.def_sections[k])
+        elf64_u64(^symtab, s.def_values[k])
+        elf64_u64(^symtab, 0)
+        id: name_index(name_intern(^names, name))
         loop index_of.len() <= id -> index_of.push(0)
         index_of[id] = k + 1
     }
     loop name in s.rel_names {
-        id: name_index(name_intern(names, name))
+        id: name_index(name_intern(^names, name))
         loop index_of.len() <= id -> index_of.push(0)
         rel_ids.push(id)
         if index_of[id] > 0 -> next
         index_of[id] = symtab.len().div_euclid(24)
-        elf64_u32(symtab, elf64_string(strtab, name))
+        elf64_u32(^symtab, elf64_string(^strtab, name))
         symtab.push(U8{0x10})
         symtab.push(U8{0})
-        elf64_u16(symtab, 0)
-        elf64_u64(symtab, 0)
-        elf64_u64(symtab, 0)
+        elf64_u16(^symtab, 0)
+        elf64_u64(^symtab, 0)
+        elf64_u64(^symtab, 0)
     }
     ^rela: [U8]{}
     loop (k, at) in s.rel_at {
-        elf64_u64(rela, at)
-        elf64_u64(rela, (index_of[rel_ids[k]] << 32) | s.rel_types[k])
-        elf64_u64(rela, s.rel_addends[k])
+        elf64_u64(^rela, at)
+        elf64_u64(^rela, (index_of[rel_ids[k]] << 32) | s.rel_types[k])
+        elf64_u64(^rela, s.rel_addends[k])
     }
     ^shstrtab: [U8]{U8{0}}
     section_names: [String]{".text", ".data", ".bss", ".rela.text", ".symtab", ".strtab", ".shstrtab"}
     ^name_at: [Int]{0}
-    loop name in section_names -> name_at.push(elf64_string(shstrtab, name))
+    loop name in section_names -> name_at.push(elf64_string(^shstrtab, name))
     ^bytes: [U8]{}
     ident: [Int]{0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     loop byte in ident -> bytes.push(U8{byte})
-    elf64_u16(bytes, 1)
-    elf64_u16(bytes, 62)
-    elf64_u32(bytes, 1)
-    elf64_u64(bytes, 0)
-    elf64_u64(bytes, 0)
+    elf64_u16(^bytes, 1)
+    elf64_u16(^bytes, 62)
+    elf64_u32(^bytes, 1)
+    elf64_u64(^bytes, 0)
+    elf64_u64(^bytes, 0)
     shoff_at: bytes.len()
-    elf64_u64(bytes, 0)
-    elf64_u32(bytes, 0)
-    elf64_u16(bytes, LINK_EHDR_SIZE)
-    elf64_u16(bytes, 0)
-    elf64_u16(bytes, 0)
-    elf64_u16(bytes, 64)
-    elf64_u16(bytes, 8)
-    elf64_u16(bytes, 7)
+    elf64_u64(^bytes, 0)
+    elf64_u32(^bytes, 0)
+    elf64_u16(^bytes, LINK_EHDR_SIZE)
+    elf64_u16(^bytes, 0)
+    elf64_u16(^bytes, 0)
+    elf64_u16(^bytes, 64)
+    elf64_u16(^bytes, 8)
+    elf64_u16(^bytes, 7)
     contents: [[U8]]{s.text, s.data, rela, symtab, strtab, shstrtab}
     ^offsets: [Int]{}
     loop content in contents {
-        elf64_pad(bytes, 16)
+        elf64_pad(^bytes, 16)
         offsets.push(bytes.len())
         loop byte in content -> bytes.push(byte)
     }
-    elf64_pad(bytes, 8)
+    elf64_pad(^bytes, 8)
     shoff: bytes.len()
     loop shift in 0..<8 -> bytes[shoff_at + shift] = U8{(shoff >> (8 * shift)) & 255}
-    elf64_section_header(bytes, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    elf64_section_header(bytes, name_at[1], 1, 6, offsets[0], s.text.len(), 0, 0, 16, 0)
-    elf64_section_header(bytes, name_at[2], 1, 3, offsets[1], s.data.len(), 0, 0, 8, 0)
-    elf64_section_header(bytes, name_at[3], 8, 3, offsets[2], s.bss, 0, 0, 16, 0)
-    elf64_section_header(bytes, name_at[4], 4, 0x40, offsets[2], rela.len(), 5, 1, 8, 24)
-    elf64_section_header(bytes, name_at[5], 2, 0, offsets[3], symtab.len(), 6, 1, 8, 24)
-    elf64_section_header(bytes, name_at[6], 3, 0, offsets[4], strtab.len(), 0, 0, 1, 0)
-    elf64_section_header(bytes, name_at[7], 3, 0, offsets[5], shstrtab.len(), 0, 0, 1, 0)
+    elf64_section_header(^bytes, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    elf64_section_header(^bytes, name_at[1], 1, 6, offsets[0], s.text.len(), 0, 0, 16, 0)
+    elf64_section_header(^bytes, name_at[2], 1, 3, offsets[1], s.data.len(), 0, 0, 8, 0)
+    elf64_section_header(^bytes, name_at[3], 8, 3, offsets[2], s.bss, 0, 0, 16, 0)
+    elf64_section_header(^bytes, name_at[4], 4, 0x40, offsets[2], rela.len(), 5, 1, 8, 24)
+    elf64_section_header(^bytes, name_at[5], 2, 0, offsets[3], symtab.len(), 6, 1, 8, 24)
+    elf64_section_header(^bytes, name_at[6], 3, 0, offsets[4], strtab.len(), 0, 0, 1, 0)
+    elf64_section_header(^bytes, name_at[7], 3, 0, offsets[5], shstrtab.len(), 0, 0, 1, 0)
     bytes
 }
 
@@ -1427,7 +1427,7 @@ link_load_synth: fn(c: ^LinkContext, s: LinkSynth, name: String) Never! {
     b: c.bufs.len()
     size: bytes.len()
     c.bufs.push(bytes)
-    ^_: link_load_object(c, b, 0, size, name)
+    ^_: link_load_object(^c, b, 0, size, name)
 }
 
 // The startup object for musl: `_start` hands `__jet_link_main` to
@@ -1440,59 +1440,59 @@ link_load_synth: fn(c: ^LinkContext, s: LinkSynth, name: String) Never! {
 // It also defines `__dso_handle`, which crtbegin.o defines in gcc links.
 link_startup: fn(c: LinkContext, register_frames: Bool) -> LinkSynth Never! {
     ^s: link_synth()
-    link_synth_function(s, "_start")
+    link_synth_function(^s, "_start")
     // xor ebp, ebp; mov rsi, [rsp]; lea rdx, [rsp + 8]; and rsp, -16; lea rdi, [rip + __jet_link_main]
-    link_synth_code(s, [Int]{0x31, 0xed, 0x48, 0x8b, 0x34, 0x24, 0x48, 0x8d, 0x54, 0x24, 0x08, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x8d, 0x3d})
-    link_synth_rel32(s, "__jet_link_main", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x31, 0xed, 0x48, 0x8b, 0x34, 0x24, 0x48, 0x8d, 0x54, 0x24, 0x08, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x8d, 0x3d})
+    link_synth_rel32(^s, "__jet_link_main", LINK_R_PC32)
     // xor ecx, ecx; xor r8d, r8d; xor r9d, r9d; call __libc_start_main; hlt
-    link_synth_code(s, [Int]{0x31, 0xc9, 0x45, 0x31, 0xc0, 0x45, 0x31, 0xc9, 0xe8})
-    link_synth_rel32(s, "__libc_start_main", LINK_R_PLT32)
-    link_synth_code(s, [Int]{0xf4})
-    link_synth_function(s, "__jet_link_main")
+    link_synth_code(^s, [Int]{0x31, 0xc9, 0x45, 0x31, 0xc0, 0x45, 0x31, 0xc9, 0xe8})
+    link_synth_rel32(^s, "__libc_start_main", LINK_R_PLT32)
+    link_synth_code(^s, [Int]{0xf4})
+    link_synth_function(^s, "__jet_link_main")
     // push rbx; push r12; push r13; push r14; sub rsp, 8; mov r12d, edi; mov r13, rsi; mov r14, rdx
-    link_synth_code(s, [Int]{0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xec, 0x08, 0x41, 0x89, 0xfc, 0x49, 0x89, 0xf5, 0x49, 0x89, 0xd6})
+    link_synth_code(^s, [Int]{0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xec, 0x08, 0x41, 0x89, 0xfc, 0x49, 0x89, 0xf5, 0x49, 0x89, 0xd6})
     threads: link_thread_libc(c)
     if threads {
         // lea rdi, [rip + __jet_thread_create]; lea rsi, [rip + pthread_join];
         // lea rdx, [rip + pthread_detach]; call jet_rt_thread_libc
-        link_synth_code(s, [Int]{0x48, 0x8d, 0x3d})
-        link_synth_rel32(s, LINK_THREAD_CREATE, LINK_R_PC32)
-        link_synth_code(s, [Int]{0x48, 0x8d, 0x35})
-        link_synth_rel32(s, "pthread_join", LINK_R_PC32)
-        link_synth_code(s, [Int]{0x48, 0x8d, 0x15})
-        link_synth_rel32(s, "pthread_detach", LINK_R_PC32)
-        link_synth_code(s, [Int]{0xe8})
-        link_synth_rel32(s, LINK_THREAD_LIBC, LINK_R_PLT32)
+        link_synth_code(^s, [Int]{0x48, 0x8d, 0x3d})
+        link_synth_rel32(^s, LINK_THREAD_CREATE, LINK_R_PC32)
+        link_synth_code(^s, [Int]{0x48, 0x8d, 0x35})
+        link_synth_rel32(^s, "pthread_join", LINK_R_PC32)
+        link_synth_code(^s, [Int]{0x48, 0x8d, 0x15})
+        link_synth_rel32(^s, "pthread_detach", LINK_R_PC32)
+        link_synth_code(^s, [Int]{0xe8})
+        link_synth_rel32(^s, LINK_THREAD_LIBC, LINK_R_PLT32)
     }
     if register_frames {
         // lea rdi, [rip + __EH_FRAME_BEGIN__]; lea rsi, [rip + __jet_eh_object]; call __jet_eh_startup
-        link_synth_code(s, [Int]{0x48, 0x8d, 0x3d})
-        link_synth_rel32(s, "__EH_FRAME_BEGIN__", LINK_R_PC32)
-        link_synth_code(s, [Int]{0x48, 0x8d, 0x35})
-        link_synth_rel32(s, "__jet_eh_object", LINK_R_PC32)
-        link_synth_code(s, [Int]{0xe8})
-        link_synth_rel32(s, "__jet_eh_startup", LINK_R_PLT32)
+        link_synth_code(^s, [Int]{0x48, 0x8d, 0x3d})
+        link_synth_rel32(^s, "__EH_FRAME_BEGIN__", LINK_R_PC32)
+        link_synth_code(^s, [Int]{0x48, 0x8d, 0x35})
+        link_synth_rel32(^s, "__jet_eh_object", LINK_R_PC32)
+        link_synth_code(^s, [Int]{0xe8})
+        link_synth_rel32(^s, "__jet_eh_startup", LINK_R_PLT32)
     }
     // lea rbx, [rip + __jet_init_array_start]
-    link_synth_code(s, [Int]{0x48, 0x8d, 0x1d})
-    link_synth_rel32(s, "__jet_init_array_start", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x48, 0x8d, 0x1d})
+    link_synth_rel32(^s, "__jet_init_array_start", LINK_R_PC32)
     // next: lea rax, [rip + __jet_init_array_end]; cmp rbx, rax; jae done
-    link_synth_code(s, [Int]{0x48, 0x8d, 0x05})
-    link_synth_rel32(s, "__jet_init_array_end", LINK_R_PC32)
-    link_synth_code(s, [Int]{0x48, 0x39, 0xc3, 0x73, 0x11})
+    link_synth_code(^s, [Int]{0x48, 0x8d, 0x05})
+    link_synth_rel32(^s, "__jet_init_array_end", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x48, 0x39, 0xc3, 0x73, 0x11})
     // mov edi, r12d; mov rsi, r13; mov rdx, r14; call [rbx]; add rbx, 8; jmp next
-    link_synth_code(s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0xff, 0x13, 0x48, 0x83, 0xc3, 0x08, 0xeb, 0xe3})
+    link_synth_code(^s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0xff, 0x13, 0x48, 0x83, 0xc3, 0x08, 0xeb, 0xe3})
     // done: mov edi, r12d; mov rsi, r13; mov rdx, r14; add rsp, 8; pop r14; pop r13; pop r12; pop rbx; jmp main
-    link_synth_code(s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0x48, 0x83, 0xc4, 0x08, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xe9})
-    link_synth_rel32(s, "main", LINK_R_PLT32)
-    if threads -> link_thread_create(s)
-    link_synth_define(s, "__dso_handle", 2, 0)
+    link_synth_code(^s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0x48, 0x83, 0xc4, 0x08, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xe9})
+    link_synth_rel32(^s, "main", LINK_R_PLT32)
+    if threads -> link_thread_create(^s)
+    link_synth_define(^s, "__dso_handle", 2, 0)
     loop _ in 0..<8 -> s.data.push(U8{0})
     // libgcc's `object: struct` for the registered tables (at most 8 words),
     // then the registration state the lazy `_dl_find_object` keeps
     // (link_eh_shims): 0 none, 1 registering, 2 registered.
-    link_synth_define(s, "__jet_eh_object", 3, 0)
-    link_synth_define(s, "__jet_eh_state", 3, 128)
+    link_synth_define(^s, "__jet_eh_object", 3, 0)
+    link_synth_define(^s, "__jet_eh_state", 3, 128)
     s.bss = 136
     s
 }
@@ -1505,32 +1505,32 @@ link_startup: fn(c: LinkContext, register_frames: Bool) -> LinkSynth Never! {
 // environment, stack guard and stdio setup have no reader there.
 link_owned_startup: fn() -> LinkSynth Never! {
     ^s: link_synth()
-    link_synth_function(s, LINK_OWNED_START)
+    link_synth_function(^s, LINK_OWNED_START)
     // xor ebp, ebp; mov r12, [rsp]; lea r13, [rsp + 8]; lea r14, [r13 + r12 * 8 + 8]; and rsp, -16
-    link_synth_code(s, [Int]{0x31, 0xed, 0x4c, 0x8b, 0x24, 0x24, 0x4c, 0x8d, 0x6c, 0x24, 0x08, 0x4f, 0x8d, 0x74, 0xe5, 0x08, 0x48, 0x83, 0xe4, 0xf0})
+    link_synth_code(^s, [Int]{0x31, 0xed, 0x4c, 0x8b, 0x24, 0x24, 0x4c, 0x8d, 0x6c, 0x24, 0x08, 0x4f, 0x8d, 0x74, 0xe5, 0x08, 0x48, 0x83, 0xe4, 0xf0})
     // lea rbx, [rip + __jet_init_array_start]
-    link_synth_code(s, [Int]{0x48, 0x8d, 0x1d})
-    link_synth_rel32(s, "__jet_init_array_start", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x48, 0x8d, 0x1d})
+    link_synth_rel32(^s, "__jet_init_array_start", LINK_R_PC32)
     // next: lea rax, [rip + __jet_init_array_end]; cmp rbx, rax; jae done
-    link_synth_code(s, [Int]{0x48, 0x8d, 0x05})
-    link_synth_rel32(s, "__jet_init_array_end", LINK_R_PC32)
-    link_synth_code(s, [Int]{0x48, 0x39, 0xc3, 0x73, 0x11})
+    link_synth_code(^s, [Int]{0x48, 0x8d, 0x05})
+    link_synth_rel32(^s, "__jet_init_array_end", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x48, 0x39, 0xc3, 0x73, 0x11})
     // mov edi, r12d; mov rsi, r13; mov rdx, r14; call [rbx]; add rbx, 8; jmp next
-    link_synth_code(s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0xff, 0x13, 0x48, 0x83, 0xc3, 0x08, 0xeb, 0xe3})
+    link_synth_code(^s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0xff, 0x13, 0x48, 0x83, 0xc3, 0x08, 0xeb, 0xe3})
     // done: mov edi, r12d; mov rsi, r13; mov rdx, r14; call main
-    link_synth_code(s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0xe8})
-    link_synth_rel32(s, "main", LINK_R_PLT32)
+    link_synth_code(^s, [Int]{0x44, 0x89, 0xe7, 0x4c, 0x89, 0xee, 0x4c, 0x89, 0xf2, 0xe8})
+    link_synth_rel32(^s, "main", LINK_R_PLT32)
     // mov r12d, eax; lea rbx, [rip + __fini_array_end]
-    link_synth_code(s, [Int]{0x41, 0x89, 0xc4, 0x48, 0x8d, 0x1d})
-    link_synth_rel32(s, "__fini_array_end", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x41, 0x89, 0xc4, 0x48, 0x8d, 0x1d})
+    link_synth_rel32(^s, "__fini_array_end", LINK_R_PC32)
     // back: lea rax, [rip + __fini_array_start]; cmp rbx, rax; jbe exit
-    link_synth_code(s, [Int]{0x48, 0x8d, 0x05})
-    link_synth_rel32(s, "__fini_array_start", LINK_R_PC32)
-    link_synth_code(s, [Int]{0x48, 0x39, 0xc3, 0x76, 0x08})
+    link_synth_code(^s, [Int]{0x48, 0x8d, 0x05})
+    link_synth_rel32(^s, "__fini_array_start", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x48, 0x39, 0xc3, 0x76, 0x08})
     // sub rbx, 8; call [rbx]; jmp back
-    link_synth_code(s, [Int]{0x48, 0x83, 0xeb, 0x08, 0xff, 0x13, 0xeb, 0xec})
+    link_synth_code(^s, [Int]{0x48, 0x83, 0xeb, 0x08, 0xff, 0x13, 0xeb, 0xec})
     // exit: mov edi, r12d; mov eax, 231 (exit_group); syscall; hlt
-    link_synth_code(s, [Int]{0x44, 0x89, 0xe7, 0xb8, 0xe7, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xf4})
+    link_synth_code(^s, [Int]{0x44, 0x89, 0xe7, 0xb8, 0xe7, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xf4})
     s
 }
 
@@ -1561,23 +1561,23 @@ LINK_THREAD_CREATE: "__jet_thread_create"
 // (musl's pthread_attr_init and pthread_attr_destroy always return 0). The
 // pthread_attr_t (56 bytes in musl on x86-64) lives in its frame.
 link_thread_create: fn(s: ^LinkSynth) Never! {
-    link_synth_function(s, LINK_THREAD_CREATE)
+    link_synth_function(^s, LINK_THREAD_CREATE)
     // push rbx; push r12; push r13; push r14; sub rsp, 72; mov rbx, rdi;
     // mov r12, rsi; mov r13, rdx; mov r14, rcx; mov rdi, rsp; call pthread_attr_init
-    link_synth_code(s, [Int]{0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xec, 0x48, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xd5, 0x49, 0x89, 0xce, 0x48, 0x89, 0xe7, 0xe8})
-    link_synth_rel32(s, "pthread_attr_init", LINK_R_PLT32)
+    link_synth_code(^s, [Int]{0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xec, 0x48, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xd5, 0x49, 0x89, 0xce, 0x48, 0x89, 0xe7, 0xe8})
+    link_synth_rel32(^s, "pthread_attr_init", LINK_R_PLT32)
     // mov rdi, rsp; mov rsi, r14; call pthread_attr_setstacksize
-    link_synth_code(s, [Int]{0x48, 0x89, 0xe7, 0x4c, 0x89, 0xf6, 0xe8})
-    link_synth_rel32(s, "pthread_attr_setstacksize", LINK_R_PLT32)
+    link_synth_code(^s, [Int]{0x48, 0x89, 0xe7, 0x4c, 0x89, 0xf6, 0xe8})
+    link_synth_rel32(^s, "pthread_attr_setstacksize", LINK_R_PLT32)
     // test eax, eax; jnz done; mov rdi, rbx; mov rsi, rsp; mov rdx, r12;
     // mov rcx, r13; call pthread_create
-    link_synth_code(s, [Int]{0x85, 0xc0, 0x75, 0x11, 0x48, 0x89, 0xdf, 0x48, 0x89, 0xe6, 0x4c, 0x89, 0xe2, 0x4c, 0x89, 0xe9, 0xe8})
-    link_synth_rel32(s, "pthread_create", LINK_R_PLT32)
+    link_synth_code(^s, [Int]{0x85, 0xc0, 0x75, 0x11, 0x48, 0x89, 0xdf, 0x48, 0x89, 0xe6, 0x4c, 0x89, 0xe2, 0x4c, 0x89, 0xe9, 0xe8})
+    link_synth_rel32(^s, "pthread_create", LINK_R_PLT32)
     // done: mov ebx, eax; mov rdi, rsp; call pthread_attr_destroy
-    link_synth_code(s, [Int]{0x89, 0xc3, 0x48, 0x89, 0xe7, 0xe8})
-    link_synth_rel32(s, "pthread_attr_destroy", LINK_R_PLT32)
+    link_synth_code(^s, [Int]{0x89, 0xc3, 0x48, 0x89, 0xe7, 0xe8})
+    link_synth_rel32(^s, "pthread_attr_destroy", LINK_R_PLT32)
     // mov eax, ebx; add rsp, 72; pop r14; pop r13; pop r12; pop rbx; ret
-    link_synth_code(s, [Int]{0x89, 0xd8, 0x48, 0x83, 0xc4, 0x48, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3})
+    link_synth_code(^s, [Int]{0x89, 0xd8, 0x48, 0x83, 0xc4, 0x48, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3})
 }
 
 // Whether the link has the runtime's LINK_THREAD_LIBC and every one of
@@ -1606,22 +1606,22 @@ link_shims: fn(c: ^LinkContext) -> Bool Never! {
         name: c.g_name[g].copy()
         if link_lfs64_base(name) == .Val(base) {
             if link_resolvable(c, base) {
-                target: link_intern(c, base)
+                target: link_intern(^c, base)
                 c.g_alias[g] = target
-                link_reference(c, target, false)
+                link_reference(^c, target, false)
                 changed = true
             }
             next
         }
         if name == LINK_FAULT_REPORT {
-            if c.fault_report != .Import -> link_fault_report(report, c.fault_report)
+            if c.fault_report != .Import -> link_fault_report(^report, c.fault_report)
             next
         }
         if link_alloc_shim_target(name) == .Val(target) {
-            link_synth_function(s, name)
-            if target == "" -> link_synth_code(s, [Int]{0xc3}) else {
-                link_synth_code(s, [Int]{0xe9})
-                link_synth_rel32(s, target, LINK_R_PLT32)
+            link_synth_function(^s, name)
+            if target == "" -> link_synth_code(^s, [Int]{0xc3}) else {
+                link_synth_code(^s, [Int]{0xe9})
+                link_synth_rel32(^s, target, LINK_R_PLT32)
             }
             next
         }
@@ -1630,32 +1630,32 @@ link_shims: fn(c: ^LinkContext) -> Bool Never! {
                 // xor eax, eax; ret: musl's resolver reads resolv.conf on every
                 // lookup, so there is no cached state to reload (musl's own
                 // `res_init` is the same).
-                link_synth_function(s, name)
-                link_synth_code(s, [Int]{0x31, 0xc0, 0xc3})
+                link_synth_function(^s, name)
+                link_synth_code(^s, [Int]{0x31, 0xc0, 0xc3})
             }
             name == "gnu_get_libc_version" -> {
                 // lea rax, [rip + __jet_libc_version]; ret. The gnu-target std
                 // asks only to decide whether to call `__res_init` after a
                 // resolver failure; 2.26 is the first glibc that reloads
                 // resolv.conf itself, which musl always does.
-                link_synth_function(s, name)
-                link_synth_code(s, [Int]{0x48, 0x8d, 0x05})
-                link_synth_rel32(s, "__jet_libc_version", LINK_R_PC32)
-                link_synth_code(s, [Int]{0xc3})
+                link_synth_function(^s, name)
+                link_synth_code(^s, [Int]{0x48, 0x8d, 0x05})
+                link_synth_rel32(^s, "__jet_libc_version", LINK_R_PC32)
+                link_synth_code(^s, [Int]{0xc3})
                 version_at: s.data.len()
-                link_synth_define(s, "__jet_libc_version", 2, version_at)
+                link_synth_define(^s, "__jet_libc_version", 2, version_at)
                 loop byte in "2.26".bytes() -> s.data.push(byte)
                 s.data.push(U8{0})
             }
         }
     }
-    if s.def_names.len() == 0 && report.def_names.len() == 0 && !changed -> link_eh_shims(c, s)
+    if s.def_names.len() == 0 && report.def_names.len() == 0 && !changed -> link_eh_shims(c, ^s)
     if s.def_names.len() > 0 {
-        link_load_synth(c, s, "<linker shims>")
+        link_load_synth(^c, s, "<linker shims>")
         changed = true
     }
     if report.def_names.len() > 0 {
-        link_load_synth(c, report, LINK_FAULT_REPORT_OBJECT)
+        link_load_synth(^c, report, LINK_FAULT_REPORT_OBJECT)
         // Its .text, the synthetic object's section 1 (link_synth_object).
         c.fault_report_section = c.obj_first_section[c.obj_name.len() - 1] + 1
         changed = true
@@ -1669,7 +1669,7 @@ link_shims: fn(c: ^LinkContext) -> Bool Never! {
 // section calling it (link_rows_in_order), so the handler and its report
 // share one run of code as they would in one function.
 link_fault_report: fn(s: ^LinkSynth, report: LinkFaultReport) Never! {
-    link_synth_function(s, LINK_FAULT_REPORT)
+    link_synth_function(^s, LINK_FAULT_REPORT)
     if report == .Addresses -> s.text.extend(X64_FAULT_REPORT_ADDRESSES) else {
         s.text.extend(X64_FAULT_REPORT)
     }
@@ -1681,7 +1681,7 @@ link_fault_report: fn(s: ^LinkSynth, report: LinkFaultReport) Never! {
 // image.
 x64_fault_report_object: fn() -> [U8] Never! {
     ^s: link_synth()
-    link_fault_report(s, LinkFaultReport.Full)
+    link_fault_report(^s, LinkFaultReport.Full)
     link_synth_object(s)
 }
 
@@ -1708,62 +1708,62 @@ link_eh_shims: fn(c: LinkContext, s: ^LinkSynth) Never! {
     unwinder: link_defined_name(c, "_Unwind_Find_FDE")
     lazy: startup && find && unwinder
     if startup {
-        link_synth_function(s, "__jet_eh_startup")
+        link_synth_function(^s, "__jet_eh_startup")
         if {
             lazy || !unwinder -> {
                 // ret
-                link_synth_code(s, [Int]{0xc3})
+                link_synth_code(^s, [Int]{0xc3})
             }
             else -> {
                 // jmp __register_frame_info (rdi: the tables, rsi: the object)
-                link_synth_code(s, [Int]{0xe9})
-                link_synth_rel32(s, "__register_frame_info", LINK_R_PLT32)
+                link_synth_code(^s, [Int]{0xe9})
+                link_synth_rel32(^s, "__register_frame_info", LINK_R_PLT32)
             }
         }
     }
     if !find {
         return
     }
-    link_synth_function(s, "_dl_find_object")
+    link_synth_function(^s, "_dl_find_object")
     if !lazy {
         // mov eax, -1; ret: no object is found, so libgcc's unwinder uses the
         // tables registered at startup.
-        link_synth_code(s, [Int]{0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3})
+        link_synth_code(^s, [Int]{0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3})
         return
     }
     // mov eax, [rip + __jet_eh_state]; cmp eax, 2; je none; test eax, eax; jne header
-    link_synth_code(s, [Int]{0x8b, 0x05})
-    link_synth_rel32(s, "__jet_eh_state", LINK_R_PC32)
-    link_synth_code(s, [Int]{0x83, 0xf8, 0x02, 0x74, 0x5c, 0x85, 0xc0, 0x75, 0x39})
+    link_synth_code(^s, [Int]{0x8b, 0x05})
+    link_synth_rel32(^s, "__jet_eh_state", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x83, 0xf8, 0x02, 0x74, 0x5c, 0x85, 0xc0, 0x75, 0x39})
     // mov ecx, 1; lock cmpxchg [rip + __jet_eh_state], ecx; jne header
-    link_synth_code(s, [Int]{0xb9, 0x01, 0x00, 0x00, 0x00, 0xf0, 0x0f, 0xb1, 0x0d})
-    link_synth_rel32(s, "__jet_eh_state", LINK_R_PC32)
-    link_synth_code(s, [Int]{0x75, 0x2a})
+    link_synth_code(^s, [Int]{0xb9, 0x01, 0x00, 0x00, 0x00, 0xf0, 0x0f, 0xb1, 0x0d})
+    link_synth_rel32(^s, "__jet_eh_state", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x75, 0x2a})
     // push rsi; push rdi; sub rsp, 8; lea rdi, [rip + __EH_FRAME_BEGIN__]
-    link_synth_code(s, [Int]{0x56, 0x57, 0x48, 0x83, 0xec, 0x08, 0x48, 0x8d, 0x3d})
-    link_synth_rel32(s, "__EH_FRAME_BEGIN__", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x56, 0x57, 0x48, 0x83, 0xec, 0x08, 0x48, 0x8d, 0x3d})
+    link_synth_rel32(^s, "__EH_FRAME_BEGIN__", LINK_R_PC32)
     // lea rsi, [rip + __jet_eh_object]; call __register_frame_info
-    link_synth_code(s, [Int]{0x48, 0x8d, 0x35})
-    link_synth_rel32(s, "__jet_eh_object", LINK_R_PC32)
-    link_synth_code(s, [Int]{0xe8})
-    link_synth_rel32(s, "__register_frame_info", LINK_R_PLT32)
+    link_synth_code(^s, [Int]{0x48, 0x8d, 0x35})
+    link_synth_rel32(^s, "__jet_eh_object", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0xe8})
+    link_synth_rel32(^s, "__register_frame_info", LINK_R_PLT32)
     // add rsp, 8; pop rdi; pop rsi; mov eax, 2; xchg [rip + __jet_eh_state], eax
-    link_synth_code(s, [Int]{0x48, 0x83, 0xc4, 0x08, 0x5f, 0x5e, 0xb8, 0x02, 0x00, 0x00, 0x00, 0x87, 0x05})
-    link_synth_rel32(s, "__jet_eh_state", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x48, 0x83, 0xc4, 0x08, 0x5f, 0x5e, 0xb8, 0x02, 0x00, 0x00, 0x00, 0x87, 0x05})
+    link_synth_rel32(^s, "__jet_eh_state", LINK_R_PC32)
     // header: the struct dl_find_object at rsi: flags, map start,
     // map end, link map 0, eh_frame `__jet_eh_hdr`; return 0.
     // xor eax, eax; mov [rsi], rax; mov [rsi + 8], rax; mov [rsi + 16], rax; mov [rsi + 24], rax; lea rax, [rip + __jet_eh_hdr]
-    link_synth_code(s, [Int]{0x31, 0xc0, 0x48, 0x89, 0x06, 0x48, 0x89, 0x46, 0x08, 0x48, 0x89, 0x46, 0x10, 0x48, 0x89, 0x46, 0x18, 0x48, 0x8d, 0x05})
-    link_synth_rel32(s, "__jet_eh_hdr", LINK_R_PC32)
+    link_synth_code(^s, [Int]{0x31, 0xc0, 0x48, 0x89, 0x06, 0x48, 0x89, 0x46, 0x08, 0x48, 0x89, 0x46, 0x10, 0x48, 0x89, 0x46, 0x18, 0x48, 0x8d, 0x05})
+    link_synth_rel32(^s, "__jet_eh_hdr", LINK_R_PC32)
     // mov [rsi + 32], rax; xor eax, eax; ret
-    link_synth_code(s, [Int]{0x48, 0x89, 0x46, 0x20, 0x31, 0xc0, 0xc3})
+    link_synth_code(^s, [Int]{0x48, 0x89, 0x46, 0x20, 0x31, 0xc0, 0xc3})
     // none: mov eax, -1; ret
-    link_synth_code(s, [Int]{0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3})
+    link_synth_code(^s, [Int]{0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3})
     // The `.eh_frame_hdr`: version 1, eh_frame_ptr pcrel sdata4, no FDE
     // count, no table; then the distance to the tables.
-    link_synth_function(s, "__jet_eh_hdr")
-    link_synth_code(s, [Int]{0x01, 0x1b, 0xff, 0xff})
-    link_synth_pcrel_field(s, "__EH_FRAME_BEGIN__")
+    link_synth_function(^s, "__jet_eh_hdr")
+    link_synth_code(^s, [Int]{0x01, 0x1b, 0xff, 0xff})
+    link_synth_pcrel_field(^s, "__EH_FRAME_BEGIN__")
 }
 
 // Whether `name` is strongly referenced and still undefined: a shim would
@@ -1841,7 +1841,7 @@ link_mark_piece: fn(c: ^LinkContext, work: ^[Int], piece: Int, skip_pc: Bool) Ne
         at: table + 24 * k
         if skip_pc && link_u64(c.bufs, rb, at) == pc -> next
         t: link_target_section(c, obj, link_u32(c.bufs, rb, at + 12))
-        link_mark(c, work, t)
+        link_mark(^c, ^work, t)
     }
 }
 
@@ -1890,15 +1890,15 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
         c.live_class.try_reserve(entries.len() * 2) ?? ()
         c.rel_base.try_reserve(entries.len() * 2) ?? ()
     }
-    loop entry in entries -> link_mark(c, work, entry)
+    loop entry in entries -> link_mark(^c, ^work, entry)
     // Init/fini arrays and SHF_GNU_RETAIN sections of every object are roots.
     loop index in 0..<c.roots.len() {
         root: c.roots[index]
-        link_mark(c, work, root)
+        link_mark(^c, ^work, root)
     }
     // Personality routines named by the CIEs.
     loop piece in 0..<c.ep_sec.len() {
-        if c.ep_cie[piece] < 0 && c.ep_keep[piece] -> link_mark_piece(c, work, piece, false)
+        if c.ep_cie[piece] < 0 && c.ep_keep[piece] -> link_mark_piece(^c, ^work, piece, false)
     }
     ^reported: [Int:Bool]{}
     ^head: 0
@@ -1921,37 +1921,37 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
                     at: table + 24 * k
                     symbol: link_u32(c.bufs, rb, at + 12)
                     t: link_target_section(c, obj, symbol)
-                    link_mark(c, work, t)
+                    link_mark(^c, ^work, t)
                     if t >= 0 && t == c.fault_report_section && c.fault_report_caller < 0 {
                         c.fault_report_caller = s
                     }
-                    slot: link_scan_reloc(c, reported, linker, obj, s, rb, at, symbol)
+                    slot: link_scan_reloc(^c, ^reported, linker, obj, s, rb, at, symbol)
                     c.rel_slot.push(slot)
                 }
             }
             ^fde: c.sec_fde[s]
             loop fde >= 0 {
-                link_mark_piece(c, work, fde, true)
+                link_mark_piece(^c, ^work, fde, true)
                 fde = c.ep_next[fde]
             }
         }
         if phase == 0 {
             loop index in 0..<c.cond_roots.len() {
                 root: c.cond_roots[index]
-                if link_live_row(c, c.cond_guards[index]) >= 0 -> link_mark(c, work, root)
+                if link_live_row(c, c.cond_guards[index]) >= 0 -> link_mark(^c, ^work, root)
             }
             if head == work.len() {
                 phase = 1
-                loop section in kept -> link_mark(c, work, section)
+                loop section in kept -> link_mark(^c, ^work, section)
             }
         }
         if head == work.len() -> break
     }
-    link_heat(c, entries, kept)
+    link_heat(^c, entries, kept)
     loop piece in 0..<c.ep_sec.len() {
         if c.ep_cie[piece] >= 0 -> c.ep_keep[piece] = link_live_row(c, c.ep_target[piece]) >= 0
     }
-    link_share_cies(c)
+    link_share_cies(^c)
 }
 
 // Which live code rows only the zone sites' stubs reach (c.cold): the
@@ -1971,12 +1971,12 @@ link_heat: fn(c: ^LinkContext, entries: [Int], kept: [Int]) Never! {
     loop _ in 0..<c.live_secs.len() -> hot.push(false)
     ^work: [Int]{}
     loop (row, class) in c.live_class {
-        if class != LINK_TEXT -> link_heat_mark(c, hot, work, c.live_secs[row])
+        if class != LINK_TEXT -> link_heat_mark(c, ^hot, ^work, c.live_secs[row])
     }
-    loop s in entries -> link_heat_mark(c, hot, work, s)
-    loop index in 0..<c.roots.len() -> link_heat_mark(c, hot, work, c.roots[index])
-    loop index in 0..<c.cond_roots.len() -> link_heat_mark(c, hot, work, c.cond_roots[index])
-    loop s in kept -> link_heat_mark(c, hot, work, s)
+    loop s in entries -> link_heat_mark(c, ^hot, ^work, s)
+    loop index in 0..<c.roots.len() -> link_heat_mark(c, ^hot, ^work, c.roots[index])
+    loop index in 0..<c.cond_roots.len() -> link_heat_mark(c, ^hot, ^work, c.cond_roots[index])
+    loop s in kept -> link_heat_mark(c, ^hot, ^work, s)
     // The personality routines the kept CIEs name.
     loop piece in 0..<c.ep_sec.len() {
         if c.ep_cie[piece] >= 0 || !c.ep_keep[piece] -> next
@@ -1986,7 +1986,7 @@ link_heat: fn(c: ^LinkContext, entries: [Int], kept: [Int]) Never! {
         table: link_rel_table(c, ep_obj, ep_sec)
         loop k in 0..<c.ep_reloc_count[piece] {
             at: table + 24 * (c.ep_first_reloc[piece] + k)
-            link_heat_mark(c, hot, work, link_target_section(c, ep_obj, link_u32(c.bufs, rb, at + 12)))
+            link_heat_mark(c, ^hot, ^work, link_target_section(c, ep_obj, link_u32(c.bufs, rb, at + 12)))
         }
     }
     loop work.len() > 0 {
@@ -2000,7 +2000,7 @@ link_heat: fn(c: ^LinkContext, entries: [Int], kept: [Int]) Never! {
         loop k in 0..<link_rel_count(c, obj, s) {
             at: table + 24 * k
             if spans.len() > 0 && link_in_spans(spans, link_u64(c.bufs, rb, at)) -> next
-            link_heat_mark(c, hot, work, link_target_section(c, obj, link_u32(c.bufs, rb, at + 12)))
+            link_heat_mark(c, ^hot, ^work, link_target_section(c, obj, link_u32(c.bufs, rb, at + 12)))
         }
     }
     ^cold: [Bool]{}
@@ -2056,34 +2056,34 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool Never! {
     object: x64_object_functions_threads(program, functions, debug, exports, [X64DataExport]{}, compiler_threads_single(), false, true)
     assert_eq(object.errors, [String]{})
     ^c: link_context([[U8]]{object.bytes}, LINK_BASE)
-    link_load_inputs(c, [String]{"zones.o"})
+    link_load_inputs(^c, [String]{"zones.o"})
     assert_eq(c.errors, [String]{})
     ^sections: [Int]{}
     loop name in names -> sections.push(c.g_section[link_final(c, link_global_named(c, name))])
-    link_collect(c, [Int]{sections[0]}, [String]{}, [Int]{})
+    link_collect(^c, [Int]{sections[0]}, [String]{}, [Int]{})
     assert_eq(c.errors, [String]{})
     ^laid: [Int]{}
     rows: link_order(c)[LINK_TEXT]
     loop row in rows -> laid.push(c.live_secs[row])
     assert_eq(laid, [Int]{sections[0], sections[1], sections[3], sections[2]})
     // Packed, `cold` starts a segment of its own a page past the rest.
-    packed: link_layout(c, false, true, false)
+    packed: link_layout(^c, false, true, false)
     assert_eq(packed.hot_end, c.live_addr[rows[2]] + 1)
     assert_eq(packed.cold_start, link_align(packed.hot_end, LINK_PAGE) + LINK_PAGE)
     assert_eq(c.live_addr[rows[3]], packed.cold_start)
     assert_eq(packed.text_end, packed.cold_start + 1)
-    flat: link_layout(c, false, false, false)
+    flat: link_layout(^c, false, false, false)
     assert_eq(flat.cold_start, 0)
     assert_eq(packed.phnum, flat.phnum + 1)
     // With the part note of the image's one zone site (link_zone_write): one
     // more program header, the note past them, and its table's one entry a
     // rel32 from its end to `entry`'s first byte, the site.
-    noted: link_layout(c, false, true, true)
+    noted: link_layout(^c, false, true, true)
     assert_eq(noted.phnum, packed.phnum + 1)
     assert_eq(noted.zone_sites, 1)
     assert_eq(noted.zone_note_at, link_align(c.base + LINK_EHDR_SIZE + LINK_PHDR_SIZE * noted.phnum, 8))
     ^note: [U8]{}
-    link_zone_write(c, note, noted, noted.zone_note_at)
+    link_zone_write(c, ^note, noted, noted.zone_note_at)
     assert_eq(note.len(), link_zone_note_size(1))
     assert_eq(loader_u32(note, 8), ELF64_JET_PART_NOTE)
     assert_eq(String.from_bytes(note[16..<30]) ?? "", LINK_ZONE_PART)
@@ -2150,7 +2150,7 @@ link_share_cies: fn(c: ^LinkContext) Never! {
         if shared < 0 {
             shared = cie
             if c.ep_reloc_count[cie] == 0 {
-                key: name_index(name_intern(records, link_eh_record_key(c, cie)))
+                key: name_index(name_intern(^records, link_eh_record_key(c, cie)))
                 loop record_cie.len() <= key -> record_cie.push(-1)
                 if record_cie[key] < 0 -> record_cie[key] = cie
                 shared = record_cie[key]
@@ -2238,7 +2238,7 @@ link_scan_reloc: fn(c: ^LinkContext, reported: ^[Int:Bool], linker: [Bool], obj:
         c.undefined.push(c.g_name[g].copy())
         site: link_section_label(c, s)
         message: "undefined symbol `{c.g_name[g]}`, referenced by {site}"
-        link_error(c, message)
+        link_error(^c, message)
     }
     kind: link_u32(c.bufs, rb, at + 8)
     if !link_is_got_reloc(kind) -> return -1
@@ -2433,12 +2433,12 @@ link_layout: fn(c: ^LinkContext, note: Bool, packed: Bool, zones: Bool) -> LinkL
     if note -> addr += LINK_BUILD_ID_NOTE_SIZE
     zone_note_at: if sites > 0 -> link_align(addr, 8) else -> 0
     if sites > 0 -> addr = zone_note_at + link_zone_note_size(sites)
-    addr = link_place(c, order[LINK_RODATA], addr)
-    r_end: link_place_eh(c, addr)
+    addr = link_place(^c, order[LINK_RODATA], addr)
+    r_end: link_place_eh(^c, addr)
     text_start: link_align(r_end, LINK_PAGE)
-    hot_end: link_place(c, hot, text_start)
+    hot_end: link_place(^c, hot, text_start)
     cold_start: if cold.is_empty() -> 0 else -> link_align(hot_end, LINK_PAGE) + LINK_PAGE
-    text_end: if cold.is_empty() -> hot_end else -> link_place(c, cold, cold_start)
+    text_end: if cold.is_empty() -> hot_end else -> link_place(^c, cold, cold_start)
     // Packed, the read-write segment's first address shares its page offset
     // with its file offset, the read-only segment's end.
     rw_start: link_align(text_end, LINK_PAGE) + (if packed -> (r_end - c.base) % LINK_PAGE else -> 0)
@@ -2456,23 +2456,23 @@ link_layout: fn(c: ^LinkContext, note: Bool, packed: Bool, zones: Bool) -> LinkL
         c.tls_align = align
         tls_start: link_align(addr, align)
         c.tls_start = tls_start
-        tdata_end = link_place(c, order[LINK_TDATA], tls_start)
-        tls_end: link_place(c, order[LINK_TBSS], tdata_end)
+        tdata_end = link_place(^c, order[LINK_TDATA], tls_start)
+        tls_end: link_place(^c, order[LINK_TBSS], tdata_end)
         c.tls_end = tls_end
         addr = tdata_end
     }
     preinit_start: link_align(addr, 8)
-    preinit_end: link_place(c, order[LINK_PREINIT], preinit_start)
+    preinit_end: link_place(^c, order[LINK_PREINIT], preinit_start)
     init_start: link_align(preinit_end, 8)
-    init_end: link_place(c, order[LINK_INIT], init_start)
+    init_end: link_place(^c, order[LINK_INIT], init_start)
     fini_start: link_align(init_end, 8)
-    fini_end: link_place(c, order[LINK_FINI], fini_start)
-    addr = link_place(c, order[LINK_RELRO], fini_end)
+    fini_end: link_place(^c, order[LINK_FINI], fini_start)
+    addr = link_place(^c, order[LINK_RELRO], fini_end)
     got_start: link_align(addr, 8)
     c.got_start = got_start
     addr = got_start + 8 * c.got_keys.len()
-    file_end: link_place(c, order[LINK_DATA], addr)
-    addr = link_place(c, order[LINK_BSS], file_end)
+    file_end: link_place(^c, order[LINK_DATA], addr)
+    addr = link_place(^c, order[LINK_BSS], file_end)
     loop g in 0..<c.g_name.len() {
         if c.g_kind[g] != LINK_G_COMMON -> next
         addr = link_align(addr, c.g_common_align[g])
@@ -2590,7 +2590,7 @@ link_apply_got: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: I
             errors.push(link_reloc_text(c, s, off, "GOT relocation without a slot"))
             return false
         }
-        link_put32(out, pos, c.got_start + 8 * slot + addend - place)
+        link_put32(^out, pos, c.got_start + 8 * slot + addend - place)
         return false
     }
     target: link_target_addr(c, obj, symbol)
@@ -2606,16 +2606,16 @@ link_apply_got: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: I
     if {
         form == 1 -> {
             out[pos - 2] = U8{0x8d}
-            link_put32(out, pos, value)
+            link_put32(^out, pos, value)
         }
         form == 2 -> {
             out[pos - 2] = U8{0x67}
             out[pos - 1] = U8{0xe8}
-            link_put32(out, pos, value)
+            link_put32(^out, pos, value)
         }
         form == 3 -> {
             out[pos - 2] = U8{0xe9}
-            link_put32(out, pos - 1, value + 1)
+            link_put32(^out, pos - 1, value + 1)
             out[pos + 3] = U8{0x90}
         }
         else -> {
@@ -2625,7 +2625,7 @@ link_apply_got: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: I
             out[pos - 3] = U8{(0x48) | ((rex >> 2) & 1)}
             out[pos - 2] = U8{0xc7}
             out[pos - 1] = U8{(0xc0) | reg}
-            link_put32(out, pos, value)
+            link_put32(^out, pos, value)
         }
     }
     false
@@ -2642,17 +2642,17 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
     addend: link_s64(c.bufs, rb, at + 16)
     if slot >= 0 {
         // A GOT slot link_scan_reloc assigned.
-        link_put32(out, pos, c.got_start + 8 * slot + addend - place)
+        link_put32(^out, pos, c.got_start + 8 * slot + addend - place)
         return false
     }
     if kind == LINK_R_NONE -> return false
     symbol: link_u32(c.bufs, rb, at + 12)
     if link_is_got_reloc(kind) {
-        return link_apply_got(c, errors, out, obj, s, kind, off, symbol, addend, pos, place)
+        return link_apply_got(c, ^errors, ^out, obj, s, kind, off, symbol, addend, pos, place)
     }
     target: link_target_addr(c, obj, symbol)
     if kind == LINK_R_64 {
-        link_put64(out, pos, target + addend)
+        link_put64(^out, pos, target + addend)
         return false
     }
     if kind == LINK_R_PC32 || kind == LINK_R_PLT32 {
@@ -2660,7 +2660,7 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
         if !link_fits32(value) {
             errors.push(link_reloc_text(c, s, off, "PC-relative relocation out of range"))
         }
-        link_put32(out, pos, value)
+        link_put32(^out, pos, value)
         return false
     }
     if kind == LINK_R_32 || kind == LINK_R_32S {
@@ -2668,19 +2668,19 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
         if (kind == LINK_R_32 && (value < 0 || value > 0xffffffff)) || (kind == LINK_R_32S && !link_fits32(value)) {
             errors.push(link_reloc_text(c, s, off, "32-bit absolute relocation out of range"))
         }
-        link_put32(out, pos, value)
+        link_put32(^out, pos, value)
         return false
     }
     if kind == LINK_R_PC64 {
-        link_put64(out, pos, target + addend - place)
+        link_put64(^out, pos, target + addend - place)
         return false
     }
     if kind == LINK_R_GOTPC32 {
-        link_put32(out, pos, c.got_start + addend - place)
+        link_put32(^out, pos, c.got_start + addend - place)
         return false
     }
     if kind == LINK_R_GOTOFF64 {
-        link_put64(out, pos, target + addend - c.got_start)
+        link_put64(^out, pos, target + addend - c.got_start)
         return false
     }
     if kind == LINK_R_TLSGD {
@@ -2693,8 +2693,8 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
             errors.push(link_reloc_text(c, s, off, "unrecognized TLS general-dynamic sequence"))
             return false
         }
-        link_put_bytes(out, pos - 4, [Int]{0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80})
-        link_put32(out, pos + 8, link_tpoff(c, target) + addend + 4)
+        link_put_bytes(^out, pos - 4, [Int]{0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80})
+        link_put32(^out, pos + 8, link_tpoff(c, target) + addend + 4)
         return true
     }
     if kind == LINK_R_TLSLD {
@@ -2708,10 +2708,10 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
         }
         if {
             direct -> {
-                link_put_bytes(out, pos - 3, [Int]{0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0})
+                link_put_bytes(^out, pos - 3, [Int]{0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0})
             }
             else -> {
-                link_put_bytes(out, pos - 3, [Int]{0x66, 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0})
+                link_put_bytes(^out, pos - 3, [Int]{0x66, 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0})
             }
         }
         return true
@@ -2719,11 +2719,11 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
     if kind == LINK_R_DTPOFF32 || kind == LINK_R_TPOFF32 {
         // After the local-dynamic relaxation the module base is the thread
         // pointer, so DTPOFF is TPOFF.
-        link_put32(out, pos, link_tpoff(c, target) + addend)
+        link_put32(^out, pos, link_tpoff(c, target) + addend)
         return false
     }
     if kind == LINK_R_DTPOFF64 || kind == LINK_R_TPOFF64 {
-        link_put64(out, pos, link_tpoff(c, target) + addend)
+        link_put64(^out, pos, link_tpoff(c, target) + addend)
         return false
     }
     if kind == LINK_R_GOTPC32_TLSDESC {
@@ -2741,7 +2741,7 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
         out[pos - 3] = U8{if rex == 0x4c -> 0x49 else -> 0x48}
         out[pos - 2] = U8{0xc7}
         out[pos - 1] = U8{(0xc0) | ((modrm >> 3) & 7)}
-        link_put32(out, pos, link_tpoff(c, target) + addend + 4)
+        link_put32(^out, pos, link_tpoff(c, target) + addend + 4)
         return false
     }
     if kind == LINK_R_TLSDESC_CALL {
@@ -2750,7 +2750,7 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
             errors.push(link_reloc_text(c, s, off, "unrecognized TLS descriptor call"))
             return false
         }
-        link_put_bytes(out, pos, [Int]{0x66, 0x90})
+        link_put_bytes(^out, pos, [Int]{0x66, 0x90})
         return false
     }
     if kind == LINK_R_GOTTPOFF {
@@ -2769,15 +2769,15 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
         out[pos - 3] = U8{if rex == 0x4c -> 0x49 else -> 0x48}
         out[pos - 2] = U8{if opcode == 0x8b -> 0xc7 else -> 0x81}
         out[pos - 1] = U8{(0xc0) | ((modrm >> 3) & 7)}
-        link_put32(out, pos, link_tpoff(c, target) + addend + 4)
+        link_put32(^out, pos, link_tpoff(c, target) + addend + 4)
         return false
     }
     if kind == LINK_R_SIZE32 {
-        link_put32(out, pos, link_target_size(c, obj, symbol) + addend)
+        link_put32(^out, pos, link_target_size(c, obj, symbol) + addend)
         return false
     }
     if kind == LINK_R_SIZE64 {
-        link_put64(out, pos, link_target_size(c, obj, symbol) + addend)
+        link_put64(^out, pos, link_target_size(c, obj, symbol) + addend)
         return false
     }
     errors.push(link_reloc_text(c, s, off, "unsupported relocation type {kind}"))
@@ -2814,7 +2814,7 @@ link_emit_section: fn(c: LinkContext, errors: ^[String], out: ^[U8], row: Int) N
         // Section offsets fit 32 bits.
         off: link_u32(c.bufs, rb, at)
         slot: c.rel_slot[base + k]
-        skip = link_apply(c, errors, out, obj, s, rb, at, off, slot, pos + off, address + off)
+        skip = link_apply(c, ^errors, ^out, obj, s, rb, at, off, slot, pos + off, address + off)
     }
 }
 
@@ -2842,10 +2842,10 @@ link_emit_eh: fn(c: ^LinkContext, out: ^[U8]) Never! {
             rel_off: link_u32(c.bufs, rb, at)
             off: rel_off - piece_start
             place: c.eh_start + pos - base + off
-            ^_: link_apply(c, errors, out, obj, s, rb, at, rel_off, -1, pos + off, place)
+            ^_: link_apply(c, ^errors, ^out, obj, s, rb, at, rel_off, -1, pos + off, place)
         }
         cie: c.ep_cie[piece]
-        if cie >= 0 -> link_put32(out, pos + 4, c.ep_out[piece] + 4 - c.ep_out[cie])
+        if cie >= 0 -> link_put32(^out, pos + 4, c.ep_out[piece] + 4 - c.ep_out[cie])
     }
     loop _ in 0..<4 -> out.push(U8{0})
     c.errors.extend(errors)
@@ -2887,7 +2887,7 @@ link_eh_cie: fn(bytes: [U8], at: Int) -> LinkEhCie? Never! {
     ^ra: Int{bytes[ra_at]}
     if version != 1 {
         fields_end = ra_at
-        ra = link_debug_uleb(bytes, fields_end)
+        ra = link_debug_uleb(bytes, ^fields_end)
     }
     ^encoding: 0
     ^instructions: fields_end
@@ -2923,7 +2923,7 @@ link_eh_address: fn(bytes: [U8], at: ^Int, encoding: Int, relative: Bool) -> Int
 link_frame_finish: fn(out: ^[U8], start: Int, size: Int) Never! {
     pad: (size - (out.len() - start) % size) % size
     loop _ in 0..<pad -> out.push(U8{0})
-    link_put32(out, start, out.len() - start - 4)
+    link_put32(^out, start, out.len() - start - 4)
 }
 
 // One record of the `.eh_frame` link_emit_eh writes at address 0: its CIE's
@@ -2948,7 +2948,7 @@ LinkEhRecord: struct {
 // is padded to the address size.
 link_debug_frame: fn(c: ^LinkContext) -> [U8] Never! {
     ^eh: [U8]{}
-    link_emit_eh(c, eh)
+    link_emit_eh(^c, ^eh)
     ^cies: [Int:LinkEhCie]{}
     ^records: [LinkEhRecord]{}
     ^wide: false
@@ -2961,7 +2961,7 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] Never! {
         if {
             id == 0 -> {
                 cie: link_eh_cie(eh, at) ?? {
-                    link_error(c, "an unwind CIE has no .debug_frame form")
+                    link_error(^c, "an unwind CIE has no .debug_frame form")
                     return [U8]{}
                 }
                 cies.add(at, cie).drop("record offsets are unique")
@@ -2970,14 +2970,14 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] Never! {
             else -> {
                 cie_at: at + 4 - id
                 cie: cies.get(cie_at) ?? {
-                    link_error(c, "an unwind FDE names no CIE before it")
+                    link_error(^c, "an unwind FDE names no CIE before it")
                     return [U8]{}
                 }
                 ^p: at + 8
-                begin: link_eh_address(eh, p, cie.encoding, true)
-                range: link_eh_address(eh, p, cie.encoding, false)
+                begin: link_eh_address(eh, ^p, cie.encoding, true)
+                range: link_eh_address(eh, ^p, cie.encoding, false)
                 if cie.z {
-                    data: link_debug_uleb(eh, p)
+                    data: link_debug_uleb(eh, ^p)
                     p += data
                 }
                 if begin < 0 || range < 0 || begin + range > 0xffffffff -> wide = true
@@ -2991,40 +2991,40 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] Never! {
     ^cie_out: [Int:Int]{}
     loop record in records {
         start: out.len()
-        elf64_u32(out, 0)
+        elf64_u32(^out, 0)
         if {
             record.cie_at == record.at -> {
                 cie: cies.get(record.at) ?? {
-                    link_error(c, "an unwind CIE has no .debug_frame form")
+                    link_error(^c, "an unwind CIE has no .debug_frame form")
                     return [U8]{}
                 }
-                elf64_u32(out, 0xffffffff)
+                elf64_u32(^out, 0xffffffff)
                 // Version 4, augmentation "", address size, segment selector size 0.
                 out.push(U8{4})
                 out.push(U8{0})
                 out.push(U8{size})
                 out.push(U8{0})
                 out.extend(eh[record.at + cie.fields..<record.at + cie.ra_at])
-                dwarf_uleb(out, cie.ra)
+                dwarf_uleb(^out, cie.ra)
                 out.extend(eh[record.at + cie.instructions..<record.end])
                 cie_out.add(record.at, start).drop("record offsets are unique")
             }
             else -> {
-                elf64_u32(out, cie_out.get(record.cie_at) ?? 0)
+                elf64_u32(^out, cie_out.get(record.cie_at) ?? 0)
                 if {
                     wide -> {
-                        elf64_u64(out, record.begin)
-                        elf64_u64(out, record.range)
+                        elf64_u64(^out, record.begin)
+                        elf64_u64(^out, record.range)
                     }
                     else -> {
-                        elf64_u32(out, record.begin)
-                        elf64_u32(out, record.range)
+                        elf64_u32(^out, record.begin)
+                        elf64_u32(^out, record.range)
                     }
                 }
                 out.extend(eh[record.instructions..<record.end])
             }
         }
-        link_frame_finish(out, start, size)
+        link_frame_finish(^out, start, size)
     }
     out
 }
@@ -3067,14 +3067,14 @@ link_pad_to: fn(out: ^[U8], offset: Int, fill: Int) Never! {
 
 // A program header for the bytes at address `start`, file offset `offset`.
 link_phdr: fn(out: ^[U8], offset: Int, kind: Int, flags: Int, start: Int, file_size: Int, mem_size: Int, align: Int) Never! {
-    elf64_u32(out, kind)
-    elf64_u32(out, flags)
-    elf64_u64(out, offset)
-    elf64_u64(out, start)
-    elf64_u64(out, start)
-    elf64_u64(out, file_size)
-    elf64_u64(out, mem_size)
-    elf64_u64(out, align)
+    elf64_u32(^out, kind)
+    elf64_u32(^out, flags)
+    elf64_u64(^out, offset)
+    elf64_u64(^out, start)
+    elf64_u64(^out, start)
+    elf64_u64(^out, file_size)
+    elf64_u64(^out, mem_size)
+    elf64_u64(^out, align)
 }
 
 link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces) -> [U8] Never! {
@@ -3084,47 +3084,47 @@ link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces) 
     if est > 0 -> out.try_reserve(est + 4096) ?? ()
     ident: [Int]{0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     loop byte in ident -> out.push(U8{byte})
-    elf64_u16(out, 2)
-    elf64_u16(out, 62)
-    elf64_u32(out, 1)
-    elf64_u64(out, entry)
-    elf64_u64(out, LINK_EHDR_SIZE)
-    elf64_u64(out, 0)
-    elf64_u32(out, 0)
-    elf64_u16(out, LINK_EHDR_SIZE)
-    elf64_u16(out, LINK_PHDR_SIZE)
-    elf64_u16(out, l.phnum)
-    elf64_u16(out, 0)
-    elf64_u16(out, 0)
-    elf64_u16(out, 0)
-    link_phdr(out, 0, 1, 4, c.base, l.r_end - c.base, l.r_end - c.base, LINK_PAGE)
+    elf64_u16(^out, 2)
+    elf64_u16(^out, 62)
+    elf64_u32(^out, 1)
+    elf64_u64(^out, entry)
+    elf64_u64(^out, LINK_EHDR_SIZE)
+    elf64_u64(^out, 0)
+    elf64_u32(^out, 0)
+    elf64_u16(^out, LINK_EHDR_SIZE)
+    elf64_u16(^out, LINK_PHDR_SIZE)
+    elf64_u16(^out, l.phnum)
+    elf64_u16(^out, 0)
+    elf64_u16(^out, 0)
+    elf64_u16(^out, 0)
+    link_phdr(^out, 0, 1, 4, c.base, l.r_end - c.base, l.r_end - c.base, LINK_PAGE)
     // Packed, the code's offset is link_write_code's, once the file before
     // it is, and so is the zone-only code's segment's after it.
     hot_end: if l.cold_start != 0 -> l.hot_end else -> l.text_end
-    link_phdr(out, if l.packed -> 0 else -> l.text_start - c.base, 1, 5, l.text_start, hot_end - l.text_start, hot_end - l.text_start, LINK_PAGE)
+    link_phdr(^out, if l.packed -> 0 else -> l.text_start - c.base, 1, 5, l.text_start, hot_end - l.text_start, hot_end - l.text_start, LINK_PAGE)
     if l.cold_start != 0 {
-        link_phdr(out, 0, 1, 5, l.cold_start, l.text_end - l.cold_start, l.text_end - l.cold_start, LINK_PAGE)
+        link_phdr(^out, 0, 1, 5, l.cold_start, l.text_end - l.cold_start, l.text_end - l.cold_start, LINK_PAGE)
     }
     if l.has_rw {
-        link_phdr(out, link_file_offset(c, l, LINK_DATA, l.rw_start), 1, 6, l.rw_start, l.file_end - l.rw_start, l.mem_end - l.rw_start, LINK_PAGE)
+        link_phdr(^out, link_file_offset(c, l, LINK_DATA, l.rw_start), 1, 6, l.rw_start, l.file_end - l.rw_start, l.mem_end - l.rw_start, LINK_PAGE)
     }
     if l.has_tls {
-        link_phdr(out, link_file_offset(c, l, LINK_TDATA, c.tls_start), 7, 4, c.tls_start, l.tdata_end - c.tls_start, c.tls_end - c.tls_start, c.tls_align)
+        link_phdr(^out, link_file_offset(c, l, LINK_TDATA, c.tls_start), 7, 4, c.tls_start, l.tdata_end - c.tls_start, c.tls_end - c.tls_start, c.tls_align)
     }
     // PT_NOTE: the build-id note, its id zero until link_build_id.
     if l.note_at != 0 {
-        link_phdr(out, l.note_at - c.base, 4, 4, l.note_at, LINK_BUILD_ID_NOTE_SIZE, LINK_BUILD_ID_NOTE_SIZE, 4)
+        link_phdr(^out, l.note_at - c.base, 4, 4, l.note_at, LINK_BUILD_ID_NOTE_SIZE, LINK_BUILD_ID_NOTE_SIZE, 4)
     }
-    link_zone_phdr(out, l, c.base)
+    link_zone_phdr(^out, l, c.base)
     // PT_GNU_STACK: the stack is not executable.
-    elf64_u32(out, 0x6474e551)
-    elf64_u32(out, 6)
-    loop _ in 0..<5 -> elf64_u64(out, 0)
-    elf64_u64(out, 16)
+    elf64_u32(^out, 0x6474e551)
+    elf64_u32(^out, 6)
+    loop _ in 0..<5 -> elf64_u64(^out, 0)
+    elf64_u64(^out, 16)
     base: c.base
-    if l.note_at != 0 -> link_build_id_note(out)
-    link_zone_write(c, out, l, base)
-    link_write_contents(c, out, l, base, pieces)
+    if l.note_at != 0 -> link_build_id_note(^out)
+    link_zone_write(c, ^out, l, base)
+    link_write_contents(^c, ^out, l, base, ^pieces)
     out
 }
 
@@ -3147,27 +3147,27 @@ link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int,
     loop class in link_file_classes() {
         if class == LINK_EH {
             if !c.eh_debug {
-                link_pad_to(out, c.eh_start - origin, 0)
-                link_emit_eh(c, out)
+                link_pad_to(^out, c.eh_start - origin, 0)
+                link_emit_eh(^c, ^out)
             }
             next
         }
         if class == LINK_TEXT && l.packed -> next
         shift: if class >= LINK_TDATA -> l.rw_shift else -> 0
         loop row in l.order[class] {
-            link_pad_to(out, c.live_addr[row] - origin - shift, if class == LINK_TEXT -> 0xcc else -> 0)
-            link_place_row(c, out, pieces, row)
+            link_pad_to(^out, c.live_addr[row] - origin - shift, if class == LINK_TEXT -> 0xcc else -> 0)
+            link_place_row(^c, ^out, ^pieces, row)
         }
         if class == LINK_RELRO {
             // The GOT follows the read-only-after-relocation data.
-            link_pad_to(out, c.got_start - origin - shift, 0)
+            link_pad_to(^out, c.got_start - origin - shift, 0)
             loop key in c.got_keys {
                 value: if key >= 0 -> link_global_addr(c, key) else -> link_got_local(c, -1 - key)
-                elf64_u64(out, value)
+                elf64_u64(^out, value)
             }
         }
     }
-    if l.has_rw -> link_pad_to(out, l.file_end - origin - l.rw_shift, 0)
+    if l.has_rw -> link_pad_to(^out, l.file_end - origin - l.rw_shift, 0)
 }
 
 // A packed layout's code, appended to the finished rest of the image
@@ -3185,22 +3185,22 @@ link_write_code: fn(c: ^LinkContext, image: ^[U8], l: LinkLayout, pieces: ^LinkP
         want: at + l.text_end - l.text_start
         if want > image.len() -> image.try_reserve(want) ?? ()
     }
-    link_pad_to(image, at, 0)
+    link_pad_to(^image, at, 0)
     loop row in l.order[LINK_TEXT] {
-        link_pad_to(image, at + c.live_addr[row] - l.text_start, 0xcc)
-        link_place_row(c, image, pieces, row)
+        link_pad_to(^image, at + c.live_addr[row] - l.text_start, 0xcc)
+        link_place_row(^c, ^image, ^pieces, row)
     }
     // p_offset of the second program header, the code's, and of the
     // third, the zone-only code's when it has a segment.
-    link_put64(image, LINK_EHDR_SIZE + LINK_PHDR_SIZE + 8, at)
+    link_put64(^image, LINK_EHDR_SIZE + LINK_PHDR_SIZE + 8, at)
     if l.cold_start != 0 {
-        link_put64(image, LINK_EHDR_SIZE + 2 * LINK_PHDR_SIZE + 8, at + l.cold_start - l.text_start)
+        link_put64(^image, LINK_EHDR_SIZE + 2 * LINK_PHDR_SIZE + 8, at + l.cold_start - l.text_start)
     }
     shoff: link_debug_le(image, 40, 8)
     loop k in 1..<link_debug_le(image, 60, 2) {
         header: shoff + 64 * k
         if link_debug_le(image, header + 4, 4) == LINK_SHT_PROGBITS && link_debug_le(image, header + 16, 8) == l.text_start {
-            link_put64(image, header + 24, at)
+            link_put64(^image, header + 24, at)
         }
     }
 }
@@ -3225,7 +3225,7 @@ link_no_pieces: fn() -> LinkPieces Never! {
 link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) Never! {
     if pieces.bytes.len() == 0 {
         ^errors: [String]{}
-        link_emit_section(c, errors, out, row)
+        link_emit_section(c, ^errors, ^out, row)
         c.errors.extend(errors)
         return
     }
@@ -3353,7 +3353,7 @@ link_emit_slice: fn(c: LinkContext, slice: LinkSectionSlice, errors: ^[String]) 
         at: table + 24 * k
         off: link_u32(c.bufs, rb, at)
         slot: c.rel_slot[base + k]
-        ^_: link_apply(c, errors, out, obj, s, rb, at, off, slot, off - slice.byte_start, address + off)
+        ^_: link_apply(c, ^errors, ^out, obj, s, rb, at, off, slot, off - slice.byte_start, address + off)
     }
     out
 }
@@ -3365,7 +3365,7 @@ LinkSliceDone: struct {
 
 link_emit_slice_one: fn(c: LinkContext, slice: LinkSectionSlice) -> LinkSliceDone Never! {
     ^errs: [String]{}
-    bytes: link_emit_slice(c, slice, errs)
+    bytes: link_emit_slice(c, slice, ^errs)
     LinkSliceDone{bytes: bytes.move(), errors: errs.move()}
 }
 
@@ -3463,11 +3463,11 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: CompilerThreads) ->
         ^index: held.value.end
         loop index > held.value.start {
             index -= 1
-            pieces.bytes[back.value.rows[index]] = compiler_threads_taken(held.value.bytes)
-            pieces.errors[back.value.rows[index]] = compiler_threads_taken(held.value.errors)
+            pieces.bytes[back.value.rows[index]] = compiler_threads_taken(^held.value.bytes)
+            pieces.errors[back.value.rows[index]] = compiler_threads_taken(^held.value.errors)
         }
     }
-    context: compiler_threads_taken(back.value.contexts)
+    context: compiler_threads_taken(^back.value.contexts)
     LinkEmitted{context: context.move(), pieces: pieces.move()}
 }
 
@@ -3491,7 +3491,7 @@ link_emit_part: fn(inputs: Shared<LinkEmitInputs>, part: Shared<LinkEmitPart>) -
     loop index in permit.value.start..<permit.value.end {
         ^piece: [U8]{}
         ^errors: [String]{}
-        link_emit_section(reads.value.contexts[0], errors, piece, reads.value.rows[index])
+        link_emit_section(reads.value.contexts[0], ^errors, ^piece, reads.value.rows[index])
         permit.value.bytes.push(piece)
         permit.value.errors.push(errors)
     }
@@ -3566,7 +3566,7 @@ link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug Never! {
             name_at: link_sec_name(c, obj, s)
             if !link_name_has_bytes(c.bufs, b, name_at, LINK_NAME_DEBUG, false) -> next
             name: link_cstr(c.bufs, b, name_at)
-            name_id: name_index(name_intern(group_names, name))
+            name_id: name_index(name_intern(^group_names, name))
             loop group_of.len() <= name_id -> group_of.push(-1)
             ^group: group_of[name_id]
             if group < 0 {
@@ -3614,12 +3614,12 @@ link_symbol_header: fn(c: LinkContext, class_headers: [Int], s: Int) -> Int Neve
 // string table whose first byte lies at `names_base` in the table the
 // section headers name.
 link_image_symbol: fn(symtab: ^[U8], strtab: ^[U8], names_base: Int, name: String, info: Int, header: Int, value: Int, size: Int) Never! {
-    elf64_u32(symtab, names_base + elf64_string(strtab, name))
+    elf64_u32(^symtab, names_base + elf64_string(^strtab, name))
     symtab.push(U8{info})
     symtab.push(U8{0})
-    elf64_u16(symtab, header)
-    elf64_u64(symtab, value)
-    elf64_u64(symtab, size)
+    elf64_u16(^symtab, header)
+    elf64_u64(^symtab, value)
+    elf64_u64(^symtab, size)
 }
 
 // Append to `symtab` the symbol whose NUL-terminated name starts at
@@ -3635,12 +3635,12 @@ link_image_symbol_from_buf: fn(bufs: [[U8]], b: Int, name_at: Int, symtab: ^[U8]
         strtab.extend(buf[name_at..<limit])
         strtab.push(U8{0})
     }
-    elf64_u32(symtab, names_base + offset)
+    elf64_u32(^symtab, names_base + offset)
     symtab.push(U8{info})
     symtab.push(U8{0})
-    elf64_u16(symtab, header)
-    elf64_u64(symtab, value)
-    elf64_u64(symtab, size)
+    elf64_u16(^symtab, header)
+    elf64_u64(^symtab, value)
+    elf64_u64(^symtab, size)
 }
 
 // Append the debug sections, the symbol table and the section headers to
@@ -3672,7 +3672,7 @@ link_local_syms_range: fn(c: LinkContext, class_headers: [Int], obj: Int, start:
         s: link_sym_shndx(c, obj, k)
         header: link_symbol_header(c, class_headers, s)
         if header < 0 -> next
-        link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, symtab, strtab, 0, info, header, link_sec_addr(c, s) + link_u64(c.bufs, sym_b, at + 8), link_u64(c.bufs, sym_b, at + 16))
+        link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, link_sec_addr(c, s) + link_u64(c.bufs, sym_b, at + 8), link_u64(c.bufs, sym_b, at + 16))
     }
     LinkLocalSymPart{symtab: symtab.move(), strtab: strtab.move()}
 }
@@ -3720,16 +3720,16 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug: LinkD
             headers.push(LinkSectionHeader{name: ".got", kind: if side -> LINK_SHT_NOBITS else -> LINK_SHT_PROGBITS, flags: 3, addr: c.got_start, offset: link_file_offset(c, l, LINK_RELRO, c.got_start), size: 8 * c.got_keys.len(), link: 0, info: 0, align: 8, entry_size: 8})
         }
     }
-    sections: link_debug_bytes(c, debug, pieces, l.text_start, l.text_end)
+    sections: link_debug_bytes(^c, debug, ^pieces, l.text_start, l.text_end)
     loop (group, name) in debug.names {
         start: out.len()
         out.extend(sections[group])
         headers.push(LinkSectionHeader{name: name, kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: sections[group].len(), link: 0, info: 0, align: 1, entry_size: 0})
     }
     if c.eh_debug {
-        frame: link_debug_frame(c)
+        frame: link_debug_frame(^c)
         frame_len: frame.len()
-        elf64_pad(out, 4)
+        elf64_pad(^out, 4)
         start: out.len()
         out.extend(frame.move())
         headers.push(LinkSectionHeader{name: ".debug_frame", kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: frame_len, link: 0, info: 0, align: 4, entry_size: 0})
@@ -3761,7 +3761,7 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug: LinkD
                 loop row in 0..<(chunk_sym.len() /% 24) {
                     at: row * 24
                     name: Int{chunk_sym[at]} + (Int{chunk_sym[at + 1]} << 8) + (Int{chunk_sym[at + 2]} << 16) + (Int{chunk_sym[at + 3]} << 24)
-                    dwarf_patch_u32(chunk_sym, at, base + name)
+                    dwarf_patch_u32(^chunk_sym, at, base + name)
                 }
                 symtab.extend(chunk_sym.move())
                 strtab.extend(part.strtab.move())
@@ -3779,7 +3779,7 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug: LinkD
             s: link_sym_shndx(c, obj, k)
             header: link_symbol_header(c, class_headers, s)
             if header < 0 -> next
-            link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, symtab, strtab, 0, info, header, link_sec_addr(c, s) + link_u64(c.bufs, sym_b, at + 8), link_u64(c.bufs, sym_b, at + 16))
+            link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, link_sec_addr(c, s) + link_u64(c.bufs, sym_b, at + 8), link_u64(c.bufs, sym_b, at + 16))
         }
     }
     first_global: symtab.len().div_euclid(24)
@@ -3792,9 +3792,9 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug: LinkD
         if class == LINK_TDATA || class == LINK_TBSS -> next
         bind: if c.g_weak_def[g] -> 2 else -> 1
         kind: if class == LINK_TEXT -> 2 else -> 1
-        link_image_symbol(symtab, strtab, 0, c.g_name[g], (bind << 4) | kind, header, link_global_addr(c, g), c.g_size[g])
+        link_image_symbol(^symtab, ^strtab, 0, c.g_name[g], (bind << 4) | kind, header, link_global_addr(c, g), c.g_size[g])
     }
-    elf64_pad(out, 8)
+    elf64_pad(^out, 8)
     symtab_at: out.len()
     symtab_len: symtab.len()
     out.extend(symtab.move())
@@ -3804,8 +3804,8 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug: LinkD
     strtab_len: strtab.len()
     out.extend(strtab.move())
     headers.push(LinkSectionHeader{name: ".strtab", kind: 3, flags: 0, addr: 0, offset: strtab_at, size: strtab_len, link: 0, info: 0, align: 1, entry_size: 0})
-    shoff: link_write_section_headers(out, 0, headers)
-    link_elf_sections(out, shoff, headers.len() + 2)
+    shoff: link_write_section_headers(^out, 0, headers)
+    link_elf_sections(^out, shoff, headers.len() + 2)
 }
 
 // How many patchable zone sites the live code holds (c.zone_sites).
@@ -3829,7 +3829,7 @@ link_zone_phdr: fn(out: ^[U8], l: LinkLayout, base: Int) Never! {
         return
     }
     size: link_zone_note_size(l.zone_sites)
-    link_phdr(out, l.zone_note_at - base, 4, 4, l.zone_note_at, size, size, 8)
+    link_phdr(^out, l.zone_note_at - base, 4, 4, l.zone_note_at, size, size, 8)
 }
 
 // Layout `l`'s zone-site part note, appended to `out` (whose first byte is
@@ -3845,21 +3845,21 @@ link_zone_write: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int) Neve
     if l.zone_note_at == 0 {
         return
     }
-    link_pad_to(out, l.zone_note_at - origin, 0)
-    elf64_u32(out, 4)
-    elf64_u32(out, LINK_ZONE_LABEL_SIZE + 8 + 8 * l.zone_sites)
-    elf64_u32(out, ELF64_JET_PART_NOTE)
+    link_pad_to(^out, l.zone_note_at - origin, 0)
+    elf64_u32(^out, 4)
+    elf64_u32(^out, LINK_ZONE_LABEL_SIZE + 8 + 8 * l.zone_sites)
+    elf64_u32(^out, ELF64_JET_PART_NOTE)
     loop byte in ([U8]{U8{74}, U8{101}, U8{116}, U8{0}}) -> out.push(byte)
     label: LINK_ZONE_PART.bytes()
     out.extend(label[0..<label.len()])
     loop _ in label.len()..<LINK_ZONE_LABEL_SIZE -> out.push(U8{0})
-    elf64_u64(out, l.zone_sites)
+    elf64_u64(^out, l.zone_sites)
     ^field: l.zone_note_at + 16 + LINK_ZONE_LABEL_SIZE + 8
     loop (row, s) in c.live_secs {
         sites: c.zone_sites.get(s) ?? next
         loop site in sites {
-            elf64_u32(out, c.live_addr[row] + site - (field + 4))
-            elf64_u32(out, 0)
+            elf64_u32(^out, c.live_addr[row] + site - (field + 4))
+            elf64_u32(^out, 0)
             field += 8
         }
     }
@@ -3867,9 +3867,9 @@ link_zone_write: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int) Neve
 
 // The build-id note with a zero id, appended to `out`.
 link_build_id_note: fn(out: ^[U8]) Never! {
-    elf64_u32(out, 4)
-    elf64_u32(out, LINK_BUILD_ID_SIZE)
-    elf64_u32(out, 3)
+    elf64_u32(^out, 4)
+    elf64_u32(^out, LINK_BUILD_ID_SIZE)
+    elf64_u32(^out, 3)
     loop byte in ([Int]{0x47, 0x4e, 0x55, 0}) -> out.push(U8{byte})
     loop _ in 0..<LINK_BUILD_ID_SIZE -> out.push(U8{0})
 }
@@ -3890,17 +3890,17 @@ link_image_note_section: fn(image: ^[U8], l: LinkLayout, base: Int, lines: ^^[U8
         image.extend(lines.move())
         headers.push(LinkSectionHeader{name: ".debug_jetline", kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: at, size: size, link: 0, info: 0, align: 1, entry_size: 0})
     }
-    elf64_pad(image, 4)
+    elf64_pad(^image, 4)
     at: image.len()
     // The name, its NUL, padding to 4 bytes, then the side file's CRC-32.
     loop byte in debug_link.bytes() -> image.push(byte)
     image.push(U8{0})
-    elf64_pad(image, 4)
+    elf64_pad(^image, 4)
     crc: image.len()
     loop _ in 0..<4 -> image.push(U8{0})
     headers.push(LinkSectionHeader{name: ".gnu_debuglink", kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: at, size: image.len() - at, link: 0, info: 0, align: 4, entry_size: 0})
-    shoff: link_write_section_headers(image, 0, headers)
-    link_elf_sections(image, shoff, headers.len() + 2)
+    shoff: link_write_section_headers(^image, 0, headers)
+    link_elf_sections(^image, shoff, headers.len() + 2)
     crc
 }
 
@@ -3908,7 +3908,7 @@ link_image_note_section: fn(image: ^[U8], l: LinkLayout, base: Int, lines: ^^[U8
 // `.gnu_debuglink` by, at the image's file offset `at`
 // (link_image_note_section), taken on `threads` (link_crc32).
 link_debug_link_crc: fn(image: ^[U8], at: Int, side: [U8], threads: CompilerThreads) Never! {
-    link_put32(image, at, link_crc32(side, threads))
+    link_put32(^image, at, link_crc32(side, threads))
 }
 
 // A CRC-32 thread is admitted for at least this many bytes, tens of
@@ -4021,11 +4021,11 @@ link_trace_lines: fn(c: ^LinkContext, debug: LinkDebug, pieces: LinkPieces, l: L
         if name != ".debug_jetline" -> next
         ^bytes: [U8]{}
         loop row in debug.rows[group] {
-            link_pad_to(bytes, c.live_addr[row], 0)
+            link_pad_to(^bytes, c.live_addr[row], 0)
             if {
                 pieces.bytes.len() == 0 -> {
                     ^errors: [String]{}
-                    link_emit_section(c, errors, bytes, row)
+                    link_emit_section(c, ^errors, ^bytes, row)
                     c.errors.extend(errors)
                 }
                 pieces.chunks[row].len() > 0 -> {
@@ -4034,8 +4034,8 @@ link_trace_lines: fn(c: ^LinkContext, debug: LinkDebug, pieces: LinkPieces, l: L
                 else -> { bytes.extend(pieces.bytes[row][0..<pieces.bytes[row].len()]) }
             }
         }
-        link_pad_to(bytes, debug.sizes[group], 0)
-        if !link_jetline_link(bytes, l.text_start, l.text_end) -> return [U8]{}
+        link_pad_to(^bytes, debug.sizes[group], 0)
+        if !link_jetline_link(^bytes, l.text_start, l.text_end) -> return [U8]{}
         return bytes
     }
     [U8]{}
@@ -4056,10 +4056,10 @@ link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug: LinkDebu
         out.try_reserve(LINK_EHDR_SIZE + LINK_BUILD_ID_NOTE_SIZE + debug_total + eh_est + sym_est * 64 + 65536) ?? ()
     }
     out.extend(image[0..<LINK_EHDR_SIZE])
-    link_put64(out, 32, 0)
+    link_put64(^out, 32, 0)
     loop at in 54..<58 -> out[at] = U8{0}
     out.extend(image[note..<note + LINK_BUILD_ID_NOTE_SIZE])
-    link_write_sections(c, out, l, debug, pieces, true, threads)
+    link_write_sections(^c, ^out, l, debug, ^pieces, true, threads)
     out
 }
 
@@ -4103,27 +4103,27 @@ link_build_id: fn(image: ^[U8], side: ^[U8], note: Int) -> [U8] Never! {
 link_write_section_headers: fn(out: ^[U8], origin: Int, headers: [LinkSectionHeader]) -> Int Never! {
     ^shstrtab: [U8]{U8{0}}
     ^name_offsets: [Int]{}
-    loop header in headers -> name_offsets.push(elf64_string(shstrtab, header.name))
-    names_offset: elf64_string(shstrtab, ".shstrtab")
+    loop header in headers -> name_offsets.push(elf64_string(^shstrtab, header.name))
+    names_offset: elf64_string(^shstrtab, ".shstrtab")
     shstrtab_at: origin + out.len()
     shstrtab_len: shstrtab.len()
     out.extend(shstrtab)
-    elf64_pad(out, 8)
+    elf64_pad(^out, 8)
     shoff: origin + out.len()
     loop _ in 0..<64 -> out.push(U8{0})
     loop (index, header) in headers {
-        elf64_u32(out, name_offsets[index])
-        elf64_u32(out, header.kind)
-        elf64_u64(out, header.flags)
-        elf64_u64(out, header.addr)
-        elf64_u64(out, header.offset)
-        elf64_u64(out, header.size)
-        elf64_u32(out, header.link)
-        elf64_u32(out, header.info)
-        elf64_u64(out, header.align)
-        elf64_u64(out, header.entry_size)
+        elf64_u32(^out, name_offsets[index])
+        elf64_u32(^out, header.kind)
+        elf64_u64(^out, header.flags)
+        elf64_u64(^out, header.addr)
+        elf64_u64(^out, header.offset)
+        elf64_u64(^out, header.size)
+        elf64_u32(^out, header.link)
+        elf64_u32(^out, header.info)
+        elf64_u64(^out, header.align)
+        elf64_u64(^out, header.entry_size)
     }
-    elf64_section_header(out, names_offset, 3, 0, shstrtab_at, shstrtab_len, 0, 0, 1, 0)
+    elf64_section_header(^out, names_offset, 3, 0, shstrtab_at, shstrtab_len, 0, 0, 1, 0)
     shoff
 }
 
@@ -4131,7 +4131,7 @@ link_write_section_headers: fn(out: ^[U8], origin: Int, headers: [LinkSectionHea
 // `shoff`, the name table's last: e_shoff, e_shentsize, e_shnum and
 // e_shstrndx.
 link_elf_sections: fn(elf: ^[U8], shoff: Int, count: Int) Never! {
-    link_put64(elf, 40, shoff)
+    link_put64(^elf, 40, shoff)
     fields: [Int]{64, count, count - 1}
     loop (index, value) in fields {
         elf[58 + 2 * index] = U8{value & 255}
@@ -4238,19 +4238,19 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
     out.try_reserve(image.len()) ?? return Err("the split executable needs {image.len()} bytes: {err}")
     loop k in order {
         segment: plan.segments[k]
-        link_pad_to(out, placed[k], 0)
+        link_pad_to(^out, placed[k], 0)
         out.extend(image[segment.offset..<segment.offset + segment.file_size])
     }
     phoff: link_apart_offset(plan, placed, loader_u64(image, 32))
     if phoff < 0 -> return Err("the image's program headers are outside its segments")
-    link_put64(out, 32, phoff)
+    link_put64(^out, 32, phoff)
     ^load: 0
     loop k in 0..<loader_u16(image, 56) {
         row: phoff + k * 56
         offset: loader_u64(out, row + 8)
         if {
             loader_u32(out, row) == 1 -> {
-                link_put64(out, row + 8, placed[load])
+                link_put64(^out, row + 8, placed[load])
                 load += 1
             }
             offset > 0 || loader_u64(out, row + 32) > 0 -> {
@@ -4258,7 +4258,7 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
                 if moved < 0 {
                     return Err("program header {k} of the image is outside its segments")
                 }
-                link_put64(out, row + 8, moved)
+                link_put64(^out, row + 8, moved)
             }
             else -> {}
         }
@@ -4275,9 +4275,9 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
     ^side: [U8]{}
     side.try_reserve(side_est) ?? return Err("the debug side file needs {side_est} bytes: {err}")
     side.extend(image[0..<LINK_EHDR_SIZE])
-    link_put64(side, 32, 0)
+    link_put64(^side, 32, 0)
     loop at in 54..<58 -> side[at] = U8{0}
-    link_build_id_note(side)
+    link_build_id_note(^side)
     ^side_headers: [LinkSectionHeader]{LinkSectionHeader{name: ".note.gnu.build-id", kind: LINK_SHT_NOTE, flags: 0, addr: 0, offset: LINK_EHDR_SIZE, size: LINK_BUILD_ID_NOTE_SIZE, link: 0, info: 0, align: 4, entry_size: 0}}
     ^headers: [LinkSectionHeader]{}
     loop k in 1..<count {
@@ -4290,7 +4290,7 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
             return Err("the section `{header.name}` is outside the image")
         }
         if index_of[k] == 0 {
-            elf64_pad(side, align)
+            elf64_pad(^side, align)
             header.offset = side.len()
             if header.kind != LINK_SHT_NOBITS -> side.extend(image[from..<from + header.size])
             header.link = 0
@@ -4313,12 +4313,12 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
                 side_headers.push(nobits)
             }
             else -> {
-                elf64_pad(out, align)
+                elf64_pad(^out, align)
                 header.offset = out.len()
                 if header.kind != LINK_SHT_NOBITS {
                     out.extend(image[from..<from + header.size])
                     if header.kind == LINK_SHT_SYMTAB {
-                        link_apart_symbols(out, header.offset, header.size, header.entry_size, index_of)
+                        link_apart_symbols(^out, header.offset, header.size, header.entry_size, index_of)
                     }
                 }
             }
@@ -4330,24 +4330,24 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
         }
         headers.push(header)
     }
-    elf64_pad(out, 4)
+    elf64_pad(^out, 4)
     note: out.len()
-    link_build_id_note(out)
+    link_build_id_note(^out)
     headers.push(LinkSectionHeader{name: ".note.gnu.build-id", kind: LINK_SHT_NOTE, flags: 0, addr: 0, offset: note, size: LINK_BUILD_ID_NOTE_SIZE, link: 0, info: 0, align: 4, entry_size: 0})
     named: out.len()
     // The name, its NUL, padding to 4 bytes, then the side file's CRC-32.
     loop byte in debug_link.bytes() -> out.push(byte)
     out.push(U8{0})
-    elf64_pad(out, 4)
+    elf64_pad(^out, 4)
     crc: out.len()
     loop _ in 0..<4 -> out.push(U8{0})
     headers.push(LinkSectionHeader{name: ".gnu_debuglink", kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: named, size: out.len() - named, link: 0, info: 0, align: 4, entry_size: 0})
     out_count: headers.len() + 2
-    out_headers: link_write_section_headers(out, 0, headers)
-    link_elf_sections(out, out_headers, out_count)
+    out_headers: link_write_section_headers(^out, 0, headers)
+    link_elf_sections(^out, out_headers, out_count)
     side_count: side_headers.len() + 2
-    side_headers_at: link_write_section_headers(side, 0, side_headers)
-    link_elf_sections(side, side_headers_at, side_count)
+    side_headers_at: link_write_section_headers(^side, 0, side_headers)
+    link_elf_sections(^side, side_headers_at, side_count)
     hash: link_crypto.sha256(side).bytes
     ^id: [U8]{}
     loop k in 0..<LINK_BUILD_ID_SIZE {
@@ -4355,7 +4355,7 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
         side[LINK_EHDR_SIZE + 16 + k] = hash[k]
         id.push(hash[k])
     }
-    link_put32(out, crc, link_crc32(side, threads))
+    link_put32(^out, crc, link_crc32(side, threads))
     Ok(X64DebugApart{bytes: out, debug_file: side, build_id: id})
 }
 
@@ -4412,7 +4412,7 @@ link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [In
         index: Int{out[field]} | Int{out[field + 1]} << 8
         if index == 0 || index >= 0xff00 || index >= index_of.len() -> next
         renumbered: if index_of[index] > 0 -> index_of[index] else -> 0xfff1
-        link_put16(out, field, renumbered)
+        link_put16(^out, field, renumbered)
     }
 }
 
@@ -4421,39 +4421,39 @@ link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [In
     loop byte in ([Int]{0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}) {
         image.push(U8{byte})
     }
-    elf64_u16(image, 2)
-    elf64_u16(image, 62)
-    elf64_u32(image, 1)
-    elf64_u64(image, 0x4000b0)
-    elf64_u64(image, 64)
-    elf64_u64(image, 0)
-    elf64_u32(image, 0)
-    elf64_u16(image, 64)
-    elf64_u16(image, 56)
-    elf64_u16(image, 2)
-    elf64_u16(image, 64)
-    elf64_u16(image, 0)
-    elf64_u16(image, 0)
-    link_phdr(image, 0, 1, 5, 0x400000, 0xc0, 0xc0, OS_PAGE_SIZE)
-    link_phdr(image, 0x3000, 1, 4, 0x403000, 0x10, 0x10, OS_PAGE_SIZE)
+    elf64_u16(^image, 2)
+    elf64_u16(^image, 62)
+    elf64_u32(^image, 1)
+    elf64_u64(^image, 0x4000b0)
+    elf64_u64(^image, 64)
+    elf64_u64(^image, 0)
+    elf64_u32(^image, 0)
+    elf64_u16(^image, 64)
+    elf64_u16(^image, 56)
+    elf64_u16(^image, 2)
+    elf64_u16(^image, 64)
+    elf64_u16(^image, 0)
+    elf64_u16(^image, 0)
+    link_phdr(^image, 0, 1, 5, 0x400000, 0xc0, 0xc0, OS_PAGE_SIZE)
+    link_phdr(^image, 0x3000, 1, 4, 0x403000, 0x10, 0x10, OS_PAGE_SIZE)
     loop image.len() < 0xc0 -> image.push(U8{0xc3})
     // The debug info fills the gap below the second segment.
     loop image.len() < 0x2c0 -> image.push(U8{7})
-    link_pad_to(image, 0x3000, 0)
+    link_pad_to(^image, 0x3000, 0)
     loop k in 0..<16 -> image.push(U8{k + 1})
     loop _ in 0..<4 -> image.push(U8{9})
-    elf64_pad(image, 8)
+    elf64_pad(^image, 8)
     symbols: image.len()
     loop _ in 0..<24 -> image.push(U8{0})
     // One symbol of `.rodata` (section 3) and one of `.debug_info` (1).
-    elf64_u32(image, 1)
-    elf64_u32(image, 0x30000)
-    elf64_u64(image, 0x403000)
-    elf64_u64(image, 16)
-    elf64_u32(image, 4)
-    elf64_u32(image, 0x10000)
-    elf64_u64(image, 0)
-    elf64_u64(image, 0)
+    elf64_u32(^image, 1)
+    elf64_u32(^image, 0x30000)
+    elf64_u64(^image, 0x403000)
+    elf64_u64(^image, 16)
+    elf64_u32(^image, 4)
+    elf64_u32(^image, 0x10000)
+    elf64_u64(^image, 0)
+    elf64_u64(^image, 0)
     strings: image.len()
     loop byte in ([Int]{0, 0x72, 0x6f, 0, 0x64, 0x69, 0}) -> image.push(U8{byte})
     sections: [LinkSectionHeader]{
@@ -4464,8 +4464,8 @@ link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [In
         LinkSectionHeader{name: ".symtab", kind: LINK_SHT_SYMTAB, flags: 0, addr: 0, offset: symbols, size: 72, link: 6, info: 1, align: 8, entry_size: 24},
         LinkSectionHeader{name: ".strtab", kind: 3, flags: 0, addr: 0, offset: strings, size: 7, link: 0, info: 0, align: 1, entry_size: 0},
     }
-    image_headers: link_write_section_headers(image, 0, sections)
-    link_elf_sections(image, image_headers, 8)
+    image_headers: link_write_section_headers(^image, 0, sections)
+    link_elf_sections(^image, image_headers, 8)
     apart: x64_executable_debug_apart(image, "jet.debug", compiler_threads_single()) ?? panic("the debug sections move: {err:Debug}")
     out: apart.bytes
     side: apart.debug_file
@@ -4505,7 +4505,7 @@ link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [In
     assert_eq(link_section_header_read(side, side_shoff + 3 * 64, side_names).kind, LINK_SHT_NOBITS)
     assert(x64_executable_debug_apart(out, "jet.debug", compiler_threads_single()) == .Err(_), "an image with a debuglink already is refused")
     ^headless: image[0..<image.len()]
-    link_put64(headless, 40, 0)
+    link_put64(^headless, 40, 0)
     assert(x64_executable_debug_apart(headless, "jet.debug", compiler_threads_single()) == .Err(_), "an image without section headers is refused")
 }
 
@@ -4520,14 +4520,14 @@ link_load_inputs: fn(c: ^LinkContext, names: [String]) Never! {
     loop b in 0..<count {
         size: c.bufs[b].len()
         if size < 8 || link_u8(c.bufs, b, 0) != 0x21 {
-            ^_: link_load_object(c, b, 0, size, names[b])
+            ^_: link_load_object(^c, b, 0, size, names[b])
             next
         }
         archive: link_read_archive(names[b], c.bufs[b])
-        loop error in archive.errors -> link_error(c, error)
+        loop error in archive.errors -> link_error(^c, error)
         index: c.archives.len()
         loop (k, symbol) in archive.symbol_names {
-            id: link_name(c, symbol)
+            id: link_name(^c, symbol)
             if c.name_member[id] < 0 {
                 c.name_member[id] = index * LINK_MEMBER_SCALE + archive.symbol_members[k]
             }
@@ -4551,20 +4551,20 @@ link_resolve_program: fn(c: ^LinkContext) -> Int Never! {
         link_archived(c, "__libc_start_main") -> {
             frames: link_archived(c, "__register_frame_info")
             startup: link_startup(c, frames)
-            link_load_synth(c, startup, "<linker startup>")
+            link_load_synth(^c, startup, "<linker startup>")
         }
         else -> {
             entry = LINK_OWNED_START
             if !link_defined_name(c, LINK_OWNED_START) {
-                link_load_synth(c, link_owned_startup(), "<linker owned startup>")
+                link_load_synth(^c, link_owned_startup(), "<linker owned startup>")
             }
         }
     }
-    entry_g: link_intern(c, entry)
-    link_reference(c, entry_g, false)
+    entry_g: link_intern(^c, entry)
+    link_reference(^c, entry_g, false)
     loop {
-        link_resolve(c)
-        if !link_shims(c) -> break
+        link_resolve(^c)
+        if !link_shims(^c) -> break
     }
     entry_g
 }
@@ -4573,7 +4573,7 @@ link_resolve_program: fn(c: ^LinkContext) -> Int Never! {
 link_entry_section: fn(c: ^LinkContext, entry_g: Int) -> Int Never! {
     entry_final: link_final(c, entry_g)
     if c.g_kind[entry_final] != LINK_G_FILE || c.g_section[entry_final] < 0 {
-        link_error(c, "nothing defines the entry point `{c.g_name[entry_g]}`")
+        link_error(^c, "nothing defines the entry point `{c.g_name[entry_g]}`")
         return -1
     }
     c.g_section[entry_final]
@@ -4671,11 +4671,11 @@ X64LiveUndefined: struct {
 // have no entry give none, and their link reports why.
 x64_link_live_undefined: fn(names: [String], bufs: ^^[[U8]]) -> X64LiveUndefined Never! {
     ^c: link_context(bufs, LINK_BASE)
-    link_load_inputs(c, names)
+    link_load_inputs(^c, names)
     if c.errors.len() == 0 {
-        entry_g: link_resolve_program(c)
-        entry_section: link_entry_section(c, entry_g)
-        if entry_section >= 0 -> link_collect(c, [Int]{entry_section}, link_linker_names(), [Int]{})
+        entry_g: link_resolve_program(^c)
+        entry_section: link_entry_section(^c, entry_g)
+        if entry_section >= 0 -> link_collect(^c, [Int]{entry_section}, link_linker_names(), [Int]{})
     }
     ^inputs: c.bufs.move()
     loop inputs.len() > names.len() -> _: inputs.pop()
@@ -4740,7 +4740,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
         c.sec_buf.try_reserve(split_sec_buf.len()) ?? ()
         loop idx in split_sec_buf -> c.sec_buf.push(if idx >= 0 -> base_buf + idx else -> -1)
     }
-    link_load_inputs(c, names)
+    link_load_inputs(^c, names)
     if c.errors.len() > 0 -> return link_resident_failure(c.errors.move())
     if request == .Val(wanted) {
         ^seen: name_table_sized(64)
@@ -4748,18 +4748,18 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
             if symbol == "" || name_find(seen, symbol) != None {
                 return link_resident_failure([String]{"empty or duplicate resident runtime export `{symbol}`"})
             }
-            ^_: name_intern(seen, symbol)
-            global: link_intern(c, symbol)
-            link_reference(c, global, false)
+            ^_: name_intern(^seen, symbol)
+            global: link_intern(^c, symbol)
+            link_reference(^c, global, false)
         }
     }
     // A root no input names stays out: it is no reference.
     loop symbol in roots {
         global: link_global_named(c, symbol)
-        if global >= 0 -> link_reference(c, global, false)
+        if global >= 0 -> link_reference(^c, global, false)
     }
-    entry_g: link_resolve_program(c)
-    entry_section: link_entry_section(c, entry_g)
+    entry_g: link_resolve_program(^c)
+    entry_section: link_entry_section(^c, entry_g)
     if entry_section < 0 || (request != .None && c.errors.len() > 0) {
         return link_resident_failure(c.errors.move())
     }
@@ -4800,7 +4800,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
             kept.push(c.g_section[final])
         }
     }
-    link_collect(c, entries, link_linker_names(), kept)
+    link_collect(^c, entries, link_linker_names(), kept)
     if c.errors.len() > 0 {
         ^failed: link_resident_failure(c.errors.move())
         failed.image.undefined = c.undefined.move()
@@ -4814,34 +4814,34 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     // A plain executable's layout is packed (LinkLayout); a resident one's
     // segments keep their file offsets at their addresses. Either names its
     // zone sites in a part note (link_zone_write).
-    layout: link_layout(c, split, request == .None, true)
+    layout: link_layout(^c, split, request == .None, true)
     if request != .None {
         if layout.text_start <= 0 || layout.text_end < layout.text_start || layout.mem_end > 9223372036854775807 {
             return link_resident_failure([String]{"resident executable layout is outside the native address range"})
         }
     }
     startup: link_has_startup(c)
-    link_define_names(c, layout, startup)
+    link_define_names(^c, layout, startup)
     entry: link_global_addr(c, entry_g)
     // The unloaded debug tail (`.debug_*` under `debug_info`, `.symtab`,
     // section headers) follows the loaded data, so profilers and debuggers
     // name the code; under `split` it is the side debug file, which the
     // image's build id names. A packed layout's code comes last.
-    debug: link_debug_sections(c, debug_info)
+    debug: link_debug_sections(^c, debug_info)
     // The sections' bytes, relocated on the threads, then written in order.
     ^emitted: link_emit_pieces(c, link_emitted_rows(layout, debug), threads)
     c = emitted.context.move()
-    ^image: link_write(c, layout, entry, emitted.pieces)
+    ^image: link_write(^c, layout, entry, ^emitted.pieces)
     ^debug_file: [U8]{}
     ^build_id: [U8]{}
     if {
         debug_link == .Val(name) -> {
-            lines: link_trace_lines(c, debug, emitted.pieces, layout)
-            debug_file = link_debug_file(c, image, layout, debug, emitted.pieces, threads)
-            crc: link_image_note_section(image, layout, c.base, lines.move(), name)
-            link_write_code(c, image, layout, emitted.pieces)
-            build_id = link_build_id(image, debug_file, layout.note_at - c.base)
-            link_debug_link_crc(image, crc, debug_file, threads)
+            lines: link_trace_lines(^c, debug, emitted.pieces, layout)
+            debug_file = link_debug_file(^c, image, layout, debug, ^emitted.pieces, threads)
+            crc: link_image_note_section(^image, layout, c.base, lines.move(), name)
+            link_write_code(^c, ^image, layout, ^emitted.pieces)
+            build_id = link_build_id(^image, ^debug_file, layout.note_at - c.base)
+            link_debug_link_crc(^image, crc, debug_file, threads)
         }
         else -> {
             if c.live_secs.len() > 256 {
@@ -4853,8 +4853,8 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
                 full_est: image.len() + debug_total + sym_est * 64 + text_est + 65536
                 if full_est > image.len() -> image.try_reserve(full_est) ?? ()
             }
-            link_write_sections(c, image, layout, debug, emitted.pieces, false, threads)
-            link_write_code(c, image, layout, emitted.pieces)
+            link_write_sections(^c, ^image, layout, debug, ^emitted.pieces, false, threads)
+            link_write_code(^c, ^image, layout, ^emitted.pieces)
         }
     }
     if c.errors.len() > 0 -> return link_resident_failure(c.errors.move())

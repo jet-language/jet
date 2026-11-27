@@ -143,7 +143,7 @@ IR_VERSION_PRODUCT_BITS: 31
 // index a guarded loop writes gets a row in `report` (stepped or not), and
 // so does each factor (IR_VERSION_PRODUCT_BITS).
 ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptReport) -> Int Never! {
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
     facts: ir_opt_facts(f)
     // Per slot the first and last instruction naming it.
     ^first: [Int]{}
@@ -154,7 +154,7 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
     }
     ^reads: [Int]{}
     loop k in 0..<f.op.len() {
-        ir_x64_reads_into(f, k, reads)
+        ir_x64_reads_into(f, k, ^reads)
         written: ir_x64_write(f, k)
         if written >= 0 -> reads.push(written)
         loop slot in reads {
@@ -229,7 +229,7 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
             }
             stepping.push(stepped)
         }
-        narrow: ir_version_narrow(m, f, facts, at, end, guards, others, stepping, report)
+        narrow: ir_version_narrow(m, f, facts, at, end, guards, others, stepping, ^report)
         accum: ir_version_accumulators(m, f, facts, first, start, at, end, guards, others, stepping)
         loop (k, slot) in guards {
             stepped: stepping[k]
@@ -262,7 +262,7 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
     ^at: 0
     loop at < f.op.len() {
         if region >= starts.len() || at != starts[region] {
-            ir_opt_code_put(code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+            ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
             at += 1
             next
         }
@@ -283,9 +283,9 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
             if guard_range[k] -> range_head = true
         }
         if bounds[region] >= 0 {
-            ir_version_counted(f, code, first, latest, starts[region], lasts[region], bounds[region])
+            ir_version_counted(^f, ^code, first, latest, starts[region], lasts[region], bounds[region])
         } else {
-            ir_version_guarded_copy(f, code, facts, first, latest, starts[region], lasts[region], pre, pre_bits, head, IRVersionSteps{signs: signs, limits: limits, range_head: range_head, word_index: word_indices[region], word_limit: word_limits[region], word_max: word_maxes[region]}, bool_row)
+            ir_version_guarded_copy(^f, ^code, facts, first, latest, starts[region], lasts[region], pre, pre_bits, head, IRVersionSteps{signs: signs, limits: limits, range_head: range_head, word_index: word_indices[region], word_limit: word_limits[region], word_max: word_maxes[region]}, bool_row)
         }
         at = lasts[region] + 1
         region += 1
@@ -296,7 +296,7 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
     starts.len()
 }
 
@@ -323,36 +323,36 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
 // invalid SSA form clears `checking`.
 ir_opt_version_function: fn(m: IRModule, f: ^IRFunction, body: Int, options: IROptOptions, lint: IRLintContext, checking: ^Bool, report: ^IROptReport) -> Bool Never! {
     if (options.verify && !checking) || !f.op.contains(IROp.Loop) {
-        ^_: ir_opt_version_loops(m, f, body, report)
-        if checking -> checking = ir_opt_lint(m, lint, f, "version", report)
+        ^_: ir_opt_version_loops(m, ^f, body, ^report)
+        if checking -> checking = ir_opt_lint(m, lint, f, "version", ^report)
         return false
     }
     ^plain: f.copy()
     slots: f.slot_type.len()
     ^versioned: ir_opt_report(report.level)
-    copies: ir_opt_version_loops(m, f, body, versioned)
-    if checking -> checking = ir_opt_lint(m, lint, f, "version", versioned)
+    copies: ir_opt_version_loops(m, ^f, body, ^versioned)
+    if checking -> checking = ir_opt_lint(m, lint, f, "version", ^versioned)
     if copies == 0 || (options.verify && !checking) {
-        ir_opt_report_add(report, versioned)
+        ir_opt_report_add(^report, ^versioned)
         return false
     }
-    ir_opt_ssa(m, f, options, lint, versioned)
+    ir_opt_ssa(m, ^f, options, lint, ^versioned)
     if versioned.lint.len() > 0 {
         checking = false
-        ir_opt_report_add(report, versioned)
+        ir_opt_report_add(^report, ^versioned)
         return true
     }
     profitable: ir_version_profitable(m, f, slots)
     if profitable && ir_version_gains(m, f, slots) > 0 {
-        ir_opt_report_add(report, versioned)
+        ir_opt_report_add(^report, ^versioned)
         return true
     }
     ^trial: ir_opt_report(report.level)
-    ir_opt_ssa(m, plain, options, lint, trial)
+    ir_opt_ssa(m, ^plain, options, lint, ^trial)
     if trial.lint.len() == 0 && (!profitable || ir_version_gains(m, plain, slots) == 0) {
         f = plain.move()
-        ir_opt_report_add(report, trial)
-    } else { ir_opt_report_add(report, versioned) }
+        ir_opt_report_add(^report, ^trial)
+    } else { ir_opt_report_add(^report, ^versioned) }
     true
 }
 
@@ -449,26 +449,26 @@ ir_version_counted: fn(f: ^IRFunction, code: ^IROptCode, first: [Int], latest: [
     index: if f.a[head] == bound -> f.b[head] else -> f.a[head]
     // Both copies carry the mark (ir_opt_version_loops).
     f.b[head - 1] = IR_LOOP_VERSIONED
-    high: ir_slot(f, int_row, .Temp, -1, line)
-    low: ir_slot(f, int_row, .Temp, -1, line)
-    inline_bound: ir_slot(f, int_row, .Temp, -1, line)
-    ir_opt_code_put(code, .Block, -1, -1, -1, -1, line)
-    ir_opt_code_put(code, .Const, high, IR_VERSION_HIGH, -1, -1, line)
-    ir_opt_code_put(code, .Const, low, IR_VERSION_LOW, -1, -1, line)
+    high: ir_slot(^f, int_row, .Temp, -1, line)
+    low: ir_slot(^f, int_row, .Temp, -1, line)
+    inline_bound: ir_slot(^f, int_row, .Temp, -1, line)
+    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    ir_opt_code_put(^code, .Const, high, IR_VERSION_HIGH, -1, -1, line)
+    ir_opt_code_put(^code, .Const, low, IR_VERSION_LOW, -1, -1, line)
     // The bound, then the index the loop starts from when it is named
     // before the loop (a constant start the ranges decide, and simplify
     // drops its two Ifs).
     ^guarded: [Int]{bound}
     if index < f.param_count || first[index] < start -> guarded.push(index)
     loop value in guarded {
-        below: ir_slot(f, bool_row, .Temp, -1, line)
-        above: ir_slot(f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(code, .Lt, below, value, high, -1, line)
-        ir_opt_code_put(code, .If, -1, below, -1, -1, line)
-        ir_opt_code_put(code, .Gt, above, value, low, -1, line)
-        ir_opt_code_put(code, .If, -1, above, -1, -1, line)
+        below: ir_slot(^f, bool_row, .Temp, -1, line)
+        above: ir_slot(^f, bool_row, .Temp, -1, line)
+        ir_opt_code_put(^code, .Lt, below, value, high, -1, line)
+        ir_opt_code_put(^code, .If, -1, below, -1, -1, line)
+        ir_opt_code_put(^code, .Gt, above, value, low, -1, line)
+        ir_opt_code_put(^code, .If, -1, above, -1, -1, line)
     }
-    ir_opt_code_put(code, .Copy, inline_bound, bound, -1, -1, line)
+    ir_opt_code_put(^code, .Copy, inline_bound, bound, -1, -1, line)
     // The first copy reads the inline bound and has slots of its own for
     // the values that live only in the loop, so that each copy's values
     // stay in it (a register each, and a constant stays one).
@@ -479,14 +479,14 @@ ir_version_counted: fn(f: ^IRFunction, code: ^IROptCode, first: [Int], latest: [
     }
     loop slot in 0..<names.len() {
         if names[slot] != -2 -> next
-        names[slot] = ir_version_slot(f, slot)
+        names[slot] = ir_version_slot(^f, slot)
     }
     names[bound] = inline_bound
-    ir_version_copy(f, code, start, last, 1 + 2 * guarded.len(), names, 0)
-    ir_opt_code_put(code, .Br, -1, 2 * guarded.len(), -1, -1, line)
-    loop _ in 0..<(2 * guarded.len()) -> ir_opt_code_put(code, .End, -1, -1, -1, -1, line)
-    ir_version_copy(f, code, start, last, 1, [Int]{}, 0)
-    ir_opt_code_put(code, .End, -1, -1, -1, -1, line)
+    ir_version_copy(^f, ^code, start, last, 1 + 2 * guarded.len(), names, 0)
+    ir_opt_code_put(^code, .Br, -1, 2 * guarded.len(), -1, -1, line)
+    loop _ in 0..<(2 * guarded.len()) -> ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
+    ir_version_copy(^f, ^code, start, last, 1, [Int]{}, 0)
+    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
 }
 
 // The steps of a guarded loop's stepped indices (ir_version_step): `signs`
@@ -519,51 +519,51 @@ ir_version_guarded_copy: fn(f: ^IRFunction, code: ^IROptCode, facts: OptFacts, f
     // The constructs of the region open at the loop's head: a head guard
     // leaves them and goes to the inner block's End.
     inner: loop_at - start + 1
-    ^names: ir_version_locals(f, facts, first, latest, start, last)
-    ir_opt_code_put(code, .Block, -1, -1, -1, -1, line)
-    ir_opt_code_put(code, .Block, -1, -1, -1, -1, line)
-    loop (k, slot) in pre -> ir_version_guard(f, code, slot, pre_bits[k], 0, bool_row, line)
+    ^names: ir_version_locals(^f, facts, first, latest, start, last)
+    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    loop (k, slot) in pre -> ir_version_guard(^f, ^code, slot, pre_bits[k], 0, bool_row, line)
     loop step in steps.signs {
-        one: ir_slot(f, f.slot_type[step], .Temp, -1, line)
-        below: ir_slot(f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(code, .Const, one, 1, -1, -1, line)
-        ir_opt_code_put(code, .Lt, below, step, one, -1, line)
-        ir_opt_code_put(code, .BrIf, -1, below, 0, -1, line)
+        one: ir_slot(^f, f.slot_type[step], .Temp, -1, line)
+        below: ir_slot(^f, bool_row, .Temp, -1, line)
+        ir_opt_code_put(^code, .Const, one, 1, -1, -1, line)
+        ir_opt_code_put(^code, .Lt, below, step, one, -1, line)
+        ir_opt_code_put(^code, .BrIf, -1, below, 0, -1, line)
     }
     if steps.word_limit >= 0 && steps.word_index >= 0 {
         word_row: f.slot_type[steps.word_limit]
-        max_slot: ir_slot(f, word_row, .Temp, -1, line)
-        too_big: ir_slot(f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(code, .Const, max_slot, steps.word_max, -1, -1, line)
-        ir_opt_code_put(code, .Gt, too_big, steps.word_limit, max_slot, -1, line)
-        ir_opt_code_put(code, .BrIf, -1, too_big, 0, -1, line)
-        zero_slot: ir_slot(f, word_row, .Temp, -1, line)
-        neg_idx: ir_slot(f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(code, .Const, zero_slot, 0, -1, -1, line)
-        ir_opt_code_put(code, .Lt, neg_idx, steps.word_index, zero_slot, -1, line)
-        ir_opt_code_put(code, .BrIf, -1, neg_idx, 0, -1, line)
-        own_limit: ir_slot(f, word_row, .Temp, -1, line)
-        ir_opt_code_put(code, .Copy, own_limit, steps.word_limit, -1, -1, line)
+        max_slot: ir_slot(^f, word_row, .Temp, -1, line)
+        too_big: ir_slot(^f, bool_row, .Temp, -1, line)
+        ir_opt_code_put(^code, .Const, max_slot, steps.word_max, -1, -1, line)
+        ir_opt_code_put(^code, .Gt, too_big, steps.word_limit, max_slot, -1, line)
+        ir_opt_code_put(^code, .BrIf, -1, too_big, 0, -1, line)
+        zero_slot: ir_slot(^f, word_row, .Temp, -1, line)
+        neg_idx: ir_slot(^f, bool_row, .Temp, -1, line)
+        ir_opt_code_put(^code, .Const, zero_slot, 0, -1, -1, line)
+        ir_opt_code_put(^code, .Lt, neg_idx, steps.word_index, zero_slot, -1, line)
+        ir_opt_code_put(^code, .BrIf, -1, neg_idx, 0, -1, line)
+        own_limit: ir_slot(^f, word_row, .Temp, -1, line)
+        ir_opt_code_put(^code, .Copy, own_limit, steps.word_limit, -1, -1, line)
         names[steps.word_limit] = own_limit
     }
     // A limit the loop never writes, inline below its guard.
     loop limit in steps.limits {
-        own: ir_slot(f, f.slot_type[limit], .Temp, -1, line)
-        ir_opt_code_put(code, .Copy, own, limit, -1, -1, line)
+        own: ir_slot(^f, f.slot_type[limit], .Temp, -1, line)
+        ir_opt_code_put(^code, .Copy, own, limit, -1, -1, line)
         names[limit] = own
     }
-    ir_version_copy(f, code, start, loop_at, 2, names, 0)
+    ir_version_copy(^f, ^code, start, loop_at, 2, names, 0)
     loop slot in head {
-        ir_version_guard(f, code, slot, IR_VERSION_GUARD_BITS, inner, bool_row, line)
+        ir_version_guard(^f, ^code, slot, IR_VERSION_GUARD_BITS, inner, bool_row, line)
     }
     // The If's then arm (its ascending test), then from the Not on.
     body: if steps.range_head -> loop_at + 6 else -> loop_at + 1
-    if steps.range_head -> ir_version_copy(f, code, loop_at + 2, loop_at + 2, 2, names, inner)
-    ir_version_copy(f, code, body, last, 2, names, inner)
-    ir_opt_code_put(code, .Br, -1, 1, -1, -1, line)
-    ir_opt_code_put(code, .End, -1, -1, -1, -1, line)
-    ir_version_copy(f, code, start, last, 1, [Int]{}, 0)
-    ir_opt_code_put(code, .End, -1, -1, -1, -1, line)
+    if steps.range_head -> ir_version_copy(^f, ^code, loop_at + 2, loop_at + 2, 2, names, inner)
+    ir_version_copy(^f, ^code, body, last, 2, names, inner)
+    ir_opt_code_put(^code, .Br, -1, 1, -1, -1, line)
+    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
+    ir_version_copy(^f, ^code, start, last, 1, [Int]{}, 0)
+    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
 }
 
 // Versions `f` at its entry when it has no loops (the header comment's
@@ -572,9 +572,9 @@ ir_opt_version_entry: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     loop op in f.op {
         if op == .Loop -> return 0
     }
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
     bool_row: ir_version_bool_row(m, f)
-    ir_version_entry(m, f, bool_row)
+    ir_version_entry(m, ^f, bool_row)
 }
 
 // A function without loops behind IntBig guards on its Int parameters;
@@ -587,7 +587,7 @@ ir_version_entry: fn(m: IRModule, f: ^IRFunction, bool_row: Int) -> Int Never! {
     ^reads: [Int]{}
     loop k in 0..<count {
         if !ir_version_gain(m, f, k) -> next
-        ir_x64_reads_into(f, k, reads)
+        ir_x64_reads_into(f, k, ^reads)
         loop slot in reads {
             if slot < 0 || slot >= f.param_count || m.types[f.slot_type[slot]].kind != .Int || params.contains(slot) || params.len() >= IR_VERSION_GUARDS {
                 next
@@ -602,28 +602,28 @@ ir_version_entry: fn(m: IRModule, f: ^IRFunction, bool_row: Int) -> Int Never! {
     ^names: [Int]{}
     loop _ in 0..<f.param_count -> names.push(-1)
     total: f.slot_type.len()
-    loop slot in f.param_count..<total -> names.push(ir_version_slot(f, slot))
+    loop slot in f.param_count..<total -> names.push(ir_version_slot(^f, slot))
     ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
-    ir_opt_code_put(code, .Block, -1, -1, -1, -1, line)
-    loop slot in params -> ir_version_guard(f, code, slot, IR_VERSION_GUARD_BITS, 0, bool_row, line)
-    ir_version_copy(f, code, 0, count - 1, 1, names, 0)
-    ir_opt_code_put(code, .End, -1, -1, -1, -1, line)
-    ir_version_copy(f, code, 0, count - 1, 0, [Int]{}, 0)
+    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    loop slot in params -> ir_version_guard(^f, ^code, slot, IR_VERSION_GUARD_BITS, 0, bool_row, line)
+    ir_version_copy(^f, ^code, 0, count - 1, 1, names, 0)
+    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
+    ir_version_copy(^f, ^code, 0, count - 1, 0, [Int]{}, 0)
     f.op = code.op.move()
     f.dst = code.dst.move()
     f.a = code.a.move()
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
     1
 }
 
 // `br_if int_big(slot, bits), depth`.
 ir_version_guard: fn(f: ^IRFunction, code: ^IROptCode, slot: Int, bits: Int, depth: Int, bool_row: Int, line: Int) Never! {
-    big: ir_slot(f, bool_row, .Temp, -1, line)
-    ir_opt_code_put(code, .IntBig, big, slot, bits, -1, line)
-    ir_opt_code_put(code, .BrIf, -1, big, depth, -1, line)
+    big: ir_slot(^f, bool_row, .Temp, -1, line)
+    ir_opt_code_put(^code, .IntBig, big, slot, bits, -1, line)
+    ir_opt_code_put(^code, .BrIf, -1, big, depth, -1, line)
 }
 
 // A Bool type row: one of `f`'s slots', else the module's first; -1 when
@@ -663,7 +663,7 @@ ir_version_guarded: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: [Int]
     ^reads: [Int]{}
     if ir_version_holds_loop(f, at, end) -> return [Int]{}
     loop k in (at + 1)..<end {
-        ir_x64_reads_into(f, k, reads)
+        ir_x64_reads_into(f, k, ^reads)
         gain: ir_version_gain(m, f, k)
         loop slot in reads {
             if slot < 0 -> next
@@ -1185,7 +1185,7 @@ ir_version_locals: fn(f: ^IRFunction, facts: OptFacts, first: [Int], latest: [In
     }
     ^reads: [Int]{}
     loop k in start..<(last + 1) {
-        ir_x64_reads_into(f, k, reads)
+        ir_x64_reads_into(f, k, ^reads)
         loop slot in reads {
             if slot >= 0 && slot < own.len() && own[slot] && ir_opt_reaching_def(f, facts, slot, k) < 0 {
                 own[slot] = false
@@ -1193,7 +1193,7 @@ ir_version_locals: fn(f: ^IRFunction, facts: OptFacts, first: [Int], latest: [In
         }
     }
     ^names: [Int]{}
-    loop slot in 0..<own.len() { names.push(if own[slot] -> ir_version_slot(f, slot) else -> -1) }
+    loop slot in 0..<own.len() { names.push(if own[slot] -> ir_version_slot(^f, slot) else -> -1) }
     names
 }
 
@@ -1203,7 +1203,7 @@ ir_version_slot: fn(f: ^IRFunction, slot: Int) -> Int Never! {
     kind: f.slot_kind[slot]
     name: f.slot_name[slot]
     line: f.slot_line[slot]
-    ir_slot(f, ty, kind, name, line)
+    ir_slot(^f, ty, kind, name, line)
 }
 
 // The bound slot of the loop opened at `at` when it is one to version
@@ -1306,7 +1306,7 @@ ir_version_copy: fn(f: ^IRFunction, code: ^IROptCode, start: Int, last: Int, shi
             }
             if ir_x64_write(f, k) >= 0 -> dst = ir_version_name(names, dst)
         }
-        ir_opt_code_put(code, op, dst, a, b, c, f.code_line[k])
+        ir_opt_code_put(^code, op, dst, a, b, c, f.code_line[k])
         if op == .Block || op == .Loop || op == .If -> open += 1
     }
 }
@@ -1322,36 +1322,36 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // 3x + 1 and t + 1 stay inline and wrap, with no overflow test.
 #Test("A guarded loop's arithmetic on its guarded Ints wraps") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("steps", "test:steps.jet.steps", "", "steps.jet", 1)
-    x: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "x"), 1)
+    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     g.result = exact
-    t: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "t"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    three: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    tripled: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, t, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, three, 3, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Eq, done, x, one, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Mul, tripled, three, x, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, x, tripled, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, t, t, one, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, t, -1, -1, 6)
+    t: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "t"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    three: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    tripled: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, t, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, three, 3, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Eq, done, x, one, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Mul, tripled, three, x, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, x, tripled, one, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, t, t, one, IR_OVERFLOW_TRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, t, -1, -1, 6)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     // 3x: x is written by the loop other than by an add, so its guard
     // keeps the full width.
@@ -1377,52 +1377,52 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // the guarded loop of steps(x), nor the counted loop of count(n).
 #Test("A versioned loop is not versioned again") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("steps", "test:steps.jet.steps", "", "steps.jet", 1)
-    x: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "x"), 1)
+    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     g.result = exact
-    t: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "t"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    three: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    tripled: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, t, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, three, 3, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Eq, done, x, one, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Mul, tripled, three, x, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, x, tripled, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, t, t, one, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, t, -1, -1, 6)
+    t: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "t"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    three: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    tripled: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, t, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, three, 3, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Eq, done, x, one, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Mul, tripled, three, x, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, x, tripled, one, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, t, t, one, IR_OVERFLOW_TRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, t, -1, -1, 6)
     ^h: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
-    n: ir_slot(h, exact, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
+    n: ir_slot(^h, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     h.result = exact
-    i: ir_slot(h, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    step: ir_slot(h, exact, IRSlotKind.Temp, -1, 0)
-    over: ir_slot(h, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(h, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(h, IROp.Const, step, 1, -1, -1, 2)
-    ^_: ir_open(h, IROp.Block, 3)
-    ^_: ir_open(h, IROp.Loop, 3)
-    ^_: ir_emit(h, IROp.Ge, over, i, n, -1, 3)
-    ^_: ir_emit(h, IROp.BrIf, -1, over, 1, -1, 3)
-    ^_: ir_emit(h, IROp.Add, i, i, step, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(h, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(h, 4)
-    ir_end(h, 4)
-    ^_: ir_emit(h, IROp.Return, -1, i, -1, -1, 5)
+    i: ir_slot(^h, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    step: ir_slot(^h, exact, IRSlotKind.Temp, -1, 0)
+    over: ir_slot(^h, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^h, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^h, IROp.Const, step, 1, -1, -1, 2)
+    ^_: ir_open(^h, IROp.Block, 3)
+    ^_: ir_open(^h, IROp.Loop, 3)
+    ^_: ir_emit(^h, IROp.Ge, over, i, n, -1, 3)
+    ^_: ir_emit(^h, IROp.BrIf, -1, over, 1, -1, 3)
+    ^_: ir_emit(^h, IROp.Add, i, i, step, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^h, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^h, 4)
+    ir_end(^h, 4)
+    ^_: ir_emit(^h, IROp.Return, -1, i, -1, -1, 5)
     ^notes: ir_opt_report(2)
     bodies: [IRFunction]{g, h}
     loop body in bodies {
         ^versioned: body.copy()
-        assert_eq(ir_opt_version_loops(m, versioned, IR_VERSION_BODY, notes), 1)
+        assert_eq(ir_opt_version_loops(m, ^versioned, IR_VERSION_BODY, ^notes), 1)
         ^loops: 0
         loop (at, op) in versioned.op {
             if op != .Loop -> next
@@ -1431,7 +1431,7 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
         }
         assert_eq(loops, 2)
         size: versioned.op.len()
-        assert_eq(ir_opt_version_loops(m, versioned, IR_VERSION_BODY, notes), 0)
+        assert_eq(ir_opt_version_loops(m, ^versioned, IR_VERSION_BODY, ^notes), 0)
         assert_eq(versioned.op.len(), size)
     }
 }
@@ -1440,29 +1440,29 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // once before the loop with n and p, so no pass tests it and x + p wraps.
 #Test("A stepped index is guarded once, before its loop") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("walk", "test:walk.jet.walk", "", "walk.jet", 1)
-    x: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "x"), 1)
-    n: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
-    p: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "p"), 1)
+    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
+    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    p: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
     g.result = exact
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_open(g, IROp.Block, 2)
-    ^_: ir_open(g, IROp.Loop, 2)
-    ^_: ir_emit(g, IROp.Ge, done, x, n, -1, 2)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 2)
-    ^_: ir_emit(g, IROp.Add, x, x, p, IR_OVERFLOW_TRAP, 3)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 3)
-    ir_end(g, 3)
-    ir_end(g, 3)
-    ^_: ir_emit(g, IROp.Return, -1, x, -1, -1, 4)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_open(^g, IROp.Block, 2)
+    ^_: ir_open(^g, IROp.Loop, 2)
+    ^_: ir_emit(^g, IROp.Ge, done, x, n, -1, 2)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 2)
+    ^_: ir_emit(^g, IROp.Add, x, x, p, IR_OVERFLOW_TRAP, 3)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 3)
+    ir_end(^g, 3)
+    ir_end(^g, 3)
+    ^_: ir_emit(^g, IROp.Return, -1, x, -1, -1, 4)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.stepped, 1)
     assert_eq(report.steps[0], "stepped index walk: guarded before the Loop")
@@ -1491,45 +1491,45 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // wraps.
 #Test("An index stepped up to a List's length is guarded once, before its loop") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
-    list_tid: ir_module_intern_tid(m, Type.List{element: Type.Int})
-    list: ir_intern_type(m, "test [Int]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, ""))
-    holder_tid: ir_module_intern_tid(m, Type.Named{name: "Holder"})
-    holder: ir_intern_type(m, "test Holder", ir_layout(IRTypeKind.Aggregate, holder_tid, 48, 8, IRClass.Memory, false, 64, ""))
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
+    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.Int})
+    list: ir_intern_type(^m, "test [Int]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, ""))
+    holder_tid: ir_module_intern_tid(^m, Type.Named{name: "Holder"})
+    holder: ir_intern_type(^m, "test Holder", ir_layout(IRTypeKind.Aggregate, holder_tid, 48, 8, IRClass.Memory, false, 64, ""))
     ^g: ir_function_new("sum", "test:sum.jet.sum", "", "sum.jet", 1)
-    h: ir_slot(g, holder, IRSlotKind.Param, ir_intern_name(m, "h"), 1)
-    from: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "from"), 1)
+    h: ir_slot(^g, holder, IRSlotKind.Param, ir_intern_name(^m, "h"), 1)
+    from: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "from"), 1)
     g.result = exact
-    i: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    xs: ir_slot(g, list, IRSlotKind.Temp, -1, 0)
-    n: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    below: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    sum: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Copy, i, from, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Offset, xs, h, 24, -1, 3)
-    ^_: ir_emit(g, IROp.Load, n, xs, 0, -1, 3)
-    ^_: ir_emit(g, IROp.Lt, below, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.Not, done, below, -1, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Add, sum, i, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Drop, -1, i, -1, -1, 4)
-    ^_: ir_emit(g, IROp.Move, i, sum, -1, -1, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, i, -1, -1, 5)
+    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    xs: ir_slot(^g, list, IRSlotKind.Temp, -1, 0)
+    n: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    below: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    sum: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Copy, i, from, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Offset, xs, h, 24, -1, 3)
+    ^_: ir_emit(^g, IROp.Load, n, xs, 0, -1, 3)
+    ^_: ir_emit(^g, IROp.Lt, below, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.Not, done, below, -1, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Add, sum, i, one, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Drop, -1, i, -1, -1, 4)
+    ^_: ir_emit(^g, IROp.Move, i, sum, -1, -1, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.stepped, 1)
     assert(report.steps.contains("stepped index sum: guarded before the Loop"))
@@ -1556,36 +1556,36 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // most 2^60 and wraps. The total, written by the loop, keeps its test.
 #Test("A loop's Mul factors are guarded to the product width") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("rows", "test:rows.jet.rows", "", "rows.jet", 1)
-    i: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "i"), 1)
-    n: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
-    w: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "w"), 1)
+    i: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
+    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    w: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "w"), 1)
     g.result = exact
-    t: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "t"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    product: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, t, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Mul, product, i, w, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, t, t, product, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, t, -1, -1, 6)
+    t: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "t"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    product: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, t, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Mul, product, i, w, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, t, t, product, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, t, -1, -1, 6)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.factors, 2)
     assert_eq(report.factors_declined, 0)
@@ -1606,41 +1606,41 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // was keeps both tests and the overflow test.
 #Test("A range Loop's stepped index is guarded once, before its loop") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("walk", "test:walk.jet.walk", "", "walk.jet", 1)
-    x: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "x"), 1)
-    n: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
-    p: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "p"), 1)
+    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
+    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    p: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
     g.result = exact
-    zero: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    d: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    t: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    u: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    i: ir_slot(g, exact, IRSlotKind.Local, -1, 0)
-    ^_: ir_emit(g, IROp.Const, zero, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Gt, d, p, zero, -1, 2)
-    ^_: ir_emit(g, IROp.Copy, i, x, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 2)
-    ^_: ir_open(g, IROp.Loop, 2)
-    ir_open_if(g, d, 2)
-    ^_: ir_emit(g, IROp.Lt, t, i, n, -1, 2)
-    ir_else(g, 2)
-    ^_: ir_emit(g, IROp.Gt, t, i, n, -1, 2)
-    ir_end(g, 2)
-    ^_: ir_emit(g, IROp.Not, u, t, -1, -1, 2)
-    ^_: ir_emit(g, IROp.BrIf, -1, u, 1, -1, 2)
-    ^_: ir_emit(g, IROp.Add, i, i, p, IR_OVERFLOW_TRAP, 3)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 3)
-    ir_end(g, 3)
-    ir_end(g, 3)
-    ^_: ir_emit(g, IROp.Return, -1, i, -1, -1, 4)
+    zero: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    d: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    t: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    u: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    i: ir_slot(^g, exact, IRSlotKind.Local, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Gt, d, p, zero, -1, 2)
+    ^_: ir_emit(^g, IROp.Copy, i, x, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 2)
+    ^_: ir_open(^g, IROp.Loop, 2)
+    ir_open_if(^g, d, 2)
+    ^_: ir_emit(^g, IROp.Lt, t, i, n, -1, 2)
+    ir_else(^g, 2)
+    ^_: ir_emit(^g, IROp.Gt, t, i, n, -1, 2)
+    ir_end(^g, 2)
+    ^_: ir_emit(^g, IROp.Not, u, t, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.BrIf, -1, u, 1, -1, 2)
+    ^_: ir_emit(^g, IROp.Add, i, i, p, IR_OVERFLOW_TRAP, 3)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 3)
+    ir_end(^g, 3)
+    ir_end(^g, 3)
+    ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 4)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.stepped, 1)
     f: m.functions[0]
@@ -1663,45 +1663,45 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // zero IntBig and both `total += delta` and `m += 3` wrap.
 #Test("A bounded U8 accumulator in a strided loop has no per-iteration IntBig guard") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
-    byte_row: ir_scalar_type_row(m, Type.IntN{signed: false, bits: 8})
-    word: ir_word_row(m)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
+    byte_row: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 8})
+    word: ir_word_row(^m)
     ^g: ir_function_new("stride_accum", "test:stride.jet.stride_accum", "", "stride.jet", 1)
-    ptr: ir_slot(g, word, IRSlotKind.Param, ir_intern_name(m, "ptr"), 1)
-    n: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
+    ptr: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
+    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     g.result = exact
-    total: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "total"), 2)
-    i: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    step: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    raw_i: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    addr: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    b: ir_slot(g, byte_row, IRSlotKind.Temp, -1, 0)
-    widen: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, total, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, i, 9, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, step, 3, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Move, raw_i, i, -1, -1, 4)
-    ^_: ir_emit(g, IROp.Add, addr, ptr, raw_i, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Load, b, addr, 0, -1, 4)
-    ^_: ir_emit(g, IROp.Copy, widen, b, -1, -1, 4)
-    ^_: ir_emit(g, IROp.Add, total, total, widen, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, step, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, total, -1, -1, 6)
+    total: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
+    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    step: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    raw_i: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    addr: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    b: ir_slot(^g, byte_row, IRSlotKind.Temp, -1, 0)
+    widen: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, total, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, i, 9, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, step, 3, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Move, raw_i, i, -1, -1, 4)
+    ^_: ir_emit(^g, IROp.Add, addr, ptr, raw_i, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Load, b, addr, 0, -1, 4)
+    ^_: ir_emit(^g, IROp.Copy, widen, b, -1, -1, 4)
+    ^_: ir_emit(^g, IROp.Add, total, total, widen, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, step, IR_OVERFLOW_TRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, total, -1, -1, 6)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^in_loops: 0
@@ -1726,55 +1726,55 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // bounded by a List length proves `count` inline in OptRange without any IntBig guard.
 #Test("A conditional +1 accumulator bounded by a List length wraps without IntBig") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     byte_ty: Type.IntN{signed: false, bits: 8}
-    byte_row: ir_scalar_type_row(m, byte_ty)
-    word: ir_word_row(m)
-    list_tid: ir_module_intern_tid(m, Type.List{element: byte_ty})
-    list: ir_intern_type(m, "test [U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, ""))
+    byte_row: ir_scalar_type_row(^m, byte_ty)
+    word: ir_word_row(^m)
+    list_tid: ir_module_intern_tid(^m, Type.List{element: byte_ty})
+    list: ir_intern_type(^m, "test [U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, ""))
     ^g: ir_function_new("cond_count", "test:count.jet.cond_count", "", "count.jet", 1)
-    xs: ir_slot(g, list, IRSlotKind.Param, ir_intern_name(m, "xs"), 1)
+    xs: ir_slot(^g, list, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
     g.result = exact
-    count: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "count"), 2)
-    i: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    n: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    data: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    one_w: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    one_i: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    target: ir_slot(g, byte_row, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    addr: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    b: ir_slot(g, byte_row, IRSlotKind.Temp, -1, 0)
-    hit: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, count, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Load, n, xs, 0, -1, 2)
-    ^_: ir_emit(g, IROp.Load, data, xs, 16, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one_w, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one_i, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, target, 111, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Add, addr, data, i, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Load, b, addr, 0, -1, 4)
-    ^_: ir_emit(g, IROp.Eq, hit, b, target, -1, 4)
-    ir_open_if(g, hit, 4)
-    ^_: ir_emit(g, IROp.Add, count, count, one_i, IR_OVERFLOW_TRAP, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one_w, IR_OVERFLOW_WRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, count, -1, -1, 6)
+    count: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "count"), 2)
+    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    n: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    data: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    one_w: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    one_i: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    target: ir_slot(^g, byte_row, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    addr: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    b: ir_slot(^g, byte_row, IRSlotKind.Temp, -1, 0)
+    hit: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, count, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Load, n, xs, 0, -1, 2)
+    ^_: ir_emit(^g, IROp.Load, data, xs, 16, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one_w, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one_i, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, target, 111, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Add, addr, data, i, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Load, b, addr, 0, -1, 4)
+    ^_: ir_emit(^g, IROp.Eq, hit, b, target, -1, 4)
+    ir_open_if(^g, hit, 4)
+    ^_: ir_emit(^g, IROp.Add, count, count, one_i, IR_OVERFLOW_TRAP, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one_w, IR_OVERFLOW_WRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, count, -1, -1, 6)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^int_bigs: 0
@@ -1794,44 +1794,44 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
 // loaded from memory, so OptVersion reverts to the plain unversioned loop.
 #Test("A loop whose loaded operand prevents wrapping is not unprofitably versioned") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
-    word: ir_word_row(m)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_word_row(^m)
     ^g: ir_function_new("load_accum", "test:load.jet.load_accum", "", "load.jet", 1)
-    ptr: ir_slot(g, word, IRSlotKind.Param, ir_intern_name(m, "ptr"), 1)
-    n: ir_slot(g, word, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
+    ptr: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
+    n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     g.result = exact
-    total: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "total"), 2)
-    i: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    one: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    eight: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    off: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    addr: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    elem: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, total, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, eight, 8, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Mul, off, i, eight, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Add, addr, ptr, off, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Load, elem, addr, 0, -1, 4)
-    ^_: ir_emit(g, IROp.Add, total, total, elem, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, total, -1, -1, 6)
+    total: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
+    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    eight: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    off: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    addr: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    elem: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, total, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, eight, 8, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Mul, off, i, eight, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, addr, ptr, off, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Load, elem, addr, 0, -1, 4)
+    ^_: ir_emit(^g, IROp.Add, total, total, elem, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, total, -1, -1, 6)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^loops: 0

@@ -57,24 +57,24 @@ check_profile: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Never! {
         return
     }
     now: os.os_current_time()
-    h.profile(db, v, (now - v.start_time) * 1000000)
+    h.profile(^db, v, (now - v.start_time) * 1000000)
     v.start_time = 0
 }
 
 // sqlite3_reset on a statement out of its slot: halt it, hand its error to
 // the connection and rewind it.
 reset_vdbe: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
-    check_profile<H>(h, db, v)
-    rc: aux.reset<H>(h, db, v)
-    aux.rewind(v)
-    aux.api_exit(db, rc)
+    check_profile<H>(^h, ^db, ^v)
+    rc: aux.reset<H>(^h, ^db, ^v)
+    aux.rewind(^v)
+    aux.api_exit(^db, rc)
 }
 
 // sqlite3_reset.
 stmt_reset: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
-    ^v: conn.vdbe_take(db, s)
-    rc: reset_vdbe<H>(h, db, v)
-    conn.vdbe_put(db, v)
+    ^v: conn.vdbe_take(^db, s)
+    rc: reset_vdbe<H>(^h, ^db, ^v)
+    conn.vdbe_put(^db, v)
     rc
 }
 
@@ -82,10 +82,10 @@ stmt_reset: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
 // then closes a connection sqlite3_close_v2 left a zombie
 // (sqlite3LeaveMutexAndCloseZombie).
 stmt_finalize: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
-    ^v: conn.vdbe_take(db, s)
-    check_profile<H>(h, db, v)
-    rc: aux.finalize<H>(h, db, v)
-    aux.api_exit(db, rc)
+    ^v: conn.vdbe_take(^db, s)
+    check_profile<H>(^h, ^db, ^v)
+    rc: aux.finalize<H>(^h, ^db, v)
+    aux.api_exit(^db, rc)
 }
 
 // sqlite3_clear_bindings: every parameter becomes NULL; a statement whose
@@ -105,11 +105,11 @@ wal_callbacks: fn<H: Host>(h: ^H, db: ^conn.Conn) -[DB]> Int Never! {
     loop i in 0..<db.dbs.len() {
         bt: db.dbs[i].bt
         if bt < 0 -> next
-        n_entry: pager.pager_wal_callback(db.btrees[bt].pager)
+        n_entry: pager.pager_wal_callback(^db.btrees[bt].pager)
         if n_entry > 0 && db.wal_hook != conn.WAL_HOOK_NONE && rc == base.OK {
             name: db.dbs[i].name
-            if db.wal_hook == conn.WAL_HOOK_USER -> rc = h.wal_hook(db, name, n_entry) else {
-                wal_default_hook(db, name, n_entry)
+            if db.wal_hook == conn.WAL_HOOK_USER -> rc = h.wal_hook(^db, name, n_entry) else {
+                wal_default_hook(^db, name, n_entry)
             }
         }
     }
@@ -124,7 +124,7 @@ wal_default_hook: fn(db: ^conn.Conn, name: [U8], n_frame: Int) -[DB]> Never! {
     }
     ^n_log: -1
     ^n_ckpt: -1
-    _: wal_checkpoint_v2(db, name, wal.CHECKPOINT_PASSIVE, n_log, n_ckpt)
+    _: wal_checkpoint_v2(^db, name, wal.CHECKPOINT_PASSIVE, ^n_log, ^n_ckpt)
 }
 
 // sqlite3_wal_checkpoint_v2: checkpoint the database named `name`, or each
@@ -140,16 +140,16 @@ wal_checkpoint_v2: fn(db: ^conn.Conn, name: [U8], e_mode: Int, n_log: ^Int, n_ck
     if i_db < 0 {
         rc = base.ERROR
         z: String.from_bytes(name) ?? ""
-        aux.error_with_msg(db, base.ERROR, "unknown database: {z}".bytes())
+        aux.error_with_msg(^db, base.ERROR, "unknown database: {z}".bytes())
     } else {
         loop b in 0..<db.btrees.len() -> db.btrees[b].pager.busy.n_busy = 0
-        rc = conn.checkpoint(db, i_db, e_mode, n_log, n_ckpt)
-        aux.sql_error(db, rc)
+        rc = conn.checkpoint(^db, i_db, e_mode, ^n_log, ^n_ckpt)
+        aux.sql_error(^db, rc)
     }
-    rc = aux.api_exit(db, rc)
+    rc = aux.api_exit(^db, rc)
     if db.n_vdbe_active == 0 && db.is_interrupted {
         db.is_interrupted = false
-        conn.sync_btrees(db)
+        conn.sync_btrees(^db)
     }
     rc
 }
@@ -161,12 +161,12 @@ wal_checkpoint_v2: fn(db: ^conn.Conn, name: [U8], e_mode: Int, n_log: ^Int, n_ck
 // SQLITE_SCHEMA with SQLITE_ERROR asks for a reprepare.
 vdbe_step: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
     savesql: v.prep_flags & conn.PREPARE_SAVESQL != 0
-    if v.state == conn.VDBE_HALT_STATE -> _: reset_vdbe<H>(h, db, v)
+    if v.state == conn.VDBE_HALT_STATE -> _: reset_vdbe<H>(^h, ^db, ^v)
     if v.state == conn.VDBE_READY_STATE {
         if db.vdbe_links[v.slot].expired != 0 {
             v.rc = base.SCHEMA
             ^rc: base.ERROR
-            if savesql -> rc = aux.transfer_error(db, v)
+            if savesql -> rc = aux.transfer_error(^db, v)
             return rc & db.err_mask
         }
         if db.n_vdbe_active == 0 -> db.is_interrupted = false
@@ -175,28 +175,28 @@ vdbe_step: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
         db.n_vdbe_active += 1
         if !v.read_only -> db.n_vdbe_write += 1
         if v.is_reader -> db.n_vdbe_read += 1
-        conn.sync_btrees(db)
+        conn.sync_btrees(^db)
         v.pc = 0
         v.state = conn.VDBE_RUN_STATE
     }
     ^rc: base.OK
-    if v.explain != 0 -> rc = aux.list(db, v) else {
+    if v.explain != 0 -> rc = aux.list(^db, ^v) else {
         db.n_vdbe_exec += 1
-        rc = exe.exec<H>(h, db, v)
+        rc = exe.exec<H>(^h, ^db, ^v)
         db.n_vdbe_exec -= 1
     }
     if rc == base.ROW {
         db.err_code = base.ROW
         return base.ROW
     }
-    check_profile<H>(h, db, v)
+    check_profile<H>(^h, ^db, ^v)
     v.result_row = -1
     if rc == base.DONE && db.auto_commit {
-        v.rc = wal_callbacks<H>(h, db)
+        v.rc = wal_callbacks<H>(^h, ^db)
         if v.rc != base.OK -> rc = base.ERROR
-    } else if rc != base.DONE && savesql { rc = aux.transfer_error(db, v) }
+    } else if rc != base.DONE && savesql { rc = aux.transfer_error(^db, v) }
     db.err_code = rc
-    if aux.api_exit(db, v.rc) == base.NOMEM {
+    if aux.api_exit(^db, v.rc) == base.NOMEM {
         v.rc = base.NOMEM
         if savesql -> rc = v.rc
     }
@@ -207,21 +207,21 @@ vdbe_step: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
 // MAX_SCHEMA_RETRY times) while the schema it was compiled against has
 // changed.
 stmt_step: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
-    ^v: conn.vdbe_take(db, s)
+    ^v: conn.vdbe_take(^db, s)
     ^rc: base.OK
     ^cnt: 0
     loop {
-        rc = vdbe_step<H>(h, db, v)
+        rc = vdbe_step<H>(^h, ^db, ^v)
         if rc != base.SCHEMA || cnt >= MAX_SCHEMA_RETRY -> break
         cnt += 1
         saved_pc: v.pc
-        rc = h.reprepare(db, v)
+        rc = h.reprepare(^db, ^v)
         if rc != base.OK {
             // Recompiling failed: the connection's error becomes the
             // statement's.
             if !db.malloc_failed {
                 v.err_msg = db.err_msg
-                rc = aux.api_exit(db, rc)
+                rc = aux.api_exit(^db, rc)
             } else {
                 v.err_msg = None
                 rc = base.NOMEM
@@ -229,11 +229,11 @@ stmt_step: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
             v.rc = rc
             break
         }
-        _: reset_vdbe<H>(h, db, v)
+        _: reset_vdbe<H>(^h, ^db, ^v)
         // OP_Init and OP_Transaction skip the file format check again.
         if saved_pc >= 0 -> v.min_write_file_format = 254
     }
-    conn.vdbe_put(db, v)
+    conn.vdbe_put(^db, v)
     rc
 }
 
@@ -241,7 +241,7 @@ stmt_step: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
 // EXPLAIN (1) and EXPLAIN QUERY PLAN (2), recompiling it when its program
 // lacks what the mode lists.
 stmt_explain: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int, e_mode: Int) -[DB]> Int Never! {
-    ^v: conn.vdbe_take(db, s)
+    ^v: conn.vdbe_take(^db, s)
     ^rc: base.OK
     if v.explain == e_mode -> rc = base.OK else if e_mode < 0 || e_mode > 2 -> rc = base.ERROR else if v.prep_flags & conn.PREPARE_SAVESQL == 0 {
         rc = base.ERROR
@@ -250,11 +250,11 @@ stmt_explain: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int, e_mode: Int) -[DB]> Int
         v.explain = e_mode
     } else {
         v.explain = e_mode
-        rc = h.reprepare(db, v)
+        rc = h.reprepare(^db, ^v)
         v.have_eqp_ops = e_mode == 2
     }
     v.n_res_column = if v.explain != 0 -> 12 - 4 * v.explain else -> v.n_res_alloc
-    conn.vdbe_put(db, v)
+    conn.vdbe_put(^db, v)
     rc
 }
 
@@ -305,7 +305,7 @@ data_count: fn(db: conn.Conn, s: Int) -> Int Never! {
 column_mem: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
     row: db.vdbes[s].result_row
     if row >= 0 && i >= 0 && i < db.vdbes[s].n_res_column -> return row + i
-    aux.sql_error(db, base.RANGE)
+    aux.sql_error(^db, base.RANGE)
     return -1
 }
 
@@ -313,100 +313,100 @@ column_mem: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
 // statement's SQLITE_NOMEM.
 column_malloc_failure: fn(db: ^conn.Conn, s: Int) Never! {
     rc: db.vdbes[s].rc
-    db.vdbes[s].rc = aux.api_exit(db, rc)
+    db.vdbes[s].rc = aux.api_exit(^db, rc)
 }
 
 // sqlite3_column_blob: the bytes of column i (empty for an empty value or
 // a NULL).
 column_blob: fn(db: ^conn.Conn, s: Int, i: Int) -> [U8] Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^out: [U8]{}
-    if k >= 0 && mem.value_blob(db.vdbes[s].mem[k]) -> out = db.vdbes[s].mem[k].z
-    column_malloc_failure(db, s)
+    if k >= 0 && mem.value_blob(^db.vdbes[s].mem[k]) -> out = db.vdbes[s].mem[k].z
+    column_malloc_failure(^db, s)
     out
 }
 
 // sqlite3_column_bytes.
 column_bytes: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^n: 0
-    if k >= 0 -> n = mem.value_bytes(db.vdbes[s].mem[k], base.UTF8)
-    column_malloc_failure(db, s)
+    if k >= 0 -> n = mem.value_bytes(^db.vdbes[s].mem[k], base.UTF8)
+    column_malloc_failure(^db, s)
     n
 }
 
 // sqlite3_column_bytes16.
 column_bytes16: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^n: 0
-    if k >= 0 -> n = mem.value_bytes(db.vdbes[s].mem[k], base.UTF16NATIVE)
-    column_malloc_failure(db, s)
+    if k >= 0 -> n = mem.value_bytes(^db.vdbes[s].mem[k], base.UTF16NATIVE)
+    column_malloc_failure(^db, s)
     n
 }
 
 // sqlite3_column_double.
 column_double: fn(db: ^conn.Conn, s: Int, i: Int) -> Float Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^r: Float{0.0}
     if k >= 0 -> r = mem.real_value(db.vdbes[s].mem[k])
-    column_malloc_failure(db, s)
+    column_malloc_failure(^db, s)
     r
 }
 
 // sqlite3_column_int.
 column_int: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^n: 0
     if k >= 0 -> n = mem.value_int(db.vdbes[s].mem[k])
-    column_malloc_failure(db, s)
+    column_malloc_failure(^db, s)
     n
 }
 
 // sqlite3_column_int64.
 column_int64: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^n: 0
     if k >= 0 -> n = mem.int_value(db.vdbes[s].mem[k])
-    column_malloc_failure(db, s)
+    column_malloc_failure(^db, s)
     n
 }
 
 // The text of column i in encoding enc (sqlite3_column_text,
 // sqlite3_column_text16); None for a NULL.
 column_text_enc: fn(db: ^conn.Conn, s: Int, i: Int, enc: Int) -> [U8]? Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^out: [U8]?{None}
-    if k >= 0 && mem.value_text(db.vdbes[s].mem[k], enc) -> out = Val(db.vdbes[s].mem[k].z)
-    column_malloc_failure(db, s)
+    if k >= 0 && mem.value_text(^db.vdbes[s].mem[k], enc) -> out = Val(db.vdbes[s].mem[k].z)
+    column_malloc_failure(^db, s)
     out
 }
 
 // sqlite3_column_text.
 column_text: fn(db: ^conn.Conn, s: Int, i: Int) -> [U8]? Never! {
-    column_text_enc(db, s, i, base.UTF8)
+    column_text_enc(^db, s, i, base.UTF8)
 }
 
 // sqlite3_column_text16.
 column_text16: fn(db: ^conn.Conn, s: Int, i: Int) -> [U8]? Never! {
-    column_text_enc(db, s, i, base.UTF16NATIVE)
+    column_text_enc(^db, s, i, base.UTF16NATIVE)
 }
 
 // sqlite3_column_value: a copy of column i's value.
 column_value: fn(db: ^conn.Conn, s: Int, i: Int) -> base.Mem Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^out: base.mem_null()
     if k >= 0 -> out = mem.mem_copy(db.vdbes[s].mem[k])
-    column_malloc_failure(db, s)
+    column_malloc_failure(^db, s)
     out
 }
 
 // sqlite3_column_type (SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT,
 // SQLITE_BLOB or SQLITE_NULL).
 column_type: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
-    k: column_mem(db, s, i)
+    k: column_mem(^db, s, i)
     ^t: base.SQL_NULL
     if k >= 0 -> t = base.value_type(db.vdbes[s].mem[k])
-    column_malloc_failure(db, s)
+    column_malloc_failure(^db, s)
     t
 }
 
@@ -420,64 +420,64 @@ column_name_of: fn(db: ^conn.Conn, s: Int, n: Int, enc: Int, use_type: Int) -> [
         cols: if explain == 1 -> 8 else -> 4
         if n >= cols -> return None
         ^name: base.mem_text(EXPLAIN_COL_NAMES[n + 8 * explain - 8].bytes(), base.UTF8)
-        if !mem.value_text(name, enc) -> return None
+        if !mem.value_text(^name, enc) -> return None
         return Val(name.z)
     }
     count: db.vdbes[s].n_res_column
     if n >= count -> return None
     k: n + use_type * count
-    if !mem.value_text(db.vdbes[s].col_names[k], enc) -> return None
+    if !mem.value_text(^db.vdbes[s].col_names[k], enc) -> return None
     Val(db.vdbes[s].col_names[k].z)
 }
 
 // sqlite3_column_name.
 column_name: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF8, conn.COLNAME_NAME)
+    column_name_of(^db, s, n, base.UTF8, conn.COLNAME_NAME)
 }
 
 // sqlite3_column_name16.
 column_name16: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF16NATIVE, conn.COLNAME_NAME)
+    column_name_of(^db, s, n, base.UTF16NATIVE, conn.COLNAME_NAME)
 }
 
 // sqlite3_column_decltype.
 column_decltype: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF8, conn.COLNAME_DECLTYPE)
+    column_name_of(^db, s, n, base.UTF8, conn.COLNAME_DECLTYPE)
 }
 
 // sqlite3_column_decltype16.
 column_decltype16: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF16NATIVE, conn.COLNAME_DECLTYPE)
+    column_name_of(^db, s, n, base.UTF16NATIVE, conn.COLNAME_DECLTYPE)
 }
 
 // sqlite3_column_database_name.
 column_database_name: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF8, conn.COLNAME_DATABASE)
+    column_name_of(^db, s, n, base.UTF8, conn.COLNAME_DATABASE)
 }
 
 // sqlite3_column_database_name16.
 column_database_name16: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF16NATIVE, conn.COLNAME_DATABASE)
+    column_name_of(^db, s, n, base.UTF16NATIVE, conn.COLNAME_DATABASE)
 }
 
 // sqlite3_column_table_name.
 column_table_name: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF8, conn.COLNAME_TABLE)
+    column_name_of(^db, s, n, base.UTF8, conn.COLNAME_TABLE)
 }
 
 // sqlite3_column_table_name16.
 column_table_name16: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF16NATIVE, conn.COLNAME_TABLE)
+    column_name_of(^db, s, n, base.UTF16NATIVE, conn.COLNAME_TABLE)
 }
 
 // sqlite3_column_origin_name.
 column_origin_name: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF8, conn.COLNAME_COLUMN)
+    column_name_of(^db, s, n, base.UTF8, conn.COLNAME_COLUMN)
 }
 
 // sqlite3_column_origin_name16.
 column_origin_name16: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
-    column_name_of(db, s, n, base.UTF16NATIVE, conn.COLNAME_COLUMN)
+    column_name_of(^db, s, n, base.UTF16NATIVE, conn.COLNAME_COLUMN)
 }
 
 // ---------------------------------------------------------------------------
@@ -488,11 +488,11 @@ column_origin_name16: fn(db: ^conn.Conn, s: Int, n: Int) -> [U8]? Never! {
 // its parameters. A statement whose plan used the old value expires.
 unbind: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
     if db.vdbes[s].state != conn.VDBE_READY_STATE {
-        aux.sql_error(db, base.MISUSE)
+        aux.sql_error(^db, base.MISUSE)
         return base.MISUSE
     }
     if i < 0 || i >= db.vdbes[s].n_var {
-        aux.sql_error(db, base.RANGE)
+        aux.sql_error(^db, base.RANGE)
         return base.RANGE
     }
     db.vdbes[s].vars[i] = base.mem_null()
@@ -507,14 +507,14 @@ unbind: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! {
 // blob for enc 0; n bytes of it, or to its terminator for n < 0. None
 // binds NULL.
 bind_text_enc: fn(db: ^conn.Conn, s: Int, i: Int, z: [U8]?, n: Int, enc: Int) -> Int Never! {
-    ^rc: unbind(db, s, i - 1)
+    ^rc: unbind(^db, s, i - 1)
     if rc != base.OK -> return rc
     if z == .Val(data) {
-        rc = mem.set_str(db.vdbes[s].vars[i - 1], data, n, enc, db.limits[ast.LIMIT_LENGTH])
-        if rc == base.OK && enc != 0 -> mem.change_encoding(db.vdbes[s].vars[i - 1], db.enc)
+        rc = mem.set_str(^db.vdbes[s].vars[i - 1], data, n, enc, db.limits[ast.LIMIT_LENGTH])
+        if rc == base.OK && enc != 0 -> mem.change_encoding(^db.vdbes[s].vars[i - 1], db.enc)
         if rc != base.OK {
-            aux.sql_error(db, rc)
-            rc = aux.api_exit(db, rc)
+            aux.sql_error(^db, rc)
+            rc = aux.api_exit(^db, rc)
         }
     }
     rc
@@ -523,39 +523,39 @@ bind_text_enc: fn(db: ^conn.Conn, s: Int, i: Int, z: [U8]?, n: Int, enc: Int) ->
 // sqlite3_bind_blob: n bytes of z; SQLITE_MISUSE for n < 0.
 bind_blob: fn(db: ^conn.Conn, s: Int, i: Int, z: [U8]?, n: Int) -> Int Never! {
     if n < 0 -> return base.MISUSE
-    bind_text_enc(db, s, i, z, n, 0)
+    bind_text_enc(^db, s, i, z, n, 0)
 }
 
 // sqlite3_bind_blob64.
 bind_blob64: fn(db: ^conn.Conn, s: Int, i: Int, z: [U8]?, n: Int) -> Int Never! {
-    bind_text_enc(db, s, i, z, n, 0)
+    bind_text_enc(^db, s, i, z, n, 0)
 }
 
 // sqlite3_bind_double.
 bind_double: fn(db: ^conn.Conn, s: Int, i: Int, r: Float) -> Int Never! {
-    rc: unbind(db, s, i - 1)
-    if rc == base.OK -> mem.set_double(db.vdbes[s].vars[i - 1], r)
+    rc: unbind(^db, s, i - 1)
+    if rc == base.OK -> mem.set_double(^db.vdbes[s].vars[i - 1], r)
     rc
 }
 
 // sqlite3_bind_int.
 bind_int: fn(db: ^conn.Conn, s: Int, i: Int, value: Int) -> Int Never! {
-    bind_int64(db, s, i, value)
+    bind_int64(^db, s, i, value)
 }
 
 // sqlite3_bind_int64.
 bind_int64: fn(db: ^conn.Conn, s: Int, i: Int, value: Int) -> Int Never! {
-    rc: unbind(db, s, i - 1)
-    if rc == base.OK -> mem.set_int64(db.vdbes[s].vars[i - 1], value)
+    rc: unbind(^db, s, i - 1)
+    if rc == base.OK -> mem.set_int64(^db.vdbes[s].vars[i - 1], value)
     rc
 }
 
 // sqlite3_bind_null.
-bind_null: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! { unbind(db, s, i - 1) }
+bind_null: fn(db: ^conn.Conn, s: Int, i: Int) -> Int Never! { unbind(^db, s, i - 1) }
 
 // sqlite3_bind_text.
 bind_text: fn(db: ^conn.Conn, s: Int, i: Int, z: [U8]?, n: Int) -> Int Never! {
-    bind_text_enc(db, s, i, z, n, base.UTF8)
+    bind_text_enc(^db, s, i, z, n, base.UTF8)
 }
 
 // sqlite3_bind_text64: text of encoding enc (SQLITE_UTF16 is the native
@@ -567,34 +567,34 @@ bind_text64: fn(db: ^conn.Conn, s: Int, i: Int, z: [U8]?, n: Int, enc_in: Int) -
         if enc == base.UTF16 -> enc = base.UTF16NATIVE
         len = util.clear_bits(len, 1)
     }
-    bind_text_enc(db, s, i, z, len, enc)
+    bind_text_enc(^db, s, i, z, len, enc)
 }
 
 // sqlite3_bind_text16.
 bind_text16: fn(db: ^conn.Conn, s: Int, i: Int, z: [U8]?, n: Int) -> Int Never! {
-    bind_text_enc(db, s, i, z, util.clear_bits(n, 1), base.UTF16NATIVE)
+    bind_text_enc(^db, s, i, z, util.clear_bits(n, 1), base.UTF16NATIVE)
 }
 
 // sqlite3_bind_value: a copy of value p, by its datatype.
 bind_value: fn(db: ^conn.Conn, s: Int, i: Int, p: base.Mem) -> Int Never! {
     t: base.value_type(p)
-    if t == base.SQL_INTEGER -> return bind_int64(db, s, i, p.i)
+    if t == base.SQL_INTEGER -> return bind_int64(^db, s, i, p.i)
     if t == base.SQL_FLOAT {
         r: if p.flags & base.MEM_REAL != 0 -> p.r else -> util.int_to_double(p.i)
-        return bind_double(db, s, i, r)
+        return bind_double(^db, s, i, r)
     }
     if t == base.SQL_BLOB {
-        if p.flags & base.MEM_ZERO != 0 -> return bind_zeroblob(db, s, i, p.i)
-        return bind_blob(db, s, i, Val(p.z), p.z.len())
+        if p.flags & base.MEM_ZERO != 0 -> return bind_zeroblob(^db, s, i, p.i)
+        return bind_blob(^db, s, i, Val(p.z), p.z.len())
     }
-    if t == base.SQL_TEXT -> return bind_text_enc(db, s, i, Val(p.z), p.z.len(), p.enc)
-    bind_null(db, s, i)
+    if t == base.SQL_TEXT -> return bind_text_enc(^db, s, i, Val(p.z), p.z.len(), p.enc)
+    bind_null(^db, s, i)
 }
 
 // sqlite3_bind_zeroblob: a blob of n zero bytes.
 bind_zeroblob: fn(db: ^conn.Conn, s: Int, i: Int, n: Int) -> Int Never! {
-    rc: unbind(db, s, i - 1)
-    if rc == base.OK -> mem.set_zero_blob(db.vdbes[s].vars[i - 1], n)
+    rc: unbind(^db, s, i - 1)
+    if rc == base.OK -> mem.set_zero_blob(^db.vdbes[s].vars[i - 1], n)
     rc
 }
 
@@ -602,9 +602,9 @@ bind_zeroblob: fn(db: ^conn.Conn, s: Int, i: Int, n: Int) -> Int Never! {
 bind_zeroblob64: fn(db: ^conn.Conn, s: Int, i: Int, n: Int) -> Int Never! {
     ^rc: base.OK
     if n < 0 || n > db.limits[ast.LIMIT_LENGTH] -> rc = base.TOOBIG else {
-        rc = bind_zeroblob(db, s, i, n)
+        rc = bind_zeroblob(^db, s, i, n)
     }
-    aux.api_exit(db, rc)
+    aux.api_exit(^db, rc)
 }
 
 // sqlite3_bind_parameter_count.
@@ -652,63 +652,63 @@ transfer_bindings: fn(db: ^conn.Conn, from: Int, to: Int) -> Int Never! {
 result_str: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int, enc: Int) Never! {
     o: v.fctx.out
     limit: db.limits[ast.LIMIT_LENGTH]
-    rc: mem.set_str(v.mem[o], z, n, enc, limit)
+    rc: mem.set_str(^v.mem[o], z, n, enc, limit)
     if rc != base.OK {
-        result_error_toobig(v)
+        result_error_toobig(^v)
         return
     }
-    mem.change_encoding(v.mem[o], db.enc)
-    if mem.too_big(v.mem[o], limit) -> result_error_toobig(v)
+    mem.change_encoding(^v.mem[o], db.enc)
+    if mem.too_big(v.mem[o], limit) -> result_error_toobig(^v)
 }
 
 // sqlite3_result_blob: n bytes of z; a negative n is SQLITE_TOOBIG.
 result_blob: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
     if n < 0 {
-        result_error_toobig(v)
+        result_error_toobig(^v)
         return
     }
-    result_str(db, v, z, n, 0)
+    result_str(db, ^v, z, n, 0)
 }
 
 // sqlite3_result_blob64: past 0x7fffffff bytes, SQLITE_TOOBIG.
 result_blob64: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
     if n < 0 || n > 2147483647 {
-        result_error_toobig(v)
+        result_error_toobig(^v)
         return
     }
-    result_str(db, v, z, n, 0)
+    result_str(db, ^v, z, n, 0)
 }
 
 // sqlite3_result_double.
-result_double: fn(v: ^conn.Vdbe, r: Float) Never! { mem.set_double(v.mem[v.fctx.out], r) }
+result_double: fn(v: ^conn.Vdbe, r: Float) Never! { mem.set_double(^v.mem[v.fctx.out], r) }
 
 // sqlite3_result_error: the call fails with message z (n bytes, or to its
 // terminator for n < 0) and SQLITE_ERROR.
 result_error: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
     v.fctx.is_error = base.ERROR
-    _: mem.set_str(v.mem[v.fctx.out], z, n, base.UTF8, db.limits[ast.LIMIT_LENGTH])
+    _: mem.set_str(^v.mem[v.fctx.out], z, n, base.UTF8, db.limits[ast.LIMIT_LENGTH])
 }
 
 // sqlite3_result_error16.
 result_error16: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
     v.fctx.is_error = base.ERROR
-    _: mem.set_str(v.mem[v.fctx.out], z, n, base.UTF16NATIVE, db.limits[ast.LIMIT_LENGTH])
+    _: mem.set_str(^v.mem[v.fctx.out], z, n, base.UTF16NATIVE, db.limits[ast.LIMIT_LENGTH])
 }
 
 // sqlite3_result_int.
-result_int: fn(v: ^conn.Vdbe, value: Int) Never! { mem.set_int64(v.mem[v.fctx.out], value) }
+result_int: fn(v: ^conn.Vdbe, value: Int) Never! { mem.set_int64(^v.mem[v.fctx.out], value) }
 
 // sqlite3_result_int64.
-result_int64: fn(v: ^conn.Vdbe, value: Int) Never! { mem.set_int64(v.mem[v.fctx.out], value) }
+result_int64: fn(v: ^conn.Vdbe, value: Int) Never! { mem.set_int64(^v.mem[v.fctx.out], value) }
 
 // sqlite3_result_null.
-result_null: fn(v: ^conn.Vdbe) Never! { mem.set_null(v.mem[v.fctx.out]) }
+result_null: fn(v: ^conn.Vdbe) Never! { mem.set_null(^v.mem[v.fctx.out]) }
 
 // sqlite3_result_pointer (sqlite3VdbeMemSetPointer): a NULL that carries
 // the Host's pointer handle `handle` of type ptype.
 result_pointer: fn(v: ^conn.Vdbe, handle: Int, ptype: [U8]) Never! {
     o: v.fctx.out
-    run.release_dyn(v, o)
+    run.release_dyn(^v, o)
     ^m: base.mem_init(base.MEM_NULL | conn.MEM_DYN | base.MEM_SUBTYPE)
     m.subtype = conn.DYN_POINTER
     m.z = ptype
@@ -734,7 +734,7 @@ result_subtype: fn(v: ^conn.Vdbe, e_subtype: Int) Never! {
 
 // sqlite3_result_text.
 result_text: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
-    result_str(db, v, z, n, base.UTF8)
+    result_str(db, ^v, z, n, base.UTF8)
 }
 
 // sqlite3_result_text64: text of encoding enc (SQLITE_UTF16 is the native
@@ -748,48 +748,48 @@ result_text64: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int, enc_in: Int) Ne
         len = util.clear_bits(len, 1)
     }
     if len < 0 || len > 2147483647 {
-        result_error_toobig(v)
+        result_error_toobig(^v)
         return
     }
-    result_str(db, v, z, len, enc)
+    result_str(db, ^v, z, len, enc)
 }
 
 // sqlite3_result_text16.
 result_text16: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
-    result_str(db, v, z, util.clear_bits(n, 1), base.UTF16NATIVE)
+    result_str(db, ^v, z, util.clear_bits(n, 1), base.UTF16NATIVE)
 }
 
 // sqlite3_result_text16be.
 result_text16be: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
-    result_str(db, v, z, util.clear_bits(n, 1), base.UTF16BE)
+    result_str(db, ^v, z, util.clear_bits(n, 1), base.UTF16BE)
 }
 
 // sqlite3_result_text16le.
 result_text16le: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], n: Int) Never! {
-    result_str(db, v, z, util.clear_bits(n, 1), base.UTF16LE)
+    result_str(db, ^v, z, util.clear_bits(n, 1), base.UTF16LE)
 }
 
 // sqlite3_result_value: a copy of value p, in the connection's encoding.
 result_value: fn(db: conn.Conn, v: ^conn.Vdbe, p: base.Mem) Never! {
     o: v.fctx.out
-    run.release_dyn(v, o)
+    run.release_dyn(^v, o)
     v.mem[o] = mem.mem_copy(p)
-    mem.change_encoding(v.mem[o], db.enc)
-    if mem.too_big(v.mem[o], db.limits[ast.LIMIT_LENGTH]) -> result_error_toobig(v)
+    mem.change_encoding(^v.mem[o], db.enc)
+    if mem.too_big(v.mem[o], db.limits[ast.LIMIT_LENGTH]) -> result_error_toobig(^v)
 }
 
 // sqlite3_result_zeroblob.
 result_zeroblob: fn(db: conn.Conn, v: ^conn.Vdbe, n: Int) Never! {
-    _: result_zeroblob64(db, v, if n > 0 -> n else -> 0)
+    _: result_zeroblob64(db, ^v, if n > 0 -> n else -> 0)
 }
 
 // sqlite3_result_zeroblob64: SQLITE_TOOBIG past SQLITE_LIMIT_LENGTH.
 result_zeroblob64: fn(db: conn.Conn, v: ^conn.Vdbe, n: Int) -> Int Never! {
     if n < 0 || n > db.limits[ast.LIMIT_LENGTH] {
-        result_error_toobig(v)
+        result_error_toobig(^v)
         return base.TOOBIG
     }
-    mem.set_zero_blob(v.mem[v.fctx.out], n)
+    mem.set_zero_blob(^v.mem[v.fctx.out], n)
     base.OK
 }
 
@@ -798,7 +798,7 @@ result_zeroblob64: fn(db: conn.Conn, v: ^conn.Vdbe, n: Int) -> Int Never! {
 result_error_code: fn(db: conn.Conn, v: ^conn.Vdbe, err_code: Int) Never! {
     v.fctx.is_error = if err_code != 0 -> err_code else -> -1
     if v.mem[v.fctx.out].flags & base.MEM_NULL != 0 {
-        result_str(db, v, base.error_string(err_code).bytes(), -1, base.UTF8)
+        result_str(db, ^v, base.error_string(err_code).bytes(), -1, base.UTF8)
     }
 }
 
@@ -811,9 +811,9 @@ result_error_toobig: fn(v: ^conn.Vdbe) Never! {
 
 // sqlite3_result_error_nomem.
 result_error_nomem: fn(db: ^conn.Conn, v: ^conn.Vdbe) Never! {
-    mem.set_null(v.mem[v.fctx.out])
+    mem.set_null(^v.mem[v.fctx.out])
     v.fctx.is_error = base.NOMEM
-    aux.oom_fault(db)
+    aux.oom_fault(^db)
 }
 
 // sqlite3ResultIntReal: an integer result becomes an integer-valued REAL.
@@ -844,16 +844,16 @@ value_list_value: fn(db: ^conn.Conn, v: ^conn.Vdbe, list: base.Mem, out: ^base.M
     bt: v.csr[ci].bt
     btc: v.csr[ci].btc
     ^rc: base.OK
-    if b_next -> rc = btree.btree_next(db.btrees[bt], btc, 0) else {
+    if b_next -> rc = btree.btree_next(^db.btrees[bt], btc, 0) else {
         ^dummy: 0
-        rc = btree.btree_first(db.btrees[bt], btc, dummy)
+        rc = btree.btree_first(^db.btrees[bt], btc, ^dummy)
         if btree.btree_eof(db.btrees[bt], btc) -> rc = base.DONE
     }
     if rc != base.OK -> return rc
-    sz: btree.btree_payload_size(db.btrees[bt], btc)
+    sz: btree.btree_payload_size(^db.btrees[bt], btc)
     ^buf: [U8]{}
     ^at: 0
-    rc = aux.cursor_payload(db, bt, btc, sz, buf, at)
+    rc = aux.cursor_payload(^db, bt, btc, sz, ^buf, ^at)
     if rc != base.OK -> return rc
     serial: util.get_varint32(buf, at + 1)
     ^m: record.serial_get(buf, at + 1 + serial.len, serial.value, db.enc)
@@ -866,12 +866,12 @@ value_list_value: fn(db: ^conn.Conn, v: ^conn.Vdbe, list: base.Mem, out: ^base.M
 
 // sqlite3_vtab_in_first.
 vtab_in_first: fn(db: ^conn.Conn, v: ^conn.Vdbe, list: base.Mem, out: ^base.Mem) -[DB]> Int Never! {
-    value_list_value(db, v, list, out, false)
+    value_list_value(^db, ^v, list, ^out, false)
 }
 
 // sqlite3_vtab_in_next.
 vtab_in_next: fn(db: ^conn.Conn, v: ^conn.Vdbe, list: base.Mem, out: ^base.Mem) -[DB]> Int Never! {
-    value_list_value(db, v, list, out, true)
+    value_list_value(^db, ^v, list, ^out, true)
 }
 
 // sqlite3StmtCurrentTime: the time of the statement's step in milliseconds
@@ -888,7 +888,7 @@ aggregate_context: fn(v: ^conn.Vdbe, n_byte: Int) -> Int Never! {
     a: v.fctx.agg
     if v.mem[a].flags & base.MEM_AGG != 0 -> return v.mem[a].i
     if n_byte <= 0 {
-        run.release_dyn(v, a)
+        run.release_dyn(^v, a)
         v.mem[a] = base.mem_null()
         return -1
     }
@@ -898,7 +898,7 @@ aggregate_context: fn(v: ^conn.Vdbe, n_byte: Int) -> Int Never! {
         v.aggs[k] = conn.agg_state_new()
     } else { v.aggs.push(conn.agg_state_new()) }
     v.aggs[k].allocated = true
-    run.release_dyn(v, a)
+    run.release_dyn(^v, a)
     ^m: base.mem_init(base.MEM_AGG)
     m.i = k
     v.mem[a] = m
@@ -939,13 +939,13 @@ set_auxdata: fn(v: ^conn.Vdbe, i_arg: Int, value: base.Mem) Never! {
 // vdbe_create starts it with, over n_mem registers and n_var parameters, in
 // its slot with result columns named `names`.
 api_test_stmt: fn(db: ^conn.Conn, ops: [{op: Int, p1: Int, p2: Int, p3: Int}], n_mem: Int, n_var: Int, names: [String]) -> Int Never! {
-    ^v: aux.vdbe_create(db)
-    loop o in ops -> _: aux.add_op3(db, v, o.op, o.p1, o.p2, o.p3)
-    aux.set_num_cols(v, names.len())
-    loop k in 0..<names.len() -> _: aux.set_col_name(db, v, k, conn.COLNAME_NAME, names[k].bytes())
-    aux.make_ready(db, v, n_var, n_mem, 0, 0, false)
+    ^v: aux.vdbe_create(^db)
+    loop o in ops -> _: aux.add_op3(^db, ^v, o.op, o.p1, o.p2, o.p3)
+    aux.set_num_cols(^v, names.len())
+    loop k in 0..<names.len() -> _: aux.set_col_name(db, ^v, k, conn.COLNAME_NAME, names[k].bytes())
+    aux.make_ready(^db, ^v, n_var, n_mem, 0, 0, false)
     s: v.slot
-    conn.vdbe_put(db, v)
+    conn.vdbe_put(^db, v)
     s
 }
 

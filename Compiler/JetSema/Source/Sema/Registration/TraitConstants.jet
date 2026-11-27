@@ -37,7 +37,7 @@ SemaTraitConstantFound: struct {
 // resolved name `owner` implements, with the value its implementation gives.
 sema_trait_constants_of_type: fn(graph: SemaRegistrationGraph, owner_row: SemaRegistrationRowRef, owner: String) -> [SemaTraitConstantFound] Never! {
     ^found: [SemaTraitConstantFound]{}
-    sema_trait_constant_collect_impls(graph, owner_row, owner, None, found)
+    sema_trait_constant_collect_impls(graph, owner_row, owner, None, ^found)
     found
 }
 
@@ -66,7 +66,7 @@ sema_trait_constants_check_trait: fn(graph: SemaRegistrationGraph, module_identi
         }
         value: constant.default ?? next
         ty: sema_checked_qualify_type(graph, constant.ty, module_identity)
-        sema_trait_constant_report(sema_trait_constant_eval(graph, value, ty, module_identity, module_identity), constant.name, constant.ty, definition.name, expr_span(value), diagnostics)
+        sema_trait_constant_report(sema_trait_constant_eval(graph, value, ty, module_identity, module_identity), constant.name, constant.ty, definition.name, expr_span(value), ^diagnostics)
     }
 }
 
@@ -122,7 +122,7 @@ sema_trait_constants_check_impl: fn(graph: SemaRegistrationGraph, module_identit
             if result == .Value(value) {
                 checked.push(TTraitConstantValue{name: declaration.name, ty: ty, value: value, span: constants[given].span})
             } else {
-                sema_trait_constant_report(result, declaration.name, declaration.ty, name, expr_span(constants[given].value), diagnostics)
+                sema_trait_constant_report(result, declaration.name, declaration.ty, name, expr_span(constants[given].value), ^diagnostics)
             }
             next
         }
@@ -513,11 +513,11 @@ sema_trait_constant_type_path: fn(base: Expr) -> String? Never! {
 // `member` names no trait constant of the type.
 sema_expression_trait_constant: fn(type_name: String, member: String, member_span: Span, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if member == SEMA_DECODE_ENV_NAMES && module_is_core(check.environment.module_identity) && sema_trait_constant_names_generic(check.environment.*, type_name) {
-        value: sema_node(check.context, sema_decode_env_names_type(), NodeKind.TraitConst{owner: Type.Named{name: type_name.copy()}, trait_name: "Decode", name: member.copy()}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+        value: sema_node(^check.context, sema_decode_env_names_type(), NodeKind.TraitConst{owner: Type.Named{name: type_name.copy()}, trait_name: "Decode", name: member.copy()}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
     }
     graph: check.program.registration_graph
-    sema_expression_trait_constant_in(graph, type_name, member, member_span, span, expected, check)
+    sema_expression_trait_constant_in(graph, type_name, member, member_span, span, expected, ^check)
 }
 
 // Whether `type_name` is one of the enclosing function's type parameters.
@@ -537,17 +537,17 @@ sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name: S
         generic = true
         loop bound in parameter.bounds {
             row: graph.nominal_symbol_rows.get(bound.id) ?? next
-            sema_trait_constant_collect(graph, row, graph.modules[row.module_index].module_identity, Val(member), None, found)
+            sema_trait_constant_collect(graph, row, graph.modules[row.module_index].module_identity, Val(member), None, ^found)
         }
     }
     if !generic {
-        if sema_expression_type_symbol(check.scopes, check.environment.*, check.program.*, type_name) == None {
+        if sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, type_name) == None {
             return unhandled
         }
         resolved: sema_type_graph_lookup_symbol_at(graph, sema_scope_caller_row(check.environment.*, graph), type_name) ?? return unhandled
         owner_row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return unhandled
         owner: sema_trait_constant_head(sema_checked_qualify_type(graph, Type.Named{name: type_name.copy()}, check.environment.module_identity)) ?? return unhandled
-        sema_trait_constant_collect_impls(graph, owner_row, owner, Val(member), found)
+        sema_trait_constant_collect_impls(graph, owner_row, owner, Val(member), ^found)
     }
     if found.len() == 0 -> return unhandled
     loop index in 1..<found.len() {
@@ -559,13 +559,13 @@ sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name: S
     found.reverse()
     first: found.pop() ?? return unhandled
     if generic {
-        value: sema_node(check.context, first.ty, NodeKind.TraitConst{owner: Type.Named{name: type_name.copy()}, trait_name: first.trait_name, name: member.copy()}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+        value: sema_node(^check.context, first.ty, NodeKind.TraitConst{owner: Type.Named{name: type_name.copy()}, trait_name: first.trait_name, name: member.copy()}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
     }
     // The implementation's value was reported where the impl gives it.
     stored: first.value ?? return SemaMethodSpecialCheck{handled: true, value: None}
     value: sema_tree_node(first.ty, TExprKind.CtLit{value: stored}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `T.__env_names` in core.sys `decode<T: Decode>`: the checked env name and
@@ -605,10 +605,10 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
     if item == .Val(source) {
         if source == {
             .Struct(definition) -> {
-                sema_trait_constant_collect_blocks(graph, owner_module, definition.trait_impls, member, found)
+                sema_trait_constant_collect_blocks(graph, owner_module, definition.trait_impls, member, ^found)
             }
             .Enum(definition) -> {
-                sema_trait_constant_collect_blocks(graph, owner_module, definition.trait_impls, member, found)
+                sema_trait_constant_collect_blocks(graph, owner_module, definition.trait_impls, member, ^found)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -624,7 +624,7 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
             target: sema_trait_constant_head(sema_checked_qualify_type(graph, implementation.target_type, graph.modules[module_index].module_identity)) ?? next
             if target != owner -> next
             row: sema_checked_trait_nominal_row(graph, graph.modules[module_index].module_identity, trait_name) ?? next
-            sema_trait_constant_collect(graph, row, graph.modules[module_index].module_identity, member, Val(implementation.declaration.constants), found)
+            sema_trait_constant_collect(graph, row, graph.modules[module_index].module_identity, member, Val(implementation.declaration.constants), ^found)
         }
     }
 }
@@ -634,7 +634,7 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
 sema_trait_constant_collect_blocks: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, blocks: [TraitImplBlock], member: String?, found: ^[SemaTraitConstantFound]) Never! {
     loop block in blocks {
         row: sema_checked_trait_nominal_row(graph, module_identity, block.trait_name) ?? next
-        sema_trait_constant_collect(graph, row, module_identity, member, Val(block.constants), found)
+        sema_trait_constant_collect(graph, row, module_identity, member, Val(block.constants), ^found)
     }
 }
 

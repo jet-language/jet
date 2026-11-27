@@ -358,7 +358,7 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int Never! {
         r.holds.push(false)
         r.up.push(-1)
     }
-    ir_range_conditions(f, s, r)
+    ir_range_conditions(f, s, ^r)
     // Ascending rounds, widening late phi growth. A value is evaluated again
     // only once a range it reads changed (`stale`, ir_range_readers) or its
     // last union would still change its mark: any other evaluation finds
@@ -388,7 +388,7 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int Never! {
             if !stale[value] || !r.ranged[value] || s.repl[value] != value -> next
             stale[value] = false
             got: ir_range_eval(f, s, r, value)
-            ir_range_found_set(found, value, got)
+            ir_range_found_set(^found, value, got)
             if !got.known -> next
             if !r.known[value] {
                 r.known[value] = true
@@ -396,7 +396,7 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int Never! {
                 r.hi[value] = got.hi
                 r.inline[value] = got.inline
                 changed = true
-                ir_range_changed(r, readers, stale, value, got)
+                ir_range_changed(r, readers, ^stale, value, got)
                 next
             }
             // The union: inline when both sides are.
@@ -412,7 +412,7 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int Never! {
             r.hi[value] = hi
             r.inline[value] = mark
             changed = true
-            ir_range_changed(r, readers, stale, value, got)
+            ir_range_changed(r, readers, ^stale, value, got)
         }
         round += 1
     }
@@ -420,12 +420,12 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int Never! {
     // Descending rounds from the post-fixpoint, and again from the bounds
     // of the counted loops' accumulators. No value is stale now: each one's
     // `found` is what evaluating it again would give.
-    ir_range_descend(f, s, r, count, readers, found, stale)
-    if ir_range_counted(f, s, r) {
+    ir_range_descend(f, s, ^r, count, readers, ^found, ^stale)
+    if ir_range_counted(f, s, ^r) {
         loop value in 0..<count -> stale[value] = true
-        ir_range_descend(f, s, r, count, readers, found, stale)
+        ir_range_descend(f, s, ^r, count, readers, ^found, ^stale)
     }
-    ir_range_rewrite(m, f, s, r)
+    ir_range_rewrite(m, ^f, ^s, r)
 }
 
 // Per value, the values whose evaluation (ir_range_eval) reads its range:
@@ -465,13 +465,13 @@ ir_range_readers: fn(f: IRFunction, s: IRSsa, r: IRRanges, count: Int) -> IRRang
             .Phi -> {
                 phi: s.val_at[value]
                 loop k in 0..<s.join_edges[s.phi_join[phi]].len() {
-                    ir_range_reads(s, r, compared, ir_ssa_phi_arg(s, phi, k), value, from, to)
+                    ir_range_reads(s, r, compared, ir_ssa_phi_arg(s, phi, k), value, ^from, ^to)
                 }
             }
             .Def -> {
                 at: s.val_at[value]
-                ir_range_reads(s, r, compared, s.use_a[at], value, from, to)
-                ir_range_reads(s, r, compared, s.use_b[at], value, from, to)
+                ir_range_reads(s, r, compared, s.use_a[at], value, ^from, ^to)
+                ir_range_reads(s, r, compared, s.use_b[at], value, ^from, ^to)
             }
             .Param | .Undef -> {}
         }
@@ -548,7 +548,7 @@ ir_range_descend: fn(f: IRFunction, s: IRSsa, r: ^IRRanges, count: Int, readers:
             if !r.ranged[value] || !r.known[value] || ir_ssa_find(s, value) != value -> next
             if stale[value] {
                 stale[value] = false
-                ir_range_found_set(found, value, ir_range_eval(f, s, r, value))
+                ir_range_found_set(^found, value, ir_range_eval(f, s, r, value))
             }
             if !found.known[value] || found.lo[value] > found.hi[value] -> next
             got: IRRange{known: true, lo: found.lo[value], hi: found.hi[value], inline: found.inline[value]}
@@ -764,18 +764,18 @@ ir_range_conditions: fn(f: IRFunction, s: IRSsa, r: ^IRRanges) Never! {
         if s.block[at] < 0 || at + 1 >= f.op.len() -> next
         op: f.op[at]
         if op == .If && s.use_a[at] >= 0 {
-            ir_range_decide(f, s, r, at + 1, s.use_a[at], true)
+            ir_range_decide(f, s, ^r, at + 1, s.use_a[at], true)
             if f.b[at] >= 0 && f.b[at] + 1 < f.op.len() {
-                ir_range_decide(f, s, r, f.b[at] + 1, s.use_a[at], false)
+                ir_range_decide(f, s, ^r, f.b[at] + 1, s.use_a[at], false)
             }
             // An If without an Else whose body never falls through (a stop
             // point): the code after its End runs only when the condition
             // failed (ir_range_decide's one-predecessor test).
             if f.b[at] < 0 && f.c[at] + 1 < f.op.len() {
-                ir_range_decide(f, s, r, f.c[at] + 1, s.use_a[at], false)
+                ir_range_decide(f, s, ^r, f.c[at] + 1, s.use_a[at], false)
             }
         }
-        if op == .BrIf && s.use_a[at] >= 0 -> ir_range_decide(f, s, r, at + 1, s.use_a[at], false)
+        if op == .BrIf && s.use_a[at] >= 0 -> ir_range_decide(f, s, ^r, at + 1, s.use_a[at], false)
     }
     loop block in 1..<s.preds.len() {
         if r.cond[block] >= 0 -> r.up[block] = block else if s.idom[block] >= 0 && s.idom[block] < block {
@@ -1278,7 +1278,7 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             if !r.exact[left] && ir_range_steps_inside(f, s, r, op, left, right, a, b, block) {
                 f.c[at] = IR_OVERFLOW_WRAP
                 rewritten += 1
-                ir_range_drop_point(f, trap, at + 1)
+                ir_range_drop_point(^f, trap, at + 1)
                 next
             }
             result: ir_range_binary(op, a, b)
@@ -1300,7 +1300,7 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             if !r.exact[left] && !ir_range_word_fits(r, left, a, b, result) -> next
             f.c[at] = IR_OVERFLOW_WRAP
             rewritten += 1
-            ir_range_drop_point(f, trap, at + 1)
+            ir_range_drop_point(^f, trap, at + 1)
             next
         }
         if (op == .Div || op == .Rem || op == .FloorDiv || op == .Mod) && f.c[at] == IR_OVERFLOW_TRAP && ir_range_has(s, r, s.use_a[at]) && ir_range_has(s, r, s.use_b[at]) {
@@ -1325,7 +1325,7 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             nonneg: a.known && a.lo >= 0 && (f.op[at] == .Div || f.op[at] == .Rem)
             f.c[at] = if nonneg -> IR_OVERFLOW_NONNEG else -> IR_OVERFLOW_WRAP
             rewritten += 1
-            ir_range_drop_point(f, trap, at + 1)
+            ir_range_drop_point(^f, trap, at + 1)
             next
         }
         if (op == .BitAnd || op == .BitOr || op == .BitXor) && f.c[at] != IR_OVERFLOW_WRAP && ir_range_has(s, r, s.use_a[at]) && ir_range_has(s, r, s.use_b[at]) {
@@ -1348,7 +1348,7 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             if !ir_range_inline(count) || count.lo < 0 || count.hi >= width -> next
             f.c[at] = IR_OVERFLOW_WRAP
             rewritten += 1
-            ir_range_drop_point(f, trap, at + 1)
+            ir_range_drop_point(^f, trap, at + 1)
             next
         }
         if ir_range_is_compare(op) && f.dst[at] >= 0 && ir_range_has(s, r, s.use_a[at]) && ir_range_has(s, r, s.use_b[at]) {
@@ -1392,7 +1392,7 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             s.use_a[at] = used
             rewritten += 1
             // A native index call that is gone delivers no stop either.
-            if native_call -> ir_range_drop_point(f, poll, at + 1)
+            if native_call -> ir_range_drop_point(^f, poll, at + 1)
             next
         }
         if op == .CallRuntime && f.a[at] == fixed && f.c[at] == 5 && f.dst[at] >= 0 {
@@ -1408,7 +1408,7 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             s.use_a[at] = used
             rewritten += 1
             // The call is gone, and with it the stop it could deliver.
-            ir_range_drop_point(f, poll, at + 1)
+            ir_range_drop_point(^f, poll, at + 1)
         }
     }
     rewritten
@@ -1793,7 +1793,7 @@ ir_range_drop_point: fn(f: ^IRFunction, key: Int, at: Int) Never! {
         return
     }
     end: f.c[branch]
-    loop k in at..<(end + 1) -> ir_opt_kill(f, k)
+    loop k in at..<(end + 1) -> ir_opt_kill(^f, k)
 }
 
 // How many stop points (calls of the trap or a stop poll) `f` has.

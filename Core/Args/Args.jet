@@ -56,28 +56,28 @@ decode_argv: fn(argv: [String]) -> Dyn Never! {
             if eq >= 0 {
                 key: slice_str(rest, 0, eq)
                 val: slice_str(rest, eq + 1, rest.bytes().len())
-                put_entry(entries, key, parse_atom(val))
+                put_entry(^entries, key, parse_atom(val))
                 i += 1
                 next
             }
             if starts(rest, "no-") && rest.bytes().len() > 3 {
-                put_entry(entries, drop_prefix(rest, 3), Dyn.Bool(false))
+                put_entry(^entries, drop_prefix(rest, 3), Dyn.Bool(false))
                 i += 1
                 next
             }
             // A following negative number is a value, not another option.
             if i + 1 < argv.len() && argv[i + 1] != "--" && (!starts(argv[i + 1], "-") || negative_number(argv[i + 1])) {
-                put_entry(entries, rest, parse_atom(argv[i + 1]))
+                put_entry(^entries, rest, parse_atom(argv[i + 1]))
                 i += 2
                 next
             }
-            put_entry(entries, rest, Dyn.Bool(true))
+            put_entry(^entries, rest, Dyn.Bool(true))
             i += 1
             next
         }
         if a == "-h" {
-            put_entry(entries, "help", Dyn.Bool(true))
-            put_entry(entries, "h", Dyn.Bool(true))
+            put_entry(^entries, "help", Dyn.Bool(true))
+            put_entry(^entries, "h", Dyn.Bool(true))
             i += 1
             next
         }
@@ -86,8 +86,8 @@ decode_argv: fn(argv: [String]) -> Dyn Never! {
             raw: a.bytes()
             loop k in 1..<raw.len() {
                 ch: String.from_bytes([U8]{raw[k]}) ?? ""
-                put_entry(entries, ch, Dyn.Bool(true))
-                if ch == "h" -> put_entry(entries, "help", Dyn.Bool(true))
+                put_entry(^entries, ch, Dyn.Bool(true))
+                if ch == "h" -> put_entry(^entries, "help", Dyn.Bool(true))
             }
             i += 1
             next
@@ -95,7 +95,7 @@ decode_argv: fn(argv: [String]) -> Dyn Never! {
         positionals.push(Dyn.Text(a.copy()))
         i += 1
     }
-    if argv.len() > 0 -> put_entry(entries, "0", Dyn.Text(argv[0].copy()))
+    if argv.len() > 0 -> put_entry(^entries, "0", Dyn.Text(argv[0].copy()))
     entries.push({key: "_", value: Dyn.Array(positionals)})
     Dyn.Object(entries)
 }
@@ -158,17 +158,17 @@ object_set: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
 add_flag_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, old: Dyn, value: Dyn) {
     if old == {
         .Bool(previous) -> {
-            if previous -> object_set(entries, key, Dyn.Int(2)) else {
-                object_set(entries, key, value)
+            if previous -> object_set(^entries, key, Dyn.Int(2)) else {
+                object_set(^entries, key, value)
             }
         }
         .Int(count) -> {
-            if count > 0 -> object_set(entries, key, Dyn.Int(count + 1)) else {
-                object_set(entries, key, value)
+            if count > 0 -> object_set(^entries, key, Dyn.Int(count + 1)) else {
+                object_set(^entries, key, value)
             }
         }
         .Null | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
-            object_set(entries, key, value)
+            object_set(^entries, key, value)
         }
     }
 }
@@ -182,12 +182,12 @@ put_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
     previous: old
     if value == {
         .Bool(flag_value) -> {
-            if flag_value -> add_flag_entry(entries, key, previous, value) else {
-                object_set(entries, key, value)
+            if flag_value -> add_flag_entry(^entries, key, previous, value) else {
+                object_set(^entries, key, value)
             }
         }
         .Null | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
-            object_set(entries, key, value)
+            object_set(^entries, key, value)
         }
     }
 }
@@ -584,8 +584,8 @@ cli_take: fn(cursor: ^CLITableCursor) -> String Never! {
     loop cursor.at < cursor.raw.len() {
         if cursor.raw[cursor.at] == (U8{99}) {
             cursor.at += 1
-            name: cli_take(cursor)
-            command_help: cli_take(cursor)
+            name: cli_take(^cursor)
+            command_help: cli_take(^cursor)
             spec.commands.push(CLICommand{name: name, help: command_help, inputs: [CLIInput]{}})
             next
         }
@@ -596,14 +596,14 @@ cli_take: fn(cursor: ^CLITableCursor) -> String Never! {
         has_default: cursor.raw[cursor.at + 5] == (U8{100})
         has_env: cursor.raw[cursor.at + 6] == (U8{101})
         cursor.at += 7
-        name: cli_take(cursor)
-        short: cli_take(cursor)
+        name: cli_take(^cursor)
+        short: cli_take(^cursor)
         ^default: String?{None}
-        if has_default -> default = Val(cli_take(cursor))
+        if has_default -> default = Val(cli_take(^cursor))
         ^choices: [String]{}
         if kind == CLI_CHOICE {
-            count: Int.parse(cli_take(cursor)) ?? 0
-            loop _ in 0..<count -> choices.push(cli_take(cursor))
+            count: Int.parse(cli_take(^cursor)) ?? 0
+            loop _ in 0..<count -> choices.push(cli_take(^cursor))
         }
         ^env: String?{None}
         if has_env {
@@ -816,16 +816,16 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
     all: cli_all(level)
     ^out: cli_parsed(-1, "")
     root_help: start >= argv.len() && level.commands.len() > 0
-    cli_set_flag(out, "help", false)
-    cli_set_flag(out, "version", false)
+    cli_set_flag(^out, "help", false)
+    cli_set_flag(^out, "version", false)
     ^fallbacks: CLIValues{names: [String]{}, values: [String]{}}
     loop input in all {
         if input.flag {
-            cli_set_flag(out, input.name, false)
+            cli_set_flag(^out, input.name, false)
             next
         }
-        if input.env == .Val(value) -> cli_store(fallbacks, input.name, value) else if input.default == .Val(value) {
-            cli_store(fallbacks, input.name, value)
+        if input.env == .Val(value) -> cli_store(^fallbacks, input.name, value) else if input.default == .Val(value) {
+            cli_store(^fallbacks, input.name, value)
         }
     }
     ^i: start
@@ -842,8 +842,8 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
         if starts(arg, "--") {
             rest: drop_prefix(arg, 2)
             if rest == "help" || (rest == "version" && level.accepts_version) {
-                cli_set_flag(out, rest, true)
-                cli_mark(out, rest)
+                cli_set_flag(^out, rest, true)
+                cli_mark(^out, rest)
                 i += 1
                 next
             }
@@ -855,14 +855,14 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 if option >= 0 {
                     refusal: cli_store_error(all[option], value, float_ok)
                     if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-                    cli_store(out.options, name, value)
-                    cli_mark(out, name)
+                    cli_store(^out.options, name, value)
+                    cli_mark(^out, name)
                 } else if cli_find(all, name, true) >= 0 {
                     return cli_failed("--{name} is a flag; it takes no value (got `={value}`)\n\n{cli_usage(level)}")
                 } else { return cli_failed(cli_unknown(name, all, cli_usage(level))) }
             } else if cli_find(all, rest, true) >= 0 {
-                cli_set_flag(out, rest, true)
-                cli_mark(out, rest)
+                cli_set_flag(^out, rest, true)
+                cli_mark(^out, rest)
             } else {
                 option: cli_find(all, rest, false)
                 if option < 0 -> return cli_failed(cli_unknown(rest, all, cli_usage(level)))
@@ -872,8 +872,8 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 }
                 refusal: cli_store_error(all[option], argv[i], float_ok)
                 if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-                cli_store(out.options, rest, argv[i])
-                cli_mark(out, rest)
+                cli_store(^out.options, rest, argv[i])
+                cli_mark(^out, rest)
             }
             i += 1
             next
@@ -890,8 +890,8 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 }
                 input: all[found].copy()
                 if input.flag {
-                    cli_set_flag(out, input.name, true)
-                    cli_mark(out, input.name)
+                    cli_set_flag(^out, input.name, true)
+                    cli_mark(^out, input.name)
                     k += 1
                     next
                 }
@@ -906,8 +906,8 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 }
                 refusal: cli_store_error(input, value, float_ok)
                 if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-                cli_store(out.options, input.name, value)
-                cli_mark(out, input.name)
+                cli_store(^out.options, input.name, value)
+                cli_mark(^out, input.name)
                 break
             }
             i += 1
@@ -927,16 +927,16 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 if nested.status >= 0 -> return nested
                 loop (index, name) in nested.flag_names {
                     if nested.explicit.contains(name) || cli_slot(out.flag_names, name) < 0 {
-                        cli_set_flag(out, name, nested.flags[index])
+                        cli_set_flag(^out, name, nested.flags[index])
                     }
                 }
                 loop (index, name) in nested.options.names {
                     if nested.explicit.contains(name) || cli_slot(out.options.names, name) < 0 {
-                        cli_store(out.options, name, nested.options.values[index])
+                        cli_store(^out.options, name, nested.options.values[index])
                     }
                 }
                 loop value in nested.positionals -> out.positionals.push(value.copy())
-                loop name in nested.explicit -> cli_mark(out, name)
+                loop name in nested.explicit -> cli_mark(^out, name)
                 out.command = command.name.copy()
                 break
             }
@@ -962,10 +962,10 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
             value: out.positionals[bare].copy()
             refusal: cli_store_error(input, value, float_ok)
             if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-            cli_store(out.options, input.name, value)
+            cli_store(^out.options, input.name, value)
             bare += 1
         } else if cli_lookup(fallbacks, input.name) == .Val(value) {
-            cli_store(out.options, input.name, value)
+            cli_store(^out.options, input.name, value)
             filled.push(input.name.copy())
         } else { missing.push(input.name.copy()) }
     }
@@ -977,7 +977,7 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
             next
         }
         if cli_lookup(fallbacks, input.name) == .Val(value) {
-            cli_store(out.options, input.name, value)
+            cli_store(^out.options, input.name, value)
         }
     }
     asked_help: cli_get_flag(out, "help") ?? false
@@ -1347,17 +1347,20 @@ ArgsSpec: struct {
     // is the Err's message.
     parse: fn(self, args: [String]) -[Env, Exec.Args]> ParsedArgs Err! {
         ^out: args_parsed()
-        refusal: args_parse_level(self, 0, args, 0, out)
+        refusal: args_parse_level(self, 0, args, 0, ^out)
         if refusal.bytes().len() > 0 -> return Err(refusal)
         Ok(out)
     }
 
     // `--help` prints the help and exits 0; a
-    // refusal goes to stderr and exits 2.
+    // refusal goes through `Describe` (`CLIErrorReport`) to stderr and exits 2.
     parse_or_exit: fn(self, args: [String]) -[Env, Exec, Exec.Args, IO, Time.Wait]> ParsedArgs Never! {
         ^out: args_parsed()
-        refusal: args_parse_level(self, 0, args, 0, out)
-        if refusal.bytes().len() > 0 -> core.process.fail(2, refusal)
+        refusal: args_parse_level(self, 0, args, 0, ^out)
+        if refusal.bytes().len() > 0 {
+            report: CLIErrorReport.from_error(ArgsParseError{message: refusal}, 2)
+            core.process.fail(report.exit_code, report.public_message)
+        }
         if out.flags.get("help") ?? false {
             print(args_help(self, 0))
             core.process.exit(0)
@@ -1420,6 +1423,15 @@ ParsedArgs: struct {
     }
 
     subcommand: fn(self) -> String? Never! { self.command.copy() }
+}
+
+priv ArgsParseError: struct {
+    message: String,
+
+    impl Describe {
+        public: fn(self) -> String Never! { self.message.copy() }
+        detail: fn(self) -> String Never! { self.message.copy() }
+    }
 }
 
 // Two-audience CLI failure report: `public_message` is safe to print to the
@@ -1633,7 +1645,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                 value: slice_str(rest, eq + 1, rest.bytes().len())
                 option: args_find(all, ARG_OPTION, name)
                 if option >= 0 {
-                    refusal: args_store(out.option_values, all[option], value)
+                    refusal: args_store(^out.option_values, all[option], value)
                     if refusal.bytes().len() > 0 -> return refusal
                     out.explicit_options[name.copy()] = true
                 } else if args_find(all, ARG_FLAG, name) >= 0 {
@@ -1647,7 +1659,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                 if option < 0 -> return args_unknown(rest, all, args_help(spec, at))
                 i += 1
                 if i >= argv.len() -> return "`--{rest}` requires a value\n\n{args_help(spec, at)}"
-                refusal: args_store(out.option_values, all[option], argv[i])
+                refusal: args_store(^out.option_values, all[option], argv[i])
                 if refusal.bytes().len() > 0 -> return refusal
                 out.explicit_options[rest.copy()] = true
             }
@@ -1677,7 +1689,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                     }
                     value = argv[i].copy()
                 }
-                refusal: args_store(out.option_values, all[found], value)
+                refusal: args_store(^out.option_values, all[found], value)
                 if refusal.bytes().len() > 0 -> return refusal
                 out.explicit_options[all[found].name.copy()] = true
                 break
@@ -1695,7 +1707,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
             }
             if command >= 0 {
                 ^nested: args_parsed()
-                refusal: args_parse_level(spec, command, argv, i + 1, nested)
+                refusal: args_parse_level(spec, command, argv, i + 1, ^nested)
                 if refusal.bytes().len() > 0 -> return refusal
                 loop (name, value) in nested.flags {
                     if nested.explicit_flags.get(name) != None || out.flags.get(name) == None {
@@ -1736,7 +1748,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
             value: out.positionals[bare].copy()
             option: args_find(all, ARG_OPTION, entry.name)
             if option >= 0 {
-                refusal: args_store(out.option_values, all[option], value)
+                refusal: args_store(^out.option_values, all[option], value)
                 if refusal.bytes().len() > 0 -> return refusal
             } else { out.option_values[entry.name.copy()] = [String]{value.copy()} }
             bare += 1

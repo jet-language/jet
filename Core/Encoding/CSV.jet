@@ -65,7 +65,7 @@ rows: fn(text: String, delimiter: String{","}, header: Bool{false}, skip_blank: 
     if delimiter.len() != 1 || delimiter_bytes[0] == (U8{34}) || delimiter_bytes[0] == (U8{10}) || delimiter_bytes[0] == (U8{13}) {
         return Err(unsupported_error(EncodingFormat.CSV, 0, "a CSV delimiter is one character other than a quote or a line ending"))
     }
-    parse_rows_with(text, delimiter_bytes, header, skip_blank)
+    parse_rows_with(text, delimiter_bytes, header, skip_blank)?
 }
 
 /// Header-named typed rows. A data record must have exactly the header's cell
@@ -90,7 +90,7 @@ decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
         }
         csv.cursor = TYPED_CSV_RECORD
         // `??` hands the decoded row over; a match would copy it out.
-        value: __Decoding.read<T, TypedCSV>(csv) ?? {
+        value: __Decoding.read<T, TypedCSV>(^csv) ?? {
             loop failure in err {
                 ^out: failure
                 out.path = if out.path == "" -> "row {index}" else if out.path.starts_with("[") -> "row {index}{out.path}" else -> "row {index}.{out.path}"
@@ -836,7 +836,7 @@ DictRow: struct {
 }
 
 dict_rows: fn(text: String) -> [DictRow] EncodingError! {
-    physical: parse_rows_with(text, [U8]{44}, false, true)
+    physical: parse_rows_with(text, [U8]{44}, false, true)?
     if physical.len() == 0 -> return Ok([DictRow]{})
     header: physical[0].fields
     ^out: [DictRow]{}
@@ -1103,7 +1103,7 @@ CSVReader: struct<R: Reader> {
 
     byte: fn(^self) -[IO]> U8? EncodingError! {
         if self.buffered == self.buffer.len() {
-            if mem.__list_capacity<U8>(self.buffer) == 0 && !stream.reserve<U8>(self.allocation, self.buffer, self.limits.buffer_bytes) {
+            if mem.__list_capacity<U8>(self.buffer) == 0 && !stream.reserve<U8>(^self.allocation, ^self.buffer, self.limits.buffer_bytes) {
                 return Err(self.capacity_error())
             }
             self.buffer.clear()
@@ -1112,7 +1112,7 @@ CSVReader: struct<R: Reader> {
             // A Reader may grow the buffer past its reserve (FileReader keeps
             // its error words there); the growth is charged like any other.
             capacity: mem.__list_capacity<U8>(self.buffer)
-            count: self.input.read_into(self.buffer, self.limits.buffer_bytes) ?? {
+            count: self.input.read_into(^self.buffer, self.limits.buffer_bytes) ?? {
                 ^error: codec_error(.IO, self.offset, self.line, self.column, self.path(), "file IO failed")
                 error.cause = Val(stream.io_cause(err))
                 return Err(error)
@@ -1187,7 +1187,7 @@ CSVReader: struct<R: Reader> {
         if self.field.len() == capacity {
             grown: if capacity < 8 -> 8 else -> capacity * 2
             additional: grown - self.field.len()
-            if !stream.reserve<U8>(self.allocation, self.field, additional) {
+            if !stream.reserve<U8>(^self.allocation, ^self.field, additional) {
                 return Err(self.capacity_error())
             }
         }
@@ -1199,7 +1199,7 @@ CSVReader: struct<R: Reader> {
         capacity: mem.__list_capacity<String>(self.fields)
         grown: if capacity == 0 && self.record_width > 4 -> self.record_width else if capacity < 4 -> 4 else -> capacity * 2
         additional: grown - self.fields.len()
-        if !stream.reserve<String>(self.allocation, self.fields, additional) {
+        if !stream.reserve<String>(^self.allocation, ^self.fields, additional) {
             return Err(self.capacity_error())
         }
     }
@@ -1219,7 +1219,7 @@ CSVReader: struct<R: Reader> {
 
     finish_record: fn(^self) -> CSVRow? EncodingError! {
         self.finish_field() ?? return Err(err)
-        self.__end_record()
+        self.__end_record()?
     }
 
     // The record whose last field is already in `fields`.
@@ -1274,7 +1274,7 @@ CSVReader: struct<R: Reader> {
                 self.record_has_content = true
                 return Ok(None)
             }
-            return self.finish_record()
+            return self.finish_record()?
         }
         self.ended_record = false
         self.parser_column += 1
@@ -1325,7 +1325,7 @@ CSVReader: struct<R: Reader> {
         } else if character == 10 {
             self.parser_line += 1
             self.parser_column = 0
-            return self.finish_record()
+            return self.finish_record()?
         } else {
             loop i in 0..<self.char_width -> self.append(self.character_byte(i)) ?? return Err(err)
             self.record_has_content = true
@@ -1390,7 +1390,7 @@ CSVReader: struct<R: Reader> {
                             self.column = 1
                             self.parser_line += 1
                             self.parser_column = 0
-                            return self.__end_record()
+                            return self.__end_record()?
                         }
                         self.column += taken + 1
                         self.parser_column += taken + 1
@@ -1501,7 +1501,7 @@ CSVReader: struct<R: Reader> {
                 next
             }
             ^pos: line_start
-            parts: csv_plain_fields(self.buffer, self.plain_chunk, pos, delim, self.record_width)
+            parts: csv_plain_fields(self.buffer, self.plain_chunk, ^pos, delim, self.record_width)
             self.buffered = pos
             self.record_width = parts.len()
             if pos >= self.plain_end -> self.__finish_plain_chunk()
@@ -1554,7 +1554,7 @@ CSVReader: struct<R: Reader> {
                 if self.ended_record || !self.saw_input -> return Ok(None)
                 self.quoted = false
                 self.after_quote = false
-                return self.finish_record()
+                return self.finish_record()?
             }
         }
     }
@@ -1577,7 +1577,7 @@ CSVReader: struct<R: Reader> {
 
 priv csv_plain_fields: fn(buffer: [U8], chunk: String, pos: ^Int, delim: U8, width: Int) -> [String] Never! {
     ^parts: [String]{}
-    if width > 0 -> _: mem.__list_reserve_exact<String>(parts, width)
+    if width > 0 -> _: mem.__list_reserve_exact<String>(^parts, width)
     ^start: pos
     ^i: pos
     // For any delimiter above LF (comma is 44), any byte > delim is plain data.

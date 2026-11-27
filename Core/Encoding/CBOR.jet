@@ -12,7 +12,7 @@ use {
 CBORReader: struct<R: Reader> {
     input: codec.CBORPull<R>,
 
-    next: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! { self.input.next() }
+    next: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! { self.input.next()? }
 }
 
 // A bounded CBOR event writer to any byte sink: a FileWriter, a socket, or a
@@ -21,12 +21,12 @@ CBORWriter: struct<W: Writer> {
     output: codec.CBORPush<W>,
 
     write: fn(^self, event: ^^DataEvent) -[IO, Time.Wait]> EncodingError! {
-        self.output.write(event)
+        self.output.write(event)?
     }
 
-    flush: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.flush() }
+    flush: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.flush()? }
 
-    finish: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.finish() }
+    finish: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.finish()? }
 }
 
 // A bounded CBOR event stream over any byte source: a FileReader, a socket,
@@ -98,9 +98,9 @@ CBORError: struct {
     }
 }
 
-to_bytes: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), false) }
+to_bytes: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), false)? }
 
-to_bytes_canonical: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), true) }
+to_bytes_canonical: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), true)? }
 
 unsupported: fn(path: String, reason: String) -> CBORError Never! {
     CBORError{kind: .Unsupported, byte_offset: 0, path: path, reason: reason}
@@ -133,7 +133,7 @@ validate: fn(value: Dyn, path: String) CBORError! {
 encode: fn(value: Dyn, canonical: Bool) -> [U8] CBORError! {
     validate(value, "$") ?? return Err(err)
     ^out: [U8]{}
-    encode_value(value, out, canonical) ?? return Err(err)
+    encode_value(value, ^out, canonical) ?? return Err(err)
     Ok(out)
 }
 
@@ -146,7 +146,7 @@ append_length: fn(out: ^[U8], major: Int, value: Int) Never! {
         width: if value <= 255 -> 1 else if value <= 65535 -> 2 else if value <= 4294967295 -> 4 else -> 8
         additional: if width == 1 -> 24 else if width == 2 -> 25 else if width == 4 -> 26 else -> 27
         out.push(U8{(major << 5) | additional})
-        append_uint(out, value, width)
+        append_uint(^out, value, width)
     }
 }
 
@@ -154,13 +154,13 @@ append_float: fn(out: ^[U8], value: Float) Never! {
     bits: math.to_bits(value)
     if parser.narrow_bits(bits, 5, 10) == .Val(half) {
         out.push(U8{249})
-        append_uint(out, half, 2)
+        append_uint(^out, half, 2)
     } else if parser.narrow_bits(bits, 8, 23) == .Val(single) {
         out.push(U8{250})
-        append_uint(out, single, 4)
+        append_uint(^out, single, 4)
     } else {
         out.push(U8{251})
-        append_uint(out, bits, 8)
+        append_uint(^out, bits, 8)
     }
 }
 
@@ -183,41 +183,41 @@ encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
             // its big-endian magnitude (parser.bignum_bytes).
             .Int(n) -> {
                 if parser.integer_fits(n) {
-                    if n >= 0 -> append_length(out, 0, n) else -> append_length(out, 1, -(n + 1))
+                    if n >= 0 -> append_length(^out, 0, n) else -> append_length(^out, 1, -(n + 1))
                 } else {
                     out.push(parser.bignum_head(n))
                     magnitude: parser.bignum_bytes(parser.bignum_magnitude(n))
-                    append_length(out, 2, magnitude.len())
+                    append_length(^out, 2, magnitude.len())
                     loop byte in magnitude -> out.push(byte)
                 }
             }
-            .Float(n) -> { append_float(out, n) }
+            .Float(n) -> { append_float(^out, n) }
             // A validated Number lexeme is its exact Int when integral, else its float64.
             .Number(_) -> {
                 if value.decode<Int>() == {
-                    .Ok(n) -> { encode_value(Dyn.Int(n), out, canonical) ?? return Err(err) }
+                    .Ok(n) -> { encode_value(Dyn.Int(n), ^out, canonical) ?? return Err(err) }
                     .Err(_) -> {
-                        append_float(out, value.decode<Float>() ?? return Err(unsupported("$", "number {value} is outside the CBOR Int and float64 range")))
+                        append_float(^out, value.decode<Float>() ?? return Err(unsupported("$", "number {value} is outside the CBOR Int and float64 range")))
                     }
                 }
             }
             .Text(text) -> {
                 bytes: text.bytes()
-                append_length(out, 3, bytes.len())
+                append_length(^out, 3, bytes.len())
                 loop byte in bytes -> out.push(byte)
             }
             .Bytes(bytes) -> {
-                append_length(out, 2, bytes.len())
+                append_length(^out, 2, bytes.len())
                 loop byte in bytes -> out.push(byte)
             }
             // DateTime is tag 0 over its RFC 3339 text.
             .DateTime(_) -> {
                 out.push(U8{192})
-                encode_value(Dyn.Text(value.to_text() ?? ""), out, canonical) ?? return Err(err)
+                encode_value(Dyn.Text(value.to_text() ?? ""), ^out, canonical) ?? return Err(err)
             }
             .Array(items) -> {
-                append_length(out, 4, items.len())
-                loop item in items -> encode_value(item, out, canonical) ?? return Err(err)
+                append_length(^out, 4, items.len())
+                loop item in items -> encode_value(item, ^out, canonical) ?? return Err(err)
             }
             .Object(_) -> {
                 entries: stream.object_entries(value)
@@ -228,7 +228,7 @@ encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
                         }
                     }
                 }
-                append_length(out, 5, entries.len())
+                append_length(^out, 5, entries.len())
                 if canonical {
                     ^order: [Int]{}
                     loop i in 0..<entries.len() {
@@ -244,13 +244,13 @@ encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
                         }
                     }
                     loop i in order {
-                        encode_value(Dyn.Text(entries[i].key), out, canonical) ?? return Err(err)
-                        encode_value(entries[i].value, out, canonical) ?? return Err(err)
+                        encode_value(Dyn.Text(entries[i].key), ^out, canonical) ?? return Err(err)
+                        encode_value(entries[i].value, ^out, canonical) ?? return Err(err)
                     }
                 } else {
                     loop entry in entries {
-                        encode_value(Dyn.Text(entry.key), out, canonical) ?? return Err(err)
-                        encode_value(entry.value, out, canonical) ?? return Err(err)
+                        encode_value(Dyn.Text(entry.key), ^out, canonical) ?? return Err(err)
+                        encode_value(entry.value, ^out, canonical) ?? return Err(err)
                     }
                 }
             }
@@ -267,7 +267,7 @@ encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
 }
 
 parse: fn(bytes: [U8], options: CBOROptions{CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 1073741824, require_canonical: false}}) -> Dyn CBORError! {
-    parser.parse(bytes, options)
+    parser.parse(bytes, options)?
 }
 
 /// CBOR as a `Format`: read as `parse` reads it, written in preferred

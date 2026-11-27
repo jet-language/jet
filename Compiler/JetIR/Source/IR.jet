@@ -162,9 +162,9 @@ IROp: enum {
 // BinOp and ArithmeticOperation, the source's operators, pick from IROp: each
 // lowers to the IR op of its name, apart from `Pow`, `Compare`, `And` and
 // `Or`, which have no IR op of their own.
-BIN_OP_COUNT: #run effect_vocabulary_view_count("Compiler/JetFoundation/Source/AST/Expressions.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Expressions.jet"), "BinOp", "IR.jet", embed_file("IR.jet"), "IROp", [String]{"Pow", "Compare", "And", "Or"})
+BIN_OP_COUNT: #run effect_vocabulary_view_count("Compiler/JetFoundation/Source/AST/Expressions.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Expressions.jet"), "BinOp", "IR.jet", embed_file("IR.jet"), "IROp", [String]{"Pow", "Compare", "And", "Or"})?
 
-ARITHMETIC_OPERATION_COUNT: #run effect_vocabulary_view_count("Compiler/JetFoundation/Source/AST/Expressions.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Expressions.jet"), "ArithmeticOperation", "IR.jet", embed_file("IR.jet"), "IROp", [String]{"Pow"})
+ARITHMETIC_OPERATION_COUNT: #run effect_vocabulary_view_count("Compiler/JetFoundation/Source/AST/Expressions.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Expressions.jet"), "ArithmeticOperation", "IR.jet", embed_file("IR.jet"), "IROp", [String]{"Pow"})?
 
 // Overflow policy of an arithmetic op on a fixed-width integer (`c`).
 // IR_OVERFLOW_OPERANDS marks an exact Int Add, Sub or Mul whose operands
@@ -821,7 +821,7 @@ ir_interner_live: fn(table: Interner) -> Bool Never! { table.types.kind.len() > 
 // module the compilation's rows first.
 ir_module_intern_tid: fn(m: ^IRModule, ty: Type) -> TypeID Never! {
     if m.interner.len() == 0 -> m.interner.push(interner())
-    type_intern_syntax(m.interner[0], ty)
+    type_intern_syntax(^m.interner[0], ty)
 }
 
 // The row of a scalar that every module lays out on its own: Int, Bool,
@@ -830,7 +830,7 @@ ir_module_intern_tid: fn(m: ^IRModule, ty: Type) -> TypeID Never! {
 // IRProgram, an IntN of those widths taking its well-known type id
 // (type_id_well_known), so it never gives None for them.
 ir_scalar_type_row: fn(m: ^IRModule, ty: Type) -> Int Never! {
-    ir_type_row(m, ty) ?? panic("{ir_type_name(ty)} has no row")
+    ir_type_row(^m, ty) ?? panic("{ir_type_name(ty)} has no row")
 }
 
 // The written Type of `tid` in `m`'s own interner. A standalone module whose
@@ -882,7 +882,7 @@ ir_module_finalize_interner: fn(m: ^IRModule, base: ^^Interner) Never! {
         if m.type_delta.pop() == .Val(delta) {
             ^mut_delta: delta
             if delta_has_rows(mut_delta) {
-                remap: interner_merge_delta(m.interner[0], mut_delta)
+                remap: interner_merge_delta(^m.interner[0], ^mut_delta)
                 loop i in 0..<m.types.len() -> m.types[i].ty = type_id_remap(m.types[i].ty, remap)
             }
         }
@@ -965,11 +965,11 @@ ir_intern_type: fn(m: ^IRModule, key: String, row: IRType) -> Int Never! {
     if found < 0 {
         found = m.types.len()
         m.types.push(row.copy())
-        name_column_set_hashed(m.type_rows_keys, m.type_rows, full, full_hash, found)
+        name_column_set_hashed(^m.type_rows_keys, ^m.type_rows, full, full_hash, found)
         m.type_keys.push(full.move())
     }
     if listed >= 0 -> m.key_lists[listed].push(found) else {
-        name_column_set_hashed(m.key_rows_keys, m.key_rows, key, hash, m.key_lists.len())
+        name_column_set_hashed(^m.key_rows_keys, ^m.key_rows, key, hash, m.key_lists.len())
         m.key_lists.push([Int]{found})
     }
     found
@@ -1007,7 +1007,7 @@ ir_intern_name: fn(m: ^IRModule, text: String) -> Int Never! {
     found: name_column_get_hashed(m.name_rows_keys, m.name_rows, text, hash) ?? -1
     if found >= 0 -> return found
     id: m.names.len()
-    name_column_set_hashed(m.name_rows_keys, m.name_rows, text, hash, id)
+    name_column_set_hashed(^m.name_rows_keys, ^m.name_rows, text, hash, id)
     m.names.push(text.copy())
     id
 }
@@ -1019,7 +1019,7 @@ ir_intern_text: fn(m: ^IRModule, text: String) -> Int Never! {
     if found >= 0 -> return found
     id: m.data.len()
     m.data.push(text.bytes())
-    name_column_set_hashed(m.data_rows_keys, m.data_rows, text, hash, id)
+    name_column_set_hashed(^m.data_rows_keys, ^m.data_rows, text, hash, id)
     id
 }
 
@@ -1032,14 +1032,14 @@ ir_intern_bytes: fn(m: ^IRModule, bytes: [U8]) -> Int Never! {
     if found >= 0 -> return found
     id: m.data.len()
     m.data.push(bytes.copy())
-    name_column_set_hashed(m.data_rows_keys, m.data_rows, key, hash, id)
+    name_column_set_hashed(^m.data_rows_keys, ^m.data_rows, key, hash, id)
     id
 }
 
 // Records `message` as the failure of helper `key`, which every later use
 // of the helper reports again (ir_helper_error).
 ir_helper_failed: fn(m: ^IRModule, key: String, message: String) Never! {
-    name_column_set(m.helper_errors_keys, m.helper_errors, key, m.helper_messages.len())
+    name_column_set(^m.helper_errors_keys, ^m.helper_errors, key, m.helper_messages.len())
     m.helper_messages.push(message.copy())
 }
 
@@ -1070,7 +1070,7 @@ ir_keyed_function: fn(m: IRModule, key: String) -> Int? Never! {
 
 // Binds function `key` to `id` in `m`, replacing any earlier id.
 ir_function_bind: fn(m: ^IRModule, key: String, id: Int) Never! {
-    name_column_set(m.function_rows_keys, m.function_rows, key, id)
+    name_column_set(^m.function_rows_keys, ^m.function_rows, key, id)
 }
 
 // The id `m` interned name `text` under (ir_intern_name), if it did.
@@ -1183,13 +1183,13 @@ ir_args: fn(f: ^IRFunction, values: [Int]) -> Int Never! {
 
 // Opens a Block or Loop; ir_end closes the innermost open construct.
 ir_open: fn(f: ^IRFunction, op: IROp, line: Int) -> Int Never! {
-    at: ir_emit(f, op, -1, -1, -1, -1, line)
+    at: ir_emit(^f, op, -1, -1, -1, -1, line)
     f.open.push(at)
     at
 }
 
 ir_open_if: fn(f: ^IRFunction, condition: Int, line: Int) -> Int Never! {
-    at: ir_emit(f, IROp.If, -1, condition, -1, -1, line)
+    at: ir_emit(^f, IROp.If, -1, condition, -1, -1, line)
     f.open.push(at)
     at
 }
@@ -1197,7 +1197,7 @@ ir_open_if: fn(f: ^IRFunction, condition: Int, line: Int) -> Int Never! {
 // The Else of the innermost open If.
 ir_else: fn(f: ^IRFunction, line: Int) Never! {
     opener: f.open[f.open.len() - 1]
-    f.b[opener] = ir_emit(f, IROp.Else, -1, -1, -1, -1, line)
+    f.b[opener] = ir_emit(^f, IROp.Else, -1, -1, -1, -1, line)
 }
 
 // The opener an End closes (or an Else, which a walk closes and reopens), taken
@@ -1211,8 +1211,8 @@ ir_construct_closed: fn<T>(open: ^[T]) -> T Never! {
 }
 
 ir_end: fn(f: ^IRFunction, line: Int) Never! {
-    opener: ir_construct_closed(f.open)
-    end: ir_emit(f, IROp.End, -1, opener, -1, -1, line)
+    opener: ir_construct_closed(^f.open)
+    end: ir_emit(^f, IROp.End, -1, opener, -1, -1, line)
     if f.op[opener] == .If {
         f.c[opener] = end
         if f.b[opener] >= 0 -> f.a[f.b[opener]] = end

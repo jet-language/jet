@@ -410,7 +410,7 @@ native_image_session: fn(binary: String) -[FS.Read]> NativeSession NativeDebugEr
     code: native_elf_code(elf)
     facts: Shared{NativeEvalImage{symbols: symbols, code: code, owned: native_eval_owned(symbols, code)}}
     ^blocks: [NativeBlock]{}
-    native_dump_loaded(blocks, elf, 0, 0)
+    native_dump_loaded(^blocks, elf, 0, 0)
     dump: NativeDump{tasks: [NativeDumpTask]{}, memory: NativeMemory{trace: None, blocks: blocks, backing: elf.move()}, registry: 0, image: "{binary}"}
     Ok(NativeSession{binary: binary, image: image, trace: X64Trace{pid: -1, scratch: 0, failure: ""}, output_path: "", output_read: 0, started: false, threads: [NativeThread]{}, observe_root: 0, breakpoints: [NativeBreakpoint]{}, rules: [Int:NativeRule]{}, numbered: 0, sites: [Int:Int]{}, selected: 0, watches: [NativeWatch]{}, watched: "", notes: "", openings: openings, dump: Val(dump), task: 0, program_entry: program_entry, eval_image: Val(facts)})
 }
@@ -440,9 +440,9 @@ native_image_command: fn(session: ^NativeSession, line: String, file: String, li
                 }
             } ?? false
             if !named {
-                return Ok(Val(NativeAnswer{text: native_image_code_text(session, file, lines, bytes: operand.contains("--bytes"))}))
+                return Ok(Val(NativeAnswer{text: native_image_code_text(^session, file, lines, bytes: operand.contains("--bytes"))}))
             }
-            text: native_disassemble(session, operand, file, lines) ?? return Err(err)
+            text: native_disassemble(^session, operand, file, lines) ?? return Err(err)
             Ok(Val(NativeAnswer{text: text}))
         }
         "h" | "help" -> Ok(Val(NativeAnswer{text: "{NATIVE_DEBUG_HELP}\n"}))
@@ -463,7 +463,7 @@ native_image_code_text: fn(session: ^NativeSession, file: String, lines: [String
             if segment.kind == "LOAD" && segment.flags.ends_with("x") -> runs.push(segment)
         }
     }
-    symbols: native_listing_symbols(session)
+    symbols: native_listing_symbols(^session)
     ask: NativeListingAsk{pc: -1, first: 0, last: 0, bytes: bytes, places: ""}
     ^text: ""
     loop symbol in symbols {
@@ -513,23 +513,23 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
 #Test("a file-only session answers from the image and leaves a running command to the program") {
     ^session: native_image_session("/proc/self/exe") ?? panic("session: {err.detail}")
     assert(!session.started)
-    segments: native_image_command(session, "segments", "", [String]{}) ?? panic("segments unanswered")
+    segments: native_image_command(^session, "segments", "", [String]{}) ?? panic("segments unanswered")
     assert(segments.text.contains("flags r-x"))
-    symbols: native_image_command(session, "symbols", "", [String]{}) ?? panic("symbols unanswered")
+    symbols: native_image_command(^session, "symbols", "", [String]{}) ?? panic("symbols unanswered")
     assert(symbols.text.contains("function"))
-    sections: native_image_command(session, "sections .text", "", [String]{}) ?? panic("sections unanswered")
+    sections: native_image_command(^session, "sections .text", "", [String]{}) ?? panic("sections unanswered")
     assert(sections.text.starts_with(".text ") && sections.text.contains("flags AX"))
     assert(!sections.refused)
-    missing: native_image_command(session, "sections .text .nope", "", [String]{}) ?? panic("sections unanswered")
+    missing: native_image_command(^session, "sections .text .nope", "", [String]{}) ?? panic("sections unanswered")
     assert(missing.text.ends_with("No section `.nope`\n"))
     assert(missing.refused)
-    help: native_image_command(session, "help", "", [String]{}) ?? panic("help unanswered")
+    help: native_image_command(^session, "help", "", [String]{}) ?? panic("help unanswered")
     assert_eq(help.text, "{NATIVE_DEBUG_HELP}\n")
-    nothing: native_image_command(session, "disas no.such.function", "", [String]{}) ?? panic("disas unanswered")
+    nothing: native_image_command(^session, "disas no.such.function", "", [String]{}) ?? panic("disas unanswered")
     assert_eq(nothing.text, "No function `no.such.function`\n")
     running_words: [String]{"bt", "continue"}
     loop running in running_words {
-        if native_image_command(session, running, "", [String]{}) == {
+        if native_image_command(^session, running, "", [String]{}) == {
             .Ok(answer) -> { assert(answer == None) }
             .Err(failure) -> panic("{running}: {failure.detail}")
         }
@@ -568,25 +568,25 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
     // then the names, whose first bytes .data holds. Room is left for a
     // fourth header and the bytes of its section.
     ^elf: loop _ in 0..<384 -> U8{0}
-    native_fix_put(elf, 0, NATIVE_IMAGE_MAGIC, 4)
+    native_fix_put(^elf, 0, NATIVE_IMAGE_MAGIC, 4)
     elf[4] = U8{2}
     elf[5] = U8{1}
-    native_fix_put(elf, 40, 64, 8)
-    native_fix_put(elf, 58, 64, 2)
-    native_fix_put(elf, 62, NATIVE_IMAGE_XINDEX, 2)
-    native_fix_put(elf, 96, 3, 8)
-    native_fix_put(elf, 104, 2, 4)
-    native_fix_put(elf, 128, 1, 4)
-    native_fix_put(elf, 132, 1, 4)
-    native_fix_put(elf, 136, 0x403, 8)
-    native_fix_put(elf, 144, 0x1000, 8)
-    native_fix_put(elf, 152, 320, 8)
-    native_fix_put(elf, 160, 4, 8)
-    native_fix_put(elf, 176, 8, 8)
-    native_fix_put(elf, 192, 7, 4)
-    native_fix_put(elf, 196, 3, 4)
-    native_fix_put(elf, 216, 320, 8)
-    native_fix_put(elf, 224, 29, 8)
+    native_fix_put(^elf, 40, 64, 8)
+    native_fix_put(^elf, 58, 64, 2)
+    native_fix_put(^elf, 62, NATIVE_IMAGE_XINDEX, 2)
+    native_fix_put(^elf, 96, 3, 8)
+    native_fix_put(^elf, 104, 2, 4)
+    native_fix_put(^elf, 128, 1, 4)
+    native_fix_put(^elf, 132, 1, 4)
+    native_fix_put(^elf, 136, 0x403, 8)
+    native_fix_put(^elf, 144, 0x1000, 8)
+    native_fix_put(^elf, 152, 320, 8)
+    native_fix_put(^elf, 160, 4, 8)
+    native_fix_put(^elf, 176, 8, 8)
+    native_fix_put(^elf, 192, 7, 4)
+    native_fix_put(^elf, 196, 3, 4)
+    native_fix_put(^elf, 216, 320, 8)
+    native_fix_put(^elf, 224, 29, 8)
     loop (k, byte) in ".data".bytes() -> elf[321 + k] = byte
     loop (k, byte) in ".names".bytes() -> elf[327 + k] = byte
     loop (k, byte) in ".gnu_debuglink".bytes() -> elf[334 + k] = byte
@@ -604,12 +604,12 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
     assert(!data.refused)
     // An image whose `.gnu_debuglink` names its side file names it under
     // its rows; this table counts its four sections in its own header.
-    native_fix_put(elf, 60, 4, 2)
-    native_fix_put(elf, 62, 2, 2)
-    native_fix_put(elf, 256, 14, 4)
-    native_fix_put(elf, 260, 1, 4)
-    native_fix_put(elf, 280, 352, 8)
-    native_fix_put(elf, 288, 16, 8)
+    native_fix_put(^elf, 60, 4, 2)
+    native_fix_put(^elf, 62, 2, 2)
+    native_fix_put(^elf, 256, 14, 4)
+    native_fix_put(^elf, 260, 1, 4)
+    native_fix_put(^elf, 280, 352, 8)
+    native_fix_put(^elf, 288, 16, 8)
     loop (k, byte) in "main.debug".bytes() -> elf[352 + k] = byte
     native_image_files.write_bytes(path, elf) ?? panic("write: {err}")
     linked: native_image_sections_answer(path, "") ?? panic("sections: {err.detail}")
@@ -622,7 +622,7 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
         .Err(refused) -> assert_eq(refused.detail, "`{path}` is a big-endian ELF image")
     }
     ^bare: loop _ in 0..<64 -> U8{0}
-    native_fix_put(bare, 0, NATIVE_IMAGE_MAGIC, 4)
+    native_fix_put(^bare, 0, NATIVE_IMAGE_MAGIC, 4)
     bare[4] = U8{2}
     bare[5] = U8{1}
     native_image_files.write_bytes(path, bare) ?? panic("write: {err}")

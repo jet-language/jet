@@ -89,7 +89,7 @@ FFIBuildLock: struct {
 
 // The bridge for the host target with no C facts (Rust `build_bridge`).
 pkg_ffi_build_bridge: fn(entries: [ExternEntry]) -[FS, Env, Exec, Time, Time.Wait]> FFILink RustBridgeError! {
-    pkg_ffi_build_bridge_full(RustBridgeBuild{entries: entries, handle_facts: [FFIHandleFact]{}, record_defs: CRecordDefinitions.empty(), link_closure: FFILinkClosure.empty(), native_link_args: [String]{}, selected_target: pkg_ffi_host_target(), project_root: None})
+    pkg_ffi_build_bridge_full(RustBridgeBuild{entries: entries, handle_facts: [FFIHandleFact]{}, record_defs: CRecordDefinitions.empty(), link_closure: FFILinkClosure.empty(), native_link_args: [String]{}, selected_target: pkg_ffi_host_target(), project_root: None})?
 }
 
 pkg_ffi_link_for: fn(request: RustBridgeBuild, key: String, paths: BridgePaths, cdylib: String) -> FFILink Never! {
@@ -119,7 +119,7 @@ pkg_ffi_verified_cache_hit: fn(request: RustBridgeBuild, key: String, deps: [Str
     if !pkg_ffi_bridge_cache_verified(paths.target, paths.crate_name, key, request.selected_target, request.entries, artifacts) {
         return Ok(None)
     }
-    pkg_ffi_sync_bridge_lock(request.project_root, paths.cache_root, key, paths.rlib)
+    pkg_ffi_sync_bridge_lock(request.project_root, paths.cache_root, key, paths.rlib)?
     Ok(Val(pkg_ffi_link_for(request, key, paths, artifacts[1])))
 }
 
@@ -137,27 +137,27 @@ pkg_ffi_build_bridge_full: fn(request: RustBridgeBuild) -[FS, Env, Exec, Time, T
     entries: request.entries
     selected_target: request.selected_target
     deps: pkg_ffi_collect_crate_deps(entries)
-    native_toolchain: pkg_ffi_inline_native_toolchain(entries, selected_target)
+    native_toolchain: pkg_ffi_inline_native_toolchain(entries, selected_target)?
     rust_toolchain: pkg_ffi_native_toolchain_identity()
     key: RustBridgeKeyInputs{entries: entries, deps: deps, handle_facts: request.handle_facts, record_source: request.record_defs.source, link_closure: request.link_closure, selected_target: selected_target, rust_toolchain: rust_toolchain, native_toolchain: native_toolchain, native_link_args: request.native_link_args}.cache_key()
     // #2075: `cache_root` owns this key's build inputs; its outputs land in a
     // Cargo target dir shared by every key with the same build identity.
     paths: pkg_ffi_bridge_paths(key, selected_target, request.native_link_args, rust_toolchain)
     // Fast path: existence is not proof, the manifest must bless the bytes.
-    fast_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)
+    fast_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)?
     if fast_hit == .Val(link) -> return Ok(link)
     cargo_path: pkg_ffi_command_path("cargo") ?? return Err(pkg_ffi_single_error(diagnostic_from_registry("E0703", None, "can't call foreign Rust crates without `cargo`", "Jet builds a small helper crate for each `extern rust` dependency set", "install Rust from https://rustup.rs (this includes `cargo`), then try again")))
     files.create_dir_all(paths.cache_root) ?? return Err(pkg_ffi_tool_error("couldn't create the FFI cache folder: {err}"))
     // Slow path: another process may be building this key right now. Cargo's
     // target-dir lock protects the shared `target/`, not the sources this
     // build is about to rewrite.
-    lock: FFIBuildLock.acquire(paths.cache_root)
+    lock: FFIBuildLock.acquire(paths.cache_root)?
     defer close(lock)
     // Re-check under the lock: the holder may have just finished this key.
-    locked_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)
+    locked_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)?
     if locked_hit == .Val(link) -> return Ok(link)
     pkg_ffi_invalidate_bridge_artifacts(paths.rlib, paths.target, paths.crate_name)
-    manifest: pkg_ffi_write_bridge_sources(request, deps, paths, native_toolchain)
+    manifest: pkg_ffi_write_bridge_sources(request, deps, paths, native_toolchain)?
     sandbox_status: foundation_native_sandbox_status()
     if !sandbox_status.available {
         return Err(pkg_ffi_sandbox_unavailable("the foreign Rust bridge may execute Cargo build scripts or procedural macros, but the native sandbox is unavailable: {sandbox_status.reason}"))
@@ -165,7 +165,7 @@ pkg_ffi_build_bridge_full: fn(request: RustBridgeBuild) -[FS, Env, Exec, Time, T
     metadata: pkg_ffi_cargo_metadata(cargo_path, manifest) ?? return Err(pkg_ffi_single_error(pkg_ffi_cargo_bridge_failure_diagnostic(pkg_ffi_first_dependency(deps), err.message)))
     compile_time_code: pkg_ffi_cargo_metadata_has_compile_time_code(metadata, paths.crate_name) ?? return Err(pkg_ffi_single_error(pkg_ffi_cargo_bridge_failure_diagnostic(pkg_ffi_first_dependency(deps), err.message)))
     files.create_dir_all(paths.target_dir) ?? return Err(pkg_ffi_tool_error("couldn't create the FFI target folder: {err}"))
-    sandboxed: pkg_ffi_run_sandboxed_cargo(cargo_path, selected_target, paths, request.native_link_args)
+    sandboxed: pkg_ffi_run_sandboxed_cargo(cargo_path, selected_target, paths, request.native_link_args)?
     receipt: CargoBridgeReceipt{sandbox_class: sandboxed.mechanism, sandbox_policy: sandboxed.policy, compile_time_code: compile_time_code}
     if !sandboxed.receipt.success {
         return Err(pkg_ffi_single_error(pkg_ffi_cargo_failure(entries, deps, sandboxed.receipt.errors)))
@@ -174,9 +174,9 @@ pkg_ffi_build_bridge_full: fn(request: RustBridgeBuild) -[FS, Env, Exec, Time, T
         return Err(pkg_ffi_tool_error("FFI build finished but `{paths.rlib}` is missing"))
     }
     artifacts: pkg_ffi_bridge_artifact_paths(paths.rlib, paths.target, paths.crate_name) ?? return Err(pkg_ffi_tool_error("FFI build finished without its complete artifact set"))
-    pkg_ffi_publish_bridge_manifest(paths.target, paths.crate_name, artifacts)
-    pkg_ffi_publish_bridge_provenance(paths.provenance, key, selected_target, paths.crate_name, paths.target, manifest, receipt, entries, request.handle_facts, request.link_closure, artifacts, rust_toolchain)
-    pkg_ffi_sync_bridge_lock(request.project_root, paths.cache_root, key, paths.rlib)
+    pkg_ffi_publish_bridge_manifest(paths.target, paths.crate_name, artifacts)?
+    pkg_ffi_publish_bridge_provenance(paths.provenance, key, selected_target, paths.crate_name, paths.target, manifest, receipt, entries, request.handle_facts, request.link_closure, artifacts, rust_toolchain)?
+    pkg_ffi_sync_bridge_lock(request.project_root, paths.cache_root, key, paths.rlib)?
     Ok(pkg_ffi_link_for(request, key, paths, artifacts[1]))
 }
 
@@ -284,13 +284,13 @@ pkg_ffi_cargo_metadata_has_compile_time_code: fn(metadata: String, bridge_crate_
             return Err(pkg_bridge_error("Cargo returned invalid metadata JSON"))
         }
     }
-    packages: pkg_ffi_json_items(pkg_ffi_json_field(document, "packages"))
+    packages: pkg_ffi_json_items(pkg_ffi_json_field(document, "packages")?)?
     loop package in packages {
-        package_name: pkg_ffi_json_text(pkg_ffi_json_field(package, "name"))
+        package_name: pkg_ffi_json_text(pkg_ffi_json_field(package, "name")?)?
         if package_name == bridge_crate_name -> next
-        targets: pkg_ffi_json_items(pkg_ffi_json_field(package, "targets"))
+        targets: pkg_ffi_json_items(pkg_ffi_json_field(package, "targets")?)?
         loop target in targets {
-            kinds: pkg_ffi_json_items(pkg_ffi_json_field(target, "kind"))
+            kinds: pkg_ffi_json_items(pkg_ffi_json_field(target, "kind")?)?
             loop kind in kinds {
                 if pkg_json_text(kind) == .Val(name) {
                     if name == "custom-build" || name == "proc-macro" -> return Ok(true)

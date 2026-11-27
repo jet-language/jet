@@ -146,7 +146,7 @@ decode: fn(data: [U8], limits: Limits) -> Image ImageError! {
 // bytes written against the output budget. An image whose pixels are not
 // `width * height * 4` bytes is `Malformed`.
 encode: fn(image: Image, format: ImageFormat, limits: Limits) -> [U8] ImageError! {
-    encode_quality(image, format, C_JPEG_QUALITY, limits)
+    encode_quality(image, format, C_JPEG_QUALITY, limits)?
 }
 
 // `encode`, with JPEG at `quality` on libjpeg's 1..100 scale; PNG is lossless
@@ -337,7 +337,7 @@ priv png_decode: fn(data: [U8], header: PNGHeader) -> Image ImageError! {
             line: png_unfilter(raw, offset, row_bytes, step, previous) ?? return Err(.Malformed)
             loop column in 0..<pass_width {
                 target: ((origin_y + row * step_y) * width + origin_x + column * step_x) * 4
-                put_rgba(pixels, target, png_sample(line, column, header, palette, key))
+                put_rgba(^pixels, target, png_sample(line, column, header, palette, key))
             }
             previous = line
             offset += 1 + row_bytes
@@ -402,13 +402,13 @@ priv push_be32: fn(out: ^[U8], value: Int) {
 
 // Appends a chunk: its length, its type and body, and their CRC-32.
 priv png_chunk: fn(out: ^[U8], kind: Int, body: [U8]) {
-    push_be32(out, body.len())
+    push_be32(^out, body.len())
     ^typed: [U8]{}
-    push_be32(typed, kind)
+    push_be32(^typed, kind)
     loop byte in body -> typed.push(byte)
     checksum: core.archive.crc32(typed)
     loop byte in typed -> out.push(byte)
-    push_be32(out, checksum)
+    push_be32(^out, checksum)
 }
 
 // The byte at `at` of a scanline under PNG filter `filter`, given the
@@ -468,13 +468,13 @@ priv png_encode: fn(image: Image, limits: Limits) -> [U8] ImageError! {
     }
     stream: core.archive.compress(raw) ?? return Err(.TooLarge)
     ^header: [U8]{}
-    push_be32(header, image.width)
-    push_be32(header, image.height)
+    push_be32(^header, image.width)
+    push_be32(^header, image.height)
     loop value in ([Int]{8, if channels == 4 -> 6 else -> 2, 0, 0, 0}) -> header.push(U8{value})
     ^out: [U8]{137, 80, 78, 71, 13, 10, 26, 10}
-    png_chunk(out, C_PNG_IHDR, header)
-    png_chunk(out, C_PNG_IDAT, stream)
-    png_chunk(out, C_PNG_IEND, [U8]{})
+    png_chunk(^out, C_PNG_IHDR, header)
+    png_chunk(^out, C_PNG_IDAT, stream)
+    png_chunk(^out, C_PNG_IEND, [U8]{})
     if out.len() > limits.max_output_bytes -> return Err(.TooLarge)
     Ok(out)
 }
@@ -617,7 +617,7 @@ priv jpeg_frame: fn(data: [U8], limits: Limits) -> JPEGFrame ImageError! {
     loop at < data.len() {
         segment: jpeg_segment(data, at) ?? return Err(err)
         marker: segment.marker
-        if marker == 0xC0 || marker == 0xC1 -> return jpeg_frame_header(data, segment, limits)
+        if marker == 0xC0 || marker == 0xC1 -> return jpeg_frame_header(data, segment, limits)?
         if jpeg_other_frame(marker) -> return Err(.Unsupported)
         if marker == C_JPEG_SOS || marker == C_JPEG_EOI -> return Err(.Malformed)
         at = segment.end
@@ -728,7 +728,7 @@ priv jpeg_byte: fn(data: [U8], bits: ^JPEGBits) -> Int {
 
 priv jpeg_bit: fn(data: [U8], bits: ^JPEGBits) -> Int {
     if bits.count == 0 {
-        bits.buffer = jpeg_byte(data, bits)
+        bits.buffer = jpeg_byte(data, ^bits)
         bits.count = 8
     }
     bits.count -= 1
@@ -739,19 +739,19 @@ priv jpeg_bit: fn(data: [U8], bits: ^JPEGBits) -> Int {
 // are negative.
 priv jpeg_receive: fn(data: [U8], bits: ^JPEGBits, size: Int) -> Int {
     ^value: 0
-    loop _ in 0..<size -> value = (value << 1) + jpeg_bit(data, bits)
+    loop _ in 0..<size -> value = (value << 1) + jpeg_bit(data, ^bits)
     if value < (1 << (size - 1)) -> return value - (1 << size) + 1
     value
 }
 
 priv jpeg_symbol: fn(data: [U8], bits: ^JPEGBits, table: JPEGHuffman) -> Int ImageError! {
     if table.maxcode.len() == 0 -> return Err(.Malformed)
-    ^code: jpeg_bit(data, bits)
+    ^code: jpeg_bit(data, ^bits)
     ^length: 1
     loop code > table.maxcode[length] {
         if length == 16 -> return Err(.Malformed)
         length += 1
-        code = (code << 1) + jpeg_bit(data, bits)
+        code = (code << 1) + jpeg_bit(data, ^bits)
     }
     Ok(table.values[table.valptr[length] + code - table.mincode[length]])
 }
@@ -761,13 +761,13 @@ priv jpeg_symbol: fn(data: [U8], bits: ^JPEGBits, table: JPEGHuffman) -> Int Ima
 // next prediction.
 priv jpeg_block: fn(data: [U8], bits: ^JPEGBits, dc: JPEGHuffman, ac: JPEGHuffman, quant: [Int], table: Int, predictor: Int, coef: ^[Int]) -> Int ImageError! {
     loop index in 0..<64 -> coef[index] = 0
-    size: jpeg_symbol(data, bits, dc) ?? return Err(err)
+    size: jpeg_symbol(data, ^bits, dc) ?? return Err(err)
     if size > 11 -> return Err(.Malformed)
-    value: predictor + (if size == 0 -> 0 else -> jpeg_receive(data, bits, size))
+    value: predictor + (if size == 0 -> 0 else -> jpeg_receive(data, ^bits, size))
     coef[0] = value * quant[table * 64]
     ^at: 1
     loop at < 64 {
-        symbol: jpeg_symbol(data, bits, ac) ?? return Err(err)
+        symbol: jpeg_symbol(data, ^bits, ac) ?? return Err(err)
         run: symbol >> 4
         bits_size: symbol & 15
         if bits_size == 0 && run != 15 -> break
@@ -776,7 +776,7 @@ priv jpeg_block: fn(data: [U8], bits: ^JPEGBits, dc: JPEGHuffman, ac: JPEGHuffma
             else -> {
                 at += run
                 if at > 63 -> return Err(.Malformed)
-                coef[C_JPEG_NATURAL[at]] = jpeg_receive(data, bits, bits_size) * quant[table * 64 + at]
+                coef[C_JPEG_NATURAL[at]] = jpeg_receive(data, ^bits, bits_size) * quant[table * 64 + at]
                 at += 1
             }
         }
@@ -833,8 +833,8 @@ priv clamp_byte: fn(value: Int) -> U8 {
 // The inverse DCT of `coef` into the 8 x 8 samples at `at`, rows `stride`
 // apart, through the scratch `work` and `rows`.
 priv jpeg_idct: fn(coef: [Int], work: ^[Int], rows: ^[Int], samples: ^[U8], at: Int, stride: Int) {
-    loop column in 0..<8 -> jpeg_idct_pass(coef, work, column, column, 8, 11)
-    loop row in 0..<8 -> jpeg_idct_pass(work, rows, row * 8, row * 8, 1, 18)
+    loop column in 0..<8 -> jpeg_idct_pass(coef, ^work, column, column, 8, 11)
+    loop row in 0..<8 -> jpeg_idct_pass(work, ^rows, row * 8, row * 8, 1, 18)
     loop index in 0..<64 {
         samples[at + (index >> 3) * stride + (index & 7)] = clamp_byte(rows[index] + 128)
     }
@@ -961,15 +961,15 @@ priv jpeg_decode: fn(data: [U8], frame: JPEGFrame, limits: Limits) -> Image Imag
         if segment.marker == C_JPEG_EOI -> break
         at = segment.end
         if segment.marker == {
-            C_JPEG_DHT -> { jpeg_read_huffman(data, segment, tables) ?? return Err(err) }
-            C_JPEG_DQT -> { jpeg_read_quant(data, segment, tables) ?? return Err(err) }
+            C_JPEG_DHT -> { jpeg_read_huffman(data, segment, ^tables) ?? return Err(err) }
+            C_JPEG_DQT -> { jpeg_read_quant(data, segment, ^tables) ?? return Err(err) }
             C_JPEG_DRI -> {
                 if segment.end - segment.start != 2 -> return Err(.Malformed)
                 tables.interval = be16(data, segment.start)
             }
             C_JPEG_SOS -> {
                 if scanned -> return Err(.Unsupported)
-                at = jpeg_scan(data, segment, frame, tables, planes) ?? return Err(err)
+                at = jpeg_scan(data, segment, frame, tables, ^planes) ?? return Err(err)
                 scanned = true
             }
             else -> {}
@@ -987,7 +987,7 @@ priv jpeg_scan: fn(data: [U8], segment: JPEGSegment, frame: JPEGFrame, tables: J
     }
     ^dc: [Int]{0, 0, 0}
     ^ac: [Int]{0, 0, 0}
-    order: jpeg_scan_header(data, segment, frame, dc, ac) ?? return Err(err)
+    order: jpeg_scan_header(data, segment, frame, ^dc, ^ac) ?? return Err(err)
     loop _ in 0..<planes.offsets[frame.ids.len()] -> planes.samples.push(U8{0})
     ^bits: JPEGBits{at: segment.end, buffer: 0, count: 0, marker: false}
     ^predictors: zeros(3)
@@ -998,7 +998,7 @@ priv jpeg_scan: fn(data: [U8], segment: JPEGSegment, frame: JPEGFrame, tables: J
     loop mcu in 0..<(planes.mcus_x * planes.mcus_y) {
         if tables.interval > 0 {
             if left == 0 {
-                if !jpeg_restart(data, bits) -> return Err(.Malformed)
+                if !jpeg_restart(data, ^bits) -> return Err(.Malformed)
                 loop index in 0..<3 -> predictors[index] = 0
                 left = tables.interval
             }
@@ -1010,10 +1010,10 @@ priv jpeg_scan: fn(data: [U8], segment: JPEGSegment, frame: JPEGFrame, tables: J
             stride: planes.strides[component]
             loop block in 0..<(h * v) {
                 predictor: predictors[component]
-                predictors[component] = jpeg_block(data, bits, tables.huffman[dc[component]], tables.huffman[4 + ac[component]], tables.quant, frame.tables[component], predictor, coef) ?? return Err(err)
+                predictors[component] = jpeg_block(data, ^bits, tables.huffman[dc[component]], tables.huffman[4 + ac[component]], tables.quant, frame.tables[component], predictor, ^coef) ?? return Err(err)
                 x: ((mcu % planes.mcus_x) * h + block % h) * 8
                 y: ((mcu /% planes.mcus_x) * v + block /% h) * 8
-                jpeg_idct(coef, work, rows, planes.samples, planes.offsets[component] + y * stride + x, stride)
+                jpeg_idct(coef, ^work, ^rows, ^planes.samples, planes.offsets[component] + y * stride + x, stride)
             }
         }
     }
@@ -1457,7 +1457,7 @@ priv jpeg_put: fn(bits: ^JPEGWriter, value: Int, size: Int) {
 
 // Pads the last byte with one bits.
 priv jpeg_flush: fn(bits: ^JPEGWriter) {
-    loop bits.count > 0 -> jpeg_put(bits, 1, 1)
+    loop bits.count > 0 -> jpeg_put(^bits, 1, 1)
 }
 
 // The bits a coefficient's magnitude needs.
@@ -1475,7 +1475,7 @@ priv bit_size: fn(value: Int) -> Int {
 // `size` bits.
 priv jpeg_amplitude: fn(bits: ^JPEGWriter, value: Int) {
     size: bit_size(value)
-    jpeg_put(bits, if value < 0 -> value + (1 << size) - 1 else -> value, size)
+    jpeg_put(^bits, if value < 0 -> value + (1 << size) - 1 else -> value, size)
 }
 
 // The canonical codes of `table`: 16 code-length counts, then the symbols.
@@ -1554,13 +1554,13 @@ priv jpeg_divide: fn(value: Int, divisor: Int) -> Int {
 // the zigzag `quant`, then Huffman codes after the DC `predictor`. Returns
 // the quantized DC, the next prediction.
 priv jpeg_encode_block: fn(samples: [Int], work: ^[Int], coef: ^[Int], quant: [Int], dc: JPEGCodes, ac: JPEGCodes, predictor: Int, bits: ^JPEGWriter) -> Int {
-    loop row in 0..<8 -> jpeg_fdct_pass(samples, work, row * 8, 1, 1)
-    loop column in 0..<8 -> jpeg_fdct_pass(work, coef, column, 8, 2)
+    loop row in 0..<8 -> jpeg_fdct_pass(samples, ^work, row * 8, 1, 1)
+    loop column in 0..<8 -> jpeg_fdct_pass(work, ^coef, column, 8, 2)
     value: jpeg_divide(coef[0], quant[0] * 8)
     difference: value - predictor
     size: bit_size(difference)
-    jpeg_put(bits, dc.codes[size], dc.sizes[size])
-    jpeg_amplitude(bits, difference)
+    jpeg_put(^bits, dc.codes[size], dc.sizes[size])
+    jpeg_amplitude(^bits, difference)
     ^run: 0
     loop at in 1..<64 {
         level: jpeg_divide(coef[C_JPEG_NATURAL[at]], quant[at] * 8)
@@ -1568,17 +1568,17 @@ priv jpeg_encode_block: fn(samples: [Int], work: ^[Int], coef: ^[Int], quant: [I
             level == 0 -> { run += 1 }
             else -> {
                 loop run > 15 {
-                    jpeg_put(bits, ac.codes[0xF0], ac.sizes[0xF0])
+                    jpeg_put(^bits, ac.codes[0xF0], ac.sizes[0xF0])
                     run -= 16
                 }
                 symbol: (run << 4) + bit_size(level)
-                jpeg_put(bits, ac.codes[symbol], ac.sizes[symbol])
-                jpeg_amplitude(bits, level)
+                jpeg_put(^bits, ac.codes[symbol], ac.sizes[symbol])
+                jpeg_amplitude(^bits, level)
                 run = 0
             }
         }
     }
-    if run > 0 -> jpeg_put(bits, ac.codes[0], ac.sizes[0])
+    if run > 0 -> jpeg_put(^bits, ac.codes[0], ac.sizes[0])
     value
 }
 
@@ -1621,11 +1621,11 @@ priv jpeg_encode: fn(image: Image, quality: Int, limits: Limits) -> [U8] ImageEr
     chroma_quant: jpeg_quant(C_JPEG_CHROMA_QUANT, quality)
     ^out: [U8]{0xFF}
     out.push(U8{C_JPEG_SOI})
-    push_marker(out, 0xE0, [U8]{74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0})
+    push_marker(^out, 0xE0, [U8]{74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0})
     loop slot in 0..<count {
         ^body: [U8]{U8{slot}}
         loop value in (if slot == 0 -> luma_quant else -> chroma_quant) -> body.push(U8{value})
-        push_marker(out, C_JPEG_DQT, body)
+        push_marker(^out, C_JPEG_DQT, body)
     }
     ^frame: [U8]{8}
     loop value in
@@ -1637,12 +1637,12 @@ priv jpeg_encode: fn(image: Image, quality: Int, limits: Limits) -> [U8] ImageEr
             frame.push(U8{value})
         }
     }
-    push_marker(out, 0xC0, frame)
+    push_marker(^out, 0xC0, frame)
     tables: [[Int]]{C_JPEG_DC_LUMA, C_JPEG_AC_LUMA, C_JPEG_DC_CHROMA, C_JPEG_AC_CHROMA}
     loop index in 0..<(if count == 1 -> 2 else -> 4) {
         ^body: [U8]{U8{(index % 2) * 16 + index /% 2}}
         loop value in tables[index] -> body.push(U8{value})
-        push_marker(out, C_JPEG_DHT, body)
+        push_marker(^out, C_JPEG_DHT, body)
     }
     ^scan: [U8]{U8{count}}
     loop component in 0..<count {
@@ -1650,7 +1650,7 @@ priv jpeg_encode: fn(image: Image, quality: Int, limits: Limits) -> [U8] ImageEr
         scan.push(U8{if component == 0 -> 0 else -> 0x11})
     }
     loop value in ([Int]{0, 63, 0}) -> scan.push(U8{value})
-    push_marker(out, C_JPEG_SOS, scan)
+    push_marker(^out, C_JPEG_SOS, scan)
     codes: [JPEGCodes]{jpeg_codes(C_JPEG_DC_LUMA), jpeg_codes(C_JPEG_AC_LUMA), jpeg_codes(C_JPEG_DC_CHROMA), jpeg_codes(C_JPEG_AC_CHROMA)}
     ^bits: JPEGWriter{out: out, pending: 0, count: 0}
     ^predictors: zeros(3)
@@ -1668,12 +1668,12 @@ priv jpeg_encode: fn(image: Image, quality: Int, limits: Limits) -> [U8] ImageEr
                 }
                 table: if component == 0 -> 0 else -> 2
                 predictor: predictors[component]
-                predictors[component] = jpeg_encode_block(samples, work, coef, if component == 0 -> luma_quant else -> chroma_quant, codes[table], codes[table + 1], predictor, bits)
+                predictors[component] = jpeg_encode_block(samples, ^work, ^coef, if component == 0 -> luma_quant else -> chroma_quant, codes[table], codes[table + 1], predictor, ^bits)
             }
         }
         if bits.out.len() > limits.max_output_bytes -> return Err(.TooLarge)
     }
-    jpeg_flush(bits)
+    jpeg_flush(^bits)
     bits.out.push(U8{0xFF})
     bits.out.push(U8{C_JPEG_EOI})
     if bits.out.len() > limits.max_output_bytes -> return Err(.TooLarge)
@@ -1775,14 +1775,14 @@ C_TEST_LIMITS: Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 2
 priv png_bytes: fn(width: Int, height: Int, depth: Int, color_type: Int, interlace: Int, palette: [U8], key: [U8], raw: [U8]) -> [U8] {
     ^out: [U8]{137, 80, 78, 71, 13, 10, 26, 10}
     ^header: [U8]{}
-    push_be32(header, width)
-    push_be32(header, height)
+    push_be32(^header, width)
+    push_be32(^header, height)
     loop value in ([Int]{depth, color_type, 0, 0, interlace}) -> header.push(U8{value})
-    png_chunk(out, C_PNG_IHDR, header)
-    if palette.len() > 0 -> png_chunk(out, C_PNG_PLTE, palette)
-    if key.len() > 0 -> png_chunk(out, C_PNG_TRNS, key)
-    png_chunk(out, C_PNG_IDAT, core.archive.compress(raw) ?? panic("compress"))
-    png_chunk(out, C_PNG_IEND, [U8]{})
+    png_chunk(^out, C_PNG_IHDR, header)
+    if palette.len() > 0 -> png_chunk(^out, C_PNG_PLTE, palette)
+    if key.len() > 0 -> png_chunk(^out, C_PNG_TRNS, key)
+    png_chunk(^out, C_PNG_IDAT, core.archive.compress(raw) ?? panic("compress"))
+    png_chunk(^out, C_PNG_IEND, [U8]{})
     out
 }
 
@@ -1864,8 +1864,8 @@ C_TEST_JPEG_LIMITS: Limits{max_input_bytes: 8192, max_pixels: 256, max_output_by
 // - 1` otherwise.
 priv test_block: fn(bits: ^JPEGWriter, zigzag: [Int], predictor: Int) {
     difference: zigzag[0] - predictor
-    jpeg_put(bits, bit_size(difference), 4)
-    jpeg_amplitude(bits, difference)
+    jpeg_put(^bits, bit_size(difference), 4)
+    jpeg_amplitude(^bits, difference)
     ^last: 0
     loop index in 1..<64 {
         if zigzag[index] != 0 -> last = index
@@ -1876,16 +1876,16 @@ priv test_block: fn(bits: ^JPEGWriter, zigzag: [Int], predictor: Int) {
             zigzag[index] == 0 -> { run += 1 }
             else -> {
                 loop run > 15 {
-                    jpeg_put(bits, 1, 8)
+                    jpeg_put(^bits, 1, 8)
                     run -= 16
                 }
-                jpeg_put(bits, 2 + run * 10 + bit_size(zigzag[index]) - 1, 8)
-                jpeg_amplitude(bits, zigzag[index])
+                jpeg_put(^bits, 2 + run * 10 + bit_size(zigzag[index]) - 1, 8)
+                jpeg_amplitude(^bits, zigzag[index])
                 run = 0
             }
         }
     }
-    if last < 63 -> jpeg_put(bits, 0, 8)
+    if last < 63 -> jpeg_put(^bits, 0, 8)
 }
 
 // 64 zigzag coefficients, zero but for the `index, value` pairs.
@@ -1907,7 +1907,7 @@ priv push_be16: fn(out: ^[U8], value: Int) {
 priv push_segment: fn(out: ^[U8], marker: Int, body: [U8]) {
     out.push(U8{0xFF})
     out.push(U8{marker})
-    push_be16(out, body.len() + 2)
+    push_be16(^out, body.len() + 2)
     loop byte in body -> out.push(byte)
 }
 
@@ -1919,15 +1919,15 @@ priv test_jpeg: fn(width: Int, height: Int, sof: Int, sampling: [Int], blocks: [
     ^out: [U8]{0xFF, C_JPEG_SOI}
     ^quant: [U8]{0}
     loop _ in 0..<64 -> quant.push(U8{1})
-    push_segment(out, C_JPEG_DQT, quant)
+    push_segment(^out, C_JPEG_DQT, quant)
     ^frame: [U8]{8}
-    push_be16(frame, height)
-    push_be16(frame, width)
+    push_be16(^frame, height)
+    push_be16(^frame, width)
     frame.push(U8{sampling.len()})
     loop (index, factors) in sampling {
         loop value in ([Int]{index + 1, factors, 0}) -> frame.push(U8{value})
     }
-    push_segment(out, sof, frame)
+    push_segment(^out, sof, frame)
     ^tables: [U8]{0}
     loop length in 1..<17 -> tables.push(U8{if length == 4 -> 12 else -> 0})
     loop symbol in 0..<12 -> tables.push(U8{symbol})
@@ -1938,11 +1938,11 @@ priv test_jpeg: fn(width: Int, height: Int, sof: Int, sampling: [Int], blocks: [
     loop run in 0..<16 {
         loop size in 1..<11 -> tables.push(U8{(run << 4) + size})
     }
-    push_segment(out, C_JPEG_DHT, tables)
+    push_segment(^out, C_JPEG_DHT, tables)
     if interval > 0 {
         ^restart: [U8]{}
-        push_be16(restart, interval)
-        push_segment(out, C_JPEG_DRI, restart)
+        push_be16(^restart, interval)
+        push_segment(^out, C_JPEG_DRI, restart)
     }
     ^scan: [U8]{U8{sampling.len()}}
     loop index in 0..<sampling.len() {
@@ -1950,7 +1950,7 @@ priv test_jpeg: fn(width: Int, height: Int, sof: Int, sampling: [Int], blocks: [
         scan.push(U8{0})
     }
     loop value in ([Int]{0, 63, 0}) -> scan.push(U8{value})
-    push_segment(out, C_JPEG_SOS, scan)
+    push_segment(^out, C_JPEG_SOS, scan)
     ^per_mcu: 0
     loop factors in sampling {
         per_mcu += if sampling.len() == 1 -> 1 else -> (factors >> 4) * (factors & 15)
@@ -1960,7 +1960,7 @@ priv test_jpeg: fn(width: Int, height: Int, sof: Int, sampling: [Int], blocks: [
     loop (at, zigzag) in blocks {
         mcu: at /% per_mcu
         if interval > 0 && mcu > 0 && mcu % interval == 0 && at % per_mcu == 0 {
-            jpeg_flush(bits)
+            jpeg_flush(^bits)
             bits.out.push(U8{0xFF})
             bits.out.push(U8{0xD0 + (mcu /% interval - 1) % 8})
             loop index in 0..<sampling.len() -> predictors[index] = 0
@@ -1971,10 +1971,10 @@ priv test_jpeg: fn(width: Int, height: Int, sof: Int, sampling: [Int], blocks: [
             offset -= if sampling.len() == 1 -> 1 else -> (sampling[component] >> 4) * (sampling[component] & 15)
             component += 1
         }
-        test_block(bits, zigzag, predictors[component])
+        test_block(^bits, zigzag, predictors[component])
         predictors[component] = zigzag[0]
     }
-    jpeg_flush(bits)
+    jpeg_flush(^bits)
     bits.out.push(U8{0xFF})
     bits.out.push(U8{C_JPEG_EOI})
     bits.out

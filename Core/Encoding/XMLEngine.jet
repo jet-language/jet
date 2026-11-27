@@ -854,7 +854,7 @@ finish_byte_element: fn(frame: ^^ByteElementFrame, close_lexical: ^^Dyn) -> Dyn 
 }
 
 parse_document: fn(source: String) -> Dyn XMLFault! {
-    parse_document_with(source, ParseOptions.safe())
+    parse_document_with(source, ParseOptions.safe())?
 }
 
 parse_document_with: fn(source: String, options: ParseOptions) -> Dyn XMLFault! {
@@ -916,7 +916,7 @@ parse_document_with: fn(source: String, options: ParseOptions) -> Dyn XMLFault! 
 }
 
 parse_document_bytes: fn(bytes: [U8]) -> Dyn XMLFault! {
-    parse_document_bytes_with(bytes, ParseOptions.safe())
+    parse_document_bytes_with(bytes, ParseOptions.safe())?
 }
 
 parse_document_bytes_with: fn(bytes: [U8], options: ParseOptions) -> Dyn XMLFault! {
@@ -932,7 +932,7 @@ parse_document_bytes_with: fn(bytes: [U8], options: ParseOptions) -> Dyn XMLFaul
             .Err(error) -> { return Err(error) }
         }
     }
-    fold_events(events)
+    fold_events(events)?
 }
 
 fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
@@ -1091,7 +1091,7 @@ push_node: fn(value: Dyn, output: ^[Dyn]) XMLFault! {
                 ],
             ),
         )
-        loop child in children -> push_node(child, output) ?? return Err(err)
+        loop child in children -> push_node(child, ^output) ?? return Err(err)
         if style == "explicit" {
             output.push(
                 object(
@@ -1125,7 +1125,7 @@ unfold_events: fn(value: Dyn) -> [Dyn] XMLFault! {
             ],
         ),
     }
-    loop child in children -> push_node(child, output) ?? return Err(err)
+    loop child in children -> push_node(child, ^output) ?? return Err(err)
     output.push(object([{key: "$xml_event", value: text("document_end")}]))
     output.move()
 }
@@ -1302,7 +1302,7 @@ render_node: fn(value: Dyn, output: ^String) XMLFault! {
     kind: required_text(value, "$xml") ?? return Err(err)
     if kind == "document" {
         children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML document children must be an array"))
-        loop child in children -> render_node(child, output) ?? return Err(err)
+        loop child in children -> render_node(child, ^output) ?? return Err(err)
         return
     }
     if kind == "element" {
@@ -1312,10 +1312,10 @@ render_node: fn(value: Dyn, output: ^String) XMLFault! {
         style: field(value, "empty_style") ?? return Err(XMLFault.shape("XML element lacks empty_style"))
         open_semantic: strip_lexical(object([{key: "name", value: name.copy()}, {key: "namespaces", value: namespaces.copy()}, {key: "attributes", value: attributes.copy()}, {key: "empty_style", value: style.copy()}]))
         if lexical_raw(value, "open_lexical", open_semantic) == .Val(raw) -> output += raw else {
-            render_element_open(value, output) ?? return Err(err)
+            render_element_open(value, ^output) ?? return Err(err)
         }
         children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML element children must be an array"))
-        loop child in children -> render_node(child, output) ?? return Err(err)
+        loop child in children -> render_node(child, ^output) ?? return Err(err)
         close_semantic: object([{key: "name", value: name.copy()}])
         if lexical_raw(value, "close_lexical", close_semantic) == .Val(raw) -> output += raw else if style == (Dyn.Text("explicit")) {
             raw_name: required_text(name, "raw") ?? return Err(err)
@@ -1332,7 +1332,7 @@ render_node: fn(value: Dyn, output: ^String) XMLFault! {
 
 render_document: fn(value: Dyn) -> String XMLFault! {
     ^output: ""
-    render_node(value, output) ?? return Err(err)
+    render_node(value, ^output) ?? return Err(err)
     output.move()
 }
 
@@ -1483,7 +1483,7 @@ StreamWriter: struct {
                 context: validate_start(event, name, parent) ?? return Err(err)
                 if self.stack.is_empty() -> self.root_seen = true
                 node: event_element_node(event) ?? return Err(err)
-                render_element_open(node, deterministic) ?? return Err(err)
+                render_element_open(node, ^deterministic) ?? return Err(err)
                 if empty {
                     if self.stack.is_empty() -> self.root_closed = true
                 } else {
@@ -1562,9 +1562,9 @@ exact_keys: fn(value: Dyn, expected: [String]) XMLFault! {
 
 exact_leaf_keys: fn(value: Dyn, kind: String) XMLFault! {
     if kind == {
-        "text" | "cdata" | "comment" -> exact_keys(value, ["$xml_event", "value", "lexical"])
-        "entity_ref" -> exact_keys(value, ["$xml_event", "name", "resolved_value", "lexical"])
-        "processing_instruction" -> exact_keys(value, ["$xml_event", "target", "value", "lexical"])
+        "text" | "cdata" | "comment" -> exact_keys(value, ["$xml_event", "value", "lexical"])?
+        "entity_ref" -> exact_keys(value, ["$xml_event", "name", "resolved_value", "lexical"])?
+        "processing_instruction" -> exact_keys(value, ["$xml_event", "target", "value", "lexical"])?
         else -> return Err(XMLFault.shape("unknown XML leaf event"))
     }
 }
@@ -1772,9 +1772,9 @@ encode_text: fn(value: String, target: RenderEncoding) -> [U8] Never! {
         scalar: utf8_scalar(bytes[0..<bytes.len()], offset)
         code: scalar.value
         offset += scalar.width
-        if code < 0x10000 -> utf16_word(output, code, target == RenderEncoding.UTF16Le) else {
-            utf16_word(output, 0xd800 + (code - 0x10000) /% 1024, target == RenderEncoding.UTF16Le)
-            utf16_word(output, 0xdc00 + (code - 0x10000) % 1024, target == RenderEncoding.UTF16Le)
+        if code < 0x10000 -> utf16_word(^output, code, target == RenderEncoding.UTF16Le) else {
+            utf16_word(^output, 0xd800 + (code - 0x10000) /% 1024, target == RenderEncoding.UTF16Le)
+            utf16_word(^output, 0xdc00 + (code - 0x10000) % 1024, target == RenderEncoding.UTF16Le)
         }
     }
     output.move()
@@ -1838,12 +1838,12 @@ canonical_document: fn(value: Dyn, options: CanonicalOptions) -> String XMLFault
             "declaration" | "doctype" | "document_whitespace" -> {}
             "element" -> {
                 root_seen = true
-                canonical_node(child, options, base, rendered, output) ?? return Err(err)
+                canonical_node(child, options, base, rendered, ^output) ?? return Err(err)
             }
             "comment" | "processing_instruction" -> {
                 if child_kind == "comment" && !options.comments -> next
                 if root_seen -> output += "\n"
-                canonical_leaf(child, child_kind, output) ?? return Err(err)
+                canonical_leaf(child, child_kind, ^output) ?? return Err(err)
                 if !root_seen -> output += "\n"
             }
             else -> return Err(XMLFault.shape("illegal node outside XML root element"))
@@ -1854,7 +1854,7 @@ canonical_document: fn(value: Dyn, options: CanonicalOptions) -> String XMLFault
 
 canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: NamespaceScope, parent_rendered: NamespaceScope, output: ^String) XMLFault! {
     kind: required_text(value, "$xml") ?? return Err(err)
-    if kind != "element" -> return canonical_leaf(value, kind, output)
+    if kind != "element" -> return canonical_leaf(value, kind, ^output)?
     name: parse_name(field(value, "name") ?? return Err(XMLFault.shape("element lacks name"))) ?? return Err(err)
     ^scope: parent_scope.copy()
     namespaces: array_value(field(value, "namespaces")) ?? return Err(XMLFault.shape("element namespaces must be an array"))
@@ -1921,7 +1921,7 @@ canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: Namespac
     loop child in children {
         child_kind: required_text(child, "$xml") ?? return Err(err)
         if child_kind == "comment" && !options.comments -> next
-        canonical_node(child, options, scope, rendered, output) ?? return Err(err)
+        canonical_node(child, options, scope, rendered, ^output) ?? return Err(err)
     }
     output += "</{name.raw}>"
 }
@@ -2180,7 +2180,7 @@ project_element_value: fn(element: Dyn, path: String) -> Dyn XMLFault! {
             return Err(projection_err(path, "XML attributes array must contain attribute nodes"))
         }
         attr_name: field(attribute, "name") ?? return Err(projection_err(path, "XML attribute name missing"))
-        parts: read_name_parts(attr_name, path)
+        parts: read_name_parts(attr_name, path)?
         key: "@{clark_key(parts.local, parts.namespace_uri)}"
         child_path: if path == "$" -> key else -> "{path}.{key}"
         normalized: if optional_text_field(attribute, "normalized_value") == {
@@ -2217,7 +2217,7 @@ project_element_value: fn(element: Dyn, path: String) -> Dyn XMLFault! {
         content.push(child.copy())
         if xml_tag_of(child) != Val("element") -> next
         name: field(child, "name") ?? return Err(projection_err(path, "XML child element name missing"))
-        parts: read_name_parts(name, path)
+        parts: read_name_parts(name, path)?
         key: clark_key(parts.local, parts.namespace_uri)
         child_path: if path == "$" -> key else -> "{path}.{key}"
         projected: project_element_value(child, child_path) ?? return Err(err)
@@ -2429,15 +2429,15 @@ ByteLexer: struct {
         }
         if self.undecided.len() >= 3 && self.undecided[0] == (U8{0xef}) && self.undecided[1] == (U8{0xbb}) && self.undecided[2] == (U8{0xbf}) {
             self.encoding = Val(WireEncoding.UTF8)
-            self.bom = take_bytes(self.undecided, 3)
+            self.bom = take_bytes(^self.undecided, 3)
             self.wire_offset = 3
         } else if self.undecided.len() >= 2 && self.undecided[0] == (U8{0xff}) && self.undecided[1] == (U8{0xfe}) {
             self.encoding = Val(WireEncoding.UTF16Le)
-            self.bom = take_bytes(self.undecided, 2)
+            self.bom = take_bytes(^self.undecided, 2)
             self.wire_offset = 2
         } else if self.undecided.len() >= 2 && self.undecided[0] == (U8{0xfe}) && self.undecided[1] == (U8{0xff}) {
             self.encoding = Val(WireEncoding.UTF16Be)
-            self.bom = take_bytes(self.undecided, 2)
+            self.bom = take_bytes(^self.undecided, 2)
             self.wire_offset = 2
         } else if self.undecided.len() >= 4 {
             if self.undecided[0] == (U8{0}) && self.undecided[1] == (U8{60}) && self.undecided[2] == (U8{0}) && self.undecided[3] == (U8{63}) {
@@ -2465,14 +2465,14 @@ ByteLexer: struct {
         } else {
             loop byte in bytes -> self.pending.push(byte)
         }
-        self.decode_pending(false)
+        self.decode_pending(false)?
     }
 
     finish_input: fn(self: ^ByteLexer) XMLFault! {
         if self.terminal == .Val(error) -> return Err(error.copy())
         self.eof = true
         self.choose_encoding(true) ?? return Err(err)
-        self.decode_pending(true)
+        self.decode_pending(true)?
     }
 
     retain: fn(self: ^ByteLexer, scalar: Int, raw: ^^[U8]) XMLFault! {
@@ -2497,7 +2497,7 @@ ByteLexer: struct {
                     }
                     if self.pending.len() < width -> break
                     scalar: wire_utf8_scalar(self.pending[0..<width], width) ?? return Err(self.fail(Reason.InvalidEncoding, "invalid UTF-8 sequence"))
-                    raw: take_bytes(self.pending, width)
+                    raw: take_bytes(^self.pending, width)
                     self.retain(scalar, raw) ?? return Err(err)
                 }
                 .UTF16Le | .UTF16Be -> {
@@ -2506,7 +2506,7 @@ ByteLexer: struct {
                     unit: read_word(self.pending[0..<self.pending.len()], 0, little)
                     width: if unit >= 0xd800 && unit <= 0xdbff -> 4 else -> 2
                     if self.pending.len() < width -> break
-                    raw: take_bytes(self.pending, width)
+                    raw: take_bytes(^self.pending, width)
                     scalar: if width == 2 -> {
                         if unit >= 0xdc00 && unit <= 0xdfff {
                             return Err(self.fail(Reason.InvalidEncoding, "unpaired UTF-16 low surrogate"))
@@ -2602,7 +2602,7 @@ ByteLexer: struct {
             loop byte in self.units[index].raw -> raw_bytes.push(byte)
         }
         self.retained_bytes -= raw_bytes.len()
-        drop_prefix(self.units, count)
+        drop_prefix(^self.units, count)
         Val(ByteToken{kind: boundary.kind, text: text, raw_bytes: raw_bytes, scalar_bytes: scalar_bytes.move()})
     }
 }
@@ -2616,7 +2616,7 @@ drop_prefix: fn<T>(values: ^[T], count: Int) Never! {
 take_bytes: fn(values: ^[U8], count: Int) -> [U8] Never! {
     ^out: [U8]{}
     loop index in 0..<count -> out.push(values[index])
-    drop_prefix(values, count)
+    drop_prefix(^values, count)
     out.move()
 }
 
@@ -3025,25 +3025,25 @@ Scanner: struct {
         inner_end: if empty -> trimmed_end - 1 else -> end
         inner: self.source[start + 1..<inner_end]
         ^cursor: 0
-        skip_scalar_space(inner, cursor)
+        skip_scalar_space(inner, ^cursor)
         name_end: whitespace_offset(inner, cursor)
         raw_name: byte_text(inner, cursor, name_end)
         cursor = name_end
         ^raw_attrs: [RawAttribute]{}
         loop cursor < inner.len() {
-            skip_scalar_space(inner, cursor)
+            skip_scalar_space(inner, ^cursor)
             if cursor >= inner.len() -> break
             astart: cursor
             loop cursor < inner.len() && !ascii_space(inner[cursor]) && inner[cursor] != (U8{61}) {
                 cursor += 1
             }
             key: byte_text(inner, astart, cursor)
-            skip_ascii_space(inner, cursor)
+            skip_ascii_space(inner, ^cursor)
             if cursor >= inner.len() || inner[cursor] != (U8{61}) {
                 return Err(self.fail("XML attribute needs ="))
             }
             cursor += 1
-            skip_ascii_space(inner, cursor)
+            skip_ascii_space(inner, ^cursor)
             if cursor >= inner.len() {
                 return Err(XMLFault.at(start + cursor, "missing attribute value"))
             }
@@ -3368,13 +3368,13 @@ Scanner: struct {
             }
             .Err(fault) -> {
                 ^error: fault.move()
-                Scanner.classify(error)
+                Scanner.classify(^error)
                 return Err(error.located(self.source[0..<self.source.len()], self.path()))
             }
         }
         self.charge_event(value) ?? {
             ^located: err.move()
-            Scanner.classify(located)
+            Scanner.classify(^located)
             return Err(located.located(self.source[0..<self.source.len()], self.path()))
         }
         Val(value)
@@ -3530,7 +3530,7 @@ scalar_hex: fn(character: Int) -> String Never! {
 }
 
 take_doctype_literal: fn(source: View<U8>, cursor: ^Int) -> String XMLFault! {
-    skip_ascii_space(source, cursor)
+    skip_ascii_space(source, ^cursor)
     if cursor >= source.len() {
         return Err(XMLFault.at(cursor, "DOCTYPE external identifier lacks quoted value"))
     }
@@ -3588,10 +3588,10 @@ doctype_fields: fn(inside: String) -> DoctypeFields XMLFault! {
     external_bytes: external.bytes()
     ^public_id: String?{None}
     if external.starts_with("PUBLIC") {
-        public: take_doctype_literal(external_bytes[0..<external_bytes.len()], cursor) ?? return Err(err)
+        public: take_doctype_literal(external_bytes[0..<external_bytes.len()], ^cursor) ?? return Err(err)
         public_id = Val(public)
     }
-    system: take_doctype_literal(external_bytes[0..<external_bytes.len()], cursor) ?? return Err(err)
+    system: take_doctype_literal(external_bytes[0..<external_bytes.len()], ^cursor) ?? return Err(err)
     if !byte_text(external_bytes[0..<external_bytes.len()], cursor, external_bytes.len()).trim().is_empty() {
         return Err(XMLFault.at(cursor, "unexpected data after DOCTYPE identifier"))
     }
@@ -3604,7 +3604,7 @@ DeclaredEntityKind: enum {
 }
 
 take_entity_literal: fn(source: View<U8>, cursor: ^Int) -> String XMLFault! {
-    skip_ascii_space(source, cursor)
+    skip_ascii_space(source, ^cursor)
     if cursor >= source.len() {
         return Err(XMLFault.at(cursor, "ENTITY declaration lacks quoted value"))
     }
@@ -3675,7 +3675,7 @@ visit: fn(node: String, edges: ^[String:[String]], color: ^[String:Color]) -> Bo
             if state == {
                 .Gray -> return true
                 .White -> {
-                    if visit(target, edges, color) -> return true
+                    if visit(target, ^edges, ^color) -> return true
                 }
                 .Black -> {}
             }
@@ -3691,7 +3691,7 @@ entity_reference_graph_has_cycle: fn(edges: ^[String:[String]]) -> Bool Never! {
     names.sort()
     loop name in names -> color[name.copy()] = Color.White
     loop name in names {
-        if (color.get(name) ?? Color.White) == Color.White && visit(name, edges, color) {
+        if (color.get(name) ?? Color.White) == Color.White && visit(name, ^edges, ^color) {
             return true
         }
     }
@@ -3711,7 +3711,7 @@ declared_entity_table: fn(subset: String?) -> DeclaredEntityTable XMLFault! {
         start: search_from + rel
         count += 1
         ^cursor: start + 8
-        skip_ascii_space(bytes[0..<bytes.len()], cursor)
+        skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
         if cursor < bytes.len() && bytes[cursor] == (U8{37}) {
             return Err(XMLFault.at_kind(start, Reason.Unsupported, "parameter entity declarations are unsupported"))
         }
@@ -3726,21 +3726,21 @@ declared_entity_table: fn(subset: String?) -> DeclaredEntityTable XMLFault! {
         if cursor == name_begin -> return Err(XMLFault.at(start, "ENTITY declaration lacks name"))
         name: byte_text(bytes[0..<bytes.len()], name_begin, cursor)
         if !valid_name(name) -> return Err(XMLFault.at(start, "invalid ENTITY declaration name"))
-        skip_ascii_space(bytes[0..<bytes.len()], cursor)
+        skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
         ^kind: DeclaredEntityKind.Internal
         if byte_prefix_text(bytes[0..<bytes.len()], cursor, "SYSTEM") || byte_prefix_text(bytes[0..<bytes.len()], cursor, "PUBLIC") {
             if byte_prefix_text(bytes[0..<bytes.len()], cursor, "PUBLIC") {
                 cursor += 6
-                _: take_entity_literal(bytes[0..<bytes.len()], cursor) ?? return Err(err)
+                _: take_entity_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
             } else { cursor += 6 }
-            _: take_entity_literal(bytes[0..<bytes.len()], cursor) ?? return Err(err)
-            skip_ascii_space(bytes[0..<bytes.len()], cursor)
+            _: take_entity_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
+            skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
             if byte_prefix_text(bytes[0..<bytes.len()], cursor, "NDATA") {
                 return Err(XMLFault.at_kind(start, Reason.Unsupported, "unparsed external entities are unsupported"))
             }
             kind = DeclaredEntityKind.External
         } else if cursor < bytes.len() && (bytes[cursor] == (U8{39}) || bytes[cursor] == (U8{34})) {
-            value: take_entity_literal(bytes[0..<bytes.len()], cursor) ?? return Err(err)
+            value: take_entity_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
             replacements[name.copy()] = value.move()
         } else { return Err(XMLFault.at(start, "ENTITY declaration lacks value")) }
         if names.get(name) != None -> return Err(XMLFault.at(start, "duplicate ENTITY declaration"))
@@ -3757,7 +3757,7 @@ declared_entity_table: fn(subset: String?) -> DeclaredEntityTable XMLFault! {
         }
         edges[name.copy()] = targets.move()
     }
-    if entity_reference_graph_has_cycle(edges) {
+    if entity_reference_graph_has_cycle(^edges) {
         return Err(XMLFault.at_kind(0, Reason.EntityCycle, "XML entity declarations form a replacement cycle"))
     }
     DeclaredEntityTable{names: names.move(), count: count}
@@ -3768,19 +3768,19 @@ declaration_fields: fn(data: String) -> DeclarationFields XMLFault! {
     ^cursor: 0
     ^fields: [StringField]{}
     loop cursor < bytes.len() {
-        skip_ascii_space(bytes[0..<bytes.len()], cursor)
+        skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
         if cursor == bytes.len() -> break
         key_start: cursor
         loop cursor < bytes.len() && !ascii_space(bytes[cursor]) && bytes[cursor] != (U8{61}) {
             cursor += 1
         }
         key: byte_text(bytes[0..<bytes.len()], key_start, cursor)
-        skip_ascii_space(bytes[0..<bytes.len()], cursor)
+        skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
         if cursor >= bytes.len() || bytes[cursor] != (U8{61}) {
             return Err(XMLFault.at(cursor, "XML declaration field needs ="))
         }
         cursor += 1
-        value: take_doctype_literal(bytes[0..<bytes.len()], cursor) ?? return Err(err)
+        value: take_doctype_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
         fields.push(StringField{key: key.copy(), value: value.move()})
     }
     if fields.is_empty() || fields[0].key != "version" {

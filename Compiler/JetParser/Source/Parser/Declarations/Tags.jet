@@ -16,7 +16,7 @@ use jet_foundation.[
 // parser returns the tag in place of the struct; None: the struct is no tag.
 parser_tag_struct: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
     declaration: value.marker ?? return None
-    if !parser_tag_sites(state, value.name, declaration) -> return None
+    if !parser_tag_sites(^state, value.name, declaration) -> return None
     ^from: [NamedSpan]{}
     ^timing: NamedSpan?{None}
     ^protects: NamedSpan?{None}
@@ -24,25 +24,25 @@ parser_tag_struct: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
         written: setting.value ?? next
         if setting.name == {
             "$sites" -> {}
-            "$from" -> from = parser_tag_from(state, value.name, written)
+            "$from" -> from = parser_tag_from(^state, value.name, written)
             "$timing" -> {
-                timing = parser_tag_case(state, value.name, "timing", written, "Free", "Fixed")
+                timing = parser_tag_case(^state, value.name, "timing", written, "Free", "Fixed")
             }
             "$protects" -> {
-                protects = parser_tag_case(state, value.name, "protects", written, "Secrecy", "Integrity")
+                protects = parser_tag_case(^state, value.name, "protects", written, "Secrecy", "Integrity")
             }
             else -> {
                 key: setting.name.slice(1, setting.name.len())
-                parser_tag_error(state, setting.name_span, "the tag `{value.name}` sets `{key}`", "a value tag's `impl Marker` block holds only `sites`, `from`, `timing` and `protects`", "remove `{key}: …`")
+                parser_tag_error(^state, setting.name_span, "the tag `{value.name}` sets `{key}`", "a value tag's `impl Marker` block holds only `sites`, `from`, `timing` and `protects`", "remove `{key}: …`")
             }
         }
     }
-    parser_tag_repeats(state, value)
+    parser_tag_repeats(^state, value)
     if declaration.group != None || declaration.body != None {
-        parser_tag_error(state, value.name_span, "the tag `{value.name}` has a marker group or template", "a value tag marks a type use and expands to nothing", "remove `group: …` and `expand: fn …` from its `impl Marker` block")
+        parser_tag_error(^state, value.name_span, "the tag `{value.name}` has a marker group or template", "a value tag marks a type use and expands to nothing", "remove `group: …` and `expand: fn …` from its `impl Marker` block")
     }
-    parser_tag_members(state, value)
-    Val(TagDef{is_pub: value.is_pub, is_package_pub: value.is_package_pub, name: value.name, name_span: value.name_span, deny: parser_tag_denials(state, value), from: from, span: value.span, timing: timing, protects: protects})
+    parser_tag_members(^state, value)
+    Val(TagDef{is_pub: value.is_pub, is_package_pub: value.is_package_pub, name: value.name, name_span: value.name_span, deny: parser_tag_denials(^state, value), from: from, span: value.span, timing: timing, protects: protects})
 }
 
 // Whether the marker's `sites` name `.TypeUse`; another site beside it is
@@ -63,7 +63,7 @@ parser_tag_sites: fn(state: ^JetParserState, name: String, declaration: MarkerDe
             if element == .EnumLit(_, variant, _, _, _, _, _) {
                 if variant == "TypeUse" -> next
             }
-            parser_tag_error(state, expr_span(element), "the tag `{name}` names another site beside `.TypeUse`", "a value tag is written only at a type use (`#{name} String`)", "write `sites: [.TypeUse]`, and declare a separate marker for the other sites")
+            parser_tag_error(^state, expr_span(element), "the tag `{name}` names another site beside `.TypeUse`", "a value tag is written only at a type use (`#{name} String`)", "write `sites: [.TypeUse]`, and declare a separate marker for the other sites")
         }
         return true
     }
@@ -82,11 +82,11 @@ parser_tag_denials: fn(state: ^JetParserState, value: StructDef) -> [NamedSpan] 
                 deny.push(NamedSpan{name: entry.name.slice(1, entry.name.len()), span: Span{start: entry.span.start + 1, end: entry.span.end}})
                 next
             }
-            parser_tag_error(state, entry.span, "`{entry.name}` in the tag `{value.name}`'s `#FX` row is a ceiling, not a denial", "a value tag's `#FX` row lists the destinations its values may not reach; a tag grants no effects", "write `!{entry.name}` to deny it, or remove it")
+            parser_tag_error(^state, entry.span, "`{entry.name}` in the tag `{value.name}`'s `#FX` row is a ceiling, not a denial", "a value tag's `#FX` row lists the destinations its values may not reach; a tag grants no effects", "write `!{entry.name}` to deny it, or remove it")
         }
     }
     if deny.len() == 0 {
-        parser_tag_error(state, value.name_span, "the tag `{value.name}` denies no destination", "a value tag's denials are its own `#FX(!…)` row, and a tag that denies nothing has no policy to enforce", "write the destinations it may not reach above it: `#FX(!Net) {value.name}: struct {{ … }}`")
+        parser_tag_error(^state, value.name_span, "the tag `{value.name}` denies no destination", "a value tag's denials are its own `#FX(!…)` row, and a tag that denies nothing has no policy to enforce", "write the destinations it may not reach above it: `#FX(!Net) {value.name}: struct {{ … }}`")
     }
     deny
 }
@@ -96,7 +96,7 @@ parser_tag_denials: fn(state: ^JetParserState, value: StructDef) -> [NamedSpan] 
 parser_tag_from: fn(state: ^JetParserState, name: String, written: Expr) -> [NamedSpan] {
     ^from: [NamedSpan]{}
     elements: parser_tag_list(written) ?? {
-        parser_tag_error(state, expr_span(written), "`from` on the tag `{name}` is not a list", "`from` lists the effects or functions whose results carry the tag", "write `from: [Effect, module.function]`")
+        parser_tag_error(^state, expr_span(written), "`from` on the tag `{name}` is not a list", "`from` lists the effects or functions whose results carry the tag", "write `from: [Effect, module.function]`")
         return from
     }
     loop element in elements {
@@ -104,7 +104,7 @@ parser_tag_from: fn(state: ^JetParserState, name: String, written: Expr) -> [Nam
             from.push(NamedSpan{name: path, span: expr_span(element)})
             next
         }
-        parser_tag_error(state, expr_span(element), "a `from` entry on the tag `{name}` is not an effect or function path", "`from` lists the effects or functions whose results carry the tag", "write an effect such as `Net` or a path such as `store.read`")
+        parser_tag_error(^state, expr_span(element), "a `from` entry on the tag `{name}` is not an effect or function path", "`from` lists the effects or functions whose results carry the tag", "write an effect such as `Net` or a path such as `store.read`")
     }
     from
 }
@@ -123,7 +123,7 @@ parser_tag_case: fn(state: ^JetParserState, name: String, field: String, written
             return Val(NamedSpan{name: variant, span: span})
         }
     }
-    parser_tag_error(state, expr_span(written), "`{field}` on the tag `{name}` is not `.{first}` or `.{second}`", "a tag's `{field}` is a case of core.compiler.lang's Tag{parser_tag_case_type(field)}", "write `{field}: .{first}` or `{field}: .{second}`")
+    parser_tag_error(^state, expr_span(written), "`{field}` on the tag `{name}` is not `.{first}` or `.{second}`", "a tag's `{field}` is a case of core.compiler.lang's Tag{parser_tag_case_type(field)}", "write `{field}: .{first}` or `{field}: .{second}`")
     None
 }
 
@@ -137,7 +137,7 @@ parser_tag_repeats: fn(state: ^JetParserState, value: StructDef) {
     loop (block_index, block) in value.trait_impls {
         loop (index, constant) in block.constants {
             if parser_tag_given_before(value, block_index, index, constant.name) {
-                parser_add_error_code(state, "E0937", constant.name_span, "the impl gives the constant `{constant.name}` twice", "an implementation has one value for each trait constant", "remove one `{constant.name}: …`")
+                parser_add_error_code(^state, "E0937", constant.name_span, "the impl gives the constant `{constant.name}` twice", "an implementation has one value for each trait constant", "remove one `{constant.name}: …`")
             }
         }
     }
@@ -160,25 +160,25 @@ parser_tag_given_before: fn(value: StructDef, block_index: Int, index: Int, name
 // no value to belong to (E0732).
 parser_tag_members: fn(state: ^JetParserState, value: StructDef) {
     loop field in value.fields {
-        parser_add_error_code(state, "E0732", field.name_span, "the tag `{value.name}` declares a field `{field.name}`, but tags have no fields", "a value tag is a field-less struct that erases at runtime; only a type with values carries fields", "remove the field, or declare a separate struct for the data")
+        parser_add_error_code(^state, "E0732", field.name_span, "the tag `{value.name}` declares a field `{field.name}`, but tags have no fields", "a value tag is a field-less struct that erases at runtime; only a type with values carries fields", "remove the field, or declare a separate struct for the data")
     }
     loop method in value.methods {
-        parser_tag_method_error(state, value.name, method.name, method.name_span)
+        parser_tag_method_error(^state, value.name, method.name, method.name_span)
     }
     loop block in value.trait_impls {
         loop method in block.methods {
-            parser_tag_method_error(state, value.name, method.name, method.name_span)
+            parser_tag_method_error(^state, value.name, method.name, method.name_span)
         }
     }
     if value.type_params.len() > 0 {
-        parser_add_error_code(state, "E0732", value.name_span, "the tag `{value.name}` declares type parameters, but tags have no fields", "a value tag is a field-less struct that erases at runtime, so a type parameter has nothing to type", "remove the type parameters")
+        parser_add_error_code(^state, "E0732", value.name_span, "the tag `{value.name}` declares type parameters, but tags have no fields", "a value tag is a field-less struct that erases at runtime, so a type parameter has nothing to type", "remove the type parameters")
     }
 }
 
 parser_tag_method_error: fn(state: ^JetParserState, name: String, method: String, span: Span) {
-    parser_add_error_code(state, "E0732", span, "the tag `{name}` declares a method `{method}`, but tags have no methods", "a value tag is a field-less struct that erases at runtime; only a `trait` carries methods and dispatches", "make `{name}` a `trait` if `{method}` should dispatch, or remove the method to keep `{name}` a value tag")
+    parser_add_error_code(^state, "E0732", span, "the tag `{name}` declares a method `{method}`, but tags have no methods", "a value tag is a field-less struct that erases at runtime; only a `trait` carries methods and dispatches", "make `{name}` a `trait` if `{method}` should dispatch, or remove the method to keep `{name}` a value tag")
 }
 
 parser_tag_error: fn(state: ^JetParserState, span: Span, what: String, why: String, fix: String) {
-    parser_add_error_code(state, "E0734", span, what, why, fix)
+    parser_add_error_code(^state, "E0734", span, what, why, fix)
 }

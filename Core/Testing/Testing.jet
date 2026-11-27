@@ -74,8 +74,8 @@ compare: fn<E>(cases: [Dyn], reference: fn(Dyn) -> Dyn E!, candidate: fn(Dyn) ->
     ^first_difference: -1
     loop i in 0..<cases.len() {
         input: cases[i]
-        expected: reference(input)
-        actual: candidate(input)
+        expected: reference(input)?
+        actual: candidate(input)?
         inputs.push(input.copy())
         reference_values.push(expected.copy())
         candidate_values.push(actual.copy())
@@ -257,7 +257,7 @@ CorpusEntry: struct {
 /// absent or unreadable root or folder has no entries.
 corpus_entries: fn(root: String, suffix: String) -[FS]> [CorpusEntry] Never! {
     ^entries: [CorpusEntry]{}
-    testing_corpus_walk(root, "", suffix, entries)
+    testing_corpus_walk(root, "", suffix, ^entries)
     entries.sort_by(fn(left: CorpusEntry, right: CorpusEntry) { left.id <=> right.id })
     entries
 }
@@ -268,7 +268,7 @@ testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, entri
         if child.name.starts_with(".") -> next
         relative: if prefix == "" -> child.name.copy() else -> "{prefix}/{child.name}"
         if child.is_dir {
-            testing_corpus_walk(child.path, relative, suffix, entries)
+            testing_corpus_walk(child.path, relative, suffix, ^entries)
             next
         }
         if !relative.ends_with(suffix) || !files.is_file(child.path) -> next
@@ -313,27 +313,27 @@ Fake: struct {
     }
 
     name: fn(^self) -> String Never! {
-        first: fake_first(self.state, self.locale_code)
-        last: fake_last(self.state, self.locale_code)
+        first: fake_first(^self.state, self.locale_code)
+        last: fake_last(^self.state, self.locale_code)
         "{first} {last}"
     }
 
     email: fn(^self) -> String Never! {
-        first: core.text.parse.lower(fake_first(self.state, self.locale_code))
-        last: core.text.parse.lower(fake_last(self.state, self.locale_code))
-        host: fake_host(self.state, self.locale_code)
+        first: core.text.parse.lower(fake_first(^self.state, self.locale_code))
+        last: core.text.parse.lower(fake_last(^self.state, self.locale_code))
+        host: fake_host(^self.state, self.locale_code)
         "{first}.{last}@{host}"
     }
 
     host: fn(^self) -> String Never! {
-        name: fake_host(self.state, self.locale_code)
+        name: fake_host(^self.state, self.locale_code)
         "www.{name}"
     }
 
     address: fn(^self) -> String Never! {
-        number: core.math.random.__seeded_int(self.state, 1, 999) ?? panic("fake address has a valid range")
-        street: fake_street(self.state, self.locale_code)
-        city: fake_city(self.state, self.locale_code)
+        number: core.math.random.__seeded_int(^self.state, 1, 999) ?? panic("fake address has a valid range")
+        street: fake_street(^self.state, self.locale_code)
+        city: fake_city(^self.state, self.locale_code)
         "{number} {street}, {city}"
     }
 }
@@ -366,33 +366,33 @@ FAKE_LOCALES: [FakeLocale]{
 }
 
 fake_index: fn(state: ^U64, count: Int) -> Int Never! {
-    core.math.random.__seeded_int(state, 0, count - 1) ?? panic("fake tables are nonempty")
+    core.math.random.__seeded_int(^state, 0, count - 1) ?? panic("fake tables are nonempty")
 }
 
 fake_row: fn(locale: Int) -> Int Never! { if locale == 1 -> 1 else -> 0 }
 
 fake_first: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
+    index: fake_index(^state, 4)
     FAKE_LOCALES[fake_row(locale)].first[index]
 }
 
 fake_last: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
+    index: fake_index(^state, 4)
     FAKE_LOCALES[fake_row(locale)].last[index]
 }
 
 fake_host: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 3)
+    index: fake_index(^state, 3)
     FAKE_LOCALES[fake_row(locale)].hosts[index]
 }
 
 fake_street: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
+    index: fake_index(^state, 4)
     FAKE_LOCALES[fake_row(locale)].streets[index]
 }
 
 fake_city: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
+    index: fake_index(^state, 4)
     FAKE_LOCALES[fake_row(locale)].cities[index]
 }
 
@@ -744,7 +744,7 @@ priv history_rng_new: fn(seed: Int) -> HistoryRNG Never! {
 
 priv history_rng_draw: fn(rng: HistoryRNG) -> U64 Never! {
     ^guard: rng.__state.guard_edit()
-    core.math.random.seeded_next(guard.value.word)
+    core.math.random.seeded_next(^guard.value.word)
 }
 
 priv history_rng_next: fn(rng: HistoryRNG) -> Int Never! { Int{history_rng_draw(rng)} }
@@ -876,14 +876,14 @@ histories: fn<T>(
         return Ok(testing_history_terminal(seed, "", "", "", "unavailable", "history provenance is unavailable"))
     }
     if strategy == .Val(explicit) {
-        return testing_history_campaign<T>(seed, cases, explicit, model, actual, observe, __command_type, __source, __tool, __target)
+        return testing_history_campaign<T>(seed, cases, explicit, model, actual, observe, __command_type, __source, __tool, __target)?
     }
     if __unsupported != "" || __make.len() != 1 || __variants.len() == 0 {
         reason: if __unsupported != "" -> __unsupported else -> "core.testing.histories command type `{__command_type}` has no checked enum schema"
         return Ok(testing_history_terminal(seed, __source, __tool, __target, "unsupported", reason))
     }
     derived: testing_history_derived<T>(__command_type.copy(), __variants, __make[0])
-    testing_history_campaign<T>(seed, cases, derived, model, actual, observe, __command_type, __source, __tool, __target)
+    testing_history_campaign<T>(seed, cases, derived, model, actual, observe, __command_type, __source, __tool, __target)?
 }
 
 testing_history_err: fn(message: String) -> Err Never! {
@@ -994,12 +994,12 @@ testing_history_campaign: fn<T>(
             next
         }
         explored += 1
-        observation: testing_history_observe<T>(case, strategy, model, actual, observe)
+        observation: testing_history_observe<T>(case, strategy, model, actual, observe)?
         if observation.status == "contaminated" {
             return Err(testing_history_err("invalid history oracle: {observation.reason}"))
         }
         if observation.status == "mismatch" {
-            shrunk: testing_history_shrink<T>(case, observation, bounds, strategy, model, actual, observe)
+            shrunk: testing_history_shrink<T>(case, observation, bounds, strategy, model, actual, observe)?
             return Err(testing_history_failure(shrunk, discarded, cases, bounds, strategy.distributions, command_type, source, tool, target))
         }
         if observation.status != "matched" {
@@ -1074,12 +1074,12 @@ testing_history_observe: fn<T>(case: HistoryCase, strategy: HistoryStrategy<T>, 
     rebuild: strategy.rebuild
     input: json.parse(testing_history_case_json(case)) ?? Dyn.Null
     typed: rebuild(case.copy()) ?? return TestingHistoryObservation{status: "unavailable", reason: "history strategy could not rebuild a typed operation", sample: None, input: input, reference: Dyn.Null, candidate: Dyn.Null}
-    reference_value: model(typed.commands.copy())
-    candidate_value: actual(typed.commands.copy())
-    reference_observed: observe(reference_value.copy())
-    candidate_observed: observe(candidate_value.copy())
-    reference_replay: observe(model(typed.commands.copy()))
-    candidate_replay: observe(actual(typed.commands.copy()))
+    reference_value: model(typed.commands.copy())?
+    candidate_value: actual(typed.commands.copy())?
+    reference_observed: observe(reference_value.copy())?
+    candidate_observed: observe(candidate_value.copy())?
+    reference_replay: observe(model(typed.commands.copy())?)?
+    candidate_replay: observe(actual(typed.commands.copy())?)?
     sample: TestingHistorySample{
         case_id: case.case_id.copy(),
         input_id: crypto.sha256(testing_history_case_json(case)).hex(),
@@ -1131,7 +1131,7 @@ testing_history_shrink: fn<T>(
             candidate: testing_history_without(current, index) ?? next
             attempts += 1
             if !testing_history_admits<T>(candidate, bounds, strategy) -> next
-            observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)
+            observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)?
             if observation.status == "mismatch" {
                 current = candidate.copy()
                 current_observation = observation.copy()
@@ -1153,7 +1153,7 @@ testing_history_shrink: fn<T>(
                     candidate: testing_history_with_argument(current, operation_index, argument_index, value)
                     attempts += 1
                     if !testing_history_admits<T>(candidate, bounds, strategy) -> next
-                    observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)
+                    observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)?
                     if observation.status == "mismatch" {
                         current = candidate.copy()
                         current_observation = observation.copy()
@@ -1824,16 +1824,16 @@ testing_diff_push: fn(output: ^TestingDiffOutput, text: String) Never! {
     length: text.count_bytes()
     available: 32768 - output.bytes.len()
     if length <= available {
-        testing_append_bytes(output.bytes, text, length)
+        testing_append_bytes(^output.bytes, text, length)
         return
     }
     marker: "\n... diff output truncated ...\n"
     marker_length: marker.count_bytes()
     if available >= marker_length {
         end: testing_boundary(text, available - marker_length)
-        testing_append_bytes(output.bytes, text, end)
-        testing_append_bytes(output.bytes, marker, marker_length)
-    } else if available > 0 { testing_append_bytes(output.bytes, marker, available) }
+        testing_append_bytes(^output.bytes, text, end)
+        testing_append_bytes(^output.bytes, marker, marker_length)
+    } else if available > 0 { testing_append_bytes(^output.bytes, marker, available) }
     output.truncated = true
 }
 
@@ -1846,9 +1846,9 @@ testing_diff_line: fn(output: ^TestingDiffOutput, marker: String, line: String) 
     length: 1 + line_length + if newline -> 1 else -> 0
     available: 32768 - output.bytes.len()
     if length <= available {
-        testing_append_bytes(output.bytes, marker, 1)
-        testing_append_bytes(output.bytes, line, line_length)
-        if newline -> testing_append_bytes(output.bytes, "\n", 1)
+        testing_append_bytes(^output.bytes, marker, 1)
+        testing_append_bytes(^output.bytes, line, line_length)
+        if newline -> testing_append_bytes(^output.bytes, "\n", 1)
         return
     }
     truncated_marker: "\n... diff output truncated ...\n"
@@ -1856,12 +1856,12 @@ testing_diff_line: fn(output: ^TestingDiffOutput, marker: String, line: String) 
     if available >= marker_length {
         budget: available - marker_length
         if budget > 0 {
-            testing_append_bytes(output.bytes, marker, 1)
+            testing_append_bytes(^output.bytes, marker, 1)
             end: testing_boundary(line, budget - 1)
-            testing_append_bytes(output.bytes, line, end)
+            testing_append_bytes(^output.bytes, line, end)
         }
-        testing_append_bytes(output.bytes, truncated_marker, marker_length)
-    } else if available > 0 { testing_append_bytes(output.bytes, truncated_marker, available) }
+        testing_append_bytes(^output.bytes, truncated_marker, marker_length)
+    } else if available > 0 { testing_append_bytes(^output.bytes, truncated_marker, available) }
     output.truncated = true
 }
 
@@ -1889,26 +1889,31 @@ testing_unified_diff: fn(path: String, expected: String, actual: String) -> Stri
         row -= 1
     }
     ^output: TestingDiffOutput{bytes: [U8]{}, truncated: false}
-    testing_diff_push(output, "--- expected {path}\n+++ actual {path}\n")
-    if before.truncated -> testing_diff_push(output, "# expected input truncated\n")
-    if after.truncated -> testing_diff_push(output, "# actual input truncated\n")
-    testing_diff_push(output, "@@ -1,{before.lines.len()} +1,{after.lines.len()} @@\n")
+    testing_diff_push(^output, "--- expected {path}\n+++ actual {path}\n")
+    if before.truncated -> testing_diff_push(^output, "# expected input truncated\n")
+    if after.truncated -> testing_diff_push(^output, "# actual input truncated\n")
+    testing_diff_push(^output, "@@ -1,{before.lines.len()} +1,{after.lines.len()} @@\n")
     row = 0
     ^col: 0
     loop row < before.lines.len() || col < after.lines.len() {
         if row < before.lines.len() && col < after.lines.len() && before.lines[row] == after.lines[col] {
-            testing_diff_line(output, " ", before.lines[row])
+            testing_diff_line(^output, " ", before.lines[row])
             row += 1
             col += 1
         } else if col < after.lines.len() && (row == before.lines.len() || lcs[row * cols + col + 1] > lcs[(row + 1) * cols + col]) {
-            testing_diff_line(output, "+", after.lines[col])
+            testing_diff_line(^output, "+", after.lines[col])
             col += 1
         } else if row < before.lines.len() {
-            testing_diff_line(output, "-", before.lines[row])
+            testing_diff_line(^output, "-", before.lines[row])
             row += 1
         }
     }
     testing_owned_text(output.bytes.move())
+}
+
+// Bounded line-level unified diff between `expected` and `actual` for `path`.
+unified_diff: fn(path: String, expected: String, actual: String) -> String Never! {
+    testing_unified_diff(path, expected, actual)
 }
 
 testing_ascii_name: fn(text: String, thread: Bool) -> String Never! {

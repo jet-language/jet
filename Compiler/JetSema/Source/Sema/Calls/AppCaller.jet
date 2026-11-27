@@ -167,22 +167,22 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
     }
     ^walk: SemaAppCallerWalk{visited: [U32:Bool]{}, certain_visited: [U32:Bool]{}, root: "", path: [String]{}, reports: [SemaAppCallerReport]{}}
     loop row in marked {
-        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, walk)
+        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, ^walk)
     }
     loop row in signed_in {
-        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Certain, walk)
+        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Certain, ^walk)
     }
     loop row in 0..<program.functions.len() {
         symbol: program.functions[row].symbol
         if called.get(symbol) != None || program.signed_in.get(symbol) != None -> next
-        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, walk)
+        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, ^walk)
     }
     ^diagnostics: [Diagnostic]{}
     loop report in walk.reports.move() {
         start: diagnostics.len()
         diagnostics.push(report.diagnostic)
         registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? next
-        sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[registration].source_segments)
+        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[registration].source_segments)
     }
     diagnostics
 }
@@ -314,7 +314,7 @@ sema_app_caller_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         }
         symbol: symbol_find(graph.symbols, function.key) ?? next
         scan.functions.push(SemaAppCallerFunction{symbol: symbol.id, module_index: place.module_index, function_index: place.function_index})
-        sema_app_caller_scan_calls(graph, function, scan.callees)
+        sema_app_caller_scan_calls(graph, function, ^scan.callees)
     }
     if read == .Walk -> scan.reached = scan.callees.get(caller) != None
     scan
@@ -344,7 +344,7 @@ sema_app_caller_scan_calls: fn(graph: SemaRegistrationGraph, function: FnBody, c
 sema_app_caller_root: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, row: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) Never! {
     entry: program.functions[row]
     walk.root = "`{sema_app_caller_name(modules[entry.module_index].functions[entry.function_index])}`"
-    sema_app_caller_function(graph, modules, program, row, account, walk)
+    sema_app_caller_function(graph, modules, program, row, account, ^walk)
 }
 
 // Walks function `row`'s body once for each `account`, as the next step of
@@ -368,7 +368,7 @@ sema_app_caller_function: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     function: modules[entry.module_index].functions[entry.function_index]
     walk.path.push(sema_app_caller_name(function))
     loop statement in function.body {
-        sema_app_caller_statement(graph, modules, program, entry.module_index, function, statement, account, walk)
+        sema_app_caller_statement(graph, modules, program, entry.module_index, function, statement, account, ^walk)
     }
     _: walk.path.pop()
 }
@@ -376,7 +376,7 @@ sema_app_caller_function: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
 // One statement of a walked body. Its own function so the visitor closure
 // is the last use of the `walk` write parameter (as in PureRoot.jet).
 sema_app_caller_statement: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, statement: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) Never! {
-    body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, expression, account, walk) })
+    body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, expression, account, ^walk) })
 }
 
 // Where a caller is uncertain, a call to `app.caller` reports the path and
@@ -396,15 +396,15 @@ sema_app_caller_expr: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         return
     }
     if certain && sema_app_caller_spawns(node.kind) {
-        sema_app_caller_spawn(graph, modules, program, module_index, function, expression, walk)
+        sema_app_caller_spawn(graph, modules, program, module_index, function, expression, ^walk)
         return
     }
     inner: if certain || callee == program.as_caller -> SemaAppCallerAccount.Certain else -> SemaAppCallerAccount.Uncertain
     if program.rows.get(callee) == .Val(row) {
         reached: if program.signed_in.get(callee) != None -> SemaAppCallerAccount.Certain else -> inner
-        sema_app_caller_function(graph, modules, program, row, reached, walk)
+        sema_app_caller_function(graph, modules, program, row, reached, ^walk)
     }
-    body_each_expr_child(function.tree, node, fn(child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, inner, walk) })
+    body_each_expr_child(function.tree, node, fn(child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, inner, ^walk) })
 }
 
 // Whether a node spawns a `task`.
@@ -418,7 +418,7 @@ sema_app_caller_spawn: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModul
     outer: "{walk.root}"
     walk.root = "a `task` spawned in `{sema_app_caller_name(function)}`"
     walk.path.push("task")
-    body_each_expr_child(function.tree, body_node(function.tree, expression), fn(child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, SemaAppCallerAccount.Uncertain, walk) })
+    body_each_expr_child(function.tree, body_node(function.tree, expression), fn(child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, SemaAppCallerAccount.Uncertain, ^walk) })
     _: walk.path.pop()
     walk.root = outer
 }

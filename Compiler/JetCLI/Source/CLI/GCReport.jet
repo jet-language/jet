@@ -64,13 +64,13 @@ jet_cli_gc_field: fn(value: Dyn, name: String) -> Dyn JetCLIGCError! {
 }
 
 jet_cli_gc_text: fn(value: Dyn, name: String) -> String JetCLIGCError! {
-    field: jet_cli_gc_field(value, name)
+    field: jet_cli_gc_field(value, name)?
     if field == .Text(text) -> return Ok(text)
     Err(jet_cli_gc_error("malformed", "GC trace `{name}` is not text"))
 }
 
 jet_cli_gc_safe_text: fn(value: Dyn, name: String) -> String JetCLIGCError! {
-    text: jet_cli_gc_text(value, name)
+    text: jet_cli_gc_text(value, name)?
     if text == "" || text.bytes().len() > 4096 || status_text.has_control(text) {
         return Err(jet_cli_gc_error("malformed", "GC trace `{name}` is empty, unsafe, or too long"))
     }
@@ -78,19 +78,19 @@ jet_cli_gc_safe_text: fn(value: Dyn, name: String) -> String JetCLIGCError! {
 }
 
 jet_cli_gc_uint: fn(value: Dyn, name: String) -> Int JetCLIGCError! {
-    field: jet_cli_gc_field(value, name)
+    field: jet_cli_gc_field(value, name)?
     if foundation_json_integer(field) == .Val(number) && number >= 0 -> return Ok(number)
     Err(jet_cli_gc_error("malformed", "GC trace `{name}` is not a non-negative integer"))
 }
 
 jet_cli_gc_bool: fn(value: Dyn, name: String) -> Bool JetCLIGCError! {
-    field: jet_cli_gc_field(value, name)
+    field: jet_cli_gc_field(value, name)?
     if field == .Bool(flag) -> return Ok(flag)
     Err(jet_cli_gc_error("malformed", "GC trace `{name}` is not Bool"))
 }
 
 jet_cli_gc_array: fn(value: Dyn, name: String) -> [Dyn] JetCLIGCError! {
-    field: jet_cli_gc_field(value, name)
+    field: jet_cli_gc_field(value, name)?
     if field == .Array(items) -> return Ok(items)
     Err(jet_cli_gc_error("malformed", "GC trace `{name}` is not a list"))
 }
@@ -113,71 +113,71 @@ jet_cli_gc_site_order: fn(left: JetCLIGCSite, right: JetCLIGCSite) -> Ordering N
 
 jet_cli_gc_parse: fn(raw: String, expected_project: String, now: Int) -> JetCLIGCTrace JetCLIGCError! {
     root: foundation_parse_protocol_json(raw) ?? return Err(jet_cli_gc_error("malformed", "GC trace is not valid JSON"))
-    jet_cli_gc_object(root, "GC trace root")
-    if jet_cli_gc_text(root, "schema") != "jet.gc.trace" {
+    jet_cli_gc_object(root, "GC trace root")?
+    if jet_cli_gc_text(root, "schema")? != "jet.gc.trace" {
         return Err(jet_cli_gc_error("incompatible", "GC trace schema is not supported"))
     }
-    if jet_cli_gc_uint(root, "version") != 1 {
+    if jet_cli_gc_uint(root, "version")? != 1 {
         return Err(jet_cli_gc_error("incompatible", "GC trace version is not supported"))
     }
     if expected_project.bytes().len() > 4096 || status_text.has_control(expected_project) {
         return Err(jet_cli_gc_error("unsafe", "project path is not safe to display"))
     }
-    project: jet_cli_gc_safe_text(root, "project")
+    project: jet_cli_gc_safe_text(root, "project")?
     if project != expected_project {
         return Err(jet_cli_gc_error("stale", "GC trace belongs to project `{project}`, not `{expected_project}`"))
     }
-    pid: jet_cli_gc_uint(root, "pid")
+    pid: jet_cli_gc_uint(root, "pid")?
     if pid == 0 -> return Err(jet_cli_gc_error("malformed", "GC trace process id is zero"))
-    started: jet_cli_gc_uint(root, "started_unix_ms")
-    updated: jet_cli_gc_uint(root, "updated_unix_ms")
+    started: jet_cli_gc_uint(root, "started_unix_ms")?
+    updated: jet_cli_gc_uint(root, "updated_unix_ms")?
     if started > updated || (updated > now && updated - now > 300000) {
         return Err(jet_cli_gc_error("malformed", "GC trace timestamps are inconsistent"))
     }
     if now - updated > 2592000000 {
         return Err(jet_cli_gc_error("stale", "GC trace is older than 30 days"))
     }
-    complete: jet_cli_gc_bool(root, "complete")
-    dropped: jet_cli_gc_uint(root, "dropped_promotions")
+    complete: jet_cli_gc_bool(root, "complete")?
+    dropped: jet_cli_gc_uint(root, "dropped_promotions")?
     if !complete || dropped != 0 {
         return Err(jet_cli_gc_error("incomplete", "GC trace dropped {dropped} promotions at its safety limits"))
     }
-    collections: jet_cli_gc_uint(root, "collections")
-    values: jet_cli_gc_array(root, "sites")
+    collections: jet_cli_gc_uint(root, "collections")?
+    values: jet_cli_gc_array(root, "sites")?
     if values.len() > 4096 {
         return Err(jet_cli_gc_error("oversized", "GC trace has too many promotion sites"))
     }
     ^sites: [JetCLIGCSite]{}
     ^identities_seen: [Int:Bool]{}
     loop value in values {
-        jet_cli_gc_object(value, "GC promotion site")
-        source: jet_cli_gc_safe_text(value, "source")
-        start: jet_cli_gc_uint(value, "span_start")
-        end: jet_cli_gc_uint(value, "span_end")
+        jet_cli_gc_object(value, "GC promotion site")?
+        source: jet_cli_gc_safe_text(value, "source")?
+        start: jet_cli_gc_uint(value, "span_start")?
+        end: jet_cli_gc_uint(value, "span_end")?
         if start > end -> return Err(jet_cli_gc_error("malformed", "GC promotion span is reversed"))
-        scope: jet_cli_gc_safe_text(value, "scope")
-        policy: jet_cli_gc_safe_text(value, "policy_provenance")
-        reason: jet_cli_gc_safe_text(value, "reason")
-        type_name: jet_cli_gc_safe_text(value, "type_name")
-        identity_values: jet_cli_gc_array(value, "identities")
+        scope: jet_cli_gc_safe_text(value, "scope")?
+        policy: jet_cli_gc_safe_text(value, "policy_provenance")?
+        reason: jet_cli_gc_safe_text(value, "reason")?
+        type_name: jet_cli_gc_safe_text(value, "type_name")?
+        identity_values: jet_cli_gc_array(value, "identities")?
         if identities_seen.len() + identity_values.len() > 65536 {
             return Err(jet_cli_gc_error("oversized", "GC trace has too many identities"))
         }
         ^identities: [JetCLIGCIdentity]{}
         ^retained_count: 0
         loop row in identity_values {
-            jet_cli_gc_object(row, "GC identity")
-            id: jet_cli_gc_uint(row, "identity")
+            jet_cli_gc_object(row, "GC identity")?
+            id: jet_cli_gc_uint(row, "identity")?
             if id == 0 || identities_seen.get(id) != None {
                 return Err(jet_cli_gc_error("malformed", "GC trace has a zero or duplicate identity"))
             }
             identities_seen[id] = true
-            retained: jet_cli_gc_bool(row, "retained")
+            retained: jet_cli_gc_bool(row, "retained")?
             if retained -> retained_count += 1
             identities.push(JetCLIGCIdentity{id: id, retained: retained})
         }
         identities.sort_by(fn(left: JetCLIGCIdentity, right: JetCLIGCIdentity) { left.id <=> right.id })
-        if jet_cli_gc_uint(value, "allocations") != identities.len() || jet_cli_gc_uint(value, "retained") != retained_count {
+        if jet_cli_gc_uint(value, "allocations")? != identities.len() || jet_cli_gc_uint(value, "retained")? != retained_count {
             return Err(jet_cli_gc_error("malformed", "GC trace counters do not match identity evidence"))
         }
         sites.push(JetCLIGCSite{source: source, span_start: start, span_end: end, scope: scope, policy: policy, reason: reason, type_name: type_name, identities: identities})

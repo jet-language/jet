@@ -133,7 +133,7 @@ build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, arti
         probe: plan.probes[selected_probes[0]]
         return Err(BuildExecutionError.MissingGrant{action: "probe {probe.name}", capability: BuildEffect.Exec})
     }
-    probes: build_execute_probes(plan, selected_probes)
+    probes: build_execute_probes(plan, selected_probes)?
     model: plan.execution_model() ?? return Err(BuildExecutionError.InvalidGraph(err))
     ^outcomes: [BuildActionOutcomeRow]{}
     loop stage in model.stages {
@@ -164,7 +164,7 @@ build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] 
     loop action_id in actions {
         ^pools: [String]{}
         loop pool in build_action_pools(plan.actions[action_id]) {
-            build_insert_sorted_text(pools, pool.as_str())
+            build_insert_sorted_text(^pools, pool.as_str())
         }
         ^slot: -1
         loop index in 0..<held.len() {
@@ -312,7 +312,7 @@ build_execute_actions: fn(plan: HermeticBuildPlan, ids: [Int], project_root: Str
     ^slots: [Int]{}
     ^stamps: StampTable.load(project_root)
     loop action_id in ids {
-        if build_start_action(plan, plan.actions[action_id], project_root, artifact_store, grants, probe_facts, stamps, traces, threads) == {
+        if build_start_action(plan, plan.actions[action_id], project_root, artifact_store, grants, probe_facts, ^stamps, traces, threads) == {
             .Ok(start) -> {
                 if start == {
                     .Restored -> { results.push(Ok(ActionOutcome.RestoredFromCache)) }
@@ -482,7 +482,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     bounded: reuse != None
     inputs: build_snapshot_declared_inputs(project_root, action, bounded: bounded) ?? return Err(build_io_action(action, err))
     ^snapshots: loop input in inputs -> input.snapshot
-    snapshots.extend(build_snapshot_folders(stamps, project_root, action) ?? return Err(build_io_action(action, err)))
+    snapshots.extend(build_snapshot_folders(^stamps, project_root, action) ?? return Err(build_io_action(action, err)))
     // A tool another step makes is a declared input, run from the work
     // tree; any other tool is looked up through the action's toolchain.
     made_tool: action.inputs.contains(action.argv[0])
@@ -794,7 +794,7 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
     ^writes: [BuildOutputWrite]{}
     ^total: 0
     loop declared in action.outputs {
-        from: build_resolve_under(sandbox, declared)
+        from: build_resolve_under(sandbox, declared)?
         limit: if bounded -> build_read_budget(total) else -> BUILD_NO_BYTE_LIMIT
         if build_kept_output(action, declared) == {
             .Val(kept) -> {
@@ -814,9 +814,9 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
     loop index in 0..<action.outputs.len() {
         if writes[index] == .Unchanged -> next
         declared: action.outputs[index]
-        to: build_resolve_under(project_root, declared)
-        build_prepare_output_destination(project_root, to)
-        build_move_output(sandbox, build_resolve_under(sandbox, declared), project_root, to, limit: move_limit, shown: declared)
+        to: build_resolve_under(project_root, declared)?
+        build_prepare_output_destination(project_root, to)?
+        build_move_output(sandbox, build_resolve_under(sandbox, declared)?, project_root, to, limit: move_limit, shown: declared)?
     }
     Ok(None)
 }
@@ -843,15 +843,15 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
                     .Val(version) -> "{package} >= {version}"
                     .None -> package
                 }
-                receipt: build_run_probe_sandboxed(pkg_config, [String]{"--exists", requirement}, None, time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))
+                receipt: build_run_probe_sandboxed(pkg_config, [String]{"--exists", requirement}, None, time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))?
                 {success: receipt.success, detail: "pkg-config exit {build_receipt_code(receipt)}"}
             }
-            .HeaderCheck(header) -> build_run_compile_probe(plan, probe.toolchain, "#include <{header}>\nint main(void) {{ return 0; }}\n")
+            .HeaderCheck(header) -> build_run_compile_probe(plan, probe.toolchain, "#include <{header}>\nint main(void) {{ return 0; }}\n")?
             .CompileCheck(_, includes, code) -> {
                 ^source: ""
                 loop header in includes -> source = "{source}#include <{header}>\n"
                 source = "{source}int main(void) {{\n{code}\nreturn 0;\n}}\n"
-                build_run_compile_probe(plan, probe.toolchain, source)
+                build_run_compile_probe(plan, probe.toolchain, source)?
             }
         }
         facts.push(BuildProbeFact{name: probe.name, success: result.success, detail: result.detail, reproducibility: probe.reproducibility, toolchain: probe.toolchain, toolchain_provenance: build_toolchain_provenance_digest(plan, probe.toolchain)})
@@ -925,7 +925,7 @@ build_run_compile_probe: fn(plan: HermeticBuildPlan, toolchain: ToolchainHandle,
         if compiler == None -> compiler = build_resolve_program_path(plan, toolchain, name)
     }
     found: compiler ?? return Ok({success: false, detail: "no C compiler (`cc`, `clang`, or `gcc`) was found"})
-    receipt: build_run_probe_sandboxed(found, [String]{"-x", "c", "-fsyntax-only", "probe.c"}, Val({path: "probe.c", contents: source}), time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))
+    receipt: build_run_probe_sandboxed(found, [String]{"-x", "c", "-fsyntax-only", "probe.c"}, Val({path: "probe.c", contents: source}), time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))?
     if receipt.success -> return Ok({success: true, detail: "{found} accepted the syntax probe"})
     detail: receipt.errors.trim()
     Ok({success: false, detail: if detail == "" -> "{found} rejected the syntax probe" else -> "{found}: {detail}"})

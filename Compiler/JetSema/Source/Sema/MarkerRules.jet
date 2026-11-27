@@ -225,7 +225,7 @@ sema_marker_rules_metadata_names: fn(declaration: MarkerDecl, name: String, site
             loop item in values {
                 ^name_value: if sites -> sema_marker_rules_site_value(item) else -> sema_marker_rules_expr_name(item)
                 value_name: name_value ?? return None
-                sema_marker_rules_append_name(names, value_name)
+                sema_marker_rules_append_name(^names, value_name)
             }
             return Val(names)
         }
@@ -766,16 +766,16 @@ sema_marker_rules_observe_argument: fn(marker: Marker, source_index: Int, expect
         checked_expected = Val(sema_type_resolve_declared_with_generics(graph, required, check.environment.module_identity, check.environment.generic_params))
     }
     // Probed on the live tables, rolled back below.
-    probe_scope_mark: sema_scope_mark(check.scopes)
-    probe_fork: sema_ownership_fork(check.state)
-    probe_context_mark: sema_check_context_mark(check.context)
+    probe_scope_mark: sema_scope_mark(^check.scopes)
+    probe_fork: sema_ownership_fork(^check.state)
+    probe_context_mark: sema_check_context_mark(^check.context)
     ^reference_start: check.context.name_references.len()
     ^request_start: check.context.comptime_requests.len()
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    ^checked: sema_check_expression(argument, checked_expected, check)
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    sema_ownership_fork_rollback(check.state, probe_fork)
-    sema_ownership_fork_close(check.state, probe_fork)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    ^checked: sema_check_expression(argument, checked_expected, ^check)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    sema_ownership_fork_rollback(^check.state, probe_fork)
+    sema_ownership_fork_close(^check.state, probe_fork)
     ^checked_value: false
     ^constant: TComptimeValue?{None}
     ^staged_source: SemaComptimeItemSource?{None}
@@ -806,8 +806,8 @@ sema_marker_rules_observe_argument: fn(marker: Marker, source_index: Int, expect
         }
     }
     requests: loop index in request_start..<check.context.comptime_requests.len() -> check.context.comptime_requests[index]
-    sema_check_context_rollback(check.context, probe_context_mark.move())
-    sema_scope_rollback(check.scopes, probe_scope_mark)
+    sema_check_context_rollback(^check.context, probe_context_mark.move())
+    sema_scope_rollback(^check.scopes, probe_scope_mark)
     SemaMarkerRuleArgumentObservation{
         ty: observed_type,
         constant: constant,
@@ -976,10 +976,10 @@ sema_marker_rules_validate_argument_signature: fn(marker: Marker, signature: TAp
                     if list_menu {
                         if argument == .ListLit(items, _, _) {
                             loop element in items {
-                                if !sema_marker_rules_check_menu_element(marker, menu, menu_type, element, check) -> return false
+                                if !sema_marker_rules_check_menu_element(marker, menu, menu_type, element, ^check) -> return false
                             }
                         }
-                    } else if !sema_marker_rules_check_menu_element(marker, menu, menu_type, argument, check) {
+                    } else if !sema_marker_rules_check_menu_element(marker, menu, menu_type, argument, ^check) {
                         return false
                     }
                 }
@@ -1003,16 +1003,16 @@ sema_marker_rules_validate_argument_signature: fn(marker: Marker, signature: TAp
         if observe {
             ^capture_constant: declared || binding.kind == TAppliedRuleArgKind.String || binding.kind == TAppliedRuleArgKind.Bool || binding.kind == TAppliedRuleArgKind.Int
             observed: if {
-                !declared -> sema_marker_rules_observe_argument(marker, binding.source_index, None, capture_constant, argument, check, values)
-                binding.parameter_index == .Val(index) -> sema_marker_rules_observe_argument(marker, binding.source_index, if index < expected_types.len() -> expected_types[index] else -> None, capture_constant, argument, check, values)
-                else -> sema_marker_rules_observe_argument(marker, binding.source_index, variadic_expected_type, capture_constant, argument, check, values)
+                !declared -> sema_marker_rules_observe_argument(marker, binding.source_index, None, capture_constant, argument, ^check, values)
+                binding.parameter_index == .Val(index) -> sema_marker_rules_observe_argument(marker, binding.source_index, if index < expected_types.len() -> expected_types[index] else -> None, capture_constant, argument, ^check, values)
+                else -> sema_marker_rules_observe_argument(marker, binding.source_index, variadic_expected_type, capture_constant, argument, ^check, values)
             }
             if declared && observed.diagnostics.len() > 0 -> had_declared_expression_error = true
             loop diagnostic in observed.diagnostics { check.diagnostics.push(diagnostic) }
             if observed.comptime_source == .Val(source) {
-                sema_marker_rules_append_comptime_source(comptime_sources, source)
+                sema_marker_rules_append_comptime_source(^comptime_sources, source)
             }
-            sema_marker_rules_append_comptime_requests(comptime_requests, observed.comptime_requests)
+            sema_marker_rules_append_comptime_requests(^comptime_requests, observed.comptime_requests)
             observation_ty = observed.ty
             observation_constant = observed.constant
             observation_checked = observed.checked
@@ -1073,7 +1073,7 @@ sema_marker_rules_check_rule_signature: fn(marker: Marker, check: ^SemaBodyCheck
         ^facts: [SemaMarkerRuleArgumentFact]{}
         ^sources: [SemaComptimeItemSource]{}
         ^requests: [SemaComptimeRequest]{}
-        return sema_marker_rules_validate_argument_signature(marker, registry.applied_rules[rule_index].signature, expected_types, None, false, registry.applied_rules[rule_index].owns_menu, registry, check, [SemaComptimeItemValue]{}, facts, sources, requests)
+        return sema_marker_rules_validate_argument_signature(marker, registry.applied_rules[rule_index].signature, expected_types, None, false, registry.applied_rules[rule_index].owns_menu, registry, ^check, [SemaComptimeItemValue]{}, ^facts, ^sources, ^requests)
     }
     true
 }
@@ -1094,7 +1094,7 @@ sema_marker_rules_line_needs_bool: fn(marker: Marker, signature: TAppliedRuleSig
 sema_marker_rules_check_rule_signatures: fn(markers: [Marker], check: ^SemaBodyCheck) -> Bool {
     ^valid: true
     loop marker in markers {
-        if !sema_marker_rules_check_rule_signature(marker, check) -> valid = false
+        if !sema_marker_rules_check_rule_signature(marker, ^check) -> valid = false
     }
     valid
 }
@@ -1107,7 +1107,7 @@ sema_marker_rules_check_rule_signatures: fn(markers: [Marker], check: ^SemaBodyC
 sema_marker_rules_check_function_markers: fn(func: Func, check: ^SemaBodyCheck) -> Bool {
     ^valid: true
     loop marker in func.markers {
-        bound: if marker.name == MARKER_ON && marker.declaration_module == None -> sema_marker_rules_check_stage_hook(func, marker, check.diagnostics) else -> sema_marker_rules_check_rule_signature(marker, check)
+        bound: if marker.name == MARKER_ON && marker.declaration_module == None -> sema_marker_rules_check_stage_hook(func, marker, ^check.diagnostics) else -> sema_marker_rules_check_rule_signature(marker, ^check)
         if !bound -> valid = false
     }
     valid
@@ -1121,7 +1121,7 @@ sema_marker_rules_check_stage_hook: fn(func: Func, marker: Marker, diagnostics: 
         return false
     }
     if hook.marker == "" {
-        return sema_marker_rules_check_moment_hook(func, marker, hook.stage, diagnostics)
+        return sema_marker_rules_check_moment_hook(func, marker, hook.stage, ^diagnostics)
     }
     stages: (loop row in TOOL_STAGES -> "`{row.name}`").join(", ")
     ^known: -1
@@ -1228,7 +1228,7 @@ sema_marker_rules_check_statement_facts: fn(target: Span, check: ^SemaBodyCheck)
             if graph.modules[row].program.rule_facts[index].site == (Val(RuleSite.Block)) && sema_marker_rules_block_form_is_bare(registry, graph.modules[row].program.rule_facts[index].marker) {
                 next
             }
-            ^_: sema_marker_rules_check_rule_signature(graph.modules[row].program.rule_facts[index].marker, check)
+            ^_: sema_marker_rules_check_rule_signature(graph.modules[row].program.rule_facts[index].marker, ^check)
         }
     }
 }
@@ -1256,9 +1256,9 @@ sema_marker_rules_check_context_fact: fn(span: Span, check: ^SemaBodyCheck) -> B
             next
         }
         if deadline {
-            return sema_marker_rules_check_rule_signature(graph.modules[row].program.rule_facts[index].marker, check)
+            return sema_marker_rules_check_rule_signature(graph.modules[row].program.rule_facts[index].marker, ^check)
         }
-        return sema_marker_rules_check_rule_signature(sema_context_marker_fields(graph.modules[row].program.rule_facts[index].marker), check)
+        return sema_marker_rules_check_rule_signature(sema_context_marker_fields(graph.modules[row].program.rule_facts[index].marker), ^check)
     }
     true
 }
@@ -1273,43 +1273,43 @@ sema_marker_rules_check_static_sites: fn(environment: SemaScopeEnvironment, prog
         return
     }
     ^check: sema_body_check_init(@program, @environment)
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    sema_body_check_swap_scopes(check, scopes)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    sema_body_check_swap_scopes(^check, ^scopes)
     loop index in 0..<graph.modules[module_index].program.rule_facts.len() {
         if graph.modules[module_index].program.rule_facts[index].site != (Val(RuleSite.File)) {
             next
         }
-        ^_: sema_marker_rules_check_rule_signature(graph.modules[module_index].program.rule_facts[index].marker, check)
+        ^_: sema_marker_rules_check_rule_signature(graph.modules[module_index].program.rule_facts[index].marker, ^check)
     }
     loop item_index in 0..<graph.modules[module_index].program.items.len() {
-        sema_marker_rules_check_static_item(graph.modules[module_index].program.items[item_index], check)
+        sema_marker_rules_check_static_item(graph.modules[module_index].program.items[item_index], ^check)
     }
-    sema_body_check_swap_scopes(check, scopes)
-    sema_body_check_swap_diagnostics(check, diagnostics)
+    sema_body_check_swap_scopes(^check, ^scopes)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
 }
 
 sema_marker_rules_check_static_item: fn(item: Item, check: ^SemaBodyCheck) {
     if item == {
         .Struct(definition) -> {
-            ^_: sema_marker_rules_check_rule_signatures(definition.type_markers, check)
-            ^_: sema_marker_rules_check_rule_signatures(definition.serde_markers, check)
+            ^_: sema_marker_rules_check_rule_signatures(definition.type_markers, ^check)
+            ^_: sema_marker_rules_check_rule_signatures(definition.serde_markers, ^check)
             loop field in definition.fields {
-                ^_: sema_marker_rules_check_rule_signatures(field.serde_markers, check)
+                ^_: sema_marker_rules_check_rule_signatures(field.serde_markers, ^check)
             }
         }
         .Enum(definition) -> {
-            ^_: sema_marker_rules_check_rule_signatures(definition.type_markers, check)
-            ^_: sema_marker_rules_check_rule_signatures(definition.serde_markers, check)
+            ^_: sema_marker_rules_check_rule_signatures(definition.type_markers, ^check)
+            ^_: sema_marker_rules_check_rule_signatures(definition.serde_markers, ^check)
             loop variant in definition.variants {
-                ^_: sema_marker_rules_check_rule_signatures(variant.serde_markers, check)
+                ^_: sema_marker_rules_check_rule_signatures(variant.serde_markers, ^check)
             }
         }
         .Distinct(definition) -> {
-            ^_: sema_marker_rules_check_rule_signatures(definition.type_markers, check)
+            ^_: sema_marker_rules_check_rule_signatures(definition.type_markers, ^check)
         }
         .Const(definition) -> {
-            ^_: sema_marker_rules_check_rule_signatures(definition.markers, check)
-            sema_context_key_check_declaration(definition, check.environment.module_name, check.diagnostics)
+            ^_: sema_marker_rules_check_rule_signatures(definition.markers, ^check)
+            sema_context_key_check_declaration(definition, check.environment.module_name, ^check.diagnostics)
         }
         .Test(test) -> {
             ^args: [MarkerCallArg]{}
@@ -1330,7 +1330,7 @@ sema_marker_rules_check_static_item: fn(item: Item, check: ^SemaBodyCheck) {
                 return
             }
             marker: Marker{name: "Test", negated: false, name_span: test.span, args: args, arg_labels: labels, span: test.span, ct: None}
-            ^_: sema_marker_rules_check_rule_signature(marker, check)
+            ^_: sema_marker_rules_check_rule_signature(marker, ^check)
         }
         .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
@@ -1355,7 +1355,7 @@ sema_marker_rules_check_local_meta: fn(marker: Marker, diagnostics: ^[Diagnostic
         if name != "category" && name != "tunable" && name != "maturity" -> next
         if name == "tunable" && expression == .Bool(flag, _, _) && !flag -> next
         category: if name == "category" -> sema_marker_rules_meta_literal_text(expression) else -> None
-        sema_marker_rules_note_meta_field(name, expression, field_span, category, expression == .Str(_, _, _), seen, diagnostics)
+        sema_marker_rules_note_meta_field(name, expression, field_span, category, expression == .Str(_, _, _), ^seen, ^diagnostics)
     }
 }
 
@@ -1385,7 +1385,7 @@ sema_marker_rules_note_meta_field: fn(name: String, expression: Expr, field_span
             else -> {}
         }
     }
-    ^_: name_intern(seen, name)
+    ^_: name_intern(^seen, name)
     if name != "category" {
         return
     }
@@ -1466,37 +1466,37 @@ sema_marker_rules_fact_allows: fn(rule: TAppliedRule, application: AppliedRuleAp
 // same declaration, so dedupes probe a map instead of rescanning the list.
 sema_marker_rules_declaration_key: fn(keys: ^SemaKeyRows, marker: Marker) -> Int Never! {
     if marker.declaration_module == .Val(owner_module) {
-        declared_at: sema_key_span(keys, marker.declaration_span)
-        return sema_key_pair(keys, Int{owner_module.id}, declared_at)
+        declared_at: sema_key_span(^keys, marker.declaration_span)
+        return sema_key_pair(^keys, Int{owner_module.id}, declared_at)
     }
-    name: sema_key_text(keys, marker.name)
-    sema_key_pair(keys, SEMA_KEY_NONE, name)
+    name: sema_key_text(^keys, marker.name)
+    sema_key_pair(^keys, SEMA_KEY_NONE, name)
 }
 
 // Identity of a marker occurrence: its name span and its declaration.
 sema_marker_rules_occurrence_key: fn(keys: ^SemaKeyRows, marker: Marker) -> Int Never! {
-    at: sema_key_span(keys, Val(marker.name_span))
-    declaration: sema_marker_rules_declaration_key(keys, marker)
-    sema_key_pair(keys, at, declaration)
+    at: sema_key_span(^keys, Val(marker.name_span))
+    declaration: sema_marker_rules_declaration_key(^keys, marker)
+    sema_key_pair(^keys, at, declaration)
 }
 
 // Same occurrence on the same target.
 sema_marker_rules_application_key: fn(keys: ^SemaKeyRows, application: AppliedRuleApplication) -> Int Never! {
-    occurrence: sema_marker_rules_occurrence_key(keys, application.marker)
-    target: sema_key_span(keys, application.target)
-    sema_key_pair(keys, occurrence, target)
+    occurrence: sema_marker_rules_occurrence_key(^keys, application.marker)
+    target: sema_key_span(^keys, application.target)
+    sema_key_pair(^keys, occurrence, target)
 }
 
 // Whether `marker`'s occurrence is new to `keys`; it is seen from now on.
 sema_marker_rules_first_occurrence: fn(keys: ^SemaKeyRows, marker: Marker) -> Bool Never! {
-    key: sema_marker_rules_occurrence_key(keys, marker)
-    sema_key_first(keys, key)
+    key: sema_marker_rules_occurrence_key(^keys, marker)
+    sema_key_first(^keys, key)
 }
 
 // Whether `application` is new to `keys`; it is seen from now on.
 sema_marker_rules_first_application: fn(keys: ^SemaKeyRows, application: AppliedRuleApplication) -> Bool Never! {
-    key: sema_marker_rules_application_key(keys, application)
-    sema_key_first(keys, key)
+    key: sema_marker_rules_application_key(^keys, application)
+    sema_key_first(^keys, key)
 }
 
 sema_marker_rules_attach: fn(markers: [Marker], target: Span, site: RuleSite, applications: ^[AppliedRuleApplication]) Never! {
@@ -1506,7 +1506,7 @@ sema_marker_rules_attach: fn(markers: [Marker], target: Span, site: RuleSite, ap
 }
 
 sema_marker_rules_function_applications: fn(function: Func, site: RuleSite, applications: ^[AppliedRuleApplication]) Never! {
-    sema_marker_rules_attach(function.markers, function.name_span, site, applications)
+    sema_marker_rules_attach(function.markers, function.name_span, site, ^applications)
 }
 
 // An impl's markers that are rule applications: the parser owns
@@ -1530,60 +1530,60 @@ priv sema_marker_rules_attach_without_cap: fn(markers: [Marker], target: Span, s
 sema_marker_rules_item_applications: fn(item: Item, applications: ^[AppliedRuleApplication]) Never! {
     if item == {
         .Func(function) -> {
-            sema_marker_rules_function_applications(function, RuleSite.Function, applications)
+            sema_marker_rules_function_applications(function, RuleSite.Function, ^applications)
         }
         .Struct(definition) -> {
-            sema_marker_rules_attach_without_cap(definition.type_markers, definition.name_span, RuleSite.Type, applications)
+            sema_marker_rules_attach_without_cap(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
             loop field in definition.fields {
-                sema_marker_rules_attach(field.serde_markers, field.name_span, RuleSite.Field, applications)
+                sema_marker_rules_attach(field.serde_markers, field.name_span, RuleSite.Field, ^applications)
             }
             loop method in definition.methods {
-                sema_marker_rules_function_applications(method, RuleSite.Method, applications)
+                sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
             }
             loop implementation in definition.trait_impls {
-                sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.trait_span, RuleSite.Impl, applications)
+                sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.trait_span, RuleSite.Impl, ^applications)
                 loop method in implementation.methods {
-                    sema_marker_rules_function_applications(method, RuleSite.Method, applications)
+                    sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
                 }
             }
         }
         .Enum(definition) -> {
-            sema_marker_rules_attach_without_cap(definition.type_markers, definition.name_span, RuleSite.Type, applications)
+            sema_marker_rules_attach_without_cap(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
             loop variant in definition.variants {
-                sema_marker_rules_attach(variant.serde_markers, variant.name_span, RuleSite.Variant, applications)
+                sema_marker_rules_attach(variant.serde_markers, variant.name_span, RuleSite.Variant, ^applications)
             }
             loop method in definition.methods {
-                sema_marker_rules_function_applications(method, RuleSite.Method, applications)
+                sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
             }
             loop implementation in definition.trait_impls {
-                sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.trait_span, RuleSite.Impl, applications)
+                sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.trait_span, RuleSite.Impl, ^applications)
                 loop method in implementation.methods {
-                    sema_marker_rules_function_applications(method, RuleSite.Method, applications)
+                    sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
                 }
             }
         }
         .Distinct(definition) -> {
-            sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, applications)
+            sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
         }
         .Impl(implementation) -> {
-            sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.type_span, RuleSite.Impl, applications)
+            sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.type_span, RuleSite.Impl, ^applications)
             loop method in implementation.methods {
-                sema_marker_rules_function_applications(method, RuleSite.Method, applications)
+                sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
             }
         }
         .Trait(definition) -> {
-            sema_marker_rules_attach_without_cap(definition.markers, definition.name_span, RuleSite.Trait, applications)
+            sema_marker_rules_attach_without_cap(definition.markers, definition.name_span, RuleSite.Trait, ^applications)
             loop method in definition.methods {
-                sema_marker_rules_attach(method.markers, method.name_span, RuleSite.Method, applications)
+                sema_marker_rules_attach(method.markers, method.name_span, RuleSite.Method, ^applications)
             }
         }
         .Module(declaration) -> {
-            sema_marker_rules_attach(declaration.markers, declaration.name_span, RuleSite.Module, applications)
+            sema_marker_rules_attach(declaration.markers, declaration.name_span, RuleSite.Module, ^applications)
         }
         .CodeModule(code_module) -> {
-            sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, applications)
+            sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
             if code_module.body == .Val(body) {
-                loop nested in body -> sema_marker_rules_item_applications(nested, applications)
+                loop nested in body -> sema_marker_rules_item_applications(nested, ^applications)
             }
         }
         .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -1600,15 +1600,15 @@ priv sema_marker_rules_owned_item_applications: fn(item: Item, next_owner: ^Int,
     next_owner += 1
     if item == .CodeModule(code_module) {
         before: applications.len()
-        sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, applications)
+        sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
         loop _ in before..<applications.len() -> owners.push(owner)
         if code_module.body == .Val(body) {
-            loop nested in body -> sema_marker_rules_owned_item_applications(nested, next_owner, applications, owners)
+            loop nested in body -> sema_marker_rules_owned_item_applications(nested, ^next_owner, ^applications, ^owners)
         }
         return
     }
     before: applications.len()
-    sema_marker_rules_item_applications(item, applications)
+    sema_marker_rules_item_applications(item, ^applications)
     loop _ in before..<applications.len() -> owners.push(owner)
 }
 
@@ -1618,17 +1618,17 @@ sema_marker_rules_owned_applications: fn(program: Program) -> SemaOwnedRuleAppli
     ^keys: SemaKeyRows{}
     ^recorded: [Int:Bool]{}
     loop fact in program.rule_facts {
-        key: sema_marker_rules_application_key(keys, fact)
+        key: sema_marker_rules_application_key(^keys, fact)
         recorded[key] = true
     }
     ^collected: [AppliedRuleApplication]{}
     ^collected_owners: [Int]{}
     ^next_owner: 1
     loop item in program.items {
-        sema_marker_rules_owned_item_applications(item, next_owner, collected, collected_owners)
+        sema_marker_rules_owned_item_applications(item, ^next_owner, ^collected, ^collected_owners)
     }
     loop (index, application) in collected {
-        key: sema_marker_rules_application_key(keys, application)
+        key: sema_marker_rules_application_key(^keys, application)
         if !recorded.has_key(key) {
             applications.push(application)
             owners.push(collected_owners[index])
@@ -1637,9 +1637,9 @@ sema_marker_rules_owned_applications: fn(program: Program) -> SemaOwnedRuleAppli
     if program.applied_rules.len() == 0 {
         return SemaOwnedRuleApplications{applications: applications, owners: owners}
     }
-    loop application in applications -> ^_: sema_marker_rules_first_application(keys, application)
+    loop application in applications -> ^_: sema_marker_rules_first_application(^keys, application)
     loop application in program.applied_rules {
-        if !sema_marker_rules_first_application(keys, application) -> next
+        if !sema_marker_rules_first_application(^keys, application) -> next
         applications.push(application.copy())
         owners.push(0)
     }
@@ -1660,7 +1660,7 @@ SemaMarkerApplicationRows: struct {
 sema_marker_rules_application_rows: fn(applications: [AppliedRuleApplication]) -> SemaMarkerApplicationRows Never! {
     ^rows: SemaMarkerApplicationRows{}
     loop (index, application) in applications {
-        key: sema_marker_rules_application_row_key(rows.keys, application.marker)
+        key: sema_marker_rules_application_row_key(^rows.keys, application.marker)
         if !rows.rows.has_key(key) -> rows.rows[key] = index
     }
     rows
@@ -1668,9 +1668,9 @@ sema_marker_rules_application_rows: fn(applications: [AppliedRuleApplication]) -
 
 // The (name span, name) key of `marker` in `keys`.
 sema_marker_rules_application_row_key: fn(keys: ^SemaKeyRows, marker: Marker) -> Int Never! {
-    at: sema_key_span(keys, Val(marker.name_span))
-    name: sema_key_text(keys, marker.name)
-    sema_key_pair(keys, at, name)
+    at: sema_key_span(^keys, Val(marker.name_span))
+    name: sema_key_text(^keys, marker.name)
+    sema_key_pair(^keys, at, name)
 }
 
 // The compiler hook a marker application reaches (jet_foundation
@@ -1762,8 +1762,8 @@ sema_marker_rules_edit_distance: fn(left: String, right: String) -> Int Never! {
 
 sema_marker_rules_unknown_error: fn(registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Diagnostic {
     ^names: [String]{}
-    loop rule in registry.applied_rules { sema_marker_rules_append_name(names, rule.name) }
-    loop name in registry.marker_rules { sema_marker_rules_append_name(names, name.name) }
+    loop rule in registry.applied_rules { sema_marker_rules_append_name(^names, rule.name) }
+    loop name in registry.marker_rules { sema_marker_rules_append_name(^names, name.name) }
     ^nearest: ""
     ^nearest_distance: 3
     ^ambiguous: false
@@ -1806,11 +1806,11 @@ sema_marker_rules_collect_item: fn(item: Item, markers: ^[Marker]) Never! {
             loop marker in field.serde_markers { markers.push(marker.copy()) }
         }
         loop function in definition.methods {
-            sema_marker_rules_collect_function(function, markers)
+            sema_marker_rules_collect_function(function, ^markers)
         }
         loop implementation in definition.trait_impls {
             loop function in implementation.methods {
-                sema_marker_rules_collect_function(function, markers)
+                sema_marker_rules_collect_function(function, ^markers)
             }
         }
         return
@@ -1821,11 +1821,11 @@ sema_marker_rules_collect_item: fn(item: Item, markers: ^[Marker]) Never! {
             loop marker in variant.serde_markers { markers.push(marker.copy()) }
         }
         loop function in definition.methods {
-            sema_marker_rules_collect_function(function, markers)
+            sema_marker_rules_collect_function(function, ^markers)
         }
         loop implementation in definition.trait_impls {
             loop function in implementation.methods {
-                sema_marker_rules_collect_function(function, markers)
+                sema_marker_rules_collect_function(function, ^markers)
             }
         }
         return
@@ -1835,31 +1835,31 @@ sema_marker_rules_collect_item: fn(item: Item, markers: ^[Marker]) Never! {
         return
     }
     if item == .Func(function) {
-        sema_marker_rules_collect_function(function, markers)
+        sema_marker_rules_collect_function(function, ^markers)
         return
     }
     if item == .Impl(implementation) {
         loop function in implementation.methods {
-            sema_marker_rules_collect_function(function, markers)
+            sema_marker_rules_collect_function(function, ^markers)
         }
         return
     }
     if item == .CodeModule(code_module) {
         if code_module.body != None {
             body: code_module.body ?? return
-            loop nested in body { sema_marker_rules_collect_item(nested, markers) }
+            loop nested in body { sema_marker_rules_collect_item(nested, ^markers) }
         }
     }
 }
 
 sema_marker_rules_collect_program: fn(program: Program) -> [Marker] Never! {
     ^markers: [Marker]{}
-    loop item in program.items { sema_marker_rules_collect_item(item, markers) }
+    loop item in program.items { sema_marker_rules_collect_item(item, ^markers) }
     ^keys: SemaKeyRows{}
-    loop existing in markers -> ^_: sema_marker_rules_first_occurrence(keys, existing)
+    loop existing in markers -> ^_: sema_marker_rules_first_occurrence(^keys, existing)
     loop application in sema_marker_rules_applications(program) {
         if application.target == None -> next
-        if sema_marker_rules_first_occurrence(keys, application.marker) {
+        if sema_marker_rules_first_occurrence(^keys, application.marker) {
             markers.push(application.marker)
         }
     }
@@ -1878,8 +1878,8 @@ sema_marker_rules_validate_vocabulary: fn(registry: SemaScopeMembersMarkerRegist
     applications: sema_marker_rules_applications(program)
     ^application_rows: sema_marker_rules_application_rows(applications)
     loop marker in markers {
-        if !sema_marker_rules_first_occurrence(seen, marker) -> next
-        row_key: sema_marker_rules_application_row_key(application_rows.keys, marker)
+        if !sema_marker_rules_first_occurrence(^seen, marker) -> next
+        row_key: sema_marker_rules_application_row_key(^application_rows.keys, marker)
         application_row: application_rows.rows.get(row_key) ?? -1
         ^site: if application_row >= 0 -> applications[application_row].site else -> None
         if sema_marker_rules_is_guest_marker(marker, site) -> next
@@ -1892,7 +1892,7 @@ sema_marker_rules_validate_vocabulary: fn(registry: SemaScopeMembersMarkerRegist
 sema_marker_rules_validate_allow: fn(program: Program, diagnostics: ^[Diagnostic]) {
     applications: sema_marker_rules_applications(program)
     loop application in applications {
-        sema_marker_rules_allow_checks(application.marker, diagnostics)
+        sema_marker_rules_allow_checks(application.marker, ^diagnostics)
     }
 }
 
@@ -1924,10 +1924,10 @@ sema_marker_rules_allow_checks: fn(marker: Marker, diagnostics: ^[Diagnostic]) {
 }
 
 sema_marker_rules_validate_sites: fn(registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
-    sema_marker_rules_validate_allow(program, diagnostics)
+    sema_marker_rules_validate_allow(program, ^diagnostics)
     applications: sema_marker_rules_applications(program)
     loop application in applications {
-        sema_marker_rules_allow_checks(application.marker, diagnostics)
+        sema_marker_rules_allow_checks(application.marker, ^diagnostics)
         site: application.site ?? next
         ^builtin_index: sema_marker_rules_builtin_index(registry, application.marker)
         if builtin_index != None {
@@ -2054,12 +2054,12 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
         // share the literal's span but have distinct owners.
         if application.target == None -> next
         site: if application.site == .Val(value) -> sema_marker_rules_site_name(value) else -> ""
-        declaration: sema_marker_rules_declaration_key(keys, application.marker)
-        site_id: sema_key_text(keys, site)
-        declared_at: sema_key_pair(keys, declaration, site_id)
-        target_span: sema_key_span(keys, application.target)
-        target: sema_key_pair(keys, target_span, owned.owners[at])
-        key: sema_key_pair(keys, declared_at, target)
+        declaration: sema_marker_rules_declaration_key(^keys, application.marker)
+        site_id: sema_key_text(^keys, site)
+        declared_at: sema_key_pair(^keys, declaration, site_id)
+        target_span: sema_key_span(^keys, application.target)
+        target: sema_key_pair(^keys, target_span, owned.owners[at])
+        key: sema_key_pair(^keys, declared_at, target)
         if firsts.get(key) == .Val(first) {
             diagnostics.push(sema_marker_rules_repeated_error(application.marker, seen_markers[first], application.site))
             next
@@ -2072,22 +2072,22 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
 sema_marker_rules_validate_arguments: fn(registry: SemaScopeMembersMarkerRegistry, source_program: Program, markers: [Marker], check: ^SemaBodyCheck, values: [SemaComptimeItemValue], result: ^SemaMarkerRulesCheckResult) {
     ^seen: SemaKeyRows{}
     loop marker in markers {
-        if !sema_marker_rules_first_occurrence(seen, marker) -> next
+        if !sema_marker_rules_first_occurrence(^seen, marker) -> next
         ^builtin_index: sema_marker_rules_builtin_index(registry, marker)
         if builtin_index != None {
             ^rule: registry.applied_rules[builtin_index ?? 0]
             expected_types: (loop _ in rule.signature.params -> Type?{None})
-            sema_body_check_swap_diagnostics(check, result.diagnostics)
-            sema_marker_rules_validate_argument_signature(marker, rule.signature, expected_types, None, false, rule.owns_menu, registry, check, values, result.argument_facts, result.comptime_sources, result.comptime_requests)
-            sema_body_check_swap_diagnostics(check, result.diagnostics)
+            sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
+            sema_marker_rules_validate_argument_signature(marker, rule.signature, expected_types, None, false, rule.owns_menu, registry, ^check, values, ^result.argument_facts, ^result.comptime_sources, ^result.comptime_requests)
+            sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
         }
         ^user_index: sema_marker_rules_user_rule_index(registry, marker)
         if user_index != None {
             ^rule: registry.marker_rules[user_index ?? 0]
             signature: sema_marker_rules_declared_signature(rule)
-            sema_body_check_swap_diagnostics(check, result.diagnostics)
-            sema_marker_rules_validate_argument_signature(marker, signature.signature, signature.expected_types, signature.variadic_expected_type, true, false, registry, check, values, result.argument_facts, result.comptime_sources, result.comptime_requests)
-            sema_body_check_swap_diagnostics(check, result.diagnostics)
+            sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
+            sema_marker_rules_validate_argument_signature(marker, signature.signature, signature.expected_types, signature.variadic_expected_type, true, false, registry, ^check, values, ^result.argument_facts, ^result.comptime_sources, ^result.comptime_requests)
+            sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
         }
     }
 }
@@ -2100,10 +2100,10 @@ sema_marker_rules_check: fn(registry: SemaScopeMembersMarkerRegistry, source_pro
         comptime_requests: [SemaComptimeRequest]{},
     }
     ^markers: sema_marker_rules_collect_program(source_program)
-    sema_marker_rules_validate_vocabulary(registry, source_program, markers, result.diagnostics)
-    sema_marker_rules_validate_sites(registry, source_program, result.diagnostics)
-    sema_marker_rules_validate_repeatability(registry, source_program, result.diagnostics)
-    sema_marker_rules_validate_arguments(registry, source_program, markers, check, values, result)
+    sema_marker_rules_validate_vocabulary(registry, source_program, markers, ^result.diagnostics)
+    sema_marker_rules_validate_sites(registry, source_program, ^result.diagnostics)
+    sema_marker_rules_validate_repeatability(registry, source_program, ^result.diagnostics)
+    sema_marker_rules_validate_arguments(registry, source_program, markers, ^check, values, ^result)
     result
 }
 
@@ -2155,92 +2155,92 @@ SemaInlineAlwaysScan: struct {
 }
 
 sema_inline_always_scan_body: fn(statements: [Stmt], scan: ^SemaInlineAlwaysScan) {
-    loop statement in statements -> sema_inline_always_scan_statement(statement, scan)
+    loop statement in statements -> sema_inline_always_scan_statement(statement, ^scan)
 }
 
 sema_inline_always_scan_args: fn(args: [CallArg], scan: ^SemaInlineAlwaysScan) {
-    loop arg in args -> sema_inline_always_scan_expr(arg.expr, scan)
+    loop arg in args -> sema_inline_always_scan_expr(arg.expr, ^scan)
 }
 
 sema_inline_always_scan_optional: fn(expression: Expr?, scan: ^SemaInlineAlwaysScan) {
-    if expression == .Val(value) -> sema_inline_always_scan_expr(value, scan)
+    if expression == .Val(value) -> sema_inline_always_scan_expr(value, ^scan)
 }
 
 sema_inline_always_scan_statement: fn(statement: Stmt, scan: ^SemaInlineAlwaysScan) {
     scan.stmt_count += 1
     if statement == {
         .Expr(value) | .DeferClose(value, _) | .BreakValue(value, _) | .Yield(value, _) -> {
-            sema_inline_always_scan_expr(value, scan)
+            sema_inline_always_scan_expr(value, ^scan)
         }
-        .BreakLabelValue(_, _, value, _) -> { sema_inline_always_scan_expr(value, scan) }
-        .Val(binding) -> { sema_inline_always_scan_expr(binding.init, scan) }
+        .BreakLabelValue(_, _, value, _) -> { sema_inline_always_scan_expr(value, ^scan) }
+        .Val(binding) -> { sema_inline_always_scan_expr(binding.init, ^scan) }
         .Assign(target, _, _, value) -> {
             if target == {
                 .Local(_, _) -> {}
                 .Index(base, index, _, _) -> {
-                    sema_inline_always_scan_expr(base, scan)
-                    sema_inline_always_scan_expr(index, scan)
+                    sema_inline_always_scan_expr(base, ^scan)
+                    sema_inline_always_scan_expr(index, ^scan)
                 }
-                .Field(base, _, _) -> sema_inline_always_scan_expr(base, scan)
+                .Field(base, _, _) -> sema_inline_always_scan_expr(base, ^scan)
             }
-            sema_inline_always_scan_expr(value, scan)
+            sema_inline_always_scan_expr(value, ^scan)
         }
-        .Return(value, _) -> { sema_inline_always_scan_optional(value, scan) }
+        .Return(value, _) -> { sema_inline_always_scan_optional(value, ^scan) }
         .While(cond, body, _, _, _) -> {
-            sema_inline_always_scan_expr(cond, scan)
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_expr(cond, ^scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .For(_, _, _, kind, body, _, _, _, _) -> {
             if kind == {
                 .Range(start, end, step, _) -> {
-                    sema_inline_always_scan_expr(start, scan)
-                    sema_inline_always_scan_expr(end, scan)
-                    sema_inline_always_scan_optional(step, scan)
+                    sema_inline_always_scan_expr(start, ^scan)
+                    sema_inline_always_scan_expr(end, ^scan)
+                    sema_inline_always_scan_optional(step, ^scan)
                 }
                 .In(collection, step, _) -> {
-                    sema_inline_always_scan_expr(collection, scan)
-                    sema_inline_always_scan_optional(step, scan)
+                    sema_inline_always_scan_expr(collection, ^scan)
+                    sema_inline_always_scan_optional(step, ^scan)
                 }
             }
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            sema_inline_always_scan_expr(subject, scan)
+            sema_inline_always_scan_expr(subject, ^scan)
             loop arm in arms {
-                sema_inline_always_scan_expr(arm.cond, scan)
-                sema_inline_always_scan_body(arm.body, scan)
+                sema_inline_always_scan_expr(arm.cond, ^scan)
+                sema_inline_always_scan_body(arm.body, ^scan)
             }
-            if else_body == .Val(body) -> sema_inline_always_scan_body(body, scan)
+            if else_body == .Val(body) -> sema_inline_always_scan_body(body, ^scan)
         }
         .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Live(body, _) -> {
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .Switched(_, body, _) | .Policy(_, body, _) | .Region(_, _, body, _) | .Layout(_, _, body, _) -> {
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .AssumeDet(_, _, body, _) -> {
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .TaskGroup(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .Transact(_, _, body, _, _) -> {
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .AuthorityScope(_, _, _, body, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .CountedLoop(init, cond, step, body, _, _, _) -> {
-            sema_inline_always_scan_expr(init.init, scan)
-            sema_inline_always_scan_expr(cond, scan)
-            if step == .Val(inner) -> sema_inline_always_scan_statement(inner, scan)
-            sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_expr(init.init, ^scan)
+            sema_inline_always_scan_expr(cond, ^scan)
+            if step == .Val(inner) -> sema_inline_always_scan_statement(inner, ^scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            sema_inline_always_scan_expr(cond, scan)
-            sema_inline_always_scan_body(then_body, scan)
-            if else_body == .Val(body) -> sema_inline_always_scan_body(body, scan)
+            sema_inline_always_scan_expr(cond, ^scan)
+            sema_inline_always_scan_body(then_body, ^scan)
+            if else_body == .Val(body) -> sema_inline_always_scan_body(body, ^scan)
         }
         .ContextBlock(fields, body, _) -> {
-            loop field in fields -> sema_inline_always_scan_expr(field.value, scan)
-            sema_inline_always_scan_body(body, scan)
+            loop field in fields -> sema_inline_always_scan_expr(field.value, ^scan)
+            sema_inline_always_scan_body(body, ^scan)
         }
         .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
     }
@@ -2270,122 +2270,122 @@ sema_inline_always_scan_expr: fn(expression: Expr, scan: ^SemaInlineAlwaysScan) 
             if call.name == scan.target && (!scan.method || call.args.any(fn(arg) { sema_inline_always_is_self(arg.expr) })) {
                 scan.self_recursive = true
             }
-            sema_inline_always_scan_args(call.args, scan)
+            sema_inline_always_scan_args(call.args, ^scan)
         }
         .MethodCall(receiver, method, _, _, _, args, _) | .OptMethodCall(receiver, method, _, _, args, _, _) -> {
             if method == scan.target && !sema_inline_always_through_import(receiver, scan.imports) {
                 scan.self_recursive = true
             }
-            sema_inline_always_scan_expr(receiver, scan)
-            sema_inline_always_scan_args(args, scan)
+            sema_inline_always_scan_expr(receiver, ^scan)
+            sema_inline_always_scan_args(args, ^scan)
         }
         .CallValue(callee, args, _, _) -> {
-            sema_inline_always_scan_expr(callee, scan)
-            sema_inline_always_scan_args(args, scan)
+            sema_inline_always_scan_expr(callee, ^scan)
+            sema_inline_always_scan_args(args, ^scan)
         }
         .Str(parts, _, _) -> {
             loop part in parts {
-                if part == .Interp(value, _) -> sema_inline_always_scan_expr(value, scan)
+                if part == .Interp(value, _) -> sema_inline_always_scan_expr(value, ^scan)
             }
         }
         .ListLit(elements, _, _) -> {
-            loop element in elements -> sema_inline_always_scan_expr(element, scan)
+            loop element in elements -> sema_inline_always_scan_expr(element, ^scan)
         }
         .CompareChain(operands, _, _, _, _) -> {
-            loop operand in operands -> sema_inline_always_scan_expr(operand, scan)
+            loop operand in operands -> sema_inline_always_scan_expr(operand, ^scan)
         }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
-                sema_inline_always_scan_expr(entry.key, scan)
-                sema_inline_always_scan_expr(entry.value, scan)
+                sema_inline_always_scan_expr(entry.key, ^scan)
+                sema_inline_always_scan_expr(entry.value, ^scan)
             }
         }
         .MemberSpread(base, _, _, _) | .Spread(base, _, _) | .Deref(base, _, _) | .RawOf(base, _, _) | .Copy(base, _, _) -> {
-            sema_inline_always_scan_expr(base, scan)
+            sema_inline_always_scan_expr(base, ^scan)
         }
         .Field(base, _, _, _) | .OptField(base, _, _, _, _, _) | .Tainted(base, _, _, _) | .Present(base, _, _) -> {
-            sema_inline_always_scan_expr(base, scan)
+            sema_inline_always_scan_expr(base, ^scan)
         }
         .Ok(base, _, _) | .Err(base, _, _) | .Paren(base, _, _) | .Unary(_, base, _, _) | .Place(base, _, _, _) -> {
-            sema_inline_always_scan_expr(base, scan)
+            sema_inline_always_scan_expr(base, ^scan)
         }
-        .PatternTest(subject, _, _, _) -> { sema_inline_always_scan_expr(subject, scan) }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_inline_always_scan_expr(addr, scan) }
+        .PatternTest(subject, _, _, _) -> { sema_inline_always_scan_expr(subject, ^scan) }
+        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_inline_always_scan_expr(addr, ^scan) }
         .Pipe(head, steps, _, _) -> {
-            sema_inline_always_scan_expr(head, scan)
-            loop step in steps -> sema_inline_always_scan_expr(step.value, scan)
+            sema_inline_always_scan_expr(head, ^scan)
+            loop step in steps -> sema_inline_always_scan_expr(step.value, ^scan)
         }
         .Index(base, index, _, _, _) -> {
-            sema_inline_always_scan_expr(base, scan)
-            sema_inline_always_scan_expr(index, scan)
+            sema_inline_always_scan_expr(base, ^scan)
+            sema_inline_always_scan_expr(index, ^scan)
         }
         .Slice(base, start, end, range, _, _) -> {
-            sema_inline_always_scan_expr(base, scan)
+            sema_inline_always_scan_expr(base, ^scan)
             if range == {
-                .Val(value) -> { sema_inline_always_scan_expr(value, scan) }
+                .Val(value) -> { sema_inline_always_scan_expr(value, ^scan) }
                 .None -> {
-                    sema_inline_always_scan_expr(start, scan)
-                    sema_inline_always_scan_expr(end, scan)
+                    sema_inline_always_scan_expr(start, ^scan)
+                    sema_inline_always_scan_expr(end, ^scan)
                 }
             }
         }
         .Range(start, end, _, _, _) | .Binary(_, start, end, _, _) -> {
-            sema_inline_always_scan_expr(start, scan)
-            sema_inline_always_scan_expr(end, scan)
+            sema_inline_always_scan_expr(start, ^scan)
+            sema_inline_always_scan_expr(end, ^scan)
         }
         .Try(value, _, _, context, _) -> {
-            sema_inline_always_scan_expr(value, scan)
-            sema_inline_always_scan_optional(context, scan)
+            sema_inline_always_scan_expr(value, ^scan)
+            sema_inline_always_scan_optional(context, ^scan)
         }
         .OrFallback(value, fallback, _, _, _) -> {
-            sema_inline_always_scan_expr(value, scan)
+            sema_inline_always_scan_expr(value, ^scan)
             if fallback == {
-                .Value(inner) -> { sema_inline_always_scan_expr(inner, scan) }
+                .Value(inner) -> { sema_inline_always_scan_expr(inner, ^scan) }
                 .Block(body, inner, _) -> {
-                    sema_inline_always_scan_body(body, scan)
-                    sema_inline_always_scan_optional(inner, scan)
+                    sema_inline_always_scan_body(body, ^scan)
+                    sema_inline_always_scan_optional(inner, ^scan)
                 }
-                .Return(inner, _) -> { sema_inline_always_scan_optional(inner, scan) }
-                .Panic(_, args) -> sema_inline_always_scan_args(args, scan)
+                .Return(inner, _) -> { sema_inline_always_scan_optional(inner, ^scan) }
+                .Panic(_, args) -> sema_inline_always_scan_args(args, ^scan)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
         .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_inline_always_scan_expr(cond, scan)
-            sema_inline_always_scan_body(then_body, scan)
-            sema_inline_always_scan_expr(then_value, scan)
-            sema_inline_always_scan_body(else_body, scan)
-            sema_inline_always_scan_expr(else_value, scan)
+            sema_inline_always_scan_expr(cond, ^scan)
+            sema_inline_always_scan_body(then_body, ^scan)
+            sema_inline_always_scan_expr(then_value, ^scan)
+            sema_inline_always_scan_body(else_body, ^scan)
+            sema_inline_always_scan_expr(else_value, ^scan)
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_inline_always_scan_expr(field.value, scan)
+            loop field in fields -> sema_inline_always_scan_expr(field.value, ^scan)
         }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_inline_always_scan_expr(field.value, scan)
+            loop field in fields -> sema_inline_always_scan_expr(field.value, ^scan)
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { sema_inline_always_scan_expr(value, scan) }
-                    .Named(_, value) -> sema_inline_always_scan_expr(value, scan)
+                    .Positional(value) -> { sema_inline_always_scan_expr(value, ^scan) }
+                    .Named(_, value) -> sema_inline_always_scan_expr(value, ^scan)
                 }
             }
         }
         .TypedLit(_, body, _, _) -> {
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_inline_always_scan_expr(field.value, scan)
+                    loop field in fields -> sema_inline_always_scan_expr(field.value, ^scan)
                 }
                 .Elements(elements) -> {
-                    loop element in elements -> sema_inline_always_scan_expr(element, scan)
+                    loop element in elements -> sema_inline_always_scan_expr(element, ^scan)
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_inline_always_scan_expr(entry.key, scan)
-                        sema_inline_always_scan_expr(entry.value, scan)
+                        sema_inline_always_scan_expr(entry.key, ^scan)
+                        sema_inline_always_scan_expr(entry.value, ^scan)
                     }
                 }
-                .Value(value) -> sema_inline_always_scan_expr(value, scan)
+                .Value(value) -> sema_inline_always_scan_expr(value, ^scan)
                 .ByteText(_) | .Empty -> {}
             }
         }
@@ -2402,7 +2402,7 @@ sema_inline_always_check_function: fn(function: Func, imports: [ImportDecl], dia
         return
     }
     ^scan: SemaInlineAlwaysScan{target: function.name, stmt_count: 0, self_recursive: false, imports: imports, method: method}
-    sema_inline_always_scan_body(function.body, scan)
+    sema_inline_always_scan_body(function.body, ^scan)
     span: function.inline_span ?? function.name_span
     name: function.name
     if scan.self_recursive {
@@ -2460,7 +2460,7 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
     loop (module_index, module_result) in modules {
         loop (function_index, function) in module_result.functions {
             if function.is_inline_always {
-                name_column_set_first(marked_names, marked_rows, function.key, marked_modules.len())
+                name_column_set_first(^marked_names, ^marked_rows, function.key, marked_modules.len())
                 marked_modules.push(module_index)
                 marked_functions.push(function_index)
             }
@@ -2490,7 +2490,7 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
             }
         }
         if diagnostics.len() > start -> found = true
-        sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[segments_index].source_segments)
+        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[segments_index].source_segments)
     }
     // Each marked function's call edges, in edge order, so the walk reads
     // only its own.
@@ -2499,7 +2499,7 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
     ^state: (loop _ in marked_modules -> 0)
     ^back: [Int]{}
     loop node in 0..<marked_modules.len() {
-        if state[node] == 0 -> sema_inline_always_walk(node, edges, calls, state, back)
+        if state[node] == 0 -> sema_inline_always_walk(node, edges, calls, ^state, ^back)
     }
     loop index in back {
         edge: edges[index]
@@ -2508,7 +2508,7 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
         segments_index: sema_registration_module_index(graph, modules[edge.module].module_identity) ?? next
         start: diagnostics.len()
         diagnostics.push(sema_error("E0917", edge.span, "`{caller}` calls `{callee}`, whose calls lead back to `{caller}`, so `#Inline(Always)` cannot expand them", sema_inline_always_why("each inlined copy would hold the next one, so expanding the cycle would never end."), "drop `#Inline(Always)` from one function of the cycle (use `#Inline` as a hint), or break the cycle."))
-        sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[segments_index].source_segments)
+        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[segments_index].source_segments)
         found = true
     }
     found
@@ -2524,7 +2524,7 @@ sema_inline_always_walk: fn(node: Int, edges: [SemaInlineAlwaysEdge], calls: [[I
         edge: edges[index]
         if state[edge.callee] == 1 -> back.push(index)
         if state[edge.callee] == 0 {
-            sema_inline_always_walk(edge.callee, edges, calls, state, back)
+            sema_inline_always_walk(edge.callee, edges, calls, ^state, ^back)
         }
     }
     state[node] = 2
@@ -2549,7 +2549,7 @@ sema_marker_rules_check_inline_always: fn(graph: SemaRegistrationGraph, modules:
         imports: graph.modules[source_module_index].program.imports
         loop item_index in 0..<graph.modules[source_module_index].program.items.len() {
             if graph.modules[source_module_index].program.items[item_index] == .Func(function) {
-                sema_inline_always_check_function(function, imports, diagnostics, method: false)
+                sema_inline_always_check_function(function, imports, ^diagnostics, method: false)
                 if function.is_inline_always {
                     key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[source_module_index].module_identity), "", function.name)
                     id: symbol_find(graph.symbols, key) ?? next
@@ -2562,18 +2562,18 @@ sema_marker_rules_check_inline_always: fn(graph: SemaRegistrationGraph, modules:
         }
         loop nominal_index in 0..<graph.modules[source_module_index].nominals.len() {
             loop method_index in 0..<graph.modules[source_module_index].nominals[nominal_index].methods.len() {
-                sema_inline_always_check_function(graph.modules[source_module_index].nominals[nominal_index].methods[method_index].declaration, imports, diagnostics, method: true)
+                sema_inline_always_check_function(graph.modules[source_module_index].nominals[nominal_index].methods[method_index].declaration, imports, ^diagnostics, method: true)
             }
         }
         loop implementation_index in 0..<graph.modules[source_module_index].impls.len() {
             loop method_index in 0..<graph.modules[source_module_index].impls[implementation_index].methods.len() {
-                sema_inline_always_check_function(graph.modules[source_module_index].impls[implementation_index].methods[method_index].declaration, imports, diagnostics, method: true)
+                sema_inline_always_check_function(graph.modules[source_module_index].impls[implementation_index].methods[method_index].declaration, imports, ^diagnostics, method: true)
             }
         }
         if diagnostics.len() > start -> found = true
-        sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[source_module_index].source_segments)
+        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[source_module_index].source_segments)
     }
-    if sema_inline_always_check_calls(graph, modules, diagnostics) -> found = true
+    if sema_inline_always_check_calls(graph, modules, ^diagnostics) -> found = true
     found
 }
 
@@ -2588,7 +2588,7 @@ sema_marker_rules_no_prelude_call: fn(call: Call, check: ^SemaBodyCheck) -> Bool
     fix: if call.name == "print" -> "write `use io: core.term` and call `io.print(…)`, or remove `#NoPrelude`" else -> "write `use io: core.term` and read a line with `io.readline(…)`, or remove `#NoPrelude`"
     check.diagnostics.push(sema_marker_rules_no_prelude_error(call.name, call.name_span, fix))
     loop argument_index in 0..<call.args.len() {
-        ^_: sema_check_expression(call.args[argument_index].expr, None, check)
+        ^_: sema_check_expression(call.args[argument_index].expr, None, ^check)
     }
     true
 }

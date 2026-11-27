@@ -711,7 +711,7 @@ NativeSession: struct {
     // line.
     break_at: fn(^self, file: String, line: Int) -> Int? NativeDebugError! {
         if native_files.is_absolute(file) -> self.root_named(file)
-        self.place(self.line_starts(file, line))
+        self.place(self.line_starts(file, line))?
     }
 
     // Keeps the directory the absolute source path `file` (a breakpoint's)
@@ -766,14 +766,14 @@ NativeSession: struct {
             at: if index >= 0 && low == self.image.lines.functions[index].low -> self.entry(index) else -> low
             if !addresses.contains(at) -> addresses.push(at)
         }
-        self.place(addresses)
+        self.place(addresses)?
     }
 
     // A breakpoint at the start of the program's entry (`program_entry`);
     // None when the image names none.
     break_in_entry: fn(^self) -> Int? NativeDebugError! {
         if self.program_entry < 0 -> return Ok(None)
-        self.place([Int]{self.entry(self.program_entry)})
+        self.place([Int]{self.entry(self.program_entry)})?
     }
 
     // Where a breakpoint on the start of function `index` traps: past the
@@ -807,7 +807,7 @@ NativeSession: struct {
     // Remove breakpoint or watch `number`. A replay shelves the breakpoint
     // and its rule for the moves made with them.
     delete_breakpoint: fn(^self, number: Int) NativeDebugError! {
-        self.drop_breakpoint(number, shelve: self.replaying())
+        self.drop_breakpoint(number, shelve: self.replaying())?
     }
 
     // Remove breakpoint or watch `number`, once what a logpoint of it
@@ -1251,7 +1251,7 @@ NativeSession: struct {
             made = Val(evaluator.compile(file, line, column, text, binders, owned, self.image.sources) ?? return Err(err))
         }
         code: made ?? return Err(native_eval_refused("this session has no compiler to evaluate expressions with"))
-        cell: Shared{code.move()}
+        cell: Shared{code}
         self.evals[key] = cell
         Ok(cell)
     }
@@ -1296,10 +1296,10 @@ NativeSession: struct {
         // while the sources read as they did then.
         self.keep_current()
         scope: self.eval_scope(frames, level, at.line, text)
-        if scope != "" && self.evals.get(scope) == .Val(found) -> return self.run_eval(found)
+        if scope != "" && self.evals.get(scope) == .Val(found) -> return self.run_eval(found)?
         compiled: self.compiled(at.path, at.line, at.column, text, self.eval_binders(frames, level, at.line, text)) ?? return Err(err)
         if scope != "" && native_eval_word_captures(compiled) -> self.evals[scope] = compiled
-        self.run_eval(compiled)
+        self.run_eval(compiled)?
     }
 
     // Where `text`, at line `line` of the frame `level` of the unwound
@@ -1390,7 +1390,7 @@ NativeSession: struct {
             diff: native_fix_diff(self.image, permit.value.edit, facts.value.symbols, facts.value.code.bytes, facts.value.code.address, self.fixed) ?? return Err(native_eval_refused(err.detail))
             ^plan: native_fix_place_all(permit.value.edit, facts.value.symbols, diff, permit.value.entry, also: permit.value.drop) ?? return Err(native_eval_refused(err.detail))
             if plan.absent.len() > 0 && facts.value.pack == .Val(pack) {
-                native_fix_pack_load(plan, pack, facts.value.symbols, facts.value.code)
+                native_fix_pack_load(^plan, pack, facts.value.symbols, facts.value.code)
             }
             permit.value.plan = Val(plan)
             permit.value.planned = self.fixed.len()
@@ -1709,7 +1709,7 @@ NativeSession: struct {
             }
             if packed.len() > 0 {
                 if facts.value.pack == .Val(pack) {
-                    native_fix_pack_fresh(plan, pack, facts.value.symbols, facts.value.code, packed)
+                    native_fix_pack_fresh(^plan, pack, facts.value.symbols, facts.value.code, packed)
                 }
                 if plan.loaded.len() > 0 -> allocates = true
             }
@@ -1767,7 +1767,7 @@ NativeSession: struct {
                         symbol: x64_reloc_symbol(reloc, permit.value.edit.object.runtime_symbols)
                         if plan.entries.has_key(symbol) -> next
                         at: offsets[k] + piece.offset + reloc.at
-                        native_fix_put(region, at, trampoline + native_place_routine(built, symbol) - (base + at + 4), 4)
+                        native_fix_put(^region, at, trampoline + native_place_routine(built, symbol) - (base + at + 4), 4)
                     }
                 }
             }
@@ -1884,8 +1884,8 @@ NativeSession: struct {
             count: if claimed < placed.slots -> claimed else -> placed.slots
             slot: native_place_slot(placed.parts, placed.texts)
             bytes: x64_trace_read(self.trace, placed.ring + NATIVE_PLACE_RING_HEADER, count * slot) ?? next
-            native_fix_put(header, 0, 0, 8)
-            native_fix_put(header, 8, generation + 1, 8)
+            native_fix_put(^header, 0, 0, 8)
+            native_fix_put(^header, 8, generation + 1, 8)
             ^_: self.poke_bytes(placed.ring, header)
             rule: self.rules.get(placed.number) ?? next
             if rule.texts.len() != placed.parts + 1 || rule.parts.len() != placed.parts || rule.reads.len() != placed.parts {
@@ -2115,14 +2115,14 @@ NativeSession: struct {
         ^argv: [String]{self.binary.copy()}
         loop arg in args -> argv.push(arg.copy())
         self.argv = argv
-        self.begin()
+        self.begin()?
     }
 
     // Start the program with the session's argv, as spawn does; a reverse
     // command starts it again so.
     begin: fn(^self) NativeDebugError! {
         if self.attached -> self.detach()
-        if self.trace.pid > 0 || self.trace.scratch != 0 -> x64_trace_close(self.trace)
+        if self.trace.pid > 0 || self.trace.scratch != 0 -> x64_trace_close(^self.trace)
         self.started = true
         self.status = -1
         self.sites = [Int:Int]{}
@@ -2133,7 +2133,7 @@ NativeSession: struct {
         self.trace = x64_trace_spawn(self.binary, self.argv, self.output_path, self.input_path, self.env)
         if self.trace.pid < 0 {
             failure: self.trace.failure.copy()
-            x64_trace_close(self.trace)
+            x64_trace_close(^self.trace)
             return Err(NativeDebugError{detail: "couldn't start the program: {failure}"})
         }
         self.threads = [NativeThread]{NativeThread{id: self.trace.pid, running: false, halting: false, signal: 0}}
@@ -2176,11 +2176,11 @@ NativeSession: struct {
             self.load(binary) ?? return Err(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: err.detail})
         }
         if self.attached -> self.detach()
-        if self.trace.pid > 0 || self.trace.scratch != 0 -> x64_trace_close(self.trace)
+        if self.trace.pid > 0 || self.trace.scratch != 0 -> x64_trace_close(^self.trace)
         self.trace = x64_trace_attach(pid)
         if self.trace.pid < 0 {
             failure: "{self.trace.failure}"
-            x64_trace_close(self.trace)
+            x64_trace_close(^self.trace)
             return Err(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: "couldn't start the tracer: {failure}"})
         }
         self.started = true
@@ -2343,23 +2343,23 @@ NativeSession: struct {
     continue_run: fn(^self) -> NativeStop NativeDebugError! {
         self.ready() ?? return Err(err)
         event: self.go(X64TraceResume.Run) ?? return Err(err)
-        self.stopped(event)
+        self.stopped(event)?
     }
 
     // The next line, entering calls into Jet code.
-    step_in: fn(^self) -> NativeStop NativeDebugError! { self.line_step(NativeStepCalls.Into) }
+    step_in: fn(^self) -> NativeStop NativeDebugError! { self.line_step(NativeStepCalls.Into)? }
 
     // The next line of this function, running calls to their end.
-    step_over: fn(^self) -> NativeStop NativeDebugError! { self.line_step(NativeStepCalls.Over) }
+    step_over: fn(^self) -> NativeStop NativeDebugError! { self.line_step(NativeStepCalls.Over)? }
 
     // Run to the end of this function, stopping in its caller.
     step_out: fn(^self) -> NativeStop NativeDebugError! {
         self.ready() ?? return Err(err)
         frames: self.unwind() ?? return Err(err)
-        if frames.len() < 2 -> return self.continue_run()
+        if frames.len() < 2 -> return self.continue_run()?
         returned: self.run_to_return(frames[1].pc, frames[0].cfa) ?? return Err(err)
         if returned == {
-            .Returned -> self.paused("step out")
+            .Returned -> self.paused("step out")?
             .Stopped(stop) -> Ok(stop)
         }
     }
@@ -2376,7 +2376,7 @@ NativeSession: struct {
                 frames = self.backtrace_from(registers) ?? return Err(err)
             }
         }
-        self.name_routines(frames)
+        self.name_routines(^frames)
         Ok(frames)
     }
 
@@ -2636,7 +2636,7 @@ NativeSession: struct {
             self.detach()
             return
         }
-        x64_trace_close(self.trace)
+        x64_trace_close(^self.trace)
         self.sites = [Int:Int]{}
         self.forget_placed()
     }
@@ -2820,7 +2820,7 @@ NativeSession: struct {
                 text = "{native_debug_backtrace(frames, count: count)}{frames_line}"
             }
             "disassemble" | "disas" -> {
-                text = native_disassemble(self, operand, file, lines) ?? return Err(err)
+                text = native_disassemble(^self, operand, file, lines) ?? return Err(err)
             }
             "symbols" | "segments" -> {
                 text = native_image_listing(self.binary, word) ?? return Err(err)
@@ -2833,13 +2833,13 @@ NativeSession: struct {
                 text = answer.text
             }
             "registers" -> {
-                answer: native_registers_answer(self, operand) ?? return Err(err)
+                answer: native_registers_answer(^self, operand) ?? return Err(err)
                 return Ok(NativeDebugStep{text: answer.text, stop: stop, refused: answer.refused})
             }
             "memory" -> {
                 ask: native_memory_ask(operand)
-                path: native_memory_path(self, ask)
-                answer: native_memory_answer(self, ask, path) ?? return Err(err)
+                path: native_memory_path(^self, ask)
+                answer: native_memory_answer(^self, ask, path) ?? return Err(err)
                 return Ok(NativeDebugStep{text: answer.text, stop: stop, refused: answer.refused})
             }
             "tasks" -> text = self.tasks_text() ?? return Err(err)
@@ -2994,13 +2994,13 @@ NativeSession: struct {
                 dir = was.dir
             }
             if file != "" {
-                native_fix_lines(self.image.lines, low, function.code.len(), edit.debug[row], name, file, dir, decl)
+                native_fix_lines(^self.image.lines, low, function.code.len(), edit.debug[row], name, file, dir, decl)
                 self.openings.push(native_opening(self.image, self.image.lines.functions.len() - 1, NativeCode{address: base, bytes: region}))
             }
             self.fixed.push(NativeFixed{name: function.name, address: low, code: region[piece.offset..<piece.offset + function.code.len()], was: at, parameters: native_fix_parameters(edit, row)})
             shown.push("`{name}`")
         }
-        native_frames_place(self.image.frames, base, placed, lows, lengths)
+        native_frames_place(^self.image.frames, base, placed, lows, lengths)
         self.breakpoints = moved
         self.lift_unwanted()
         loop breakpoint in self.breakpoints {
@@ -3161,7 +3161,7 @@ NativeSession: struct {
     // last (tell_logged).
     settle: fn(^self, first: NativeStop, word: String, depth: Int) -> NativeSettled NativeDebugError! {
         ^settled: self.settle_hits(first, word, depth) ?? return Err(err)
-        self.tell_logged(settled.said)
+        self.tell_logged(^settled.said)
         Ok(settled)
     }
 
@@ -3190,7 +3190,7 @@ NativeSession: struct {
                 ^stops: true
                 if condition != None || log != None {
                     // The placed logpoints' hits come before this one.
-                    if log != None -> self.tell_logged(said)
+                    if log != None -> self.tell_logged(^said)
                     verdict: self.holds(condition, log)
                     if verdict.category != "" {
                         output: self.take_output()
@@ -3530,7 +3530,7 @@ NativeSession: struct {
     end_watch: fn(^self, index: Int) NativeDebugError! {
         number: self.watches[index].number
         self.notes = "{self.notes}Watch {number} on `{self.watches[index].shown}` ended: its frame returned\n"
-        self.unwatch(number)
+        self.unwatch(number)?
     }
 
     // Run on as resume does with watch `index` on a local held in a
@@ -3551,7 +3551,7 @@ NativeSession: struct {
         } ?? -1
         if at < 0 {
             self.end_watch(index) ?? return Err(err)
-            return self.go_free(X64TraceResume.Run)
+            return self.go_free(X64TraceResume.Run)?
         }
         if at > 0 {
             ^back: NativeEvent?{None}
@@ -3584,9 +3584,9 @@ NativeSession: struct {
             }
             if registers[X64_TRACE_RSP] >= cfa {
                 self.end_watch(index) ?? return Err(err)
-                if self.placed_live(pc) != None -> return self.placed_hit(pc)
-                if self.has_site(pc) -> return self.resume(X64TraceResume.Step)
-                return self.go_free(X64TraceResume.Run)
+                if self.placed_live(pc) != None -> return self.placed_hit(pc)?
+                if self.has_site(pc) -> return self.resume(X64TraceResume.Step)?
+                return self.go_free(X64TraceResume.Run)?
             }
             if native_ranges_cover(self.watches[index].ranges, pc) {
                 held: native_low_bytes(registers[self.watches[index].register], self.watches[index].bytes.len())
@@ -3595,8 +3595,8 @@ NativeSession: struct {
                 }
             }
             // A trap byte the step reached runs, so the stop is a trap's.
-            if self.placed_live(pc) != None -> return self.placed_hit(pc)
-            if self.has_site(pc) -> return self.resume(X64TraceResume.Step)
+            if self.placed_live(pc) != None -> return self.placed_hit(pc)?
+            if self.has_site(pc) -> return self.resume(X64TraceResume.Step)?
         }
     }
 
@@ -3696,7 +3696,7 @@ NativeSession: struct {
     // it, then the instruction it is at, a caller's its call.
     routine_text: fn(^self, frame: NativeFrame, number: Int, innermost: Bool{false}) -> String Never! {
         text: native_debug_routine_line(frame, number, "")
-        rows: native_listing_window(self, frame.pc, if innermost -> 0 else -> -1, 1)
+        rows: native_listing_window(^self, frame.pc, if innermost -> 0 else -> -1, 1)
         if rows.len() == 0 || !rows[0].valid -> return text
         "{text}{native_debug_instruction(rows[0])}\n"
     }
@@ -3707,7 +3707,7 @@ NativeSession: struct {
     fault_text: fn(^self, signal: Int) -> String Never! {
         registers: self.registers() ?? return ""
         pc: registers[X64_TRACE_RIP]
-        rows: native_listing_window(self, pc, 0, 1)
+        rows: native_listing_window(^self, pc, 0, 1)
         at: if rows.len() > 0 && rows[0].valid -> native_debug_instruction(rows[0]) else -> native_debug_hex(pc)
         if signal == NATIVE_DEBUG_SIGSEGV || signal == NATIVE_DEBUG_SIGBUS {
             if x64_trace_fault_address(self.trace) == .Val(address) {
@@ -3815,7 +3815,7 @@ NativeSession: struct {
         top: stack[stack.len() - 1]
         ^values: [ValueSnapshot]{}
         ^locals: self.locals() ?? return Err(err)
-        if self.dump != None -> native_dump_redact(locals)
+        if self.dump != None -> native_dump_redact(^locals)
         loop local in locals {
             values.push(ValueSnapshot{name: local.name, type_name: local.type_name, value: local.value})
         }
@@ -3959,7 +3959,7 @@ NativeSession: struct {
             return native_debug_bytes(dumped.memory, address, count) ?? [U8]{}
         }
         ^bytes: x64_trace_read(self.trace, address, count) ?? [U8]{}
-        self.restore_code(address, bytes)
+        self.restore_code(address, ^bytes)
         bytes
     }
 
@@ -3996,10 +3996,10 @@ NativeSession: struct {
                     }
                     self.trace.thread = watch.thread
                 }
-                return self.watch_steps(index)
+                return self.watch_steps(index)?
             }
         }
-        self.go_free(how)
+        self.go_free(how)?
     }
 
     // Let the program go on as `how` says, off a trap byte at its pc first:
@@ -4015,7 +4015,7 @@ NativeSession: struct {
         current: self.thread_row(self.trace.thread)
         if how == X64TraceResume.Run && current >= 0 && self.threads[current].rearmed {
             self.probe.on = -1
-            return self.resume(how)
+            return self.resume(how)?
         }
         ^registers: self.registers() ?? return Err(err)
         pc: registers[X64_TRACE_RIP]
@@ -4031,7 +4031,7 @@ NativeSession: struct {
             if !x64_trace_set_registers(self.trace, registers) {
                 return Err(NativeDebugError{detail: "couldn't set the program's registers"})
             }
-            if how == X64TraceResume.Run -> return self.resume(how)
+            if how == X64TraceResume.Run -> return self.resume(how)?
             loop {
                 stepped: self.resume(X64TraceResume.Step) ?? return Err(err)
                 if stepped.kind != NativeStopKind.Paused || stepped.code > 0 || stepped.fault > 0 {
@@ -4057,13 +4057,13 @@ NativeSession: struct {
                 return Ok(stepped)
             }
         }
-        self.resume(how)
+        self.resume(how)?
     }
 
     // Resume the program as `how` says: the stopped thread, and on a run
     // every other thread too; a step moves the stopped thread alone.
     resume: fn(^self, how: X64TraceResume) -> NativeEvent NativeDebugError! {
-        self.resume_threads(how, every: how == X64TraceResume.Run)
+        self.resume_threads(how, every: how == X64TraceResume.Run)?
     }
 
     // Resume the current thread as `how` says, and with `every` the
@@ -4594,7 +4594,7 @@ NativeSession: struct {
     // watches go with it.
     ended: fn(^self) Never! {
         self.trace.pid = -1
-        x64_trace_close(self.trace)
+        x64_trace_close(^self.trace)
         self.threads = [NativeThread]{}
         self.sites = [Int:Int]{}
         self.forget_placed()
@@ -4671,10 +4671,10 @@ NativeSession: struct {
                     if self.probe.passes[hit].move >= 0 {
                         keep: self.probe.passes[hit].move + 1
                         loop self.moves.len() > keep -> _: self.moves.pop()
-                        return self.back(before)
+                        return self.back(before)?
                     }
                     mark: self.probe.passes[hit].mark
-                    return self.seek_from(1, mark, before)
+                    return self.seek_from(1, mark, before)?
                 }
                 self.notes = self.ended_watches(before)
                 self.nowhere = "the replay holds no breakpoint or watch hit before this stop"
@@ -4684,7 +4684,7 @@ NativeSession: struct {
                 // A line whose passes begin the window may have earlier ones.
                 if !target.edge || window == 1 {
                     mark: self.probe.passes[target.index].mark
-                    return self.seek_from(window, mark, before)
+                    return self.seek_from(window, mark, before)?
                 }
             }
             if window == 1 {
@@ -4715,7 +4715,7 @@ NativeSession: struct {
         loop self.moves.len() > window + 1 -> _: self.moves.pop()
         was: self.moves.pop() ?? return Err(NativeDebugError{detail: "the replay has no move {window} to go back from"})
         self.moves.push(NativeMove{word: "seek", armed: self.armed(), rules: self.ruled(), asks: was.asks.move(), watching: was.watching.move(), settle: false, mark: mark})
-        self.back(before)
+        self.back(before)?
     }
 
     // Make the moves again, the last of them reaching the stop a reverse
@@ -4942,9 +4942,9 @@ NativeSession: struct {
         if self.alive() -> self.plant_breakpoints() ?? return Err(err)
         if ended == .Val(stop) -> return Ok(stop)
         if self.breakpoint_at(address) == .Val(number) {
-            return self.paused("breakpoint {number}.1")
+            return self.paused("breakpoint {number}.1")?
         }
-        self.paused("reverse")
+        self.paused("reverse")?
     }
 
     // `why <place>` in a replay: the write that gave `place` (a local of the
@@ -5012,7 +5012,7 @@ NativeSession: struct {
         cfa: frame.cfa
         lost: "The replay didn't come back to this stop, so `why` can't follow `{operand}`\n"
         again: self.rerun(self.moves.len(), 1, [Int]{pc, entry}) ?? return Err(err)
-        if !self.stopped_at(again, pc, task) -> return Ok(NativeWhy{text: lost, recover: false})
+        if !self.stopped_at(again, pc, task)? -> return Ok(NativeWhy{text: lost, recover: false})
         // This stop's own pass, when its thread counted it as it trapped.
         own: self.probe.on == pc && self.probe.on_thread == self.trace.thread
         ^opened: -1
@@ -5055,7 +5055,7 @@ NativeSession: struct {
         self.moves = moves
         back: self.rerun(self.moves.len(), -1, [Int]{}) ?? return Err(err)
         if failed == .Val(failure) -> return Err(failure)
-        if !self.stopped_at(back, pc, task) -> return Ok(NativeWhy{text: lost, recover: false})
+        if !self.stopped_at(back, pc, task)? -> return Ok(NativeWhy{text: lost, recover: false})
         writes: followed ?? return Ok(NativeWhy{text: lost, recover: false})
         if writes.len() == 0 {
             return Ok(NativeWhy{text: "{operand} = {shown}{label}: nothing wrote it since its frame began\n", recover: false})
@@ -5084,7 +5084,7 @@ NativeSession: struct {
     follow: fn(^self, stop: NativeMark, place: NativeWatchPlace, cfa: Int, spans: [NativeWatchSpan], now: [U8]) -> [NativeWrite]? NativeDebugError! {
         ^_: self.rerun(self.moves.len(), -1, [Int]{}) ?? return Err(err)
         if !self.alive() -> return Ok(None)
-        if place.register >= 0 -> return self.follow_register(stop, place, cfa, now)
+        if place.register >= 0 -> return self.follow_register(stop, place, cfa, now)?
         memory: NativeMemory{trace: Val(self.trace), blocks: [NativeBlock]{}}
         bytes: native_debug_bytes(memory, place.address, now.len()) ?? return Ok(None)
         // A replay's run has no watch of its own before its first move.
@@ -5101,7 +5101,7 @@ NativeSession: struct {
         }
         reached: self.seek(stop) ?? return Err(err)
         if self.alive() -> self.unwatch(-1) ?? return Err(err)
-        if !self.stopped_at(reached, stop.address, stop.task) -> return Ok(None)
+        if !self.stopped_at(reached, stop.address, stop.task)? -> return Ok(None)
         after: native_debug_bytes(memory, place.address, now.len()) ?? return Ok(None)
         if after != now -> return Ok(None)
         // The trail's writes are the answer; the trail ends with it.
@@ -5262,7 +5262,7 @@ NativeSession: struct {
         task: self.thread_task(self.trace.thread, registers).task
         starts: self.line_starts(here.file, here.line)
         again: self.rerun(self.moves.len(), 1, starts) ?? return Err(err)
-        if !self.stopped_at(again, pc, task) {
+        if !self.stopped_at(again, pc, task)? {
             return Ok("The replay didn't come back to this stop, so `why` can't follow `{operand}`\n")
         }
         own: self.probe.on == pc && self.probe.on_thread == self.trace.thread
@@ -5510,28 +5510,28 @@ NativeSession: struct {
             .Exited -> Ok(NativeStop{kind: NativeStopKind.Exited, reason: "exited", code: event.code, frame: None})
             .Signaled -> Ok(NativeStop{kind: NativeStopKind.Signaled, reason: native_debug_signal_name(event.code), code: -1, frame: None})
             .Paused -> {
-                if event.exiting > 0 -> return self.in_jet("exiting {event.exiting}", event.exiting)
+                if event.exiting > 0 -> return self.in_jet("exiting {event.exiting}", event.exiting)?
                 if event.fault > 0 {
                     ^stop: self.in_jet("fault {native_debug_signal_name(event.fault)}", event.fault) ?? return Err(err)
                     stop.fault = self.fault_text(event.fault)
                     return Ok(stop)
                 }
-                if event.code < 0 -> return self.paused("pause")
+                if event.code < 0 -> return self.paused("pause")?
                 ^registers: self.registers() ?? return Err(err)
                 // The trap comes after the write: its line holds pc - 1.
                 if event.code > 0 {
                     return Ok(NativeStop{kind: NativeStopKind.Paused, reason: "watchpoint {event.code}", code: 0, frame: Val(native_frames_at(self.image, registers[X64_TRACE_RIP] - 1)[0])})
                 }
                 at: registers[X64_TRACE_RIP] - 1
-                if !self.trap_at(at) -> return self.paused("signal SIGTRAP")
+                if !self.trap_at(at) -> return self.paused("signal SIGTRAP")?
                 registers[X64_TRACE_RIP] = at
                 if !x64_trace_set_registers(self.trace, registers) {
                     return Err(NativeDebugError{detail: "couldn't set the program's registers"})
                 }
                 if self.breakpoint_at(at) == .Val(number) {
-                    return self.paused("breakpoint {number}.1")
+                    return self.paused("breakpoint {number}.1")?
                 }
-                self.paused("signal SIGTRAP")
+                self.paused("signal SIGTRAP")?
             }
         }
     }
@@ -5611,15 +5611,15 @@ NativeSession: struct {
         ^registers: self.registers() ?? return Err(err)
         start: registers[X64_TRACE_RIP]
         function: x64_jetline_find(self.image.lines, start)
-        if function < 0 -> return self.step_out()
+        if function < 0 -> return self.step_out()?
         self.step_rows_of(function)
         line: native_step_line_at(self.step_rows, start)
         base: self.frame_base(registers, start)
-        if calls == NativeStepCalls.Over -> return self.line_over(function, line, base, reason)
+        if calls == NativeStepCalls.Over -> return self.line_over(function, line, base, reason)?
         loop _ in 0..<NATIVE_DEBUG_MOST_STEPS {
             before: registers
             event: self.go(X64TraceResume.Step) ?? return Err(err)
-            if event.ends_run() -> return self.stopped(event)
+            if event.ends_run() -> return self.stopped(event)?
             registers = self.registers() ?? return Err(err)
             ^pc: registers[X64_TRACE_RIP]
             if registers[X64_TRACE_RSP] == before[X64_TRACE_RSP] - 8 {
@@ -5637,18 +5637,18 @@ NativeSession: struct {
             }
             here: x64_jetline_find(self.image.lines, pc)
             if here < 0 {
-                if registers[X64_TRACE_RSP] >= base -> return self.paused(reason)
+                if registers[X64_TRACE_RSP] >= base -> return self.paused(reason)?
                 next
             }
             frame: self.frame_base(registers, pc)
-            if frame > base -> return self.paused(reason)
+            if frame > base -> return self.paused(reason)?
             if pc == self.openings[here].at || !native_row_start(self.image, here, pc) -> next
-            if frame < base -> return self.paused(reason)
+            if frame < base -> return self.paused(reason)?
             if (x64_jetline_line(self.image.lines, self.image.lines.functions[here], pc) ?? 0) != line {
-                return self.paused(reason)
+                return self.paused(reason)?
             }
         }
-        self.paused(reason)
+        self.paused(reason)?
     }
 
     // `next` on `line` of function `index`, whose frame's canonical frame
@@ -5664,7 +5664,7 @@ NativeSession: struct {
     line_over: fn(^self, index: Int, line: Int, base: Int, reason: String) -> NativeStop NativeDebugError! {
         returned: native_debug_word(self.trace, base - 8) ?? 0
         if self.watches.len() > 0 || self.probe.sites.len() > 0 {
-            return self.line_over_traps(index, line, base, returned, reason)
+            return self.line_over_traps(index, line, base, returned, reason)?
         }
         low: self.image.lines.functions[index].low
         high: self.image.lines.functions[index].high
@@ -5672,7 +5672,7 @@ NativeSession: struct {
         loop _ in 0..<NATIVE_DEBUG_LINE_STEPS {
             before: registers
             event: self.go(X64TraceResume.Step) ?? return Err(err)
-            if event.ends_run() -> return self.stopped(event)
+            if event.ends_run() -> return self.stopped(event)?
             registers = self.registers() ?? return Err(err)
             ^pc: registers[X64_TRACE_RIP]
             if registers[X64_TRACE_RSP] == before[X64_TRACE_RSP] - 8 {
@@ -5687,21 +5687,21 @@ NativeSession: struct {
             }
             // A breakpoint the step reached stops it, as its trap would.
             if self.trap_at(pc) && self.breakpoint_at(pc) == .Val(number) {
-                return self.paused("breakpoint {number}.1")
+                return self.paused("breakpoint {number}.1")?
             }
-            if pc == returned && registers[X64_TRACE_RSP] >= base -> return self.paused(reason)
+            if pc == returned && registers[X64_TRACE_RSP] >= base -> return self.paused(reason)?
             if pc < low || pc >= high {
-                return self.line_over_traps(index, line, base, returned, reason)
+                return self.line_over_traps(index, line, base, returned, reason)?
             }
             self.step_rows_of(index)
             here: native_step_line(self.step_rows, pc)
             if here < 0 || pc == low -> next
             frame: self.frame_base(registers, pc)
-            if frame > base -> return self.paused(reason)
-            if frame < base -> return self.line_over_traps(index, line, base, returned, reason)
-            if here != line -> return self.paused(reason)
+            if frame > base -> return self.paused(reason)?
+            if frame < base -> return self.line_over_traps(index, line, base, returned, reason)?
+            if here != line -> return self.paused(reason)?
         }
-        self.line_over_traps(index, line, base, returned, reason)
+        self.line_over_traps(index, line, base, returned, reason)?
     }
 
     // Read function `index`'s statement rows into `step_rows` unless they
@@ -5819,33 +5819,33 @@ NativeSession: struct {
         self.plant_owned(owned) ?? return Err(err)
         loop {
             event: self.go(X64TraceResume.Run) ?? return Err(err)
-            if event.ends_run() -> return self.stopped(event)
+            if event.ends_run() -> return self.stopped(event)?
             ^registers: self.registers() ?? return Err(err)
             at: registers[X64_TRACE_RIP] - 1
-            if !self.trap_at(at) -> return self.paused("signal SIGTRAP")
+            if !self.trap_at(at) -> return self.paused("signal SIGTRAP")?
             registers[X64_TRACE_RIP] = at
             if !x64_trace_set_registers(self.trace, registers) {
                 return Err(NativeDebugError{detail: "couldn't set the program's registers"})
             }
-            if self.breakpoint_at(at) == .Val(number) -> return self.paused("breakpoint {number}.1")
+            if self.breakpoint_at(at) == .Val(number) -> return self.paused("breakpoint {number}.1")?
             if self.trace.thread != stepping -> next
-            if at == returned && registers[X64_TRACE_RSP] >= base -> return self.paused(reason)
+            if at == returned && registers[X64_TRACE_RSP] >= base -> return self.paused(reason)?
             if at < low || at >= high -> next
             frame: self.frame_base(registers, at)
-            if frame > base -> return self.paused(reason)
+            if frame > base -> return self.paused(reason)?
             if frame < base {
                 self.lift_owned(owned)
                 back: self.run_out_to(base) ?? return Err(err)
                 if back == .Stopped(stop) -> return Ok(stop)
                 pc: (self.registers() ?? return Err(err))[X64_TRACE_RIP]
                 if pc >= low && pc < high && pc != low && native_row_start(self.image, index, pc) && (x64_jetline_line(self.image.lines, self.image.lines.functions[index], pc) ?? 0) != line {
-                    return self.paused(reason)
+                    return self.paused(reason)?
                 }
                 self.plant_owned(owned) ?? return Err(err)
                 next
             }
             if (x64_jetline_line(self.image.lines, self.image.lines.functions[index], at) ?? 0) != line {
-                return self.paused(reason)
+                return self.paused(reason)?
             }
         }
     }
@@ -5857,7 +5857,7 @@ NativeSession: struct {
         frames: self.unwind() ?? return Err(err)
         loop k in 0..<frames.len() {
             if k + 1 < frames.len() && frames[k + 1].cfa == base {
-                return self.run_to_return(frames[k + 1].pc, frames[k].cfa)
+                return self.run_to_return(frames[k + 1].pc, frames[k].cfa)?
             }
         }
         Ok(NativeReturn.Returned)
@@ -5866,9 +5866,9 @@ NativeSession: struct {
     // The current thread's frames, innermost first (unwind_from), or the
     // focused task's (`focus`).
     unwind: fn(self) -> [NativeUnwound] NativeDebugError! {
-        if self.focus == .Val(focused) -> return self.unwind_from(focused, parked: self.focus_saved)
+        if self.focus == .Val(focused) -> return self.unwind_from(focused, parked: self.focus_saved)?
         registers: self.registers() ?? return Err(err)
-        self.unwind_from(registers)
+        self.unwind_from(registers)?
     }
 
     // The frames of a stack whose innermost registers are `start`,
@@ -6098,7 +6098,7 @@ native_frames_place: fn(frames: ^NativeFrames, address: Int, debug: [X64Function
         loop k in 0..<4 -> bytes[rela.at + k] = U8{(value >> (8 * k)) & 0xff}
     }
     code: NativeCode{address: address, bytes: bytes.move()}
-    native_frames_index(frames.fdes, code, frames.sections.len())
+    native_frames_index(^frames.fdes, code, frames.sections.len())
     frames.sections.push(code)
     frames.fdes.sort_by(fn(left: NativeFde, right: NativeFde) { left.start <=> right.start })
 }
@@ -6138,7 +6138,7 @@ native_opening: fn(image: NativeImage, index: Int, code: NativeCode) -> NativeOp
     ^at: function.rows
     ^row: X64LineRow{at: function.low, line: 1}
     loop at < function.rows_end {
-        x64_jetline_next(image.lines.table, at, row)
+        x64_jetline_next(image.lines.table, ^at, ^row)
         if row.call || row.at == function.low -> next
         bytes: native_code_at(code, row.at)
         if native_bytes_at(bytes, 0, [U8]{0x55, 0x48, 0x89, 0xe5}) {
@@ -6232,7 +6232,7 @@ native_line_addresses: fn(image: NativeImage, file: String, line: Int) -> [Int] 
         ^at: function.rows
         ^row: X64LineRow{at: function.low, line: 1}
         loop at < function.rows_end {
-            x64_jetline_next(image.lines.table, at, row)
+            x64_jetline_next(image.lines.table, ^at, ^row)
             if row.call -> next
             site: native_line_site(described, row.at)
             same: native_line_site_file(described, site)
@@ -6309,7 +6309,7 @@ native_body_start: fn(image: NativeImage, index: Int) -> Int Never! {
     ^at: function.rows
     ^row: X64LineRow{at: function.low, line: 1}
     loop at < function.rows_end {
-        x64_jetline_next(image.lines.table, at, row)
+        x64_jetline_next(image.lines.table, ^at, ^row)
         if !row.call && row.at > function.low -> return row.at
     }
     function.low
@@ -6331,7 +6331,7 @@ native_step_rows: fn(image: NativeImage, index: Int) -> NativeStepRows Never! {
     ^at: function.rows
     ^row: X64LineRow{at: function.low, line: 1}
     loop at < function.rows_end {
-        x64_jetline_next(image.lines.table, at, row)
+        x64_jetline_next(image.lines.table, ^at, ^row)
         if row.call -> next
         rows.starts.push(row.at)
         rows.lines.push(row.line)
@@ -6408,7 +6408,7 @@ native_step_targets: fn(image: NativeImage, index: Int, line: Int) -> [Int] Neve
     ^at: function.rows
     ^row: X64LineRow{at: function.low, line: 1}
     loop at < function.rows_end {
-        x64_jetline_next(image.lines.table, at, row)
+        x64_jetline_next(image.lines.table, ^at, ^row)
         if row.call || row.at == function.low -> next
         if row.line != line -> targets.push(row.at)
     }
@@ -6421,7 +6421,7 @@ native_row_start: fn(image: NativeImage, index: Int, pc: Int) -> Bool Never! {
     ^at: function.rows
     ^row: X64LineRow{at: function.low, line: 1}
     loop at < function.rows_end {
-        x64_jetline_next(image.lines.table, at, row)
+        x64_jetline_next(image.lines.table, ^at, ^row)
         if row.call -> next
         if row.at == pc -> return true
         if row.at > pc -> return false
@@ -7323,7 +7323,7 @@ native_debug_unbound: fn(variable: NativeVariable, line: Int) -[]> Bool {
 native_entry_register: fn(bytes: [U8], from: Int, to: Int) -> Int Never! {
     if to - from < 3 || to > bytes.len() || bytes[from] != 0xa3 -> return -1
     ^at: from + 1
-    length: link_debug_uleb(bytes, at)
+    length: link_debug_uleb(bytes, ^at)
     if length <= 0 || at + length > to -> return -1
     native_location_register(bytes, at, at + length)
 }
@@ -7373,7 +7373,7 @@ native_call_value: fn(memory: NativeMemory, frame: NativeUnwound, value: [U8]) -
     if value.len() == 0 -> return None
     if value[0] == 0x11 {
         ^at: 1
-        return Val(x64_jetline_sleb(value, at))
+        return Val(x64_jetline_sleb(value, ^at))
     }
     base: native_place_base(frame, value, 0) ?? return None
     native_place_through(memory, value, base, value.len())
@@ -7439,18 +7439,18 @@ native_place_base: fn(frame: NativeUnwound, bytes: [U8], from: Int) -> NativePla
     if {
         op >= 0x70 && op <= 0x8f -> {
             base: native_register_value(frame, op - 0x70) ?? return None
-            address = base + x64_jetline_sleb(bytes, at)
+            address = base + x64_jetline_sleb(bytes, ^at)
         }
         op == 0x92 -> {
-            register: link_debug_uleb(bytes, at)
+            register: link_debug_uleb(bytes, ^at)
             base: native_register_value(frame, register) ?? return None
-            address = base + x64_jetline_sleb(bytes, at)
+            address = base + x64_jetline_sleb(bytes, ^at)
         }
         op == 0x91 -> {
             if !frame.known[X64_TRACE_RBP] -> return None
-            address = frame.registers[X64_TRACE_RBP] + x64_jetline_sleb(bytes, at)
+            address = frame.registers[X64_TRACE_RBP] + x64_jetline_sleb(bytes, ^at)
         }
-        op == 0x11 -> address = x64_jetline_sleb(bytes, at)
+        op == 0x11 -> address = x64_jetline_sleb(bytes, ^at)
         else -> return None
     }
     Val(NativePlaceBase{address: address, next: at})
@@ -7649,7 +7649,7 @@ native_location_register: fn(bytes: [U8], from: Int, to: Int) -> Int Never! {
     if op >= 0x50 && op <= 0x6f -> return op - 0x50
     if op != 0x90 -> return -1
     ^at: from + 1
-    link_debug_uleb(bytes, at)
+    link_debug_uleb(bytes, ^at)
 }
 
 // The debug-register spans that cover the `size` bytes at `address`: each
@@ -8047,7 +8047,7 @@ native_debug_entries: fn(image: NativeImage, memory: NativeMemory, entry: Int, s
         shown_key: native_render(image, memory, keyed.ty, stored, base + keyed.offset, depth + 1) ?? NATIVE_DEBUG_UNAVAILABLE
         shown_value: native_render(image, memory, valued.ty, stored, base + valued.offset, depth + 1) ?? NATIVE_DEBUG_UNAVAILABLE
         ^ordered: NativeDebugEntry{number: k, text: "", shown: "{shown_key}: {shown_value}"}
-        native_debug_key_order(image, memory, keyed.ty, stored, base + keyed.offset, ordered)
+        native_debug_key_order(image, memory, keyed.ty, stored, base + keyed.offset, ^ordered)
         entries.push(ordered)
     }
     entries.sort_by(fn(left: NativeDebugEntry, right: NativeDebugEntry) { (left.text <=> right.text).then(left.number <=> right.number) })

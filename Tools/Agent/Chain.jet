@@ -352,7 +352,7 @@ stage_inputs: fn(tree: String) -[Env, Exec, FS, IO, Time.Wait]> [String] Never! 
     ^read: compiler_packages(tree, [String]{"inputs"})
     loop extra in
         ([String]{"Compiler/Prelude", "Compiler/JetRuntime", "Compiler/Toolchain", "env.jet", "flake.nix", "flake.lock"}) {
-        walk_into(tree, extra, read)
+        walk_into(tree, extra, ^read)
     }
     sources: files.join(tree, "Compiler/JetRuntime/sources.list")
     if files.exists(sources) {
@@ -1154,7 +1154,7 @@ chain_main: fn(args: [String], seedpub: String) -[Env, Exec, FS, IO, Time, Time.
     sys.set_stack_limit(Val(1073741824), Val(1073741824)) ?? ()
     nsdir: "{r.run}/chain-ns/{sys.pid()}"
     ^c: Chain{r: r, tree: tree, level: options.level.copy(), auto: options.auto, out: out.copy(), logs: "{out}/logs", base: base_sha, base_src: base_src, seed: seed.copy(), cid: cid.copy(), ver: cid.partition("#").head.copy(), mem: memory_bytes(process.env_nonempty("CHAIN_MEMMAX") ?? "24G"), store: store, cap: cap, work: work.copy(), nsdir: nsdir.copy(), mode: "", rows: [String]{}, sha: [String:String]{}, pk: [String:String]{}, miss: "", cpus: [Int]{}, seed_sha: "", seed_pk: "", bin: "-", digest: "-", members: [String]{}, reasons: [String]{}, nchanged: "not computed (explicit level)", started: time.unix_ns()}
-    code: chain_run(c, options, seedpub)
+    code: chain_run(^c, options, seedpub)
     files.remove_all(work) ?? ()
     files.remove_all(nsdir) ?? ()
     code
@@ -1199,10 +1199,10 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
     if c.level != "check" {
         c.bin = content_hash(c.tree, stage_inputs(c.tree), "chain-build-inputs-v2")
     }
-    if seedpub != "" -> return seed_published(c, seedpub)
+    if seedpub != "" -> return seed_published(^c, seedpub)
     if options.dry {
         c.mode = "dry"
-        got: chain(c)
+        got: chain(^c)
         print("dry run: level {c.level}, store {c.store}")
         loop row in c.rows {
             cells: row.split("\t").to_list()
@@ -1219,16 +1219,16 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
     if held != "" {
         c.cpus = parse_cpus(held)
         c.mode = "run"
-        chain(c)
-        return finish(c, "CPUs {held}")
+        chain(^c)
+        return finish(^c, "CPUs {held}")
     }
     lock_path: files.join(c.tree, ".chain-lock")
     _tree_lock: files.lock(lock_path) ?? fail("cannot lock `{lock_path}`: {err}")
     // Reuse what the store holds; a complete hit finishes without a slot.
     c.mode = "probe"
-    probed: chain(c)
-    if probed == 0 -> return finish(c, "none (every stage REUSED)")
-    if probed != 3 -> return finish(c, "none (a stage failed while reusing)")
+    probed: chain(^c)
+    if probed == 0 -> return finish(^c, "none (every stage REUSED)")
+    if probed != 3 -> return finish(^c, "none (a stage failed while reusing)")
     ^small: true
     ^seen: false
     loop stage in stage_order(c.level) {
@@ -1241,8 +1241,8 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
     c.cpus = parse_cpus(slot.cpus)
     started: time.unix_ns()
     c.mode = "run"
-    chain(c)
-    code: finish(c, "CPUs {slot.cpus} (one slot for every stage the store lacked)")
+    chain(^c)
+    code: finish(^c, "CPUs {slot.cpus} (one slot for every stage the store lacked)")
     ledger(c.r, slot.name, slot.queued, lane_of(c.tree), started, code, peak_mb(c), "Chain.jet {c.tree} {c.level}")
     code
 }
@@ -1270,19 +1270,19 @@ changed_summary: fn(changed: [Change]) -> String Never! {
 chain: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     c.rows = [String]{}
     c.miss = ""
-    if c.level == "check" -> return check_stage(c)
-    ^got: build_stage(c, "s1", c.seed.copy(), c.seed_sha.copy(), c.seed_pk.copy(), c.cid.copy(), 12)
+    if c.level == "check" -> return check_stage(^c)
+    ^got: build_stage(^c, "s1", c.seed.copy(), c.seed_sha.copy(), c.seed_pk.copy(), c.cid.copy(), 12)
     if got != 0 || c.level == "s1" -> return got
     s1_dir: files.join(c.out, "s1")
     s2_dir: files.join(c.out, "s2")
-    got = build_stage(c, "s2", s1_dir, c.sha.get("s1") ?? "", c.pk.get("s1") ?? "", c.cid.copy(), 12)
+    got = build_stage(^c, "s2", s1_dir, c.sha.get("s1") ?? "", c.pk.get("s1") ?? "", c.cid.copy(), 12)
     if got != 0 -> return got
     s2: c.sha.get("s2") ?? ""
     pack2: c.pk.get("s2") ?? ""
     next_identity: "{c.ver}#{s2}"
-    got = build_stage(c, "s3", s2_dir, s2, pack2, next_identity, 12)
+    got = build_stage(^c, "s3", s2_dir, s2, pack2, next_identity, 12)
     if got != 0 || c.level != "full+threads" -> return got
-    build_stage(c, "t1", s2_dir, s2, pack2, next_identity, 1)
+    build_stage(^c, "t1", s2_dir, s2, pack2, next_identity, 1)
 }
 
 // One RESULT row: stage status rc wall_s peak_rss_mb sha256 key note.
@@ -1494,7 +1494,7 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
     if found != "" {
         touch_used(found)
         sha: c.sha.get(n) ?? ""
-        rec(c, [String]{n.copy(), "REUSED", "0", since(t0), meta_of(found, "rss_mb"), sha.copy(), k.copy(), "pack {prefix(c.pk.get(n) ?? "", 16)}, native.key {prefix(meta_of(found, "native_key"), 16)}; built {meta_of(found, "created")} in {meta_of(found, "wall_s")}s by {meta_of(found, "lane")}"})
+        rec(^c, [String]{n.copy(), "REUSED", "0", since(t0), meta_of(found, "rss_mb"), sha.copy(), k.copy(), "pack {prefix(c.pk.get(n) ?? "", 16)}, native.key {prefix(meta_of(found, "native_key"), 16)}; built {meta_of(found, "created")} in {meta_of(found, "wall_s")}s by {meta_of(found, "lane")}"})
         say("{n} REUSED {prefix(k, 16)} (jet {prefix(sha, 16)}, pack {prefix(c.pk.get(n) ?? "", 16)})")
         return 0
     }
@@ -1529,7 +1529,7 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
     files.remove_all(build_out) ?? ()
     if !files.is_file(jet) || !files.is_file(files.join(pack, "native.key")) {
         failure: err_head(files.join(c.logs, "{n}.err"))
-        rec(c, [String]{n.copy(), "FAILED", "{ran.rc}", tenths(ran.ns), "{ran.rss}", "-", k.copy(), "{if files.is_file(jet) -> "no runtime pack" else -> "no binary"}; keep-going rows={rows}; {failure}"})
+        rec(^c, [String]{n.copy(), "FAILED", "{ran.rc}", tenths(ran.ns), "{ran.rss}", "-", k.copy(), "{if files.is_file(jet) -> "no runtime pack" else -> "no binary"}; keep-going rows={rows}; {failure}"})
         say("{n} FAILED rc={ran.rc} rows={rows} (logs {c.logs}/{n}.err)")
         return 1
     }
@@ -1551,9 +1551,9 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
         ^lines: [String]{"stage={n}", "kind=build", "sha256={sha}", "packhash={hash}", "native_key={native_key}", "wall_s={wall}", "rss_mb={ran.rss}", "lane={lane_of(c.tree)}", "tree={c.tree}"}
         lines.extend(mat)
         store_put(c, k, "build", dir, lines)
-        rec(c, [String]{n.copy(), "BUILT", "0", wall, "{ran.rss}", sha.copy(), k.copy(), "pack {prefix(hash, 16)}, native.key {prefix(native_key, 16)}; stored"})
+        rec(^c, [String]{n.copy(), "BUILT", "0", wall, "{ran.rss}", sha.copy(), k.copy(), "pack {prefix(hash, 16)}, native.key {prefix(native_key, 16)}; stored"})
     } else {
-        rec(c, [String]{n.copy(), "DIRTY", "{ran.rc}", wall, "{ran.rss}", sha.copy(), k.copy(), "binary with rc={ran.rc} keep-going rows={rows} traps={traps} (not stored; {c.logs}/{n}-traps.txt)"})
+        rec(^c, [String]{n.copy(), "DIRTY", "{ran.rc}", wall, "{ran.rss}", sha.copy(), k.copy(), "binary with rc={ran.rc} keep-going rows={rows} traps={traps} (not stored; {c.logs}/{n}-traps.txt)"})
     }
     say("{n} built rc={ran.rc} rows={rows} traps={traps} wall {wall}s rss {ran.rss}MB (jet {prefix(sha, 16)}, pack {prefix(hash, 16)}, native.key {prefix(native_key, 16)})")
     0
@@ -1567,7 +1567,7 @@ check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     write_keys(c, "check", mat)
     t0: time.unix_ns()
     if c.members.len() == 0 {
-        rec(c, [String]{"check", "OK", "0", "0", "0", "-", k.copy(), "no package touched: nothing to check"})
+        rec(^c, [String]{"check", "OK", "0", "0", "0", "-", k.copy(), "no package touched: nothing to check"})
         say("check: no package touched")
         return 0
     }
@@ -1583,7 +1583,7 @@ check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
         touch_used(found)
         rc: meta_of(found, "rc")
         summary: meta_of(found, "summary")
-        rec(c, [String]{"check", "REUSED", rc.copy(), since(t0), meta_of(found, "rss_mb"), "-", k.copy(), summary.copy()})
+        rec(^c, [String]{"check", "REUSED", rc.copy(), since(t0), meta_of(found, "rss_mb"), "-", k.copy(), summary.copy()})
         say("check REUSED {prefix(k, 16)}: {summary}")
         return if rc == "0" -> 0 else -> 1
     }
@@ -1625,7 +1625,7 @@ check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
         lines.extend(mat)
         store_put(c, k, "check", kept, lines)
     }
-    rec(c, [String]{"check", if worst == 0 -> "OK" else -> "FAILED", "{worst}", tenths(wall), "{peak}", "-", k.copy(), summary.copy()})
+    rec(^c, [String]{"check", if worst == 0 -> "OK" else -> "FAILED", "{worst}", tenths(wall), "{peak}", "-", k.copy(), summary.copy()})
     worst
 }
 
@@ -1684,14 +1684,14 @@ finish: fn(c: ^Chain, slot_note: String) -[Env, Exec, FS, IO, Time, Time.Wait]> 
             code = 1
             note = "s2 {prefix(s2, 16)} != s3 {prefix(s3, 16)}"
         }
-        rec(c, [String]{"fixed_point", if verdict == "FIXED_POINT" -> "SAME" else -> "DIFFERENT", "{code}", "0", "0", s3.copy(), "-", "cmp s2 s3 (jet and jet.o)"})
+        rec(^c, [String]{"fixed_point", if verdict == "FIXED_POINT" -> "SAME" else -> "DIFFERENT", "{code}", "0", "0", s3.copy(), "-", "cmp s2 s3 (jet and jet.o)"})
         if c.level == "full+threads" {
             t1: c.sha.get("t1") ?? ""
             if same_build(c, "t1", "s3") {
-                rec(c, [String]{"threads1", "SAME", "0", "0", "0", t1.copy(), "-", "cmp t1 (--threads 1) s3"})
+                rec(^c, [String]{"threads1", "SAME", "0", "0", "0", t1.copy(), "-", "cmp t1 (--threads 1) s3"})
                 note = "{note}; t1 (--threads 1) == s3"
             } else {
-                rec(c, [String]{"threads1", "DIFFERENT", "1", "0", "0", t1.copy(), "-", "cmp t1 (--threads 1) s3"})
+                rec(^c, [String]{"threads1", "DIFFERENT", "1", "0", "0", t1.copy(), "-", "cmp t1 (--threads 1) s3"})
                 verdict = "THREADS_DIFFER"
                 code = 1
                 note = "{note}; t1 {prefix(t1, 16)} != s3"
@@ -2232,35 +2232,35 @@ put_text: fn(b: ^[U8], at: Int, text: String) {
     ^image: [U8]{}
     loop _ in 0..<544 -> image.push(U8{0})
     // ELF header: one program header at 64, three section headers at 256.
-    put(image, 32, 8, 64)
-    put(image, 40, 8, 256)
-    put(image, 54, 2, 56)
-    put(image, 56, 2, 1)
-    put(image, 58, 2, 64)
-    put(image, 60, 2, 3)
+    put(^image, 32, 8, 64)
+    put(^image, 40, 8, 256)
+    put(^image, 54, 2, 56)
+    put(^image, 56, 2, 1)
+    put(^image, 58, 2, 64)
+    put(^image, 60, 2, 3)
     // PT_LOAD, R+X, the whole image at address 0.
-    put(image, 64, 4, 1)
-    put(image, 68, 4, 5)
-    put(image, 96, 8, 544)
+    put(^image, 64, 4, 1)
+    put(^image, 68, 4, 5)
+    put(^image, 96, 8, 544)
     // lea "todo"(%rip),%rax at 128; mov $4,%rsi at 135; call jet_rt_unreachable at 142.
     code: [Int]{72, 141, 5, 65, 0, 0, 0, 72, 199, 198, 4, 0, 0, 0, 232, 13, 0, 0, 0}
-    loop at in 0..<code.len() -> put(image, 128 + at, 1, code[at])
-    put_text(image, 200, "todo")
+    loop at in 0..<code.len() -> put(^image, 128 + at, 1, code[at])
+    put_text(^image, 200, "todo")
     // Section 1: the symbol table at 448 (two entries), its strings in section 2 at 512.
-    put(image, 324, 4, 2)
-    put(image, 344, 8, 448)
-    put(image, 352, 8, 48)
-    put(image, 360, 4, 2)
-    put(image, 376, 8, 24)
-    put(image, 408, 8, 512)
-    put(image, 448, 4, 1)
-    put(image, 452, 1, 2)
-    put(image, 456, 8, 120)
-    put(image, 472, 4, 7)
-    put(image, 476, 1, 2)
-    put(image, 480, 8, 160)
-    put_text(image, 513, "owner")
-    put_text(image, 519, "jet_rt_unreachable")
+    put(^image, 324, 4, 2)
+    put(^image, 344, 8, 448)
+    put(^image, 352, 8, 48)
+    put(^image, 360, 4, 2)
+    put(^image, 376, 8, 24)
+    put(^image, 408, 8, 512)
+    put(^image, 448, 4, 1)
+    put(^image, 452, 1, 2)
+    put(^image, 456, 8, 120)
+    put(^image, 472, 4, 7)
+    put(^image, 476, 1, 2)
+    put(^image, 480, 8, 160)
+    put_text(^image, 513, "owner")
+    put_text(^image, 519, "jet_rt_unreachable")
     assert_eq(trap_owners(image), Val([String]{"owner"}))
     image[200] = U8{84}
     assert_eq(trap_owners(image), Val([String]{}))

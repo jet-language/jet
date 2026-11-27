@@ -12,10 +12,10 @@ XMLNS_NAMESPACE_URI: "http://www.w3.org/2000/xmlns/"
 
 pkg_data_bind_xml: fn(input: String, root_name: String?) -> SchemaBuilder DataBindError! {
     ^parser: XMLParser{chars: pkg_data_scalars(input), pos: 0}
-    root: parser.parse_document()
+    root: parser.parse_document()?
     preferred: root_name ?? pkg_data_type_name(root.name)
     ^builder: SchemaBuilder.new()
-    _: pkg_data_add_xml_record(builder, preferred, [XMLNode]{root})
+    _: pkg_data_add_xml_record(^builder, preferred, [XMLNode]{root})
     Ok(builder)
 }
 
@@ -31,7 +31,7 @@ XMLContent: enum {
 // XMLContent picks from Core's ScanEvent, the events the XML engine reads:
 // its `CData` is the engine's `Cdata`, and an `Element` is the run of events
 // from an element's start to its end.
-XML_CONTENT_COUNT: #run effect_vocabulary_view_count("Foreign/Data/XMLSchemaBinder.jet", embed_file("XMLSchemaBinder.jet"), "XMLContent", "Core/Encoding/XMLEngine.jet", embed_file("toolchain:Core/Encoding/XMLEngine.jet"), "ScanEvent", [String]{"CData", "Element"})
+XML_CONTENT_COUNT: #run effect_vocabulary_view_count("Foreign/Data/XMLSchemaBinder.jet", embed_file("XMLSchemaBinder.jet"), "XMLContent", "Core/Encoding/XMLEngine.jet", embed_file("toolchain:Core/Encoding/XMLEngine.jet"), "ScanEvent", [String]{"CData", "Element"})?
 
 // An element with its expanded name, expanded attributes, content kinds, and
 // the namespace bindings in scope.
@@ -96,13 +96,13 @@ XMLParser: struct {
         loop !self.at_end() && self.peek() != quote -> self.pos += 1
         if self.at_end() -> return Err(DataBindError{message: "XML {what} is not closed"})
         value: pkg_data_slice(self.chars, start, self.pos)
-        pkg_data_validate_xml_characters(value)
+        pkg_data_validate_xml_characters(value)?
         self.pos += 1
         Ok(value)
     }
 
     read_declaration_field: fn(^self, expected: String) -> String DataBindError! {
-        name: self.read_name()
+        name: self.read_name()?
         if name != expected {
             return Err(DataBindError{message: "XML declaration expected {expected}"})
         }
@@ -112,12 +112,12 @@ XMLParser: struct {
         }
         self.pos += 1
         self.skip_space()
-        self.read_quoted_value("declaration value")
+        self.read_quoted_value("declaration value")?
     }
 
     consume_processing_instruction: fn(^self) DataBindError! {
         self.pos += 2
-        target: self.read_name()
+        target: self.read_name()?
         if pkg_data_eq_ignore_case(target, "xml") {
             return Err(DataBindError{message: "XML processing-instruction target cannot be xml"})
         }
@@ -133,7 +133,7 @@ XMLParser: struct {
         if self.at_end() {
             return Err(DataBindError{message: "XML processing instruction is not closed"})
         }
-        pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))
+        pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))?
         self.pos += 2
     }
 
@@ -144,7 +144,7 @@ XMLParser: struct {
             return Err(DataBindError{message: "XML declaration needs a version field"})
         }
         self.skip_space()
-        version: self.read_declaration_field("version")
+        version: self.read_declaration_field("version")?
         if version != "1.0" {
             return Err(DataBindError{message: "XML declaration version must be 1.0"})
         }
@@ -154,7 +154,7 @@ XMLParser: struct {
             }
             self.skip_space()
             if self.starts_with("encoding") {
-                encoding: self.read_declaration_field("encoding")
+                encoding: self.read_declaration_field("encoding")?
                 if !pkg_data_eq_ignore_case(encoding, "UTF-8") {
                     return Err(DataBindError{message: "XML declaration encoding must be UTF-8"})
                 }
@@ -166,7 +166,7 @@ XMLParser: struct {
                 }
             }
             if !self.starts_with("?>") {
-                standalone: self.read_declaration_field("standalone")
+                standalone: self.read_declaration_field("standalone")?
                 if standalone != "yes" && standalone != "no" {
                     return Err(DataBindError{message: "XML declaration standalone must be yes or no"})
                 }
@@ -189,7 +189,7 @@ XMLParser: struct {
                 if !declaration_allowed {
                     return Err(DataBindError{message: "XML declaration is out of order"})
                 }
-                self.consume_xml_declaration()
+                self.consume_xml_declaration()?
                 declaration_allowed = false
                 next
             }
@@ -201,7 +201,7 @@ XMLParser: struct {
                 if text.contains("]]>") {
                     return Err(DataBindError{message: "XML text contains a close CDATA marker"})
                 }
-                pkg_data_validate_xml_entities(text)
+                pkg_data_validate_xml_entities(text)?
                 if stack.len() > 0 -> stack[stack.len() - 1].content.push(XMLContent.Text) else {
                     loop scalar in pkg_data_scalars(text) {
                         if !pkg_data_xml_is_space(scalar) {
@@ -220,7 +220,7 @@ XMLParser: struct {
                 if body.contains("--") || body.ends_with("-") {
                     return Err(DataBindError{message: "XML comment contains an invalid double hyphen"})
                 }
-                pkg_data_validate_xml_characters(body)
+                pkg_data_validate_xml_characters(body)?
                 if stack.len() > 0 -> stack[stack.len() - 1].content.push(XMLContent.Comment)
                 self.pos += 3
                 next
@@ -232,7 +232,7 @@ XMLParser: struct {
                 if self.at_end() {
                     return Err(DataBindError{message: "XML CDATA section is not closed"})
                 }
-                pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))
+                pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))?
                 if stack.len() == 0 {
                     return Err(DataBindError{message: "XML CDATA appears outside its root element"})
                 }
@@ -241,7 +241,7 @@ XMLParser: struct {
                 next
             }
             if self.starts_with("<?") {
-                self.consume_processing_instruction()
+                self.consume_processing_instruction()?
                 if stack.len() > 0 {
                     stack[stack.len() - 1].content.push(XMLContent.ProcessingInstruction)
                 }
@@ -249,25 +249,25 @@ XMLParser: struct {
             }
             if self.starts_with("</") {
                 self.pos += 2
-                raw_name: self.read_name()
+                raw_name: self.read_name()?
                 self.skip_space()
                 if self.peek() != ">" {
                     return Err(DataBindError{message: "XML close tag has trailing content"})
                 }
                 self.pos += 1
                 node: stack.pop() ?? return Err(DataBindError{message: "XML has an unmatched close tag"})
-                name: pkg_data_xml_resolve_name(raw_name, node.namespaces, true)
+                name: pkg_data_xml_resolve_name(raw_name, node.namespaces, true)?
                 if node.name != name {
                     return Err(DataBindError{message: "XML close tag {raw_name} does not match {node.name}"})
                 }
-                root = pkg_data_xml_attach(stack, root, node)
+                root = pkg_data_xml_attach(^stack, root, node)?
                 next
             }
             if self.starts_with("<!") {
                 return Err(DataBindError{message: "XML declaration is unsupported here"})
             }
             self.pos += 1
-            raw_name: self.read_name()
+            raw_name: self.read_name()?
             ^raw_attrs: [{name: String, value: String}]{}
             ^attr_names: [String]{}
             ^self_closing: false
@@ -282,7 +282,7 @@ XMLParser: struct {
                     self.pos += 1
                     break
                 }
-                attr_name: self.read_name()
+                attr_name: self.read_name()?
                 if attr_names.contains(attr_name) {
                     return Err(DataBindError{message: "XML has duplicate attribute {attr_name}"})
                 }
@@ -293,21 +293,21 @@ XMLParser: struct {
                 }
                 self.pos += 1
                 self.skip_space()
-                value: self.read_quoted_value("attribute {attr_name}")
+                value: self.read_quoted_value("attribute {attr_name}")?
                 if value.contains("<") {
                     return Err(DataBindError{message: "XML attribute {attr_name} contains <"})
                 }
-                pkg_data_validate_xml_entities(value)
+                pkg_data_validate_xml_entities(value)?
                 raw_attrs.push({name: attr_name, value: value})
             }
             inherited: if stack.len() > 0 -> stack[stack.len() - 1].namespaces else -> pkg_data_xml_initial_namespaces()
-            namespaces: pkg_data_xml_resolve_namespaces(inherited, raw_attrs)
-            name: pkg_data_xml_resolve_name(raw_name, namespaces, true)
+            namespaces: pkg_data_xml_resolve_namespaces(inherited, raw_attrs)?
+            name: pkg_data_xml_resolve_name(raw_name, namespaces, true)?
             ^attrs: [{name: String, value: String}]{}
             ^expanded_names: [String]{}
             loop attr in raw_attrs {
                 if attr.name == "xmlns" || attr.name.starts_with("xmlns:") -> next
-                expanded: pkg_data_xml_resolve_name(attr.name, namespaces, false)
+                expanded: pkg_data_xml_resolve_name(attr.name, namespaces, false)?
                 if expanded_names.contains(expanded) {
                     return Err(DataBindError{message: "XML has duplicate attribute {expanded}"})
                 }
@@ -315,7 +315,7 @@ XMLParser: struct {
                 attrs.push({name: expanded, value: attr.value})
             }
             node: XMLNode{name: name, attrs: attrs, content: [XMLContent]{}, namespaces: namespaces}
-            if self_closing -> root = pkg_data_xml_attach(stack, root, node) else {
+            if self_closing -> root = pkg_data_xml_attach(^stack, root, node)? else {
                 stack.push(node)
             }
         }
@@ -572,7 +572,7 @@ pkg_data_add_xml_record: fn(builder: ^SchemaBuilder, preferred: String, nodes: [
         loop child in children {
             if child.attrs.len() > 0 || !pkg_data_xml_is_simple(child) -> all_simple = false
         }
-        element: if all_simple -> BoundType.Scalar("String") else -> BoundType.Named(pkg_data_add_xml_record(builder, "{record.name}{pkg_data_type_name(child_name)}", children))
+        element: if all_simple -> BoundType.Scalar("String") else -> BoundType.Named(pkg_data_add_xml_record(^builder, "{record.name}{pkg_data_type_name(child_name)}", children))
         ty: if repeated -> BoundType.Array(element) else -> element
         fields.push(FieldSeed{wire_name: child_name, ty: ty, optional: present_count != nodes.len(), note: None})
     }

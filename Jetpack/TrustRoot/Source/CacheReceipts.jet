@@ -155,8 +155,8 @@ CacheReceipt: struct {
     // Issue for the current producer; CI and local publication share this
     // path and therefore one cache transport and verifier.
     issue: fn(role: String, provenance: CacheProvenance, version: Int, issued_unix: Int, expires_unix: Int, key: TrustKey) -[Env]> CacheReceipt TrustRootError! {
-        witness: trust_current_receipt_witness()
-        CacheReceipt.issue_with_witness(role, witness, provenance, version, issued_unix, expires_unix, key)
+        witness: trust_current_receipt_witness()?
+        CacheReceipt.issue_with_witness(role, witness, provenance, version, issued_unix, expires_unix, key)?
     }
 
     // Issue with an explicit witness (importers and focused tests).
@@ -164,14 +164,14 @@ CacheReceipt: struct {
         if trust_blank_or_multiline(role) {
             return Err(TrustRootError.CacheReceiptInvalid{detail: "cache receipt role is empty or contains a newline"})
         }
-        trust_validate_receipt_witness(witness)
+        trust_validate_receipt_witness(witness)?
         if expires_unix <= issued_unix {
             return Err(TrustRootError.CacheReceiptInvalid{detail: "cache receipt expiry must be after its issue time"})
         }
         if version == 0 {
             return Err(TrustRootError.CacheReceiptInvalid{detail: "cache receipt version must be positive"})
         }
-        provenance.validate()
+        provenance.validate()?
         signature: key.sign(provenance.canonical(role, witness, version, issued_unix, expires_unix).bytes())
         Ok(CacheReceipt{role: role, witness: witness, provenance: provenance, version: version, issued_unix: issued_unix, expires_unix: expires_unix, signature: signature})
     }
@@ -180,11 +180,11 @@ CacheReceipt: struct {
         if trust_blank_or_multiline(self.role) {
             return Err(TrustRootError.CacheReceiptInvalid{detail: "cache receipt role is empty or contains a newline"})
         }
-        trust_validate_receipt_witness(self.witness)
+        trust_validate_receipt_witness(self.witness)?
         if self.version == 0 || self.expires_unix <= self.issued_unix {
             return Err(TrustRootError.CacheReceiptInvalid{detail: "cache receipt version or expiry is invalid"})
         }
-        self.provenance.validate()
+        self.provenance.validate()?
         now: clock.now_unix()
         if now < self.issued_unix {
             return Err(TrustRootError.CacheReceiptInvalid{detail: "cache receipt is not valid until {self.issued_unix}"})
@@ -233,7 +233,7 @@ trust_current_receipt_witness: fn() -[Env]> String TrustRootError! {
         sys.get("CI") != None -> "ci"
         else -> "local:{sys.get("USER") ?? (sys.get("USERNAME") ?? "unknown")}"
     }
-    trust_validate_receipt_witness(witness)
+    trust_validate_receipt_witness(witness)?
     Ok(witness)
 }
 
@@ -266,7 +266,7 @@ trust_cache_role_component: fn(role: String) TrustRootError! {
 }
 
 trust_cache_key_pin_path: fn(roots_dir: String, role: String) -> String TrustRootError! {
-    trust_cache_role_component(role)
+    trust_cache_role_component(role)?
     Ok(files.join(files.join(roots_dir, "trust"), "cache-{role}.pin"))
 }
 
@@ -291,7 +291,7 @@ trust_read_cache_key_pin: fn(path: String, role: String) -[FS]> String TrustRoot
             }
         }
     }
-    text: files.read(path)
+    text: files.read(path)?
     ^key_id: String?{None}
     ^algorithm: String?{None}
     loop line in trust_root_lines(text) {
@@ -309,19 +309,19 @@ trust_read_cache_key_pin: fn(path: String, role: String) -[FS]> String TrustRoot
 // Pin a cache role's signing identity on first use. Existing pins are
 // immutable; rotating the key needs an explicit host-side rebind.
 trust_pin_cache_key: fn(roots_dir: String, role: String, key: TrustKey) -[FS]> TrustRootError! {
-    path: trust_cache_key_pin_path(roots_dir, role)
-    trust_ensure_trust_dir(roots_dir)
+    path: trust_cache_key_pin_path(roots_dir, role)?
+    trust_ensure_trust_dir(roots_dir)?
     expected: trust_cache_key_fingerprint(key)
     if files.create(path, if_exists: .Refuse) == {
         .Ok(created) -> {
             ^writer: created
-            writer.write_bytes(trust_cache_key_pin_body(key).bytes())
-            writer.fsync()
+            writer.write_bytes(trust_cache_key_pin_body(key).bytes())?
+            writer.fsync()?
         }
         .Err(error) -> {
             if error == {
                 .AlreadyExists(_) -> {
-                    actual: trust_read_cache_key_pin(path, role)
+                    actual: trust_read_cache_key_pin(path, role)?
                     if actual != expected {
                         return Err(TrustRootError.CacheKeyChanged{role: role, expected: expected, actual: actual})
                     }
@@ -334,9 +334,9 @@ trust_pin_cache_key: fn(roots_dir: String, role: String, key: TrustKey) -[FS]> T
 
 // Verify a cache role against its existing host pin.
 trust_verify_pinned_cache_key: fn(roots_dir: String, role: String, key: TrustKey) -[FS]> TrustRootError! {
-    path: trust_cache_key_pin_path(roots_dir, role)
+    path: trust_cache_key_pin_path(roots_dir, role)?
     expected: trust_cache_key_fingerprint(key)
-    actual: trust_read_cache_key_pin(path, role)
+    actual: trust_read_cache_key_pin(path, role)?
     if actual != expected {
         return Err(TrustRootError.CacheKeyChanged{role: role, expected: actual, actual: expected})
     }
@@ -362,7 +362,7 @@ trust_read_state_lines: fn(path: String, not_regular: String) -[FS]> [String]? T
         }
     }
     ^lines: [String]{}
-    loop line in trust_root_lines(files.read(path)) {
+    loop line in trust_root_lines(files.read(path)?) {
         if line.trim() != "" -> lines.push(line)
     }
     Ok(Val(lines))
@@ -384,11 +384,11 @@ trust_revoke_cache_builder: fn(roots_dir: String, builder: String) -[FS]> TrustR
     if trust_blank_or_multiline(builder) {
         return Err(TrustRootError.CacheReceiptInvalid{detail: "cache builder identity is empty or contains a newline"})
     }
-    dir: trust_ensure_trust_dir(roots_dir)
+    dir: trust_ensure_trust_dir(roots_dir)?
     path: trust_revoked_builders_path(roots_dir)
     ^builders: trust_read_state_lines(path, "revoked cache-builder list is not a regular file") ?? [String]{}
     builders.push(builder.copy())
-    trust_atomic_write(files.join(dir, "revoked-cache-builders"), trust_state_body(builders).bytes())
+    trust_atomic_write(files.join(dir, "revoked-cache-builders"), trust_state_body(builders).bytes())?
 }
 
 trust_is_cache_builder_revoked: fn(roots_dir: String, builder: String) -[FS]> Bool TrustRootError! {
@@ -400,7 +400,7 @@ trust_is_cache_builder_revoked: fn(roots_dir: String, builder: String) -[FS]> Bo
 }
 
 trust_cache_identity_allowlist_path: fn(roots_dir: String, directory: String, role: String) -> String TrustRootError! {
-    trust_cache_role_component(role)
+    trust_cache_role_component(role)?
     Ok(files.join(files.join(files.join(roots_dir, "trust"), directory), "{role}.allow"))
 }
 
@@ -408,18 +408,18 @@ trust_allow_cache_identity: fn(roots_dir: String, directory: String, role: Strin
     if trust_blank_or_multiline(identity) {
         return Err(TrustRootError.CacheReceiptInvalid{detail: "{label} identity is empty or contains a newline"})
     }
-    path: trust_cache_identity_allowlist_path(roots_dir, directory, role)
-    files.create_dir_all(files.dirname(path))
+    path: trust_cache_identity_allowlist_path(roots_dir, directory, role)?
+    files.create_dir_all(files.dirname(path))?
     ^identities: trust_read_state_lines(path, "{label} allowlist is not a regular file") ?? [String]{}
     identities.push(identity.copy())
-    trust_atomic_write(path, trust_state_body(identities).bytes())
+    trust_atomic_write(path, trust_state_body(identities).bytes())?
 }
 
 trust_is_cache_identity_allowed: fn(roots_dir: String, directory: String, role: String, identity: String, label: String) -[FS]> Bool TrustRootError! {
     if trust_blank_or_multiline(identity) {
         return Err(TrustRootError.CacheReceiptInvalid{detail: "{label} identity is empty or contains a newline"})
     }
-    path: trust_cache_identity_allowlist_path(roots_dir, directory, role)
+    path: trust_cache_identity_allowlist_path(roots_dir, directory, role)?
     lines: trust_read_state_lines(path, "{label} allowlist is not a regular file") ?? return Ok(false)
     Ok(lines.contains(identity))
 }
@@ -427,30 +427,30 @@ trust_is_cache_identity_allowed: fn(roots_dir: String, directory: String, role: 
 // Add one immutable builder identity to a shared cache role's allowlist.
 // The first publication is the explicit write-grant boundary.
 trust_allow_cache_builder: fn(roots_dir: String, role: String, builder: String) -[FS]> TrustRootError! {
-    trust_allow_cache_identity(roots_dir, "cache-builders", role, builder, "cache builder")
+    trust_allow_cache_identity(roots_dir, "cache-builders", role, builder, "cache builder")?
 }
 
 trust_is_cache_builder_allowed: fn(roots_dir: String, role: String, builder: String) -[FS]> Bool TrustRootError! {
-    trust_is_cache_identity_allowed(roots_dir, "cache-builders", role, builder, "cache builder")
+    trust_is_cache_identity_allowed(roots_dir, "cache-builders", role, builder, "cache builder")?
 }
 
 // Witness policy is separate from builder identity: the bytes may be built
 // by one identity and attested by another.
 trust_allow_cache_witness: fn(roots_dir: String, role: String, witness: String) -[FS]> TrustRootError! {
-    trust_validate_receipt_witness(witness)
-    trust_allow_cache_identity(roots_dir, "cache-witnesses", role, witness, "cache receipt witness")
+    trust_validate_receipt_witness(witness)?
+    trust_allow_cache_identity(roots_dir, "cache-witnesses", role, witness, "cache receipt witness")?
 }
 
 trust_is_cache_witness_allowed: fn(roots_dir: String, role: String, witness: String) -[FS]> Bool TrustRootError! {
-    trust_validate_receipt_witness(witness)
-    trust_is_cache_identity_allowed(roots_dir, "cache-witnesses", role, witness, "cache receipt witness")
+    trust_validate_receipt_witness(witness)?
+    trust_is_cache_identity_allowed(roots_dir, "cache-witnesses", role, witness, "cache receipt witness")?
 }
 
 // `<roots>/trust`, created when missing; neither may be a link.
 trust_ensure_trust_dir: fn(roots_dir: String) -[FS]> String TrustRootError! {
-    trust_ensure_real_dir(roots_dir, "trust root is not a real directory", true)
+    trust_ensure_real_dir(roots_dir, "trust root is not a real directory", true)?
     dir: files.join(roots_dir, "trust")
-    trust_ensure_real_dir(dir, "trust directory is not a real directory", false)
+    trust_ensure_real_dir(dir, "trust directory is not a real directory", false)?
     Ok(dir)
 }
 
@@ -463,7 +463,7 @@ trust_ensure_real_dir: fn(path: String, not_real: String, parents: Bool) -[FS]> 
         }
         .Err(error) -> {
             if error == {
-                .NotFound(_) -> files.mkdir(path, parents)
+                .NotFound(_) -> files.mkdir(path, parents)?
                 .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(TrustRootError.IO{detail: "{error}"})
             }
         }
@@ -475,7 +475,7 @@ trust_atomic_write: fn(path: String, body: [U8]) -[FS]> TrustRootError! {
     if files.dirname(path) == "" {
         return Err(TrustRootError.IO{detail: "trusted state path has no parent directory"})
     }
-    files.write_atomic(path, body)
+    files.write_atomic(path, body)?
 }
 
 // Split at `\n`, dropping a `\r` before it.

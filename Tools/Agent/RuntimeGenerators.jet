@@ -63,9 +63,9 @@ write_output: fn(path: String, text: String) GeneratorError! {
 USAGE: "usage: jet Tools/Agent/RuntimeGenerators.jet [--check] [--defects-only] | lifecycle FILE... | exports | fault-report [--check]"
 
 runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorError! {
-    if args.len() > 0 && args[0] == "lifecycle" -> return unit_lifecycle_list(args)
-    if args.len() == 1 && args[0] == "exports" -> return runtime_export_files()
-    if args.len() > 0 && args[0] == "fault-report" -> return fault_report_main(args)
+    if args.len() > 0 && args[0] == "lifecycle" -> return unit_lifecycle_list(args)?
+    if args.len() == 1 && args[0] == "exports" -> return runtime_export_files()?
+    if args.len() > 0 && args[0] == "fault-report" -> return fault_report_main(args)?
     ^check: false
     ^defects_only: false
     loop arg in args {
@@ -1542,7 +1542,7 @@ unlisted_runtime_sources: fn(listing: String, names: [String]) -> [String] Never
 
 render_lifecycle_list: fn() -[FS]> String GeneratorError! {
     sources: read_runtime_sources() ?? return Err(err)
-    lifecycle_list(sources)
+    lifecycle_list(sources)?
 }
 
 #Test("lifecycle rows come from the hook line directly above an export") {
@@ -1886,7 +1886,7 @@ read_needed_text: fn() -[FS]> [GeneratedFile] GeneratorError! {
     data: pinned_ucd("UnicodeData.txt", UNICODE_DATA_SHA256) ?? return Err(err)
     alphabetic: alphabetic_ranges(derived) ?? return Err(err)
     numeric: numeric_ranges(data) ?? return Err(err)
-    render_needed_text(alphabetic, numeric)
+    render_needed_text(alphabetic, numeric)?
 }
 
 #Test("range records write lo and hi as four six-bit digits, low digit first, that avoid quotes, backslashes and braces") {
@@ -1943,7 +1943,7 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
         if byte == 47 && code_at(source, at + 1) == 47 {
             ^end: at
             loop end < length && (Int{source[end]}) != 10 -> end += 1
-            blank_range(source, code, at, end)
+            blank_range(source, ^code, at, end)
             at = end
         } else if byte == 47 && code_at(source, at + 1) == 42 {
             begin: at
@@ -1959,7 +1959,7 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
                 } else { at += 1 }
             }
             if depth > 0 -> return Err(generator_fail("unclosed runtime source comment"))
-            blank_range(source, code, begin, at)
+            blank_range(source, ^code, begin, at)
         } else if byte == 96 {
             // A run of N backticks opens raw text; the next run of exactly N
             // closes it.
@@ -1975,7 +1975,7 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
                 }
             }
             if !closed -> return Err(generator_fail("unclosed runtime source raw literal"))
-            blank_range(source, code, begin, at)
+            blank_range(source, ^code, begin, at)
         } else if byte == 34 || byte == 39 {
             triple: byte == 34 && code_at(source, at + 1) == 34 && code_at(source, at + 2) == 34
             delimiter_len: if triple -> 3 else -> 1
@@ -1986,9 +1986,9 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
                 if current == 92 -> at += 2 else if byte == 34 && current == 123 && code_at(source, at + 1) == 123 {
                     at += 2
                 } else if byte == 34 && current == 123 {
-                    blank_range(source, code, literal, at + 1)
+                    blank_range(source, ^code, literal, at + 1)
                     expression: at + 1
-                    at = mask_scan(source, code, expression, true) ?? return Err(err)
+                    at = mask_scan(source, ^code, expression, true) ?? return Err(err)
                     loop cursor in expression..<at {
                         if (Int{code[cursor]}) == 10 -> code[cursor] = (U8{32})
                     }
@@ -1997,7 +1997,7 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
             }
             if at >= length -> return Err(generator_fail("unclosed runtime source literal"))
             at += delimiter_len
-            blank_range(source, code, literal, at)
+            blank_range(source, ^code, literal, at)
         } else if byte == 123 {
             braces += 1
             at += 1
@@ -2015,7 +2015,7 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
 code_only: fn(source: String) -> String GeneratorError! {
     bytes: source.bytes()
     ^code: source.bytes()
-    mask_scan(bytes, code, 0, false) ?? return Err(err)
+    mask_scan(bytes, ^code, 0, false) ?? return Err(err)
     Ok(String.from_bytes_lossy(code))
 }
 
@@ -2296,9 +2296,9 @@ render_host_errors: fn(messages: [ErrnoMessage]) -> String GeneratorError! {
     }
     middle: [String]{"", "host_errno_cause_append: fn(text: I64, errno: I64) {{", "    host_errno_append(text, errno)"}
     loop row in middle -> rows.push(row)
-    errno_word_rows(" (os error ", "    ", rows)
+    errno_word_rows(" (os error ", "    ", ^rows)
     rows.push("    rt_text_push_number(text, errno)")
-    errno_word_rows(")", "    ", rows)
+    errno_word_rows(")", "    ", ^rows)
     tail: [String]{"}}", "", "host_errno_text: fn(errno: I64) -> I64 {{", "    text: jet_rt_string_builder_new()", "    host_errno_append(text, errno)", "    jet_rt_string_builder_finish(text)", "}}", "", "host_errno_cause: fn(errno: I64) -> I64 {{", "    text: jet_rt_string_builder_new()", "    host_errno_cause_append(text, errno)", "    jet_rt_string_builder_finish(text)", "}}"}
     loop row in tail -> rows.push(row)
     Ok("{rows.join("\n")}\n")
@@ -2355,7 +2355,7 @@ read_host_errors: fn() -[FS]> String GeneratorError! {
     header: files.read("{MUSL_ASSETS_DIRECTORY}/errno.h") ?? return Err(generator_fail("cannot read errno.h: {err}"))
     table: files.read("{MUSL_ASSETS_DIRECTORY}/strerror.h") ?? return Err(generator_fail("cannot read strerror.h: {err}"))
     messages: errno_messages(table, errno_definitions(header)) ?? return Err(err)
-    render_host_errors(messages)
+    render_host_errors(messages)?
 }
 
 #Test("errno names resolve through their define chain and strerror rows keep their order") {
@@ -2549,7 +2549,7 @@ render_host_carriers: fn(rows: String, cases: String) -> String GeneratorError! 
 read_host_carriers: fn() -[FS]> String GeneratorError! {
     rows: files.read(HOST_CARRIER_ROWS_PATH) ?? return Err(generator_fail("cannot read {HOST_CARRIER_ROWS_PATH}: {err}"))
     cases: files.read(HOST_CARRIER_CASES_PATH) ?? return Err(generator_fail("cannot read {HOST_CARRIER_CASES_PATH}: {err}"))
-    render_host_carriers(rows, cases)
+    render_host_carriers(rows, cases)?
 }
 
 HOST_CARRIER_FIXTURE: "CoreEnumPayloadRow{{enum_name: \"IOError\", variant: \"InvalidInput\"\nCoreEnumPayloadRow{{enum_name: \"IOError\", variant: \"ResourceLimit\"\nCoreEnumPayloadRow{{enum_name: \"IOOperation\", variant: \"Read\"\n"
@@ -3125,7 +3125,7 @@ exit_guard_files: fn(directory: String, found: ^[String]) -[FS]> GeneratorError!
         path: "{directory}/{entry.name}"
         if entry.is_dir {
             if !EXIT_GUARD_SKIPPED.contains(entry.name) && !EXIT_GUARD_UNBUILT.contains(path) && !entry.name.starts_with(".") && !entry.name.ends_with(".fixture") {
-                exit_guard_files(path, found) ?? return Err(err)
+                exit_guard_files(path, ^found) ?? return Err(err)
             }
         } else if entry.name.ends_with(".jet") && path != EXIT_CODES_SOURCE_PATH {
             found.push(path)
@@ -3137,7 +3137,7 @@ exit_guard_files: fn(directory: String, found: ^[String]) -[FS]> GeneratorError!
 // Every bare 70 or 101 in an exit position of the guarded trees.
 exit_guard: fn() -[FS]> [String] GeneratorError! {
     ^paths: [String]{}
-    loop root in EXIT_GUARD_ROOTS -> exit_guard_files(root, paths) ?? return Err(err)
+    loop root in EXIT_GUARD_ROOTS -> exit_guard_files(root, ^paths) ?? return Err(err)
     ^problems: [String]{}
     loop path in paths {
         source: files.read(path) ?? return Err(generator_fail("cannot read {path}: {err}"))

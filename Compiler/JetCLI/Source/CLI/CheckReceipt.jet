@@ -71,10 +71,10 @@ jet_cli_check_tree_inputs: fn(path: String, out: ^[String]) -[FS]> Never! {
             if entry.name == ".jet" {
                 lock: jet_cli_rooted_join(child, "lock")
                 if jet_cli_receipt_regular(lock) -> out.push(lock)
-                jet_cli_check_tree_inputs(jet_cli_rooted_join(child, "generated"), out)
+                jet_cli_check_tree_inputs(jet_cli_rooted_join(child, "generated"), ^out)
                 next
             }
-            jet_cli_check_tree_inputs(child, out)
+            jet_cli_check_tree_inputs(child, ^out)
             next
         }
         if !entry.is_file -> next
@@ -90,18 +90,18 @@ jet_cli_check_tree_inputs: fn(path: String, out: ^[String]) -[FS]> Never! {
 jet_cli_check_receipt_paths: fn(cache: ^WorkspaceDeclarationCache, cwd: String, target: String?, file: String) -[FS, Env]> [String] Never! {
     ^paths: [String]{}
     raw: target ?? {
-        loop root in jet_cli_receipt_authority_roots(cache, cwd) {
-            jet_cli_check_tree_inputs(root, paths)
+        loop root in jet_cli_receipt_authority_roots(^cache, cwd) {
+            jet_cli_check_tree_inputs(root, ^paths)
         }
         return paths
     }
     absolute: if raw.starts_with("/") -> raw else -> jet_cli_rooted_join(cwd, raw)
     if cli_files.is_dir(absolute) {
-        jet_cli_check_tree_inputs(cli_files.realpath(absolute) ?? absolute, paths)
+        jet_cli_check_tree_inputs(cli_files.realpath(absolute) ?? absolute, ^paths)
         return paths
     }
     paths.push(file.copy())
-    loop root in jet_cli_receipt_authority_roots(cache, jet_cli_parent(file) ?? cwd) {
+    loop root in jet_cli_receipt_authority_roots(^cache, jet_cli_parent(file) ?? cwd) {
         loop name in ([String]{"package.jet", "pkg.jet", "workspace.jet", "build.jet", ".jet/lock"}) {
             path: jet_cli_rooted_join(root, name)
             if jet_cli_receipt_regular(path) -> paths.push(path)
@@ -110,31 +110,31 @@ jet_cli_check_receipt_paths: fn(cache: ^WorkspaceDeclarationCache, cwd: String, 
             path: jet_cli_rooted_join(root, relative)
             if jet_cli_receipt_regular(path) -> paths.push(path)
         }
-        jet_cli_check_tree_inputs(jet_cli_rooted_join(root, ".jet/generated"), paths)
+        jet_cli_check_tree_inputs(jet_cli_rooted_join(root, ".jet/generated"), ^paths)
     }
     paths
 }
 
 // A label, the canonical path and what is there now (a file by its digest).
 jet_cli_check_context_path: fn(identity: ^[U8], label: String, path: String) -[FS]> Never! {
-    jet_driver_run_receipt_frame(identity, label.bytes())
-    jet_driver_run_receipt_frame(identity, (cli_files.realpath(path) ?? path).bytes())
+    jet_driver_run_receipt_frame(^identity, label.bytes())
+    jet_driver_run_receipt_frame(^identity, (cli_files.realpath(path) ?? path).bytes())
     info: cli_files.stat(path) ?? {
-        jet_driver_run_receipt_frame(identity, (if jet_cli_rooted_missing(err) -> "missing" else -> "unreadable").bytes())
+        jet_driver_run_receipt_frame(^identity, (if jet_cli_rooted_missing(err) -> "missing" else -> "unreadable").bytes())
         return
     }
     if {
-        info.is_symlink -> jet_driver_run_receipt_frame(identity, "symlink".bytes())
+        info.is_symlink -> jet_driver_run_receipt_frame(^identity, "symlink".bytes())
         info.is_file -> {
-            jet_driver_run_receipt_frame(identity, "file".bytes())
+            jet_driver_run_receipt_frame(^identity, "file".bytes())
             digest: if cli_files.read_bytes(path) == {
                 .Ok(bytes) -> receipt_crypto.sha256(bytes).hex()
                 .Err(_) -> "unreadable"
             }
-            jet_driver_run_receipt_frame(identity, digest.bytes())
+            jet_driver_run_receipt_frame(^identity, digest.bytes())
         }
-        info.is_dir -> jet_driver_run_receipt_frame(identity, "directory".bytes())
-        else -> jet_driver_run_receipt_frame(identity, "other".bytes())
+        info.is_dir -> jet_driver_run_receipt_frame(^identity, "directory".bytes())
+        else -> jet_driver_run_receipt_frame(^identity, "other".bytes())
     }
 }
 
@@ -142,25 +142,25 @@ jet_cli_check_context_path: fn(identity: ^[U8], label: String, path: String) -[F
 // created higher-priority entry candidate or authority changes the claim even
 // before it is an input.
 jet_cli_check_context_identity: fn(cache: ^WorkspaceDeclarationCache, cwd: String, identity: ^[U8]) -[FS, Env]> Never! {
-    jet_driver_run_receipt_frame(identity, "check-context-v2".bytes())
-    jet_cli_check_context_path(identity, "working-directory", cwd)
-    loop root in jet_cli_receipt_authority_roots(cache, cwd) {
-        jet_cli_check_context_path(identity, "package-root", root)
+    jet_driver_run_receipt_frame(^identity, "check-context-v2".bytes())
+    jet_cli_check_context_path(^identity, "working-directory", cwd)
+    loop root in jet_cli_receipt_authority_roots(^cache, cwd) {
+        jet_cli_check_context_path(^identity, "package-root", root)
         loop (priority, relative) in JET_CLI_STOCK_ENTRIES {
-            jet_driver_run_receipt_frame(identity, "entry-candidate".bytes())
-            jet_driver_run_receipt_frame(identity, "{priority}".bytes())
-            jet_cli_check_context_path(identity, "path", jet_cli_rooted_join(root, relative))
+            jet_driver_run_receipt_frame(^identity, "entry-candidate".bytes())
+            jet_driver_run_receipt_frame(^identity, "{priority}".bytes())
+            jet_cli_check_context_path(^identity, "path", jet_cli_rooted_join(root, relative))
         }
         loop name in ([String]{"package.jet", "pkg.jet", "workspace.jet", ".jet/lock"}) {
-            jet_cli_check_context_path(identity, name, jet_cli_rooted_join(root, name))
+            jet_cli_check_context_path(^identity, name, jet_cli_rooted_join(root, name))
         }
         generated: jet_cli_rooted_join(root, ".jet/generated")
-        jet_driver_run_receipt_frame(identity, "generated-inputs".bytes())
-        jet_cli_check_context_path(identity, "root", generated)
+        jet_driver_run_receipt_frame(^identity, "generated-inputs".bytes())
+        jet_cli_check_context_path(^identity, "root", generated)
         ^files: [String]{}
-        jet_cli_check_tree_inputs(generated, files)
+        jet_cli_check_tree_inputs(generated, ^files)
         loop file in jet_cli_lock_canonical(files) {
-            jet_cli_check_context_path(identity, "file", file)
+            jet_cli_check_context_path(^identity, "file", file)
         }
     }
 }
@@ -170,7 +170,7 @@ jet_cli_check_receipt_inputs: fn(paths: [String]) -[FS, Time.Wait]> [JetDriverRu
     ^inputs: [JetDriverRunReceiptInput]{}
     loop path in paths {
         canonical: cli_files.realpath(path) ?? return Err(jet_cli_read_error("could not canonicalize input {path}: {jet_cli_io_error_text(err)}"))
-        inputs.push(jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: canonical, digest: ""}))
+        inputs.push(jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: canonical, digest: ""})?)
     }
     Ok(inputs)
 }
@@ -179,8 +179,8 @@ jet_cli_check_receipt_inputs: fn(paths: [String]) -[FS, Time.Wait]> [JetDriverRu
 // receipt stored under its own claim key.
 jet_cli_check_receipt_stored: fn(project_root: String, context_key: String) -[FS, Time.Wait]> JetDriverRunReceipt? JetCLIReadError! {
     contexts: [String]{".jet", "receipts", "contexts"}
-    if !JetCLIRootedDirectory.present(project_root, contexts) -> return Ok(None)
-    pointers: JetCLIRootedDirectory.open(project_root, contexts, false)
+    if !JetCLIRootedDirectory.present(project_root, contexts)? -> return Ok(None)
+    pointers: JetCLIRootedDirectory.open(project_root, contexts, false)?
     pointer: if pointers.read(context_key, 4096) == {
         .Val(bytes) -> bytes
         .None -> {
@@ -193,8 +193,8 @@ jet_cli_check_receipt_stored: fn(project_root: String, context_key: String) -[FS
     key: String.from_bytes(pointer) ?? return Ok(None)
     if !jet_driver_run_receipt_is_digest(key) -> return Ok(None)
     objects: [String]{".jet", "receipts", "objects"}
-    if !JetCLIRootedDirectory.present(project_root, objects) -> return Ok(None)
-    held: JetCLIRootedDirectory.open(project_root, objects, false)
+    if !JetCLIRootedDirectory.present(project_root, objects)? -> return Ok(None)
+    held: JetCLIRootedDirectory.open(project_root, objects, false)?
     raw: if held.read(key, JET_DRIVER_RUN_RECEIPT_MAX_BYTES) == {
         .Val(bytes) -> bytes
         .None -> {
@@ -303,15 +303,15 @@ jet_cli_check_receipt_begin: fn(args: [String], plan: JetCLIPlan) -> JetCLICheck
     }
     ^cache: WorkspaceDeclarationCache.new()
     target: jet_cli_check_receipt_target(owned)
-    project_root: jet_cli_receipt_project_root(cache, jet_cli_parent(file) ?? cwd)
+    project_root: jet_cli_receipt_project_root(^cache, jet_cli_parent(file) ?? cwd)
     context: jet_cli_receipt_context_identity("check", args, jet_cli_terminal_bits()) ?? {
         jet_cli_write_notice(jet_cli_history_notice("claiming a receipt", err.message))
         return JetCLICheckReceiptStep.Run{recording: None}
     }
     context_key: receipt_crypto.sha256(context).hex()
     ^identity: context
-    jet_cli_check_context_identity(cache, cwd, identity)
-    paths: jet_cli_check_receipt_paths(cache, cwd, target, file)
+    jet_cli_check_context_identity(^cache, cwd, ^identity)
+    paths: jet_cli_check_receipt_paths(^cache, cwd, target, file)
     if jet_cli_check_receipt_stored(project_root, context_key) == {
         .Val(receipt) -> {
             if jet_cli_check_receipt_current(receipt, identity, paths, args, notice, verbose) == .Val(output) {
@@ -358,17 +358,17 @@ jet_cli_check_receipt_store: fn(recording: JetCLICheckRecording, output: JetDriv
         inputs.push(input.copy())
     }
     claim: jet_cli_receipt_claim_of("check", recording.identity, inputs)
-    receipt: jet_cli_receipt_prepare(claim, output.exit_code, output.stdout.bytes(), output.stderr.bytes(), [JetDriverRunReceiptSection]{}, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, jet_cli_receipt_secret_values(recording.argv))
-    _: jet_cli_receipt_publish(recording.project_root, receipt)
+    receipt: jet_cli_receipt_prepare(claim, output.exit_code, output.stdout.bytes(), output.stderr.bytes(), [JetDriverRunReceiptSection]{}, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, jet_cli_receipt_secret_values(recording.argv))?
+    _: jet_cli_receipt_publish(recording.project_root, receipt)?
     current: jet_cli_receipt_lookup(recording.project_root, claim) ?? return
-    pointers: JetCLIRootedDirectory.open(recording.project_root, [String]{".jet", "receipts", "contexts"}, true)
-    pointers.replace(recording.context_key, claim.key.bytes(), None)
+    pointers: JetCLIRootedDirectory.open(recording.project_root, [String]{".jet", "receipts", "contexts"}, true)?
+    pointers.replace(recording.context_key, claim.key.bytes(), None)?
     ^cache: WorkspaceDeclarationCache.new()
-    target: jet_cli_receipt_target_identity(cache, recording.target, claim.inputs)
-    ^index: jet_cli_record_index_load(recording.project_root)
+    target: jet_cli_receipt_target_identity(^cache, recording.target, claim.inputs)?
+    ^index: jet_cli_record_index_load(recording.project_root)?
     identity: JetCLIRecordIdentity{target_inputs_sha256: target.input_sha256, tool_version: JET_VERSION, engine: "jet-receipt-v2"}
-    entry: jet_cli_comparison_index_entry(index, identity, "receipt", claim.key, ".jet/receipts/objects/{claim.key}", jet_driver_run_receipt_encode(current).len(), current.consumed, current.produced, false)
-    jet_cli_record_index_upsert_many_and_store(index, recording.project_root, [JetCLIRecordIndexEntry]{entry})
+    entry: jet_cli_comparison_index_entry(index, identity, "receipt", claim.key, ".jet/receipts/objects/{claim.key}", jet_driver_run_receipt_encode(current)?.len(), current.consumed, current.produced, false)?
+    jet_cli_record_index_upsert_many_and_store(^index, recording.project_root, [JetCLIRecordIndexEntry]{entry})?
 }
 
 // A Jet defect (status 101) is never a receipt.

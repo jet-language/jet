@@ -531,7 +531,7 @@ jet_cli_replay_site_digest: fn(domain: String, identity: JetCLIProveIdentity, me
     ^out: [U8]{}
     loop field in
         ([String]{domain, jet_cli_replay_entry(identity.authority_root, members), identity.source_digest, operation}) {
-        jet_driver_run_receipt_frame(out, field.bytes())
+        jet_driver_run_receipt_frame(^out, field.bytes())
     }
     prove_crypto.sha256(out).hex()
 }
@@ -557,9 +557,9 @@ jet_cli_replay_encode: fn(run: JetCLIReplayRun, reads: [JetCLIReplayRead], salt:
     header: jet_cli_replay_header_bytes("0".repeat(24), run, salt, status)
     ^out: "JREPLAY".bytes()
     out.push(U8{0})
-    jet_cli_replay_put_le(out, 1, 2)
-    jet_cli_replay_put_le(out, 0, 2)
-    jet_cli_replay_put_le(out, header.len(), 4)
+    jet_cli_replay_put_le(^out, 1, 2)
+    jet_cli_replay_put_le(^out, 0, 2)
+    jet_cli_replay_put_le(^out, header.len(), 4)
     out.extend(header)
     ns: CanonicalJSON.Object(
         [CanonicalJSONField]{
@@ -603,7 +603,7 @@ jet_cli_replay_encode: fn(run: JetCLIReplayRun, reads: [JetCLIReplayRead], salt:
             next
         }
         if read.kind == JET_CLI_REPLAY_JOURNAL_NET {
-            jet_cli_replay_net_frames(payloads, kinds, read, net_calls, salt_bytes)
+            jet_cli_replay_net_frames(^payloads, ^kinds, read, net_calls, salt_bytes)
             net_calls += 1
             next
         }
@@ -686,9 +686,9 @@ jet_cli_replay_encode: fn(run: JetCLIReplayRun, reads: [JetCLIReplayRead], salt:
     loop (sequence, record) in payloads {
         payload: record.slice(0, record.len() - 1)
         ^frame: [U8]{U8{1}}
-        jet_cli_replay_put_le(frame, kinds[sequence], 2)
-        jet_cli_replay_put_le(frame, sequence, 8)
-        jet_cli_replay_put_le(frame, payload.len(), 4)
+        jet_cli_replay_put_le(^frame, kinds[sequence], 2)
+        jet_cli_replay_put_le(^frame, sequence, 8)
+        jet_cli_replay_put_le(^frame, payload.len(), 4)
         loop byte in payload -> frame.push(byte)
         loop byte in frame -> out.push(byte)
         out.extend(prove_crypto.sha256(frame).as_bytes())
@@ -701,8 +701,8 @@ jet_cli_replay_encode: fn(run: JetCLIReplayRun, reads: [JetCLIReplayRead], salt:
     bytes.extend(out.slice(56, out.len()))
     footer_hash: prove_crypto.sha256(bytes).as_bytes()
     bytes.extend("JEND".bytes())
-    jet_cli_replay_put_le(bytes, payloads.len(), 8)
-    jet_cli_replay_put_le(bytes, payload_bytes, 8)
+    jet_cli_replay_put_le(^bytes, payloads.len(), 8)
+    jet_cli_replay_put_le(^bytes, payload_bytes, 8)
     bytes.extend(footer_hash)
     bytes
 }
@@ -849,7 +849,7 @@ jet_cli_replay_cursor_u64: fn(cursor: ^JetCLIReplayCursor) -> Int Never! {
 }
 
 jet_cli_replay_cursor_bytes: fn(cursor: ^JetCLIReplayCursor) -> [U8] Never! {
-    size: jet_cli_replay_cursor_u64(cursor)
+    size: jet_cli_replay_cursor_u64(^cursor)
     if cursor.bad || size > cursor.bytes.len() - cursor.at {
         cursor.bad = true
         return [U8]{}
@@ -860,7 +860,7 @@ jet_cli_replay_cursor_bytes: fn(cursor: ^JetCLIReplayCursor) -> [U8] Never! {
 }
 
 jet_cli_replay_cursor_text: fn(cursor: ^JetCLIReplayCursor) -> String Never! {
-    bytes: jet_cli_replay_cursor_bytes(cursor)
+    bytes: jet_cli_replay_cursor_bytes(^cursor)
     text: String.from_bytes(bytes) ?? {
         cursor.bad = true
         return ""
@@ -872,19 +872,19 @@ jet_cli_replay_cursor_text: fn(cursor: ^JetCLIReplayCursor) -> String Never! {
 // rest of the hop empty.
 jet_cli_replay_net_request_read: fn(cursor: ^JetCLIReplayCursor) -> JetCLIReplayNetHop Never! {
     ^hop: JetCLIReplayNetHop{hop: 0, method: "", scheme: "", host: "", port: 0, target: "", names: [String]{}, values: [String]{}, body: None, stage: 0, addresses: [[U8]]{}, sends: 0, stream: [U8]{}, answered: false, status: 0, reply_names: [String]{}, reply_values: [String]{}, ending: ""}
-    hop.hop = jet_cli_replay_cursor_u64(cursor)
-    hop.method = jet_cli_replay_cursor_text(cursor)
-    hop.scheme = jet_cli_replay_cursor_text(cursor)
-    hop.host = jet_cli_replay_cursor_text(cursor)
-    hop.port = jet_cli_replay_cursor_u64(cursor)
-    hop.target = jet_cli_replay_cursor_text(cursor)
-    fields: jet_cli_replay_cursor_u64(cursor)
+    hop.hop = jet_cli_replay_cursor_u64(^cursor)
+    hop.method = jet_cli_replay_cursor_text(^cursor)
+    hop.scheme = jet_cli_replay_cursor_text(^cursor)
+    hop.host = jet_cli_replay_cursor_text(^cursor)
+    hop.port = jet_cli_replay_cursor_u64(^cursor)
+    hop.target = jet_cli_replay_cursor_text(^cursor)
+    fields: jet_cli_replay_cursor_u64(^cursor)
     loop _ in 0..<fields {
         if cursor.bad -> break
-        hop.names.push(jet_cli_replay_cursor_text(cursor))
-        hop.values.push(jet_cli_replay_cursor_text(cursor))
+        hop.names.push(jet_cli_replay_cursor_text(^cursor))
+        hop.values.push(jet_cli_replay_cursor_text(^cursor))
     }
-    if jet_cli_replay_cursor_u64(cursor) == 1 -> hop.body = Val(jet_cli_replay_cursor_bytes(cursor))
+    if jet_cli_replay_cursor_u64(^cursor) == 1 -> hop.body = Val(jet_cli_replay_cursor_bytes(^cursor))
     hop
 }
 
@@ -892,28 +892,28 @@ jet_cli_replay_net_request_read: fn(cursor: ^JetCLIReplayCursor) -> JetCLIReplay
 // when it is malformed.
 jet_cli_replay_net_hop: fn(bytes: [U8]) -> JetCLIReplayNetHop? Never! {
     ^cursor: JetCLIReplayCursor{bytes: bytes, at: 0, bad: false}
-    ^hop: jet_cli_replay_net_request_read(cursor)
-    hop.stage = jet_cli_replay_cursor_u64(cursor)
-    count: jet_cli_replay_cursor_u64(cursor)
+    ^hop: jet_cli_replay_net_request_read(^cursor)
+    hop.stage = jet_cli_replay_cursor_u64(^cursor)
+    count: jet_cli_replay_cursor_u64(^cursor)
     loop _ in 0..<count {
         if cursor.bad -> break
-        address: jet_cli_replay_cursor_bytes(cursor)
+        address: jet_cli_replay_cursor_bytes(^cursor)
         if address.len() != 4 && address.len() != 16 -> cursor.bad = true
         hop.addresses.push(address)
     }
-    hop.sends = jet_cli_replay_cursor_u64(cursor)
-    hop.stream = jet_cli_replay_cursor_bytes(cursor)
-    hop.answered = jet_cli_replay_cursor_u64(cursor) == 1
+    hop.sends = jet_cli_replay_cursor_u64(^cursor)
+    hop.stream = jet_cli_replay_cursor_bytes(^cursor)
+    hop.answered = jet_cli_replay_cursor_u64(^cursor) == 1
     if hop.answered {
-        hop.status = jet_cli_replay_cursor_u64(cursor)
-        replies: jet_cli_replay_cursor_u64(cursor)
+        hop.status = jet_cli_replay_cursor_u64(^cursor)
+        replies: jet_cli_replay_cursor_u64(^cursor)
         loop _ in 0..<replies {
             if cursor.bad -> break
-            hop.reply_names.push(jet_cli_replay_cursor_text(cursor))
-            hop.reply_values.push(jet_cli_replay_cursor_text(cursor))
+            hop.reply_names.push(jet_cli_replay_cursor_text(^cursor))
+            hop.reply_values.push(jet_cli_replay_cursor_text(^cursor))
         }
     }
-    hop.ending = jet_cli_replay_cursor_text(cursor)
+    hop.ending = jet_cli_replay_cursor_text(^cursor)
     if cursor.bad || cursor.at != bytes.len() || hop.stage < 0 || hop.stage >= JET_CLI_REPLAY_NET_PHASES.len() {
         return None
     }
@@ -1043,17 +1043,17 @@ jet_cli_replay_capture_write: fn(identity: JetCLIProveIdentity, request: JetCLIP
     id: verified.artifact_id
     entry: jet_cli_replay_field_value(run.identity, "entry")
     name: if request.path == None -> "{jet_cli_replay_entry_stem(entry)}-{id.slice(0, 12)}.jetproof-replay" else -> "{id}.jetproof-replay"
-    jet_cli_replay_publish(root, [String]{".jet", "replays"}, name, bytes)
+    jet_cli_replay_publish(root, [String]{".jet", "replays"}, name, bytes)?
     if request.path == .Val(path) {
         parts: path.split("/").to_list()
         folders: loop index in 0..<(parts.len() - 1) -> parts[index].copy()
-        jet_cli_replay_publish(root, folders, parts[parts.len() - 1], bytes)
+        jet_cli_replay_publish(root, folders, parts[parts.len() - 1], bytes)?
     }
     indexed: ".jet/replays/{name}"
     ^index: jet_cli_record_index_load(root) ?? return Err(jet_cli_replay_unfinalized(err.message))
     record: JetCLIRecordIdentity{target_inputs_sha256: identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
     row: jet_cli_comparison_index_entry(index, record, "replay", id, indexed, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, false) ?? return Err(jet_cli_replay_unfinalized(err.message))
-    jet_cli_record_index_publish_and_store(index, root, row) ?? return Err(jet_cli_replay_unfinalized(err.message))
+    jet_cli_record_index_publish_and_store(^index, root, row) ?? return Err(jet_cli_replay_unfinalized(err.message))
     Ok(indexed)
 }
 
@@ -1154,7 +1154,7 @@ jet_cli_replay_record_finish: fn(record: JetCLIReplayRecord, status: Int, sync: 
     ^index: jet_cli_record_index_load(root) ?? return Err(jet_cli_replay_record_index_failed(err.message))
     identity: JetCLIRecordIdentity{target_inputs_sha256: record.identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
     row: jet_cli_comparison_index_entry(index, identity, "replay", verified.artifact_id, path, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, true) ?? return Err(jet_cli_replay_record_index_failed(err.message))
-    jet_cli_record_index_publish_and_store(index, root, row) ?? return Err(jet_cli_replay_record_index_failed(err.message))
+    jet_cli_record_index_publish_and_store(^index, root, row) ?? return Err(jet_cli_replay_record_index_failed(err.message))
     Ok(path)
 }
 
@@ -1169,7 +1169,7 @@ jet_cli_replay_record_run: fn(record: JetCLIReplayRecord, status: Int, sync: [U8
     if sync.len() == 0 {
         return Err(jet_cli_replay_unfinalized("the program ended (status {code}) without writing its sync-order log"))
     }
-    jet_cli_replay_record_finish(record, code, sync, args)
+    jet_cli_replay_record_finish(record, code, sync, args)?
 }
 
 jet_cli_replay_record_index_failed: fn(why: String) -> JetCLIProveRefusal Never! {
@@ -1186,8 +1186,8 @@ jet_cli_replay_journal_open: fn(run: JetCLIReplayRun, folder: String) -> JetCLIR
         run.replayed == .Val(artifact) -> {
             loop read in artifact.reads {
                 records.push(checked(U8{read.kind}) ?? panic("journal kind"))
-                jet_cli_replay_put_le(records, read.request, 8)
-                jet_cli_replay_put_le(records, read.result, 8)
+                jet_cli_replay_put_le(^records, read.request, 8)
+                jet_cli_replay_put_le(^records, read.result, 8)
                 records.extend(read.bytes)
             }
         }
@@ -1354,7 +1354,7 @@ jet_cli_replay_net_divergence: fn(request: [U8], artifact: JetCLIReplayArtifact,
     }
     seen: artifact.requests[index]
     ^cursor: JetCLIReplayCursor{bytes: request, at: 0, bad: false}
-    hop: jet_cli_replay_net_request_read(cursor)
+    hop: jet_cli_replay_net_request_read(^cursor)
     if cursor.bad || cursor.at != request.len() {
         return Val(jet_cli_replay_diverged("HTTP request {index + 1} of the replayed run reached the trace malformed"))
     }
@@ -1664,7 +1664,7 @@ jet_cli_replay_verify_file: fn(root: String, relative: String, shown: String) ->
     if bytes.len() > JET_CLI_REPLAY_MAX_ARTIFACT {
         return Err(jet_cli_replay_limit("replay artifact exceeds the {JET_CLI_REPLAY_MAX_ARTIFACT}-byte limit"))
     }
-    jet_cli_replay_verify(bytes)
+    jet_cli_replay_verify(bytes)?
 }
 
 // The v1 wire format: `JREPLAY\0`, u16 major and minor, u32 header length,
@@ -1696,14 +1696,14 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
     }
     header: bytes.slice(16, header_end)
     _: String.from_bytes(header) ?? return Err(jet_cli_replay_corrupt("header is not UTF-8"))
-    root: jet_cli_replay_json(header, "header")
+    root: jet_cli_replay_json(header, "header")?
     fields: if root == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("header must be a JSON object"))
         }
     }
-    ^artifact: jet_cli_replay_header(fields)
+    ^artifact: jet_cli_replay_header(fields)?
     ^at: header_end
     ^frames: 0
     ^payload_bytes: 0
@@ -1771,13 +1771,13 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
         if {
             kind == JET_CLI_REPLAY_KIND_TIME -> {
                 time_frames += 1
-                artifact.unix_ns = jet_cli_replay_time_payload(payload)
+                artifact.unix_ns = jet_cli_replay_time_payload(payload)?
             }
             kind == JET_CLI_REPLAY_KIND_RAND -> {
                 if !artifact.roots.contains("Rand") {
                     return Err(jet_cli_replay_corrupt("a RandBits frame needs the capture root `Rand`"))
                 }
-                drawn: jet_cli_replay_rand_payload(payload, rand_calls)
+                drawn: jet_cli_replay_rand_payload(payload, rand_calls)?
                 artifact.reads.push(drawn)
                 rand_calls += 1
             }
@@ -1785,7 +1785,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !artifact.roots.contains("IO") {
                     return Err(jet_cli_replay_corrupt("an IORead frame needs the capture root `IO`"))
                 }
-                started: jet_cli_replay_io_read_payload(payload, io_calls, frames)
+                started: jet_cli_replay_io_read_payload(payload, io_calls, frames)?
                 open = Val(started)
                 stream = frames
                 chunks = 0
@@ -1793,13 +1793,13 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
             }
             kind == JET_CLI_REPLAY_KIND_IO_CHUNK -> {
                 read: open ?? return Err(jet_cli_replay_corrupt("an IOChunk frame has no open IORead"))
-                grown: jet_cli_replay_io_chunk_payload(payload, read, stream, chunks)
+                grown: jet_cli_replay_io_chunk_payload(payload, read, stream, chunks)?
                 open = Val(grown)
                 chunks += 1
             }
             kind == JET_CLI_REPLAY_KIND_IO_END -> {
                 read: open ?? return Err(jet_cli_replay_corrupt("an IOEnd frame has no open IORead"))
-                ended: jet_cli_replay_io_end_payload(payload, read, stream)
+                ended: jet_cli_replay_io_end_payload(payload, read, stream)?
                 artifact.reads.push(ended)
                 open = None
             }
@@ -1807,7 +1807,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !artifact.roots.contains("Net") {
                     return Err(jet_cli_replay_corrupt("a NetRequest frame needs the capture root `Net`"))
                 }
-                site: jet_cli_replay_net_request_payload(payload, net_calls, frames)
+                site: jet_cli_replay_net_request_payload(payload, net_calls, frames)?
                 artifact.requests.push(JetCLIReplayNetSeen{request_id: frames, payload: payload.copy()})
                 net = Val(JetCLIReplayNetOpen{request_id: frames, site_id: site, resolved: false, answered: false, chunks: 0, stream: [U8]{}})
                 net_calls += 1
@@ -1817,7 +1817,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if hop.resolved || hop.answered || hop.chunks > 0 {
                     return Err(jet_cli_replay_corrupt("a NetDns frame must come right after its NetRequest"))
                 }
-                jet_cli_replay_net_dns_payload(payload, hop.request_id)
+                jet_cli_replay_net_dns_payload(payload, hop.request_id)?
                 hop.resolved = true
                 net = Val(hop)
             }
@@ -1826,7 +1826,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !hop.resolved || hop.answered || hop.chunks > 0 {
                     return Err(jet_cli_replay_corrupt("a NetResponse frame must follow its NetDns frame, before any NetChunk"))
                 }
-                jet_cli_replay_net_response_payload(payload, hop.request_id)
+                jet_cli_replay_net_response_payload(payload, hop.request_id)?
                 hop.answered = true
                 net = Val(hop)
             }
@@ -1835,29 +1835,29 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !hop.resolved {
                     return Err(jet_cli_replay_corrupt("a NetChunk frame must follow its NetDns frame"))
                 }
-                bytes_read: jet_cli_replay_net_chunk_payload(payload, hop.request_id, hop.chunks)
+                bytes_read: jet_cli_replay_net_chunk_payload(payload, hop.request_id, hop.chunks)?
                 hop.stream.extend(bytes_read)
                 hop.chunks += 1
                 net = Val(hop)
             }
             kind == JET_CLI_REPLAY_KIND_NET_END -> {
                 hop: net ?? return Err(jet_cli_replay_corrupt("a NetEnd frame has no open NetRequest"))
-                ended: jet_cli_replay_net_end_payload(payload, hop)
+                ended: jet_cli_replay_net_end_payload(payload, hop)?
                 artifact.reads.push(ended)
                 net = None
             }
             kind == JET_CLI_REPLAY_KIND_SYNC -> {
-                artifact.sync.extend(jet_cli_replay_sync_payload(payload, sync_chunks))
+                artifact.sync.extend(jet_cli_replay_sync_payload(payload, sync_chunks)?)
                 sync_chunks += 1
             }
             kind == JET_CLI_REPLAY_KIND_ARGS -> {
                 if args_frames > 0 {
                     return Err(jet_cli_replay_corrupt("a replay holds at most one RunArgs frame"))
                 }
-                artifact.args = jet_cli_replay_args_payload(payload)
+                artifact.args = jet_cli_replay_args_payload(payload)?
                 args_frames += 1
             }
-            else -> { jet_cli_replay_act_payload(payload) }
+            else -> { jet_cli_replay_act_payload(payload)? }
         }
         frames += 1
         payload_bytes += length
@@ -1901,38 +1901,38 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
 // The header fields every v1 artifact carries, as the artifact they describe
 // (its Time value comes from its frame).
 jet_cli_replay_header: fn(fields: [CanonicalJSONField]) -> JetCLIReplayArtifact JetCLIReplayFault! {
-    jet_cli_replay_keys(fields, "header", [String]{"artifact_id", "capture", "identity", "limits", "privacy_salt", "producer", "run", "schema", "version"}, [String]{"extensions"}, "E3620")
-    version: jet_cli_replay_object(fields, "version", "header")
-    jet_cli_replay_keys(version, "header version", [String]{"major", "minor"}, [String]{}, "E3620")
+    jet_cli_replay_keys(fields, "header", [String]{"artifact_id", "capture", "identity", "limits", "privacy_salt", "producer", "run", "schema", "version"}, [String]{"extensions"}, "E3620")?
+    version: jet_cli_replay_object(fields, "version", "header")?
+    jet_cli_replay_keys(version, "header version", [String]{"major", "minor"}, [String]{}, "E3620")?
     if !jet_cli_replay_integer_is(version, "major", "1") || !jet_cli_replay_integer_is(version, "minor", "0") {
         return Err(jet_cli_replay_unsupported("header version disagrees with the replay prefix 1.0"))
     }
-    schema: jet_cli_replay_text(fields, "schema", "header")
+    schema: jet_cli_replay_text(fields, "schema", "header")?
     if schema != "jet.replay" -> return Err(jet_cli_replay_corrupt("unexpected schema `{schema}`"))
-    artifact_id: jet_cli_replay_text(fields, "artifact_id", "header")
+    artifact_id: jet_cli_replay_text(fields, "artifact_id", "header")?
     if !jet_cli_replay_lower_hex(artifact_id, 24) {
         return Err(jet_cli_replay_corrupt("header artifact_id is not 24 lowercase hex digits"))
     }
-    producer: jet_cli_replay_text(fields, "producer", "header")
+    producer: jet_cli_replay_text(fields, "producer", "header")?
     if producer != "jet-prove" {
         return Err(jet_cli_replay_corrupt("header producer `{producer}` is not jet-prove"))
     }
-    salt: jet_cli_replay_text(fields, "privacy_salt", "header")
+    salt: jet_cli_replay_text(fields, "privacy_salt", "header")?
     if !jet_cli_replay_salt(salt) {
         return Err(jet_cli_replay_corrupt("header privacy_salt is not 32 bytes of unpadded base64url"))
     }
     if jet_cli_replay_has(fields, "extensions") && !jet_cli_replay_is_kind(fields, "extensions", "object") {
         return Err(jet_cli_replay_corrupt("header `extensions` must be an object"))
     }
-    identity: jet_cli_replay_object(fields, "identity", "header")
-    jet_cli_replay_identity(identity)
-    capture: jet_cli_replay_object(fields, "capture", "header")
-    jet_cli_replay_keys(capture, "header capture", [String]{"mode", "roots"}, [String]{}, "E3620")
-    mode: jet_cli_replay_text(capture, "mode", "header capture")
+    identity: jet_cli_replay_object(fields, "identity", "header")?
+    jet_cli_replay_identity(identity)?
+    capture: jet_cli_replay_object(fields, "capture", "header")?
+    jet_cli_replay_keys(capture, "header capture", [String]{"mode", "roots"}, [String]{}, "E3620")?
+    mode: jet_cli_replay_text(capture, "mode", "header capture")?
     if mode != "safe" && mode != "sensitive" {
         return Err(jet_cli_replay_corrupt("header capture mode `{mode}` is invalid"))
     }
-    roots: jet_cli_replay_roots(capture)
+    roots: jet_cli_replay_roots(capture)?
     if mode == "safe" && (roots.len() != 1 || roots[0] != "Time") {
         return Err(jet_cli_replay_corrupt("safe capture roots must be exactly `Time`"))
     }
@@ -1951,14 +1951,14 @@ jet_cli_replay_header: fn(fields: [CanonicalJSONField]) -> JetCLIReplayArtifact 
             return Err(jet_cli_replay_corrupt("sensitive capture roots must include `Time`"))
         }
     }
-    limits: jet_cli_replay_object(fields, "limits", "header")
-    jet_cli_replay_keys(limits, "header limits", [String]{"frames", "payload_bytes"}, [String]{}, "E3620")
+    limits: jet_cli_replay_object(fields, "limits", "header")?
+    jet_cli_replay_keys(limits, "header limits", [String]{"frames", "payload_bytes"}, [String]{}, "E3620")?
     if !jet_cli_replay_integer_is(limits, "frames", "{JET_CLI_REPLAY_MAX_FRAMES}") || !jet_cli_replay_integer_is(limits, "payload_bytes", "{JET_CLI_REPLAY_MAX_ARTIFACT}") {
         return Err(jet_cli_replay_corrupt("header limits are not the v1 bounds"))
     }
-    run: jet_cli_replay_object(fields, "run", "header")
-    jet_cli_replay_keys(run, "header run", [String]{"outcome", "status"}, [String]{}, "E3620")
-    outcome: jet_cli_replay_text(run, "outcome", "header run")
+    run: jet_cli_replay_object(fields, "run", "header")?
+    jet_cli_replay_keys(run, "header run", [String]{"outcome", "status"}, [String]{}, "E3620")?
+    outcome: jet_cli_replay_text(run, "outcome", "header run")?
     status: Int.parse(jet_cli_replay_integer(run, "status") ?? "-1") ?? -1
     if outcome != "exit" && outcome != "panic" {
         return Err(jet_cli_replay_corrupt("header run outcome `{outcome}` is invalid"))
@@ -1975,46 +1975,46 @@ jet_cli_replay_header: fn(fields: [CanonicalJSONField]) -> JetCLIReplayArtifact 
 
 // The target identity a replay is bound to.
 jet_cli_replay_identity: fn(identity: [CanonicalJSONField]) JetCLIReplayFault! {
-    jet_cli_replay_keys(identity, "header identity", JET_CLI_REPLAY_IDENTITY_KEYS, [String]{}, "E3620")
+    jet_cli_replay_keys(identity, "header identity", JET_CLI_REPLAY_IDENTITY_KEYS, [String]{}, "E3620")?
     loop key in
         ([String]{"build_digest", "lock_digest", "optimized_mir_hash", "semantic_mir_hash", "source_digest", "time_site_id"}) {
-        value: jet_cli_replay_text(identity, key, "header identity")
+        value: jet_cli_replay_text(identity, key, "header identity")?
         if !jet_cli_replay_lower_hex(value, 64) {
             return Err(jet_cli_replay_corrupt("header identity `{key}` is not lowercase SHA-256 hex"))
         }
     }
     loop key in ([String]{"abi", "core_abi", "mir_schema", "profile", "target_triple"}) {
-        value: jet_cli_replay_text(identity, key, "header identity")
+        value: jet_cli_replay_text(identity, key, "header identity")?
         if value == "" -> return Err(jet_cli_replay_corrupt("header identity `{key}` is empty"))
     }
-    entry: jet_cli_replay_text(identity, "entry", "header identity")
+    entry: jet_cli_replay_text(identity, "entry", "header identity")?
     if jet_cli_replay_entry_problem(entry) {
         return Err(jet_cli_replay_corrupt("header identity `entry` is not a project-relative path"))
     }
-    adapter: jet_cli_replay_text(identity, "execution_adapter", "header identity")
+    adapter: jet_cli_replay_text(identity, "execution_adapter", "header identity")?
     if adapter != JET_CLI_REPLAY_ADAPTER {
         return Err(jet_cli_replay_unsupported("execution adapter `{adapter}` is not supported by this reader"))
     }
-    mir_schema: jet_cli_replay_text(identity, "mir_schema", "header identity")
+    mir_schema: jet_cli_replay_text(identity, "mir_schema", "header identity")?
     if mir_schema != JET_CLI_REPLAY_ADAPTER {
         return Err(jet_cli_replay_unsupported("MIR schema `{mir_schema}` is not supported by this reader"))
     }
-    mir: jet_cli_replay_text(identity, "mir_identity", "header identity")
-    value: jet_cli_replay_json(mir.bytes(), "mir_identity")
+    mir: jet_cli_replay_text(identity, "mir_identity", "header identity")?
+    value: jet_cli_replay_json(mir.bytes(), "mir_identity")?
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("mir_identity must be a JSON object"))
         }
     }
-    jet_cli_replay_keys(fields, "mir_identity", JET_CLI_REPLAY_MIR_KEYS, [String]{}, "E3622")
+    jet_cli_replay_keys(fields, "mir_identity", JET_CLI_REPLAY_MIR_KEYS, [String]{}, "E3622")?
     loop key in ([String]{"identity_digest", "optimized_hash", "semantic_hash"}) {
-        hash: jet_cli_replay_text(fields, key, "mir_identity")
+        hash: jet_cli_replay_text(fields, key, "mir_identity")?
         if !jet_cli_replay_lower_hex(hash, 64) {
             return Err(jet_cli_replay_corrupt("mir_identity `{key}` is not lowercase SHA-256 hex"))
         }
     }
-    schema: jet_cli_replay_text(fields, "schema", "mir_identity")
+    schema: jet_cli_replay_text(fields, "schema", "mir_identity")?
     if schema != JET_CLI_REPLAY_ADAPTER {
         return Err(jet_cli_replay_unsupported("mir_identity schema `{schema}` is not supported by this reader"))
     }
@@ -2037,28 +2037,28 @@ jet_cli_replay_entry_problem: fn(entry: String) -> Bool Never! {
 // A TimeWall record: `{call_id, site_id, unix_ns}` with `unix_ns` a tagged
 // 64-bit integer. Returns the recorded nanoseconds.
 jet_cli_replay_time_payload: fn(payload: [U8]) -> Int JetCLIReplayFault! {
-    value: jet_cli_replay_json(payload, "Time payload")
+    value: jet_cli_replay_json(payload, "Time payload")?
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("Time payload must be an object"))
         }
     }
-    jet_cli_replay_keys(fields, "Time payload", [String]{"call_id", "site_id", "unix_ns"}, [String]{}, "E3622")
+    jet_cli_replay_keys(fields, "Time payload", [String]{"call_id", "site_id", "unix_ns"}, [String]{}, "E3622")?
     if !jet_cli_replay_integer_is(fields, "call_id", "0") {
         return Err(jet_cli_replay_corrupt("Time payload call_id is invalid"))
     }
-    site: jet_cli_replay_text(fields, "site_id", "Time payload")
+    site: jet_cli_replay_text(fields, "site_id", "Time payload")?
     if !jet_cli_replay_lower_hex(site, 64) || site == "0".repeat(64) {
         return Err(jet_cli_replay_corrupt("Time payload site_id is invalid"))
     }
-    unix_ns: jet_cli_replay_object(fields, "unix_ns", "Time payload")
-    jet_cli_replay_keys(unix_ns, "Time payload unix_ns", [String]{"bits", "t", "v"}, [String]{}, "E3622")
-    shape: jet_cli_replay_text(unix_ns, "t", "Time payload unix_ns")
+    unix_ns: jet_cli_replay_object(fields, "unix_ns", "Time payload")?
+    jet_cli_replay_keys(unix_ns, "Time payload unix_ns", [String]{"bits", "t", "v"}, [String]{}, "E3622")?
+    shape: jet_cli_replay_text(unix_ns, "t", "Time payload unix_ns")?
     if !jet_cli_replay_integer_is(unix_ns, "bits", "64") || shape != "int" {
         return Err(jet_cli_replay_corrupt("Time payload unix_ns type is invalid"))
     }
-    number: jet_cli_replay_text(unix_ns, "v", "Time payload unix_ns")
+    number: jet_cli_replay_text(unix_ns, "v", "Time payload unix_ns")?
     if !jet_cli_replay_canonical_u64(number) {
         return Err(jet_cli_replay_corrupt("Time payload unix_ns value is invalid"))
     }
@@ -2106,13 +2106,13 @@ jet_cli_replay_u64_text: fn(value: Int) -> String Never! {
 // times their count, and `call_id` the record's place among the Rand reads.
 jet_cli_replay_rand_payload: fn(payload: [U8], call: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "Rand payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bits", "call_id", "requested_bits", "site_id"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bits", "call_id", "requested_bits", "site_id"})?
     if !jet_cli_replay_integer_is(fields, "call_id", "{call}") {
         return Err(jet_cli_replay_corrupt("Rand payload call_id is out of order"))
     }
-    site: jet_cli_replay_payload_site(fields, what)
-    bytes: jet_cli_replay_payload_bytes(fields, "bits", what)
-    count: jet_cli_replay_payload_uint(fields, "requested_bits", what)
+    site: jet_cli_replay_payload_site(fields, what)?
+    bytes: jet_cli_replay_payload_bytes(fields, "bits", what)?
+    count: jet_cli_replay_payload_uint(fields, "requested_bits", what)?
     if count != bytes.len() * 8 {
         return Err(jet_cli_replay_corrupt("Rand payload requested_bits disagrees with its bits"))
     }
@@ -2124,13 +2124,13 @@ jet_cli_replay_rand_payload: fn(payload: [U8], call: Int) -> JetCLIReplayRead Je
 // own frame sequence. Returns the read, which the next records complete.
 jet_cli_replay_io_read_payload: fn(payload: [U8], call: Int, sequence: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "IORead payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"call_id", "requested_bytes", "site_id", "stream_id"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"call_id", "requested_bytes", "site_id", "stream_id"})?
     if !jet_cli_replay_integer_is(fields, "call_id", "{call}") {
         return Err(jet_cli_replay_corrupt("IORead payload call_id is out of order"))
     }
-    site: jet_cli_replay_payload_site(fields, what)
-    jet_cli_replay_payload_stream(fields, what, sequence)
-    requested: jet_cli_replay_payload_uint(fields, "requested_bytes", what)
+    site: jet_cli_replay_payload_site(fields, what)?
+    jet_cli_replay_payload_stream(fields, what, sequence)?
+    requested: jet_cli_replay_payload_uint(fields, "requested_bytes", what)?
     if requested <= 0 {
         return Err(jet_cli_replay_corrupt("IORead payload requested_bytes must be positive"))
     }
@@ -2142,12 +2142,12 @@ jet_cli_replay_io_read_payload: fn(payload: [U8], call: Int, sequence: Int) -> J
 // read's request. Returns the read with these bytes added.
 jet_cli_replay_io_chunk_payload: fn(payload: [U8], open: JetCLIReplayRead, stream: Int, chunk: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "IOChunk payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "stream_id"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "stream_id"})?
     if !jet_cli_replay_integer_is(fields, "chunk_index", "{chunk}") {
         return Err(jet_cli_replay_corrupt("IOChunk payload chunk_index is out of order"))
     }
-    jet_cli_replay_payload_stream(fields, what, stream)
-    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)
+    jet_cli_replay_payload_stream(fields, what, stream)?
+    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)?
     if bytes.len() == 0 || bytes.len() > JET_CLI_REPLAY_IO_CHUNK_BYTES || open.result != chunk * JET_CLI_REPLAY_IO_CHUNK_BYTES || open.result + bytes.len() > open.request {
         return Err(jet_cli_replay_corrupt("IOChunk payload bytes disagree with their IORead"))
     }
@@ -2161,25 +2161,25 @@ jet_cli_replay_io_chunk_payload: fn(payload: [U8], open: JetCLIReplayRead, strea
 // I/O error.
 jet_cli_replay_io_end_payload: fn(payload: [U8], open: JetCLIReplayRead, stream: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "IOEnd payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "stream_id", "total_bytes"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "stream_id", "total_bytes"})?
     if !jet_cli_replay_integer_is(fields, "chunks", "0") {
         return Err(jet_cli_replay_corrupt("IOEnd payload chunks disagree with the stream"))
     }
-    jet_cli_replay_payload_stream(fields, what, stream)
-    counted: jet_cli_replay_payload_uint(fields, "total_bytes", what)
+    jet_cli_replay_payload_stream(fields, what, stream)?
+    counted: jet_cli_replay_payload_uint(fields, "total_bytes", what)?
     if counted != 0 {
         return Err(jet_cli_replay_corrupt("IOEnd payload total_bytes disagree with the stream"))
     }
-    outcome: jet_cli_replay_object(fields, "outcome", what)
-    jet_cli_replay_keys(outcome, "IOEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")
-    ending: jet_cli_replay_text(outcome, "kind", "IOEnd outcome")
+    outcome: jet_cli_replay_object(fields, "outcome", what)?
+    jet_cli_replay_keys(outcome, "IOEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")?
+    ending: jet_cli_replay_text(outcome, "kind", "IOEnd outcome")?
     if ending == "eof" && outcome.len() == 1 {
         return Ok(JetCLIReplayRead{kind: JET_CLI_REPLAY_JOURNAL_STDIN, site_id: open.site_id, request: open.request, result: 0, bytes: [U8]{}})
     }
     if ending != "error" || outcome.len() != 2 {
         return Err(jet_cli_replay_corrupt("IOEnd outcome is neither `eof` nor an error"))
     }
-    name: jet_cli_replay_text(outcome, "error", "IOEnd outcome")
+    name: jet_cli_replay_text(outcome, "error", "IOEnd outcome")?
     errno: jet_cli_replay_io_errno(name) ?? return Err(jet_cli_replay_corrupt("IOEnd outcome error `{name}` is not a portable I/O error this reader replays"))
     Ok(JetCLIReplayRead{kind: JET_CLI_REPLAY_JOURNAL_STDIN_FAILED, site_id: open.site_id, request: open.request, result: errno, bytes: [U8]{}})
 }
@@ -2191,20 +2191,20 @@ jet_cli_replay_io_end_payload: fn(payload: [U8], open: JetCLIReplayRead, stream:
 // redirect chain and `request_id` its own frame sequence. Returns its site.
 jet_cli_replay_net_request_payload: fn(payload: [U8], call: Int, sequence: Int) -> String JetCLIReplayFault! {
     what: "NetRequest payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"body_digest", "call_id", "header_digests", "host", "method", "path", "port", "redirect_index", "request_id", "scheme", "site_id"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"body_digest", "call_id", "header_digests", "host", "method", "path", "port", "redirect_index", "request_id", "scheme", "site_id"})?
     if !jet_cli_replay_integer_is(fields, "call_id", "{call}") {
         return Err(jet_cli_replay_corrupt("NetRequest payload call_id is out of order"))
     }
-    jet_cli_replay_net_id(fields, what, sequence)
-    site: jet_cli_replay_payload_site(fields, what)
-    scheme: jet_cli_replay_text(fields, "scheme", what)
+    jet_cli_replay_net_id(fields, what, sequence)?
+    site: jet_cli_replay_payload_site(fields, what)?
+    scheme: jet_cli_replay_text(fields, "scheme", what)?
     if scheme != "http" && scheme != "https" {
         return Err(jet_cli_replay_corrupt("{what} scheme `{scheme}` is neither http nor https"))
     }
-    method: jet_cli_replay_text(fields, "method", what)
+    method: jet_cli_replay_text(fields, "method", what)?
     if method == "" -> return Err(jet_cli_replay_corrupt("{what} method is empty"))
-    _: jet_cli_replay_text(fields, "host", what)
-    _: jet_cli_replay_text(fields, "path", what)
+    _: jet_cli_replay_text(fields, "host", what)?
+    _: jet_cli_replay_text(fields, "path", what)?
     port: Int.parse(jet_cli_replay_integer(fields, "port") ?? "-1") ?? -1
     if port < 1 || port > 65535 {
         return Err(jet_cli_replay_corrupt("{what} port is not a TCP port"))
@@ -2222,7 +2222,7 @@ jet_cli_replay_net_request_payload: fn(payload: [U8], call: Int, sequence: Int) 
             return Err(jet_cli_replay_corrupt("{what} body_digest is neither null nor a SHA-256 digest"))
         }
     }
-    loop entry in jet_cli_replay_net_pairs(fields, "header_digests", [String]{"digest_sha256", "name"}, what) {
+    loop entry in jet_cli_replay_net_pairs(fields, "header_digests", [String]{"digest_sha256", "name"}, what)? {
         if !jet_cli_replay_lower_hex(jet_cli_replay_field_value(entry, "digest_sha256"), 64) {
             return Err(jet_cli_replay_corrupt("{what} header digest is not a SHA-256 digest"))
         }
@@ -2234,9 +2234,9 @@ jet_cli_replay_net_request_payload: fn(payload: [U8], call: Int, sequence: Int) 
 // order as canonical IP text.
 jet_cli_replay_net_dns_payload: fn(payload: [U8], request: Int) JetCLIReplayFault! {
     what: "NetDns payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"addresses", "request_id"})
-    jet_cli_replay_net_id(fields, what, request)
-    loop item in jet_cli_replay_array(fields, "addresses", what) {
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"addresses", "request_id"})?
+    jet_cli_replay_net_id(fields, what, request)?
+    loop item in jet_cli_replay_array(fields, "addresses", what)? {
         address: if item == {
             .String(text) -> text.copy()
             .Null | .Bool(_) | .Integer(_) | .Array(_) | .Object(_) -> {
@@ -2253,25 +2253,25 @@ jet_cli_replay_net_dns_payload: fn(payload: [U8], request: Int) JetCLIReplayFaul
 // program saw, for readers; replay parses the recorded bytes again.
 jet_cli_replay_net_response_payload: fn(payload: [U8], request: Int) JetCLIReplayFault! {
     what: "NetResponse payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"headers", "request_id", "status"})
-    jet_cli_replay_net_id(fields, what, request)
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"headers", "request_id", "status"})?
+    jet_cli_replay_net_id(fields, what, request)?
     status: Int.parse(jet_cli_replay_integer(fields, "status") ?? "-1") ?? -1
     if status < 100 || status > 999 {
         return Err(jet_cli_replay_corrupt("{what} status is not an HTTP status"))
     }
-    _: jet_cli_replay_net_pairs(fields, "headers", [String]{"name", "value"}, what)
+    _: jet_cli_replay_net_pairs(fields, "headers", [String]{"name", "value"}, what)?
 }
 
 // A NetChunk record: `{bytes, chunk_index, request_id}`, the hop's next
 // bytes read. Returns them.
 jet_cli_replay_net_chunk_payload: fn(payload: [U8], request: Int, chunk: Int) -> [U8] JetCLIReplayFault! {
     what: "NetChunk payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "request_id"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "request_id"})?
     if !jet_cli_replay_integer_is(fields, "chunk_index", "{chunk}") {
         return Err(jet_cli_replay_corrupt("NetChunk payload chunk_index is out of order"))
     }
-    jet_cli_replay_net_id(fields, what, request)
-    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)
+    jet_cli_replay_net_id(fields, what, request)?
+    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)?
     if bytes.len() == 0 || bytes.len() > JET_CLI_REPLAY_NET_CHUNK_BYTES {
         return Err(jet_cli_replay_corrupt("NetChunk payload holds no bytes or more than one chunk"))
     }
@@ -2285,15 +2285,15 @@ jet_cli_replay_net_chunk_payload: fn(payload: [U8], request: Int, chunk: Int) ->
 // length, the stream, then the ending.
 jet_cli_replay_net_end_payload: fn(payload: [U8], open: JetCLIReplayNetOpen) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "NetEnd payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "phase", "request_id", "sends", "total_bytes"})
-    jet_cli_replay_net_id(fields, what, open.request_id)
-    total: jet_cli_replay_payload_uint(fields, "total_bytes", what)
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "phase", "request_id", "sends", "total_bytes"})?
+    jet_cli_replay_net_id(fields, what, open.request_id)?
+    total: jet_cli_replay_payload_uint(fields, "total_bytes", what)?
     full: (total + JET_CLI_REPLAY_NET_CHUNK_BYTES - 1) /% JET_CLI_REPLAY_NET_CHUNK_BYTES
     if !jet_cli_replay_integer_is(fields, "chunks", "{open.chunks}") || total != open.stream.len() || open.chunks != full {
         return Err(jet_cli_replay_corrupt("NetEnd payload counts disagree with the hop's NetChunk frames"))
     }
-    sends: jet_cli_replay_payload_uint(fields, "sends", what)
-    phase: jet_cli_replay_text(fields, "phase", what)
+    sends: jet_cli_replay_payload_uint(fields, "sends", what)?
+    phase: jet_cli_replay_text(fields, "phase", what)?
     ^stage: -1
     loop (at, name) in JET_CLI_REPLAY_NET_PHASES {
         if name == phase -> stage = at
@@ -2302,12 +2302,12 @@ jet_cli_replay_net_end_payload: fn(payload: [U8], open: JetCLIReplayNetOpen) -> 
     if open.resolved != (stage >= 1) || (open.answered && stage != 3) || (open.chunks > 0 && stage < 2) {
         return Err(jet_cli_replay_corrupt("{what} phase disagrees with the hop's frames"))
     }
-    outcome: jet_cli_replay_object(fields, "outcome", what)
-    jet_cli_replay_keys(outcome, "NetEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")
-    form: jet_cli_replay_text(outcome, "kind", "NetEnd outcome")
+    outcome: jet_cli_replay_object(fields, "outcome", what)?
+    jet_cli_replay_keys(outcome, "NetEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")?
+    form: jet_cli_replay_text(outcome, "kind", "NetEnd outcome")?
     ^ending: "eof"
     if form == "error" && outcome.len() == 2 {
-        ending = jet_cli_replay_text(outcome, "error", "NetEnd outcome")
+        ending = jet_cli_replay_text(outcome, "error", "NetEnd outcome")?
         if !CLI_REPLAY_NET_ERRORS.contains(ending) {
             return Err(jet_cli_replay_corrupt("NetEnd outcome error `{ending}` is not a portable error"))
         }
@@ -2320,9 +2320,9 @@ jet_cli_replay_net_end_payload: fn(payload: [U8], open: JetCLIReplayNetOpen) -> 
         return Err(jet_cli_replay_corrupt("{what} ends a hop that stopped before connecting without an error"))
     }
     ^record: [U8]{}
-    jet_cli_replay_put_le(record, stage, 8)
-    jet_cli_replay_put_le(record, sends, 8)
-    jet_cli_replay_put_le(record, open.stream.len(), 8)
+    jet_cli_replay_put_le(^record, stage, 8)
+    jet_cli_replay_put_le(^record, sends, 8)
+    jet_cli_replay_put_le(^record, open.stream.len(), 8)
     record.extend(open.stream)
     record.extend(ending.bytes())
     Ok(JetCLIReplayRead{kind: JET_CLI_REPLAY_JOURNAL_NET, site_id: open.site_id, request: 0, result: record.len(), bytes: record})
@@ -2338,15 +2338,15 @@ jet_cli_replay_net_id: fn(fields: [CanonicalJSONField], what: String, request: I
 // A record's array of objects with exactly the text fields `keys`.
 jet_cli_replay_net_pairs: fn(fields: [CanonicalJSONField], key: String, keys: [String], what: String) -> [[CanonicalJSONField]] JetCLIReplayFault! {
     ^entries: [[CanonicalJSONField]]{}
-    loop item in jet_cli_replay_array(fields, key, what) {
+    loop item in jet_cli_replay_array(fields, key, what)? {
         entry: if item == {
             .Object(found) -> found
             .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
                 return Err(jet_cli_replay_corrupt("{what} {key} must hold objects"))
             }
         }
-        jet_cli_replay_keys(entry, "{what} {key}", keys, [String]{}, "E3622")
-        loop name in keys -> _: jet_cli_replay_text(entry, name, "{what} {key}")
+        jet_cli_replay_keys(entry, "{what} {key}", keys, [String]{}, "E3622")?
+        loop name in keys -> _: jet_cli_replay_text(entry, name, "{what} {key}")?
         entries.push(entry)
     }
     Ok(entries)
@@ -2415,20 +2415,20 @@ jet_cli_replay_ip_bytes: fn(text: String) -> [U8]? Never! {
 
 // A record payload's object, with exactly `keys`.
 jet_cli_replay_payload_fields: fn(payload: [U8], what: String, keys: [String]) -> [CanonicalJSONField] JetCLIReplayFault! {
-    value: jet_cli_replay_json(payload, what)
+    value: jet_cli_replay_json(payload, what)?
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("{what} must be an object"))
         }
     }
-    jet_cli_replay_keys(fields, what, keys, [String]{}, "E3622")
+    jet_cli_replay_keys(fields, what, keys, [String]{}, "E3622")?
     Ok(fields)
 }
 
 // A record's `site_id`: lowercase SHA-256 hex, not all zero.
 jet_cli_replay_payload_site: fn(fields: [CanonicalJSONField], what: String) -> String JetCLIReplayFault! {
-    site: jet_cli_replay_text(fields, "site_id", what)
+    site: jet_cli_replay_text(fields, "site_id", what)?
     if !jet_cli_replay_lower_hex(site, 64) || site == "0".repeat(64) {
         return Err(jet_cli_replay_corrupt("{what} site_id is invalid"))
     }
@@ -2444,11 +2444,11 @@ jet_cli_replay_payload_stream: fn(fields: [CanonicalJSONField], what: String, st
 
 // A record's canonical Jet bytes `{"t":"bytes","v":"<unpadded base64url>"}`.
 jet_cli_replay_payload_bytes: fn(fields: [CanonicalJSONField], key: String, what: String) -> [U8] JetCLIReplayFault! {
-    value: jet_cli_replay_object(fields, key, what)
-    jet_cli_replay_keys(value, "{what} {key}", [String]{"t", "v"}, [String]{}, "E3622")
-    shape: jet_cli_replay_text(value, "t", "{what} {key}")
+    value: jet_cli_replay_object(fields, key, what)?
+    jet_cli_replay_keys(value, "{what} {key}", [String]{"t", "v"}, [String]{}, "E3622")?
+    shape: jet_cli_replay_text(value, "t", "{what} {key}")?
     if shape != "bytes" -> return Err(jet_cli_replay_corrupt("{what} {key} type is invalid"))
-    text: jet_cli_replay_text(value, "v", "{what} {key}")
+    text: jet_cli_replay_text(value, "v", "{what} {key}")?
     bytes: replay_base64.decode_url(text) ?? return Err(jet_cli_replay_corrupt("{what} {key} are not base64url"))
     if replay_base64.encode_url(bytes) != text {
         return Err(jet_cli_replay_corrupt("{what} {key} are not canonical unpadded base64url"))
@@ -2458,13 +2458,13 @@ jet_cli_replay_payload_bytes: fn(fields: [CanonicalJSONField], key: String, what
 
 // A record's tagged `{"bits":64,"t":"uint","v":"<decimal>"}` count.
 jet_cli_replay_payload_uint: fn(fields: [CanonicalJSONField], key: String, what: String) -> Int JetCLIReplayFault! {
-    value: jet_cli_replay_object(fields, key, what)
-    jet_cli_replay_keys(value, "{what} {key}", [String]{"bits", "t", "v"}, [String]{}, "E3622")
-    width: jet_cli_replay_text(value, "t", "{what} {key}")
+    value: jet_cli_replay_object(fields, key, what)?
+    jet_cli_replay_keys(value, "{what} {key}", [String]{"bits", "t", "v"}, [String]{}, "E3622")?
+    width: jet_cli_replay_text(value, "t", "{what} {key}")?
     if !jet_cli_replay_integer_is(value, "bits", "64") || width != "uint" {
         return Err(jet_cli_replay_corrupt("{what} {key} type is invalid"))
     }
-    count: jet_cli_replay_text(value, "v", "{what} {key}")
+    count: jet_cli_replay_text(value, "v", "{what} {key}")?
     parsed: Int.parse(count) ?? return Err(jet_cli_replay_corrupt("{what} {key} is not a count"))
     if parsed < 0 || count != "{parsed}" {
         return Err(jet_cli_replay_corrupt("{what} {key} is not a canonical count"))
@@ -2476,11 +2476,11 @@ jet_cli_replay_payload_uint: fn(fields: [CanonicalJSONField], key: String, what:
 // of the run's sync-order log.
 jet_cli_replay_sync_payload: fn(payload: [U8], chunk: Int) -> [U8] JetCLIReplayFault! {
     what: "recorded sync payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index"})?
     if !jet_cli_replay_integer_is(fields, "chunk_index", "{chunk}") {
         return Err(jet_cli_replay_corrupt("{what} chunk_index is not {chunk}"))
     }
-    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)
+    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)?
     if bytes.len() == 0 -> return Err(jet_cli_replay_corrupt("{what} is empty"))
     Ok(bytes)
 }
@@ -2489,9 +2489,9 @@ jet_cli_replay_sync_payload: fn(payload: [U8], chunk: Int) -> [U8] JetCLIReplayF
 // order, at least one.
 jet_cli_replay_args_payload: fn(payload: [U8]) -> [String] JetCLIReplayFault! {
     what: "recorded args payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"args"})
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"args"})?
     ^args: [String]{}
-    loop item in jet_cli_replay_array(fields, "args", what) {
+    loop item in jet_cli_replay_array(fields, "args", what)? {
         if item == {
             .String(text) -> args.push("{text}")
             .Null | .Bool(_) | .Integer(_) | .Array(_) | .Object(_) -> {
@@ -2505,15 +2505,15 @@ jet_cli_replay_args_payload: fn(payload: [U8]) -> [String] JetCLIReplayFault! {
 
 // A RunAct extension record: `{function, line, locals}`.
 jet_cli_replay_act_payload: fn(payload: [U8]) JetCLIReplayFault! {
-    value: jet_cli_replay_json(payload, "recorded act payload")
+    value: jet_cli_replay_json(payload, "recorded act payload")?
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("recorded act payload must be an object"))
         }
     }
-    jet_cli_replay_keys(fields, "recorded act payload", [String]{"function", "line", "locals"}, [String]{}, "E3622")
-    function: jet_cli_replay_text(fields, "function", "recorded act")
+    jet_cli_replay_keys(fields, "recorded act payload", [String]{"function", "line", "locals"}, [String]{}, "E3622")?
+    function: jet_cli_replay_text(fields, "function", "recorded act")?
     if function == "" -> return Err(jet_cli_replay_corrupt("recorded act function is empty"))
     line: Int.parse(jet_cli_replay_integer(fields, "line") ?? "0") ?? 0
     if line < 1 {
@@ -2528,7 +2528,7 @@ jet_cli_replay_act_payload: fn(payload: [U8]) JetCLIReplayFault! {
             if locals.len() > JET_CLI_REPLAY_MAX_FRAMES {
                 return Err(jet_cli_replay_corrupt("recorded act has too many locals"))
             }
-            loop item in locals -> jet_cli_replay_act_local(item)
+            loop item in locals -> jet_cli_replay_act_local(item)?
         }
     }
 }
@@ -2541,10 +2541,10 @@ jet_cli_replay_act_local: fn(item: CanonicalJSON) JetCLIReplayFault! {
             return Err(jet_cli_replay_corrupt("recorded act local must be an object"))
         }
     }
-    jet_cli_replay_keys(entry, "recorded act local", [String]{"name", "type", "value"}, [String]{}, "E3622")
-    name: jet_cli_replay_text(entry, "name", "recorded act local")
-    type_name: jet_cli_replay_text(entry, "type", "recorded act local")
-    _: jet_cli_replay_text(entry, "value", "recorded act local")
+    jet_cli_replay_keys(entry, "recorded act local", [String]{"name", "type", "value"}, [String]{}, "E3622")?
+    name: jet_cli_replay_text(entry, "name", "recorded act local")?
+    type_name: jet_cli_replay_text(entry, "type", "recorded act local")?
+    _: jet_cli_replay_text(entry, "value", "recorded act local")?
     if name == "" || type_name == "" {
         return Err(jet_cli_replay_corrupt("recorded act local name and type must be non-empty"))
     }
@@ -2556,7 +2556,7 @@ jet_cli_replay_act_local: fn(item: CanonicalJSON) JetCLIReplayFault! {
 // the bytes its canonical rendering writes.
 jet_cli_replay_json: fn(bytes: [U8], name: String) -> CanonicalJSON JetCLIReplayFault! {
     ^parser: CanonicalJSONParser{bytes: bytes, at: 0}
-    value: canonical_json_value(parser) ?? return Err(jet_cli_replay_corrupt("{name} is not valid JSON"))
+    value: canonical_json_value(^parser) ?? return Err(jet_cli_replay_corrupt("{name} is not valid JSON"))
     if parser.at != bytes.len() -> return Err(jet_cli_replay_corrupt("{name} is not valid JSON"))
     rendered: canonical_json_bytes(value)
     if rendered.slice(0, rendered.len() - 1) != bytes {
@@ -2770,12 +2770,12 @@ jet_cli_replay_sites: fn(members: [JetCLIProveMember]) -> [JetCLIReplaySite] {
         if jet_cli_errors(parsed.diagnostics).len() != 0 -> next
         aliases: jet_cli_replay_aliases(parsed.program.imports)
         ^locals: [String]{}
-        jet_cli_replay_local_names(parsed.program.items, locals)
-        jet_cli_replay_items(parsed.program.tables, parsed.program.items, aliases, locals, sites)
-        jet_cli_replay_block(parsed.program.tables, parsed.program.script_body, aliases, locals, sites)
+        jet_cli_replay_local_names(parsed.program.items, ^locals)
+        jet_cli_replay_items(parsed.program.tables, parsed.program.items, aliases, locals, ^sites)
+        jet_cli_replay_block(parsed.program.tables, parsed.program.script_body, aliases, locals, ^sites)
     }
     input: if members.len() == 0 -> "." else -> members[0].absolute
-    jet_cli_replay_resolve(sites, input)
+    jet_cli_replay_resolve(^sites, input)
     sites
 }
 
@@ -2809,10 +2809,10 @@ jet_cli_replay_resolve: fn(sites: ^[JetCLIReplaySite], input: String) {
             next
         }
         member: site.operation.rpartition(".").tail
-        site.authority = jet_cli_replay_core_authority(core, site.owner, member)
+        site.authority = jet_cli_replay_core_authority(^core, site.owner, member)
         if {
             site.authority != None -> sites.push(site)
-            site.boundary -> jet_cli_replay_boundary(site.operation, sites)
+            site.boundary -> jet_cli_replay_boundary(site.operation, ^sites)
         }
     }
 }
@@ -2871,7 +2871,7 @@ jet_cli_replay_local_names: fn(items: [Item], names: ^[String]) {
         if item == {
             .Func(func) -> { names.push(func.name.copy()) }
             .CodeModule(unit) -> {
-                if unit.body == .Val(body) -> jet_cli_replay_local_names(body, names)
+                if unit.body == .Val(body) -> jet_cli_replay_local_names(body, ^names)
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -2881,26 +2881,26 @@ jet_cli_replay_local_names: fn(items: [Item], names: ^[String]) {
 jet_cli_replay_items: fn(tables: ASTTables, items: [Item], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     loop item in items {
         if item == {
-            .Func(func) -> { jet_cli_replay_block(tables, func.body, aliases, locals, sites) }
+            .Func(func) -> { jet_cli_replay_block(tables, func.body, aliases, locals, ^sites) }
             .Struct(def) -> {
                 loop method in def.methods {
-                    jet_cli_replay_block(tables, method.body, aliases, locals, sites)
+                    jet_cli_replay_block(tables, method.body, aliases, locals, ^sites)
                 }
             }
             .Enum(def) -> {
                 loop method in def.methods {
-                    jet_cli_replay_block(tables, method.body, aliases, locals, sites)
+                    jet_cli_replay_block(tables, method.body, aliases, locals, ^sites)
                 }
             }
             .Impl(def) -> {
                 loop method in def.methods {
-                    jet_cli_replay_block(tables, method.body, aliases, locals, sites)
+                    jet_cli_replay_block(tables, method.body, aliases, locals, ^sites)
                 }
             }
-            .Test(def) -> { jet_cli_replay_block(tables, def.body, aliases, locals, sites) }
+            .Test(def) -> { jet_cli_replay_block(tables, def.body, aliases, locals, ^sites) }
             .CodeModule(unit) -> {
                 if unit.body == .Val(body) {
-                    jet_cli_replay_items(tables, body, aliases, locals, sites)
+                    jet_cli_replay_items(tables, body, aliases, locals, ^sites)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -2913,18 +2913,18 @@ jet_cli_replay_boundary: fn(operation: String, sites: ^[JetCLIReplaySite]) {
 }
 
 jet_cli_replay_block: fn(tables: ASTTables, body: [StmtNode], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
-    loop statement in body -> jet_cli_replay_stmt(tables, statement, aliases, locals, sites)
+    loop statement in body -> jet_cli_replay_stmt(tables, statement, aliases, locals, ^sites)
 }
 
 jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if ast_stmt(tables, statement) == {
-        .Expr(value) -> { jet_cli_replay_expr(tables, value, aliases, locals, sites) }
+        .Expr(value) -> { jet_cli_replay_expr(tables, value, aliases, locals, ^sites) }
         .Val(binding) -> {
-            jet_cli_replay_expr(tables, binding.init, aliases, locals, sites)
+            jet_cli_replay_expr(tables, binding.init, aliases, locals, ^sites)
             if binding.pattern == .Val(bound) {
                 if bound == .Refutable(pattern, fallback, _, _) {
-                    jet_cli_replay_pattern(tables, pattern, aliases, locals, sites)
-                    jet_cli_replay_fallback(tables, fallback, aliases, locals, sites)
+                    jet_cli_replay_pattern(tables, pattern, aliases, locals, ^sites)
+                    jet_cli_replay_fallback(tables, fallback, aliases, locals, ^sites)
                 }
             }
         }
@@ -2932,125 +2932,125 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
             if target == {
                 .Local(_, _) -> {}
                 .Index(base, index, _, _) -> {
-                    jet_cli_replay_expr(tables, base, aliases, locals, sites)
-                    jet_cli_replay_expr(tables, index, aliases, locals, sites)
+                    jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
+                    jet_cli_replay_expr(tables, index, aliases, locals, ^sites)
                 }
-                .Field(base, _, _) -> jet_cli_replay_expr(tables, base, aliases, locals, sites)
+                .Field(base, _, _) -> jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
             }
-            jet_cli_replay_expr(tables, value, aliases, locals, sites)
+            jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
         }
         .Return(value, _) -> {
             if value == .Val(returned) {
-                jet_cli_replay_expr(tables, returned, aliases, locals, sites)
+                jet_cli_replay_expr(tables, returned, aliases, locals, ^sites)
             }
         }
         .While(cond, body, _, _, _) -> {
-            jet_cli_replay_expr(tables, cond, aliases, locals, sites)
-            jet_cli_replay_block(tables, body, aliases, locals, sites)
+            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
+            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
         }
         .For(_, _, _, kind, body, _, _, _, _) -> {
             if kind == {
                 .Range(start, end, step, _) -> {
-                    jet_cli_replay_expr(tables, start, aliases, locals, sites)
-                    jet_cli_replay_expr(tables, end, aliases, locals, sites)
-                    if step == .Val(by) -> jet_cli_replay_expr(tables, by, aliases, locals, sites)
+                    jet_cli_replay_expr(tables, start, aliases, locals, ^sites)
+                    jet_cli_replay_expr(tables, end, aliases, locals, ^sites)
+                    if step == .Val(by) -> jet_cli_replay_expr(tables, by, aliases, locals, ^sites)
                 }
                 .In(collection, step, _) -> {
-                    jet_cli_replay_expr(tables, collection, aliases, locals, sites)
-                    if step == .Val(by) -> jet_cli_replay_expr(tables, by, aliases, locals, sites)
+                    jet_cli_replay_expr(tables, collection, aliases, locals, ^sites)
+                    if step == .Val(by) -> jet_cli_replay_expr(tables, by, aliases, locals, ^sites)
                 }
             }
-            jet_cli_replay_block(tables, body, aliases, locals, sites)
+            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
         }
         .Switch(subject, arms, else_body, _) -> {
-            jet_cli_replay_expr(tables, subject, aliases, locals, sites)
+            jet_cli_replay_expr(tables, subject, aliases, locals, ^sites)
             loop arm in arms {
-                jet_cli_replay_expr(tables, arm.cond, aliases, locals, sites)
-                jet_cli_replay_block(tables, arm.body, aliases, locals, sites)
+                jet_cli_replay_expr(tables, arm.cond, aliases, locals, ^sites)
+                jet_cli_replay_block(tables, arm.body, aliases, locals, ^sites)
             }
             if else_body == .Val(otherwise) {
-                jet_cli_replay_block(tables, otherwise, aliases, locals, sites)
+                jet_cli_replay_block(tables, otherwise, aliases, locals, ^sites)
             }
         }
         .Break(_) -> {}
-        .BreakValue(value, _) -> { jet_cli_replay_expr(tables, value, aliases, locals, sites) }
+        .BreakValue(value, _) -> { jet_cli_replay_expr(tables, value, aliases, locals, ^sites) }
         .Continue(_) -> {}
         .BreakLabel(_, _) -> {}
         .BreakLabelValue(_, _, value, _) -> {
-            jet_cli_replay_expr(tables, value, aliases, locals, sites)
+            jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
         }
         .ContinueLabel(_, _) -> {}
-        .Loop(body, _, _, _) -> { jet_cli_replay_block(tables, body, aliases, locals, sites) }
+        .Loop(body, _, _, _) -> { jet_cli_replay_block(tables, body, aliases, locals, ^sites) }
         .CountedLoop(init, cond, step, body, _, _, _) -> {
-            jet_cli_replay_expr(tables, init.init, aliases, locals, sites)
-            jet_cli_replay_expr(tables, cond, aliases, locals, sites)
+            jet_cli_replay_expr(tables, init.init, aliases, locals, ^sites)
+            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
             if step == .Val(next_step) {
-                jet_cli_replay_stmt(tables, next_step, aliases, locals, sites)
+                jet_cli_replay_stmt(tables, next_step, aliases, locals, ^sites)
             }
-            jet_cli_replay_block(tables, body, aliases, locals, sites)
+            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
         }
-        .Unsafe(_, _, _, _) -> { jet_cli_replay_boundary("#Unsafe raw boundary", sites) }
-        .Impure(_, _, _, _) -> { jet_cli_replay_boundary("comptime impure boundary", sites) }
-        .Reactive(_, _) -> jet_cli_replay_boundary("task/concurrency boundary", sites)
+        .Unsafe(_, _, _, _) -> { jet_cli_replay_boundary("#Unsafe raw boundary", ^sites) }
+        .Impure(_, _, _, _) -> { jet_cli_replay_boundary("comptime impure boundary", ^sites) }
+        .Reactive(_, _) -> jet_cli_replay_boundary("task/concurrency boundary", ^sites)
         .Shield(body, _) | .Defer(body, _) -> {
-            jet_cli_replay_block(tables, body, aliases, locals, sites)
+            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
         }
-        .Switched(_, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, sites) }
-        .Region(_, _, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, sites) }
-        .Policy(_, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, sites) }
-        .TaskGroup(_, _, _, _, _) -> { jet_cli_replay_boundary("task/concurrency boundary", sites) }
-        .Layout(_, _, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, sites) }
+        .Switched(_, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, ^sites) }
+        .Region(_, _, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, ^sites) }
+        .Policy(_, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, ^sites) }
+        .TaskGroup(_, _, _, _, _) -> { jet_cli_replay_boundary("task/concurrency boundary", ^sites) }
+        .Layout(_, _, body, _) -> { jet_cli_replay_block(tables, body, aliases, locals, ^sites) }
         .AuthorityScope(_, _, _, body, _) -> {
-            jet_cli_replay_block(tables, body, aliases, locals, sites)
+            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
         }
         .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            jet_cli_replay_expr(tables, cond, aliases, locals, sites)
-            jet_cli_replay_block(tables, then_body, aliases, locals, sites)
+            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
+            jet_cli_replay_block(tables, then_body, aliases, locals, ^sites)
             if else_body == .Val(otherwise) {
-                jet_cli_replay_block(tables, otherwise, aliases, locals, sites)
+                jet_cli_replay_block(tables, otherwise, aliases, locals, ^sites)
             }
         }
         .ComptimeSwitch(subject, arms, else_body, _) -> {
-            jet_cli_replay_expr(tables, subject, aliases, locals, sites)
+            jet_cli_replay_expr(tables, subject, aliases, locals, ^sites)
             loop arm in arms {
-                jet_cli_replay_expr(tables, arm.cond, aliases, locals, sites)
-                jet_cli_replay_block(tables, arm.body, aliases, locals, sites)
+                jet_cli_replay_expr(tables, arm.cond, aliases, locals, ^sites)
+                jet_cli_replay_block(tables, arm.body, aliases, locals, ^sites)
             }
             if else_body == .Val(otherwise) {
-                jet_cli_replay_block(tables, otherwise, aliases, locals, sites)
+                jet_cli_replay_block(tables, otherwise, aliases, locals, ^sites)
             }
         }
-        .ComptimeBlock(body, _, _) -> { jet_cli_replay_block(tables, body, aliases, locals, sites) }
-        .ContextBlock(_, _, _) -> { jet_cli_replay_boundary("context block boundary", sites) }
-        .Live(_, _) -> { jet_cli_replay_boundary("live terminal boundary", sites) }
+        .ComptimeBlock(body, _, _) -> { jet_cli_replay_block(tables, body, aliases, locals, ^sites) }
+        .ContextBlock(_, _, _) -> { jet_cli_replay_boundary("context block boundary", ^sites) }
+        .Live(_, _) -> { jet_cli_replay_boundary("live terminal boundary", ^sites) }
         .AssumeDet(_, _, _, _) -> {
-            jet_cli_replay_boundary("assume-deterministic boundary", sites)
+            jet_cli_replay_boundary("assume-deterministic boundary", ^sites)
         }
         .Transact(_, _, body, _, _) -> {
-            jet_cli_replay_block(tables, body, aliases, locals, sites)
+            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
         }
-        .Yield(value, _) -> { jet_cli_replay_expr(tables, value, aliases, locals, sites) }
+        .Yield(value, _) -> { jet_cli_replay_expr(tables, value, aliases, locals, ^sites) }
         .ScopeMember(_, _, _, _, _, _, _, _) -> {
-            jet_cli_replay_boundary("scope member boundary", sites)
+            jet_cli_replay_boundary("scope member boundary", ^sites)
         }
-        .DeferClose(close, _) -> jet_cli_replay_expr(tables, close, aliases, locals, sites)
+        .DeferClose(close, _) -> jet_cli_replay_expr(tables, close, aliases, locals, ^sites)
     }
 }
 
 jet_cli_replay_fallback: fn(tables: ASTTables, fallback: OrFallback, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if fallback == {
-        .Value(value) -> { jet_cli_replay_expr(tables, value, aliases, locals, sites) }
+        .Value(value) -> { jet_cli_replay_expr(tables, value, aliases, locals, ^sites) }
         .Block(body, value, _) -> {
-            jet_cli_replay_block(tables, body, aliases, locals, sites)
-            if value == .Val(result) -> jet_cli_replay_expr(tables, result, aliases, locals, sites)
+            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            if value == .Val(result) -> jet_cli_replay_expr(tables, result, aliases, locals, ^sites)
         }
         .Return(value, _) -> {
             if value == .Val(returned) {
-                jet_cli_replay_expr(tables, returned, aliases, locals, sites)
+                jet_cli_replay_expr(tables, returned, aliases, locals, ^sites)
             }
         }
         .Panic(_, args) -> {
-            loop arg in args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, sites)
+            loop arg in args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites)
         }
         .Break(_) -> {}
         .Continue(_) -> {}
@@ -3060,7 +3060,7 @@ jet_cli_replay_fallback: fn(tables: ASTTables, fallback: OrFallback, aliases: [S
 }
 
 jet_cli_replay_exprs: fn(tables: ASTTables, values: [ExprNode], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
-    loop value in values -> jet_cli_replay_expr(tables, value, aliases, locals, sites)
+    loop value in values -> jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
 }
 
 jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
@@ -3068,7 +3068,7 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
         .Str(parts, _, _) -> {
             loop part in parts {
                 if part == .Interp(inner, _) {
-                    jet_cli_replay_expr(tables, inner, aliases, locals, sites)
+                    jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
                 }
             }
         }
@@ -3080,33 +3080,33 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
         .Unit(_, _) -> {}
         .Char(_, _, _) -> {}
         .ListLit(elements, _, _) -> {
-            jet_cli_replay_exprs(tables, elements, aliases, locals, sites)
+            jet_cli_replay_exprs(tables, elements, aliases, locals, ^sites)
         }
         .MemberSpread(base, _, _, _) -> {
-            jet_cli_replay_expr(tables, base, aliases, locals, sites)
+            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
         }
-        .Spread(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
+        .Spread(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
-                jet_cli_replay_expr(tables, entry.key, aliases, locals, sites)
-                jet_cli_replay_expr(tables, entry.value, aliases, locals, sites)
+                jet_cli_replay_expr(tables, entry.key, aliases, locals, ^sites)
+                jet_cli_replay_expr(tables, entry.value, aliases, locals, ^sites)
             }
         }
         .Index(base, index, _, _, _) -> {
-            jet_cli_replay_expr(tables, base, aliases, locals, sites)
-            jet_cli_replay_expr(tables, index, aliases, locals, sites)
+            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
+            jet_cli_replay_expr(tables, index, aliases, locals, ^sites)
         }
         .Slice(base, start, end, range, _, _) -> {
-            jet_cli_replay_expr(tables, base, aliases, locals, sites)
-            if range == .Val(bounds) -> jet_cli_replay_expr(tables, bounds, aliases, locals, sites)
+            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
+            if range == .Val(bounds) -> jet_cli_replay_expr(tables, bounds, aliases, locals, ^sites)
             if range == None {
-                jet_cli_replay_expr(tables, start, aliases, locals, sites)
-                jet_cli_replay_expr(tables, end, aliases, locals, sites)
+                jet_cli_replay_expr(tables, start, aliases, locals, ^sites)
+                jet_cli_replay_expr(tables, end, aliases, locals, ^sites)
             }
         }
         .Range(start, end, _, _, _) -> {
-            jet_cli_replay_expr(tables, start, aliases, locals, sites)
-            jet_cli_replay_expr(tables, end, aliases, locals, sites)
+            jet_cli_replay_expr(tables, start, aliases, locals, ^sites)
+            jet_cli_replay_expr(tables, end, aliases, locals, ^sites)
         }
         // The ambient `input` reads stdin (or the files its arguments name).
         .Ident(name, _, _) -> {
@@ -3115,56 +3115,56 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             }
         }
         .Call(call, _) -> {
-            jet_cli_replay_call(call.name, aliases, locals, sites)
-            loop arg in call.args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, sites)
+            jet_cli_replay_call(call.name, aliases, locals, ^sites)
+            loop arg in call.args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites)
         }
-        .Unary(_, operand, _, _) -> { jet_cli_replay_expr(tables, operand, aliases, locals, sites) }
+        .Unary(_, operand, _, _) -> { jet_cli_replay_expr(tables, operand, aliases, locals, ^sites) }
         .Binary(_, left, right, _, _) -> {
-            jet_cli_replay_expr(tables, left, aliases, locals, sites)
-            jet_cli_replay_expr(tables, right, aliases, locals, sites)
+            jet_cli_replay_expr(tables, left, aliases, locals, ^sites)
+            jet_cli_replay_expr(tables, right, aliases, locals, ^sites)
         }
         .CompareChain(operands, _, _, _, _) -> {
-            jet_cli_replay_exprs(tables, operands, aliases, locals, sites)
+            jet_cli_replay_exprs(tables, operands, aliases, locals, ^sites)
         }
         .UnitLit(_, _, _, _, _, _, _) -> {}
-        .Deref(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
-        .RawOf(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
-        .Copy(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
-        .Place(inner, _, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
-        .Field(base, _, _, _) -> { jet_cli_replay_expr(tables, base, aliases, locals, sites) }
+        .Deref(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+        .RawOf(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+        .Copy(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+        .Place(inner, _, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+        .Field(base, _, _, _) -> { jet_cli_replay_expr(tables, base, aliases, locals, ^sites) }
         .OptField(base, _, _, _, _, _) -> {
-            jet_cli_replay_expr(tables, base, aliases, locals, sites)
+            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
         }
         .MethodCall(receiver, method, _, _, _, args, _) -> {
-            jet_cli_replay_method(tables, receiver, method, aliases, sites)
-            jet_cli_replay_expr(tables, receiver, aliases, locals, sites)
-            loop arg in args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, sites)
+            jet_cli_replay_method(tables, receiver, method, aliases, ^sites)
+            jet_cli_replay_expr(tables, receiver, aliases, locals, ^sites)
+            loop arg in args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites)
         }
         .OptMethodCall(receiver, method, _, _, args, _, _) -> {
-            jet_cli_replay_method(tables, receiver, method, aliases, sites)
-            jet_cli_replay_expr(tables, receiver, aliases, locals, sites)
-            loop arg in args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, sites)
+            jet_cli_replay_method(tables, receiver, method, aliases, ^sites)
+            jet_cli_replay_expr(tables, receiver, aliases, locals, ^sites)
+            loop arg in args -> jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites)
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> jet_cli_replay_expr(tables, field.value, aliases, locals, sites)
+            loop field in fields -> jet_cli_replay_expr(tables, field.value, aliases, locals, ^sites)
         }
         .TypedLit(_, body, _, _) -> {
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        jet_cli_replay_expr(tables, field.value, aliases, locals, sites)
+                        jet_cli_replay_expr(tables, field.value, aliases, locals, ^sites)
                     }
                 }
                 .Elements(elements) -> {
-                    jet_cli_replay_exprs(tables, elements, aliases, locals, sites)
+                    jet_cli_replay_exprs(tables, elements, aliases, locals, ^sites)
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        jet_cli_replay_expr(tables, entry.key, aliases, locals, sites)
-                        jet_cli_replay_expr(tables, entry.value, aliases, locals, sites)
+                        jet_cli_replay_expr(tables, entry.key, aliases, locals, ^sites)
+                        jet_cli_replay_expr(tables, entry.value, aliases, locals, ^sites)
                     }
                 }
-                .Value(inner) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
+                .Value(inner) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
                 .ByteText(_) -> {}
                 .Empty -> {}
             }
@@ -3173,57 +3173,57 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             loop arg in args {
                 if arg == {
                     .Positional(inner) -> {
-                        jet_cli_replay_expr(tables, inner, aliases, locals, sites)
+                        jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
                     }
-                    .Named(_, inner) -> jet_cli_replay_expr(tables, inner, aliases, locals, sites)
+                    .Named(_, inner) -> jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
                 }
             }
         }
-        .Tainted(inner, _, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
-        .Present(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
+        .Tainted(inner, _, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+        .Present(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
         .Absent(_, _) -> {}
         .Todo(_, _, _) -> {}
         .NoElse(_, _) -> {}
         .PatternTest(subject, pattern, _, _) -> {
-            jet_cli_replay_expr(tables, subject, aliases, locals, sites)
-            jet_cli_replay_pattern(tables, pattern, aliases, locals, sites)
+            jet_cli_replay_expr(tables, subject, aliases, locals, ^sites)
+            jet_cli_replay_pattern(tables, pattern, aliases, locals, ^sites)
         }
-        .Ok(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
-        .Err(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
+        .Ok(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+        .Err(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
         .Try(inner, _, _, context, _) -> {
-            jet_cli_replay_expr(tables, inner, aliases, locals, sites)
-            if context == .Val(note) -> jet_cli_replay_expr(tables, note, aliases, locals, sites)
+            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            if context == .Val(note) -> jet_cli_replay_expr(tables, note, aliases, locals, ^sites)
         }
         .OrFallback(inner, fallback, _, _, _) -> {
-            jet_cli_replay_expr(tables, inner, aliases, locals, sites)
-            jet_cli_replay_fallback(tables, fallback, aliases, locals, sites)
+            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_fallback(tables, fallback, aliases, locals, ^sites)
         }
         .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            jet_cli_replay_expr(tables, cond, aliases, locals, sites)
-            jet_cli_replay_block(tables, then_body, aliases, locals, sites)
-            jet_cli_replay_expr(tables, then_value, aliases, locals, sites)
-            jet_cli_replay_block(tables, else_body, aliases, locals, sites)
-            jet_cli_replay_expr(tables, else_value, aliases, locals, sites)
+            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
+            jet_cli_replay_block(tables, then_body, aliases, locals, ^sites)
+            jet_cli_replay_expr(tables, then_value, aliases, locals, ^sites)
+            jet_cli_replay_block(tables, else_body, aliases, locals, ^sites)
+            jet_cli_replay_expr(tables, else_value, aliases, locals, ^sites)
         }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> jet_cli_replay_expr(tables, field.value, aliases, locals, sites)
+            loop field in fields -> jet_cli_replay_expr(tables, field.value, aliases, locals, ^sites)
         }
         .Lambda(lambda, _) -> {
             if lambda.body == {
-                .Expr(inner) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
-                .Block(body) -> jet_cli_replay_block(tables, body, aliases, locals, sites)
+                .Expr(inner) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+                .Block(body) -> jet_cli_replay_block(tables, body, aliases, locals, ^sites)
             }
         }
-        .CallValue(_, _, _, _) -> { jet_cli_replay_boundary("opaque callable", sites) }
+        .CallValue(_, _, _, _) -> { jet_cli_replay_boundary("opaque callable", ^sites) }
         .PtrFromAddr(_, _, _, addr, _, _) -> {
-            jet_cli_replay_boundary("native pointer boundary", sites)
-            jet_cli_replay_expr(tables, addr, aliases, locals, sites)
+            jet_cli_replay_boundary("native pointer boundary", ^sites)
+            jet_cli_replay_expr(tables, addr, aliases, locals, ^sites)
         }
         .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
-        .Paren(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, sites) }
+        .Paren(inner, _, _) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
         .Pipe(head, steps, _, _) -> {
-            jet_cli_replay_expr(tables, head, aliases, locals, sites)
-            loop step in steps -> jet_cli_replay_expr(tables, step.value, aliases, locals, sites)
+            jet_cli_replay_expr(tables, head, aliases, locals, ^sites)
+            loop step in steps -> jet_cli_replay_expr(tables, step.value, aliases, locals, ^sites)
         }
     }
 }
@@ -3231,28 +3231,28 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
 jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if ast_pattern(tables, pattern) == {
         .Variant(_, bindings, _, _) -> {
-            loop slot in bindings -> jet_cli_replay_slot(tables, slot, aliases, locals, sites)
+            loop slot in bindings -> jet_cli_replay_slot(tables, slot, aliases, locals, ^sites)
         }
         .Present(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                jet_cli_replay_pattern(tables, nested, aliases, locals, sites)
+                jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
             }
         }
         .Absent(_) -> {}
         .Ok(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                jet_cli_replay_pattern(tables, nested, aliases, locals, sites)
+                jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
             }
         }
         .Err(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                jet_cli_replay_pattern(tables, nested, aliases, locals, sites)
+                jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
             }
         }
         .Range(_, _, _) -> {}
         .Or(alternatives, _) -> {
             loop alternative in alternatives {
-                jet_cli_replay_pattern(tables, alternative, aliases, locals, sites)
+                jet_cli_replay_pattern(tables, alternative, aliases, locals, ^sites)
             }
         }
         .Struct(fields, _, _, _) -> {
@@ -3260,21 +3260,21 @@ jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [St
                 if field == {
                     .Bind(_, _, _, _) -> {}
                     .Value(_, _, inner) -> {
-                        jet_cli_replay_expr(tables, inner, aliases, locals, sites)
+                        jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
                     }
                     .Nested(_, _, nested) -> {
-                        jet_cli_replay_pattern(tables, nested, aliases, locals, sites)
+                        jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
                     }
                 }
             }
         }
         .List(items, _, _) -> {
-            loop slot in items -> jet_cli_replay_slot(tables, slot, aliases, locals, sites)
+            loop slot in items -> jet_cli_replay_slot(tables, slot, aliases, locals, ^sites)
         }
         .Map(entries, _, _) -> {
             loop entry in entries {
-                jet_cli_replay_expr(tables, entry.key, aliases, locals, sites)
-                jet_cli_replay_slot(tables, entry.slot, aliases, locals, sites)
+                jet_cli_replay_expr(tables, entry.key, aliases, locals, ^sites)
+                jet_cli_replay_slot(tables, entry.slot, aliases, locals, ^sites)
             }
         }
         .StrMatch(_, _) -> {}
@@ -3287,10 +3287,10 @@ jet_cli_replay_slot: fn(tables: ASTTables, slot: PatSlot, aliases: [String:Strin
         .Wildcard -> {}
         .Bind(_, _) -> {}
         .Range(_, _) -> {}
-        .Nested(nested) -> { jet_cli_replay_pattern(tables, nested, aliases, locals, sites) }
-        .Named(_, _, inner) -> { jet_cli_replay_slot(tables, inner, aliases, locals, sites) }
+        .Nested(nested) -> { jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites) }
+        .Named(_, _, inner) -> { jet_cli_replay_slot(tables, inner, aliases, locals, ^sites) }
         .Rest(_) -> {}
-        .Value(inner) -> jet_cli_replay_expr(tables, inner, aliases, locals, sites)
+        .Value(inner) -> jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
     }
 }
 
@@ -3308,7 +3308,7 @@ jet_cli_replay_call: fn(name: String, aliases: [String:String], locals: [String]
             return
         }
         if aliases.get(name) == None {
-            jet_cli_replay_boundary(name, sites)
+            jet_cli_replay_boundary(name, ^sites)
             return
         }
         target: aliases.get(name) ?? return
@@ -3330,7 +3330,7 @@ jet_cli_replay_method: fn(tables: ASTTables, receiver: ExprNode, method: String,
     path: jet_cli_replay_receiver_path(tables, receiver) ?? ""
     owner: jet_cli_replay_module(path, aliases) ?? ""
     if owner == "" {
-        jet_cli_replay_boundary("method call {method}", sites)
+        jet_cli_replay_boundary("method call {method}", ^sites)
         return
     }
     sites.push(JetCLIReplaySite{operation: "{owner}.{method}", authority: None, owner: owner, pending: true})

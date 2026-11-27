@@ -51,14 +51,14 @@ JetCLITestRead: struct {
 jet_cli_test_reuse_at: fn(root: String, binary: String, settings: String, records_path: String) -> JetCLITestReuse? Never! {
     bytes: test_reuse_files.read_bytes(binary) ?? return None
     ^framed: [U8]{}
-    jet_driver_run_receipt_frame(framed, "jet-test-results-v1".bytes())
-    jet_driver_run_receipt_frame(framed, test_reuse_crypto.sha256(bytes).hex().bytes())
-    jet_driver_run_receipt_frame(framed, settings.bytes())
+    jet_driver_run_receipt_frame(^framed, "jet-test-results-v1".bytes())
+    jet_driver_run_receipt_frame(^framed, test_reuse_crypto.sha256(bytes).hex().bytes())
+    jet_driver_run_receipt_frame(^framed, settings.bytes())
     ^names: test_reuse_sys.vars() ?? return None
     names.sort()
     loop name in names {
         if !name.starts_with("JET_") || name == JET_CLI_TEST_READS_ENV -> next
-        jet_driver_run_receipt_frame(framed, "{name}={test_reuse_sys.get(name) ?? ""}".bytes())
+        jet_driver_run_receipt_frame(^framed, "{name}={test_reuse_sys.get(name) ?? ""}".bytes())
     }
     key: test_reuse_crypto.sha256(framed).hex()
     Val(JetCLITestReuse{store: "{root}/.jet/test-results/{key}", reads: "{records_path}.reads"})
@@ -82,7 +82,7 @@ jet_cli_test_reuse_run: fn(reuse: JetCLITestReuse?, how: ^JetCLITestReuseHow, sp
             return Ok(kept)
         }
         if test_reuse_files.write(store.reads, "") == .Ok(_) {
-            run: jet_cli_native_test_run(spec.env(JET_CLI_TEST_READS_ENV, store.reads), tests, check_names, unrun_check_report, serial, records_path, time_limit, fault) ?? {
+            run: jet_cli_native_test_run(spec.env(JET_CLI_TEST_READS_ENV, store.reads), tests, check_names, unrun_check_report, serial, records_path, time_limit, ^fault) ?? {
                 test_reuse_files.remove(store.reads).drop("the run already failed")
                 return Err(err)
             }
@@ -90,32 +90,32 @@ jet_cli_test_reuse_run: fn(reuse: JetCLITestReuse?, how: ^JetCLITestReuseHow, sp
             return Ok(run)
         }
     }
-    jet_cli_native_test_run(spec, tests, check_names, unrun_check_report, serial, records_path, time_limit, fault)
+    jet_cli_native_test_run(spec, tests, check_names, unrun_check_report, serial, records_path, time_limit, ^fault)?
 }
 
 // The stored outcomes of `reuse` when every read they keep is unchanged.
 jet_cli_test_reuse_lookup: fn(reuse: JetCLITestReuse) -> JetNativeTestOutcomes? Never! {
     bytes: test_reuse_files.read_bytes(reuse.store) ?? return None
     ^cursor: JetNativeTestCursor{bytes: bytes, at: 0}
-    if jet_native_test_line(cursor) != .Val(JET_CLI_TEST_REUSE_HEADER) -> return None
-    reads: jet_cli_test_reuse_count(cursor) ?? return None
+    if jet_native_test_line(^cursor) != .Val(JET_CLI_TEST_REUSE_HEADER) -> return None
+    reads: jet_cli_test_reuse_count(^cursor) ?? return None
     loop _ in 0..<reads {
-        kind: jet_cli_test_reuse_field(cursor) ?? return None
-        name: jet_cli_test_reuse_field(cursor) ?? return None
-        print: jet_cli_test_reuse_field(cursor) ?? return None
+        kind: jet_cli_test_reuse_field(^cursor) ?? return None
+        name: jet_cli_test_reuse_field(^cursor) ?? return None
+        print: jet_cli_test_reuse_field(^cursor) ?? return None
         if jet_cli_test_reuse_print(kind, name) != .Val(print) -> return None
     }
-    wires: jet_cli_test_reuse_fields(cursor) ?? return None
-    outputs: jet_cli_test_reuse_fields(cursor) ?? return None
-    errors: jet_cli_test_reuse_fields(cursor) ?? return None
-    count: jet_cli_test_reuse_count(cursor) ?? return None
+    wires: jet_cli_test_reuse_fields(^cursor) ?? return None
+    outputs: jet_cli_test_reuse_fields(^cursor) ?? return None
+    errors: jet_cli_test_reuse_fields(^cursor) ?? return None
+    count: jet_cli_test_reuse_count(^cursor) ?? return None
     ^contracts: [JetNativeTestContract]{}
     loop _ in 0..<count {
-        held: jet_cli_test_reuse_field(cursor) ?? return None
-        site: jet_cli_test_reuse_field(cursor) ?? return None
-        id: jet_cli_test_reuse_field(cursor) ?? return None
-        test: jet_cli_test_reuse_field(cursor) ?? return None
-        last: jet_cli_test_reuse_field(cursor) ?? return None
+        held: jet_cli_test_reuse_field(^cursor) ?? return None
+        site: jet_cli_test_reuse_field(^cursor) ?? return None
+        id: jet_cli_test_reuse_field(^cursor) ?? return None
+        test: jet_cli_test_reuse_field(^cursor) ?? return None
+        last: jet_cli_test_reuse_field(^cursor) ?? return None
         ^test_id: U64?{None}
         if id != "-" {
             number: Int.parse(id) ?? return None
@@ -123,7 +123,7 @@ jet_cli_test_reuse_lookup: fn(reuse: JetCLITestReuse) -> JetNativeTestOutcomes? 
         }
         contracts.push(JetNativeTestContract{held: held == "1", site: site, test_id: test_id, test: test, last: last == "1"})
     }
-    if jet_native_test_line(cursor) != .Val("end") -> return None
+    if jet_native_test_line(^cursor) != .Val("end") -> return None
     Val(JetNativeTestOutcomes{wires: wires, outputs: outputs, errors: errors, contracts: contracts})
 }
 
@@ -223,14 +223,14 @@ jet_cli_test_reuse_group: fn(texts: [String]) -> String Never! {
 }
 
 jet_cli_test_reuse_count: fn(cursor: ^JetNativeTestCursor) -> Int? Never! {
-    line: jet_native_test_line(cursor) ?? return None
+    line: jet_native_test_line(^cursor) ?? return None
     count: Int.parse(line) ?? return None
     if count < 0 -> return None
     Val(count)
 }
 
 jet_cli_test_reuse_field: fn(cursor: ^JetNativeTestCursor) -> String? Never! {
-    length: jet_cli_test_reuse_count(cursor) ?? return None
+    length: jet_cli_test_reuse_count(^cursor) ?? return None
     if length >= cursor.bytes.len() - cursor.at -> return None
     end: cursor.at + length
     if cursor.bytes[end] != (U8{10}) -> return None
@@ -240,10 +240,10 @@ jet_cli_test_reuse_field: fn(cursor: ^JetNativeTestCursor) -> String? Never! {
 }
 
 jet_cli_test_reuse_fields: fn(cursor: ^JetNativeTestCursor) -> [String]? Never! {
-    count: jet_cli_test_reuse_count(cursor) ?? return None
+    count: jet_cli_test_reuse_count(^cursor) ?? return None
     ^texts: [String]{}
     loop _ in 0..<count {
-        text: jet_cli_test_reuse_field(cursor) ?? return None
+        text: jet_cli_test_reuse_field(^cursor) ?? return None
         texts.push(text)
     }
     Val(texts)

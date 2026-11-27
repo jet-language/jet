@@ -125,7 +125,7 @@ Parser: struct {
         if count > available /% slot || values.len() > available /% slot - count {
             return Err(failure(.Limit, offset, path, "{what} allocation exceeds max_bytes {self.options.max_bytes}"))
         }
-        if !mem.__list_reserve_exact<T>(values, count) {
+        if !mem.__list_reserve_exact<T>(^values, count) {
             return Err(failure(.Limit, offset, path, "{what} allocation exceeds max_bytes {self.options.max_bytes}"))
         }
         actual: mem.__list_capacity<T>(values)
@@ -203,7 +203,7 @@ Parser: struct {
                 if major == 3 {
                     rt.utf8_validate(input[self.cursor..<(self.cursor + length)]) ?? return Err(failure(.Syntax, chunk, path, "CBOR text chunk is not UTF-8"))
                 }
-                self.reserve<U8>(bytes, length, 1, chunk, path, what) ?? return Err(err)
+                self.reserve<U8>(^bytes, length, 1, chunk, path, what) ?? return Err(err)
                 piece: input[self.cursor..<(self.cursor + length)]
                 loop byte in piece -> bytes.push(byte)
                 self.cursor += length
@@ -218,7 +218,7 @@ Parser: struct {
         }
         what: if major == 2 -> "CBOR byte string" else -> "CBOR text string"
         ^bytes: [U8]{}
-        self.reserve<U8>(bytes, length, 1, start, path, what) ?? return Err(err)
+        self.reserve<U8>(^bytes, length, 1, start, path, what) ?? return Err(err)
         loop _ in 0..<length {
             bytes.push(input[self.cursor])
             self.cursor += 1
@@ -275,7 +275,7 @@ Parser: struct {
         ^length: -1
         if additional == 31 -> self.indefinite(start, path) ?? return Err(err) else {
             length = self.argument(input, additional, start, path) ?? return Err(err)
-            self.reserve<Dyn>(items, length, 32, start, path, "CBOR array") ?? return Err(err)
+            self.reserve<Dyn>(^items, length, 32, start, path, "CBOR array") ?? return Err(err)
         }
         ^index: 0
         loop length < 0 || index < length {
@@ -296,7 +296,7 @@ Parser: struct {
                 if self.items >= self.options.max_items {
                     return Err(failure(.Limit, self.cursor, child_path, "max_items {self.options.max_items} exceeded"))
                 }
-                self.reserve<Dyn>(items, 1, 32, self.cursor, child_path, "CBOR array") ?? return Err(err)
+                self.reserve<Dyn>(^items, 1, 32, self.cursor, child_path, "CBOR array") ?? return Err(err)
             }
             child: self.value(input, depth + 1, child_path) ?? {
                 self.live -= charged
@@ -317,7 +317,7 @@ Parser: struct {
         ^length: -1
         if additional == 31 -> self.indefinite(start, path) ?? return Err(err) else {
             length = self.argument(input, additional, start, path) ?? return Err(err)
-            self.reserve<{key: String, value: Dyn}>(entries, length, 56, start, path, "CBOR map") ?? return Err(err)
+            self.reserve<{key: String, value: Dyn}>(^entries, length, 56, start, path, "CBOR map") ?? return Err(err)
         }
         ^prior_start: -1
         ^prior_end: -1
@@ -334,7 +334,7 @@ Parser: struct {
                 if self.items >= self.options.max_items {
                     return Err(failure(.Limit, self.cursor, path, "max_items {self.options.max_items} exceeded"))
                 }
-                self.reserve<{key: String, value: Dyn}>(entries, 1, 56, self.cursor, path, "CBOR map") ?? return Err(err)
+                self.reserve<{key: String, value: Dyn}>(^entries, 1, 56, self.cursor, path, "CBOR map") ?? return Err(err)
             }
             key_start: self.cursor
             key_value: self.value(input, depth + 1, path) ?? return Err(err)
@@ -419,15 +419,15 @@ Parser: struct {
             return Ok(Dyn.Int(if major == 0 -> number else -> -number - 1))
         }
         if major == 2 || major == 3 {
-            return self.string(input, additional, start, depth, path, major)
+            return self.string(input, additional, start, depth, path, major)?
         }
-        if major == 4 -> return self.array(input, additional, start, depth, path)
-        if major == 5 -> return self.object(input, additional, start, depth, path)
-        if major == 6 -> return self.tagged(input, additional, start, depth, path)
+        if major == 4 -> return self.array(input, additional, start, depth, path)?
+        if major == 5 -> return self.object(input, additional, start, depth, path)?
+        if major == 6 -> return self.tagged(input, additional, start, depth, path)?
         if additional == 20 -> return Ok(Dyn.Bool(false))
         if additional == 21 -> return Ok(Dyn.Bool(true))
         if additional == 22 -> return Ok(Dyn.Null)
-        if additional >= 25 && additional <= 27 -> return self.float(input, additional, start, path)
+        if additional >= 25 && additional <= 27 -> return self.float(input, additional, start, path)?
         if additional == 31 {
             return Err(failure(.Syntax, start, path, "CBOR break outside an indefinite container"))
         }

@@ -188,7 +188,7 @@ get_byte: fn(a: [U64], i: Int) -> U8 Never! {
 /// Little-endian `input` into the `x_limbs` limbs of x.
 core_read_le: fn(x: ^[U64], x_limbs: Int, input: [U8]) MpiError! {
     if x_limbs < (input.len() + LIMB_BYTES - 1) /% LIMB_BYTES -> return Err(.BufferTooSmall)
-    zero_limbs(x, x_limbs)
+    zero_limbs(^x, x_limbs)
     loop i in 0..<input.len() {
         x[i /% LIMB_BYTES] = x[i /% LIMB_BYTES] | U64{input[i]} << ((i % LIMB_BYTES) * 8)
     }
@@ -198,7 +198,7 @@ core_read_le: fn(x: ^[U64], x_limbs: Int, input: [U8]) MpiError! {
 core_read_be: fn(x: ^[U64], x_limbs: Int, input: [U8]) MpiError! {
     n: input.len()
     if x_limbs < (n + LIMB_BYTES - 1) /% LIMB_BYTES -> return Err(.BufferTooSmall)
-    zero_limbs(x, x_limbs)
+    zero_limbs(^x, x_limbs)
     loop i in 0..<n {
         x[i /% LIMB_BYTES] = x[i /% LIMB_BYTES] | U64{input[n - 1 - i]} << ((i % LIMB_BYTES) * 8)
     }
@@ -242,7 +242,7 @@ core_shift_r: fn(x: ^[U64], limbs: Int, count: Int) Never! {
     v0: count /% LIMB_BITS
     v1: count % LIMB_BITS
     if v0 > limbs || (v0 == limbs && v1 > 0) {
-        zero_limbs(x, limbs)
+        zero_limbs(^x, limbs)
         return
     }
     if v0 > 0 {
@@ -362,8 +362,8 @@ core_shift_l: fn(x: ^[U64], limbs: Int, count: Int) Never! {
 
 /// x = a * b, x of a_limbs + b_limbs limbs.
 core_mul: fn(x: ^[U64], a: [U64], a_limbs: Int, b: [U64], b_limbs: Int) Never! {
-    zero_limbs(x, a_limbs + b_limbs)
-    loop i in 0..<b_limbs -> _: core_mla(x, i, a_limbs + 1, a, a_limbs, b[i])
+    zero_limbs(^x, a_limbs + b_limbs)
+    loop i in 0..<b_limbs -> _: core_mla(^x, i, a_limbs + 1, a, a_limbs, b[i])
 }
 
 /// -n^-1 mod 2^64 for odd n[0], by Newton iteration (Tom St Denis).
@@ -379,28 +379,28 @@ core_mul: fn(x: ^[U64], a: [U64], a_limbs: Int, b: [U64], b_limbs: Int) Never! {
 /// scratch of at least 2 * an_limbs + 1 limbs. The final subtraction always
 /// runs and its result is chosen by mask.
 #Overflow(.Wrapping) core_montmul: fn(x: ^[U64], a: [U64], b: [U64], b_limbs: Int, n: [U64], an_limbs: Int, mm: U64, t: ^[U64]) Never! {
-    zero_limbs(t, 2 * an_limbs + 1)
+    zero_limbs(^t, 2 * an_limbs + 1)
     loop i in 0..<an_limbs {
         u0: a[i]
         u1: (t[i] + u0 * b[0]) * mm
-        _: core_mla(t, i, an_limbs + 2, b, b_limbs, u0)
-        _: core_mla(t, i, an_limbs + 2, n, an_limbs, u1)
+        _: core_mla(^t, i, an_limbs + 2, b, b_limbs, u0)
+        _: core_mla(^t, i, an_limbs + 2, n, an_limbs, u1)
     }
     // T is now t[an_limbs..]; move it down so the subtraction reads it from 0.
     loop j in 0..<an_limbs + 1 -> t[j] = t[an_limbs + j]
     carry: t[an_limbs]
-    borrow: core_sub(x, t, n, an_limbs)
+    borrow: core_sub(^x, t, n, an_limbs)
     // T < N: (0, 1), keep T. N <= T < R: (0, 0), and T >= R: (1, 1), keep
     // T - N. (1, 0) cannot happen.
-    core_cond_assign(x, t, an_limbs, carry ~ borrow)
+    core_cond_assign(^x, t, an_limbs, carry ~ borrow)
 }
 
 /// R^2 mod n, R = 2^(64 * n.p.len()), in exactly n.p.len() limbs or more.
 core_get_mont_r2_unsafe: fn(n: Mpi) -> Mpi MpiError! {
     ^x: from_int(1)
-    shift_l(x, n.p.len() * 2 * LIMB_BITS) ?? return Err(err)
+    shift_l(^x, n.p.len() * 2 * LIMB_BITS) ?? return Err(err)
     ^r: mod_mpi(x, n) ?? return Err(err)
-    shrink(r, n.p.len()) ?? return Err(err)
+    shrink(^r, n.p.len()) ?? return Err(err)
     Ok(r)
 }
 
@@ -420,16 +420,16 @@ core_ct_uint_table_lookup: fn(dest: ^[U64], table: [U64], limbs: Int, count: Int
 core_fill_random: fn<R: RNG>(x: ^[U64], x_limbs: Int, n_bytes: Int, rng: ^R) MpiError! {
     if x_limbs < (n_bytes + LIMB_BYTES - 1) /% LIMB_BYTES -> return Err(.BadInput)
     ^buf: cipher.zero_bytes(n_bytes)
-    if !rng.fill(buf) {
-        core.crypto.wipe(buf)
+    if !rng.fill(^buf) {
+        core.crypto.wipe(^buf)
         return Err(.Random)
     }
-    core_read_be(x, x_limbs, buf) ?? {
-        core.crypto.wipe(buf)
-        cipher.wipe_words(x)
+    core_read_be(^x, x_limbs, buf) ?? {
+        core.crypto.wipe(^buf)
+        cipher.wipe_words(^x)
         return Err(err)
     }
-    core.crypto.wipe(buf)
+    core.crypto.wipe(^buf)
 }
 
 /// A uniform draw min <= x < n over `limbs` limbs, by rejection: the leftmost
@@ -442,14 +442,14 @@ core_random: fn<R: RNG>(x: ^[U64], min: U64, n: [U64], limbs: Int, rng: ^R) MpiE
     // many more to keep the failure probability negligible.
     ^count: if n_bytes > 4 -> 30 else -> 250
     loop {
-        core_fill_random(x, limbs, n_bytes, rng) ?? {
-            cipher.wipe_words(x)
+        core_fill_random(^x, limbs, n_bytes, ^rng) ?? {
+            cipher.wipe_words(^x)
             return Err(err)
         }
-        core_shift_r(x, limbs, 8 * n_bytes - n_bits)
+        core_shift_r(^x, limbs, 8 * n_bytes - n_bits)
         count -= 1
         if count == 0 {
-            cipher.wipe_words(x)
+            cipher.wipe_words(^x)
             return Err(.NotAcceptable)
         }
         if draw_in_range(x, min, n, limbs) {
@@ -489,21 +489,21 @@ core_exp_mod: fn(x: ^[U64], a: [U64], n: [U64], an_limbs: Int, e: [#Secret U64],
     // W[0] = 1 and W[1] = A in Montgomery form; W[i] = W[i - 1] * W[1].
     ^one: cipher.words(an_limbs)
     one[0] = U64{1}
-    core_montmul(row, one, rr, an_limbs, n, an_limbs, mm, temp)
+    core_montmul(^row, one, rr, an_limbs, n, an_limbs, mm, ^temp)
     loop j in 0..<an_limbs -> table[j] = row[j]
     loop j in 0..<an_limbs -> table[an_limbs + j] = a[j]
-    copy_limbs(prev, a, an_limbs)
+    copy_limbs(^prev, a, an_limbs)
     loop i in 2..<welem {
-        core_montmul(row, prev, a, an_limbs, n, an_limbs, mm, temp)
+        core_montmul(^row, prev, a, an_limbs, n, an_limbs, mm, ^temp)
         loop j in 0..<an_limbs -> table[i * an_limbs + j] = row[j]
-        copy_limbs(prev, row, an_limbs)
+        copy_limbs(^prev, row, an_limbs)
     }
     loop j in 0..<an_limbs -> x[j] = table[j]
     ^window_bits: 0
     ^window: U64{0}
     loop {
-        copy_limbs(prev, x, an_limbs)
-        core_montmul(x, prev, prev, an_limbs, n, an_limbs, mm, temp)
+        copy_limbs(^prev, x, an_limbs)
+        core_montmul(^x, prev, prev, an_limbs, n, an_limbs, mm, ^temp)
         if bit_index == 0 {
             limb_index -= 1
             bit_index = LIMB_BITS - 1
@@ -512,19 +512,19 @@ core_exp_mod: fn(x: ^[U64], a: [U64], n: [U64], an_limbs: Int, e: [#Secret U64],
         window = (window << 1) | (e[limb_index] >> bit_index) & U64{1}
         last: bit_index == 0 && limb_index == 0
         if window_bits == wsize || last {
-            core_ct_uint_table_lookup(selected, table, an_limbs, welem, window)
-            copy_limbs(prev, x, an_limbs)
-            core_montmul(x, prev, selected, an_limbs, n, an_limbs, mm, temp)
+            core_ct_uint_table_lookup(^selected, table, an_limbs, welem, window)
+            copy_limbs(^prev, x, an_limbs)
+            core_montmul(^x, prev, selected, an_limbs, n, an_limbs, mm, ^temp)
             window = U64{0}
             window_bits = 0
         }
         if last -> break
     }
-    cipher.wipe_words(table)
-    cipher.wipe_words(selected)
-    cipher.wipe_words(temp)
-    cipher.wipe_words(row)
-    cipher.wipe_words(prev)
+    cipher.wipe_words(^table)
+    cipher.wipe_words(^selected)
+    cipher.wipe_words(^temp)
+    cipher.wipe_words(^row)
+    cipher.wipe_words(^prev)
 }
 
 /// 1 when any of a's first `limbs` limbs is not zero, in constant time.
@@ -536,38 +536,38 @@ core_check_zero_ct: fn(a: [#Secret U64], limbs: Int) -> U64 Never! {
 
 /// x = a * R mod n, given rr = R^2 mod n.
 core_to_mont_rep: fn(x: ^[U64], a: [U64], n: [U64], an_limbs: Int, mm: U64, rr: [U64], t: ^[U64]) Never! {
-    core_montmul(x, a, rr, an_limbs, n, an_limbs, mm, t)
+    core_montmul(^x, a, rr, an_limbs, n, an_limbs, mm, ^t)
 }
 
 /// x = a * R^-1 mod n.
 core_from_mont_rep: fn(x: ^[U64], a: [U64], n: [U64], an_limbs: Int, mm: U64, t: ^[U64]) Never! {
-    core_montmul(x, a, [U64]{U64{1}}, 1, n, an_limbs, mm, t)
+    core_montmul(^x, a, [U64]{U64{1}}, 1, n, an_limbs, mm, ^t)
 }
 
 /// x = a - b mod n with a and b in [0, n).
 core_sub_mod: fn(x: ^[U64], a: [U64], b: [U64], n: [U64], limbs: Int) Never! {
-    c: core_sub(x, a, b, limbs)
-    _: core_add_if(x, n, limbs, c)
+    c: core_sub(^x, a, b, limbs)
+    _: core_add_if(^x, n, limbs, c)
 }
 
 /// x = a + b mod n with a and b in [0, n).
 core_add_mod: fn(x: ^[U64], a: [U64], b: [U64], n: [U64], limbs: Int) Never! {
     ^sum: cipher.words(limbs)
-    carry: core_add(sum, a, b, limbs)
-    borrow: core_sub(x, sum, n, limbs)
+    carry: core_add(^sum, a, b, limbs)
+    borrow: core_sub(^x, sum, n, limbs)
     // a + b < n: (0, 1), keep the sum; otherwise keep a + b - n, as in
     // core_montmul.
-    core_cond_assign(x, sum, limbs, carry ~ borrow)
-    cipher.wipe_words(sum)
+    core_cond_assign(^x, sum, limbs, carry ~ borrow)
+    cipher.wipe_words(^sum)
 }
 
 /// x = a * b mod n for a < R and b < n, all of an_limbs limbs: the
 /// Montgomery product a b R^-1, then its product with rr = R^2 mod n.
 core_mul_mod: fn(x: ^[U64], a: [U64], b: [U64], n: [U64], an_limbs: Int, mm: U64, rr: [U64], t: ^[U64]) Never! {
     ^ab: cipher.words(an_limbs)
-    core_montmul(ab, a, b, an_limbs, n, an_limbs, mm, t)
-    core_montmul(x, ab, rr, an_limbs, n, an_limbs, mm, t)
-    cipher.wipe_words(ab)
+    core_montmul(^ab, a, b, an_limbs, n, an_limbs, mm, ^t)
+    core_montmul(^x, ab, rr, an_limbs, n, an_limbs, mm, ^t)
+    cipher.wipe_words(^ab)
 }
 
 /// x = a * R mod n for any a of a_limbs limbs, given rr = R^2 mod n: Horner
@@ -575,7 +575,7 @@ core_mul_mod: fn(x: ^[U64], a: [U64], b: [U64], n: [U64], an_limbs: Int, mm: U64
 /// two Montgomery products and a modular sum each, so no division and no
 /// test of a's or n's limbs.
 core_to_mont_rep_wide: fn(x: ^[U64], a: [U64], a_limbs: Int, n: [U64], an_limbs: Int, mm: U64, rr: [U64], t: ^[U64]) Never! {
-    zero_limbs(x, an_limbs)
+    zero_limbs(^x, an_limbs)
     ^chunk: cipher.words(an_limbs)
     ^high: cipher.words(an_limbs)
     ^low: cipher.words(an_limbs)
@@ -586,14 +586,14 @@ core_to_mont_rep_wide: fn(x: ^[U64], a: [U64], a_limbs: Int, n: [U64], an_limbs:
             at: k * an_limbs + j
             chunk[j] = if at < a_limbs -> a[at] else -> U64{0}
         }
-        copy_limbs(low, x, an_limbs)
-        core_montmul(high, low, rr, an_limbs, n, an_limbs, mm, t)
-        core_montmul(low, chunk, rr, an_limbs, n, an_limbs, mm, t)
-        core_add_mod(x, high, low, n, an_limbs)
+        copy_limbs(^low, x, an_limbs)
+        core_montmul(^high, low, rr, an_limbs, n, an_limbs, mm, ^t)
+        core_montmul(^low, chunk, rr, an_limbs, n, an_limbs, mm, ^t)
+        core_add_mod(^x, high, low, n, an_limbs)
     }
-    cipher.wipe_words(chunk)
-    cipher.wipe_words(high)
-    cipher.wipe_words(low)
+    cipher.wipe_words(^chunk)
+    cipher.wipe_words(^high)
+    cipher.wipe_words(^low)
 }
 
 /// x = a mod n for any a of a_limbs limbs, in n's an_limbs limbs, given
@@ -601,9 +601,9 @@ core_to_mont_rep_wide: fn(x: ^[U64], a: [U64], a_limbs: Int, n: [U64], an_limbs:
 /// again, with no division.
 core_mod_wide: fn(x: ^[U64], a: [#Secret U64], a_limbs: Int, n: [U64], an_limbs: Int, mm: U64, rr: [U64], t: ^[U64]) Never! {
     ^m: cipher.words(an_limbs)
-    core_to_mont_rep_wide(m, a, a_limbs, n, an_limbs, mm, rr, t)
-    core_from_mont_rep(x, m, n, an_limbs, mm, t)
-    cipher.wipe_words(m)
+    core_to_mont_rep_wide(^m, a, a_limbs, n, an_limbs, mm, rr, ^t)
+    core_from_mont_rep(^x, m, n, an_limbs, mm, ^t)
+    cipher.wipe_words(^m)
 }
 
 /// R^2 mod n, R = 2^(64 * n.p.len()), in n.p.len() limbs, for odd n: 1 mod
@@ -621,17 +621,17 @@ core_get_mont_r2_ct: fn(n: Mpi) -> Mpi MpiError! {
             d[i] = (x.p[i] << 1) | carry
             carry = x.p[i] >> 63
         }
-        borrow: core_sub(x.p, d, n.p, an)
-        core_cond_assign(x.p, d, an, carry ~ borrow)
+        borrow: core_sub(^x.p, d, n.p, an)
+        core_cond_assign(^x.p, d, an, carry ~ borrow)
     }
-    cipher.wipe_words(d)
+    cipher.wipe_words(^d)
     Ok(x)
 }
 
 /// x = x / 2 mod n for odd n and x in [0, n): add n first when x is odd.
 core_div2_mod_odd: fn(x: ^[U64], n: [U64], limbs: Int) Never! {
-    c: core_add_if(x, n, limbs, x[0] & U64{1})
-    core_shift_r(x, limbs, 1)
+    c: core_add_if(^x, n, limbs, x[0] & U64{1})
+    core_shift_r(^x, limbs, 1)
     x[limbs - 1] = x[limbs - 1] | c << 63
 }
 
@@ -644,9 +644,9 @@ core_div2_mod_odd: fn(x: ^[U64], n: [U64], limbs: Int) Never! {
 core_gcd_modinv_odd: fn(g: ^[U64], i: ^[U64], inverse: Bool, a: [#Secret U64], a_limbs: Int, n: [#Secret U64], n_limbs: Int) Never! {
     an: if a_limbs > n_limbs -> n_limbs else -> a_limbs
     ^u: cipher.words(n_limbs)
-    copy_limbs(u, a, an)
+    copy_limbs(^u, a, an)
     ^v: cipher.words(n_limbs)
-    copy_limbs(v, n, n_limbs)
+    copy_limbs(^v, n, n_limbs)
     ^d: cipher.words(n_limbs)
     ^t1: cipher.words(n_limbs)
     ^t2: cipher.words(n_limbs)
@@ -659,39 +659,39 @@ core_gcd_modinv_odd: fn(g: ^[U64], i: ^[U64], inverse: Bool, a: [#Secret U64], a
         u_odd_v_odd: u_odd & v_odd
         u_odd_v_even: u_odd & (v_odd ~ U64{1})
         // u <= v, so v - u never borrows.
-        _: core_sub(d, v, u, n_limbs)
-        copy_limbs(t1, d, n_limbs)
-        core_cond_assign(t1, u, n_limbs, u_odd_v_odd)
-        copy_limbs(t2, u, n_limbs)
-        core_cond_assign(t2, v, n_limbs, u_odd_v_even)
-        core_cond_assign(t2, d, n_limbs, u_odd_v_odd)
-        core_shift_r(t2, n_limbs, 1)
-        copy_limbs(u, t1, n_limbs)
-        copy_limbs(v, t2, n_limbs)
+        _: core_sub(^d, v, u, n_limbs)
+        copy_limbs(^t1, d, n_limbs)
+        core_cond_assign(^t1, u, n_limbs, u_odd_v_odd)
+        copy_limbs(^t2, u, n_limbs)
+        core_cond_assign(^t2, v, n_limbs, u_odd_v_even)
+        core_cond_assign(^t2, d, n_limbs, u_odd_v_odd)
+        core_shift_r(^t2, n_limbs, 1)
+        copy_limbs(^u, t1, n_limbs)
+        copy_limbs(^v, t2, n_limbs)
         swap: core_lt_ct(v, u, n_limbs)
-        core_cond_swap(u, v, n_limbs, swap)
+        core_cond_swap(^u, ^v, n_limbs, swap)
         if inverse {
-            core_sub_mod(d, q, r, n, n_limbs)
-            copy_limbs(t1, d, n_limbs)
-            core_cond_assign(t1, r, n_limbs, u_odd_v_odd)
-            copy_limbs(t2, r, n_limbs)
-            core_cond_assign(t2, q, n_limbs, u_odd_v_even)
-            core_cond_assign(t2, d, n_limbs, u_odd_v_odd)
-            core_div2_mod_odd(t2, n, n_limbs)
-            copy_limbs(r, t1, n_limbs)
-            copy_limbs(q, t2, n_limbs)
-            core_cond_swap(r, q, n_limbs, swap)
+            core_sub_mod(^d, q, r, n, n_limbs)
+            copy_limbs(^t1, d, n_limbs)
+            core_cond_assign(^t1, r, n_limbs, u_odd_v_odd)
+            copy_limbs(^t2, r, n_limbs)
+            core_cond_assign(^t2, q, n_limbs, u_odd_v_even)
+            core_cond_assign(^t2, d, n_limbs, u_odd_v_odd)
+            core_div2_mod_odd(^t2, n, n_limbs)
+            copy_limbs(^r, t1, n_limbs)
+            copy_limbs(^q, t2, n_limbs)
+            core_cond_swap(^r, ^q, n_limbs, swap)
         }
     }
-    copy_limbs(g, v, n_limbs)
-    if inverse -> copy_limbs(i, q, n_limbs)
-    cipher.wipe_words(u)
-    cipher.wipe_words(v)
-    cipher.wipe_words(d)
-    cipher.wipe_words(t1)
-    cipher.wipe_words(t2)
-    cipher.wipe_words(q)
-    cipher.wipe_words(r)
+    copy_limbs(^g, v, n_limbs)
+    if inverse -> copy_limbs(^i, q, n_limbs)
+    cipher.wipe_words(^u)
+    cipher.wipe_words(^v)
+    cipher.wipe_words(^d)
+    cipher.wipe_words(^t1)
+    cipher.wipe_words(^t2)
+    cipher.wipe_words(^q)
+    cipher.wipe_words(^r)
 }
 
 // ---------------------------------------------------------------------------
@@ -708,7 +708,7 @@ Mpi: struct {
     impl Close {
         close: fn(^^self) {
             ^p: self.p.move()
-            cipher.wipe_words(p)
+            cipher.wipe_words(^p)
         }
     }
 }
@@ -736,8 +736,8 @@ grow: fn(x: ^Mpi, limbs: Int) MpiError! {
         return
     }
     ^p: cipher.words(limbs)
-    copy_limbs(p, x.p, x.p.len())
-    cipher.wipe_words(x.p)
+    copy_limbs(^p, x.p, x.p.len())
+    cipher.wipe_words(^x.p)
     x.p = p
 }
 
@@ -745,13 +745,13 @@ grow: fn(x: ^Mpi, limbs: Int) MpiError! {
 /// has fewer.
 shrink: fn(x: ^Mpi, limbs: Int) MpiError! {
     if limbs > MAX_LIMBS -> return Err(.AllocFailed)
-    if x.p.len() <= limbs -> return grow(x, limbs)
+    if x.p.len() <= limbs -> return grow(^x, limbs)?
     ^i: x.p.len() - 1
     loop i > 0 && x.p[i] == (U64{0}) -> i -= 1
     keep: if i + 1 < limbs -> limbs else -> i + 1
     ^p: cipher.words(keep)
-    copy_limbs(p, x.p, keep)
-    cipher.wipe_words(x.p)
+    copy_limbs(^p, x.p, keep)
+    cipher.wipe_words(^x.p)
     x.p = p
 }
 
@@ -775,7 +775,7 @@ copy_mpi: fn(y: Mpi) -> Mpi Never! {
     ^i: used_limbs(y)
     if i == 0 -> i = 1
     ^p: cipher.words(i)
-    copy_limbs(p, y.p, i)
+    copy_limbs(^p, y.p, i)
     Mpi{s: y.s, p: p}
 }
 
@@ -791,17 +791,17 @@ set_mpi: fn(x: ^Mpi, y: Mpi) MpiError! {
     if y.p.len() == 0 {
         if x.p.len() != 0 {
             x.s = 1
-            zero_limbs(x.p, x.p.len())
+            zero_limbs(^x.p, x.p.len())
         }
         return
     }
     ^i: used_limbs(y)
     if i == 0 -> i = 1
     x.s = y.s
-    if x.p.len() < i -> grow(x, i) ?? return Err(err) else {
+    if x.p.len() < i -> grow(^x, i) ?? return Err(err) else {
         loop j in i..<x.p.len() -> x.p[j] = U64{0}
     }
-    copy_limbs(x.p, y.p, i)
+    copy_limbs(^x.p, y.p, i)
 }
 
 /// x = y in place with all of y's limbs, leading zero ones too, so no limb
@@ -809,10 +809,10 @@ set_mpi: fn(x: ^Mpi, y: Mpi) MpiError! {
 /// x is grown to y's length and zeroed above it.
 set_mpi_ct: fn(x: ^Mpi, y: Mpi) MpiError! {
     x.s = y.s
-    if x.p.len() < y.p.len() -> grow(x, y.p.len()) ?? return Err(err) else {
+    if x.p.len() < y.p.len() -> grow(^x, y.p.len()) ?? return Err(err) else {
         loop j in y.p.len()..<x.p.len() -> x.p[j] = U64{0}
     }
-    copy_limbs(x.p, y.p, y.p.len())
+    copy_limbs(^x.p, y.p, y.p.len())
 }
 
 /// Exchange x and y.
@@ -827,8 +827,8 @@ swap: fn(x: ^Mpi, y: ^Mpi) Never! {
 
 /// x = z, keeping x's limbs.
 lset: fn(x: ^Mpi, z: Int) MpiError! {
-    grow(x, 1) ?? return Err(err)
-    zero_limbs(x.p, x.p.len())
+    grow(^x, 1) ?? return Err(err)
+    zero_limbs(^x.p, x.p.len())
     x.p[0] = sint_abs(z)
     x.s = if z < 0 -> -1 else -> 1
 }
@@ -853,7 +853,7 @@ set_bit: fn(x: ^Mpi, pos: Int, val: Int) MpiError! {
         if val == 0 {
             return
         }
-        grow(x, off + 1) ?? return Err(err)
+        grow(^x, off + 1) ?? return Err(err)
     }
     x.p[off] = x.p[off] &~ (U64{1} << idx) | U64{val} << idx
 }
@@ -894,19 +894,19 @@ read_string: fn(radix: Int, s: String) -> Mpi MpiError! {
     ^x: mpi()
     if radix == 16 {
         limbs: (slen * 4 + LIMB_BITS - 1) /% LIMB_BITS
-        grow(x, limbs) ?? return Err(err)
-        lset(x, 0) ?? return Err(err)
+        grow(^x, limbs) ?? return Err(err)
+        lset(^x, 0) ?? return Err(err)
         loop j in 0..<slen {
             d: digit(text[start + slen - 1 - j], radix) ?? return Err(err)
             x.p[j /% 16] = x.p[j /% 16] | d << ((j % 16) * 4)
         }
     } else {
-        lset(x, 0) ?? return Err(err)
+        lset(^x, 0) ?? return Err(err)
         loop i in 0..<slen {
             d: digit(text[start + i], radix) ?? return Err(err)
             t: mul_int(x, U64{radix}) ?? return Err(err)
             next_x: add_int(t, Int{d}) ?? return Err(err)
-            set_mpi(x, next_x) ?? return Err(err)
+            set_mpi(^x, next_x) ?? return Err(err)
         }
     }
     if start == 1 && bitlen(x) != 0 -> x.s = -1
@@ -958,7 +958,7 @@ write_string: fn(x: Mpi, radix: Int, buflen: Int) -> String MpiError! {
             if reversed.len() >= room -> return Err(.BufferTooSmall)
             r: mod_int(t, radix) ?? return Err(err)
             qr: div_int(t, radix) ?? return Err(err)
-            set_mpi(t, qr.q) ?? return Err(err)
+            set_mpi(^t, qr.q) ?? return Err(err)
             reversed.push(digits[Int{r}])
             if cmp_int(t, 0) == 0 -> break
         }
@@ -1000,7 +1000,7 @@ read_file_data: fn(radix: Int, data: [U8]) -> Mpi MpiError! {
     }
     ^tail: [U8]{}
     loop i in p..<line.len() -> tail.push(line[i])
-    read_string(radix, String.from_bytes(tail) ?? "")
+    read_string(radix, String.from_bytes(tail) ?? "")?
 }
 
 /// mbedtls_mpi_write_file's text: `prefix`, x in `radix`, and CR LF.
@@ -1012,35 +1012,35 @@ write_file_text: fn(prefix: String, x: Mpi, radix: Int) -> String MpiError! {
 /// The unsigned little-endian `buf` in exactly ceil(len / 8) limbs.
 read_binary_le: fn(buf: [U8]) -> Mpi MpiError! {
     ^x: zeros((buf.len() + LIMB_BYTES - 1) /% LIMB_BYTES) ?? return Err(err)
-    core_read_le(x.p, x.p.len(), buf) ?? return Err(err)
+    core_read_le(^x.p, x.p.len(), buf) ?? return Err(err)
     Ok(x)
 }
 
 /// The unsigned big-endian `buf` in exactly ceil(len / 8) limbs.
 read_binary: fn(buf: [U8]) -> Mpi MpiError! {
     ^x: zeros((buf.len() + LIMB_BYTES - 1) /% LIMB_BYTES) ?? return Err(err)
-    core_read_be(x.p, x.p.len(), buf) ?? return Err(err)
+    core_read_be(^x.p, x.p.len(), buf) ?? return Err(err)
     Ok(x)
 }
 
 /// |x| as `buflen` little-endian bytes.
-write_binary_le: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { core_write_le(x.p, x.p.len(), buflen) }
+write_binary_le: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { core_write_le(x.p, x.p.len(), buflen)? }
 
 /// |x| as `buflen` big-endian bytes, zero-padded on the left.
-write_binary: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { core_write_be(x.p, x.p.len(), buflen) }
+write_binary: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { core_write_be(x.p, x.p.len(), buflen)? }
 
 /// x <<= count, growing x as needed.
 shift_l: fn(x: ^Mpi, count: Int) MpiError! {
     bits: bitlen(x) + count
     if x.p.len() * LIMB_BITS < bits {
-        grow(x, (bits + LIMB_BITS - 1) /% LIMB_BITS) ?? return Err(err)
+        grow(^x, (bits + LIMB_BITS - 1) /% LIMB_BITS) ?? return Err(err)
     }
-    core_shift_l(x.p, x.p.len(), count)
+    core_shift_l(^x.p, x.p.len(), count)
 }
 
 /// x >>= count.
 shift_r: fn(x: ^Mpi, count: Int) Never! {
-    if x.p.len() != 0 -> core_shift_r(x.p, x.p.len(), count)
+    if x.p.len() != 0 -> core_shift_r(^x.p, x.p.len(), count)
 }
 
 /// The sign of |x| - |y|: -1, 0 or 1.
@@ -1099,10 +1099,10 @@ ct_sign_if: fn(cond: U64, a: Int, b: Int) -> Int Never! {
 /// x = y when `assign` is 1, else x unchanged, without revealing which.
 /// x grows to y's limb count; its limbs above y's are zeroed on assignment.
 safe_cond_assign: fn(x: ^Mpi, y: Mpi, assign: Int) MpiError! {
-    grow(x, y.p.len()) ?? return Err(err)
+    grow(^x, y.p.len()) ?? return Err(err)
     cond: ct_bool(U64{assign & 0xff})
     x.s = ct_sign_if(cond, y.s, x.s)
-    core_cond_assign(x.p, y.p, y.p.len(), cond)
+    core_cond_assign(^x.p, y.p, y.p.len(), cond)
     keep: ct_mask(cond ~ U64{1})
     loop i in y.p.len()..<x.p.len() -> x.p[i] = x.p[i] & keep
 }
@@ -1110,12 +1110,12 @@ safe_cond_assign: fn(x: ^Mpi, y: Mpi, assign: Int) MpiError! {
 /// Swap x and y when `swap` is 1, without revealing whether it happened.
 safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
     cond: ct_bool(U64{swap & 0xff})
-    grow(x, y.p.len()) ?? return Err(err)
-    grow(y, x.p.len()) ?? return Err(err)
+    grow(^x, y.p.len()) ?? return Err(err)
+    grow(^y, x.p.len()) ?? return Err(err)
     s: x.s
     x.s = ct_sign_if(cond, y.s, x.s)
     y.s = ct_sign_if(cond, s, y.s)
-    core_cond_swap(x.p, y.p, x.p.len(), cond)
+    core_cond_swap(^x.p, ^y.p, x.p.len(), cond)
 }
 
 /// |a| + |b| (HAC 14.7).
@@ -1124,7 +1124,7 @@ safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
     x.s = 1
     ^j: used_limbs(b)
     if j == 0 -> return Ok(x)
-    grow(x, j) ?? return Err(err)
+    grow(^x, j) ?? return Err(err)
     ^c: U64{0}
     loop i in 0..<j {
         t: x.p[i] + c
@@ -1134,7 +1134,7 @@ safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
         x.p[i] = s
     }
     loop c != (U64{0}) {
-        if j >= x.p.len() -> grow(x, j + 1) ?? return Err(err)
+        if j >= x.p.len() -> grow(^x, j + 1) ?? return Err(err)
         x.p[j] = x.p[j] + c
         c = ct_lt(x.p[j], c)
         j += 1
@@ -1148,8 +1148,8 @@ safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
     n: used_limbs(b)
     if n > a.p.len() -> return Err(.NegativeValue)
     ^x: zeros(a.p.len()) ?? return Err(err)
-    copy_limbs(x.p, a.p, a.p.len())
-    ^carry: core_sub(x.p, a.p, b.p, n)
+    copy_limbs(^x.p, a.p, a.p.len())
+    ^carry: core_sub(^x.p, a.p, b.p, n)
     loop i in n..<x.p.len() {
         s: x.p[i]
         t: s - carry
@@ -1181,16 +1181,16 @@ add_sub_mpi: fn(a: Mpi, b: Mpi, flip: Int) -> Mpi MpiError! {
 }
 
 /// a + b.
-add_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { add_sub_mpi(a, b, 1) }
+add_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { add_sub_mpi(a, b, 1)? }
 
 /// a - b.
-sub_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { add_sub_mpi(a, b, -1) }
+sub_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { add_sub_mpi(a, b, -1)? }
 
 /// a + b for an Int64 b.
-add_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { add_mpi(a, from_int(b)) }
+add_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { add_mpi(a, from_int(b))? }
 
 /// a - b for an Int64 b.
-sub_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { sub_mpi(a, from_int(b)) }
+sub_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { sub_mpi(a, from_int(b))? }
 
 /// a * b (HAC 14.12). A zero product is still computed in full and is
 /// positive.
@@ -1198,7 +1198,7 @@ mul_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     i: used_limbs(a)
     j: used_limbs(b)
     ^x: zeros(if i + j == 0 -> 1 else -> i + j) ?? return Err(err)
-    core_mul(x.p, a.p, i, b.p, j)
+    core_mul(^x.p, a.p, i, b.p, j)
     x.s = if i == 0 || j == 0 -> 1 else -> a.s * b.s
     Ok(x)
 }
@@ -1208,9 +1208,9 @@ mul_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     n: used_limbs(a)
     if b == (U64{0}) || n == 0 -> return Ok(from_int(0))
     ^x: zeros(n + 1) ?? return Err(err)
-    copy_limbs(x.p, a.p, n)
+    copy_limbs(^x.p, a.p, n)
     x.s = a.s
-    _: core_mla(x.p, 0, x.p.len(), a.p, n, b - U64{1})
+    _: core_mla(^x.p, 0, x.p.len(), a.p, n, b - U64{1})
     Ok(x)
 }
 
@@ -1260,22 +1260,22 @@ div_mpi: fn(a: Mpi, b: Mpi) -> {q: Mpi, r: Mpi} MpiError! {
     ^k: bitlen(y) % LIMB_BITS
     if k < LIMB_BITS - 1 {
         k = LIMB_BITS - 1 - k
-        shift_l(x, k) ?? return Err(err)
-        shift_l(y, k) ?? return Err(err)
+        shift_l(^x, k) ?? return Err(err)
+        shift_l(^y, k) ?? return Err(err)
     } else { k = 0 }
     n: x.p.len() - 1
     t: y.p.len() - 1
-    shift_l(y, LIMB_BITS * (n - t)) ?? return Err(err)
+    shift_l(^y, LIMB_BITS * (n - t)) ?? return Err(err)
     loop cmp_mpi(x, y) >= 0 {
         z.p[n - t] = wrapping(z.p[n - t] + U64{1})
         diff: sub_mpi(x, y) ?? return Err(err)
-        set_mpi(x, diff) ?? return Err(err)
+        set_mpi(^x, diff) ?? return Err(err)
     }
-    shift_r(y, LIMB_BITS * (n - t))
+    shift_r(^y, LIMB_BITS * (n - t))
     ^i: n
     loop i > t {
         // x keeps at least n + 1 limbs, as mbedtls's in-place x does.
-        grow(x, n + 1) ?? return Err(err)
+        grow(^x, n + 1) ?? return Err(err)
         at: i - t - 1
         z.p[at] = if x.p[i] >= y.p[t] -> ~U64{0} else -> int_div_int(x.p[i], x.p[i - 1], y.p[t])
         ^t2: zeros(3) ?? return Err(err)
@@ -1292,21 +1292,21 @@ div_mpi: fn(a: Mpi, b: Mpi) -> {q: Mpi, r: Mpi} MpiError! {
             if cmp_mpi(product, t2) <= 0 -> break
         }
         ^t1: mul_int(y, z.p[at]) ?? return Err(err)
-        shift_l(t1, LIMB_BITS * at) ?? return Err(err)
+        shift_l(^t1, LIMB_BITS * at) ?? return Err(err)
         diff: sub_mpi(x, t1) ?? return Err(err)
-        set_mpi(x, diff) ?? return Err(err)
+        set_mpi(^x, diff) ?? return Err(err)
         if cmp_int(x, 0) < 0 {
             ^back: copy_mpi(y)
-            shift_l(back, LIMB_BITS * at) ?? return Err(err)
+            shift_l(^back, LIMB_BITS * at) ?? return Err(err)
             sum: add_mpi(x, back) ?? return Err(err)
-            set_mpi(x, sum) ?? return Err(err)
+            set_mpi(^x, sum) ?? return Err(err)
             z.p[at] = wrapping(z.p[at] - U64{1})
         }
         i -= 1
     }
     ^q: copy_mpi(z)
     q.s = a.s * b.s
-    shift_r(x, k)
+    shift_r(^x, k)
     x.s = a.s
     ^r: copy_mpi(x)
     if cmp_int(r, 0) == 0 -> r.s = 1
@@ -1314,7 +1314,7 @@ div_mpi: fn(a: Mpi, b: Mpi) -> {q: Mpi, r: Mpi} MpiError! {
 }
 
 /// a / b and a mod b for an Int64 b, as `div_mpi`.
-div_int: fn(a: Mpi, b: Int) -> {q: Mpi, r: Mpi} MpiError! { div_mpi(a, from_int(b)) }
+div_int: fn(a: Mpi, b: Int) -> {q: Mpi, r: Mpi} MpiError! { div_mpi(a, from_int(b))? }
 
 /// a mod b in [0, b) for b > 0.
 mod_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
@@ -1323,11 +1323,11 @@ mod_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     ^r: copy_mpi(qr.r)
     loop cmp_int(r, 0) < 0 {
         sum: add_mpi(r, b) ?? return Err(err)
-        set_mpi(r, sum) ?? return Err(err)
+        set_mpi(^r, sum) ?? return Err(err)
     }
     loop cmp_mpi(r, b) >= 0 {
         diff: sub_mpi(r, b) ?? return Err(err)
-        set_mpi(r, diff) ?? return Err(err)
+        set_mpi(^r, diff) ?? return Err(err)
     }
     Ok(r)
 }
@@ -1360,8 +1360,8 @@ mod_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
 mont_r2: fn(rr: ^Mpi, n: Mpi) MpiError! {
     if rr.p.len() == 0 {
         ^computed: core_get_mont_r2_ct(n) ?? return Err(err)
-        swap(rr, computed)
-    } else { grow(rr, n.p.len()) ?? return Err(err) }
+        swap(^rr, ^computed)
+    } else { grow(^rr, n.p.len()) ?? return Err(err) }
 }
 
 /// a mod n for odd n > 1 and a >= 0 of any length, in n's limb count, with
@@ -1369,13 +1369,13 @@ mont_r2: fn(rr: ^Mpi, n: Mpi) MpiError! {
 /// R^2 mod n as for `exp_mod`.
 mod_ct: fn(a: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
     if a.s < 0 -> return Err(.BadInput)
-    mont_r2(rr, n) ?? return Err(err)
+    mont_r2(^rr, n) ?? return Err(err)
     an: n.p.len()
     ^x: zeros(an) ?? return Err(err)
     mm: core_montmul_init(n.p)
     ^t: cipher.words(2 * an + 1)
-    core_mod_wide(x.p, a.p, a.p.len(), n.p, an, mm, rr.p, t)
-    cipher.wipe_words(t)
+    core_mod_wide(^x.p, a.p, a.p.len(), n.p, an, mm, rr.p, ^t)
+    cipher.wipe_words(^t)
     Ok(x)
 }
 
@@ -1395,27 +1395,27 @@ limbs_of: fn(x: Mpi, limbs: Int) -> [U64] Never! {
 /// count.
 exp_mod_from: fn(a: Mpi, ep: [#Secret U64], start_limb: Int, start_bit: Int, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
     an: n.p.len()
-    mont_r2(rr, n) ?? return Err(err)
+    mont_r2(^rr, n) ?? return Err(err)
     ^x: zeros(an) ?? return Err(err)
     mm: core_montmul_init(n.p)
     ^t: cipher.words(2 * an + 1)
     ^m: cipher.words(an)
-    core_to_mont_rep_wide(m, a.p, a.p.len(), n.p, an, mm, rr.p, t)
-    core_exp_mod(x.p, m, n.p, an, ep, start_limb, start_bit, rr.p)
-    copy_limbs(m, x.p, an)
-    core_from_mont_rep(x.p, m, n.p, an, mm, t)
+    core_to_mont_rep_wide(^m, a.p, a.p.len(), n.p, an, mm, rr.p, ^t)
+    core_exp_mod(^x.p, m, n.p, an, ep, start_limb, start_bit, rr.p)
+    copy_limbs(^m, x.p, an)
+    core_from_mont_rep(^x.p, m, n.p, an, mm, ^t)
     // A negative a with an odd exponent: the result is n - |a|^e mod n
     // (zero stays zero), chosen by mask on the exponent's low bit.
     if a.s == -1 {
         ^negated: cipher.words(an)
-        _: core_sub(negated, n.p, x.p, an)
+        _: core_sub(^negated, n.p, x.p, an)
         odd: ep[0] & U64{1}
         nonzero: core_check_zero_ct(x.p, an)
-        core_cond_assign(x.p, negated, an, odd & nonzero)
-        cipher.wipe_words(negated)
+        core_cond_assign(^x.p, negated, an, odd & nonzero)
+        cipher.wipe_words(^negated)
     }
-    cipher.wipe_words(t)
-    cipher.wipe_words(m)
+    cipher.wipe_words(^t)
+    cipher.wipe_words(^m)
     Ok(x)
 }
 
@@ -1441,12 +1441,12 @@ exp_mod: fn(a: Mpi, e: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
     ^limbs: n.p.len()
     if e.p.len() > limbs -> limbs = e.p.len()
     ^ep: cipher.words(limbs)
-    copy_limbs(ep, e.p, e.p.len())
-    ^x: exp_mod_from(a, ep, limbs, 0, n, rr) ?? {
-        cipher.wipe_words(ep)
+    copy_limbs(^ep, e.p, e.p.len())
+    ^x: exp_mod_from(a, ep, limbs, 0, n, ^rr) ?? {
+        cipher.wipe_words(^ep)
         return Err(err)
     }
-    cipher.wipe_words(ep)
+    cipher.wipe_words(^ep)
     Ok(x)
 }
 
@@ -1456,7 +1456,7 @@ exp_mod_unsafe: fn(a: Mpi, e: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
     if e.p.len() == 0 -> return Ok(from_int(1))
     ^e_bits: bitlen(e)
     if e_bits == 0 -> e_bits = 1
-    exp_mod_from(a, e.p, e_bits /% LIMB_BITS, e_bits % LIMB_BITS, n, rr)
+    exp_mod_from(a, e.p, e_bits /% LIMB_BITS, e_bits % LIMB_BITS, n, ^rr)?
 }
 
 /// gcd(a, n) and, with `inverse`, a^-1 mod n (meaningful when the gcd is
@@ -1469,8 +1469,8 @@ gcd_modinv_odd: fn(a: Mpi, n: Mpi, inverse: Bool) -> {g: Mpi, i: Mpi} MpiError! 
     // The working copy of a is wiped: a may be a blinded nonce or key.
     ^ap: if a.p.len() == 0 -> [U64]{U64{0}} else -> a.p.copy()
     an: if a.p.len() >= n.p.len() -> n.p.len() else if a.p.len() != 0 -> a.p.len() else -> 1
-    core_gcd_modinv_odd(g.p, i.p, inverse, ap, an, n.p, n.p.len())
-    cipher.wipe_words(ap)
+    core_gcd_modinv_odd(^g.p, ^i.p, inverse, ap, an, n.p, n.p.len())
+    cipher.wipe_words(^ap)
     Ok({g: g, i: i})
 }
 
@@ -1488,7 +1488,7 @@ modinv_args_ok: fn(a: Mpi, n: Mpi, inverse: Bool) -> Bool Never! {
     ^ok: (core_lt_ct(n.p, low, nl) | ct_bool(high)) ~ U64{1}
     ok &= n.p[0] & U64{1}
     if inverse -> ok &= core_uint_le_mpi(U64{2}, n.p, nl)
-    cipher.wipe_words(low)
+    cipher.wipe_words(^low)
     ok == U64{1}
 }
 
@@ -1498,21 +1498,21 @@ gcd: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     ^tb: copy_mpi(b)
     ta.s = 1
     tb.s = 1
-    grow(ta, if tb.p.len() != 0 -> tb.p.len() else -> 1) ?? return Err(err)
-    grow(tb, ta.p.len()) ?? return Err(err)
+    grow(^ta, if tb.p.len() != 0 -> tb.p.len() else -> 1) ?? return Err(err)
+    grow(^tb, ta.p.len()) ?? return Err(err)
     if core_check_zero_ct(ta.p, ta.p.len()) == (U64{0}) -> return Ok(copy_mpi(tb))
     if core_check_zero_ct(tb.p, tb.p.len()) == (U64{0}) -> return Ok(copy_mpi(ta))
     // Odd inputs: set the shared power of two aside.
     za: lsb(ta)
     zb: lsb(tb)
-    shift_r(ta, za)
-    shift_r(tb, zb)
+    shift_r(^ta, za)
+    shift_r(^tb, zb)
     swap: core_lt_ct(tb.p, ta.p, ta.p.len())
-    core_cond_swap(ta.p, tb.p, ta.p.len(), swap)
+    core_cond_swap(^ta.p, ^tb.p, ta.p.len(), swap)
     result: gcd_modinv_odd(ta, tb, false) ?? return Err(err)
     ^g: copy_mpi(result.g)
-    grow(g, result.g.p.len()) ?? return Err(err)
-    shift_l(g, if za > zb -> zb else -> za) ?? return Err(err)
+    grow(^g, result.g.p.len()) ?? return Err(err)
+    shift_l(^g, if za > zb -> zb else -> za) ?? return Err(err)
     Ok(g)
 }
 
@@ -1521,7 +1521,7 @@ gcd: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
 fill_random: fn<R: RNG>(size: Int, rng: ^R) -> Mpi MpiError! {
     ^x: zeros((size + LIMB_BYTES - 1) /% LIMB_BYTES) ?? return Err(err)
     if size == 0 -> return Ok(x)
-    core_fill_random(x.p, x.p.len(), size, rng) ?? return Err(err)
+    core_fill_random(^x.p, x.p.len(), size, ^rng) ?? return Err(err)
     Ok(x)
 }
 
@@ -1530,7 +1530,7 @@ random: fn<R: RNG>(min: Int, n: Mpi, rng: ^R) -> Mpi MpiError! {
     if min < 0 -> return Err(.BadInput)
     if cmp_int(n, min) <= 0 -> return Err(.BadInput)
     ^x: zeros(n.p.len()) ?? return Err(err)
-    core_random(x.p, U64{min}, n.p, x.p.len(), rng) ?? return Err(err)
+    core_random(^x.p, U64{min}, n.p, x.p.len(), ^rng) ?? return Err(err)
     Ok(x)
 }
 
@@ -1552,7 +1552,7 @@ inv_mod_even_in_range: fn(a: Mpi, n: Mpi) -> Mpi MpiError! {
     ni: mul_mpi(result.i, n) ?? return Err(err)
     ni_minus: sub_int(ni, 1) ?? return Err(err)
     k: div_mpi(ni_minus, a) ?? return Err(err)
-    sub_mpi(n, k.q)
+    sub_mpi(n, k.q)?
 }
 
 /// a^-1 mod n for even n and odd a in any range.
@@ -1561,14 +1561,14 @@ inv_mod_even: fn(a: Mpi, n: Mpi) -> Mpi MpiError! {
     cmp: cmp_int(aa, 1)
     if cmp < 0 -> return Err(.NotAcceptable)
     if cmp == 0 -> return Ok(from_int(1))
-    inv_mod_even_in_range(aa, n)
+    inv_mod_even_in_range(aa, n)?
 }
 
 /// a^-1 mod n for n > 1; NotAcceptable when no inverse exists.
 inv_mod: fn(a: Mpi, n: Mpi) -> Mpi MpiError! {
     if cmp_int(n, 1) <= 0 -> return Err(.BadInput)
-    if get_bit(n, 0) == 1 -> return inv_mod_odd(a, n)
-    if get_bit(a, 0) == 1 -> return inv_mod_even(a, n)
+    if get_bit(n, 0) == 1 -> return inv_mod_odd(a, n)?
+    if get_bit(a, 0) == 1 -> return inv_mod_even(a, n)?
     // Both even: 2 divides the gcd.
     Err(.NotAcceptable)
 }
@@ -1633,14 +1633,14 @@ miller_rabin: fn<R: RNG>(x: Mpi, rounds: Int, rng: ^R) MpiError! {
     w: sub_int(x, 1) ?? return Err(err)
     s: lsb(w)
     ^r: copy_mpi(w)
-    shift_r(r, s)
+    shift_r(^r, s)
     ^rr: mpi()
     loop _ in 0..<rounds {
         ^count: 0
         ^a: mpi()
         loop {
-            drawn: fill_random(x.p.len() * LIMB_BYTES, rng) ?? return Err(err)
-            set_mpi(a, drawn) ?? return Err(err)
+            drawn: fill_random(x.p.len() * LIMB_BYTES, ^rng) ?? return Err(err)
+            set_mpi(^a, drawn) ?? return Err(err)
             j: bitlen(a)
             k: bitlen(w)
             if j > k {
@@ -1652,14 +1652,14 @@ miller_rabin: fn<R: RNG>(x: Mpi, rounds: Int, rng: ^R) MpiError! {
             count += 1
             if cmp_mpi(a, w) < 0 && cmp_int(a, 1) > 0 -> break
         }
-        power: exp_mod(a, r, x, rr) ?? return Err(err)
-        set_mpi(a, power) ?? return Err(err)
+        power: exp_mod(a, r, x, ^rr) ?? return Err(err)
+        set_mpi(^a, power) ?? return Err(err)
         if cmp_mpi(a, w) == 0 || cmp_int(a, 1) == 0 -> next
         ^j: 1
         loop j < s && cmp_mpi(a, w) != 0 {
             sq: mul_mpi(a, a) ?? return Err(err)
             reduced: mod_mpi(sq, x) ?? return Err(err)
-            set_mpi(a, reduced) ?? return Err(err)
+            set_mpi(^a, reduced) ?? return Err(err)
             if cmp_int(a, 1) == 0 -> break
             j += 1
         }
@@ -1679,7 +1679,7 @@ is_prime_ext: fn<R: RNG>(x: Mpi, rounds: Int, rng: ^R) MpiError! {
     if certain {
         return
     }
-    miller_rabin(xx, rounds, rng)
+    miller_rabin(xx, rounds, ^rng)?
 }
 
 /// ceil(2^63.5): a top limb at least this makes an n-limb number at least
@@ -1713,14 +1713,14 @@ gen_prime: fn<R: RNG>(nbits: Int, rng: ^R, dh: Bool{false}, low_err: Bool{false}
         else -> 27
     }
     loop {
-        ^x: fill_random(n * LIMB_BYTES, rng) ?? return Err(err)
+        ^x: fill_random(n * LIMB_BYTES, ^rng) ?? return Err(err)
         // At least (nbits - 1) + 0.5 bits (FIPS 186-4 B.3.3 steps 4.4, 5.5).
         if x.p[n - 1] < CEIL_MAXUINT_DIV_SQRT2 -> next
         k: n * LIMB_BITS
-        if k > nbits -> shift_r(x, k - nbits)
+        if k > nbits -> shift_r(^x, k - nbits)
         x.p[0] = x.p[0] | U64{1}
         if !dh {
-            if is_prime_ext(x, rounds, rng) == .Err(e) {
+            if is_prime_ext(x, rounds, ^rng) == .Err(e) {
                 if e != .NotAcceptable -> return Err(e)
             } else { return Ok(x) }
         } else {
@@ -1729,23 +1729,23 @@ gen_prime: fn<R: RNG>(nbits: Int, rng: ^R, dh: Bool{false}, low_err: Bool{false}
             r: mod_int(x, 3) ?? return Err(err)
             if r == (U64{0}) {
                 sum: add_int(x, 8) ?? return Err(err)
-                set_mpi(x, sum) ?? return Err(err)
+                set_mpi(^x, sum) ?? return Err(err)
             }
             if r == (U64{1}) {
                 sum: add_int(x, 4) ?? return Err(err)
-                set_mpi(x, sum) ?? return Err(err)
+                set_mpi(^x, sum) ?? return Err(err)
             }
             ^y: copy_mpi(x)
-            shift_r(y, 1)
+            shift_r(^y, 1)
             loop {
-                if safe_prime_step(x, y, rounds, rng) == .Err(e) {
+                if safe_prime_step(x, y, rounds, ^rng) == .Err(e) {
                     if e != .NotAcceptable -> return Err(e)
                 } else { return Ok(x) }
                 // Keep y = (x - 1) / 2, y = 1 mod 2 and y = 2 mod 3.
                 next_x: add_int(x, 12) ?? return Err(err)
-                set_mpi(x, next_x) ?? return Err(err)
+                set_mpi(^x, next_x) ?? return Err(err)
                 next_y: add_int(y, 6) ?? return Err(err)
-                set_mpi(y, next_y) ?? return Err(err)
+                set_mpi(^y, next_y) ?? return Err(err)
             }
         }
     }
@@ -1756,8 +1756,8 @@ gen_prime: fn<R: RNG>(nbits: Int, rng: ^R, dh: Bool{false}, low_err: Bool{false}
 safe_prime_step: fn<R: RNG>(x: Mpi, y: Mpi, rounds: Int, rng: ^R) MpiError! {
     _: check_small_factors(x) ?? return Err(err)
     _: check_small_factors(y) ?? return Err(err)
-    miller_rabin(x, rounds, rng) ?? return Err(err)
-    miller_rabin(y, rounds, rng)
+    miller_rabin(x, rounds, ^rng) ?? return Err(err)
+    miller_rabin(y, rounds, ^rng)?
 }
 
 #Test("mbedtls bignum.c self-test vectors: product, quotient and remainder, exponentiation, inverse and gcd") {

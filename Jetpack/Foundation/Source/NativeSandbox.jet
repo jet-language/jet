@@ -366,13 +366,13 @@ foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandbox
 // is writable; without one the private work tree is writable. Captured output
 // is bounded at 64 MiB.
 foundation_run_native_sandboxed: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
-    foundation_run_native_sandboxed_with_mounts(executable, args, source_dir, output_dir, env, share_network, [NativeSandboxMount]{})
+    foundation_run_native_sandboxed_with_mounts(executable, args, source_dir, output_dir, env, share_network, [NativeSandboxMount]{})?
 }
 
 // Run one action with additional immutable host directories projected
 // read-only at their declared destinations.
 foundation_run_native_sandboxed_with_mounts: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [NativeSandboxMount]) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
-    foundation_run_native_sandboxed_with_timeout_and_mounts(executable, args, source_dir, output_dir, env, share_network, mounts, None)
+    foundation_run_native_sandboxed_with_timeout_and_mounts(executable, args, source_dir, output_dir, env, share_network, mounts, None)?
 }
 
 // The sandbox boundary with a finite wall-clock budget. A child that
@@ -389,9 +389,9 @@ foundation_run_native_sandboxed_with_mounts: fn(executable: String, args: [Strin
 // paths. macOS Seatbelt has no pid namespace: a forked child that leaves the
 // process group survives the group kill there.
 foundation_run_native_sandboxed_with_timeout_and_mounts: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [NativeSandboxMount], timeout: Duration?) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
-    command: foundation_native_sandbox_command(executable, args, source_dir, output_dir, env, share_network, mounts, [String]{}, timeout)
+    command: foundation_native_sandbox_command(executable, args, source_dir, output_dir, env, share_network, mounts, [String]{}, timeout)?
     receipt: command.spec.run() ?? return Err(NativeSandboxError.IO("{err}"))
-    foundation_native_sandbox_finish(command, receipt)
+    foundation_native_sandbox_finish(command, receipt)?
 }
 
 // One sandboxed child, checked and ready to run: its process (output
@@ -428,18 +428,18 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
     program: foundation_sandbox_executable(executable) ?? return Err(err)
     ^passed: [String]{}
     loop path in programs -> passed.push(foundation_sandbox_executable(path) ?? return Err(err))
-    source: foundation_sandbox_real_directory(source_dir)
+    source: foundation_sandbox_real_directory(source_dir)?
     ^output: String?{None}
     if output_dir == {
-        .Val(path) -> { output = Val(foundation_sandbox_real_directory(path)) }
+        .Val(path) -> { output = Val(foundation_sandbox_real_directory(path)?) }
         .None -> {}
     }
-    checked_mounts: foundation_validate_read_only_mounts(mounts)
+    checked_mounts: foundation_validate_read_only_mounts(mounts)?
     output_is_separate: output != None
     // The source is always readable, and writable only as the private tree.
     source_writable: !output_is_separate
 
-    ^spec: if sys.is_linux() -> foundation_linux_sandbox_spec(bwrap, source, output, env, share_network, source_writable, checked_mounts, program, args) else -> foundation_macos_sandbox_spec(source, output, env, share_network, source_writable, checked_mounts, program, passed, args)
+    ^spec: if sys.is_linux() -> foundation_linux_sandbox_spec(bwrap, source, output, env, share_network, source_writable, checked_mounts, program, args)? else -> foundation_macos_sandbox_spec(source, output, env, share_network, source_writable, checked_mounts, program, passed, args)?
     if timeout == .Val(limit) -> spec = spec.timeout(limit)
     mechanism: if sys.is_linux() -> "linux-bwrap" else -> "macos-seatbelt"
     Ok(NativeSandboxCommand{spec: spec.stdout(.Capture).stderr(.Capture).output_limit(NATIVE_SANDBOX_MAX_OUTPUT_BYTES), timeout: timeout, mechanism: mechanism, policy: foundation_native_sandbox_policy(output_is_separate, share_network)})
@@ -484,7 +484,7 @@ foundation_linux_sandbox_spec: fn(bwrap: String, source: String, output: String?
 foundation_macos_sandbox_spec: fn(source: String, output: String?, env: [String:String], share_network: Bool, source_writable: Bool, mounts: [NativeSandboxMount], program: String, programs: [String], args: [String]) -[Exec]> ProcessSpec NativeSandboxError! {
     // Seatbelt restricts real host paths; it has no mount namespace, so the
     // executable keeps its host path.
-    profile: foundation_seatbelt_profile(program, programs, source, output, share_network, true, source_writable, mounts)
+    profile: foundation_seatbelt_profile(program, programs, source, output, share_network, true, source_writable, mounts)?
     // The profile is passed inline: a temporary `-f` profile could be
     // replaced between spawn and Seatbelt reading it.
     ^argv: [String]{NATIVE_SANDBOX_MACOS_EXEC, "-p", profile, program}
@@ -621,18 +621,18 @@ foundation_linux_sandbox_argv: fn(bwrap: String, source: String?, output: String
 // The Seatbelt profile for one action: it runs `executable`, and `programs`
 // it is passed, each of which it may run and read as it does `executable`.
 foundation_seatbelt_profile: fn(executable: String, programs: [String], source: String, output: String?, share_network: Bool, source_readable: Bool, source_writable: Bool, mounts: [NativeSandboxMount]) -> String NativeSandboxError! {
-    program: foundation_sbpl_path(executable)
+    program: foundation_sbpl_path(executable)?
     ^passed: [String]{}
-    loop path in programs -> passed.push("  (literal \"{foundation_sbpl_path(path)}\")")
-    source_path: foundation_sbpl_path(source)
+    loop path in programs -> passed.push("  (literal \"{foundation_sbpl_path(path)?}\")")
+    source_path: foundation_sbpl_path(source)?
     ^output_path: String?{None}
     if output == {
-        .Val(path) -> { output_path = Val(foundation_sbpl_path(path)) }
+        .Val(path) -> { output_path = Val(foundation_sbpl_path(path)?) }
         .None -> {}
     }
     ^lines: [String]{"(version 1)", "(deny default)", "(import \"system.sb\")", "(allow process-fork)", "(allow process-exec", "  (literal \"{program}\")"}
     loop line in passed -> lines.push(line)
-    loop mount in mounts -> lines.push("  (subpath \"{foundation_sbpl_path(mount.source)}\")")
+    loop mount in mounts -> lines.push("  (subpath \"{foundation_sbpl_path(mount.source)?}\")")
     lines.push(")")
     lines.push("(allow file-read*")
     if source_readable -> lines.push("  (subpath \"{source_path}\")")
@@ -645,9 +645,9 @@ foundation_seatbelt_profile: fn(executable: String, programs: [String], source: 
     loop line in passed -> lines.push(line)
     lines.push("  (subpath \"/nix/store\")")
     loop mount in mounts {
-        lines.push("  (subpath \"{foundation_sbpl_path(mount.source)}\")")
+        lines.push("  (subpath \"{foundation_sbpl_path(mount.source)?}\")")
         if mount.destination != mount.source {
-            lines.push("  (subpath \"{foundation_sbpl_path(mount.destination)}\")")
+            lines.push("  (subpath \"{foundation_sbpl_path(mount.destination)?}\")")
         }
     }
     ^profile: "{lines.join("\n")}\n)"
@@ -716,7 +716,7 @@ foundation_validate_read_only_mounts: fn(mounts: [NativeSandboxMount]) -[FS, Env
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is not a real directory or regular file"))
         }
-        source: if info.is_dir -> foundation_sandbox_real_directory(mount.source) else -> files.canonicalize(mount.source) ?? return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err}"))
+        source: if info.is_dir -> foundation_sandbox_real_directory(mount.source)? else -> files.canonicalize(mount.source) ?? return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err}"))
         if !foundation_is_normalized_mount_destination(mount.destination) {
             return Err(NativeSandboxError.Unsupported("sandbox mount destination `{mount.destination}` is not an absolute, normalized path"))
         }

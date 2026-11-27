@@ -37,13 +37,13 @@ use {
 // of it is an error.
 src_list_lookup: fn(p: ^cg.Parse, a: ^ast.AST, src: Int) -[DB]> Int Never! {
     si: ast.src_item(a, src, 0)
-    ^t: cat.locate_table_item(p, a, 0, si)
-    if a.items[si].tab >= 0 -> ast.tab_unref(a, a.items[si].tab)
+    ^t: cat.locate_table_item(^p, ^a, 0, si)
+    if a.items[si].tab >= 0 -> ast.tab_unref(^a, a.items[si].tab)
     a.items[si].tab = t
     a.items[si].not_cte = true
     if t >= 0 {
-        ast.tab_ref(a, t)
-        if a.items[si].is_indexed_by && sel.indexed_by_lookup(p, a, si) != base.OK -> t = -1
+        ast.tab_ref(^a, t)
+        if a.items[si].is_indexed_by && sel.indexed_by_lookup(^p, ^a, si) != base.OK -> t = -1
     }
     t
 }
@@ -51,10 +51,10 @@ src_list_lookup: fn(p: ^cg.Parse, a: ^ast.AST, src: Int) -[DB]> Int Never! {
 // sqlite3CodeChangeCount: report the number of rows a DELETE, INSERT or
 // UPDATE changed, which register reg counts, as column `name`.
 code_change_count: fn(p: ^cg.Parse, reg: Int, name: String) Never! {
-    _: cg.op0(p, opc.OP_FK_CHECK)
-    _: cg.op2(p, opc.OP_RESULT_ROW, reg, 1)
-    cg.v_set_num_cols(p, 1)
-    cg.v_set_col_name(p, 0, conn.COLNAME_NAME, name.bytes())
+    _: cg.op0(^p, opc.OP_FK_CHECK)
+    _: cg.op2(^p, opc.OP_RESULT_ROW, reg, 1)
+    cg.v_set_num_cols(^p, 1)
+    cg.v_set_col_name(^p, 0, conn.COLNAME_NAME, name.bytes())
 }
 
 // sqlite3ReadOnlyShadowTables (build.c): whether shadow tables are
@@ -79,11 +79,11 @@ tab_is_read_only: fn(p: cg.Parse, a: ast.AST, t: Int) -> Bool Never! {
 is_read_only: fn(p: cg.Parse, a: ^ast.AST, t: Int) -> Bool Never! {
     name: ast.text(p.db.tables[t].name)
     if tab_is_read_only(p, a, t) {
-        ast.error(a, "table {name} may not be modified")
+        ast.error(^a, "table {name} may not be modified")
         return true
     }
     if p.db.tables[t].tab_type == conn.TABTYP_VIEW {
-        ast.error(a, "cannot modify {name} because it is a view")
+        ast.error(^a, "cannot modify {name} because it is a view")
         return true
     }
     false
@@ -105,7 +105,7 @@ open_table_and_indices: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, op: Int, p5_0: Int
     has_rowid: ex.has_rowid(p.db, t)
     ^open_tab: true
     if to_open == .Val(o) -> open_tab = o[0]
-    if has_rowid && open_tab -> ex.open_table(p, a, data_cur, i_db, t, op)
+    if has_rowid && open_tab -> ex.open_table(^p, ^a, data_cur, i_db, t, op)
     idx_cur: i_base
     ^p5: p5_0
     ^i: 0
@@ -120,9 +120,9 @@ open_table_and_indices: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, op: Int, p5_0: Int
         ^want: true
         if to_open == .Val(o) -> want = o[i + 1]
         if want {
-            _: cg.op3(p, op, cur, p.db.indexes[ix].tnum, i_db)
-            ex.set_p4_key_info(p, a, ix)
-            cg.v_change_p5(p, p5)
+            _: cg.op3(^p, op, cur, p.db.indexes[ix].tnum, i_db)
+            ex.set_p4_key_info(^p, ^a, ix)
+            cg.v_change_p5(^p, p5)
         }
         i += 1
         ix = p.db.indexes[ix].next
@@ -143,13 +143,13 @@ autoincrement_end: fn(p: ^cg.Parse, a: ^ast.AST) Never! {
     loop x >= 0 {
         info: p.aincs[x]
         mem_id: info.reg_ctr
-        i_rec: cg.get_temp_reg(p)
+        i_rec: cg.get_temp_reg(^p)
         addr_le: cg.v_current_addr(p) + 7
-        _: cg.op3(p, opc.OP_LE, mem_id + 2, addr_le, mem_id)
+        _: cg.op3(^p, opc.OP_LE, mem_id + 2, addr_le, mem_id)
         seq: p.db.schemas[p.db.dbs[info.i_db].schema].seq_tab
-        ex.open_table(p, a, 0, info.i_db, seq, opc.OP_OPEN_WRITE)
+        ex.open_table(^p, ^a, 0, info.i_db, seq, opc.OP_OPEN_WRITE)
         first: cg.v_op_list(
-            p,
+            ^p,
             [aux.VdbeOpList]{
                 op_list_item(opc.OP_NOT_NULL, mem_id + 1, 2, 0),
                 op_list_item(opc.OP_NEW_ROWID, 0, mem_id + 1, 0),
@@ -160,7 +160,7 @@ autoincrement_end: fn(p: ^cg.Parse, a: ^ast.AST) Never! {
         )
         if first < 0 -> break
         p.f.v.ops[first + 3].p5 = conn.OPFLAG_APPEND
-        cg.release_temp_reg(p, i_rec)
+        cg.release_temp_reg(^p, i_rec)
         x = info.next
     }
 }
@@ -182,12 +182,12 @@ generate_row_index_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_data_cur: Int
         i += 1
         if a_reg_idx == .Val(regs) && regs[k] == 0 -> next
         if cur == pk || i_idx_cur + k == i_idx_no_seek -> next
-        key: wh.generate_index_key(p, a, cur, i_data_cur, 0, true, true, prior, r1)
+        key: wh.generate_index_key(^p, ^a, cur, i_data_cur, 0, true, true, prior, r1)
         r1 = key.reg_base
         n: if p.db.indexes[cur].uniq_not_null -> p.db.indexes[cur].n_key_col else -> p.db.indexes[cur].n_column
-        _: cg.op3(p, opc.OP_IDX_DELETE, i_idx_cur + k, r1, n)
-        cg.v_change_p5(p, 1)
-        wh.resolve_part_idx_label(p, key.label)
+        _: cg.op3(^p, opc.OP_IDX_DELETE, i_idx_cur + k, r1, n)
+        cg.v_change_p5(^p, 1)
+        wh.resolve_part_idx_label(^p, key.label)
         prior = cur
     }
 }
@@ -200,23 +200,23 @@ generate_row_index_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_data_cur: Int
 // has none of; with no triggers or foreign keys there are no OLD.*
 // registers to fill.
 generate_row_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_data_cur: Int, i_idx_cur: Int, i_pk: Int, n_pk: Int, count: Bool, e_mode: Int, i_idx_no_seek: Int) -[DB]> Never! {
-    i_label: cg.v_make_label(p)
+    i_label: cg.v_make_label(^p)
     op_seek: if ex.has_rowid(p.db, t) -> opc.OP_NOT_EXISTS else -> opc.OP_NOT_FOUND
-    if e_mode == we.ONEPASS_OFF -> _: cg.op4_int(p, op_seek, i_data_cur, i_label, i_pk, n_pk)
+    if e_mode == we.ONEPASS_OFF -> _: cg.op4_int(^p, op_seek, i_data_cur, i_label, i_pk, n_pk)
     if p.db.tables[t].tab_type != conn.TABTYP_VIEW {
-        generate_row_index_delete(p, a, t, i_data_cur, i_idx_cur, None, i_idx_no_seek)
-        _: cg.op2(p, opc.OP_DELETE, i_data_cur, if count -> conn.OPFLAG_NCHANGE else -> 0)
+        generate_row_index_delete(^p, ^a, t, i_data_cur, i_idx_cur, None, i_idx_no_seek)
+        _: cg.op2(^p, opc.OP_DELETE, i_data_cur, if count -> conn.OPFLAG_NCHANGE else -> 0)
         if a.ctx.nested == 0 || util.str_icmp(p.db.tables[t].name, "sqlite_stat1".bytes()) == 0 {
-            cg.v_append_p4(p, conn.P4.Table(t))
+            cg.v_append_p4(^p, conn.P4.Table(t))
         }
-        if e_mode != we.ONEPASS_OFF -> cg.v_change_p5(p, conn.OPFLAG_AUXDELETE)
+        if e_mode != we.ONEPASS_OFF -> cg.v_change_p5(^p, conn.OPFLAG_AUXDELETE)
         if i_idx_no_seek >= 0 && i_idx_no_seek != i_data_cur {
-            _: cg.op1(p, opc.OP_DELETE, i_idx_no_seek)
+            _: cg.op1(^p, opc.OP_DELETE, i_idx_no_seek)
         }
         p5: if e_mode == we.ONEPASS_MULTI -> conn.OPFLAG_SAVEPOSITION else -> 0
-        cg.v_change_p5(p, p5)
+        cg.v_change_p5(^p, p5)
     }
-    cg.v_resolve_label(p, i_label)
+    cg.v_resolve_label(^p, i_label)
 }
 
 // sqlite3DeleteFrom: code DELETE FROM src WHERE where_expr. src is a
@@ -224,27 +224,27 @@ generate_row_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_data_cur: Int, i_id
 // SQLITE_ENABLE_UPDATE_DELETE_LIMIT the grammar takes no ORDER BY or
 // LIMIT on DELETE. The statement owns src and where_expr and deletes them.
 delete_from: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Never! {
-    if cg.n_err(a) == 0 -> delete_body(p, a, src, where_expr)
-    ast.src_list_delete(a, src)
-    ast.expr_delete(a, where_expr)
+    if cg.n_err(a) == 0 -> delete_body(^p, ^a, src, where_expr)
+    ast.src_list_delete(^a, src)
+    ast.expr_delete(^a, where_expr)
 }
 
 // The body of sqlite3DeleteFrom up to its delete_from_cleanup label.
 delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Never! {
-    t: src_list_lookup(p, a, src)
+    t: src_list_lookup(^p, ^a, src)
     if t < 0 {
         return
     }
     ^b_complex: false
     ^g: p.up
-    if g.view_get_column_names(p, a, t) != 0 {
+    if g.view_get_column_names(^p, ^a, t) != 0 {
         return
     }
-    if is_read_only(p, a, t) {
+    if is_read_only(p, ^a, t) {
         return
     }
     i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
-    rcauth: cg.auth_check(p, a, conn.AUTH_DELETE, Val(p.db.tables[t].name.copy()), None, Val(p.db.dbs[i_db].name.copy()))
+    rcauth: cg.auth_check(^p, ^a, conn.AUTH_DELETE, Val(p.db.tables[t].name.copy()), None, Val(p.db.dbs[i_db].name.copy()))
     if rcauth == conn.AUTH_DENY {
         return
     }
@@ -262,26 +262,26 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Nev
         ix = p.db.indexes[ix].next
     }
 
-    cg.get_vdbe(p)
-    if a.ctx.nested == 0 -> cg.v_count_changes(p)
-    cg.begin_write_operation(p, a, b_complex, i_db)
+    cg.get_vdbe(^p)
+    if a.ctx.nested == 0 -> cg.v_count_changes(^p)
+    cg.begin_write_operation(^p, ^a, b_complex, i_db)
 
     // Resolve the column names in the WHERE clause.
     mark: p.ncs.len()
-    nc: rs.nc_push(p, rs.nc_new(src, 0))
-    if rs.resolve_expr_names(p, a, nc, where_expr) != 0 {
-        rs.nc_release(p, mark)
+    nc: rs.nc_push(^p, rs.nc_new(src, 0))
+    if rs.resolve_expr_names(^p, ^a, nc, where_expr) != 0 {
+        rs.nc_release(^p, mark)
         return
     }
     nc_flags: p.ncs[nc].nc_flags
-    rs.nc_release(p, mark)
+    rs.nc_release(^p, mark)
 
     // The counter of the rows deleted, when counting rows.
     ^mem_cnt: 0
     if p.db.flags & conn.SQLITE_COUNT_ROWS != 0 && a.ctx.nested == 0 && p.f.trigger_tab < 0 && !p.f.b_returning {
         p.f.n_mem += 1
         mem_cnt = p.f.n_mem
-        _: cg.op2(p, opc.OP_INTEGER, 0, mem_cnt)
+        _: cg.op2(^p, opc.OP_INTEGER, 0, mem_cnt)
     }
     cnt_arg: if mem_cnt != 0 -> mem_cnt else -> -1
 
@@ -290,13 +290,13 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Nev
         // the whole table.
         has_rowid: ex.has_rowid(p.db, t)
         if has_rowid {
-            _: cg.op4_text(p, opc.OP_CLEAR, p.db.tables[t].tnum, i_db, cnt_arg, p.db.tables[t].name.copy())
+            _: cg.op4_text(^p, opc.OP_CLEAR, p.db.tables[t].tnum, i_db, cnt_arg, p.db.tables[t].name.copy())
         }
         ^jx: p.db.tables[t].index
         loop jx >= 0 {
             if p.db.indexes[jx].idx_type == ast.IDXTYPE_PRIMARYKEY && !has_rowid {
-                _: cg.op3(p, opc.OP_CLEAR, p.db.indexes[jx].tnum, i_db, cnt_arg)
-            } else { _: cg.op2(p, opc.OP_CLEAR, p.db.indexes[jx].tnum, i_db) }
+                _: cg.op3(^p, opc.OP_CLEAR, p.db.indexes[jx].tnum, i_db, cnt_arg)
+            } else { _: cg.op2(^p, opc.OP_CLEAR, p.db.indexes[jx].tnum, i_db) }
             jx = p.db.indexes[jx].next
         }
     } else {
@@ -313,7 +313,7 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Nev
             // A rowid table collects the rowids in a RowSet.
             p.f.n_mem += 1
             i_row_set = p.f.n_mem
-            _: cg.op2(p, opc.OP_NULL, 0, i_row_set)
+            _: cg.op2(^p, opc.OP_NULL, 0, i_row_set)
         } else {
             // A WITHOUT ROWID table collects the primary keys in an
             // ephemeral table.
@@ -323,33 +323,33 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Nev
             p.f.n_mem += n_pk
             i_eph_cur = p.f.n_tab
             p.f.n_tab += 1
-            addr_eph_open = cg.op2(p, opc.OP_OPEN_EPHEMERAL, i_eph_cur, n_pk)
-            ex.set_p4_key_info(p, a, pk)
+            addr_eph_open = cg.op2(^p, opc.OP_OPEN_EPHEMERAL, i_eph_cur, n_pk)
+            ex.set_p4_key_info(^p, ^a, pk)
         }
 
         // The loop that finds the rowid or primary key of every row to
         // delete; e_one_pass says how the rows are then deleted.
-        ^wr: wh.where_begin(p, a, src, where_expr, -1, -1, -1, wcf, i_tab_cur + 1)
+        ^wr: wh.where_begin(^p, ^a, src, where_expr, -1, -1, -1, wcf, i_tab_cur + 1)
         if wr == .Val(wi0) {
             ^wi: wi0
             one: wh.where_ok_one_pass(wi)
             e_one_pass: one.e
             ai_cur: one.cur
-            if e_one_pass != we.ONEPASS_SINGLE -> cg.multi_write(p)
-            if wh.where_uses_deferred_seek(wi) -> _: cg.op1(p, opc.OP_FINISH_SEEK, i_tab_cur)
-            if mem_cnt != 0 -> _: cg.op2(p, opc.OP_ADD_IMM, mem_cnt, 1)
+            if e_one_pass != we.ONEPASS_SINGLE -> cg.multi_write(^p)
+            if wh.where_uses_deferred_seek(wi) -> _: cg.op1(^p, opc.OP_FINISH_SEEK, i_tab_cur)
+            if mem_cnt != 0 -> _: cg.op2(^p, opc.OP_ADD_IMM, mem_cnt, 1)
 
             // The rowid or primary key of the current row.
             ^i_key: 0
             if pk >= 0 {
                 loop i in 0..<n_pk {
-                    ex.expr_code_get_column_of_table(p, a, t, i_tab_cur, p.db.indexes[pk].ai_column[i], i_pk + i)
+                    ex.expr_code_get_column_of_table(^p, ^a, t, i_tab_cur, p.db.indexes[pk].ai_column[i], i_pk + i)
                 }
                 i_key = i_pk
             } else {
                 p.f.n_mem += 1
                 i_key = p.f.n_mem
-                ex.expr_code_get_column_of_table(p, a, t, i_tab_cur, -1, i_key)
+                ex.expr_code_get_column_of_table(^p, ^a, t, i_tab_cur, -1, i_key)
             }
 
             ^n_key: 0
@@ -363,57 +363,57 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Nev
                 to_open.push(false)
                 if ai_cur[0] >= 0 -> to_open[ai_cur[0] - i_tab_cur] = false
                 if ai_cur[1] >= 0 -> to_open[ai_cur[1] - i_tab_cur] = false
-                if addr_eph_open != 0 -> _: cg.v_change_to_noop(p, addr_eph_open)
-                addr_bypass = cg.v_make_label(p)
+                if addr_eph_open != 0 -> _: cg.v_change_to_noop(^p, addr_eph_open)
+                addr_bypass = cg.v_make_label(^p)
             } else {
                 if pk >= 0 {
                     // Add the row's primary key to the ephemeral table.
                     p.f.n_mem += 1
                     i_key = p.f.n_mem
                     n_key = 0
-                    aff: wh.index_affinity_str(p.db, a, pk)
-                    _: cg.op4(p, opc.OP_MAKE_RECORD, i_pk, n_pk, i_key, conn.P4.Text(aff))
-                    _: cg.op4_int(p, opc.OP_IDX_INSERT, i_eph_cur, i_key, i_pk, n_pk)
+                    aff: wh.index_affinity_str(^p.db, a, pk)
+                    _: cg.op4(^p, opc.OP_MAKE_RECORD, i_pk, n_pk, i_key, conn.P4.Text(aff))
+                    _: cg.op4_int(^p, opc.OP_IDX_INSERT, i_eph_cur, i_key, i_pk, n_pk)
                 } else {
                     // Add the row's rowid to the RowSet.
                     n_key = 1
-                    _: cg.op2(p, opc.OP_ROW_SET_ADD, i_row_set, i_key)
+                    _: cg.op2(^p, opc.OP_ROW_SET_ADD, i_row_set, i_key)
                 }
-                wh.where_end(p, a, wi)
+                wh.where_end(^p, ^a, ^wi)
             }
 
             // Open the table and its indices for writing.
             ^addr_once: 0
-            if e_one_pass == we.ONEPASS_MULTI -> addr_once = cg.op0(p, opc.OP_ONCE)
-            opened: open_table_and_indices(p, a, t, opc.OP_OPEN_WRITE, conn.OPFLAG_FORDELETE, i_tab_cur, if e_one_pass != we.ONEPASS_OFF -> Val(to_open.copy()) else -> None)
+            if e_one_pass == we.ONEPASS_MULTI -> addr_once = cg.op0(^p, opc.OP_ONCE)
+            opened: open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, conn.OPFLAG_FORDELETE, i_tab_cur, if e_one_pass != we.ONEPASS_OFF -> Val(to_open.copy()) else -> None)
             i_data_cur: opened.data_cur
             i_idx_cur: opened.idx_cur
-            if e_one_pass == we.ONEPASS_MULTI -> cg.v_jump_here_or_pop_inst(p, addr_once)
+            if e_one_pass == we.ONEPASS_MULTI -> cg.v_jump_here_or_pop_inst(^p, addr_once)
 
             // The loop over the rowids or primary keys found above.
             ^addr_loop: 0
             if e_one_pass != we.ONEPASS_OFF {
                 if !ex.is_virtual(p.db, t) && to_open[i_data_cur - i_tab_cur] {
-                    _: cg.op4_int(p, opc.OP_NOT_FOUND, i_data_cur, addr_bypass, i_key, n_key)
+                    _: cg.op4_int(^p, opc.OP_NOT_FOUND, i_data_cur, addr_bypass, i_key, n_key)
                 }
             } else if pk >= 0 {
-                addr_loop = cg.op1(p, opc.OP_REWIND, i_eph_cur)
-                _: cg.op2(p, opc.OP_ROW_DATA, i_eph_cur, i_key)
-            } else { addr_loop = cg.op3(p, opc.OP_ROW_SET_READ, i_row_set, 0, i_key) }
+                addr_loop = cg.op1(^p, opc.OP_REWIND, i_eph_cur)
+                _: cg.op2(^p, opc.OP_ROW_DATA, i_eph_cur, i_key)
+            } else { addr_loop = cg.op3(^p, opc.OP_ROW_SET_READ, i_row_set, 0, i_key) }
 
             // Delete the row.
-            generate_row_delete(p, a, t, i_data_cur, i_idx_cur, i_key, n_key, a.ctx.nested == 0, e_one_pass, ai_cur[1])
+            generate_row_delete(^p, ^a, t, i_data_cur, i_idx_cur, i_key, n_key, a.ctx.nested == 0, e_one_pass, ai_cur[1])
 
             // The end of the loop.
             if e_one_pass != we.ONEPASS_OFF {
-                cg.v_resolve_label(p, addr_bypass)
-                wh.where_end(p, a, wi)
+                cg.v_resolve_label(^p, addr_bypass)
+                wh.where_end(^p, ^a, ^wi)
             } else if pk >= 0 {
-                _: cg.op2(p, opc.OP_NEXT, i_eph_cur, addr_loop + 1)
-                cg.v_jump_here(p, addr_loop)
+                _: cg.op2(^p, opc.OP_NEXT, i_eph_cur, addr_loop + 1)
+                cg.v_jump_here(^p, addr_loop)
             } else {
-                _: cg.goto(p, addr_loop)
-                cg.v_jump_here(p, addr_loop)
+                _: cg.goto(^p, addr_loop)
+                cg.v_jump_here(^p, addr_loop)
             }
         } else {
             return
@@ -422,8 +422,8 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> Nev
 
     // Store the largest rowids AUTOINCREMENT tables reached in
     // sqlite_sequence.
-    if a.ctx.nested == 0 && p.f.trigger_tab < 0 -> autoincrement_end(p, a)
+    if a.ctx.nested == 0 && p.f.trigger_tab < 0 -> autoincrement_end(^p, ^a)
 
     // Return the number of rows deleted.
-    if mem_cnt != 0 -> code_change_count(p, mem_cnt, "rows deleted")
+    if mem_cnt != 0 -> code_change_count(^p, mem_cnt, "rows deleted")
 }

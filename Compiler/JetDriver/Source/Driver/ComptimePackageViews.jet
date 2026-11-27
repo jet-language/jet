@@ -138,7 +138,7 @@ jet_driver_package_open: fn(file: String, root: String) -[FS, Env]> AuthorityRes
 
 // `read_manifest`: the uncomposed declaration.
 jet_driver_package_read_manifest: fn(root: String) -[FS, Env]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(PACKAGE_FILE, root)
+    resolver: jet_driver_package_open(PACKAGE_FILE, root)?
     if resolver.checked_manifest(".") == {
         .Ok(manifest) -> Ok(jet_driver_package_manifest_value(pkg_manifest_view_from_facts(manifest.facts)))
         .Err(cause) -> {
@@ -154,7 +154,7 @@ jet_driver_package_read_manifest: fn(root: String) -[FS, Env]> TComptimeValue Je
 
 // `read_package`: the composed package facts.
 jet_driver_package_read_package: fn(root: String) -[FS, Env]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(PACKAGE_FILE, root)
+    resolver: jet_driver_package_open(PACKAGE_FILE, root)?
     if resolver.checked_root_package() == {
         .Ok(package) -> Ok(jet_driver_package_package_value(pkg_package_view_from_facts(package.facts)))
         .Err(cause) -> {
@@ -164,7 +164,7 @@ jet_driver_package_read_package: fn(root: String) -[FS, Env]> TComptimeValue Jet
             carrier: jet_driver_package_inline_carrier(resolver) ?? return Err(jet_driver_package_read_error(PACKAGE_FILE, "could not compose the package facts", "no package manifest or inline Package carrier was found"))
             ^facts: PackageFacts.parse_uncomposed(carrier.block.body(carrier.source), carrier.file.path) ?? return Err(jet_driver_package_inline_parse_error(err))
             // Configs, guarantees, defaults and members, as the loader composes them.
-            if pkg_load_compose_and_validate(facts, resolver) == .Err(error) {
+            if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
                 return Err(jet_driver_package_authority_error(PACKAGE_FILE, "could not compose the inline package facts", AuthorityError.Invalid{path: carrier.file.path, detail: error.message()}))
             }
             Ok(jet_driver_package_package_value(pkg_package_view_from_facts(facts)))
@@ -174,7 +174,7 @@ jet_driver_package_read_package: fn(root: String) -[FS, Env]> TComptimeValue Jet
 
 // `read_lock`: the parsed `.jet/lock`.
 jet_driver_package_read_lock: fn(root: String) -[FS, Env]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(UNIFIED_LOCK_FILE, root)
+    resolver: jet_driver_package_open(UNIFIED_LOCK_FILE, root)?
     file: resolver.checked_file(UNIFIED_LOCK_FILE) ?? return Err(jet_driver_package_authority_error(UNIFIED_LOCK_FILE, "could not read the package lock", err))
     text: file.text() ?? return Err(jet_driver_package_authority_error(UNIFIED_LOCK_FILE, "could not decode the package lock", err))
     lock: pkg_lock_parse(text) ?? return Err(jet_driver_package_read_error(UNIFIED_LOCK_FILE, "could not parse the package lock", err.message()))
@@ -232,7 +232,7 @@ JetDriverPackageSourceLoader: struct {
                         return Err(EnvModelEvalError{diagnostic: error.diagnostic()})
                     }
                     ^cache: WorkspaceDeclarationCache.new()
-                    if pkg_package_facts_for_root(cache, self.resolver.root) == {
+                    if pkg_package_facts_for_root(^cache, self.resolver.root) == {
                         .Ok(facts) -> Ok(facts)
                         .Err(failure) -> Err(EnvModelEvalError{diagnostic: failure.diagnostic})
                     }
@@ -244,12 +244,12 @@ JetDriverPackageSourceLoader: struct {
 
 // `read_profiles`: the package profiles `env.jet` declares.
 jet_driver_package_read_profiles: fn(root: String) -[FS, Env, Exec, Time.Wait]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(ENV_FILE, root)
+    resolver: jet_driver_package_open(ENV_FILE, root)?
     env_file: resolver.checked_file(ENV_FILE) ?? return Err(jet_driver_package_authority_error(ENV_FILE, "could not read the profile source", err))
     source: env_file.text() ?? return Err(jet_driver_package_authority_error(ENV_FILE, "could not decode the profile source", err))
     base_dir: resolver.root
     ^loader: JetDriverPackageSourceLoader{resolver: resolver, checked_inputs: [CheckedFile]{env_file}, last_file: ENV_FILE}
-    plan: envmodel_evaluate_env_with_source_loader(source, base_dir, loader, None, None) ?? return Err(jet_driver_package_read_error(loader.last_file, "could not evaluate the profile source", jet_driver_package_diagnostic_cause(err.diagnostic)))
+    plan: envmodel_evaluate_env_with_source_loader(source, base_dir, ^loader, None, None) ?? return Err(jet_driver_package_read_error(loader.last_file, "could not evaluate the profile source", jet_driver_package_diagnostic_cause(err.diagnostic)))
     loop file in loader.checked_inputs {
         loader.resolver.revalidate_file(file) ?? return Err(jet_driver_package_authority_error(file.relative, "a profile input changed while it was being read", err))
     }
@@ -297,10 +297,10 @@ jet_driver_compiler_package_view: fn(query: String, args: [TComptimeValue], root
 }
 
 jet_driver_package_read: fn(query: String, root: String) -[FS, Env, Exec, Time.Wait]> TComptimeValue JetDriverPackageReadError! {
-    if query == "manifest" -> return jet_driver_package_read_manifest(root)
-    if query == "package" -> return jet_driver_package_read_package(root)
-    if query == "lock" -> return jet_driver_package_read_lock(root)
-    jet_driver_package_read_profiles(root)
+    if query == "manifest" -> return jet_driver_package_read_manifest(root)?
+    if query == "package" -> return jet_driver_package_read_package(root)?
+    if query == "lock" -> return jet_driver_package_read_lock(root)?
+    jet_driver_package_read_profiles(root)?
 }
 
 jet_driver_package_failed: fn(error: JetDriverPackageReadError) -> TComptimeValue Never! {

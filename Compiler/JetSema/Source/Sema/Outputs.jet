@@ -398,7 +398,7 @@ sema_output_entry_contract: fn(graph: SemaRegistrationGraph, module_index: Int, 
 }
 
 sema_output_fact: fn(graph: SemaRegistrationGraph, declaring_index: Int, address: String, kind: OutputKind, output_name: String, entry: Expr, diagnostics: ^[Diagnostic]) -> {fact: ResolvedOutput, references: [SemaNameReferenceFact]}? Never! {
-    ^target: sema_output_callable_target(graph, declaring_index, entry, diagnostics) ?? return None
+    ^target: sema_output_callable_target(graph, declaring_index, entry, ^diagnostics) ?? return None
     module_row: graph.modules[target.module_index]
     function: module_row.functions[target.function_index]
     if function.abi.is_extern || function.declaration.is_unsafe {
@@ -406,7 +406,7 @@ sema_output_fact: fn(graph: SemaRegistrationGraph, declaring_index: Int, address
         return None
     }
     kind_name: sema_output_kind_name(kind)
-    if !sema_output_entry_contract(graph, target.module_index, function, target.source_name, kind, expr_span(entry), "change `{target.source_name}: fn` to match the {kind_name} contract", diagnostics) {
+    if !sema_output_entry_contract(graph, target.module_index, function, target.source_name, kind, expr_span(entry), "change `{target.source_name}: fn` to match the {kind_name} contract", ^diagnostics) {
         return None
     }
     ^params: [OutputParam]{}
@@ -473,7 +473,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
                         diagnostics.push(sema_output_error(span, "`{variant}` is not an Output kind", "Output has exactly seven ratified kinds", "use one of: Library, Executable, Service, Check, Environment, Image, Bundle"))
                         next
                     }
-                    fields: sema_output_fields(args, span, diagnostics) ?? next
+                    fields: sema_output_fields(args, span, ^diagnostics) ?? next
                     name_index: fields.get("name") ?? {
                         diagnostics.push(sema_output_error(span, "Output is missing `name:`", "every Output has one stable user-facing name", "add `name: \"...\"`"))
                         next
@@ -507,7 +507,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
                         next
                     }
                     entry: sema_output_field(args, entry_index) ?? next
-                    ^resolved: sema_output_fact(graph, module_index, definition.name, kind, output_name, entry, diagnostics) ?? next
+                    ^resolved: sema_output_fact(graph, module_index, definition.name, kind, output_name, entry, ^diagnostics) ?? next
                     rows.push(SemaOutputRow{module_index: module_index, item_index: item_index, fact: resolved.fact.move(), references: resolved.references.move()})
                 } else {
                     diagnostics.push(sema_output_error(expr_span(definition.value), "Output needs one closed kind", "Output is the closed sum of the seven ratified kinds", "write `.Executable.{{ ... }}`, `.Service.{{ ... }}`, or another Output kind"))
@@ -525,7 +525,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
     }
     // Validate defaults even when legacy run, one Output, or explicit selection
     // already makes the winner clear.
-    default_address: sema_output_default(graph, entry_index, diagnostics)
+    default_address: sema_output_default(graph, entry_index, ^diagnostics)
     if default_address == .Val(address) {
         candidate: sema_output_row_index(rows, entry_index, address)
         if candidate == .Val(index) {
@@ -654,7 +654,7 @@ sema_output_legacy_run_contract: fn(graph: SemaRegistrationGraph, intent: SemaOu
     run_index: sema_output_run_module_index(graph, entry_index)
     loop function in graph.modules[run_index].functions {
         if function.declaration.name == "run" {
-            ^_: sema_output_entry_contract(graph, run_index, function, "run", OutputKind.Executable, function.declaration.span, sema_output_run_contract_fix(function), diagnostics)
+            ^_: sema_output_entry_contract(graph, run_index, function, "run", OutputKind.Executable, function.declaration.span, sema_output_run_contract_fix(function), ^diagnostics)
             break
         }
     }
@@ -734,7 +734,7 @@ sema_output_publish_solved_effects: fn(graph: ^SemaRegistrationGraph, modules: ^
             // copy: `output` is a payload view of the constant's resolved output, and the slot is
             // rewritten with the solved fact on the next lines. Jet has no consuming match to move
             // it out.
-            ^updated: if modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) -> sema_output_fact_with_solved_effects(output.copy(), graph, modules, rows, indexed) else -> {
+            ^updated: if modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) -> sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows, ^indexed) else -> {
                 next
             }
             // copy: the solved Output is stored twice: in the returned list here and back on the
@@ -747,7 +747,7 @@ sema_output_publish_solved_effects: fn(graph: ^SemaRegistrationGraph, modules: ^
         loop constant_index in 0..<graph.modules[module_index].constants.len() {
             // copy: `output` is a payload view of the registered constant's resolved output, which
             // is rewritten with the solved fact next. Jet has no consuming match to move it out.
-            ^updated: if graph.modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) -> sema_output_fact_with_solved_effects(output.copy(), graph, modules, rows, indexed) else -> {
+            ^updated: if graph.modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) -> sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows, ^indexed) else -> {
                 next
             }
             graph.modules[module_index].constants[constant_index].declaration.resolved_output = Val(updated.move())
@@ -758,7 +758,7 @@ sema_output_publish_solved_effects: fn(graph: ^SemaRegistrationGraph, modules: ^
                 if definition.resolved_output == .Val(output) -> {
                     // copy: `output` is a payload view inside the program item's definition, and
                     // that item is rewritten below. Jet has no consuming match to move it out.
-                    ^updated_output: sema_output_fact_with_solved_effects(output.copy(), graph, modules, rows, indexed)
+                    ^updated_output: sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows, ^indexed)
                     // copy: `definition` is a read view of the graph item, and the slot is
                     // rewritten with the owned definition below. Jet has no writable binding for an
                     // enum payload.

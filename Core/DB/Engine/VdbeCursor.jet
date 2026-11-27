@@ -85,7 +85,7 @@ column_corrupt: fn(v: conn.Vdbe, r: ^Run) -> Int Never! {
         r.pc = v.ops[0].p3 - 1
         return GO_NEXT
     }
-    fail(r, base.CORRUPT)
+    fail(^r, base.CORRUPT)
 }
 
 // The value of serial type t that only its type and length matter for
@@ -122,7 +122,7 @@ real_of_int: fn(m: ^base.Mem, clear_str: Bool) Never! {
 op_if_null_row: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     ci: v.csr_base + r.p1
     if v.csr[ci].live && v.csr[ci].null_row {
-        run.reg_null(v, v.mem_base + r.p3)
+        run.reg_null(^v, v.mem_base + r.p3)
         return GO_JUMP
     }
     GO_NEXT
@@ -144,7 +144,7 @@ op_column: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
                     v.csr[ci].sz_row = n
                     v.csr[ci].row_kind = conn.ROW_REGISTER
                 } else {
-                    run.reg_null(v, dest)
+                    run.reg_null(^v, dest)
                     return GO_NEXT
                 }
             } else {
@@ -156,23 +156,23 @@ op_column: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
                         ci = v.csr[ci].alt_cursor
                         next
                     }
-                    rc: aux.finish_moveto(db, v, ci)
-                    if rc != base.OK -> return fail(r, rc)
+                    rc: aux.finish_moveto(^db, ^v, ci)
+                    if rc != base.OK -> return fail(^r, rc)
                 } else if btree.btree_cursor_has_moved(db.btrees[bt], btc) {
-                    rc: aux.handle_moved_cursor(db, v, ci)
-                    if rc != base.OK -> return fail(r, rc)
+                    rc: aux.handle_moved_cursor(^db, ^v, ci)
+                    if rc != base.OK -> return fail(^r, rc)
                     next
                 }
-                v.csr[ci].payload_size = btree.btree_payload_size(db.btrees[bt], btc)
+                v.csr[ci].payload_size = btree.btree_payload_size(^db.btrees[bt], btc)
                 ^amt: 0
-                v.csr[ci].row_off = btree.btree_payload_fetch(db.btrees[bt], btc, amt)
+                v.csr[ci].row_off = btree.btree_payload_fetch(db.btrees[bt], btc, ^amt)
                 v.csr[ci].row_page = db.btrees[bt].cursors[btc].page
                 v.csr[ci].sz_row = amt
                 v.csr[ci].row_kind = conn.ROW_PAGE
             }
             v.csr[ci].cache_status = v.cache_ctr
             ^at: 0
-            ^rec: row_bytes(db, v, ci, at)
+            ^rec: row_bytes(db, v, ci, ^at)
             hv: record.key_varint(rec, at)
             v.csr[ci].offsets[0] = hv.value
             v.csr[ci].i_hdr_offset = hv.len
@@ -183,12 +183,12 @@ op_column: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
                 v.csr[ci].row = [U8]{}
                 v.csr[ci].sz_row = 0
                 if hv.value > 98307 || hv.value > v.csr[ci].payload_size {
-                    return column_corrupt(v, r)
+                    return column_corrupt(v, ^r)
                 }
             } else { direct = true }
         } else if v.csr[ci].cur_type == conn.CURTYPE_BTREE && btree.btree_cursor_has_moved(db.btrees[v.csr[ci].bt], v.csr[ci].btc) {
-            rc: aux.handle_moved_cursor(db, v, ci)
-            if rc != base.OK -> return fail(r, rc)
+            rc: aux.handle_moved_cursor(^db, ^v, ci)
+            if rc != base.OK -> return fail(^r, rc)
             next
         }
         // Parse the header through column p2.
@@ -196,12 +196,12 @@ op_column: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
             if direct || v.csr[ci].i_hdr_offset < v.csr[ci].offsets[0] {
                 if v.csr[ci].row_kind == conn.ROW_COPY && v.csr[ci].row.len() == 0 {
                     ^buf: [U8]{}
-                    rc: aux.cursor_record(db, v.csr[ci].bt, v.csr[ci].btc, v.csr[ci].offsets[0], buf)
-                    if rc != base.OK -> return fail(r, rc)
+                    rc: aux.cursor_record(^db, v.csr[ci].bt, v.csr[ci].btc, v.csr[ci].offsets[0], ^buf)
+                    if rc != base.OK -> return fail(^r, rc)
                     v.csr[ci].row = buf
                 }
                 ^at: 0
-                ^rec: row_bytes(db, v, ci, at)
+                ^rec: row_bytes(db, v, ci, ^at)
                 ^i: v.csr[ci].n_hdr_parsed
                 ^off: v.csr[ci].offsets[i]
                 ^zh: at + v.csr[ci].i_hdr_offset
@@ -221,7 +221,7 @@ op_column: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
                 }
                 ps: v.csr[ci].payload_size
                 if (zh >= ze && (zh > ze || off != ps)) || off > ps {
-                    if v.csr[ci].offsets[0] != 0 -> return column_corrupt(v, r)
+                    if v.csr[ci].offsets[0] != 0 -> return column_corrupt(v, ^r)
                     i = 0
                     zh = ze
                 }
@@ -229,20 +229,20 @@ op_column: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
                 v.csr[ci].i_hdr_offset = zh - at
             }
             if v.csr[ci].n_hdr_parsed <= p2 {
-                run.release_dyn(v, dest)
+                run.release_dyn(^v, dest)
                 if v.ops[r.pc].p4 == .Mem(m) -> v.mem[dest] = m.copy() else {
-                    mem.set_null(v.mem[dest])
+                    mem.set_null(^v.mem[dest])
                 }
                 return GO_NEXT
             }
         }
         t: v.csr[ci].types[p2]
-        run.release_dyn(v, dest)
+        run.release_dyn(^v, dest)
         limit: db.limits[ast.LIMIT_LENGTH]
         if v.csr[ci].sz_row >= v.csr[ci].offsets[p2 + 1] {
             if t >= 12 && (t - 12) >> 1 > limit -> return GO_TOO_BIG
             ^at: 0
-            ^rec: row_bytes(db, v, ci, at)
+            ^rec: row_bytes(db, v, ci, ^at)
             v.mem[dest] = record.serial_get(rec, at + v.csr[ci].offsets[p2], t, r.enc)
             return GO_NEXT
         }
@@ -254,8 +254,8 @@ op_column: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
         }
         if len > limit -> return GO_TOO_BIG
         ^buf: pager.zeros(len)
-        rc: btree.btree_payload(db.btrees[v.csr[ci].bt], v.csr[ci].btc, v.csr[ci].offsets[p2], len, buf)
-        if rc != base.OK -> return fail(r, rc)
+        rc: btree.btree_payload(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, v.csr[ci].offsets[p2], len, ^buf)
+        if rc != base.OK -> return fail(^r, rc)
         v.mem[dest] = record.serial_get(buf, 0, t, r.enc)
         return GO_NEXT
     }
@@ -280,7 +280,7 @@ op_type_check: fn(db: conn.Conn, v: ^conn.Vdbe, r: ^Run) -> Int Never! {
                 next
             }
         }
-        mem.apply_affinity(v.mem[i], db.tables[tab].cols[k].affinity, r.enc)
+        mem.apply_affinity(^v.mem[i], db.tables[tab].cols[k].affinity, r.enc)
         f: v.mem[i].flags
         if f & MEM_NULL == 0 {
             ct: db.tables[tab].cols[k].ctype
@@ -288,19 +288,19 @@ op_type_check: fn(db: conn.Conn, v: ^conn.Vdbe, r: ^Run) -> Int Never! {
             if ct == conn.COLTYPE_BLOB -> bad = f & MEM_BLOB == 0 else if ct == conn.COLTYPE_INTEGER || ct == conn.COLTYPE_INT {
                 bad = f & MEM_INT == 0
             } else if ct == conn.COLTYPE_TEXT { bad = f & MEM_STR == 0 } else if ct == conn.COLTYPE_REAL {
-                if f & MEM_INT != 0 -> real_of_int(v.mem[i], false) else {
+                if f & MEM_INT != 0 -> real_of_int(^v.mem[i], false) else {
                     bad = f & (MEM_REAL | MEM_INT_REAL) == 0
                 }
             }
             if bad {
                 ^msg: "cannot store ".bytes()
-                aux.append_bytes(msg, run.mem_type_name(v.mem[i]))
-                aux.append_bytes(msg, " value in {STD_TYPES[ct - 1]} column ".bytes())
-                aux.append_bytes(msg, db.tables[tab].name)
+                aux.append_bytes(^msg, run.mem_type_name(v.mem[i]))
+                aux.append_bytes(^msg, " value in {STD_TYPES[ct - 1]} column ".bytes())
+                aux.append_bytes(^msg, db.tables[tab].name)
                 msg.push(U8{46})
-                aux.append_bytes(msg, db.tables[tab].cols[k].name)
-                aux.vdbe_error(v, msg)
-                return fail(r, base.CONSTRAINT_DATATYPE)
+                aux.append_bytes(^msg, db.tables[tab].cols[k].name)
+                aux.vdbe_error(^v, msg)
+                return fail(^r, base.CONSTRAINT_DATATYPE)
             }
         }
         i += 1
@@ -315,8 +315,8 @@ op_affinity: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     loop k in 0..<aff.len() {
         a: Int{aff[k]}
         if a == 0 -> break
-        mem.apply_affinity(v.mem[i], a, r.enc)
-        if a == base.AFF_REAL && v.mem[i].flags & MEM_INT != 0 -> real_of_int(v.mem[i], true)
+        mem.apply_affinity(^v.mem[i], a, r.enc)
+        if a == base.AFF_REAL && v.mem[i].flags & MEM_INT != 0 -> real_of_int(^v.mem[i], true)
         i += 1
     }
     GO_NEXT
@@ -333,7 +333,7 @@ op_make_record: fn(db: conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
             a: Int{aff[k]}
             if a == 0 -> break
             i: first + k
-            mem.apply_affinity(v.mem[i], a, r.enc)
+            mem.apply_affinity(^v.mem[i], a, r.enc)
             if a == base.AFF_REAL && v.mem[i].flags & MEM_INT != 0 {
                 v.mem[i].flags = clear_bits(v.mem[i].flags | MEM_INT_REAL, MEM_INT)
             }
@@ -349,7 +349,7 @@ op_make_record: fn(db: conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
     ^k: n_field - 1
     loop k >= 0 {
         i: first + k
-        ^t: record.serial_type(v.mem[i], v.min_write_file_format)
+        ^t: record.serial_type(^v.mem[i], v.min_write_file_format)
         if t == 7 && v.mem[i].flags & MEM_INT_REAL != 0 {
             // An IntReal that needs all 8 bytes is stored as the REAL.
             v.mem[i].r = util.int_to_double(v.mem[i].i)
@@ -358,7 +358,7 @@ op_make_record: fn(db: conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
         f: v.mem[i].flags
         if t >= 12 && f & MEM_ZERO != 0 {
             if n_data > 0 {
-                mem.expand_blob(v.mem[i])
+                mem.expand_blob(^v.mem[i])
                 n_data += v.mem[i].z.len()
             } else {
                 n_zero += v.mem[i].i
@@ -377,17 +377,17 @@ op_make_record: fn(db: conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
     n_byte: n_hdr + n_data
     if n_byte + n_zero > db.limits[ast.LIMIT_LENGTH] -> return GO_TOO_BIG
     ^out: [U8]{}
-    util.put_varint(out, n_hdr)
-    loop k2 in 0..<n_field -> util.put_varint(out, types[k2])
+    util.put_varint(^out, n_hdr)
+    loop k2 in 0..<n_field -> util.put_varint(^out, types[k2])
     loop k3 in 0..<n_field {
         t: types[k3]
         i: first + k3
-        if t >= 12 -> aux.append_bytes(out, v.mem[i].z) else if t == 7 {
-            record.put_signed(out, math.to_bits(v.mem[i].r), 8)
-        } else if t >= 1 && t <= 6 { record.put_signed(out, v.mem[i].i, record.serial_len(t)) }
+        if t >= 12 -> aux.append_bytes(^out, v.mem[i].z) else if t == 7 {
+            record.put_signed(^out, math.to_bits(v.mem[i].r), 8)
+        } else if t >= 1 && t <= 6 { record.put_signed(^out, v.mem[i].i, record.serial_len(t)) }
     }
     o: v.mem_base + r.p3
-    run.release_dyn(v, o)
+    run.release_dyn(^v, o)
     ^m: base.mem_blob(out)
     if n_zero > 0 {
         m.flags = MEM_BLOB | MEM_ZERO
@@ -404,11 +404,11 @@ op_count: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     bt: v.csr[ci].bt
     ^n: 0
     if r.p3 != 0 -> n = btree.btree_row_count_est(db.btrees[bt], v.csr[ci].btc) else {
-        rc: btree.btree_count(db.btrees[bt], v.csr[ci].btc, n)
-        if rc != base.OK -> return fail(r, rc)
+        rc: btree.btree_count(^db.btrees[bt], v.csr[ci].btc, ^n)
+        if rc != base.OK -> return fail(^r, rc)
     }
     o: v.mem_base + r.p2
-    run.out2(v, o)
+    run.out2(^v, o)
     v.mem[o].i = n
     GO_NEXT_CHECK
 }
@@ -424,17 +424,17 @@ op_savepoint: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
     ^rc: base.OK
     if p1 == base.SAVEPOINT_BEGIN {
         if db.n_vdbe_write > 0 {
-            aux.vdbe_error(v, "cannot open savepoint - SQL statements in progress".bytes())
+            aux.vdbe_error(^v, "cannot open savepoint - SQL statements in progress".bytes())
             rc = base.BUSY
         } else {
-            rc = aux.vtab_savepoint<H>(h, db, base.SAVEPOINT_BEGIN, db.n_statement + db.n_savepoint)
-            if rc != base.OK -> return fail(r, rc)
+            rc = aux.vtab_savepoint<H>(^h, ^db, base.SAVEPOINT_BEGIN, db.n_statement + db.n_savepoint)
+            if rc != base.OK -> return fail(^r, rc)
             if db.auto_commit {
                 db.auto_commit = false
                 db.is_transaction_savepoint = 1
             } else { db.n_savepoint += 1 }
             db.savepoints.push(conn.Savepoint{name: name, n_deferred_cons: db.n_deferred_cons, n_deferred_imm_cons: db.n_deferred_imm_cons})
-            conn.sync_btrees(db)
+            conn.sync_btrees(^db)
         }
     } else {
         // The newest savepoint of that name, i_savepoint newer ones above.
@@ -445,23 +445,23 @@ op_savepoint: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
             k -= 1
         }
         if k < 0 {
-            aux.vdbe_error(v, "no such savepoint: {String.from_bytes(name) ?? ""}".bytes())
+            aux.vdbe_error(^v, "no such savepoint: {String.from_bytes(name) ?? ""}".bytes())
             rc = base.ERROR
         } else if db.n_vdbe_write > 0 && p1 == base.SAVEPOINT_RELEASE {
-            aux.vdbe_error(v, "cannot release savepoint - SQL statements in progress".bytes())
+            aux.vdbe_error(^v, "cannot release savepoint - SQL statements in progress".bytes())
             rc = base.BUSY
         } else {
             // RELEASE of the transaction's own savepoint commits it.
             is_transaction: k == 0 && db.is_transaction_savepoint != 0
             ^i_sp: i_savepoint
             if is_transaction && p1 == base.SAVEPOINT_RELEASE {
-                rc = aux.check_fk(db, v, true)
+                rc = aux.check_fk(db, ^v, true)
                 if rc != base.OK {
                     r.rc = rc
                     return GO_RETURN
                 }
                 db.auto_commit = true
-                if aux.halt<H>(h, db, v) == base.BUSY {
+                if aux.halt<H>(^h, ^db, ^v) == base.BUSY {
                     v.pc = r.pc
                     db.auto_commit = false
                     v.rc = base.BUSY
@@ -478,23 +478,23 @@ op_savepoint: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
                     loop ii in 0..<db.dbs.len() {
                         bt: db.dbs[ii].bt
                         if bt < 0 -> next
-                        rc = btree.btree_trip_all_cursors(db.btrees[bt], base.ABORT_ROLLBACK, !is_schema_change)
-                        if rc != base.OK -> return fail(r, rc)
+                        rc = btree.btree_trip_all_cursors(^db.btrees[bt], base.ABORT_ROLLBACK, !is_schema_change)
+                        if rc != base.OK -> return fail(^r, rc)
                     }
                 }
                 loop ii in 0..<db.dbs.len() {
                     bt: db.dbs[ii].bt
                     if bt < 0 -> next
-                    rc = btree.btree_savepoint(db.btrees[bt], p1, i_sp)
-                    if rc != base.OK -> return fail(r, rc)
+                    rc = btree.btree_savepoint(^db.btrees[bt], p1, i_sp)
+                    if rc != base.OK -> return fail(^r, rc)
                 }
                 if is_schema_change {
-                    conn.expire_prepared_statements(db, 0)
-                    conn.reset_all_schemas(db)
+                    conn.expire_prepared_statements(^db, 0)
+                    conn.reset_all_schemas(^db)
                     db.m_db_flags |= conn.DBFLAG_SCHEMA_CHANGE
                 }
             }
-            if rc != base.OK -> return fail(r, rc)
+            if rc != base.OK -> return fail(^r, rc)
             // Drop the savepoints opened after it; RELEASE drops it too and
             // ROLLBACK restores its deferred constraint counts.
             loop db.savepoints.len() > k + 1 {
@@ -508,14 +508,14 @@ op_savepoint: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
                 db.n_deferred_cons = db.savepoints[k].n_deferred_cons
                 db.n_deferred_imm_cons = db.savepoints[k].n_deferred_imm_cons
             }
-            conn.sync_btrees(db)
+            conn.sync_btrees(^db)
             if !is_transaction || p1 == base.SAVEPOINT_ROLLBACK {
-                rc = aux.vtab_savepoint<H>(h, db, p1, i_sp)
-                if rc != base.OK -> return fail(r, rc)
+                rc = aux.vtab_savepoint<H>(^h, ^db, p1, i_sp)
+                if rc != base.OK -> return fail(^r, rc)
             }
         }
     }
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     if v.state == conn.VDBE_HALT_STATE {
         r.rc = base.DONE
         return GO_RETURN
@@ -531,34 +531,34 @@ op_auto_commit: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]
     cur: if db.auto_commit -> 1 else -> 0
     if desired != cur {
         if i_rollback != 0 {
-            aux.rollback_all<H>(h, db, base.ABORT_ROLLBACK)
+            aux.rollback_all<H>(^h, ^db, base.ABORT_ROLLBACK)
             db.auto_commit = true
         } else if desired != 0 && db.n_vdbe_write > 0 {
-            aux.vdbe_error(v, "cannot commit transaction - SQL statements in progress".bytes())
-            return fail(r, base.BUSY)
+            aux.vdbe_error(^v, "cannot commit transaction - SQL statements in progress".bytes())
+            return fail(^r, base.BUSY)
         } else {
-            rc: aux.check_fk(db, v, true)
+            rc: aux.check_fk(db, ^v, true)
             if rc != base.OK {
                 r.rc = rc
                 return GO_RETURN
             }
             db.auto_commit = desired != 0
         }
-        if aux.halt<H>(h, db, v) == base.BUSY {
+        if aux.halt<H>(^h, ^db, ^v) == base.BUSY {
             v.pc = r.pc
             db.auto_commit = desired == 0
             v.rc = base.BUSY
             r.rc = base.BUSY
             return GO_RETURN
         }
-        aux.close_savepoints(db)
-        conn.sync_btrees(db)
+        aux.close_savepoints(^db)
+        conn.sync_btrees(^db)
         r.rc = if v.rc == base.OK -> base.DONE else -> base.ERROR
         return GO_RETURN
     }
     msg: if desired == 0 -> "cannot start a transaction within a transaction" else if i_rollback != 0 -> "cannot rollback - no transaction is active" else -> "cannot commit - no transaction is active"
-    aux.vdbe_error(v, msg.bytes())
-    fail(r, base.ERROR)
+    aux.vdbe_error(^v, msg.bytes())
+    fail(^r, base.ERROR)
 }
 
 // OP_Transaction: begin a read (P2 0) or write (P2 1) or exclusive (P2 2)
@@ -566,15 +566,15 @@ op_auto_commit: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]
 // schema generation other than P4 expires the statement.
 op_transaction: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     if r.p2 != 0 && db.flags & (conn.SQLITE_QUERY_ONLY | conn.SQLITE_CORRUPT_RD_ONLY) != 0 {
-        if db.flags & conn.SQLITE_QUERY_ONLY != 0 -> return fail(r, base.READONLY)
-        return fail(r, base.CORRUPT)
+        if db.flags & conn.SQLITE_QUERY_ONLY != 0 -> return fail(^r, base.READONLY)
+        return fail(^r, base.CORRUPT)
     }
     bt: db.dbs[r.p1].bt
     ^rc: base.OK
     ^i_meta: 0
     if bt >= 0 {
-        conn.sync_btrees(db)
-        rc = btree.btree_begin_trans(db.btrees[bt], r.p2, i_meta)
+        conn.sync_btrees(^db)
+        rc = btree.btree_begin_trans(^db.btrees[bt], r.p2, ^i_meta)
         if rc != base.OK {
             if rc & 255 == base.BUSY {
                 v.pc = r.pc
@@ -582,30 +582,30 @@ op_transaction: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]
                 r.rc = rc
                 return GO_RETURN
             }
-            return fail(r, rc)
+            return fail(^r, rc)
         }
         if v.uses_stmt_journal && r.p2 != 0 && (!db.auto_commit || db.n_vdbe_read > 1) {
             if v.i_statement == 0 {
                 db.n_statement += 1
                 v.i_statement = db.n_savepoint + db.n_statement
             }
-            rc = aux.vtab_savepoint<H>(h, db, base.SAVEPOINT_BEGIN, v.i_statement - 1)
-            if rc == base.OK -> rc = btree.btree_begin_stmt(db.btrees[bt], v.i_statement)
+            rc = aux.vtab_savepoint<H>(^h, ^db, base.SAVEPOINT_BEGIN, v.i_statement - 1)
+            if rc == base.OK -> rc = btree.btree_begin_stmt(^db.btrees[bt], v.i_statement)
             v.n_stmt_def_cons = db.n_deferred_cons
             v.n_stmt_def_imm_cons = db.n_deferred_imm_cons
         }
     }
     s: db.dbs[r.p1].schema
     if rc == base.OK && r.p5 != 0 && (i_meta != r.p3 || db.schemas[s].generation != run.p4_int(v, r.pc)) {
-        aux.vdbe_error(v, "database schema has changed".bytes())
+        aux.vdbe_error(^v, "database schema has changed".bytes())
         // The schema is reread when its cookie moved on; either way the
         // statement is re-prepared.
-        if db.schemas[s].schema_cookie != i_meta -> conn.reset_one_schema(db, r.p1)
+        if db.schemas[s].schema_cookie != i_meta -> conn.reset_one_schema(^db, r.p1)
         db.vdbe_links[v.slot].expired = conn.EXPIRED_NOW
         rc = base.SCHEMA
         v.change_cnt_on = false
     }
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     GO_NEXT
 }
 
@@ -613,7 +613,7 @@ op_transaction: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]
 op_read_cookie: fn(db: conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
     i_meta: btree.btree_get_meta(db.btrees[db.dbs[r.p1].bt], r.p3)
     o: v.mem_base + r.p2
-    run.out2(v, o)
+    run.out2(^v, o)
     v.mem[o].i = i_meta
     GO_NEXT
 }
@@ -621,19 +621,19 @@ op_read_cookie: fn(db: conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
 // OP_SetCookie: meta value P2 of database P1 becomes P3 (the schema
 // cookie P3 - P5 in memory).
 op_set_cookie: fn(db: ^conn.Conn, v: conn.Vdbe, r: ^Run) -[DB]> Int Never! {
-    rc: btree.btree_update_meta(db.btrees[db.dbs[r.p1].bt], r.p2, r.p3)
+    rc: btree.btree_update_meta(^db.btrees[db.dbs[r.p1].bt], r.p2, r.p3)
     s: db.dbs[r.p1].schema
     if r.p2 == btree.BTREE_SCHEMA_VERSION {
         db.schemas[s].schema_cookie = (r.p3 - r.p5) & os.U32_MASK
         db.m_db_flags |= conn.DBFLAG_SCHEMA_CHANGE
-        conn.fk_clear_trigger_cache(db, r.p1)
+        conn.fk_clear_trigger_cache(^db, r.p1)
     } else if r.p2 == btree.BTREE_FILE_FORMAT { db.schemas[s].file_format = r.p3 }
     if r.p1 == 1 {
         // A change to the TEMP schema expires every statement but this one.
-        conn.expire_prepared_statements(db, 0)
+        conn.expire_prepared_statements(^db, 0)
         db.vdbe_links[v.slot].expired = 0
     }
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     GO_NEXT
 }
 
@@ -647,11 +647,11 @@ op_open_read: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
     ci0: v.csr_base + r.p1
     hints: r.p5 & (conn.OPFLAG_BULKCSR | conn.OPFLAG_SEEKEQ)
     if r.op == opc.OP_REOPEN_IDX && v.csr[ci0].live && v.csr[ci0].pgno_root == r.p2 {
-        btree.btree_clear_cursor(db.btrees[v.csr[ci0].bt], v.csr[ci0].btc)
-        btree.btree_cursor_hint_flags(db.btrees[v.csr[ci0].bt], v.csr[ci0].btc, hints)
+        btree.btree_clear_cursor(^db.btrees[v.csr[ci0].bt], v.csr[ci0].btc)
+        btree.btree_cursor_hint_flags(^db.btrees[v.csr[ci0].bt], v.csr[ci0].btc, hints)
         return GO_NEXT
     }
-    if db.vdbe_links[v.slot].expired == conn.EXPIRED_NOW -> return fail(r, base.ABORT_ROLLBACK)
+    if db.vdbe_links[v.slot].expired == conn.EXPIRED_NOW -> return fail(^r, base.ABORT_ROLLBACK)
     ^p2: r.p2
     i_db: r.p3
     bt: db.dbs[i_db].bt
@@ -663,7 +663,7 @@ op_open_read: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
     }
     if r.p5 & conn.OPFLAG_P2ISREG != 0 {
         i2: v.mem_base + p2
-        mem.integerify(v.mem[i2])
+        mem.integerify(^v.mem[i2])
         p2 = v.mem[i2].i
     }
     ^n_field: 0
@@ -678,7 +678,7 @@ op_open_read: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
         .Int32(n) -> n_field = n
         .NotUsed | .Text(_) | .Coll(_) | .Int64(_) | .Real(_) | .Program(_) | .Table(_) | .TableRef(_) | .FuncDef(_) | .FuncCtx(_, _) | .Mem(_) | .Vtab(_) | .IntArray(_) | .Expr(_) -> {}
     }
-    ci: run.alloc_cursor<H>(h, db, v, r.p1, n_field, conn.CURTYPE_BTREE)
+    ci: run.alloc_cursor<H>(^h, ^db, ^v, r.p1, n_field, conn.CURTYPE_BTREE)
     v.csr[ci].i_db = i_db
     v.csr[ci].null_row = true
     v.csr[ci].is_ordered = true
@@ -686,18 +686,18 @@ op_open_read: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
     v.csr[ci].bt = bt
     v.csr[ci].is_table = is_table
     ^btc: -1
-    rc: btree.btree_cursor(db.btrees[bt], p2, wr_flag, key_info, btc)
+    rc: btree.btree_cursor(^db.btrees[bt], p2, wr_flag, key_info, ^btc)
     v.csr[ci].btc = btc
     v.csr[ci].key_info = key_info
-    if rc != base.OK -> return fail(r, rc)
-    btree.btree_cursor_hint_flags(db.btrees[bt], btc, hints)
+    if rc != base.OK -> return fail(^r, rc)
+    btree.btree_cursor_hint_flags(^db.btrees[bt], btc, hints)
     GO_NEXT
 }
 
 // OP_OpenDup: cursor P1 on the ephemeral table of cursor P2.
 op_open_dup: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     orig: v.csr_base + r.p2
-    ci: run.alloc_cursor<H>(h, db, v, r.p1, v.csr[orig].n_field, conn.CURTYPE_BTREE)
+    ci: run.alloc_cursor<H>(^h, ^db, ^v, r.p1, v.csr[orig].n_field, conn.CURTYPE_BTREE)
     v.csr[ci].null_row = true
     v.csr[ci].is_ephemeral = true
     v.csr[ci].key_info = v.csr[orig].key_info
@@ -708,9 +708,9 @@ op_open_dup: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> I
     v.csr[ci].no_reuse = true
     v.csr[orig].no_reuse = true
     ^btc: -1
-    rc: btree.btree_cursor(db.btrees[v.csr[ci].bt], v.csr[ci].pgno_root, btree.BTREE_WRCSR, v.csr[ci].key_info, btc)
+    rc: btree.btree_cursor(^db.btrees[v.csr[ci].bt], v.csr[ci].pgno_root, btree.BTREE_WRCSR, v.csr[ci].key_info, ^btc)
     v.csr[ci].btc = btc
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     GO_NEXT
 }
 
@@ -726,54 +726,54 @@ op_open_ephemeral: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[
         v.csr[ci0].seq_count = 0
         v.csr[ci0].cache_status = conn.CACHE_STALE
         ^unused: 0
-        rc = btree.btree_clear_table(db.btrees[v.csr[ci0].bt], v.csr[ci0].pgno_root, unused)
+        rc = btree.btree_clear_table(^db.btrees[v.csr[ci0].bt], v.csr[ci0].pgno_root, ^unused)
     } else {
-        ci = run.alloc_cursor<H>(h, db, v, r.p1, r.p2, conn.CURTYPE_BTREE)
+        ci = run.alloc_cursor<H>(^h, ^db, ^v, r.p1, r.p2, conn.CURTYPE_BTREE)
         v.csr[ci].is_ephemeral = true
-        slot: conn.btree_slot_new(db)
+        slot: conn.btree_slot_new(^db)
         v.csr[ci].bt = slot
         vfs_flags: os.OPEN_READWRITE | os.OPEN_CREATE | os.OPEN_EXCLUSIVE | os.OPEN_DELETEONCLOSE | os.OPEN_TRANSIENT_DB
         flags: btree.BTREE_OMIT_JOURNAL | btree.BTREE_SINGLE | r.p5
         owner: conn.bt_db_of(db)
-        rc = btree.btree_open(db.btrees[slot], None, owner, flags, vfs_flags, false, false, false, false)
+        rc = btree.btree_open(^db.btrees[slot], None, owner, flags, vfs_flags, false, false, false, false)
         if rc == base.OK {
             ^unused: 0
-            rc = btree.btree_begin_trans(db.btrees[slot], 1, unused)
+            rc = btree.btree_begin_trans(^db.btrees[slot], 1, ^unused)
             if rc == base.OK {
                 ^btc: -1
                 if v.ops[r.pc].p4 == .KeyInfo(k) {
                     v.csr[ci].key_info = Val(k.copy())
                     v.csr[ci].is_table = false
                     ^root: 0
-                    rc = btree.btree_create_table(db.btrees[slot], root, btree.BTREE_BLOBKEY | r.p5)
+                    rc = btree.btree_create_table(^db.btrees[slot], ^root, btree.BTREE_BLOBKEY | r.p5)
                     if rc == base.OK {
                         v.csr[ci].pgno_root = root
-                        rc = btree.btree_cursor(db.btrees[slot], root, btree.BTREE_WRCSR, v.csr[ci].key_info, btc)
+                        rc = btree.btree_cursor(^db.btrees[slot], root, btree.BTREE_WRCSR, v.csr[ci].key_info, ^btc)
                     }
                 } else {
                     v.csr[ci].pgno_root = btree.SCHEMA_ROOT
                     v.csr[ci].is_table = true
-                    rc = btree.btree_cursor(db.btrees[slot], btree.SCHEMA_ROOT, btree.BTREE_WRCSR, None, btc)
+                    rc = btree.btree_cursor(^db.btrees[slot], btree.SCHEMA_ROOT, btree.BTREE_WRCSR, None, ^btc)
                 }
                 v.csr[ci].btc = btc
             }
             v.csr[ci].is_ordered = r.p5 != btree.BTREE_UNORDERED
-            if rc != base.OK -> _: btree.btree_close(db.btrees[slot])
+            if rc != base.OK -> _: btree.btree_close(^db.btrees[slot])
         }
         if rc != base.OK {
-            conn.btree_slot_free(db, slot)
+            conn.btree_slot_free(^db, slot)
             v.csr[ci].bt = -1
             v.csr[ci].btc = -1
         }
     }
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     v.csr[ci].null_row = true
     GO_NEXT
 }
 
 // OP_SorterOpen: cursor P1 on a new sorter of records under KeyInfo P4.
 op_sorter_open: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Never! {
-    ci: run.alloc_cursor<H>(h, db, v, r.p1, r.p2, conn.CURTYPE_SORTER)
+    ci: run.alloc_cursor<H>(^h, ^db, ^v, r.p1, r.p2, conn.CURTYPE_SORTER)
     if v.ops[r.pc].p4 == .KeyInfo(k) {
         v.csr[ci].key_info = Val(k.copy())
         v.csr[ci].sorter = Val(sorter.sorter_new(k.copy(), r.p3))
@@ -793,7 +793,7 @@ op_sequence_test: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 
 // OP_OpenPseudo: cursor P1 on the record register P2 holds, of P3 columns.
 op_open_pseudo: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Never! {
-    ci: run.alloc_cursor<H>(h, db, v, r.p1, r.p3, conn.CURTYPE_PSEUDO)
+    ci: run.alloc_cursor<H>(^h, ^db, ^v, r.p1, r.p3, conn.CURTYPE_PSEUDO)
     v.csr[ci].null_row = true
     v.csr[ci].pseudo_reg = v.mem_base + r.p2
     v.csr[ci].is_table = true
@@ -803,7 +803,7 @@ op_open_pseudo: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]>
 // OP_Close.
 op_close: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Never! {
     ci: v.csr_base + r.p1
-    if v.csr[ci].live -> aux.free_cursor<H>(h, db, v, ci)
+    if v.csr[ci].live -> aux.free_cursor<H>(^h, ^db, ^v, ci)
     GO_NEXT
 }
 
@@ -830,7 +830,7 @@ op_seek: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
         i3: v.mem_base + r.p3
         flags3: v.mem[i3].flags
         if flags3 & (MEM_INT | MEM_REAL | MEM_INT_REAL | MEM_STR) == MEM_STR {
-            mem.apply_numeric_affinity(v.mem[i3], false)
+            mem.apply_numeric_affinity(^v.mem[i3], false)
         }
         i_key: mem.int_value(v.mem[i3])
         new_type: v.mem[i3].flags
@@ -839,8 +839,8 @@ op_seek: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
             if new_type & MEM_REAL == 0 {
                 // A NULL or non-numeric key matches nothing.
                 if new_type & MEM_NULL != 0 || oc >= opc.OP_SEEK_GE -> return GO_JUMP
-                rc = btree.btree_last(db.btrees[bt], btc, res)
-                if rc != base.OK -> return fail(r, rc)
+                rc = btree.btree_last(^db.btrees[bt], btc, ^res)
+                if rc != base.OK -> return fail(^r, rc)
                 found = false
             } else {
                 c: record.int_float_compare(i_key, v.mem[i3].r)
@@ -852,34 +852,34 @@ op_seek: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
             }
         }
         if found {
-            rc = btree.btree_table_moveto(db.btrees[bt], btc, i_key, false, res)
+            rc = btree.btree_table_moveto(^db.btrees[bt], btc, i_key, false, ^res)
             v.csr[ci].moveto_target = i_key
-            if rc != base.OK -> return fail(r, rc)
+            if rc != base.OK -> return fail(^r, rc)
         }
     } else {
         if btree.btree_cursor_has_hint(db.btrees[bt], btc, btree.BTREE_SEEK_EQ) -> eq_only = true
         ^key: regs_key(v, ci, v.mem_base + r.p3, run.p4_int(v, r.pc))
         key.default_rc = if (oc - opc.OP_SEEK_LT) & 1 != 0 -> -1 else -> 1
-        rc = btree.btree_index_moveto(db.btrees[bt], btc, key, res)
-        if rc != base.OK -> return fail(r, rc)
+        rc = btree.btree_index_moveto(^db.btrees[bt], btc, ^key, ^res)
+        if rc != base.OK -> return fail(^r, rc)
         if eq_only && !key.eq_seen -> found = false
     }
     if found {
         if oc >= opc.OP_SEEK_GE {
             if res < 0 || (res == 0 && oc == opc.OP_SEEK_GT) {
                 res = 0
-                rc = btree.btree_next(db.btrees[bt], btc, 0)
+                rc = btree.btree_next(^db.btrees[bt], btc, 0)
                 if rc != base.OK {
-                    if rc != base.DONE -> return fail(r, rc)
+                    if rc != base.DONE -> return fail(^r, rc)
                     res = 1
                 }
             } else { res = 0 }
         } else {
             if res > 0 || (res == 0 && oc == opc.OP_SEEK_LT) {
                 res = 0
-                rc = btree.btree_previous(db.btrees[bt], btc, 0)
+                rc = btree.btree_previous(^db.btrees[bt], btc, 0)
                 if rc != base.OK {
-                    if rc != base.DONE -> return fail(r, rc)
+                    if rc != base.DONE -> return fail(^r, rc)
                     res = 1
                 }
             } else { res = if btree.btree_eof(db.btrees[bt], btc) -> 1 else -> 0 }
@@ -904,8 +904,8 @@ op_seek_scan: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     key.default_rc = 0
     loop {
         ^res: 0
-        ^rc: aux.idx_key_compare(db, bt, btc, key, res)
-        if rc != base.OK -> return fail(r, rc)
+        ^rc: aux.idx_key_compare(^db, bt, btc, ^key, ^res)
+        if rc != base.OK -> return fail(^r, rc)
         if res > 0 && r.p5 == 0 {
             r.pc = v.ops[nxt].p2 - 1
             return GO_NEXT
@@ -914,9 +914,9 @@ op_seek_scan: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
         if n_step <= 0 -> return GO_NEXT
         n_step -= 1
         v.csr[ci].cache_status = conn.CACHE_STALE
-        rc = btree.btree_next(db.btrees[bt], btc, 0)
+        rc = btree.btree_next(^db.btrees[bt], btc, 0)
         if rc != base.OK {
-            if rc != base.DONE -> return fail(r, rc)
+            if rc != base.DONE -> return fail(^r, rc)
             r.pc = v.ops[nxt].p2 - 1
             return GO_NEXT
         }
@@ -955,17 +955,17 @@ op_found: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^rc: base.OK
     if n_field > 0 {
         ^key: regs_key(v, ci, first, n_field)
-        rc = btree.btree_index_moveto(db.btrees[bt], btc, key, seek_result)
+        rc = btree.btree_index_moveto(^db.btrees[bt], btc, ^key, ^seek_result)
     } else {
-        mem.expand_blob(v.mem[first])
+        mem.expand_blob(^v.mem[first])
         info: v.csr[ci].key_info ?? no_key_info()
         ^key: record.unpacked_record_alloc(info)
-        record.record_unpack(info, v.mem[first].z.len(), v.mem[first].z, key)
+        record.record_unpack(info, v.mem[first].z.len(), v.mem[first].z, ^key)
         key.default_rc = 0
-        rc = btree.btree_index_moveto(db.btrees[bt], btc, key, seek_result)
+        rc = btree.btree_index_moveto(^db.btrees[bt], btc, ^key, ^seek_result)
     }
     v.csr[ci].seek_result = seek_result
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     exists: seek_result == 0
     v.csr[ci].null_row = !exists
     v.csr[ci].deferred_moveto = false
@@ -992,13 +992,13 @@ op_seek_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^i_key: v.mem[i3].i
     if r.op == opc.OP_SEEK_ROWID && v.mem[i3].flags & (MEM_INT | MEM_INT_REAL) == 0 {
         ^x: v.mem[i3].copy()
-        mem.apply_affinity(x, base.AFF_NUMERIC, r.enc)
+        mem.apply_affinity(^x, base.AFF_NUMERIC, r.enc)
         if x.flags & MEM_INT == 0 -> return GO_JUMP
         i_key = x.i
     }
     ci: v.csr_base + r.p1
     ^res: 0
-    ^rc: btree.btree_table_moveto(db.btrees[v.csr[ci].bt], v.csr[ci].btc, i_key, false, res)
+    ^rc: btree.btree_table_moveto(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, i_key, false, ^res)
     v.csr[ci].moveto_target = i_key
     v.csr[ci].null_row = false
     v.csr[ci].cache_status = conn.CACHE_STALE
@@ -1008,7 +1008,7 @@ op_seek_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
         if r.p2 != 0 -> return GO_JUMP
         rc = base.CORRUPT
     }
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     GO_NEXT
 }
 
@@ -1016,7 +1016,7 @@ op_seek_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
 op_sequence: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     ci: v.csr_base + r.p1
     o: v.mem_base + r.p2
-    run.out2(v, o)
+    run.out2(^v, o)
     v.mem[o].i = v.csr[ci].seq_count
     v.csr[ci].seq_count += 1
     GO_NEXT
@@ -1030,7 +1030,7 @@ op_sequence: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 // statement's own program; random once the largest is taken.
 op_new_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     o: v.mem_base + r.p2
-    run.out2(v, o)
+    run.out2(^v, o)
     ci: v.csr_base + r.p1
     bt: v.csr[ci].bt
     btc: v.csr[ci].btc
@@ -1038,17 +1038,17 @@ op_new_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^val: 0
     ^res: 0
     if !v.csr[ci].use_random_rowid {
-        rc: btree.btree_last(db.btrees[bt], btc, res)
-        if rc != base.OK -> return fail(r, rc)
+        rc: btree.btree_last(^db.btrees[bt], btc, ^res)
+        if rc != base.OK -> return fail(^r, rc)
         if res != 0 -> val = 1 else {
-            val = btree.btree_integer_key(db.btrees[bt], btc)
+            val = btree.btree_integer_key(^db.btrees[bt], btc)
             if val >= max_rowid -> v.csr[ci].use_random_rowid = true else -> val += 1
         }
     }
     if r.p3 != 0 {
         pm: if v.frames.len() > 0 -> v.frames[0].mem_base + r.p3 else -> v.mem_base + r.p3
-        mem.integerify(v.mem[pm])
-        if v.mem[pm].i == max_rowid || v.csr[ci].use_random_rowid -> return fail(r, base.FULL)
+        mem.integerify(^v.mem[pm])
+        if v.mem[pm].i == max_rowid || v.csr[ci].use_random_rowid -> return fail(^r, base.FULL)
         if val < v.mem[pm].i + 1 -> val = v.mem[pm].i + 1
         v.mem[pm].i = val
     }
@@ -1061,12 +1061,12 @@ op_new_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
             ^x: 0
             loop k in 0..<8 -> x |= Int{bytes[k]} << (8 * k)
             val = (x & max_rowid >> 1) + 1
-            rc = btree.btree_table_moveto(db.btrees[bt], btc, val, false, res)
+            rc = btree.btree_table_moveto(^db.btrees[bt], btc, val, false, ^res)
             cnt += 1
             going = rc == base.OK && res == 0 && cnt < 100
         }
-        if rc != base.OK -> return fail(r, rc)
-        if res == 0 -> return fail(r, base.FULL)
+        if rc != base.OK -> return fail(^r, rc)
+        if res == 0 -> return fail(^r, base.FULL)
     }
     v.csr[ci].deferred_moveto = false
     v.csr[ci].cache_status = conn.CACHE_STALE
@@ -1093,15 +1093,15 @@ op_insert: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int
     n_zero: if v.mem[di].flags & MEM_ZERO != 0 -> v.mem[di].i else -> 0
     x: btree.BtreePayload{key: [U8]{}, n_key: n_key, data: v.mem[di].z, n_data: v.mem[di].z.len(), n_zero: n_zero, mem: [base.Mem]{}}
     flags: r.p5 & (conn.OPFLAG_APPEND | conn.OPFLAG_SAVEPOSITION | conn.OPFLAG_PREFORMAT)
-    rc: btree.btree_insert(db.btrees[v.csr[ci].bt], v.csr[ci].btc, x, flags, seek_result)
+    rc: btree.btree_insert(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, x, flags, seek_result)
     v.csr[ci].deferred_moveto = false
     v.csr[ci].cache_status = conn.CACHE_STALE
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     if tab >= 0 {
         op: if r.p5 & conn.OPFLAG_ISUPDATE != 0 -> conn.AUTH_UPDATE else -> conn.AUTH_INSERT
         schema: db.dbs[v.csr[ci].i_db].name.copy()
         name: db.tables[tab].name.copy()
-        h.update_hook(db, op, schema, name, n_key)
+        h.update_hook(^db, op, schema, name, n_key)
     }
     GO_NEXT
 }
@@ -1114,11 +1114,11 @@ op_row_cell: fn(db: ^conn.Conn, v: conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     i_key: if r.p3 != 0 -> v.mem[v.mem_base + r.p3].i else -> 0
     sbt: v.csr[src].bt
     ^out: [U8]{}
-    ^rc: btree.btree_transfer_source(db.btrees[sbt], v.csr[src].btc, out)
+    ^rc: btree.btree_transfer_source(^db.btrees[sbt], v.csr[src].btc, ^out)
     if rc == base.OK {
-        rc = btree.btree_transfer_row(db.btrees[v.csr[dest].bt], v.csr[dest].btc, out, i_key)
+        rc = btree.btree_transfer_row(^db.btrees[v.csr[dest].bt], v.csr[dest].btc, out, i_key)
     }
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     GO_NEXT
 }
 
@@ -1133,20 +1133,20 @@ op_delete: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int
         if h.has_update_hook(db) {
             tab = t
             if r.p5 & conn.OPFLAG_SAVEPOSITION != 0 && v.csr[ci].is_table {
-                v.csr[ci].moveto_target = btree.btree_integer_key(db.btrees[bt], btc)
+                v.csr[ci].moveto_target = btree.btree_integer_key(^db.btrees[bt], btc)
             }
         }
     }
-    rc: btree.btree_delete(db.btrees[bt], btc, r.p5)
+    rc: btree.btree_delete(^db.btrees[bt], btc, r.p5)
     v.csr[ci].cache_status = conn.CACHE_STALE
     v.csr[ci].seek_result = 0
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     if r.p2 & conn.OPFLAG_NCHANGE != 0 {
         v.n_change += 1
         if tab >= 0 && db.tables[tab].tab_flags & ast.TF_WITHOUT_ROWID == 0 {
             schema: db.dbs[v.csr[ci].i_db].name.copy()
             name: db.tables[tab].name.copy()
-            h.update_hook(db, conn.AUTH_DELETE, schema, name, v.csr[ci].moveto_target)
+            h.update_hook(^db, conn.AUTH_DELETE, schema, name, v.csr[ci].moveto_target)
         }
     }
     GO_NEXT
@@ -1154,7 +1154,7 @@ op_delete: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int
 
 // OP_ResetCount: the statement's change count becomes the connection's.
 op_reset_count: fn(db: ^conn.Conn, v: ^conn.Vdbe) -> Int Never! {
-    aux.set_changes(db, v.n_change)
+    aux.set_changes(^db, v.n_change)
     v.n_change = 0
     GO_NEXT
 }
@@ -1163,9 +1163,9 @@ op_reset_count: fn(db: ^conn.Conn, v: ^conn.Vdbe) -> Int Never! {
 // differ from record P3.
 op_sorter_compare: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     ci: v.csr_base + r.p1
-    ^s: sorter_take(v, ci)
-    res: sorter.sorter_compare(s, v.csr[ci].key_info ?? no_key_info(), v.mem[v.mem_base + r.p3].z, run.p4_int(v, r.pc))
-    sorter_put(v, ci, s)
+    ^s: sorter_take(^v, ci)
+    res: sorter.sorter_compare(^s, v.csr[ci].key_info ?? no_key_info(), v.mem[v.mem_base + r.p3].z, run.p4_int(v, r.pc))
+    sorter_put(^v, ci, s)
     if res != 0 -> return GO_JUMP
     GO_NEXT
 }
@@ -1173,10 +1173,10 @@ op_sorter_compare: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 // OP_SorterData: sorter P1's record into P2; pseudo cursor P3 rereads it.
 op_sorter_data: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     ci: v.csr_base + r.p1
-    ^s: sorter_take(v, ci)
+    ^s: sorter_take(^v, ci)
     key: sorter.sorter_key(s)
-    sorter_put(v, ci, s)
-    run.reg_set(v, v.mem_base + r.p2, base.mem_blob(key))
+    sorter_put(^v, ci, s)
+    run.reg_set(^v, v.mem_base + r.p2, base.mem_blob(key))
     v.csr[v.csr_base + r.p3].cache_status = conn.CACHE_STALE
     GO_NEXT
 }
@@ -1184,16 +1184,16 @@ op_sorter_data: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 // OP_RowData: the record cursor P1 is on into P2.
 op_row_data: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     o: v.mem_base + r.p2
-    run.out2(v, o)
+    run.out2(^v, o)
     ci: v.csr_base + r.p1
     bt: v.csr[ci].bt
     btc: v.csr[ci].btc
-    n: btree.btree_payload_size(db.btrees[bt], btc)
+    n: btree.btree_payload_size(^db.btrees[bt], btc)
     if n > db.limits[ast.LIMIT_LENGTH] -> return GO_TOO_BIG
     ^buf: [U8]{}
     ^at: 0
-    rc: aux.cursor_payload(db, bt, btc, n, buf, at)
-    if rc != base.OK -> return fail(r, rc)
+    rc: aux.cursor_payload(^db, bt, btc, n, ^buf, ^at)
+    if rc != base.OK -> return fail(^r, rc)
     v.mem[o] = base.mem_blob(buf[at..<at + n].copy())
     GO_NEXT
 }
@@ -1202,24 +1202,24 @@ op_row_data: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
 // NULL row).
 op_rowid: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     o: v.mem_base + r.p2
-    run.out2(v, o)
+    run.out2(^v, o)
     ci: v.csr_base + r.p1
     ^val: 0
     if v.csr[ci].null_row {
         v.mem[o].flags = MEM_NULL
         return GO_NEXT
     } else if v.csr[ci].deferred_moveto { val = v.csr[ci].moveto_target } else if v.csr[ci].cur_type == conn.CURTYPE_VTAB {
-        rc: h.vtab_rowid(db, v.csr[ci].vtab_cursor, val)
-        aux.vtab_import_errmsg<H>(h, db, v, v.csr[ci].vtab)
-        if rc != base.OK -> return fail(r, rc)
+        rc: h.vtab_rowid(^db, v.csr[ci].vtab_cursor, ^val)
+        aux.vtab_import_errmsg<H>(^h, db, ^v, v.csr[ci].vtab)
+        if rc != base.OK -> return fail(^r, rc)
     } else {
-        rc: aux.cursor_restore(db, v, ci)
-        if rc != base.OK -> return fail(r, rc)
+        rc: aux.cursor_restore(^db, ^v, ci)
+        if rc != base.OK -> return fail(^r, rc)
         if v.csr[ci].null_row {
             v.mem[o].flags = MEM_NULL
             return GO_NEXT
         }
-        val = btree.btree_integer_key(db.btrees[v.csr[ci].bt], v.csr[ci].btc)
+        val = btree.btree_integer_key(^db.btrees[v.csr[ci].bt], v.csr[ci].btc)
     }
     v.mem[o].i = val
     GO_NEXT
@@ -1230,7 +1230,7 @@ op_rowid: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int 
 op_null_row: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Never! {
     ^ci: v.csr_base + r.p1
     if !v.csr[ci].live {
-        ci = run.alloc_cursor<H>(h, db, v, r.p1, 1, conn.CURTYPE_PSEUDO)
+        ci = run.alloc_cursor<H>(^h, ^db, ^v, r.p1, 1, conn.CURTYPE_PSEUDO)
         v.csr[ci].pseudo_reg = 0
         v.csr[ci].is_table = true
         v.csr[ci].no_reuse = true
@@ -1238,7 +1238,7 @@ op_null_row: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> In
     v.csr[ci].null_row = true
     v.csr[ci].cache_status = conn.CACHE_STALE
     if v.csr[ci].cur_type == conn.CURTYPE_BTREE {
-        btree.btree_clear_cursor(db.btrees[v.csr[ci].bt], v.csr[ci].btc)
+        btree.btree_clear_cursor(^db.btrees[v.csr[ci].bt], v.csr[ci].btc)
     }
     GO_NEXT
 }
@@ -1257,11 +1257,11 @@ op_last: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
         if btree.btree_cursor_is_valid_nn(db.btrees[bt], btc) -> return GO_NEXT
     }
     ^res: 0
-    rc: btree.btree_last(db.btrees[bt], btc, res)
+    rc: btree.btree_last(^db.btrees[bt], btc, ^res)
     v.csr[ci].null_row = res != 0
     v.csr[ci].deferred_moveto = false
     v.csr[ci].cache_status = conn.CACHE_STALE
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     if r.p2 > 0 && res != 0 -> return GO_JUMP
     GO_NEXT
 }
@@ -1273,8 +1273,8 @@ op_if_smaller: fn(db: ^conn.Conn, v: conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     bt: v.csr[ci].bt
     btc: v.csr[ci].btc
     ^res: 0
-    rc: btree.btree_first(db.btrees[bt], btc, res)
-    if rc != base.OK -> return fail(r, rc)
+    rc: btree.btree_first(^db.btrees[bt], btc, ^res)
+    if rc != base.OK -> return fail(^r, rc)
     if res == 0 {
         sz: btree.btree_row_count_est(db.btrees[bt], btc)
         if sz >= 0 && util.log_est(sz) < r.p3 -> res = 1
@@ -1293,15 +1293,15 @@ op_rewind: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^res: 1
     ^rc: base.OK
     if v.csr[ci].cur_type == conn.CURTYPE_SORTER {
-        ^s: sorter_take(v, ci)
-        res = if sorter.sorter_rewind(s) -> 1 else -> 0
-        sorter_put(v, ci, s)
+        ^s: sorter_take(^v, ci)
+        res = if sorter.sorter_rewind(^s) -> 1 else -> 0
+        sorter_put(^v, ci, s)
     } else {
-        rc = btree.btree_first(db.btrees[v.csr[ci].bt], v.csr[ci].btc, res)
+        rc = btree.btree_first(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, ^res)
         v.csr[ci].deferred_moveto = false
         v.csr[ci].cache_status = conn.CACHE_STALE
     }
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     v.csr[ci].null_row = res != 0
     if r.p2 > 0 && res != 0 -> return GO_JUMP
     GO_NEXT
@@ -1313,19 +1313,19 @@ op_next: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ci: v.csr_base + r.p1
     ^rc: base.OK
     if r.op == opc.OP_SORTER_NEXT {
-        ^s: sorter_take(v, ci)
-        rc = sorter.sorter_next(s)
-        sorter_put(v, ci, s)
+        ^s: sorter_take(^v, ci)
+        rc = sorter.sorter_next(^s)
+        sorter_put(^v, ci, s)
     } else if r.op == opc.OP_PREV {
-        rc = btree.btree_previous(db.btrees[v.csr[ci].bt], v.csr[ci].btc, r.p3)
-    } else { rc = btree.btree_next(db.btrees[v.csr[ci].bt], v.csr[ci].btc, r.p3) }
+        rc = btree.btree_previous(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, r.p3)
+    } else { rc = btree.btree_next(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, r.p3) }
     v.csr[ci].cache_status = conn.CACHE_STALE
     if rc == base.OK {
         v.csr[ci].null_row = false
         v.counters[r.p5] = v.counters[r.p5] + 1
         return GO_JUMP_CHECK
     }
-    if rc != base.DONE -> return fail(r, rc)
+    if rc != base.DONE -> return fail(^r, rc)
     v.csr[ci].null_row = true
     GO_NEXT_CHECK
 }
@@ -1339,13 +1339,13 @@ op_idx_insert: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ci: v.csr_base + r.p1
     i2: v.mem_base + r.p2
     if r.p5 & conn.OPFLAG_NCHANGE != 0 -> v.n_change += 1
-    mem.expand_blob(v.mem[i2])
+    mem.expand_blob(^v.mem[i2])
     x: btree.BtreePayload{key: v.mem[i2].z, n_key: v.mem[i2].z.len(), data: [U8]{}, n_data: 0, n_zero: 0, mem: regs(v, v.mem_base + r.p3, run.p4_int(v, r.pc))}
     seek_result: if r.p5 & conn.OPFLAG_USESEEKRESULT != 0 -> v.csr[ci].seek_result else -> 0
     flags: r.p5 & (conn.OPFLAG_APPEND | conn.OPFLAG_SAVEPOSITION | conn.OPFLAG_PREFORMAT)
-    rc: btree.btree_insert(db.btrees[v.csr[ci].bt], v.csr[ci].btc, x, flags, seek_result)
+    rc: btree.btree_insert(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, x, flags, seek_result)
     v.csr[ci].cache_status = conn.CACHE_STALE
-    if rc != base.OK -> return fail(r, rc)
+    if rc != base.OK -> return fail(^r, rc)
     GO_NEXT
 }
 
@@ -1353,10 +1353,10 @@ op_idx_insert: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
 op_sorter_insert: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     ci: v.csr_base + r.p1
     i2: v.mem_base + r.p2
-    mem.expand_blob(v.mem[i2])
-    ^s: sorter_take(v, ci)
-    sorter.sorter_write(s, v.mem[i2].z)
-    sorter_put(v, ci, s)
+    mem.expand_blob(^v.mem[i2])
+    ^s: sorter_take(^v, ci)
+    sorter.sorter_write(^s, v.mem[i2].z)
+    sorter_put(^v, ci, s)
     GO_NEXT
 }
 
@@ -1368,13 +1368,13 @@ op_idx_delete: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     btc: v.csr[ci].btc
     ^key: regs_key(v, ci, v.mem_base + r.p2, r.p3)
     ^res: 0
-    ^rc: btree.btree_index_moveto(db.btrees[bt], btc, key, res)
-    if rc != base.OK -> return fail(r, rc)
+    ^rc: btree.btree_index_moveto(^db.btrees[bt], btc, ^key, ^res)
+    if rc != base.OK -> return fail(^r, rc)
     if res == 0 {
-        rc = btree.btree_delete(db.btrees[bt], btc, btree.BTREE_AUXDELETE)
-        if rc != base.OK -> return fail(r, rc)
+        rc = btree.btree_delete(^db.btrees[bt], btc, btree.BTREE_AUXDELETE)
+        if rc != base.OK -> return fail(^r, rc)
     } else if r.p5 != 0 && db.flags & btree.SQLITE_WRITE_SCHEMA == 0 {
-        return fail(r, base.CORRUPT_INDEX)
+        return fail(^r, base.CORRUPT_INDEX)
     }
     v.csr[ci].cache_status = conn.CACHE_STALE
     v.csr[ci].seek_result = 0
@@ -1387,15 +1387,15 @@ op_idx_delete: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
 // to P2.
 op_idx_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ci: v.csr_base + r.p1
-    ^rc: aux.cursor_restore(db, v, ci)
-    if rc != base.OK -> return fail(r, rc)
+    ^rc: aux.cursor_restore(^db, ^v, ci)
+    if rc != base.OK -> return fail(^r, rc)
     if v.csr[ci].null_row {
-        if r.op == opc.OP_IDX_ROWID -> run.reg_null(v, v.mem_base + r.p2)
+        if r.op == opc.OP_IDX_ROWID -> run.reg_null(^v, v.mem_base + r.p2)
         return GO_NEXT
     }
     ^rowid: 0
-    rc = aux.idx_rowid(db, v.csr[ci].bt, v.csr[ci].btc, rowid)
-    if rc != base.OK -> return fail(r, rc)
+    rc = aux.idx_rowid(^db, v.csr[ci].bt, v.csr[ci].btc, ^rowid)
+    if rc != base.OK -> return fail(^r, rc)
     if r.op == opc.OP_DEFERRED_SEEK {
         tc: v.csr_base + r.p3
         v.csr[tc].null_row = false
@@ -1406,7 +1406,7 @@ op_idx_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
         v.csr[tc].alt_cursor = ci
     } else {
         o: v.mem_base + r.p2
-        run.out2(v, o)
+        run.out2(^v, o)
         v.mem[o].i = rowid
     }
     GO_NEXT
@@ -1416,8 +1416,8 @@ op_idx_rowid: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
 op_finish_seek: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ci: v.csr_base + r.p1
     if v.csr[ci].deferred_moveto {
-        rc: aux.finish_moveto(db, v, ci)
-        if rc != base.OK -> return fail(r, rc)
+        rc: aux.finish_moveto(^db, ^v, ci)
+        if rc != base.OK -> return fail(^r, rc)
     }
     GO_NEXT
 }
@@ -1429,8 +1429,8 @@ op_idx_compare: fn(db: ^conn.Conn, v: conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^key: regs_key(v, ci, v.mem_base + r.p3, run.p4_int(v, r.pc))
     key.default_rc = if r.op < opc.OP_IDX_LT -> -1 else -> 0
     ^res: 0
-    rc: aux.idx_key_compare(db, v.csr[ci].bt, v.csr[ci].btc, key, res)
-    if rc != base.OK -> return fail(r, rc)
+    rc: aux.idx_key_compare(^db, v.csr[ci].bt, v.csr[ci].btc, ^key, ^res)
+    if rc != base.OK -> return fail(^r, rc)
     if r.op & 1 == opc.OP_IDX_LT & 1 -> res = -res else -> res += 1
     if res > 0 -> return GO_JUMP
     GO_NEXT

@@ -472,7 +472,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
             eof: String.from_bytes([U8{4}]) ?? panic("EOF character")
             loop event_index in kit_exec_terminal_order(shape.events) {
                 event: shape.events[event_index]
-                kit_exec_wait(child, watched, spent, started, event.at)
+                kit_exec_wait(child, ^watched, ^spent, started, event.at)
                 if event.kind == "resize" {
                     session: child.terminal ?? {
                         if input_error == "" -> input_error = "terminal resize: no terminal session"
@@ -498,13 +498,13 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
         }
         .None -> child.stdin.close()
     }
-    signal_error: if signal_child > 0 -> kit_exec_signal_child(child, watched, spent, started, signal_child, env.timeout.ns) else -> ""
-    kit_exec_wait(child, watched, spent, started, -1)
+    signal_error: if signal_child > 0 -> kit_exec_signal_child(child, ^watched, ^spent, started, signal_child, env.timeout.ns) else -> ""
+    kit_exec_wait(child, ^watched, ^spent, started, -1)
     // Every output byte, read before the wait detaches the readers.
     ^output: [U8]{}
     ^errors: [U8]{}
-    ^read_error: kit_exec_read_stdout(child.stdout, output)
-    errors_read: kit_exec_read_stderr(child.stderr, errors)
+    ^read_error: kit_exec_read_stdout(child.stdout, ^output)
+    errors_read: kit_exec_read_stderr(child.stderr, ^errors)
     if read_error == "" -> read_error = errors_read
     receipt: child.wait() ?? return kit_exec_failed("wait: {err}")
     if read_error != "" -> return kit_exec_failed(read_error)
@@ -609,8 +609,8 @@ kit_exec_wait: fn(child: ProcessChild, watched: ^KitResident, spent: ^KitCPU, st
         if exited {
             return
         }
-        kit_exec_watch_resident(watched, at)
-        kit_exec_watch_cpu(spent, at)
+        kit_exec_watch_resident(^watched, at)
+        kit_exec_watch_cpu(^spent, at)
         time.sleep(if until >= 0 && until - at < pause * 1000000 -> time.duration_ns(until - at) else -> time.duration_ms(pause))
         if pause < 10 -> pause = if pause * 2 > 10 -> 10 else -> pause * 2
     }
@@ -636,12 +636,12 @@ kit_exec_signal_child: fn(child: ProcessChild, watched: ^KitResident, spent: ^Ki
         at: started.elapsed().ns
         if at >= deadline {
             ^pids: [Int]{}
-            _: kit_exec_tree_resident(pid, true, pids)
+            _: kit_exec_tree_resident(pid, true, ^pids)
             _: kit_exec_stop_tree(pid, pids)
             return "@signal_child: no child of the step's process ran within {deadline / 1000000} ms"
         }
-        kit_exec_watch_resident(watched, at)
-        kit_exec_watch_cpu(spent, at)
+        kit_exec_watch_resident(^watched, at)
+        kit_exec_watch_cpu(^spent, at)
         time.sleep(time.duration_ms(pause))
         if pause < 10 -> pause = if pause * 2 > 10 -> 10 else -> pause * 2
     }
@@ -710,7 +710,7 @@ kit_exec_watch_cpu: fn(spent: ^KitCPU, at: Int) Never! {
         return
     }
     ^pids: [Int]{}
-    _: kit_exec_tree_resident(spent.pid, true, pids)
+    _: kit_exec_tree_resident(spent.pid, true, ^pids)
     if !kit_exec_stop_tree(spent.pid, pids) {
         return
     }
@@ -767,7 +767,7 @@ kit_exec_watch_resident: fn(watched: ^KitResident, at: Int) Never! {
         watched.scratch_bytes = kit_exec_tree_bytes(watched.scratch)
     }
     ^pids: [Int]{}
-    used: kit_exec_tree_resident(watched.pid, watched.tree, pids)
+    used: kit_exec_tree_resident(watched.pid, watched.tree, ^pids)
     if pids.len() == 0 {
         return
     }

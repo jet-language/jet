@@ -59,8 +59,8 @@ sema_call_compute_tensor_window: fn(base: Expr, tensor: TExpr, range: TExpr, spa
     if sema_expr_unwrap_tag(tensor.ty) == .Named(name) -> owner = name
     data_ty: core_record_field(owner, "data") ?? Type.List{element: Type.Float}
     data: sema_tree_node(data_ty, TExprKind.Field{receiver: tensor.copy(), field: TFieldRef{owner: None, name: "data", ty: data_ty, boxed: false}}, span)
-    window: sema_call_compute_role_name("TensorWindow", span, check) ?? return None
-    flat: sema_call_core_source("core.compute", window, [TExpr]{tensor, range}, Type.Named{name: "Range"}, true, span, check) ?? return None
+    window: sema_call_compute_role_name("TensorWindow", span, ^check) ?? return None
+    flat: sema_call_core_source("core.compute", window, [TExpr]{tensor, range}, Type.Named{name: "Range"}, true, span, ^check) ?? return None
     zero_start: sema_tree_node(Type.Int, TExprKind.IntLit{value: 0, width: None}, span)
     zero_end: sema_tree_node(Type.Int, TExprKind.IntLit{value: 0, width: None}, span)
     Val(sema_tree_node(data_ty, TExprKind.Slice{base: data, start: zero_start, end: zero_end, range: Val(flat), location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)}, span))
@@ -73,9 +73,9 @@ sema_call_compute_window_copy: fn(value: TExpr, span: Span, expected: Type?, che
     if value.kind == .Slice(data, _, _, window, _) {
         if data.kind == .Field(tensor, field) && field.name == "data" && is_compute_tensor_family(tensor.ty) && window == .Val(flat) {
             if flat.kind == .Call(_, _, window_args) && window_args.len() == 2 {
-                window_copy: sema_call_compute_role_name("TensorWindowCopy", span, check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-                copied: sema_call_core_source("core.compute", window_copy, [TExpr]{tensor, window_args[1].value, value}, Type.Named{name: "Tensor"}, true, span, check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-                return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected_owned(copied, expected, check.environment.*, check.program.*, check.diagnostics)}
+                window_copy: sema_call_compute_role_name("TensorWindowCopy", span, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+                copied: sema_call_core_source("core.compute", window_copy, [TExpr]{tensor, window_args[1].value, value}, Type.Named{name: "Tensor"}, true, span, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+                return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected_owned(copied, expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
         }
     }
@@ -106,13 +106,13 @@ SemaComputeTape: struct {
 }
 
 sema_call_compute_tape_roles: fn(span: Span, check: ^SemaBodyCheck) -> SemaComputeTape? {
-    enter: sema_call_compute_role_name("TapeEnter", span, check) ?? return None
-    exit: sema_call_compute_role_name("TapeExit", span, check) ?? return None
-    leaf: sema_call_compute_role_name("TapeLeaf", span, check) ?? return None
-    value: sema_call_compute_role_name("TapeValue", span, check) ?? return None
-    gradient: sema_call_compute_role_name("TapeGradient", span, check) ?? return None
-    pull: sema_call_compute_role_name("TapePull", span, check) ?? return None
-    tangent: sema_call_compute_role_name("TapeTangent", span, check) ?? return None
+    enter: sema_call_compute_role_name("TapeEnter", span, ^check) ?? return None
+    exit: sema_call_compute_role_name("TapeExit", span, ^check) ?? return None
+    leaf: sema_call_compute_role_name("TapeLeaf", span, ^check) ?? return None
+    value: sema_call_compute_role_name("TapeValue", span, ^check) ?? return None
+    gradient: sema_call_compute_role_name("TapeGradient", span, ^check) ?? return None
+    pull: sema_call_compute_role_name("TapePull", span, ^check) ?? return None
+    tangent: sema_call_compute_role_name("TapeTangent", span, ^check) ?? return None
     Val(SemaComputeTape{enter: enter, exit: exit, leaf: leaf, value: value, gradient: gradient, pull: pull, tangent: tangent})
 }
 
@@ -185,22 +185,22 @@ sema_call_try_compute_alias: fn(module_name: String, member: String, target: Sem
         return SemaComputeModelsSpecialCheck{handled: false, value: None}
     }
     check.context.compute_calls.push(SemaComputeCallFact{method: member, span: span})
-    if !sema_call_compute_explicit_type_args(member, type_args, 0, span, check.diagnostics) {
+    if !sema_call_compute_explicit_type_args(member, type_args, 0, span, ^check.diagnostics) {
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     ^arity: if member == "vec" -> 2 else -> 3
     if args.len() != arity {
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
-        sema_call_compute_arity_error(member, arity, args.len(), span, check.diagnostics)
+        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+        sema_call_compute_arity_error(member, arity, args.len(), span, ^check.diagnostics)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     check.scopes.ownership_call_depth += 1
-    ^value: sema_call_core_check_source_owned(target, "core.compute.{member}", [Type]{}, args, span, None, check)
+    ^value: sema_call_core_check_source_owned(target, "core.compute.{member}", [Type]{}, args, span, None, ^check)
     check.scopes.ownership_call_depth -= 1
     ^checked: value ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
     checked.ty = sema_call_compute_alias_type(member, args)
     checked.type_id = type_none()
-    return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(checked, expected, check.environment.*, check.program.*, check.diagnostics)}
+    return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_compute_wrt_name: fn(item: Expr) -> String? {
@@ -287,7 +287,7 @@ sema_call_compute_function_identity: fn(expression: Expr, scopes: SemaScopeTable
 }
 
 sema_call_compute_tensor_value: fn(argument: CallArg, check: ^SemaBodyCheck) -> TExpr? {
-    value: sema_check_expression(argument.expr, None, check) ?? return None
+    value: sema_check_expression(argument.expr, None, ^check) ?? return None
     if !is_compute_tensor_family(value.ty) {
         check.diagnostics.push(sema_error("E0112", argument.span, "this autodiff argument should be `Tensor`", "autodiff transforms record Tensor values, not scalar policy arguments", "pass a Tensor value"))
         return None
@@ -297,7 +297,7 @@ sema_call_compute_tensor_value: fn(argument: CallArg, check: ^SemaBodyCheck) -> 
 
 sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaComputeModelsSpecialCheck {
     if args.len() == 0 {
-        sema_call_compute_arity_error(member, 1, 0, span, check.diagnostics)
+        sema_call_compute_arity_error(member, 1, 0, span, ^check.diagnostics)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     ^value_indexes: [Int]{}
@@ -310,8 +310,8 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     }
     ^direct: value_indexes.len() > 0
     if member == "jvp" && direct {
-        ^_: sema_check_expression_with_lambda_escapes(args[0].expr, None, check, Val(false))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, check)
+        ^_: sema_check_expression_with_lambda_escapes(args[0].expr, None, ^check, Val(false))
+        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
         check.diagnostics.push(sema_error("E0112", span, "`compute.jvp` is a function transform, not a direct call", "the ratified JVP surface returns a callable that accepts primal and tangent values", "bind `d_f: compute.jvp(f)`, then call `d_f(primal..., tangent...)`"))
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
@@ -326,8 +326,8 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
         check.diagnostics.push(sema_error("E0112", expr_span(wrt_expression ?? Expr.Unit{span: span, id: AST_NODE_GENERATED}), "`wrt:` for `compute.{member}` must list parameter names", "the differentiation target is selected by the function parameter name", "write `wrt: [parameter]`"))
         valid = false
     }
-    function_value: sema_check_expression_with_lambda_escapes(args[0].expr, None, check, Val(!direct)) ?? {
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, check)
+    function_value: sema_check_expression_with_lambda_escapes(args[0].expr, None, ^check, Val(!direct)) ?? {
+        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     ^is_function: if function_value.ty == {
@@ -336,7 +336,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     }
     if !is_function {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` expects a function value", "autodiff transforms differentiate a function over Tensor arguments", "bind a Tensor function before passing it to the transform"))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, check)
+        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     ^params: [Type]{}
@@ -356,7 +356,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     }
     ^target_identity: sema_call_compute_function_identity(args[0].expr, check.scopes)
     if target_identity == .Val(target) {
-        sema_compute_record_autodiff_obligation(member, target, span, check.context)
+        sema_compute_record_autodiff_obligation(member, target, span, ^check.context)
     }
     if effect_bound == .Val(effects) && sema_call_compute_effectful(effects) {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs a pure Tensor function", "autodiff records only pure Tensor operations and cannot carry an effectful callable", "remove the effect row from the differentiated function or differentiate a pure Tensor function"))
@@ -384,26 +384,26 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     ^names_value: sema_call_compute_function_names(args[0].expr, function_value.ty, check.scopes)
     if names_value == None {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs named Tensor parameters", "named gradient fields come from the differentiated function signature", "pass a named Tensor function or lambda"))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, check)
+        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     names: names_value ?? [String]{}
     if names.len() != params.len() {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs named Tensor parameters", "named gradient fields come from the differentiated function signature", "pass a callable with named Tensor parameters"))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, check)
+        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     if direct {
         ^expected_values: if member == "jvp" -> params.len() * 2 else -> params.len()
         ^expected_arguments: expected_values + 1
         if value_indexes.len() != expected_values {
-            sema_call_compute_arity_error(member, expected_arguments, args.len(), span, check.diagnostics)
+            sema_call_compute_arity_error(member, expected_arguments, args.len(), span, ^check.diagnostics)
             valid = false
         }
     }
     if direct {
         loop index in value_indexes {
-            if sema_call_compute_tensor_value(args[index], check) == None -> valid = false
+            if sema_call_compute_tensor_value(args[index], ^check) == None -> valid = false
         }
     }
     ^selected: [Int]{}
@@ -499,14 +499,14 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
         loop field in fields -> output_fields.push(field.name)
     }
     values: loop index in value_indexes -> args[index]
-    helpers: sema_call_compute_tape_roles(span, check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+    helpers: sema_call_compute_tape_roles(span, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
     tape: sema_call_compute_tape(member, alias, helpers, args[0].expr, params, names, selected, output_fields, gradient_type, fallible, values, span)
     // The callable is checked against the transform's signature, so it
     // keeps the differentiated function's parameter names (they name the
     // gradients of a transform over it) and calling conventions.
     tape_expected: if direct -> Type?{None} else -> Val(result_type)
-    checked: sema_check_expression_with_lambda_escapes(tape, tape_expected, check, Val(!direct)) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-    SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(checked, expected, check.environment.*, check.program.*, check.diagnostics)}
+    checked: sema_check_expression_with_lambda_escapes(tape, tape_expected, ^check, Val(!direct)) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+    SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `compute.gradient`, `value_and_gradient`, `vjp` and `jvp` have no Core row:
@@ -517,14 +517,14 @@ sema_call_try_compute_transform: fn(module_name: String, member: String, alias: 
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
     imported: sema_call_core_import_target(check.environment.*, check.program.*, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if !sema_call_core_record_import_reference(check, imported, alias_span) {
+    if !sema_call_core_record_import_reference(^check, imported, alias_span) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
     check.context.compute_calls.push(SemaComputeCallFact{method: member, span: span})
-    if !sema_call_core_check_type_args("core.compute", member, 0, false, type_args, span, check.diagnostics) {
+    if !sema_call_core_check_type_args("core.compute", member, 0, false, type_args, span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    checked: sema_call_compute_transform(member, alias, args, span, expected, check)
+    checked: sema_call_compute_transform(member, alias, args, span, expected, ^check)
     SemaDirectSpecialCheck{handled: true, value: checked.value}
 }
 

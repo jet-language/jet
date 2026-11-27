@@ -168,7 +168,7 @@ jet_cli_native_c_tools: fn() -[FS, Env, Exec, Time.Wait]> JetCLINativeCTools Jet
             return Ok(jet_cli_native_c_pack_at(pack.root))
         }
     }
-    jet_cli_native_c_host_tools()
+    jet_cli_native_c_host_tools()?
 }
 
 // The same choice for a Jet program's C closure. The pack route takes the
@@ -310,20 +310,20 @@ jet_cli_native_c_argv: fn(tools: JetCLINativeCTools) -> [String] Never! {
 // the same tool bytes can emit different objects and must not share a store
 // entry.
 jet_cli_native_c_identity: fn(identity: ^cli_crypto.Hasher, schema: String, tools: JetCLINativeCTools, tool_digest: String, flags: [String]) -[Env]> Never! {
-    jet_cli_foreign_hash_field(identity, "schema", schema.bytes())
-    jet_cli_foreign_hash_field(identity, "target", tools.target.bytes())
-    jet_cli_foreign_hash_field(identity, "tools", tool_digest.bytes())
-    loop flag in tools.flags -> jet_cli_foreign_hash_field(identity, "tool-flag", flag.bytes())
-    loop flag in flags -> jet_cli_foreign_hash_field(identity, "flag", flag.bytes())
+    jet_cli_foreign_hash_field(^identity, "schema", schema.bytes())
+    jet_cli_foreign_hash_field(^identity, "target", tools.target.bytes())
+    jet_cli_foreign_hash_field(^identity, "tools", tool_digest.bytes())
+    loop flag in tools.flags -> jet_cli_foreign_hash_field(^identity, "tool-flag", flag.bytes())
+    loop flag in flags -> jet_cli_foreign_hash_field(^identity, "flag", flag.bytes())
     loop flag in JET_CLI_NATIVE_C_FLAGS {
-        jet_cli_foreign_hash_field(identity, "policy-flag", flag.bytes())
+        jet_cli_foreign_hash_field(^identity, "policy-flag", flag.bytes())
     }
     loop feature in JET_CLI_NATIVE_C_HARDENING_REMOVED {
-        jet_cli_foreign_hash_field(identity, "policy-hardening-removed", feature.bytes())
+        jet_cli_foreign_hash_field(^identity, "policy-hardening-removed", feature.bytes())
     }
     loop name in
         ([String]{"NIX_CFLAGS_COMPILE", "NIX_CFLAGS_COMPILE_BEFORE", "NIX_HARDENING_ENABLE"}) {
-        jet_cli_foreign_hash_field(identity, "env-{name}", (cli_sys.get(name) ?? "").bytes())
+        jet_cli_foreign_hash_field(^identity, "env-{name}", (cli_sys.get(name) ?? "").bytes())
     }
 }
 
@@ -343,11 +343,11 @@ jet_cli_native_c_tool_digest: fn(closure: ^JetCLIClosureCTools) -[FS, Time.Wait]
     loop (index, tool) in ([String]{closure.tools.compiler, closure.tools.archiver}) {
         ^reader: cli_files.open(tool) ?? return Err(jet_cli_foreign_link_error("couldn't read C tool `{tool}`: {err}"))
         opened: reader.stat() ?? return Err(jet_cli_foreign_link_error("couldn't read C tool `{tool}`: {err}"))
-        jet_cli_foreign_hash_head(digest, if index == 0 -> "compiler" else -> "archiver", opened.size)
+        jet_cli_foreign_hash_head(^digest, if index == 0 -> "compiler" else -> "archiver", opened.size)
         ^read: 0
         loop {
             chunk.clear()
-            count: reader.read_into(chunk, JET_CLI_NATIVE_C_TOOL_CHUNK) ?? return Err(jet_cli_foreign_link_error("couldn't read C tool `{tool}`: {err}"))
+            count: reader.read_into(^chunk, JET_CLI_NATIVE_C_TOOL_CHUNK) ?? return Err(jet_cli_foreign_link_error("couldn't read C tool `{tool}`: {err}"))
             if count == 0 -> break
             digest.update(chunk)
             read += count
@@ -393,7 +393,7 @@ jet_cli_native_c_publish: fn(tools: JetCLINativeCTools, lib: String, temporary: 
 // name's byte count, its name, its value's byte count and its value, each
 // count eight little-endian bytes.
 jet_cli_foreign_hash_field: fn(identity: ^cli_crypto.Hasher, name: String, value: [U8]) Never! {
-    jet_cli_foreign_hash_head(identity, name, value.len())
+    jet_cli_foreign_hash_head(^identity, name, value.len())
     identity.update(value)
 }
 
@@ -420,7 +420,7 @@ jet_cli_native_c_build_map: fn(directory: String) -> String Never! {
 // local source/header bytes, exact flags, target and tools own the cache key.
 // Published archives are immutable, with a digest sidecar checked on reuse.
 jet_cli_foreign_compile: fn(closure: ^JetCLIClosureCTools, lib: String, directory: String, cache: String) -[FS, Env, Exec, Time.Wait]> String JetCLIForeignLinkError! {
-    jet_cli_native_c_tool_digest(closure) ?? return Err(err)
+    jet_cli_native_c_tool_digest(^closure) ?? return Err(err)
     tools: closure.tools
     flags: [String]{"-std=c11", "-O2", "-fPIC", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-D_GNU_SOURCE"}
     ^paths: [String]{}
@@ -431,11 +431,11 @@ jet_cli_foreign_compile: fn(closure: ^JetCLIClosureCTools, lib: String, director
     paths = jet_cli_sorted_set(paths)
     ^sources: [String]{}
     ^identity: cli_crypto.Hasher.new()
-    jet_cli_native_c_identity(identity, "jet-native-c-v5", tools, closure.tool_digest, flags)
+    jet_cli_native_c_identity(^identity, "jet-native-c-v5", tools, closure.tool_digest, flags)
     loop path in paths {
         content: cli_files.read_bytes(path) ?? return Err(jet_cli_foreign_link_error("couldn't read C input `{path}`: {err}"))
         relative: path.removeprefix("{directory}/")
-        jet_cli_foreign_hash_field(identity, relative, content)
+        jet_cli_foreign_hash_field(^identity, relative, content)
         if path.ends_with(".c") -> sources.push(path)
     }
     if sources.len() == 0 {
@@ -461,7 +461,7 @@ jet_cli_foreign_compile: fn(closure: ^JetCLIClosureCTools, lib: String, director
         if !receipt.success {
             return Err(jet_cli_foreign_link_error("C compiler rejected `{sources[index]}`: {receipt.errors}"))
         }
-        jet_cli_foreign_hash_field(identity, "preprocessed", receipt.output.bytes())
+        jet_cli_foreign_hash_field(^identity, "preprocessed", receipt.output.bytes())
         preprocessed.push(receipt.output)
     }
     key: identity.digest()
@@ -559,14 +559,14 @@ jet_cli_native_inline_c: fn(closure: ^JetCLIClosureCTools, facts: JetDriverForei
         units.push(jet_cli_inline_c_source(row, body))
     }
     if units.len() == 0 -> return Ok(None)
-    jet_cli_native_c_tool_digest(closure) ?? return Err(err)
+    jet_cli_native_c_tool_digest(^closure) ?? return Err(err)
     tools: closure.tools
     // The Rust original compiles each unit with the compiler's own dialect and
     // `-fPIC`; the native static link adds the c@path code-generation
     // constraints.
     flags: [String]{"-fPIC", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables"}
     ^identity: cli_crypto.Hasher.new()
-    jet_cli_native_c_identity(identity, "jet-native-inline-c-v4", tools, closure.tool_digest, flags)
+    jet_cli_native_c_identity(^identity, "jet-native-inline-c-v4", tools, closure.tool_digest, flags)
     store_root: "{cache}/inline"
     cli_files.create_dir_all(store_root) ?? return Err(jet_cli_foreign_link_error("couldn't create inline C cache `{store_root}`: {err}"))
     probe: "{store_root}/probe-{cli_sys.pid()}"
@@ -598,8 +598,8 @@ jet_cli_native_inline_c: fn(closure: ^JetCLIClosureCTools, facts: JetDriverForei
         if !receipt.success {
             return Err(jet_cli_foreign_link_error("C compiler rejected inline C unit {index}: {receipt.errors}"))
         }
-        jet_cli_foreign_hash_field(identity, "inline_{index}.c", units[index].bytes())
-        jet_cli_foreign_hash_field(identity, "preprocessed", receipt.output.bytes())
+        jet_cli_foreign_hash_field(^identity, "inline_{index}.c", units[index].bytes())
+        jet_cli_foreign_hash_field(^identity, "preprocessed", receipt.output.bytes())
     }
     if staging_failure == .Val(failure) -> return Err(jet_cli_foreign_link_error(failure))
     key: identity.digest()
@@ -657,7 +657,7 @@ jet_cli_foreign_static_archive: fn(closure: ^JetCLIClosureCTools, lib: String, d
     // A declared local source directory is a source provider, not a request
     // to silently link a similarly named installed library.
     if source_provider && directories.len() > 0 {
-        return jet_cli_foreign_compile(closure, name, directories[0], cache)
+        return jet_cli_foreign_compile(^closure, name, directories[0], cache)?
     }
     tools: closure.tools
     ^probe: jet_cli_native_c_argv(tools)
@@ -753,8 +753,8 @@ jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverFore
             return Err(jet_cli_foreign_link_error("C dependency `{lib}` has conflicting declarations"))
         }
         if directories.len() > 0 {
-            path: jet_cli_foreign_static_archive(closure, lib, directories, cache, true) ?? return Err(err)
-            jet_cli_foreign_add(inputs, path) ?? return Err(err)
+            path: jet_cli_foreign_static_archive(^closure, lib, directories, cache, true) ?? return Err(err)
+            jet_cli_foreign_add(^inputs, path) ?? return Err(err)
             next
         }
         // A `-L` directory of the `link_args` build option is searched first.
@@ -765,7 +765,7 @@ jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverFore
             }
         }
         if found != "" {
-            jet_cli_foreign_add(inputs, found) ?? return Err(err)
+            jet_cli_foreign_add(^inputs, found) ?? return Err(err)
             next
         }
         // Undeclared imports require pkg-config; an explicit c@system falls
@@ -783,8 +783,8 @@ jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverFore
             }
         }
         if !configured && (requested.contains(lib) || declared_system) {
-            if jet_cli_foreign_static_archive(closure, lib, [String]{}, cache, false) == .Ok(path) {
-                jet_cli_foreign_add(inputs, path) ?? return Err(err)
+            if jet_cli_foreign_static_archive(^closure, lib, [String]{}, cache, false) == .Ok(path) {
+                jet_cli_foreign_add(^inputs, path) ?? return Err(err)
                 next
             }
             if !declared_system {
@@ -796,8 +796,8 @@ jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverFore
                 return Err(jet_cli_foreign_link_error("C dependency `{lib}` was not declared and pkg-config did not find it"))
             }
             directory: jet_cli_foreign_nix_directory(lib, jet_cli_foreign_canonical_nix_attr(lib), root) ?? return Err(err)
-            path: jet_cli_foreign_static_archive(closure, lib, [String]{directory}, cache, false) ?? return Err(err)
-            jet_cli_foreign_add(inputs, path) ?? return Err(err)
+            path: jet_cli_foreign_static_archive(^closure, lib, [String]{directory}, cache, false) ?? return Err(err)
+            jet_cli_foreign_add(^inputs, path) ?? return Err(err)
             next
         }
         words: output.replace("\n", " ").replace("\t", " ").split(" ").to_list()
@@ -809,20 +809,20 @@ jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverFore
         if names.len() == 0 -> names.push(lib)
         loop name in names {
             if ([String]{"c", "m", "pthread", "dl", "rt", "util"}).contains(name) -> next
-            path: jet_cli_foreign_static_archive(closure, name, directories, cache, false) ?? return Err(err)
-            jet_cli_foreign_add(inputs, path) ?? return Err(err)
+            path: jet_cli_foreign_static_archive(^closure, name, directories, cache, false) ?? return Err(err)
+            jet_cli_foreign_add(^inputs, path) ?? return Err(err)
         }
     }
     loop archive in archives {
         if !cli_files.is_file(archive) {
             return Err(jet_cli_foreign_link_error("the `link_args` archive `{archive}` doesn't exist"))
         }
-        jet_cli_foreign_add(inputs, archive) ?? return Err(err)
+        jet_cli_foreign_add(^inputs, archive) ?? return Err(err)
     }
-    if rust_helper == .Val(path) -> jet_cli_foreign_add(inputs, path) ?? return Err(err)
+    if rust_helper == .Val(path) -> jet_cli_foreign_add(^inputs, path) ?? return Err(err)
     // Inline C bridge: every selected `#FFI(c)` body, one archive.
-    if jet_cli_native_inline_c(closure, facts, cache) == {
-        .Val(archive) -> { jet_cli_foreign_add(inputs, archive) ?? return Err(err) }
+    if jet_cli_native_inline_c(^closure, facts, cache) == {
+        .Val(archive) -> { jet_cli_foreign_add(^inputs, archive) ?? return Err(err) }
         .None -> {}
         .Err(error) -> { return Err(error) }
     }
@@ -844,9 +844,9 @@ jet_cli_native_c_inputs: fn(facts: JetDriverForeignLinkFacts, rust_helper: Strin
         return Ok(JetCLIForeignInputs{names: [String]{}, bytes: [[U8]]{}, paths: [String]{}})
     }
     ^closure: jet_cli_closure_c_tools(rust_helper) ?? return Err(err)
-    ^inputs: jet_cli_native_c_closure(closure, facts, rust_helper, sources) ?? return Err(err)
+    ^inputs: jet_cli_native_c_closure(^closure, facts, rust_helper, sources) ?? return Err(err)
     if !linked && inputs.names.len() == 0 -> return Ok(inputs)
-    loop path in closure.platform -> jet_cli_foreign_add(inputs, path) ?? return Err(err)
+    loop path in closure.platform -> jet_cli_foreign_add(^inputs, path) ?? return Err(err)
     inputs.platform = true
     Ok(inputs)
 }

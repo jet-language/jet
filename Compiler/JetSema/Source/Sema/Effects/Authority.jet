@@ -448,7 +448,7 @@ sema_authority_derived_binding: fn(init: Expr, name: String, handle: String, ali
 sema_authority_derived_block: fn(statements: [Stmt], handle: String, aliases: [String]) -> Span? {
     ^scoped: aliases
     loop statement in statements {
-        found: sema_authority_derived_stmt(statement, handle, scoped)
+        found: sema_authority_derived_stmt(statement, handle, ^scoped)
         if found != None -> return found
     }
     None
@@ -457,7 +457,7 @@ sema_authority_derived_block: fn(statements: [Stmt], handle: String, aliases: [S
 sema_authority_derived_stmt: fn(statement: Stmt, handle: String, aliases: ^[String]) -> Span? {
     if statement == {
         .Expr(value) -> sema_authority_call_argument_escape(value, handle, aliases)
-        .Val(binding) -> sema_authority_derived_binding(binding.init, binding.name, handle, aliases)
+        .Val(binding) -> sema_authority_derived_binding(binding.init, binding.name, handle, ^aliases)
         .Assign(_, _, _, value) | .Yield(value, _) | .DeferClose(value, _) | .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> sema_authority_value_escape(value, handle, aliases)
         .Return(value, _) -> {
             if value == .Val(returned) {
@@ -485,7 +485,7 @@ sema_authority_derived_stmt: fn(statement: Stmt, handle: String, aliases: ^[Stri
         }
         .CountedLoop(init, condition, _, body, _, _, _) -> {
             ^scoped: aliases
-            found: sema_authority_derived_binding(init.init, init.name, handle, scoped)
+            found: sema_authority_derived_binding(init.init, init.name, handle, ^scoped)
             if found != None -> return found
             in_cond: sema_authority_call_argument_escape(condition, handle, scoped)
             if in_cond != None -> return in_cond
@@ -523,7 +523,7 @@ sema_authority_region_caps: fn(caps: [NamedSpan]) -> [String] Never! {
     loop cap in caps {
         effect_name: sema_effect_parse_name(cap.name) ?? next
         if sema_effect_root(effect_name) == "Panic" -> next
-        ^_: sema_effect_set_add(result, effect_name)
+        ^_: sema_effect_set_add(^result, effect_name)
     }
     result
 }
@@ -543,7 +543,7 @@ sema_authority_region_caps_valid: fn(caps: [NamedSpan]) -> Bool Never! {
 // invalid cap is skipped: the cap diagnostic is the real problem to fix.
 sema_authority_fx_regions: fn(statements: [Stmt]) -> [SemaEffectFxRegion] {
     ^regions: [SemaEffectFxRegion]{}
-    sema_authority_collect_fx_regions(statements, regions)
+    sema_authority_collect_fx_regions(statements, ^regions)
     regions
 }
 
@@ -570,26 +570,26 @@ sema_authority_collect_fx_regions: fn(statements: [Stmt], regions: ^[SemaEffectF
                 if sema_authority_region_caps_valid(caps) {
                     regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(caps), caps_span: caps_span, span: span})
                 }
-                sema_authority_collect_fx_regions(body, regions)
+                sema_authority_collect_fx_regions(body, ^regions)
             }
             .Switched(marker, body, span) -> {
                 if marker.name == MARKER_ON && sema_switch_condition(marker) == "Deep" {
                     regions.push(SemaEffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
                 }
                 if !sema_authority_switched_erased(marker.name) {
-                    sema_authority_collect_fx_regions(body, regions)
+                    sema_authority_collect_fx_regions(body, ^regions)
                 }
             }
             .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-                sema_authority_collect_fx_regions(body, regions)
+                sema_authority_collect_fx_regions(body, ^regions)
             }
             .Switch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_authority_collect_fx_regions(arm.body, regions)
-                if else_body == .Val(body) -> sema_authority_collect_fx_regions(body, regions)
+                loop arm in arms -> sema_authority_collect_fx_regions(arm.body, ^regions)
+                if else_body == .Val(body) -> sema_authority_collect_fx_regions(body, ^regions)
             }
             .ComptimeIf(_, _, then_body, else_body, _, _) -> {
-                sema_authority_collect_fx_regions(then_body, regions)
-                if else_body == .Val(body) -> sema_authority_collect_fx_regions(body, regions)
+                sema_authority_collect_fx_regions(then_body, ^regions)
+                if else_body == .Val(body) -> sema_authority_collect_fx_regions(body, ^regions)
             }
             .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
         }
@@ -622,21 +622,21 @@ sema_authority_check_statements: fn(statements: [Stmt], outer: [String]?, diagno
                         diagnostics.push(sema_error("E0711", span, "the `Authority` handle `{handle.name}` can't escape its `#FX` block", "`#FX(…)` revokes the `Authority` at the end of its block (RAII); returning, storing, or sharing `{handle.name}` would let revoked rights outlive the scope", "use `{handle.name}` only inside the `#FX` block, or perform the work there"))
                     }
                 }
-                sema_authority_check_statements(body, Val(region_caps), diagnostics)
+                sema_authority_check_statements(body, Val(region_caps), ^diagnostics)
             }
             .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-                sema_authority_check_statements(body, outer, diagnostics)
+                sema_authority_check_statements(body, outer, ^diagnostics)
             }
             .Switch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_authority_check_statements(arm.body, outer, diagnostics)
+                loop arm in arms -> sema_authority_check_statements(arm.body, outer, ^diagnostics)
                 if else_body == .Val(body) {
-                    sema_authority_check_statements(body, outer, diagnostics)
+                    sema_authority_check_statements(body, outer, ^diagnostics)
                 }
             }
             .ComptimeIf(_, _, then_body, else_body, _, _) -> {
-                sema_authority_check_statements(then_body, outer, diagnostics)
+                sema_authority_check_statements(then_body, outer, ^diagnostics)
                 if else_body == .Val(body) {
-                    sema_authority_check_statements(body, outer, diagnostics)
+                    sema_authority_check_statements(body, outer, ^diagnostics)
                 }
             }
             .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
@@ -645,34 +645,34 @@ sema_authority_check_statements: fn(statements: [Stmt], outer: [String]?, diagno
 }
 
 sema_authority_check_functions: fn(functions: [Func], diagnostics: ^[Diagnostic]) {
-    loop function in functions -> sema_authority_check_statements(function.body, None, diagnostics)
+    loop function in functions -> sema_authority_check_statements(function.body, None, ^diagnostics)
 }
 
 sema_authority_check_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == {
-            .Func(function) -> { sema_authority_check_statements(function.body, None, diagnostics) }
+            .Func(function) -> { sema_authority_check_statements(function.body, None, ^diagnostics) }
             .Struct(definition) -> {
-                sema_authority_check_functions(definition.methods, diagnostics)
+                sema_authority_check_functions(definition.methods, ^diagnostics)
                 loop implementation in definition.trait_impls {
-                    sema_authority_check_functions(implementation.methods, diagnostics)
+                    sema_authority_check_functions(implementation.methods, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
-                sema_authority_check_functions(definition.methods, diagnostics)
+                sema_authority_check_functions(definition.methods, ^diagnostics)
                 loop implementation in definition.trait_impls {
-                    sema_authority_check_functions(implementation.methods, diagnostics)
+                    sema_authority_check_functions(implementation.methods, ^diagnostics)
                 }
             }
             .Impl(implementation) -> {
-                sema_authority_check_functions(implementation.methods, diagnostics)
+                sema_authority_check_functions(implementation.methods, ^diagnostics)
             }
-            .Test(test) -> { sema_authority_check_statements(test.body, None, diagnostics) }
+            .Test(test) -> { sema_authority_check_statements(test.body, None, ^diagnostics) }
             .CodeModule(code_module) -> {
-                if code_module.body == .Val(body) -> sema_authority_check_items(body, diagnostics)
+                if code_module.body == .Val(body) -> sema_authority_check_items(body, ^diagnostics)
             }
             .GenericModule(generic_module) -> {
-                sema_authority_check_items(generic_module.body, diagnostics)
+                sema_authority_check_items(generic_module.body, ^diagnostics)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -685,9 +685,9 @@ sema_effect_check_authority_handles: fn(graph: SemaRegistrationGraph, diagnostic
     ^found: false
     loop source_module_index in 0..<graph.modules.len() {
         start: diagnostics.len()
-        sema_authority_check_items(graph.modules[source_module_index].program.items, diagnostics)
+        sema_authority_check_items(graph.modules[source_module_index].program.items, ^diagnostics)
         if diagnostics.len() > start {
-            sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[source_module_index].source_segments)
+            sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[source_module_index].source_segments)
             found = true
         }
     }

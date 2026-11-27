@@ -58,10 +58,10 @@ JetEvalIRComptime: struct {
 // threads (ir_build_roots_in); its module is the same on any count.
 jet_eval_ir_comptime_build: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, item_keys: [String], type_defs: ^^[TTypeDef], impls: ^^[TImplDef], constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], comptime_values: Bool, threads: CompilerThreads{compiler_threads_single()}) -> JetEvalIRComptime {
     ^program: ir_program_new(functions, decls, symbols, interner, type_defs, impls, IRSourceTexts{}, constants)
-    jet_eval_ir_watched_sources(program)
+    jet_eval_ir_watched_sources(^program)
     program.comptime_values = comptime_values
     program.invocation = !comptime_values
-    ir_foreign_index(program, foreign, decls)
+    ir_foreign_index(^program, foreign, decls)
     jet_eval_ir_comptime_roots(Shared{[IRProgram]{}}, program, item_keys, threads)
 }
 
@@ -75,7 +75,7 @@ jet_eval_ir_watched_sources: fn(program: ^IRProgram) Never! {
         return
     }
     permit: BUILD_DEBUG.guard_read()
-    ir_program_take_sources(program, ir_source_index(ir_source_texts(permit.value.sources)))
+    ir_program_take_sources(^program, ir_source_index(ir_source_texts(permit.value.sources)))
 }
 
 // Builds `functions` from the roots `item_keys` over the declared program
@@ -96,10 +96,10 @@ jet_eval_ir_comptime_build_over: fn(declared: Shared<[IRProgram]>, functions: ^^
     }
     program.interner = jet_eval_ir_build_interner(interner)
     loop definition in landed.move() {
-        ir_program_put_constant(program, definition, taken_keys, taken)
+        ir_program_put_constant(^program, definition, ^taken_keys, ^taken)
     }
-    ir_program_bind(program, functions, decls)
-    ir_foreign_index(program, foreign, decls)
+    ir_program_bind(^program, functions, decls)
+    ir_foreign_index(^program, foreign, decls)
     kept: ir_build_roots_in(program, item_keys, threads)
     jet_eval_ir_program_put(declared, kept.program.move())
     built: kept.result.move()
@@ -133,7 +133,7 @@ jet_eval_ir_comptime_roots: fn(cell: Shared<[IRProgram]>, program: ^^IRProgram, 
 // The program `cell` holds (its one row), moved out.
 jet_eval_ir_program_take: fn(cell: Shared<[IRProgram]>) -> IRProgram Never! {
     ^held: cell.guard_edit()
-    program: compiler_threads_taken(held.value)
+    program: compiler_threads_taken(^held.value)
     program.move()
 }
 
@@ -153,7 +153,7 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
         .Unit -> Val(TComptimeValue.Unit)
         .Bool -> Val(TComptimeValue.Bool{value: word != 0})
         .Int -> {
-            value: jet_eval_ir_int_value(s, word) ?? return None
+            value: jet_eval_ir_int_value(^s, word) ?? return None
             // An Int outside 64 bits is a BigInt decimal.
             if !jet_eval_ir_in_range(value, 64, true) {
                 return Val(TComptimeValue.BigInt{decimal: "{value}"})
@@ -164,7 +164,7 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
         .Float -> Val(TComptimeValue.Float{value: jet_eval_ir_float(word), bits: 64})
         .Float32 -> Val(TComptimeValue.Float{value: jet_eval_ir_float32(word), bits: 32})
         .String -> {
-            text: jet_eval_ir_text(s, word) ?? return None
+            text: jet_eval_ir_text(^s, word) ?? return None
             Val(TComptimeValue.String{value: text})
         }
         .Word -> {
@@ -174,51 +174,51 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
                 if word == IR_OPTION_INT_NONE {
                     return Val(TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: jet_eval_ir_type_display(inner)}}})
                 }
-                inner_row: ir_value_type(m, p, inner) ?? return jet_eval_ir_transport_fail(s, checked)
-                value: jet_eval_ir_data(m, p, s, word, inner_row) ?? return None
+                inner_row: ir_value_type(^m, p, inner) ?? return jet_eval_ir_transport_fail(^s, checked)
+                value: jet_eval_ir_data(^m, p, ^s, word, inner_row) ?? return None
                 return Val(TComptimeValue.Present{value: value})
             }
             if ir_host_value_row(m, p, row) == .Val(host) {
                 // A marker argument laid out with no value (JetIR
                 // ir_comptime_struct) holds 0.
                 if word == 0 && host == IR_MARKER_ARG_VALUE -> return Val(TComptimeValue.Unit)
-                return jet_eval_ir_host_value(s, word)
+                return jet_eval_ir_host_value(^s, word)
             }
             // A TypeId handle (JetIR ir_type_handle) is the address of its
             // row, which holds the TypeId record's members.
             if ir_type_handle_row(m, p, row) {
-                return jet_eval_ir_struct_data(m, p, s, word, row, checked)
+                return jet_eval_ir_struct_data(^m, p, ^s, word, row, checked)
             }
             if ir_enum_def(m, p, row) == .Val(definition) {
                 args: ir_row_args(m, p, row)
-                return jet_eval_ir_enum_data(m, p, s, definition, args, word, word, false)
+                return jet_eval_ir_enum_data(^m, p, ^s, definition, args, word, word, false)
             }
             Val(TComptimeValue.Int{value: word})
         }
         .Pointer -> {
             checked: ir_untag(ir_row_ty(m, p, row))
             if checked == .Option(inner) {
-                inner_row: ir_value_type(m, p, inner) ?? return jet_eval_ir_transport_fail(s, checked)
+                inner_row: ir_value_type(^m, p, inner) ?? return jet_eval_ir_transport_fail(^s, checked)
                 if word == 0 {
                     return Val(TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: jet_eval_ir_type_display(inner)}}})
                 }
-                payload: jet_eval_ir_member_word(m, s, word, 0, inner_row) ?? return None
-                value: jet_eval_ir_data(m, p, s, payload, inner_row) ?? return None
+                payload: jet_eval_ir_member_word(m, ^s, word, 0, inner_row) ?? return None
+                value: jet_eval_ir_data(^m, p, ^s, payload, inner_row) ?? return None
                 return Val(TComptimeValue.Present{value: value})
             }
             if checked == .Result(ok_ty, err_ty) {
-                selector: jet_eval_ir_read(s, word, 8) ?? return None
+                selector: jet_eval_ir_read(^s, word, 8) ?? return None
                 payload_ty: if selector == 1 -> ok_ty else -> err_ty
-                payload_row: ir_value_type(m, p, payload_ty) ?? return jet_eval_ir_transport_fail(s, checked)
-                payload: jet_eval_ir_member_word(m, s, word, 8, payload_row) ?? return None
-                value: jet_eval_ir_data(m, p, s, payload, payload_row) ?? return None
+                payload_row: ir_value_type(^m, p, payload_ty) ?? return jet_eval_ir_transport_fail(^s, checked)
+                payload: jet_eval_ir_member_word(m, ^s, word, 8, payload_row) ?? return None
+                value: jet_eval_ir_data(^m, p, ^s, payload, payload_row) ?? return None
                 if selector == 1 -> return Val(TComptimeValue.Present{value: value})
                 return Val(TComptimeValue.Failed{report: TComptimeReport.Told{value: value}})
             }
             if ir_enum_def(m, p, row) == .Val(definition) {
-                discriminant: jet_eval_ir_read(s, word, 8) ?? return None
+                discriminant: jet_eval_ir_read(^s, word, 8) ?? return None
                 args: ir_row_args(m, p, row)
-                return jet_eval_ir_enum_data(m, p, s, definition, args, discriminant, word, true)
+                return jet_eval_ir_enum_data(^m, p, ^s, definition, args, discriminant, word, true)
             }
             // A Fraction carried as its runtime handle (the row is its
             // identity; the row's type is a table spelling, keyed or bare):
@@ -226,21 +226,21 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
             // RoutePrecise.jet). It reads back as the Core declaration's
             // fields, the value a core.math program lays out.
             if ir_handle_row_is(m, row, "JetFraction") {
-                int_row: ir_value_type(m, p, Type.Int) ?? return jet_eval_ir_transport_fail(s, checked)
-                top: jet_eval_ir_member_word(m, s, word, 0, int_row) ?? return None
-                bottom: jet_eval_ir_member_word(m, s, word, 8, int_row) ?? return None
-                numerator: jet_eval_ir_data(m, p, s, top, int_row) ?? return None
-                denominator: jet_eval_ir_data(m, p, s, bottom, int_row) ?? return None
+                int_row: ir_value_type(^m, p, Type.Int) ?? return jet_eval_ir_transport_fail(^s, checked)
+                top: jet_eval_ir_member_word(m, ^s, word, 0, int_row) ?? return None
+                bottom: jet_eval_ir_member_word(m, ^s, word, 8, int_row) ?? return None
+                numerator: jet_eval_ir_data(^m, p, ^s, top, int_row) ?? return None
+                denominator: jet_eval_ir_data(^m, p, ^s, bottom, int_row) ?? return None
                 return Val(TComptimeValue.Struct{type_name: "Fraction", fields: [TComptimeField]{TComptimeField{name: "num_value", value: numerator}, TComptimeField{name: "den_value", value: denominator}}})
             }
             // A Decimal carried as its runtime handle: the signed exact-Int
             // coefficient@0 and the plain-word scale@8 (RoutePrecise.jet).
             // It reads back as the Core declaration's fields.
             if ir_handle_row_is(m, row, "JetDecimal") {
-                int_row: ir_value_type(m, p, Type.Int) ?? return jet_eval_ir_transport_fail(s, checked)
-                top: jet_eval_ir_member_word(m, s, word, 0, int_row) ?? return None
-                coefficient: jet_eval_ir_int_value(s, top) ?? return None
-                scale: jet_eval_ir_read(s, word + 8, 8) ?? return None
+                int_row: ir_value_type(^m, p, Type.Int) ?? return jet_eval_ir_transport_fail(^s, checked)
+                top: jet_eval_ir_member_word(m, ^s, word, 0, int_row) ?? return None
+                coefficient: jet_eval_ir_int_value(^s, top) ?? return None
+                scale: jet_eval_ir_read(^s, word + 8, 8) ?? return None
                 magnitude: if coefficient < 0 -> -coefficient else -> coefficient
                 digits: if jet_eval_ir_in_range(magnitude, 64, true) -> TComptimeValue.Int{value: magnitude} else -> TComptimeValue.BigInt{decimal: "{magnitude}"}
                 return Val(TComptimeValue.Struct{type_name: "Decimal", fields: [TComptimeField]{TComptimeField{name: "negative", value: TComptimeValue.Bool{value: coefficient < 0}}, TComptimeField{name: "magnitude", value: digits}, TComptimeField{name: "scale", value: TComptimeValue.Int{value: scale}}}})
@@ -250,75 +250,75 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
             // reads back as that List, which a constant rebuilds through
             // `from_rights`.
             if ir_handle_row_is(m, row, "JetAuthority") {
-                rights_row: ir_value_type(m, p, Type.List{element: Type.String}) ?? return jet_eval_ir_transport_fail(s, checked)
-                rights: jet_eval_ir_data(m, p, s, word, rights_row) ?? return None
+                rights_row: ir_value_type(^m, p, Type.List{element: Type.String}) ?? return jet_eval_ir_transport_fail(^s, checked)
+                rights: jet_eval_ir_data(^m, p, ^s, word, rights_row) ?? return None
                 return Val(TComptimeValue.Struct{type_name: "Authority", fields: [TComptimeField]{TComptimeField{name: "rights", value: rights}}})
             }
-            if ir_default_err(p, checked) -> return jet_eval_ir_err_data(s, p, checked, word)
-            jet_eval_ir_transport_fail(s, checked)
+            if ir_default_err(p, checked) -> return jet_eval_ir_err_data(^s, p, checked, word)
+            jet_eval_ir_transport_fail(^s, checked)
         }
         .Aggregate -> {
             checked: ir_untag(ir_row_ty(m, p, row))
-            if ir_fixed_shape(m, p, row) == .Val(shape) {
+            if ir_fixed_shape(^m, p, row) == .Val(shape) {
                 // An inline `[T#N]` holds its N elements in place.
                 ^values: [TComptimeValue]{}
                 loop index in 0..<shape.count {
-                    item: jet_eval_ir_member_word(m, s, word, index * shape.stride, shape.element) ?? return None
-                    values.push(jet_eval_ir_data(m, p, s, item, shape.element) ?? return None)
+                    item: jet_eval_ir_member_word(m, ^s, word, index * shape.stride, shape.element) ?? return None
+                    values.push(jet_eval_ir_data(^m, p, ^s, item, shape.element) ?? return None)
                 }
                 return Val(TComptimeValue.List{values: values})
             }
             if checked == .List(element) {
-                element_row: ir_value_type(m, p, element) ?? return jet_eval_ir_transport_fail(s, checked)
-                length: jet_eval_ir_read(s, word, 8) ?? return None
+                element_row: ir_value_type(^m, p, element) ?? return jet_eval_ir_transport_fail(^s, checked)
+                length: jet_eval_ir_read(^s, word, 8) ?? return None
                 // A [U8] reads back as its bytes, in one read of its buffer,
                 // not as a boxed value per byte.
                 if ir_untag(element) == (Type.IntN{signed: false, bits: 8}) && ir_list_stride(m, element_row) == 1 {
                     if length <= 0 -> return Val(TComptimeValue.Bytes{value: [U8]{}})
-                    buffer: jet_eval_ir_read(s, word + 16, 8) ?? return None
-                    bytes: jet_eval_ir_bytes(s, buffer, length) ?? return None
+                    buffer: jet_eval_ir_read(^s, word + 16, 8) ?? return None
+                    bytes: jet_eval_ir_bytes(^s, buffer, length) ?? return None
                     return Val(TComptimeValue.Bytes{value: bytes})
                 }
                 ^values: [TComptimeValue]{}
                 if length > 0 {
                     if length > 16 -> values.try_reserve(length) ?? return None
-                    data: jet_eval_ir_read(s, word + 16, 8) ?? return None
+                    data: jet_eval_ir_read(^s, word + 16, 8) ?? return None
                     if m.types[element_row].kind == .String {
                         loop index in 0..<length {
-                            header: jet_eval_ir_read(s, data + index * 8, 8) ?? return None
-                            text: jet_eval_ir_text(s, header) ?? return None
+                            header: jet_eval_ir_read(^s, data + index * 8, 8) ?? return None
+                            text: jet_eval_ir_text(^s, header) ?? return None
                             values.push(TComptimeValue.String{value: text})
                         }
                         return Val(TComptimeValue.List{values: values})
                     }
                     stride: ir_list_stride(m, element_row)
                     loop index in 0..<length {
-                        item: jet_eval_ir_member_word(m, s, data, index * stride, element_row) ?? return None
-                        values.push(jet_eval_ir_data(m, p, s, item, element_row) ?? return None)
+                        item: jet_eval_ir_member_word(m, ^s, data, index * stride, element_row) ?? return None
+                        values.push(jet_eval_ir_data(^m, p, ^s, item, element_row) ?? return None)
                     }
                 }
                 return Val(TComptimeValue.List{values: values})
             }
             if checked == .Map(_, _, _) {
                 // A Map is the List of its (key, value) entries in key order.
-                shape: ir_map_shape(m, p, row) ?? return jet_eval_ir_transport_fail(s, checked)
+                shape: ir_map_shape(^m, p, row) ?? return jet_eval_ir_transport_fail(^s, checked)
                 key_ty: ir_row_ty(m, p, shape.key.ty)
-                length: jet_eval_ir_read(s, word, 8) ?? return None
+                length: jet_eval_ir_read(^s, word, 8) ?? return None
                 ^entries: [TComptimeMapEntry]{}
                 if length > 0 {
-                    data: jet_eval_ir_read(s, word + 16, 8) ?? return None
+                    data: jet_eval_ir_read(^s, word + 16, 8) ?? return None
                     loop index in 0..<length {
-                        entry: jet_eval_ir_member_word(m, s, data, index * shape.stride, shape.entry) ?? return None
-                        key_value: jet_eval_ir_member_value(m, p, s, entry, shape.key) ?? return None
-                        key: jet_eval_ir_key(m, p, key_value, key_ty) ?? return jet_eval_ir_transport_fail(s, checked)
-                        value: jet_eval_ir_member_value(m, p, s, entry, shape.value) ?? return None
+                        entry: jet_eval_ir_member_word(m, ^s, data, index * shape.stride, shape.entry) ?? return None
+                        key_value: jet_eval_ir_member_value(^m, p, ^s, entry, shape.key) ?? return None
+                        key: jet_eval_ir_key(m, p, key_value, key_ty) ?? return jet_eval_ir_transport_fail(^s, checked)
+                        value: jet_eval_ir_member_value(^m, p, ^s, entry, shape.value) ?? return None
                         entries.push(TComptimeMapEntry{key: key, value: value})
                     }
                 }
                 // A hashed Map keeps entries it gained after its last
                 // rebuild out of key order.
-                if ir_map_row_hashed(m, p, row) {
-                    order: ir_static_map_order(m, p, shape, entries) ?? return jet_eval_ir_transport_fail(s, checked)
+                if ir_map_row_hashed(^m, p, row) {
+                    order: ir_static_map_order(^m, p, shape, entries) ?? return jet_eval_ir_transport_fail(^s, checked)
                     ^ordered: [TComptimeMapEntry]{}
                     loop at in order -> ordered.push(entries[at].copy())
                     return Val(TComptimeValue.Map{entries: ordered})
@@ -326,11 +326,11 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
                 return Val(TComptimeValue.Map{entries: entries})
             }
             if checked == .Tuple(fields) {
-                members: ir_tuple_members(m, p, fields) ?? return jet_eval_ir_transport_fail(s, checked)
-                output: jet_eval_ir_fields(m, p, s, word, members) ?? return None
+                members: ir_tuple_members(^m, p, fields) ?? return jet_eval_ir_transport_fail(^s, checked)
+                output: jet_eval_ir_fields(^m, p, ^s, word, members) ?? return None
                 return Val(TComptimeValue.Struct{type_name: type_name(checked), fields: output})
             }
-            jet_eval_ir_struct_data(m, p, s, word, row, checked)
+            jet_eval_ir_struct_data(^m, p, ^s, word, row, checked)
         }
     }
 }
@@ -341,32 +341,32 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
 jet_eval_ir_struct_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, row: Int, checked: Type) -> TComptimeValue? {
     cached: s.struct_row_index.get(row) ?? -1
     if cached >= 0 {
-        output: jet_eval_ir_cached_fields(m, p, s, word, cached) ?? return None
+        output: jet_eval_ir_cached_fields(^m, p, ^s, word, cached) ?? return None
         return Val(TComptimeValue.Struct{type_name: s.struct_name_cache[cached].copy(), fields: output})
     }
     name: if checked == {
         .Named(name) -> name
         .Apply(name, _) -> name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            return jet_eval_ir_transport_fail(s, checked)
+            return jet_eval_ir_transport_fail(^s, checked)
         }
     }
-    definition: ir_type_def(p, name) ?? return jet_eval_ir_transport_fail(s, checked)
-    members: ir_struct_members(m, p, definition, ir_type_args(checked)) ?? return jet_eval_ir_transport_fail(s, checked)
+    definition: ir_type_def(p, name) ?? return jet_eval_ir_transport_fail(^s, checked)
+    members: ir_struct_members(^m, p, definition, ir_type_args(checked)) ?? return jet_eval_ir_transport_fail(^s, checked)
     slot: s.struct_members_cache.len()
     s.struct_members_cache.push(members)
     s.struct_name_cache.push(p.types[definition].name)
     s.struct_row_index[row] = slot
-    output: jet_eval_ir_cached_fields(m, p, s, word, slot) ?? return None
+    output: jet_eval_ir_cached_fields(^m, p, ^s, word, slot) ?? return None
     Val(TComptimeValue.Struct{type_name: s.struct_name_cache[slot], fields: output})
 }
 
 jet_eval_ir_transport_fail: fn(s: ^JetEvalIRState, ty: Type) -> TComptimeValue? Never! {
     if ty == .Fn(_, _, _, _, _, _) {
-        jet_eval_ir_function_value_refused(s, type_name(ty))
+        jet_eval_ir_function_value_refused(^s, type_name(ty))
         return None
     }
-    jet_eval_ir_unsupported(s, "materializing an IR value of type {type_name(ty)}")
+    jet_eval_ir_unsupported(^s, "materializing an IR value of type {type_name(ty)}")
     None
 }
 
@@ -376,26 +376,26 @@ jet_eval_ir_transport_fail: fn(s: ^JetEvalIRState, ty: Type) -> TComptimeValue? 
 // identity, context frames, conversion history, details).
 jet_eval_ir_err_data: fn(s: ^JetEvalIRState, p: IRProgram, ty: Type, error: Int) -> TComptimeValue? {
     if ir_default_err_drift(p, ty) == .Val(drift) {
-        jet_eval_ir_problem(s, "the default Err declaration against the native JetErr: {drift}")
+        jet_eval_ir_problem(^s, "the default Err declaration against the native JetErr: {drift}")
         return None
     }
-    message: jet_eval_ir_err_text(s, error, ERR_MESSAGE) ?? return None
-    code: jet_eval_ir_err_optional_text(s, error, ERR_CODE) ?? return None
-    cause_word: jet_eval_ir_read_word(s, error + Int{ERR_CAUSE}) ?? return None
-    cause: if cause_word == 0 -> TComptimeValue.Failed{report: TComptimeReport.Clean{ty: ty.copy()}} else -> TComptimeValue.Present{value: jet_eval_ir_err_data(s, p, ty, cause_word) ?? return None}
-    identity: jet_eval_ir_err_optional_text(s, error, ERR_IDENTITY) ?? return None
-    frames: jet_eval_ir_err_rows(s, error + Int{ERR_CONTEXT}, Int{ERR_CONTEXT_BYTES}, "__jet_ErrorContextFrame", [String]{"text", "file"}, Val("line")) ?? return None
-    conversions: jet_eval_ir_err_rows(s, error + Int{ERR_CONVERSIONS}, Int{ERR_CONVERSION_BYTES}, "__jet_ErrorConversion", [String]{"source", "target"}, None) ?? return None
-    details_word: jet_eval_ir_read_word(s, error + Int{ERR_DETAILS}) ?? return None
+    message: jet_eval_ir_err_text(^s, error, ERR_MESSAGE) ?? return None
+    code: jet_eval_ir_err_optional_text(^s, error, ERR_CODE) ?? return None
+    cause_word: jet_eval_ir_read_word(^s, error + Int{ERR_CAUSE}) ?? return None
+    cause: if cause_word == 0 -> TComptimeValue.Failed{report: TComptimeReport.Clean{ty: ty.copy()}} else -> TComptimeValue.Present{value: jet_eval_ir_err_data(^s, p, ty, cause_word) ?? return None}
+    identity: jet_eval_ir_err_optional_text(^s, error, ERR_IDENTITY) ?? return None
+    frames: jet_eval_ir_err_rows(^s, error + Int{ERR_CONTEXT}, Int{ERR_CONTEXT_BYTES}, "__jet_ErrorContextFrame", [String]{"text", "file"}, Val("line")) ?? return None
+    conversions: jet_eval_ir_err_rows(^s, error + Int{ERR_CONVERSIONS}, Int{ERR_CONVERSION_BYTES}, "__jet_ErrorConversion", [String]{"source", "target"}, None) ?? return None
+    details_word: jet_eval_ir_read_word(^s, error + Int{ERR_DETAILS}) ?? return None
     ^details: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "__jet_ErrorDetails"}}}
     if details_word != 0 {
-        variant: jet_eval_ir_err_text(s, details_word, ERR_DETAILS_VARIANT) ?? return None
-        fields: jet_eval_ir_err_rows(s, details_word + Int{ERR_DETAILS_FIELDS}, Int{ERR_FIELD_BYTES}, "__jet_ErrorField", [String]{"name", "value"}, None) ?? return None
-        has_span: jet_eval_ir_read_word(s, details_word + Int{ERR_DETAILS_HAS_SPAN}) ?? return None
+        variant: jet_eval_ir_err_text(^s, details_word, ERR_DETAILS_VARIANT) ?? return None
+        fields: jet_eval_ir_err_rows(^s, details_word + Int{ERR_DETAILS_FIELDS}, Int{ERR_FIELD_BYTES}, "__jet_ErrorField", [String]{"name", "value"}, None) ?? return None
+        has_span: jet_eval_ir_read_word(^s, details_word + Int{ERR_DETAILS_HAS_SPAN}) ?? return None
         ^source_span: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "__jet_ErrorSpan"}}}
         if has_span != 0 {
-            start: jet_eval_ir_read_word(s, details_word + Int{ERR_DETAILS_START}) ?? return None
-            end: jet_eval_ir_read_word(s, details_word + Int{ERR_DETAILS_END}) ?? return None
+            start: jet_eval_ir_read_word(^s, details_word + Int{ERR_DETAILS_START}) ?? return None
+            end: jet_eval_ir_read_word(^s, details_word + Int{ERR_DETAILS_END}) ?? return None
             source_span = TComptimeValue.Present{
                 value: TComptimeValue.Struct{
                     type_name: "__jet_ErrorSpan",
@@ -439,18 +439,18 @@ jet_eval_ir_err_data: fn(s: ^JetEvalIRState, p: IRProgram, ty: Type, error: Int)
 
 // The String whose header word is at byte `offset` of `base`.
 jet_eval_ir_err_text: fn(s: ^JetEvalIRState, base: Int, offset: I64) -> TComptimeValue? {
-    header: jet_eval_ir_read_word(s, base + Int{offset}) ?? return None
-    text: jet_eval_ir_text(s, header) ?? return None
+    header: jet_eval_ir_read_word(^s, base + Int{offset}) ?? return None
+    text: jet_eval_ir_text(^s, header) ?? return None
     Val(TComptimeValue.String{value: text})
 }
 
 // The `String?` whose header word (0: none) is at byte `offset` of `base`.
 jet_eval_ir_err_optional_text: fn(s: ^JetEvalIRState, base: Int, offset: I64) -> TComptimeValue? {
-    header: jet_eval_ir_read_word(s, base + Int{offset}) ?? return None
+    header: jet_eval_ir_read_word(^s, base + Int{offset}) ?? return None
     if header == 0 {
         return Val(TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.String}})
     }
-    text: jet_eval_ir_text(s, header) ?? return None
+    text: jet_eval_ir_text(^s, header) ?? return None
     Val(TComptimeValue.Present{value: TComptimeValue.String{value: text}})
 }
 
@@ -458,19 +458,19 @@ jet_eval_ir_err_optional_text: fn(s: ^JetEvalIRState, base: Int, offset: I64) ->
 // rows, each read as a `record` of the texts `texts` names in order, then the
 // Int `number` names.
 jet_eval_ir_err_rows: fn(s: ^JetEvalIRState, list: Int, stride: Int, record: String, texts: [String], number: String?) -> TComptimeValue? {
-    count: jet_eval_ir_read_word(s, list) ?? return None
-    data: jet_eval_ir_read_word(s, list + 16) ?? return None
+    count: jet_eval_ir_read_word(^s, list) ?? return None
+    data: jet_eval_ir_read_word(^s, list + 16) ?? return None
     ^rows: [TComptimeValue]{}
     loop index in 0..<count {
         row: data + index * stride
         ^fields: [TComptimeField]{}
         loop (position, name) in texts {
-            header: jet_eval_ir_read_word(s, row + position * 8) ?? return None
-            text: jet_eval_ir_text(s, header) ?? return None
+            header: jet_eval_ir_read_word(^s, row + position * 8) ?? return None
+            text: jet_eval_ir_text(^s, header) ?? return None
             fields.push(TComptimeField{name: name.copy(), value: TComptimeValue.String{value: text}})
         }
         if number == .Val(name) {
-            word: jet_eval_ir_read_word(s, row + texts.len() * 8) ?? return None
+            word: jet_eval_ir_read_word(^s, row + texts.len() * 8) ?? return None
             fields.push(TComptimeField{name: name.copy(), value: TComptimeValue.Int{value: word}})
         }
         rows.push(TComptimeValue.Struct{type_name: record.copy(), fields: fields.move()})
@@ -484,57 +484,57 @@ jet_eval_ir_err_rows: fn(s: ^JetEvalIRState, list: Int, stride: Int, record: Str
 // compile-time code converts it to the default Err.
 jet_eval_ir_err_word: fn(s: ^JetEvalIRState, p: IRProgram, ty: Type, value: TComptimeValue) -> Int? {
     if ir_default_err_drift(p, ty) == .Val(drift) {
-        jet_eval_ir_problem(s, "the default Err declaration against the native JetErr: {drift}")
+        jet_eval_ir_problem(^s, "the default Err declaration against the native JetErr: {drift}")
         return None
     }
-    fields: jet_eval_ir_err_record(s, value) ?? return None
-    error: jet_eval_ir_err_zeroed(s, Int{ERR_BYTES}) ?? return None
-    message: jet_eval_ir_err_member(s, fields, "message") ?? return None
-    if !jet_eval_ir_err_put_text(s, error + Int{ERR_MESSAGE}, message) -> return None
-    code: jet_eval_ir_err_member(s, fields, "code") ?? return None
-    if !jet_eval_ir_err_put_optional_text(s, error + Int{ERR_CODE}, code) -> return None
-    cause: jet_eval_ir_err_member(s, fields, "cause") ?? return None
+    fields: jet_eval_ir_err_record(^s, value) ?? return None
+    error: jet_eval_ir_err_zeroed(^s, Int{ERR_BYTES}) ?? return None
+    message: jet_eval_ir_err_member(^s, fields, "message") ?? return None
+    if !jet_eval_ir_err_put_text(^s, error + Int{ERR_MESSAGE}, message) -> return None
+    code: jet_eval_ir_err_member(^s, fields, "code") ?? return None
+    if !jet_eval_ir_err_put_optional_text(^s, error + Int{ERR_CODE}, code) -> return None
+    cause: jet_eval_ir_err_member(^s, fields, "cause") ?? return None
     if cause == .Present(inner) {
-        cause_word: jet_eval_ir_err_word(s, p, ty, inner) ?? return None
-        if !jet_eval_ir_write(s, error + Int{ERR_CAUSE}, 8, cause_word) -> return None
+        cause_word: jet_eval_ir_err_word(^s, p, ty, inner) ?? return None
+        if !jet_eval_ir_write(^s, error + Int{ERR_CAUSE}, 8, cause_word) -> return None
     }
-    metadata_value: jet_eval_ir_err_member(s, fields, "__jet___memo_error_metadata") ?? return None
-    metadata: jet_eval_ir_err_record(s, metadata_value) ?? return None
-    identity: jet_eval_ir_err_member(s, metadata, "typed_identity") ?? return None
-    if !jet_eval_ir_err_put_optional_text(s, error + Int{ERR_IDENTITY}, identity) -> return None
-    frames: jet_eval_ir_err_member(s, metadata, "context_frames") ?? return None
-    if !jet_eval_ir_err_put_rows(s, error + Int{ERR_CONTEXT}, Int{ERR_CONTEXT_BYTES}, frames, [String]{"text", "file"}, Val("line")) {
+    metadata_value: jet_eval_ir_err_member(^s, fields, "__jet___memo_error_metadata") ?? return None
+    metadata: jet_eval_ir_err_record(^s, metadata_value) ?? return None
+    identity: jet_eval_ir_err_member(^s, metadata, "typed_identity") ?? return None
+    if !jet_eval_ir_err_put_optional_text(^s, error + Int{ERR_IDENTITY}, identity) -> return None
+    frames: jet_eval_ir_err_member(^s, metadata, "context_frames") ?? return None
+    if !jet_eval_ir_err_put_rows(^s, error + Int{ERR_CONTEXT}, Int{ERR_CONTEXT_BYTES}, frames, [String]{"text", "file"}, Val("line")) {
         return None
     }
-    conversions: jet_eval_ir_err_member(s, metadata, "conversion_history") ?? return None
-    if !jet_eval_ir_err_put_rows(s, error + Int{ERR_CONVERSIONS}, Int{ERR_CONVERSION_BYTES}, conversions, [String]{"source", "target"}, None) {
+    conversions: jet_eval_ir_err_member(^s, metadata, "conversion_history") ?? return None
+    if !jet_eval_ir_err_put_rows(^s, error + Int{ERR_CONVERSIONS}, Int{ERR_CONVERSION_BYTES}, conversions, [String]{"source", "target"}, None) {
         return None
     }
-    details: jet_eval_ir_err_member(s, metadata, "details") ?? return None
+    details: jet_eval_ir_err_member(^s, metadata, "details") ?? return None
     if details == .Failed(_) -> return Val(error)
-    holder: jet_eval_ir_err_details(s, details) ?? return None
-    if !jet_eval_ir_write(s, error + Int{ERR_DETAILS}, 8, holder) -> return None
+    holder: jet_eval_ir_err_details(^s, details) ?? return None
+    if !jet_eval_ir_write(^s, error + Int{ERR_DETAILS}, 8, holder) -> return None
     Val(error)
 }
 
 // The native details holder of the present `__jet_ErrorDetails` `value`.
 jet_eval_ir_err_details: fn(s: ^JetEvalIRState, value: TComptimeValue) -> Int? {
     record: if value == .Present(inner) -> inner else -> value
-    details: jet_eval_ir_err_record(s, record) ?? return None
-    holder: jet_eval_ir_err_zeroed(s, Int{ERR_DETAILS_BYTES}) ?? return None
-    variant: jet_eval_ir_err_member(s, details, "variant") ?? return None
-    if !jet_eval_ir_err_put_text(s, holder + Int{ERR_DETAILS_VARIANT}, variant) -> return None
-    rows: jet_eval_ir_err_member(s, details, "fields") ?? return None
-    if !jet_eval_ir_err_put_rows(s, holder + Int{ERR_DETAILS_FIELDS}, Int{ERR_FIELD_BYTES}, rows, [String]{"name", "value"}, None) {
+    details: jet_eval_ir_err_record(^s, record) ?? return None
+    holder: jet_eval_ir_err_zeroed(^s, Int{ERR_DETAILS_BYTES}) ?? return None
+    variant: jet_eval_ir_err_member(^s, details, "variant") ?? return None
+    if !jet_eval_ir_err_put_text(^s, holder + Int{ERR_DETAILS_VARIANT}, variant) -> return None
+    rows: jet_eval_ir_err_member(^s, details, "fields") ?? return None
+    if !jet_eval_ir_err_put_rows(^s, holder + Int{ERR_DETAILS_FIELDS}, Int{ERR_FIELD_BYTES}, rows, [String]{"name", "value"}, None) {
         return None
     }
-    located: jet_eval_ir_err_member(s, details, "source_span") ?? return None
+    located: jet_eval_ir_err_member(^s, details, "source_span") ?? return None
     if located == .Failed(_) -> return Val(holder)
     bounds_value: if located == .Present(inner) -> inner else -> located
-    bounds: jet_eval_ir_err_record(s, bounds_value) ?? return None
-    start: jet_eval_ir_err_int(s, bounds, "start") ?? return None
-    end: jet_eval_ir_err_int(s, bounds, "end") ?? return None
-    if !jet_eval_ir_write(s, holder + Int{ERR_DETAILS_HAS_SPAN}, 8, 1) || !jet_eval_ir_write(s, holder + Int{ERR_DETAILS_START}, 8, start) || !jet_eval_ir_write(s, holder + Int{ERR_DETAILS_END}, 8, end) {
+    bounds: jet_eval_ir_err_record(^s, bounds_value) ?? return None
+    start: jet_eval_ir_err_int(^s, bounds, "start") ?? return None
+    end: jet_eval_ir_err_int(^s, bounds, "end") ?? return None
+    if !jet_eval_ir_write(^s, holder + Int{ERR_DETAILS_HAS_SPAN}, 8, 1) || !jet_eval_ir_write(^s, holder + Int{ERR_DETAILS_START}, 8, start) || !jet_eval_ir_write(^s, holder + Int{ERR_DETAILS_END}, 8, end) {
         return None
     }
     Val(holder)
@@ -543,7 +543,7 @@ jet_eval_ir_err_details: fn(s: ^JetEvalIRState, value: TComptimeValue) -> Int? {
 // The fields of record `value`.
 jet_eval_ir_err_record: fn(s: ^JetEvalIRState, value: TComptimeValue) -> [TComptimeField]? Never! {
     if value == .Struct(_, fields) -> return Val(fields)
-    jet_eval_ir_problem(s, "a default Err part that is not a record: {value}")
+    jet_eval_ir_problem(^s, "a default Err part that is not a record: {value}")
     None
 }
 
@@ -552,23 +552,23 @@ jet_eval_ir_err_member: fn(s: ^JetEvalIRState, fields: [TComptimeField], name: S
     loop field in fields {
         if field.name == name -> return Val(field.value)
     }
-    jet_eval_ir_problem(s, "a default Err part has no field `{name}`")
+    jet_eval_ir_problem(^s, "a default Err part has no field `{name}`")
     None
 }
 
 jet_eval_ir_err_int: fn(s: ^JetEvalIRState, fields: [TComptimeField], name: String) -> Int? Never! {
-    value: jet_eval_ir_err_member(s, fields, name) ?? return None
+    value: jet_eval_ir_err_member(^s, fields, name) ?? return None
     if value == .Int(number) -> return Val(number)
-    jet_eval_ir_problem(s, "default Err field `{name}` is not an Int: {value}")
+    jet_eval_ir_problem(^s, "default Err field `{name}` is not an Int: {value}")
     None
 }
 
 // `bytes` zeroed bytes of the child's runtime heap.
 jet_eval_ir_err_zeroed: fn(s: ^JetEvalIRState, bytes: Int) -> Int? {
-    base: jet_eval_native_alloc(s, bytes, 8) ?? return None
+    base: jet_eval_native_alloc(^s, bytes, 8) ?? return None
     ^at: 0
     loop at < bytes {
-        if !jet_eval_ir_write(s, base + at, 8, 0) -> return None
+        if !jet_eval_ir_write(^s, base + at, 8, 0) -> return None
         at += 8
     }
     Val(base)
@@ -579,19 +579,19 @@ jet_eval_ir_err_put_text: fn(s: ^JetEvalIRState, at: Int, value: TComptimeValue)
     text: if {
         value == .String(raw) -> raw
         else -> {
-            jet_eval_ir_problem(s, "a default Err text that is not a String: {value}")
+            jet_eval_ir_problem(^s, "a default Err text that is not a String: {value}")
             return false
         }
     }
-    header: jet_eval_ir_store_text(s, text) ?? return false
-    jet_eval_ir_write(s, at, 8, header)
+    header: jet_eval_ir_store_text(^s, text) ?? return false
+    jet_eval_ir_write(^s, at, 8, header)
 }
 
 // Writes the `String?` `value` at `at`: its header word, or 0 when absent.
 jet_eval_ir_err_put_optional_text: fn(s: ^JetEvalIRState, at: Int, value: TComptimeValue) -> Bool {
     if value == .Failed(_) -> return true
-    if value == .Present(present) -> return jet_eval_ir_err_put_text(s, at, present)
-    jet_eval_ir_err_put_text(s, at, value)
+    if value == .Present(present) -> return jet_eval_ir_err_put_text(^s, at, present)
+    jet_eval_ir_err_put_text(^s, at, value)
 }
 
 // Writes the records of list `value` as the native inline List at `list` of
@@ -600,25 +600,25 @@ jet_eval_ir_err_put_rows: fn(s: ^JetEvalIRState, list: Int, stride: Int, value: 
     rows: if {
         value == .List(values) -> values
         else -> {
-            jet_eval_ir_problem(s, "a default Err row list that is not a List: {value}")
+            jet_eval_ir_problem(^s, "a default Err row list that is not a List: {value}")
             return false
         }
     }
     ^data: 0
-    if rows.len() > 0 -> data = jet_eval_native_alloc(s, rows.len() * stride, 8) ?? return false
-    if !jet_eval_ir_write(s, list, 8, rows.len()) || !jet_eval_ir_write(s, list + 8, 8, rows.len()) || !jet_eval_ir_write(s, list + 16, 8, data) {
+    if rows.len() > 0 -> data = jet_eval_native_alloc(^s, rows.len() * stride, 8) ?? return false
+    if !jet_eval_ir_write(^s, list, 8, rows.len()) || !jet_eval_ir_write(^s, list + 8, 8, rows.len()) || !jet_eval_ir_write(^s, list + 16, 8, data) {
         return false
     }
     loop (index, row) in rows {
-        fields: jet_eval_ir_err_record(s, row) ?? return false
+        fields: jet_eval_ir_err_record(^s, row) ?? return false
         base: data + index * stride
         loop (position, name) in texts {
-            text: jet_eval_ir_err_member(s, fields, name) ?? return false
-            if !jet_eval_ir_err_put_text(s, base + position * 8, text) -> return false
+            text: jet_eval_ir_err_member(^s, fields, name) ?? return false
+            if !jet_eval_ir_err_put_text(^s, base + position * 8, text) -> return false
         }
         if number == .Val(name) {
-            word: jet_eval_ir_err_int(s, fields, name) ?? return false
-            if !jet_eval_ir_write(s, base + texts.len() * 8, 8, word) -> return false
+            word: jet_eval_ir_err_int(^s, fields, name) ?? return false
+            if !jet_eval_ir_write(^s, base + texts.len() * 8, 8, word) -> return false
         }
     }
     true
@@ -682,13 +682,13 @@ jet_eval_ir_member_word: fn(m: IRModule, s: ^JetEvalIRState, base: Int, offset: 
     }
     if width == 0 -> return Val(0)
     signed: kind == .Int || kind == .Float || (kind == .Word && m.types[row].signed)
-    jet_eval_ir_read_as(s, base + offset, width, signed)
+    jet_eval_ir_read_as(^s, base + offset, width, signed)
 }
 
 jet_eval_ir_fields: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, base: Int, members: [IRMember]) -> [TComptimeField]? {
     ^output: [TComptimeField]{}
     loop member in members {
-        value: jet_eval_ir_member_value(m, p, s, base, member) ?? return None
+        value: jet_eval_ir_member_value(^m, p, ^s, base, member) ?? return None
         output.push(TComptimeField{name: member.name.copy(), value: value})
     }
     Val(output)
@@ -699,7 +699,7 @@ jet_eval_ir_cached_fields: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, ba
     ^output: [TComptimeField]{}
     loop index in 0..<count {
         member: s.struct_members_cache[slot][index]
-        value: jet_eval_ir_member_value(m, p, s, base, member) ?? return None
+        value: jet_eval_ir_member_value(^m, p, ^s, base, member) ?? return None
         output.push(TComptimeField{name: member.name, value: value})
     }
     Val(output)
@@ -707,12 +707,12 @@ jet_eval_ir_cached_fields: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, ba
 
 jet_eval_ir_member_value: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, base: Int, member: IRMember) -> TComptimeValue? {
     if member.boxed {
-        boxed: jet_eval_ir_read(s, base + member.offset, 8) ?? return None
-        word: jet_eval_ir_member_word(m, s, boxed, 0, member.ty) ?? return None
-        return jet_eval_ir_data(m, p, s, word, member.ty)
+        boxed: jet_eval_ir_read(^s, base + member.offset, 8) ?? return None
+        word: jet_eval_ir_member_word(m, ^s, boxed, 0, member.ty) ?? return None
+        return jet_eval_ir_data(^m, p, ^s, word, member.ty)
     }
-    word: jet_eval_ir_member_word(m, s, base, member.offset, member.ty) ?? return None
-    jet_eval_ir_data(m, p, s, word, member.ty)
+    word: jet_eval_ir_member_word(m, ^s, base, member.offset, member.ty) ?? return None
+    jet_eval_ir_data(^m, p, ^s, word, member.ty)
 }
 
 // An enum case: variant `index` of declaration `definition` instanced at
@@ -721,20 +721,20 @@ jet_eval_ir_enum_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, defini
     declaration: p.types[definition]
     if declaration.kind == .Enum(variants, _) {
         if index < 0 || index >= variants.len() {
-            jet_eval_ir_problem(s, "enum {declaration.name} holds discriminant {index}, outside its {variants.len()} variants")
+            jet_eval_ir_problem(^s, "enum {declaration.name} holds discriminant {index}, outside its {variants.len()} variants")
             return None
         }
         ^args: [TComptimeEnumArg]{}
         if has_box {
-            members: ir_variant_members(m, p, definition, type_args, index) ?? return jet_eval_ir_transport_fail(s, Type.Named{name: declaration.name.copy()})
+            members: ir_variant_members(^m, p, definition, type_args, index) ?? return jet_eval_ir_transport_fail(^s, Type.Named{name: declaration.name.copy()})
             single: variants[index].payload == .Single(_)
             loop member in members {
-                value: jet_eval_ir_member_value(m, p, s, boxed, member) ?? return None
+                value: jet_eval_ir_member_value(^m, p, ^s, boxed, member) ?? return None
                 args.push(TComptimeEnumArg{name: if single -> None else -> Val(member.name.copy()), value: value})
             }
         }
         return Val(TComptimeValue.Enum{type_name: declaration.name.copy(), variant: variants[index].name.copy(), args: args})
     }
-    jet_eval_ir_problem(s, "{declaration.name} is not an enum")
+    jet_eval_ir_problem(^s, "{declaration.name} is not an enum")
     None
 }

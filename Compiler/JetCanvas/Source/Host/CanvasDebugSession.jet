@@ -243,27 +243,27 @@ CanvasDebugSessions: struct {
             // A dump runs nothing, so it stops at no breakpoint.
             if dump || session.breakpoints.contains(line) || failed != None -> next
             session.breakpoints.push(line)
-            if canvas_debug_step(session, "break {line}") == .Err(failure) -> failed = Val(failure)
+            if canvas_debug_step(^session, "break {line}") == .Err(failure) -> failed = Val(failure)
         }
         loop command in commands {
             if failed != None -> break
-            if canvas_debug_follow(session, command) == .Err(failure) -> failed = Val(failure)
+            if canvas_debug_follow(^session, command) == .Err(failure) -> failed = Val(failure)
         }
-        if failed == None && canvas_debug_step(session, "locals") == .Err(failure) {
+        if failed == None && canvas_debug_step(^session, "locals") == .Err(failure) {
             failed = Val(failure)
         }
-        if failed == None && canvas_debug_step(session, "bt") == .Err(failure) {
+        if failed == None && canvas_debug_step(^session, "bt") == .Err(failure) {
             failed = Val(failure)
         }
         if failed == .Val(failure) {
-            canvas_debug_close(session)
+            canvas_debug_close(^session)
             return Err(canvas_debug_unavailable(failure))
         }
         transcript: session.transcript.move()
         session.transcript = ""
         stop: session.stop
         if stop.kind != NativeStopKind.Paused {
-            canvas_debug_close(session)
+            canvas_debug_close(^session)
             disconnected: stop.kind == NativeStopKind.Signaled && stop.reason == "SIGKILL"
             if disconnected || (stop.kind == NativeStopKind.Exited && stop.code == 0) {
                 return Ok(CanvasDebugRun{id: id, tier: canvas_debug_tier_name(session), image: session.image, transcript: transcript, snapshot: None, tasks: [String]{}, running: false, disconnected: disconnected, trail: [Int]{}})
@@ -274,15 +274,15 @@ CanvasDebugSessions: struct {
         if session.live.snapshot() == {
             .Ok(found) -> { snapshot = found }
             .Err(failure) -> {
-                canvas_debug_close(session)
+                canvas_debug_close(^session)
                 return Err(canvas_debug_unavailable(failure))
             }
         }
         ^panels: CanvasDebugPanels{}
-        if canvas_debug_panels(session, folded, reads) == {
+        if canvas_debug_panels(^session, folded, reads) == {
             .Ok(found) -> { panels = found }
             .Err(failure) -> {
-                canvas_debug_close(session)
+                canvas_debug_close(^session)
                 return Err(canvas_debug_unavailable(failure))
             }
         }
@@ -290,7 +290,7 @@ CanvasDebugSessions: struct {
         // can't be read shows none.
         ^listed: ""
         if {
-            dump -> listed = native_dump_task_list(session.live, session.jet_file)
+            dump -> listed = native_dump_task_list(^session.live, session.jet_file)
             session.live.tasks_text() == .Ok(text) -> { listed = text }
         }
         ^tasks: [String]{}
@@ -314,7 +314,7 @@ CanvasDebugSessions: struct {
     resume: fn(^self, id: String, source_id: String, revision: String, tier: CanvasDebugTier, count: Int) -> CanvasDebugSession CanvasDebugError! {
         ^session: self.sessions.remove(id) ?? return Err(canvas_debug_error("session", "debug session is no longer live; start a new session"))
         if session.source_id != source_id || session.revision != revision {
-            canvas_debug_close(session)
+            canvas_debug_close(^session)
             return Err(canvas_debug_error("conflict", "debug session is stale for the current source identity or revision"))
         }
         on: canvas_debug_tier_name(session)
@@ -371,7 +371,7 @@ CanvasDebugSessions: struct {
     // End session `id`, if it is live.
     release: fn(^self, id: String) {
         ^session: self.sessions.remove(id) ?? return
-        canvas_debug_close(session)
+        canvas_debug_close(^session)
     }
 
     // End every session: the host has stopped.
@@ -426,12 +426,12 @@ canvas_debug_open: fn(host: CanvasDebugHost, jet: String, file: String, source_i
     // A recorded tier reruns the recording with the program arguments it was
     // made with.
     ^recorded: [String]{}
-    if tier.name == CANVAS_DEBUG_RECORDED && host.replay(live, image, tier.target, file, dir, recorded) == .Err(refused) {
+    if tier.name == CANVAS_DEBUG_RECORDED && host.replay(^live, image, tier.target, file, dir, ^recorded) == .Err(refused) {
         live.close()
         canvas_debug_remove(dir)
         return Err(refused)
     }
-    host.evaluate(live, file)
+    host.evaluate(^live, file)
     jet_file: session_files.basename(file)
     jet_lines: src.split("\n").to_list()
     ^opened: NativeDebugStep?{None}
@@ -499,7 +499,7 @@ canvas_debug_open_dump: fn(file: String, source_id: String, revision: String, na
     frames: live.backtrace() ?? return Err(canvas_debug_unavailable(err))
     stop: native_dump_jet_frame(frames, 0) ?? 0
     ^_: live.select_frame(stop) ?? return Err(canvas_debug_unavailable(err))
-    shown: native_dump_frame(live, frames, stop, jet_file, jet_lines) ?? return Err(canvas_debug_unavailable(err))
+    shown: native_dump_frame(^live, frames, stop, jet_file, jet_lines) ?? return Err(canvas_debug_unavailable(err))
     events: native_dump_events(live.image, opened.ring, opened.routines)
     transcript: "Dump of process {opened.pid}, {events.len()} flight events\n{shown}"
     Ok(
@@ -528,7 +528,7 @@ canvas_debug_open_dump: fn(file: String, source_id: String, revision: String, na
 canvas_debug_step: fn(session: ^CanvasDebugSession, input: String) -> String NativeDebugError! {
     if session.stop.kind != NativeStopKind.Paused -> return Ok("")
     if canvas_debug_tier_name(session) == CANVAS_DEBUG_DUMP {
-        answer: native_dump_command(session.live, input, session.events, session.jet_file, session.jet_lines) ?? return Err(err)
+        answer: native_dump_command(^session.live, input, session.events, session.jet_file, session.jet_lines) ?? return Err(err)
         session.transcript = "{session.transcript}{answer.text}"
         return Ok("")
     }
@@ -544,7 +544,7 @@ canvas_debug_step: fn(session: ^CanvasDebugSession, input: String) -> String Nat
 // at its stop, and a command that runs nothing keeps it.
 canvas_debug_follow: fn(session: ^CanvasDebugSession, input: String) NativeDebugError! {
     left: session.stop.frame
-    moved: canvas_debug_step(session, input) ?? return Err(err)
+    moved: canvas_debug_step(^session, input) ?? return Err(err)
     if moved == "" -> return Ok()
     reached: if session.stop.kind == NativeStopKind.Paused -> session.stop.frame else -> None
     frame: reached ?? {
@@ -585,12 +585,12 @@ canvas_debug_remove: fn(dir: String) {
 // with `host` for a session it opens. A refused request is a 409 carrying
 // its jet.canvas.debug error.
 canvas_debug_answer: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) {
-    if canvas_debug_payload(debugs, host, state, file, source_id, taken.body) == {
+    if canvas_debug_payload(^debugs, host, state, file, source_id, taken.body) == {
         .Ok(answer) -> {
-            taken.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.debug", true, answer.document)})
+            taken.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.debug", true, answer.document)})?
         }
         .Err(failure) -> {
-            taken.reply.send(CanvasHostReply{status: 409, body: canvas_machine_output("canvas.debug", false, canvas_debug_error_json(failure.kind, failure.message))})
+            taken.reply.send(CanvasHostReply{status: 409, body: canvas_machine_output("canvas.debug", false, canvas_debug_error_json(failure.kind, failure.message))})?
         }
     }
 }
@@ -1191,7 +1191,7 @@ canvas_debug_newest: fn(lines: [String]) -> CanvasDebugList Never! {
 // `folded` leaves open, and the answer to each of `reads`, in order.
 canvas_debug_panels: fn(session: ^CanvasDebugSession, folded: [String], reads: [CanvasDebugRead]) -> CanvasDebugPanels NativeDebugError! {
     ^at: NativePanelFrame?{None}
-    if native_panel_frame(session.live) == {
+    if native_panel_frame(^session.live) == {
         .Ok(found) -> { at = found }
         .Err(error) -> return Err(error)
     }
@@ -1201,11 +1201,11 @@ canvas_debug_panels: fn(session: ^CanvasDebugSession, folded: [String], reads: [
     ^panels: CanvasDebugPanels{}
     // A folded Registers panel marks nothing changed when it opens again.
     if folded.contains("registers") -> session.seen_frame = ""
-    if !folded.contains("registers") -> panels.registers = Val(canvas_debug_registers(session, at))
+    if !folded.contains("registers") -> panels.registers = Val(canvas_debug_registers(^session, at))
     if !folded.contains("disassembly") {
         ^rows: [String]{}
         if pc >= 0 {
-            loop row in native_listing_window(session.live, pc, -CANVAS_DEBUG_LISTED_BEFORE, CANVAS_DEBUG_LISTED) {
+            loop row in native_listing_window(^session.live, pc, -CANVAS_DEBUG_LISTED_BEFORE, CANVAS_DEBUG_LISTED) {
                 rows.push(canvas_debug_listed_json(row, pc))
             }
         }
@@ -1213,7 +1213,7 @@ canvas_debug_panels: fn(session: ^CanvasDebugSession, folded: [String], reads: [
     }
     ^answered: [String]{}
     loop read in reads {
-        answered.push(canvas_debug_read_json(session, read, pc) ?? return Err(err))
+        answered.push(canvas_debug_read_json(^session, read, pc) ?? return Err(err))
     }
     panels.reads = answered.join(",")
     Ok(panels)
@@ -1233,7 +1233,7 @@ canvas_debug_registers: fn(session: ^CanvasDebugSession, at: NativePanelFrame?) 
     same: key == session.seen_frame
     ^seen: [String:Int]{}
     ^rows: [String]{}
-    loop row in native_registers_at(session.live, frame) {
+    loop row in native_registers_at(^session.live, frame) {
         before: session.seen_registers.get(row.name)
         changed: same && row.known && before != None && before != Int?{Val(row.value)}
         if row.known -> seen[row.name] = row.value
@@ -1272,14 +1272,14 @@ canvas_debug_listed_json: fn(row: NativeListedRow, pc: Int) -> String Never! {
 // the values `as` a number type, and where it stopped short.
 canvas_debug_read_json: fn(session: ^CanvasDebugSession, read: CanvasDebugRead, pc: Int) -> String NativeDebugError! {
     if read.kind == "disassembly" {
-        rows: loop row in native_listing_window(session.live, native_memory_address(read.from) ?? 0, read.skip, read.count) -> canvas_debug_listed_json(row, pc)
+        rows: loop row in native_listing_window(^session.live, native_memory_address(read.from) ?? 0, read.skip, read.count) -> canvas_debug_listed_json(row, pc)
         return Ok("{{\"kind\":\"disassembly\",\"from\":{foundation_json_quote(read.from)},\"skip\":{read.skip},\"rows\":[{rows.join(",")}]}}")
     }
     count: if read.count == -1 -> "" else -> " {read.count}"
     typed: if read.type_name == "" -> "" else -> " as {read.type_name}"
     ask: native_memory_ask("{read.where}{count}{typed}")
-    path: native_memory_path(session.live, ask)
-    found: native_memory_read(session.live, ask, path) ?? return Err(err)
+    path: native_memory_path(^session.live, ask)
+    found: native_memory_read(^session.live, ask, path) ?? return Err(err)
     head: "\"kind\":\"memory\",\"where\":{foundation_json_quote(read.where)},\"type\":{foundation_json_quote(read.type_name)}"
     if found.aim.answer != "" {
         return Ok("{{{head},\"ok\":false,\"refused\":{found.aim.refused},\"message\":{foundation_json_quote(found.aim.answer.trim())}}}")

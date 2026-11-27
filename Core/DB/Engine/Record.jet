@@ -133,8 +133,8 @@ put_signed: fn(out: ^[U8], value: Int, n: Int) Never! {
 // sqlite3VdbeSerialPut: append the body bytes of m as serial type `t`; a
 // MEM_Zero blob or text is expanded with its zero bytes.
 serial_put: fn(out: ^[U8], m: Mem, t: Int) Never! {
-    if t >= 1 && t <= 6 -> put_signed(out, m.i, serial_len(t)) else if t == 7 {
-        put_signed(out, math.to_bits(m.r), 8)
+    if t >= 1 && t <= 6 -> put_signed(^out, m.i, serial_len(t)) else if t == 7 {
+        put_signed(^out, math.to_bits(m.r), 8)
     } else if t >= 12 {
         loop b in m.z -> out.push(b)
         if m.flags & MEM_ZERO != 0 {
@@ -150,7 +150,7 @@ make_record: fn(values: ^[Mem], file_format: Int) -> [U8] Never! {
     ^header_body: 0
     loop k in 0..<values.len() {
         ^m: values[k]
-        t: serial_type(m, file_format)
+        t: serial_type(^m, file_format)
         values[k] = m
         types.push(t)
         header_body += varint_len(t)
@@ -163,9 +163,9 @@ make_record: fn(values: ^[Mem], file_format: Int) -> [U8] Never! {
         if own < varint_len(header_size) -> header_size += 1
     }
     ^out: [U8]{}
-    put_varint(out, header_size)
-    loop t in types -> put_varint(out, t)
-    loop i in 0..<values.len() -> serial_put(out, values[i], types[i])
+    put_varint(^out, header_size)
+    loop t in types -> put_varint(^out, t)
+    loop i in 0..<values.len() -> serial_put(^out, values[i], types[i])
     out
 }
 
@@ -548,7 +548,7 @@ record_compare_with_skip: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord
 
 // sqlite3VdbeRecordCompare.
 record_compare: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int Never! {
-    record_compare_with_skip(n_key1, buf, at, p, false)
+    record_compare_with_skip(n_key1, buf, at, ^p, false)
 }
 
 // vdbeRecordCompareInt: the first field of p is an integer and the
@@ -557,13 +557,13 @@ record_compare_int: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> I
     body: at + (key_byte(buf, at) & 63)
     serial_type: key_byte(buf, at + 1)
     if serial_type == 0 || serial_type == 7 || serial_type > 9 {
-        return record_compare(n_key1, buf, at, p)
+        return record_compare(n_key1, buf, at, ^p)
     }
     lhs: decode_int(serial_type, buf, body)
     v: p.u_i
     if v > lhs -> return p.r1
     if v < lhs -> return p.r2
-    if p.n_field > 1 -> return record_compare_with_skip(n_key1, buf, at, p, true)
+    if p.n_field > 1 -> return record_compare_with_skip(n_key1, buf, at, ^p, true)
     p.eq_seen = true
     p.default_rc
 }
@@ -593,7 +593,7 @@ record_compare_string: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -
     res = n_str - n
     if res > 0 -> return p.r2
     if res < 0 -> return p.r1
-    if p.n_field > 1 -> return record_compare_with_skip(n_key1, buf, at, p, true)
+    if p.n_field > 1 -> return record_compare_with_skip(n_key1, buf, at, ^p, true)
     p.eq_seen = true
     p.default_rc
 }
@@ -633,9 +633,9 @@ find_compare: fn(p: ^UnpackedRecord) -> Int Never! {
 
 // Run the comparison `kind` find_compare chose.
 compare_by: fn(kind: Int, n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int Never! {
-    if kind == COMPARE_INT -> return record_compare_int(n_key1, buf, at, p)
-    if kind == COMPARE_STRING -> return record_compare_string(n_key1, buf, at, p)
-    record_compare(n_key1, buf, at, p)
+    if kind == COMPARE_INT -> return record_compare_int(n_key1, buf, at, ^p)
+    if kind == COMPARE_STRING -> return record_compare_string(n_key1, buf, at, ^p)
+    record_compare(n_key1, buf, at, ^p)
 }
 
 #Test("records round-trip every storage class and integer width") {

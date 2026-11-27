@@ -240,7 +240,7 @@ HTTPHandler: struct {
 
     handle: fn(self, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
         guard: self.__cell.guard_read()
-        guard.value.call(request)
+        guard.value.call(request)?
     }
 }
 
@@ -603,7 +603,7 @@ HTTPServer: struct {
         Ok(report)
     }
 
-    wait: fn(self) -[Net, FS.Read, Time]> HTTPShutdownReport HTTPError! { self.serve() }
+    wait: fn(self) -[Net, FS.Read, Time]> HTTPShutdownReport HTTPError! { self.serve()? }
 
     // `serve` answers the connections in flight before it reports, for at
     // most `grace` (none by default), and shutdown waits for that report.
@@ -622,7 +622,7 @@ HTTPServer: struct {
 
 // The finish signal; the server holds the receiving end, so only a canceled
 // wait refuses it.
-priv server_signal_done: fn(done: Sender<Int>) Err! { done.send(1) }
+priv server_signal_done: fn(done: Sender<Int>) Err! { done.send(1)? }
 
 priv server_begin: fn(server: HTTPServer) -> Bool Never! {
     ^guard: server.__state.guard_edit()
@@ -810,7 +810,7 @@ priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, an
         guard.value.live -= 1
         if answered -> guard.value.completed += 1
     }
-    peer_leave(guard.value, peer)
+    peer_leave(^guard.value, peer)
 }
 
 // A connection over the limits: a plain one is told 503, then closed.
@@ -1068,7 +1068,7 @@ priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: St
         read_into: fn(limit: Int, deadline: Duration) {
             stream: session.guard_read()
             ^guard: staged.guard_edit()
-            stream.value.read_into(guard.value, limit, deadline: deadline)
+            stream.value.read_into(^guard.value, limit, deadline: deadline)?
         },
         staged: staged,
         write_all: fn(bytes: [U8], deadline: Duration) {
@@ -1146,7 +1146,7 @@ cors_join: fn(values: [String], fallback: ^^String) -> String Never! {
 // Middleware layers
 
 priv cors_handler: fn(policy: HTTPCorsPolicy, next: HTTPHandler) -> HTTPHandler Never! {
-    __handler(fn(request: HTTPRequest) { cors_apply(policy, next, request) })
+    __handler(fn(request: HTTPRequest) { cors_apply(policy, next, request)? })
 }
 
 priv cors_allow_origin: fn(policy: HTTPCorsPolicy, origin: String) -> String? Never! {
@@ -1162,8 +1162,8 @@ priv cors_allow_origin: fn(policy: HTTPCorsPolicy, origin: String) -> String? Ne
 }
 
 priv cors_apply: fn(policy: HTTPCorsPolicy, next: HTTPHandler, request: HTTPRequest) -> HTTPResponse HTTPError! {
-    origin: request.header("origin") ?? return next.handle(request)
-    allowed: cors_allow_origin(policy, origin) ?? return next.handle(request)
+    origin: request.header("origin") ?? return next.handle(request)?
+    allowed: cors_allow_origin(policy, origin) ?? return next.handle(request)?
     if request.method == "OPTIONS" && request.header("access-control-request-method") != None {
         ^fields: http.headers_set(http.headers(), "vary", "origin")
         fields = http.headers_set(fields, "access-control-allow-origin", allowed)
@@ -1191,7 +1191,7 @@ priv cors_apply: fn(policy: HTTPCorsPolicy, next: HTTPHandler, request: HTTPRequ
 }
 
 priv request_id_handler: fn(next: HTTPHandler) -> HTTPHandler Never! {
-    __handler(fn(request: HTTPRequest) { request_id_apply(next, request) })
+    __handler(fn(request: HTTPRequest) { request_id_apply(next, request)? })
 }
 
 priv request_id_apply: fn(next: HTTPHandler, request: HTTPRequest) -> HTTPResponse HTTPError! {
@@ -1232,7 +1232,7 @@ priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> 
 priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
     tagged: with_request_id(mux, request)
     layers: mux_layers(mux)
-    ^current: __handler(fn(routed: HTTPRequest) { select(mux, routed) })
+    ^current: __handler(fn(routed: HTTPRequest) { select(mux, routed)? })
     ^i: layers.len()
     loop i > 0 {
         i -= 1
@@ -1291,10 +1291,6 @@ priv http_error_status: fn(error: HTTPError) -> Int Never! {
 
 priv mux_error_response: fn(mux: HTTPMux, request: HTTPRequest, error: HTTPError) -> HTTPResponse Never! {
     mux_record_error_response(mux, request, http_error_status(error), error)
-}
-
-priv error_response: fn(error: HTTPError) -> HTTPResponse Never! {
-    response(http_error_status(error), error.public())
 }
 
 priv empty_response: fn(status: Int) -> HTTPResponse Never! {
@@ -1372,7 +1368,7 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick Never! {
 priv select: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPResponse HTTPError! {
     pick: mux_pick(mux, request)
     if pick.answer == .Val(answer) -> return Ok(answer)
-    pick.routes[pick.index].handler.handle(pick.request)
+    pick.routes[pick.index].handler.handle(pick.request)?
 }
 
 // Sorted methods, HEAD wherever GET is served, then OPTIONS.
@@ -1981,7 +1977,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
     ^wire: HTTPWire{buffer: [U8]{}, end_ns: rt.clock_mono_ns() + budget}
     ^answered: false
     ^upgraded: false
-    if read_request(stream, wire, mux) == {
+    if read_request(stream, ^wire, mux) == {
         .Ok(received) -> {
             own: server_answer(server, mux, received, refusing)
             if own == .Val(answer) {
@@ -2058,7 +2054,7 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> Never! {
             loop read < C_LINGER_BYTES {
                 remaining: end_ns - rt.clock_mono_ns()
                 if remaining <= 0 -> break
-                count: plain.read_into(dropped, C_READ_BYTES, deadline: Duration{ns: remaining}) ?? break
+                count: plain.read_into(^dropped, C_READ_BYTES, deadline: Duration{ns: remaining}) ?? break
                 if count == 0 -> break
                 read += count
                 dropped.clear()
@@ -2117,7 +2113,7 @@ priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait]> Bool HT
         return Ok(true)
     }
     if stream.tcp == .Val(plain) {
-        count: plain.read_into(wire.buffer, C_READ_BYTES, deadline: Duration{ns: remaining}) ?? {
+        count: plain.read_into(^wire.buffer, C_READ_BYTES, deadline: Duration{ns: remaining}) ?? {
             if accept_timed_out(err) -> return Err(.Reply(408))
             return Ok(false)
         }
@@ -2129,7 +2125,7 @@ priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait]> Bool HT
 // Fill until `need` bytes are buffered; a short stream is a bad request.
 priv wire_need: fn(stream: HTTPConn, wire: ^HTTPWire, need: Int) -[Net, Time.Wait]> HTTPFault! {
     loop wire.buffer.len() < need {
-        more: wire_fill(stream, wire) ?? return Err(err)
+        more: wire_fill(stream, ^wire) ?? return Err(err)
         if !more -> return Err(.Reply(400))
     }
     Ok()
@@ -2140,7 +2136,7 @@ priv wire_line: fn(stream: HTTPConn, wire: ^HTTPWire, from: Int) -[Net, Time.Wai
     ^at: crlf_at(wire.buffer, from)
     loop at < 0 {
         if wire.buffer.len() - from > C_MAX_LINE_BYTES -> return Err(.Reply(400))
-        more: wire_fill(stream, wire) ?? return Err(err)
+        more: wire_fill(stream, ^wire) ?? return Err(err)
         if !more -> return Err(.Reply(400))
         at = crlf_at(wire.buffer, from)
     }
@@ -2181,7 +2177,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     ^split: http.find_double_crlf(wire.buffer)
     loop split < 0 {
         if wire.buffer.len() > C_MAX_HEAD_BYTES -> return Err(.Reply(431))
-        more: wire_fill(stream, wire) ?? return Err(err)
+        more: wire_fill(stream, ^wire) ?? return Err(err)
         if !more {
             if wire.buffer.len() == 0 -> return Err(.Drop)
             return Err(.Reply(400))
@@ -2263,7 +2259,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
         name: spool_open(cell) ?? return Err(.Reply(500))
         to: HTTPSpoolTo{cell: cell.copy(), name: name.copy()}
         // A body the request ended before is the spool's to drop.
-        if spool_read(stream, wire, split, length, chunked, declared, limit, to) == {
+        if spool_read(stream, ^wire, split, length, chunked, declared, limit, to) == {
             .Ok(trailers) -> {
                 ^request: http.server_request(method, target, http.body_empty(), fields)
                 request.__trailers = trailers
@@ -2279,11 +2275,11 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     ^content: [U8]{}
     ^trailers: Headers?{None}
     if chunked {
-        decoded: read_chunked(stream, wire, split, declared, limit, None) ?? return Err(err)
+        decoded: read_chunked(stream, ^wire, split, declared, limit, None) ?? return Err(err)
         content = decoded.body
         trailers = Val(decoded.trailers)
     } else if length > 0 {
-        wire_need(stream, wire, split + length) ?? return Err(err)
+        wire_need(stream, ^wire, split + length) ?? return Err(err)
         content = wire.buffer.slice(split, split + length)
     }
     ^body: http.body_bytes(content)
@@ -2301,10 +2297,10 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
 // one.
 priv spool_read: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, length: Int, chunked: Bool, declared: [String], limit: Int, to: HTTPSpoolTo) -[Net, FS.Read, Time.Wait]> Headers? HTTPFault! {
     if chunked {
-        decoded: read_chunked(stream, wire, start, declared, limit, Val(to)) ?? return Err(err)
+        decoded: read_chunked(stream, ^wire, start, declared, limit, Val(to)) ?? return Err(err)
         return Ok(Val(decoded.trailers))
     }
-    _: spool_pass(stream, wire, start, length, to) ?? return Err(err)
+    _: spool_pass(stream, ^wire, start, length, to) ?? return Err(err)
     Ok(None)
 }
 
@@ -2327,7 +2323,7 @@ priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read]> HTTPAdmitte
     picked: pick.request.copy()
     checked: cell.copy()
     checking: task { mux_admit_run(checked, picked) }
-    decided: checking.join() ?? HTTPAdmit{refused: Val(status_page(500)), max_body: 0}
+    decided: checking.join() ?? HTTPAdmit{refused: Val(mux_record_error_response(mux, head, 500, err)), max_body: 0}
     HTTPAdmitted{admit: decided, cell: Val(cell)}
 }
 
@@ -2366,24 +2362,24 @@ priv read_chunked: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, declared: [
     ^body: [U8]{}
     ^total: 0
     loop {
-        line_end: wire_line(stream, wire, at) ?? return Err(err)
+        line_end: wire_line(stream, ^wire, at) ?? return Err(err)
         size: chunk_size(wire.buffer.slice(at, line_end)) ?? return Err(.Reply(400))
         at = line_end + 2
         if size == 0 -> break
         if total + size > limit -> return Err(.Reply(413))
         total += size
-        if spool == .Val(to) -> at = spool_pass(stream, wire, at, size, to) ?? return Err(err) else {
-            wire_need(stream, wire, at + size) ?? return Err(err)
+        if spool == .Val(to) -> at = spool_pass(stream, ^wire, at, size, to) ?? return Err(err) else {
+            wire_need(stream, ^wire, at + size) ?? return Err(err)
             loop b in wire.buffer.slice(at, at + size) -> body.push(b)
             at += size
         }
-        wire_need(stream, wire, at + 2) ?? return Err(err)
+        wire_need(stream, ^wire, at + 2) ?? return Err(err)
         if wire.buffer[at] != (U8{13}) || wire.buffer[at + 1] != (U8{10}) -> return Err(.Reply(400))
         at += 2
     }
     ^trailers: http.headers()
     loop {
-        line_end: wire_line(stream, wire, at) ?? return Err(err)
+        line_end: wire_line(stream, ^wire, at) ?? return Err(err)
         if line_end == at -> break
         field: field_line(wire.buffer.slice(at, line_end)) ?? return Err(.Reply(400))
         if !list_contains(declared, http.ascii_lower(field.name)) -> return Err(.Reply(400))
@@ -2405,7 +2401,7 @@ priv spool_pass: fn(stream: HTTPConn, wire: ^HTTPWire, at: Int, count: Int, to: 
         if from >= wire.buffer.len() {
             wire.buffer.clear()
             from = 0
-            more: wire_fill(stream, wire) ?? return Err(err)
+            more: wire_fill(stream, ^wire) ?? return Err(err)
             if !more -> return Err(.Reply(400))
         }
         end: if wire.buffer.len() - from < left -> wire.buffer.len() else -> from + left
@@ -2479,30 +2475,30 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time]> [U8] H
     chunked: trailer_names.len() > 0 && !head_only
     content: http.body_all(reply.body) ?? return Err(err)
     ^out: [U8]{}
-    push_text(out, "HTTP/1.1 {status} {http.reason_phrase(status)}\r\n")
-    if http.headers_get(reply.headers, "date") == None -> push_text(out, "Date: {imf_now()}\r\n")
+    push_text(^out, "HTTP/1.1 {status} {http.reason_phrase(status)}\r\n")
+    if http.headers_get(reply.headers, "date") == None -> push_text(^out, "Date: {imf_now()}\r\n")
     loop field in reply.headers.fields {
         if list_contains(skipped, http.ascii_lower(field.name)) -> next
-        push_text(out, "{field.name}: {field.value}\r\n")
+        push_text(^out, "{field.name}: {field.value}\r\n")
     }
     if chunked {
         ^names: ""
         loop name in trailer_names -> names = if names == "" -> name else -> "{names}, {name}"
-        push_text(out, "Transfer-Encoding: chunked\r\nTrailer: {names}\r\n")
-    } else if status == 205 { push_text(out, "Content-Length: 0\r\n") } else if !no_body {
-        push_text(out, "Content-Length: {content.len()}\r\n")
+        push_text(^out, "Transfer-Encoding: chunked\r\nTrailer: {names}\r\n")
+    } else if status == 205 { push_text(^out, "Content-Length: 0\r\n") } else if !no_body {
+        push_text(^out, "Content-Length: {content.len()}\r\n")
     }
-    push_text(out, "Connection: close\r\n\r\n")
+    push_text(^out, "Connection: close\r\n\r\n")
     if head_only || no_body || status == 205 -> return Ok(out)
     if chunked {
         if content.len() > 0 {
-            push_text(out, "{__hex(content.len())}\r\n")
+            push_text(^out, "{__hex(content.len())}\r\n")
             loop b in content -> out.push(b)
-            push_text(out, "\r\n")
+            push_text(^out, "\r\n")
         }
-        push_text(out, "0\r\n")
-        loop field in trailer_fields.fields -> push_text(out, "{field.name}: {field.value}\r\n")
-        push_text(out, "\r\n")
+        push_text(^out, "0\r\n")
+        loop field in trailer_fields.fields -> push_text(^out, "{field.name}: {field.value}\r\n")
+        push_text(^out, "\r\n")
         return Ok(out)
     }
     loop b in content -> out.push(b)

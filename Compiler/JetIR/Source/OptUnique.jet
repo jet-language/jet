@@ -75,7 +75,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
         outer.push(-1)
         ends.push(-1)
         if op == .End || op == .Else {
-            opener: ir_construct_closed(open)
+            opener: ir_construct_closed(^open)
             if f.op[opener] == .Loop {
                 ^_: loops.pop()
                 ends[opener] = at
@@ -153,16 +153,16 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
                 made: lift[k]
                 if made >= 0 && !put.contains(made) {
                     put.push(made)
-                    ir_opt_code_put(code, f.op[made], f.dst[made], f.a[made], f.b[made], f.c[made], f.code_line[made])
+                    ir_opt_code_put(^code, f.op[made], f.dst[made], f.a[made], f.b[made], f.c[made], f.code_line[made])
                 }
                 header: ir_opt_unique_header(f, keys, root, disp, k)
                 if done.contains(header) -> next
                 done.push(header)
-                ir_opt_code_put(code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
+                ir_opt_code_put(^code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
             }
         }
         if target[at] >= 0 || lifted[at] -> next
-        ir_opt_code_put(code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -170,7 +170,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
     moved
 }
 
@@ -244,7 +244,7 @@ ir_opt_reshares: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String],
             next
         }
         op: f.op[at]
-        ir_x64_reads_into(f, at, reads)
+        ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
             if slot < 0 || slot >= count -> next
             if root[slot] == base {
@@ -422,20 +422,20 @@ ir_opt_unique_to_callers: fn(m: IRModule, functions: ^[IRFunction], keys: [Strin
     // One walk finds the functions a FunctionAddress names and those that
     // make a parameter unique anywhere.
     parts = ir_opt_unique_walks(m, keys, view, parts.move(), 1)
-    ir_opt_unique_scanned(parts, view)
+    ir_opt_unique_scanned(^parts, ^view)
     // The candidates, in function order: callee, parameter, the call's
     // index and its helper, with the callee's arity and parameter type.
     parts = ir_opt_unique_walks(m, keys, view, parts.move(), 2)
-    hoisted: ir_opt_unique_candidates(parts, view, notes)
+    hoisted: ir_opt_unique_candidates(^parts, ^view, ^notes)
     if view.ok.len() > 0 {
         // Whether each function calls a candidate (only those take
         // uniques), and the candidates some Call of their callee rules out.
         parts = ir_opt_unique_walks(m, keys, view, parts.move(), 3)
-        ir_opt_unique_judged(parts, view)
+        ir_opt_unique_judged(parts, ^view)
         parts = ir_opt_unique_walks(m, keys, view, parts.move(), 4)
     }
     loop at in 0..<parts.len() {
-        functions.extend(compiler_take_rows<IRFunction>(parts[at].functions))
+        functions.extend(compiler_take_rows<IRFunction>(^parts[at].functions))
     }
     hoisted
 }
@@ -499,10 +499,10 @@ ir_opt_unique_walks: fn(m: IRModule, keys: [String], view: IROptUniqueView, part
 ir_opt_unique_part: fn(m: IRModule, keys: [String], view: IROptUniqueView, part: ^^IROptUniquePart, phase: Int) -> IROptUniquePart Never! {
     ^walked: part.move()
     if phase == {
-        1 -> ir_opt_unique_scan(walked, keys, view)
-        2 -> ir_opt_unique_entries(m, keys, walked, view)
-        3 -> ir_opt_unique_judge(walked, view)
-        else -> ir_opt_unique_put(walked, view)
+        1 -> ir_opt_unique_scan(^walked, keys, view)
+        2 -> ir_opt_unique_entries(m, keys, ^walked, view)
+        3 -> ir_opt_unique_judge(^walked, view)
+        else -> ir_opt_unique_put(^walked, view)
     }
     walked
 }
@@ -531,9 +531,9 @@ ir_opt_unique_entries: fn(m: IRModule, keys: [String], part: ^IROptUniquePart, v
     loop row in 0..<part.functions.len() {
         id: part.start + row
         if view.addressed[id] || !view.unique[id] -> next
-        part.hoisted += ir_opt_hoist_unique(m, part.functions[row], keys, part.notes)
+        part.hoisted += ir_opt_hoist_unique(m, ^part.functions[row], keys, ^part.notes)
         first: part.callees.len()
-        ir_opt_entry_uniques(m, part.functions[row], keys, id, part.callees, part.params, part.sites, part.helpers)
+        ir_opt_entry_uniques(m, part.functions[row], keys, id, ^part.callees, ^part.params, ^part.sites, ^part.helpers)
         loop k in first..<part.callees.len() {
             part.arity.push(part.functions[row].param_count)
             part.types.push(part.functions[row].slot_type[part.params[k]])
@@ -571,11 +571,11 @@ ir_opt_unique_put: fn(part: ^IROptUniquePart, view: IROptUniqueView) Never! {
         ^killed: false
         loop k in view.by_callee[part.start + row] {
             if !view.ok[k] -> next
-            ir_opt_kill(part.functions[row], view.sites[k])
+            ir_opt_kill(^part.functions[row], view.sites[k])
             killed = true
         }
-        put: part.calling[row] && ir_opt_put_uniques(part.functions[row], view.by_callee, view.params, view.helpers, view.ok)
-        if put || killed -> ir_opt_compact(part.functions[row])
+        put: part.calling[row] && ir_opt_put_uniques(^part.functions[row], view.by_callee, view.params, view.helpers, view.ok)
+        if put || killed -> ir_opt_compact(^part.functions[row])
     }
 }
 
@@ -584,7 +584,7 @@ ir_opt_unique_put: fn(part: ^IROptUniquePart, view: IROptUniqueView) Never! {
 ir_opt_unique_scanned: fn(parts: ^[IROptUniquePart], view: ^IROptUniqueView) Never! {
     loop at in 0..<parts.len() {
         loop target in parts[at].addressed -> view.addressed[target] = true
-        compiler_transfer_rows<Bool>(view.unique, parts[at].unique)
+        compiler_transfer_rows<Bool>(^view.unique, ^parts[at].unique)
     }
 }
 
@@ -594,23 +594,23 @@ ir_opt_unique_scanned: fn(parts: ^[IROptUniquePart], view: ^IROptUniqueView) Nev
 ir_opt_unique_candidates: fn(parts: ^[IROptUniquePart], view: ^IROptUniqueView, notes: ^[String]) -> Int Never! {
     loop _ in 0..<view.addressed.len() -> view.by_callee.push([Int]{})
     ^hoisted: 0
-    loop at in 0..<parts.len() -> hoisted += ir_opt_unique_take(view, parts[at], notes)
+    loop at in 0..<parts.len() -> hoisted += ir_opt_unique_take(^view, ^parts[at], ^notes)
     hoisted
 }
 
 // Moves one part's walk 2 results onto the view and `notes`; returns its
 // hoisted calls.
 ir_opt_unique_take: fn(view: ^IROptUniqueView, part: ^IROptUniquePart, notes: ^[String]) -> Int Never! {
-    compiler_transfer_rows<String>(notes, part.notes)
+    compiler_transfer_rows<String>(^notes, ^part.notes)
     loop callee in part.callees {
         view.by_callee[callee].push(view.ok.len())
         view.ok.push(true)
     }
-    compiler_transfer_rows<Int>(view.params, part.params)
-    compiler_transfer_rows<Int>(view.sites, part.sites)
-    compiler_transfer_rows<Int>(view.helpers, part.helpers)
-    compiler_transfer_rows<Int>(view.arity, part.arity)
-    compiler_transfer_rows<Int>(view.types, part.types)
+    compiler_transfer_rows<Int>(^view.params, ^part.params)
+    compiler_transfer_rows<Int>(^view.sites, ^part.sites)
+    compiler_transfer_rows<Int>(^view.helpers, ^part.helpers)
+    compiler_transfer_rows<Int>(^view.arity, ^part.arity)
+    compiler_transfer_rows<Int>(^view.types, ^part.types)
     part.hoisted
 }
 
@@ -688,11 +688,11 @@ ir_opt_put_uniques: fn(f: ^IRFunction, by_callee: [[Int]], params: [Int], helper
             loop k in by_callee[callee] {
                 if !ok[k] -> next
                 arg: f.args[f.b[at] + params[k]]
-                start: ir_args(f, [Int]{arg})
-                ir_opt_code_put(code, IROp.Call, -1, helpers[k], start, 1, f.code_line[at])
+                start: ir_args(^f, [Int]{arg})
+                ir_opt_code_put(^code, IROp.Call, -1, helpers[k], start, 1, f.code_line[at])
             }
         }
-        ir_opt_code_put(code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -711,50 +711,50 @@ ir_opt_put_uniques: fn(f: ^IRFunction, by_callee: [[Int]], params: [Int], helper
 // through the struct, 3 only stores another field.
 ir_opt_unique_field_test: fn(spoil: Int) -> String Never! {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(m, Type.Bool)
-    canvas_tid: ir_module_intern_tid(m, Type.Named{name: "Canvas"})
-    canvas_row: ir_intern_type(m, "Canvas", ir_layout(IRTypeKind.Aggregate, canvas_tid, 56, 8, IRClass.Memory, false, 0, ""))
-    list_tid: ir_module_intern_tid(m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
+    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    flag: ir_scalar_type_row(^m, Type.Bool)
+    canvas_tid: ir_module_intern_tid(^m, Type.Named{name: "Canvas"})
+    canvas_row: ir_intern_type(^m, "Canvas", ir_layout(IRTypeKind.Aggregate, canvas_tid, 56, 8, IRClass.Memory, false, 0, ""))
+    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
+    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
     ^f: ir_function_new("fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    canvas: ir_slot(f, canvas_row, IRSlotKind.Param, ir_intern_name(m, "canvas"), 1)
-    outside: ir_slot(f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(f, IROp.Offset, outside, canvas, 32, -1, 1)
-    n: ir_slot(f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(f, IROp.Load, n, outside, 0, -1, 1)
-    i: ir_slot(f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(f, IROp.Const, one, 1, -1, -1, 1)
-    ^_: ir_open(f, IROp.Loop, 2)
-    done: ir_slot(f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(f, IROp.BrIf, -1, done, 1, -1, 2)
-    field: ir_slot(f, list_row, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(f, IROp.Offset, field, canvas, 32, -1, 2)
-    unique_args: ir_args(f, [Int]{field})
-    ^_: ir_emit(f, IROp.Call, -1, 1, unique_args, 1, 2)
-    data: ir_slot(f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(f, IROp.Load, data, field, 16, -1, 2)
-    ^_: ir_emit(f, IROp.Store, -1, data, 0, one, 2)
+    canvas: ir_slot(^f, canvas_row, IRSlotKind.Param, ir_intern_name(^m, "canvas"), 1)
+    outside: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Offset, outside, canvas, 32, -1, 1)
+    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Load, n, outside, 0, -1, 1)
+    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
+    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
+    ^_: ir_open(^f, IROp.Loop, 2)
+    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
+    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
+    field: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Offset, field, canvas, 32, -1, 2)
+    unique_args: ir_args(^f, [Int]{field})
+    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
+    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Load, data, field, 16, -1, 2)
+    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
     if spoil == {
         1 -> {
-            keep_args: ir_args(f, [Int]{canvas})
-            ^_: ir_emit(f, IROp.Call, -1, 2, keep_args, 1, 2)
+            keep_args: ir_args(^f, [Int]{canvas})
+            ^_: ir_emit(^f, IROp.Call, -1, 2, keep_args, 1, 2)
         }
-        2 -> ^_: ir_emit(f, IROp.Store, -1, canvas, 48, one, 2)
-        3 -> ^_: ir_emit(f, IROp.Store, -1, canvas, 0, one, 2)
+        2 -> ^_: ir_emit(^f, IROp.Store, -1, canvas, 48, one, 2)
+        3 -> ^_: ir_emit(^f, IROp.Store, -1, canvas, 0, one, 2)
         else -> {}
     }
-    ^_: ir_emit(f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(f, 2)
-    ^_: ir_emit(f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(f)
+    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
+    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
+    ir_end(^f, 2)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
+    ir_opt_compact(^f)
     keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
     ^notes: [String]{}
-    moved: ir_opt_hoist_unique(m, f, keys, notes)
+    moved: ir_opt_hoist_unique(m, ^f, keys, ^notes)
     assert_eq(notes.len(), 1)
     if moved == 0 -> return notes[0].copy()
     // The Offset, then the call, go before the Loop; the Loop's data load
@@ -785,36 +785,36 @@ ir_opt_unique_field_test: fn(spoil: Int) -> String Never! {
 // fill after ir_opt_unique_to_callers.
 ir_opt_unique_callers_test: fn(words: Int) -> [Int] Never! {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    list_tid: ir_module_intern_tid(m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
+    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
+    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
     ^main: ir_function_new("main", "test:main.jet.main", "", "main.jet", 1)
-    list: ir_slot(main, list_row, IRSlotKind.Temp, -1, 1)
+    list: ir_slot(^main, list_row, IRSlotKind.Temp, -1, 1)
     loop _ in 0..<2 {
-        list_args: ir_args(main, [Int]{list})
-        ^_: ir_emit(main, IROp.Call, -1, 2, list_args, 1, 1)
+        list_args: ir_args(^main, [Int]{list})
+        ^_: ir_emit(^main, IROp.Call, -1, 2, list_args, 1, 1)
     }
     loop _ in 0..<words {
-        n: ir_slot(main, word, IRSlotKind.Temp, -1, 1)
-        ^_: ir_emit(main, IROp.Const, n, 0, -1, -1, 1)
-        word_args: ir_args(main, [Int]{n})
-        ^_: ir_emit(main, IROp.Call, -1, 2, word_args, 1, 1)
+        n: ir_slot(^main, word, IRSlotKind.Temp, -1, 1)
+        ^_: ir_emit(^main, IROp.Const, n, 0, -1, -1, 1)
+        word_args: ir_args(^main, [Int]{n})
+        ^_: ir_emit(^main, IROp.Call, -1, 2, word_args, 1, 1)
     }
-    ^_: ir_emit(main, IROp.Return, -1, -1, -1, -1, 1)
+    ^_: ir_emit(^main, IROp.Return, -1, -1, -1, -1, 1)
     ^helper: ir_function_new("#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
-    ^_: ir_slot(helper, list_row, IRSlotKind.Param, ir_intern_name(m, "xs"), 1)
-    ^_: ir_emit(helper, IROp.Return, -1, -1, -1, -1, 1)
+    ^_: ir_slot(^helper, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
+    ^_: ir_emit(^helper, IROp.Return, -1, -1, -1, -1, 1)
     ^fill: ir_function_new("fill", "test:main.jet.fill", "", "main.jet", 2)
-    xs: ir_slot(fill, list_row, IRSlotKind.Param, ir_intern_name(m, "xs"), 2)
-    unique_args: ir_args(fill, [Int]{xs})
-    ^_: ir_emit(fill, IROp.Call, -1, 1, unique_args, 1, 2)
-    ^_: ir_emit(fill, IROp.Return, -1, -1, -1, -1, 2)
+    xs: ir_slot(^fill, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 2)
+    unique_args: ir_args(^fill, [Int]{xs})
+    ^_: ir_emit(^fill, IROp.Call, -1, 1, unique_args, 1, 2)
+    ^_: ir_emit(^fill, IROp.Return, -1, -1, -1, -1, 2)
     m.entry = 0
     ^functions: [IRFunction]{main.move(), helper.move(), fill.move()}
-    loop id in 0..<functions.len() -> ir_opt_compact(functions[id])
+    loop id in 0..<functions.len() -> ir_opt_compact(^functions[id])
     ^keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[I64]>", "test:main.jet.fill"}
     ^notes: [String]{}
-    ^_: ir_opt_unique_to_callers(m, functions, keys, notes, compiler_threads_single())
+    ^_: ir_opt_unique_to_callers(m, ^functions, keys, ^notes, compiler_threads_single())
     ^counts: [Int]{}
     rows: [Int]{0, 2}
     loop id in rows {

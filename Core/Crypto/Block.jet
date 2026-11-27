@@ -93,18 +93,18 @@ ARIAKey: struct {
     }
 
     impl Block128 {
-        crypt_block: fn(self, s: ^[U32], b: ^[U8]) Never! { aria_block(self, s, b) }
+        crypt_block: fn(self, s: ^[U32], b: ^[U8]) Never! { aria_block(self, ^s, ^b) }
     }
 
     impl cipher.ForwardBlock {
-        encrypt_one: fn(self, b: ^[U8]) Never! { forward_one(self, b) }
+        encrypt_one: fn(self, b: ^[U8]) Never! { forward_one(self, ^b) }
 
         ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_ctr32(self, ctr, src, off, count, out)
+            forward_ctr32(self, ^ctr, src, off, count, ^out)
         }
 
         cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_cbc(self, iv, src, off, count, out)
+            forward_cbc(self, ^iv, src, off, count, ^out)
         }
     }
 }
@@ -187,22 +187,22 @@ aria_round_key_in: fn(w: [U32], p: Int, ck: Int, t: ^[U32]) Never! {
 
 // w[r..] = A(t) ^ w[x..], the step FO and FE end with.
 aria_round_key_out: fn(w: ^[U32], r: Int, x: Int, t: ^[U32]) Never! {
-    aria_a(t, 0)
+    aria_a(^t, 0)
     loop i in 0..<4 -> w[r + i] = t[i] ~ w[x + i]
 }
 
 // w[r..] = FO(w[p..], CK) ^ w[x..] (aria_fo_xor); `t` is scratch.
 aria_fo_xor: fn(w: ^[U32], r: Int, p: Int, ck: Int, x: Int, t: ^[U32]) Never! {
-    aria_round_key_in(w, p, ck, t)
-    aria_sl1(t)
-    aria_round_key_out(w, r, x, t)
+    aria_round_key_in(w, p, ck, ^t)
+    aria_sl1(^t)
+    aria_round_key_out(^w, r, x, ^t)
 }
 
 // w[r..] = FE(w[p..], CK) ^ w[x..] (aria_fe_xor); `t` is scratch.
 aria_fe_xor: fn(w: ^[U32], r: Int, p: Int, ck: Int, x: Int, t: ^[U32]) Never! {
-    aria_round_key_in(w, p, ck, t)
-    aria_sl2(t)
-    aria_round_key_out(w, r, x, t)
+    aria_round_key_in(w, p, ck, ^t)
+    aria_sl2(^t)
+    aria_round_key_out(^w, r, x, ^t)
 }
 
 // rk[r..] = w[a..] ^ (w[b..] <<< n), the big-endian 128-bit rotation of the
@@ -231,30 +231,30 @@ aria_setkey_enc: fn(key: [#Secret U8]) -> ARIAKey BlockError! {
     ^t: des.subkeys(4)
     ^i: (bits - 128) >> 6
     nr: 12 + 2 * i
-    aria_fo_xor(w, 4, 0, i, 4, t)
+    aria_fo_xor(^w, 4, 0, i, 4, ^t)
     i = if i < 2 -> i + 1 else -> 0
-    aria_fe_xor(w, 8, 4, i, 0, t)
+    aria_fe_xor(^w, 8, 4, i, 0, ^t)
     i = if i < 2 -> i + 1 else -> 0
-    aria_fo_xor(w, 12, 8, i, 4, t)
+    aria_fo_xor(^w, 12, 8, i, 4, ^t)
     ^rk: des.subkeys(68)
     loop k in 0..<4 {
         next_w: 4 * ((k + 1) %% 4)
-        aria_rot128(rk, 4 * k, w, 4 * k, next_w, 128 - 19)
-        aria_rot128(rk, 4 * (k + 4), w, 4 * k, next_w, 128 - 31)
-        aria_rot128(rk, 4 * (k + 8), w, 4 * k, next_w, 61)
-        aria_rot128(rk, 4 * (k + 12), w, 4 * k, next_w, 31)
+        aria_rot128(^rk, 4 * k, w, 4 * k, next_w, 128 - 19)
+        aria_rot128(^rk, 4 * (k + 4), w, 4 * k, next_w, 128 - 31)
+        aria_rot128(^rk, 4 * (k + 8), w, 4 * k, next_w, 61)
+        aria_rot128(^rk, 4 * (k + 12), w, 4 * k, next_w, 31)
     }
-    aria_rot128(rk, 64, w, 0, 4, 19)
+    aria_rot128(^rk, 64, w, 0, 4, 19)
     // w holds enough to rebuild the round keys.
-    wipe_u32s(w)
-    wipe_u32s(t)
+    wipe_u32s(^w)
+    wipe_u32s(^t)
     Ok(ARIAKey{rk: rk, nr: nr})
 }
 
 /// An ARIA key schedule for decryption: the encryption round keys in
 /// reverse order, the middle ones through A (mbedtls_aria_setkey_dec).
 aria_setkey_dec: fn(key: [U8]) -> ARIAKey BlockError! {
-    ^k: aria_setkey_enc(key)
+    ^k: aria_setkey_enc(key)?
     ^i: 0
     ^j: k.nr
     loop i < j {
@@ -266,7 +266,7 @@ aria_setkey_dec: fn(key: [U8]) -> ARIAKey BlockError! {
         i += 1
         j -= 1
     }
-    loop r in 1..<k.nr -> aria_a(k.rk, 4 * r)
+    loop r in 1..<k.nr -> aria_a(^k.rk, 4 * r)
     Ok(k)
 }
 
@@ -279,18 +279,18 @@ aria_block: fn(k: ARIAKey, s: ^[U32], b: ^[U8]) Never! {
     loop c in 0..<4 -> s[c] = get_le32(b, 4 * c)
     ^i: 0
     loop {
-        aria_add_key(s, k.rk, i)
+        aria_add_key(^s, k.rk, i)
         i += 1
-        aria_sl1(s)
-        aria_a(s, 0)
-        aria_add_key(s, k.rk, i)
+        aria_sl1(^s)
+        aria_a(^s, 0)
+        aria_add_key(^s, k.rk, i)
         i += 1
-        aria_sl2(s)
+        aria_sl2(^s)
         if i >= k.nr -> break
-        aria_a(s, 0)
+        aria_a(^s, 0)
     }
-    aria_add_key(s, k.rk, i)
-    loop c in 0..<4 -> put_le32(b, 4 * c, s[c])
+    aria_add_key(^s, k.rk, i)
+    loop c in 0..<4 -> put_le32(^b, 4 * c, s[c])
 }
 
 // ---------------------------------------------------------------------------
@@ -311,18 +311,18 @@ CamelliaKey: struct {
     }
 
     impl Block128 {
-        crypt_block: fn(self, s: ^[U32], b: ^[U8]) Never! { camellia_block(self, s, b) }
+        crypt_block: fn(self, s: ^[U32], b: ^[U8]) Never! { camellia_block(self, ^s, ^b) }
     }
 
     impl cipher.ForwardBlock {
-        encrypt_one: fn(self, b: ^[U8]) Never! { forward_one(self, b) }
+        encrypt_one: fn(self, b: ^[U8]) Never! { forward_one(self, ^b) }
 
         ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_ctr32(self, ctr, src, off, count, out)
+            forward_ctr32(self, ^ctr, src, off, count, ^out)
         }
 
         cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_cbc(self, iv, src, off, count, out)
+            forward_cbc(self, ^iv, src, off, count, ^out)
         }
     }
 }
@@ -606,15 +606,15 @@ camellia_setkey_enc: fn(key: [#Secret U8]) -> CamelliaKey BlockError! {
     ^kc: des.subkeys(16)
     loop i in 0..<8 -> kc[i] = des.get_be32(t, 4 * i)
     loop i in 0..<4 -> kc[8 + i] = kc[i] ~ kc[4 + i]
-    camellia_feistel(kc, 8, sigma(0), sigma(1), 10)
-    camellia_feistel(kc, 10, sigma(2), sigma(3), 8)
+    camellia_feistel(^kc, 8, sigma(0), sigma(1), 10)
+    camellia_feistel(^kc, 10, sigma(2), sigma(3), 8)
     loop i in 0..<4 -> kc[8 + i] = kc[8 + i] ~ kc[i]
-    camellia_feistel(kc, 8, sigma(4), sigma(5), 10)
-    camellia_feistel(kc, 10, sigma(6), sigma(7), 8)
+    camellia_feistel(^kc, 8, sigma(4), sigma(5), 10)
+    camellia_feistel(^kc, 10, sigma(6), sigma(7), 8)
     if bits > 128 {
         loop i in 0..<4 -> kc[12 + i] = kc[4 + i] ~ kc[8 + i]
-        camellia_feistel(kc, 12, sigma(8), sigma(9), 14)
-        camellia_feistel(kc, 14, sigma(10), sigma(11), 12)
+        camellia_feistel(^kc, 12, sigma(8), sigma(9), 14)
+        camellia_feistel(^kc, 14, sigma(10), sigma(11), 12)
     }
     ^rk: des.subkeys(68)
     ^tk: des.subkeys(20)
@@ -639,16 +639,16 @@ camellia_setkey_enc: fn(key: [#Secret U8]) -> CamelliaKey BlockError! {
         from: CAMELLIA_TRANSPOSES[20 * idx + i]
         if from != -1 -> rk[32 + 12 * idx + i] = rk[from]
     }
-    wipe_bytes(t)
-    wipe_u32s(kc)
-    wipe_u32s(tk)
+    wipe_bytes(^t)
+    wipe_u32s(^kc)
+    wipe_u32s(^tk)
     Ok(CamelliaKey{rk: rk, nr: nr})
 }
 
 /// A Camellia key schedule for decryption: the encryption subkeys in the
 /// reverse order (mbedtls_camellia_setkey_dec).
 camellia_setkey_dec: fn(key: [U8]) -> CamelliaKey BlockError! {
-    enc: camellia_setkey_enc(key)
+    enc: camellia_setkey_enc(key)?
     idx: if enc.nr == 4 -> 1 else -> 0
     ^rk: des.subkeys(68)
     ^r: 0
@@ -683,8 +683,8 @@ camellia_block: fn(k: CamelliaKey, s: ^[U32], b: ^[U8]) Never! {
     loop groups > 0 {
         groups -= 1
         loop _ in 0..<3 {
-            camellia_feistel(s, 0, k.rk[r], k.rk[r + 1], 2)
-            camellia_feistel(s, 2, k.rk[r + 2], k.rk[r + 3], 0)
+            camellia_feistel(^s, 0, k.rk[r], k.rk[r + 1], 2)
+            camellia_feistel(^s, 2, k.rk[r + 2], k.rk[r + 3], 0)
             r += 4
         }
         if groups > 0 {
@@ -696,10 +696,10 @@ camellia_block: fn(k: CamelliaKey, s: ^[U32], b: ^[U8]) Never! {
             r += 4
         }
     }
-    des.put_be32(b, 0, s[2] ~ k.rk[r])
-    des.put_be32(b, 4, s[3] ~ k.rk[r + 1])
-    des.put_be32(b, 8, s[0] ~ k.rk[r + 2])
-    des.put_be32(b, 12, s[1] ~ k.rk[r + 3])
+    des.put_be32(^b, 0, s[2] ~ k.rk[r])
+    des.put_be32(^b, 4, s[3] ~ k.rk[r + 1])
+    des.put_be32(^b, 8, s[0] ~ k.rk[r + 2])
+    des.put_be32(^b, 12, s[1] ~ k.rk[r + 3])
 }
 
 // ---------------------------------------------------------------------------
@@ -711,8 +711,8 @@ block_crypt_ecb: fn<K: Block128>(k: K, block: [U8]) -> [U8] BlockError! {
     if block.len() != BLOCK_SIZE -> return Err(.InvalidInputLength)
     ^s: des.subkeys(4)
     ^out: block.copy()
-    k.crypt_block(s, out)
-    wipe_u32s(s)
+    k.crypt_block(^s, ^out)
+    wipe_u32s(^s)
     Ok(out)
 }
 
@@ -729,7 +729,7 @@ block_crypt_cbc: fn<K: Block128>(k: K, mode: BlockMode, iv: ^[U8], input: [U8]) 
         if mode == {
             .Encrypt -> {
                 loop i in 0..<BLOCK_SIZE -> buf[i] = input[at + i] ~ iv[i]
-                k.crypt_block(s, buf)
+                k.crypt_block(^s, ^buf)
                 loop i in 0..<BLOCK_SIZE {
                     out[at + i] = buf[i]
                     iv[i] = buf[i]
@@ -737,7 +737,7 @@ block_crypt_cbc: fn<K: Block128>(k: K, mode: BlockMode, iv: ^[U8], input: [U8]) 
             }
             .Decrypt -> {
                 loop i in 0..<BLOCK_SIZE -> buf[i] = input[at + i]
-                k.crypt_block(s, buf)
+                k.crypt_block(^s, ^buf)
                 loop i in 0..<BLOCK_SIZE {
                     out[at + i] = buf[i] ~ iv[i]
                     iv[i] = input[at + i]
@@ -745,8 +745,8 @@ block_crypt_cbc: fn<K: Block128>(k: K, mode: BlockMode, iv: ^[U8], input: [U8]) 
             }
         }
     }
-    wipe_u32s(s)
-    wipe_bytes(buf)
+    wipe_u32s(^s)
+    wipe_bytes(^buf)
     Ok(out)
 }
 
@@ -759,13 +759,13 @@ block_crypt_cfb128: fn<K: Block128>(k: K, mode: BlockMode, iv_off: ^Int, iv: ^[U
     ^s: des.subkeys(4)
     ^out: cipher.zero_bytes(input.len())
     loop i in 0..<input.len() {
-        if n == 0 -> k.crypt_block(s, iv)
+        if n == 0 -> k.crypt_block(^s, ^iv)
         c: input[i]
         out[i] = c ~ iv[n]
         iv[n] = if mode == .Decrypt -> c else -> out[i]
         n = (n + 1) %% BLOCK_SIZE
     }
-    wipe_u32s(s)
+    wipe_u32s(^s)
     iv_off = n
     Ok(out)
 }
@@ -784,13 +784,13 @@ block_crypt_ctr: fn<K: Block128>(k: K, nc_off: ^Int, nonce_counter: ^[U8], strea
     loop i in 0..<input.len() {
         if n == 0 {
             loop c in 0..<BLOCK_SIZE -> stream_block[c] = nonce_counter[c]
-            k.crypt_block(s, stream_block)
-            cipher.increment(nonce_counter, BLOCK_SIZE)
+            k.crypt_block(^s, ^stream_block)
+            cipher.increment(^nonce_counter, BLOCK_SIZE)
         }
         out[i] = input[i] ~ stream_block[n]
         n = (n + 1) %% BLOCK_SIZE
     }
-    wipe_u32s(s)
+    wipe_u32s(^s)
     nc_off = n
     Ok(out)
 }
@@ -802,41 +802,41 @@ block_crypt_ctr: fn<K: Block128>(k: K, nc_off: ^Int, nonce_counter: ^[U8], strea
 
 forward_one: fn<K: Block128>(k: K, b: ^[U8]) Never! {
     ^s: des.subkeys(4)
-    k.crypt_block(s, b)
-    wipe_u32s(s)
+    k.crypt_block(^s, ^b)
+    wipe_u32s(^s)
 }
 
 forward_ctr32: fn<K: Block128>(k: K, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
     if count <= 0 {
         return
     }
-    cipher.reserve(out, count * BLOCK_SIZE)
+    cipher.reserve(^out, count * BLOCK_SIZE)
     ^s: des.subkeys(4)
     ^ks: cipher.zero_bytes(BLOCK_SIZE)
     loop b in 0..<count {
         loop i in 0..<BLOCK_SIZE -> ks[i] = ctr[i]
-        k.crypt_block(s, ks)
-        cipher.increment(ctr, 4)
+        k.crypt_block(^s, ^ks)
+        cipher.increment(^ctr, 4)
         at: off + BLOCK_SIZE * b
         loop i in 0..<BLOCK_SIZE -> out.push(src[at + i] ~ ks[i])
     }
-    wipe_u32s(s)
-    wipe_bytes(ks)
+    wipe_u32s(^s)
+    wipe_bytes(^ks)
 }
 
 forward_cbc: fn<K: Block128>(k: K, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
     if count <= 0 {
         return
     }
-    cipher.reserve(out, count * BLOCK_SIZE)
+    cipher.reserve(^out, count * BLOCK_SIZE)
     ^s: des.subkeys(4)
     loop b in 0..<count {
         at: off + BLOCK_SIZE * b
         loop i in 0..<BLOCK_SIZE -> iv[i] = iv[i] ~ src[at + i]
-        k.crypt_block(s, iv)
+        k.crypt_block(^s, ^iv)
         loop i in 0..<BLOCK_SIZE -> out.push(iv[i])
     }
-    wipe_u32s(s)
+    wipe_u32s(^s)
 }
 
 ARIA_SB1: [U64]{

@@ -149,9 +149,9 @@ jet_cli_grammar_fail: fn(message: String, color: Bool) -> JetCLIPlan Never! {
 }
 
 jet_cli_grammar_inputs: fn(root: String) -[FS]> JetCLIGrammarInputs JetCLIReadError! {
-    constants: jet_cli_grammar_constants(root)
-    tokens: jet_cli_grammar_tokens(root, constants)
-    anonymous: jet_cli_grammar_anonymous(root)
+    constants: jet_cli_grammar_constants(root)?
+    tokens: jet_cli_grammar_tokens(root, constants)?
+    anonymous: jet_cli_grammar_anonymous(root)?
     ^separator: ""
     loop constant in constants {
         if constant.name == "MARKER_INBODY_SEPARATOR" -> separator = constant.value.copy()
@@ -305,9 +305,9 @@ jet_cli_grammar_constants: fn(root: String) -[FS]> [JetCLIGrammarConstant] JetCL
     loop entry in names {
         if !entry.ends_with(".jet") -> next
         path: "{JET_CLI_GRAMMAR_SYNTAX_DIR}/{entry}"
-        loop line in jet_cli_grammar_read(root, path).split("\n") {
+        loop line in jet_cli_grammar_read(root, path)?.split("\n") {
             found: jet_cli_grammar_constant_line(line.copy()) ?? next
-            value: jet_cli_grammar_string(found.literal, found.name)
+            value: jet_cli_grammar_string(found.literal, found.name)?
             ^known: false
             loop prior in constants {
                 if prior.name != found.name -> next
@@ -328,7 +328,7 @@ jet_cli_grammar_constants: fn(root: String) -[FS]> [JetCLIGrammarConstant] JetCL
 jet_cli_grammar_markers: fn(root: String) -[FS]> [String] JetCLIReadError! {
     ^names: [String]{}
     ^current: String?{None}
-    loop line in jet_cli_grammar_read(root, JET_CLI_GRAMMAR_MARKERS).split("\n") {
+    loop line in jet_cli_grammar_read(root, JET_CLI_GRAMMAR_MARKERS)?.split("\n") {
         head: jet_cli_grammar_marker_head(line.copy())
         if {
             head == .Val(name) -> {
@@ -364,7 +364,7 @@ jet_cli_grammar_marker_head: fn(line: String) -> String? Never! {
 
 // The JET_HIGHLIGHT_TOKENS rows plus every active marker rule.
 jet_cli_grammar_tokens: fn(root: String, constants: [JetCLIGrammarConstant]) -[FS]> [JetCLIGrammarToken] JetCLIReadError! {
-    source: jet_cli_grammar_read(root, JET_CLI_GRAMMAR_HIGHLIGHTS)
+    source: jet_cli_grammar_read(root, JET_CLI_GRAMMAR_HIGHLIGHTS)?
     head: "JET_HIGHLIGHT_TOKENS: [HighlightToken]{{"
     ^start: if source.starts_with(head) -> 0 else -> jet_cli_grammar_find(source, "\n{head}", 0)
     if start > 0 -> start += 1
@@ -382,13 +382,13 @@ jet_cli_grammar_tokens: fn(root: String, constants: [JetCLIGrammarConstant]) -[F
     ^at: jet_cli_grammar_find(table, "text:", 0)
     loop at >= 0 {
         written += 1
-        if jet_cli_grammar_row(table, raw, at, constants) == .Val(token) -> tokens.push(token)
+        if jet_cli_grammar_row(table, raw, at, constants)? == .Val(token) -> tokens.push(token)
         at = jet_cli_grammar_find(table, "text:", at + 5)
     }
     if tokens.len() == 0 || tokens.len() != written {
         return Err(jet_cli_read_error("could not parse every HighlightToken row in {JET_CLI_GRAMMAR_HIGHLIGHTS} (parsed {tokens.len()}, found {written})"))
     }
-    loop name in jet_cli_grammar_markers(root) {
+    loop name in jet_cli_grammar_markers(root)? {
         tokens.push(JetCLIGrammarToken{text: name, class: "MarkerRule"})
     }
     Ok(tokens)
@@ -406,7 +406,7 @@ jet_cli_grammar_row: fn(table: String, raw: [U8], at: Int, constants: [JetCLIGra
         cursor < raw.len() && raw[cursor] == (U8{34}) -> {
             end: jet_cli_grammar_literal_end(raw, cursor)
             if end < 0 -> return Ok(None)
-            text = jet_cli_grammar_string(jet_cli_grammar_slice(table, cursor, end), "text")
+            text = jet_cli_grammar_string(jet_cli_grammar_slice(table, cursor, end), "text")?
             cursor = end
         }
         else -> {
@@ -453,7 +453,7 @@ jet_cli_grammar_row: fn(table: String, raw: [U8], at: Int, constants: [JetCLIGra
 // load, so the anonymous node types tree-sitter generated from grammar.js are
 // the only words a Zed query may name.
 jet_cli_grammar_anonymous: fn(root: String) -[FS]> [String] JetCLIReadError! {
-    text: jet_cli_grammar_read(root, JET_CLI_GRAMMAR_NODE_TYPES)
+    text: jet_cli_grammar_read(root, JET_CLI_GRAMMAR_NODE_TYPES)?
     value: cli_grammar_json.parse(text) ?? return Err(jet_cli_read_error("could not parse {JET_CLI_GRAMMAR_NODE_TYPES}: {err.reason}"))
     nodes: if value == {
         .Array(items) -> items

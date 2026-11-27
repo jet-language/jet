@@ -86,26 +86,26 @@ PascalSurface: struct {
 
 // Build the FreePascal library at `path` and bind its exported cdecl surface.
 pkg_pascal_bind: fn(path: String, source: String, lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> PascalBindResult ForeignBindError! {
-    pkg_binder_require_lib_name(lib)
-    surface: pkg_pascal_parse(source)
+    pkg_binder_require_lib_name(lib)?
+    surface: pkg_pascal_parse(source)?
     compiler: pkg_binder_resolved_tool_path("fpc") ?? return Err(ForeignBindError.ToolMissing("fpc"))
     c_compiler: pkg_binder_resolved_tool_path("cc") ?? return Err(ForeignBindError.ToolMissing("cc"))
     archiver: pkg_binder_resolved_tool_path("ar") ?? return Err(ForeignBindError.ToolMissing("ar"))
-    build: pkg_worker_prepare_build(cache, "pascal", lib, "Pascal")
+    build: pkg_worker_prepare_build(cache, "pascal", lib, "Pascal")?
     runtime: files.join(cache, "libjet_pascal_{lib}_runtime{VariantOS.current().shared_ext()}")
     pkg_binder_remove_file_quiet(runtime)
-    pkg_pascal_run([String]{compiler, "-Mobjfpc", "-Cg", "-O2", "-FU{build}", "-FE{cache}", "-o{runtime}", path}, "fpc")
+    pkg_pascal_run([String]{compiler, "-Mobjfpc", "-Cg", "-O2", "-FU{build}", "-FE{cache}", "-o{runtime}", path}, "fpc")?
     if !files.is_file(runtime) {
         return Err(ForeignBindError.Source("FreePascal did not produce the requested shared library"))
     }
     abi: "jet_pascal_{lib}"
     bridge: files.join(build, "{abi}.c")
     object: files.join(build, "{abi}.o")
-    pkg_binder_write(bridge, pkg_pascal_render_c(lib, surface), "could not write Pascal handle bridge")
-    pkg_pascal_run([String]{c_compiler, "-std=c11", "-fPIC", "-c", bridge, "-o", object}, "cc")
+    pkg_binder_write(bridge, pkg_pascal_render_c(lib, surface), "could not write Pascal handle bridge")?
+    pkg_pascal_run([String]{c_compiler, "-std=c11", "-fPIC", "-c", bridge, "-o", object}, "cc")?
     archive: files.join(cache, "libjet_pascal_{lib}.a")
     pkg_binder_remove_file_quiet(archive)
-    pkg_pascal_run([String]{archiver, "rcs", archive, object}, "ar")
+    pkg_pascal_run([String]{archiver, "rcs", archive, object}, "ar")?
     digest: pkg_binder_identity_digest([String]{"jet-pascal-bind-v1", source, compiler})
     ^bound: [String]{}
     loop routine in surface.plain -> bound.push(routine.name)
@@ -115,7 +115,7 @@ pkg_pascal_bind: fn(path: String, source: String, lib: String, cache: String) -[
     bound.sort()
     source_identity: files.canonicalize(path) ?? path
     ^provenance: "schema=jet-pascal-bind-v1\nsource={source_identity}\nlibrary={lib}\nabi=cdecl\nint64=Jet.Int\ndouble=Jet.Float\nhandles=opaque-int64-generation\ncompiler={compiler}\nexports={bound.join(",")}\nsha256={digest}\n"
-    pkg_binder_append_artifact_boundary(provenance, PASCAL_MODULE_ROOT, "Pascal", lib, path, archive, "fpc={compiler};cc={c_compiler};ar={archiver}")
+    pkg_binder_append_artifact_boundary(^provenance, PASCAL_MODULE_ROOT, "Pascal", lib, path, archive, "fpc={compiler};cc={c_compiler};ar={archiver}")?
     generated: pkg_pascal_render_jet(lib, surface)
     pkg_binder_remove_tree_quiet(build)
     Ok(PascalBindResult{source: generated, bound: bound, archive: archive, runtime: runtime, provenance: provenance})
@@ -124,7 +124,7 @@ pkg_pascal_bind: fn(path: String, source: String, lib: String, cache: String) -[
 // One supervised Pascal build tool; a failure reports stderr (or stdout when
 // stderr is empty), with any `Fatal:` line collapsed to "compilation failed".
 pkg_pascal_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, PKG_PASCAL_TOOL_ACTION)
+    output: pkg_binder_capture(argv, None, tool, PKG_PASCAL_TOOL_ACTION)?
     if output.success {
         return
     }
@@ -171,7 +171,7 @@ pkg_pascal_parse: fn(source: String) -> PascalSurface ForeignBindError! {
     if group == "" {
         return Err(ForeignBindError.Source("the Pascal class name cannot form a handle name"))
     }
-    routines: pkg_pascal_scan_routines(lower, exports)
+    routines: pkg_pascal_scan_routines(lower, exports)?
     loop export in exports {
         ^found: false
         loop routine in routines {
@@ -276,7 +276,7 @@ pkg_pascal_scan_routines: fn(lower: String, exports: [String]) -> [PascalRoutine
             cursor = next_declaration
             next
         }
-        routine: pkg_pascal_parse_routine(pkg_binder_slice(lower, start, cdecl_at), is_procedure)
+        routine: pkg_pascal_parse_routine(pkg_binder_slice(lower, start, cdecl_at), is_procedure)?
         ^known: false
         loop existing in routines {
             if existing.name == routine.name -> known = true

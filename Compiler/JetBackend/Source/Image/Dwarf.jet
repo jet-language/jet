@@ -155,7 +155,7 @@ dwarf_patch_u32: fn(bytes: ^[U8], at: Int, value: Int) Never! {
 // The 4-byte length field at `at`: the bytes after it, to the end.
 dwarf_patch_length: fn(bytes: ^[U8], at: Int) Never! {
     length: bytes.len() - at - 4
-    dwarf_patch_u32(bytes, at, length)
+    dwarf_patch_u32(^bytes, at, length)
 }
 
 // The bytes a uleb of `value` takes.
@@ -189,65 +189,65 @@ dwarf_cfa_advance: fn(cfi: ^[U8], from: Int, to: Int) Never! {
         return
     }
     if {
-        delta < 64 -> dwarf_u8(cfi, (0x40) | delta)
+        delta < 64 -> dwarf_u8(^cfi, (0x40) | delta)
         delta < 256 -> {
-            dwarf_u8(cfi, 0x02)
-            dwarf_u8(cfi, delta)
+            dwarf_u8(^cfi, 0x02)
+            dwarf_u8(^cfi, delta)
         }
         delta < 65536 -> {
-            dwarf_u8(cfi, 0x03)
-            elf64_u16(cfi, delta)
+            dwarf_u8(^cfi, 0x03)
+            elf64_u16(^cfi, delta)
         }
         else -> {
-            dwarf_u8(cfi, 0x04)
-            elf64_u32(cfi, delta)
+            dwarf_u8(^cfi, 0x04)
+            elf64_u32(^cfi, delta)
         }
     }
 }
 
 dwarf_cfa_def_cfa: fn(cfi: ^[U8], reg: Int, offset: Int) Never! {
-    dwarf_u8(cfi, 0x0c)
-    dwarf_uleb(cfi, reg)
-    dwarf_uleb(cfi, offset)
+    dwarf_u8(^cfi, 0x0c)
+    dwarf_uleb(^cfi, reg)
+    dwarf_uleb(^cfi, offset)
 }
 
 dwarf_cfa_def_cfa_register: fn(cfi: ^[U8], reg: Int) Never! {
-    dwarf_u8(cfi, 0x0d)
-    dwarf_uleb(cfi, reg)
+    dwarf_u8(^cfi, 0x0d)
+    dwarf_uleb(^cfi, reg)
 }
 
 dwarf_cfa_def_cfa_offset: fn(cfi: ^[U8], offset: Int) Never! {
-    dwarf_u8(cfi, 0x0e)
-    dwarf_uleb(cfi, offset)
+    dwarf_u8(^cfi, 0x0e)
+    dwarf_uleb(^cfi, offset)
 }
 
 // `reg` is saved at CFA - 8 * `factored`.
 dwarf_cfa_offset: fn(cfi: ^[U8], reg: Int, factored: Int) Never! {
     if {
-        reg < 64 -> dwarf_u8(cfi, (0x80) | reg)
+        reg < 64 -> dwarf_u8(^cfi, (0x80) | reg)
         else -> {
-            dwarf_u8(cfi, 0x05)
-            dwarf_uleb(cfi, reg)
+            dwarf_u8(^cfi, 0x05)
+            dwarf_uleb(^cfi, reg)
         }
     }
-    dwarf_uleb(cfi, factored)
+    dwarf_uleb(^cfi, factored)
 }
 
 // `reg` holds its caller's value (DW_CFA_same_value).
 dwarf_cfa_same_value: fn(cfi: ^[U8], reg: Int) Never! {
-    dwarf_u8(cfi, 0x08)
-    dwarf_uleb(cfi, reg)
+    dwarf_u8(^cfi, 0x08)
+    dwarf_uleb(^cfi, reg)
 }
 
-dwarf_cfa_remember_state: fn(cfi: ^[U8]) Never! { dwarf_u8(cfi, 0x0a) }
+dwarf_cfa_remember_state: fn(cfi: ^[U8]) Never! { dwarf_u8(^cfi, 0x0a) }
 
-dwarf_cfa_restore_state: fn(cfi: ^[U8]) Never! { dwarf_u8(cfi, 0x0b) }
+dwarf_cfa_restore_state: fn(cfi: ^[U8]) Never! { dwarf_u8(^cfi, 0x0b) }
 
 // Pad a CIE or FDE with DW_CFA_nop so the record (length field included)
 // is a whole number of words.
 dwarf_eh_finish: fn(eh: ^[U8], start: Int) Never! {
     loop _ in 0..<((8 - (eh.len() - start) % 8) % 8) -> eh.push(U8{0})
-    dwarf_patch_length(eh, start)
+    dwarf_patch_length(^eh, start)
 }
 
 dwarf_eh_frame: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
@@ -270,16 +270,16 @@ dwarf_eh_chunk: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symb
     patches.try_reserve(count) ?? ()
     loop index in start..<end {
         f_start: eh.len()
-        elf64_u32(eh, 0)
+        elf64_u32(^eh, 0)
         cie_pointer: eh.len()
         patches.push(cie_pointer)
-        elf64_u32(eh, 0)
+        elf64_u32(^eh, 0)
         relas.push(X64ObjectRela{at: eh.len(), symbol: dwarf_function_symbol(symbols, index), kind: ELF64_R_X86_64_PC32, addend: offsets[index]})
-        elf64_u32(eh, 0)
-        elf64_u32(eh, sizes[index])
-        dwarf_uleb(eh, 0)
+        elf64_u32(^eh, 0)
+        elf64_u32(^eh, sizes[index])
+        dwarf_uleb(^eh, 0)
         eh.extend(debug[index].cfi)
-        dwarf_eh_finish(eh, f_start)
+        dwarf_eh_finish(^eh, f_start)
     }
     DwarfEhChunk{bytes: eh.move(), relas: relas.move(), patches: patches.move()}
 }
@@ -304,18 +304,18 @@ dwarf_eh_frame_threads: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [In
     ^eh: [U8]{}
     // CIE: version 1, augmentation "zR" (FDE addresses pcrel sdata4), code
     // alignment 1, data alignment -8, return address column 16 (rip).
-    elf64_u32(eh, 0)
-    elf64_u32(eh, 0)
-    dwarf_u8(eh, 1)
-    dwarf_string(eh, "zR")
-    dwarf_uleb(eh, 1)
-    dwarf_sleb(eh, -8)
-    dwarf_u8(eh, 16)
-    dwarf_uleb(eh, 1)
-    dwarf_u8(eh, 0x1b)
-    dwarf_cfa_def_cfa(eh, 7, 8)
-    dwarf_cfa_offset(eh, 16, 1)
-    dwarf_eh_finish(eh, 0)
+    elf64_u32(^eh, 0)
+    elf64_u32(^eh, 0)
+    dwarf_u8(^eh, 1)
+    dwarf_string(^eh, "zR")
+    dwarf_uleb(^eh, 1)
+    dwarf_sleb(^eh, -8)
+    dwarf_u8(^eh, 16)
+    dwarf_uleb(^eh, 1)
+    dwarf_u8(^eh, 0x1b)
+    dwarf_cfa_def_cfa(^eh, 7, 8)
+    dwarf_cfa_offset(^eh, 16, 1)
+    dwarf_eh_finish(^eh, 0)
     count: sizes.len()
     admitted: compiler_threads_admit(threads, count, count, 2048, 0, 0)
     workers: if admitted > 8 -> 8 else -> admitted
@@ -325,16 +325,16 @@ dwarf_eh_frame_threads: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [In
         eh.try_reserve(eh.len() + count * 32) ?? ()
         loop (index, size) in sizes {
             start: eh.len()
-            elf64_u32(eh, 0)
+            elf64_u32(^eh, 0)
             // CIE pointer: the distance back from this field to the CIE.
             cie_pointer: eh.len()
-            elf64_u32(eh, cie_pointer)
+            elf64_u32(^eh, cie_pointer)
             relas.push(X64ObjectRela{at: eh.len(), symbol: dwarf_function_symbol(symbols, index), kind: ELF64_R_X86_64_PC32, addend: offsets[index]})
-            elf64_u32(eh, 0)
-            elf64_u32(eh, size)
-            dwarf_uleb(eh, 0)
+            elf64_u32(^eh, 0)
+            elf64_u32(^eh, size)
+            dwarf_uleb(^eh, 0)
             eh.extend(debug[index].cfi)
-            dwarf_eh_finish(eh, start)
+            dwarf_eh_finish(^eh, start)
         }
         return DwarfSectionRows{bytes: eh.move(), relas: relas.move()}
     }
@@ -356,7 +356,7 @@ dwarf_eh_frame_threads: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [In
         eh.extend(chunk.bytes)
         loop p in chunk.patches {
             at: base + p
-            dwarf_patch_u32(eh, at, at)
+            dwarf_patch_u32(^eh, at, at)
         }
         loop r in chunk.relas {
             relas.push(X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
@@ -527,12 +527,12 @@ DW_FORM_RNGLISTX: 0x23
 // One abbreviation: code, DIE tag, whether it has children, then
 // (attribute, form) pairs.
 dwarf_abbrev: fn(bytes: ^[U8], code: Int, die: Int, children: Bool, attributes: [Int]) Never! {
-    dwarf_uleb(bytes, code)
-    dwarf_uleb(bytes, die)
-    dwarf_u8(bytes, if children -> 1 else -> 0)
-    loop attribute in attributes -> dwarf_uleb(bytes, attribute)
-    dwarf_uleb(bytes, 0)
-    dwarf_uleb(bytes, 0)
+    dwarf_uleb(^bytes, code)
+    dwarf_uleb(^bytes, die)
+    dwarf_u8(^bytes, if children -> 1 else -> 0)
+    loop attribute in attributes -> dwarf_uleb(^bytes, attribute)
+    dwarf_uleb(^bytes, 0)
+    dwarf_uleb(^bytes, 0)
 }
 
 // With `sections` (one section per function) the unit has no address range.
@@ -549,19 +549,19 @@ dwarf_abbrevs: fn(sections: Bool, sites: Bool) -> [U8] Never! {
     ^unit: [Int]{DW_AT_PRODUCER, DW_FORM_STRING, DW_AT_LANGUAGE, DW_FORM_DATA2, DW_AT_NAME, DW_FORM_STRING, DW_AT_COMP_DIR, DW_FORM_STRING}
     if !sections -> unit.extend([Int]{DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_DATA8})
     unit.extend([Int]{DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET, DW_AT_ADDR_BASE, DW_FORM_SEC_OFFSET, DW_AT_LOCLISTS_BASE, DW_FORM_SEC_OFFSET, DW_AT_RNGLISTS_BASE, DW_FORM_SEC_OFFSET})
-    dwarf_abbrev(a, DWARF_ABBREV_UNIT, 0x11, true, unit)
-    dwarf_abbrev(a, DWARF_ABBREV_BASE, 0x24, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_ENCODING, DW_FORM_DATA1, DW_AT_BYTE_SIZE, DW_FORM_DATA1})
-    dwarf_abbrev(a, DWARF_ABBREV_POINTER, 0x0f, false, [Int]{DW_AT_BYTE_SIZE, DW_FORM_DATA1, DW_AT_TYPE, DW_FORM_REF4})
-    dwarf_abbrev(a, DWARF_ABBREV_VOID_POINTER, 0x0f, false, [Int]{DW_AT_BYTE_SIZE, DW_FORM_DATA1})
-    dwarf_abbrev(a, DWARF_ABBREV_STRUCT, 0x13, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_UDATA})
-    dwarf_abbrev(a, DWARF_ABBREV_MEMBER, 0x0d, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_TYPE, DW_FORM_REF4, DW_AT_DATA_MEMBER_LOCATION, DW_FORM_UDATA})
-    dwarf_abbrev(a, DWARF_ABBREV_UNION, 0x17, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_UDATA})
-    dwarf_abbrev(a, DWARF_ABBREV_ENUM, 0x04, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_DATA1})
-    dwarf_abbrev(a, DWARF_ABBREV_ENUMERATOR, 0x28, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_CONST_VALUE, DW_FORM_SDATA})
-    dwarf_abbrev(a, DWARF_ABBREV_TYPEDEF, 0x16, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_TYPE, DW_FORM_REF4})
-    dwarf_abbrev(a, DWARF_ABBREV_OPAQUE, 0x13, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_UDATA, DW_AT_DECLARATION, DW_FORM_FLAG_PRESENT})
+    dwarf_abbrev(^a, DWARF_ABBREV_UNIT, 0x11, true, unit)
+    dwarf_abbrev(^a, DWARF_ABBREV_BASE, 0x24, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_ENCODING, DW_FORM_DATA1, DW_AT_BYTE_SIZE, DW_FORM_DATA1})
+    dwarf_abbrev(^a, DWARF_ABBREV_POINTER, 0x0f, false, [Int]{DW_AT_BYTE_SIZE, DW_FORM_DATA1, DW_AT_TYPE, DW_FORM_REF4})
+    dwarf_abbrev(^a, DWARF_ABBREV_VOID_POINTER, 0x0f, false, [Int]{DW_AT_BYTE_SIZE, DW_FORM_DATA1})
+    dwarf_abbrev(^a, DWARF_ABBREV_STRUCT, 0x13, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_UDATA})
+    dwarf_abbrev(^a, DWARF_ABBREV_MEMBER, 0x0d, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_TYPE, DW_FORM_REF4, DW_AT_DATA_MEMBER_LOCATION, DW_FORM_UDATA})
+    dwarf_abbrev(^a, DWARF_ABBREV_UNION, 0x17, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_UDATA})
+    dwarf_abbrev(^a, DWARF_ABBREV_ENUM, 0x04, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_DATA1})
+    dwarf_abbrev(^a, DWARF_ABBREV_ENUMERATOR, 0x28, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_CONST_VALUE, DW_FORM_SDATA})
+    dwarf_abbrev(^a, DWARF_ABBREV_TYPEDEF, 0x16, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_TYPE, DW_FORM_REF4})
+    dwarf_abbrev(^a, DWARF_ABBREV_OPAQUE, 0x13, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_UDATA, DW_AT_DECLARATION, DW_FORM_FLAG_PRESENT})
     dwarf_abbrev(
-        a,
+        ^a,
         DWARF_ABBREV_SUBPROGRAM,
         0x2e,
         true,
@@ -583,7 +583,7 @@ dwarf_abbrevs: fn(sections: Bool, sites: Bool) -> [U8] Never! {
         },
     )
     dwarf_abbrev(
-        a,
+        ^a,
         DWARF_ABBREV_GENERATED,
         0x2e,
         false,
@@ -600,17 +600,17 @@ dwarf_abbrevs: fn(sections: Bool, sites: Bool) -> [U8] Never! {
             DW_FORM_FLAG_PRESENT,
         },
     )
-    dwarf_abbrev(a, DWARF_ABBREV_PARAMETER, 0x05, false, located)
-    dwarf_abbrev(a, DWARF_ABBREV_VARIABLE, 0x34, false, located)
-    dwarf_abbrev(a, DWARF_ABBREV_PARAMETER_UNLOCATED, 0x05, false, named_variable)
-    dwarf_abbrev(a, DWARF_ABBREV_VARIABLE_UNLOCATED, 0x34, false, named_variable)
-    dwarf_abbrev(a, DWARF_ABBREV_ANONYMOUS_UNION, 0x17, true, [Int]{DW_AT_BYTE_SIZE, DW_FORM_UDATA})
+    dwarf_abbrev(^a, DWARF_ABBREV_PARAMETER, 0x05, false, located)
+    dwarf_abbrev(^a, DWARF_ABBREV_VARIABLE, 0x34, false, located)
+    dwarf_abbrev(^a, DWARF_ABBREV_PARAMETER_UNLOCATED, 0x05, false, named_variable)
+    dwarf_abbrev(^a, DWARF_ABBREV_VARIABLE_UNLOCATED, 0x34, false, named_variable)
+    dwarf_abbrev(^a, DWARF_ABBREV_ANONYMOUS_UNION, 0x17, true, [Int]{DW_AT_BYTE_SIZE, DW_FORM_UDATA})
     // The abstract subprogram of a function inlined somewhere (DW_INL_inlined)
     // and one concrete inlined copy.
-    dwarf_abbrev(a, DWARF_ABBREV_ABSTRACT, 0x2e, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_DECL_FILE, DW_FORM_UDATA, DW_AT_DECL_LINE, DW_FORM_UDATA, DW_AT_INLINE, DW_FORM_DATA1})
-    dwarf_abbrev(a, DWARF_ABBREV_ABSTRACT_GENERATED, 0x2e, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_ARTIFICIAL, DW_FORM_FLAG_PRESENT, DW_AT_INLINE, DW_FORM_DATA1})
+    dwarf_abbrev(^a, DWARF_ABBREV_ABSTRACT, 0x2e, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_DECL_FILE, DW_FORM_UDATA, DW_AT_DECL_LINE, DW_FORM_UDATA, DW_AT_INLINE, DW_FORM_DATA1})
+    dwarf_abbrev(^a, DWARF_ABBREV_ABSTRACT_GENERATED, 0x2e, false, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_ARTIFICIAL, DW_FORM_FLAG_PRESENT, DW_AT_INLINE, DW_FORM_DATA1})
     dwarf_abbrev(
-        a,
+        ^a,
         DWARF_ABBREV_INLINED,
         0x1d,
         true,
@@ -627,22 +627,22 @@ dwarf_abbrevs: fn(sections: Bool, sites: Bool) -> [U8] Never! {
     )
     // A variant part, selected by the discriminant member it names, and
     // its variants: one per discriminant value and the default.
-    dwarf_abbrev(a, DWARF_ABBREV_VARIANT_PART, 0x33, true, [Int]{DW_AT_DISCR, DW_FORM_REF4})
-    dwarf_abbrev(a, DWARF_ABBREV_VARIANT, 0x19, true, [Int]{DW_AT_DISCR_VALUE, DW_FORM_SDATA})
-    dwarf_abbrev(a, DWARF_ABBREV_DEFAULT_VARIANT, 0x19, true, [Int]{})
+    dwarf_abbrev(^a, DWARF_ABBREV_VARIANT_PART, 0x33, true, [Int]{DW_AT_DISCR, DW_FORM_REF4})
+    dwarf_abbrev(^a, DWARF_ABBREV_VARIANT, 0x19, true, [Int]{DW_AT_DISCR_VALUE, DW_FORM_SDATA})
+    dwarf_abbrev(^a, DWARF_ABBREV_DEFAULT_VARIANT, 0x19, true, [Int]{})
     // A call its caller keeps arguments of: its return address, the line
     // and column of the source node that made it and, as its children,
     // each kept argument's register (DW_OP_reg*) and value there
     // (DW_AT_call_value).
-    dwarf_abbrev(a, DWARF_ABBREV_CALL_ARGUMENTS, 0x48, true, [Int]{DW_AT_CALL_RETURN_PC, DW_FORM_ADDR, DW_AT_CALL_LINE, DW_FORM_UDATA, DW_AT_CALL_COLUMN, DW_FORM_UDATA})
-    dwarf_abbrev(a, DWARF_ABBREV_CALL_ARGUMENT, 0x49, false, [Int]{DW_AT_LOCATION, DW_FORM_EXPRLOC, DW_AT_CALL_VALUE, DW_FORM_EXPRLOC})
+    dwarf_abbrev(^a, DWARF_ABBREV_CALL_ARGUMENTS, 0x48, true, [Int]{DW_AT_CALL_RETURN_PC, DW_FORM_ADDR, DW_AT_CALL_LINE, DW_FORM_UDATA, DW_AT_CALL_COLUMN, DW_FORM_UDATA})
+    dwarf_abbrev(^a, DWARF_ABBREV_CALL_ARGUMENT, 0x49, false, [Int]{DW_AT_LOCATION, DW_FORM_EXPRLOC, DW_AT_CALL_VALUE, DW_FORM_EXPRLOC})
     if sites {
         // An allocating call: its return address and the type of what its
         // block holds (DW_AT_type, beyond DWARF's call site attributes).
-        dwarf_abbrev(a, DWARF_ABBREV_CALL_SITE, 0x48, false, [Int]{DW_AT_CALL_RETURN_PC, DW_FORM_ADDR, DW_AT_TYPE, DW_FORM_REF4})
-        dwarf_abbrev(a, DWARF_ABBREV_GENERATED_SITES, 0x2e, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_LOW_PC, DW_FORM_ADDRX, DW_AT_HIGH_PC, DW_FORM_UDATA, DW_AT_FRAME_BASE, DW_FORM_EXPRLOC, DW_AT_ARTIFICIAL, DW_FORM_FLAG_PRESENT})
+        dwarf_abbrev(^a, DWARF_ABBREV_CALL_SITE, 0x48, false, [Int]{DW_AT_CALL_RETURN_PC, DW_FORM_ADDR, DW_AT_TYPE, DW_FORM_REF4})
+        dwarf_abbrev(^a, DWARF_ABBREV_GENERATED_SITES, 0x2e, true, [Int]{DW_AT_NAME, DW_FORM_STRING, DW_AT_LOW_PC, DW_FORM_ADDRX, DW_AT_HIGH_PC, DW_FORM_UDATA, DW_AT_FRAME_BASE, DW_FORM_EXPRLOC, DW_AT_ARTIFICIAL, DW_FORM_FLAG_PRESENT})
     }
-    dwarf_uleb(a, 0)
+    dwarf_uleb(^a, 0)
     a
 }
 
@@ -663,18 +663,18 @@ dwarf_encoding: fn(encoding: X64DebugEncoding) -> Int Never! {
 dwarf_type_ref: fn(info: ^[U8], refs: ^[Int], rows: ^[Int], row: Int) Never! {
     refs.push(info.len())
     rows.push(row)
-    elf64_u32(info, 0)
+    elf64_u32(^info, 0)
 }
 
 dwarf_members: fn(info: ^[U8], refs: ^[Int], rows: ^[Int], members: [X64DebugMember]) Never! {
     loop member in members {
         if member.ty < 0 -> next
-        dwarf_uleb(info, DWARF_ABBREV_MEMBER)
-        dwarf_string(info, member.name)
-        dwarf_type_ref(info, refs, rows, member.ty)
-        dwarf_uleb(info, member.offset)
+        dwarf_uleb(^info, DWARF_ABBREV_MEMBER)
+        dwarf_string(^info, member.name)
+        dwarf_type_ref(^info, ^refs, ^rows, member.ty)
+        dwarf_uleb(^info, member.offset)
     }
-    dwarf_uleb(info, 0)
+    dwarf_uleb(^info, 0)
 }
 
 // Every type DIE, in row order; returns each row's DIE offset.
@@ -686,100 +686,100 @@ dwarf_types: fn(info: ^[U8], types: [X64DebugType]) -> [Int] Never! {
         offsets.push(info.len())
         if ty.kind == {
             .Base(encoding) -> {
-                dwarf_uleb(info, DWARF_ABBREV_BASE)
-                dwarf_string(info, ty.name)
-                dwarf_u8(info, dwarf_encoding(encoding))
-                dwarf_u8(info, ty.size)
+                dwarf_uleb(^info, DWARF_ABBREV_BASE)
+                dwarf_string(^info, ty.name)
+                dwarf_u8(^info, dwarf_encoding(encoding))
+                dwarf_u8(^info, ty.size)
             }
             .Pointer(target) -> {
                 if {
                     target >= 0 -> {
-                        dwarf_uleb(info, DWARF_ABBREV_POINTER)
-                        dwarf_u8(info, 8)
-                        dwarf_type_ref(info, refs, rows, target)
+                        dwarf_uleb(^info, DWARF_ABBREV_POINTER)
+                        dwarf_u8(^info, 8)
+                        dwarf_type_ref(^info, ^refs, ^rows, target)
                     }
                     else -> {
-                        dwarf_uleb(info, DWARF_ABBREV_VOID_POINTER)
-                        dwarf_u8(info, 8)
+                        dwarf_uleb(^info, DWARF_ABBREV_VOID_POINTER)
+                        dwarf_u8(^info, 8)
                     }
                 }
             }
             .Struct(members) -> {
-                dwarf_uleb(info, DWARF_ABBREV_STRUCT)
-                dwarf_string(info, ty.name)
-                dwarf_uleb(info, ty.size)
-                dwarf_members(info, refs, rows, members)
+                dwarf_uleb(^info, DWARF_ABBREV_STRUCT)
+                dwarf_string(^info, ty.name)
+                dwarf_uleb(^info, ty.size)
+                dwarf_members(^info, ^refs, ^rows, members)
             }
             .Union(members) -> {
                 if {
-                    ty.name == "" -> dwarf_uleb(info, DWARF_ABBREV_ANONYMOUS_UNION)
+                    ty.name == "" -> dwarf_uleb(^info, DWARF_ABBREV_ANONYMOUS_UNION)
                     else -> {
-                        dwarf_uleb(info, DWARF_ABBREV_UNION)
-                        dwarf_string(info, ty.name)
+                        dwarf_uleb(^info, DWARF_ABBREV_UNION)
+                        dwarf_string(^info, ty.name)
                     }
                 }
-                dwarf_uleb(info, ty.size)
-                dwarf_members(info, refs, rows, members)
+                dwarf_uleb(^info, ty.size)
+                dwarf_members(^info, ^refs, ^rows, members)
             }
             .Enum(enumerators) -> {
-                dwarf_uleb(info, DWARF_ABBREV_ENUM)
-                dwarf_string(info, ty.name)
-                dwarf_u8(info, ty.size)
+                dwarf_uleb(^info, DWARF_ABBREV_ENUM)
+                dwarf_string(^info, ty.name)
+                dwarf_u8(^info, ty.size)
                 loop enumerator in enumerators {
-                    dwarf_uleb(info, DWARF_ABBREV_ENUMERATOR)
-                    dwarf_string(info, enumerator.name)
-                    dwarf_sleb(info, enumerator.value)
+                    dwarf_uleb(^info, DWARF_ABBREV_ENUMERATOR)
+                    dwarf_string(^info, enumerator.name)
+                    dwarf_sleb(^info, enumerator.value)
                 }
-                dwarf_uleb(info, 0)
+                dwarf_uleb(^info, 0)
             }
             .Variants(discriminant, variants) -> {
-                dwarf_uleb(info, DWARF_ABBREV_STRUCT)
-                dwarf_string(info, ty.name)
-                dwarf_uleb(info, ty.size)
+                dwarf_uleb(^info, DWARF_ABBREV_STRUCT)
+                dwarf_string(^info, ty.name)
+                dwarf_uleb(^info, ty.size)
                 // The discriminant member, then the variant part naming it
                 // (the unit starts `info`, so its offset is unit-relative).
                 selector: info.len()
-                dwarf_uleb(info, DWARF_ABBREV_MEMBER)
-                dwarf_string(info, discriminant.name)
-                dwarf_type_ref(info, refs, rows, discriminant.ty)
-                dwarf_uleb(info, discriminant.offset)
-                dwarf_uleb(info, DWARF_ABBREV_VARIANT_PART)
-                elf64_u32(info, selector)
+                dwarf_uleb(^info, DWARF_ABBREV_MEMBER)
+                dwarf_string(^info, discriminant.name)
+                dwarf_type_ref(^info, ^refs, ^rows, discriminant.ty)
+                dwarf_uleb(^info, discriminant.offset)
+                dwarf_uleb(^info, DWARF_ABBREV_VARIANT_PART)
+                elf64_u32(^info, selector)
                 loop variant in variants {
                     if variant.value == {
                         .Val(value) -> {
-                            dwarf_uleb(info, DWARF_ABBREV_VARIANT)
-                            dwarf_sleb(info, value)
+                            dwarf_uleb(^info, DWARF_ABBREV_VARIANT)
+                            dwarf_sleb(^info, value)
                         }
-                        .None -> dwarf_uleb(info, DWARF_ABBREV_DEFAULT_VARIANT)
+                        .None -> dwarf_uleb(^info, DWARF_ABBREV_DEFAULT_VARIANT)
                     }
-                    dwarf_members(info, refs, rows, [X64DebugMember]{variant.member})
+                    dwarf_members(^info, ^refs, ^rows, [X64DebugMember]{variant.member})
                 }
-                dwarf_uleb(info, 0)
-                dwarf_uleb(info, 0)
+                dwarf_uleb(^info, 0)
+                dwarf_uleb(^info, 0)
             }
             .Typedef(target) -> {
                 if {
                     target >= 0 -> {
-                        dwarf_uleb(info, DWARF_ABBREV_TYPEDEF)
-                        dwarf_string(info, ty.name)
-                        dwarf_type_ref(info, refs, rows, target)
+                        dwarf_uleb(^info, DWARF_ABBREV_TYPEDEF)
+                        dwarf_string(^info, ty.name)
+                        dwarf_type_ref(^info, ^refs, ^rows, target)
                     }
                     else -> {
-                        dwarf_uleb(info, DWARF_ABBREV_OPAQUE)
-                        dwarf_string(info, ty.name)
-                        dwarf_uleb(info, ty.size)
+                        dwarf_uleb(^info, DWARF_ABBREV_OPAQUE)
+                        dwarf_string(^info, ty.name)
+                        dwarf_uleb(^info, ty.size)
                     }
                 }
             }
             .Opaque -> {
-                dwarf_uleb(info, DWARF_ABBREV_OPAQUE)
-                dwarf_string(info, ty.name)
-                dwarf_uleb(info, ty.size)
+                dwarf_uleb(^info, DWARF_ABBREV_OPAQUE)
+                dwarf_string(^info, ty.name)
+                dwarf_uleb(^info, ty.size)
             }
         }
     }
-    loop (index, at) in refs -> dwarf_patch_u32(info, at, offsets[rows[index]])
+    loop (index, at) in refs -> dwarf_patch_u32(^info, at, offsets[rows[index]])
     offsets
 }
 
@@ -800,60 +800,60 @@ dwarf_location_into: fn(expr: ^[U8], location: X64DebugLocation, indirect: Bool)
             number: x64_dwarf_register(reg)
             if {
                 indirect && number < 32 -> {
-                    dwarf_u8(expr, 0x70 + number)
-                    dwarf_sleb(expr, 0)
+                    dwarf_u8(^expr, 0x70 + number)
+                    dwarf_sleb(^expr, 0)
                 }
                 indirect -> {
-                    dwarf_u8(expr, 0x92)
-                    dwarf_uleb(expr, number)
-                    dwarf_sleb(expr, 0)
+                    dwarf_u8(^expr, 0x92)
+                    dwarf_uleb(^expr, number)
+                    dwarf_sleb(^expr, 0)
                 }
-                number < 32 -> dwarf_u8(expr, 0x50 + number)
+                number < 32 -> dwarf_u8(^expr, 0x50 + number)
                 else -> {
-                    dwarf_u8(expr, 0x90)
-                    dwarf_uleb(expr, number)
+                    dwarf_u8(^expr, 0x90)
+                    dwarf_uleb(^expr, number)
                 }
             }
         }
         .Frame(offset) -> {
-            dwarf_u8(expr, 0x91)
-            dwarf_sleb(expr, offset)
-            if indirect -> dwarf_u8(expr, 0x06)
+            dwarf_u8(^expr, 0x91)
+            dwarf_sleb(^expr, offset)
+            if indirect -> dwarf_u8(^expr, 0x06)
         }
         .FrameAddress(offset) -> {
-            dwarf_u8(expr, 0x91)
-            dwarf_sleb(expr, offset)
-            if !indirect -> dwarf_u8(expr, 0x9f)
+            dwarf_u8(^expr, 0x91)
+            dwarf_sleb(^expr, offset)
+            if !indirect -> dwarf_u8(^expr, 0x9f)
         }
         .Constant(value) -> {
-            dwarf_u8(expr, 0x11)
-            dwarf_sleb(expr, value)
-            if !indirect -> dwarf_u8(expr, 0x9f)
+            dwarf_u8(^expr, 0x11)
+            dwarf_sleb(^expr, value)
+            if !indirect -> dwarf_u8(^expr, 0x9f)
         }
         .EntryValue(reg) -> {
             number: x64_dwarf_register(reg)
-            dwarf_u8(expr, 0xa3)
+            dwarf_u8(^expr, 0xa3)
             if {
                 number < 32 -> {
-                    dwarf_u8(expr, 1)
-                    dwarf_u8(expr, 0x50 + number)
+                    dwarf_u8(^expr, 1)
+                    dwarf_u8(^expr, 0x50 + number)
                 }
                 else -> {
                     start: expr.len()
-                    dwarf_u8(expr, 0)
-                    dwarf_u8(expr, 0x90)
-                    dwarf_uleb(expr, number)
+                    dwarf_u8(^expr, 0)
+                    dwarf_u8(^expr, 0x90)
+                    dwarf_uleb(^expr, number)
                     expr[start] = U8{expr.len() - start - 1}
                 }
             }
-            if !indirect -> dwarf_u8(expr, 0x9f)
+            if !indirect -> dwarf_u8(^expr, 0x9f)
         }
     }
 }
 
 dwarf_location: fn(location: X64DebugLocation, indirect: Bool) -> [U8] Never! {
     ^expr: [U8]{}
-    dwarf_location_into(expr, location, indirect)
+    dwarf_location_into(^expr, location, indirect)
     expr
 }
 
@@ -948,12 +948,12 @@ dwarf_range_order: fn(ranges: [X64VariableRange]) -> [Int] Never! {
 
 dwarf_address: fn(bytes: ^[U8], relas: ^[X64ObjectRela], symbol: Int, addend: Int) Never! {
     relas.push(X64ObjectRela{at: bytes.len(), symbol: symbol, kind: ELF64_R_X86_64_64, addend: addend})
-    elf64_u64(bytes, 0)
+    elf64_u64(^bytes, 0)
 }
 
 dwarf_section_offset: fn(bytes: ^[U8], relas: ^[X64ObjectRela], symbol: Int, addend: Int) Never! {
     relas.push(X64ObjectRela{at: bytes.len(), symbol: symbol, kind: ELF64_R_X86_64_32, addend: addend})
-    elf64_u32(bytes, 0)
+    elf64_u32(^bytes, 0)
 }
 
 // The source facts of compiled function `function` (`main` has none).
@@ -980,33 +980,33 @@ dwarf_function_debug: fn(program: X64ObjectModule, function: X64CompiledFunction
 dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], text_size: Int, symbols: X64DwarfSymbols, threads: CompilerThreads) Never! {
     ^info: [U8]{}
     ^relas: [X64ObjectRela]{}
-    elf64_u32(info, 0)
-    elf64_u16(info, 5)
+    elf64_u32(^info, 0)
+    elf64_u16(^info, 5)
     // DW_UT_compile, 8-byte addresses, the abbreviation table.
-    dwarf_u8(info, 1)
-    dwarf_u8(info, 8)
-    dwarf_section_offset(info, relas, symbols.abbrev, 0)
+    dwarf_u8(^info, 1)
+    dwarf_u8(^info, 8)
+    dwarf_section_offset(^info, ^relas, symbols.abbrev, 0)
     paths: program.debug.files
-    dwarf_uleb(info, DWARF_ABBREV_UNIT)
+    dwarf_uleb(^info, DWARF_ABBREV_UNIT)
     // The producer names the optimization level, which a debugger compiles
     // its expressions at (JetDebug NativeFacts.jet native_producer_level).
-    dwarf_string(info, "Jet native backend (O{program.debug.level})")
+    dwarf_string(^info, "Jet native backend (O{program.debug.level})")
     // DW_LANG_C11: the closest registered language whose expression syntax
     // (`p.x`, `*p`, `p->x`) reads Jet values.
-    elf64_u16(info, 0x1d)
-    dwarf_string(info, if paths.len() > 0 -> paths[0] else -> "<generated>")
-    dwarf_string(info, if program.debug.directory == "" -> "." else -> program.debug.directory)
+    elf64_u16(^info, 0x1d)
+    dwarf_string(^info, if paths.len() > 0 -> paths[0] else -> "<generated>")
+    dwarf_string(^info, if program.debug.directory == "" -> "." else -> program.debug.directory)
     if symbols.functions.len() == 0 {
-        dwarf_address(info, relas, symbols.text, 0)
-        elf64_u64(info, text_size)
+        dwarf_address(^info, ^relas, symbols.text, 0)
+        elf64_u64(^info, text_size)
     }
-    dwarf_section_offset(info, relas, symbols.line, 0)
+    dwarf_section_offset(^info, ^relas, symbols.line, 0)
     // The bases: the address table and the lists' offsets tables, past
     // their sections' headers.
-    dwarf_section_offset(info, relas, symbols.addr, DWARF_ADDR_HEADER)
-    dwarf_section_offset(info, relas, symbols.loclists, DWARF_LISTS_HEADER)
-    dwarf_section_offset(info, relas, symbols.rnglists, DWARF_LISTS_HEADER)
-    type_offsets: dwarf_types(info, program.debug.types)
+    dwarf_section_offset(^info, ^relas, symbols.addr, DWARF_ADDR_HEADER)
+    dwarf_section_offset(^info, ^relas, symbols.loclists, DWARF_LISTS_HEADER)
+    dwarf_section_offset(^info, ^relas, symbols.rnglists, DWARF_LISTS_HEADER)
+    type_offsets: dwarf_types(^info, program.debug.types)
 
     // The address table: version 5, 8-byte addresses, no segment selector,
     // then function i's start at index i.
@@ -1014,14 +1014,14 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
     addr.try_reserve(DWARF_ADDR_HEADER + 8 * functions.len()) ?? ()
     ^addr_relas: [X64ObjectRela]{}
     addr_relas.try_reserve(functions.len()) ?? ()
-    elf64_u32(addr, 0)
-    elf64_u16(addr, 5)
-    dwarf_u8(addr, 8)
-    dwarf_u8(addr, 0)
+    elf64_u32(^addr, 0)
+    elf64_u16(^addr, 5)
+    dwarf_u8(^addr, 8)
+    dwarf_u8(^addr, 0)
     loop index in 0..<functions.len() {
-        dwarf_address(addr, addr_relas, dwarf_function_symbol(symbols, index), offsets[index])
+        dwarf_address(^addr, ^addr_relas, dwarf_function_symbol(symbols, index), offsets[index])
     }
-    dwarf_patch_length(addr, 0)
+    dwarf_patch_length(^addr, 0)
     sections.addr = addr.move()
     sections.addr_relas = addr_relas.move()
 
@@ -1067,7 +1067,7 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
         range_count += rows.ranges.offsets.len()
         total_relas += rows.relas.len()
     }
-    dwarf_patch_u32(info, 0, info_size - 4)
+    dwarf_patch_u32(^info, 0, info_size - 4)
     ^lists: dwarf_lists_header(list_count)
     lists.try_reserve(DWARF_LISTS_HEADER + 4 * list_count) ?? ()
     ^ranges: dwarf_lists_header(range_count)
@@ -1075,13 +1075,13 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
     ^list_end: 4 * list_count
     ^range_end: 4 * range_count
     loop rows in taken {
-        loop offset in rows.lists.offsets -> elf64_u32(lists, list_end + offset)
-        loop offset in rows.ranges.offsets -> elf64_u32(ranges, range_end + offset)
+        loop offset in rows.lists.offsets -> elf64_u32(^lists, list_end + offset)
+        loop offset in rows.ranges.offsets -> elf64_u32(^ranges, range_end + offset)
         list_end += rows.lists.bytes.len()
         range_end += rows.ranges.bytes.len()
     }
-    dwarf_patch_u32(lists, 0, DWARF_LISTS_HEADER - 4 + list_end)
-    dwarf_patch_u32(ranges, 0, DWARF_LISTS_HEADER - 4 + range_end)
+    dwarf_patch_u32(^lists, 0, DWARF_LISTS_HEADER - 4 + list_end)
+    dwarf_patch_u32(^ranges, 0, DWARF_LISTS_HEADER - 4 + range_end)
     // Each part's bytes become a piece of its section as they are; its
     // relocations, references and list indexes shift by what is before it.
     ^info_base: info.len()
@@ -1111,7 +1111,7 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
     ^patched: if {
         patch_jobs.len() > 1 -> {
             patch_jobs.reverse()
-            dwarf_info_patch_parts(patch_jobs)
+            dwarf_info_patch_parts(^patch_jobs)
         }
         else -> {
             ^out_p: [DwarfInfoPatched]{}
@@ -1163,10 +1163,10 @@ dwarf_info_patch_one: fn(job: ^^DwarfInfoPatch) -> DwarfInfoPatched Never! {
     ^rows: item.rows.move()
     info_at: item.info_at
     loop pair in 0..<(rows.refs.len() >> 1) {
-        dwarf_patch_u32(rows.info, rows.refs[2 * pair], info_at + rows.refs[2 * pair + 1])
+        dwarf_patch_u32(^rows.info, rows.refs[2 * pair], info_at + rows.refs[2 * pair + 1])
     }
-    dwarf_lists_index(rows.info, rows.lists.refs, item.list_index, item.widths.lists)
-    dwarf_lists_index(rows.info, rows.ranges.refs, item.range_index, item.widths.ranges)
+    dwarf_lists_index(^rows.info, rows.lists.refs, item.list_index, item.widths.lists)
+    dwarf_lists_index(^rows.info, rows.ranges.refs, item.range_index, item.widths.ranges)
     loop k in 0..<rows.relas.len() -> rows.relas[k].at = rows.relas[k].at + info_at
     DwarfInfoPatched{info: rows.info.move(), lists: rows.lists.bytes.move(), ranges: rows.ranges.bytes.move(), relas: rows.relas.move(), info_at: info_at, list_at: item.list_at, range_at: item.range_at}
 }
@@ -1178,7 +1178,7 @@ dwarf_info_patch_parts: fn(jobs: ^[DwarfInfoPatch]) -> [DwarfInfoPatched] Never!
     ^out: [DwarfInfoPatched]{}
     task.group dwarf_info_patch_group {
         done_head: task ^^head { dwarf_info_patch_one(head) }
-        rest: dwarf_info_patch_parts(jobs)
+        rest: dwarf_info_patch_parts(^jobs)
         out.push(compiler_threads_joined(done_head))
         loop item in rest.move() -> out.push(item)
     }
@@ -1197,11 +1197,11 @@ DWARF_LISTS_HEADER: 12
 // selector) with `count` offsets to follow; dwarf_info patches its length.
 dwarf_lists_header: fn(count: Int) -> [U8] Never! {
     ^bytes: [U8]{}
-    elf64_u32(bytes, 0)
-    elf64_u16(bytes, 5)
-    dwarf_u8(bytes, 8)
-    dwarf_u8(bytes, 0)
-    elf64_u32(bytes, count)
+    elf64_u32(^bytes, 0)
+    elf64_u16(^bytes, 5)
+    dwarf_u8(^bytes, 8)
+    dwarf_u8(^bytes, 0)
+    elf64_u32(^bytes, count)
     bytes
 }
 
@@ -1209,7 +1209,7 @@ dwarf_lists_header: fn(count: Int) -> [U8] Never! {
 // the `before` lists of the parts before it.
 dwarf_lists_index: fn(info: ^[U8], refs: [Int], before: Int, width: Int) Never! {
     loop pair in 0..<(refs.len() >> 1) {
-        dwarf_patch_uleb(info, refs[2 * pair], before + refs[2 * pair + 1], width)
+        dwarf_patch_uleb(^info, refs[2 * pair], before + refs[2 * pair + 1], width)
     }
 }
 
@@ -1300,7 +1300,7 @@ dwarf_info_rows: fn(program: X64ObjectModule, functions: [X64CompiledFunction], 
     ^lists: DwarfLists{bytes: [U8]{}, offsets: [Int]{}, refs: [Int]{}}
     ^ranges: DwarfLists{bytes: [U8]{}, offsets: [Int]{}, refs: [Int]{}}
     loop index in start..<end {
-        dwarf_info_function(info, relas, refs, lists, ranges, program, functions[index], debug[index], index, offsets[index], sizes[index], dwarf_function_symbol(symbols, index), type_offsets, widths)
+        dwarf_info_function(^info, ^relas, ^refs, ^lists, ^ranges, program, functions[index], debug[index], index, offsets[index], sizes[index], dwarf_function_symbol(symbols, index), type_offsets, widths)
     }
     DwarfInfoRows{info: info.move(), relas: relas.move(), refs: refs.move(), lists: lists.move(), ranges: ranges.move()}
 }
@@ -1308,7 +1308,7 @@ dwarf_info_rows: fn(program: X64ObjectModule, functions: [X64CompiledFunction], 
 // A part's rows, after its thread joined.
 dwarf_info_part_take: fn(part: Shared<DwarfInfoPart>) -> DwarfInfoRows {
     permit: part.guard_edit()
-    compiler_threads_taken(permit.value.outputs)
+    compiler_threads_taken(^permit.value.outputs)
 }
 
 // One function's subprogram DIE in `info`: its start is `.debug_addr` index
@@ -1330,28 +1330,28 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
     facts: dwarf_function_debug(program, function)
     if facts.file < 0 {
         sited: debug.allocs.len() > 0
-        dwarf_uleb(info, if sited -> DWARF_ABBREV_GENERATED_SITES else -> DWARF_ABBREV_GENERATED)
-        dwarf_string(info, function.name)
-        dwarf_uleb(info, slot)
-        dwarf_uleb(info, size)
+        dwarf_uleb(^info, if sited -> DWARF_ABBREV_GENERATED_SITES else -> DWARF_ABBREV_GENERATED)
+        dwarf_string(^info, function.name)
+        dwarf_uleb(^info, slot)
+        dwarf_uleb(^info, size)
         // Frame base: DW_OP_reg6 (rbp).
-        dwarf_uleb(info, 1)
-        dwarf_u8(info, 0x56)
+        dwarf_uleb(^info, 1)
+        dwarf_u8(^info, 0x56)
         if sited {
-            dwarf_info_alloc_sites(info, relas, debug.allocs, offset, symbol, type_offsets)
-            dwarf_uleb(info, 0)
+            dwarf_info_alloc_sites(^info, ^relas, debug.allocs, offset, symbol, type_offsets)
+            dwarf_uleb(^info, 0)
         }
         return
     }
-    origins: dwarf_inline_origins(info, facts.inlines)
-    dwarf_uleb(info, DWARF_ABBREV_SUBPROGRAM)
-    dwarf_string(info, facts.name)
-    dwarf_uleb(info, facts.file + 1)
-    dwarf_uleb(info, facts.line)
-    dwarf_uleb(info, slot)
-    dwarf_uleb(info, size)
-    dwarf_uleb(info, 1)
-    dwarf_u8(info, 0x56)
+    origins: dwarf_inline_origins(^info, facts.inlines)
+    dwarf_uleb(^info, DWARF_ABBREV_SUBPROGRAM)
+    dwarf_string(^info, facts.name)
+    dwarf_uleb(^info, facts.file + 1)
+    dwarf_uleb(^info, facts.line)
+    dwarf_uleb(^info, slot)
+    dwarf_uleb(^info, size)
+    dwarf_uleb(^info, 1)
+    dwarf_u8(^info, 0x56)
     // The location lists first, in variable order: a variable of a site
     // with several runs is in each run's DIE, all naming its one list.
     buckets: dwarf_variable_buckets(debug.ranges, facts.variables.len())
@@ -1365,19 +1365,19 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
         places.push(lists.offsets.len())
         lists.offsets.push(lists.bytes.len())
         // DW_LLE_base_addressx: the function's start.
-        dwarf_u8(lists.bytes, 0x01)
-        dwarf_uleb(lists.bytes, slot)
+        dwarf_u8(^lists.bytes, 0x01)
+        dwarf_uleb(^lists.bytes, slot)
         loop range in covered {
             // DW_LLE_offset_pair from it.
-            dwarf_u8(lists.bytes, 0x04)
-            dwarf_uleb(lists.bytes, range.start)
-            dwarf_uleb(lists.bytes, range.end)
+            dwarf_u8(^lists.bytes, 0x04)
+            dwarf_uleb(^lists.bytes, range.start)
+            dwarf_uleb(^lists.bytes, range.end)
             len_at: lists.bytes.len()
-            dwarf_u8(lists.bytes, 0)
-            dwarf_location_into(lists.bytes, range.location, row.indirect)
+            dwarf_u8(^lists.bytes, 0)
+            dwarf_location_into(^lists.bytes, range.location, row.indirect)
             lists.bytes[len_at] = U8{lists.bytes.len() - len_at - 1}
         }
-        dwarf_u8(lists.bytes, 0)
+        dwarf_u8(^lists.bytes, 0)
     }
     // Per site, the variables it holds (site 0: the subprogram).
     count: facts.inlines.len()
@@ -1403,7 +1403,7 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
         held[home].push(variable)
     }
     loop variable in held[0] {
-        dwarf_info_variable(info, lists, facts.variables[variable], facts.file, places[variable], type_offsets, widths.lists)
+        dwarf_info_variable(^info, ^lists, facts.variables[variable], facts.file, places[variable], type_offsets, widths.lists)
     }
     // The runs, each inside the open run that contains it.
     ^ends: [Int]{}
@@ -1411,44 +1411,44 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
         if run.site <= 0 || run.site > count -> next
         loop ends.len() > 0 && run.start >= ends[ends.len() - 1] {
             ^_: ends.pop()
-            dwarf_uleb(info, 0)
+            dwarf_uleb(^info, 0)
         }
         site: facts.inlines[run.site - 1]
-        dwarf_uleb(info, DWARF_ABBREV_INLINED)
+        dwarf_uleb(^info, DWARF_ABBREV_INLINED)
         refs.push(info.len())
         refs.push(origins[run.site - 1])
-        elf64_u32(info, origins[run.site - 1])
+        elf64_u32(^info, origins[run.site - 1])
         // DW_RLE_base_addressx, the function's start, then DW_RLE_offset_pair.
-        dwarf_list_ref(info, ranges, ranges.offsets.len(), widths.ranges)
+        dwarf_list_ref(^info, ^ranges, ranges.offsets.len(), widths.ranges)
         ranges.offsets.push(ranges.bytes.len())
-        dwarf_u8(ranges.bytes, 0x01)
-        dwarf_uleb(ranges.bytes, slot)
-        dwarf_u8(ranges.bytes, 0x04)
-        dwarf_uleb(ranges.bytes, run.start)
-        dwarf_uleb(ranges.bytes, run.end)
-        dwarf_u8(ranges.bytes, 0)
+        dwarf_u8(^ranges.bytes, 0x01)
+        dwarf_uleb(^ranges.bytes, slot)
+        dwarf_u8(^ranges.bytes, 0x04)
+        dwarf_uleb(^ranges.bytes, run.start)
+        dwarf_uleb(^ranges.bytes, run.end)
+        dwarf_u8(^ranges.bytes, 0)
         caller_file: if site.parent > 0 && site.parent <= count -> facts.inlines[site.parent - 1].file else -> facts.file
-        dwarf_uleb(info, if caller_file >= 0 -> caller_file + 1 else -> 0)
-        dwarf_uleb(info, if site.call_line > 0 -> site.call_line else -> 0)
+        dwarf_uleb(^info, if caller_file >= 0 -> caller_file + 1 else -> 0)
+        dwarf_uleb(^info, if site.call_line > 0 -> site.call_line else -> 0)
         file: if site.file >= 0 -> site.file else -> facts.file
         loop variable in held[run.site] {
-            dwarf_info_variable(info, lists, facts.variables[variable], file, places[variable], type_offsets, widths.lists)
+            dwarf_info_variable(^info, ^lists, facts.variables[variable], file, places[variable], type_offsets, widths.lists)
         }
         ends.push(run.end)
     }
-    loop _ in ends -> dwarf_uleb(info, 0)
-    dwarf_info_alloc_sites(info, relas, debug.allocs, offset, symbol, type_offsets)
-    dwarf_info_call_sites(info, relas, debug.calls, offset, symbol)
-    dwarf_uleb(info, 0)
+    loop _ in ends -> dwarf_uleb(^info, 0)
+    dwarf_info_alloc_sites(^info, ^relas, debug.allocs, offset, symbol, type_offsets)
+    dwarf_info_call_sites(^info, ^relas, debug.calls, offset, symbol)
+    dwarf_uleb(^info, 0)
 }
 
 // A call site DIE per allocating call `sites` (X64AllocSite) of the
 // function at `offset` from `symbol`.
 dwarf_info_alloc_sites: fn(info: ^[U8], relas: ^[X64ObjectRela], sites: [X64AllocSite], offset: Int, symbol: Int, type_offsets: [Int]) Never! {
     loop site in sites {
-        dwarf_uleb(info, DWARF_ABBREV_CALL_SITE)
-        dwarf_address(info, relas, symbol, offset + site.at)
-        elf64_u32(info, type_offsets[site.ty])
+        dwarf_uleb(^info, DWARF_ABBREV_CALL_SITE)
+        dwarf_address(^info, ^relas, symbol, offset + site.at)
+        elf64_u32(^info, type_offsets[site.ty])
     }
 }
 
@@ -1459,32 +1459,32 @@ dwarf_info_alloc_sites: fn(info: ^[U8], relas: ^[X64ObjectRela], sites: [X64Allo
 // indirect place: the address it computes is the value).
 dwarf_info_call_sites: fn(info: ^[U8], relas: ^[X64ObjectRela], sites: [X64CallSite], offset: Int, symbol: Int) Never! {
     loop i in 0..<sites.len() {
-        dwarf_uleb(info, DWARF_ABBREV_CALL_ARGUMENTS)
-        dwarf_address(info, relas, symbol, offset + sites[i].at)
-        dwarf_uleb(info, sites[i].line)
-        dwarf_uleb(info, sites[i].column)
+        dwarf_uleb(^info, DWARF_ABBREV_CALL_ARGUMENTS)
+        dwarf_address(^info, ^relas, symbol, offset + sites[i].at)
+        dwarf_uleb(^info, sites[i].line)
+        dwarf_uleb(^info, sites[i].column)
         loop j in 0..<sites[i].arguments.len() {
-            dwarf_uleb(info, DWARF_ABBREV_CALL_ARGUMENT)
+            dwarf_uleb(^info, DWARF_ABBREV_CALL_ARGUMENT)
             number: x64_dwarf_register(sites[i].arguments[j].reg)
             if {
                 number < 32 -> {
-                    dwarf_u8(info, 1)
-                    dwarf_u8(info, 0x50 + number)
+                    dwarf_u8(^info, 1)
+                    dwarf_u8(^info, 0x50 + number)
                 }
                 else -> {
                     reg_len_at: info.len()
-                    dwarf_u8(info, 0)
-                    dwarf_u8(info, 0x90)
-                    dwarf_uleb(info, number)
+                    dwarf_u8(^info, 0)
+                    dwarf_u8(^info, 0x90)
+                    dwarf_uleb(^info, number)
                     info[reg_len_at] = U8{info.len() - reg_len_at - 1}
                 }
             }
             val_len_at: info.len()
-            dwarf_u8(info, 0)
-            dwarf_location_into(info, sites[i].arguments[j].value, true)
+            dwarf_u8(^info, 0)
+            dwarf_location_into(^info, sites[i].arguments[j].value, true)
             info[val_len_at] = U8{info.len() - val_len_at - 1}
         }
-        dwarf_uleb(info, 0)
+        dwarf_uleb(^info, 0)
     }
 }
 
@@ -1503,14 +1503,14 @@ dwarf_inline_origins: fn(info: ^[U8], sites: [X64InlineSite]) -> [Int] Never! {
             firsts.add(site.function, index).drop("checked absent above")
         }
         origins.push(info.len())
-        dwarf_uleb(info, if site.file < 0 -> DWARF_ABBREV_ABSTRACT_GENERATED else -> DWARF_ABBREV_ABSTRACT)
-        dwarf_string(info, site.name)
+        dwarf_uleb(^info, if site.file < 0 -> DWARF_ABBREV_ABSTRACT_GENERATED else -> DWARF_ABBREV_ABSTRACT)
+        dwarf_string(^info, site.name)
         if site.file >= 0 {
-            dwarf_uleb(info, site.file + 1)
-            dwarf_uleb(info, site.line)
+            dwarf_uleb(^info, site.file + 1)
+            dwarf_uleb(^info, site.line)
         }
         // DW_INL_inlined.
-        dwarf_u8(info, 1)
+        dwarf_u8(^info, 1)
     }
     origins
 }
@@ -1525,12 +1525,12 @@ dwarf_info_variable: fn(info: ^[U8], lists: ^DwarfLists, row: X64DebugVariable, 
         located -> DWARF_ABBREV_VARIABLE
         else -> DWARF_ABBREV_VARIABLE_UNLOCATED
     }
-    dwarf_uleb(info, abbrev)
-    dwarf_string(info, row.name)
-    dwarf_uleb(info, file + 1)
-    dwarf_uleb(info, row.line)
-    elf64_u32(info, type_offsets[row.ty])
-    if located -> dwarf_list_ref(info, lists, place, width)
+    dwarf_uleb(^info, abbrev)
+    dwarf_string(^info, row.name)
+    dwarf_uleb(^info, file + 1)
+    dwarf_uleb(^info, row.line)
+    elf64_u32(^info, type_offsets[row.ty])
+    if located -> dwarf_list_ref(^info, ^lists, place, width)
 }
 
 // A list's index (DW_FORM_loclistx, DW_FORM_rnglistx) in `info`: list
@@ -1541,7 +1541,7 @@ dwarf_list_ref: fn(info: ^[U8], lists: ^DwarfLists, number: Int, width: Int) Nev
     lists.refs.push(number)
     at: info.len()
     loop _ in 0..<width -> info.push(U8{0})
-    dwarf_patch_uleb(info, at, number, width)
+    dwarf_patch_uleb(^info, at, number, width)
 }
 
 dwarf_line: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
@@ -1557,39 +1557,39 @@ dwarf_line_range: fn(program: X64ObjectModule, functions: [X64CompiledFunction],
         rows: debug[index].lines
         if facts.file < 0 || rows.len() == 0 -> next
         // DW_LNE_set_address.
-        dwarf_u8(line, 0)
-        dwarf_uleb(line, 9)
-        dwarf_u8(line, 2)
-        dwarf_address(line, relas, dwarf_function_symbol(symbols, index), offsets[index])
+        dwarf_u8(^line, 0)
+        dwarf_uleb(^line, 9)
+        dwarf_u8(^line, 2)
+        dwarf_address(^line, ^relas, dwarf_function_symbol(symbols, index), offsets[index])
         if facts.file != 0 {
-            dwarf_u8(line, 0x04)
-            dwarf_uleb(line, facts.file + 1)
+            dwarf_u8(^line, 0x04)
+            dwarf_uleb(^line, facts.file + 1)
         }
         ^current_line: 1
         ^current_at: 0
         loop row in rows {
             if row.call -> next
             if row.line != current_line {
-                dwarf_u8(line, 0x03)
-                dwarf_sleb(line, row.line - current_line)
+                dwarf_u8(^line, 0x03)
+                dwarf_sleb(^line, row.line - current_line)
                 current_line = row.line
             }
             if row.at != current_at {
-                dwarf_u8(line, 0x02)
-                dwarf_uleb(line, row.at - current_at)
+                dwarf_u8(^line, 0x02)
+                dwarf_uleb(^line, row.at - current_at)
                 current_at = row.at
             }
-            if row.at == debug[index].body -> dwarf_u8(line, 0x0a)
-            dwarf_u8(line, 0x01)
+            if row.at == debug[index].body -> dwarf_u8(^line, 0x0a)
+            dwarf_u8(^line, 0x01)
         }
         if sizes[index] > current_at {
-            dwarf_u8(line, 0x02)
-            dwarf_uleb(line, sizes[index] - current_at)
+            dwarf_u8(^line, 0x02)
+            dwarf_uleb(^line, sizes[index] - current_at)
         }
         // DW_LNE_end_sequence.
-        dwarf_u8(line, 0)
-        dwarf_uleb(line, 1)
-        dwarf_u8(line, 1)
+        dwarf_u8(^line, 0)
+        dwarf_uleb(^line, 1)
+        dwarf_u8(^line, 1)
     }
     DwarfSectionRows{bytes: line.move(), relas: relas.move()}
 }
@@ -1613,38 +1613,38 @@ dwarf_line_chunks: fn(program: X64ObjectModule, functions: [X64CompiledFunction]
 dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, threads: CompilerThreads) -> DwarfSectionRows Never! {
     ^line: [U8]{}
     ^relas: [X64ObjectRela]{}
-    elf64_u32(line, 0)
-    elf64_u16(line, 5)
-    dwarf_u8(line, 8)
-    dwarf_u8(line, 0)
+    elf64_u32(^line, 0)
+    elf64_u16(^line, 5)
+    dwarf_u8(^line, 8)
+    dwarf_u8(^line, 0)
     header_length_at: line.len()
-    elf64_u32(line, 0)
+    elf64_u32(^line, 0)
     // Minimum instruction length 1, one operation per instruction, rows are
     // statements, line_base -5, line_range 14, opcode_base 13.
-    loop byte in ([Int]{1, 1, 1, 0xfb, 14, 13}) -> dwarf_u8(line, byte)
-    loop byte in ([Int]{0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1}) -> dwarf_u8(line, byte)
+    loop byte in ([Int]{1, 1, 1, 0xfb, 14, 13}) -> dwarf_u8(^line, byte)
+    loop byte in ([Int]{0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1}) -> dwarf_u8(^line, byte)
     // Directories: (path, string); the compilation directory only.
-    dwarf_u8(line, 1)
-    dwarf_uleb(line, 1)
-    dwarf_uleb(line, DW_FORM_STRING)
-    dwarf_uleb(line, 1)
-    dwarf_string(line, if program.debug.directory == "" -> "." else -> program.debug.directory)
+    dwarf_u8(^line, 1)
+    dwarf_uleb(^line, 1)
+    dwarf_uleb(^line, DW_FORM_STRING)
+    dwarf_uleb(^line, 1)
+    dwarf_string(^line, if program.debug.directory == "" -> "." else -> program.debug.directory)
     // Files: (path, string), (directory index, udata). File 0 is the
     // primary source file; file i + 1 is X64ModuleDebug.files[i].
     paths: program.debug.files
-    dwarf_u8(line, 2)
-    dwarf_uleb(line, 1)
-    dwarf_uleb(line, DW_FORM_STRING)
-    dwarf_uleb(line, 2)
-    dwarf_uleb(line, DW_FORM_UDATA)
-    dwarf_uleb(line, paths.len() + 1)
-    dwarf_string(line, if paths.len() > 0 -> paths[0] else -> "<generated>")
-    dwarf_uleb(line, 0)
+    dwarf_u8(^line, 2)
+    dwarf_uleb(^line, 1)
+    dwarf_uleb(^line, DW_FORM_STRING)
+    dwarf_uleb(^line, 2)
+    dwarf_uleb(^line, DW_FORM_UDATA)
+    dwarf_uleb(^line, paths.len() + 1)
+    dwarf_string(^line, if paths.len() > 0 -> paths[0] else -> "<generated>")
+    dwarf_uleb(^line, 0)
     loop path in paths {
-        dwarf_string(line, path)
-        dwarf_uleb(line, 0)
+        dwarf_string(^line, path)
+        dwarf_uleb(^line, 0)
     }
-    dwarf_patch_length(line, header_length_at)
+    dwarf_patch_length(^line, header_length_at)
 
     count: functions.len()
     ^weights: [Int]{}
@@ -1664,7 +1664,7 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
         loop r in body.relas {
             relas.push(X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }
-        dwarf_patch_length(line, 0)
+        dwarf_patch_length(^line, 0)
         return DwarfSectionRows{bytes: line.move(), relas: relas.move()}
     }
     bounds: compiler_threads_partition(weights, workers)
@@ -1684,7 +1684,7 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
             relas.push(X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }
     }
-    dwarf_patch_length(line, 0)
+    dwarf_patch_length(^line, 0)
     DwarfSectionRows{bytes: line.move(), relas: relas.move()}
 }
 
@@ -1719,7 +1719,7 @@ dwarf_jet_line_chunk: fn(kept: [Int], debug: [X64FunctionDebug], start: Int, end
     lens.try_reserve(end - start) ?? ()
     loop pos in start..<end {
         from: rows.len()
-        x64_jetline_rows(rows, debug[kept[pos]].lines)
+        x64_jetline_rows(^rows, debug[kept[pos]].lines)
         lens.push(rows.len() - from)
     }
     DwarfJetLineChunk{rows: rows.move(), lens: lens.move()}
@@ -1746,7 +1746,7 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
     ^relas: [X64ObjectRela]{}
     ^strings: [U8]{}
     ^rows: [U8]{}
-    dwarf_string(strings, if program.debug.directory == "" -> "." else -> program.debug.directory)
+    dwarf_string(^strings, if program.debug.directory == "" -> "." else -> program.debug.directory)
     ^paths: [Int]{}
     loop _ in program.debug.files -> paths.push(-1)
     ^kept: [Int]{}
@@ -1764,12 +1764,12 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
     }
     table.try_reserve(16 + kept.len() * 32) ?? ()
     relas.try_reserve(kept.len()) ?? ()
-    elf64_u32(table, 0)
-    elf64_u32(table, kept.len())
+    elf64_u32(^table, 0)
+    elf64_u32(^table, kept.len())
     strings_at: table.len()
-    elf64_u32(table, 0)
+    elf64_u32(^table, 0)
     rows_at: table.len()
-    elf64_u32(table, 0)
+    elf64_u32(^table, 0)
     admitted: compiler_threads_admit(threads, kept.len(), total_rows, DWARF_LINE_MIN_ROWS_PER_THREAD, 0, 0)
     workers: if admitted > 8 -> 8 else -> admitted
     if {
@@ -1777,20 +1777,20 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
             loop index in kept {
                 function: functions[index]
                 facts: dwarf_function_debug(program, function)
-                dwarf_address(table, relas, dwarf_function_symbol(symbols, index), offsets[index])
-                elf64_u32(table, sizes[index])
-                elf64_u32(table, strings.len())
-                dwarf_string(strings, facts.name)
+                dwarf_address(^table, ^relas, dwarf_function_symbol(symbols, index), offsets[index])
+                elf64_u32(^table, sizes[index])
+                elf64_u32(^table, strings.len())
+                dwarf_string(^strings, facts.name)
                 if paths[facts.file] < 0 {
                     paths[facts.file] = strings.len()
-                    dwarf_string(strings, program.debug.files[facts.file])
+                    dwarf_string(^strings, program.debug.files[facts.file])
                 }
-                elf64_u32(table, paths[facts.file])
-                elf64_u32(table, facts.line)
-                elf64_u32(table, rows.len())
+                elf64_u32(^table, paths[facts.file])
+                elf64_u32(^table, facts.line)
+                elf64_u32(^table, rows.len())
                 from: rows.len()
-                x64_jetline_rows(rows, debug[index].lines)
-                elf64_u32(table, rows.len() - from)
+                x64_jetline_rows(^rows, debug[index].lines)
+                elf64_u32(^table, rows.len() - from)
             }
         }
         else -> {
@@ -1809,31 +1809,31 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
             loop (pos, index) in kept {
                 function: functions[index]
                 facts: dwarf_function_debug(program, function)
-                dwarf_address(table, relas, dwarf_function_symbol(symbols, index), offsets[index])
-                elf64_u32(table, sizes[index])
-                elf64_u32(table, strings.len())
-                dwarf_string(strings, facts.name)
+                dwarf_address(^table, ^relas, dwarf_function_symbol(symbols, index), offsets[index])
+                elf64_u32(^table, sizes[index])
+                elf64_u32(^table, strings.len())
+                dwarf_string(^strings, facts.name)
                 if paths[facts.file] < 0 {
                     paths[facts.file] = strings.len()
-                    dwarf_string(strings, program.debug.files[facts.file])
+                    dwarf_string(^strings, program.debug.files[facts.file])
                 }
-                elf64_u32(table, paths[facts.file])
-                elf64_u32(table, facts.line)
-                elf64_u32(table, row_off)
+                elf64_u32(^table, paths[facts.file])
+                elf64_u32(^table, facts.line)
+                elf64_u32(^table, row_off)
                 row_len: row_lens[pos]
-                elf64_u32(table, row_len)
+                elf64_u32(^table, row_len)
                 row_off += row_len
             }
         }
     }
     strings_start: table.len()
-    dwarf_patch_u32(table, strings_at, strings_start)
+    dwarf_patch_u32(^table, strings_at, strings_start)
     table.try_reserve(table.len() + strings.len() + rows.len()) ?? ()
     table.extend(strings)
     rows_start: table.len()
-    dwarf_patch_u32(table, rows_at, rows_start)
+    dwarf_patch_u32(^table, rows_at, rows_start)
     table.extend(rows)
-    dwarf_patch_length(table, 0)
+    dwarf_patch_length(^table, 0)
     DwarfSectionRows{bytes: table.move(), relas: relas.move()}
 }
 
@@ -1881,7 +1881,7 @@ x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction
         !debug_info -> frame = dwarf_eh_frame_threads(debug, offsets, sizes, symbols, threads)
         compiler_threads_admit(threads, functions.len(), rows, DWARF_LINE_MIN_ROWS_PER_THREAD, 0, 0) <= 1 -> {
             frame = dwarf_eh_frame_threads(debug, offsets, sizes, symbols, threads)
-            dwarf_info(sections, program, functions, debug, offsets, sizes, text_size, symbols, threads)
+            dwarf_info(^sections, program, functions, debug, offsets, sizes, text_size, symbols, threads)
             line = dwarf_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
             jet_line = dwarf_jet_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
         }
@@ -1890,7 +1890,7 @@ x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction
                 framing: task dwarf_eh_frame_threads(debug, offsets, sizes, symbols, threads)
                 lining: task dwarf_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
                 jet_lining: task dwarf_jet_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
-                dwarf_info(sections, program, functions, debug, offsets, sizes, text_size, symbols, threads)
+                dwarf_info(^sections, program, functions, debug, offsets, sizes, text_size, symbols, threads)
                 frame = compiler_threads_joined(framing)
                 line = compiler_threads_joined(lining)
                 jet_line = compiler_threads_joined(jet_lining)
@@ -2076,16 +2076,16 @@ dwarf_test_list: fn(bytes: [U8], from: Int, exprs: Bool{false}) -> [Int] Never! 
     ^at: from
     if (Int{bytes[at]}) != 1 -> return [Int]{}
     at += 1
-    out.push(link_debug_uleb(bytes, at))
+    out.push(link_debug_uleb(bytes, ^at))
     loop at < bytes.len() {
         kind: Int{bytes[at]}
         at += 1
         if kind == 0 -> return out
         if kind != 4 -> return [Int]{}
-        out.push(link_debug_uleb(bytes, at))
-        out.push(link_debug_uleb(bytes, at))
+        out.push(link_debug_uleb(bytes, ^at))
+        out.push(link_debug_uleb(bytes, ^at))
         if exprs {
-            length: link_debug_uleb(bytes, at)
+            length: link_debug_uleb(bytes, ^at)
             at += length
         }
     }
@@ -2146,7 +2146,7 @@ dwarf_test_list: fn(bytes: [U8], from: Int, exprs: Bool{false}) -> [Int] Never! 
 
     // Linked with every debug section at 0, f0 at 0x100 and f1 at 0x200.
     ^info: dwarf_test_bytes(built.info)
-    loop rela in built.info_relas -> dwarf_patch_u32(info, rela.at, rela.addend)
+    loop rela in built.info_relas -> dwarf_patch_u32(^info, rela.at, rela.addend)
     ^addr: built.addr
     loop rela in built.addr_relas {
         start: if rela.symbol == 10 -> 0x100 else -> 0x200
@@ -2158,13 +2158,13 @@ dwarf_test_list: fn(bytes: [U8], from: Int, exprs: Bool{false}) -> [Int] Never! 
     assert_eq(kept.range_refs, [Int]{12, 0})
     ^whole: lists
     ^moved: [Int:Int]{}
-    link_lists_prune(whole, kept.list_refs, moved)
+    link_lists_prune(^whole, kept.list_refs, ^moved)
     assert_eq(whole, lists)
     // With f0 dropped both table entries name one empty list.
     dropped: link_info_plan(info, built.abbrev, addr, 0x200, 0x210) ?? panic("the unit didn't walk")
     assert_eq(dropped.list_refs.len() + dropped.range_refs.len(), 0)
     ^pruned: lists
-    link_lists_prune(pruned, dropped.list_refs, moved)
+    link_lists_prune(^pruned, dropped.list_refs, ^moved)
     assert_eq(pruned.len(), 12 + 8 + 1)
     assert_eq(link_debug_le(pruned, 12, 4), 8)
     assert_eq(link_debug_le(pruned, 16, 4), 8)

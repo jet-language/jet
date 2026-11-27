@@ -418,7 +418,7 @@ jet_cli_repl_options: fn(session: JetCLIReplSession) -> BuildOptions Never! {
 jet_cli_repl_check: fn(session: JetCLIReplSession, source: String, input_start: Int) -> JetCLIReplChecked {
     repl_files.write(session.anchor, source) ?? return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable(session, "{err}")}
     prepared: jet_cli_prepare_overlays(session.anchor, session.anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: session.anchor, source: source}}, session.color, None, JetDriverCompileMode.Program)
-    compiled: jet_cli_compile_executable(prepared, None, jet_cli_repl_options(session), None, None, session.color)
+    compiled: jet_cli_compile_executable(prepared, None, jet_cli_repl_options(session), None, None, session.color)?
     ^checked: JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{}, reports: false}
     if compiled.move() == {
         .Refused(output) -> { checked = JetCLIReplChecked.Refused{report: output.stderr} }
@@ -451,12 +451,12 @@ jet_cli_repl_build: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, i
     repl_files.write(session.anchor, program.text) ?? return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable(session, "{err}")}
     prepared: jet_cli_prepare_overlays(session.anchor, session.anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: session.anchor, source: program.text}}, session.color, None, JetDriverCompileMode.Program)
     options: jet_cli_repl_options(session)
-    compiled: jet_cli_compile_executable(prepared, None, options, None, None, session.color)
+    compiled: jet_cli_compile_executable(prepared, None, options, None, None, session.color)?
     ^built: JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{}, reports: false}
     if compiled.move() == {
         .Refused(output) -> { built = JetCLIReplChecked.Refused{report: output.stderr} }
         .Checked(result, inputs, snapshot) -> {
-            built = jet_cli_repl_built(session, program, input_start, gate, options, result, inputs, snapshot)
+            built = jet_cli_repl_built(^session, program, input_start, gate, options, result, inputs, snapshot)
         }
     }
     built
@@ -485,7 +485,7 @@ jet_cli_repl_built: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, i
     }
     locals: jet_cli_repl_locals(inputs)
     if gate {
-        if jet_cli_repl_refusal(session, result.entry_effects) == .Val(refusal) {
+        if jet_cli_repl_refusal(^session, result.entry_effects) == .Val(refusal) {
             session.denied = true
             return JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{refusal}, reports: false}
         }
@@ -591,7 +591,7 @@ jet_cli_repl_local_type: fn(locals: [JetCLIReplLocal], name: String) -> Type? Ne
 // never refused.
 jet_cli_repl_refusal: fn(session: ^JetCLIReplSession, required: [String]) -> Diagnostic? {
     ^authority: jet_cli_policy_authority(required, None)
-    jet_cli_with_invocation(authority, session.invocation)
+    jet_cli_with_invocation(^authority, session.invocation)
     if jet_cli_authority_refusal(authority) == .Val(refusal) -> return Val(refusal)
     ^fresh: [String]{}
     loop right in jet_cli_unacknowledged(authority) {
@@ -645,18 +645,18 @@ jet_cli_repl_move_ident: fn(session: JetCLIReplSession, tables: ASTTables, expr:
 jet_cli_repl_moves_in_args: fn(session: JetCLIReplSession, tables: ASTTables, args: [CallArg], moved: ^[String]) {
     loop arg in args {
         if arg.convention == AccessConvention.Move {
-            jet_cli_repl_move_ident(session, tables, arg.expr, moved)
+            jet_cli_repl_move_ident(session, tables, arg.expr, ^moved)
         }
-        jet_cli_repl_moves_in_expr(session, tables, arg.expr, moved)
+        jet_cli_repl_moves_in_expr(session, tables, arg.expr, ^moved)
     }
 }
 
 jet_cli_repl_moves_in_expr: fn(session: JetCLIReplSession, tables: ASTTables, expr: ExprNode, moved: ^[String]) {
     if ast_expr(tables, expr) == {
-        .Call(call, _) -> { jet_cli_repl_moves_in_args(session, tables, call.args, moved) }
+        .Call(call, _) -> { jet_cli_repl_moves_in_args(session, tables, call.args, ^moved) }
         .MethodCall(receiver, _, _, _, _, args, _) -> {
-            jet_cli_repl_moves_in_expr(session, tables, receiver, moved)
-            jet_cli_repl_moves_in_args(session, tables, args, moved)
+            jet_cli_repl_moves_in_expr(session, tables, receiver, ^moved)
+            jet_cli_repl_moves_in_args(session, tables, args, ^moved)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -669,17 +669,17 @@ jet_cli_repl_moves: fn(session: JetCLIReplSession, tables: ASTTables, body: [Stm
             .Val(binding) -> {
                 if {
                     ast_expr(tables, binding.init) == .Ident(_, _, _) -> {
-                        jet_cli_repl_move_ident(session, tables, binding.init, moved)
+                        jet_cli_repl_move_ident(session, tables, binding.init, ^moved)
                     }
-                    else -> { jet_cli_repl_moves_in_expr(session, tables, binding.init, moved) }
+                    else -> { jet_cli_repl_moves_in_expr(session, tables, binding.init, ^moved) }
                 }
             }
-            .Assign(_, _, _, value) -> { jet_cli_repl_moves_in_expr(session, tables, value, moved) }
-            .Expr(expr) -> { jet_cli_repl_moves_in_expr(session, tables, expr, moved) }
-            .DeferClose(close, _) -> { jet_cli_repl_moves_in_expr(session, tables, close, moved) }
+            .Assign(_, _, _, value) -> { jet_cli_repl_moves_in_expr(session, tables, value, ^moved) }
+            .Expr(expr) -> { jet_cli_repl_moves_in_expr(session, tables, expr, ^moved) }
+            .DeferClose(close, _) -> { jet_cli_repl_moves_in_expr(session, tables, close, ^moved) }
             .Return(value, _) -> {
                 if value == .Val(returned) {
-                    jet_cli_repl_moves_in_expr(session, tables, returned, moved)
+                    jet_cli_repl_moves_in_expr(session, tables, returned, ^moved)
                 }
             }
             .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) -> {}
@@ -930,7 +930,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     if echoed -> reports.push(JetCLIReplReport{name: echo_name, ty: None, mutable: false})
     loop report in bindings -> reports.push(report.copy())
     program: jet_cli_repl_source(session, "", "", true, true, statement, reports)
-    ^built: jet_cli_repl_build(session, program, program.statements_at + prefix.count_bytes(), true)
+    ^built: jet_cli_repl_build(^session, program, program.statements_at + prefix.count_bytes(), true)?
     // A binding whose type has no `Display` (`^cell: Shared{...}`) still
     // binds: when only the value lines fail, the turn is built again showing
     // only the echo, and each binding keeps its type with no shown text.
@@ -940,7 +940,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
         ^echo_only: [JetCLIReplReport]{}
         if echoed -> echo_only.push(JetCLIReplReport{name: echo_name, ty: None, mutable: false})
         quiet: jet_cli_repl_source(session, "", "", true, true, statement, echo_only)
-        rebuilt: jet_cli_repl_build(session, quiet, quiet.statements_at + prefix.count_bytes(), true)
+        rebuilt: jet_cli_repl_build(^session, quiet, quiet.statements_at + prefix.count_bytes(), true)?
         if rebuilt == .Failed(_, only_echo) -> unshown = only_echo
         if unshown -> built = rebuilt
     }
@@ -954,7 +954,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     ^echo_unshown: false
     if retry {
         bare: jet_cli_repl_source(session, "", "", true, true, statement, shown_bindings)
-        rebuilt: jet_cli_repl_build(session, bare, bare.statements_at + prefix.count_bytes(), true)
+        rebuilt: jet_cli_repl_build(^session, bare, bare.statements_at + prefix.count_bytes(), true)?
         ^unit: true
         if rebuilt == .Checked(_, locals) {
             unit = jet_cli_repl_is_unit(jet_cli_repl_local_type(locals, echo_name))
@@ -995,10 +995,10 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
                             echo_shown = value.shown
                             next
                         }
-                        jet_cli_repl_bind(session, report, value.shown)
+                        jet_cli_repl_bind(^session, report, value.shown)
                     }
                     loop report in unshown_bindings {
-                        jet_cli_repl_bind(session, report, JET_CLI_REPL_UNSHOWN)
+                        jet_cli_repl_bind(^session, report, JET_CLI_REPL_UNSHOWN)
                     }
                     ^kept: [JetCLIReplBinding]{}
                     loop binding in session.bindings {
@@ -1026,31 +1026,31 @@ jet_cli_repl_bind: fn(session: ^JetCLIReplSession, report: JetCLIReplReport, sho
 // One accepted item: checked with the session's items.
 jet_cli_repl_item: fn(session: ^JetCLIReplSession, text: String, source: String) {
     checking: jet_cli_repl_source(session, "", source, false, false, "", [JetCLIReplReport]{})
-    jet_cli_repl_declaration(session, text, checking.text, checking.item_at, source, false)
+    jet_cli_repl_declaration(^session, text, checking.text, checking.item_at, source, false)?
 }
 
 jet_cli_repl_import: fn(session: ^JetCLIReplSession, text: String, source: String) {
     checking: jet_cli_repl_source(session, source, "", false, false, "", [JetCLIReplReport]{})
-    jet_cli_repl_declaration(session, text, checking.text, checking.import_at, source, true)
+    jet_cli_repl_declaration(^session, text, checking.text, checking.import_at, source, true)?
 }
 
 jet_cli_repl_declaration: fn(session: ^JetCLIReplSession, text: String, program: String, input_start: Int, source: String, import: Bool) {
-    checked: jet_cli_repl_check(session, program, input_start)
+    checked: jet_cli_repl_check(session, program, input_start)?
     if checked == {
         .Refused(report) -> {
             jet_cli_repl_err(report)
-            jet_cli_repl_record(session, report, jet_cli_repl_summary(report), JetCLIReplStatus.Error)
+            jet_cli_repl_record(^session, report, jet_cli_repl_summary(report), JetCLIReplStatus.Error)
         }
         .Failed(diagnostics, _) -> {
             jet_cli_repl_render(session, text, diagnostics)
-            jet_cli_repl_record(session, "", jet_cli_repl_error_summary(diagnostics), JetCLIReplStatus.Error)
+            jet_cli_repl_record(^session, "", jet_cli_repl_error_summary(diagnostics), JetCLIReplStatus.Error)
         }
         .Checked(_, _) -> {
             if import -> session.imports.push(source.copy()) else {
                 session.items.push(source.copy())
             }
             jet_cli_repl_out("{diagnostic_theme_paint(session.color, "32", "ok")}\n")
-            jet_cli_repl_record(session, "ok", "ok", JetCLIReplStatus.Ok)
+            jet_cli_repl_record(^session, "ok", "ok", JetCLIReplStatus.Ok)
         }
     }
 }
@@ -1058,20 +1058,20 @@ jet_cli_repl_declaration: fn(session: ^JetCLIReplSession, text: String, program:
 // `execute_line`: one submitted input. False when the session ends.
 jet_cli_repl_line: fn(session: ^JetCLIReplSession, text: String) -> Bool {
     session.step += 1
-    jet_cli_repl_note_print(session, text)
+    jet_cli_repl_note_print(^session, text)
     classified: repl_classify(text, session.step)
     if classified == {
         .Rejected(diagnostics) -> {
             jet_cli_repl_render(session, text, diagnostics)
-            jet_cli_repl_record(session, "", jet_cli_repl_error_summary(diagnostics), JetCLIReplStatus.Error)
+            jet_cli_repl_record(^session, "", jet_cli_repl_error_summary(diagnostics), JetCLIReplStatus.Error)
         }
         .Accepted(input) -> {
             if input == {
                 .Empty -> {}
-                .Meta(command, argument) -> return jet_cli_repl_meta(session, command, argument)
-                .Item(source) -> jet_cli_repl_item(session, text, source)
-                .Import(source) -> jet_cli_repl_import(session, text, source)
-                .Stmts(tables, body, suppress, echo, check_source) -> jet_cli_repl_turn(session, text, tables, body, suppress, echo, check_source)
+                .Meta(command, argument) -> return jet_cli_repl_meta(^session, command, argument)?
+                .Item(source) -> jet_cli_repl_item(^session, text, source)?
+                .Import(source) -> jet_cli_repl_import(^session, text, source)?
+                .Stmts(tables, body, suppress, echo, check_source) -> jet_cli_repl_turn(^session, text, tables, body, suppress, echo, check_source)?
             }
         }
     }
@@ -1079,11 +1079,11 @@ jet_cli_repl_line: fn(session: ^JetCLIReplSession, text: String) -> Bool {
 }
 
 jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) {
-    result: jet_cli_repl_stmts(session, tables, body, suppress, echo, check_source)
+    result: jet_cli_repl_stmts(^session, tables, body, suppress, echo, check_source)?
     if result == {
         .Interrupted -> {
             jet_cli_repl_err("{JET_CLI_REPL_INTERRUPTED}\n")
-            jet_cli_repl_record(session, JET_CLI_REPL_INTERRUPTED, "Interrupted", JetCLIReplStatus.Interrupted)
+            jet_cli_repl_record(^session, JET_CLI_REPL_INTERRUPTED, "Interrupted", JetCLIReplStatus.Interrupted)
         }
         .Done(stdout, stderr, echo_report, shown) -> {
             jet_cli_repl_out(stdout)
@@ -1092,7 +1092,7 @@ jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, tables: ASTTabl
             if echo_report == .Val(report) -> line = "{jet_cli_repl_echo(shown, report.ty)}\n"
             jet_cli_repl_out(line)
             output: "{stdout}{stderr}{line}"
-            jet_cli_repl_record(session, output, jet_cli_repl_summary(output), JetCLIReplStatus.Ok)
+            jet_cli_repl_record(^session, output, jet_cli_repl_summary(output), JetCLIReplStatus.Ok)
         }
         .Failed(stdout, stderr, diagnostics, report) -> {
             jet_cli_repl_out(stdout)
@@ -1100,7 +1100,7 @@ jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, tables: ASTTabl
             jet_cli_repl_render(session, text, diagnostics)
             jet_cli_repl_err(report)
             summary: if diagnostics.len() > 0 -> jet_cli_repl_error_summary(diagnostics) else -> jet_cli_repl_summary(report)
-            jet_cli_repl_record(session, "{stdout}{stderr}{report}", summary, JetCLIReplStatus.Error)
+            jet_cli_repl_record(^session, "{stdout}{stderr}{report}", summary, JetCLIReplStatus.Error)
         }
     }
 }
@@ -1122,7 +1122,7 @@ jet_cli_repl_functions: fn(items: [String]) -> [String] {
 // program, outside the turn loop. Its problems are named as a run names them.
 jet_cli_repl_run_program: fn(session: ^JetCLIReplSession, statements: String) -> String {
     program: jet_cli_repl_source(session, "", "", false, true, statements, [JetCLIReplReport]{})
-    built: jet_cli_repl_build(session, program, program.statements_at, false)
+    built: jet_cli_repl_build(^session, program, program.statements_at, false)?
     if built == {
         .Checked(binary, _) -> jet_cli_repl_ran_program(session, binary)
         .Failed(diagnostics, _) -> diagnostic_render_all("", "", jet_cli_repl_unplaced(diagnostics), session.color)
@@ -1159,7 +1159,7 @@ jet_cli_repl_load: fn(session: ^JetCLIReplSession, path: String, run_entry: Bool
     }
     session.items.push(source)
     jet_cli_repl_out("Loaded {parsed.program.items.len()} items from `{path}`\n")
-    if has_run && run_entry -> jet_cli_repl_out(jet_cli_repl_run_program(session, "run()"))
+    if has_run && run_entry -> jet_cli_repl_out(jet_cli_repl_run_program(^session, "run()")?)
 }
 
 // `jet repl --project <dir>`: the project's sources become session items;
@@ -1366,9 +1366,9 @@ jet_cli_repl_meta: fn(session: ^JetCLIReplSession, command: String, argument: St
             jet_cli_repl_out("Bye\n")
             return false
         }
-        "reset" -> jet_cli_repl_reset(session)
+        "reset" -> jet_cli_repl_reset(^session)
         "load" -> {
-            if argument == .Val(path) -> jet_cli_repl_load(session, path, true) else {
+            if argument == .Val(path) -> jet_cli_repl_load(^session, path, true)? else {
                 jet_cli_repl_err("Usage: :load <file.jet>\n")
             }
         }
@@ -1385,7 +1385,7 @@ jet_cli_repl_meta: fn(session: ^JetCLIReplSession, command: String, argument: St
                 }
                 else -> {
                     statements: if jet_cli_repl_functions(session.items).contains("run") -> "run()" else -> session.statements.join("\n")
-                    jet_cli_repl_out(jet_cli_repl_run_program(session, statements))
+                    jet_cli_repl_out(jet_cli_repl_run_program(^session, statements)?)
                 }
             }
         }
@@ -1405,7 +1405,7 @@ jet_cli_repl_meta: fn(session: ^JetCLIReplSession, command: String, argument: St
         "rerun" -> {
             jet_cli_repl_err(jet_cli_not_ported_output("repl :{command}", session.color).stderr)
         }
-        "history" -> jet_cli_repl_history_meta(session.history, argument)
+        "history" -> jet_cli_repl_history_meta(^session.history, argument)
         "?" -> {
             if argument == .Val(name) -> jet_cli_repl_docs(session, name) else {
                 jet_cli_repl_out(jet_cli_repl_help(session.color))
@@ -1494,24 +1494,24 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     jet_cli_repl_banner(color)
     session.history = jet_cli_repl_history_open()
     if project == .Val(dir) {
-        ^loaded: jet_cli_repl_load_dir(session, "{dir}/src")
-        if loaded == 0 -> loaded = jet_cli_repl_load_dir(session, dir)
+        ^loaded: jet_cli_repl_load_dir(^session, "{dir}/src")
+        if loaded == 0 -> loaded = jet_cli_repl_load_dir(^session, dir)
         if loaded > 0 -> jet_cli_repl_out("Project: loaded {loaded} source file(s)\n")
     }
     session.baseline_imports = session.imports.copy()
     session.baseline_items = session.items.copy()
-    if preload_file == .Val(path) -> jet_cli_repl_load(session, path, false)
+    if preload_file == .Val(path) -> jet_cli_repl_load(^session, path, false)?
     loop {
         text: jet_cli_repl_read(session) ?? {
             jet_cli_repl_out("\n")
             break
         }
         recorded: session.turns.len()
-        if !jet_cli_repl_line(session, text) -> break
+        if !jet_cli_repl_line(^session, text)? -> break
         // A submission that recorded a successful turn joins the history;
         // a failed turn, a meta-command and an empty line never do.
         if session.turns.len() > recorded && session.turns[recorded].status == JetCLIReplStatus.Ok {
-            jet_cli_repl_history_add(session.history, text)
+            jet_cli_repl_history_add(^session.history, text)
         }
     }
     repl_files.remove_all(session.dir).drop("the session directory is private to this REPL")
@@ -1580,7 +1580,7 @@ jet_cli_eval_expression: fn(source: String, color: Bool, json: Bool) -> JetDrive
         }
         .Accepted(input) -> {
             if input == .Stmts(tables, body, suppress, echo, check_source) {
-                result: jet_cli_repl_stmts(session, tables, body, suppress, echo, check_source)
+                result: jet_cli_repl_stmts(^session, tables, body, suppress, echo, check_source)?
                 if result == {
                     .Done(stdout, stderr, echo_report, shown) -> {
                         output.stdout = stdout

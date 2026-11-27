@@ -173,15 +173,15 @@ evidence_revision_empty: fn() -> EvidenceRevision Never! {
 // Reuse the identical canonical derivation framed hash.
 evidence_identity_for_record: fn(report_id: String, claim_id: String, producer: EvidenceProducerKind, kind: EvidenceKind, source: EvidenceSource, count: U64, detail: String) -> EvidenceIdentity Never! {
     ^state: DerivationHashState{first: U64{0xcbf29ce484222325}, second: U64{0x9e3779b185ebca87}}
-    derivation_hash_frame(state, report_id)
-    derivation_hash_frame(state, claim_id)
-    derivation_hash_frame(state, evidence_producer_name(producer))
-    derivation_hash_frame(state, evidence_kind_name(kind))
-    derivation_hash_frame(state, source.path)
-    derivation_hash_frame(state, source.line.to_string())
-    derivation_hash_frame(state, source.column.to_string())
-    derivation_hash_frame(state, count.to_string())
-    derivation_hash_frame(state, detail)
+    derivation_hash_frame(^state, report_id)
+    derivation_hash_frame(^state, claim_id)
+    derivation_hash_frame(^state, evidence_producer_name(producer))
+    derivation_hash_frame(^state, evidence_kind_name(kind))
+    derivation_hash_frame(^state, source.path)
+    derivation_hash_frame(^state, source.line.to_string())
+    derivation_hash_frame(^state, source.column.to_string())
+    derivation_hash_frame(^state, count.to_string())
+    derivation_hash_frame(^state, detail)
     EvidenceIdentity{report_id: report_id, claim_id: claim_id, evidence_id: derivation_hash_hex(state)}
 }
 
@@ -195,14 +195,14 @@ evidence_record_new: fn(identity: EvidenceIdentity, kind: EvidenceKind, producer
 }
 
 evidence_record_set_expectation: fn(record: ^EvidenceRecord, expectation: EvidenceExpectation) EvidenceExpectationError! {
-    evidence_expectation_validate(expectation, record.outcome)
+    evidence_expectation_validate(expectation, record.outcome)?
     record.expectation = expectation
     return
 }
 
 evidence_record_with_expectation: fn(record: ^^EvidenceRecord, expectation: EvidenceExpectation) -> EvidenceRecord EvidenceExpectationError! {
     ^value: record
-    evidence_record_set_expectation(value, expectation)
+    evidence_record_set_expectation(^value, expectation)?
     Ok(value)
 }
 
@@ -229,9 +229,9 @@ evidence_report_derivation: fn(report: EvidenceReport, reference: DerivationRef)
 
 // Interns `derivation` in the report's relation, kept in canonical id order.
 evidence_report_intern_derivation: fn(report: ^EvidenceReport, derivation: ^^DerivationRecord) -> DerivationRef EvidenceMergeError! {
-    if derivation_store_add(report.derivations, derivation) == {
+    if derivation_store_add(^report.derivations, derivation) == {
         .Ok(reference) -> {
-            derivation_store_sort(report.derivations)
+            derivation_store_sort(^report.derivations)
             Ok(reference)
         }
         .Err(error) -> Err(EvidenceMergeError.InvalidDerivation(error.message))
@@ -240,8 +240,8 @@ evidence_report_intern_derivation: fn(report: ^EvidenceReport, derivation: ^^Der
 
 evidence_report_add_record_with_derivation: fn(report: ^EvidenceReport, record: ^^EvidenceRecord, derivation: ^^DerivationRecord) EvidenceMergeError! {
     ^value: record
-    value.derivation = Val(evidence_report_intern_derivation(report, derivation))
-    evidence_report_add_record(report, value)
+    value.derivation = Val(evidence_report_intern_derivation(^report, derivation)?)
+    evidence_report_add_record(^report, value)?
 }
 
 evidence_report_add_record: fn(report: ^EvidenceReport, record: ^^EvidenceRecord) EvidenceMergeError! {
@@ -269,7 +269,7 @@ evidence_report_add_record: fn(report: ^EvidenceReport, record: ^^EvidenceRecord
             return Err(EvidenceMergeError.RecordConflict(record.identity.evidence_id))
         }
     }
-    evidence_completeness_merge(report.completeness, record.completeness)
+    evidence_completeness_merge(^report.completeness, record.completeness)
     report.records.push(record)
     report.records = loop fresh_item in report.records -> fresh_item
     report.records.sort_by(fn(left: EvidenceRecord, right: EvidenceRecord) { evidence_record_order(left, right) })
@@ -285,12 +285,12 @@ evidence_report_try_from_records: fn(report_id: String, records: ^^[EvidenceReco
         report.revision = records[0].revision
     }
     loop derivation_item in derivations {
-        _: evidence_report_intern_derivation(report, derivation_item)
+        _: evidence_report_intern_derivation(^report, derivation_item)?
     }
     loop record_item in records {
-        if record_item.derivation != None -> evidence_report_add_record(report, record_item) else {
+        if record_item.derivation != None -> evidence_report_add_record(^report, record_item)? else {
             derivation: evidence_record_checked_derivation(record_item)
-            evidence_report_add_record_with_derivation(report, record_item, derivation)
+            evidence_report_add_record_with_derivation(^report, record_item, derivation)?
         }
     }
     Ok(report)

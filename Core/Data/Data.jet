@@ -466,7 +466,7 @@ Query: struct<T> {
     // A watch over the query (DataWatch), which keeps its rows and maintains
     // them from the edits of the `data.track` rows the query reads. Only
     // such a query can be watched.
-    watch: fn(self) -[Time]> DataWatch<T> DataError! { query_watch<T>(self) }
+    watch: fn(self) -[Time]> DataWatch<T> DataError! { query_watch<T>(self)? }
 
     // Grouped row counts over an `Int` key: runs a single SQL `GROUP BY` query
     // when `column` names a table's field column and the source supports SQL
@@ -609,14 +609,14 @@ DataTracked: struct<T, K: Comparable> {
     query: fn(self) -> Query<T> Never! { __query_tracked<T, K>(self) }
 
     // Adds `row`, whose key must not be tracked yet.
-    insert: fn(self, row: T) DataError! { tracked_insert<T, K>(self, row) }
+    insert: fn(self, row: T) DataError! { tracked_insert<T, K>(self, row)? }
 
     // Replaces the row tracked under `key` with `row`, whose own key must be
     // `key`: a replace never adds a row.
-    replace: fn(self, key: K, row: T) DataError! { tracked_replace<T, K>(self, key, row) }
+    replace: fn(self, key: K, row: T) DataError! { tracked_replace<T, K>(self, key, row)? }
 
     // Removes the row tracked under `key`.
-    remove: fn(self, key: K) DataError! { tracked_remove<T, K>(self, key) }
+    remove: fn(self, key: K) DataError! { tracked_remove<T, K>(self, key)? }
 }
 
 // A tracked table's rows: `keys[i]` is the key of `rows[i]` and `orders[i]`
@@ -765,7 +765,7 @@ DataWatch: struct<T> {
     __source: Shared<WatchSource<T>>,
     __state: Shared<WatchState<T>>,
 
-    get: fn(self) -[Time]> [T] DataError! { watch_get<T>(self) }
+    get: fn(self) -[Time]> [T] DataError! { watch_get<T>(self)? }
 
     status: fn(self) -[Time]> DataWatchStatus Never! { watch_status<T>(self) }
 
@@ -1089,7 +1089,7 @@ track: fn<T, K: Comparable>(rows: [T], key: ^^fn(T) -> K) -> DataTracked<T, K> D
         if found >= 0 {
             return Err(data_error(DataErrorKind.DuplicateKey, "two rows have the same key", "data.track"))
         }
-        group_add<K>(table.keys, table.by_key, found, value)
+        group_add<K>(^table.keys, ^table.by_key, found, value)
         table.rows.push(row.copy())
         table.orders.push(table.next_order)
         table.next_order += 1
@@ -1108,12 +1108,12 @@ priv tracked_insert: fn<T, K: Comparable>(tracked: DataTracked<T, K>, row: T) Da
     if table.value.rows.len() >= limit {
         return Err(data_error(DataErrorKind.Limit, "the tracked rows would exceed max_output_rows {limit}", "tracked.insert"))
     }
-    group_add<K>(table.value.keys, table.value.by_key, found, key)
+    group_add<K>(^table.value.keys, ^table.value.by_key, found, key)
     table.value.rows.push(row.copy())
     order: table.value.next_order
     table.value.orders.push(order)
     table.value.next_order += 1
-    tracked_log<T, K>(table.value, order, Val(row.copy()))
+    tracked_log<T, K>(^table.value, order, Val(row.copy()))
     Ok()
 }
 
@@ -1128,7 +1128,7 @@ priv tracked_replace: fn<T, K: Comparable>(tracked: DataTracked<T, K>, key: K, r
         return Err(data_error(DataErrorKind.InvalidValue, "the row's key differs from the key it replaces", "tracked.replace"))
     }
     table.value.rows[found] = row.copy()
-    tracked_log<T, K>(table.value, table.value.orders[found], Val(row.copy()))
+    tracked_log<T, K>(^table.value, table.value.orders[found], Val(row.copy()))
     Ok()
 }
 
@@ -1149,7 +1149,7 @@ priv tracked_remove: fn<T, K: Comparable>(tracked: DataTracked<T, K>, key: K) Da
         }
     }
     table.value.by_key = by_key
-    tracked_log<T, K>(table.value, order, None)
+    tracked_log<T, K>(^table.value, order, None)
     Ok()
 }
 
@@ -1191,7 +1191,7 @@ priv tracked_changes: fn<T, K>(table: Shared<TrackedTable<T, K>>, since: Int) ->
 }
 
 priv query_make: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn() -> [T] DataError!) -> Query<T> Never! {
-    query_narrowing<T>(steps, one_shot, limits, fn(_condition: String, _values: [String]) { run() })
+    query_narrowing<T>(steps, one_shot, limits, fn(_condition: String, _values: [String]) { run()? })
 }
 
 priv query_narrowing: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -> [T] DataError!) -> Query<T> Never! {
@@ -1217,7 +1217,7 @@ priv query_steps: fn(steps: [String], step: String) -> [String] Never! {
 
 // The rows a query produces, without the output bound of `collect`; a
 // one-shot computation runs at most once.
-priv query_rows: fn<T>(query: Query<T>) -> [T] DataError! { query_read<T>(query, "", [String]{}) }
+priv query_rows: fn<T>(query: Query<T>) -> [T] DataError! { query_read<T>(query, "", [String]{})? }
 
 // The rows a query produces that the SQL `condition` may hold for (QueryCell).
 // A limited query (`__take`) reads its cell unnarrowed: the rows it gives
@@ -1232,7 +1232,7 @@ priv query_read: fn<T>(query: Query<T>, condition: String, values: [String]) -> 
         state.value.consumed = true
     }
     cell: query.__cell.guard_read()
-    most: query.__take ?? return cell.value.run(condition, values)
+    most: query.__take ?? return cell.value.run(condition, values)?
     rows: cell.value.run("", [String]{}) ?? return Err(err)
     ^out: [T]{}
     loop row in rows {
@@ -1256,7 +1256,7 @@ priv query_count_by_sql: fn<T>(query: Query<T>, column: String, condition: Strin
         }
         state.value.consumed = true
     }
-    counter(column, condition, values)
+    counter(column, condition, values)?
 }
 
 // A reusable query over a source that reads its rows narrowed by a SQL
@@ -1284,7 +1284,7 @@ query: fn<T>(rows: [T]) -> Query<T> Never! {
         }
         ^out: [T]{}
         loop {
-            if __stream_pull<T>(reader) == {
+            if __stream_pull<T>(^reader) == {
                 .Ok(item) -> {
                     row: item ?? return Ok(out)
                     if out.len() >= limits.max_output_rows {
@@ -1359,7 +1359,7 @@ priv __stream_collect: fn<T>(stream: ^DataStream<T>) -> [T] DataError! {
     }
     ^out: [T]{}
     loop {
-        item: __stream_pull<T>(stream)
+        item: __stream_pull<T>(^stream)?
         row: item ?? return Ok(out)
         if limit >= 0 && out.len() >= limit {
             failure: data_error(DataErrorKind.Limit, "max_output_rows {limit} exceeded", "collect")
@@ -1500,11 +1500,11 @@ KeyedStream: struct<K: Equatable, T> {
                     pending.insert(position, PendingWindow<T>{key_index: key_index, start_ns: start_ns, events: [StreamEvent<T>]{keyed.event}})
                 }
             }
-            loop ready in stream_windows_ready<K, T>(keys, pending, width_ns, mark, false) {
+            loop ready in stream_windows_ready<K, T>(keys, ^pending, width_ns, mark, false) {
                 emit(ready)
             }
         }
-        loop ready in stream_windows_ready<K, T>(keys, pending, width_ns, mark, true) -> emit(ready)
+        loop ready in stream_windows_ready<K, T>(keys, ^pending, width_ns, mark, true) -> emit(ready)
     }
 }
 
@@ -1584,7 +1584,7 @@ priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], wid
             held: snapshot_table.guard_read()
             TrackedSnapshot<T>{revision: held.value.revision, orders: held.value.orders.copy(), rows: held.value.rows.copy()}
         },
-        changes: fn(since: Int) { tracked_changes<T, K>(changes_table, since) },
+        changes: fn(since: Int) { tracked_changes<T, K>(changes_table, since)? },
     }
     live: Shared{QueryLive<T>{reader: Val(Shared{reader}), steps: [WatchStep<T>]{}, derived: None}}
     query_live<T>(query_make<T>([String]{"track"}, false, DataLimits.safe(), fn() { Ok(rows_table.guard_read().value.rows.copy()) }), Val(live))
@@ -1629,7 +1629,7 @@ priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], wid
             ^joined: filter_values.copy()
             joined.extend(bound.copy())
             narrowed: if outer == "" -> filter_condition.copy() else -> "({filter_condition}) AND ({outer})"
-            query_count_by_sql<T>(source, column, narrowed, joined)
+            query_count_by_sql<T>(source, column, narrowed, joined)?
         })
     } else -> None
     filtered: query_narrowing_grouped<T>(
@@ -1857,12 +1857,12 @@ priv query_extreme_pick: fn<V: Comparable>(candidates: [V], maximum: Bool, opera
         run: fn(left_rows: [T], right_rows: [U]) {
             left_keys: query_join_keys<T>(left_rows, left_cell) ?? return Err(err)
             right_keys: query_join_keys<U>(right_rows, right_cell) ?? return Err(err)
-            inner_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)
+            inner_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)?
         },
     }}
     left_side: left.copy()
     right_side: right.copy()
-    query_join<T, U, DataJoin<T, U>>(left, right, join, "inner_join", fn() { query_rows<T>(left_side) }, fn() { query_rows<U>(right_side) })
+    query_join<T, U, DataJoin<T, U>>(left, right, join, "inner_join", fn() { query_rows<T>(left_side)? }, fn() { query_rows<U>(right_side)? })
 }
 
 #Builtin.Role(.QueryLeftJoin) priv __query_left_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^fn(T) -> String, right_key: ^^fn(U) -> String) -> Query<DataJoin<T, U?>> Never! {
@@ -1872,12 +1872,12 @@ priv query_extreme_pick: fn<V: Comparable>(candidates: [V], maximum: Bool, opera
         run: fn(left_rows: [T], right_rows: [U]) {
             left_keys: query_join_keys<T>(left_rows, left_cell) ?? return Err(err)
             right_keys: query_join_keys<U>(right_rows, right_cell) ?? return Err(err)
-            left_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)
+            left_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)?
         },
     }}
     left_side: left.copy()
     right_side: right.copy()
-    query_join<T, U, DataJoin<T, U?>>(left, right, join, "left_join", fn() { query_rows<T>(left_side) }, fn() { query_rows<U>(right_side) })
+    query_join<T, U, DataJoin<T, U?>>(left, right, join, "left_join", fn() { query_rows<T>(left_side)? }, fn() { query_rows<U>(right_side)? })
 }
 
 // The join of `left`'s rows with `right`'s, and its maintained result
@@ -1891,13 +1891,13 @@ priv query_join: fn<T, U, O>(left: Query<T>, right: Query<U>, join: Shared<Watch
     joined: query_make<O>(query_steps(left.__steps, step), true, left.__limits.copy(), fn() {
         left_rows: query_rows<T>(batch_left) ?? return Err(err)
         right_rows: query_rows<U>(batch_right) ?? return Err(err)
-        batch_join.guard_read().value.run(left_rows, right_rows)
+        batch_join.guard_read().value.run(left_rows, right_rows)?
     })
     if !query_maintained<T>(left) && !query_maintained<U>(right) -> return joined
     left_query: left.copy()
     right_query: right.copy()
-    left_static: Shared{QueryRowsCell<T>{read: fn() { left_read() }}}
-    right_static: Shared{QueryRowsCell<U>{read: fn() { right_read() }}}
+    left_static: Shared{QueryRowsCell<T>{read: fn() { left_read()? }}}
+    right_static: Shared{QueryRowsCell<U>{read: fn() { right_read()? }}}
     query_live<O>(
         joined,
         Val(Shared{QueryLive<O>{
@@ -1996,7 +1996,7 @@ priv group_sorted: fn<K: Comparable, V>(groups: [Group<K, V>]) -> [Group<K, V>] 
                 if keys.len() >= limits.max_groups {
                     return Err(data_error(DataErrorKind.Limit, "max_groups {limits.max_groups} exceeded", "query.group_by.count"))
                 }
-                group_add<K>(keys, order, found, group_key)
+                group_add<K>(^keys, ^order, found, group_key)
                 counts.push(1)
             }
         }
@@ -2028,7 +2028,7 @@ priv __group_sum: fn<T, K: Comparable, V>(grouped: DataGroupedQuery<T, K>, value
     }}
     batch_value: value_cell.copy()
     batch_add: add_cell.copy()
-    live: group_live<T, K, V>(grouped, value_cell, fn(values: [V]) { group_total<V>(values, add_cell) }, "query.group_by.sum", mode)
+    live: group_live<T, K, V>(grouped, value_cell, fn(values: [V]) { group_total<V>(values, add_cell)? }, "query.group_by.sum", mode)
     summed: query_make<Group<K, V>>(group_steps<T, K>(grouped, "sum"), true, grouped.__query.__limits.copy(), fn() {
         rows: query_rows<T>(grouped.__query) ?? return Err(err)
         limits: grouped.__query.__limits.copy()
@@ -2049,7 +2049,7 @@ priv __group_sum: fn<T, K: Comparable, V>(grouped: DataGroupedQuery<T, K>, value
                 if keys.len() >= limits.max_groups {
                     return Err(data_error(DataErrorKind.Limit, "max_groups {limits.max_groups} exceeded", "query.group_by.sum"))
                 }
-                group_add<K>(keys, order, found, group_key)
+                group_add<K>(^keys, ^order, found, group_key)
                 totals.push(group_value)
             }
         }
@@ -2168,7 +2168,7 @@ priv group_total: fn<V>(values: [V], add: Shared<QueryAddCell<V>>) -> V DataErro
                 if keys.len() >= limits.max_groups {
                     return Err(data_error(DataErrorKind.Limit, "max_groups {limits.max_groups} exceeded", "query.group_by.mean"))
                 }
-                group_add<K>(keys, order, found, group_key)
+                group_add<K>(^keys, ^order, found, group_key)
                 totals.push(group_value)
                 counts.push(1)
             }
@@ -2246,19 +2246,19 @@ priv watch_tracked: fn<T>(reader: Shared<TrackedReader<T>>, steps: [WatchStep<T>
     refresh_steps: steps.copy()
     refresh_limits: limits.copy()
     WatchSource<T>{
-        initial: fn() { watch_tracked_read<T>(initial_reader, initial_steps, initial_limits, false) },
+        initial: fn() { watch_tracked_read<T>(initial_reader, initial_steps, initial_limits, false)? },
         refresh: fn(revision: Int, prior: [WatchEntry<T>]) {
             delta: reader.guard_read().value.changes(revision) ?? return Err(err)
             if delta.revision == revision {
                 return Ok(watch_unchanged<T>(revision, "incremental", delta.retained_rows))
             }
             if !delta.complete {
-                return watch_tracked_read<T>(reader, refresh_steps, refresh_limits, true)
+                return watch_tracked_read<T>(reader, refresh_steps, refresh_limits, true)?
             }
             watch_sort_limit<T>(refresh_steps, delta.retained_rows, refresh_limits) ?? return Err(err)
             ^entries: prior.copy()
             loop change in delta.changes {
-                watch_apply<T>(entries, refresh_steps, change) ?? return Err(err)
+                watch_apply<T>(^entries, refresh_steps, change) ?? return Err(err)
             }
             Ok(WatchView<T>{entries: entries, revision: delta.revision, mode: "incremental", recomputed: false, changed: true, retained_rows: delta.retained_rows, commit: fn() {}})
         },
@@ -2271,7 +2271,7 @@ priv watch_tracked_read: fn<T>(reader: Shared<TrackedReader<T>>, steps: [WatchSt
     ^entries: [WatchEntry<T>]{}
     loop index in 0..<snapshot.rows.len() {
         ^keys: [String]{}
-        kept: watch_place<T>(steps, snapshot.rows[index], keys) ?? return Err(err)
+        kept: watch_place<T>(steps, snapshot.rows[index], ^keys) ?? return Err(err)
         if !kept -> next
         entries.push(WatchEntry<T>{order: snapshot.orders[index], keys: keys, value: snapshot.rows[index].copy()})
     }
@@ -2354,9 +2354,9 @@ priv watch_apply: fn<T>(entries: ^[WatchEntry<T>], steps: [WatchStep<T>], change
     }
     row: change.row.copy() ?? return Ok()
     ^keys: [String]{}
-    kept: watch_place<T>(steps, row, keys) ?? return Err(err)
+    kept: watch_place<T>(steps, row, ^keys) ?? return Err(err)
     if !kept -> return Ok()
-    watch_insert<T>(entries, WatchEntry<T>{order: change.order, keys: keys, value: row})
+    watch_insert<T>(^entries, WatchEntry<T>{order: change.order, keys: keys, value: row})
     Ok()
 }
 
@@ -2366,7 +2366,7 @@ priv watch_apply: fn<T>(entries: ^[WatchEntry<T>], steps: [WatchStep<T>], change
 // inner one is unchanged, and derives again when it changed. Its commit
 // publishes the new base with the inner source's.
 priv watch_derived: fn<S, T>(inner: ^^WatchSource<S>, derive: Shared<WatchDerive<S, T>>) -> WatchSource<T> Never! {
-    source: Shared{inner.move()}
+    source: Shared{inner}
     base: Shared{[WatchEntry<S>]{}}
     initial_source: source.copy()
     initial_base: base.copy()
@@ -2374,21 +2374,21 @@ priv watch_derived: fn<S, T>(inner: ^^WatchSource<S>, derive: Shared<WatchDerive
     WatchSource<T>{
         initial: fn() {
             view: initial_source.guard_read().value.initial() ?? return Err(err)
-            watch_derive<S, T>(view, initial_derive, initial_base)
+            watch_derive<S, T>(view, initial_derive, initial_base)?
         },
         refresh: fn(revision: Int, _prior: [WatchEntry<T>]) {
             view: watch_derived_refresh<S>(source, base, revision) ?? return Err(err)
             if !view.changed {
                 return Ok(watch_unchanged<T>(view.revision, view.mode, view.retained_rows))
             }
-            watch_derive<S, T>(view, derive, base)
+            watch_derive<S, T>(view, derive, base)?
         },
     }
 }
 
 priv watch_derived_refresh: fn<S>(source: Shared<WatchSource<S>>, base: Shared<[WatchEntry<S>]>, revision: Int) -> WatchView<S> DataError! {
     held: base.guard_read()
-    source.guard_read().value.refresh(revision, held.value)
+    source.guard_read().value.refresh(revision, held.value)?
 }
 
 // `view` derived, with a commit that runs `view`'s and then records its
@@ -2447,9 +2447,9 @@ priv watch_join: fn<T, U, O>(left: ^^WatchSource<T>, right: ^^WatchSource<U>, jo
             right_view: pair.value.right.initial() ?? return Err(err)
             revision: if left_view.revision > right_view.revision -> left_view.revision else -> right_view.revision
             empty: WatchJoinState<T, U>{left: [WatchEntry<T>]{}, right: [WatchEntry<U>]{}, left_revision: 0, right_revision: 0, revision: 0}
-            watch_join_view<T, U, O>(left_view, right_view, empty, initial_join, initial_state, revision)
+            watch_join_view<T, U, O>(left_view, right_view, empty, initial_join, initial_state, revision)?
         },
-        refresh: fn(_revision: Int, _prior: [WatchEntry<O>]) { watch_join_refresh<T, U, O>(sources, state, join) },
+        refresh: fn(_revision: Int, _prior: [WatchEntry<O>]) { watch_join_refresh<T, U, O>(sources, state, join)? },
     }
 }
 
@@ -2461,7 +2461,7 @@ priv watch_join_refresh: fn<T, U, O>(sources: Shared<WatchPair<T, U>>, state: Sh
     if !left_view.changed && !right_view.changed {
         return Ok(watch_unchanged<O>(held.value.revision, watch_join_mode(left_view.mode, right_view.mode), left_view.retained_rows + right_view.retained_rows))
     }
-    watch_join_view<T, U, O>(left_view, right_view, held.value, join, state, held.value.revision + 1)
+    watch_join_view<T, U, O>(left_view, right_view, held.value, join, state, held.value.revision + 1)?
 }
 
 // The join of both sides' results at `revision`; an unchanged side joins
@@ -2582,8 +2582,8 @@ priv watch_group: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>) -> Watc
     initial_state: state.copy()
     refresh_plan: plan.copy()
     WatchSource<Group<K, V>>{
-        initial: fn() { watch_group_read<T, K, V>(initial_plan, initial_state, false) },
-        refresh: fn(_revision: Int, _prior: [WatchEntry<Group<K, V>>]) { watch_group_refresh<T, K, V>(refresh_plan, state) },
+        initial: fn() { watch_group_read<T, K, V>(initial_plan, initial_state, false)? },
+        refresh: fn(_revision: Int, _prior: [WatchEntry<Group<K, V>>]) { watch_group_refresh<T, K, V>(refresh_plan, state)? },
     }
 }
 
@@ -2593,7 +2593,7 @@ priv watch_group_read: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>, st
     ^groups: GroupWatchState<K, V>{revision: snapshot.revision, keys: [K]{}, members: [[WatchEntry<V>]]{}, values: [V]{}, group_of: [Int:K]{}}
     ^touched: [K]{}
     loop index in 0..<snapshot.rows.len() {
-        group_watch_add<T, K, V>(groups, touched, plan, snapshot.orders[index], snapshot.rows[index], true) ?? return Err(err)
+        group_watch_add<T, K, V>(^groups, ^touched, plan, snapshot.orders[index], snapshot.rows[index], true) ?? return Err(err)
     }
     loop index in 0..<groups.members.len() {
         if groups.members[index][0].keys.len() > 0 {
@@ -2601,7 +2601,7 @@ priv watch_group_read: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>, st
         }
     }
     mode: if recomputed -> "recomputed" else -> plan.mode.copy()
-    watch_group_view<T, K, V>(groups, touched, plan, state, mode, recomputed, snapshot.rows.len())
+    watch_group_view<T, K, V>(groups, touched, plan, state, mode, recomputed, snapshot.rows.len())?
 }
 
 priv watch_group_refresh: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>, state: Shared<GroupWatchState<K, V>>) -> WatchView<Group<K, V>> DataError! {
@@ -2610,17 +2610,17 @@ priv watch_group_refresh: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>,
     if delta.revision == held.value.revision {
         return Ok(watch_unchanged<Group<K, V>>(delta.revision, plan.mode, delta.retained_rows))
     }
-    if !delta.complete -> return watch_group_read<T, K, V>(plan, state, true)
+    if !delta.complete -> return watch_group_read<T, K, V>(plan, state, true)?
     watch_sort_limit<T>(plan.steps, delta.retained_rows, plan.limits) ?? return Err(err)
     ^groups: held.value.copy()
     ^touched: [K]{}
     loop change in delta.changes {
-        group_watch_remove<K, V>(groups, touched, change.order)
+        group_watch_remove<K, V>(^groups, ^touched, change.order)
         row: change.row.copy() ?? next
-        group_watch_add<T, K, V>(groups, touched, plan, change.order, row, false) ?? return Err(err)
+        group_watch_add<T, K, V>(^groups, ^touched, plan, change.order, row, false) ?? return Err(err)
     }
     groups.revision = delta.revision
-    watch_group_view<T, K, V>(groups, touched, plan, state, plan.mode, plan.mode == "recomputed", delta.retained_rows)
+    watch_group_view<T, K, V>(groups, touched, plan, state, plan.mode, plan.mode == "recomputed", delta.retained_rows)?
 }
 
 // Adds the row stamped `order` to its group, a new group if its key has
@@ -2628,7 +2628,7 @@ priv watch_group_refresh: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>,
 // of every row in stamp order does before it sorts the groups.
 priv group_watch_add: fn<T, K: Comparable, V>(groups: ^GroupWatchState<K, V>, touched: ^[K], plan: GroupWatchPlan<T, K, V>, order: Int, row: T, append: Bool) DataError! {
     ^keys: [String]{}
-    kept: watch_place<T>(plan.steps, row, keys) ?? return Err(err)
+    kept: watch_place<T>(plan.steps, row, ^keys) ?? return Err(err)
     if !kept -> return Ok()
     group_key: plan.key.guard_read().value.key(row.copy()) ?? return Err(err)
     member: plan.value.guard_read().value.key(row.copy()) ?? return Err(err)
@@ -2645,7 +2645,7 @@ priv group_watch_add: fn<T, K: Comparable, V>(groups: ^GroupWatchState<K, V>, to
     }
     entry: WatchEntry<V>{order: order, keys: keys, value: member}
     if append -> groups.members[index].push(entry) else {
-        watch_insert<V>(groups.members[index], entry)
+        watch_insert<V>(^groups.members[index], entry)
     }
     groups.group_of[order] = group_key.copy()
     touched.push(group_key)
@@ -2790,7 +2790,7 @@ priv watch_refresh: fn<T>(watch: DataWatch<T>) -> WatchView<T> DataError! {
     if held.value.canceled {
         return Err(data_error(DataErrorKind.State, "the watch was canceled", "watch.get"))
     }
-    watch.__source.guard_read().value.refresh(held.value.revision, held.value.entries)
+    watch.__source.guard_read().value.refresh(held.value.revision, held.value.entries)?
 }
 
 // A failed refresh keeps the published result and its revision, and marks
@@ -3180,15 +3180,15 @@ priv __watch_test_items: fn(rows: [QueryTestSale]) -> [String] Never! {
 }
 
 file: fn<T>(path: String, format: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.File, path, "", [String]{}, format, "local", limits)
+    make_loader<T>(DataLoaderKind.File, path, "", [String]{}, format, "local", limits)?
 }
 
 file_member: fn<T>(path: String, member: String, format: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.File, path, member, [String]{}, format, "local", limits)
+    make_loader<T>(DataLoaderKind.File, path, member, [String]{}, format, "local", limits)?
 }
 
 url: fn<T>(href: String, format: String, authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, format, authority, limits)
+    make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, format, authority, limits)?
 }
 
 /// A file loader whose payload the `Format` `F` reads, a package's as well as
@@ -3211,12 +3211,12 @@ url_as: fn<T, F: Format>(href: String, authority: String, limits: DataLimits) ->
 }
 
 database: fn<T>(query: String, parameters: [String], authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.Database, query, "", parameters, "json", authority, limits)
+    make_loader<T>(DataLoaderKind.Database, query, "", parameters, "json", authority, limits)?
 }
 
 value: fn<T: Encode>(value: T, limits: DataLimits) -> DataLoader<T> DataError! {
     ^payload: [U8]{}
-    data_loader_render(payload, value.encode())
+    data_loader_render(^payload, value.encode())
     data_loader_check_payload(limits, payload.len(), "data.value") ?? return Err(err)
     ^loader: make_loader<T>(DataLoaderKind.Value, "value", "", [String]{}, "json", "local", limits) ?? return Err(err)
     loader.payload = Val(payload)
@@ -3226,11 +3226,11 @@ value: fn<T: Encode>(value: T, limits: DataLimits) -> DataLoader<T> DataError! {
 /// Infer a core format from the final path extension, without reading the
 /// source. Query/fragment suffixes do not participate in format detection.
 load_default: fn<T>(locator: String) -[FS, Net, DB]> DataLoader<T> DataError! {
-    load<T>(locator, DataLimits.safe())
+    load<T>(locator, DataLimits.safe())?
 }
 
 load: fn<T>(locator: String, limits: DataLimits) -[FS, Net, DB]> DataLoader<T> DataError! {
-    format: locator_format(locator)
+    format: locator_format(locator)?
     if locator.starts_with("http://") || locator.starts_with("https://") {
         if url<T>(locator, format, "network", limits) == {
             .Ok(loader) -> return Ok(loader)
@@ -3329,23 +3329,23 @@ data_limits_check: fn(limits: DataLimits) DataError! {
 // returns.
 snapshot: fn<T: [Encode, Decode]>(loader: ^DataLoader<T>) -[FS, Net, DB]> DataSnapshot<T> DataError! {
     if loader.canceled {
-        return Err(data_loader_fail<T>(loader, data_loader_error(DataErrorKind.State, "data.loader", "loader was canceled before snapshot")))
+        return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.State, "data.loader", "loader was canceled before snapshot")))
     }
     // A package `Format`'s payload has no Core data format to snapshot by.
-    format: loader.format ?? return Err(data_loader_fail<T>(loader, data_loader_error(DataErrorKind.Bridge, "data.loader", "a loader made by `file_as` or `url_as` gives its rows to `core.data.loader.stream_as`")))
-    data_loader_validate<T>(loader) ?? return Err(data_loader_fail<T>(loader, err))
-    data_limits_check(loader.limits) ?? return Err(data_loader_fail<T>(loader, err))
-    payload: data_loader_payload<T>(loader) ?? return Err(data_loader_fail<T>(loader, err))
-    tree: data_loader_tree(payload.data, format, loader.limits) ?? return Err(data_loader_fail<T>(loader, err))
+    format: loader.format ?? return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.Bridge, "data.loader", "a loader made by `file_as` or `url_as` gives its rows to `core.data.loader.stream_as`")))
+    data_loader_validate<T>(loader) ?? return Err(data_loader_fail<T>(^loader, err))
+    data_limits_check(loader.limits) ?? return Err(data_loader_fail<T>(^loader, err))
+    payload: data_loader_payload<T>(loader) ?? return Err(data_loader_fail<T>(^loader, err))
+    tree: data_loader_tree(payload.data, format, loader.limits) ?? return Err(data_loader_fail<T>(^loader, err))
     value: if data_loader_decode<T>(tree, format == DataFormat.CSV) == {
         .Ok(result) -> result
         .Err(failures) -> {
             reasons: loop failure in failures -> if failure.path == "" -> failure.reason else -> "{failure.path}: {failure.reason}"
-            return Err(data_loader_fail<T>(loader, data_loader_error(DataErrorKind.Decode, "data.loader", reasons.join("; "))))
+            return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.Decode, "data.loader", reasons.join("; "))))
         }
     }
     ^canonical: [U8]{}
-    data_loader_render(canonical, value.encode())
+    data_loader_render(^canonical, value.encode())
     ^schema: data_loader_schema(tree, format)
     schema.identity = data_loader_digest(schema.identity.bytes())
     provenance_source: loader.source.copy()
@@ -3353,7 +3353,7 @@ snapshot: fn<T: [Encode, Decode]>(loader: ^DataLoader<T>) -[FS, Net, DB]> DataSn
     provenance_format: format
     provenance: DataProvenance{source: provenance_source, format: provenance_format, authority: provenance_authority}
     // PreludeDataFlow::commit_snapshot
-    data_loader_check_payload(loader.limits, canonical.len(), "data.snapshot") ?? return Err(data_loader_fail<T>(loader, err))
+    data_loader_check_payload(loader.limits, canonical.len(), "data.snapshot") ?? return Err(data_loader_fail<T>(^loader, err))
     content_id: data_loader_digest(canonical)
     ^source_material: ""
     source_material = data_loader_identity_part(source_material, data_loader_kind_text(loader.source.kind))
@@ -3443,7 +3443,7 @@ describe: fn(values: [Float]) -> DataSummary DataError! {
     )
 }
 
-sum: fn(values: [Float]) -> Float DataError! { compensated_sum(values, "sum") }
+sum: fn(values: [Float]) -> Float DataError! { compensated_sum(values, "sum")? }
 
 mean: fn(values: [Float]) -> Float DataError! {
     if values.len() == 0 {
@@ -3555,7 +3555,7 @@ quantile: fn(values: [Float], q: Float) -> Float DataError! {
             return Err(data_error(DataErrorKind.NonFinite, "numeric input must be finite", "quantile"))
         }
     }
-    finite_quantile(values, q)
+    finite_quantile(values, q)?
 }
 
 rolling_mean: fn(values: [Float], window: Int) -> [Float] DataError! {
@@ -3594,10 +3594,10 @@ rolling_mean: fn(values: [Float], window: Int) -> [Float] DataError! {
 // fails fails the join with that failure, unchanged.
 inner_join: fn<T, U, E>(left: [T], right: [U], left_key: fn(T) -> String E!, right_key: fn(U) -> String E!) -> [DataJoin<T, U>] (DataError | E)! {
     ^left_keys: [String]{}
-    loop row in left -> left_keys.push(left_key(row))
+    loop row in left -> left_keys.push(left_key(row)?)
     ^right_keys: [String]{}
-    loop row in right -> right_keys.push(right_key(row))
-    joined: inner_join_keyed<T, U>(left, right, left_keys, right_keys)
+    loop row in right -> right_keys.push(right_key(row)?)
+    joined: inner_join_keyed<T, U>(left, right, left_keys, right_keys)?
     Ok(joined)
 }
 
@@ -3632,10 +3632,10 @@ priv inner_join_keyed: fn<T, U>(left: [T], right: [U], left_keys: [String], righ
 // key that fails fails the join with that failure, unchanged.
 left_join: fn<T, U, E>(left: [T], right: [U], left_key: fn(T) -> String E!, right_key: fn(U) -> String E!) -> [DataJoin<T, U?>] (DataError | E)! {
     ^left_keys: [String]{}
-    loop row in left -> left_keys.push(left_key(row))
+    loop row in left -> left_keys.push(left_key(row)?)
     ^right_keys: [String]{}
-    loop row in right -> right_keys.push(right_key(row))
-    joined: left_join_keyed<T, U>(left, right, left_keys, right_keys)
+    loop row in right -> right_keys.push(right_key(row)?)
+    joined: left_join_keyed<T, U>(left, right, left_keys, right_keys)?
     Ok(joined)
 }
 
@@ -3704,9 +3704,9 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
     ^cells: [DataPivotCell]{}
     loop index in 0..<rows.len() {
         ^row: rows[index]
-        row_name: row_key(row)
-        column_name: column_key(row)
-        amount: value_fn(row)
+        row_name: row_key(row)?
+        column_name: column_key(row)?
+        amount: value_fn(row)?
         if nonfinite(amount) {
             return Err(data_error_at(DataErrorKind.NonFinite, "pivot values must be finite", "pivot_sum", index))
         }
@@ -3745,38 +3745,38 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
         cell.mean = normalize_zero(cell.mean)
         cells[index] = cell
     }
-    _: sort_pivot_cells(cells)
+    _: sort_pivot_cells(^cells)
     Ok(cells)
 }
 
-plot: fn<T: Encode>(rows: [T]) -> JetDataPlot<T> DataError! { core.data.plot<T>(rows) }
+plot: fn<T: Encode>(rows: [T]) -> JetDataPlot<T> DataError! { core.data.plot<T>(rows)? }
 
 inspect: fn<T>(plot: JetDataPlot<T>) -> JetDataPlotInspection DataError! {
-    plan: normalize_plot_plan(plot.plan)
+    plan: normalize_plot_plan(plot.plan)?
     Ok(JetDataPlotInspection{text: plot_inspection_text(plan, plot.rows.len())})
 }
 
 inspect_json: fn<T>(plot: JetDataPlot<T>) -> String DataError! {
-    plan: normalize_plot_plan(plot.plan)
+    plan: normalize_plot_plan(plot.plan)?
     Ok(plot_plan_json(plan))
 }
 
 text: fn<T>(plot: JetDataPlot<T>) -> String DataError! {
-    plan: normalize_plot_plan(plot.plan)
+    plan: normalize_plot_plan(plot.plan)?
     Ok(render_plot_text(plan))
 }
 
 svg: fn<T>(plot: JetDataPlot<T>) -> String DataError! {
-    plan: normalize_plot_plan(plot.plan)
+    plan: normalize_plot_plan(plot.plan)?
     Ok(render_plot_svg(plan))
 }
 
 show: fn<T>(plot: JetDataPlot<T>) -> JetDataPlotRender DataError! {
-    render<T>(plot, JetDataPlotBackend.Browser)
+    render<T>(plot, JetDataPlotBackend.Browser)?
 }
 
 render: fn<T>(plot: JetDataPlot<T>, backend: JetDataPlotBackend) -> JetDataPlotRender DataError! {
-    plan: normalize_plot_plan(plot.plan)
+    plan: normalize_plot_plan(plot.plan)?
     if backend == JetDataPlotBackend.Terminal {
         return Ok(JetDataPlotRender{format: JetDataPlotRenderFormat.Text, body: render_plot_text(plan)})
     }
@@ -3786,7 +3786,7 @@ render: fn<T>(plot: JetDataPlot<T>, backend: JetDataPlotBackend) -> JetDataPlotR
 // One row per group: the key, a bar of one `#` per count (at most 40), then
 // the count.
 bar_text: fn(groups: [Group<String, Int>]) -> String DataError! {
-    _: validate_bar_counts(groups, "bar_text")
+    _: validate_bar_counts(groups, "bar_text")?
     ^out: ""
     loop index in 0..<groups.len() {
         group: groups[index]
@@ -3802,7 +3802,7 @@ bar_text: fn(groups: [Group<String, Int>]) -> String DataError! {
 // A 320-wide chart: one 24px row per group, bars scaled to the largest count
 // over 200px, the count printed after each bar.
 bar_svg: fn(groups: [Group<String, Int>]) -> String DataError! {
-    _: validate_bar_counts(groups, "bar_svg")
+    _: validate_bar_counts(groups, "bar_svg")?
     height: 24 + 24 * groups.len()
     ^maximum: 1
     loop group in groups {
@@ -3830,7 +3830,7 @@ validate_bar_counts: fn(groups: [Group<String, Int>], operation: String) DataErr
 }
 
 line_text: fn(groups: [Group<String, Float>], options: DataLineOptions) -> String DataError! {
-    _: validate_line_options(options, "line_text")
+    _: validate_line_options(options, "line_text")?
     ^labels: [String]{}
     ^values: [Float]{}
     loop index in 0..<groups.len() {
@@ -3845,7 +3845,7 @@ line_text: fn(groups: [Group<String, Float>], options: DataLineOptions) -> Strin
 }
 
 line_svg: fn(groups: [Group<String, Float>], options: DataLineOptions) -> String DataError! {
-    _: validate_line_options(options, "line_svg")
+    _: validate_line_options(options, "line_svg")?
     ^labels: [String]{}
     ^values: [Float]{}
     loop index in 0..<groups.len() {
@@ -4013,7 +4013,7 @@ normalize_zero: fn(value: Float) -> Float Never! {
 }
 
 compensated_sum: fn(values: [Float], operation: String) -> Float DataError! {
-    compensated_sum_range(values, 0, values.len(), operation)
+    compensated_sum_range(values, 0, values.len(), operation)?
 }
 
 compensated_sum_range: fn(values: [Float], start: Int, end: Int, operation: String) -> Float DataError! {
@@ -4102,10 +4102,10 @@ priv quantile_select: module {
         if (Float{lo}) < pos -> hi = lo + 1
         if hi >= values.len() -> hi = values.len() - 1
         frac: pos - Float{lo}
-        if ascending(values) -> return interpolated(values[lo], values[hi], frac)
+        if ascending(values) -> return interpolated(values[lo], values[hi], frac)?
         ^work: [Float]{}
         loop value in values -> work.push(value)
-        low: select_rank(work, 0, work.len(), lo)
+        low: select_rank(^work, 0, work.len(), lo)
         if lo == hi -> return Ok(normalize_zero(low))
         // Selection leaves every value after rank `lo` at or above it, so the
         // next rank is their minimum.
@@ -4113,7 +4113,7 @@ priv quantile_select: module {
         loop index in hi..<work.len() {
             if work[index] < high -> high = work[index]
         }
-        interpolated(low, high, frac)
+        interpolated(low, high, frac)?
     }
 
     // Whether each value is at or above the one before it.
@@ -4144,10 +4144,10 @@ priv quantile_select: module {
         ^end: hi
         loop {
             if end - start <= 5 {
-                sort_float_range(values, start, end)
+                sort_float_range(^values, start, end)
                 return values[rank]
             }
-            pivot: median_of_medians(values, start, end)
+            pivot: median_of_medians(^values, start, end)
             // [start, less) < pivot, [less, more) == pivot, [more, end) > pivot.
             ^less: start
             ^index: start
@@ -4177,7 +4177,7 @@ priv quantile_select: module {
         loop start < hi {
             ^end: start + 5
             if end > hi -> end = hi
-            sort_float_range(values, start, end)
+            sort_float_range(^values, start, end)
             middle: start + (end - start - 1) /% 2
             median: values[middle]
             values[middle] = values[lo + count]
@@ -4185,7 +4185,7 @@ priv quantile_select: module {
             count += 1
             start = end
         }
-        select_rank(values, lo, lo + count, lo + (count - 1) /% 2)
+        select_rank(^values, lo, lo + count, lo + (count - 1) /% 2)
     }
 
     // Insertion sort of a range of at most five values.
@@ -4250,7 +4250,7 @@ priv rank_order: module {
         if rank < 0 || rank >= values.len() -> panic("rank {rank} is outside 0..<{values.len()}")
         ^order: [Int]{}
         loop index in 0..<values.len() -> order.push(index)
-        rank_select_range<T, E>(values, order, 0, order.len(), rank, before)
+        rank_select_range<T, E>(values, ^order, 0, order.len(), rank, before)?
     }
 
     // Selects over order[lo..<hi]. On return the indices before `rank` in the
@@ -4261,10 +4261,10 @@ priv rank_order: module {
         ^end: hi
         loop {
             if end - start <= 5 {
-                rank_sort_small<T, E>(values, order, start, end, before)
+                rank_sort_small<T, E>(values, ^order, start, end, before)?
                 return order[rank]
             }
-            pivot: rank_pivot<T, E>(values, order, start, end, before)
+            pivot: rank_pivot<T, E>(values, ^order, start, end, before)?
             // [start, less) before pivot, [less, more) equivalent, [more, end) after.
             ^less: start
             ^index: start
@@ -4272,13 +4272,13 @@ priv rank_order: module {
             loop index < more {
                 current: order[index]
                 if {
-                    before(values[current], values[pivot]) -> {
+                    before(values[current], values[pivot])? -> {
                         order[index] = order[less]
                         order[less] = current
                         less += 1
                         index += 1
                     }
-                    before(values[pivot], values[current]) -> {
+                    before(values[pivot], values[current])? -> {
                         more -= 1
                         order[index] = order[more]
                         order[more] = current
@@ -4302,7 +4302,7 @@ priv rank_order: module {
         loop start < hi {
             ^end: start + 5
             if end > hi -> end = hi
-            rank_sort_small<T, E>(values, order, start, end, before)
+            rank_sort_small<T, E>(values, ^order, start, end, before)?
             middle: start + (end - start - 1) /% 2
             median: order[middle]
             order[middle] = order[lo + count]
@@ -4310,7 +4310,7 @@ priv rank_order: module {
             count += 1
             start = end
         }
-        rank_select_range<T, E>(values, order, lo, lo + count, lo + (count - 1) /% 2, before)
+        rank_select_range<T, E>(values, ^order, lo, lo + count, lo + (count - 1) /% 2, before)?
     }
 
     // Insertion sort of at most five indices by their values.
@@ -4318,7 +4318,7 @@ priv rank_order: module {
         loop i in lo + 1..<hi {
             ^j: i
             loop j > lo {
-                if !before(values[order[j]], values[order[j - 1]]) -> break
+                if !before(values[order[j]], values[order[j - 1]])? -> break
                 current: order[j]
                 order[j] = order[j - 1]
                 order[j - 1] = current
@@ -4786,10 +4786,10 @@ data_loader_quote: fn(out: ^[U8], text: String) Never! {
         } else if n == 10 || n == 13 || n == 9 {
             out.push(U8{92})
             out.push(if n == 10 -> U8{110} else if n == 13 -> U8{114} else -> U8{116})
-        } else if n < 32 || n == 127 { data_loader_put_control(out, n) } else if n == 194 && index + 1 < text.count_bytes() && (Int{encoding_stream.byte_at(text, index + 1)}) <= 159 {
+        } else if n < 32 || n == 127 { data_loader_put_control(^out, n) } else if n == 194 && index + 1 < text.count_bytes() && (Int{encoding_stream.byte_at(text, index + 1)}) <= 159 {
             // Control characters include the C1 scalars U+0080..U+009F.
             index += 1
-            data_loader_put_control(out, Int{encoding_stream.byte_at(text, index)})
+            data_loader_put_control(^out, Int{encoding_stream.byte_at(text, index)})
         } else { out.push(byte) }
         index += 1
     }
@@ -4799,30 +4799,30 @@ data_loader_quote: fn(out: ^[U8], text: String) Never! {
 data_loader_render: fn(out: ^[U8], tree: encoding.Dyn) Never! {
     #Unsafe("inspect existing private Decode carriers only inside checked Core data source") {
         if tree == .Number(text) {
-            data_loader_put_text(out, text)
+            data_loader_put_text(^out, text)
             return
         }
         if tree == .Bytes(bytes) {
             out.push(U8{91})
             loop (index, byte) in bytes {
                 if index != 0 -> out.push(U8{44})
-                data_loader_put_text(out, "{byte}")
+                data_loader_put_text(^out, "{byte}")
             }
             out.push(U8{93})
             return
         }
     }
     if tree == {
-        .Null -> { data_loader_put_text(out, "null") }
-        .Bool(value) -> { data_loader_put_text(out, if value -> "true" else -> "false") }
-        .Int(value) -> { data_loader_put_text(out, "{value}") }
-        .Float(value) -> { data_loader_put_text(out, "{value:Debug}") }
-        .Text(value) -> { data_loader_quote(out, value) }
+        .Null -> { data_loader_put_text(^out, "null") }
+        .Bool(value) -> { data_loader_put_text(^out, if value -> "true" else -> "false") }
+        .Int(value) -> { data_loader_put_text(^out, "{value}") }
+        .Float(value) -> { data_loader_put_text(^out, "{value:Debug}") }
+        .Text(value) -> { data_loader_quote(^out, value) }
         .Array(values) -> {
             out.push(U8{91})
             loop (index, value) in values {
                 if index != 0 -> out.push(U8{44})
-                data_loader_render(out, value)
+                data_loader_render(^out, value)
             }
             out.push(U8{93})
         }
@@ -4833,14 +4833,14 @@ data_loader_render: fn(out: ^[U8], tree: encoding.Dyn) Never! {
             out.push(U8{123})
             loop (position, entry) in entries {
                 if position != 0 -> out.push(U8{44})
-                data_loader_quote(out, entry.key)
+                data_loader_quote(^out, entry.key)
                 out.push(U8{58})
-                data_loader_render(out, entry.value)
+                data_loader_render(^out, entry.value)
             }
             out.push(U8{125})
         }
         .DateTime(_) -> {
-            data_loader_quote(out, tree.to_text() ?? panic("DateTime always has an RFC 3339 representation"))
+            data_loader_quote(^out, tree.to_text() ?? panic("DateTime always has an RFC 3339 representation"))
         }
         .Number(_) | .Bytes(_) -> panic("unknown native Dyn carrier")
     }
@@ -4945,16 +4945,16 @@ data_loader_validate: fn<T>(loader: DataLoader<T>) DataError! {
 // through it and no other FS capability.
 priv __read_file: fn<T>(loader: ^DataLoader<T>, read: fn(String) -[FS.Read]> [U8] Err!) -[FS.Read]> DataError! {
     if loader.canceled {
-        return Err(data_loader_fail<T>(loader, data_loader_error(DataErrorKind.State, "data.loader", "loader was canceled before read")))
+        return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.State, "data.loader", "loader was canceled before read")))
     }
-    data_loader_validate<T>(loader) ?? return Err(data_loader_fail<T>(loader, err))
-    data_limits_check(loader.limits) ?? return Err(data_loader_fail<T>(loader, err))
+    data_loader_validate<T>(loader) ?? return Err(data_loader_fail<T>(^loader, err))
+    data_limits_check(loader.limits) ?? return Err(data_loader_fail<T>(^loader, err))
     if loader.source.kind != DataLoaderKind.File || loader.source.member.len() > 0 {
-        return Err(data_loader_fail<T>(loader, data_loader_error(DataErrorKind.InvalidArgument, "data.loader.file", "only a local file loader reads its file")))
+        return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.InvalidArgument, "data.loader.file", "only a local file loader reads its file")))
     }
     if loader.offline && loader.last_good != None -> return Ok()
-    bytes: read(loader.source.locator) ?? return Err(data_loader_fail<T>(loader, data_loader_error(DataErrorKind.IO, "data.loader.file", "could not read `{loader.source.locator}`: {err}")))
-    data_loader_check_payload(loader.limits, bytes.len(), "data.loader.file") ?? return Err(data_loader_fail<T>(loader, err))
+    bytes: read(loader.source.locator) ?? return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.IO, "data.loader.file", "could not read `{loader.source.locator}`: {err}")))
+    data_loader_check_payload(loader.limits, bytes.len(), "data.loader.file") ?? return Err(data_loader_fail<T>(^loader, err))
     loader.payload = Val(bytes)
     Ok()
 }
@@ -5112,7 +5112,7 @@ data_loader_schema: fn(tree: Dyn, format: DataFormat) -> DataSchema Never! {
     if tree == {
         .Object(_) -> {
             loop entry in encoding_stream.object_entries(tree) {
-                data_schema_absorb(fields, entry.key, entry.value, entry.value == .Null)
+                data_schema_absorb(^fields, entry.key, entry.value, entry.value == .Null)
             }
         }
         .Array(values) -> {
@@ -5121,7 +5121,7 @@ data_loader_schema: fn(tree: Dyn, format: DataFormat) -> DataSchema Never! {
                 if value == .Object(_) {
                     entries: encoding_stream.object_entries(value)
                     loop entry in entries {
-                        data_schema_absorb(fields, entry.key, entry.value, rows_seen > 0 || entry.value == .Null)
+                        data_schema_absorb(^fields, entry.key, entry.value, rows_seen > 0 || entry.value == .Null)
                     }
                     loop index in 0..<fields.len() {
                         ^present: false
@@ -5132,12 +5132,12 @@ data_loader_schema: fn(tree: Dyn, format: DataFormat) -> DataSchema Never! {
                             fields[index] = {name: fields[index].name.copy(), type_name: fields[index].type_name.copy(), nullable: true}
                         }
                     }
-                } else { data_schema_absorb(fields, "$", value, rows_seen > 0 || value == .Null) }
+                } else { data_schema_absorb(^fields, "$", value, rows_seen > 0 || value == .Null) }
                 rows_seen += 1
             }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {
-            data_schema_absorb(fields, "$", tree, tree == .Null)
+            data_schema_absorb(^fields, "$", tree, tree == .Null)
         }
     }
     fields.sort_by(fn(left: {name: String, type_name: String, nullable: Bool}, right: {name: String, type_name: String, nullable: Bool}) { left.name <=> right.name })

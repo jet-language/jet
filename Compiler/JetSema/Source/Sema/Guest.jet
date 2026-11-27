@@ -185,9 +185,9 @@ sema_guest_import_bridge_compatible: fn(function: Func) -> Bool Never! {
 sema_guest_library_component_type: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, seen: ^[String:Bool]) -> Bool {
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) -> sema_guest_library_component_type(graph, module_identity, inner, seen)
-        .Result(ok, err) -> sema_guest_library_component_type(graph, module_identity, ok, seen) && sema_guest_library_component_type(graph, module_identity, err, seen)
-        .Named(name) -> sema_guest_library_component_named(graph, module_identity, ty, name, seen)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) -> sema_guest_library_component_type(graph, module_identity, inner, ^seen)
+        .Result(ok, err) -> sema_guest_library_component_type(graph, module_identity, ok, ^seen) && sema_guest_library_component_type(graph, module_identity, err, ^seen)
+        .Named(name) -> sema_guest_library_component_named(graph, module_identity, ty, name, ^seen)
         .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -205,7 +205,7 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
             .Struct(definition) -> {
                 safe = true
                 loop field in definition.fields {
-                    if !sema_guest_library_component_type(graph, owner, field.ty, seen) {
+                    if !sema_guest_library_component_type(graph, owner, field.ty, ^seen) {
                         safe = false
                         break
                     }
@@ -216,9 +216,9 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
                 loop variant in definition.variants {
                     variant_safe: if variant.payload == {
                         .Unit -> true
-                        .Single(payload, _) -> sema_guest_library_component_type(graph, owner, payload, seen)
+                        .Single(payload, _) -> sema_guest_library_component_type(graph, owner, payload, ^seen)
                         .Named(fields) -> loop field in fields {
-                            if !sema_guest_library_component_type(graph, owner, field.ty, seen) {
+                            if !sema_guest_library_component_type(graph, owner, field.ty, ^seen) {
                                 break false
                             }
                         } ?? true
@@ -230,10 +230,10 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
                 }
             }
             .Distinct(definition) -> {
-                safe = sema_guest_library_component_type(graph, owner, definition.base, seen)
+                safe = sema_guest_library_component_type(graph, owner, definition.base, ^seen)
             }
             .TypeAlias(definition) -> {
-                safe = sema_guest_library_component_type(graph, owner, definition.target, seen)
+                safe = sema_guest_library_component_type(graph, owner, definition.target, ^seen)
             }
             .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -245,9 +245,9 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
 sema_guest_library_component_signature: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, function: Func) -> Bool {
     return_type: function.return_type ?? return false
     ^seen: [String:Bool]{}
-    if !sema_guest_library_component_type(graph, module_identity, return_type, seen) -> return false
+    if !sema_guest_library_component_type(graph, module_identity, return_type, ^seen) -> return false
     loop parameter_index in 0..<function.params.len() {
-        if !sema_guest_library_component_type(graph, module_identity, function.params[parameter_index].ty, seen) {
+        if !sema_guest_library_component_type(graph, module_identity, function.params[parameter_index].ty, ^seen) {
             return false
         }
     }
@@ -502,7 +502,7 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
         loop item in graph.modules[module_index].program.items {
             if item == .Func(function) {
                 if sema_guest_runtime_binding(graph.modules[module_index].package_identity, function) {
-                    if !sema_guest_check_runtime_binding(function, diagnostics) -> failed = true
+                    if !sema_guest_check_runtime_binding(function, ^diagnostics) -> failed = true
                     next
                 }
                 if parser_guest_import_symbol(function) == .Val(symbol) {
@@ -510,7 +510,7 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                         diagnostics.push(sema_guest_runtime_import_error(function, symbol))
                         failed = true
                     }
-                    if !sema_guest_check_c_signature(graph, module_index, function, diagnostics) {
+                    if !sema_guest_check_c_signature(graph, module_index, function, ^diagnostics) {
                         failed = true
                     } else if !sema_guest_import_bridge_compatible(function) {
                         diagnostics.push(sema_error("E1341", function.name_span, "guest import `{function.name}` cannot use the resident hidden C bridge", "per-callable imports have no direct C-module wrapper fallback", "use a read-only scalar or String bridge signature"))
@@ -526,7 +526,7 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                         diagnostics.push(sema_guest_export_carrier_error(function, "declares the carrier `{carrier}`"))
                         failed = true
                     } else if !sema_guest_library_component_signature(graph, graph.modules[module_index].module_identity, function) {
-                        if !sema_guest_check_c_signature(graph, module_index, function, diagnostics) {
+                        if !sema_guest_check_c_signature(graph, module_index, function, ^diagnostics) {
                             failed = true
                         }
                     }
@@ -534,7 +534,7 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
             }
         }
         loop diagnostic in diagnostics {
-            sema_registration_push_graph_diagnostic(graph, module_index, diagnostic)
+            sema_registration_push_graph_diagnostic(^graph, module_index, diagnostic)
         }
     }
     ^symbols: [String:String]{}
@@ -548,13 +548,13 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                     // A runtime binding names the runtime's own export, not a
                     // second owner of its symbol.
                     if parser_guest_import_symbol(function) == .Val(symbol) && !sema_guest_runtime_binding(graph.modules[module_index].package_identity, function) {
-                        sema_guest_record_symbol(symbols, symbol, owner, "guest imports", function.name, Val(function.name_span), diagnostics)
+                        sema_guest_record_symbol(^symbols, symbol, owner, "guest imports", function.name, Val(function.name_span), ^diagnostics)
                     }
                     if module_index == entry_index && sema_function_is_guest_export(function) {
                         if sema_guest_scalar_shape(function.params, sema_guest_export_return_type(function.return_type)) == (Val(JetLibScalar.Text)) {
                             has_text_export = true
                         }
-                        sema_guest_record_symbol(symbols, sema_guest_export_native_symbol(function.name), owner, "Library exports", function.name, Val(function.name_span), diagnostics)
+                        sema_guest_record_symbol(^symbols, sema_guest_export_native_symbol(function.name), owner, "Library exports", function.name, Val(function.name_span), ^diagnostics)
                     }
                 }
                 .CModule(c_module) -> {
@@ -562,7 +562,7 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                         if foreign.generated && (foreign.callback_transport == Val("managed") || foreign.callback_transport == Val("managed-close") || foreign.callback_transport == Val("emit-task")) {
                             next
                         }
-                        sema_guest_record_symbol(symbols, foreign.rust_path, owner, "C module imports", foreign.name, Val(foreign.name_span), diagnostics)
+                        sema_guest_record_symbol(^symbols, foreign.rust_path, owner, "C module imports", foreign.name, Val(foreign.name_span), ^diagnostics)
                     }
                 }
                 .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -570,15 +570,15 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
         }
         if diagnostics.len() > 0 -> failed = true
         loop diagnostic in diagnostics {
-            sema_registration_push_graph_diagnostic(graph, module_index, diagnostic)
+            sema_registration_push_graph_diagnostic(^graph, module_index, diagnostic)
         }
     }
     if has_text_export {
         ^diagnostics: [Diagnostic]{}
-        sema_guest_record_symbol(symbols, "jet_text_free", "<generated>", "generated C symbol", "jet_text_free", None, diagnostics)
+        sema_guest_record_symbol(^symbols, "jet_text_free", "<generated>", "generated C symbol", "jet_text_free", None, ^diagnostics)
         if diagnostics.len() > 0 -> failed = true
         loop diagnostic in diagnostics {
-            sema_registration_push_graph_diagnostic(graph, -1, diagnostic)
+            sema_registration_push_graph_diagnostic(^graph, -1, diagnostic)
         }
     }
     if failed -> graph.complete = false

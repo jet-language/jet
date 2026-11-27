@@ -281,22 +281,22 @@ Remote: struct<S> {
     // service the Remote holds; otherwise `args`, the encoded arguments, go to
     // the server, and `fail` gives a `CallError` as the method's own error.
     __call: fn<R: [Encode, Decode], E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time]> R E! {
-        if links_cut(self.client) -> return fail(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct(service, direct, fail)
+        if links_cut(self.client) -> return fail(links_unreachable(self.client, method))?
+        if self.service == .Val(service) -> return remote_direct(service, direct, fail)?
         if queue_on() -> _: queue_drain(self.client)
-        reply: remote_post(self.address, self.local, method, args) ?? return fail(err)
-        tree: live_json.parse(reply) ?? return fail(.Unreachable("the server's reply to `{method}` is not JSON"))
+        reply: remote_post(self.address, self.local, method, args) ?? return fail(err)?
+        tree: live_json.parse(reply) ?? return fail(.Unreachable("the server's reply to `{method}` is not JSON"))?
         if live_json.at<E>(tree, "/err") == .Ok(error) -> return Err(error)
-        value: live_json.at<R>(tree, "/ok") ?? return fail(.Unreachable("the server's reply to `{method}` has no value"))
+        value: live_json.at<R>(tree, "/ok") ?? return fail(.Unreachable("the server's reply to `{method}` has no value"))?
         Ok(value)
     }
 
     // A call of the endpoint method `method` of `S`, which can't fail.
     __call_value: fn<R: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R Never!) -[Net, Time]> R CallError! {
         if links_cut(self.client) -> return Err(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct_value(service, direct)
+        if self.service == .Val(service) -> return remote_direct_value(service, direct)?
         if queue_on() -> _: queue_drain(self.client)
-        reply: remote_post(self.address, self.local, method, args)
+        reply: remote_post(self.address, self.local, method, args)?
         tree: live_json.parse(reply) ?? return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
         value: live_json.at<R>(tree, "/ok") ?? return Err(.Unreachable("the server's reply to `{method}` has no value"))
         Ok(value)
@@ -311,14 +311,14 @@ Remote: struct<S> {
     __write: fn<E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time]> E! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
-        if !queues && links_cut(self.client) -> return fail(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct(service, direct, fail)
+        if !queues && links_cut(self.client) -> return fail(links_unreachable(self.client, method))?
+        if self.service == .Val(service) -> return remote_direct(service, direct, fail)?
         ^reply: ""
         if queues {
-            reply = queue_post(self.client, self.address, self.local, method, args) ?? return fail(err)
-        } else { reply = remote_post(self.address, self.local, method, args) ?? return fail(err) }
+            reply = queue_post(self.client, self.address, self.local, method, args) ?? return fail(err)?
+        } else { reply = remote_post(self.address, self.local, method, args) ?? return fail(err)? }
         if reply == "" -> return Ok()
-        tree: live_json.parse(reply) ?? return fail(.Unreachable("the server's reply to `{method}` is not JSON"))
+        tree: live_json.parse(reply) ?? return fail(.Unreachable("the server's reply to `{method}` is not JSON"))?
         if live_json.at<E>(tree, "/err") == .Ok(error) -> return Err(error)
         Ok()
     }
@@ -328,11 +328,11 @@ Remote: struct<S> {
         held: self.service == .Val(_)
         queues: queue_on() && !held
         if !queues && links_cut(self.client) -> return Err(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct_value(service, direct)
+        if self.service == .Val(service) -> return remote_direct_value(service, direct)?
         ^reply: ""
         if queues {
             reply = queue_post(self.client, self.address, self.local, method, args) ?? return Err(err)
-        } else { reply = remote_post(self.address, self.local, method, args) }
+        } else { reply = remote_post(self.address, self.local, method, args)? }
         if reply == "" -> return Ok()
         _: live_json.parse(reply) ?? return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
         Ok()
@@ -348,7 +348,7 @@ Remote: struct<S> {
 // transaction on each store it uses, retried while a store stays busy.
 priv remote_direct: fn<S, R, E>(service: S, direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -> R E! {
     loop _ in 0..<transactions.attempts() {
-        call: transactions.begin() ?? return direct(service)
+        call: transactions.begin() ?? return direct(service)?
         if direct(service) == {
             .Ok(value) -> {
                 if transactions.end(call, true) -> return Ok(value)
@@ -358,7 +358,7 @@ priv remote_direct: fn<S, R, E>(service: S, direct: fn(S) -> R E!, fail: fn(Call
             }
         }
     }
-    fail(.Unreachable("the database stayed busy"))
+    fail(.Unreachable("the database stayed busy"))?
 }
 
 // remote_direct for a method that can't fail.
@@ -517,8 +517,8 @@ priv __keep_notice: fn(notice: Notice) {
     loop {
         seen: notice_cell_load()
         ^kept: seen.copy()
-        live_put(kept, notice.text)
-        live_put(kept, if notice.retry -> "1" else -> "0")
+        live_put(^kept, notice.text)
+        live_put(^kept, if notice.retry -> "1" else -> "0")
         if notice_cell_replace(seen, kept) {
             app_window_noticed()
             return
@@ -542,8 +542,8 @@ priv __dismiss: fn(at: Int) {
         ^kept: [U8]{}
         loop index in 0..<listed.len() {
             if index == at -> next
-            live_put(kept, listed[index].text)
-            live_put(kept, if listed[index].retry -> "1" else -> "0")
+            live_put(^kept, listed[index].text)
+            live_put(^kept, if listed[index].retry -> "1" else -> "0")
         }
         if notice_cell_replace(seen, kept) {
             return
@@ -735,12 +735,12 @@ priv queue_decode: fn(raw: [U8]) -> [QueuedWrite] Never! {
 }
 
 priv queue_put: fn(out: ^[U8], write: QueuedWrite) Never! {
-    live_put(out, write.client)
-    live_put(out, write.address)
-    live_put(out, if write.local -> "1" else -> "0")
-    live_put(out, write.method)
-    live_put(out, write.body)
-    live_put(out, write.key)
+    live_put(^out, write.client)
+    live_put(^out, write.address)
+    live_put(^out, if write.local -> "1" else -> "0")
+    live_put(^out, write.method)
+    live_put(^out, write.body)
+    live_put(^out, write.key)
 }
 
 // Adds `write` to the end of the queue.
@@ -748,7 +748,7 @@ priv queue_add: fn(write: QueuedWrite) Never! {
     loop {
         seen: queue_load()
         ^kept: seen.copy()
-        queue_put(kept, write)
+        queue_put(^kept, write)
         if queue_replace(seen, kept) {
             return
         }
@@ -761,7 +761,7 @@ priv queue_remove: fn(key: String) Never! {
         seen: queue_load()
         ^kept: [U8]{}
         loop write in queue_decode(seen) {
-            if write.key != key -> queue_put(kept, write)
+            if write.key != key -> queue_put(^kept, write)
         }
         if queue_replace(seen, kept) {
             return
@@ -944,7 +944,7 @@ priv REMOTE_RESEND_MS: 200
 // One remote call: POST the JSON array of `args` to `{address}/{method}`
 // under a fresh request key (`remote_send`).
 priv remote_post: fn(address: String, local: Bool, method: String, args: [String]) -[Net, Time]> String CallError! {
-    remote_send(address, local, method, "[{args.join(",")}]", remote_key(address, method))
+    remote_send(address, local, method, "[{args.join(",")}]", remote_key(address, method))?
 }
 
 // A fresh request key for a call of `{address}/{method}`.
@@ -963,17 +963,17 @@ priv remote_key: fn(address: String, method: String) -> String Never! {
 // app signed in to (`sign_in`) carries the session's access token, renewed
 // first when it has ended, and once more when the server refuses it.
 priv remote_send: fn(address: String, local: Bool, method: String, body: String, key: String) -[Net, Time]> String CallError! {
-    if local -> return graph_post("{address}/{method}", key, body)
+    if local -> return graph_post("{address}/{method}", key, body)?
     origin: session_origin(address)
     bearer: session_access(origin) ?? return Err(err)
-    if bearer == "" -> return remote_send_as(address, method, body, key, "")
+    if bearer == "" -> return remote_send_as(address, method, body, key, "")?
     if remote_send_as(address, method, body, key, bearer) == {
         .Ok(text) -> return Ok(text)
         .Err(.SignedOut) -> {}
         .Err(failure) -> return Err(failure)
     }
     renewed: session_renew(origin) ?? return Err(err)
-    remote_send_as(address, method, body, key, renewed)
+    remote_send_as(address, method, body, key, renewed)?
 }
 
 // `remote_send`'s sends of one call, carrying `bearer` as its
@@ -1208,7 +1208,7 @@ priv session_drop: fn(origin: String) Never! {
 priv session_access: fn(origin: String) -[Net, Time]> String CallError! {
     held: session_held(origin) ?? return Ok("")
     if held.access != "" && rt.clock_mono_ns() < held.access_until_ns -> return Ok(held.access)
-    session_renew(origin)
+    session_renew(origin)?
 }
 
 // Spends the kept refresh token of the session with `origin` for the
@@ -1259,7 +1259,7 @@ priv AppSessionSecret: enum {
 // `held`'s server; the token read, or "" (a refresh token is never empty).
 priv session_secret: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]> String CallError! {
     #if #build.target.os == {
-        .Linux -> { return session_secret_linux(held, change) }
+        .Linux -> { return session_secret_linux(held, change)? }
         .MacOS -> { return Err(.Unreachable(SESSION_UNBUILT)) }
         .Windows -> { return Err(.Unreachable(SESSION_UNBUILT)) }
         .Web -> { return Err(.Unreachable(SESSION_UNBUILT)) }
@@ -1275,16 +1275,16 @@ priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net,
     attributes: [String:String]{"xdg:schema": SESSION_SCHEMA, "server": held.origin}
     if change == {
         .Store(refresh) -> {
-            dbus.secret_store(c, "Session with {held.origin}", attributes, refresh, SESSION_WAIT_NS) ?? return Err(.Unreachable("the Secret Service: {err}"))
+            dbus.secret_store(^c, "Session with {held.origin}", attributes, refresh, SESSION_WAIT_NS) ?? return Err(.Unreachable("the Secret Service: {err}"))
         }
         .Lookup -> {
-            if dbus.secret_lookup(c, attributes, SESSION_WAIT_NS) == {
+            if dbus.secret_lookup(^c, attributes, SESSION_WAIT_NS) == {
                 .Ok(kept) -> return Ok(kept ?? "")
                 .Err(problem) -> return Err(.Unreachable("the Secret Service: {problem}"))
             }
         }
         .Clear -> {
-            dbus.secret_clear(c, attributes, SESSION_WAIT_NS) ?? return Err(.Unreachable("the Secret Service: {err}"))
+            dbus.secret_clear(^c, attributes, SESSION_WAIT_NS) ?? return Err(.Unreachable("the Secret Service: {err}"))
         }
     }
     Ok("")
@@ -1938,13 +1938,13 @@ ACTING: Shared{ActingRuns{runs: [ActingRun]{}}}
 // account is `maybe_caller()` within it. A failure of `run` is this call's,
 // unchanged.
 as_caller: fn<R, E>(account: auth.AccountID, run: fn() -> R E!) -> R E! {
-    acting_within(Val(Acting.Account(account.copy())), run)
+    acting_within(Val(Acting.Account(account.copy())), run)?
 }
 
 // Runs `run` acting for the server itself, which no row policy limits, and
 // gives what it gives. A job or a schedule that reads every row runs so; a
 // request never does.
-as_system: fn<R, E>(run: fn() -> R E!) -> R E! { acting_within(Val(Acting.System), run) }
+as_system: fn<R, E>(run: fn() -> R E!) -> R E! { acting_within(Val(Acting.System), run)? }
 
 // The account this task acts for: None when it acts for the system or for
 // no one.
@@ -1965,7 +1965,7 @@ priv acting_within: fn<R, E>(acting: Acting?, run: fn() -> R E!) -> R E! {
     me: tasks.current_task()
     acting_begin(me, acting)
     defer acting_end(me)
-    run()
+    run()?
 }
 
 priv acting_begin: fn(task: TaskID, acting: Acting?) {
@@ -2486,11 +2486,11 @@ priv(package) push: module {
         ^registry: PUSH_REGISTRY.guard_edit()
         loop index in 0..<registry.value.stores.len() {
             if push_store_name(registry.value.stores[index]) == devices.store {
-                registry.value.stores[index] = Shared{devices.move()}
+                registry.value.stores[index] = Shared{devices}
                 return
             }
         }
-        registry.value.stores.push(Shared{devices.move()})
+        registry.value.stores.push(Shared{devices})
     }
 
     // Registers `device` in the first named store that takes it; false
@@ -2528,7 +2528,7 @@ priv(package) push: module {
     // Sets up the push services `settings` names, in place of the ones set
     // up before.
     configure: fn(settings: push_wire.PushSettings) -[Net]> push_wire.PushError! {
-        push_wire.push_configure(settings)
+        push_wire.push_configure(settings)?
     }
 
     // The last pushes skipped or failed, oldest first: `skipped <service>
@@ -2888,8 +2888,8 @@ App: struct {
             panic("a session's tokens last at least a millisecond, not {access.ns}ns and {refresh.ns}ns")
         }
         mint: AppSessionMint{
-            sign_in: fn(account: String, password: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_login(account, password, device, now_ms, access_ms, refresh_ms) },
-            refresh: fn(token: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_refresh(token, now_ms, access_ms, refresh_ms) },
+            sign_in: fn(account: String, password: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_login(account, password, device, now_ms, access_ms, refresh_ms)? },
+            refresh: fn(token: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_refresh(token, now_ms, access_ms, refresh_ms)? },
         }
         ^held: APP_GRAPH.guard_edit()
         held.value.sessions = Val(AppSessions{access_ms: access.ns /% 1000000, refresh_ms: refresh.ns /% 1000000, mint: Shared{mint}})
@@ -3335,7 +3335,7 @@ priv(package) sessions: module {
     sign_in: fn(account: String, password: String, device: String, now_ms: Int) -> auth.Tokens Err! {
         given: app_sessions_given() ?? return Err(SESSIONS_NONE)
         held: given.mint.guard_read()
-        app_sessions_sign_in(held.value.sign_in, account, password, device, now_ms, given)
+        app_sessions_sign_in(held.value.sign_in, account, password, device, now_ms, given)?
     }
 
     // Spends the refresh token `token` at the Unix millisecond `now_ms` for
@@ -3344,7 +3344,7 @@ priv(package) sessions: module {
     refresh: fn(token: String, now_ms: Int) -> auth.Tokens Err! {
         given: app_sessions_given() ?? return Err(SESSIONS_NONE)
         held: given.mint.guard_read()
-        app_sessions_refresh(held.value.refresh, token, now_ms, given)
+        app_sessions_refresh(held.value.refresh, token, now_ms, given)?
     }
 }
 
@@ -3357,11 +3357,11 @@ priv app_sessions_given: fn() -> AppSessions? Never! {
 }
 
 priv app_sessions_sign_in: fn(mint: fn(String, String, String, Int, Int, Int) -> auth.Tokens Err!, account: String, password: String, device: String, now_ms: Int, given: AppSessions) -> auth.Tokens Err! {
-    mint(account, password, device, now_ms, given.access_ms, given.refresh_ms)
+    mint(account, password, device, now_ms, given.access_ms, given.refresh_ms)?
 }
 
 priv app_sessions_refresh: fn(mint: fn(String, Int, Int, Int) -> auth.Tokens Err!, token: String, now_ms: Int, given: AppSessions) -> auth.Tokens Err! {
-    mint(token, now_ms, given.access_ms, given.refresh_ms)
+    mint(token, now_ms, given.access_ms, given.refresh_ms)?
 }
 
 // The settings of the services `apns`, `fcm` and `web` name, each from the
@@ -3506,11 +3506,11 @@ priv(package) reply_cache: module {
         ^registry: KEPT_REGISTRY.guard_edit()
         loop index in 0..<registry.value.len() {
             if kept_store_name(registry.value[index]) == replies.store {
-                registry.value[index] = Shared{replies.move()}
+                registry.value[index] = Shared{replies}
                 return
             }
         }
-        registry.value.push(Shared{replies.move()})
+        registry.value.push(Shared{replies})
     }
 
     // The fresh reply a named store keeps under `key`; None when none does.
@@ -3812,7 +3812,7 @@ priv resume_test_runs: fn() -> Int Never! {
 
 // The resume test's view: one read, drawn in each of its states.
 priv resume_test_view: fn() -> String Never! {
-    binding: __live_bind<Int, AppError>("app.resume_test_square", [String]{"7"}, fn() { resume_test_square() })
+    binding: __live_bind<Int, AppError>("app.resume_test_square", [String]{"7"}, fn() { resume_test_square()? })
     if state(binding) == {
         .Loaded(value) -> "<p>{value}</p>"
         .Failed(_) -> "<p>failed</p>"
@@ -4364,8 +4364,8 @@ priv app_runtime_dir: fn() -[Env]> String Never! {
 priv app_launch_hand: fn(socket: String, link: String, token: String) -[Net, Time.Wait]> Bool Never! {
     ^stream: net.unix_connect(socket) ?? return false
     message: live_json.to_string<[String]>([String]{link, token}) ?? return false
-    net.unix_write(stream, "{message}\n") ?? return false
-    _: app_launch_line(stream)
+    net.unix_write(^stream, "{message}\n") ?? return false
+    _: app_launch_line(^stream)
     net.unix_close(stream) ?? return true
     true
 }
@@ -4388,13 +4388,13 @@ priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait
 priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Time.Wait]> Never! {
     loop {
         ^peer: net.unix_accept(listener) ?? return
-        given: live_json.decode<[String]>(app_launch_line(peer)) ?? [String]{}
+        given: live_json.decode<[String]>(app_launch_line(^peer)) ?? [String]{}
         if given.len() == 2 {
             if given[0] != "" -> _: graph.open_link(given[0])
             ^held: APP_GRAPH.guard_edit()
             held.value.activations.push(given[1].copy())
         }
-        net.unix_write(peer, "ok\n") ?? next
+        net.unix_write(^peer, "ok\n") ?? next
         net.unix_close(peer) ?? next
     }
 }
@@ -4404,8 +4404,8 @@ priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Ti
 priv app_launch_line: fn(stream: ^UnixStream) -[Net, Time.Wait]> String Never! {
     ^text: ""
     loop !text.contains("\n") {
-        if !(net.unix_wait(stream, C_APP_HANDOFF_WAIT_NS) ?? false) -> break
-        part: net.unix_read(stream) ?? break
+        if !(net.unix_wait(^stream, C_APP_HANDOFF_WAIT_NS) ?? false) -> break
+        part: net.unix_read(^stream) ?? break
         if part == "" -> break
         text = "{text}{part}"
     }
@@ -4761,9 +4761,9 @@ priv app_sleep_start: fn() -[Env, Net, Time]> Never! {
 
 priv app_sleep_watch: fn() -[Env, Net, Time]> Never! {
     ^bus: dbus.system(ASK_BUS_WAIT_NS) ?? return
-    dbus.add_match(bus, "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep',path='/org/freedesktop/login1'", ASK_BUS_WAIT_NS) ?? return
+    dbus.add_match(^bus, "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep',path='/org/freedesktop/login1'", ASK_BUS_WAIT_NS) ?? return
     loop {
-        got: dbus.signals(bus, APP_SLEEP_WAIT_NS) ?? return
+        got: dbus.signals(^bus, APP_SLEEP_WAIT_NS) ?? return
         loop signal in got {
             if signal.member != "PrepareForSleep" || signal.body.len() != 1 -> next
             if signal.body[0] == .Bool(sleeping) {
@@ -4945,7 +4945,7 @@ priv app_ask_system: fn(permission: Permission) -[Env, Net, Time]> Grant Never! 
         .Linux -> {
             if permission == .Notifications -> return Grant.Granted
             ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return Grant.Restricted
-            said: app_portal_ask(bus, permission) ?? return Grant.Restricted
+            said: app_portal_ask(^bus, permission) ?? return Grant.Restricted
             return app_grant(said)
         }
         .MacOS -> { return Grant.Restricted }
@@ -4959,8 +4959,8 @@ priv app_ask_system: fn(permission: Permission) -[Env, Net, Time]> Grant Never! 
 }
 
 priv app_portal_ask: fn(bus: ^dbus.DbusConnection, permission: Permission) -[Net, Time]> dbus.PortalAnswer dbus.DbusError! {
-    if permission == .Camera -> return dbus.portal_camera(bus, ASK_WAIT_NS)
-    dbus.portal_location(bus, ASK_WAIT_NS)
+    if permission == .Camera -> return dbus.portal_camera(^bus, ASK_WAIT_NS)?
+    dbus.portal_location(^bus, ASK_WAIT_NS)?
 }
 
 // The grant a portal's answer gives.
@@ -5041,15 +5041,15 @@ PickedFile: struct {
     // The file's bytes.
     read: fn(self) -[FS.Read]> [U8] IOError! {
         if self.source == {
-            .Path(path) -> files.read_bytes(path)
-            .Page(number) -> app_page_whole(number, self.name, self.bytes)
+            .Path(path) -> files.read_bytes(path)?
+            .Page(number) -> app_page_whole(number, self.name, self.bytes)?
         }
     }
 
     // The file's text; an error when its bytes are not UTF-8.
     text: fn(self) -[FS.Read]> String IOError! {
         if self.source == {
-            .Path(path) -> files.read(path)
+            .Path(path) -> files.read(path)?
             .Page(number) -> {
                 bytes: app_page_whole(number, self.name, self.bytes) ?? return Err(err)
                 text: String.from_bytes(bytes) ?? return Err(IOError.InvalidInput(IOContext{operation: .Codec, resource: Val(self.name), os_code: None, cause: Val("the file is not UTF-8 text")}))
@@ -5086,14 +5086,14 @@ PickedStream: struct {
 
     impl Reader {
         read_bytes: fn(^self, limit: Int) -[Time.Wait]> [U8] IOError! {
-            if self.file.in_place() == .Val(reader) -> return reader.read_bytes(limit)
+            if self.file.in_place() == .Val(reader) -> return reader.read_bytes(limit)?
             part: app_page_read(self.page, self.name, self.at, limit) ?? return Err(err)
             self.at += part.len()
             Ok(part)
         }
 
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[Time.Wait]> Int IOError! {
-            if self.file.in_place() == .Val(reader) -> return reader.read_into(buffer, limit)
+            if self.file.in_place() == .Val(reader) -> return reader.read_into(^buffer, limit)?
             part: app_page_read(self.page, self.name, self.at, limit) ?? return Err(err)
             loop byte in part -> buffer.push(byte)
             self.at += part.len()
@@ -5146,7 +5146,7 @@ priv WEB_DEVICE_DRAW: 19
 // The `size` bytes of the file a page holds under `number` for the app.
 priv app_page_whole: fn(number: Int, name: String, size: Int) -> [U8] IOError! {
     if size == 0 -> return Ok([U8]{})
-    app_page_read(number, name, 0, size)
+    app_page_read(number, name, 0, size)?
 }
 
 // Up to `limit` bytes from `at` of the file a page holds under `number`
@@ -5344,7 +5344,7 @@ priv app_open_linux: fn(types: [FileType]) -[Env, FS.Read, Net, Time]> PickedFil
     ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return app_unopened("{err}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types -> filters.push(app_file_filter(kind))
-    uri: if dbus.portal_open_file(bus, "Open File", filters, ASK_WAIT_NS) == {
+    uri: if dbus.portal_open_file(^bus, "Open File", filters, ASK_WAIT_NS) == {
         .Err(err) -> {
             return app_unopened("{err}")
         }
@@ -5386,8 +5386,8 @@ priv app_file_accept: fn(types: [FileType]) -> String Never! {
 // The file at `path` as a PickedFile: its name, its size, and its media
 // as its first bytes show (`blob_type`), as a kept blob's is.
 priv app_picked: fn(path: String) -[FS.Read]> PickedFile IOError! {
-    size: files.stat(path).size
-    head: files.read_at(path, 0, BLOB_HEAD)
+    size: files.stat(path)?.size
+    head: files.read_at(path, 0, BLOB_HEAD)?
     Ok(PickedFile{name: files.basename(path), bytes: size, media: blob_media(blob_type(head, size)), source: .Path(path)})
 }
 
@@ -5416,8 +5416,8 @@ PickedFolder: struct {
     // The files directly in the folder, each a PickedFile, in name order.
     files: fn(self) -[FS.Read]> [PickedFile] IOError! {
         if self.source == {
-            .Path(path) -> app_folder_files(path)
-            .Page(number) -> app_page_listed(number, self.name)
+            .Path(path) -> app_folder_files(path)?
+            .Page(number) -> app_page_listed(number, self.name)?
         }
     }
 
@@ -5429,8 +5429,8 @@ PickedFolder: struct {
             return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(name), os_code: None, cause: Val("a file in a folder is named without a `/`, and is not `.` or `..`")}))
         }
         if self.source == {
-            .Path(path) -> { files.write_atomic("{path}/{name}", bytes) }
-            .Page(number) -> app_page_write(number, self.name, name, bytes)
+            .Path(path) -> { files.write_atomic("{path}/{name}", bytes)? }
+            .Page(number) -> app_page_write(number, self.name, name, bytes)?
         }
     }
 
@@ -5469,13 +5469,13 @@ priv app_keep_folder: fn(key: String, path: String) -[Env]> Never! {
         ^at: 0
         loop at + 1 < listed.len() {
             if listed[at] != key {
-                live_put(kept, listed[at])
-                live_put(kept, listed[at + 1])
+                live_put(^kept, listed[at])
+                live_put(^kept, listed[at + 1])
             }
             at += 2
         }
-        live_put(kept, key)
-        live_put(kept, form)
+        live_put(^kept, key)
+        live_put(^kept, form)
         if device_cell_replace(FOLDER_STORE, FOLDER_CELL, seen, kept) {
             return
         }
@@ -5577,7 +5577,7 @@ priv app_open_folder_web: fn() -> PickedFolder? Never! {
 // `open_folder` on Linux: the portal's dialog, asked for a directory.
 priv app_open_folder_linux: fn() -[Env, FS.Read, Net, Time]> PickedFolder? Never! {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return app_no_folder("{err}")
-    uri: if dbus.portal_open_folder(bus, "Open Folder", ASK_WAIT_NS) == {
+    uri: if dbus.portal_open_folder(^bus, "Open Folder", ASK_WAIT_NS) == {
         .Err(err) -> {
             return app_no_folder("{err}")
         }
@@ -6070,7 +6070,7 @@ priv app_zone_decoding: fn<V: Decode>(on_drop: ^^fn(V) Notice!) -> (fn(Dyn) Noti
     run: on_drop.move()
     fn(tree: Dyn) Notice! {
         value: tree.decode<V>() ?? return Err(Notice{text: "Couldn't take what was dropped: {err}"})
-        run(value)
+        run(value)?
     }
 }
 
@@ -6365,7 +6365,7 @@ priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env
     ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return app_unsaved(suggested, "{err}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types -> filters.push(app_file_filter(kind))
-    uri: if dbus.portal_save_file(bus, "Save File", suggested, filters, ASK_WAIT_NS) == {
+    uri: if dbus.portal_save_file(^bus, "Save File", suggested, filters, ASK_WAIT_NS) == {
         .Err(err) -> {
             return app_unsaved(suggested, "{err}")
         }
@@ -6523,13 +6523,13 @@ location_updates: fn() -[Env, Net, Time]> Stream<Place> {
         #if #build.target.os == {
             .Linux -> {
                 ^bus: app_location_bus() ?? break
-                session: dbus.open_location(bus, true, ASK_WAIT_NS) ?? dbus.PortalSession{answer: .Absent, path: ""}
+                session: dbus.open_location(^bus, true, ASK_WAIT_NS) ?? dbus.PortalSession{answer: .Absent, path: ""}
                 app_settle(Permission.Location, app_grant(session.answer))
                 if session.path == "" -> break
-                defer dbus.close_location(bus, session.path)
+                defer dbus.close_location(^bus, session.path)
                 if session.answer != .Allowed -> break
                 loop {
-                    found: if dbus.next_place(bus, session.path, UPDATE_WAIT_NS) == {
+                    found: if dbus.next_place(^bus, session.path, UPDATE_WAIT_NS) == {
                         .Err(_) -> {
                             break
                         }
@@ -6576,15 +6576,15 @@ orientation_updates: fn() -[Env, Net, Time]> Stream<Orientation> {
             .Linux -> {
                 ^bus: app_sensor_bus() ?? break
                 // No accelerometer, or no answer: nothing to give back.
-                first: dbus.claim_sensor(bus, dbus.Sensor.Accelerometer, ASK_BUS_WAIT_NS) ?? break
-                defer dbus.release_sensor(bus, dbus.Sensor.Accelerometer)
+                first: dbus.claim_sensor(^bus, dbus.Sensor.Accelerometer, ASK_BUS_WAIT_NS) ?? break
+                defer dbus.release_sensor(^bus, dbus.Sensor.Accelerometer)
                 ^reading: dbus.DbusValue?{Val(first)}
                 loop {
                     held: app_orientation(reading)
                     if held == .Val(way) {
                         emit(way)
                     }
-                    reading = if dbus.sensor_change(bus, dbus.Sensor.Accelerometer, UPDATE_WAIT_NS) == {
+                    reading = if dbus.sensor_change(^bus, dbus.Sensor.Accelerometer, UPDATE_WAIT_NS) == {
                         .Err(_) -> {
                             break
                         }
@@ -6627,8 +6627,8 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
             .Linux -> {
                 ^bus: app_sensor_bus() ?? break
                 // No compass, or no answer: nothing to give back.
-                first: dbus.claim_sensor(bus, dbus.Sensor.Compass, ASK_BUS_WAIT_NS) ?? break
-                defer dbus.release_sensor(bus, dbus.Sensor.Compass)
+                first: dbus.claim_sensor(^bus, dbus.Sensor.Compass, ASK_BUS_WAIT_NS) ?? break
+                defer dbus.release_sensor(^bus, dbus.Sensor.Compass)
                 ^reading: dbus.DbusValue?{Val(first)}
                 loop {
                     if reading == .Val(value) {
@@ -6636,7 +6636,7 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
                             emit(degrees)
                         }
                     }
-                    reading = if dbus.sensor_change(bus, dbus.Sensor.Compass, UPDATE_WAIT_NS) == {
+                    reading = if dbus.sensor_change(^bus, dbus.Sensor.Compass, UPDATE_WAIT_NS) == {
                         .Err(_) -> {
                             break
                         }
@@ -6671,7 +6671,7 @@ priv app_settle: fn(permission: Permission, grant: Grant) Never! {
 // The camera portal's answer; no session bus or portal is `.Absent`.
 priv app_linux_camera: fn() -[Env, Net, Time]> dbus.PortalAnswer Never! {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return dbus.PortalAnswer.Absent
-    dbus.portal_camera(bus, ASK_WAIT_NS) ?? dbus.PortalAnswer.Absent
+    dbus.portal_camera(^bus, ASK_WAIT_NS) ?? dbus.PortalAnswer.Absent
 }
 
 // The location portal's answer and first location; no session bus or
@@ -6679,7 +6679,7 @@ priv app_linux_camera: fn() -[Env, Net, Time]> dbus.PortalAnswer Never! {
 priv app_linux_place: fn() -[Env, Net, Time]> dbus.PortalFix Never! {
     nothing: dbus.PortalFix{answer: .Absent, place: None}
     ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return nothing
-    dbus.portal_place(bus, ASK_WAIT_NS) ?? nothing
+    dbus.portal_place(^bus, ASK_WAIT_NS) ?? nothing
 }
 
 // The session bus that `location_updates` follows the location on, when
@@ -6770,12 +6770,12 @@ priv app_notify_show: fn(title: String, body: String, open_route: String) -[Env,
         return
     }
     app: app_graph_title()
-    shown: dbus.notify(bus, app, app_desktop_id(app), title, body, NOTIFY_WAIT_NS) ?? {
+    shown: dbus.notify(^bus, app, app_desktop_id(app), title, body, NOTIFY_WAIT_NS) ?? {
         app_notify_unshown(title, "{err}")
         return
     }
     loop {
-        ended: if dbus.notification_end(bus, shown, UPDATE_WAIT_NS) == {
+        ended: if dbus.notification_end(^bus, shown, UPDATE_WAIT_NS) == {
             .Err(_) -> {
                 return
             }
@@ -6818,7 +6818,7 @@ priv app_graph_tray: fn() -> AppTray? Never! {
 // a bus that goes away, leaves a notice.
 priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[Env, Exec.Exit, Net, Time]> Never! {
     ^bus: dbus.session(TRAY_WAIT_NS) ?? return app_tray_lost("{err}")
-    ^tray: dbus.tray_start(bus, title, icon, sys.getpid(), TRAY_WAIT_NS) ?? return app_tray_lost("{err}")
+    ^tray: dbus.tray_start(^bus, title, icon, sys.getpid(), TRAY_WAIT_NS) ?? return app_tray_lost("{err}")
     ^shown: [MenuItem]{}
     ^loaded: [MenuItem]{}
     loop {
@@ -6832,15 +6832,15 @@ priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[
         }
         shown = loaded.copy()
         if failed == .Val(text) -> shown.insert(0, app_menu_entry(text, .Notice, ""))
-        dbus.menu_show(bus, tray.menu, app_menu_entries(shown, false)) ?? return app_tray_lost("{err}")
-        asked: if dbus.next_call(bus, TRAY_TICK_NS) == {
+        dbus.menu_show(^bus, ^tray.menu, app_menu_entries(shown, false)) ?? return app_tray_lost("{err}")
+        asked: if dbus.next_call(^bus, TRAY_TICK_NS) == {
             .Err(err) -> {
                 return app_tray_lost("{err}")
             }
             .Ok(got) -> got
         }
         call: asked ?? next
-        chosen: if dbus.tray_answer(bus, tray, call) == {
+        chosen: if dbus.tray_answer(^bus, tray, call) == {
             .Err(err) -> {
                 return app_tray_lost("{err}")
             }
@@ -6870,7 +6870,7 @@ priv app_menu_choose: fn(item: MenuItem) -[Exec.Exit]> Never! {
     app_background_once(held.value.run)
 }
 
-priv app_tray_menu_make: fn(menu: fn() -> [MenuItem] Notice!) -> [MenuItem] Notice! { menu() }
+priv app_tray_menu_make: fn(menu: fn() -> [MenuItem] Notice!) -> [MenuItem] Notice! { menu()? }
 
 priv app_menu_nothing: fn() Notice! { Ok() }
 
@@ -6947,7 +6947,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                     open = None
                     stale = true
                     if chosen == .Val(item) {
-                        _: app_window_choose(window, frame, tree, focused, item)
+                        _: app_window_choose(window, frame, ^tree, ^focused, item)
                     }
                     next
                 }
@@ -6957,7 +6957,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                     next
                 }
             }
-            if event == .PointerDown(.Left) && app_resumed_dismissed(frame, back) {
+            if event == .PointerDown(.Left) && app_resumed_dismissed(frame, ^back) {
                 stale = true
                 next
             }
@@ -6965,21 +6965,21 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                 stale = true
                 next
             }
-            if app_window_drag(frame, tree, event, focused, pressed, picked, open) {
+            if app_window_drag(frame, tree, event, focused, ^pressed, ^picked, ^open) {
                 stale = true
                 next
             }
             if event == .KeyDown(key) {
                 if app_menu_bar_keyed(frame, key) == .Val(chosen) {
-                    if app_window_choose(window, frame, tree, focused, chosen) -> stale = true
+                    if app_window_choose(window, frame, ^tree, ^focused, chosen) -> stale = true
                     next
                 }
             }
-            if tree.__input(frame, event, focused) -> stale = true
+            if tree.__input(frame, event, ^focused) -> stale = true
         }
         woken: app_window_take()
         loop chosen in woken.acts {
-            if app_window_choose(window, frame, tree, focused, chosen) -> stale = true
+            if app_window_choose(window, frame, ^tree, ^focused, chosen) -> stale = true
         }
         if woken.copied == .Val(text) {
             if app_window_put_copy(window, text) && woken.shared {
@@ -7100,7 +7100,7 @@ priv app_window_choose: fn(window: ui.Window, frame: ui.Frame, tree: ^UINode, fo
         .Paste -> {
             if tree.__focused_text(focused) == None -> return false
             text: window.clipboard_text() ?? return false
-            tree.__input(frame, ui.UIEvent.Text(text), focused)
+            tree.__input(frame, ui.UIEvent.Text(text), ^focused)
         }
         .Minimize -> {
             window.minimize()
@@ -7142,7 +7142,7 @@ priv app_menu_bar_start: fn(window: ui.Window, menus: Shared<AppMenuBar>) -[Env,
 // that goes away leaves a notice.
 priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[Env, Exec.Exit, Net, Time]> Never! {
     ^connection: dbus.session(TRAY_WAIT_NS) ?? return
-    ^bar: dbus.menu_start(connection)
+    ^bar: dbus.menu_start(^connection)
     named.send(connection.name.copy()) ?? return
     ^loaded: [Menu]{}
     loop {
@@ -7155,15 +7155,15 @@ priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[En
             .Err(notice) -> notice.text.copy()
         }
         shown: app_menu_bar_shown(loaded, failed)
-        dbus.menu_show(connection, bar, shown.entries) ?? return app_menu_bar_lost("{err}")
-        asked: if dbus.next_call(connection, TRAY_TICK_NS) == {
+        dbus.menu_show(^connection, ^bar, shown.entries) ?? return app_menu_bar_lost("{err}")
+        asked: if dbus.next_call(^connection, TRAY_TICK_NS) == {
             .Err(err) -> {
                 return app_menu_bar_lost("{err}")
             }
             .Ok(got) -> got
         }
         call: asked ?? next
-        chosen: if dbus.menu_answer(connection, bar, call) == {
+        chosen: if dbus.menu_answer(^connection, bar, call) == {
             .Err(err) -> {
                 return app_menu_bar_lost("{err}")
             }
@@ -7213,7 +7213,7 @@ priv app_menu_bar_keyed: fn(frame: ui.Frame, key: Key) -> MenuItem? Never! {
     None
 }
 
-priv app_menu_bar_make: fn(menus: fn() -> [Menu] Notice!) -> [Menu] Notice! { menus() }
+priv app_menu_bar_make: fn(menus: fn() -> [Menu] Notice!) -> [Menu] Notice! { menus()? }
 
 // Keeps a notice that the menu bar couldn't be kept, and why.
 priv app_menu_bar_lost: fn(why: String) Never! {
@@ -7356,7 +7356,7 @@ priv app_window_noticed: fn() Never! {
         return
     }
     held.value.noticed = true
-    app_window_rouse(held.value)
+    app_window_rouse(^held.value)
 }
 
 // Wakes the window's frames to show `notice`, which a resume failed with
@@ -7366,7 +7366,7 @@ priv app_window_resumed: fn(notice: Notice) -> Bool Never! {
     ^held: APP_WINDOW_WAKE.guard_edit()
     if held.value.wakes.len() == 0 -> return false
     held.value.resumed = Val(notice.copy())
-    app_window_rouse(held.value)
+    app_window_rouse(^held.value)
     true
 }
 
@@ -7395,7 +7395,7 @@ priv app_window_copied: fn(text: String, shared: Bool) -> Bool Never! {
     if held.value.wakes.len() == 0 -> return false
     held.value.copied = Val(text.copy())
     held.value.shared = shared
-    app_window_rouse(held.value)
+    app_window_rouse(^held.value)
     true
 }
 
@@ -7438,7 +7438,7 @@ priv app_window_ask_paste: fn() -> Receiver<String?>? Never! {
     if held.value.wakes.len() == 0 -> return None
     pair: channel<String?>()
     held.value.pastes.push(pair.sender)
-    app_window_rouse(held.value)
+    app_window_rouse(^held.value)
     Val(pair.receiver)
 }
 
@@ -7471,7 +7471,7 @@ priv app_window_wake: fn(ids: [Int]) Never! {
         return
     }
     held.value.stale = true
-    app_window_rouse(held.value)
+    app_window_rouse(^held.value)
 }
 
 // Wakes the window's frames to act on `chosen`, an item of its Edit or
@@ -7483,7 +7483,7 @@ priv app_window_act: fn(chosen: MenuItem) Never! {
         return
     }
     held.value.acts.push(chosen.copy())
-    app_window_rouse(held.value)
+    app_window_rouse(^held.value)
 }
 
 // Sends the window's relay (`app_window_relay`) a wake, unless one waits
@@ -7497,7 +7497,7 @@ priv app_window_rouse: fn(wake: ^AppWindowWake) Never! {
 }
 
 // Sends a wake to the window's relay (`app_window_relay`).
-priv app_window_send: fn(wake: Sender<Int>) Err! { wake.send(1) }
+priv app_window_send: fn(wake: Sender<Int>) Err! { wake.send(1)? }
 
 // Whether one of the bindings `ids` is route data of the screen open now.
 priv app_graph_shows: fn(ids: [Int]) -> Bool Never! {
@@ -7840,7 +7840,7 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time]> String Cal
     asked: CallRequest{account: account, key: key, at: time.now_utc().to_timestamp()}
     held: answer.guard_read()
     loop _ in 0..<transactions.attempts() {
-        call: transactions.begin() ?? return graph_answered(graph_run(held.value.run, tree))
+        call: transactions.begin() ?? return graph_answered(graph_run(held.value.run, tree))?
         transactions.ask(call, asked.copy())
         ^failed: CallError?{None}
         given: graph_run(held.value.run, tree) ?? {
@@ -7863,7 +7863,7 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time]> String Cal
 
 // Runs a mounted method's call, `run`, with the arguments `tree`.
 priv graph_run: fn(run: fn(RemoteArgs) -> String [FieldError]!, tree: Dyn) -> String [FieldError]! {
-    run(RemoteArgs{tree: tree.copy()})
+    run(RemoteArgs{tree: tree.copy()})?
 }
 
 // The endpoint at `path` of a service the graph mounts.
@@ -8193,7 +8193,7 @@ Blobs: struct {
     // only if the call that keeps it commits: a call that rolls back leaves
     // none, and a retry keeps the staged file again.
     keep: fn(self, file: Upload, allow: [Media]) -[FS.Write]> Blob BlobError! {
-        blobs_keep(self.name, file, allow)
+        blobs_keep(self.name, file, allow)?
     }
 }
 
@@ -8624,7 +8624,7 @@ priv RemoteArgs: struct {
 
     // The argument at `index`, decoded as the method's parameter type.
     __take: fn<T: Decode>(self, index: Int) -> T [FieldError]! {
-        live_json.at<T>(self.tree, "/{index}")
+        live_json.at<T>(self.tree, "/{index}")?
     }
 
     // The reply of a call that failed: `{"err": error}`.
@@ -8750,7 +8750,7 @@ priv(package) jobs: module {
     serve: fn() Never! {
         ^runtime: JOBS.guard_edit()
         runtime.value.serving += 1
-        jobs_tend_start(runtime.value)
+        jobs_tend_start(^runtime.value)
     }
 
     // A server that began serving an App that declares jobs stopped, with
@@ -8819,7 +8819,7 @@ priv jobs_store: fn(outbox: ^^CallOutbox, named: Bool) -> Shared<CallOutbox> Nev
         return runtime.value.stores[index].outbox.copy()
     }
     name: outbox.store.copy()
-    kept: Shared{outbox.move()}
+    kept: Shared{outbox}
     runtime.value.stores.push(JobStore{store: name, outbox: kept.copy(), running: [String]{}, left: [String]{}, named: named})
     kept
 }
@@ -8928,7 +8928,7 @@ priv jobs_running: fn(store: String, key: String, running: Bool) Never! {
         if runtime.value.stores[index].store != store -> next
         if running {
             runtime.value.stores[index].running.push(key.copy())
-            return jobs_tend_start(runtime.value)
+            return jobs_tend_start(^runtime.value)
         }
         loop at in 0..<runtime.value.stores[index].running.len() {
             if runtime.value.stores[index].running[at] == key {
@@ -9909,27 +9909,27 @@ live_index: fn(registry: LiveRegistry, id: Int) -> Int? {
 // eleventh its read set joined by newlines and the last its caller.
 live_encode: fn(registry: LiveRegistry) -> [U8] {
     ^out: [U8]{}
-    live_put(out, "{registry.next_id}")
-    live_put(out, "{registry.invalidations}")
-    live_put(out, "{registry.changes}")
-    live_put(out, "{registry.evictions}")
-    live_put(out, "{registry.ws_pushes}")
-    live_put(out, "{registry.capped}")
-    live_put(out, "{registry.window_ns}")
-    live_put(out, "{registry.window_runs}")
+    live_put(^out, "{registry.next_id}")
+    live_put(^out, "{registry.invalidations}")
+    live_put(^out, "{registry.changes}")
+    live_put(^out, "{registry.evictions}")
+    live_put(^out, "{registry.ws_pushes}")
+    live_put(^out, "{registry.capped}")
+    live_put(^out, "{registry.window_ns}")
+    live_put(^out, "{registry.window_runs}")
     loop record in registry.records {
-        live_put(out, "{record.id}")
-        live_put(out, record.source)
-        live_put(out, record.key)
-        live_put(out, record.value)
-        live_put(out, if record.dirty -> "1" else -> "0")
-        live_put(out, "{record.generation}")
-        live_put(out, "{record.overtaken}")
-        live_put(out, "{record.held_ns}")
-        live_put(out, "{record.every_ns}")
-        live_put(out, "{record.ran_ns}")
-        live_put(out, record.reads.join("\n"))
-        live_put(out, record.caller)
+        live_put(^out, "{record.id}")
+        live_put(^out, record.source)
+        live_put(^out, record.key)
+        live_put(^out, record.value)
+        live_put(^out, if record.dirty -> "1" else -> "0")
+        live_put(^out, "{record.generation}")
+        live_put(^out, "{record.overtaken}")
+        live_put(^out, "{record.held_ns}")
+        live_put(^out, "{record.every_ns}")
+        live_put(^out, "{record.ran_ns}")
+        live_put(^out, record.reads.join("\n"))
+        live_put(^out, record.caller)
     }
     out
 }

@@ -259,7 +259,7 @@ Keymap: struct {
         self.base_group = 0
         self.latched_group = 0
         self.locked_group = if layout >= 2147483648 -> layout - 4294967296 else -> layout
-        refresh(self)
+        refresh(^self)
     }
 
     /// A key press (`down`) or release of evdev key `code`: the key's
@@ -269,8 +269,8 @@ Keymap: struct {
         index: key_at(self, code + 8)
         if index < 0 -> return {key: Key.Unknown, text: ""}
         key: ui_key(self, index)
-        text: if down -> press_text(self, index) else -> ""
-        if !self.server -> update_key(self, index, down)
+        text: if down -> press_text(^self, index) else -> ""
+        if !self.server -> update_key(^self, index, down)
         {key: key, text: text}
     }
 
@@ -338,7 +338,7 @@ Keymap: struct {
 /// Compiles an XKB text-v1 keymap. Every failure is `UIError.Protocol`.
 keymap: fn(bytes: [U8]) -> Keymap UIError! {
     ^p: Parser{
-        toks: lex(bytes),
+        toks: lex(bytes)?,
         at: 0,
         names: keysym_names(),
         synthetic: [String:Int]{},
@@ -355,8 +355,8 @@ keymap: fn(bytes: [U8]) -> Keymap UIError! {
         modmap: [ModmapEntry]{},
         layouts: [String]{},
     }
-    parse_keymap(p)
-    compile(p)
+    parse_keymap(^p)?
+    compile(^p)?
 }
 
 // The parser, compiler and state machine behind the public items above:
@@ -500,7 +500,7 @@ priv internal: module {
     }
 
     expect: fn(p: ^Parser, ch: String) UIError! {
-        if !accept(p, ch) -> return Err(syntax(line_at(p), "expected '{ch}', found {describe(p)}"))
+        if !accept(^p, ch) -> return Err(syntax(line_at(p), "expected '{ch}', found {describe(p)}"))
         Ok()
     }
 
@@ -562,7 +562,7 @@ priv internal: module {
     // The 1-based index after `name` in a level or group name (`Level2`,
     // `Group1`), or a plain number.
     indexed: fn(p: ^Parser, prefix: String) -> Int UIError! {
-        if kind_at(p) == T_NUMBER -> return Ok(expect_number(p))
+        if kind_at(p) == T_NUMBER -> return Ok(expect_number(^p)?)
         word: word_lower(p)
         if word.starts_with(prefix) {
             value: number_value(word.remove_prefix(prefix).bytes())
@@ -576,9 +576,9 @@ priv internal: module {
 
     // A 0-based group index from `[N]` / `[GroupN]`.
     group_index: fn(p: ^Parser) -> Int UIError! {
-        expect(p, "[")
-        group: indexed(p, "group")
-        expect(p, "]")
+        expect(^p, "[")?
+        group: indexed(^p, "group")?
+        expect(^p, "]")?
         if group < 1 || group > 32 {
             return Err(syntax(line_at(p), "group {group} is out of range"))
         }
@@ -586,7 +586,7 @@ priv internal: module {
     }
 
     parse_bool: fn(p: ^Parser) -> Bool UIError! {
-        word: expect_word(p).lower()
+        word: expect_word(^p)?.lower()
         if word == "true" || word == "yes" || word == "on" -> return Ok(true)
         if word == "false" || word == "no" || word == "off" -> return Ok(false)
         Err(syntax(line_at(p), "expected true or false, found '{word}'"))
@@ -618,8 +618,8 @@ priv internal: module {
     mod_expr: fn(p: ^Parser) -> Int UIError! {
         ^mask: 0
         loop {
-            if kind_at(p) == T_NUMBER -> mask = mask | expect_number(p) else {
-                name: expect_word(p)
+            if kind_at(p) == T_NUMBER -> mask = mask | expect_number(^p)? else {
+                name: expect_word(^p)?
                 lower: name.lower()
                 real: real_mod_index(name)
                 vmod: vmod_index(p, name)
@@ -629,7 +629,7 @@ priv internal: module {
                     return Err(syntax(line_at(p), "unknown modifier '{name}'"))
                 }
             }
-            if !accept(p, "+") && !accept(p, "|") -> break
+            if !accept(^p, "+") && !accept(^p, "|") -> break
         }
         Ok(mask)
     }
@@ -638,9 +638,9 @@ priv internal: module {
     // optional fixed mapping.
     virtual_modifiers: fn(p: ^Parser) UIError! {
         loop {
-            name: expect_word(p)
+            name: expect_word(^p)?
             ^fixed: Int{-1}
-            if accept(p, "=") -> fixed = mod_expr(p)
+            if accept(^p, "=") -> fixed = mod_expr(^p)?
             index: vmod_index(p, name)
             if index >= 0 {
                 if fixed >= 0 -> p.vmod_fixed[index] = fixed
@@ -651,9 +651,9 @@ priv internal: module {
                 p.vmods.push(name)
                 p.vmod_fixed.push(fixed)
             }
-            if !accept(p, ",") -> break
+            if !accept(^p, ",") -> break
         }
-        expect(p, ";")
+        expect(^p, ";")?
     }
 
     be: fn(bytes: [U8], at: Int, width: Int) -> Int {
@@ -855,18 +855,18 @@ priv internal: module {
     }
 
     parse_keymap: fn(p: ^Parser) UIError! {
-        loop is_word(p) && word_lower(p) != "xkb_keymap" -> advance(p)
+        loop is_word(p) && word_lower(p) != "xkb_keymap" -> advance(^p)
         if word_lower(p) != "xkb_keymap" {
             return Err(syntax(line_at(p), "expected xkb_keymap, found {describe(p)}"))
         }
-        advance(p)
-        if kind_at(p) == T_STRING -> advance(p)
-        expect(p, "{{")
+        advance(^p)
+        if kind_at(p) == T_STRING -> advance(^p)
+        expect(^p, "{{")?
         loop !is_punct(p, "}}") {
             ^section: ""
             loop is_word(p) {
                 word: word_lower(p)
-                advance(p)
+                advance(^p)
                 if word.starts_with("xkb_") {
                     section = word
                     break
@@ -875,18 +875,18 @@ priv internal: module {
             if section == "" {
                 return Err(syntax(line_at(p), "expected a keymap section, found {describe(p)}"))
             }
-            if kind_at(p) == T_STRING -> advance(p)
-            expect(p, "{{")
-            if section == "xkb_keycodes" -> keycodes(p) else if section == "xkb_types" -> types(p) else if section == "xkb_compatibility" || section == "xkb_compatibility_map" || section == "xkb_compat" || section == "xkb_compat_map" {
-                compat(p)
-            } else if section == "xkb_symbols" { symbols(p) } else {
-                loop !is_punct(p, "}}") -> skip_statement(p, false)
+            if kind_at(p) == T_STRING -> advance(^p)
+            expect(^p, "{{")?
+            if section == "xkb_keycodes" -> keycodes(^p)? else if section == "xkb_types" -> types(^p)? else if section == "xkb_compatibility" || section == "xkb_compatibility_map" || section == "xkb_compat" || section == "xkb_compat_map" {
+                compat(^p)?
+            } else if section == "xkb_symbols" { symbols(^p)? } else {
+                loop !is_punct(p, "}}") -> skip_statement(^p, false)?
             }
-            expect(p, "}}")
-            expect(p, ";")
+            expect(^p, "}}")?
+            expect(^p, ";")?
         }
-        expect(p, "}}")
-        _: accept(p, ";")
+        expect(^p, "}}")?
+        _: accept(^p, ";")
         if kind_at(p) != T_END {
             return Err(syntax(line_at(p), "unexpected {describe(p)} after the keymap"))
         }
@@ -896,22 +896,22 @@ priv internal: module {
     keycodes: fn(p: ^Parser) UIError! {
         loop !is_punct(p, "}}") {
             if kind_at(p) == T_KEY {
-                name: expect_key(p)
-                expect(p, "=")
-                code: expect_number(p)
+                name: expect_key(^p)?
+                expect(^p, "=")?
+                code: expect_number(^p)?
                 if code > 65535 -> return Err(syntax(line_at(p), "keycode {code} is out of range"))
                 if p.codes.get(name) == .Val(_) -> p.codes[name] = code else {
                     _: p.codes.add(name, code)
                 }
-                expect(p, ";")
+                expect(^p, ";")?
             } else if word_lower(p) == "alias" {
-                advance(p)
-                alias: expect_key(p)
-                expect(p, "=")
-                target: expect_key(p)
-                expect(p, ";")
+                advance(^p)
+                alias: expect_key(^p)?
+                expect(^p, "=")?
+                target: expect_key(^p)?
+                expect(^p, ";")?
                 if p.aliases.get(alias) == None -> _: p.aliases.add(alias, target)
-            } else { skip_statement(p, false) }
+            } else { skip_statement(^p, false)? }
         }
         Ok()
     }
@@ -920,12 +920,12 @@ priv internal: module {
         loop !is_punct(p, "}}") {
             word: word_lower(p)
             if word == "virtual_modifiers" {
-                advance(p)
-                virtual_modifiers(p)
+                advance(^p)
+                virtual_modifiers(^p)?
             } else if word == "type" {
-                advance(p)
-                key_type(p)
-            } else { skip_statement(p, false) }
+                advance(^p)
+                key_type(^p)?
+            } else { skip_statement(^p, false)? }
         }
         Ok()
     }
@@ -938,26 +938,26 @@ priv internal: module {
     }
 
     key_type: fn(p: ^Parser) UIError! {
-        name: expect_string(p)
-        expect(p, "{{")
+        name: expect_string(^p)?
+        expect(^p, "{{")?
         ^mods: 0
         ^entries: [TypeEntry]{}
         ^levels: 1
         loop !is_punct(p, "}}") {
             word: word_lower(p)
             if word == "modifiers" {
-                advance(p)
-                expect(p, "=")
-                mods = mod_expr(p)
-                expect(p, ";")
+                advance(^p)
+                expect(^p, "=")?
+                mods = mod_expr(^p)?
+                expect(^p, ";")?
             } else if word == "map" {
-                advance(p)
-                expect(p, "[")
-                entry_mods: mod_expr(p)
-                expect(p, "]")
-                expect(p, "=")
-                level: indexed(p, "level")
-                expect(p, ";")
+                advance(^p)
+                expect(^p, "[")?
+                entry_mods: mod_expr(^p)?
+                expect(^p, "]")?
+                expect(^p, "=")?
+                level: indexed(^p, "level")?
+                expect(^p, ";")?
                 if level < 1 || level > 256 {
                     return Err(syntax(line_at(p), "level {level} is out of range"))
                 }
@@ -967,21 +967,21 @@ priv internal: module {
                     entries.push(TypeEntry{mods: entry_mods, mask: 0, level: level - 1, preserve: 0, preserve_mask: 0})
                 }
             } else if word == "preserve" {
-                advance(p)
-                expect(p, "[")
-                entry_mods: mod_expr(p)
-                expect(p, "]")
-                expect(p, "=")
-                preserve: mod_expr(p)
-                expect(p, ";")
+                advance(^p)
+                expect(^p, "[")?
+                entry_mods: mod_expr(^p)?
+                expect(^p, "]")?
+                expect(^p, "=")?
+                preserve: mod_expr(^p)?
+                expect(^p, ";")?
                 at: entry_for(entries, entry_mods)
                 if at >= 0 -> entries[at].preserve = preserve else {
                     entries.push(TypeEntry{mods: entry_mods, mask: 0, level: 0, preserve: preserve, preserve_mask: 0})
                 }
-            } else { skip_statement(p, false) }
+            } else { skip_statement(^p, false)? }
         }
-        expect(p, "}}")
-        expect(p, ";")
+        expect(^p, "}}")?
+        expect(^p, ";")?
         ^kept: [TypeEntry]{}
         loop entry in entries {
             if entry.mods & mods == entry.mods -> kept.push(entry)
@@ -1018,46 +1018,46 @@ priv internal: module {
 
     // `Name(arg, arg=value, !flag)`.
     action: fn(p: ^Parser) -> Action UIError! {
-        name: expect_word(p)
+        name: expect_word(^p)?
         ^out: no_action()
         out.kind = action_kind(name)
-        expect(p, "(")
+        expect(^p, "(")?
         loop !is_punct(p, ")") {
-            negated: accept(p, "!") || accept(p, "~")
-            if !is_word(p) -> skip_statement(p, true) else {
+            negated: accept(^p, "!") || accept(^p, "~")
+            if !is_word(p) -> skip_statement(^p, true)? else {
                 arg: word_lower(p)
-                advance(p)
-                if is_punct(p, "[") -> skip_statement(p, true) else if !accept(p, "=") {
+                advance(^p)
+                if is_punct(p, "[") -> skip_statement(^p, true)? else if !accept(^p, "=") {
                     if arg == "clearlocks" -> out.clear_locks = !negated
                     if arg == "latchtolock" -> out.latch_to_lock = !negated
                 } else if arg == "modifiers" || arg == "mods" {
                     lookup: word_lower(p)
                     if lookup == "modmapmods" || lookup == "usemodmapmods" {
-                        advance(p)
+                        advance(^p)
                         out.modmap = true
-                    } else { out.mods = mod_expr(p) }
+                    } else { out.mods = mod_expr(^p)? }
                 } else if arg == "group" {
                     relative: is_punct(p, "+") || is_punct(p, "-")
-                    negative: accept(p, "-")
-                    _: accept(p, "+")
-                    value: indexed(p, "group")
+                    negative: accept(^p, "-")
+                    _: accept(^p, "+")
+                    value: indexed(^p, "group")?
                     if relative -> out.group = if negative -> 0 - value else -> value else {
                         out.absolute = true
                         out.group = value - 1
                     }
                 } else if arg == "affect" {
-                    affect: expect_word(p).lower()
+                    affect: expect_word(^p)?.lower()
                     out.lock = affect == "lock" || affect == "both"
                     out.unlock = affect == "unlock" || affect == "both"
                 } else if arg == "clearlocks" || arg == "latchtolock" {
-                    value: parse_bool(p)
+                    value: parse_bool(^p)?
                     if arg == "clearlocks" -> out.clear_locks = value
                     if arg == "latchtolock" -> out.latch_to_lock = value
-                } else { skip_statement(p, true) }
+                } else { skip_statement(^p, true)? }
             }
-            if !accept(p, ",") -> break
+            if !accept(^p, ",") -> break
         }
-        expect(p, ")")
+        expect(^p, ")")?
         Ok(out)
     }
 
@@ -1065,12 +1065,12 @@ priv internal: module {
         loop !is_punct(p, "}}") {
             word: word_lower(p)
             if word == "virtual_modifiers" {
-                advance(p)
-                virtual_modifiers(p)
+                advance(^p)
+                virtual_modifiers(^p)?
             } else if word == "interpret" {
-                advance(p)
-                interpret(p)
-            } else { skip_statement(p, false) }
+                advance(^p)
+                interpret(^p)?
+            } else { skip_statement(^p, false)? }
         }
         Ok()
     }
@@ -1087,81 +1087,81 @@ priv internal: module {
     }
 
     interpret: fn(p: ^Parser) UIError! {
-        if accept(p, ".") {
-            field: expect_word(p).lower()
-            expect(p, "=")
+        if accept(^p, ".") {
+            field: expect_word(^p)?.lower()
+            expect(^p, "=")?
             if field == "usemodmapmods" || field == "usemodmap" {
-                p.default_level_one = level_one(p)
-                expect(p, ";")
+                p.default_level_one = level_one(^p)?
+                expect(^p, ";")?
             } else if field == "repeat" {
-                p.default_repeat = parse_bool(p)
-                expect(p, ";")
-            } else { skip_statement(p, false) }
+                p.default_repeat = parse_bool(^p)?
+                expect(^p, ";")?
+            } else { skip_statement(^p, false)? }
             return Ok()
         }
         ^any: false
         ^sym: 0
         if kind_at(p) == T_NUMBER {
-            value: expect_number(p)
+            value: expect_number(^p)?
             sym = if value <= 9 -> 48 + value else -> value
         } else {
-            name: expect_word(p)
+            name: expect_word(^p)?
             any = name.lower() == "any"
-            sym = if any -> 0 else -> keysym_named(p, name)
+            sym = if any -> 0 else -> keysym_named(^p, name)
         }
         ^match: MATCH_ANY_OR_NONE
         ^mods: ALL_MODS
-        if accept(p, "+") {
+        if accept(^p, "+") {
             kind: if is_word(p) && p.toks[p.at + 1].kind == T_PUNCT && p.toks[p.at + 1].text == "(" -> match_kind(p.toks[p.at].text) else -> Int{-1}
             if kind >= 0 {
-                advance(p)
-                expect(p, "(")
+                advance(^p)
+                expect(^p, "(")?
                 match = kind
-                mods = mod_expr(p)
-                expect(p, ")")
+                mods = mod_expr(^p)?
+                expect(^p, ")")?
             } else {
                 match = MATCH_EXACTLY
-                mods = mod_expr(p)
+                mods = mod_expr(^p)?
             }
         }
         ^rule: Interp{sym: sym, any: any || sym == 0, match: match, mods: mods & REAL_MODS, action: no_action(), vmod: -1, level_one: p.default_level_one, repeat: p.default_repeat}
-        expect(p, "{{")
+        expect(^p, "{{")?
         loop !is_punct(p, "}}") {
             field: word_lower(p)
             if field == "action" {
-                advance(p)
-                expect(p, "=")
-                rule.action = action(p)
-                expect(p, ";")
+                advance(^p)
+                expect(^p, "=")?
+                rule.action = action(^p)?
+                expect(^p, ";")?
             } else if field == "virtualmodifier" || field == "virtualmod" {
-                advance(p)
-                expect(p, "=")
-                name: expect_word(p)
+                advance(^p)
+                expect(^p, "=")?
+                name: expect_word(^p)?
                 rule.vmod = vmod_index(p, name)
                 if rule.vmod < 0 && name.lower() != "none" {
                     return Err(syntax(line_at(p), "unknown virtual modifier '{name}'"))
                 }
-                expect(p, ";")
+                expect(^p, ";")?
             } else if field == "usemodmapmods" || field == "usemodmap" {
-                advance(p)
-                expect(p, "=")
-                rule.level_one = level_one(p)
-                expect(p, ";")
+                advance(^p)
+                expect(^p, "=")?
+                rule.level_one = level_one(^p)?
+                expect(^p, ";")?
             } else if field == "repeat" {
-                advance(p)
-                expect(p, "=")
-                rule.repeat = parse_bool(p)
-                expect(p, ";")
-            } else { skip_statement(p, false) }
+                advance(^p)
+                expect(^p, "=")?
+                rule.repeat = parse_bool(^p)?
+                expect(^p, ";")?
+            } else { skip_statement(^p, false)? }
         }
-        expect(p, "}}")
-        expect(p, ";")
+        expect(^p, "}}")?
+        expect(^p, ";")?
         p.interps.push(rule)
         Ok()
     }
 
     level_one: fn(p: ^Parser) -> Bool UIError! {
-        word: expect_word(p).lower()
+        word: expect_word(^p)?.lower()
         if word == "level1" || word == "levelone" -> return Ok(true)
         if word == "anylevel" || word == "any" -> return Ok(false)
         Err(syntax(line_at(p), "expected level1 or AnyLevel, found '{word}'"))
@@ -1171,24 +1171,24 @@ priv internal: module {
         loop !is_punct(p, "}}") {
             word: word_lower(p)
             if word == "virtual_modifiers" {
-                advance(p)
-                virtual_modifiers(p)
+                advance(^p)
+                virtual_modifiers(^p)?
             } else if word == "key" {
-                advance(p)
-                key_def(p)
+                advance(^p)
+                key_def(^p)?
             } else if word == "modifier_map" || word == "modmap" || word == "mod_map" {
-                advance(p)
-                modifier_map(p)
+                advance(^p)
+                modifier_map(^p)?
             } else if word == "name" {
                 // name[GroupN] = "English (US)";
-                advance(p)
-                group: group_index(p)
-                expect(p, "=")
-                name: expect_string(p)
-                _: accept(p, ";")
+                advance(^p)
+                group: group_index(^p)?
+                expect(^p, "=")?
+                name: expect_string(^p)?
+                _: accept(^p, ";")
                 loop p.layouts.len() <= group -> p.layouts.push("")
                 p.layouts[group] = name
-            } else { skip_statement(p, false) }
+            } else { skip_statement(^p, false)? }
         }
         Ok()
     }
@@ -1231,65 +1231,65 @@ priv internal: module {
 
     keysym_token: fn(p: ^Parser) -> Int UIError! {
         if kind_at(p) == T_NUMBER {
-            value: expect_number(p)
+            value: expect_number(^p)?
             return Ok(if value <= 9 -> 48 + value else -> value)
         }
-        name: expect_word(p)
-        Ok(keysym_named(p, name))
+        name: expect_word(^p)?
+        Ok(keysym_named(^p, name))
     }
 
     // `[ a, A, {b, c}, NoSymbol ]`: each level's keysyms.
     symbol_list: fn(p: ^Parser) -> [[Int]] UIError! {
-        expect(p, "[")
+        expect(^p, "[")?
         ^levels: [[Int]]{}
         loop !is_punct(p, "]") {
             ^level: [Int]{}
-            if accept(p, "{{") {
+            if accept(^p, "{{") {
                 loop !is_punct(p, "}}") {
-                    sym: keysym_token(p)
+                    sym: keysym_token(^p)?
                     if sym != 0 -> level.push(sym)
-                    if !accept(p, ",") -> break
+                    if !accept(^p, ",") -> break
                 }
-                expect(p, "}}")
+                expect(^p, "}}")?
             } else {
-                sym: keysym_token(p)
+                sym: keysym_token(^p)?
                 if sym != 0 -> level.push(sym)
             }
             levels.push(level)
-            if !accept(p, ",") -> break
+            if !accept(^p, ",") -> break
         }
-        expect(p, "]")
+        expect(^p, "]")?
         Ok(levels)
     }
 
     action_list: fn(p: ^Parser) -> [Action] UIError! {
-        expect(p, "[")
+        expect(^p, "[")?
         ^out: [Action]{}
         loop !is_punct(p, "]") {
-            if accept(p, "{{") {
+            if accept(^p, "{{") {
                 ^first: no_action()
                 ^seen: false
                 loop !is_punct(p, "}}") {
-                    one: action(p)
+                    one: action(^p)?
                     if !seen {
                         first = one
                         seen = true
                     }
-                    if !accept(p, ",") -> break
+                    if !accept(^p, ",") -> break
                 }
-                expect(p, "}}")
+                expect(^p, "}}")?
                 out.push(first)
-            } else { out.push(action(p)) }
-            if !accept(p, ",") -> break
+            } else { out.push(action(^p)?) }
+            if !accept(^p, ",") -> break
         }
-        expect(p, "]")
+        expect(^p, "]")?
         Ok(out)
     }
 
     key_def: fn(p: ^Parser) UIError! {
-        name: expect_key(p)
-        index: key_slot(p, name)
-        expect(p, "{{")
+        name: expect_key(^p)?
+        index: key_slot(^p, name)
+        expect(^p, "{{")?
         ^groups: [Group]{}
         ^explicit_actions: false
         ^repeat: Int{-1}
@@ -1300,72 +1300,72 @@ priv internal: module {
         ^implicit: 0
         loop !is_punct(p, "}}") {
             if is_punct(p, "[") {
-                levels: symbol_list(p)
-                ensure_group(groups, implicit)
+                levels: symbol_list(^p)?
+                ensure_group(^groups, implicit)
                 groups[implicit].levels = levels
                 implicit += 1
             } else {
                 field: word_lower(p)
                 if field == "symbols" {
-                    advance(p)
-                    group: group_index(p)
-                    expect(p, "=")
-                    levels: symbol_list(p)
-                    ensure_group(groups, group)
+                    advance(^p)
+                    group: group_index(^p)?
+                    expect(^p, "=")?
+                    levels: symbol_list(^p)?
+                    ensure_group(^groups, group)
                     groups[group].levels = levels
                 } else if field == "actions" {
-                    advance(p)
-                    group: group_index(p)
-                    expect(p, "=")
-                    actions: action_list(p)
-                    ensure_group(groups, group)
+                    advance(^p)
+                    group: group_index(^p)?
+                    expect(^p, "=")?
+                    actions: action_list(^p)?
+                    ensure_group(^groups, group)
                     groups[group].actions = actions
                     explicit_actions = true
                 } else if field == "type" {
-                    advance(p)
+                    advance(^p)
                     ^group: Int{-1}
-                    if is_punct(p, "[") -> group = group_index(p)
-                    expect(p, "=")
-                    type_name: expect_string(p)
+                    if is_punct(p, "[") -> group = group_index(^p)?
+                    expect(^p, "=")?
+                    type_name: expect_string(^p)?
                     if group < 0 {
-                        ensure_group(groups, 0)
+                        ensure_group(^groups, 0)
                         loop g in 0..<groups.len() {
                             groups[g].type_name = type_name.copy()
                             groups[g].explicit_type = true
                         }
                     } else {
-                        ensure_group(groups, group)
+                        ensure_group(^groups, group)
                         groups[group].type_name = type_name
                         groups[group].explicit_type = true
                     }
                 } else if field == "repeat" || field == "repeats" || field == "autorepeat" {
-                    advance(p)
-                    expect(p, "=")
-                    value: expect_word(p).lower()
+                    advance(^p)
+                    expect(^p, "=")?
+                    value: expect_word(^p)?.lower()
                     repeat = if value == "true" || value == "yes" || value == "on" -> 1 else if value == "default" -> -1 else -> 0
                 } else if field == "virtualmods" || field == "vmods" || field == "virtualmodifiers" {
-                    advance(p)
-                    expect(p, "=")
-                    vmods = mod_expr(p) >> 8
+                    advance(^p)
+                    expect(^p, "=")?
+                    vmods = mod_expr(^p)? >> 8
                     explicit_vmods = true
                 } else if field == "groupswrap" || field == "wrapgroups" || field == "groupsclamp" || field == "clampgroups" {
-                    advance(p)
+                    advance(^p)
                     ^on: true
-                    if accept(p, "=") -> on = parse_bool(p)
+                    if accept(^p, "=") -> on = parse_bool(^p)?
                     if on {
                         out_of_range = if field == "groupswrap" || field == "wrapgroups" -> GROUPS_WRAP else -> GROUPS_CLAMP
                     }
                 } else if field == "groupsredirect" || field == "redirectgroups" {
-                    advance(p)
-                    expect(p, "=")
+                    advance(^p)
+                    expect(^p, "=")?
                     out_of_range = GROUPS_REDIRECT
-                    redirect = indexed(p, "group") - 1
-                } else { skip_statement(p, true) }
+                    redirect = indexed(^p, "group")? - 1
+                } else { skip_statement(^p, true)? }
             }
-            if !accept(p, ",") -> break
+            if !accept(^p, ",") -> break
         }
-        expect(p, "}}")
-        expect(p, ";")
+        expect(^p, "}}")?
+        expect(^p, ";")?
         if index < 0 -> return Ok()
         // Trailing empty groups do not count.
         loop groups.len() > 0 && groups[groups.len() - 1].levels.len() == 0 && groups[groups.len() - 1].actions.len() == 0 {
@@ -1382,24 +1382,24 @@ priv internal: module {
     }
 
     modifier_map: fn(p: ^Parser) UIError! {
-        name: expect_word(p)
+        name: expect_word(^p)?
         mod: real_mod_index(name)
         if mod < 0 && name.lower() != "none" {
             return Err(syntax(line_at(p), "modifier_map needs a real modifier, found '{name}'"))
         }
-        expect(p, "{{")
+        expect(^p, "{{")?
         loop !is_punct(p, "}}") {
             if kind_at(p) == T_KEY {
-                key: expect_key(p)
+                key: expect_key(^p)?
                 p.modmap.push(ModmapEntry{mod: mod, key: key, sym: 0})
             } else {
-                sym: keysym_token(p)
+                sym: keysym_token(^p)?
                 p.modmap.push(ModmapEntry{mod: mod, key: "", sym: sym})
             }
-            if !accept(p, ",") -> break
+            if !accept(^p, ",") -> break
         }
-        expect(p, "}}")
-        expect(p, ";")
+        expect(^p, "}}")?
+        expect(^p, ";")?
         Ok()
     }
 
@@ -1476,7 +1476,7 @@ priv internal: module {
             entry: p.modmap[m].copy()
             if entry.mod < 0 -> next
             ^index: Int{-1}
-            if entry.key != "" -> index = key_slot(p, entry.key) else {
+            if entry.key != "" -> index = key_slot(^p, entry.key) else {
                 index = key_for_sym(p, entry.sym)
             }
             if index >= 0 -> p.keys[index].modmap = p.keys[index].modmap | 1 << entry.mod
@@ -1497,7 +1497,7 @@ priv internal: module {
             loop g in 0..<key.groups.len() {
                 name: if key.groups[g].explicit_type -> key.groups[g].type_name.copy() else -> automatic_type(key.groups[g])
                 found: type_named(p, name)
-                key.groups[g].type = if found >= 0 -> found else -> fallback_type(p)
+                key.groups[g].type = if found >= 0 -> found else -> fallback_type(^p)
                 loop key.groups[g].actions.len() < key.groups[g].levels.len() {
                     key.groups[g].actions.push(no_action())
                 }
@@ -1830,13 +1830,13 @@ priv internal: module {
         km.clear_mods = 0
         ^swallowed: false
         loop f in 0..<km.filters.len() {
-            if km.filters[f].active && filter_key(km, f, code, index, down) -> swallowed = true
+            if km.filters[f].active && filter_key(^km, f, code, index, down) -> swallowed = true
         }
         if !swallowed && down {
             act: key_action(km, index)
             if act.kind >= ACT_SET_MODS && act.kind <= ACT_LOCK_GROUP {
                 km.filters.push(Filter{code: code, action: act, refcnt: 1, saved: 0, latch: LATCH_NONE, active: true})
-                start_filter(km, km.filters.len() - 1)
+                start_filter(^km, km.filters.len() - 1)
             }
         }
         loop bit in 0..<32 {
@@ -1859,7 +1859,7 @@ priv internal: module {
             if filter.active -> kept.push(filter.copy())
         }
         km.filters = kept
-        refresh(km)
+        refresh(^km)
     }
 
     start_filter: fn(km: ^Keymap, f: Int) {
@@ -1891,7 +1891,7 @@ priv internal: module {
         act: km.filters[f].action.copy()
         mine: km.filters[f].code == code
         if act.kind == ACT_LATCH_MODS || act.kind == ACT_LATCH_GROUP {
-            return latch_filter(km, f, code, index, down)
+            return latch_filter(^km, f, code, index, down)
         }
         if !mine {
             if act.kind == ACT_SET_MODS || act.kind == ACT_SET_GROUP {

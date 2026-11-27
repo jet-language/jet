@@ -74,7 +74,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
     provenance["entry_json_sha256"] = Dyn.Text(crypto.sha256(entry_bytes).hex())
     provenance["corpus_tree_sha256"] = Dyn.Text(tree_sha256(dir) ?? return Err("{err}"))
     ^out: Dyn.object()
-    put_present(out, "name", value_at(entry, "name"))
+    put_present(^out, "name", value_at(entry, "name"))
     out["original"] = dyn_at(tool, "original")
     out["jet"] = dyn_at(tool, "jet")
     if issues.len() > 0 {
@@ -124,7 +124,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
         loop side in 0..<2 {
             label: TOOL_SIDES[side]
             cwd: files.join(work_dir, "case-{index + 1}-{label}")
-            reason: if expected == None -> "expected output `{expected_name}` does not exist" else -> run_side(env_runner, case, programs[side], dir, cwd, fixtures, jet_bin, timeout_ms)
+            reason: if expected == None -> "expected output `{expected_name}` does not exist" else -> run_side(env_runner, case, programs[side], dir, cwd, fixtures, jet_bin, timeout_ms)?
             ^verdict: Dyn.object()
             verdict["status"] = Dyn.Text(if reason == "" -> "pass" else -> "fail")
             if reason != "" {
@@ -229,23 +229,23 @@ shown_bytes: fn(bytes: [U8], at: Int) -> String {
 // are left out and not followed.
 tree_sha256: fn(root: String) -[FS]> String IOError! {
     ^hasher: crypto.Hasher.new()
-    hash_tree(hasher, root, "")
+    hash_tree(^hasher, root, "")?
     Ok(hasher.digest())
 }
 
 hash_tree: fn(hasher: ^crypto.Hasher, dir: String, relative: String) IOError! {
-    ^names: files.list_dir(dir).map(fn(item) { item.name.copy() })
+    ^names: files.list_dir(dir)?.map(fn(item) { item.name.copy() })
     names.sort()
     loop name in names {
         full: files.join(dir, name)
         below: if relative == "" -> name.copy() else -> "{relative}/{name}"
         if {
             files.is_symlink(full) -> {}
-            files.is_dir(full) -> hash_tree(hasher, full, below)
+            files.is_dir(full) -> hash_tree(^hasher, full, below)?
             files.is_file(full) -> {
                 hasher.update(below.bytes())
                 hasher.update([U8{0}])
-                hasher.update(files.read_bytes(full))
+                hasher.update(files.read_bytes(full)?)
                 hasher.update([U8{0}])
             }
             else -> {}
@@ -281,5 +281,5 @@ hash_tree: fn(hasher: ^crypto.Hasher, dir: String, relative: String) IOError! {
         want.update([U8{0}])
     }
     assert_eq(tree_sha256(dir) ?? panic("{err}"), want.digest())
-    files.remove_all(dir)
+    files.remove_all(dir)?
 }

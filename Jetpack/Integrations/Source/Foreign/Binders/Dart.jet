@@ -122,9 +122,9 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
     if !pkg_binder_is_ident(lib) {
         return Err(ForeignBindError.Source("`{lib}` is not a valid Jet library name"))
     }
-    functions: pkg_dart_parse(source)
-    canonical: pkg_binder_canonicalize(path, "could not resolve the Dart contract path")
-    pkg_binder_create_dir_all(cache, "could not create Dart binding cache")
+    functions: pkg_dart_parse(source)?
+    canonical: pkg_binder_canonicalize(path, "could not resolve the Dart contract path")?
+    pkg_binder_create_dir_all(cache, "could not create Dart binding cache")?
     found: pkg_bridge_tool_path("dart") ?? return Err(ForeignBindError.ToolMissing("dart"))
     dart: files.canonicalize(found) ?? return Err(ForeignBindError.ToolMissing("dart"))
     sdk: files.dirname(files.dirname(dart))
@@ -135,19 +135,19 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
     api_c: pkg_dart_find_named(sdk, "dart_api_dl.c") ?? return Err(ForeignBindError.Source("the provisioned Dart SDK has no `dart_api_dl.c`"))
     build: files.join(cache, ".dart-build-{lib}")
     pkg_binder_remove_tree_quiet(build)
-    pkg_binder_create_dir_all(build, "could not create Dart build directory")
+    pkg_binder_create_dir_all(build, "could not create Dart build directory")?
     bridge_c: files.join(build, "jet_dart_{lib}.c")
     bridge_o: files.join(build, "bridge.o")
     api_o: files.join(build, "dart_api_dl.o")
     archive: files.join(cache, "libjet_dart_{lib}.a")
     pkg_binder_remove_file_quiet(archive)
-    pkg_binder_write(bridge_c, pkg_dart_render_c(lib, functions), "could not write Dart callback bridge")
+    pkg_binder_write(bridge_c, pkg_dart_render_c(lib, functions), "could not write Dart callback bridge")?
     include: files.dirname(header)
     if include == "" {
         return Err(ForeignBindError.Source("the Dart API DL header has no parent directory"))
     }
-    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge_c, "-I", include, "-o", bridge_o}, "cc")
-    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", api_c, "-I", include, "-o", api_o}, "cc")
+    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge_c, "-I", include, "-o", bridge_o}, "cc")?
+    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", api_c, "-I", include, "-o", api_o}, "cc")?
     if pkg_dart_run([String]{"ar", "rcs", archive, bridge_o, api_o}, "ar") == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -156,13 +156,13 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
         }
     }
     ^identity: [U8]{}
-    pkg_binder_append_field(identity, DART_BIND_SCHEMA.bytes())
-    pkg_binder_append_field(identity, source.bytes())
-    pkg_binder_append_field(identity, canonical.bytes())
-    pkg_binder_append_field(identity, sdk.bytes())
+    pkg_binder_append_field(^identity, DART_BIND_SCHEMA.bytes())
+    pkg_binder_append_field(^identity, source.bytes())
+    pkg_binder_append_field(^identity, canonical.bytes())
+    pkg_binder_append_field(^identity, sdk.bytes())
     loop byte in dart.bytes() -> identity.push(byte)
     ^provenance: "schema={DART_BIND_SCHEMA}\nsha256={pkg_sha256_hex(identity)}\ndart={dart}\nsdk={sdk}\ncontract={canonical}\n"
-    pkg_binder_append_artifact_boundary(provenance, DART_MODULE_ROOT, "Dart", lib, canonical, archive, "dart={dart};{pkg_binder_cc_ar_identity()}")
+    pkg_binder_append_artifact_boundary(^provenance, DART_MODULE_ROOT, "Dart", lib, canonical, archive, "dart={dart};{pkg_binder_cc_ar_identity()}")?
     ^bound: [String]{}
     loop function in functions -> bound.push(function.jet)
     result: DartBindResult{
@@ -184,7 +184,7 @@ pkg_dart_build_compute: fn(guest_rust: String, host_rust: String, ffi: FFILink?,
     output: files.join(cache, "libjet_dart_{lib}_compute{VariantOS.current().shared_ext()}")
     archive: files.join(cache, "libjet_dart_{lib}.a")
     pkg_binder_remove_file_quiet(output)
-    pkg_binder_write(source, "{guest_rust}\n{host_rust}", "could not write the native Jet plugin source")
+    pkg_binder_write(source, "{guest_rust}\n{host_rust}", "could not write the native Jet plugin source")?
     ^argv: [String]{"rustc", "--edition", "2021", "--crate-type", "cdylib", "-O", "--crate-name", foundation_sanitize_crate_name("jet_dart_{lib}"), source, "-o", output}
     if ffi == {
         .Val(link) -> {
@@ -220,11 +220,11 @@ pkg_dart_build_compute: fn(guest_rust: String, host_rust: String, ffi: FFILink?,
 
 // Extend a contract provenance record with the compute plugin identity.
 pkg_dart_bind_compute_provenance: fn(base: String, compute_path: String, compute_source: String) -[FS, Env]> String ForeignBindError! {
-    canonical: pkg_binder_canonicalize(compute_path, "could not resolve the Jet compute path")
+    canonical: pkg_binder_canonicalize(compute_path, "could not resolve the Jet compute path")?
     ^identity: [U8]{}
-    pkg_binder_append_field(identity, DART_COMPUTE_SCHEMA.bytes())
-    pkg_binder_append_field(identity, base.bytes())
-    pkg_binder_append_field(identity, compute_source.bytes())
+    pkg_binder_append_field(^identity, DART_COMPUTE_SCHEMA.bytes())
+    pkg_binder_append_field(^identity, base.bytes())
+    pkg_binder_append_field(^identity, compute_source.bytes())
     loop byte in canonical.bytes() -> identity.push(byte)
     Ok("{base}compute_sha256={pkg_sha256_hex(identity)}\ncompute={canonical}\ncontract_provenance_sha256={pkg_sha256_hex(base.bytes())}\n")
 }
@@ -696,7 +696,7 @@ pkg_dart_reserved_parameter: fn(value: String) -> Bool Never! {
 
 // A failing tool's detail is its stderr, or its stdout when stderr is empty.
 pkg_dart_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, DART_TOOL_ACTION)
+    output: pkg_binder_capture(argv, None, tool, DART_TOOL_ACTION)?
     if output.success {
         return
     }

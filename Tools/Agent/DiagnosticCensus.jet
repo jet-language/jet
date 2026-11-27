@@ -167,7 +167,7 @@ census_quoted_codes: fn(text: String, codes: ^[String]) Never! {
         loop end < bytes.len() && census_code_byte(bytes[end]) -> end += 1
         if end > index + 1 && end < bytes.len() && bytes[end] == close {
             code: census_slice(text, index + 1, end)
-            if census_is_code(code) -> census_add(codes, code)
+            if census_is_code(code) -> census_add(^codes, code)
         }
     }
 }
@@ -205,7 +205,7 @@ census_names: fn(text: String, names: ^[String]) Never! {
         heading: end + 1 < bytes.len() && bytes[end] == (U8{58}) && bytes[end + 1] == (U8{32})
         labeled: census_labeled(text, index, "Error: ") || census_labeled(text, index, "Warning: ") || census_labeled(text, index, "Stop: ")
         linked: index >= 3 && bytes[index - 3] == (U8{47}) && bytes[index - 2] == (U8{101}) && bytes[index - 1] == (U8{47})
-        if heading || labeled || linked -> census_add(names, census_slice(text, index, end))
+        if heading || labeled || linked -> census_add(^names, census_slice(text, index, end))
     }
 }
 
@@ -217,7 +217,7 @@ census_quoted_names: fn(text: String, names: ^[String]) Never! {
         ^end: 0
         loop end < bytes.len() && census_name_byte(bytes[end]) -> end += 1
         if end > 0 && end < bytes.len() && bytes[end] == (U8{34}) {
-            census_add(names, "Jet.{census_slice(pieces[at], 0, end)}")
+            census_add(^names, "Jet.{census_slice(pieces[at], 0, end)}")
         }
     }
 }
@@ -286,7 +286,7 @@ census_walk: fn(directory: String, skip: [String], kind: CensusFiles, out: ^[Str
         if {
             child.is_dir -> {
                 if !skip.contains(child.name) {
-                    census_walk(child.path, skip, kind, out) ?? return Err(err)
+                    census_walk(child.path, skip, kind, ^out) ?? return Err(err)
                 }
             }
             // copy: the paths outlive the directory listing.
@@ -317,19 +317,19 @@ census_rustc_code: fn(code: String) -> Bool Never! { RUSTC_CODES.contains(code) 
 census_emitted: fn() -[FS]> CensusEmitters DiagnosticCensusError! {
     ^paths: [String]{}
     loop root in EMIT_ROOTS {
-        census_walk(root, [String]{"Tests", "Fixtures", "fixtures"}, .Sources, paths) ?? return Err(err)
+        census_walk(root, [String]{"Tests", "Fixtures", "fixtures"}, .Sources, ^paths) ?? return Err(err)
     }
     ^emitters: CensusEmitters{compiler: CensusTokens{codes: [String]{}, names: [String]{}}, tool: CensusTokens{codes: [String]{}, names: [String]{}}}
     loop path in paths {
         text: census_read(path) ?? return Err(err)
         if {
             census_tool_source(path) -> {
-                census_quoted_codes(text, emitters.tool.codes)
-                census_names(text, emitters.tool.names)
+                census_quoted_codes(text, ^emitters.tool.codes)
+                census_names(text, ^emitters.tool.names)
             }
             else -> {
-                census_quoted_codes(text, emitters.compiler.codes)
-                census_names(text, emitters.compiler.names)
+                census_quoted_codes(text, ^emitters.compiler.codes)
+                census_names(text, ^emitters.compiler.names)
             }
         }
     }
@@ -343,9 +343,9 @@ census_emitted: fn() -[FS]> CensusEmitters DiagnosticCensusError! {
 // `#` comments.
 census_carried_text: fn(path: String, text: String, tokens: ^CensusTokens) Never! {
     if !path.ends_with(".case") {
-        census_quoted_codes(text, tokens.codes)
-        census_names(text, tokens.names)
-        census_trail(text, tokens.names)
+        census_quoted_codes(text, ^tokens.codes)
+        census_names(text, ^tokens.names)
+        census_trail(text, ^tokens.names)
         return
     }
     ^kept: [String]{}
@@ -354,26 +354,26 @@ census_carried_text: fn(path: String, text: String, tokens: ^CensusTokens) Never
         if !line.trim().starts_with("#") -> kept.push(line.copy())
     }
     shown: kept.join("\n")
-    census_quoted_codes(shown, tokens.codes)
-    census_names(shown, tokens.names)
-    census_quoted_names(shown, tokens.names)
+    census_quoted_codes(shown, ^tokens.codes)
+    census_names(shown, ^tokens.names)
+    census_quoted_names(shown, ^tokens.names)
 }
 
 // The trail row, when `text` holds a report's trail section.
 census_trail: fn(text: String, names: ^[String]) Never! {
     if text.starts_with(TRAIL_HEADER) || text.contains("\n{TRAIL_HEADER}") {
-        census_add(names, TRAIL_ROW)
+        census_add(^names, TRAIL_ROW)
     }
 }
 
 // What the rendered outputs of the files under `roots` that `kind` keeps show.
 census_tokens: fn(roots: [String], kind: CensusFiles) -[FS]> CensusTokens DiagnosticCensusError! {
     ^paths: [String]{}
-    loop root in roots -> census_walk(root, [String]{}, kind, paths) ?? return Err(err)
+    loop root in roots -> census_walk(root, [String]{}, kind, ^paths) ?? return Err(err)
     ^tokens: CensusTokens{codes: [String]{}, names: [String]{}}
     loop path in paths {
         text: census_read(path) ?? return Err(err)
-        census_carried_text(path, text, tokens)
+        census_carried_text(path, text, ^tokens)
     }
     Ok(tokens)
 }
@@ -382,8 +382,8 @@ census_carriers: fn() -[FS]> CensusCarriers DiagnosticCensusError! {
     ui: census_tokens(UI_ROOTS, .Snapshots) ?? return Err(err)
     ^fixture: census_tokens(FIXTURE_ROOTS, .Snapshots) ?? return Err(err)
     reports: census_tokens(REPORT_ROOTS, .Reports) ?? return Err(err)
-    loop code in reports.codes -> census_add(fixture.codes, code)
-    loop name in reports.names -> census_add(fixture.names, name)
+    loop code in reports.codes -> census_add(^fixture.codes, code)
+    loop name in reports.names -> census_add(^fixture.names, name)
     cases: census_tokens(CASE_ROOTS, .Snapshots) ?? return Err(err)
     Ok(CensusCarriers{ui: ui, fixture: fixture, cases: cases})
 }
@@ -406,7 +406,7 @@ census_carriage: fn(carriers: CensusCarriers, row: CensusRow) -> String Never! {
 census_rows: fn(registry: String, emitters: CensusEmitters, carriers: CensusCarriers) -> [CensusRow] DiagnosticCensusError! {
     ^rows: census_registered_rows(registry) ?? return Err(err)
     ^known: [String]{}
-    loop row in rows -> census_add(known, row.code)
+    loop row in rows -> census_add(^known, row.code)
     loop codes in ([[String]]{emitters.compiler.codes, emitters.tool.codes}) {
         loop code in codes {
             if !known.contains(code) {
@@ -662,19 +662,19 @@ census_test_entry: fn(code: String, gap: String) -> BaselineRow Never! {
 
 #Test("the census reads emitted codes, heading names, name links and trail sections, and nothing else") {
     ^tokens: CensusTokens{codes: [String]{}, names: [String]{}}
-    census_quoted_codes("fail(\"E3413\", x) [E0001] \"E2416: bad line\" \"E9\" [EOF] \"E2417 later\"", tokens.codes)
+    census_quoted_codes("fail(\"E3413\", x) [E0001] \"E2416: bad line\" \"E9\" [EOF] \"E2417 later\"", ^tokens.codes)
     assert_eq(tokens.codes, [String]{"E3413", "E0001"})
-    census_names("Error: Jet.FetchHashMismatch: x\nMore: jet-lang.dev/e/Jet.ProhibitedEffectReached\nsee /e/nothing #Allow(Jet.FloatMoney, \"why\") `Jet.Prose` game.Jet.Other: Jet.: x ~ \"Stop: Jet.Labeled\" Errors: Jet.Prose \"Jet.EnvDecodeFailed: bad line\"", tokens.names)
+    census_names("Error: Jet.FetchHashMismatch: x\nMore: jet-lang.dev/e/Jet.ProhibitedEffectReached\nsee /e/nothing #Allow(Jet.FloatMoney, \"why\") `Jet.Prose` game.Jet.Other: Jet.: x ~ \"Stop: Jet.Labeled\" Errors: Jet.Prose \"Jet.EnvDecodeFailed: bad line\"", ^tokens.names)
     assert_eq(tokens.names, [String]{"Jet.FetchHashMismatch", "Jet.ProhibitedEffectReached", "Jet.Labeled", "Jet.EnvDecodeFailed"})
     ^case_tokens: CensusTokens{codes: [String]{}, names: [String]{}}
-    census_carried_text("t/a.case", "# \"E0001\" \"Jet.Hidden\" in a comment\nstderr: ~ \"E0749\" # the denial\nstderr: ~ \"Jet.UnknownName\" !~ \"Jet.Prose here\"\n", case_tokens)
+    census_carried_text("t/a.case", "# \"E0001\" \"Jet.Hidden\" in a comment\nstderr: ~ \"E0749\" # the denial\nstderr: ~ \"Jet.UnknownName\" !~ \"Jet.Prose here\"\n", ^case_tokens)
     assert_eq(case_tokens.codes, [String]{"E0749"})
     assert_eq(case_tokens.names, [String]{"Jet.UnknownName"})
     ^report_tokens: CensusTokens{codes: [String]{}, names: [String]{}}
-    census_carried_text("t/a.stderr", "Error: boom\n Trail (1 call passed it up, origin first):\n  1. f (a.jet:1)\n", report_tokens)
+    census_carried_text("t/a.stderr", "Error: boom\n Trail (1 call passed it up, origin first):\n  1. f (a.jet:1)\n", ^report_tokens)
     assert_eq(report_tokens.names, [String]{TRAIL_ROW})
     ^prose: CensusTokens{codes: [String]{}, names: [String]{}}
-    census_carried_text("t/b.stderr", "see the Trail (above)\n  Trail (indented)\n", prose)
+    census_carried_text("t/b.stderr", "see the Trail (above)\n  Trail (indented)\n", ^prose)
     assert_eq(prose.names, [String]{})
     assert(census_is_code("E-WEB-RUN") && census_is_code("JT0001") && !census_is_code("E-WEB") && !census_is_code("E01"))
     assert(census_rustc_code("E0277") && !census_rustc_code("E0308"))

@@ -203,7 +203,7 @@ package_suite_rows: fn(rows: TestRows) {
     }
     ^packages: [String]{}
     loop tree in PACKAGE_TREES {
-        package_dirs(setup.checkout, tree, members, packages) ?? {
+        package_dirs(setup.checkout, tree, members, ^packages) ?? {
             rows.fail(tree, err.message)
             return
         }
@@ -251,7 +251,7 @@ package_suite_rows: fn(rows: TestRows) {
         specs.push(jet_command(setup, setup.jet, args).env(ENV_JET_BIN, setup.jet))
         paths.push(run)
     }
-    results: pool_runs(setup, "compiler-packages", paths, specs)
+    results: pool_runs(setup, "compiler-packages", paths, specs)?
     ^ran: [String:[String]]{}
     ^broke: [String]{}
     loop (index, run) in runs {
@@ -371,7 +371,7 @@ pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [Process
     requested: Int.parse(sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? "") ?? 0
     jobs: kit_claim_jobs(0, PACKAGE_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, specs.len())
     schedule: kit_schedule_claims(keys, history, PACKAGE_MEMORY, jobs, kit_execute_budget(requested, available), available)
-    runs: kit_pool_run(specs, schedule)
+    runs: kit_pool_run(specs, schedule)?
     if dir != "" -> kit_pool_save(dir, suite, paths, history, runs)
     runs
 }
@@ -582,7 +582,7 @@ package_dirs: fn(checkout: String, relative: String, members: [String], found: ^
     listed: files.list_dir(directory) ?? return Err("couldn't list `{relative}`: {err}")
     loop entry in listed {
         if !entry.is_dir || test_data_dir(entry.name) -> next
-        package_dirs(checkout, "{relative}/{entry.name}", members, found) ?? return Err(err.message)
+        package_dirs(checkout, "{relative}/{entry.name}", members, ^found) ?? return Err(err.message)
     }
 }
 
@@ -648,7 +648,7 @@ TestSource: struct {
 test_sources: fn(setup: SuiteSetup) -> [TestSource] Err! {
     ^paths: [String]{}
     loop tree in COVERAGE_TREES {
-        jet_sources(setup.checkout, tree, paths) ?? return Err(err.message)
+        jet_sources(setup.checkout, tree, ^paths) ?? return Err(err.message)
     }
     paths.sort()
     ^sources: [TestSource]{}
@@ -669,7 +669,7 @@ jet_sources: fn(checkout: String, relative: String, found: ^[String]) Err! {
     loop entry in listed {
         path: "{relative}/{entry.name}"
         if entry.is_dir && !test_data_dir(entry.name) && !TEST_INPUT_TREES.contains(path) {
-            jet_sources(checkout, path, found) ?? return Err(err.message)
+            jet_sources(checkout, path, ^found) ?? return Err(err.message)
         }
         if !entry.is_dir && entry.name.ends_with(".jet") -> found.push(path)
     }
@@ -770,7 +770,7 @@ CORE_LEVELS: [String]{"O0", "O1", "O2"}
 core_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
     ^paths: [String]{}
-    jet_sources(setup.checkout, "Core", paths) ?? {
+    jet_sources(setup.checkout, "Core", ^paths) ?? {
         rows.fail("Core", err.message)
         return
     }
@@ -814,7 +814,7 @@ core_rows: fn(rows: TestRows) {
     if specs.len() == 0 {
         return
     }
-    results: pool_runs(setup, "compiler-core", run_ids, specs)
+    results: pool_runs(setup, "compiler-core", run_ids, specs)?
     loop (index, run) in runs {
         if results[index].receipt == {
             .Val(receipt) -> { ^_: package_rows(rows, ids[run], receipt) }
@@ -865,7 +865,7 @@ inline_census_rows: fn(rows: TestRows) {
         if entry.path.ends_with(".jet") -> examples.push(index)
     }
     ^sources: [String]{}
-    jet_sources(setup.checkout, "Core", sources) ?? {
+    jet_sources(setup.checkout, "Core", ^sources) ?? {
         rows.fail("Core", err.message)
         return
     }
@@ -922,7 +922,7 @@ inline_census_rows: fn(rows: TestRows) {
         keys.push("{ids[run.row]} {run.args[run.file]}")
         specs.push(jet_command(setup, setup.jet, run.args).env("JET_TRACE_FILE", trace).env("JET_PHASE_COUNTERS", "1"))
     }
-    results: pool_runs(setup, "compiler-inline-census", keys, specs)
+    results: pool_runs(setup, "compiler-inline-census", keys, specs)?
     loop (row, id) in ids {
         ^counted: 0
         ^left: [String]{}
@@ -1035,7 +1035,7 @@ fuzz_rows: fn(rows: TestRows) {
     }
     dirs.sort()
     ^programs: [FuzzProgram]{}
-    loop dir in dirs -> fuzz_programs(rows, setup.checkout, scratch.path, dir, programs)
+    loop dir in dirs -> fuzz_programs(rows, setup.checkout, scratch.path, dir, ^programs)
     if programs.len() == 0 {
         return
     }

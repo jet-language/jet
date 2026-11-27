@@ -54,11 +54,11 @@ CompileThroughputReport: struct {
 // the axis names its harness and whole sample counts.
 run_compile_throughput_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> CompileThroughputReport IOError! {
     axis_dir: files.join(run.run_dir, "axes/compile_throughput")
-    files.create_dir_all(axis_dir)
+    files.create_dir_all(axis_dir)?
     receipt_path: files.join(axis_dir, "receipt.json")
     harness: files.join(run.repo_dir, text_or_empty(axis, "harness"))
     argv: [run.jet_bin, harness, "--lane", "full", "--tree", run.repo_dir, "--samples", json.stringify(dyn_at(axis, "samples")), "--warmups", json.stringify(dyn_at(axis, "warmups")), "--work", axis_dir, "--receipt", receipt_path]
-    done: process.cmd(argv).cwd(run.repo_dir).env("JET", run.jet_bin).stdout(.Inherit).stderr(.Inherit).run()
+    done: process.cmd(argv).cwd(run.repo_dir).env("JET", run.jet_bin).stdout(.Inherit).stderr(.Inherit).run()?
     // A missing receipt reads as null: it has no programs, gates or compiler.
     receipt: read_json(receipt_path) ?? Dyn.Null
     blockers: if receipt == Dyn.Null -> ["Throughput.jet exited {done.code} without a receipt"] else -> texts_at(receipt, "failures")
@@ -71,8 +71,8 @@ run_compile_throughput_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> Compile
             summary: member(arm, "summary") ?? next
             // A reading the summary holds as null stays null; one it lacks is left out.
             ^readings: Dyn.object()
-            put_present(readings, "clean_build_wall_ns", value_at(summary, "wall_ns"))
-            put_present(readings, "peak_rss_bytes", value_at(summary, "peak_rss_bytes"))
+            put_present(^readings, "clean_build_wall_ns", value_at(summary, "wall_ns"))
+            put_present(^readings, "peak_rss_bytes", value_at(summary, "peak_rss_bytes"))
             metrics["{text_or_empty(program, "id")}.{text_or_empty(arm, "id")}"] = readings
         }
     }
@@ -100,7 +100,7 @@ test_axis: fn() -> Dyn {
 #Test("the manifest's cell has no contract issues, and a missing axis or each wrong field is one") {
     assert_eq(compile_throughput_contract_issues(test_axis()).len(), 0)
     assert_eq(compile_throughput_contract_issues(Dyn.Null), ["compile_throughput axis is missing"])
-    wrong: json.parse("{{\"status\":\"optional\",\"programs\":[{{\"id\":\"selfhost\"}}],\"arms\":[],\"samples\":5}}")
+    wrong: json.parse("{{\"status\":\"optional\",\"programs\":[{{\"id\":\"selfhost\"}}],\"arms\":[],\"samples\":5}}")?
     issues: compile_throughput_contract_issues(wrong)
     assert_eq(issues.len(), 7)
     assert_eq(issues[0], "compile_throughput must be required")
@@ -110,20 +110,20 @@ test_axis: fn() -> Dyn {
 #Test("a receipt with every summary is complete; failures block publication; no receipt names the exit code") {
     dir: files.mktemp("compile-throughput-")
     receipt: files.join(dir, "run/axes/compile_throughput/receipt.json")
-    files.create_dir_all(files.dirname(receipt))
+    files.create_dir_all(files.dirname(receipt))?
     passing: "{{\"passed\":true,\"failures\":[],\"compiler\":{{\"sha256\":\"c\"}},\"gates\":{{\"memory\":\"pass\"}},\"programs\":[{{\"id\":\"bench300k\",\"arms\":[{{\"id\":\"default\",\"summary\":{{\"wall_ns\":7,\"peak_rss_bytes\":9}}}},{{\"id\":\"single\",\"summary\":{{\"wall_ns\":8}}}}]}},{{\"id\":\"selfhost\",\"arms\":[{{\"id\":\"default\",\"summary\":{{\"wall_ns\":1}}}},{{\"id\":\"single\",\"summary\":{{\"wall_ns\":2}}}}]}}]}}"
-    files.write(receipt, passing)
+    files.write(receipt, passing)?
     run: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "true", repo_dir: dir}
-    ready: run_compile_throughput_adapter(test_axis(), run)
+    ready: run_compile_throughput_adapter(test_axis(), run)?
     assert(ready.status == "complete" && ready.publication.status == "ready" && ready.publication.blockers.len() == 0)
     assert_eq(json.stringify(ready.metrics), "{{\"bench300k.default\":{{\"clean_build_wall_ns\":7,\"peak_rss_bytes\":9}},\"bench300k.single\":{{\"clean_build_wall_ns\":8}},\"selfhost.default\":{{\"clean_build_wall_ns\":1}},\"selfhost.single\":{{\"clean_build_wall_ns\":2}}}}")
-    files.write(receipt, "{{\"passed\":false,\"failures\":[\"gate\"],\"programs\":[{{\"id\":\"bench300k\",\"arms\":[{{\"id\":\"default\"}}]}}]}}")
-    blocked: run_compile_throughput_adapter(test_axis(), run)
+    files.write(receipt, "{{\"passed\":false,\"failures\":[\"gate\"],\"programs\":[{{\"id\":\"bench300k\",\"arms\":[{{\"id\":\"default\"}}]}}]}}")?
+    blocked: run_compile_throughput_adapter(test_axis(), run)?
     assert(blocked.status == "incomplete" && blocked.publication.status == "blocked" && blocked.publication.blockers == ["gate"])
-    files.remove(receipt)
+    files.remove(receipt)?
     failing: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "false", repo_dir: dir}
-    missing: run_compile_throughput_adapter(test_axis(), failing)
+    missing: run_compile_throughput_adapter(test_axis(), failing)?
     assert_eq(missing.publication.blockers, ["Throughput.jet exited 1 without a receipt"])
     assert(missing.compiler == Dyn.Null && missing.gates == Dyn.Null)
-    files.remove_all(dir)
+    files.remove_all(dir)?
 }

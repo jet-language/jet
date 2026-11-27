@@ -541,7 +541,7 @@ semindex_declarations: fn(modules: [JetDriverDocModule]) -> SemDeclarations Neve
         loop item in doc_module.items {
             head: semindex_type_head(item) ?? next
             if declared.has_key(head.name) -> next
-            semindex_group_add(holders, head.name, position)
+            semindex_group_add(^holders, head.name, position)
             declared[head.name] = SemAnchor{module_path: doc_module.path, kind: head.kind, def_span: head.span, semantic_identity: None}
         }
         by_module.push(declared)
@@ -697,7 +697,7 @@ semindex_state_marker_refs_for_method: fn(method: Func, db: ^SemDB, ctx: SemWalk
             path: semindex_state_marker_path(ctx.tables, expr) ?? next
             if path.name == "Entry" -> next
             parts: path.name.split(".").to_list()
-            semindex_push_scoped_ref(parts[parts.len() - 1], path.span, db, ctx)
+            semindex_push_scoped_ref(parts[parts.len() - 1], path.span, ^db, ctx)
         }
     }
 }
@@ -706,22 +706,22 @@ semindex_state_marker_refs: fn(item: Item, db: ^SemDB, ctx: SemWalk) {
     if item == {
         .Struct(definition) -> {
             loop method in definition.methods {
-                semindex_state_marker_refs_for_method(method, db, ctx)
+                semindex_state_marker_refs_for_method(method, ^db, ctx)
             }
             loop block in definition.trait_impls {
                 loop method in block.methods {
-                    semindex_state_marker_refs_for_method(method, db, ctx)
+                    semindex_state_marker_refs_for_method(method, ^db, ctx)
                 }
             }
         }
         .Impl(implementation) -> {
             loop method in implementation.methods {
-                semindex_state_marker_refs_for_method(method, db, ctx)
+                semindex_state_marker_refs_for_method(method, ^db, ctx)
             }
         }
         .Enum(definition) -> {
             loop method in definition.methods {
-                semindex_state_marker_refs_for_method(method, db, ctx)
+                semindex_state_marker_refs_for_method(method, ^db, ctx)
             }
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -768,10 +768,10 @@ semindex_slot_enter: fn(db: ^SemDB, ctx: ^SemWalk, name: String, kind: String) -
         }
         // Claimed spans are skipped through `block_next`, not rescanned on every entry.
         ^chosen: Int?{None}
-        ^index: semindex_next_unclaimed(ctx, first)
+        ^index: semindex_next_unclaimed(^ctx, first)
         loop index < ctx.block_spans.len() {
             if exact_parent_end && !(ctx.block_spans[index].end <= parent_end || parent_end <= ctx.block_spans[index].start) {
-                index = semindex_next_unclaimed(ctx, index + 1)
+                index = semindex_next_unclaimed(^ctx, index + 1)
                 next
             }
             chosen = Val(index)
@@ -821,23 +821,23 @@ semindex_pop_parent: fn(ctx: ^SemWalk, id: Int?) Never! {
 }
 
 semindex_type_node: fn(db: ^SemDB, ctx: ^SemWalk, slot: String, kind: String, span: Span) {
-    saved: semindex_slot_enter(db, ctx, slot, kind)
-    ^_: semindex_record_node(db, ctx, "type", "type", span)
-    semindex_slot_leave(ctx, saved)
+    saved: semindex_slot_enter(^db, ^ctx, slot, kind)
+    ^_: semindex_record_node(^db, ctx, "type", "type", span)
+    semindex_slot_leave(^ctx, saved)
 }
 
 semindex_func_type_nodes: fn(function: Func, db: ^SemDB, ctx: ^SemWalk) {
-    saved: semindex_slot_enter(db, ctx, "params", "list")
+    saved: semindex_slot_enter(^db, ^ctx, "params", "list")
     loop parameter in function.params {
-        ^_: semindex_record_node(db, ctx, "type", "type", parameter.ty_span)
+        ^_: semindex_record_node(^db, ctx, "type", "type", parameter.ty_span)
     }
-    semindex_slot_leave(ctx, saved)
+    semindex_slot_leave(^ctx, saved)
     if {
         function.return_type_span == .Val(span) -> {
-            semindex_type_node(db, ctx, "return_type", "scalar", span)
+            semindex_type_node(^db, ^ctx, "return_type", "scalar", span)
         }
         ctx.written_returns.get(function.span.start) == .Val(span) -> {
-            semindex_type_node(db, ctx, "return_type", "scalar", span)
+            semindex_type_node(^db, ^ctx, "return_type", "scalar", span)
         }
     }
 }
@@ -1017,9 +1017,9 @@ semindex_with_caller_body: fn(frame: ^^SemCallerFrame, slot: String, body: [Stmt
         return
     }
     ctx.caller_stack.push(frame.move())
-    saved: semindex_slot_enter(db, ctx, slot, "list")
-    semindex_stmts(body, db, ctx, modules)
-    semindex_slot_leave(ctx, saved)
+    saved: semindex_slot_enter(^db, ^ctx, slot, "list")
+    semindex_stmts(body, ^db, ^ctx, modules)
+    semindex_slot_leave(^ctx, saved)
     _: ctx.caller_stack.pop()
 }
 
@@ -1032,8 +1032,8 @@ semindex_with_caller_body: fn(frame: ^^SemCallerFrame, slot: String, body: [Stmt
 // body are not walked.
 semindex_method: fn(owner: String, method: Func, origin: String, origin_trait: String, params: Bool, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     if !method.compiler_generated {
-        semindex_func_type_nodes(method, db, ctx)
-        semindex_function_arithmetic(method, db, ctx)
+        semindex_func_type_nodes(method, ^db, ^ctx)
+        semindex_function_arithmetic(method, ^db, ctx)
     }
     identity: semindex_callable_identity(ctx.scope_identity, Val(owner), method.name)
     db.members.push(semindex_method_fact(ctx, owner, method, origin, origin_trait))
@@ -1041,8 +1041,8 @@ semindex_method: fn(owner: String, method: Func, origin: String, origin_trait: S
     if method.compiler_generated {
         return
     }
-    if params -> semindex_param_defs(method.params, identity, db, ctx)
-    semindex_with_caller_body(SemCallerFrame{name: method.name, owner: Val(owner), identity: identity}, "method_bodies", method.body, db, ctx, modules)
+    if params -> semindex_param_defs(method.params, identity, ^db, ctx)
+    semindex_with_caller_body(SemCallerFrame{name: method.name, owner: Val(owner), identity: identity}, "method_bodies", method.body, ^db, ^ctx, modules)
 }
 
 semindex_trait_blocks: fn(owner: String, blocks: [TraitImplBlock], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
@@ -1050,7 +1050,7 @@ semindex_trait_blocks: fn(owner: String, blocks: [TraitImplBlock], db: ^SemDB, c
         head: semindex_declaration_ref(block.trait_name, block.trait_span, db, ctx, modules)
         db.refs.push(head)
         loop method in block.methods {
-            semindex_method(owner, method, "trait_impl", block.trait_name, false, db, ctx, modules)
+            semindex_method(owner, method, "trait_impl", block.trait_name, false, ^db, ^ctx, modules)
         }
     }
 }
@@ -1066,13 +1066,13 @@ semindex_type_def: fn(ctx: SemWalk, name: String, span: Span, derives: [String],
 semindex_derive_body: fn(body: [DeriveBodyItem], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     loop body_item in body {
         if body_item == {
-            .Item(item) -> { semindex_item(item, db, ctx, modules) }
-            .Stmt(stmt) -> { semindex_stmt(stmt, db, ctx, modules) }
-            .Loop(_, _, source, _, _) -> { semindex_expr(source, db, ctx, modules) }
+            .Item(item) -> { semindex_item(item, ^db, ^ctx, modules) }
+            .Stmt(stmt) -> { semindex_stmt(stmt, ^db, ^ctx, modules) }
+            .Loop(_, _, source, _, _) -> { semindex_expr(source, ^db, ^ctx, modules) }
             .If(cond, _, then_body, else_body, _) -> {
-                semindex_expr(cond, db, ctx, modules)
-                semindex_derive_body(then_body, db, ctx, modules)
-                if else_body == .Val(branch) -> semindex_derive_body(branch, db, ctx, modules)
+                semindex_expr(cond, ^db, ^ctx, modules)
+                semindex_derive_body(then_body, ^db, ^ctx, modules)
+                if else_body == .Val(branch) -> semindex_derive_body(branch, ^db, ^ctx, modules)
             }
         }
     }
@@ -1080,9 +1080,9 @@ semindex_derive_body: fn(body: [DeriveBodyItem], db: ^SemDB, ctx: ^SemWalk, modu
 
 semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     head: semindex_item_head(item)
-    structural_id: semindex_record_node(db, ctx, "item", head.name, head.span)
-    semindex_push_parent(ctx, structural_id)
-    semindex_state_marker_refs(item, db, ctx)
+    structural_id: semindex_record_node(^db, ctx, "item", head.name, head.span)
+    semindex_push_parent(^ctx, structural_id)
+    semindex_state_marker_refs(item, ^db, ctx)
     if item == {
         .EffectDecl(_) -> {}
         .MarkerDecl(value) -> {
@@ -1092,8 +1092,8 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             db.defs.push(semindex_type_def(ctx, value.name, value.name_span, [String]{}, "fact"))
         }
         .Func(f) -> {
-            semindex_func_type_nodes(f, db, ctx)
-            semindex_function_arithmetic(f, db, ctx)
+            semindex_func_type_nodes(f, ^db, ^ctx)
+            semindex_function_arithmetic(f, ^db, ctx)
             identity: semindex_callable_identity(ctx.scope_identity, None, f.name)
             if f.return_view_provenance == .Val(provenance) {
                 db.view_provenance[identity] = provenance
@@ -1102,25 +1102,25 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             if f.is_unsafe {
                 db.bypasses.push(SemBypass{kind: "unsafe_fn", site: f.name, detail: f.unsafe_reason ?? "", module_path: ctx.module_path, span: f.unsafe_span ?? f.name_span})
             }
-            semindex_param_defs(f.params, identity, db, ctx)
-            semindex_with_caller_body(SemCallerFrame{name: f.name, owner: None, identity: identity}, "body", f.body, db, ctx, modules)
+            semindex_param_defs(f.params, identity, ^db, ctx)
+            semindex_with_caller_body(SemCallerFrame{name: f.name, owner: None, identity: identity}, "body", f.body, ^db, ^ctx, modules)
         }
         .Struct(s) -> {
-            saved: semindex_slot_enter(db, ctx, "field_types", "list")
+            saved: semindex_slot_enter(^db, ^ctx, "field_types", "list")
             loop field in s.fields {
-                ^_: semindex_record_node(db, ctx, "type", "type", field.ty_span)
+                ^_: semindex_record_node(^db, ctx, "type", "type", field.ty_span)
             }
-            semindex_slot_leave(ctx, saved)
-            semindex_allow_markers(s.serde_markers, s.name, db, ctx)
+            semindex_slot_leave(^ctx, saved)
+            semindex_allow_markers(s.serde_markers, s.name, ^db, ctx)
             loop field in s.fields {
-                semindex_allow_markers(field.serde_markers, field.name, db, ctx)
+                semindex_allow_markers(field.serde_markers, field.name, ^db, ctx)
             }
             if ctx.bodies {
                 loop field in s.fields {
                     if field.computed == .Val(computed) {
-                        computed_saved: semindex_slot_enter(db, ctx, "computed_fields", "list")
-                        semindex_expr(computed, db, ctx, modules)
-                        semindex_slot_leave(ctx, computed_saved)
+                        computed_saved: semindex_slot_enter(^db, ^ctx, "computed_fields", "list")
+                        semindex_expr(computed, ^db, ^ctx, modules)
+                        semindex_slot_leave(^ctx, computed_saved)
                     }
                 }
             }
@@ -1140,23 +1140,23 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                 db.members.push(semindex_member(ctx, s.name, field.name, identity, "field", "type_body", "", "{field.name}: {type_name(field.ty)}", field.name_span))
             }
             loop method in s.methods {
-                semindex_method(s.name, method, "type_body", "", true, db, ctx, modules)
+                semindex_method(s.name, method, "type_body", "", true, ^db, ^ctx, modules)
             }
-            semindex_trait_blocks(s.name, s.trait_impls, db, ctx, modules)
+            semindex_trait_blocks(s.name, s.trait_impls, ^db, ^ctx, modules)
         }
         .Enum(e) -> {
             loop variant in e.variants {
                 if variant.payload == {
                     .Unit -> {}
                     .Single(_, span) -> {
-                        semindex_type_node(db, ctx, "variant_types", "list", span)
+                        semindex_type_node(^db, ^ctx, "variant_types", "list", span)
                     }
                     .Named(fields) -> {
-                        saved: semindex_slot_enter(db, ctx, "variant_types", "list")
+                        saved: semindex_slot_enter(^db, ^ctx, "variant_types", "list")
                         loop field in fields {
-                            ^_: semindex_record_node(db, ctx, "type", "type", field.ty_span)
+                            ^_: semindex_record_node(^db, ctx, "type", "type", field.ty_span)
                         }
-                        semindex_slot_leave(ctx, saved)
+                        semindex_slot_leave(^ctx, saved)
                     }
                 }
             }
@@ -1168,9 +1168,9 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                 db.members.push(semindex_member(ctx, e.name, variant.name, identity, "variant", "type_body", "", variant.name, variant.name_span))
             }
             loop method in e.methods {
-                semindex_method(e.name, method, "type_body", "", false, db, ctx, modules)
+                semindex_method(e.name, method, "type_body", "", false, ^db, ^ctx, modules)
             }
-            semindex_trait_blocks(e.name, e.trait_impls, db, ctx, modules)
+            semindex_trait_blocks(e.name, e.trait_impls, ^db, ^ctx, modules)
         }
         .Trait(t) -> {
             db.defs.push(semindex_def(ctx, semindex_type_identity(ctx.scope_identity, t.name), t.name, semindex_display(ctx, None, t.name), t.name_span, SemKind.Trait))
@@ -1195,22 +1195,22 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             }
             origin: if i.trait_name != None -> "trait_impl" else -> "inherent_impl"
             loop method in i.methods {
-                semindex_method(i.type_name, method, origin, i.trait_name ?? "", true, db, ctx, modules)
+                semindex_method(i.type_name, method, origin, i.trait_name ?? "", true, ^db, ^ctx, modules)
             }
         }
         .Const(c) -> {
             db.defs.push(semindex_def(ctx, semindex_identity("const", ctx.scope_identity, c.name), c.name, semindex_display(ctx, None, c.name), c.name_span, SemKind.Const))
             if ctx.bodies {
-                saved: semindex_slot_enter(db, ctx, "value", "scalar")
-                semindex_expr(c.value, db, ctx, modules)
-                semindex_slot_leave(ctx, saved)
+                saved: semindex_slot_enter(^db, ^ctx, "value", "scalar")
+                semindex_expr(c.value, ^db, ^ctx, modules)
+                semindex_slot_leave(^ctx, saved)
             }
         }
         .Test(t) -> {
             if ctx.bodies {
-                saved: semindex_slot_enter(db, ctx, "body", "list")
-                semindex_stmts(t.body, db, ctx, modules)
-                semindex_slot_leave(ctx, saved)
+                saved: semindex_slot_enter(^db, ^ctx, "body", "list")
+                semindex_stmts(t.body, ^db, ^ctx, modules)
+                semindex_slot_leave(^ctx, saved)
             }
         }
         .ExternRust(block) -> {
@@ -1255,20 +1255,20 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                 prefix: "{ctx.display_prefixes[ctx.display_prefixes.len() - 1]}{m.name}."
                 ctx.scope_identity = identity
                 ctx.display_prefixes.push(prefix)
-                saved: semindex_slot_enter(db, ctx, "items", "list")
-                loop nested in body -> semindex_item(nested, db, ctx, modules)
-                semindex_slot_leave(ctx, saved)
+                saved: semindex_slot_enter(^db, ^ctx, "items", "list")
+                loop nested in body -> semindex_item(nested, ^db, ^ctx, modules)
+                semindex_slot_leave(^ctx, saved)
                 ctx.scope_identity = previous_scope
                 _: ctx.display_prefixes.pop()
             }
         }
         .Distinct(value) -> {
             db.defs.push(semindex_type_def(ctx, value.name, value.name_span, semindex_derive_names(value.derives), "type"))
-            semindex_type_node(db, ctx, "base", "scalar", value.base_span)
+            semindex_type_node(^db, ^ctx, "base", "scalar", value.base_span)
         }
         .TypeAlias(value) -> {
             db.defs.push(semindex_type_def(ctx, value.name, value.name_span, [String]{}, "type"))
-            semindex_type_node(db, ctx, "target", "scalar", value.target_span)
+            semindex_type_node(^db, ^ctx, "target", "scalar", value.target_span)
         }
         .UnitFamily(value) -> {
             db.defs.push(semindex_type_def(ctx, value.family, value.family_span, [String]{}, "type"))
@@ -1285,12 +1285,12 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             }
         }
         .TemplateLoop(value) -> {
-            source_saved: semindex_slot_enter(db, ctx, "source", "scalar")
-            semindex_expr(value.source, db, ctx, modules)
-            semindex_slot_leave(ctx, source_saved)
-            saved: semindex_slot_enter(db, ctx, "body", "list")
-            semindex_derive_body(value.body, db, ctx, modules)
-            semindex_slot_leave(ctx, saved)
+            source_saved: semindex_slot_enter(^db, ^ctx, "source", "scalar")
+            semindex_expr(value.source, ^db, ^ctx, modules)
+            semindex_slot_leave(^ctx, source_saved)
+            saved: semindex_slot_enter(^db, ^ctx, "body", "list")
+            semindex_derive_body(value.body, ^db, ^ctx, modules)
+            semindex_slot_leave(^ctx, saved)
         }
         .GenericModule(value) -> {
             db.defs.push(semindex_def(ctx, semindex_module_identity(ctx.scope_identity, value.name), value.name, semindex_display(ctx, None, value.name), value.name_span, SemKind.Module))
@@ -1299,7 +1299,7 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             db.defs.push(semindex_def(ctx, semindex_module_identity(ctx.scope_identity, value.name), value.name, semindex_display(ctx, None, value.name), value.name_span, SemKind.Module))
         }
     }
-    semindex_pop_parent(ctx, structural_id)
+    semindex_pop_parent(^ctx, structural_id)
 }
 
 // The checked contract of one trait requirement.
@@ -1321,25 +1321,25 @@ semindex_trait_callable: fn(tables: ASTTables, sig: TraitMethodSig, source: Stri
 }
 
 semindex_stmts: fn(stmts: [StmtNode], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    loop stmt in stmts -> semindex_stmt(stmt, db, ctx, modules)
+    loop stmt in stmts -> semindex_stmt(stmt, ^db, ^ctx, modules)
 }
 
 semindex_body: fn(slot: String, stmts: [StmtNode], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    saved: semindex_slot_enter(db, ctx, slot, "list")
-    semindex_stmts(stmts, db, ctx, modules)
-    semindex_slot_leave(ctx, saved)
+    saved: semindex_slot_enter(^db, ^ctx, slot, "list")
+    semindex_stmts(stmts, ^db, ^ctx, modules)
+    semindex_slot_leave(^ctx, saved)
 }
 
 semindex_scalar: fn(slot: String, expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    saved: semindex_slot_enter(db, ctx, slot, "scalar")
-    semindex_expr(expr, db, ctx, modules)
-    semindex_slot_leave(ctx, saved)
+    saved: semindex_slot_enter(^db, ^ctx, slot, "scalar")
+    semindex_expr(expr, ^db, ^ctx, modules)
+    semindex_slot_leave(^ctx, saved)
 }
 
 semindex_list: fn(slot: String, exprs: [ExprNode], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    saved: semindex_slot_enter(db, ctx, slot, "list")
-    loop expr in exprs -> semindex_expr(expr, db, ctx, modules)
-    semindex_slot_leave(ctx, saved)
+    saved: semindex_slot_enter(^db, ^ctx, slot, "list")
+    loop expr in exprs -> semindex_expr(expr, ^db, ^ctx, modules)
+    semindex_slot_leave(^ctx, saved)
 }
 
 semindex_local_def: fn(name: String, span: Span, kind: String, mutable: Bool, ty: Type?, db: ^SemDB, ctx: SemWalk) Never! {
@@ -1348,22 +1348,22 @@ semindex_local_def: fn(name: String, span: Span, kind: String, mutable: Bool, ty
 
 semindex_label_def: fn(label: NamedSpan?, db: ^SemDB, ctx: SemWalk) Never! {
     value: label ?? return
-    semindex_local_def(value.name, value.span, "loop_label", false, None, db, ctx)
+    semindex_local_def(value.name, value.span, "loop_label", false, None, ^db, ctx)
 }
 
 semindex_label_ref: fn(name: String, span: Span, db: ^SemDB, ctx: SemWalk) {
-    semindex_push_scoped_ref(name, Span{start: span.start, end: span.start + name.bytes().len()}, db, ctx)
+    semindex_push_scoped_ref(name, Span{start: span.start, end: span.start + name.bytes().len()}, ^db, ctx)
 }
 
 semindex_arms: fn(arms: [SwitchArm], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    saved: semindex_slot_enter(db, ctx, "arms", "list")
+    saved: semindex_slot_enter(^db, ^ctx, "arms", "list")
     loop arm in arms {
-        arm_id: semindex_record_node(db, ctx, "arm", "switch_arm", arm.span)
-        semindex_push_parent(ctx, arm_id)
+        arm_id: semindex_record_node(^db, ctx, "arm", "switch_arm", arm.span)
+        semindex_push_parent(^ctx, arm_id)
         // A boundary of this arm is recorded after the arm itself.
         first_boundary: db.slot_boundaries.len()
-        semindex_scalar("condition", arm.cond, db, ctx, modules)
-        semindex_body("body", arm.body, db, ctx, modules)
+        semindex_scalar("condition", arm.cond, ^db, ^ctx, modules)
+        semindex_body("body", arm.body, ^db, ^ctx, modules)
         if arm_id == .Val(id) {
             ^has_boundary: false
             loop at in first_boundary..<db.slot_boundaries.len() {
@@ -1375,113 +1375,113 @@ semindex_arms: fn(arms: [SwitchArm], db: ^SemDB, ctx: ^SemWalk, modules: [JetDri
                 db.slot_boundaries.push(SemSlotBoundary{parent: id, slot: "body", module_path: ctx.module_path, span: semindex_stmt_head(ctx.tables, arm.body[0]).span})
             }
         }
-        semindex_pop_parent(ctx, arm_id)
+        semindex_pop_parent(^ctx, arm_id)
     }
-    semindex_slot_leave(ctx, saved)
+    semindex_slot_leave(^ctx, saved)
 }
 
 semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     head: semindex_stmt_head(ctx.tables, stmt)
-    structural_id: semindex_record_node(db, ctx, "stmt", head.name, head.span)
-    semindex_push_parent(ctx, structural_id)
+    structural_id: semindex_record_node(^db, ctx, "stmt", head.name, head.span)
+    semindex_push_parent(^ctx, structural_id)
     if ast_stmt(ctx.tables, stmt) == {
-        .Val(binding) -> { semindex_binding(binding, db, ctx, modules) }
-        .Expr(expr) -> { semindex_scalar("value", expr, db, ctx, modules) }
-        .Yield(expr, _) -> { semindex_scalar("value", expr, db, ctx, modules) }
-        .DeferClose(close, _) -> { semindex_scalar("close", close, db, ctx, modules) }
+        .Val(binding) -> { semindex_binding(binding, ^db, ^ctx, modules) }
+        .Expr(expr) -> { semindex_scalar("value", expr, ^db, ^ctx, modules) }
+        .Yield(expr, _) -> { semindex_scalar("value", expr, ^db, ^ctx, modules) }
+        .DeferClose(close, _) -> { semindex_scalar("close", close, ^db, ^ctx, modules) }
         .Assign(target, _, _, value) -> {
-            semindex_lvalue(target, db, ctx, modules)
-            semindex_scalar("value", value, db, ctx, modules)
+            semindex_lvalue(target, ^db, ^ctx, modules)
+            semindex_scalar("value", value, ^db, ^ctx, modules)
         }
         .Return(value, _) -> {
-            if value == .Val(expr) -> semindex_scalar("value", expr, db, ctx, modules)
+            if value == .Val(expr) -> semindex_scalar("value", expr, ^db, ^ctx, modules)
         }
-        .BreakValue(value, _) -> { semindex_scalar("value", value, db, ctx, modules) }
+        .BreakValue(value, _) -> { semindex_scalar("value", value, ^db, ^ctx, modules) }
         .BreakLabelValue(name, name_span, value, _) -> {
-            semindex_label_ref(name, name_span, db, ctx)
-            semindex_scalar("value", value, db, ctx, modules)
+            semindex_label_ref(name, name_span, ^db, ctx)
+            semindex_scalar("value", value, ^db, ^ctx, modules)
         }
         .While(cond, body, _, _, label) -> {
-            semindex_label_def(label, db, ctx)
-            semindex_scalar("condition", cond, db, ctx, modules)
-            semindex_body("body", body, db, ctx, modules)
+            semindex_label_def(label, ^db, ctx)
+            semindex_scalar("condition", cond, ^db, ^ctx, modules)
+            semindex_body("body", body, ^db, ^ctx, modules)
         }
         .For(var, var_span, var2, kind, body, _, _, label, _) -> {
-            semindex_label_def(label, db, ctx)
-            semindex_local_def(var, var_span, "local", false, None, db, ctx)
+            semindex_label_def(label, ^db, ctx)
+            semindex_local_def(var, var_span, "local", false, None, ^db, ctx)
             if var2 == .Val(second) {
-                semindex_local_def(second.name, second.span, "local", false, None, db, ctx)
+                semindex_local_def(second.name, second.span, "local", false, None, ^db, ctx)
             }
             if kind == {
                 .Range(start, end, step, _) -> {
-                    semindex_scalar("range_start", start, db, ctx, modules)
-                    semindex_scalar("range_end", end, db, ctx, modules)
-                    if step == .Val(value) -> semindex_scalar("range_step", value, db, ctx, modules)
+                    semindex_scalar("range_start", start, ^db, ^ctx, modules)
+                    semindex_scalar("range_end", end, ^db, ^ctx, modules)
+                    if step == .Val(value) -> semindex_scalar("range_step", value, ^db, ^ctx, modules)
                 }
                 .In(collection, step, _) -> {
-                    semindex_scalar("source", collection, db, ctx, modules)
-                    if step == .Val(value) -> semindex_scalar("stride", value, db, ctx, modules)
+                    semindex_scalar("source", collection, ^db, ^ctx, modules)
+                    if step == .Val(value) -> semindex_scalar("stride", value, ^db, ^ctx, modules)
                 }
             }
-            semindex_body("body", body, db, ctx, modules)
+            semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            semindex_scalar("subject", subject, db, ctx, modules)
-            semindex_arms(arms, db, ctx, modules)
-            if else_body == .Val(body) -> semindex_body("else_body", body, db, ctx, modules)
+            semindex_scalar("subject", subject, ^db, ^ctx, modules)
+            semindex_arms(arms, ^db, ^ctx, modules)
+            if else_body == .Val(body) -> semindex_body("else_body", body, ^db, ^ctx, modules)
         }
         .CountedLoop(init, cond, step, body, _, _, label) -> {
-            semindex_label_def(label, db, ctx)
-            semindex_local_def(init.name, init.name_span, "local", true, None, db, ctx)
-            semindex_scalar("init", init.init, db, ctx, modules)
-            semindex_scalar("condition", cond, db, ctx, modules)
+            semindex_label_def(label, ^db, ctx)
+            semindex_local_def(init.name, init.name_span, "local", true, None, ^db, ctx)
+            semindex_scalar("init", init.init, ^db, ^ctx, modules)
+            semindex_scalar("condition", cond, ^db, ^ctx, modules)
             if step == .Val(afterthought) {
-                saved: semindex_slot_enter(db, ctx, "afterthought", "scalar")
-                semindex_stmt(afterthought, db, ctx, modules)
-                semindex_slot_leave(ctx, saved)
+                saved: semindex_slot_enter(^db, ^ctx, "afterthought", "scalar")
+                semindex_stmt(afterthought, ^db, ^ctx, modules)
+                semindex_slot_leave(^ctx, saved)
             }
-            semindex_body("body", body, db, ctx, modules)
+            semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Unsafe(audit, _, body, span) -> {
             db.bypasses.push(SemBypass{kind: "unsafe_region", site: semindex_active_scope(ctx), detail: audit ?? "", module_path: ctx.module_path, span: span})
-            semindex_body("body", body, db, ctx, modules)
+            semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Loop(body, _, _, label) -> {
-            semindex_label_def(label, db, ctx)
-            semindex_body("body", body, db, ctx, modules)
+            semindex_label_def(label, ^db, ctx)
+            semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Transact(_, _, body, _, _) | .AssumeDet(_, _, body, _) -> {
-            semindex_body("body", body, db, ctx, modules)
+            semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Break(_) | .Continue(_) -> {}
         .BreakLabel(name, span) | .ContinueLabel(name, span) -> {
-            semindex_label_ref(name, span, db, ctx)
+            semindex_label_ref(name, span, ^db, ctx)
         }
-        .ComptimeBlock(body, _, _) -> { semindex_body("body", body, db, ctx, modules) }
+        .ComptimeBlock(body, _, _) -> { semindex_body("body", body, ^db, ^ctx, modules) }
         .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            semindex_scalar("condition", cond, db, ctx, modules)
-            semindex_body("then_body", then_body, db, ctx, modules)
-            if else_body == .Val(body) -> semindex_body("else_body", body, db, ctx, modules)
+            semindex_scalar("condition", cond, ^db, ^ctx, modules)
+            semindex_body("then_body", then_body, ^db, ^ctx, modules)
+            if else_body == .Val(body) -> semindex_body("else_body", body, ^db, ^ctx, modules)
         }
         .ContextBlock(fields, body, _) -> {
             values: loop field in fields -> field.value
-            semindex_list("fields", values, db, ctx, modules)
-            semindex_body("body", body, db, ctx, modules)
+            semindex_list("fields", values, ^db, ^ctx, modules)
+            semindex_body("body", body, ^db, ^ctx, modules)
         }
-        .Live(body, _) -> { semindex_body("body", body, db, ctx, modules) }
-        .ScopeMember(_, _, _, _, body, _, _, _) -> semindex_body("body", body, db, ctx, modules)
+        .Live(body, _) -> { semindex_body("body", body, ^db, ^ctx, modules) }
+        .ScopeMember(_, _, _, _, body, _, _, _) -> semindex_body("body", body, ^db, ^ctx, modules)
     }
-    semindex_pop_parent(ctx, structural_id)
+    semindex_pop_parent(^ctx, structural_id)
 }
 
 semindex_lvalue: fn(target: LValue, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     if target == {
-        .Local(name, name_span) -> { semindex_push_scoped_ref(name, name_span, db, ctx) }
+        .Local(name, name_span) -> { semindex_push_scoped_ref(name, name_span, ^db, ctx) }
         .Index(base, index, _, _) -> {
-            semindex_scalar("target_base", base, db, ctx, modules)
-            semindex_scalar("target_index", index, db, ctx, modules)
+            semindex_scalar("target_base", base, ^db, ^ctx, modules)
+            semindex_scalar("target_index", index, ^db, ^ctx, modules)
         }
-        .Field(base, _, _) -> semindex_scalar("target_base", base, db, ctx, modules)
+        .Field(base, _, _) -> semindex_scalar("target_base", base, ^db, ^ctx, modules)
     }
 }
 
@@ -1507,23 +1507,23 @@ semindex_bind_names: fn(pattern: BindPattern) -> [NamedSpan] Never! {
 }
 
 semindex_binding: fn(binding: Binding, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    if binding.ty_span == .Val(span) -> semindex_type_node(db, ctx, "type", "scalar", span)
+    if binding.ty_span == .Val(span) -> semindex_type_node(^db, ^ctx, "type", "scalar", span)
     if binding.pattern == .Val(pattern) {
-        semindex_scalar("initializer", binding.init, db, ctx, modules)
+        semindex_scalar("initializer", binding.init, ^db, ^ctx, modules)
         loop name in semindex_bind_names(pattern) {
-            semindex_local_def(name.name, name.span, "local", binding.mutable, None, db, ctx)
+            semindex_local_def(name.name, name.span, "local", binding.mutable, None, ^db, ctx)
         }
         return
     }
     key: semindex_local_type_key(binding.name, binding.name_span)
     ty: if binding.ty == .Val(written) -> Val(written.copy()) else -> ctx.local_types.get(key)
-    semindex_local_def(binding.name, binding.name_span, "local", binding.mutable, ty, db, ctx)
+    semindex_local_def(binding.name, binding.name_span, "local", binding.mutable, ty, ^db, ctx)
     if !binding.mutable {
         if ctx.local_stages.get(key) == .Val(stage) {
             db.defs[db.defs.len() - 1].local_stage = Val(stage)
         }
     }
-    semindex_scalar("initializer", binding.init, db, ctx, modules)
+    semindex_scalar("initializer", binding.init, ^db, ^ctx, modules)
 }
 
 // The lexical `#Overflow(mode)` operations of one function, from the
@@ -1548,31 +1548,31 @@ semindex_arithmetic_operation: fn(fact: ArithmeticPolicyFact) -> String? Never! 
 
 semindex_args: fn(args: [CallArg], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     exprs: loop argument in args -> argument.expr
-    semindex_list("args", exprs, db, ctx, modules)
+    semindex_list("args", exprs, ^db, ^ctx, modules)
 }
 
 semindex_block_body: fn(slot: String, stmts: [StmtNode], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    saved: semindex_slot_enter(db, ctx, slot, "list")
+    saved: semindex_slot_enter(^db, ^ctx, slot, "list")
     loop stmt in stmts {
         if ast_stmt(ctx.tables, stmt) == {
-            .Val(binding) -> semindex_binding(binding, db, ctx, modules)
-            .Expr(expr) | .DeferClose(expr, _) -> semindex_expr(expr, db, ctx, modules)
+            .Val(binding) -> semindex_binding(binding, ^db, ^ctx, modules)
+            .Expr(expr) | .DeferClose(expr, _) -> semindex_expr(expr, ^db, ^ctx, modules)
             .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) -> {}
         }
     }
-    semindex_slot_leave(ctx, saved)
+    semindex_slot_leave(^ctx, saved)
 }
 
 semindex_method_call: fn(receiver: ExprNode, method: String, method_span: Span, args: [CallArg], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
-    semindex_scalar("receiver", receiver, db, ctx, modules)
+    semindex_scalar("receiver", receiver, ^db, ^ctx, modules)
     if ast_expr(ctx.tables, receiver) == .Ident(_, span, _) && db.refs.len() > 0 {
         last: db.refs.len() - 1
         if db.refs[last].span.start == span.start && db.refs[last].span.end == span.end {
             db.call_receivers[semindex_site_key(ctx.module_path, method_span)] = last
         }
     }
-    semindex_record_call(db, ctx, method, method_span)
-    semindex_push_scoped_ref(method, method_span, db, ctx)
+    semindex_record_call(^db, ctx, method, method_span)
+    semindex_push_scoped_ref(method, method_span, ^db, ctx)
     if method == "drop" {
         ^reason: ""
         if args.len() > 0 {
@@ -1584,90 +1584,90 @@ semindex_method_call: fn(receiver: ExprNode, method: String, method_span: Span, 
         }
         db.bypasses.push(SemBypass{kind: "explicit_drop", site: semindex_active_scope(ctx), detail: reason, module_path: ctx.module_path, span: method_span})
     }
-    semindex_args(args, db, ctx, modules)
+    semindex_args(args, ^db, ^ctx, modules)
 }
 
 semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     structural_span: semindex_structural_expr_span(ctx.tables, expr)
-    structural_id: semindex_record_node(db, ctx, "expr", "expr", structural_span)
-    semindex_push_parent(ctx, structural_id)
+    structural_id: semindex_record_node(^db, ctx, "expr", "expr", structural_span)
+    semindex_push_parent(^ctx, structural_id)
     if ast_expr(ctx.tables, expr) == {
-        .PtrFromAddr(_, _, _, addr, _, _) -> { semindex_scalar("address", addr, db, ctx, modules) }
+        .PtrFromAddr(_, _, _, addr, _, _) -> { semindex_scalar("address", addr, ^db, ^ctx, modules) }
         .Pipe(head, steps, _, _) -> {
-            semindex_scalar("head", head, db, ctx, modules)
+            semindex_scalar("head", head, ^db, ^ctx, modules)
             values: loop step in steps -> step.value
-            semindex_list("steps", values, db, ctx, modules)
+            semindex_list("steps", values, ^db, ^ctx, modules)
         }
-        .Ident(name, span, _) -> { semindex_push_scoped_ref(name, span, db, ctx) }
+        .Ident(name, span, _) -> { semindex_push_scoped_ref(name, span, ^db, ctx) }
         .Call(call, _) -> {
-            semindex_record_call(db, ctx, call.name, call.name_span)
+            semindex_record_call(^db, ctx, call.name, call.name_span)
             db.free_calls[semindex_site_key(ctx.module_path, call.name_span)] = true
-            semindex_push_scoped_ref(call.name, call.name_span, db, ctx)
-            semindex_args(call.args, db, ctx, modules)
+            semindex_push_scoped_ref(call.name, call.name_span, ^db, ctx)
+            semindex_args(call.args, ^db, ^ctx, modules)
         }
         .MethodCall(receiver, method, method_span, _, _, args, _) -> {
-            semindex_method_call(receiver, method, method_span, args, db, ctx, modules)
+            semindex_method_call(receiver, method, method_span, args, ^db, ^ctx, modules)
         }
         .OptMethodCall(receiver, method, method_span, _, args, _, _) -> {
-            semindex_method_call(receiver, method, method_span, args, db, ctx, modules)
+            semindex_method_call(receiver, method, method_span, args, ^db, ^ctx, modules)
         }
         .Field(base, member, span, _) -> {
-            semindex_scalar("base", base, db, ctx, modules)
-            semindex_push_scoped_ref(member, span, db, ctx)
+            semindex_scalar("base", base, ^db, ^ctx, modules)
+            semindex_push_scoped_ref(member, span, ^db, ctx)
         }
         .OptField(base, member, member_span, _, _, _) -> {
-            semindex_scalar("base", base, db, ctx, modules)
-            semindex_push_scoped_ref(member, member_span, db, ctx)
+            semindex_scalar("base", base, ^db, ^ctx, modules)
+            semindex_push_scoped_ref(member, member_span, ^db, ctx)
         }
         .Binary(_, left, right, _, _) -> {
-            semindex_scalar("lhs", left, db, ctx, modules)
-            semindex_scalar("rhs", right, db, ctx, modules)
+            semindex_scalar("lhs", left, ^db, ^ctx, modules)
+            semindex_scalar("rhs", right, ^db, ^ctx, modules)
         }
         .CompareChain(operands, _, _, _, _) -> {
-            semindex_list("operands", operands, db, ctx, modules)
+            semindex_list("operands", operands, ^db, ^ctx, modules)
         }
-        .Unary(_, operand, _, _) -> semindex_scalar("operand", operand, db, ctx, modules)
+        .Unary(_, operand, _, _) -> semindex_scalar("operand", operand, ^db, ^ctx, modules)
         .Deref(value, _, _) | .RawOf(value, _, _) | .Copy(value, _, _) | .Place(value, _, _, _) -> {
-            semindex_scalar("operand", value, db, ctx, modules)
+            semindex_scalar("operand", value, ^db, ^ctx, modules)
         }
         .Index(base, index, _, _, _) -> {
-            semindex_scalar("base", base, db, ctx, modules)
-            semindex_scalar("index", index, db, ctx, modules)
+            semindex_scalar("base", base, ^db, ^ctx, modules)
+            semindex_scalar("index", index, ^db, ^ctx, modules)
         }
         .Slice(base, start, end, range, _, _) -> {
-            semindex_scalar("base", base, db, ctx, modules)
-            if range == .Val(value) -> semindex_scalar("range", value, db, ctx, modules) else {
-                semindex_scalar("start", start, db, ctx, modules)
-                semindex_scalar("end", end, db, ctx, modules)
+            semindex_scalar("base", base, ^db, ^ctx, modules)
+            if range == .Val(value) -> semindex_scalar("range", value, ^db, ^ctx, modules) else {
+                semindex_scalar("start", start, ^db, ^ctx, modules)
+                semindex_scalar("end", end, ^db, ^ctx, modules)
             }
         }
         .Range(start, end, _, _, _) -> {
-            semindex_scalar("start", start, db, ctx, modules)
-            semindex_scalar("end", end, db, ctx, modules)
+            semindex_scalar("start", start, ^db, ^ctx, modules)
+            semindex_scalar("end", end, ^db, ^ctx, modules)
         }
         .Str(parts, _, _) -> {
-            saved: semindex_slot_enter(db, ctx, "interpolations", "list")
+            saved: semindex_slot_enter(^db, ^ctx, "interpolations", "list")
             loop part in parts {
-                if part == .Interp(inner, _) -> semindex_expr(inner, db, ctx, modules)
+                if part == .Interp(inner, _) -> semindex_expr(inner, ^db, ^ctx, modules)
             }
-            semindex_slot_leave(ctx, saved)
+            semindex_slot_leave(^ctx, saved)
         }
-        .ListLit(elements, _, _) -> { semindex_list("items", elements, db, ctx, modules) }
-        .MemberSpread(base, _, _, _) -> { semindex_scalar("base", base, db, ctx, modules) }
-        .Spread(value, _, _) -> { semindex_scalar("value", value, db, ctx, modules) }
+        .ListLit(elements, _, _) -> { semindex_list("items", elements, ^db, ^ctx, modules) }
+        .MemberSpread(base, _, _, _) -> { semindex_scalar("base", base, ^db, ^ctx, modules) }
+        .Spread(value, _, _) -> { semindex_scalar("value", value, ^db, ^ctx, modules) }
         .MapLit(entries, _, _) -> {
             keys: loop entry in entries -> entry.key
             values: loop entry in entries -> entry.value
-            semindex_list("keys", keys, db, ctx, modules)
-            semindex_list("values", values, db, ctx, modules)
+            semindex_list("keys", keys, ^db, ^ctx, modules)
+            semindex_list("values", values, ^db, ^ctx, modules)
         }
         .TupleLit(fields, _, _, _) -> {
             values: loop field in fields -> field.value
-            semindex_list("fields", values, db, ctx, modules)
+            semindex_list("fields", values, ^db, ^ctx, modules)
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
             values: loop field in fields -> field.value
-            semindex_list("fields", values, db, ctx, modules)
+            semindex_list("fields", values, ^db, ^ctx, modules)
         }
         .TypedLit(head, body, span, _) -> {
             // A record head (`Point{`, `shapes.Point{`, `Box<Int>{`) is a
@@ -1681,7 +1681,7 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
                 None -> 0
             }
             if written > 0 {
-                semindex_type_node(db, ctx, "head", "scalar", Span{start: span.start, end: span.start + written})
+                semindex_type_node(^db, ^ctx, "head", "scalar", Span{start: span.start, end: span.start + written})
             }
             values: if body == {
                 .Fields(fields) -> loop field in fields -> field.value
@@ -1697,82 +1697,82 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
                 .Value(value) -> [ExprNode]{value}
                 .ByteText(_) | .Empty -> [ExprNode]{}
             }
-            semindex_list("body", values, db, ctx, modules)
+            semindex_list("body", values, ^db, ^ctx, modules)
         }
         .EnumLit(_, variant, variant_span, args, _, _, _) -> {
-            if variant_span == .Val(name_span) -> semindex_resolved_ref(variant, name_span, db, ctx)
+            if variant_span == .Val(name_span) -> semindex_resolved_ref(variant, name_span, ^db, ctx)
             values: loop argument in args -> if argument == {
                 .Positional(value) -> value
                 .Named(_, value) -> value
             }
-            semindex_list("args", values, db, ctx, modules)
+            semindex_list("args", values, ^db, ^ctx, modules)
         }
         .Tainted(value, _, _, _) | .Present(value, _, _) | .Ok(value, _, _) | .Err(value, _, _) -> {
-            semindex_scalar("value", value, db, ctx, modules)
+            semindex_scalar("value", value, ^db, ^ctx, modules)
         }
         .Try(value, _, _, note, _) -> {
-            semindex_scalar("value", value, db, ctx, modules)
-            if note == .Val(context) -> semindex_scalar("note", context, db, ctx, modules)
+            semindex_scalar("value", value, ^db, ^ctx, modules)
+            if note == .Val(context) -> semindex_scalar("note", context, ^db, ^ctx, modules)
         }
         .OrFallback(value, fallback, _, _, _) -> {
-            semindex_scalar("value", value, db, ctx, modules)
+            semindex_scalar("value", value, ^db, ^ctx, modules)
             if fallback == {
-                .Value(inner) -> { semindex_scalar("fallback", inner, db, ctx, modules) }
+                .Value(inner) -> { semindex_scalar("fallback", inner, ^db, ^ctx, modules) }
                 .Block(body, inner, _) -> {
-                    semindex_body("fallback_body", body, db, ctx, modules)
+                    semindex_body("fallback_body", body, ^db, ^ctx, modules)
                     if inner == .Val(result) {
-                        semindex_scalar("fallback", result, db, ctx, modules)
+                        semindex_scalar("fallback", result, ^db, ^ctx, modules)
                     }
                 }
                 .Panic(_, args) -> {
                     values: loop argument in args -> argument.expr
-                    semindex_list("fallback_args", values, db, ctx, modules)
+                    semindex_list("fallback_args", values, ^db, ^ctx, modules)
                 }
                 .Return(inner, _) -> {
                     if inner == .Val(result) {
-                        semindex_scalar("fallback", result, db, ctx, modules)
+                        semindex_scalar("fallback", result, ^db, ^ctx, modules)
                     }
                 }
                 .Break(_) | .Continue(_) -> {}
                 .BreakLabel(name, span) | .ContinueLabel(name, span) -> {
-                    semindex_label_ref(name, span, db, ctx)
+                    semindex_label_ref(name, span, ^db, ctx)
                 }
             }
         }
         .PatternTest(subject, pattern, _, _) -> {
-            semindex_scalar("subject", subject, db, ctx, modules)
-            semindex_pattern(pattern, db, ctx)
+            semindex_scalar("subject", subject, ^db, ^ctx, modules)
+            semindex_pattern(pattern, ^db, ctx)
         }
         .Lambda(lambda, _) -> {
             loop parameter in lambda.params {
                 db.defs.push(semindex_def(ctx, semindex_local_identity(semindex_active_scope(ctx), "param", parameter.name), parameter.name, parameter.name, parameter.name_span, SemKind.Param{ty: parameter.ty ?? Type.Int}))
             }
             if lambda.body == {
-                .Expr(value) -> { semindex_scalar("body", value, db, ctx, modules) }
-                .Block(stmts) -> semindex_block_body("body", stmts, db, ctx, modules)
+                .Expr(value) -> { semindex_scalar("body", value, ^db, ^ctx, modules) }
+                .Block(stmts) -> semindex_block_body("body", stmts, ^db, ^ctx, modules)
             }
         }
         .CallValue(callee, args, _, _) -> {
-            semindex_scalar("callee", callee, db, ctx, modules)
-            semindex_args(args, db, ctx, modules)
+            semindex_scalar("callee", callee, ^db, ^ctx, modules)
+            semindex_args(args, ^db, ^ctx, modules)
         }
         .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            semindex_scalar("condition", cond, db, ctx, modules)
-            semindex_block_body("then_body", then_body, db, ctx, modules)
-            semindex_scalar("then_value", then_value, db, ctx, modules)
-            semindex_block_body("else_body", else_body, db, ctx, modules)
-            semindex_scalar("else_value", else_value, db, ctx, modules)
+            semindex_scalar("condition", cond, ^db, ^ctx, modules)
+            semindex_block_body("then_body", then_body, ^db, ^ctx, modules)
+            semindex_scalar("then_value", then_value, ^db, ^ctx, modules)
+            semindex_block_body("else_body", else_body, ^db, ^ctx, modules)
+            semindex_scalar("else_value", else_value, ^db, ^ctx, modules)
         }
         .ComptimeName(name, span, _, _) -> {
             nul: String.from_bytes([U8]{0}) ?? ""
             if name.starts_with("{nul}jet.fact.") && semindex_source_text(ctx.source, span) == "$origin" {
-                semindex_push_scoped_ref("$origin", span, db, ctx)
+                semindex_push_scoped_ref("$origin", span, ^db, ctx)
             }
         }
-        .Paren(value, _, _) -> semindex_scalar("inner", value, db, ctx, modules)
+        .Paren(value, _, _) -> semindex_scalar("inner", value, ^db, ^ctx, modules)
         .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .TypeValue(_, _, _) -> {}
     }
-    semindex_pop_parent(ctx, structural_id)
+    semindex_pop_parent(^ctx, structural_id)
 }
 
 // A name sema resolved at `span`, as a reference; a name it did not resolve
@@ -1789,22 +1789,22 @@ semindex_pattern: fn(pattern: Pattern, db: ^SemDB, ctx: SemWalk) Never! {
     if pattern == {
         .Variant(variant, slots, leading_dot, span) -> {
             if leading_dot {
-                semindex_resolved_ref(variant, Span{start: span.start + 1, end: span.start + 1 + variant.count_bytes()}, db, ctx)
+                semindex_resolved_ref(variant, Span{start: span.start + 1, end: span.start + 1 + variant.count_bytes()}, ^db, ctx)
             }
             if !leading_dot && variant.split_once(".") == .Val(qualified) {
                 start: span.start + qualified.before.count_bytes() + 1
-                semindex_resolved_ref(qualified.after, Span{start: start, end: start + qualified.after.count_bytes()}, db, ctx)
+                semindex_resolved_ref(qualified.after, Span{start: start, end: start + qualified.after.count_bytes()}, ^db, ctx)
             }
-            loop slot in slots -> semindex_pattern_slot(slot, db, ctx)
+            loop slot in slots -> semindex_pattern_slot(slot, ^db, ctx)
         }
         .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
-            if inner == .Val(nested) -> semindex_pattern(nested, db, ctx)
+            if inner == .Val(nested) -> semindex_pattern(nested, ^db, ctx)
         }
         .Or(alternatives, _) -> {
-            loop alternative in alternatives -> semindex_pattern(alternative, db, ctx)
+            loop alternative in alternatives -> semindex_pattern(alternative, ^db, ctx)
         }
         .List(items, _, _) -> {
-            loop item in items -> semindex_pattern_slot(item, db, ctx)
+            loop item in items -> semindex_pattern_slot(item, ^db, ctx)
         }
         .Absent(_) | .Range(_, _, _) | .Struct(_, _, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
     }
@@ -1812,8 +1812,8 @@ semindex_pattern: fn(pattern: Pattern, db: ^SemDB, ctx: SemWalk) Never! {
 
 semindex_pattern_slot: fn(slot: PatSlot, db: ^SemDB, ctx: SemWalk) Never! {
     if slot == {
-        .Nested(pattern) -> { semindex_pattern(pattern, db, ctx) }
-        .Named(_, _, inner) -> semindex_pattern_slot(inner, db, ctx)
+        .Nested(pattern) -> { semindex_pattern(pattern, ^db, ctx) }
+        .Named(_, _, inner) -> semindex_pattern_slot(inner, ^db, ctx)
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) | .Value(_) -> {}
     }
 }
@@ -2306,7 +2306,7 @@ semindex_effect_witnesses: fn(effect_name: String, summaries: [SemSummary], call
                             next
                         }
                         stamp += 1
-                        if semindex_component_reaches(callee, calls, eligible, component, good, on_path, marks, stamp) {
+                        if semindex_component_reaches(callee, calls, eligible, component, good, on_path, ^marks, stamp) {
                             step = callee
                             break
                         }
@@ -2388,7 +2388,7 @@ semindex_witness: fn(witnesses: SemWitnesses, summaries: [SemSummary], function:
     }
     summary: summaries[last]
     if end == SEM_WITNESS_NONE -> return None
-    if end == SEM_WITNESS_OWN -> semindex_own_spans(summary, effect_name, spans)
+    if end == SEM_WITNESS_OWN -> semindex_own_spans(summary, effect_name, ^spans)
     if end == SEM_WITNESS_BOUNDARY {
         call: summary.boundary_calls[semindex_boundary_call(summary, effect_name) ?? return None]
         path.push(call.callee)
@@ -2624,7 +2624,7 @@ semindex_anchor_kind: fn(db: SemDB, sites: SemGroups, group: Int, target: SemAnc
 semindex_align_reference_targets: fn(db: ^SemDB) {
     ^sites: semindex_groups()
     loop (position, definition) in db.defs {
-        semindex_group_add(sites, semindex_site_key(definition.module_path, definition.def_span), position)
+        semindex_group_add(^sites, semindex_site_key(definition.module_path, definition.def_span), position)
     }
     loop index in 0..<db.refs.len() {
         target: db.refs[index].target ?? next
@@ -2679,7 +2679,7 @@ semindex_call_lookup: fn(db: SemDB, modules: [JetDriverDocModule]) -> SemCallLoo
         if doc_module.name_ledger == .Val(_) && ledgers.get(doc_module.path) == None {
             ledgers[doc_module.path] = position
             loop (row, fact) in doc_module.call_facts {
-                semindex_group_add(facts, semindex_site_key(doc_module.path, fact.span), row)
+                semindex_group_add(^facts, semindex_site_key(doc_module.path, fact.span), row)
             }
         }
         loop (row, function) in doc_module.functions {
@@ -2693,7 +2693,7 @@ semindex_call_lookup: fn(db: SemDB, modules: [JetDriverDocModule]) -> SemCallLoo
     }
     ^named: semindex_groups()
     loop (position, definition) in db.defs {
-        semindex_group_add(named, semindex_named_key(definition.module_path, definition.name), position)
+        semindex_group_add(^named, semindex_named_key(definition.module_path, definition.name), position)
     }
     SemCallLookup{ledgers: ledgers, facts: facts, functions: functions, identities: identities, named: named}
 }
@@ -2911,10 +2911,10 @@ semindex_written_methods: fn(methods: [Func], output: ^[SemDeclarationAt]) Never
 // A struct's or an enum's written methods: its own, then those of each trait
 // block it writes.
 semindex_nominal_methods: fn(methods: [Func], blocks: [TraitImplBlock], output: ^[SemDeclarationAt]) Never! {
-    semindex_written_methods(methods, output)
+    semindex_written_methods(methods, ^output)
     loop block in blocks {
         if block.compiler_generated -> next
-        semindex_written_methods(block.methods, output)
+        semindex_written_methods(block.methods, ^output)
     }
 }
 
@@ -2931,7 +2931,7 @@ semindex_written_declarations: fn(items: [Item]) -> [SemDeclarationAt] Never! {
         if item == {
             .Impl(implementation) -> {
                 made: implementation.is_generated_serde || (implementation.span.start == implementation.type_span.start && implementation.span.end == implementation.type_span.end)
-                if !made -> semindex_written_methods(implementation.methods, output)
+                if !made -> semindex_written_methods(implementation.methods, ^output)
             }
             .UnitFamily(family) -> {
                 if family.resolved_owner != Val("core.units") {
@@ -2943,11 +2943,11 @@ semindex_written_declarations: fn(items: [Item]) -> [SemDeclarationAt] Never! {
             }
             .Struct(value) -> {
                 output.push(SemDeclarationAt{span: value.span, kind: "struct"})
-                semindex_nominal_methods(value.methods, value.trait_impls, output)
+                semindex_nominal_methods(value.methods, value.trait_impls, ^output)
             }
             .Enum(value) -> {
                 output.push(SemDeclarationAt{span: value.span, kind: "enum"})
-                semindex_nominal_methods(value.methods, value.trait_impls, output)
+                semindex_nominal_methods(value.methods, value.trait_impls, ^output)
             }
             .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) -> {
                 output.push(SemDeclarationAt{span: semindex_item_head(item).span, kind: ""})
@@ -3087,7 +3087,7 @@ semindex_exported: fn(item: Item) -> String? Never! {
 semindex_instances: fn(modules: [JetDriverDocModule]) -> [SemInstance] {
     ^output: [SemInstance]{}
     loop doc_module in modules {
-        semindex_collect_instances(doc_module.items, doc_module.path, output)
+        semindex_collect_instances(doc_module.items, doc_module.path, ^output)
     }
     output
 }
@@ -3110,7 +3110,7 @@ semindex_collect_instances: fn(items: [Item], module_path: String, output: ^[Sem
                 output.push(SemInstance{name: code_module.name, module_path: module_path, fingerprint: identity.fingerprint, full_key_hex: semindex_hex(identity.full_key), template_definition_id: identity.definition_id, template_span: identity.template_span, arguments: arguments, argument_values: identity.argument_values, argument_provenance: identity.argument_provenance, applications: applications, exported_members: exported})
             }
             if code_module.body == .Val(body) {
-                semindex_collect_instances(body, module_path, output)
+                semindex_collect_instances(body, module_path, ^output)
             }
         }
     }
@@ -3247,11 +3247,11 @@ semindex_collect_trait_contracts: fn(items: [Item], owner: String, members: [Sem
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
-                    semindex_collect_trait_contracts(body, owner, members, by_kind, contracts)
+                    semindex_collect_trait_contracts(body, owner, members, by_kind, ^contracts)
                 }
             }
             .GenericModule(generic) -> {
-                semindex_collect_trait_contracts(generic.body, owner, members, by_kind, contracts)
+                semindex_collect_trait_contracts(generic.body, owner, members, by_kind, ^contracts)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -3287,7 +3287,7 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
 semindex_convert_defs: fn(defs: ^^[SemDef], members: [SemMember], view_provenance: [String:ViewProvenanceMap], modules: [JetDriverDocModule]) -> [SemDefinition] {
     ^by_kind: semindex_groups()
     loop (position, member) in members {
-        semindex_group_add(by_kind, semindex_member_key(member.owner, member.origin, member.origin_trait), position)
+        semindex_group_add(^by_kind, semindex_member_key(member.owner, member.origin, member.origin_trait), position)
     }
     // A definition's module path -> the first module of that path or alias.
     ^module_at: [String:Int]{}
@@ -3315,13 +3315,13 @@ semindex_convert_defs: fn(defs: ^^[SemDef], members: [SemMember], view_provenanc
                 if found == {
                     .Distinct(distinct) -> {
                         nominal_base = Val(type_name(distinct.base))
-                        semindex_collect_trait_contracts(doc_module.items, distinct.name, members, by_kind, contracts)
+                        semindex_collect_trait_contracts(doc_module.items, distinct.name, members, by_kind, ^contracts)
                     }
                     .Struct(structure) -> {
-                        semindex_collect_trait_contracts(doc_module.items, structure.name, members, by_kind, contracts)
+                        semindex_collect_trait_contracts(doc_module.items, structure.name, members, by_kind, ^contracts)
                     }
                     .Enum(enumeration) -> {
-                        semindex_collect_trait_contracts(doc_module.items, enumeration.name, members, by_kind, contracts)
+                        semindex_collect_trait_contracts(doc_module.items, enumeration.name, members, by_kind, ^contracts)
                     }
                     .Trait(trait_def) -> {
                         associated: loop entry in trait_def.assoc_types -> SemAssociatedType{name: entry.name, ty: None}
@@ -3392,7 +3392,7 @@ semindex_collect_instance_application_defs: fn(items: [Item], module_path: Strin
                 }
             }
             if instance.body == .Val(body) {
-                semindex_collect_instance_application_defs(body, module_path, present, defs)
+                semindex_collect_instance_application_defs(body, module_path, ^present, ^defs)
             }
         }
     }
@@ -3425,11 +3425,11 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         ctx.local_types = semindex_local_types(doc_module)
         ctx.local_stages = semindex_local_stages(doc_module, summaries, stage_rows, interner)
         first_node: db.nodes.len()
-        loop item in doc_module.items -> semindex_item(item, db, ctx, modules)
-        semindex_type_refs(db, doc_module, modules, first_node, first_refs.get(doc_module.path) ?? 0, ctx.scope_identity)
-        semindex_apply_inferred_rows(db, doc_module, summaries, summary_rows, first_defs.get(doc_module.path) ?? 0)
+        loop item in doc_module.items -> semindex_item(item, ^db, ^ctx, modules)
+        semindex_type_refs(^db, doc_module, modules, first_node, first_refs.get(doc_module.path) ?? 0, ctx.scope_identity)
+        semindex_apply_inferred_rows(^db, doc_module, summaries, summary_rows, first_defs.get(doc_module.path) ?? 0)
     }
-    semindex_import_alias_defs(db, modules)
+    semindex_import_alias_defs(^db, modules)
     // The instance definitions present, by identity and site
     // (semindex_instance_key).
     ^present: [String:Bool]{}
@@ -3439,11 +3439,11 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         }
     }
     loop doc_module in modules {
-        semindex_collect_instance_application_defs(doc_module.items, doc_module.path, present, db.defs)
+        semindex_collect_instance_application_defs(doc_module.items, doc_module.path, ^present, ^db.defs)
     }
-    semindex_call_targets(db, modules)
-    semindex_align_reference_targets(db)
-    semindex_call_declarations(db, modules)
+    semindex_call_targets(^db, modules)
+    semindex_align_reference_targets(^db)
+    semindex_call_declarations(^db, modules)
     definitions: semindex_convert_defs(db.defs.move(), db.members, db.view_provenance, modules)
     definition_facts: semindex_definition_facts(definitions, modules)
     // One relation holds every derivation the check made: each written
@@ -3451,14 +3451,14 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
     ^derivations: derivation_store_new()
     loop fact in definition_facts {
         record: derivation_record(fact.stable_id, fact.human_identity, "jet-sema", DerivationMethod.StaticDerivation, "checked-definition", [String]{fact.signature_id, fact.content_id}, derivation_identity(fact.content_id, fact.signature_id, "", fact.module_path))
-        _: derivation_store_add(derivations, record) ?? panic("checked definition {fact.stable_id}: {err.message}")
+        _: derivation_store_add(^derivations, record) ?? panic("checked definition {fact.stable_id}: {err.message}")
     }
-    semindex_frame_derivations(modules, derivations)
+    semindex_frame_derivations(modules, ^derivations)
     ^arithmetic: db.arithmetic.move()
     arithmetic = loop fresh_item in arithmetic -> fresh_item
     arithmetic.sort_by(fn(left: SemArithmetic, right: SemArithmetic) { (left.module_path <=> right.module_path).then(left.operation_span.start <=> right.operation_span.start).then(left.operation_span.end <=> right.operation_span.end) })
     ^display_paths: [String:String]{}
-    loop doc_module in modules -> sema_name_generated_type_paths(doc_module.items, display_paths)
+    loop doc_module in modules -> sema_name_generated_type_paths(doc_module.items, ^display_paths)
     SemIndex{
         definitions: definitions,
         definition_facts: definition_facts,
@@ -3489,9 +3489,9 @@ semindex_build_outline: fn(modules: [JetDriverDocModule]) -> SemIndex {
     db.module_paths = semindex_module_paths(modules)
     loop doc_module in modules {
         ^ctx: semindex_walk(doc_module, bodies: false)
-        loop item in doc_module.items -> semindex_item(item, db, ctx, modules)
+        loop item in doc_module.items -> semindex_item(item, ^db, ^ctx, modules)
     }
-    semindex_import_alias_defs(db, modules)
+    semindex_import_alias_defs(^db, modules)
     definitions: semindex_convert_defs(db.defs.move(), db.members, db.view_provenance, modules)
     SemIndex{
         definitions: definitions,
@@ -3521,7 +3521,7 @@ semindex_frame_derivations: fn(modules: [JetDriverDocModule], derivations: ^Deri
             loop node in function.tree.nodes {
                 if node.kind == .Lambda(lambda) && lambda.frame_schedule_derivation == .Val(record) {
                     // copy: the record stays with its callback in the checked body.
-                    _: derivation_store_add(derivations, record.copy()) ?? panic("frame schedule {record.subject}: {err.message}")
+                    _: derivation_store_add(^derivations, record.copy()) ?? panic("frame schedule {record.subject}: {err.message}")
                 }
             }
         }

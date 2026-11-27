@@ -75,7 +75,7 @@ lsp_diagnostic_groups: fn(state: LSPDiagnosticState, uri: String, checked: LSPCh
     ^groups: [String:[Int]]{}
     groups[uri] = [Int]{}
     loop (index, diagnostic) in checked.diagnostics {
-        lsp_diagnostic_group_add(groups, state, uri, diagnostic, index)
+        lsp_diagnostic_group_add(^groups, state, uri, diagnostic, index)
     }
     loop (target, _) in groups -> targets[target] = true
     if state.diagnostic_targets.get(uri) == .Val(previous) {
@@ -98,17 +98,17 @@ lsp_diagnostic_group_add: fn(groups: ^[String:[Int]], state: LSPDiagnosticState,
     if diagnostic.origin == .Val(origin) {
         loop (open_uri, open) in state.docs {
             if lsp_source_paths_equal(open.path, origin.path) || lsp_source_paths_equal(lsp_doc_check_path(open), origin.path) {
-                lsp_group_add(groups, open_uri, index)
+                lsp_group_add(^groups, open_uri, index)
                 return
             }
         }
         // Compiler-embedded virtual sources (`<corelib>/...`, `<prelude>`) are
         // not workspace files and must never be published as bogus `file://` URIs.
         if origin.path.starts_with("<") -> return
-        lsp_group_add(groups, lsp_path_to_uri(origin.path), index)
+        lsp_group_add(^groups, lsp_path_to_uri(origin.path), index)
         return
     }
-    lsp_group_add(groups, uri, index)
+    lsp_group_add(^groups, uri, index)
 }
 
 lsp_group_add: fn(groups: ^[String:[Int]], target: String, index: Int) Never! {
@@ -239,13 +239,13 @@ lsp_retain_document_diagnostics: fn(diagnostics: [Diagnostic], path: String, tex
 // A document whose newer edit is already queued stays dirty, unpublished,
 // until that edit is applied.
 lsp_flush_dirty: fn(server: ^LSPServer, input: LSPInput, stdout: ^lsp_diag_term.Stdout) IOError! {
-    ^pending: lsp_dirty_documents(server.diagnostic_state)
+    ^pending: lsp_dirty_documents(^server.diagnostic_state)
     pending.reverse()
     loop !pending.is_empty() {
         uri: pending.pop() ?? return
         if {
             lsp_edit_queued(input, uri) -> server.diagnostic_state.dirty[uri] = true
-            else -> lsp_publish_document_diagnostics(server, uri, stdout) ?? return Err(err)
+            else -> lsp_publish_document_diagnostics(^server, uri, ^stdout) ?? return Err(err)
         }
     }
 }
@@ -256,7 +256,7 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     doc: server.diagnostic_state.docs.get(uri) ?? return
     checked: server.check(doc)
     ^targets: [String:Bool]{}
-    groups: lsp_diagnostic_groups(server.diagnostic_state, uri, checked, targets)
+    groups: lsp_diagnostic_groups(server.diagnostic_state, uri, checked, ^targets)
     ^ordered: [String]{}
     loop (target, _) in groups -> ordered.push(target)
     ordered.sort()
@@ -264,7 +264,7 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     // still recorded, as the dirty documents and the clears read it.
     if !server.pull_diagnostics {
         loop target in ordered {
-            lsp_write_message(stdout, lsp_document_group_json(server.diagnostic_state, target, checked, groups[target])) ?? return Err(err)
+            lsp_write_message(^stdout, lsp_document_group_json(server.diagnostic_state, target, checked, groups[target])) ?? return Err(err)
         }
     }
     server.diagnostic_state.diagnostic_targets[uri] = targets
@@ -353,7 +353,7 @@ lsp_workspace_diagnostic_response: fn(server: LSPServer, params: Dyn?, id: Dyn) 
 lsp_close_document: fn(server: ^LSPServer, uri: String, stdout: ^lsp_diag_term.Stdout) -[IO]> IOError! {
     ^_: server.published.remove(uri)
     ^_: server.semantic_results.remove(uri)
-    lsp_close_document_state(server.diagnostic_state, uri, stdout) ?? return Err(err)
+    lsp_close_document_state(^server.diagnostic_state, uri, ^stdout) ?? return Err(err)
 }
 
 lsp_close_document_state: fn(state: ^LSPDiagnosticState, uri: String, stdout: ^lsp_diag_term.Stdout) -[IO]> IOError! {
@@ -369,6 +369,6 @@ lsp_close_document_state: fn(state: ^LSPDiagnosticState, uri: String, stdout: ^l
     targets: state.diagnostic_targets.remove(uri) ?? return
     loop (target, _) in targets {
         if lsp_target_retained_elsewhere(state, uri, target) -> next
-        lsp_write_message(stdout, lsp_publish_diagnostics(target, None, "[]")) ?? return Err(err)
+        lsp_write_message(^stdout, lsp_publish_diagnostics(target, None, "[]")) ?? return Err(err)
     }
 }

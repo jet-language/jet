@@ -563,7 +563,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
     ^_free_port_locks: [files.FileLock]{}
     if port_names.len() > 0 {
         ^ports: [Int]{}
-        if kit_steps_free_ports(context, port_names.len(), ports, _free_port_locks) == .Val(failure) {
+        if kit_steps_free_ports(context, port_names.len(), ^ports, ^_free_port_locks) == .Val(failure) {
             return kit_steps_finish(state, failure)
         }
         loop index in 0..<port_names.len() {
@@ -688,7 +688,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         }
         if original.action == "parallel" {
             end: kit_steps_block_end(plan.steps, index)
-            invoked: kit_steps_parallel(plan.steps.slice(cursor, end), context, state)
+            invoked: kit_steps_parallel(plan.steps.slice(cursor, end), context, state)?
             state = invoked.state
             if invoked.verdict.status != "PASS" -> return kit_steps_finish(state, invoked.verdict)
             cursor = end + 1
@@ -850,9 +850,9 @@ kit_suite_discover: fn(suite: String, context: KitCtx) -> [KitEntry] {
 
 kit_suite_run: fn(suite: String, entry: KitEntry, context: KitCtx) -> [KitOutcome] {
     if suite == {
-        "golden" -> kit_golden_run_suite(entry, context)
+        "golden" -> kit_golden_run_suite(entry, context)?
         "ui" -> kit_ui_run(entry, context)
-        else -> kit_cases_run(entry, context)
+        else -> kit_cases_run(entry, context)?
     }
 }
 
@@ -918,7 +918,7 @@ kit_disk_root: fn() -> String? {
 // its `history`.
 kit_state_dir: fn(root: String) -> String Err! {
     base: sys.get(ENV_JET_TEST_STATE_DIR) ?? files.join(kit_disk_root() ?? return Err("set {ENV_JET_TEST_STATE_DIR}, {ENV_JET_SCRATCH_ROOT} or HOME"), "state")
-    kit_execute_disk_dir(base, root)
+    kit_execute_disk_dir(base, root)?
 }
 
 kit_case_blocks: fn(status: String) -> Bool {
@@ -960,7 +960,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
             corpus.push(KitSelected{entry: entry, suite: suite.copy()})
         }
     }
-    kit_execute_corpus_order(corpus)
+    kit_execute_corpus_order(^corpus)
     selection: kit_exec_select_ids(corpus.map(fn(item) { item.entry.path }), options)
     if selection.error != "" {
         return kit_execution_refused("REFUSED\tselection\t\t{selection.error}")
@@ -1028,7 +1028,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     schedule: kit_execute_schedule(entries, history, jobs, kit_execute_budget(options.memory, available), available)
     ^results: [KitCaseResult]{}
     ^ran_suites: [String]{}
-    loop run in kit_execute_entries(entries, schedule, options, env, kit_known_load(options.ledger), root, run_scratch) {
+    loop run in kit_execute_entries(entries, schedule, options, env, kit_known_load(options.ledger), root, run_scratch)? {
         if run.ran && !kit_expect_named(ran_suites, run.suite) -> ran_suites.push(run.suite)
         loop result in run.results -> results.push(result)
     }
@@ -1293,7 +1293,7 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
             if started < schedule.order.len() {
                 index: schedule.order[started]
                 if kit_execute_admits(schedule, running, claimed, schedule.weights[index]) {
-                    task kit_execute_report(index, entries[index], options, env, known, root, run_scratch, schedule.guards[index], done.copy())
+                    task kit_execute_report(index, entries[index], options, env, known, root, run_scratch, schedule.guards[index], done.copy())?
                     started += 1
                     running += 1
                     claimed += schedule.weights[index]
@@ -1309,7 +1309,7 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
                 run.results = [KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "testkit task stopped before reporting this entry", exit: -1}]
                 run.done = true
             }
-            kit_golden_mark_tier_splits(run.results)
+            kit_golden_mark_tier_splits(^run.results)
             loop result in run.results {
                 if result.diff != "" -> print(result.diff)
                 kit_report_row(result)
@@ -1322,13 +1322,13 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
 
 // Runs one entry in its own task, so a panic in it still reports the entry, as not done.
 kit_execute_report: fn(index: Int, item: KitSelected, options: KitOptions, env: KitEnv, known: [String:String], root: String, run_scratch: String, guard: Int, done: Sender<KitEntryRun>) {
-    entry_task: task kit_execute_entry(index, item.copy(), options.copy(), env.copy(), known.copy(), root.copy(), run_scratch.copy(), guard)
+    entry_task: task kit_execute_entry(index, item.copy(), options.copy(), env.copy(), known.copy(), root.copy(), run_scratch.copy(), guard)?
     ^run: entry_task.join() ?? KitEntryRun{index: index, suite: item.suite.copy(), ran: true, done: false, results: [KitCaseResult]{}}
     kit_execute_send(done, run).drop("nobody collects a stopped run")
 }
 
 // One entry's report to the collector; a refused send means it is gone.
-kit_execute_send: fn(done: Sender<KitEntryRun>, run: ^^KitEntryRun) Err! { done.send(run) }
+kit_execute_send: fn(done: Sender<KitEntryRun>, run: ^^KitEntryRun) Err! { done.send(run)? }
 
 // One child of a process pool (kit_pool_run): entry `index`, its receipt or why it
 // couldn't run, and its wall time.
@@ -1395,7 +1395,7 @@ kit_pool_child: fn(index: Int, spec: ProcessSpec, done: Sender<KitPoolRun>) {
 }
 
 // One child's report to the pool; a refused send means it is gone.
-kit_pool_send: fn(done: Sender<KitPoolRun>, run: ^^KitPoolRun) Err! { done.send(run) }
+kit_pool_send: fn(done: Sender<KitPoolRun>, run: ^^KitPoolRun) Err! { done.send(run)? }
 
 // Folds a pool's runs into `history` and rewrites `suite`'s file (kit_history_save):
 // run i is the entry paths[i], measured by its wall time and its receipt's peak. A
@@ -1427,7 +1427,7 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
     context.env.resident_limit = guard
     claim: Shared{KitPeak{bytes: 0}}
     context.env.peak = Val(claim.copy())
-    loop outcome in kit_suite_run(item.suite, entry, context) {
+    loop outcome in kit_suite_run(item.suite, entry, context)? {
         run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: outcome.tier, status: outcome.verdict.status, detail: outcome.verdict.detail, exit: outcome.run.code, diff: outcome.verdict.diff})
     }
     kit_exec_stop_strays(scratch)

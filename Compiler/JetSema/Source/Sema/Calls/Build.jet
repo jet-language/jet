@@ -56,23 +56,23 @@ sema_call_try_build_context_method: fn(receiver: Expr, receiver_value: TExpr, me
         return failed
     }
     if method == "pin" || build_option_row(method) != None {
-        return sema_call_build_option(receiver, receiver_value, method, args, span, expected, check)
+        return sema_call_build_option(receiver, receiver_value, method, args, span, expected, ^check)
     }
     if sema_build_context_target_method(method) {
         loop argument in args {
             if argument.label == .Val(label) && label.name == "options" {
-                return sema_call_build_output(receiver, receiver_value, method, args, span, expected, check)
+                return sema_call_build_output(receiver, receiver_value, method, args, span, expected, ^check)
             }
         }
     }
-    if method == "compiler" && !sema_build_compiler_site(check, span) -> return failed
+    if method == "compiler" && !sema_build_compiler_site(^check, span) -> return failed
     if method != "generate" && method != "contribute" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if args.len() != 2 {
         loop argument in args {
             if argument.flags.template_items == None {
-                ^_: sema_check_expression(argument.expr, None, check)
+                ^_: sema_check_expression(argument.expr, None, ^check)
             }
         }
         check.diagnostics.push(sema_error("E0104", span, "`Build.{method}` expects 2 arguments, got {args.len()}", "`b.{method}` takes a name and its value", "pass the arguments accepted by `b.{method}`"))
@@ -83,7 +83,7 @@ sema_call_try_build_context_method: fn(receiver: Expr, receiver_value: TExpr, me
         if argument.flags.template_items != None -> template_count += 1
     }
     if method == "generate" && template_count == 0 {
-        return sema_call_build_generate_code(receiver, receiver_value, args, span, expected, check)
+        return sema_call_build_generate_code(receiver, receiver_value, args, span, expected, ^check)
     }
     if method == "generate" && template_count != 1 {
         check.diagnostics.push(sema_error("E3502", span, "`b.generate` requires a name followed by a typed item block or a `Code` value", "generated bodies are Jet items checked by the ordinary semantic path", "write `b.generate(\"name\") {{ ... }}` or `b.generate(\"name\", code)`"))
@@ -99,7 +99,7 @@ sema_call_try_build_context_method: fn(receiver: Expr, receiver_value: TExpr, me
         ordinary.push(argument.copy())
         ^required: Type?{None}
         if ordinary.len() == 1 -> required = Val(Type.String)
-        value: sema_check_expression(argument.expr, required, check) ?? return failed
+        value: sema_check_expression(argument.expr, required, ^check) ?? return failed
         if required == .Val(ty) {
             compatible: sema_call_type_assignable(ty, value.ty, check) ?? return failed
             if !compatible {
@@ -120,7 +120,7 @@ sema_call_try_build_context_method: fn(receiver: Expr, receiver_value: TExpr, me
     if method == "generate" {
         loop argument in args {
             body: argument.flags.template_items ?? next
-            ^splices: sema_build_generate_splices(body, argument.span, false, check) ?? return failed
+            ^splices: sema_build_generate_splices(body, argument.span, false, ^check) ?? return failed
             generated.push(sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: splices.source}}}, argument.span))
             ^splice_values: splices.values.move()
             splice_values.reverse()
@@ -136,11 +136,11 @@ sema_call_try_build_context_method: fn(receiver: Expr, receiver_value: TExpr, me
             }
         }
     }
-    ownership: sema_ownership_check_method_call(check, "Build.{method}", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Build.{method}", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
     values.extend(generated.move())
     value: sema_tree_node(result, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `b.add_executable(name, sources, steps, deps, probes, toolchain: t,
@@ -192,7 +192,7 @@ sema_call_build_output: fn(receiver: Expr, receiver_value: TExpr, method: String
             next
         }
         required: if index == toolchain_at -> sema_build_output_parameter(5) else -> sema_build_output_parameter(index)
-        value: sema_check_expression(argument.expr, Val(required), check) ?? return failed
+        value: sema_check_expression(argument.expr, Val(required), ^check) ?? return failed
         compatible: sema_call_type_assignable(required, value.ty, check) ?? return failed
         if !compatible {
             check.diagnostics.push(sema_type_mismatch(required, value.ty, argument.span, check.program.*))
@@ -216,18 +216,18 @@ sema_call_build_output: fn(receiver: Expr, receiver_value: TExpr, method: String
             } else {
                 // The session reads an absent toolchain or signing identity as `()`.
                 absent: Expr.Absent{span: span, id: AST_NODE_GENERATED}
-                values.push(sema_check_expression(absent, Val(Type.Option{inner: sema_build_output_parameter(slot)}), check) ?? return failed)
+                values.push(sema_check_expression(absent, Val(Type.Option{inner: sema_build_output_parameter(slot)}), ^check) ?? return failed)
             }
         }
-        settings: sema_build_output_settings(args[options_at].expr, args[options_at].span, check) ?? return failed
+        settings: sema_build_output_settings(args[options_at].expr, args[options_at].span, ^check) ?? return failed
         values.extend(settings.move())
     }
     // The ownership check marks each argument's access in place.
     ^ordinary: args
-    ownership: sema_ownership_check_method_call(check, "Build.{method}", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Build.{method}", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
     value: sema_tree_node(sema_build_result("<corelib>/core.build.BuildTarget"), TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // The (key, value) pairs an output's `options: {settings: {key: value}}`
@@ -243,7 +243,7 @@ sema_build_output_settings: fn(options: Expr, options_span: Span, check: ^SemaBo
                 if option.name == "settings" && option.value == .StructLit(_, _, _, _, setting_fields, settings_inferred, _, _) {
                     if settings_inferred {
                         loop field in setting_fields {
-                            pair: sema_build_output_setting(field, declared, check) ?? return None
+                            pair: sema_build_output_setting(field, declared, ^check) ?? return None
                             pairs.extend(pair.move())
                         }
                         next
@@ -284,7 +284,7 @@ sema_build_output_setting: fn(field: ExprField, declared: [SemaBuildSetting], ch
     }
     required: scalar ?? Type.Named{name: ty}
     hint: if scalar == None -> Val(required) else -> Type?{None}
-    value: sema_check_expression(field.value, hint, check) ?? return None
+    value: sema_check_expression(field.value, hint, ^check) ?? return None
     compatible: sema_call_type_assignable(required, value.ty, check) ?? return None
     if !compatible {
         check.diagnostics.push(sema_error("E3542", expr_span(field.value), "Setting `{field.name}` is declared `{ty}`, but this output gives it a `{type_name(value.ty)}`", "code reads `#build.settings.{field.name}` as its declared type, whichever output it is built into", "give `{field.name}` a value of type `{ty}`"))
@@ -315,13 +315,13 @@ sema_call_build_generate_code: fn(receiver: Expr, receiver_value: TExpr, args: [
             return failed
         }
     }
-    name: sema_check_expression(args[0].expr, Val(Type.String), check) ?? return failed
+    name: sema_check_expression(args[0].expr, Val(Type.String), ^check) ?? return failed
     named: sema_call_type_assignable(Type.String, name.ty, check) ?? return failed
     if !named {
         check.diagnostics.push(sema_type_mismatch(Type.String, name.ty, args[0].span, check.program.*))
         return failed
     }
-    code: sema_check_expression(args[1].expr, None, check) ?? return failed
+    code: sema_check_expression(args[1].expr, None, ^check) ?? return failed
     text: sema_call_type_assignable(Type.String, code.ty, check) ?? return failed
     if text {
         check.diagnostics.push(sema_error("E3502", args[1].span, "`b.generate` doesn't take source text", "generated items are Jet code checked where they are written, so a slip reports at its line; text would be read only when the build runs, and its problems would point into a file nobody wrote", "write the items in a `#code {{ ... }}` value, or in `b.generate(\"name\") {{ ... }}`"))
@@ -337,10 +337,10 @@ sema_call_build_generate_code: fn(receiver: Expr, receiver_value: TExpr, args: [
         SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(code.ty), variadic: false},
     }
     ^ordinary: args.copy()
-    ownership: sema_ownership_check_method_call(check, "Build.generate", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Build.generate", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
     value: sema_tree_node(sema_build_result("Unit"), TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "generate", args: [TExpr]{name, code}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // Only the root package's own build source makes the `Compiler` value: a
@@ -396,10 +396,10 @@ sema_build_code_value: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) ->
         // A body's statements are substituted, never run: a `#{name}` naming
         // a String build local pastes as in any `#code` value, and a paste
         // naming no local, such as `#{f.body}`, stays as written.
-        scope: sema_build_splice_scope(splices, span, true, check) ?? return None
+        scope: sema_build_splice_scope(^splices, span, true, ^check) ?? return None
         if splices.markers.len() > 0 {
             ^expansion: SemaDeriveExpansion{scope: scope, failure: None}
-            expanded: sema_derive_expand_stmts(expansion, statements)
+            expanded: sema_derive_expand_stmts(^expansion, statements)
             if expansion.failure == .Val(failure) {
                 check.diagnostics.push(failure)
                 return None
@@ -407,7 +407,7 @@ sema_build_code_value: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) ->
             splices.source = sema_build_code_statements(expanded)
         }
     } else {
-        splices = sema_build_generate_splices(items_written, span, true, check) ?? return None
+        splices = sema_build_generate_splices(items_written, span, true, ^check) ?? return None
     }
     // The value keeps where its items are written, "file:line", which a
     // report on the module `b.generate` makes from it names.
@@ -417,12 +417,12 @@ sema_build_code_value: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) ->
     value: TComptimeValue.Struct{type_name: "Code", fields: [TComptimeField]{source, site}}
     node: sema_tree_node(Type.Named{name: "Code"}, TExprKind.CtLit{value: value}, span)
     if splices.markers.len() == 0 {
-        return sema_expr_expected(node, expected, check.environment.*, check.program.*, check.diagnostics)
+        return sema_expr_expected(node, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
     // The pasted locals are read like a call's arguments; the host takes each
     // splice's marker, the name it pastes, then the local's value.
     params: loop pasted in splices.values -> SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(pasted.ty), variadic: false}
-    ownership: sema_ownership_check_call_arguments(check.state, "#code", params, splices.args, check.scopes, check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(^check.state, "#code", params, ^splices.args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete -> return None
     ^args: [TExpr]{}
     ^splice_values: splices.values.move()
@@ -435,7 +435,7 @@ sema_build_code_value: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) ->
         args.push(splice_value)
     }
     pasted: sema_tree_node(Type.Named{name: "Code"}, TExprKind.HostCall{call: THostCall.Method{receiver: node, method: "pasted", args: args}}, span)
-    sema_expr_expected(pasted, expected, check.environment.*, check.program.*, check.diagnostics)
+    sema_expr_expected(pasted, expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
 // Statements formatted as a function body's lines, unindented: the formatter
@@ -488,27 +488,27 @@ sema_call_try_compiler_method: fn(receiver: Expr, receiver_value: TExpr, method:
     }
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     if method == "rewrite_body" {
-        return sema_call_compiler_rewrite_body(receiver, receiver_value, args, span, expected, check)
+        return sema_call_compiler_rewrite_body(receiver, receiver_value, args, span, expected, ^check)
     }
     if method == "allow_rewrite" {
-        return sema_call_compiler_allow_rewrite(receiver, receiver_value, args, span, expected, check)
+        return sema_call_compiler_allow_rewrite(receiver, receiver_value, args, span, expected, ^check)
     }
     if method == "add_struct" {
-        return sema_call_compiler_add_struct(receiver, receiver_value, args, span, expected, check)
+        return sema_call_compiler_add_struct(receiver, receiver_value, args, span, expected, ^check)
     }
     if method == "find_type" {
-        return sema_call_compiler_find_type(receiver, receiver_value, args, span, expected, check)
+        return sema_call_compiler_find_type(receiver, receiver_value, args, span, expected, ^check)
     }
-    if method == "events" -> return sema_call_compiler_events(receiver, args, span, expected, check)
+    if method == "events" -> return sema_call_compiler_events(receiver, args, span, expected, ^check)
     if method == "events.functions" || method == "events.calls" {
-        return sema_call_compiler_events_read(receiver, receiver_value, method, args, span, expected, check)
+        return sema_call_compiler_events_read(receiver, receiver_value, method, args, span, expected, ^check)
     }
-    if method == "report" -> return sema_call_compiler_report(receiver, args, span, expected, check)
+    if method == "report" -> return sema_call_compiler_report(receiver, args, span, expected, ^check)
     if method == "report.finding" {
-        return sema_call_compiler_report_finding(receiver, receiver_value, args, span, expected, check)
+        return sema_call_compiler_report_finding(receiver, receiver_value, args, span, expected, ^check)
     }
     if method == "stages" {
-        return sema_call_compiler_stages(receiver, receiver_value, args, span, expected, check)
+        return sema_call_compiler_stages(receiver, receiver_value, args, span, expected, ^check)
     }
     shape: "meta.add(#code {{ ... }}, scope: \"name\")"
     if method != "add" {
@@ -538,7 +538,7 @@ sema_call_try_compiler_method: fn(receiver: Expr, receiver_value: TExpr, method:
     }
     // The code is a `Code` value or a String of source text, which the
     // build parses when it runs.
-    code_value: sema_check_expression(code_arg.expr, None, check) ?? return failed
+    code_value: sema_check_expression(code_arg.expr, None, ^check) ?? return failed
     text: sema_call_type_assignable(Type.String, code_value.ty, check) ?? return failed
     if !text {
         is_code: sema_call_type_assignable(Type.Named{name: "Code"}, code_value.ty, check) ?? return failed
@@ -547,7 +547,7 @@ sema_call_try_compiler_method: fn(receiver: Expr, receiver_value: TExpr, method:
             return failed
         }
     }
-    scope_value: sema_check_expression(scope_arg.expr, Val(Type.String), check) ?? return failed
+    scope_value: sema_check_expression(scope_arg.expr, Val(Type.String), ^check) ?? return failed
     scope_is_text: sema_call_type_assignable(Type.String, scope_value.ty, check) ?? return failed
     if !scope_is_text {
         check.diagnostics.push(sema_type_mismatch(Type.String, scope_value.ty, scope_arg.span, check.program.*))
@@ -557,7 +557,7 @@ sema_call_try_compiler_method: fn(receiver: Expr, receiver_value: TExpr, method:
     ^ordinary: [CallArg]{code_arg, scope_arg}
     ^values: [TExpr]{code_value, scope_value}
     params: loop value in values -> SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(value.ty), variadic: false}
-    ownership: sema_ownership_check_method_call(check, "Compiler.{method}", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Compiler.{method}", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
     // `meta.add` writes declarations, so it uses `Meta.Generate`: allowed
     // unless the calling function's row denies it. Source text is a type
@@ -571,7 +571,7 @@ sema_call_try_compiler_method: fn(receiver: Expr, receiver_value: TExpr, method:
         performed.push(META_RAW)
     }
     entries: loop name in performed -> EffectRowEntry{name: name, span: span}
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.{method}", span, entries) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.{method}", span, entries) {
         return failed
     }
     // The session reads the code, the scope, the caller, then the Meta
@@ -579,7 +579,7 @@ sema_call_try_compiler_method: fn(receiver: Expr, receiver_value: TExpr, method:
     values.push(sema_call_compiler_producer(check, span))
     values.push(sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: performed.join(", ")}}}, span))
     value: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `meta.add_struct(name, fields, scope: module)`: the build host writes the
@@ -621,7 +621,7 @@ sema_call_compiler_add_struct: fn(receiver: Expr, receiver_value: TExpr, args: [
     ^values: [TExpr]{}
     ^params: [SemaCallParam]{}
     loop index in 0..<ordinary.len() {
-        value: sema_check_expression(ordinary[index].expr, Val(wanted[index]), check) ?? return failed
+        value: sema_check_expression(ordinary[index].expr, Val(wanted[index]), ^check) ?? return failed
         fits: sema_call_type_assignable(wanted[index], value.ty, check) ?? return failed
         if !fits {
             check.diagnostics.push(sema_type_mismatch(wanted[index], value.ty, ordinary[index].span, check.program.*))
@@ -630,11 +630,11 @@ sema_call_compiler_add_struct: fn(receiver: Expr, receiver_value: TExpr, args: [
         params.push(SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(value.ty), variadic: false})
         values.push(value)
     }
-    ownership: sema_ownership_check_method_call(check, "Compiler.add_struct", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Compiler.add_struct", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
     performed: [String]{META_GENERATE, META_TYPES}
     entries: loop name in performed -> EffectRowEntry{name: name, span: span}
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.add_struct", span, entries) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.add_struct", span, entries) {
         return failed
     }
     // Then the caller and the Meta effects the add performs, which the
@@ -642,7 +642,7 @@ sema_call_compiler_add_struct: fn(receiver: Expr, receiver_value: TExpr, args: [
     values.push(sema_call_compiler_producer(check, span))
     values.push(sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: performed.join(", ")}}}, span))
     value: sema_tree_node(Type.Named{name: "TypeId"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "add_struct", args: values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `meta.find_type(text)`: the `TypeId` of the one type `text` spells, its
@@ -658,20 +658,20 @@ sema_call_compiler_find_type: fn(receiver: Expr, receiver_value: TExpr, args: [C
         return failed
     }
     ^ordinary: [CallArg]{args[0].copy()}
-    value: sema_check_expression(args[0].expr, Val(Type.String), check) ?? return failed
+    value: sema_check_expression(args[0].expr, Val(Type.String), ^check) ?? return failed
     fits: sema_call_type_assignable(Type.String, value.ty, check) ?? return failed
     if !fits {
         check.diagnostics.push(sema_type_mismatch(Type.String, value.ty, args[0].span, check.program.*))
         return failed
     }
     ^params: [SemaCallParam]{SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
-    ownership: sema_ownership_check_method_call(check, "Compiler.find_type", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Compiler.find_type", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.find_type", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.find_type", span, [EffectRowEntry]{}) {
         return failed
     }
     call: sema_tree_node(Type.Option{inner: Type.Named{name: "TypeId"}}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "find_type", args: [TExpr]{value}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `meta.rewrite_body(f, #code { statements })`: `f` names a top-level
@@ -729,7 +729,7 @@ sema_call_compiler_rewrite_body: fn(receiver: Expr, receiver_value: TExpr, args:
         // Not a top-level function: a `FunctionInfo` value is the function
         // it describes. Anything else names no function.
         mark: check.diagnostics.len()
-        if sema_check_expression(args[0].expr, None, check) == .Val(value) {
+        if sema_check_expression(args[0].expr, None, ^check) == .Val(value) {
             if value.ty == (Type.Named{name: "FunctionInfo"}) -> heard = Val(value)
         }
         loop check.diagnostics.len() > mark -> _: check.diagnostics.pop()
@@ -745,16 +745,16 @@ sema_call_compiler_rewrite_body: fn(receiver: Expr, receiver_value: TExpr, args:
         params.push(SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(info.ty), variadic: false})
     }
     ordinary.push(args[1].copy())
-    code: sema_check_expression(args[1].expr, Val(Type.Named{name: "Code"}), check) ?? return failed
+    code: sema_check_expression(args[1].expr, Val(Type.Named{name: "Code"}), ^check) ?? return failed
     compatible: sema_call_type_assignable(Type.Named{name: "Code"}, code.ty, check) ?? return failed
     if !compatible {
         check.diagnostics.push(sema_type_mismatch(Type.Named{name: "Code"}, code.ty, args[1].span, check.program.*))
         return failed
     }
     params.push(SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(code.ty), variadic: false})
-    ownership: sema_ownership_check_method_call(check, "Compiler.rewrite_body", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Compiler.rewrite_body", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.rewrite_body", span, [EffectRowEntry]{EffectRowEntry{name: META_REWRITE, span: span}}) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.rewrite_body", span, [EffectRowEntry]{EffectRowEntry{name: META_REWRITE, span: span}}) {
         return failed
     }
     producer: sema_call_compiler_producer(check, span)
@@ -764,14 +764,14 @@ sema_call_compiler_rewrite_body: fn(receiver: Expr, receiver_value: TExpr, args:
         written: if args[0].expr == .Ident(name, _, _) -> name.copy() else -> ""
         paste: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: written}}}, args[0].span)
         value: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "rewrite_body.heard", args: [TExpr]{info, code, producer, paste}}}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
     }
     // The session reads the function's name, the `Code` value, the caller,
     // then the identity of the function's package.
     name: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: function}}}, args[0].span)
     owner: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: package}}}, args[0].span)
     value: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "rewrite_body", args: [TExpr]{name, code, producer, owner}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `meta.allow_rewrite(package: "name")`: the root's consent that the value
@@ -789,7 +789,7 @@ sema_call_compiler_allow_rewrite: fn(receiver: Expr, receiver_value: TExpr, args
     ^unlabeled: args[0].copy()
     unlabeled.label = None
     ^ordinary: [CallArg]{unlabeled}
-    value: sema_check_expression(unlabeled.expr, Val(Type.String), check) ?? return failed
+    value: sema_check_expression(unlabeled.expr, Val(Type.String), ^check) ?? return failed
     named: sema_plugin_literal_text(value) ?? {
         check.diagnostics.push(sema_error("E0764", args[0].span, "`meta.allow_rewrite` needs the package's name written out", "the consent is one line a reviewer reads, so it names its package as a string literal", "write `{shape}`"))
         return failed
@@ -812,14 +812,14 @@ sema_call_compiler_allow_rewrite: fn(receiver: Expr, receiver_value: TExpr, args
         return failed
     }
     ^params: [SemaCallParam]{SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
-    ownership: sema_ownership_check_method_call(check, "Compiler.allow_rewrite", receiver, AccessConvention.Read, params, ordinary, span)
+    ownership: sema_ownership_check_method_call(^check, "Compiler.allow_rewrite", receiver, AccessConvention.Read, params, ^ordinary, span)
     if !ownership.accepted || !ownership.complete -> return failed
     // The consent changes no code, so it uses no Meta effect.
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.allow_rewrite", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.allow_rewrite", span, [EffectRowEntry]{}) {
         return failed
     }
     call: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "allow_rewrite", args: [TExpr]{value}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `meta.events(watch: .Functions{marked: m}, handler)`: the handler hears
@@ -854,7 +854,7 @@ sema_call_compiler_events: fn(receiver: Expr, args: [CallArg], span: Span, expec
             return failed
         }
     } else {
-        marker: sema_compiler_events_marker(watch.value, check) ?? return failed
+        marker: sema_compiler_events_marker(watch.value, ^check) ?? return failed
         watched = marker.name  // copy: the declaration stays with the program's markers
     }
     at: span.start
@@ -879,17 +879,17 @@ sema_call_compiler_events: fn(receiver: Expr, args: [CallArg], span: Span, expec
         Stmt.For{var: item_name, var_span: span, var2: None, kind: ForKind.In{collection: items, step: None, failure_mark: None}, body: [Stmt]{Stmt.Expr{expr: hear}}, span: span, arrow_body: false, label: None, auto_vectorization: None},
     }
     return_type: check.scopes.return_type
-    mark: sema_scope_mark(check.scopes)
-    sema_scope_enter(check.scopes, check.state, "events@{at}")
-    checked: sema_check_statements(statements, return_type, check, check.scopes.loop_depth)
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "events@{at}")
+    checked: sema_check_statements(statements, return_type, ^check, check.scopes.loop_depth)
     if !checked.complete {
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return failed
     }
-    sema_single_use_leave_scope(check)
-    sema_scope_rollback(check.scopes, mark)
+    sema_single_use_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
     ^value: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.InlineBlock{body: checked.value}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `meta.report(finding, at: c)`: a `meta.events` handler raises the
@@ -926,11 +926,11 @@ sema_call_compiler_report: fn(receiver: Expr, args: [CallArg], span: Span, expec
     ^finding_name: "__jet_report_finding_{at}"
     place_name: "__jet_report_at_{at}"
     return_type: check.scopes.return_type
-    mark: sema_scope_mark(check.scopes)
-    sema_scope_enter(check.scopes, check.state, "report@{at}")
-    ^bound: sema_check_statements([Stmt]{sema_compiler_events_binding(finding_name, None, args[0].expr, span)}, return_type, check, check.scopes.loop_depth)
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "report@{at}")
+    ^bound: sema_check_statements([Stmt]{sema_compiler_events_binding(finding_name, None, args[0].expr, span)}, return_type, ^check, check.scopes.loop_depth)
     if !bound.complete {
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return failed
     }
     ^finding_type: Type?{None}
@@ -938,18 +938,18 @@ sema_call_compiler_report: fn(receiver: Expr, args: [CallArg], span: Span, expec
     facts: sema_compiler_report_facts(finding_type, check) ?? {
         shown: if finding_type == .Val(ty) -> type_name(ty) else -> "this value"
         check.diagnostics.push(sema_error("E0905", expr_span(args[0].expr), "`{shown}` does not implement `Diagnostic`", "`meta.report` raises a diagnostic value; its type's `Diagnostic` impl gives the code, the tier and the texts", "report a value whose type has an `impl Diagnostic`"))
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return failed
     }
     // A `syntax.rewrite` fix names its functions where the finding is
     // reported; the build host offers it only at a call of the callee.
     ^rewrite: SemaCompilerReportRewriteCheck{callee: "", replacement: "", refusal: ""}
     if facts.rewrite == .Val(written) {
-        rewrite = sema_compiler_report_rewrite_check(written, check)
+        rewrite = sema_compiler_report_rewrite_check(written, ^check)
     }
     if rewrite.refusal != "" {
         check.diagnostics.push(sema_error("E1135", expr_span(args[0].expr), "`syntax.rewrite` can't call `{rewrite.replacement}` where `{rewrite.callee}` was called: {rewrite.refusal}", "a rewrite keeps each call's arguments and its use of the result, so the replacement takes what the callee takes and returns what it returns", "name a replacement whose parameters and return type match `{rewrite.callee}`, or drop the `structured_fix`"))
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return failed
     }
     finding: Expr.Ident{name: finding_name.move(), span: span, id: AST_NODE_GENERATED}
@@ -969,17 +969,17 @@ sema_call_compiler_report: fn(receiver: Expr, args: [CallArg], span: Span, expec
         bind_place,
         Stmt.Expr{expr: raise},
     }
-    ^checked: sema_check_statements(statements, return_type, check, check.scopes.loop_depth)
+    ^checked: sema_check_statements(statements, return_type, ^check, check.scopes.loop_depth)
     if !checked.complete {
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return failed
     }
-    sema_single_use_leave_scope(check)
-    sema_scope_rollback(check.scopes, mark)
+    sema_single_use_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
     ^body: bound.value.move()
     body.extend(checked.value.move())
     ^value: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.InlineBlock{body: body}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // The hidden `report.finding(code, tier, what, why, fix, rewrite_callee,
@@ -991,19 +991,19 @@ sema_call_compiler_report: fn(receiver: Expr, args: [CallArg], span: Span, expec
 sema_call_compiler_report_finding: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     if args.len() != 8 -> return failed
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return failed
     }
     values: loop (index, argument) in args -> {
         required: if index == 7 -> Type.Named{name: "CompilerCall"} else -> Type.String
-        value: sema_check_expression(argument.expr, Val(required), check) ?? return failed
+        value: sema_check_expression(argument.expr, Val(required), ^check) ?? return failed
         value
     }
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.report", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.report", span, [EffectRowEntry]{}) {
         return failed
     }
     call: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "report.finding", args: values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `reject(finding, at: part)` in a marker's `check` rule (Func.marker_check,
@@ -1056,8 +1056,8 @@ sema_call_check_marker_reject: fn(call: Call, expected: Type?, check: ^SemaBodyC
     also_name: "__jet_reject_also_{at}"
     label_name: "__jet_reject_label_{at}"
     return_type: Val(Type.Result{ok: Type.Option{inner: Type.Named{name: "CompilerRejection"}}, err: Type.Named{name: "Err"}})
-    mark: sema_scope_mark(check.scopes)
-    sema_scope_enter(check.scopes, check.state, "reject@{at}")
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "reject@{at}")
     part: at_part ?? Expr.Ident{name: "{heard}", span: span, id: AST_NODE_GENERATED}
     placed: Expr.Field{base: part, member: "span", span: span, id: AST_NODE_GENERATED}
     ^bindings: [Stmt]{
@@ -1070,9 +1070,9 @@ sema_call_check_marker_reject: fn(call: Call, expected: Type?, check: ^SemaBodyC
     if label_part == .Val(text) {
         bindings.push(sema_compiler_events_binding(label_name, Val(Type.String), text, span))
     }
-    ^bound: sema_check_statements(bindings, return_type, check, check.scopes.loop_depth)
+    ^bound: sema_check_statements(bindings, return_type, ^check, check.scopes.loop_depth)
     if !bound.complete {
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
     ^found: SemaCompilerReportFacts?{None}
@@ -1083,7 +1083,7 @@ sema_call_check_marker_reject: fn(call: Call, expected: Type?, check: ^SemaBodyC
     }
     facts: found ?? {
         check.diagnostics.push(sema_error("E0905", expr_span(call.args[0].expr), "`{shown}` does not implement `Diagnostic`", "`reject` ends the rule with a diagnostic value; its type's `Diagnostic` impl gives the code, the tier and the texts", "reject with a value whose type has an `impl {shown}.Diagnostic`"))
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
     ^fields: [ExprField]{
@@ -1102,17 +1102,17 @@ sema_call_check_marker_reject: fn(call: Call, expected: Type?, check: ^SemaBodyC
     label_value: if label_part != None -> Expr.Ident{name: "{label_name}", span: span, id: AST_NODE_GENERATED} else -> Expr.Str{parts: [StrPart]{StrPart.Lit{text: ""}}, span: span, id: AST_NODE_GENERATED}
     fields.push(ExprField{name: "label", name_span: span, value: label_value})
     rejection: Expr.StructLit{type_name: "CompilerRejection", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields, inferred: false, span: span, id: AST_NODE_GENERATED}
-    ^checked: sema_check_statements([Stmt]{Stmt.Return{value: Val(rejection), span: span}}, return_type, check, check.scopes.loop_depth)
+    ^checked: sema_check_statements([Stmt]{Stmt.Return{value: Val(rejection), span: span}}, return_type, ^check, check.scopes.loop_depth)
     if !checked.complete {
-        sema_scope_leave(check.scopes, check.state)
+        sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    sema_single_use_leave_scope(check)
-    sema_scope_rollback(check.scopes, mark)
+    sema_single_use_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
     ^body: bound.value.move()
     body.extend(checked.value.move())
     ^value: sema_tree_node(Type.Named{name: "Never"}, TExprKind.InlineBlock{body: body}, span)
-    sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)
+    sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
 // The rejection's `text: finding.text()` field.
@@ -1173,10 +1173,10 @@ sema_type_diagnostic_report: fn(graph: SemaRegistrationGraph, finding: Type, mod
     if sema_registration_nominal_source_item(graph.modules[owner.module_index].nominals[owner.row].source) == .Val(source) {
         if source == {
             .Struct(definition) -> {
-                sema_user_rule_nested_reports(owner_module, owner_name, definition.name_span, definition.trait_impls, reports)
+                sema_user_rule_nested_reports(owner_module, owner_name, definition.name_span, definition.trait_impls, ^reports)
             }
             .Enum(definition) -> {
-                sema_user_rule_nested_reports(owner_module, owner_name, definition.name_span, definition.trait_impls, reports)
+                sema_user_rule_nested_reports(owner_module, owner_name, definition.name_span, definition.trait_impls, ^reports)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -1236,8 +1236,8 @@ sema_compiler_report_rewrite_check: fn(rewrite: SemaCompilerReportRewrite, check
     callee_text: sema_trait_constant_callable_path(rewrite.callee) ?? ""
     replacement_text: sema_trait_constant_callable_path(rewrite.replacement) ?? ""
     identity: sema_compiler_events_call_target(rewrite.callee, check) ?? ""
-    from: sema_compiler_report_callable_type(rewrite.callee, check)
-    to: sema_compiler_report_callable_type(rewrite.replacement, check)
+    from: sema_compiler_report_callable_type(rewrite.callee, ^check)
+    to: sema_compiler_report_callable_type(rewrite.replacement, ^check)
     refusal: if {
         identity == "" || from == None -> "`{callee_text}` names no function here"
         to == None -> "`{replacement_text}` names no function here"
@@ -1270,9 +1270,9 @@ sema_compiler_report_callable_type: fn(written: Expr, check: ^SemaBodyCheck) -> 
     }
     // The check only reads the name's type; what it reports is dropped.
     ^unreported: [Diagnostic]{}
-    sema_body_check_swap_diagnostics(check, unreported)
-    written_checked: sema_check_expression(written, None, check)
-    sema_body_check_swap_diagnostics(check, unreported)
+    sema_body_check_swap_diagnostics(^check, ^unreported)
+    written_checked: sema_check_expression(written, None, ^check)
+    sema_body_check_swap_diagnostics(^check, ^unreported)
     ^checked: written_checked ?? return None
     if unreported.len() > 0 -> return None
     // The checked expression's type moves out; the expression itself is dropped.
@@ -1392,7 +1392,7 @@ sema_compiler_events_binding: fn(name: String, ty: ^^Type?, init: Expr, span: Sp
 // struct; else the struct `m` writes (`Traced{}`), by name. Anything else is
 // E1134.
 sema_compiler_events_marker: fn(marked: Expr, check: ^SemaBodyCheck) -> MarkerDecl? {
-    watched: sema_check_expression(marked, None, check) ?? return None
+    watched: sema_check_expression(marked, None, ^check) ?? return None
     ^written: ""
     if marked == .StructLit(type_name, _, import_ns, _, _, _, _, _) {
         written = if import_ns == .Val(namespace) -> "{namespace}.{type_name}" else -> type_name.copy()
@@ -1424,18 +1424,18 @@ sema_compiler_events_marker: fn(marked: Expr, check: ^SemaBodyCheck) -> MarkerDe
 sema_call_compiler_events_read: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     if args.len() != 1 -> return failed
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return failed
     }
-    name: sema_check_expression(args[0].expr, Val(Type.String), check) ?? return failed
+    name: sema_check_expression(args[0].expr, Val(Type.String), ^check) ?? return failed
     // Watching only reads the checked program, so it uses no Meta effect.
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.events", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.events", span, [EffectRowEntry]{}) {
         return failed
     }
     element: if method == "events.calls" -> "CompilerCall" else -> "FunctionInfo"
     items: Type.List{element: Type.Named{name: element}}
     call: sema_tree_node(items, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{name}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `meta.stages()`: the moments the build's program reached, each its
@@ -1449,19 +1449,19 @@ sema_call_compiler_stages: fn(receiver: Expr, receiver_value: TExpr, args: [Call
         check.diagnostics.push(sema_error("E0104", span, "`Compiler.stages` expects 0 arguments, got {args.len()}", "`meta.stages()` lists every moment the build's program reached", "write `meta.stages()`"))
         return failed
     }
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return failed
     }
     if sema_scope_checked_type_row_qualified(check.program.*, COMPILER_EVENT_TYPE) == None {
         check.diagnostics.push(sema_error("E0119", span, "`meta.stages()` lists `compiler.Event` values, a type this program doesn't load", "the moments are core.compiler's `Event` enum, which only a program that uses core.compiler can name", "add `compiler: core.compiler` to the file's `use` block"))
         return failed
     }
-    if !sema_effect_record_intrinsic_effects(check, "Compiler.stages", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(^check, "Compiler.stages", span, [EffectRowEntry]{}) {
         return failed
     }
     items: Type.List{element: Type.Named{name: COMPILER_EVENT_TYPE}}
     call: sema_tree_node(items, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: "stages", args: [TExpr]{}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // The name in a package identity (`package:<length>:<name>:…`), as the build
@@ -1518,11 +1518,11 @@ sema_build_generate_format: fn(items: [Item]) -> String {
 // marker stands exactly where the value goes. `named` is a `#code` value's
 // paste of a name or type, and is otherwise a value literal.
 sema_build_generate_splices: fn(body: [DeriveBodyItem], span: Span, named: Bool, check: ^SemaBodyCheck) -> SemaBuildGenerateSplices? {
-    items: sema_derive_expand_template_body(body, [NamedCtValue]{}, check.diagnostics) ?? return None
+    items: sema_derive_expand_template_body(body, [NamedCtValue]{}, ^check.diagnostics) ?? return None
     ^splices: SemaBuildGenerateSplices{source: sema_build_generate_format(items), markers: [Int]{}, args: [CallArg]{}, values: [TExpr]{}}
-    scope: sema_build_splice_scope(splices, span, named, check) ?? return None
+    scope: sema_build_splice_scope(^splices, span, named, ^check) ?? return None
     if splices.markers.len() == 0 -> return Val(splices)
-    spliced: sema_derive_expand_template_body(body, scope, check.diagnostics) ?? return None
+    spliced: sema_derive_expand_template_body(body, scope, ^check.diagnostics) ?? return None
     splices.source = sema_build_generate_format(spliced)
     Val(splices)
 }
@@ -1536,7 +1536,7 @@ sema_build_splice_scope: fn(splices: ^SemaBuildGenerateSplices, span: Span, name
     loop name in sema_build_generate_splice_names(splices.source) {
         if sema_scope_resolve_index(check.scopes, name) == None -> next
         local: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
-        value: sema_check_expression(local, None, check) ?? return None
+        value: sema_check_expression(local, None, ^check) ?? return None
         if named && value.ty != Type.String {
             check.diagnostics.push(sema_error("E3502", span, "`#code` can't paste `#{{{name}}}`, a `{type_name(value.ty)}`", "a paste in a `Code` value writes a name or a type, and a build spells one as a String", "paste a String that spells the name or type, built from `{name}`"))
             return None
@@ -1656,7 +1656,7 @@ sema_call_build_option: fn(receiver: Expr, receiver_value: TExpr, method: String
     if row.kind != BuildOptionKind.List && row.kind != BuildOptionKind.Duration && row.kind != BuildOptionKind.Hook && row.kind != BuildOptionKind.Hooks {
         params: [SemaCallParam]{SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
         ^ordinary: [CallArg]{argument.copy()}
-        ownership: sema_ownership_check_method_call(check, "Build.{method}", receiver, AccessConvention.Read, params, ordinary, span)
+        ownership: sema_ownership_check_method_call(^check, "Build.{method}", receiver, AccessConvention.Read, params, ^ordinary, span)
         if !ownership.accepted || !ownership.complete -> return failed
     }
     values: [TExpr]{
@@ -1665,7 +1665,7 @@ sema_call_build_option: fn(receiver: Expr, receiver_value: TExpr, method: String
     }
     sent: if pinned -> "pin" else -> "option"
     result: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: sent, args: values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(result, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(result, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // The row value `expr` writes: `false` for a Bool row, `.O2` for a Level or

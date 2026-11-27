@@ -185,7 +185,7 @@ read_shapes: fn(out: ^CodecOut, dir: String, target: CodecTarget) -[FS]> BodyCod
                 return Err(codec_fail("{path} does not parse: {diagnostic.what}"))
             }
         }
-        loop item in parsed.program.items.move() -> add_item(out, item.move())
+        loop item in parsed.program.items.move() -> add_item(^out, item.move())
     }
     if imported {
         loop position in first..<out.shapes.len() -> out.shapes[position].imported = true
@@ -195,14 +195,14 @@ read_shapes: fn(out: ^CodecOut, dir: String, target: CodecTarget) -[FS]> BodyCod
 
 add_item: fn(out: ^CodecOut, item: ^^Item) Never! {
     if item == .Struct(_) {
-        if item.move() == .Struct(def) -> add_struct(out, def.move())
+        if item.move() == .Struct(def) -> add_struct(^out, def.move())
         return
     }
     if item == .Enum(_) {
-        if item.move() == .Enum(def) -> add_enum(out, def.move())
+        if item.move() == .Enum(def) -> add_enum(^out, def.move())
         return
     }
-    if item.move() == .TypeAlias(def) -> add_alias(out, def.move())
+    if item.move() == .TypeAlias(def) -> add_alias(^out, def.move())
 }
 
 empty_shape: fn() -> CodecShape Never! {
@@ -216,7 +216,7 @@ add_struct: fn(out: ^CodecOut, def: ^^StructDef) Never! {
         if field.computed != None -> next
         shape.fields.push(CodecField{name: field.name.move(), ty: field.ty.move()})
     }
-    add_shape(out, def.name.move(), shape.move())
+    add_shape(^out, def.name.move(), shape.move())
 }
 
 add_enum: fn(out: ^CodecOut, def: ^^EnumDef) Never! {
@@ -239,14 +239,14 @@ add_enum: fn(out: ^CodecOut, def: ^^EnumDef) Never! {
         }
         shape.variants.push(row.move())
     }
-    add_shape(out, def.name.move(), shape.move())
+    add_shape(^out, def.name.move(), shape.move())
 }
 
 add_alias: fn(out: ^CodecOut, def: ^^TypeAliasDef) Never! {
     ^shape: empty_shape()
     shape.generic = def.type_params.len() > 0 || def.choices.len() > 0
     shape.alias = Val(def.target.move())
-    add_shape(out, def.name.move(), shape.move())
+    add_shape(^out, def.name.move(), shape.move())
 }
 
 // The first declaration of a name keeps its place; another one marks it
@@ -275,7 +275,7 @@ resolved: fn(out: CodecOut, ty: Type, at: String) -> Type BodyCodecError! {
         if shape.generic {
             return Err(codec_fail("{at}: {name} is generic, which the codec does not write"))
         }
-        if shape.alias == .Val(target) -> return resolved(out, target, "{at} ({name})")
+        if shape.alias == .Val(target) -> return resolved(out, target, "{at} ({name})")?
         return Ok(ty)
     }
     if ty == .List(element) {
@@ -325,13 +325,13 @@ mangled: fn(ty: Type) -> String Never! {
 
 // Every named type `ty` reaches, added to `out.reached` once each.
 reach: fn(out: ^CodecOut, ty: Type, at: String) BodyCodecError! {
-    if ty == .List(element) -> return reach(out, element, at)
-    if ty == .Option(inner) -> return reach(out, inner, at)
+    if ty == .List(element) -> return reach(^out, element, at)?
+    if ty == .Option(inner) -> return reach(^out, inner, at)?
     if ty == .Map(key, _, value) {
-        reach(out, key, at) ?? return Err(err)
-        return reach(out, value, at)
+        reach(^out, key, at) ?? return Err(err)
+        return reach(^out, value, at)?
     }
-    if ty == .Named(name) -> return reach_named(out, name, at)
+    if ty == .Named(name) -> return reach_named(^out, name, at)?
     Ok()
 }
 
@@ -356,7 +356,7 @@ reach_named: fn(out: ^CodecOut, name: String, at: String) BodyCodecError! {
             out.shapes[position].variants[variant_index].fields[index].ty = resolved(out, out.shapes[position].variants[variant_index].fields[index].ty, where) ?? return Err(err)
         }
     }
-    loop field_type in types -> reach(out, field_type, name) ?? return Err(err)
+    loop field_type in types -> reach(^out, field_type, name) ?? return Err(err)
     Ok()
 }
 
@@ -464,14 +464,14 @@ write_container: fn(out: ^CodecOut, ty: Type) Never! {
     }
     out.written[name] = true
     text: spelled(ty)
-    if ty == .List(element) -> return write_list(out, name, text, element)
-    if ty == .Option(inner) -> return write_option(out, name, text, inner)
-    if ty == .Map(key, _, value) -> write_map(out, name, text, key, value)
+    if ty == .List(element) -> return write_list(^out, name, text, element)
+    if ty == .Option(inner) -> return write_option(^out, name, text, inner)
+    if ty == .Map(key, _, value) -> write_map(^out, name, text, key, value)
 }
 
 // The put and get functions of the list type `text` of `element`.
 write_list: fn(out: ^CodecOut, name: String, text: String, element: Type) Never! {
-    write_container(out, element)
+    write_container(^out, element)
     least: if type_empty(out, element) -> 0 else -> 1
     ^lines: [String]{}
     lines.push("body_codec_put_{name}: fn(out: ^BodyCodecOut, values: {text}) Never! {{")
@@ -490,7 +490,7 @@ write_list: fn(out: ^CodecOut, name: String, text: String, element: Type) Never!
 
 // The put and get functions of the option type `text` of `inner`.
 write_option: fn(out: ^CodecOut, name: String, text: String, inner: Type) Never! {
-    write_container(out, inner)
+    write_container(^out, inner)
     ^lines: [String]{}
     lines.push("body_codec_put_{name}: fn(out: ^BodyCodecOut, value: {text}) Never! {{")
     lines.push("    if value == .Val(inner) {{")
@@ -510,8 +510,8 @@ write_option: fn(out: ^CodecOut, name: String, text: String, inner: Type) Never!
 
 // The put and get functions of the map type `text` from `key` to `value`.
 write_map: fn(out: ^CodecOut, name: String, text: String, key: Type, value: Type) Never! {
-    write_container(out, key)
-    write_container(out, value)
+    write_container(^out, key)
+    write_container(^out, value)
     ^lines: [String]{}
     lines.push("body_codec_put_{name}: fn(out: ^BodyCodecOut, values: {text}) Never! {{")
     lines.push("    body_codec_put_count(out, values.len())")
@@ -635,11 +635,11 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) Never! {
 write_shape: fn(out: ^CodecOut, name: String) BodyCodecError! {
     position: out.index.get(name) ?? return Err(codec_fail("no struct or enum {name}"))
     shape: out.shapes[position]
-    loop field in shape.fields -> write_container(out, field.ty)
+    loop field in shape.fields -> write_container(^out, field.ty)
     loop variant in shape.variants {
-        loop field in variant.fields -> write_container(out, field.ty)
+        loop field in variant.fields -> write_container(^out, field.ty)
     }
-    if shape.is_enum -> write_enum(out, name, shape) else -> write_struct(out, name, shape)
+    if shape.is_enum -> write_enum(^out, name, shape) else -> write_struct(^out, name, shape)
     Ok()
 }
 
@@ -652,12 +652,12 @@ PACKET_HEADER: "// The checked-body packet codec, generated by Compiler/Toolchai
 render: fn(target: CodecTarget) -[FS]> String BodyCodecError! {
     ^out: CodecOut{shapes: [CodecShape]{}, index: [String:Int]{}, hand: [String:Bool]{}, imported: [String:Bool]{}, reached: [String]{}, seen: [String:Bool]{}, written: [String:Bool]{}, blocks: [String]{}}
     importing: target.package != ""
-    loop path in target.hand_files -> read_hand(out, path, target) ?? return Err(err)
-    loop dir in target.shape_dirs -> read_shapes(out, dir, target) ?? return Err(err)
-    loop root in target.roots -> reach_named(out, root, root) ?? return Err(err)
-    settle(out) ?? return Err(err)
+    loop path in target.hand_files -> read_hand(^out, path, target) ?? return Err(err)
+    loop dir in target.shape_dirs -> read_shapes(^out, dir, target) ?? return Err(err)
+    loop root in target.roots -> reach_named(^out, root, root) ?? return Err(err)
+    settle(^out) ?? return Err(err)
     names: loop name in out.reached -> name
-    loop name in names -> write_shape(out, name) ?? return Err(err)
+    loop name in names -> write_shape(^out, name) ?? return Err(err)
     body: out.blocks.join("\n\n")
     uses: if importing -> imports_of(out, target.package, body, target.named) else -> ""
     // Written as `jet fmt` writes it, so the formatter leaves the file as is.

@@ -47,7 +47,7 @@ jet_cli_foreign_probe_shared: fn(tools: JetCLINativeCTools, name: String) -[Env,
 // `lib<lib>.so` under `{cache}/shared/<key>` and return the directory holding
 // that shared library.
 jet_cli_foreign_compile_shared: fn(closure: ^JetCLIClosureCTools, lib: String, directory: String, cache: String) -[FS, Env, Exec, Time.Wait]> String JetCLIForeignLinkError! {
-    jet_cli_native_c_tool_digest(closure) ?? return Err(err)
+    jet_cli_native_c_tool_digest(^closure) ?? return Err(err)
     tools: closure.tools
     flags: [String]{"-std=c11", "-O2", "-fPIC", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-D_GNU_SOURCE"}
     ^paths: [String]{}
@@ -58,11 +58,11 @@ jet_cli_foreign_compile_shared: fn(closure: ^JetCLIClosureCTools, lib: String, d
     paths = jet_cli_sorted_set(paths)
     ^sources: [String]{}
     ^identity: cli_crypto.Hasher.new()
-    jet_cli_native_c_identity(identity, "jet-native-c-shared-v1", tools, closure.tool_digest, flags)
+    jet_cli_native_c_identity(^identity, "jet-native-c-shared-v1", tools, closure.tool_digest, flags)
     loop path in paths {
         content: cli_files.read_bytes(path) ?? return Err(jet_cli_foreign_link_error("couldn't read C input `{path}`: {err}"))
         relative: path.removeprefix("{directory}/")
-        jet_cli_foreign_hash_field(identity, relative, content)
+        jet_cli_foreign_hash_field(^identity, relative, content)
         if path.ends_with(".c") -> sources.push(path)
     }
     if sources.len() == 0 {
@@ -84,7 +84,7 @@ jet_cli_foreign_compile_shared: fn(closure: ^JetCLIClosureCTools, lib: String, d
         if !receipt.success {
             return Err(jet_cli_foreign_link_error("C compiler rejected `{sources[index]}`: {receipt.errors}"))
         }
-        jet_cli_foreign_hash_field(identity, "preprocessed", receipt.output.bytes())
+        jet_cli_foreign_hash_field(^identity, "preprocessed", receipt.output.bytes())
         preprocessed.push(receipt.output)
     }
     key: identity.digest()
@@ -159,7 +159,7 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
     ^dyn_lib_dirs: [String]{}
     ^dyn_rpath_dirs: [String]{}
     ^dyn_libs: [String]{}
-    loop dir in link_dirs -> jet_cli_dynamic_push_unique(dyn_lib_dirs, "{dir}")
+    loop dir in link_dirs -> jet_cli_dynamic_push_unique(^dyn_lib_dirs, "{dir}")
     loop lib in libraries {
         if jet_cli_is_libc_family(lib) -> next
         mode: jet_cli_link_part_mode(parts, lib)
@@ -188,8 +188,8 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
         }
         if mode == "static" {
             if directories.len() > 0 {
-                path: jet_cli_foreign_static_archive(closure, lib, directories, cache, true) ?? return Err(err)
-                jet_cli_dynamic_push_unique(static_archives, path)
+                path: jet_cli_foreign_static_archive(^closure, lib, directories, cache, true) ?? return Err(err)
+                jet_cli_dynamic_push_unique(^static_archives, path)
                 next
             }
             ^found_static: ""
@@ -199,7 +199,7 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
                 }
             }
             if found_static != "" {
-                jet_cli_dynamic_push_unique(static_archives, found_static)
+                jet_cli_dynamic_push_unique(^static_archives, found_static)
                 next
             }
             ^pc_out: ""
@@ -223,19 +223,19 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
                 if pc_names.len() == 0 -> pc_names.push("{lib}")
                 loop name in pc_names {
                     if jet_cli_is_libc_family(name) -> next
-                    path: jet_cli_foreign_static_archive(closure, name, pc_dirs, cache, false) ?? return Err(err)
-                    jet_cli_dynamic_push_unique(static_archives, path)
+                    path: jet_cli_foreign_static_archive(^closure, name, pc_dirs, cache, false) ?? return Err(err)
+                    jet_cli_dynamic_push_unique(^static_archives, path)
                 }
                 next
             }
-            if jet_cli_foreign_static_archive(closure, lib, [String]{}, cache, false) == .Ok(path) {
-                jet_cli_dynamic_push_unique(static_archives, path)
+            if jet_cli_foreign_static_archive(^closure, lib, [String]{}, cache, false) == .Ok(path) {
+                jet_cli_dynamic_push_unique(^static_archives, path)
                 next
             }
             if declared_system {
                 directory: jet_cli_foreign_nix_directory(lib, jet_cli_foreign_canonical_nix_attr(lib), root) ?? return Err(err)
-                path: jet_cli_foreign_static_archive(closure, lib, [String]{directory}, cache, false) ?? return Err(err)
-                jet_cli_dynamic_push_unique(static_archives, path)
+                path: jet_cli_foreign_static_archive(^closure, lib, [String]{directory}, cache, false) ?? return Err(err)
+                jet_cli_dynamic_push_unique(^static_archives, path)
                 next
             }
             return Err(jet_cli_foreign_link_error("C static archive `{lib}` was not found"))
@@ -244,15 +244,15 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
         if directories.len() > 0 {
             dir: directories[0]
             if cli_files.is_file("{dir}/lib{lib}.so") {
-                jet_cli_dynamic_push_unique(dyn_lib_dirs, "{dir}")
-                jet_cli_dynamic_push_unique(dyn_rpath_dirs, "{dir}")
-                jet_cli_dynamic_push_unique(dyn_libs, "{lib}")
+                jet_cli_dynamic_push_unique(^dyn_lib_dirs, "{dir}")
+                jet_cli_dynamic_push_unique(^dyn_rpath_dirs, "{dir}")
+                jet_cli_dynamic_push_unique(^dyn_libs, "{lib}")
                 next
             }
-            built_dir: jet_cli_foreign_compile_shared(closure, lib, dir, cache) ?? return Err(err)
-            jet_cli_dynamic_push_unique(dyn_lib_dirs, "{built_dir}")
-            jet_cli_dynamic_push_unique(dyn_rpath_dirs, "{built_dir}")
-            jet_cli_dynamic_push_unique(dyn_libs, "{lib}")
+            built_dir: jet_cli_foreign_compile_shared(^closure, lib, dir, cache) ?? return Err(err)
+            jet_cli_dynamic_push_unique(^dyn_lib_dirs, "{built_dir}")
+            jet_cli_dynamic_push_unique(^dyn_rpath_dirs, "{built_dir}")
+            jet_cli_dynamic_push_unique(^dyn_libs, "{lib}")
             next
         }
         ^found_so_dir: ""
@@ -262,9 +262,9 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
             }
         }
         if found_so_dir != "" {
-            jet_cli_dynamic_push_unique(dyn_lib_dirs, "{found_so_dir}")
-            jet_cli_dynamic_push_unique(dyn_rpath_dirs, "{found_so_dir}")
-            jet_cli_dynamic_push_unique(dyn_libs, "{lib}")
+            jet_cli_dynamic_push_unique(^dyn_lib_dirs, "{found_so_dir}")
+            jet_cli_dynamic_push_unique(^dyn_rpath_dirs, "{found_so_dir}")
+            jet_cli_dynamic_push_unique(^dyn_libs, "{lib}")
             next
         }
         ^pc_out: ""
@@ -283,23 +283,23 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
             loop word in pc_out.replace("\n", " ").replace("\t", " ").split(" ").to_list() {
                 if word.starts_with("-L") {
                     dir: word.removeprefix("-L")
-                    jet_cli_dynamic_push_unique(dyn_lib_dirs, "{dir}")
-                    jet_cli_dynamic_push_unique(dyn_rpath_dirs, "{dir}")
+                    jet_cli_dynamic_push_unique(^dyn_lib_dirs, "{dir}")
+                    jet_cli_dynamic_push_unique(^dyn_rpath_dirs, "{dir}")
                 }
                 if word.starts_with("-l") -> pc_names.push(word.removeprefix("-l"))
             }
             if pc_names.len() == 0 -> pc_names.push("{lib}")
             loop name in pc_names {
-                if !jet_cli_is_libc_family(name) -> jet_cli_dynamic_push_unique(dyn_libs, name)
+                if !jet_cli_is_libc_family(name) -> jet_cli_dynamic_push_unique(^dyn_libs, name)
             }
             next
         }
         if jet_cli_foreign_probe_shared(tools, lib) == .Val(so_path) {
             if jet_cli_parent(so_path) == .Val(dir) {
-                jet_cli_dynamic_push_unique(dyn_lib_dirs, "{dir}")
-                jet_cli_dynamic_push_unique(dyn_rpath_dirs, "{dir}")
+                jet_cli_dynamic_push_unique(^dyn_lib_dirs, "{dir}")
+                jet_cli_dynamic_push_unique(^dyn_rpath_dirs, "{dir}")
             }
-            jet_cli_dynamic_push_unique(dyn_libs, "{lib}")
+            jet_cli_dynamic_push_unique(^dyn_libs, "{lib}")
             next
         }
         if declared_system {
@@ -307,9 +307,9 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
             if !cli_files.is_file("{dir}/lib{lib}.so") {
                 return Err(jet_cli_foreign_link_error("C shared library `{lib}` was not found in `{dir}`"))
             }
-            jet_cli_dynamic_push_unique(dyn_lib_dirs, "{dir}")
-            jet_cli_dynamic_push_unique(dyn_rpath_dirs, "{dir}")
-            jet_cli_dynamic_push_unique(dyn_libs, "{lib}")
+            jet_cli_dynamic_push_unique(^dyn_lib_dirs, "{dir}")
+            jet_cli_dynamic_push_unique(^dyn_rpath_dirs, "{dir}")
+            jet_cli_dynamic_push_unique(^dyn_libs, "{lib}")
             next
         }
         return Err(jet_cli_foreign_link_error("C dependency `{lib}` was not declared and no shared library `lib{lib}.so` was found"))
@@ -318,11 +318,11 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
         if !cli_files.is_file(archive) {
             return Err(jet_cli_foreign_link_error("the `link_args` archive `{archive}` doesn't exist"))
         }
-        jet_cli_dynamic_push_unique(static_archives, archive)
+        jet_cli_dynamic_push_unique(^static_archives, archive)
     }
-    if rust_helper == .Val(path) -> jet_cli_dynamic_push_unique(static_archives, path)
-    if jet_cli_native_inline_c(closure, facts, cache) == {
-        .Val(archive) -> jet_cli_dynamic_push_unique(static_archives, archive)
+    if rust_helper == .Val(path) -> jet_cli_dynamic_push_unique(^static_archives, path)
+    if jet_cli_native_inline_c(^closure, facts, cache) == {
+        .Val(archive) -> jet_cli_dynamic_push_unique(^static_archives, archive)
         .None -> {}
         .Err(error) -> return Err(error)
     }

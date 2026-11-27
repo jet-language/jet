@@ -191,11 +191,11 @@ whole_or: fn(value: Dyn?, fallback: Int) -> Int Err! {
 }
 
 corpus_shape: fn(spec: Dyn) -> Corpus Err! {
-    seed: whole_or(first_member(spec, ["seed"]), -1)
-    case_count: whole_or(first_member(spec, ["case_count", "caseCount"]), 0)
-    bytes_per_case: whole_or(first_member(spec, ["bytes_per_case", "bytesPerCase"]), 0)
-    metadata_bytes: whole_or(first_member(spec, ["metadata_bytes", "metadataBytes"]), RECORD_METADATA_BYTES)
-    payload_bytes: whole_or(first_member(spec, ["payload_bytes", "payloadBytes"]), bytes_per_case - metadata_bytes)
+    seed: whole_or(first_member(spec, ["seed"]), -1)?
+    case_count: whole_or(first_member(spec, ["case_count", "caseCount"]), 0)?
+    bytes_per_case: whole_or(first_member(spec, ["bytes_per_case", "bytesPerCase"]), 0)?
+    metadata_bytes: whole_or(first_member(spec, ["metadata_bytes", "metadataBytes"]), RECORD_METADATA_BYTES)?
+    payload_bytes: whole_or(first_member(spec, ["payload_bytes", "payloadBytes"]), bytes_per_case - metadata_bytes)?
     // An unset generator is the one generator there is.
     generator_known: [Dyn.Null, Dyn.Text(CORPUS_GENERATOR)].contains(dyn_at(spec, "generator"))
     if seed < 0 || seed > WORD_MASK || case_count < 1 || bytes_per_case < 8 || bytes_per_case > 255 || metadata_bytes < RECORD_METADATA_BYTES || metadata_bytes >= bytes_per_case || payload_bytes < 1 || payload_bytes != bytes_per_case - metadata_bytes || !generator_known {
@@ -211,7 +211,7 @@ byte_at: fn(data: [U8], offset: Int) -> Int { Int{data[offset]} }
 // length it declares and the index it reads, both drawn from its payload so
 // a valid read stays inside it and an out-of-bounds one leaves it, and a tag.
 generate_corpus: fn(spec: Dyn) -> Corpus Err! {
-    ^corpus: corpus_shape(spec)
+    ^corpus: corpus_shape(spec)?
     payload: corpus.payload_bytes
     ^data: [U8]{}
     ^state: corpus.seed
@@ -309,7 +309,7 @@ or_null_text: fn(value: String?) -> Dyn {
 
 // Sets `key` of `out` to the member of `tree` at `path` when it is set.
 copy_member: fn(out: ^Dyn, key: String, tree: Dyn, path: String) {
-    put_present(out, key, member(tree, path))
+    put_present(^out, key, member(tree, path))
 }
 
 // The first member of `paths` that is set.
@@ -459,8 +459,8 @@ hardening_payload: fn(finding: Finding, runner: Dyn, process: Dyn, pass: AxisPas
     evidence["seed"] = "{pass.corpus.seed}"
     evidence["targetCommit"] = pass.run.target_commit
     evidence["classification"] = finding.kind
-    copy_member(evidence, "stdoutBytes", process, "stdout_bytes")
-    copy_member(evidence, "stderrBytes", process, "stderr_bytes")
+    copy_member(^evidence, "stdoutBytes", process, "stdout_bytes")
+    copy_member(^evidence, "stderrBytes", process, "stderr_bytes")
     evidence["exit"] = dyn_at(process, "code")
     evidence["signal"] = dyn_at(process, "signal")
     evidence["timeout"] = Dyn.Bool(is_true(process, "timed_out") || truthy_at(process, "resource_exceeded"))
@@ -525,7 +525,7 @@ record_finding: fn(receipts: ^[FindingReceipt], finding: Finding, runner: Dyn, p
     receipts[at].rails.sort()
     ^occurrence: Dyn.object()
     occurrence["runner"] = rail
-    copy_member(occurrence, "language", runner, "language")
+    copy_member(^occurrence, "language", runner, "language")
     occurrence["phase"] = finding.phase
     occurrence["pattern"] = finding.pattern
     occurrence["excerpts"] = texts(finding.excerpts)
@@ -567,7 +567,7 @@ runner_corpus: fn(pass: AxisPass) -> Dyn {
     corpus: pass.corpus
     valid: pass.summary.counts[CASE_VALID]
     ^out: Dyn.object()
-    copy_member(out, "path", pass.axis, "corpus/path")
+    copy_member(^out, "path", pass.axis, "corpus/path")
     out["seed"] = corpus.seed
     out["case_count"] = corpus.case_count
     out["bytes_per_case"] = corpus.bytes_per_case
@@ -587,16 +587,16 @@ base_runner_result: fn(pass: AxisPass, runner: Dyn) -> Dyn {
     enforcement["memory"] = "process-tree VmRSS monitor"
     enforcement["wall"] = "harness process-group timeout"
     ^out: Dyn.object()
-    copy_member(out, "id", runner, "id")
-    copy_member(out, "language", runner, "language")
+    copy_member(^out, "id", runner, "id")
+    copy_member(^out, "language", runner, "language")
     out["tools"] = Dyn.Array([Dyn]{})
     out["source_files"] = Dyn.Array([Dyn]{})
     out["corpus"] = runner_corpus(pass)
-    copy_member(out, "resource_budget", pass.axis, "budget")
+    copy_member(^out, "resource_budget", pass.axis, "budget")
     out["resource_enforcement"] = enforcement
-    copy_member(out, "evidence", runner, "evidence")
+    copy_member(^out, "evidence", runner, "evidence")
     out["declared_compile"] = dyn_at(runner, "compile")
-    copy_member(out, "declared_run", runner, "run")
+    copy_member(^out, "declared_run", runner, "run")
     out["status"] = "unmeasured"
     out["findings"] = Dyn.Array([Dyn]{})
     out
@@ -647,28 +647,28 @@ fail_runner: fn(result: ^Dyn, reason: String) {
 // charge to `progress.stage`.
 run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: ^Dyn, progress: ^RunnerProgress) -[FS, Exec]> Err! {
     runner_dir: files.join(pass.axis_dir, Regex{"[^A-Za-z0-9_.-]"}.replace(text_or_empty(runner, "id"), "_"))
-    files.create_dir_all(runner_dir)
-    staged: host.stage_files(runner_dir, dyn_at(runner, "files"))
+    files.create_dir_all(runner_dir)?
+    staged: host.stage_files(runner_dir, dyn_at(runner, "files"))?
     if staged == .Array(_) -> result["source_files"] = staged else {
         return Err("axis file staging did not return a file list")
     }
-    input_path: host.stage_path(runner_dir, text_or_empty(pass.axis, "corpus/path"))
-    files.create_dir_all(files.dirname(input_path))
-    files.write_bytes(input_path, pass.corpus.data)
-    copied: host.file_sha256(input_path)
+    input_path: host.stage_path(runner_dir, text_or_empty(pass.axis, "corpus/path"))?
+    files.create_dir_all(files.dirname(input_path))?
+    files.write_bytes(input_path, pass.corpus.data)?
+    copied: host.file_sha256(input_path)?
     ^corpus: dyn_at(result, "corpus")
     corpus["copied_sha256"] = copied
     corpus["matches_generator"] = Dyn.Bool(copied == pass.corpus.sha256)
     result["corpus"] = corpus
     if copied != pass.corpus.sha256 {
-        mark_runner_failure(result, "setup", Dyn.Null, "copied fuzz corpus digest {copied} does not match generated digest {pass.corpus.sha256}")
+        mark_runner_failure(^result, "setup", Dyn.Null, "copied fuzz corpus digest {copied} does not match generated digest {pass.corpus.sha256}")
         return Ok()
     }
-    progress.probes = host.probe_tools(runner_dir, dyn_at(runner, "tools"), pass.run.jet_bin)
+    progress.probes = host.probe_tools(runner_dir, dyn_at(runner, "tools"), pass.run.jet_bin)?
     result["tools"] = Dyn.Array(progress.probes.copy())
     if progress.probes.find(fn(probe) { text_at(probe, "status") == Val("unavailable") }) == .Val(probe) {
         result["status"] = "unavailable"
-        copy_member(result, "reason", probe, "reason")
+        copy_member(^result, "reason", probe, "reason")
         return Ok()
     }
     if progress.probes.find(fn(probe) { text_at(probe, "status") == Val("probe_failed") }) == .Val(probe) {
@@ -690,24 +690,24 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
     budget: dyn_at(pass.axis, "budget")
     if member(runner, "compile") == .Val(declared) {
         progress.stage = "compile"
-        command: host.command(declared, pass.run.jet_bin)
+        command: host.command(declared, pass.run.jet_bin)?
         progress.command = texts(command)
-        compiled: host.run_command(runner_dir, command, budget)
+        compiled: host.run_command(runner_dir, command, budget)?
         evidence: evidence_of(compiled.process, pass.run.output_limit)
         result["compile"] = stage_record(compiled.command, evidence)
         progress.findings.extend(classify("compile", evidence, pass, patterns))
         if evidence.code != Val(0) || evidence.timed_out || evidence.resource_exceeded != None {
             result["findings"] = findings_tree(progress.findings, pass, progress.probes)
             if progress.findings.len() > 0 -> result["status"] = "finding" else {
-                fail_runner(result, "compile exited {shown_code(evidence.code)}")
+                fail_runner(^result, "compile exited {shown_code(evidence.code)}")
             }
             return Ok()
         }
     }
     progress.stage = "run"
-    command: host.command(dyn_at(runner, "run"), pass.run.jet_bin)
+    command: host.command(dyn_at(runner, "run"), pass.run.jet_bin)?
     progress.command = texts(command)
-    ran: host.run_command(runner_dir, command, budget)
+    ran: host.run_command(runner_dir, command, budget)?
     evidence: evidence_of(ran.process, pass.run.output_limit)
     result["run"] = stage_record(ran.command, evidence)
     result["toolchain"] = Dyn.Array(progress.probes.copy())
@@ -719,7 +719,7 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
     output["actual_sha256"] = Dyn.Text(sha256_text(evidence.stdout))
     result["output"] = output
     progress.findings.extend(classify("run", evidence, pass, patterns))
-    unchanged: host.file_sha256(input_path) == copied
+    unchanged: host.file_sha256(input_path)? == copied
     result["input_unchanged"] = Dyn.Bool(unchanged)
     if !unchanged {
         integrity: "runner modified the shared fuzz input"
@@ -728,11 +728,11 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
     result["findings"] = findings_tree(progress.findings, pass, progress.probes)
     if {
         progress.findings.len() > 0 -> result["status"] = "finding"
-        evidence.resource_exceeded != None -> fail_runner(result, evidence.resource_exceeded ?? "")
-        evidence.timed_out -> fail_runner(result, "run exceeded {wall_budget(pass)}ms wall budget")
-        evidence.code != Val(0) -> fail_runner(result, "run exited {shown_code(evidence.code)}")
+        evidence.resource_exceeded != None -> fail_runner(^result, evidence.resource_exceeded ?? "")
+        evidence.timed_out -> fail_runner(^result, "run exceeded {wall_budget(pass)}ms wall budget")
+        evidence.code != Val(0) -> fail_runner(^result, "run exited {shown_code(evidence.code)}")
         evidence.stdout != pass.expected -> {
-            fail_runner(result, "run stdout did not match the declared oracle")
+            fail_runner(^result, "run stdout did not match the declared oracle")
         }
         else -> result["status"] = "complete"
     }
@@ -742,9 +742,9 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
 run_runner: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H) -[FS, Exec]> RunnerOutcome {
     ^result: base_runner_result(pass, runner)
     ^progress: RunnerProgress{stage: "setup", command: Dyn.Null, probes: [Dyn]{}, findings: [Finding]{}}
-    if run_stages(pass, runner, host, result, progress) == .Err(failure) {
+    if run_stages(pass, runner, host, ^result, ^progress) == .Err(failure) {
         result["findings"] = findings_tree(progress.findings, pass, progress.probes)
-        mark_runner_failure(result, progress.stage, progress.command, failure.message)
+        mark_runner_failure(^result, progress.stage, progress.command, failure.message)
     }
     RunnerOutcome{result: result, findings: progress.findings}
 }
@@ -764,13 +764,13 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
     spec: member(axis, "corpus") ?? return Err("memory-safety axis has no corpus or runners")
     if declared.len() == 0 -> return Err("memory-safety axis has no corpus or runners")
     axis_dir: files.join(run.run_dir, "axes/memory-safety-fuzz")
-    files.create_dir_all(axis_dir)
-    corpus: generate_corpus(spec)
+    files.create_dir_all(axis_dir)?
+    corpus: generate_corpus(spec)?
     summary: record_summary(corpus)
     expected: expected_output(summary, corpus)
-    corpus_path: host.stage_path(axis_dir, text_or_empty(axis, "corpus/path"))
-    files.create_dir_all(files.dirname(corpus_path))
-    files.write_bytes(corpus_path, corpus.data)
+    corpus_path: host.stage_path(axis_dir, text_or_empty(axis, "corpus/path"))?
+    files.create_dir_all(files.dirname(corpus_path))?
+    files.write_bytes(corpus_path, corpus.data)?
     pass: AxisPass{axis: axis, axis_dir: axis_dir, corpus: corpus, summary: summary, expected: expected, run: run}
     ^receipts: [FindingReceipt]{}
     ^runners: [Dyn]{}
@@ -779,7 +779,7 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
         process: first_member(outcome.result, ["run/process", "compile/process"]) ?? evidence_tree(evidence_of(CommandOutcome{code: None, signal: None, timed_out: false, resource_exceeded: None, stdout: "", stderr: ""}, 0))
         command: first_member(outcome.result, ["run/command", "compile/command", "declared_run", "declared_compile"]) ?? Dyn.Array([Dyn]{})
         loop finding in outcome.findings {
-            record_finding(receipts, finding, runner, process, pass, command)
+            record_finding(^receipts, finding, runner, process, pass, command)
         }
         runners.push(outcome.result)
     }
@@ -793,7 +793,7 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
     valid: summary.counts[CASE_VALID]
     findings: Dyn.Array(receipts.map(fn(receipt) { receipt_tree(receipt) }))
     ^corpus_out: Dyn.object()
-    copy_member(corpus_out, "path", axis, "corpus/path")
+    copy_member(^corpus_out, "path", axis, "corpus/path")
     corpus_out["generator"] = CORPUS_GENERATOR
     corpus_out["seed"] = corpus.seed
     corpus_out["case_count"] = corpus.case_count
@@ -826,12 +826,12 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
     out["required"] = Dyn.Bool(text_at(axis, "status") == Val("required"))
     out["status"] = if measured -> "complete" else -> "incomplete"
     out["contract"] = axis
-    copy_member(out, "schema", axis, "schema")
-    copy_member(out, "metric", axis, "metric")
+    copy_member(^out, "schema", axis, "schema")
+    copy_member(^out, "metric", axis, "metric")
     out["corpus"] = corpus_out
     out["oracle"] = oracle
-    copy_member(out, "budget", axis, "budget")
-    copy_member(out, "fairness", axis, "fairness")
+    copy_member(^out, "budget", axis, "budget")
+    copy_member(^out, "fairness", axis, "fairness")
     out["metrics"] = metrics
     out["expected_stdout"] = expected
     out["runners"] = Dyn.Array(runners)
@@ -880,7 +880,7 @@ TestMemoryHost: struct {
 
         file_sha256: fn(self, path: String) -> String Err! {
             if self.fails == "digest" -> return Ok("bad-digest")
-            Ok(crypto.sha256(files.read_bytes(path)).hex())
+            Ok(crypto.sha256(files.read_bytes(path)?).hex())
         }
     }
 }
@@ -890,7 +890,7 @@ test_memory_report: fn(fails: String) -> Dyn {
     run: FuzzRun{run_dir: dir.copy(), repo_dir: dir.copy(), jet_bin: "jet", output_limit: MEMORY_OUTPUT_LIMIT, target_commit: MEMORY_TARGET_COMMIT}
     host: TestMemoryHost{fails: fails}
     report: run_memory_safety_fuzz_axis(test_memory_axis(), run, host) ?? panic("axis: {err.message}")
-    files.remove_all(dir)
+    files.remove_all(dir)?
     report
 }
 
@@ -934,34 +934,34 @@ assert_blocked: fn(report: Dyn, stage: String, copied: Dyn) {
 }
 
 #Test("setup exceptions retain corpus identity and block publication") {
-    report: test_memory_report("staging")
+    report: test_memory_report("staging")?
     assert_blocked(report, "setup", Dyn.Null)
     assert_eq(text_at(report, "runners/0/setup/process/stderr"), Val("staging failed"))
 }
 
 #Test("compile exceptions retain corpus identity and block publication") {
-    report: test_memory_report("compile")
+    report: test_memory_report("compile")?
     assert_blocked(report, "compile", member(report, "corpus/sha256") ?? Dyn.Null)
     assert_eq(text_at(report, "runners/0/compile/process/stderr"), Val("compile failed"))
     assert_eq(texts_at(report, "runners/0/compile/command"), ["test-compiler", "source"])
 }
 
 #Test("run exceptions retain corpus identity and block publication") {
-    report: test_memory_report("run")
+    report: test_memory_report("run")?
     assert_blocked(report, "run", member(report, "corpus/sha256") ?? Dyn.Null)
     assert_eq(text_at(report, "runners/0/run/process/stderr"), Val("run failed"))
     assert_eq(texts_at(report, "runners/0/run/command"), ["test-runner"])
 }
 
 #Test("a copied corpus digest mismatch fails closed before any rail executes") {
-    report: test_memory_report("digest")
+    report: test_memory_report("digest")?
     assert_blocked(report, "setup", Dyn.Text("bad-digest"))
     assert((text_at(report, "runners/0/failure/reason") ?? "").contains("does not match generated digest"))
     assert(found_at(report, "runners/0/setup/process/code") == Dyn.Null)
 }
 
 #Test("findings retain exact classification and the Tower dedup command path") {
-    report: test_memory_report("")
+    report: test_memory_report("")?
     assert(text_at(report, "status") == Val("complete") && text_at(report, "publication/status") == Val("blocked"))
     assert(texts_at(report, "publication/blockers").join("; ").contains("1 deduplicated finding receipt"))
     assert(int_at(report, "metrics/memory_safety_findings") == Val(1) && int_at(report, "metrics/finding_occurrences") == Val(1))

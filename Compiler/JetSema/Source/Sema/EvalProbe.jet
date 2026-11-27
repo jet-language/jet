@@ -184,8 +184,8 @@ sema_eval_probes: fn(probes: [SemaEvalProbe]) -> SemaEvalProbes { SemaEvalProbes
 sema_eval_probe_answers: fn(modules: ^[SemaGraphModuleResult]) -> [SemaEvalProbeAnswer] {
     ^rows: [SemaEvalProbeAnswer]{}
     loop index in 0..<modules.len() {
-        taken: compiler_take_rows<SemaEvalProbeAnswer>(modules[index].eval_answers)
-        loop answer in taken.move() -> sema_eval_answer_put(rows, answer)
+        taken: compiler_take_rows<SemaEvalProbeAnswer>(^modules[index].eval_answers)
+        loop answer in taken.move() -> sema_eval_answer_put(^rows, answer)
     }
     rows.sort_by(fn(left: SemaEvalProbeAnswer, right: SemaEvalProbeAnswer) { (left.probe <=> right.probe).then(left.expression <=> right.expression).then(left.function <=> right.function) })
     rows
@@ -206,7 +206,7 @@ sema_eval_probe_parse: fn(text: String, offset: Int) -> SemaEvalProbeParse {
         return SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
     }
     loop token_index in 0..<lexed.tokens.len() {
-        token_shift_spans(lexed.tokens[token_index], shift, lexed.tables.literals)
+        token_shift_spans(^lexed.tokens[token_index], shift, ^lexed.tables.literals)
     }
     ^parsed: parse_lexed(lexed)
     loop diagnostic in parsed.diagnostics.move() -> diagnostics.push(diagnostic)
@@ -261,8 +261,8 @@ sema_eval_walk_for: fn(probes: SemaEvalProbes, module_identity: ModuleID, span: 
 // otherwise an expression. Each probe it answers checks its expressions here.
 sema_eval_probe_visit: fn(span: Span, statement: Bool, check: ^SemaBodyCheck) {
     loop asked in sema_eval_walk_matches(check.context.eval_walk, check.program.*, span, statement) {
-        answers: loop (expression, value) in asked.expressions -> sema_eval_probe_check(value, asked.row, expression, asked.exact, check)
-        sema_eval_walk_store(check.context.eval_walk, asked.local, asked.exact, answers)
+        answers: loop (expression, value) in asked.expressions -> sema_eval_probe_check(value, asked.row, expression, asked.exact, ^check)
+        sema_eval_walk_store(^check.context.eval_walk, asked.local, asked.exact, answers)
     }
 }
 
@@ -300,7 +300,7 @@ sema_eval_walk_matches: fn(walk: SemaEvalWalk, program: SemaProgramTables, span:
 }
 
 sema_eval_walk_store: fn(walk: ^SemaEvalWalk, local: Int, exact: Bool, answers: ^^[SemaEvalProbeAnswer]) {
-    loop answer in answers.move() -> sema_eval_answer_put(walk.answers, answer)
+    loop answer in answers.move() -> sema_eval_answer_put(^walk.answers, answer)
     if exact -> walk.exact[local] = true
 }
 
@@ -322,8 +322,8 @@ sema_eval_walk_take_back: fn(context: ^SemaCheckContext, child: ^SemaCheckContex
     if child.eval_walk.rows.len() == 0 {
         return
     }
-    taken: compiler_take_rows<SemaEvalProbeAnswer>(child.eval_walk.answers)
-    loop answer in taken.move() -> sema_eval_answer_put(context.eval_walk.answers, answer)
+    taken: compiler_take_rows<SemaEvalProbeAnswer>(^child.eval_walk.answers)
+    loop answer in taken.move() -> sema_eval_answer_put(^context.eval_walk.answers, answer)
     loop (local, answered) in child.eval_walk.exact {
         if answered -> context.eval_walk.exact[local] = true
     }
@@ -362,11 +362,11 @@ sema_eval_probe_check: fn(value: Expr, probe: Int, expression: Int, exact: Bool,
     lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: value}, span: span, meta: ast_empty_lambda_meta()}
     expected: Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
     ^diagnostics: [Diagnostic]{}
-    sema_body_check_swap(check, probe_state, probe_context)
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    checked: sema_expression_lambda_with_host(lambda, Val(expected), check, false, false, false, true)
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    sema_body_check_swap(check, probe_state, probe_context)
+    sema_body_check_swap(^check, ^probe_state, ^probe_context)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    checked: sema_expression_lambda_with_host(lambda, Val(expected), ^check, false, false, false, true)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    sema_body_check_swap(^check, ^probe_state, ^probe_context)
     ^answer: SemaEvalProbeAnswer{probe: probe, expression: expression, function: check.context.eval_walk.function, exact: exact, span: span, complete: false, value_type: None, captures: [TCapture]{}, refusals: [Diagnostic]{}, effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}}, lent: lent}
     loop diagnostic in diagnostics.move() {
         if diagnostic.severity != DIAGNOSTIC_ERROR || (diagnostic.detail ?? "").starts_with(sema_failure_obligation_mark()) || (lent && diagnostic.code == "E0120") {
@@ -421,14 +421,14 @@ sema_eval_probe_effect_refusals: fn(answer: SemaEvalProbeAnswer, nodes: [SemaEff
     ^refusals: [Diagnostic]{}
     if !answer.complete -> return refusals
     ^own: [String]{}
-    loop name in answer.effects.direct -> sema_effect_set_add(own, name)
-    if answer.effects.maximal -> sema_effect_set_union(own, authority_grantable_roots())
-    sema_eval_probe_row_refusals(own, "this expression", answer.span, refusals)
+    loop name in answer.effects.direct -> sema_effect_set_add(^own, name)
+    if answer.effects.maximal -> sema_effect_set_union(^own, authority_grantable_roots())
+    sema_eval_probe_row_refusals(own, "this expression", answer.span, ^refusals)
     loop edge in answer.effects.call_edges {
         if edge == "__jet_panic__" -> next
         target: sema_effect_node_index(calls.node_by_key, edge) ?? next
         callee: "`{nodes[target].display_key}`"
-        sema_eval_probe_row_refusals(solved[target], callee, answer.span, refusals)
+        sema_eval_probe_row_refusals(solved[target], callee, answer.span, ^refusals)
         if target < solved_writes.len() {
             if solved_writes[target] == .Val(written) {
                 refusals.push(sema_eval_probe_writer_refusal(callee, written, answer.span))
@@ -454,13 +454,13 @@ SemaEvalHeldRows: struct {
 
 sema_eval_held_rows: fn(functions: [FnBody]) -> SemaEvalHeldRows Never! {
     ^by_key: SemaEvalHeldRows{keys: name_table_sized(functions.len() + 1), rows: [Int]{-1}}
-    loop (row, held) in functions -> sema_eval_held_set(by_key, held.key, row)
+    loop (row, held) in functions -> sema_eval_held_set(^by_key, held.key, row)
     by_key
 }
 
 // Puts the function keyed `key` at row `row`, in place of any other.
 sema_eval_held_set: fn(by_key: ^SemaEvalHeldRows, key: String, row: Int) Never! {
-    id: name_index(name_intern(by_key.keys, key))
+    id: name_index(name_intern(^by_key.keys, key))
     loop by_key.rows.len() <= id -> by_key.rows.push(-1)
     by_key.rows[id] = row
 }
@@ -492,7 +492,7 @@ sema_eval_held_failure_settle: fn(function: ^FnBody, candidate: Bool, failure: S
             return
         }
     }
-    sema_failure_reconcile_function(function)
+    sema_failure_reconcile_function(^function)
 }
 
 // The effect pass's verdict (sema_eval_probe_effect_refusals) on a function
@@ -509,14 +509,14 @@ sema_eval_held_failure_settle: fn(function: ^FnBody, candidate: Bool, failure: S
 sema_eval_held_effect_refusals: fn(function: FnBody, functions: [FnBody], by_key: SemaEvalHeldRows, span: Span) -> [Diagnostic] {
     ^refusals: [Diagnostic]{}
     ^own: [String]{}
-    loop name in function.effects.direct -> sema_effect_set_add(own, name)
-    if function.effects.maximal -> sema_effect_set_union(own, authority_grantable_roots())
-    sema_eval_probe_row_refusals(own, "this expression", span, refusals)
+    loop name in function.effects.direct -> sema_effect_set_add(^own, name)
+    if function.effects.maximal -> sema_effect_set_union(^own, authority_grantable_roots())
+    sema_eval_probe_row_refusals(own, "this expression", span, ^refusals)
     loop edge in function.effects.call_edges {
         if edge == "__jet_panic__" -> next
         target: sema_eval_held_row(by_key, edge) ?? next
         callee: "`{functions[target].name}`"
-        sema_eval_probe_row_refusals(functions[target].effects.solved, callee, span, refusals)
+        sema_eval_probe_row_refusals(functions[target].effects.solved, callee, span, ^refusals)
         written: functions[target].effects.solved_module_write ?? next
         refusals.push(sema_eval_probe_writer_refusal(callee, written, span))
     }

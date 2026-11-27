@@ -101,13 +101,13 @@ sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, c
     check.context.failure_mark_written = target_id
     check.context.failure_mark_written_span = Val(mark)
     check.context.failure_mark_consumed = -1
-    checked: sema_check_expression(value, expected, check)
+    checked: sema_check_expression(value, expected, ^check)
     consumed: check.context.failure_mark_consumed == target_id
     check.context.failure_mark_written = previous_written
     check.context.failure_mark_written_span = previous_written_span
     check.context.failure_mark_consumed = previous_consumed
     if checked != None && !consumed && span.end > span.start {
-        sema_failure_marks_warn_unused(mark, check.scopes, check.context, check.diagnostics)
+        sema_failure_marks_warn_unused(mark, check.scopes, check.context, ^check.diagnostics)
     }
     checked
 }
@@ -120,12 +120,12 @@ sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConver
         return
     }
     id: expr_node_id(expr)
-    if id == AST_NODE_GENERATED || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+    if id == AST_NODE_GENERATED || context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
     if id == context.failure_mark_written {
         if context.failure_mark_written_span == .Val(mark_span) {
-            sema_failure_marks_defer_unused(mark_span, callee, scopes, context, diagnostics)
+            sema_failure_marks_defer_unused(mark_span, callee, scopes, context, ^diagnostics)
         }
         return
     }
@@ -157,24 +157,24 @@ sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConver
         diagnostics.push(diagnostic)
     }
     if close == None -> diagnostics.push(reported)
-    sema_failure_defer_obligation(callee, diagnostics).drop("the report is the obligation; the call's conversion is already settled")
+    sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the call's conversion is already settled")
 }
 
 // E0434 / L0537 for a loop header (`loop? x in source`) whose `Iterator.next`
 // step can propagate a failure. Attaches a Safe edit inserting `?` right after
 // the `loop` keyword when missing, or L0537 deleting `?` when infallible.
 sema_failure_marks_require_loop_step: fn(loop_span: Span, failure_mark: Span?, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
-    if context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+    if context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
     if conversion == .Never {
         if failure_mark == .Val(mark) {
-            sema_failure_marks_warn_unused(mark, scopes, context, diagnostics)
+            sema_failure_marks_warn_unused(mark, scopes, context, ^diagnostics)
         }
         return
     }
     if failure_mark == .Val(mark) {
-        sema_failure_marks_defer_unused(mark, callee, scopes, context, diagnostics)
+        sema_failure_marks_defer_unused(mark, callee, scopes, context, ^diagnostics)
         return
     }
     reported: sema_error("E0434", loop_span, "`.next` can fail, so this loop is written with `loop?`", "every loop whose iterator step can pass a failure up writes `loop?` so each early exit shows in the text", "write `loop?` at the loop header, or handle the failure locally")
@@ -185,29 +185,29 @@ sema_failure_marks_require_loop_step: fn(loop_span: Span, failure_mark: Span?, c
     } else {
         diagnostics.push(reported)
     }
-    sema_failure_defer_obligation(callee, diagnostics).drop("the report is the obligation; the loop step's conversion is already settled")
+    sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the loop step's conversion is already settled")
 }
 
 // E0434 / L0537 for a format selector (`{x:Sel?}`) whose formatting method can
 // propagate a failure.
 sema_failure_marks_check_selector: fn(selector: StrSelector, conversion: TTryConvert, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
-    if context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+    if context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
     if conversion == .Never {
         if selector.failure_mark == .Val(mark) {
-            sema_failure_marks_warn_unused(mark, scopes, context, diagnostics)
+            sema_failure_marks_warn_unused(mark, scopes, context, ^diagnostics)
         }
         return
     }
     if selector.failure_mark == .Val(mark) {
-        sema_failure_marks_defer_unused(mark, callee, scopes, context, diagnostics)
+        sema_failure_marks_defer_unused(mark, callee, scopes, context, ^diagnostics)
         return
     }
     reported: sema_error("E0434", selector.span, "format selector `:{selector.name}` can fail, so it is written with `?`", "every format selector whose method can pass a failure up writes `?` so each early exit shows in the text", "write `?` at the end of the format selector (`:{selector.name}?`)")
     edit: TextEdit{span: Span{start: selector.span.end, end: selector.span.end}, new_text: "?"}
     diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
-    sema_failure_defer_obligation(callee, diagnostics).drop("the report is the obligation; the selector's conversion is already settled")
+    sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the selector's conversion is already settled")
 }
 
 // Exact span of the `?` in `base?.member`, starting past `base_end` before

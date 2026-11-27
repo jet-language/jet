@@ -773,7 +773,7 @@ error_at: fn(a: ^AST, msg: String, offset: Int) Never! {
     a.ctx.cur_with = -1
 }
 
-error: fn(a: ^AST, msg: String) Never! { error_at(a, msg, -1) }
+error: fn(a: ^AST, msg: String) Never! { error_at(^a, msg, -1) }
 
 // The offset sqlite3RecordErrorOffsetOfExpr (printf.c) records for an
 // expression, -1 when none: the first of it and its left descendants that
@@ -848,29 +848,29 @@ expr_alloc: fn(a: ^AST, op: Int, tok: [U8]?, dequote_it: Bool) -> Int Never! {
         } else { e.token = Val(t) }
     }
     e.height = 1
-    push_expr(a, e)
+    push_expr(^a, e)
 }
 
 // sqlite3Expr: a leaf node with the token text `z`.
-expr: fn(a: ^AST, op: Int, z: [U8]) -> Int Never! { expr_alloc(a, op, Val(z), false) }
+expr: fn(a: ^AST, op: Int, z: [U8]) -> Int Never! { expr_alloc(^a, op, Val(z), false) }
 
 // sqlite3ExprAttachSubtrees.
 attach_subtrees: fn(a: ^AST, root: Int, left: Int, right: Int) Never! {
     if root < 0 {
-        expr_delete(a, left)
-        expr_delete(a, right)
+        expr_delete(^a, left)
+        expr_delete(^a, right)
         return
     }
     if right >= 0 {
         a.exprs[root].right = right
         rf: a.exprs[right].flags
-        set_flags(a, root, EP_PROPAGATE & rf)
+        set_flags(^a, root, EP_PROPAGATE & rf)
         a.exprs[root].height = a.exprs[right].height + 1
     } else { a.exprs[root].height = 1 }
     if left >= 0 {
         a.exprs[root].left = left
         lf: a.exprs[left].flags
-        set_flags(a, root, EP_PROPAGATE & lf)
+        set_flags(^a, root, EP_PROPAGATE & lf)
         if a.exprs[left].height >= a.exprs[root].height {
             a.exprs[root].height = a.exprs[left].height + 1
         }
@@ -881,7 +881,7 @@ attach_subtrees: fn(a: ^AST, root: Int, left: Int, right: Int) Never! {
 check_height: fn(a: ^AST, height: Int) -> Int Never! {
     mx: a.limits[LIMIT_EXPR_DEPTH]
     if height > mx {
-        error(a, "Expression tree is too large (maximum depth {mx})")
+        error(^a, "Expression tree is too large (maximum depth {mx})")
         return base.ERROR
     }
     base.OK
@@ -921,7 +921,7 @@ expr_set_height: fn(a: ^AST, e: Int) Never! {
     if has(a, e, EP_X_IS_SELECT) -> h = height_of_select(a, a.exprs[e].x, h) else if a.exprs[e].x >= 0 {
         h = height_of_list(a, a.exprs[e].x, h)
         lflags: expr_list_flags(a, a.exprs[e].x)
-        set_flags(a, e, EP_PROPAGATE & lflags)
+        set_flags(^a, e, EP_PROPAGATE & lflags)
     }
     a.exprs[e].height = h + 1
 }
@@ -931,27 +931,27 @@ set_height_and_flags: fn(a: ^AST, e: Int) Never! {
     if a.ctx.nerr > 0 {
         return
     }
-    expr_set_height(a, e)
-    ^_: check_height(a, a.exprs[e].height)
+    expr_set_height(^a, e)
+    ^_: check_height(^a, a.exprs[e].height)
 }
 
 // sqlite3PExpr: an interior node over two subtrees.
 pexpr: fn(a: ^AST, op: Int, left: Int, right: Int) -> Int Never! {
-    e: push_expr(a, zero_expr(op & 255))
-    attach_subtrees(a, e, left, right)
-    ^_: check_height(a, a.exprs[e].height)
+    e: push_expr(^a, zero_expr(op & 255))
+    attach_subtrees(^a, e, left, right)
+    ^_: check_height(^a, a.exprs[e].height)
     e
 }
 
 // sqlite3PExprAddSelect.
 pexpr_add_select: fn(a: ^AST, e: Int, sel: Int) Never! {
     if e < 0 {
-        select_delete(a, sel)
+        select_delete(^a, sel)
         return
     }
     a.exprs[e].x = sel
-    set_flags(a, e, EP_X_IS_SELECT | EP_SUBQUERY)
-    set_height_and_flags(a, e)
+    set_flags(^a, e, EP_X_IS_SELECT | EP_SUBQUERY)
+    set_height_and_flags(^a, e)
 }
 
 // sqlite3ExprListToValues: the VALUES compound a list of vectors stands for
@@ -963,10 +963,10 @@ expr_list_to_values: fn(a: ^AST, nelem: Int, list: Int) -> Int Never! {
         n: if a.exprs[e].op == tk.TK_VECTOR -> list_len(a, a.exprs[e].x) else -> 1
         if n != nelem {
             plural: if n > 1 -> "s" else -> ""
-            error(a, "IN(...) element has {n} term{plural} - expected {nelem}")
+            error(^a, "IN(...) element has {n} term{plural} - expected {nelem}")
             break
         }
-        sel: select_new(a, a.exprs[e].x, -1, -1, -1, -1, -1, SF_VALUES, -1)
+        sel: select_new(^a, a.exprs[e].x, -1, -1, -1, -1, -1, SF_VALUES, -1)
         a.exprs[e].x = -1
         if ret >= 0 {
             a.selects[sel].op = tk.TK_ALL
@@ -977,7 +977,7 @@ expr_list_to_values: fn(a: ^AST, nelem: Int, list: Int) -> Int Never! {
     if ret >= 0 && a.selects[ret].prior >= 0 {
         a.selects[ret].sel_flags = a.selects[ret].sel_flags | SF_MULTI_VALUE
     }
-    expr_list_delete(a, list)
+    expr_list_delete(^a, list)
     ret
 }
 
@@ -989,25 +989,25 @@ expr_and: fn(a: ^AST, left: Int, right: Int) -> Int Never! {
     f: a.exprs[left].flags | a.exprs[right].flags
     if f & (EP_OUTER_ON | EP_INNER_ON | EP_IS_FALSE) == EP_IS_FALSE && !in_rename(a) {
         // sqlite3ExprDeferredDelete: both sides are deleted with the parse.
-        return expr(a, tk.TK_INTEGER, "0".bytes())
+        return expr(^a, tk.TK_INTEGER, "0".bytes())
     }
-    pexpr(a, tk.TK_AND, left, right)
+    pexpr(^a, tk.TK_AND, left, right)
 }
 
 // sqlite3ExprFunction: a function call node named by `name`.
 expr_function: fn(a: ^AST, list: Int, name: SQLTok, distinct: Int) -> Int Never! {
     name_bytes: tok_bytes(a, name)
-    e: expr_alloc(a, tk.TK_FUNCTION, Val(name_bytes), true)
+    e: expr_alloc(^a, tk.TK_FUNCTION, Val(name_bytes), true)
     a.exprs[e].w = name.z
     if list >= 0 && list_len(a, list) > a.limits[LIMIT_FUNCTION_ARG] && a.ctx.nested == 0 {
         t: tok_text(a, name)
         off: tok_offset(a, name)
-        error_at(a, "too many arguments on function {t}", off)
+        error_at(^a, "too many arguments on function {t}", off)
     }
     a.exprs[e].x = list
-    set_flags(a, e, EP_HAS_FUNC)
-    set_height_and_flags(a, e)
-    if distinct == SF_DISTINCT -> set_flags(a, e, EP_DISTINCT)
+    set_flags(^a, e, EP_HAS_FUNC)
+    set_height_and_flags(^a, e)
+    if distinct == SF_DISTINCT -> set_flags(^a, e, EP_DISTINCT)
     e
 }
 
@@ -1020,7 +1020,7 @@ is_window_func: fn(a: AST, e: Int) -> Bool Never! {
 order_by_aggregate_error: fn(a: ^AST, e: Int) Never! {
     t: expr_text(a, e)
     off: expr_offset(a, e)
-    error_at(a, "ORDER BY may not be used with non-aggregate {t}()", off)
+    error_at(^a, "ORDER BY may not be used with non-aggregate {t}()", off)
 }
 
 // sqlite3ExprAddFunctionOrderBy: attach an aggregate's ORDER BY clause as a
@@ -1030,7 +1030,7 @@ expr_add_function_order_by: fn(a: ^AST, e: Int, order_by: Int) Never! {
         return
     }
     if e < 0 {
-        expr_list_delete(a, order_by)
+        expr_list_delete(^a, order_by)
         return
     }
     if a.exprs[e].x < 0 || list_len(a, a.exprs[e].x) == 0 {
@@ -1038,14 +1038,14 @@ expr_add_function_order_by: fn(a: ^AST, e: Int, order_by: Int) Never! {
         return
     }
     if is_window_func(a, e) {
-        order_by_aggregate_error(a, e)
-        expr_list_delete(a, order_by)
+        order_by_aggregate_error(^a, e)
+        expr_list_delete(^a, order_by)
         return
     }
-    ob: expr_alloc(a, tk.TK_ORDER, None, false)
+    ob: expr_alloc(^a, tk.TK_ORDER, None, false)
     a.exprs[ob].x = order_by
     a.exprs[e].left = ob
-    set_flags(a, ob, EP_FULL_SIZE)
+    set_flags(^a, ob, EP_FULL_SIZE)
 }
 
 // The value of a ynVar (an i16 when SQLITE_MAX_VARIABLE_NUMBER <= 32767).
@@ -1084,7 +1084,7 @@ expr_assign_var_number: fn(a: ^AST, e: Int, n: Int) Never! {
             i: iv ?? 0
             if iv == None || i < 1 || i > mx {
                 off: expr_offset(a, e)
-                error_at(a, "variable number must be between ?1 and ?{mx}", off)
+                error_at(^a, "variable number must be between ?1 and ?{mx}", off)
                 return
             }
             x = i
@@ -1105,7 +1105,7 @@ expr_assign_var_number: fn(a: ^AST, e: Int, n: Int) Never! {
     a.exprs[e].icolumn = x
     if x > a.limits[LIMIT_VARIABLE_NUMBER] {
         off: expr_offset(a, e)
-        error_at(a, "too many SQL variables", off)
+        error_at(^a, "too many SQL variables", off)
     }
 }
 
@@ -1118,22 +1118,22 @@ expr_delete: fn(a: ^AST, e: Int) Never! {
         return
     }
     if a.exprs[e].left >= 0 && a.exprs[e].op != tk.TK_SELECT_COLUMN {
-        expr_delete(a, a.exprs[e].left)
+        expr_delete(^a, a.exprs[e].left)
     }
-    if a.exprs[e].right >= 0 -> expr_delete(a, a.exprs[e].right) else if has(a, e, EP_X_IS_SELECT) {
-        select_delete(a, a.exprs[e].x)
+    if a.exprs[e].right >= 0 -> expr_delete(^a, a.exprs[e].right) else if has(a, e, EP_X_IS_SELECT) {
+        select_delete(^a, a.exprs[e].x)
     } else {
-        expr_list_delete(a, a.exprs[e].x)
-        if has(a, e, EP_WIN_FUNC) -> window_delete(a, a.exprs[e].y)
+        expr_list_delete(^a, a.exprs[e].x)
+        if has(a, e, EP_WIN_FUNC) -> window_delete(^a, a.exprs[e].y)
     }
 }
 
 // sqlite3ExprUnmapAndDelete.
-expr_unmap_and_delete: fn(a: ^AST, e: Int) Never! { expr_delete(a, e) }
+expr_unmap_and_delete: fn(a: ^AST, e: Int) Never! { expr_delete(^a, e) }
 
 // sqlite3ClearOnOrUsing.
 clear_on_or_using: fn(a: ^AST, on: Int, using: Int) Never! {
-    if on >= 0 -> expr_delete(a, on)
+    if on >= 0 -> expr_delete(^a, on)
 }
 
 // ---------------------------------------------------------------------------
@@ -1179,8 +1179,8 @@ vector_field_subexpr: fn(a: AST, v: Int, i: Int) -> Int Never! {
 // sqlite3ExprForVectorField: a new expression for field `i` of a vector.
 expr_for_vector_field: fn(a: ^AST, v: Int, i: Int, n: Int) -> Int Never! {
     if a.exprs[v].op == tk.TK_SELECT {
-        r: pexpr(a, tk.TK_SELECT_COLUMN, -1, -1)
-        set_flags(a, r, EP_FULL_SIZE)
+        r: pexpr(^a, tk.TK_SELECT_COLUMN, -1, -1)
+        set_flags(^a, r, EP_FULL_SIZE)
         a.exprs[r].itable = n
         a.exprs[r].icolumn = i
         a.exprs[r].left = v
@@ -1195,7 +1195,7 @@ expr_for_vector_field: fn(a: ^AST, v: Int, i: Int, n: Int) -> Int Never! {
             return src
         }
     }
-    expr_dup(a, src, 0)
+    expr_dup(^a, src, 0)
 }
 
 // sqlite3ExprListAppendVector: the terms of "(a,b,c) = vector" in an UPDATE
@@ -1209,16 +1209,16 @@ expr_list_append_vector: fn(a: ^AST, list0: Int, cols: Int, e0: Int) -> Int Neve
         ncols: a.idlists[cols].items.len()
         n: vector_size(a, e)
         if ncols != n {
-            error(a, "{ncols} columns assigned {n} values")
+            error(^a, "{ncols} columns assigned {n} values")
             ok = false
         }
     }
     if ok {
         ncols: a.idlists[cols].items.len()
         loop i in 0..<ncols {
-            sub: expr_for_vector_field(a, e, i, ncols)
+            sub: expr_for_vector_field(^a, e, i, ncols)
             if sub < 0 -> next
-            list = expr_list_append(a, list, sub)
+            list = expr_list_append(^a, list, sub)
             last: a.lists[list].items.len() - 1
             a.lists[list].items[last].ename = a.idlists[cols].items[i].name
             a.idlists[cols].items[i].name = None
@@ -1230,7 +1230,7 @@ expr_list_append_vector: fn(a: ^AST, list0: Int, cols: Int, e0: Int) -> Int Neve
             a.exprs[f].itable = ncols
         }
     }
-    expr_unmap_and_delete(a, e)
+    expr_unmap_and_delete(^a, e)
     list
 }
 
@@ -1275,7 +1275,7 @@ expr_list_set_span: fn(a: ^AST, list: Int, start: Int, end: Int) Never! {
 // sqlite3ExprListCheckLength.
 expr_list_check_length: fn(a: ^AST, list: Int, what: String) Never! {
     if list >= 0 && list_len(a, list) > a.limits[LIMIT_COLUMN] {
-        error(a, "too many columns in {what}")
+        error(^a, "too many columns in {what}")
     }
 }
 
@@ -1283,7 +1283,7 @@ expr_list_check_length: fn(a: ^AST, list: Int, what: String) Never! {
 expr_list_delete: fn(a: ^AST, list: Int) Never! {
     loop i in 0..<list_len(a, list) {
         e: list_expr(a, list, i)
-        expr_delete(a, e)
+        expr_delete(^a, e)
     }
 }
 
@@ -1298,15 +1298,15 @@ expr_list_flags: fn(a: AST, list: Int) -> Int Never! {
 // the name is empty.
 expr_add_collate_token: fn(a: ^AST, e: Int, name: [U8], dequote_it: Bool) -> Int Never! {
     if name.len() == 0 -> return e
-    c: expr_alloc(a, tk.TK_COLLATE, Val(name), dequote_it)
+    c: expr_alloc(^a, tk.TK_COLLATE, Val(name), dequote_it)
     a.exprs[c].left = e
-    set_flags(a, c, EP_COLLATE | EP_SKIP)
+    set_flags(^a, c, EP_COLLATE | EP_SKIP)
     c
 }
 
 // sqlite3ExprAddCollateString.
 expr_add_collate_string: fn(a: ^AST, e: Int, name: [U8]) -> Int Never! {
-    expr_add_collate_token(a, e, name, false)
+    expr_add_collate_token(^a, e, name, false)
 }
 
 // sqlite3ExprSkipCollate.
@@ -1339,7 +1339,7 @@ expr_id_to_true_false: fn(a: ^AST, e: Int) -> Bool Never! {
     v: is_true_or_false(a.exprs[e].token ?? [U8]{})
     if v == 0 -> return false
     a.exprs[e].op = tk.TK_TRUEFALSE
-    set_flags(a, e, v)
+    set_flags(^a, e, v)
     true
 }
 
@@ -1426,28 +1426,28 @@ expr_dup_node: fn(a: ^AST, p: Int, flags: Int, in_buf: Bool) -> Int Never! {
     src: a.exprs[p].copy()
     size: duped_struct_size(a, p, flags)
     ^n: src.copy()
-    cut_to_size(n, if flags != 0 -> size else -> expr_struct_size(a, p))
+    cut_to_size(^n, if flags != 0 -> size else -> expr_struct_size(a, p))
     ^fl: clear_bits(n.flags, EP_REDUCED | EP_TOKEN_ONLY | EP_STATIC)
     if size == SIZE_REDUCED -> fl |= EP_REDUCED
     if size == SIZE_TOKEN_ONLY -> fl |= EP_TOKEN_ONLY
     if in_buf -> fl |= EP_STATIC
     n.flags = fl
-    id: push_expr(a, n)
+    id: push_expr(^a, n)
     if (src.flags | fl) & (EP_TOKEN_ONLY | EP_LEAF) != 0 -> return id
-    if src.flags & EP_X_IS_SELECT != 0 -> a.exprs[id].x = select_dup(a, src.x, flags) else {
-        a.exprs[id].x = expr_list_dup(a, src.x, if src.op != tk.TK_ORDER -> flags else -> 0)
+    if src.flags & EP_X_IS_SELECT != 0 -> a.exprs[id].x = select_dup(^a, src.x, flags) else {
+        a.exprs[id].x = expr_list_dup(^a, src.x, if src.op != tk.TK_ORDER -> flags else -> 0)
     }
-    if src.flags & EP_WIN_FUNC != 0 -> a.exprs[id].y = window_dup(a, id, src.y)
+    if src.flags & EP_WIN_FUNC != 0 -> a.exprs[id].y = window_dup(^a, id, src.y)
     if flags != 0 {
         if src.op == tk.TK_SELECT_COLUMN -> a.exprs[id].left = src.left else {
-            a.exprs[id].left = if src.left >= 0 -> expr_dup_node(a, src.left, EXPRDUP_REDUCE, true) else -> -1
+            a.exprs[id].left = if src.left >= 0 -> expr_dup_node(^a, src.left, EXPRDUP_REDUCE, true) else -> -1
         }
-        a.exprs[id].right = if src.right >= 0 -> expr_dup_node(a, src.right, EXPRDUP_REDUCE, true) else -> -1
+        a.exprs[id].right = if src.right >= 0 -> expr_dup_node(^a, src.right, EXPRDUP_REDUCE, true) else -> -1
     } else {
         if src.op == tk.TK_SELECT_COLUMN -> a.exprs[id].left = src.left else {
-            a.exprs[id].left = expr_dup(a, src.left, 0)
+            a.exprs[id].left = expr_dup(^a, src.left, 0)
         }
-        a.exprs[id].right = expr_dup(a, src.right, 0)
+        a.exprs[id].right = expr_dup(^a, src.right, 0)
     }
     id
 }
@@ -1456,7 +1456,7 @@ expr_dup_node: fn(a: ^AST, p: Int, flags: Int, in_buf: Bool) -> Int Never! {
 // schema keeps.
 expr_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
     if p < 0 -> return -1
-    expr_dup_node(a, p, flags, false)
+    expr_dup_node(^a, p, flags, false)
 }
 
 // sqlite3WithDup.
@@ -1464,8 +1464,8 @@ with_dup: fn(a: ^AST, w: Int) -> Int Never! {
     if w < 0 -> return -1
     ^ids: [Int]{}
     loop c in a.withs[w].ctes.copy() {
-        sel: select_dup(a, a.ctes[c].select, 0)
-        cols: expr_list_dup(a, a.ctes[c].cols, 0)
+        sel: select_dup(^a, a.ctes[c].select, 0)
+        cols: expr_list_dup(^a, a.ctes[c].cols, 0)
         a.ctes.push(SQLCte{name: a.ctes[c].name, cols: cols, select: sel, cte_err: None, cte_use: -1, m10d: a.ctes[c].m10d})
         ids.push(a.ctes.len() - 1)
     }
@@ -1481,7 +1481,7 @@ SQLWindowGatherer: struct {
     impl SQLWalker {
         walk_expr_cb: fn(^self, a: ^AST, e: Int) -> Int Never! {
             if a.exprs[e].op == tk.TK_FUNCTION && has(a, e, EP_WIN_FUNC) {
-                window_link(a, self.sel, a.exprs[e].y)
+                window_link(^a, self.sel, a.exprs[e].y)
             }
             WRC_CONTINUE
         }
@@ -1502,7 +1502,7 @@ SQLWindowGatherer: struct {
 
 gather_select_windows: fn(a: ^AST, s: Int) Never! {
     ^g: SQLWindowGatherer{sel: s}
-    ^_: walk_select<SQLWindowGatherer>(g, a, s)
+    ^_: walk_select<SQLWindowGatherer>(^g, ^a, s)
 }
 
 // sqlite3ExprListDup. A run of TK_SELECT_COLUMN items over one vector keeps
@@ -1515,7 +1515,7 @@ expr_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
     ^prior_new: -1
     loop old_item in old {
         oe: old_item.expr
-        ne: expr_dup(a, oe, flags)
+        ne: expr_dup(^a, oe, flags)
         if oe >= 0 && a.exprs[oe].op == tk.TK_SELECT_COLUMN && ne >= 0 {
             if a.exprs[ne].right >= 0 {
                 prior_old = a.exprs[oe].right
@@ -1524,7 +1524,7 @@ expr_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
             } else {
                 if a.exprs[oe].left != prior_old {
                     prior_old = a.exprs[oe].left
-                    prior_new = expr_dup(a, prior_old, flags)
+                    prior_new = expr_dup(^a, prior_old, flags)
                     a.exprs[ne].right = prior_new
                 }
                 a.exprs[ne].left = prior_new
@@ -1550,12 +1550,12 @@ src_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
         if !o.is_indexed_by -> n.indexed_by = None
         if o.is_cte -> a.cte_uses[o.u2].nuse += 1
         n.func_arg = -1
-        if o.tab >= 0 -> tab_ref(a, o.tab)
+        if o.tab >= 0 -> tab_ref(^a, o.tab)
         a.items.push(n)
         id: a.items.len() - 1
-        if o.is_tab_func -> a.items[id].func_arg = expr_list_dup(a, o.func_arg, flags)
-        a.items[id].select = select_dup(a, o.select, flags)
-        a.items[id].u3 = if o.is_using -> id_list_dup(a, o.u3) else -> expr_dup(a, o.u3, flags)
+        if o.is_tab_func -> a.items[id].func_arg = expr_list_dup(^a, o.func_arg, flags)
+        a.items[id].select = select_dup(^a, o.select, flags)
+        a.items[id].u3 = if o.is_using -> id_list_dup(^a, o.u3) else -> expr_dup(^a, o.u3, flags)
         ids.push(id)
     }
     n: ids.len()
@@ -1577,23 +1577,23 @@ select_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
     ^cur: p
     loop cur >= 0 {
         s: a.selects[cur].copy()
-        ns: new_select(a)
-        a.selects[ns].elist = expr_list_dup(a, s.elist, flags)
-        a.selects[ns].src = src_list_dup(a, s.src, flags)
-        a.selects[ns].where_expr = expr_dup(a, s.where_expr, flags)
-        a.selects[ns].group_by = expr_list_dup(a, s.group_by, flags)
-        a.selects[ns].having = expr_dup(a, s.having, flags)
-        a.selects[ns].order_by = expr_list_dup(a, s.order_by, flags)
+        ns: new_select(^a)
+        a.selects[ns].elist = expr_list_dup(^a, s.elist, flags)
+        a.selects[ns].src = src_list_dup(^a, s.src, flags)
+        a.selects[ns].where_expr = expr_dup(^a, s.where_expr, flags)
+        a.selects[ns].group_by = expr_list_dup(^a, s.group_by, flags)
+        a.selects[ns].having = expr_dup(^a, s.having, flags)
+        a.selects[ns].order_by = expr_list_dup(^a, s.order_by, flags)
         a.selects[ns].op = s.op
         a.selects[ns].next_sel = last
         a.selects[ns].prior = -1
-        a.selects[ns].limit = expr_dup(a, s.limit, flags)
+        a.selects[ns].limit = expr_dup(^a, s.limit, flags)
         a.selects[ns].sel_flags = clear_bits(s.sel_flags, SF_USES_EPHEMERAL)
         a.selects[ns].nselect_row = s.nselect_row
-        a.selects[ns].with_clause = with_dup(a, s.with_clause)
+        a.selects[ns].with_clause = with_dup(^a, s.with_clause)
         a.selects[ns].win = -1
-        a.selects[ns].win_defn = window_list_dup(a, s.win_defn)
-        if s.win >= 0 -> gather_select_windows(a, ns)
+        a.selects[ns].win_defn = window_list_dup(^a, s.win_defn)
+        if s.win >= 0 -> gather_select_windows(^a, ns)
         a.selects[ns].sel_id = s.sel_id
         if ret < 0 -> ret = ns else -> a.selects[last].prior = ns
         last = ns
@@ -1623,11 +1623,11 @@ window_dup: fn(a: ^AST, owner: Int, p: Int) -> Int Never! {
     n.implicit_frame = w.implicit_frame
     a.windows.push(n)
     id: a.windows.len() - 1
-    a.windows[id].filter = expr_dup(a, w.filter, 0)
-    a.windows[id].partition = expr_list_dup(a, w.partition, 0)
-    a.windows[id].order_by = expr_list_dup(a, w.order_by, 0)
-    a.windows[id].start_expr = expr_dup(a, w.start_expr, 0)
-    a.windows[id].end_expr = expr_dup(a, w.end_expr, 0)
+    a.windows[id].filter = expr_dup(^a, w.filter, 0)
+    a.windows[id].partition = expr_list_dup(^a, w.partition, 0)
+    a.windows[id].order_by = expr_list_dup(^a, w.order_by, 0)
+    a.windows[id].start_expr = expr_dup(^a, w.start_expr, 0)
+    a.windows[id].end_expr = expr_dup(^a, w.end_expr, 0)
     id
 }
 
@@ -1637,7 +1637,7 @@ window_list_dup: fn(a: ^AST, p: Int) -> Int Never! {
     ^last: -1
     ^w: p
     loop w >= 0 {
-        n: window_dup(a, -1, w)
+        n: window_dup(^a, -1, w)
         if ret < 0 -> ret = n else -> a.windows[last].next_win = n
         last = n
         w = a.windows[w].next_win
@@ -1649,12 +1649,12 @@ window_list_dup: fn(a: ^AST, p: Int) -> Int Never! {
 upsert_dup: fn(a: ^AST, p: Int) -> Int Never! {
     if p < 0 -> return -1
     u: a.upserts[p].copy()
-    target: expr_list_dup(a, u.target, 0)
-    target_where: expr_dup(a, u.target_where, 0)
-    set: expr_list_dup(a, u.set, 0)
-    where_expr: expr_dup(a, u.where_expr, 0)
-    next_upsert: upsert_dup(a, u.next_upsert)
-    upsert_new(a, target, target_where, set, where_expr, next_upsert)
+    target: expr_list_dup(^a, u.target, 0)
+    target_where: expr_dup(^a, u.target_where, 0)
+    set: expr_list_dup(^a, u.set, 0)
+    where_expr: expr_dup(^a, u.where_expr, 0)
+    next_upsert: upsert_dup(^a, u.next_upsert)
+    upsert_new(^a, target, target_where, set, where_expr, next_upsert)
 }
 
 // A FROM item takes a reference on its table (Table.nTabRef++).
@@ -1684,7 +1684,7 @@ SQLNoParse: struct {
 // by a top-level COLLATE, 2 otherwise (or when it cannot tell).
 expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: Int) -> Int Never! {
     if pa < 0 || pb < 0 -> return if pa == pb -> 0 else -> 2
-    if a.exprs[pa].op == tk.TK_VARIABLE && m.var_match(a, pa, pb) -> return 0
+    if a.exprs[pa].op == tk.TK_VARIABLE && m.var_match(^a, pa, pb) -> return 0
     fa: a.exprs[pa].flags
     fb: a.exprs[pb].flags
     combined: fa | fb
@@ -1695,10 +1695,10 @@ expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: In
     opa: a.exprs[pa].op
     opb: a.exprs[pb].op
     if opa != opb || opa == tk.TK_RAISE {
-        if opa == tk.TK_COLLATE && expr_compare_with<M>(m, a, a.exprs[pa].left, pb, itab) < 2 {
+        if opa == tk.TK_COLLATE && expr_compare_with<M>(^m, ^a, a.exprs[pa].left, pb, itab) < 2 {
             return 1
         }
-        if opb == tk.TK_COLLATE && expr_compare_with<M>(m, a, pa, a.exprs[pb].left, itab) < 2 {
+        if opb == tk.TK_COLLATE && expr_compare_with<M>(^m, ^a, pa, a.exprs[pb].left, itab) < 2 {
             return 1
         }
         if !(opa == tk.TK_AGG_COLUMN && opb == tk.TK_COLUMN && a.exprs[pb].itable < 0 && a.exprs[pa].itable == itab) {
@@ -1710,7 +1710,7 @@ expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: In
         if opa == tk.TK_FUNCTION || opa == tk.TK_AGG_FUNCTION {
             if str_icmp(ta, tb) != 0 -> return 2
             if has(a, pa, EP_WIN_FUNC) != has(a, pb, EP_WIN_FUNC) -> return 2
-            if has(a, pa, EP_WIN_FUNC) && window_compare_with<M>(m, a, a.exprs[pa].y, a.exprs[pb].y, true) != 0 {
+            if has(a, pa, EP_WIN_FUNC) && window_compare_with<M>(^m, ^a, a.exprs[pa].y, a.exprs[pb].y, true) != 0 {
                 return 2
             }
         } else if opa == tk.TK_NULL { return 0 } else if opa == tk.TK_COLLATE {
@@ -1723,11 +1723,11 @@ expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: In
     if fa & dc != fb & dc -> return 2
     if combined & EP_TOKEN_ONLY == 0 {
         if combined & EP_X_IS_SELECT != 0 -> return 2
-        if combined & EP_FIXED_COL == 0 && expr_compare_with<M>(m, a, a.exprs[pa].left, a.exprs[pb].left, itab) != 0 {
+        if combined & EP_FIXED_COL == 0 && expr_compare_with<M>(^m, ^a, a.exprs[pa].left, a.exprs[pb].left, itab) != 0 {
             return 2
         }
-        if expr_compare_with<M>(m, a, a.exprs[pa].right, a.exprs[pb].right, itab) != 0 -> return 2
-        if expr_list_compare(a, a.exprs[pa].x, a.exprs[pb].x, itab) != 0 -> return 2
+        if expr_compare_with<M>(^m, ^a, a.exprs[pa].right, a.exprs[pb].right, itab) != 0 -> return 2
+        if expr_list_compare(^a, a.exprs[pa].x, a.exprs[pb].x, itab) != 0 -> return 2
         if opa != tk.TK_STRING && opa != tk.TK_TRUEFALSE && combined & EP_REDUCED == 0 {
             if a.exprs[pa].icolumn != a.exprs[pb].icolumn -> return 2
             if a.exprs[pa].op2 != a.exprs[pb].op2 && opa == tk.TK_TRUTH -> return 2
@@ -1742,7 +1742,7 @@ expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: In
 // sqlite3ExprCompare with a NULL Parse.
 expr_compare: fn(a: ^AST, pa: Int, pb: Int, itab: Int) -> Int Never! {
     ^np: SQLNoParse{}
-    expr_compare_with<SQLNoParse>(np, a, pa, pb, itab)
+    expr_compare_with<SQLNoParse>(^np, ^a, pa, pb, itab)
 }
 
 // sqlite3ExprListCompare: 0 identical, 1 different, 2 undetermined.
@@ -1755,7 +1755,7 @@ expr_list_compare: fn(a: ^AST, la: Int, lb: Int, itab: Int) -> Int Never! {
         if a.lists[la].items[i].sort_flags != a.lists[lb].items[i].sort_flags -> return 1
         ea: list_expr(a, la, i)
         eb: list_expr(a, lb, i)
-        res: expr_compare(a, ea, eb, itab)
+        res: expr_compare(^a, ea, eb, itab)
         if res != 0 -> return res
     }
     0
@@ -1765,7 +1765,7 @@ expr_list_compare: fn(a: ^AST, la: Int, lb: Int, itab: Int) -> Int Never! {
 expr_compare_skip: fn(a: ^AST, pa: Int, pb: Int, itab: Int) -> Int Never! {
     sa: skip_collate(a, pa)
     sb: skip_collate(a, pb)
-    expr_compare(a, sa, sb, itab)
+    expr_compare(^a, sa, sb, itab)
 }
 
 // sqlite3WindowCompare: 0 when two windows can share one scan.
@@ -1775,18 +1775,18 @@ window_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, w1: Int, w2: Int, filter
     if a.windows[w1].start_type != a.windows[w2].start_type -> return 1
     if a.windows[w1].end_type != a.windows[w2].end_type -> return 1
     if a.windows[w1].exclude != a.windows[w2].exclude -> return 1
-    if expr_compare_with<M>(m, a, a.windows[w1].start_expr, a.windows[w2].start_expr, -1) != 0 {
+    if expr_compare_with<M>(^m, ^a, a.windows[w1].start_expr, a.windows[w2].start_expr, -1) != 0 {
         return 1
     }
-    if expr_compare_with<M>(m, a, a.windows[w1].end_expr, a.windows[w2].end_expr, -1) != 0 {
+    if expr_compare_with<M>(^m, ^a, a.windows[w1].end_expr, a.windows[w2].end_expr, -1) != 0 {
         return 1
     }
-    r1: expr_list_compare(a, a.windows[w1].partition, a.windows[w2].partition, -1)
+    r1: expr_list_compare(^a, a.windows[w1].partition, a.windows[w2].partition, -1)
     if r1 != 0 -> return r1
-    r2: expr_list_compare(a, a.windows[w1].order_by, a.windows[w2].order_by, -1)
+    r2: expr_list_compare(^a, a.windows[w1].order_by, a.windows[w2].order_by, -1)
     if r2 != 0 -> return r2
     if filter {
-        r3: expr_compare_with<M>(m, a, a.windows[w1].filter, a.windows[w2].filter, -1)
+        r3: expr_compare_with<M>(^m, ^a, a.windows[w1].filter, a.windows[w2].filter, -1)
         if r3 != 0 -> return r3
     }
     0
@@ -1794,7 +1794,7 @@ window_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, w1: Int, w2: Int, filter
 
 window_compare: fn(a: ^AST, w1: Int, w2: Int, filter: Bool) -> Int Never! {
     ^np: SQLNoParse{}
-    window_compare_with<SQLNoParse>(np, a, w1, w2, filter)
+    window_compare_with<SQLNoParse>(^np, ^a, w1, w2, filter)
 }
 
 // ---------------------------------------------------------------------------
@@ -1817,11 +1817,11 @@ SQLWalker: trait {
 walk_window_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int, one_only: Bool) -> Int Never! {
     ^win: list
     loop win >= 0 {
-        if walk_expr_list<W>(w, a, a.windows[win].order_by) != 0 -> return WRC_ABORT
-        if walk_expr_list<W>(w, a, a.windows[win].partition) != 0 -> return WRC_ABORT
-        if walk_expr<W>(w, a, a.windows[win].filter) != 0 -> return WRC_ABORT
-        if walk_expr<W>(w, a, a.windows[win].start_expr) != 0 -> return WRC_ABORT
-        if walk_expr<W>(w, a, a.windows[win].end_expr) != 0 -> return WRC_ABORT
+        if walk_expr_list<W>(^w, ^a, a.windows[win].order_by) != 0 -> return WRC_ABORT
+        if walk_expr_list<W>(^w, ^a, a.windows[win].partition) != 0 -> return WRC_ABORT
+        if walk_expr<W>(^w, ^a, a.windows[win].filter) != 0 -> return WRC_ABORT
+        if walk_expr<W>(^w, ^a, a.windows[win].start_expr) != 0 -> return WRC_ABORT
+        if walk_expr<W>(^w, ^a, a.windows[win].end_expr) != 0 -> return WRC_ABORT
         if one_only -> break
         win = a.windows[win].next_win
     }
@@ -1834,20 +1834,20 @@ walk_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, e0: Int) -> Int Never! {
     if e0 < 0 -> return WRC_CONTINUE
     ^e: e0
     loop {
-        rc: w.walk_expr_cb(a, e)
+        rc: w.walk_expr_cb(^a, e)
         if rc != 0 -> return rc & WRC_ABORT
         if !has(a, e, EP_TOKEN_ONLY | EP_LEAF) {
-            if a.exprs[e].left >= 0 && walk_expr<W>(w, a, a.exprs[e].left) != 0 -> return WRC_ABORT
+            if a.exprs[e].left >= 0 && walk_expr<W>(^w, ^a, a.exprs[e].left) != 0 -> return WRC_ABORT
             if a.exprs[e].right >= 0 {
                 e = a.exprs[e].right
                 next
             } else if has(a, e, EP_X_IS_SELECT) {
-                if walk_select<W>(w, a, a.exprs[e].x) != 0 -> return WRC_ABORT
+                if walk_select<W>(^w, ^a, a.exprs[e].x) != 0 -> return WRC_ABORT
             } else {
-                if a.exprs[e].x >= 0 && walk_expr_list<W>(w, a, a.exprs[e].x) != 0 {
+                if a.exprs[e].x >= 0 && walk_expr_list<W>(^w, ^a, a.exprs[e].x) != 0 {
                     return WRC_ABORT
                 }
-                if has(a, e, EP_WIN_FUNC) && walk_window_list<W>(w, a, a.exprs[e].y, true) != 0 {
+                if has(a, e, EP_WIN_FUNC) && walk_window_list<W>(^w, ^a, a.exprs[e].y, true) != 0 {
                     return WRC_ABORT
                 }
             }
@@ -1861,21 +1861,21 @@ walk_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, e0: Int) -> Int Never! {
 walk_expr_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int) -> Int Never! {
     loop i in 0..<list_len(a, list) {
         e: list_expr(a, list, i)
-        if walk_expr<W>(w, a, e) != 0 -> return WRC_ABORT
+        if walk_expr<W>(^w, ^a, e) != 0 -> return WRC_ABORT
     }
     WRC_CONTINUE
 }
 
 // sqlite3WalkSelectExpr: the expressions of one SELECT.
 walk_select_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int Never! {
-    if walk_expr_list<W>(w, a, a.selects[s].elist) != 0 -> return WRC_ABORT
-    if walk_expr<W>(w, a, a.selects[s].where_expr) != 0 -> return WRC_ABORT
-    if walk_expr_list<W>(w, a, a.selects[s].group_by) != 0 -> return WRC_ABORT
-    if walk_expr<W>(w, a, a.selects[s].having) != 0 -> return WRC_ABORT
-    if walk_expr_list<W>(w, a, a.selects[s].order_by) != 0 -> return WRC_ABORT
-    if walk_expr<W>(w, a, a.selects[s].limit) != 0 -> return WRC_ABORT
-    if a.selects[s].win_defn >= 0 && w.walk_win_defn(a) {
-        return walk_window_list<W>(w, a, a.selects[s].win_defn, false)
+    if walk_expr_list<W>(^w, ^a, a.selects[s].elist) != 0 -> return WRC_ABORT
+    if walk_expr<W>(^w, ^a, a.selects[s].where_expr) != 0 -> return WRC_ABORT
+    if walk_expr_list<W>(^w, ^a, a.selects[s].group_by) != 0 -> return WRC_ABORT
+    if walk_expr<W>(^w, ^a, a.selects[s].having) != 0 -> return WRC_ABORT
+    if walk_expr_list<W>(^w, ^a, a.selects[s].order_by) != 0 -> return WRC_ABORT
+    if walk_expr<W>(^w, ^a, a.selects[s].limit) != 0 -> return WRC_ABORT
+    if a.selects[s].win_defn >= 0 && w.walk_win_defn(^a) {
+        return walk_window_list<W>(^w, ^a, a.selects[s].win_defn, false)
     }
     WRC_CONTINUE
 }
@@ -1887,10 +1887,10 @@ walk_select_from: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int Never! {
     if src < 0 -> return WRC_CONTINUE
     loop i in 0..<a.srclists[src].items.len() {
         si: a.srclists[src].items[i]
-        if a.items[si].select >= 0 && walk_select<W>(w, a, a.items[si].select) != 0 {
+        if a.items[si].select >= 0 && walk_select<W>(^w, ^a, a.items[si].select) != 0 {
             return WRC_ABORT
         }
-        if a.items[si].is_tab_func && walk_expr_list<W>(w, a, a.items[si].func_arg) != 0 {
+        if a.items[si].is_tab_func && walk_expr_list<W>(^w, ^a, a.items[si].func_arg) != 0 {
             return WRC_ABORT
         }
     }
@@ -1904,12 +1904,12 @@ walk_select: fn<W: SQLWalker>(w: ^W, a: ^AST, s0: Int) -> Int Never! {
     if !w.walk_has_select_cb() -> return WRC_CONTINUE
     ^s: s0
     loop s >= 0 {
-        rc: w.walk_select_cb(a, s)
+        rc: w.walk_select_cb(^a, s)
         if rc != 0 -> return rc & WRC_ABORT
-        if walk_select_expr<W>(w, a, s) != 0 || walk_select_from<W>(w, a, s) != 0 {
+        if walk_select_expr<W>(^w, ^a, s) != 0 || walk_select_from<W>(^w, ^a, s) != 0 {
             return WRC_ABORT
         }
-        if w.walk_has_select_cb2() -> w.walk_select_cb2(a, s)
+        if w.walk_has_select_cb2() -> w.walk_select_cb2(^a, s)
         s = a.selects[s].prior
     }
     WRC_CONTINUE
@@ -1933,13 +1933,13 @@ SQLConstWalker: struct {
             op: a.exprs[e].op
             if op == tk.TK_FUNCTION {
                 if (self.code >= 4 || has(a, e, EP_CONST_FUNC)) && !has(a, e, EP_WIN_FUNC) {
-                    if self.code == 5 -> set_flags(a, e, EP_FROM_DDL)
+                    if self.code == 5 -> set_flags(^a, e, EP_FROM_DDL)
                     return WRC_CONTINUE
                 }
                 self.code = 0
                 return WRC_ABORT
             }
-            if op == tk.TK_ID && expr_id_to_true_false(a, e) -> return WRC_PRUNE
+            if op == tk.TK_ID && expr_id_to_true_false(^a, e) -> return WRC_PRUNE
             if op == tk.TK_ID || op == tk.TK_COLUMN || op == tk.TK_AGG_FUNCTION || op == tk.TK_AGG_COLUMN {
                 if has(a, e, EP_FIXED_COL) && self.code != 2 -> return WRC_CONTINUE
                 if self.code == 3 && a.exprs[e].itable == self.cur -> return WRC_CONTINUE
@@ -1977,24 +1977,24 @@ SQLConstWalker: struct {
 
 expr_is_const: fn(a: ^AST, e: Int, init: Int, cur: Int) -> Int Never! {
     ^w: SQLConstWalker{code: init, cur: cur}
-    ^_: walk_expr<SQLConstWalker>(w, a, e)
+    ^_: walk_expr<SQLConstWalker>(^w, ^a, e)
     w.code
 }
 
 // sqlite3ExprIsConstant.
-expr_is_constant: fn(a: ^AST, e: Int) -> Bool Never! { expr_is_const(a, e, 1, 0) != 0 }
+expr_is_constant: fn(a: ^AST, e: Int) -> Bool Never! { expr_is_const(^a, e, 1, 0) != 0 }
 
 // sqlite3ExprIsConstantNotJoin.
-expr_is_constant_not_join: fn(a: ^AST, e: Int) -> Bool Never! { expr_is_const(a, e, 2, 0) != 0 }
+expr_is_constant_not_join: fn(a: ^AST, e: Int) -> Bool Never! { expr_is_const(^a, e, 2, 0) != 0 }
 
 // sqlite3ExprIsTableConstant.
 expr_is_table_constant: fn(a: ^AST, e: Int, cur: Int) -> Bool Never! {
-    expr_is_const(a, e, 3, cur) != 0
+    expr_is_const(^a, e, 3, cur) != 0
 }
 
 // sqlite3ExprIsConstantOrFunction.
 expr_is_constant_or_function: fn(a: ^AST, e: Int, is_init: Bool) -> Bool Never! {
-    expr_is_const(a, e, if is_init -> 5 else -> 4, 0) != 0
+    expr_is_const(^a, e, if is_init -> 5 else -> 4, 0) != 0
 }
 
 // ---------------------------------------------------------------------------
@@ -2010,12 +2010,12 @@ new_select: fn(a: ^AST) -> Int Never! {
 select_new: fn(a: ^AST, elist0: Int, src0: Int, where_expr: Int, group_by: Int, having: Int, order_by: Int, flags: Int, limit: Int) -> Int Never! {
     ^elist: elist0
     if elist < 0 {
-        star: expr(a, tk.TK_ASTERISK, [U8]{})
-        elist = expr_list_append(a, -1, star)
+        star: expr(^a, tk.TK_ASTERISK, [U8]{})
+        elist = expr_list_append(^a, -1, star)
     }
     ^src: src0
-    if src < 0 -> src = new_src_list(a)
-    s: new_select(a)
+    if src < 0 -> src = new_src_list(^a)
+    s: new_select(^a)
     a.ctx.nselect += 1
     a.selects[s].elist = elist
     a.selects[s].sel_flags = flags
@@ -2033,16 +2033,16 @@ select_new: fn(a: ^AST, elist0: Int, src0: Int, where_expr: Int, group_by: Int, 
 select_delete: fn(a: ^AST, s0: Int) Never! {
     ^s: s0
     loop s >= 0 {
-        expr_list_delete(a, a.selects[s].elist)
-        src_list_delete(a, a.selects[s].src)
-        expr_delete(a, a.selects[s].where_expr)
-        expr_list_delete(a, a.selects[s].group_by)
-        expr_delete(a, a.selects[s].having)
-        expr_list_delete(a, a.selects[s].order_by)
-        expr_delete(a, a.selects[s].limit)
-        with_delete(a, a.selects[s].with_clause)
-        window_list_delete(a, a.selects[s].win_defn)
-        loop a.selects[s].win >= 0 -> window_unlink_from_select(a, a.selects[s].win)
+        expr_list_delete(^a, a.selects[s].elist)
+        src_list_delete(^a, a.selects[s].src)
+        expr_delete(^a, a.selects[s].where_expr)
+        expr_list_delete(^a, a.selects[s].group_by)
+        expr_delete(^a, a.selects[s].having)
+        expr_list_delete(^a, a.selects[s].order_by)
+        expr_delete(^a, a.selects[s].limit)
+        with_delete(^a, a.selects[s].with_clause)
+        window_list_delete(^a, a.selects[s].win_defn)
+        loop a.selects[s].win >= 0 -> window_unlink_from_select(^a, a.selects[s].win)
         s = a.selects[s].prior
     }
 }
@@ -2095,7 +2095,7 @@ join_type: fn(a: ^AST, pa: SQLTok, pb: SQLTok, pc: SQLTok) -> Int Never! {
         ^off: tok_offset(a, pa)
         if off < 0 -> off = tok_offset(a, pb)
         if off < 0 -> off = tok_offset(a, pc)
-        error_at(a, "unknown join type: {ta}{sp1}{tb}{sp2}{tc}", off)
+        error_at(^a, "unknown join type: {ta}{sp1}{tb}{sp2}{tc}", off)
         jt = JT_INNER
     }
     jt
@@ -2126,7 +2126,7 @@ src_list_enlarge: fn(a: ^AST, s: Int, nextra: Int, istart: Int) -> Bool Never! {
     n: a.srclists[s].items.len()
     if n + nextra > a.srclists[s].nalloc {
         if n + nextra >= MAX_SRCLIST {
-            error(a, "too many FROM clause terms, max: {MAX_SRCLIST}")
+            error(^a, "too many FROM clause terms, max: {MAX_SRCLIST}")
             return false
         }
         ^nalloc: 2 * n + nextra
@@ -2151,12 +2151,12 @@ src_list_enlarge: fn(a: ^AST, s: Int, nextra: Int, istart: Int) -> Bool Never! {
 src_list_append: fn(a: ^AST, list: Int, table: [U8]?, database: [U8]?) -> Int Never! {
     ^s: list
     if s < 0 {
-        s = new_src_list(a)
+        s = new_src_list(^a)
         a.srclists[s].nalloc = 1
         a.items.push(new_src_item())
         a.srclists[s].items.push(a.items.len() - 1)
-    } else if !src_list_enlarge(a, s, 1, a.srclists[s].items.len()) {
-        src_list_delete(a, s)
+    } else if !src_list_enlarge(^a, s, 1, a.srclists[s].items.len()) {
+        src_list_delete(^a, s)
         return -1
     }
     si: a.srclists[s].items[a.srclists[s].items.len() - 1]
@@ -2180,7 +2180,7 @@ src_list_assign_cursors: fn(a: ^AST, s: Int, ntab0: Int) -> Int Never! {
         a.items[si].cursor = ntab
         ntab += 1
         if a.items[si].select >= 0 {
-            ntab = src_list_assign_cursors(a, a.selects[a.items[si].select].src, ntab)
+            ntab = src_list_assign_cursors(^a, a.selects[a.items[si].select].src, ntab)
         }
     }
     ntab
@@ -2190,10 +2190,10 @@ src_list_assign_cursors: fn(a: ^AST, s: Int, ntab0: Int) -> Int Never! {
 src_list_delete: fn(a: ^AST, s: Int) Never! {
     loop i in 0..<src_len(a, s) {
         si: src_item(a, s, i)
-        if a.items[si].is_tab_func -> expr_list_delete(a, a.items[si].func_arg)
-        if a.items[si].tab >= 0 -> tab_unref(a, a.items[si].tab)
-        select_delete(a, a.items[si].select)
-        if !a.items[si].is_using -> expr_delete(a, a.items[si].u3)
+        if a.items[si].is_tab_func -> expr_list_delete(^a, a.items[si].func_arg)
+        if a.items[si].tab >= 0 -> tab_unref(^a, a.items[si].tab)
+        select_delete(^a, a.items[si].select)
+        if !a.items[si].is_using -> expr_delete(^a, a.items[si].u3)
     }
 }
 
@@ -2203,15 +2203,15 @@ src_list_delete: fn(a: ^AST, s: Int) Never! {
 src_list_append_from_term: fn(a: ^AST, p: Int, table: [U8]?, database: [U8]?, alias: [U8], sub: Int, on: Int, using: Int) -> Int Never! {
     if p < 0 && (on >= 0 || using >= 0) {
         what: if on >= 0 -> "ON" else -> "USING"
-        error(a, "a JOIN clause is required before {what}")
-        clear_on_or_using(a, on, using)
-        select_delete(a, sub)
+        error(^a, "a JOIN clause is required before {what}")
+        clear_on_or_using(^a, on, using)
+        select_delete(^a, sub)
         return -1
     }
-    s: src_list_append(a, p, table, database)
+    s: src_list_append(^a, p, table, database)
     if s < 0 {
-        clear_on_or_using(a, on, using)
-        select_delete(a, sub)
+        clear_on_or_using(^a, on, using)
+        select_delete(^a, sub)
         return -1
     }
     si: a.srclists[s].items[a.srclists[s].items.len() - 1]
@@ -2245,8 +2245,8 @@ src_list_indexed_by: fn(a: ^AST, s: Int, t: SQLTok) Never! {
 src_list_append_list: fn(a: ^AST, p1: Int, p2: Int) -> Int Never! {
     if p2 < 0 -> return p1
     n2: a.srclists[p2].items.len()
-    if !src_list_enlarge(a, p1, n2, 1) {
-        src_list_delete(a, p2)
+    if !src_list_enlarge(^a, p1, n2, 1) {
+        src_list_delete(^a, p2)
         return p1
     }
     loop i in 0..<n2 -> a.srclists[p1].items[1 + i] = a.srclists[p2].items[i]
@@ -2259,7 +2259,7 @@ src_list_append_list: fn(a: ^AST, p1: Int, p2: Int) -> Int Never! {
 // sqlite3SrcListFuncArgs: the arguments of a table-valued function.
 src_list_func_args: fn(a: ^AST, s: Int, list: Int) Never! {
     if s < 0 {
-        expr_list_delete(a, list)
+        expr_list_delete(^a, list)
         return
     }
     si: a.srclists[s].items[a.srclists[s].items.len() - 1]
@@ -2304,7 +2304,7 @@ new_id_list: fn(a: ^AST) -> Int Never! {
 // sqlite3IdListAppend: append the name a token (a C token pointer) spells.
 id_list_append: fn(a: ^AST, list: Int, name: [U8]?) -> Int Never! {
     ^l: list
-    if l < 0 -> l = new_id_list(a)
+    if l < 0 -> l = new_id_list(^a)
     a.idlists[l].items.push(SQLIDItem{name: name_from(name), u4: 0})
     l
 }
@@ -2324,7 +2324,7 @@ has_explicit_nulls: fn(a: ^AST, list: Int) -> Bool Never! {
         if a.lists[list].items[i].nulls {
             sf: a.lists[list].items[i].sort_flags
             which: if sf == 0 || sf == 3 -> "FIRST" else -> "LAST"
-            error(a, "unsupported use of NULLS {which}")
+            error(^a, "unsupported use of NULLS {which}")
             return true
         }
     }
@@ -2348,7 +2348,7 @@ with_add: fn(a: ^AST, w: Int, cte: Int) -> Int Never! {
         loop c in a.withs[w].ctes.copy() {
             if str_icmp(name, a.ctes[c].name ?? [U8]{}) == 0 {
                 t: text(name)
-                error(a, "duplicate WITH table name: {t}")
+                error(^a, "duplicate WITH table name: {t}")
             }
         }
     }
@@ -2366,8 +2366,8 @@ with_delete: fn(a: ^AST, w: Int) Never! {
         return
     }
     loop c in a.withs[w].ctes.copy() {
-        expr_list_delete(a, a.ctes[c].cols)
-        select_delete(a, a.ctes[c].select)
+        expr_list_delete(^a, a.ctes[c].cols)
+        select_delete(^a, a.ctes[c].select)
     }
 }
 
@@ -2412,12 +2412,12 @@ window_delete: fn(a: ^AST, w: Int) Never! {
     if w < 0 {
         return
     }
-    window_unlink_from_select(a, w)
-    expr_delete(a, a.windows[w].filter)
-    expr_list_delete(a, a.windows[w].partition)
-    expr_list_delete(a, a.windows[w].order_by)
-    expr_delete(a, a.windows[w].end_expr)
-    expr_delete(a, a.windows[w].start_expr)
+    window_unlink_from_select(^a, w)
+    expr_delete(^a, a.windows[w].filter)
+    expr_list_delete(^a, a.windows[w].partition)
+    expr_list_delete(^a, a.windows[w].order_by)
+    expr_delete(^a, a.windows[w].end_expr)
+    expr_delete(^a, a.windows[w].start_expr)
 }
 
 // sqlite3WindowListDelete.
@@ -2425,7 +2425,7 @@ window_list_delete: fn(a: ^AST, w0: Int) Never! {
     ^w: w0
     loop w >= 0 {
         nxt: a.windows[w].next_win
-        window_delete(a, w)
+        window_delete(^a, w)
         w = nxt
     }
 }
@@ -2433,9 +2433,9 @@ window_list_delete: fn(a: ^AST, w0: Int) Never! {
 // sqlite3WindowOffsetExpr: a PRECEDING or FOLLOWING offset that is not
 // constant becomes NULL.
 window_offset_expr: fn(a: ^AST, e: Int) -> Int Never! {
-    if expr_is_constant(a, e) -> return e
-    expr_delete(a, e)
-    expr_alloc(a, tk.TK_NULL, None, false)
+    if expr_is_constant(^a, e) -> return e
+    expr_delete(^a, e)
+    expr_alloc(^a, tk.TK_NULL, None, false)
 }
 
 // sqlite3WindowAlloc: a window frame. `frm_type` 0 is the implicit RANGE
@@ -2444,9 +2444,9 @@ window_alloc: fn(a: ^AST, frm_type: Int, start_type: Int, start_expr: Int, end_t
     implicit: frm_type == 0
     ft: if implicit -> tk.TK_RANGE else -> frm_type
     if (start_type == tk.TK_CURRENT && end_type == tk.TK_PRECEDING) || (start_type == tk.TK_FOLLOWING && (end_type == tk.TK_PRECEDING || end_type == tk.TK_CURRENT)) {
-        error(a, "unsupported frame specification")
-        expr_delete(a, end_expr)
-        expr_delete(a, start_expr)
+        error(^a, "unsupported frame specification")
+        expr_delete(^a, end_expr)
+        expr_delete(^a, start_expr)
         return -1
     }
     ^w: new_window()
@@ -2459,8 +2459,8 @@ window_alloc: fn(a: ^AST, frm_type: Int, start_type: Int, start_expr: Int, end_t
     w.implicit_frame = implicit
     a.windows.push(w)
     id: a.windows.len() - 1
-    a.windows[id].end_expr = window_offset_expr(a, end_expr)
-    a.windows[id].start_expr = window_offset_expr(a, start_expr)
+    a.windows[id].end_expr = window_offset_expr(^a, end_expr)
+    a.windows[id].start_expr = window_offset_expr(^a, start_expr)
     id
 }
 
@@ -2468,8 +2468,8 @@ window_alloc: fn(a: ^AST, frm_type: Int, start_type: Int, start_expr: Int, end_t
 // the base window (copied as written).
 window_assemble: fn(a: ^AST, w: Int, partition: Int, order_by: Int, base_name: [U8]?) -> Int Never! {
     if w < 0 {
-        expr_list_delete(a, partition)
-        expr_list_delete(a, order_by)
+        expr_list_delete(^a, partition)
+        expr_list_delete(^a, order_by)
         return -1
     }
     a.windows[w].partition = partition
@@ -2486,7 +2486,7 @@ window_find: fn(a: ^AST, list: Int, name: [U8]) -> Int Never! {
         w = a.windows[w].next_win
     }
     t: text(name)
-    error(a, "no such window: {t}")
+    error(^a, "no such window: {t}")
     return -1
 }
 
@@ -2494,7 +2494,7 @@ window_find: fn(a: ^AST, list: Int, name: [U8]) -> Int Never! {
 // it names as its base.
 window_chain: fn(a: ^AST, w: Int, list: Int) Never! {
     base_name: a.windows[w].base ?? return
-    ex: window_find(a, list, base_name)
+    ex: window_find(^a, list, base_name)
     if ex < 0 {
         return
     }
@@ -2504,12 +2504,12 @@ window_chain: fn(a: ^AST, w: Int, list: Int) Never! {
     } else if !a.windows[ex].implicit_frame { err = "frame specification" }
     if err != "" {
         t: text(base_name)
-        error(a, "cannot override {err} of window: {t}")
+        error(^a, "cannot override {err} of window: {t}")
         return
     }
-    a.windows[w].partition = expr_list_dup(a, a.windows[ex].partition, 0)
+    a.windows[w].partition = expr_list_dup(^a, a.windows[ex].partition, 0)
     if a.windows[ex].order_by >= 0 {
-        a.windows[w].order_by = expr_list_dup(a, a.windows[ex].order_by, 0)
+        a.windows[w].order_by = expr_list_dup(^a, a.windows[ex].order_by, 0)
     }
     a.windows[w].base = None
 }
@@ -2517,14 +2517,14 @@ window_chain: fn(a: ^AST, w: Int, list: Int) Never! {
 // sqlite3WindowAttach: make window `w` the OVER clause of function `e`.
 window_attach: fn(a: ^AST, e: Int, w: Int) Never! {
     if e < 0 {
-        window_delete(a, w)
+        window_delete(^a, w)
         return
     }
     a.exprs[e].y = w
-    set_flags(a, e, EP_WIN_FUNC | EP_FULL_SIZE)
+    set_flags(^a, e, EP_WIN_FUNC | EP_FULL_SIZE)
     a.windows[w].owner = e
     if has(a, e, EP_DISTINCT) && a.windows[w].frm_type != tk.TK_FILTER {
-        error(a, "DISTINCT is not supported for window functions")
+        error(^a, "DISTINCT is not supported for window functions")
     }
 }
 
@@ -2536,7 +2536,7 @@ window_link: fn(a: ^AST, sel: Int, w: Int) Never! {
         return
     }
     head: a.selects[sel].win
-    if head < 0 || window_compare(a, head, w, false) == 0 {
+    if head < 0 || window_compare(^a, head, w, false) == 0 {
         a.windows[w].next_win = head
         if head >= 0 {
             a.windows[head].this_kind = THIS_WINDOW
@@ -2545,7 +2545,7 @@ window_link: fn(a: ^AST, sel: Int, w: Int) Never! {
         a.selects[sel].win = w
         a.windows[w].this_kind = THIS_SELECT
         a.windows[w].this_ref = sel
-    } else if expr_list_compare(a, a.windows[w].partition, a.windows[head].partition, -1) != 0 {
+    } else if expr_list_compare(^a, a.windows[w].partition, a.windows[head].partition, -1) != 0 {
         a.selects[sel].sel_flags = a.selects[sel].sel_flags | SF_MULTI_PART
     }
 }
@@ -2563,10 +2563,10 @@ upsert_new: fn(a: ^AST, target: Int, target_where: Int, set: Int, where_expr: In
 upsert_delete: fn(a: ^AST, u0: Int) Never! {
     ^u: u0
     loop u >= 0 {
-        expr_list_delete(a, a.upserts[u].target)
-        expr_delete(a, a.upserts[u].target_where)
-        expr_list_delete(a, a.upserts[u].set)
-        expr_delete(a, a.upserts[u].where_expr)
+        expr_list_delete(^a, a.upserts[u].target)
+        expr_delete(^a, a.upserts[u].target_where)
+        expr_list_delete(^a, a.upserts[u].set)
+        expr_delete(^a, a.upserts[u].where_expr)
         u = a.upserts[u].next_upsert
     }
 }
@@ -2607,18 +2607,18 @@ trigger_step_allocate: fn(a: ^AST, op: Int, name: [U8], start: Int, end: Int) ->
 // sqlite3TriggerInsertStep.
 trigger_insert_step: fn(a: ^AST, name: [U8], cols: Int, sel0: Int, orconf: Int, upsert: Int, start: Int, end: Int) -> Int Never! {
     ^sel: sel0
-    s: trigger_step_allocate(a, tk.TK_INSERT, name, start, end)
+    s: trigger_step_allocate(^a, tk.TK_INSERT, name, start, end)
     if s >= 0 {
         if in_rename(a) {
             a.steps[s].select = sel
             sel = -1
-        } else { a.steps[s].select = select_dup(a, sel, EXPRDUP_REDUCE) }
+        } else { a.steps[s].select = select_dup(^a, sel, EXPRDUP_REDUCE) }
         a.steps[s].idlist = cols
         a.steps[s].upsert = upsert
         a.steps[s].orconf = orconf
-        if upsert >= 0 -> ^_: has_explicit_nulls(a, a.upserts[upsert].target)
-    } else { upsert_delete(a, upsert) }
-    select_delete(a, sel)
+        if upsert >= 0 -> ^_: has_explicit_nulls(^a, a.upserts[upsert].target)
+    } else { upsert_delete(^a, upsert) }
+    select_delete(^a, sel)
     s
 }
 
@@ -2627,7 +2627,7 @@ trigger_update_step: fn(a: ^AST, name: [U8], from0: Int, elist0: Int, where0: In
     ^from: from0
     ^elist: elist0
     ^where_expr: where0
-    s: trigger_step_allocate(a, tk.TK_UPDATE, name, start, end)
+    s: trigger_step_allocate(^a, tk.TK_UPDATE, name, start, end)
     if s >= 0 {
         if in_rename(a) {
             a.steps[s].elist = elist
@@ -2637,30 +2637,30 @@ trigger_update_step: fn(a: ^AST, name: [U8], from0: Int, elist0: Int, where0: In
             where_expr = -1
             from = -1
         } else {
-            a.steps[s].elist = expr_list_dup(a, elist, EXPRDUP_REDUCE)
-            a.steps[s].where_expr = expr_dup(a, where_expr, EXPRDUP_REDUCE)
-            a.steps[s].from = src_list_dup(a, from, EXPRDUP_REDUCE)
+            a.steps[s].elist = expr_list_dup(^a, elist, EXPRDUP_REDUCE)
+            a.steps[s].where_expr = expr_dup(^a, where_expr, EXPRDUP_REDUCE)
+            a.steps[s].from = src_list_dup(^a, from, EXPRDUP_REDUCE)
         }
         a.steps[s].orconf = orconf
     }
-    expr_list_delete(a, elist)
-    expr_delete(a, where_expr)
-    src_list_delete(a, from)
+    expr_list_delete(^a, elist)
+    expr_delete(^a, where_expr)
+    src_list_delete(^a, from)
     s
 }
 
 // sqlite3TriggerDeleteStep.
 trigger_delete_step: fn(a: ^AST, name: [U8], where0: Int, start: Int, end: Int) -> Int Never! {
     ^where_expr: where0
-    s: trigger_step_allocate(a, tk.TK_DELETE, name, start, end)
+    s: trigger_step_allocate(^a, tk.TK_DELETE, name, start, end)
     if s >= 0 {
         if in_rename(a) {
             a.steps[s].where_expr = where_expr
             where_expr = -1
-        } else { a.steps[s].where_expr = expr_dup(a, where_expr, EXPRDUP_REDUCE) }
+        } else { a.steps[s].where_expr = expr_dup(^a, where_expr, EXPRDUP_REDUCE) }
         a.steps[s].orconf = OE_DEFAULT
     }
-    expr_delete(a, where_expr)
+    expr_delete(^a, where_expr)
     s
 }
 
@@ -2668,7 +2668,7 @@ trigger_delete_step: fn(a: ^AST, name: [U8], where0: Int, start: Int, end: Int) 
 
 stmt_ast: fn(sql: String) -> AST Never! {
     ^a: new_ast()
-    begin_statement(a, sql.bytes())
+    begin_statement(^a, sql.bytes())
     a
 }
 

@@ -50,10 +50,10 @@ mark_caret1_file: fn(path: String, text: String, source: Bool) -> MigrationOutco
     if !text.contains("&") -> return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{}}
     ^bytes: text.bytes()
     count: if {
-        source || path.ends_with(".jet") || path.ends_with(".template") -> mark_caret1_source(bytes)
-        path.ends_with(".md") -> mark_caret1_markdown(bytes)
-        path.ends_with(".case") -> mark_caret1_case(bytes)
-        else -> mark_caret1_text(bytes, 0, bytes.len(), false)
+        source || path.ends_with(".jet") || path.ends_with(".template") -> mark_caret1_source(^bytes)
+        path.ends_with(".md") -> mark_caret1_markdown(^bytes)
+        path.ends_with(".case") -> mark_caret1_case(^bytes)
+        else -> mark_caret1_text(^bytes, 0, bytes.len(), false)
     }
     if count == 0 -> return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{}}
     MigrationOutcome{text: String.from_bytes(bytes) ?? panic("{path}: the rewrite is not UTF-8"), rewritten: count, skipped: [String]{}}
@@ -68,13 +68,13 @@ mark_caret1_source: fn(bytes: ^[U8]) -> Int {
         kind: token.kind
         if {
             kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT -> {
-                count += mark_caret1_spans(bytes, token.span.start, token.span.end)
+                count += mark_caret1_spans(^bytes, token.span.start, token.span.end)
             }
             kind == TOKEN_STRING || kind == TOKEN_RAW_STRING -> {
-                count += mark_caret1_quoted(bytes, token.span.start, token.span.end)
+                count += mark_caret1_quoted(^bytes, token.span.start, token.span.end)
             }
             kind == TOKEN_AMP || kind == TOKEN_AND_AND -> {
-                count += mark_caret1_code(bytes, token.span.start, token.span.end - token.span.start)
+                count += mark_caret1_code(^bytes, token.span.start, token.span.end - token.span.start)
             }
             else -> {}
         }
@@ -98,7 +98,7 @@ mark_caret1_quoted: fn(bytes: ^[U8], start: Int, end: Int) -> Int {
     ^quote: 0
     loop start + quote < end && bytes[start + quote] == bytes[start] -> quote += 1
     if end - start < quote * 2 -> return 0
-    mark_caret1_quoted_jet(bytes, start + quote, end - quote, quote >= 3)
+    mark_caret1_quoted_jet(^bytes, start + quote, end - quote, quote >= 3)
 }
 
 // Quoted text from `lo` to `hi` read whole, unless it quotes C or Rust
@@ -109,7 +109,7 @@ mark_caret1_quoted_jet: fn(bytes: ^[U8], lo: Int, hi: Int, spaced: Bool) -> Int 
     jet: MARK_CARET1_JET_FOREIGN.any(fn(text) { contents.contains(text) })
     if !jet && MARK_CARET1_FOREIGN.any(fn(foreign) { contents.contains(foreign) }) -> return 0
     if !spaced && contents.contains("[u8") -> return 0
-    mark_caret1_text(bytes, lo, hi, spaced)
+    mark_caret1_text(^bytes, lo, hi, spaced)
 }
 
 // A case file line by line: a `#` comment line by its code spans, any other
@@ -123,13 +123,13 @@ mark_caret1_case: fn(bytes: ^[U8]) -> Int {
         loop end < bytes.len() && bytes[end] != 10 -> end += 1
         comment: mark_caret1_word(bytes, start, end).trim_start().starts_with("#")
         if comment {
-            count += mark_caret1_spans(bytes, start, end)
+            count += mark_caret1_spans(^bytes, start, end)
         } else {
             ^tail: start
             loop tail + 2 < end && !(bytes[tail] == 32 && bytes[tail + 1] == 35 && bytes[tail + 2] == 32) -> tail += 1
             if tail + 2 >= end -> tail = end
-            count += mark_caret1_quoted_jet(bytes, start, tail, false)
-            count += mark_caret1_spans(bytes, tail, end)
+            count += mark_caret1_quoted_jet(^bytes, start, tail, false)
+            count += mark_caret1_spans(^bytes, tail, end)
         }
         start = end + 1
     }
@@ -307,7 +307,7 @@ mark_caret1_spans: fn(bytes: ^[U8], lo: Int, hi: Int) -> Int {
             next
         }
         if !mark_caret1_after_foreign_word(bytes, index, lo) {
-            count += mark_caret1_quoted_jet(bytes, index + 1, close, false)
+            count += mark_caret1_quoted_jet(^bytes, index + 1, close, false)
         }
         index = close + 1
     }
@@ -337,12 +337,12 @@ mark_caret1_markdown: fn(bytes: ^[U8]) -> Int {
         trimmed: mark_caret1_word(bytes, start, end).trim()
         if {
             fence != 0 && trimmed == "```" -> fence = 0
-            fence == 1 -> count += mark_caret1_text(bytes, start, end, false)
+            fence == 1 -> count += mark_caret1_text(^bytes, start, end, false)
             fence == 2 -> {}
             trimmed.starts_with("```") -> {
                 fence = if trimmed == "```jet" || trimmed.starts_with("```jet ") -> 1 else -> 2
             }
-            else -> count += mark_caret1_spans(bytes, start, end)
+            else -> count += mark_caret1_spans(^bytes, start, end)
         }
         start = end + 1
     }

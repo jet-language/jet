@@ -189,11 +189,11 @@ capabilities: fn() -> UICapabilityFacts Never! {
 provider_capability: fn(code: Int) -> Bool Never! { rt.capability(code) }
 
 #Builtin.Needs("UI.FileDialog") open_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
-    file_dialog(request, .Open)
+    file_dialog(request, .Open)?
 }
 
 #Builtin.Needs("UI.FileDialog") save_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
-    file_dialog(request, .Save)
+    file_dialog(request, .Save)?
 }
 
 open_request: fn(grant: UIFSGrant) -> UIFileDialogRequest Never! {
@@ -289,14 +289,14 @@ priv internal: module {
         }
         ^files: [UIGrantedPath]{}
         loop index in 1..<items.len() {
-            files.push(granted_path(request.grant, items[index], access))
+            files.push(granted_path(request.grant, items[index], access)?)
         }
         Ok(UIFileDialogSelection{files: files})
     }
 
     // A selected path, normalized, inside its grant's root.
     granted_path: fn(grant: UIFSGrant, path: String, access: UIFSAccess) -> UIGrantedPath UIHostError! {
-        scoped: fs_grant(path, grant.rights)
+        scoped: fs_grant(path, grant.rights)?
         root: grant.root
         prefix: if root.ends_with("/") -> root.copy() else -> "{root}/"
         inside: scoped.root == root || scoped.root.starts_with(prefix) || (root == "." && !scoped.root.starts_with("/"))
@@ -341,23 +341,23 @@ fs_grant: fn(path: String, rights: UIFSRights) -> UIFSGrant UIHostError! {
     ^rooted: false
     ^normal_depth: 0
     loop {
-        part: host_path.next(input, cursor) ?? break
+        part: host_path.next(input, ^cursor) ?? break
         if part.kind == .Prefix {
-            host_path.push(normalized, host_path.owned_span(input, part.span))
+            host_path.push(^normalized, host_path.owned_span(input, part.span))
             rooted = true
         } else if part.kind == .RootDir {
             root: host_path.OSPath{encoded: [U8]{host_path.main_separator(platform)}, platform: platform}
-            host_path.push(normalized, root)
+            host_path.push(^normalized, root)
             rooted = true
         } else if part.kind == .ParentDir {
             if normal_depth == 0 {
                 return Err(UIHostError.ResourceDenied("path `{path}` escapes its lexical root"))
             }
             parent: host_path.parent_span(normalized) ?? panic("normalized grant parent")
-            host_path.truncate(normalized.encoded, parent.end)
+            host_path.truncate(^normalized.encoded, parent.end)
             normal_depth -= 1
         } else if part.kind == .Normal {
-            host_path.push(normalized, host_path.owned_span(input, part.span))
+            host_path.push(^normalized, host_path.owned_span(input, part.span))
             normal_depth += 1
         }
     }

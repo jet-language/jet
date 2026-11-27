@@ -111,7 +111,7 @@ deflate: fn(data: [U8]) -> [U8] ArchiveError! {
 /// RFC 1951 inflate. Stored, fixed Huffman, and dynamic Huffman.
 inflate: fn(data: [U8]) -> [U8] ArchiveError! {
     ^out: [U8]{}
-    status: zlib.inflate_into(data, out)
+    status: zlib.inflate_into(data, ^out)
     if status != zlib.C_INFLATE_OK -> return Err(zlib_error(status))
     Ok(out)
 }
@@ -120,7 +120,7 @@ inflate: fn(data: [U8]) -> [U8] ArchiveError! {
 /// the 64 MiB codec budget is `ArchiveError.Unsupported`.
 compress: fn(data: [U8]) -> [U8] ArchiveError! {
     if data.len() > C_MAX_OUTPUT -> return Err(ArchiveError.Unsupported)
-    payload: deflate(data)
+    payload: deflate(data)?
     checksum: adler32(data)
     ^out: [U8]{(U8{120}), (U8{156})}
     loop byte in payload -> out.push(byte)
@@ -133,75 +133,75 @@ compress: fn(data: [U8]) -> [U8] ArchiveError! {
 
 decompress: fn(data: [U8]) -> [U8] ArchiveError! {
     ^out: [U8]{}
-    status: zlib.decompress_into(data, out)
+    status: zlib.decompress_into(data, ^out)
     if status != zlib.C_INFLATE_OK -> return Err(zlib_error(status))
     Ok(out)
 }
 
 zip_decompress: fn(data: [U8]) -> [U8] ArchiveError! {
-    files: zip_files(data)
+    files: zip_files(data)?
     if files.len() == 0 -> return Err(ArchiveError.NotFound)
     Ok(files[0].data)
 }
 
 zip_names_json: fn(archive: [U8]) -> String ArchiveError! {
-    names: zip_list(archive)
+    names: zip_list(archive)?
     ^out: [U8]{U8{91}}
     ^total: 1
     ^first: true
     loop n in names {
-        escaped: json_escape(n)
+        escaped: json_escape(n)?
         ^extra: escaped.len() + 2
         if !first -> extra += 1
         if total + extra + 1 > C_MAX_JSON -> return Err(ArchiveError.Unsupported)
-        names_json_push(out, escaped, first)
+        names_json_push(^out, escaped, first)
         total += extra
         first = false
     }
-    names_json_finish(out)
+    names_json_finish(out)?
 }
 
 /// Return the names stored in a ZIP archive.
-list: fn(archive: [U8]) -> [String] ArchiveError! { zip_list(archive) }
+list: fn(archive: [U8]) -> [String] ArchiveError! { zip_list(archive)? }
 
 /// An empty buffer opens a writer: the result is the valid empty ZIP that
 /// `zip_write` extends and `zip_close` finishes. Any other buffer must already
 /// be a well-formed ZIP.
 zip_open: fn(archive: [U8]) -> [U8] ArchiveError! {
-    if archive.len() == 0 -> return zip_from_files([ZipFile]{})
-    _: zip_files(archive)
+    if archive.len() == 0 -> return zip_from_files([ZipFile]{})?
+    _: zip_files(archive)?
     Ok(archive)
 }
 
 zip_next: fn(reader: [U8], index: Int) -> String ArchiveError! {
-    names: zip_list(reader)
+    names: zip_list(reader)?
     if index < 0 || index >= names.len() -> return Err(ArchiveError.NotFound)
     Ok(names[index])
 }
 
-zip_read: fn(reader: [U8], name: String) -> [U8] ArchiveError! { zip_extract(reader, name) }
+zip_read: fn(reader: [U8], name: String) -> [U8] ArchiveError! { zip_extract(reader, name)? }
 
 zip_write: fn(writer: [U8], name: String, data: [U8]) -> [U8] ArchiveError! {
-    ^files: zip_parse_writer(writer)
+    ^files: zip_parse_writer(writer)?
     if files.len() >= C_MAX_ENTRIES -> return Err(ArchiveError.Unsupported)
     files.push(ZipFile{name: name, data: data})
-    zip_from_files(files)
+    zip_from_files(files)?
 }
 
 zip_close: fn(writer: [U8]) -> [U8] ArchiveError! {
-    if writer.len() > 0 -> _: zip_files(writer)
+    if writer.len() > 0 -> _: zip_files(writer)?
     Ok(writer)
 }
 
 zip_extract: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
-    files: zip_files(archive)
+    files: zip_files(archive)?
     loop f in files {
         if f.name == name -> return Ok(f.data)
     }
     Err(ArchiveError.NotFound)
 }
 
-unzip: fn(archive: [U8], name: String) -> [U8] ArchiveError! { zip_extract(archive, name) }
+unzip: fn(archive: [U8], name: String) -> [U8] ArchiveError! { zip_extract(archive, name)? }
 
 /// Append one regular-file entry to an in-memory tar archive. A traversal,
 /// absolute, NUL- or backslash-bearing name is `ArchiveError.Malformed`; data
@@ -226,10 +226,10 @@ tar_add: fn(archive: [U8], name: String, data: [U8]) -> [U8] ArchiveError! {
         ^long_data: [U8]{}
         loop b in nb -> long_data.push(b)
         long_data.push(U8{0})
-        append_tar_record(out, "././#LongLink", long_data, 76)
+        append_tar_record(^out, "././#LongLink", long_data, 76)
     }
-    append_tar_record(out, name, data, 48)
-    append_tar_end(out)
+    append_tar_record(^out, name, data, 48)
+    append_tar_end(^out)
     Ok(out)
 }
 
@@ -256,7 +256,7 @@ tar_get: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
         entries += 1
         if entries > C_MAX_ENTRIES -> return Err(ArchiveError.Unsupported)
         kind: u8_int(hdr[156])
-        sz: tar_size(hdr)
+        sz: tar_size(hdr)?
         i += 512
         if sz > C_MAX_OUTPUT -> return Err(ArchiveError.Unsupported)
         if i + sz > archive.len() -> return Err(ArchiveError.Malformed)
@@ -272,12 +272,12 @@ tar_get: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
             i += pad
         }
         if kind == 76 {
-            pending_name = tar_long_name(body)
+            pending_name = tar_long_name(body)?
             has_pending_name = true
             next
         }
         if kind == 120 {
-            pax_name: tar_pax_name(body)
+            pax_name: tar_pax_name(body)?
             if pax_name != "" {
                 pending_name = pax_name
                 has_pending_name = true
@@ -285,7 +285,7 @@ tar_get: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
             next
         }
         if kind != 0 && kind != 48 -> return Err(ArchiveError.Unsupported)
-        normal_name: tar_name(hdr)
+        normal_name: tar_name(hdr)?
         ^entry_name: normal_name
         if has_pending_name {
             entry_name = pending_name.copy()
@@ -326,7 +326,7 @@ tar_names_json: fn(archive: [U8]) -> String ArchiveError! {
         entries += 1
         if entries > C_MAX_ENTRIES -> return Err(ArchiveError.Unsupported)
         kind: u8_int(hdr[156])
-        sz: tar_size(hdr)
+        sz: tar_size(hdr)?
         i += 512
         if sz > C_MAX_OUTPUT -> return Err(ArchiveError.Unsupported)
         if i + sz > archive.len() -> return Err(ArchiveError.Malformed)
@@ -342,12 +342,12 @@ tar_names_json: fn(archive: [U8]) -> String ArchiveError! {
             i += pad
         }
         if kind == 76 {
-            pending_name = tar_long_name(body)
+            pending_name = tar_long_name(body)?
             has_pending_name = true
             next
         }
         if kind == 120 {
-            pax_name: tar_pax_name(body)
+            pax_name: tar_pax_name(body)?
             if pax_name != "" {
                 pending_name = pax_name
                 has_pending_name = true
@@ -355,23 +355,23 @@ tar_names_json: fn(archive: [U8]) -> String ArchiveError! {
             next
         }
         if kind != 0 && kind != 48 -> return Err(ArchiveError.Unsupported)
-        normal_name: tar_name(hdr)
+        normal_name: tar_name(hdr)?
         ^nm: normal_name
         if has_pending_name {
             nm = pending_name.copy()
             has_pending_name = false
         }
         if !archive_name_valid(nm) -> return Err(ArchiveError.Malformed)
-        escaped: json_escape(nm)
+        escaped: json_escape(nm)?
         ^extra: escaped.len() + 2
         if !first -> extra += 1
         if total + extra + 1 > C_MAX_JSON -> return Err(ArchiveError.Unsupported)
-        names_json_push(out, escaped, first)
+        names_json_push(^out, escaped, first)
         total += extra
         first = false
     }
     if !saw_end || has_pending_name -> return Err(ArchiveError.Malformed)
-    names_json_finish(out)
+    names_json_finish(out)?
 }
 
 // The names JSON grows in one byte buffer: rebuilding a String per name made
@@ -418,17 +418,17 @@ zip_from_files: fn(files: [ZipFile]) -> [U8] ArchiveError! {
         offsets.push(out.len())
         crc: crc32(f.data)
         nb: f.name.bytes()
-        put32(out, 0x04034b50)
-        put16(out, 20)
-        put16(out, 2048)
-        put16(out, 0)
-        put16(out, 0)
-        put16(out, 0)
-        put32(out, crc)
-        put32(out, f.data.len())
-        put32(out, f.data.len())
-        put16(out, nb.len())
-        put16(out, 0)
+        put32(^out, 0x04034b50)
+        put16(^out, 20)
+        put16(^out, 2048)
+        put16(^out, 0)
+        put16(^out, 0)
+        put16(^out, 0)
+        put32(^out, crc)
+        put32(^out, f.data.len())
+        put32(^out, f.data.len())
+        put16(^out, nb.len())
+        put16(^out, 0)
         loop b in nb -> out.push(b)
         loop b in f.data -> out.push(b)
     }
@@ -437,34 +437,34 @@ zip_from_files: fn(files: [ZipFile]) -> [U8] ArchiveError! {
         f: files[i]
         nb: f.name.bytes()
         crc: crc32(f.data)
-        put32(out, 0x02014b50)
-        put16(out, 20)
-        put16(out, 20)
-        put16(out, 2048)
-        put16(out, 0)
-        put16(out, 0)
-        put16(out, 0)
-        put32(out, crc)
-        put32(out, f.data.len())
-        put32(out, f.data.len())
-        put16(out, nb.len())
-        put16(out, 0)
-        put16(out, 0)
-        put16(out, 0)
-        put16(out, 0)
-        put32(out, 0)
-        put32(out, offsets[i])
+        put32(^out, 0x02014b50)
+        put16(^out, 20)
+        put16(^out, 20)
+        put16(^out, 2048)
+        put16(^out, 0)
+        put16(^out, 0)
+        put16(^out, 0)
+        put32(^out, crc)
+        put32(^out, f.data.len())
+        put32(^out, f.data.len())
+        put16(^out, nb.len())
+        put16(^out, 0)
+        put16(^out, 0)
+        put16(^out, 0)
+        put16(^out, 0)
+        put32(^out, 0)
+        put32(^out, offsets[i])
         loop b in nb -> out.push(b)
     }
     cdlen: out.len() - cd
-    put32(out, 0x06054b50)
-    put16(out, 0)
-    put16(out, 0)
-    put16(out, files.len())
-    put16(out, files.len())
-    put32(out, cdlen)
-    put32(out, cd)
-    put16(out, 0)
+    put32(^out, 0x06054b50)
+    put16(^out, 0)
+    put16(^out, 0)
+    put16(^out, files.len())
+    put16(^out, files.len())
+    put32(^out, cdlen)
+    put32(^out, cd)
+    put16(^out, 0)
     if out.len() > C_MAX_OUTPUT -> return Err(ArchiveError.Unsupported)
     Ok(out)
 }
@@ -538,7 +538,7 @@ zip_files: fn(archive: [U8]) -> [ZipFile] ArchiveError! {
         i += csz
         ^data: payload.copy()
         if method == 8 {
-            decoded: inflate(payload)
+            decoded: inflate(payload)?
             data = decoded
         }
         if data.len() != usz -> return Err(ArchiveError.Malformed)
@@ -558,14 +558,14 @@ zip_files: fn(archive: [U8]) -> [ZipFile] ArchiveError! {
 
 zip_list: fn(archive: [U8]) -> [String] ArchiveError! {
     ^names: [String]{}
-    files: zip_files(archive)
+    files: zip_files(archive)?
     loop f in files -> names.push(f.name)
     Ok(names)
 }
 
 zip_parse_writer: fn(writer: [U8]) -> [ZipFile] ArchiveError! {
     if writer.len() == 0 -> return Ok([ZipFile]{})
-    zip_files(writer)
+    zip_files(writer)?
 }
 
 zip_central_valid: fn(data: [U8], start: Int, files: [ZipFile], offsets: [Int], flags_list: [Int], methods: [Int], crcs: [Int], compressed_sizes: [Int], uncompressed_sizes: [Int]) -> Bool Never! {
@@ -640,11 +640,11 @@ tar_header_kind: fn(name: String, size: Int, kind: Int) -> [U8] Never! {
         if i >= 100 -> break
         hdr[i] = nb[i]
     }
-    write_octal(hdr, 100, 8, 420)
-    write_octal(hdr, 108, 8, 0)
-    write_octal(hdr, 116, 8, 0)
-    write_octal(hdr, 124, 12, size)
-    write_octal(hdr, 136, 12, 0)
+    write_octal(^hdr, 100, 8, 420)
+    write_octal(^hdr, 108, 8, 0)
+    write_octal(^hdr, 116, 8, 0)
+    write_octal(^hdr, 124, 12, size)
+    write_octal(^hdr, 136, 12, 0)
     hdr[156] = wrapping(U8{kind})
     // The ustar magic is part of the checksummed header, so it is written
     // before the checksum is summed.
@@ -656,7 +656,7 @@ tar_header_kind: fn(name: String, size: Int, kind: Int) -> [U8] Never! {
     loop i in 148..<156 -> hdr[i] = (U8{32})
     ^sum: 0
     loop b in hdr -> sum += u8_int(b)
-    write_octal(hdr, 148, 7, sum)
+    write_octal(^hdr, 148, 7, sum)
     hdr[155] = (U8{32})
     hdr
 }
@@ -899,5 +899,5 @@ u8_int: fn(b: U8) -> Int Never! { Int{b} }
 /// Create a one-entry ZIP archive. An unsafe name is `ArchiveError.Malformed`;
 /// data above the 64 MiB budget is `ArchiveError.Unsupported`.
 create: fn(name: String, data: [U8]) -> [U8] ArchiveError! {
-    zip_from_files([ZipFile]{ZipFile{name: name, data: data}})
+    zip_from_files([ZipFile]{ZipFile{name: name, data: data}})?
 }

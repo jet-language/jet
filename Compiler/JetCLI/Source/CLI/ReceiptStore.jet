@@ -12,7 +12,7 @@ jet_cli_receipt_lookup_bytes: fn(bytes: [U8]?, claim: JetDriverRunReceiptClaim, 
     raw: bytes ?? return Ok(None)
     receipt: jet_driver_run_receipt_decode(raw) ?? return Ok(None)
     if receipt.claim != claim -> return Ok(None)
-    Ok(Val(jet_cli_receipt_merge_sections(receipt, claim, published_sections)))
+    Ok(Val(jet_cli_receipt_merge_sections(receipt, claim, published_sections)?))
 }
 
 jet_cli_receipt_merge_sections: fn(original: ^^JetDriverRunReceipt, claim: JetDriverRunReceiptClaim, published_sections: [JetCLIReceiptSectionRecord]) -> JetDriverRunReceipt JetCLIReadError! {
@@ -22,7 +22,7 @@ jet_cli_receipt_merge_sections: fn(original: ^^JetDriverRunReceipt, claim: JetDr
             return Err(jet_cli_read_error("published receipt section has a different parent identity"))
         }
         section: record.section
-        jet_driver_run_receipt_section_validate(section)
+        jet_driver_run_receipt_section_validate(section)?
         ^same: false
         loop existing in receipt.sections {
             if existing.name != section.name -> next
@@ -34,7 +34,7 @@ jet_cli_receipt_merge_sections: fn(original: ^^JetDriverRunReceipt, claim: JetDr
         }
         if !same -> receipt.sections.push(section.copy())
     }
-    receipt.sections = jet_driver_run_receipt_normalized_sections(receipt.sections)
+    receipt.sections = jet_driver_run_receipt_normalized_sections(receipt.sections)?
     Ok(receipt)
 }
 
@@ -83,17 +83,17 @@ jet_cli_receipt_prepare: fn(claim: JetDriverRunReceiptClaim, status: Int, stdout
     ^receipt: JetDriverRunReceipt{
         claim: claim,
         status: status,
-        stdout: jet_cli_receipt_redact_bytes(stdout, secret_values),
-        stderr: jet_cli_receipt_redact_bytes(stderr, secret_values),
-        sections: jet_driver_run_receipt_normalized_sections(sections),
-        consumed: jet_driver_run_receipt_normalized_links(consumed, "consumed"),
-        produced: jet_driver_run_receipt_normalized_links(produced, "produced"),
+        stdout: jet_cli_receipt_redact_bytes(stdout, secret_values)?,
+        stderr: jet_cli_receipt_redact_bytes(stderr, secret_values)?,
+        sections: jet_driver_run_receipt_normalized_sections(sections)?,
+        consumed: jet_driver_run_receipt_normalized_links(consumed, "consumed")?,
+        produced: jet_driver_run_receipt_normalized_links(produced, "produced")?,
         digest: "",
     }
     receipt.digest = jet_driver_run_receipt_digest(receipt)
     // The canonical codec also enforces the signed i32 exit-status domain and
     // claim field sizes; never return an object publication would refuse.
-    _: jet_driver_run_receipt_encode(receipt)
+    _: jet_driver_run_receipt_encode(receipt)?
     Ok(receipt)
 }
 
@@ -155,7 +155,7 @@ jet_cli_receipt_read_section_records: fn(project_root: String, claim_key: String
                 return Err(error)
             }
         }
-        record: jet_cli_receipt_section_record_decode(raw)
+        record: jet_cli_receipt_section_record_decode(raw)?
         if jet_cli_receipt_section_record_identity(record) != entry.name {
             return Err(jet_cli_read_error("receipt section record identity does not match its path: {shown}"))
         }
@@ -189,8 +189,8 @@ jet_cli_receipt_lookup: fn(project_root: String, claim: JetDriverRunReceiptClaim
     }
     receipt: jet_driver_run_receipt_decode(raw) ?? return Ok(None)
     if receipt.claim != claim -> return Ok(None)
-    records: jet_cli_receipt_read_section_records(project_root, claim.key, receipt.digest)
-    Ok(Val(jet_cli_receipt_merge_sections(receipt, claim, records)))
+    records: jet_cli_receipt_read_section_records(project_root, claim.key, receipt.digest)?
+    Ok(Val(jet_cli_receipt_merge_sections(receipt, claim, records)?))
 }
 
 // True is a new immutable object; false is an identical publication or a
@@ -199,7 +199,7 @@ jet_cli_receipt_publish: fn(project_root: String, receipt: JetDriverRunReceipt) 
     if !jet_driver_run_receipt_is_digest(receipt.claim.key) {
         return Err(jet_cli_read_error("receipt claim key is not a lowercase SHA-256 digest"))
     }
-    bytes: jet_driver_run_receipt_encode(receipt)
+    bytes: jet_driver_run_receipt_encode(receipt)?
     if !jet_cli_receipt_inputs_current(receipt.claim.inputs) -> return Ok(false)
     held: JetCLIRootedDirectory.open(project_root, [String]{".jet", "receipts", "objects"}, true) ?? return Err(err)
     Ok(held.publish_immutable(receipt.claim.key, bytes, None, JET_DRIVER_RUN_RECEIPT_MAX_BYTES) ?? return Err(err))

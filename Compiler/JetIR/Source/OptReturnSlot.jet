@@ -69,12 +69,12 @@ ir_opt_return_slots: fn(m: ^IRModule, threads: CompilerThreads) -> Int Never! {
     if workers <= 1 {
         loop id in 0..<count {
             ^allocs: [Int]{}
-            plan.size.push(ir_opt_slot_scan(m, m.functions[id], calls, results, allocs, marks))
+            plan.size.push(ir_opt_slot_scan(m, m.functions[id], calls, results, ^allocs, ^marks))
             plan.allocs.push(allocs)
         }
-        made: ir_opt_slot_mark(m, plan, marks)
+        made: ir_opt_slot_mark(m, ^plan, marks)
         if made == 0 -> return 0
-        loop id in 0..<count -> ir_opt_slot_rewrite(m.functions[id], plan, results, id, calls)
+        loop id in 0..<count -> ir_opt_slot_rewrite(^m.functions[id], plan, results, id, calls)
         return made
     }
     bounds: compiler_threads_partition(weights, workers)
@@ -82,15 +82,15 @@ ir_opt_return_slots: fn(m: ^IRModule, threads: CompilerThreads) -> Int Never! {
     plan.size.try_reserve(count) ?? ()
     plan.allocs.try_reserve(count) ?? ()
     loop at in 0..<scans.len() {
-        plan.size.extend(compiler_take_rows<Int>(scans[at].size))
-        plan.allocs.extend(compiler_take_rows<[Int]>(scans[at].allocs))
-        marks.extend(compiler_take_rows<Int>(scans[at].marks))
+        plan.size.extend(compiler_take_rows<Int>(^scans[at].size))
+        plan.allocs.extend(compiler_take_rows<[Int]>(^scans[at].allocs))
+        marks.extend(compiler_take_rows<Int>(^scans[at].marks))
     }
-    made: ir_opt_slot_mark(m, plan, marks)
+    made: ir_opt_slot_mark(m, ^plan, marks)
     if made == 0 -> return 0
     ^touched: ir_opt_slot_touched_ranges(m, bounds, plan, 0)
     if touched.len() < 32 {
-        loop id in touched -> ir_opt_slot_rewrite(m.functions[id], plan, results, id, calls)
+        loop id in touched -> ir_opt_slot_rewrite(^m.functions[id], plan, results, id, calls)
         return made
     }
     ^rewritten: ir_opt_slot_rebuild_touched(m, touched, plan, results, calls, workers)
@@ -115,7 +115,7 @@ ir_opt_slot_scan_range: fn(m: IRModule, start: Int, end: Int, calls: [Int], resu
     ^marks: [Int]{}
     loop id in start..<end {
         ^allocs: [Int]{}
-        size.push(ir_opt_slot_scan(m, m.functions[id], calls, results, allocs, marks))
+        size.push(ir_opt_slot_scan(m, m.functions[id], calls, results, ^allocs, ^marks))
         allocs_list.push(allocs)
     }
     IROptSlotScan{size: size.move(), allocs: allocs_list.move(), marks: marks.move()}
@@ -211,7 +211,7 @@ ir_opt_slot_rebuild_parts: fn(m: IRModule, touched: [Int], bounds: [Int], plan: 
 // stand for. `calls` holds the name rows of `jet_rt_alloc`,
 // `jet_rt_alloc_value`, `jet_rt_block_unique` and `jet_rt_free`.
 ir_opt_slot_scan: fn(m: IRModule, f: IRFunction, calls: [Int], results: [Int], allocs: ^[Int], marks: ^[Int]) -> Int Never! {
-    size: ir_opt_slot_size(m, f, calls[0], calls[1], allocs)
+    size: ir_opt_slot_size(m, f, calls[0], calls[1], ^allocs)
     ^has_ptr_call: false
     loop at in 0..<f.op.len() {
         op: f.op[at]
@@ -319,7 +319,7 @@ ir_opt_slot_size: fn(m: IRModule, f: IRFunction, alloc: Int, value: Int, allocs:
     }
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
-        ir_x64_reads_into(f, at, reads)
+        ir_x64_reads_into(f, at, ^reads)
         loop (index, slot) in reads {
             if slot < 0 || slot >= shifts.len() -> next
             if boxes.contains(slot) {
@@ -371,7 +371,7 @@ ir_opt_slot_loose: fn(f: IRFunction, facts: OptFacts, unique: Int, free: Int) ->
     }
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
-        ir_x64_reads_into(f, at, reads)
+        ir_x64_reads_into(f, at, ^reads)
         loop (index, slot) in reads {
             if slot < 0 || slot >= loose.len() -> next
             if !ir_opt_slot_read(f, fields, at, index, slot, unique, free) -> loose[slot] = true
@@ -436,11 +436,11 @@ ir_opt_slot_rebuild: fn(f: IRFunction, plan: IROptSlotPlan, results: [Int], id: 
     own: plan.size[id] >= 0
     ^map: [Int]{}
     loop slot in 0..<f.param_count {
-        map.push(ir_slot(v, f.slot_type[slot], IRSlotKind.Param, f.slot_name[slot], f.slot_line[slot]))
+        map.push(ir_slot(^v, f.slot_type[slot], IRSlotKind.Param, f.slot_name[slot], f.slot_line[slot]))
     }
-    out: if own -> ir_slot(v, f.result, IRSlotKind.Param, -1, 0) else -> -1
+    out: if own -> ir_slot(^v, f.result, IRSlotKind.Param, -1, 0) else -> -1
     loop slot in f.param_count..<f.slot_type.len() {
-        map.push(ir_slot(v, f.slot_type[slot], f.slot_kind[slot], f.slot_name[slot], f.slot_line[slot]))
+        map.push(ir_slot(^v, f.slot_type[slot], f.slot_kind[slot], f.slot_name[slot], f.slot_line[slot]))
     }
     loop slot in 0..<f.slot_type.len() {
         v.slot_fixed[map[slot]] = f.slot_fixed[slot]
@@ -462,18 +462,18 @@ ir_opt_slot_rebuild: fn(f: IRFunction, plan: IROptSlotPlan, results: [Int], id: 
         op: f.op[k]
         line: f.code_line[k]
         if own && allocs.contains(k) {
-            ^_: ir_emit(v, IROp.Move, map[f.dst[k]], out, -1, -1, line)
+            ^_: ir_emit(^v, IROp.Move, map[f.dst[k]], out, -1, -1, line)
             next
         }
         if op == .Call && f.a[k] >= 0 && f.a[k] < plan.size.len() && plan.size[f.a[k]] >= 0 {
             callee: f.a[k]
-            storage: ir_slot(v, results[callee], IRSlotKind.Temp, -1, 0)
-            ^_: ir_emit(v, IROp.StackAddress, storage, plan.size[callee], 8, -1, line)
+            storage: ir_slot(^v, results[callee], IRSlotKind.Temp, -1, 0)
+            ^_: ir_emit(^v, IROp.StackAddress, storage, plan.size[callee], 8, -1, line)
             start: v.args.len()
             loop position in f.b[k]..<(f.b[k] + f.c[k]) -> v.args.push(map[f.args[position]])
             v.args.push(storage)
             result: if f.dst[k] >= 0 -> map[f.dst[k]] else -> -1
-            ^_: ir_emit(v, IROp.Call, result, callee, start, f.c[k] + 1, line)
+            ^_: ir_emit(^v, IROp.Call, result, callee, start, f.c[k] + 1, line)
             next
         }
         if op == .Drop && f.a[k] >= 0 && framed[f.a[k]] -> next
@@ -481,13 +481,13 @@ ir_opt_slot_rebuild: fn(f: IRFunction, plan: IROptSlotPlan, results: [Int], id: 
             if f.a[k] == free -> next
             if f.a[k] == unique {
                 // Frame storage has no other owner.
-                ^_: ir_emit(v, IROp.Const, map[f.dst[k]], 1, -1, -1, line)
+                ^_: ir_emit(^v, IROp.Const, map[f.dst[k]], 1, -1, -1, line)
                 next
             }
         }
-        ir_opt_slot_emit(v, f, k, map)
+        ir_opt_slot_emit(^v, f, k, map)
     }
-    ir_opt_compact(v)
+    ir_opt_compact(^v)
     v
 }
 
@@ -511,7 +511,7 @@ ir_opt_slot_emit: fn(v: ^IRFunction, f: IRFunction, k: Int, map: [Int]) Never! {
         loop position in b..<(b + c) -> v.args.push(map[f.args[position]])
         b = start
     }
-    ^_: ir_emit(v, op, dst, a, b, c, f.code_line[k])
+    ^_: ir_emit(^v, op, dst, a, b, c, f.code_line[k])
 }
 
 // make(x) boxes a tag and x (jet_rt_alloc(bytes, 8), two Stores); run reads
@@ -519,76 +519,76 @@ ir_opt_slot_emit: fn(v: ^IRFunction, f: IRFunction, k: Int, map: [Int]) Never! {
 // `forward`, run gets the box through pass(x) = make(x), which returns it.
 ir_opt_slot_test_module: fn(forward: Bool, bytes: Int) -> IRModule Never! {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(m, Type.Bool)
-    res_tid: ir_module_intern_tid(m, Type.Named{name: "Res"})
-    res: ir_intern_type(m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, ""))
-    boxed: ir_mark_box(m, res)
-    alloc: ir_intern_name(m, "jet_rt_alloc")
-    unique: ir_intern_name(m, "jet_rt_block_unique")
-    free: ir_intern_name(m, "jet_rt_free")
+    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    flag: ir_scalar_type_row(^m, Type.Bool)
+    res_tid: ir_module_intern_tid(^m, Type.Named{name: "Res"})
+    res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+    boxed: ir_mark_box(^m, res)
+    alloc: ir_intern_name(^m, "jet_rt_alloc")
+    unique: ir_intern_name(^m, "jet_rt_block_unique")
+    free: ir_intern_name(^m, "jet_rt_free")
     ^make: ir_function_new("make", "test:slot.jet.make", "", "slot.jet", 1)
-    x: ir_slot(make, word, IRSlotKind.Param, ir_intern_name(m, "x"), 1)
+    x: ir_slot(^make, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     make.result = boxed
-    size: ir_slot(make, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.Const, size, bytes, -1, -1, 2)
-    align: ir_slot(make, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.Const, align, 8, -1, -1, 2)
-    box: ir_slot(make, boxed, IRSlotKind.Temp, -1, 0)
-    sized: ir_args(make, [Int]{size, align})
-    ^_: ir_emit(make, IROp.CallRuntime, box, alloc, sized, 2, 2)
-    marked: ir_slot(make, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.Const, marked, 1, -1, -1, 2)
-    ^_: ir_emit(make, IROp.Store, -1, box, 0, marked, 2)
-    ^_: ir_emit(make, IROp.Store, -1, box, 8, x, 2)
-    ^_: ir_emit(make, IROp.Return, -1, box, -1, -1, 2)
-    ir_opt_compact(make)
-    ir_function_bind(m, make.key, 0)
+    size: ir_slot(^make, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.Const, size, bytes, -1, -1, 2)
+    align: ir_slot(^make, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.Const, align, 8, -1, -1, 2)
+    box: ir_slot(^make, boxed, IRSlotKind.Temp, -1, 0)
+    sized: ir_args(^make, [Int]{size, align})
+    ^_: ir_emit(^make, IROp.CallRuntime, box, alloc, sized, 2, 2)
+    marked: ir_slot(^make, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.Const, marked, 1, -1, -1, 2)
+    ^_: ir_emit(^make, IROp.Store, -1, box, 0, marked, 2)
+    ^_: ir_emit(^make, IROp.Store, -1, box, 8, x, 2)
+    ^_: ir_emit(^make, IROp.Return, -1, box, -1, -1, 2)
+    ir_opt_compact(^make)
+    ir_function_bind(^m, make.key, 0)
     m.functions.push(make)
     ^callee: 0
     if forward {
         ^pass: ir_function_new("pass", "test:slot.jet.pass", "", "slot.jet", 4)
-        y: ir_slot(pass, word, IRSlotKind.Param, ir_intern_name(m, "y"), 4)
+        y: ir_slot(^pass, word, IRSlotKind.Param, ir_intern_name(^m, "y"), 4)
         pass.result = boxed
-        got: ir_slot(pass, boxed, IRSlotKind.Temp, -1, 0)
-        forwarded: ir_args(pass, [Int]{y})
-        ^_: ir_emit(pass, IROp.Call, got, 0, forwarded, 1, 5)
-        ^_: ir_emit(pass, IROp.Return, -1, got, -1, -1, 5)
-        ir_opt_compact(pass)
+        got: ir_slot(^pass, boxed, IRSlotKind.Temp, -1, 0)
+        forwarded: ir_args(^pass, [Int]{y})
+        ^_: ir_emit(^pass, IROp.Call, got, 0, forwarded, 1, 5)
+        ^_: ir_emit(^pass, IROp.Return, -1, got, -1, -1, 5)
+        ir_opt_compact(^pass)
         callee = m.functions.len()
-        ir_function_bind(m, pass.key, callee)
+        ir_function_bind(^m, pass.key, callee)
         m.functions.push(pass)
     }
     ^run: ir_function_new("run", "test:slot.jet.run", "", "slot.jet", 7)
     run.result = word
-    seed: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Const, seed, 3, -1, -1, 8)
-    got: ir_slot(run, boxed, IRSlotKind.Temp, -1, 0)
-    seeded: ir_args(run, [Int]{seed})
-    ^_: ir_emit(run, IROp.Call, got, callee, seeded, 1, 8)
-    first: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Load, first, got, 0, -1, 9)
-    second: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Load, second, got, 8, -1, 9)
-    alone: ir_slot(run, flag, IRSlotKind.Temp, -1, 0)
-    tested: ir_args(run, [Int]{got})
-    ^_: ir_emit(run, IROp.CallRuntime, alone, unique, tested, 1, 10)
-    ^_: ir_emit(run, IROp.If, -1, alone, -1, -1, 10)
-    freed_bytes: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Const, freed_bytes, bytes, -1, -1, 10)
-    eight: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Const, eight, 8, -1, -1, 10)
-    freed: ir_args(run, [Int]{got, freed_bytes, eight})
-    ^_: ir_emit(run, IROp.CallRuntime, -1, free, freed, 3, 10)
-    ^_: ir_emit(run, IROp.Else, -1, -1, -1, -1, 10)
-    ^_: ir_emit(run, IROp.Drop, -1, got, -1, -1, 10)
-    ^_: ir_emit(run, IROp.End, -1, -1, -1, -1, 10)
-    sum: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Add, sum, first, second, IR_OVERFLOW_WRAP, 11)
-    ^_: ir_emit(run, IROp.Return, -1, sum, -1, -1, 11)
-    ir_opt_compact(run)
+    seed: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Const, seed, 3, -1, -1, 8)
+    got: ir_slot(^run, boxed, IRSlotKind.Temp, -1, 0)
+    seeded: ir_args(^run, [Int]{seed})
+    ^_: ir_emit(^run, IROp.Call, got, callee, seeded, 1, 8)
+    first: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Load, first, got, 0, -1, 9)
+    second: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Load, second, got, 8, -1, 9)
+    alone: ir_slot(^run, flag, IRSlotKind.Temp, -1, 0)
+    tested: ir_args(^run, [Int]{got})
+    ^_: ir_emit(^run, IROp.CallRuntime, alone, unique, tested, 1, 10)
+    ^_: ir_emit(^run, IROp.If, -1, alone, -1, -1, 10)
+    freed_bytes: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Const, freed_bytes, bytes, -1, -1, 10)
+    eight: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Const, eight, 8, -1, -1, 10)
+    freed: ir_args(^run, [Int]{got, freed_bytes, eight})
+    ^_: ir_emit(^run, IROp.CallRuntime, -1, free, freed, 3, 10)
+    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 10)
+    ^_: ir_emit(^run, IROp.Drop, -1, got, -1, -1, 10)
+    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 10)
+    sum: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Add, sum, first, second, IR_OVERFLOW_WRAP, 11)
+    ^_: ir_emit(^run, IROp.Return, -1, sum, -1, -1, 11)
+    ir_opt_compact(^run)
     m.entry = m.functions.len()
-    ir_function_bind(m, run.key, m.entry)
+    ir_function_bind(^m, run.key, m.entry)
     m.functions.push(run)
     m
 }
@@ -610,12 +610,12 @@ ir_opt_slot_test_calls: fn(m: IRModule, name: String) -> Int Never! {
 // returns make's box instead.
 ir_opt_slot_test_wide: fn(users: Int, leak: Bool) -> IRModule Never! {
     ^m: ir_opt_slot_test_module(false, 16)
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     boxed: m.functions[0].result
     loop k in 0..<users {
-        ^f: ir_opt_slot_test_use(m, word, boxed, k, leak && k == users - 1)
-        ir_opt_compact(f)
-        ir_function_bind(m, f.key, m.functions.len())
+        ^f: ir_opt_slot_test_use(^m, word, boxed, k, leak && k == users - 1)
+        ir_opt_compact(^f)
+        ir_function_bind(^m, f.key, m.functions.len())
         m.functions.push(f)
     }
     m
@@ -626,25 +626,25 @@ ir_opt_slot_test_wide: fn(users: Int, leak: Bool) -> IRModule Never! {
 ir_opt_slot_test_use: fn(m: ^IRModule, word: Int, boxed: Int, k: Int, leaks: Bool) -> IRFunction Never! {
     line: 20 + k
     ^f: ir_function_new("use{k}", "test:slot.jet.use{k}", "", "slot.jet", line)
-    n: ir_slot(f, word, IRSlotKind.Param, ir_intern_name(m, "n"), line)
-    got: ir_slot(f, boxed, IRSlotKind.Temp, -1, 0)
-    passed: ir_args(f, [Int]{n})
-    ^_: ir_emit(f, IROp.Call, got, 0, passed, 1, line)
+    n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), line)
+    got: ir_slot(^f, boxed, IRSlotKind.Temp, -1, 0)
+    passed: ir_args(^f, [Int]{n})
+    ^_: ir_emit(^f, IROp.Call, got, 0, passed, 1, line)
     if leaks {
         f.result = boxed
-        ^_: ir_emit(f, IROp.Return, -1, got, -1, -1, line)
+        ^_: ir_emit(^f, IROp.Return, -1, got, -1, -1, line)
         return f
     }
     f.result = word
-    acc: ir_slot(f, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(f, IROp.Load, acc, got, 8, -1, line)
-    ^_: ir_emit(f, IROp.Drop, -1, got, -1, -1, line)
+    acc: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^f, IROp.Load, acc, got, 8, -1, line)
+    ^_: ir_emit(^f, IROp.Drop, -1, got, -1, -1, line)
     loop step in 0..<600 {
-        c: ir_slot(f, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(f, IROp.Const, c, step, -1, -1, line)
-        ^_: ir_emit(f, IROp.Add, acc, acc, c, IR_OVERFLOW_WRAP, line)
+        c: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
+        ^_: ir_emit(^f, IROp.Const, c, step, -1, -1, line)
+        ^_: ir_emit(^f, IROp.Add, acc, acc, c, IR_OVERFLOW_WRAP, line)
     }
-    ^_: ir_emit(f, IROp.Return, -1, acc, -1, -1, line)
+    ^_: ir_emit(^f, IROp.Return, -1, acc, -1, -1, line)
     f
 }
 
@@ -655,74 +655,74 @@ ir_opt_slot_test_use: fn(m: ^IRModule, word: Int, boxed: Int, k: Int, leaks: Boo
 // ir_box_hand_over), then ends the box. The struct's type has drop `glue`.
 ir_opt_slot_test_quad: fn(glue: String) -> IRModule Never! {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(m, Type.Bool)
-    quad_tid: ir_module_intern_tid(m, Type.Named{name: "Quad"})
-    quad: ir_intern_type(m, "Quad", ir_layout(IRTypeKind.Aggregate, quad_tid, 32, 8, IRClass.Memory, false, 0, glue))
-    res_tid: ir_module_intern_tid(m, Type.Named{name: "QuadRes"})
-    res: ir_intern_type(m, "QuadRes", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, ""))
-    boxed: ir_mark_box(m, res)
-    alloc: ir_intern_name(m, "jet_rt_alloc")
-    unique: ir_intern_name(m, "jet_rt_block_unique")
-    free: ir_intern_name(m, "jet_rt_free")
+    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    flag: ir_scalar_type_row(^m, Type.Bool)
+    quad_tid: ir_module_intern_tid(^m, Type.Named{name: "Quad"})
+    quad: ir_intern_type(^m, "Quad", ir_layout(IRTypeKind.Aggregate, quad_tid, 32, 8, IRClass.Memory, false, 0, glue))
+    res_tid: ir_module_intern_tid(^m, Type.Named{name: "QuadRes"})
+    res: ir_intern_type(^m, "QuadRes", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+    boxed: ir_mark_box(^m, res)
+    alloc: ir_intern_name(^m, "jet_rt_alloc")
+    unique: ir_intern_name(^m, "jet_rt_block_unique")
+    free: ir_intern_name(^m, "jet_rt_free")
     ^make: ir_function_new("make", "test:quad.jet.make", "", "quad.jet", 1)
-    x: ir_slot(make, word, IRSlotKind.Param, ir_intern_name(m, "x"), 1)
+    x: ir_slot(^make, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     make.result = boxed
-    size: ir_slot(make, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.Const, size, 40, -1, -1, 2)
-    align: ir_slot(make, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.Const, align, 8, -1, -1, 2)
-    payload: ir_slot(make, quad, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.StackAddress, payload, 32, 8, -1, 2)
-    loop part in 0..<4 -> ^_: ir_emit(make, IROp.Store, -1, payload, 8 * part, x, 2)
-    box: ir_slot(make, boxed, IRSlotKind.Temp, -1, 0)
-    sized: ir_args(make, [Int]{size, align})
-    ^_: ir_emit(make, IROp.CallRuntime, box, alloc, sized, 2, 3)
-    marked: ir_slot(make, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.Const, marked, 1, -1, -1, 3)
-    ^_: ir_emit(make, IROp.Store, -1, box, 0, marked, 3)
-    into: ir_slot(make, quad, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(make, IROp.Offset, into, box, 8, -1, 3)
-    ^_: ir_emit(make, IROp.CopyBytes, -1, into, payload, 32, 3)
-    ^_: ir_emit(make, IROp.Return, -1, box, -1, -1, 3)
-    ir_opt_compact(make)
-    ir_function_bind(m, make.key, 0)
+    size: ir_slot(^make, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.Const, size, 40, -1, -1, 2)
+    align: ir_slot(^make, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.Const, align, 8, -1, -1, 2)
+    payload: ir_slot(^make, quad, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.StackAddress, payload, 32, 8, -1, 2)
+    loop part in 0..<4 -> ^_: ir_emit(^make, IROp.Store, -1, payload, 8 * part, x, 2)
+    box: ir_slot(^make, boxed, IRSlotKind.Temp, -1, 0)
+    sized: ir_args(^make, [Int]{size, align})
+    ^_: ir_emit(^make, IROp.CallRuntime, box, alloc, sized, 2, 3)
+    marked: ir_slot(^make, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.Const, marked, 1, -1, -1, 3)
+    ^_: ir_emit(^make, IROp.Store, -1, box, 0, marked, 3)
+    into: ir_slot(^make, quad, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^make, IROp.Offset, into, box, 8, -1, 3)
+    ^_: ir_emit(^make, IROp.CopyBytes, -1, into, payload, 32, 3)
+    ^_: ir_emit(^make, IROp.Return, -1, box, -1, -1, 3)
+    ir_opt_compact(^make)
+    ir_function_bind(^m, make.key, 0)
     m.functions.push(make)
     ^run: ir_function_new("run", "test:quad.jet.run", "", "quad.jet", 7)
     run.result = word
-    seed: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Const, seed, 3, -1, -1, 8)
-    got: ir_slot(run, boxed, IRSlotKind.Temp, -1, 0)
-    seeded: ir_args(run, [Int]{seed})
-    ^_: ir_emit(run, IROp.Call, got, 0, seeded, 1, 8)
-    tag_word: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Load, tag_word, got, 0, -1, 9)
-    field: ir_slot(run, quad, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Offset, field, got, 8, -1, 9)
-    taken: ir_slot(run, quad, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.StackAddress, taken, 32, 8, -1, 9)
-    ^_: ir_emit(run, IROp.CopyBytes, -1, taken, field, 32, 9)
-    alone: ir_slot(run, flag, IRSlotKind.Temp, -1, 0)
-    tested: ir_args(run, [Int]{got})
-    ^_: ir_emit(run, IROp.CallRuntime, alone, unique, tested, 1, 10)
-    ^_: ir_emit(run, IROp.If, -1, alone, -1, -1, 10)
-    freed_bytes: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Const, freed_bytes, 40, -1, -1, 10)
-    eight: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Const, eight, 8, -1, -1, 10)
-    freed: ir_args(run, [Int]{got, freed_bytes, eight})
-    ^_: ir_emit(run, IROp.CallRuntime, -1, free, freed, 3, 10)
-    ^_: ir_emit(run, IROp.Else, -1, -1, -1, -1, 10)
-    ^_: ir_emit(run, IROp.Drop, -1, got, -1, -1, 10)
-    ^_: ir_emit(run, IROp.End, -1, -1, -1, -1, 10)
-    last: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Load, last, taken, 24, -1, 11)
-    sum: ir_slot(run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(run, IROp.Add, sum, tag_word, last, IR_OVERFLOW_WRAP, 11)
-    ^_: ir_emit(run, IROp.Return, -1, sum, -1, -1, 11)
-    ir_opt_compact(run)
+    seed: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Const, seed, 3, -1, -1, 8)
+    got: ir_slot(^run, boxed, IRSlotKind.Temp, -1, 0)
+    seeded: ir_args(^run, [Int]{seed})
+    ^_: ir_emit(^run, IROp.Call, got, 0, seeded, 1, 8)
+    tag_word: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Load, tag_word, got, 0, -1, 9)
+    field: ir_slot(^run, quad, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Offset, field, got, 8, -1, 9)
+    taken: ir_slot(^run, quad, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.StackAddress, taken, 32, 8, -1, 9)
+    ^_: ir_emit(^run, IROp.CopyBytes, -1, taken, field, 32, 9)
+    alone: ir_slot(^run, flag, IRSlotKind.Temp, -1, 0)
+    tested: ir_args(^run, [Int]{got})
+    ^_: ir_emit(^run, IROp.CallRuntime, alone, unique, tested, 1, 10)
+    ^_: ir_emit(^run, IROp.If, -1, alone, -1, -1, 10)
+    freed_bytes: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Const, freed_bytes, 40, -1, -1, 10)
+    eight: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Const, eight, 8, -1, -1, 10)
+    freed: ir_args(^run, [Int]{got, freed_bytes, eight})
+    ^_: ir_emit(^run, IROp.CallRuntime, -1, free, freed, 3, 10)
+    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 10)
+    ^_: ir_emit(^run, IROp.Drop, -1, got, -1, -1, 10)
+    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 10)
+    last: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Load, last, taken, 24, -1, 11)
+    sum: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^run, IROp.Add, sum, tag_word, last, IR_OVERFLOW_WRAP, 11)
+    ^_: ir_emit(^run, IROp.Return, -1, sum, -1, -1, 11)
+    ir_opt_compact(^run)
     m.entry = m.functions.len()
-    ir_function_bind(m, run.key, m.entry)
+    ir_function_bind(^m, run.key, m.entry)
     m.functions.push(run)
     m
 }
@@ -735,7 +735,7 @@ ir_opt_slot_test_quad: fn(glue: String) -> IRModule Never! {
         ^options: ir_opt_options(level)
         options.inline = IROptInline.Marked
         options.verify = true
-        report: ir_optimize_module(m, options, compiler_threads_single())
+        report: ir_optimize_module(^m, options, compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         assert_eq(m.functions[0].param_count, 2)
         assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 0)
@@ -757,7 +757,7 @@ ir_opt_slot_test_quad: fn(glue: String) -> IRModule Never! {
     ^options: ir_opt_options(1)
     options.inline = IROptInline.Marked
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(m.functions[0].param_count, 1)
     assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 1)
@@ -771,7 +771,7 @@ ir_opt_slot_test_quad: fn(glue: String) -> IRModule Never! {
         ^options: ir_opt_options(level)
         options.inline = IROptInline.Marked
         options.verify = !glued
-        report: ir_optimize_module(m, options, compiler_threads_single())
+        report: ir_optimize_module(^m, options, compiler_threads_single())
         if !glued -> assert_eq(report.lint.len(), 0)
         assert_eq(m.functions[0].param_count, if glued -> 1 else -> 2)
         assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), if glued -> 1 else -> 0)
@@ -784,7 +784,7 @@ ir_opt_slot_test_quad: fn(glue: String) -> IRModule Never! {
     ^options: ir_opt_options(1)
     options.inline = IROptInline.Marked
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(m.functions[0].param_count, 1)
     assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 1)
@@ -796,9 +796,9 @@ ir_opt_slot_test_quad: fn(glue: String) -> IRModule Never! {
         leak: variant == 1
         ^one: ir_opt_slot_test_wide(12, leak)
         ^eight: ir_opt_slot_test_wide(12, leak)
-        made: ir_opt_return_slots(one, compiler_threads_single())
+        made: ir_opt_return_slots(^one, compiler_threads_single())
         assert_eq(made, if leak -> 0 else -> 1)
-        assert_eq(ir_opt_return_slots(eight, CompilerThreads{cap: Val(8), cores: 8, memory_available: None}), made)
+        assert_eq(ir_opt_return_slots(^eight, CompilerThreads{cap: Val(8), cores: 8, memory_available: None}), made)
         assert_eq(eight.functions.len(), one.functions.len())
         loop id in 0..<one.functions.len() {
             assert_eq(ir_function_text(eight, eight.functions[id]), ir_function_text(one, one.functions[id]))
@@ -815,8 +815,8 @@ ir_opt_slot_test_quad: fn(glue: String) -> IRModule Never! {
         options: ir_opt_options(level)
         ^one: ir_opt_slot_test_wide(12, false)
         ^eight: ir_opt_slot_test_wide(12, false)
-        alone: ir_optimize_module(one, options, compiler_threads_single())
-        shared: ir_optimize_module(eight, options, CompilerThreads{cap: Val(8), cores: 8, memory_available: None})
+        alone: ir_optimize_module(^one, options, compiler_threads_single())
+        shared: ir_optimize_module(^eight, options, CompilerThreads{cap: Val(8), cores: 8, memory_available: None})
         assert_eq(shared.lint.len(), alone.lint.len())
         assert_eq(eight.functions.len(), one.functions.len())
         loop id in 0..<one.functions.len() {

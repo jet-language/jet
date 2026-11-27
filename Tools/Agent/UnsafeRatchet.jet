@@ -823,7 +823,7 @@ unsafe_markers: fn(source: [U8]) -> [RegionMarker] {
 scan_source: fn(source: [U8], file: String, owner: String, regions: ^[Region]) {
     ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
     loop marker in unsafe_markers(source) {
-        at: locate(source, cursor, marker.start)
+        at: locate(source, ^cursor, marker.start)
         regions.push(Region{package: owner.copy(), file: file.copy(), line: at.line, column: at.column, reason: marker.reason.copy()})
     }
 }
@@ -876,7 +876,7 @@ signal_registrations: fn(source: [U8], file: String, owner: String, out: ^[Regio
     loop marker in unsafe_markers(source) {
         body: String.from_bytes_lossy(code[marker.end..<region_end(code, marker.end)])
         if SIGNAL_REGISTRATION.is_match(body) {
-            at: locate(source, cursor, marker.start)
+            at: locate(source, ^cursor, marker.start)
             // copy: the row outlives this file's scan
             out.push(Region{package: owner.copy(), file: file.copy(), line: at.line, column: at.column, reason: marker.reason.copy()})
         }
@@ -927,7 +927,7 @@ memory_regions: fn(source: [U8], file: String, area: Int, out: ^[MemoryRow]) {
     code: blank_literals(source)
     ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
     loop marker in markers {
-        at: locate(source, cursor, marker.start)
+        at: locate(source, ^cursor, marker.start)
         actions: memory_actions(source, code, marker.start, region_end(code, marker.end))
         out.push(MemoryRow{file: file.copy(), line: at.line, area: area, actions: actions, kernel: true})
     }
@@ -1083,8 +1083,8 @@ render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Str
         loop _ in 0..<width -> counts.push(0)
         loop row in rows {
             if row.area != area -> next
-            memory_count(row, counts)
-            memory_count(row, totals)
+            memory_count(row, ^counts)
+            memory_count(row, ^totals)
         }
         lines.push(memory_count_line(MEMORY_AREA_NAMES[area], counts))
     }
@@ -1161,7 +1161,7 @@ with_memory_baseline: fn(text: String, count: Int) -> String {
 // False when the check failed.
 memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool RatchetError! {
     if rows.len() == 0 -> return Ok(true)
-    packages: mark_kernels(options.root, rows) ?? return Err(err)
+    packages: mark_kernels(options.root, ^rows) ?? return Err(err)
     problems: kernel_scope_problems(packages)
     loop problem in problems -> term.eprint("memory kernel: {problem}")
     if problems.len() > 0 -> return Ok(false)
@@ -1192,8 +1192,8 @@ memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool Ratchet
 print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
     ^signals: [Region]{}
     ^rows: [MemoryRow]{}
-    ^_: scan(options.root, signals, rows) ?? return Err(err)
-    packages: mark_kernels(options.root, rows) ?? return Err(err)
+    ^_: scan(options.root, ^signals, ^rows) ?? return Err(err)
+    packages: mark_kernels(options.root, ^rows) ?? return Err(err)
     if options.json {
         print(json.to_string_pretty(memory_inventory_json(rows, packages)) ?? return Err(ratchet_fail("cannot encode the inventory: {err}")))
     } else { print(render_memory_inventory(rows, packages)) }
@@ -1216,7 +1216,7 @@ jet_files: fn(base: String, relative: String, out: ^[String]) -[FS]> RatchetErro
         child: if relative == "" -> name.copy() else -> "{relative}/{name}"
         if files.is_dir(path) {
             if SKIP_DIRECTORIES.contains(name) -> next
-            jet_files(base, child, out) ?? return Err(err)
+            jet_files(base, child, ^out) ?? return Err(err)
         } else if files.is_file(path) && name.ends_with(".jet") { out.push(child) }
     }
     Ok()
@@ -1272,15 +1272,15 @@ compare_regions: fn(left: Region, right: Region) -> Ordering {
 // regions to `memory`.
 scan: fn(root: String, signals: ^[Region], memory: ^[MemoryRow]) -[FS]> Census RatchetError! {
     ^paths: [String]{}
-    jet_files(root, "", paths) ?? return Err(err)
+    jet_files(root, "", ^paths) ?? return Err(err)
     ^regions: [Region]{}
     loop file in paths {
         source: read_source(files.join(root, file)) ?? return Err(err)
         owner: package_name(root, file) ?? return Err(err)
-        scan_source(source, file, owner, regions)
-        if !signal_boundary(file) -> signal_registrations(source, file, owner, signals)
+        scan_source(source, file, owner, ^regions)
+        if !signal_boundary(file) -> signal_registrations(source, file, owner, ^signals)
         area: memory_area(file)
-        if area >= 0 -> memory_regions(source, file, area, memory)
+        if area >= 0 -> memory_regions(source, file, area, ^memory)
     }
     // #6319: sort_by with a named comparator crashes; the lambda forwards to it.
     regions.sort_by(fn(left: Region, right: Region) { compare_regions(left, right) })
@@ -1402,7 +1402,7 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
                 has_pending = true
                 pending_name = span_text(code, name_start, identifier_end(code, name_start))
                 pending_unsafe = next_function_unsafe
-                pending_line = locate(source, cursor, index).line
+                pending_line = locate(source, ^cursor, index).line
                 pending_parens = parens
                 next_function_unsafe = false
                 index = keyword + 2
@@ -1416,7 +1416,7 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
                 has_pending = true
                 pending_name = span_text(code, name_start, name_end)
                 pending_unsafe = next_function_unsafe
-                pending_line = locate(source, cursor, index).line
+                pending_line = locate(source, ^cursor, index).line
                 pending_parens = parens
                 next_function_unsafe = false
                 index = name_end
@@ -1431,7 +1431,7 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
                 gates.push(depth)
                 pending_gate = false
                 if frames.len() > 0 {
-                    frames[frames.len() - 1].gates.push(locate(source, cursor, index).line)
+                    frames[frames.len() - 1].gates.push(locate(source, ^cursor, index).line)
                 }
             } else if has_pending && parens == pending_parens {
                 frames.push(Frame{name: pending_name.copy(), is_unsafe: pending_unsafe, line: pending_line, depth: depth, gates: [Int]{}})
@@ -1454,7 +1454,7 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
         loop hit < hits.len() && hits[hit].index < index -> hit += 1
         if gates.len() == 0 && unsafe_frames == 0 {
             loop hit < hits.len() && hits[hit].index == index {
-                at: locate(source, cursor, index)
+                at: locate(source, ^cursor, index)
                 result.violations.push(Violation{file: file.copy(), line: at.line, column: at.column, operation: RAW_OPERATIONS[hits[hit].operation].copy()})
                 hit += 1
             }
@@ -1468,10 +1468,10 @@ scan_corelib: fn(root: String) -[FS]> CoreLibScan RatchetError! {
     directory: files.join(root, CORELIB_DIRECTORY)
     if !files.exists(directory) -> return Ok(result)
     ^paths: [String]{}
-    jet_files(directory, "", paths) ?? return Err(err)
+    jet_files(directory, "", ^paths) ?? return Err(err)
     loop file in paths {
         source: read_source(files.join(directory, file)) ?? return Err(err)
-        scan_corelib_source(source, "{CORELIB_DIRECTORY}/{file}", result)
+        scan_corelib_source(source, "{CORELIB_DIRECTORY}/{file}", ^result)
     }
     Ok(result)
 }
@@ -1737,7 +1737,7 @@ parse_baseline: fn(path: String, text: String) -> Baseline RatchetError! {
 read_baseline: fn(path: String) -[FS]> Baseline RatchetError! {
     if !files.exists(path) -> return Err(ratchet_fail("missing baseline {path}"))
     text: read_text(path) ?? return Err(err)
-    parse_baseline(path, text)
+    parse_baseline(path, text)?
 }
 
 // ---------------------------------------------------------------------------
@@ -1781,7 +1781,7 @@ same_regions: fn(current: Census, baseline: Census) -> Bool {
 
 stale_rows: fn(current: Census, baseline: Census) -> RowChanges {
     ^remaining: tally(baseline.regions, true)
-    added: unmatched(current.regions, remaining, true)
+    added: unmatched(current.regions, ^remaining, true)
     ^removed: [Region]{}
     loop region in baseline.regions {
         key: exact_key(region)
@@ -1858,7 +1858,7 @@ write_text: fn(path: String, text: String) -[FS]> RatchetError! {
 
 // Compare the scan with the baseline; false when the check failed.
 ratchet: fn(options: Options, signals: ^[Region], memory: ^[MemoryRow]) -[FS, IO]> Bool RatchetError! {
-    current: scan(options.root, signals, memory) ?? return Err(err)
+    current: scan(options.root, ^signals, ^memory) ?? return Err(err)
     baseline: read_baseline(options.baseline) ?? {
         if !options.update -> return Err(err)
         text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> "# Safety\n"
@@ -1874,7 +1874,7 @@ ratchet: fn(options: Options, signals: ^[Region], memory: ^[MemoryRow]) -[FS, IO
     grown: increases(current, baseline.census)
     if grown.len() > 0 {
         ^remaining: tally(baseline.census.regions, false)
-        term.eprint(format_growth(grown, unmatched(current.regions, remaining, false)) ?? return Err(err))
+        term.eprint(format_growth(grown, unmatched(current.regions, ^remaining, false)) ?? return Err(err))
         return Ok(false)
     }
     if current.total < baseline.census.total {
@@ -1953,12 +1953,12 @@ unsafe_ratchet_main: fn(args: [String]) -[FS, Env, IO]> Bool RatchetError! {
     }
     ^signals: [Region]{}
     ^memory: [MemoryRow]{}
-    ^passed: ratchet(options, signals, memory) ?? return Err(err)
+    ^passed: ratchet(options, ^signals, ^memory) ?? return Err(err)
     if signals.len() > 0 {
         term.eprint(format_signals(signals) ?? return Err(err))
         passed = false
     }
-    if !(memory_ratchet(options, memory) ?? return Err(err)) -> passed = false
+    if !(memory_ratchet(options, ^memory) ?? return Err(err)) -> passed = false
     baseline_text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> ""
     problems: check_corelib(options.root, baseline_text) ?? return Err(err)
     if problems != "" {
@@ -1980,13 +1980,13 @@ run: fn() {
 
 scanned: fn(text: String, file: String) -> [Region] {
     ^regions: [Region]{}
-    scan_source(text.bytes(), file, "pkg", regions)
+    scan_source(text.bytes(), file, "pkg", ^regions)
     regions
 }
 
 audited: fn(text: String) -> CoreLibScan {
     ^result: CoreLibScan{abstractions: [Abstraction]{}, violations: [Violation]{}}
-    scan_corelib_source(text.bytes(), "Core/Sys/Sys.jet", result)
+    scan_corelib_source(text.bytes(), "Core/Sys/Sys.jet", ^result)
     result
 }
 
@@ -2035,7 +2035,7 @@ audited: fn(text: String) -> CoreLibScan {
 
 signals_in: fn(text: String) -> [Region] {
     ^regions: [Region]{}
-    signal_registrations(text.bytes(), "app.jet", "pkg", regions)
+    signal_registrations(text.bytes(), "app.jet", "pkg", ^regions)
     regions
 }
 
@@ -2081,7 +2081,7 @@ signals_in: fn(text: String) -> [Region] {
     grown: increases(large, small)
     assert_eq(grown.len(), 1)
     ^remaining: tally(small.regions, false)
-    added: unmatched(large.regions, remaining, false)
+    added: unmatched(large.regions, ^remaining, false)
     assert_eq(added.len(), 1)
     assert_eq(added[0].file, "b.jet")
     shrink: stale_rows(small, large)
@@ -2106,7 +2106,7 @@ signals_in: fn(text: String) -> [Region] {
 
 inventoried: fn(text: String, file: String) -> [MemoryRow] {
     ^rows: [MemoryRow]{}
-    memory_regions(text.bytes(), file, memory_area(file), rows)
+    memory_regions(text.bytes(), file, memory_area(file), ^rows)
     rows
 }
 

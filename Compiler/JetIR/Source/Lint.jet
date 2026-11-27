@@ -417,7 +417,7 @@ ir_lint_kinds_text: fn(kinds: Int) -> String Never! {
 // comes back as it was.
 ir_lint_module: fn(m: ^IRModule, pass: String, threads: CompilerThreads) -> [IRLintFinding] Never! {
     ^out: [IRLintFinding]{}
-    ir_lint_types(m, pass, out)
+    ir_lint_types(m, pass, ^out)
     context: ir_lint_context(m)
     ^weights: [Int]{}
     ^total: 0
@@ -427,11 +427,11 @@ ir_lint_module: fn(m: ^IRModule, pass: String, threads: CompilerThreads) -> [IRL
     }
     workers: compiler_threads_admit(threads, weights.len(), total, IR_LINT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers <= 1 {
-        loop f in m.functions -> ir_lint_function(m, context, f, pass, out)
+        loop f in m.functions -> ir_lint_function(m, context, f, pass, ^out)
         return out
     }
     ^functions: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(functions, m.functions)
+    compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
     bounds: compiler_threads_partition(weights, workers)
     // Parts leave the list last-first: part `workers - 1` pops first.
     ^slots: [Shared<IRLintPart>]{}
@@ -448,18 +448,18 @@ ir_lint_module: fn(m: ^IRModule, pass: String, threads: CompilerThreads) -> [IRL
     }
     slots.reverse()
     ^view: ir_module_new()
-    compiler_transfer_rows<IRType>(view.types, m.types)
-    compiler_transfer_rows<Interner>(view.interner, m.interner)
+    compiler_transfer_rows<IRType>(^view.types, ^m.types)
+    compiler_transfer_rows<Interner>(^view.interner, ^m.interner)
     reads: Shared{IRLintReads{views: [IRModule]{view.move()}, context: context.move(), pass: pass.copy()}}
     _: ir_lint_threads(slots, reads, 0)
     loop slot in slots {
         ^held: slot.guard_edit()
-        m.functions.extend(compiler_take_rows<IRFunction>(held.value.functions))
-        out.extend(compiler_take_rows<IRLintFinding>(held.value.found))
+        m.functions.extend(compiler_take_rows<IRFunction>(^held.value.functions))
+        out.extend(compiler_take_rows<IRLintFinding>(^held.value.found))
     }
     ^held: reads.guard_edit()
-    compiler_transfer_rows<IRType>(m.types, held.value.views[0].types)
-    compiler_transfer_rows<Interner>(m.interner, held.value.views[0].interner)
+    compiler_transfer_rows<IRType>(^m.types, ^held.value.views[0].types)
+    compiler_transfer_rows<Interner>(^m.interner, ^held.value.views[0].interner)
     out
 }
 
@@ -498,7 +498,7 @@ ir_lint_part: fn(slot: Shared<IRLintPart>, reads: Shared<IRLintReads>) -> Int {
     ^held: slot.guard_edit()
     ^found: [IRLintFinding]{}
     loop f in held.value.functions {
-        ir_lint_function(shared_reads.value.views[0], shared_reads.value.context, f, shared_reads.value.pass, found)
+        ir_lint_function(shared_reads.value.views[0], shared_reads.value.context, f, shared_reads.value.pass, ^found)
     }
     held.value.found = found.move()
     held.value.functions.len()
@@ -536,7 +536,7 @@ ir_lint_context: fn(m: IRModule) -> IRLintContext Never! {
     loop _ in 0..<m.data.len() -> data_texts.push(IR_LINT_ROW_UNCHECKED)
     ^name_decimals: [Int]{}
     loop _ in 0..<m.names.len() -> name_decimals.push(IR_LINT_ROW_UNCHECKED)
-    ir_lint_static_rows(m, data_texts, name_decimals)
+    ir_lint_static_rows(m, ^data_texts, ^name_decimals)
     IRLintContext{param_start: param_start.move(), params: params.move(), results: results.move(), function_names: function_names.move(), names: m.names.len(), data: m.data.len(), name_routes: name_routes.move(), kind_bits: kind_bits.move(), drop_functions: drop_functions.move(), data_texts: data_texts.move(), name_decimals: name_decimals.move(), modes: ir_lint_modes(), typings: ir_lint_typings(), marked: marked.move()}
 }
 
@@ -788,14 +788,14 @@ ir_lint_untag: fn(ty: Type) -> Type Never! {
 // whose functions, names and data `context` describes, after pass `pass`.
 ir_lint_function: fn(m: IRModule, context: IRLintContext, f: IRFunction, pass: String, out: ^[IRLintFinding]) Never! {
     before: out.len()
-    if ir_lint_arena(m, f, pass, out) {
+    if ir_lint_arena(m, f, pass, ^out) {
         if f.asm != None {
             if f.op.len() > 0 {
                 out.push(ir_lint_finding(f, pass, IR_LINT_ARENA, "an asm leaf with {f.op.len()} instructions"))
             }
         } else {
-            ir_lint_instructions(m, context, f, pass, out)
-            if out.len() == before -> ir_lint_fixed(m, f, pass, out)
+            ir_lint_instructions(m, context, f, pass, ^out)
+            if out.len() == before -> ir_lint_fixed(m, f, pass, ^out)
         }
     }
     if out.len() - before > IR_LINT_FUNCTION_LIMIT {
@@ -839,8 +839,8 @@ ir_lint_arena: fn(m: IRModule, f: IRFunction, pass: String, out: ^[IRLintFinding
             out.push(ir_lint_finding(f, pass, IR_LINT_ARENA, "slot {slot} is {if param -> "a parameter" else -> "no parameter"} of {f.param_count} but {f.slot_kind[slot]}"))
         }
     }
-    ir_lint_slot_rows(f, pass, "split", f.splits, out)
-    ir_lint_slot_rows(f, pass, "bind", f.binds, out)
+    ir_lint_slot_rows(f, pass, "split", f.splits, ^out)
+    ir_lint_slot_rows(f, pass, "bind", f.binds, ^out)
     loop (k, slot) in f.scattered {
         if slot < 0 || slot >= f.slot_type.len() {
             out.push(ir_lint_finding(f, pass, IR_LINT_ARENA, "scattered row {k} names slot {slot} of {f.slot_type.len()}"))
@@ -916,9 +916,9 @@ ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pas
         mode: context.modes[code]
         if mode < 0 {
             typing: context.typings[code]
-            sound: ir_lint_operands(m, context, f, at, IR_LINT_OPS[code], pass, out)
-            if typing == .Control -> ir_lint_control(f, at, pass, open, elses, out) else if sound {
-                ir_lint_typing(m, context, f, at, typing, pass, out)
+            sound: ir_lint_operands(m, context, f, at, IR_LINT_OPS[code], pass, ^out)
+            if typing == .Control -> ir_lint_control(f, at, pass, ^open, ^elses, ^out) else if sound {
+                ir_lint_typing(m, context, f, at, typing, pass, ^out)
             }
             next
         }
@@ -930,7 +930,7 @@ ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pas
         c_mode: (mode >> 6) & 3
         // Slot: 0 <= value < slots; SlotOrNone: -1 <= value < slots.
         if (dst_mode != 0 && (dst < 1 - dst_mode || dst >= slots)) || (a_mode != 0 && (a < 1 - a_mode || a >= slots)) || (b_mode != 0 && (f.b[at] < 1 - b_mode || f.b[at] >= slots)) || (c_mode != 0 && (f.c[at] < 1 - c_mode || f.c[at] >= slots)) {
-            ir_lint_role_rows(context, f, at, IR_LINT_OPS[code], pass, out)
+            ir_lint_role_rows(context, f, at, IR_LINT_OPS[code], pass, ^out)
             next
         }
         ^sound: true
@@ -943,7 +943,7 @@ ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pas
             sound = false
         }
         if sound && mode & IR_LINT_TYPED != 0 {
-            ir_lint_typing(m, context, f, at, context.typings[code], pass, out)
+            ir_lint_typing(m, context, f, at, context.typings[code], pass, ^out)
         }
     }
     if open.len() > 0 {
@@ -959,7 +959,7 @@ ir_lint_operands: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int
     sound = ir_lint_role(context, f, at, row.b, f.b[at]) && sound
     sound = ir_lint_role(context, f, at, row.c, f.c[at]) && sound
     if !sound {
-        ir_lint_role_rows(context, f, at, row, pass, out)
+        ir_lint_role_rows(context, f, at, row, pass, ^out)
         return false
     }
     before: out.len()
@@ -1105,16 +1105,16 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
             if state == IR_LINT_ROW_BAD {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_STATIC, "data row {a} is not UTF-8 text"))
             }
-            ir_lint_word_result(m, context, f, at, IR_LINT_STATIC, pass, out)
+            ir_lint_word_result(m, context, f, at, IR_LINT_STATIC, pass, ^out)
         }
         .BigInt -> {
             if a < context.name_decimals.len() && context.name_decimals[a] == IR_LINT_ROW_BAD {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_STATIC, "name row {a} is not a decimal integer"))
             }
         }
-        .Drop -> { ir_lint_drop(m, context, f, at, pass, out) }
-        .Indirect -> { ir_lint_indirect(m, context, f, at, pass, out) }
-        .Address -> { ir_lint_word_result(m, context, f, at, IR_LINT_ACCESS, pass, out) }
+        .Drop -> { ir_lint_drop(m, context, f, at, pass, ^out) }
+        .Indirect -> { ir_lint_indirect(m, context, f, at, pass, ^out) }
+        .Address -> { ir_lint_word_result(m, context, f, at, IR_LINT_ACCESS, pass, ^out) }
         .Memory -> {
             value: if f.op[at] == .Load -> dst else -> c
             if {
@@ -1122,7 +1122,7 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
                     out.push(ir_lint_at(f, at, pass, IR_LINT_ACCESS, "displacement {b} does not fit 32 bits"))
                 }
                 else -> {
-                    ir_lint_within(m, context, f, at, a, b, ir_lint_width(m.types[f.slot_type[value]]), value, pass, out)
+                    ir_lint_within(m, context, f, at, a, b, ir_lint_width(m.types[f.slot_type[value]]), value, pass, ^out)
                 }
             }
         }
@@ -1135,20 +1135,20 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
             if context.kind_bits[td] == IR_LINT_AGGREGATE && m.types[td].size > a {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_ACCESS, "s{dst} of {ir_lint_row_text(m, td)} in frame storage of {a} bytes"))
             }
-            ir_lint_word_result(m, context, f, at, IR_LINT_ACCESS, pass, out)
+            ir_lint_word_result(m, context, f, at, IR_LINT_ACCESS, pass, ^out)
         }
         .Offset -> {
-            ir_lint_word_result(m, context, f, at, IR_LINT_ACCESS, pass, out)
+            ir_lint_word_result(m, context, f, at, IR_LINT_ACCESS, pass, ^out)
             td: f.slot_type[dst]
             // An Aggregate result views its bytes at b; any other result is
             // an address at b, which may be the storage's end.
             width: if context.kind_bits[td] == IR_LINT_AGGREGATE -> m.types[td].size else -> 0
-            ir_lint_within(m, context, f, at, a, b, width, dst, pass, out)
+            ir_lint_within(m, context, f, at, a, b, width, dst, pass, ^out)
         }
         .CopyBytes -> {
             if c < 0 -> out.push(ir_lint_at(f, at, pass, IR_LINT_IMM, "copy of {c} bytes"))
-            if c >= 0 -> ir_lint_within(m, context, f, at, a, 0, c, -1, pass, out)
-            if c >= 0 -> ir_lint_within(m, context, f, at, b, 0, c, -1, pass, out)
+            if c >= 0 -> ir_lint_within(m, context, f, at, a, 0, c, -1, pass, ^out)
+            if c >= 0 -> ir_lint_within(m, context, f, at, b, 0, c, -1, pass, ^out)
             if context.kind_bits[f.slot_type[b]] & IR_LINT_ADDRESS == 0 {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_KIND, "b s{b} is {ir_kind_name(ir_lint_kind(m, f, b))}, not {ir_lint_kinds_text(IR_LINT_ADDRESS)}"))
             }
@@ -1252,11 +1252,11 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
                 out.push(ir_lint_at(f, at, pass, IR_LINT_KIND, "b s{b} is {ir_kind_name(ir_lint_kind(m, f, b))}, not String"))
             }
         }
-        .Call -> { ir_lint_call(m, context, f, at, pass, out) }
+        .Call -> { ir_lint_call(m, context, f, at, pass, ^out) }
         .Route -> {
             route: context.name_routes[a]
             if route >= 0 && !ir_lint_route_sound(context, route, f, at) {
-                ir_lint_route(m, IR_RUNTIME_ROUTES[route], f, at, pass, out)
+                ir_lint_route(m, IR_RUNTIME_ROUTES[route], f, at, pass, ^out)
             }
         }
         .Return -> {
@@ -1730,7 +1730,7 @@ ir_lint_core_routes: fn() -> [IRLintFinding] Never! {
 ir_lint_route_gaps: fn(exports: [String]) -> [IRLintFinding] Never! {
     ^out: ir_lint_core_routes()
     ^exported: name_column_table(exports.len())
-    loop symbol in exports -> ^_: name_intern(exported, symbol)
+    loop symbol in exports -> ^_: name_intern(^exported, symbol)
     // A Prelude static (`Slots.new()`) crosses route `<path>.<method>`
     // (ir_static_call): `Atomic.new` and `Atomic.try_new` are built inline,
     // and each Authority static names its own `jet_authority_<method>` route.
@@ -1762,7 +1762,7 @@ ir_lint_route_gaps: fn(exports: [String]) -> [IRLintFinding] Never! {
             if !claims[index] || name_find(exported, symbol) != None || name_find(missing, symbol) != None {
                 next
             }
-            ^_: name_intern(missing, symbol)
+            ^_: name_intern(^missing, symbol)
             out.push(IRLintFinding{function: handle.jet_name.copy(), key: "", pass: "route.table", rule: IR_LINT_ROUTE_EXPORT, message: "handle {handle.jet_name}: the runtime exports no `{symbol}`"})
         }
     }
@@ -1776,7 +1776,7 @@ IR_LINT_HANDLE_VERBS: #run { [String]{"drop", "clone", "display", "show", "debug
 // Of these, display, show and debug are the IRRender traits, spelled in lower
 // case; IR_LINT_HANDLE_VERB_COUNT stops the build naming any other verb but
 // drop, clone and eq.
-IR_LINT_HANDLE_VERB_COUNT: #run effect_vocabulary_list_view_count("Lint.jet", IR_LINT_HANDLE_VERBS, "IR_LINT_HANDLE_VERBS", effect_vocabulary_lowered(effect_vocabulary_enum_names("BuildTypes.jet", embed_file("BuildTypes.jet"), "IRRender")), "`IRRender` in BuildTypes.jet", [String]{"drop", "clone", "eq"})
+IR_LINT_HANDLE_VERB_COUNT: #run effect_vocabulary_list_view_count("Lint.jet", IR_LINT_HANDLE_VERBS, "IR_LINT_HANDLE_VERBS", effect_vocabulary_lowered(effect_vocabulary_enum_names("BuildTypes.jet", embed_file("BuildTypes.jet"), "IRRender")?)?, "`IRRender` in BuildTypes.jet", [String]{"drop", "clone", "eq"})?
 
 // The findings' text, one line per row: "pass\tfunction\trule\tmessage".
 ir_lint_text: fn(findings: [IRLintFinding]) -> String Never! {

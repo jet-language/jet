@@ -348,7 +348,7 @@ grep_roots: fn(root: String, flags: [String], pattern: String) -[Exec, Time.Wait
     argv.push(pattern.copy())
     argv.push("--")
     loop corpus_root in ROOTS -> argv.push(corpus_root.copy())
-    git_lines(root, argv, [Int]{0, 1})
+    git_lines(root, argv, [Int]{0, 1})?
 }
 
 base_name: fn(path: String) -> String Never! {
@@ -451,9 +451,9 @@ add_fmt_case_inputs: fn(path: String, text: String, out: ^Exclusions) {
     if !rewrites_sources(text) {
         return
     }
-    loop fixture in case_fixtures(path, text) -> note(out.trees, fixture, RULE_FORMATTER_INPUT)
+    loop fixture in case_fixtures(path, text) -> note(^out.trees, fixture, RULE_FORMATTER_INPUT)
     loop found in ROOTED_SOURCE.find_all(text) {
-        if found != MIGRATION_RUNNER -> note(out.exact, found, RULE_FORMATTER_INPUT)
+        if found != MIGRATION_RUNNER -> note(^out.exact, found, RULE_FORMATTER_INPUT)
     }
 }
 
@@ -484,11 +484,11 @@ parse_diagnostic_types: fn(rows: String) -> [String] Never! {
 // `.jet` beside an `x.stderr`, or the whole folder of a folder's `stderr`.
 note_parse_lesson: fn(path: String, out: ^Exclusions) {
     if base_name(path) == UI_FOLDER_SNAPSHOT {
-        note(out.trees, parent(path), RULE_PARSE_LESSON)
+        note(^out.trees, parent(path), RULE_PARSE_LESSON)
         return
     }
     if path.ends_with(UI_SNAPSHOT_SUFFIX) {
-        note(out.exact, "{path.removesuffix(UI_SNAPSHOT_SUFFIX)}.jet", RULE_PARSE_LESSON)
+        note(^out.exact, "{path.removesuffix(UI_SNAPSHOT_SUFFIX)}.jet", RULE_PARSE_LESSON)
     }
 }
 
@@ -549,7 +549,7 @@ case_steps: fn(text: String) -> [CaseStep] Never! {
 case_site: fn(path: String, text: String, tracked: Sources) -> PinSite Never! {
     run: case_fixtures(path, text)
     ^own: [String]{}
-    loop folder in run -> add_beneath(tracked, folder, own)
+    loop folder in run -> add_beneath(tracked, folder, ^own)
     PinSite{path: path.copy(), run: run, near: [String]{parent(path)}, own: own, steps: case_steps(text)}
 }
 
@@ -578,7 +578,7 @@ expectation_site: fn(path: String, tracked: Sources) -> PinSite Never! {
     beside: join(parent(path), "{base_name(path).partition(".").head}.jet")
     if {
         tracked.known.has_key(beside) -> own.push(beside)
-        stem != "" -> add_beneath(tracked, stem, own)
+        stem != "" -> add_beneath(tracked, stem, ^own)
     }
     if stem != "" -> run.push(stem)
     ^near: [String]{}
@@ -617,16 +617,16 @@ exclusions: fn(root: String) -[Exec, FS.Read, Time.Wait]> Exclusions CorpusError
     ^out: no_exclusions()
     loop path in grep_roots(root, [String]{"-i"}, GENERATED_GREP) ?? return Err(err) {
         if path.ends_with(".jet") && is_generated_head(read_tracked(root, path) ?? return Err(err)) {
-            note(out.exact, path, RULE_GENERATED)
+            note(^out.exact, path, RULE_GENERATED)
         }
     }
     loop found in PRELUDE_COPY_TARGET.find_all(read_tracked(root, PRELUDE_COPIES) ?? return Err(err)) {
         target: found.removeprefix(PRELUDE_COPY_OPEN).removesuffix("\"")
-        note(out.exact, "Compiler/{target}", RULE_GENERATED)
+        note(^out.exact, "Compiler/{target}", RULE_GENERATED)
     }
     loop path in grep_roots(root, [String]{}, FMT_STEP_GREP) ?? return Err(err) {
         if path.ends_with(".case") {
-            add_fmt_case_inputs(path, read_tracked(root, path) ?? return Err(err), out)
+            add_fmt_case_inputs(path, read_tracked(root, path) ?? return Err(err), ^out)
         }
     }
     types: parse_diagnostic_types(read_tracked(root, DIAGNOSTIC_ROWS) ?? return Err(err))
@@ -634,12 +634,12 @@ exclusions: fn(root: String) -[Exec, FS.Read, Time.Wait]> Exclusions CorpusError
         lesson_grep: "^Error: Jet\\.({types.join("|")}): "
         argv: [String]{"git", "grep", "-l", "-I", "-E", "-e", lesson_grep, "--", UI_TREE}
         loop path in git_lines(root, argv, [Int]{0, 1}) ?? return Err(err) {
-            note_parse_lesson(path, out)
+            note_parse_lesson(path, ^out)
         }
         loop path in grep_roots(root, [String]{}, case_lesson_grep(types)) ?? return Err(err) {
             if !path.ends_with(".case") -> next
             text: read_tracked(root, path) ?? return Err(err)
-            loop fixture in case_fixtures(path, text) -> note(out.trees, fixture, RULE_PARSE_LESSON)
+            loop fixture in case_fixtures(path, text) -> note(^out.trees, fixture, RULE_PARSE_LESSON)
         }
     }
     Ok(out)
@@ -657,7 +657,7 @@ pin_sites: fn(root: String, tracked: Sources, out: ^Exclusions) -[Exec, FS.Read,
             loop spot in pin_spots(text) {
                 if spot.name == "" -> next
                 loop target in pin_targets(site, spot, tracked) {
-                    note(out.exact, target, RULE_EVIDENCE)
+                    note(^out.exact, target, RULE_EVIDENCE)
                 }
             }
             next
@@ -690,10 +690,10 @@ corpus: fn(root: String, prefixes: [String]) -[Exec, FS.Read, Time.Wait]> Corpus
     loop path in git_lines(root, argv, [Int]{0}) ?? return Err(err) {
         if !path.ends_with(".jet") || !selected(path, prefixes) -> next
         paths.push(path.copy())
-        add_source(tracked, path)
+        add_source(^tracked, path)
     }
     ^out: exclusions(root) ?? return Err(err)
-    sites: pin_sites(root, tracked, out) ?? return Err(err)
+    sites: pin_sites(root, tracked, ^out) ?? return Err(err)
     ^found: Corpus{sources: [String]{}, left_out: [String]{}, rules: [String]{}, tracked: tracked, sites: sites}
     loop path in paths {
         rule: exclusion_rule(path, out)
@@ -795,11 +795,11 @@ offset_spot: fn(name: String, start: Written, end: Written?) -> PinSpot Never! {
 pin_spots: fn(text: String) -> [PinSpot] Never! {
     bytes: text.bytes()
     ^spots: [PinSpot]{}
-    named_spots(bytes, spots)
-    span_spots(bytes, spots)
-    source_spots(bytes, spots)
-    json_spots(bytes, spots)
-    json_path_spots(bytes, spots)
+    named_spots(bytes, ^spots)
+    span_spots(bytes, ^spots)
+    source_spots(bytes, ^spots)
+    json_spots(bytes, ^spots)
+    json_path_spots(bytes, ^spots)
     spots
 }
 
@@ -1516,7 +1516,7 @@ move_digests: fn(root: String, site: PinSite, bytes: [U8], before: [String:Strin
     ^formatted: [String]{}
     loop source in site.own {
         if !before.has_key(source) -> next
-        _: formatted_map(root, source, before, after, maps) ?? return Err(err)
+        _: formatted_map(root, source, before, ^after, ^maps) ?? return Err(err)
         old: crypto.sha256(before.get(source) ?? "").hex()
         digests[old] = crypto.sha256(after.get(source) ?? "").hex()
         formatted.push(source.copy())
@@ -1564,7 +1564,7 @@ move_pins: fn(root: String, found: Corpus, before: [String:String]) -[FS]> PinRe
                     moves.push(spot.numbers.copy())
                     next
                 }
-                if !(formatted_map(root, target, before, after, maps) ?? return Err(err)) {
+                if !(formatted_map(root, target, before, ^after, ^maps) ?? return Err(err)) {
                     problem = "`jet fmt` changed {target} beyond blank space and canonical spellings"
                     break
                 }
@@ -1589,7 +1589,7 @@ move_pins: fn(root: String, found: Corpus, before: [String:String]) -[FS]> PinRe
             }
             if moved -> changed += 1
         }
-        changed += move_digests(root, site, text.bytes(), before, after, maps, edits, report.problems) ?? return Err(err)
+        changed += move_digests(root, site, text.bytes(), before, ^after, ^maps, ^edits, ^report.problems) ?? return Err(err)
         if changed > 0 {
             files.write("{root}/{site.path}", apply_edits(text, edits)) ?? return Err(CorpusError{message: "cannot write {site.path}: {err}"})
             report.files += 1
@@ -1646,7 +1646,7 @@ fmt_meaning_change: fn(errors: String) -> String? Never! {
 run_fmt: fn(formatter: Formatter, sources: [String], outcome: ^FmtOutcome) -[Exec, Time.Wait]> Int CorpusError! {
     if sources.len() == 0 -> return Ok(0)
     receipt: fmt_spec(formatter, sources).run() ?? return Err(CorpusError{message: "cannot run {formatter.jet} fmt: {err}"})
-    fmt_receipt(formatter, sources, receipt, outcome)
+    fmt_receipt(formatter, sources, receipt, ^outcome)?
 }
 
 // The formatter run of `sources`, with its time limit.
@@ -1678,8 +1678,8 @@ fmt_receipt: fn(formatter: Formatter, sources: [String], receipt: ProcessReceipt
             return Ok(1)
         }
         half: sources.len() /% 2
-        first: run_fmt(formatter, sources[0..<half], outcome) ?? return Err(err)
-        second: run_fmt(formatter, sources[half..<sources.len()], outcome) ?? return Err(err)
+        first: run_fmt(formatter, sources[0..<half], ^outcome) ?? return Err(err)
+        second: run_fmt(formatter, sources[half..<sources.len()], ^outcome) ?? return Err(err)
         return Ok(1 + first + second)
     }
     if fmt_refused_source(receipt.errors) == .Val(refused) {
@@ -1687,8 +1687,8 @@ fmt_receipt: fn(formatter: Formatter, sources: [String], receipt: ProcessReceipt
         if fmt_meaning_change(receipt.errors) == .Val(change) {
             outcome.changed.push(FmtFailure{path: refused.copy(), what: change})
         } else { outcome.unparsed.push(refused.copy()) }
-        before: run_fmt(formatter, sources[0..<at], outcome) ?? return Err(err)
-        after: run_fmt(formatter, sources[at + 1..<sources.len()], outcome) ?? return Err(err)
+        before: run_fmt(formatter, sources[0..<at], ^outcome) ?? return Err(err)
+        after: run_fmt(formatter, sources[at + 1..<sources.len()], ^outcome) ?? return Err(err)
         return Ok(1 + before + after)
     }
     if checking {
@@ -1750,7 +1750,7 @@ fmt_corpus: fn(formatter: Formatter, sources: [String]) -[Env, Exec, Time.Wait]>
     ran: process.run_all(specs, jobs) ?? return Err(CorpusError{message: "cannot run {formatter.jet} fmt: {err}"})
     loop (at, part) in batches {
         receipt: ran[at] ?? return Err(CorpusError{message: "cannot run {formatter.jet} fmt: {err}"})
-        _: fmt_receipt(formatter, part, receipt, outcome) ?? return Err(err)
+        _: fmt_receipt(formatter, part, receipt, ^outcome) ?? return Err(err)
     }
     Ok(outcome)
 }
@@ -1794,7 +1794,7 @@ corpus_main: fn(args: [String]) -[Env, Exec, FS, IO, Time.Wait]> Int CorpusError
     if mode == "" -> return Err(CorpusError{message: USAGE})
     if mode == "--frame-diff" {
         if prefixes.len() != 1 || simplify.len() > 0 -> return Err(CorpusError{message: USAGE})
-        return frame_diff(repo_root(), prefixes[0])
+        return frame_diff(repo_root(), prefixes[0])?
     }
     root: repo_root()
     if root == "" -> return Err(CorpusError{message: "no checkout holds {TOOL}"})
@@ -1980,7 +1980,7 @@ run: fn() {
     assert(!is_pin_site("Core/Text/Fmt.jet"))
     ^tracked: Sources{known: [String:Bool]{}, folder_at: [String:Int]{}, beneath: [[String]]{}}
     paths: [String]{"Tests/Fixtures/Prep/x.jet", "Tests/Fixtures/Prep/Cross/main.jet", "Tests/Fixtures/Prep/Cross/b.jet"}
-    loop path in paths -> add_source(tracked, path)
+    loop path in paths -> add_source(^tracked, path)
     beside: expectation_site("Tests/Fixtures/Prep/x.stderr", tracked)
     assert_eq(beside.own.join("|"), "Tests/Fixtures/Prep/x.jet")
     assert_eq(beside.run.join("|"), "")
@@ -2013,7 +2013,7 @@ run: fn() {
 #Test("a pinned name means the run's source by its tail, the step's, the copied one, or a rooted one") {
     ^tracked: Sources{known: [String:Bool]{}, folder_at: [String:Int]{}, beneath: [[String]]{}}
     paths: [String]{"Tests/Cases/a/F/main.jet", "Tests/Cases/a/F/walrus/main.jet", "Tests/Cases/a/F/src/run.jet", "Tests/Cases/a/F/test.jet", "Tests/Cases/a/F/after.jet", "Tests/Cases/a/other.jet", "Core/Text/Fmt.jet"}
-    loop path in paths -> add_source(tracked, path)
+    loop path in paths -> add_source(^tracked, path)
     text: "fixture: F\nstderr: ~ \"main.jet:1:2\"\nstep walrus: jet check walrus/main.jet\nstderr: ~ \"main.jet:3:10\"\ncopy: test-broken.txt test.jet\nstderr: ~ \"test.jet:4:5\"\ncopy: after.jet run.jet\nstderr: ~ \"/tmp/work/src/run.jet:1\" run.jet:2 other.jet:1 ../../Core/Text/Fmt.jet:7 <source>:3\n"
     site: case_site("Tests/Cases/a/x.case", text, tracked)
     ^found: [String]{}
@@ -2087,10 +2087,10 @@ run: fn() {
 
 #Test("a fmt case keeps out its fixtures and the sources it names, and the first rule holds") {
     ^out: no_exclusions()
-    add_fmt_case_inputs("Tests/Cases/CLI/f.case", "fixture: fixtures/f\nstep: jet fmt --check {{root}}/Examples/Basics/Hello.jet\n", out)
-    add_fmt_case_inputs("Tests/Cases/CLI/g.case", "fixture: fixtures/g\nstep: jet check\n", out)
-    add_fmt_case_inputs("Tests/Cases/Migrations/m.case", "fixture: M/Input\nstep: jet run {{root}}/Compiler/Migrations/Migrate.jet -- bit-sigils1 --write before.jet\n", out)
-    note(out.exact, "Examples/Basics/Hello.jet", RULE_GENERATED)
+    add_fmt_case_inputs("Tests/Cases/CLI/f.case", "fixture: fixtures/f\nstep: jet fmt --check {{root}}/Examples/Basics/Hello.jet\n", ^out)
+    add_fmt_case_inputs("Tests/Cases/CLI/g.case", "fixture: fixtures/g\nstep: jet check\n", ^out)
+    add_fmt_case_inputs("Tests/Cases/Migrations/m.case", "fixture: M/Input\nstep: jet run {{root}}/Compiler/Migrations/Migrate.jet -- bit-sigils1 --write before.jet\n", ^out)
+    note(^out.exact, "Examples/Basics/Hello.jet", RULE_GENERATED)
     assert_eq(exclusion_rule("Tests/Cases/CLI/fixtures/f/main.jet", out), RULE_FORMATTER_INPUT)
     assert_eq(exclusion_rule("Examples/Basics/Hello.jet", out), RULE_FORMATTER_INPUT)
     assert_eq(exclusion_rule("Tests/Cases/CLI/fixtures/g/main.jet", out), "")
@@ -2103,9 +2103,9 @@ run: fn() {
     rows: "MissingFunctionBody: struct {{\n    name: String,\n\n    impl Diagnostic {{\n        code: \"E0081\",\n        stage: [.Parse],\n    }}\n}}\n\nTypeMismatch: struct {{\n    impl Diagnostic {{\n        stage: [.Sema],\n    }}\n}}\n\nBareCasePattern: struct {{\n    impl Diagnostic {{\n        stage: [.Parse, .Sema],\n    }}\n}}\n\nDetachedCallableMarker: struct {{\n    impl Diagnostic {{\n        stage: [.Lex],\n    }}\n}}\n"
     assert_eq(parse_diagnostic_types(rows).join("|"), "MissingFunctionBody|BareCasePattern|DetachedCallableMarker")
     ^out: no_exclusions()
-    note_parse_lesson("Tests/UI/e0081_fn_without_body.stderr", out)
-    note_parse_lesson("Tests/UI/E0367_bare_case/stderr", out)
-    note_parse_lesson("Tests/UI/e0081_fn_without_body.jet", out)
+    note_parse_lesson("Tests/UI/e0081_fn_without_body.stderr", ^out)
+    note_parse_lesson("Tests/UI/E0367_bare_case/stderr", ^out)
+    note_parse_lesson("Tests/UI/e0081_fn_without_body.jet", ^out)
     assert_eq(exclusion_rule("Tests/UI/e0081_fn_without_body.jet", out), RULE_PARSE_LESSON)
     assert_eq(exclusion_rule("Tests/UI/E0367_bare_case/main.jet", out), RULE_PARSE_LESSON)
     assert_eq(exclusion_rule("Tests/UI/bare_error_mark_is_not_a_contract.jet", out), "")

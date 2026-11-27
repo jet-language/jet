@@ -169,17 +169,17 @@ PlugRows: struct {
 
 plug_rows: fn(m: ^IRModule) -> PlugRows Never! {
     PlugRows{
-        word: ir_word_row(m),
-        i32: ir_type_row(m, Type.IntN{signed: true, bits: 32}) ?? 0,
-        u32: ir_type_row(m, Type.IntN{signed: false, bits: 32}) ?? 0,
-        u64: ir_type_row(m, Type.IntN{signed: false, bits: 64}) ?? 0,
-        i8: ir_type_row(m, Type.IntN{signed: true, bits: 8}) ?? 0,
-        u8: ir_type_row(m, Type.IntN{signed: false, bits: 8}) ?? 0,
-        i16: ir_type_row(m, Type.IntN{signed: true, bits: 16}) ?? 0,
-        u16: ir_type_row(m, Type.IntN{signed: false, bits: 16}) ?? 0,
-        f32: ir_type_row(m, Type.Float32) ?? 0,
-        f64: ir_type_row(m, Type.Float) ?? 0,
-        flag: ir_type_row(m, Type.Bool) ?? 0,
+        word: ir_word_row(^m),
+        i32: ir_type_row(^m, Type.IntN{signed: true, bits: 32}) ?? 0,
+        u32: ir_type_row(^m, Type.IntN{signed: false, bits: 32}) ?? 0,
+        u64: ir_type_row(^m, Type.IntN{signed: false, bits: 64}) ?? 0,
+        i8: ir_type_row(^m, Type.IntN{signed: true, bits: 8}) ?? 0,
+        u8: ir_type_row(^m, Type.IntN{signed: false, bits: 8}) ?? 0,
+        i16: ir_type_row(^m, Type.IntN{signed: true, bits: 16}) ?? 0,
+        u16: ir_type_row(^m, Type.IntN{signed: false, bits: 16}) ?? 0,
+        f32: ir_type_row(^m, Type.Float32) ?? 0,
+        f64: ir_type_row(^m, Type.Float) ?? 0,
+        flag: ir_type_row(^m, Type.Bool) ?? 0,
     }
 }
 
@@ -253,10 +253,10 @@ PlugCx: struct {
     dummy: Int,
     at: Int,
 
-    temp: fn(^self, row: Int) -> Int Never! { ir_slot(self.f, row, IRSlotKind.Temp, -1, 0) }
+    temp: fn(^self, row: Int) -> Int Never! { ir_slot(^self.f, row, IRSlotKind.Temp, -1, 0) }
 
     emit: fn(^self, op: IROp, dst: Int, a: Int, b: Int, c: Int) Never! {
-        _: ir_emit(self.f, op, dst, a, b, c, 0)
+        _: ir_emit(^self.f, op, dst, a, b, c, 0)
     }
 
     konst: fn(^self, row: Int, value: Int) -> Int Never! {
@@ -306,14 +306,14 @@ PlugCx: struct {
     // A runtime helper's call; `row` -1 for none.
     rt: fn(^self, name: String, args: [Int], row: Int) -> Int Never! {
         dst: if row >= 0 -> self.temp(row) else -> -1
-        start: ir_args(self.f, args)
+        start: ir_args(^self.f, args)
         self.emit(IROp.CallRuntime, dst, self.names.get(name) ?? panic("plugin runtime name {name} not interned"), start, args.len())
         dst
     }
 
     call: fn(^self, callee: Int, args: [Int], row: Int) -> Int Never! {
         dst: if row >= 0 -> self.temp(row) else -> -1
-        start: ir_args(self.f, args)
+        start: ir_args(^self.f, args)
         self.emit(IROp.Call, dst, callee, start, args.len())
         dst
     }
@@ -392,9 +392,9 @@ PlugCx: struct {
     }
 
     guard: fn(^self, test: Int, code: Int) Never! {
-        _: ir_open_if(self.f, test, 0)
+        _: ir_open_if(^self.f, test, 0)
         self.trap(code)
-        ir_end(self.f, 0)
+        ir_end(^self.f, 0)
     }
 
     // Returns when the instance holds a trap; `frame` adds this function's
@@ -403,14 +403,14 @@ PlugCx: struct {
         trapped: self.load(self.rows.word, self.inst, PLUG_INST_TRAP)
         zero: self.word(0)
         test: self.cmp(IROp.Ne, trapped, zero)
-        _: ir_open_if(self.f, test, 0)
+        _: ir_open_if(^self.f, test, 0)
         if frame {
             fid: self.word(self.fid)
             at: self.word(self.at)
             _: self.rt("jet_plugin_frame", [Int]{self.inst, fid, at}, -1)
         }
         self.ret_dummy()
-        ir_end(self.f, 0)
+        ir_end(^self.f, 0)
     }
 
     // Spends one unit of the fuel slice; a spent slice asks the runtime for
@@ -422,12 +422,12 @@ PlugCx: struct {
         self.store(self.inst, PLUG_INST_FUEL, rest)
         zero: self.word(0)
         spent: self.cmp(IROp.Lt, rest, zero)
-        _: ir_open_if(self.f, spent, 0)
+        _: ir_open_if(^self.f, spent, 0)
         fid: self.word(self.fid)
         at: self.word(self.at)
         _: self.rt("jet_plugin_fuel", [Int]{self.inst, fid, at}, -1)
         self.check(false)
-        ir_end(self.f, 0)
+        ir_end(^self.f, 0)
     }
 
     // An i32 slot's value zero-extended to a word.
@@ -522,7 +522,7 @@ PlugCx: struct {
             slots: self.frames[top].result_slots.copy()
             self.transfer(values, slots)
         }
-        ir_else(self.f, 0)
+        ir_else(^self.f, 0)
         self.truncate(self.frames[top].height)
         loop slot in self.frames[top].param_slots -> self.push(slot)
         self.frames[top].has_else = true
@@ -537,10 +537,10 @@ PlugCx: struct {
         }
         // An `if` without `else` passes its params through as its results.
         if frame.kind == PLUG_FRAME_IF && !frame.has_else && frame.results.len() > 0 {
-            ir_else(self.f, 0)
+            ir_else(^self.f, 0)
             self.transfer(frame.param_slots, frame.result_slots)
         }
-        ir_end(self.f, 0)
+        ir_end(^self.f, 0)
         self.truncate(frame.height)
         self.dead = false
         if frame.kind == PLUG_FRAME_BODY {
@@ -574,7 +574,7 @@ PlugCx: struct {
             slot: self.temp(plug_row(self.rows, result))
             results.push(slot)
         }
-        opener: if kind == PLUG_FRAME_IF -> ir_open_if(self.f, test, 0) else -> ir_open(self.f, if kind == PLUG_FRAME_LOOP -> IROp.Loop else -> IROp.Block, 0)
+        opener: if kind == PLUG_FRAME_IF -> ir_open_if(^self.f, test, 0) else -> ir_open(^self.f, if kind == PLUG_FRAME_LOOP -> IROp.Loop else -> IROp.Block, 0)
         self.frames.push(
             PlugFrame{
                 kind: kind,
@@ -618,14 +618,14 @@ plug_translate: fn(kit: PlugKit, scope: PlugScope, fid: Int, ty: WasmFuncType, c
         at: code.start,
     }
     cx.f.result = if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
-    cx.inst = ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
-    if ty.results.len() > 1 -> cx.out = ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    if ty.results.len() > 1 -> cx.out = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     loop param in ty.params {
-        slot: ir_slot(cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
+        slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         cx.locals.push(slot)
     }
     loop local in code.locals {
-        slot: ir_slot(cx.f, plug_row(rows, local), IRSlotKind.Local, -1, 0)
+        slot: ir_slot(^cx.f, plug_row(rows, local), IRSlotKind.Local, -1, 0)
         cx.locals.push(slot)
         cx.emit(IROp.Const, slot, 0, -1, -1)
     }
@@ -641,7 +641,7 @@ plug_translate: fn(kit: PlugKit, scope: PlugScope, fid: Int, ty: WasmFuncType, c
     cx.open(PLUG_FRAME_BODY, WasmFuncType{params: [Int]{}, results: ty.results}, -1)
     loop k in 0..<code.op.len() {
         cx.at = code.at[k]
-        plug_op(cx, kit, scope, code, k)
+        plug_op(^cx, kit, scope, code, k)?
     }
     if cx.frames.len() != 0 -> return Err(WasmError.new("function {fid}: unterminated body", cx.at))
     Ok(cx.f.move())
@@ -683,18 +683,18 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
         op == WASM_OP_BR_IF -> {
             condition: cx.pop()
             test: cx.truth(condition)
-            _: ir_open_if(cx.f, test, 0)
+            _: ir_open_if(^cx.f, test, 0)
             cx.branch(a)
-            ir_end(cx.f, 0)
+            ir_end(^cx.f, 0)
         }
         op == WASM_OP_BR_TABLE -> {
             index: cx.pop()
             loop (n, depth) in code.tables[a] {
                 case: cx.konst(rows.i32, n)
                 hit: cx.cmp(IROp.Eq, index, case)
-                _: ir_open_if(cx.f, hit, 0)
+                _: ir_open_if(^cx.f, hit, 0)
                 cx.branch(depth)
-                ir_end(cx.f, 0)
+                ir_end(^cx.f, 0)
             }
             cx.branch(b)
             cx.dead = true
@@ -741,11 +741,11 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             first: cx.pop()
             test: cx.truth(condition)
             dst: cx.temp(cx.f.slot_type[first])
-            _: ir_open_if(cx.f, test, 0)
+            _: ir_open_if(^cx.f, test, 0)
             cx.emit(IROp.Copy, dst, first, -1, -1)
-            ir_else(cx.f, 0)
+            ir_else(^cx.f, 0)
             cx.emit(IROp.Copy, dst, second, -1, -1)
-            ir_end(cx.f, 0)
+            ir_end(^cx.f, 0)
             cx.push(dst)
         }
         op == WASM_OP_LOCAL_GET -> {
@@ -790,7 +790,7 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             _: cx.rt("jet_plugin_table_set", [Int]{cx.inst, table, index, value, fid, at}, -1)
             cx.check(false)
         }
-        op >= 0x28 && op <= 0x3e -> { plug_memory_access(cx, scope, op, b) }
+        op >= 0x28 && op <= 0x3e -> { plug_memory_access(^cx, scope, op, b) }
         op == WASM_OP_MEMORY_SIZE -> {
             memories: cx.load(rows.word, cx.inst, PLUG_INST_MEMORIES)
             size: cx.load(rows.word, memories, scope.memory * 24 + 8)
@@ -825,15 +825,15 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             value: cx.konst(rows.f64, a)
             cx.push(value)
         }
-        op >= 0x45 && op <= 0x4f -> { plug_int_compare(cx, op - 0x45, false) }
-        op >= 0x50 && op <= 0x5a -> { plug_int_compare(cx, op - 0x50, true) }
-        op >= 0x5b && op <= 0x60 -> { plug_float_compare(cx, op - 0x5b, true) }
-        op >= 0x61 && op <= 0x66 -> { plug_float_compare(cx, op - 0x61, false) }
-        op >= 0x67 && op <= 0x78 -> { plug_int_arith(cx, op - 0x67, false) }
-        op >= 0x79 && op <= 0x8a -> { plug_int_arith(cx, op - 0x79, true) }
-        op >= 0x8b && op <= 0x98 -> { plug_float_arith(cx, op - 0x8b, true) }
-        op >= 0x99 && op <= 0xa6 -> { plug_float_arith(cx, op - 0x99, false) }
-        op >= 0xa7 && op <= 0xc4 -> { plug_convert(cx, op) }
+        op >= 0x45 && op <= 0x4f -> { plug_int_compare(^cx, op - 0x45, false) }
+        op >= 0x50 && op <= 0x5a -> { plug_int_compare(^cx, op - 0x50, true) }
+        op >= 0x5b && op <= 0x60 -> { plug_float_compare(^cx, op - 0x5b, true) }
+        op >= 0x61 && op <= 0x66 -> { plug_float_compare(^cx, op - 0x61, false) }
+        op >= 0x67 && op <= 0x78 -> { plug_int_arith(^cx, op - 0x67, false) }
+        op >= 0x79 && op <= 0x8a -> { plug_int_arith(^cx, op - 0x79, true) }
+        op >= 0x8b && op <= 0x98 -> { plug_float_arith(^cx, op - 0x8b, true) }
+        op >= 0x99 && op <= 0xa6 -> { plug_float_arith(^cx, op - 0x99, false) }
+        op >= 0xa7 && op <= 0xc4 -> { plug_convert(^cx, op) }
         op == WASM_OP_REF_NULL -> {
             value: cx.word(0)
             cx.push(value)
@@ -852,9 +852,9 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
         op >= 0xfc00 && op <= 0xfc07 -> {
             n: op - 0xfc00
             value: cx.pop()
-            plug_trunc(cx, value, n % 4 < 2, (n % 2) + (if n >= 4 -> 2 else -> 0) + 4)
+            plug_trunc(^cx, value, n % 4 < 2, (n % 2) + (if n >= 4 -> 2 else -> 0) + 4)
         }
-        op >= WASM_OP_MEMORY_INIT && op <= WASM_OP_TABLE_FILL -> { plug_bulk(cx, scope, op, a, b) }
+        op >= WASM_OP_MEMORY_INIT && op <= WASM_OP_TABLE_FILL -> { plug_bulk(^cx, scope, op, a, b) }
         else -> {
             return Err(WasmError.new("function {cx.fid}: instruction 0x{op} is not supported by the plugin engine", cx.at))
         }
@@ -985,11 +985,11 @@ plug_int_arith: fn(cx: ^PlugCx, index: Int, wide: Bool) Never! {
             if index == 6 {
                 minus: cx.konst(row, -1)
                 negating: cx.cmp(IROp.Eq, right, minus)
-                _: ir_open_if(cx.f, negating, 0)
+                _: ir_open_if(^cx.f, negating, 0)
                 least: cx.konst(row, if wide -> 0 - 9223372036854775807 - 1 else -> 0 - 2147483648)
                 overflows: cx.cmp(IROp.Eq, left, least)
                 cx.guard(overflows, PLUG_TRAP_OVERFLOW)
-                ir_end(cx.f, 0)
+                ir_end(^cx.f, 0)
             }
             op: if index <= 7 -> IROp.Div else -> IROp.Rem
             if {
@@ -1120,11 +1120,11 @@ plug_convert: fn(cx: ^PlugCx, op: Int) Never! {
     value: cx.pop()
     if op >= 0xa8 && op <= 0xab {
         n: op - 0xa8
-        return plug_trunc(cx, value, n < 2, n % 2)
+        return plug_trunc(^cx, value, n < 2, n % 2)
     }
     if op >= 0xae && op <= 0xb1 {
         n: op - 0xae
-        return plug_trunc(cx, value, n < 2, (n % 2) + 2)
+        return plug_trunc(^cx, value, n < 2, (n % 2) + 2)
     }
     ^result: -1
     if {
@@ -1259,8 +1259,8 @@ plug_thunk: fn(kit: PlugKit, fid: Int, ty: WasmFuncType) -> IRFunction Never! {
     rows: kit.rows
     ^cx: plug_cx(kit, ir_hashed_function("plugin.thunk", "#plugin.thunk<{kit.artifact}>#{fid}", "jet_ir_plugin_thunk_", "", 0), fid)
     cx.f.result = rows.word
-    cx.inst = ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
-    area: ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    area: ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     cx.dummy = cx.word(0)
     ^all: [Int]{cx.inst}
     extra: cx.out_area(ty)
@@ -1292,25 +1292,25 @@ plug_dispatcher: fn(kit: PlugKit, sig: Int, ty: WasmFuncType, targets: [Int]) ->
     ^cx: plug_cx(kit, ir_hashed_function("plugin.dispatch", "#plugin.dispatch<{kit.artifact}>#{sig}", "jet_ir_plugin_dispatch_", "", 0), -1)
     row: if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
     cx.f.result = row
-    cx.inst = ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
-    target: ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    target: ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     ^all: [Int]{cx.inst}
     if ty.results.len() > 1 {
-        out: ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
+        out: ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
         all.push(out)
     }
     loop param in ty.params {
-        slot: ir_slot(cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
+        slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         all.push(slot)
     }
     if row >= 0 -> cx.dummy = cx.konst(row, 0)
     loop fid in targets {
         known: cx.word(fid)
         hit: cx.cmp(IROp.Eq, target, known)
-        _: ir_open_if(cx.f, hit, 0)
+        _: ir_open_if(^cx.f, hit, 0)
         result: cx.call(kit.base + fid, all, row)
         cx.emit(IROp.Return, -1, result, -1, -1)
-        ir_end(cx.f, 0)
+        ir_end(^cx.f, 0)
     }
     cx.ret_dummy()
     cx.f.move()
@@ -1323,10 +1323,10 @@ plug_import_stub: fn(kit: PlugKit, fid: Int, import: Int, ty: WasmFuncType) -> I
     ^cx: plug_cx(kit, ir_hashed_function("plugin.import", "#plugin.import<{kit.artifact}>#{fid}", "jet_ir_plugin_import_", "", 0), fid)
     row: if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
     cx.f.result = row
-    cx.inst = ir_slot(cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     ^params: [Int]{}
     loop param in ty.params {
-        slot: ir_slot(cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
+        slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         params.push(slot)
     }
     if row >= 0 -> cx.dummy = cx.konst(row, 0)

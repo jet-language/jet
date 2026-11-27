@@ -79,7 +79,7 @@ HermeticBuildPlan: struct {
         loop index in 0..<self.toolchains.len() {
             ^w: BuildKeyWriter.new()
             w.text("jet.toolchain-fact.v1")
-            hermetic_build_key_toolchain(w, self.toolchains[index])
+            hermetic_build_key_toolchain(^w, self.toolchains[index])
             facts["toolchain.{index}"] = build_fact_digest(w)
         }
         loop index in 0..<self.signing_identities.len() {
@@ -88,13 +88,13 @@ HermeticBuildPlan: struct {
             w.text("jet.signing-fact.v1")
             w.text(identity.name)
             w.text(identity.label)
-            build_key_provenance(w, identity.provenance)
+            build_key_provenance(^w, identity.provenance)
             facts["signing.{index}"] = build_fact_digest(w)
         }
         loop index in 0..<self.probes.len() {
             ^w: BuildKeyWriter.new()
             w.text("jet.probe-fact.v1")
-            hermetic_build_key_probe(w, self, self.probes[index])
+            hermetic_build_key_probe(^w, self, self.probes[index])
             facts["probe.{index}"] = build_fact_digest(w)
         }
         facts
@@ -138,14 +138,14 @@ HermeticBuildPlan: struct {
     selected_action_ids: fn(self) -> [Int] HermeticBuildError! {
         ^selected: [Int]{}
         if self.default == {
-            .Val(default) -> { build_collect_target_actions(self, default.id, [Int]{}, selected) }
+            .Val(default) -> { build_collect_target_actions(self, default.id, [Int]{}, ^selected)? }
             .None -> {
                 loop target in self.targets {
-                    build_collect_target_actions(self, target.id, [Int]{}, selected)
+                    build_collect_target_actions(self, target.id, [Int]{}, ^selected)?
                 }
             }
         }
-        prereqs: self.action_prereqs()
+        prereqs: self.action_prereqs()?
         ^pending: selected
         loop pending.len() > 0 {
             action: pending.pop() ?? break
@@ -163,22 +163,22 @@ HermeticBuildPlan: struct {
 
     // Probes of the selected actions and of the default target closure.
     selected_probe_ids: fn(self) -> [Int] HermeticBuildError! {
-        actions: self.selected_action_ids()
+        actions: self.selected_action_ids()?
         ^probes: [Int]{}
         loop action in self.actions {
             if !actions.contains(action.id) -> next
-            loop probe in action.probes -> build_insert_sorted_int(probes, probe.id)
+            loop probe in action.probes -> build_insert_sorted_int(^probes, probe.id)
         }
         ^selected_targets: [Int]{}
         if self.default == {
-            .Val(default) -> { build_visit_target_closure(self, default.id, selected_targets) }
+            .Val(default) -> { build_visit_target_closure(self, default.id, ^selected_targets) }
             .None -> {
                 loop target in self.targets -> selected_targets.push(target.id)
             }
         }
         loop target in self.targets {
             if !selected_targets.contains(target.id) -> next
-            loop probe in target.probes -> build_insert_sorted_int(probes, probe.id)
+            loop probe in target.probes -> build_insert_sorted_int(^probes, probe.id)
         }
         Ok(probes)
     }
@@ -202,9 +202,9 @@ HermeticBuildPlan: struct {
     }
 
     execution_model: fn(self) -> BuildExecutionModel HermeticBuildError! {
-        selected: self.selected_action_ids()
-        prereqs: self.action_prereqs_for(selected)
-        stages: build_execution_stages(self, prereqs)
+        selected: self.selected_action_ids()?
+        prereqs: self.action_prereqs_for(selected)?
+        stages: build_execution_stages(self, prereqs)?
         action_targets: self.action_targets()
         ^nodes: [BuildExecutionNode]{}
         ^console_order: [Int]{}
@@ -227,9 +227,9 @@ HermeticBuildPlan: struct {
     // Replay the supplied outcomes over the canonical stages: a failed
     // prerequisite cancels its dependents, a missing outcome is pending.
     execution_report: fn(self, outcomes: [BuildActionOutcomeRow]) -> BuildExecutionReport HermeticBuildError! {
-        selected: self.selected_action_ids()
-        prereqs: self.action_prereqs_for(selected)
-        stages: build_execution_stages(self, prereqs)
+        selected: self.selected_action_ids()?
+        prereqs: self.action_prereqs_for(selected)?
+        stages: build_execution_stages(self, prereqs)?
         ^supplied: [Int:ActionOutcome]{}
         loop row in outcomes {
             if row.action.context != self.context || row.action.id >= self.actions.len() {
@@ -298,10 +298,10 @@ HermeticBuildPlan: struct {
         loop action in self.actions -> out[action.id] = [Int]{}
         loop target in self.targets {
             ^deps: [Int]{}
-            loop dep in target.deps -> build_collect_target_actions(self, dep.id, [Int]{}, deps)
+            loop dep in target.deps -> build_collect_target_actions(self, dep.id, [Int]{}, ^deps)?
             loop action in target.actions {
                 ^current: out.get(action.id) ?? [Int]{}
-                loop dep in deps -> build_insert_sorted_int(current, dep)
+                loop dep in deps -> build_insert_sorted_int(^current, dep)
                 out[action.id] = current
             }
         }
@@ -314,7 +314,7 @@ HermeticBuildPlan: struct {
                 owner: owners.get(input) ?? next
                 if owner == action.id -> next
                 ^current: out.get(action.id) ?? [Int]{}
-                build_insert_sorted_int(current, owner)
+                build_insert_sorted_int(^current, owner)
                 out[action.id] = current
             }
         }
@@ -322,7 +322,7 @@ HermeticBuildPlan: struct {
     }
 
     action_prereqs_for: fn(self, selected: [Int]) -> [Int:[Int]] HermeticBuildError! {
-        all: self.action_prereqs()
+        all: self.action_prereqs()?
         ^out: [Int:[Int]]{}
         loop action in selected {
             ^kept: [Int]{}
@@ -421,8 +421,8 @@ build_collect_target_actions: fn(plan: HermeticBuildPlan, target: Int, visiting:
     node: plan.targets.get(target) ?? return Err(HermeticBuildError.UnknownTarget(target))
     ^walk: visiting
     walk.push(target)
-    loop dep in node.deps -> build_collect_target_actions(plan, dep.id, walk, out)
-    loop action in node.actions -> build_insert_sorted_int(out, action.id)
+    loop dep in node.deps -> build_collect_target_actions(plan, dep.id, walk, ^out)?
+    loop action in node.actions -> build_insert_sorted_int(^out, action.id)
 }
 
 build_visit_target_closure: fn(plan: HermeticBuildPlan, target: Int, out: ^[Int]) Never! {
@@ -431,7 +431,7 @@ build_visit_target_closure: fn(plan: HermeticBuildPlan, target: Int, out: ^[Int]
     }
     out.push(target)
     node: plan.targets.get(target) ?? return
-    loop dep in node.deps -> build_visit_target_closure(plan, dep.id, out)
+    loop dep in node.deps -> build_visit_target_closure(plan, dep.id, ^out)
 }
 
 // The walk from the first visit of `repeated` back to it.
@@ -495,7 +495,7 @@ build_execution_stages: fn(plan: HermeticBuildPlan, prereqs: [Int:[Int]]) -> [Bu
             loop dependent in waiting {
                 count: (indegree.get(dependent) ?? 0) - 1
                 indegree[dependent] = count
-                if count == 0 -> build_insert_sorted_int(next_ready, dependent)
+                if count == 0 -> build_insert_sorted_int(^next_ready, dependent)
             }
         }
         stages.push(BuildExecutionStage{index: stages.len(), actions: current})
@@ -511,7 +511,7 @@ build_action_cycle_error: fn(plan: HermeticBuildPlan, remaining: [Int], prereqs:
     ^settled: [Int]{}
     loop node in remaining {
         ^stack: [Int]{}
-        if build_walk_stalled(node, remaining, prereqs, stack, settled) == .Val(cycle) {
+        if build_walk_stalled(node, remaining, prereqs, ^stack, ^settled) == .Val(cycle) {
             names: loop action in cycle -> build_action_name(plan, action)
             return HermeticBuildError.ActionDependencyCycle(DependencyCycle{nodes: names})
         }
@@ -535,7 +535,7 @@ build_walk_stalled: fn(node: Int, remaining: [Int], prereqs: [Int:[Int]], stack:
     dependencies.sort()
     loop prerequisite in dependencies {
         if !remaining.contains(prerequisite) -> next
-        if build_walk_stalled(prerequisite, remaining, prereqs, stack, settled) == .Val(cycle) {
+        if build_walk_stalled(prerequisite, remaining, prereqs, ^stack, ^settled) == .Val(cycle) {
             return Val(cycle)
         }
     }

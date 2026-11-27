@@ -569,7 +569,7 @@ hash_rehash: fn(h: ^Hash, new_size: Int) Never! {
     loop e >= 0 {
         next: h.elems[e].next
         bucket: str_hash(h.elems[e].key) % new_size
-        hash_insert_element(h, bucket, e)
+        hash_insert_element(^h, bucket, e)
         e = next
     }
 }
@@ -595,7 +595,7 @@ hash_find_elem: fn(h: Hash, key: [U8], bucket: ^Int) -> Int Never! {
 // sqlite3HashFind: the data for key, or -1.
 hash_find: fn(h: Hash, key: [U8]) -> Int Never! {
     ^bucket: -1
-    e: hash_find_elem(h, key, bucket)
+    e: hash_find_elem(h, key, ^bucket)
     if e < 0 -> return -1
     h.elems[e].data
 }
@@ -614,16 +614,16 @@ hash_remove_elem: fn(h: ^Hash, e: Int, bucket: Int) Never! {
     h.elems[e].key = [U8]{}
     h.free.push(e)
     h.count -= 1
-    if h.count == 0 -> hash_clear(h)
+    if h.count == 0 -> hash_clear(^h)
 }
 
 // sqlite3HashInsert: data -1 removes the key. The previous data, or -1.
 hash_insert: fn(h: ^Hash, key: [U8], data: Int) -> Int Never! {
     ^bucket: -1
-    e: hash_find_elem(h, key, bucket)
+    e: hash_find_elem(h, key, ^bucket)
     if e >= 0 {
         old: h.elems[e].data
-        if data < 0 -> hash_remove_elem(h, e, bucket) else {
+        if data < 0 -> hash_remove_elem(^h, e, bucket) else {
             h.elems[e].data = data
             h.elems[e].key = key
         }
@@ -639,11 +639,11 @@ hash_insert: fn(h: ^Hash, key: [U8], data: Int) -> Int Never! {
     h.count += 1
     ^b: bucket
     if h.count >= 10 && h.count > 2 * h.ht.len() {
-        hash_rehash(h, h.count * 2)
+        hash_rehash(^h, h.count * 2)
         b = str_hash(key) % h.ht.len()
     }
     if h.ht.len() == 0 -> b = -1
-    hash_insert_element(h, b, slot)
+    hash_insert_element(^h, b, slot)
     return -1
 }
 
@@ -1511,10 +1511,10 @@ checkpoint: fn(db: ^Conn, i_db: Int, e_mode: Int, n_log: ^Int, n_ckpt: ^Int) -[D
         if rc != base.OK -> break
         if i != i_db && i_db != MAX_DB -> next
         bt: db.dbs[i].bt
-        if bt >= 0 && first -> rc = btree.btree_checkpoint(db.btrees[bt], e_mode, n_log, n_ckpt) else if bt >= 0 {
+        if bt >= 0 && first -> rc = btree.btree_checkpoint(^db.btrees[bt], e_mode, ^n_log, ^n_ckpt) else if bt >= 0 {
             ^log: -1
             ^ckpt: -1
-            rc = btree.btree_checkpoint(db.btrees[bt], e_mode, log, ckpt)
+            rc = btree.btree_checkpoint(^db.btrees[bt], e_mode, ^log, ^ckpt)
         }
         first = false
         if rc == base.BUSY {
@@ -1814,12 +1814,12 @@ fkey_delete: fn(db: ^Conn, tab: Int) Never! {
             if prev >= 0 -> db.fkeys[prev].next_to = nxt else {
                 z: db.fkeys[fk].to
                 data: if nxt >= 0 -> nxt else -> -1
-                _: hash_insert(db.schemas[s].fkey_hash, z, data)
+                _: hash_insert(^db.schemas[s].fkey_hash, z, data)
             }
             if nxt >= 0 -> db.fkeys[nxt].prev_to = prev
         }
         loop t in db.fkeys[fk].triggers {
-            if t >= 0 -> free_trigger(db, t)
+            if t >= 0 -> free_trigger(^db, t)
         }
         db.fkeys[fk] = fkey_new()
         db.fkeys[fk].live = false
@@ -1838,7 +1838,7 @@ fk_clear_trigger_cache: fn(db: ^Conn, i_db: Int) Never! {
         ^fk: db.tables[tab].fkey
         loop fk >= 0 {
             loop k in 0..<2 {
-                free_trigger(db, db.fkeys[fk].triggers[k])
+                free_trigger(^db, db.fkeys[fk].triggers[k])
                 db.fkeys[fk].triggers[k] = -1
             }
             fk = db.fkeys[fk].next_from
@@ -1864,13 +1864,13 @@ delete_table_now: fn(db: ^Conn, tab: Int) Never! {
         next: db.indexes[idx].next
         s: db.indexes[idx].schema
         if s >= 0 && db.tables[tab].tab_type != TABTYP_VTAB {
-            _: hash_insert(db.schemas[s].idx_hash, db.indexes[idx].name, -1)
+            _: hash_insert(^db.schemas[s].idx_hash, db.indexes[idx].name, -1)
         }
-        free_index(db, idx)
+        free_index(^db, idx)
         idx = next
     }
-    if db.tables[tab].tab_type == TABTYP_NORM -> fkey_delete(db, tab) else if db.tables[tab].tab_type == TABTYP_VTAB {
-        vtab_clear(db, tab)
+    if db.tables[tab].tab_type == TABTYP_NORM -> fkey_delete(^db, tab) else if db.tables[tab].tab_type == TABTYP_VTAB {
+        vtab_clear(^db, tab)
     }
     db.tables[tab] = table_new()
     db.tables[tab].live = false
@@ -1886,7 +1886,7 @@ delete_table: fn(db: ^Conn, tab: Int) Never! {
     if db.tables[tab].n_tab_ref > 0 {
         return
     }
-    delete_table_now(db, tab)
+    delete_table_now(^db, tab)
 }
 
 // sqlite3VtabClear: move the VTables of virtual table tab onto the
@@ -1905,15 +1905,15 @@ vtab_clear: fn(db: ^Conn, tab: Int) Never! {
 // sqlite3UnlinkAndDeleteTable.
 unlink_and_delete_table: fn(db: ^Conn, i_db: Int, name: [U8]) Never! {
     s: db.dbs[i_db].schema
-    tab: hash_insert(db.schemas[s].tbl_hash, name, -1)
-    delete_table(db, tab)
+    tab: hash_insert(^db.schemas[s].tbl_hash, name, -1)
+    delete_table(^db, tab)
     db.m_db_flags |= DBFLAG_SCHEMA_CHANGE
 }
 
 // sqlite3UnlinkAndDeleteIndex.
 unlink_and_delete_index: fn(db: ^Conn, i_db: Int, name: [U8]) Never! {
     s: db.dbs[i_db].schema
-    idx: hash_insert(db.schemas[s].idx_hash, name, -1)
+    idx: hash_insert(^db.schemas[s].idx_hash, name, -1)
     if idx >= 0 {
         tab: db.indexes[idx].table
         if db.tables[tab].index == idx -> db.tables[tab].index = db.indexes[idx].next else {
@@ -1921,7 +1921,7 @@ unlink_and_delete_index: fn(db: ^Conn, i_db: Int, name: [U8]) Never! {
             loop p >= 0 && db.indexes[p].next != idx -> p = db.indexes[p].next
             if p >= 0 -> db.indexes[p].next = db.indexes[idx].next
         }
-        free_index(db, idx)
+        free_index(^db, idx)
     }
     db.m_db_flags |= DBFLAG_SCHEMA_CHANGE
 }
@@ -1936,7 +1936,7 @@ table_of_trigger: fn(db: Conn, t: Int) -> Int Never! {
 // sqlite3UnlinkAndDeleteTrigger.
 unlink_and_delete_trigger: fn(db: ^Conn, i_db: Int, name: [U8]) Never! {
     s: db.dbs[i_db].schema
-    t: hash_insert(db.schemas[s].trig_hash, name, -1)
+    t: hash_insert(^db.schemas[s].trig_hash, name, -1)
     if t >= 0 {
         if db.triggers[t].schema == db.triggers[t].tab_schema {
             tab: table_of_trigger(db, t)
@@ -1948,7 +1948,7 @@ unlink_and_delete_trigger: fn(db: ^Conn, i_db: Int, name: [U8]) Never! {
                 }
             }
         }
-        free_trigger(db, t)
+        free_trigger(^db, t)
         db.m_db_flags |= DBFLAG_SCHEMA_CHANGE
     }
 }
@@ -1958,12 +1958,12 @@ unlink_and_delete_trigger: fn(db: ^Conn, i_db: Int, name: [U8]) Never! {
 schema_clear: fn(db: ^Conn, s: Int) Never! {
     trigs: hash_values(db.schemas[s].trig_hash)
     db.schemas[s].trig_hash = hash_new()
-    loop t in trigs -> free_trigger(db, t)
+    loop t in trigs -> free_trigger(^db, t)
     tabs: hash_values(db.schemas[s].tbl_hash)
     db.schemas[s].tbl_hash = hash_new()
     db.schemas[s].idx_hash = hash_new()
     db.schemas[s].fkey_hash = hash_new()
-    loop tab in tabs -> delete_table(db, tab)
+    loop tab in tabs -> delete_table(^db, tab)
     db.schemas[s].seq_tab = -1
     if db.schemas[s].schema_flags & DB_SCHEMA_LOADED != 0 -> db.schemas[s].generation += 1
     db.schemas[s].schema_flags = util.clear_bits(db.schemas[s].schema_flags, DB_SCHEMA_LOADED | DB_RESET_WANTED)
@@ -1982,7 +1982,7 @@ reset_one_schema: fn(db: ^Conn, i_db: Int) Never! {
     if db.n_schema_lock == 0 {
         loop i in 0..<db.dbs.len() {
             s: db.dbs[i].schema
-            if s >= 0 && db.schemas[s].schema_flags & DB_RESET_WANTED != 0 -> schema_clear(db, s)
+            if s >= 0 && db.schemas[s].schema_flags & DB_RESET_WANTED != 0 -> schema_clear(^db, s)
         }
     }
 }
@@ -1992,13 +1992,13 @@ reset_all_schemas: fn(db: ^Conn) Never! {
     loop i in 0..<db.dbs.len() {
         s: db.dbs[i].schema
         if s < 0 -> next
-        if db.n_schema_lock == 0 -> schema_clear(db, s) else {
+        if db.n_schema_lock == 0 -> schema_clear(^db, s) else {
             db.schemas[s].schema_flags = db.schemas[s].schema_flags | DB_RESET_WANTED
         }
     }
     db.m_db_flags = util.clear_bits(db.m_db_flags, DBFLAG_SCHEMA_CHANGE | DBFLAG_SCHEMA_KNOWN_OK)
-    vtab_unlock_list(db)
-    if db.n_schema_lock == 0 -> collapse_database_array(db)
+    vtab_unlock_list(^db)
+    if db.n_schema_lock == 0 -> collapse_database_array(^db)
 }
 
 // sqlite3VtabUnlockList: drop the references of the VTables vtab_clear put
@@ -2008,7 +2008,7 @@ vtab_unlock_list: fn(db: ^Conn) Never! {
     db.disconnect = -1
     loop v >= 0 {
         next: db.vtables[v].next
-        vtab_unlock(db, v)
+        vtab_unlock(^db, v)
         v = next
     }
 }
@@ -2029,7 +2029,7 @@ collapse_database_array: fn(db: ^Conn) Never! {
     ^kept: [DBSlot]{}
     loop i in 0..<db.dbs.len() {
         if i < 2 || db.dbs[i].bt >= 0 -> kept.push(db.dbs[i]) else if db.dbs[i].schema >= 0 {
-            schema_clear(db, db.dbs[i].schema)
+            schema_clear(^db, db.dbs[i].schema)
         }
     }
     db.dbs = kept

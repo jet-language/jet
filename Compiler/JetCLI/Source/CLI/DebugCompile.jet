@@ -81,7 +81,7 @@ JetCLIDebugEvaluator: struct {
 
     impl NativeEvaluator {
         compile: fn(self, path: String, line: Int, column: Int, text: String, binders: [NativeEvalBinder]?, owned: Bool, running: [String:[U8]]) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> NativeEval NativeEvalRefused! {
-            jet_cli_debug_eval_compile(self.entry, self.argv, self.color, self.held, path, line, column, text, binders, owned, running)
+            jet_cli_debug_eval_compile(self.entry, self.argv, self.color, self.held, path, line, column, text, binders, owned, running)?
         }
 
         unchanged: fn(self) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> Bool Never! {
@@ -549,7 +549,7 @@ jet_cli_debug_eval_sliced: fn(entry: String, color: Bool, options: BuildOptions,
         source = piece
         if at > 0 -> asked = place
     }
-    jet_cli_debug_eval_direct(entry, color, options, asked, source, text, params, owned, others: others.move(), core_bound: core_bound)
+    jet_cli_debug_eval_direct(entry, color, options, asked, source, text, params, owned, others: others.move(), core_bound: core_bound)?
 }
 
 // The package's sources a cut compile takes (jet_cli_debug_eval_members),
@@ -889,7 +889,7 @@ jet_cli_debug_eval_direct: fn(entry: String, color: Bool, options: BuildOptions,
             if value == .Result(_, _) -> return Ok(None)
             ^checked: inputs.move() ?? return Ok(None)
             at: jet_cli_debug_eval_function(checked, path) ?? return Ok(None)
-            if !jet_cli_debug_eval_returns(checked.functions[at], value) -> return Ok(None)
+            if !jet_cli_debug_eval_returns(^checked.functions[at], value) -> return Ok(None)
             names: loop param in params -> param.name
             built: jet_cli_debug_eval_build(result, checked.move(), snapshot, options, entry, at, names, value, text, owned) ?? return Ok(None)
             Ok(Val(built))
@@ -945,14 +945,14 @@ jet_cli_debug_eval_build: fn(result: JetDriverCompileResult, checked: ^^JetDrive
         return Err(jet_cli_debug_eval_refused("couldn't read the Jet runtime's exports"))
     }
     ^census: [JetDriverIceRow]{}
-    ^built: jet_cli_native_program(result, checked.move(), None, options, runtime, census, entry, jet_driver_entry_root_path(snapshot), roots: [String]{key}, own: owned)
+    ^built: jet_cli_native_program(result, checked.move(), None, options, runtime, ^census, entry, jet_driver_entry_root_path(snapshot), roots: [String]{key}, own: owned)
     if built.failure != None || census.len() > 0 {
         return Err(jet_cli_debug_eval_refused("the compiler couldn't build it"))
     }
     program: built.program.move()
     built.program = ir_module_new()
     threads: CompilerThreads{cap: result.compiler_threads.cap, cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
-    jet_cli_debug_eval_native(program.move(), key, names, value, text, threads)
+    jet_cli_debug_eval_native(program.move(), key, names, value, text, threads)?
 }
 
 // A debugger's evaluations over one held check of the program (JetDriver
@@ -981,7 +981,7 @@ jet_cli_debug_eval_held_ir: fn(result: JetDriverCompileResult, checked: ^^JetDri
     ^inputs: checked.move()
     level: jet_cli_native_level(options)
     checks: jet_cli_native_checks(result, inputs, options, runtime)
-    declarations: jet_driver_checked_declarations(inputs)
+    declarations: jet_driver_checked_declarations(^inputs)
     built: ir_program_new(inputs.functions.move(), decls, inputs.symbols.move(), inputs.interner.move(), types.move(), declarations.impls.move(), inputs.sources.move(), declarations.constants.move())
     program: ir_held_program(built.move(), decls, declarations.foreign.move(), checks, bind: level <= 0)
     JetCLIDebugEvalHeldIR{program: program.move(), level: level, opt: jet_cli_opt_options(level, options), threads: result.compiler_threads}
@@ -997,7 +997,7 @@ jet_cli_debug_eval_held_lower: fn(held: JetCLIDebugEvalHeldIR, built: ^^IRBuildR
     }
     ^program: built.program.move()
     ^census: [JetDriverIceRow]{}
-    jet_cli_native_optimize(program, held.opt, threads, census, None)
+    jet_cli_native_optimize(^program, held.opt, threads, ^census, None)
     if census.len() > 0 -> return Err(jet_cli_debug_eval_refused("the compiler couldn't build it"))
     program.debug_level = held.level
     ^code: jet_cli_debug_eval_native(program.move(), key, names, value, text, threads) ?? return Err(err)
@@ -1370,7 +1370,7 @@ JetCLIDebugEvalHeldOpen: struct {
 jet_cli_debug_eval_held: fn(shared: JetCLIDebugEvalHeldShared, entry: String, argv: [String], color: Bool, running: [String:[U8]], path: String, text: String, params: [NativeEvalBinder]) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> NativeEval? NativeEvalRefused! {
     jet_cli_debug_eval_held_start(shared, entry, argv, color: color)
     ^permit: shared.slot.guard_edit()
-    jet_cli_debug_eval_held_in(permit.value, running, path, text, Val(params), 0, 0)
+    jet_cli_debug_eval_held_in(^permit.value, running, path, text, Val(params), 0, 0)?
 }
 
 // The held check's answer for `text` at the stop's source `path`: of the
@@ -1404,7 +1404,7 @@ jet_cli_debug_eval_held_asked: fn(shared: JetCLIDebugEvalHeldShared, entry: Stri
     jet_cli_debug_eval_held_start(shared, entry, argv, color: color)
     ^permit: shared.slot.guard_edit()
     permit.wait(shared.opened, fn(slot) { !slot.opening }) ?? return Ok(None)
-    jet_cli_debug_eval_held_in(permit.value, running, path, text, None, line, column)
+    jet_cli_debug_eval_held_in(^permit.value, running, path, text, None, line, column)?
 }
 
 // `text` as the function of the locals `params` at the stop's source `path`,
@@ -1425,7 +1425,7 @@ jet_cli_debug_eval_held_cut: fn(shared: JetCLIDebugEvalHeldShared, entry: String
     if !jet_cli_debug_eval_alone_types(params) -> return Ok(None)
     ^permit: shared.slot.guard_edit()
     permit.wait(shared.opened, fn(slot) { !slot.cut_opening }) ?? return Ok(None)
-    jet_cli_debug_eval_held_cut_in(permit.value, entry, running, path, text, params)
+    jet_cli_debug_eval_held_cut_in(^permit.value, entry, running, path, text, params)?
 }
 
 // Waits while the held check of the package's cut `held` opens
@@ -1441,7 +1441,7 @@ jet_cli_debug_eval_held_cut_in: fn(slot: ^JetCLIDebugEvalHeldSlot, entry: String
     slot.cut = None
     ^gained: false
     if taken.in_place() == .Val(current) {
-        gained = jet_cli_debug_eval_held_append(current, running, path, text, params)
+        gained = jet_cli_debug_eval_held_append(^current, running, path, text, params)
     }
     if !gained {
         slot.cut = taken.move()
@@ -1498,14 +1498,14 @@ jet_cli_debug_eval_held_append: fn(held: ^JetCLIDebugEvalHeld, running: [String:
     display: jet_cli_debug_eval_held_module(held.eval, source)
     if display == "" -> return false
     loop (at, code) in codes {
-        done: jet_driver_held_eval_append(held.eval, display, held.ir.program.functions, held.ir.program.symbols.move(), held.ir.program.interner.move(), held.ir.program.types.move(), code)
+        done: jet_driver_held_eval_append(^held.eval, display, held.ir.program.functions, held.ir.program.symbols.move(), held.ir.program.interner.move(), held.ir.program.types.move(), code)
         held.ir.program.symbols = done.symbols.move()
         held.ir.program.interner = done.interner.move()
         held.ir.program.types = done.types.move()
         appended: done.appended.move() ?? return false
         key: "{appended.function.key}"
-        row: ir_held_append(held.ir.program, appended.function.move(), appended.decl, code)
-        sema_eval_held_set(held.eval.rows, key, row)
+        row: ir_held_append(^held.ir.program, appended.function.move(), appended.decl, code)
+        sema_eval_held_set(^held.eval.rows, key, row)
         if held.items.in_place() == .Val(items) -> items.appended[names[at]] = true
     }
     true
@@ -1531,7 +1531,7 @@ jet_cli_debug_eval_held_reach: fn(declared: JetCLIDebugEvalDeclared, file: Int, 
     ^placed: [Int:Bool]{}
     ^order: [Int]{}
     loop name in wanted {
-        if !jet_cli_debug_eval_held_visit(declared, file, imported, name, placed, order) {
+        if !jet_cli_debug_eval_held_visit(declared, file, imported, name, ^placed, ^order) {
             return None
         }
     }
@@ -1554,7 +1554,7 @@ jet_cli_debug_eval_held_visit: fn(declared: JetCLIDebugEvalDeclared, file: Int, 
     // Its own name, its header's, is no call: a call of itself doesn't check
     // (JetSema sema_script_probe_append).
     loop more in jet_cli_debug_eval_item_names(jet_cli_debug_eval_item_code(declared.sources[file], declared.files[file], row)) {
-        if more != name && !jet_cli_debug_eval_held_visit(declared, file, imported, more, placed, order) {
+        if more != name && !jet_cli_debug_eval_held_visit(declared, file, imported, more, ^placed, ^order) {
             return false
         }
     }
@@ -1605,7 +1605,7 @@ jet_cli_debug_eval_held_asked_run: fn(held: ^^JetCLIDebugEvalHeld?, path: String
     if display == "" || source == "" || offset < 0 {
         return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
     }
-    asked: jet_driver_held_eval_answer(current.eval, display, offset, text, current.ir.program.symbols.move(), current.ir.program.interner.move(), current.ir.program.types.move())
+    asked: jet_driver_held_eval_answer(^current.eval, display, offset, text, current.ir.program.symbols.move(), current.ir.program.interner.move(), current.ir.program.types.move())
     current.ir.program.symbols = asked.symbols.move()
     current.ir.program.interner = asked.interner.move()
     current.ir.program.types = asked.types.move()
@@ -1634,7 +1634,7 @@ jet_cli_debug_eval_held_asked_run: fn(held: ^^JetCLIDebugEvalHeld?, path: String
 // can fail; the debugger's refusal of an effect it uses.
 jet_cli_debug_eval_held_build: fn(held: ^^JetCLIDebugEvalHeld, display: String, source: String, names: [String], value: Type?, text: String) -[FS, Env, Time, Exec.Args]> JetCLIDebugEvalHeldRun {
     ^current: held.move()
-    done: jet_driver_held_eval_check(current.eval, display, current.ir.program.functions, current.ir.program.symbols.move(), current.ir.program.interner.move(), current.ir.program.types.move(), source)
+    done: jet_driver_held_eval_check(^current.eval, display, current.ir.program.functions, current.ir.program.symbols.move(), current.ir.program.interner.move(), current.ir.program.types.move(), source)
     current.ir.program.symbols = done.symbols.move()
     current.ir.program.interner = done.interner.move()
     current.ir.program.types = done.types.move()
@@ -1647,7 +1647,7 @@ jet_cli_debug_eval_held_build: fn(held: ^^JetCLIDebugEvalHeld, display: String, 
         return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
     }
     ^function: done.checked.function.move() ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
-    returned: jet_cli_debug_eval_held_returned(current.ir.program.interner, function, value) ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
+    returned: jet_cli_debug_eval_held_returned(current.ir.program.interner, ^function, value) ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
     key: "{function.key}"
     // The open's memory term stands: the held program is already in memory
     // and an evaluation adds one function and what it reaches, so it reads
@@ -1671,7 +1671,7 @@ jet_cli_debug_eval_held_returned: fn(interner: Interner, function: ^FnBody, valu
         }
     }
     discarded: jet_cli_debug_eval_held_value(interner, function) ?? return None
-    if discarded == .Result(_, _) || !jet_cli_debug_eval_returns(function, discarded) -> return None
+    if discarded == .Result(_, _) || !jet_cli_debug_eval_returns(^function, discarded) -> return None
     Val(discarded)
 }
 
@@ -1845,7 +1845,7 @@ jet_cli_debug_eval_stamp: fn(snapshot: JetDriverAuthorizedSourceSnapshot, since:
 // then a change.
 jet_cli_debug_eval_unchanged: fn(held: JetCLIDebugEvalHeldShared, entry: String) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> Bool Never! {
     ^permit: held.slot.guard_edit()
-    jet_cli_debug_eval_unchanged_in(permit.value, entry)
+    jet_cli_debug_eval_unchanged_in(^permit.value, entry)
 }
 
 jet_cli_debug_eval_unchanged_in: fn(slot: ^JetCLIDebugEvalHeldSlot, entry: String) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> Bool Never! {
@@ -1904,14 +1904,14 @@ jet_cli_debug_eval_native: fn(built: ^^IRModule, key: String, names: [String], v
     shown: if carried == .Result(_, _) -> carried else -> value
     kind: program.types[result_row].kind
     part: NativeEvalPart{name: type_failure_name(type_unqualified_nominals(shown)), size: program.types[result_row].size, inline: kind == IRTypeKind.Aggregate, ty: result_row, word: jet_cli_debug_eval_word(kind)}
-    pointer: ir_pointer_row(program)
-    wrapper: jet_eval_native_wrapper(program, JET_CLI_DEBUG_EVAL_ENTRY, row, params, result_row, pointer, loads: true, table: params.len() > NATIVE_EVAL_CAPTURES)
-    added: jet_eval_native_add(program, wrapper)
+    pointer: ir_pointer_row(^program)
+    wrapper: jet_eval_native_wrapper(^program, JET_CLI_DEBUG_EVAL_ENTRY, row, params, result_row, pointer, loads: true, table: params.len() > NATIVE_EVAL_CAPTURES)
+    added: jet_eval_native_add(^program, wrapper)
     program.kept.push(added)
     // A result that holds references gives them back once the session has
     // read it.
     drop: if program.types[result_row].drop != "" -> JET_CLI_DEBUG_EVAL_DROP else -> ""
-    if drop != "" -> program.kept.push(ir_cell_drop(program, drop, result_row))
+    if drop != "" -> program.kept.push(ir_cell_drop(^program, drop, result_row))
     selected: ir_x64_compile_module_logged(program, threads, [String]{})
     if selected.errors.len() > 0 {
         return Err(jet_cli_debug_eval_refused("the compiler couldn't build it: {selected.errors[0]}"))

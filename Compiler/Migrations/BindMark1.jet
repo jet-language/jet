@@ -61,10 +61,10 @@ bind_mark1_file: fn(path: String, text: String, source: Bool) -> MigrationOutcom
     }
     ^scan: BindMark1Scan{path: path, bytes: text.bytes(), edits: [BindMark1Edit]{}, skipped: [String]{}, sites: 0, quoted: false, foreign: false}
     if {
-        source || path.ends_with(".jet") || path.ends_with(".template") -> bind_mark1_source(scan)
-        path.ends_with(".md") -> bind_mark1_markdown(scan)
-        path.ends_with(".case") -> bind_mark1_case(scan)
-        else -> bind_mark1_text(scan, 0, scan.bytes.len())
+        source || path.ends_with(".jet") || path.ends_with(".template") -> bind_mark1_source(^scan)
+        path.ends_with(".md") -> bind_mark1_markdown(^scan)
+        path.ends_with(".case") -> bind_mark1_case(^scan)
+        else -> bind_mark1_text(^scan, 0, scan.bytes.len())
     }
     if scan.sites == 0 {
         return MigrationOutcome{text: text, rewritten: 0, skipped: scan.skipped.move()}
@@ -108,15 +108,15 @@ bind_mark1_source: fn(scan: ^BindMark1Scan) {
         kind: token.kind
         quoted: kind == TOKEN_STRING || kind == TOKEN_RAW_STRING
         if !quoted && kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT -> next
-        bind_mark1_text(scan, code, token.span.start)
+        bind_mark1_text(^scan, code, token.span.start)
         if quoted {
             scan.quoted = kind == TOKEN_STRING
-            bind_mark1_quoted(scan, token.span.start, token.span.end)
+            bind_mark1_quoted(^scan, token.span.start, token.span.end)
             scan.quoted = false
-        } else { bind_mark1_comment(scan, token.span.start, token.span.end) }
+        } else { bind_mark1_comment(^scan, token.span.start, token.span.end) }
         code = token.span.end
     }
-    bind_mark1_text(scan, code, scan.bytes.len())
+    bind_mark1_text(^scan, code, scan.bytes.len())
 }
 
 // A string literal's contents, between its run of opening quote bytes and
@@ -130,7 +130,7 @@ bind_mark1_quoted: fn(scan: ^BindMark1Scan, start: Int, end: Int) {
     if end - start < quote * 2 {
         return
     }
-    bind_mark1_quoted_jet(scan, start + quote, end - quote)
+    bind_mark1_quoted_jet(^scan, start + quote, end - quote)
 }
 
 // Quoted text from `lo` to `hi` read whole, unless it quotes another
@@ -140,7 +140,7 @@ bind_mark1_quoted_jet: fn(scan: ^BindMark1Scan, lo: Int, hi: Int) {
     if BIND_MARK1_FOREIGN.any(fn(foreign) { contents.contains(foreign) }) {
         return
     }
-    bind_mark1_text(scan, lo, hi)
+    bind_mark1_text(^scan, lo, hi)
 }
 
 // A comment from `lo` to `hi` line by line: each line past its `//`, `///`
@@ -155,7 +155,7 @@ bind_mark1_comment: fn(scan: ^BindMark1Scan, lo: Int, hi: Int) {
         loop text < end && (scan.bytes[text] == 47 || scan.bytes[text] == 42 || scan.bytes[text] == 33) {
             text += 1
         }
-        bind_mark1_spans(scan, text, end, true)
+        bind_mark1_spans(^scan, text, end, true)
         start = end + 1
     }
 }
@@ -182,12 +182,12 @@ bind_mark1_spans: fn(scan: ^BindMark1Scan, lo: Int, hi: Int, whole: Bool) {
             index = close
             next
         }
-        if whole -> bind_mark1_quoted_jet(scan, rest, index)
-        bind_mark1_quoted_jet(scan, index + 1, close)
+        if whole -> bind_mark1_quoted_jet(^scan, rest, index)
+        bind_mark1_quoted_jet(^scan, index + 1, close)
         index = close + 1
         rest = index
     }
-    if whole -> bind_mark1_quoted_jet(scan, rest, hi)
+    if whole -> bind_mark1_quoted_jet(^scan, rest, hi)
 }
 
 // A case file line by line, each read whole.
@@ -196,7 +196,7 @@ bind_mark1_case: fn(scan: ^BindMark1Scan) {
     loop start < scan.bytes.len() {
         ^end: start
         loop end < scan.bytes.len() && scan.bytes[end] != 10 -> end += 1
-        bind_mark1_quoted_jet(scan, start, end)
+        bind_mark1_quoted_jet(^scan, start, end)
         start = end + 1
     }
 }
@@ -213,12 +213,12 @@ bind_mark1_markdown: fn(scan: ^BindMark1Scan) {
         trimmed: bind_mark1_word(scan.bytes, start, end).trim()
         if {
             fence != 0 && trimmed == "```" -> fence = 0
-            fence == 1 -> bind_mark1_text(scan, start, end)
+            fence == 1 -> bind_mark1_text(^scan, start, end)
             fence == 2 -> {}
             trimmed.starts_with("```") -> {
                 fence = if trimmed == "```jet" || trimmed.starts_with("```jet ") -> 1 else -> 2
             }
-            else -> bind_mark1_spans(scan, start, end, false)
+            else -> bind_mark1_spans(^scan, start, end, false)
         }
         start = end + 1
     }
@@ -231,11 +231,11 @@ bind_mark1_text: fn(scan: ^BindMark1Scan, lo: Int, hi: Int) {
     loop index < hi {
         byte: scan.bytes[index]
         if byte == 58 && index + 1 < hi && scan.bytes[index + 1] == 61 && !(index + 2 < hi && scan.bytes[index + 2] == 61) && !(index > lo && scan.bytes[index - 1] == 58) {
-            index = bind_mark1_binding(scan, lo, hi, index)
+            index = bind_mark1_binding(^scan, lo, hi, index)
             next
         }
         if byte == 94 {
-            index = bind_mark1_window(scan, lo, hi, index)
+            index = bind_mark1_window(^scan, lo, hi, index)
             next
         }
         index += 1
@@ -265,22 +265,22 @@ bind_mark1_binding: fn(scan: ^BindMark1Scan, lo: Int, hi: Int, colon: Int) -> In
     if bind_mark1_name_byte(last) {
         start: bind_mark1_name_start(bytes, lo, before + 1)
         if bytes[start] >= 48 && bytes[start] <= 57 {
-            bind_mark1_skip(scan, colon, "a `:=` after a number")
+            bind_mark1_skip(^scan, colon, "a `:=` after a number")
             return after
         }
         if start > lo && bytes[start - 1] == 36 {
-            bind_mark1_skip(scan, colon, "a `:=` after a template's `$` name")
+            bind_mark1_skip(^scan, colon, "a `:=` after a template's `$` name")
             return after
         }
         ^prev: start - 1
         loop prev >= lo && (bytes[prev] == 32 || bytes[prev] == 9) -> prev -= 1
         if prev >= lo && bytes[prev] == 58 {
-            bind_mark1_skip(scan, colon, "a `:=` after a typed name (`name: Type := value`)")
+            bind_mark1_skip(^scan, colon, "a `:=` after a typed name (`name: Type := value`)")
             return after
         }
         if bytes[start] >= 65 && bytes[start] <= 90 -> return after
         if prev >= lo && (bytes[prev] == 94 || bytes[prev] == 46) {
-            bind_mark1_skip(scan, colon, "a `:=` after a marked name or a field")
+            bind_mark1_skip(^scan, colon, "a `:=` after a marked name or a field")
             return after
         }
         ^value: after
@@ -288,10 +288,10 @@ bind_mark1_binding: fn(scan: ^BindMark1Scan, lo: Int, hi: Int, colon: Int) -> In
         if value + 1 < hi && bytes[value] == 94 && bind_mark1_place_start(bytes[value + 1]) {
             end: bind_mark1_place_end(bytes, value + 1, hi)
             if end < 0 || !bind_mark1_window_ends(bytes, lo, start, end, hi) {
-                bind_mark1_skip(scan, colon, "a `:=` whose value marks something other than a place")
+                bind_mark1_skip(^scan, colon, "a `:=` whose value marks something other than a place")
                 return after
             }
-            if !bind_mark1_fits(scan, before + 1) -> return after
+            if !bind_mark1_fits(^scan, before + 1) -> return after
             scan.edits.push(BindMark1Edit{at: before + 1, cut: after - before - 1, text: ":"})
             scan.edits.push(BindMark1Edit{at: value, cut: 1, text: ""})
             scan.edits.push(BindMark1Edit{at: end, cut: 0, text: ".in_place()"})
@@ -311,8 +311,8 @@ bind_mark1_binding: fn(scan: ^BindMark1Scan, lo: Int, hi: Int, colon: Int) -> In
         } else {
             inner_open: if doubled -> open + 1 else -> open
             inner_close: if doubled -> before - 1 else -> before
-            if open < 0 || !bind_mark1_members(bytes, inner_open, inner_close, marks) {
-                bind_mark1_skip(scan, colon, "a destructuring `:=` whose names the plan can't read")
+            if open < 0 || !bind_mark1_members(bytes, inner_open, inner_close, ^marks) {
+                bind_mark1_skip(^scan, colon, "a destructuring `:=` whose names the plan can't read")
                 return after
             }
         }
@@ -322,16 +322,16 @@ bind_mark1_binding: fn(scan: ^BindMark1Scan, lo: Int, hi: Int, colon: Int) -> In
             fence -= 1
         }
         if fence <= lo || bytes[fence - 1] != 60 || bytes[fence] != 58 {
-            bind_mark1_skip(scan, colon, "a fenced `:=` with no `<:` on its line")
+            bind_mark1_skip(^scan, colon, "a fenced `:=` with no `<:` on its line")
             return after
         }
         marks.push(fence - 1)
     } else if last == 96 || last == 34 || last == 39 || last == 40 { return after } else {
-        bind_mark1_skip(scan, colon, "a `:=` after something other than a name, braces or a fence")
+        bind_mark1_skip(^scan, colon, "a `:=` after something other than a name, braces or a fence")
         return after
     }
     first: if marks.len() > 0 -> marks[0] else -> before + 1
-    if !bind_mark1_fits(scan, first) -> return after
+    if !bind_mark1_fits(^scan, first) -> return after
     loop mark in marks -> scan.edits.push(BindMark1Edit{at: mark, cut: 0, text: "^"})
     scan.edits.push(BindMark1Edit{at: before + 1, cut: after - before - 1, text: ":"})
     scan.sites += 1
@@ -360,7 +360,7 @@ bind_mark1_window: fn(scan: ^BindMark1Scan, lo: Int, hi: Int, caret: Int) -> Int
         bind_mark1_word_before(bytes, lo, before) == "in" -> bind_mark1_loop_source_ends(bytes, end, hi)
         else -> false
     }
-    if !window || !bind_mark1_fits(scan, caret) -> return caret + 1
+    if !window || !bind_mark1_fits(^scan, caret) -> return caret + 1
     scan.edits.push(BindMark1Edit{at: caret, cut: 1, text: ""})
     scan.edits.push(BindMark1Edit{at: end, cut: 0, text: ".in_place()"})
     scan.sites += 1
@@ -532,7 +532,7 @@ bind_mark1_members: fn(bytes: [U8], open: Int, close: Int, marks: ^[Int]) -> Boo
     ^at: open + 1
     loop at <= close {
         if at == close || (depth == 0 && bytes[at] == 44) {
-            if !bind_mark1_member(bytes, start, at, marks) -> return false
+            if !bind_mark1_member(bytes, start, at, ^marks) -> return false
             start = at + 1
         } else if bytes[at] == 40 || bytes[at] == 91 || bytes[at] == 123 { depth += 1 } else if bytes[at] == 41 || bytes[at] == 93 || bytes[at] == 125 {
             depth -= 1
@@ -552,7 +552,7 @@ bind_mark1_member: fn(bytes: [U8], lo: Int, hi: Int, marks: ^[Int]) -> Bool {
     if start >= end || bytes[start] == 94 -> return true
     ^name_end: start
     loop name_end < end && bind_mark1_name_byte(bytes[name_end]) -> name_end += 1
-    if name_end == end -> return bind_mark1_mark_name(bytes, start, end, marks)
+    if name_end == end -> return bind_mark1_mark_name(bytes, start, end, ^marks)
     ^bound: name_end
     loop bound < end && bind_mark1_blank(bytes[bound]) -> bound += 1
     if bound >= end || bytes[bound] != 58 -> return false
@@ -562,7 +562,7 @@ bind_mark1_member: fn(bytes: [U8], lo: Int, hi: Int, marks: ^[Int]) -> Bool {
     ^bound_end: bound
     loop bound_end < end && bind_mark1_name_byte(bytes[bound_end]) -> bound_end += 1
     if bound_end != end || bound == end -> return false
-    bind_mark1_mark_name(bytes, bound, end, marks)
+    bind_mark1_mark_name(bytes, bound, end, ^marks)
 }
 
 // Marks the name from `start` to `end`, unless it is `_`; false when it
@@ -579,7 +579,7 @@ bind_mark1_fits: fn(scan: ^BindMark1Scan, at: Int) -> Bool {
     if scan.edits.len() == 0 -> return true
     last: scan.edits[scan.edits.len() - 1]
     if at >= last.at + last.cut -> return true
-    bind_mark1_skip(scan, at, "a site inside one already rewritten")
+    bind_mark1_skip(^scan, at, "a site inside one already rewritten")
     false
 }
 

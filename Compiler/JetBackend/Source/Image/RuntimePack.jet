@@ -132,21 +132,21 @@ link_pack_symbol: fn(c: ^LinkContext, p: ^LinkPack, obj: Int, k: Int) -> Int Nev
     if g >= 0 {
         f: link_final(c, g)
         kind: c.g_kind[f]
-        if kind != LINK_G_FILE || p.exports.get(f) != None -> return link_pack_global(p, f)
+        if kind != LINK_G_FILE || p.exports.get(f) != None -> return link_pack_global(^p, f)
         s: c.g_section[f]
         name: c.g_name[f].copy()
         if s == LINK_ABS {
-            return link_pack_local(p, -1 - f, name, 0, LINK_ABS, c.g_value[f], c.g_size[f])
+            return link_pack_local(^p, -1 - f, name, 0, LINK_ABS, c.g_value[f], c.g_size[f])
         }
         out: link_pack_out(c, p, s)
         if out < 0 {
             site: link_section_label(c, s)
-            link_error(c, "runtime pack: `{name}` is defined in {site}, which was collected")
+            link_error(^c, "runtime pack: `{name}` is defined in {site}, which was collected")
             return 0
         }
         value: c.g_value[f]
         size: c.g_size[f]
-        return link_pack_local(p, -1 - f, name, link_pack_sym_type(c, s), out, value, size)
+        return link_pack_local(^p, -1 - f, name, link_pack_sym_type(c, s), out, value, size)
     }
     s: link_sym_shndx(c, obj, k)
     b: c.obj_buffer[obj]
@@ -156,22 +156,22 @@ link_pack_symbol: fn(c: ^LinkContext, p: ^LinkPack, obj: Int, k: Int) -> Int Nev
     size: link_u64(c.bufs, b, at + 16)
     file_symbol: c.obj_first_symbol[obj] + k
     if s == LINK_ABS {
-        return link_pack_local(p, file_symbol, link_cstr(c.bufs, b, c.obj_strtab[obj] + link_u32(c.bufs, b, at)), info & 15, LINK_ABS, value, size)
+        return link_pack_local(^p, file_symbol, link_cstr(c.bufs, b, c.obj_strtab[obj] + link_u32(c.bufs, b, at)), info & 15, LINK_ABS, value, size)
     }
     if s < 0 {
         object: c.obj_name[obj].copy()
-        link_error(c, "runtime pack: {object} refers to local symbol {k}, whose section was discarded")
+        link_error(^c, "runtime pack: {object} refers to local symbol {k}, whose section was discarded")
         return 0
     }
     out: link_pack_out(c, p, s)
     if out < 0 {
         object: c.obj_name[obj].copy()
         site: link_section_label(c, s)
-        link_error(c, "runtime pack: {object} refers to {site}, which was collected")
+        link_error(^c, "runtime pack: {object} refers to {site}, which was collected")
         return 0
     }
     if (info & 15) == 3 && value == 0 -> return 1 + p.row_ord[link_live_row(c, s)]
-    link_pack_local(p, file_symbol, link_cstr(c.bufs, b, c.obj_strtab[obj] + link_u32(c.bufs, b, at)), info & 15, out, value, size)
+    link_pack_local(^p, file_symbol, link_cstr(c.bufs, b, c.obj_strtab[obj] + link_u32(c.bufs, b, at)), info & 15, out, value, size)
 }
 
 // Append the rewritten relocation rows `first..<end` of the RELA table at
@@ -183,7 +183,7 @@ link_pack_relocs: fn(c: ^LinkContext, p: ^LinkPack, obj: Int, table: Int, first:
         p.r_off.push(link_u64(c.bufs, b, at) + shift)
         p.r_type.push(link_u32(c.bufs, b, at + 8))
         symbol: link_u32(c.bufs, b, at + 12)
-        reference: link_pack_symbol(c, p, obj, symbol)
+        reference: link_pack_symbol(^c, ^p, obj, symbol)
         p.r_sym.push(reference)
         p.r_add.push(link_s64(c.bufs, b, at + 16))
     }
@@ -217,7 +217,7 @@ link_pack_line_relocs: fn(c: ^LinkContext, p: ^LinkPack, obj: Int, s: Int) Never
         p.r_type.push(link_u32(c.bufs, c.obj_buffer[obj], at + 8))
         // The absolute zero's key lies past those of the globals (-1 - id).
         left_out: link_pack_left_out(c, p, obj, symbol)
-        p.r_sym.push(if left_out -> link_pack_local(p, -1 - c.g_name.len(), "", 0, LINK_ABS, 0, 0) else -> link_pack_symbol(c, p, obj, symbol))
+        p.r_sym.push(if left_out -> link_pack_local(^p, -1 - c.g_name.len(), "", 0, LINK_ABS, 0, 0) else -> link_pack_symbol(^c, ^p, obj, symbol))
         p.r_add.push(link_s64(c.bufs, c.obj_buffer[obj], at + 16))
     }
 }
@@ -243,7 +243,7 @@ link_pack_name_kept: fn(c: LinkContext, p: ^LinkPack) Never! {
             if s < 0 -> next
             out: link_pack_out(c, p, s)
             if out < 0 -> next
-            ^_: link_pack_local(p, c.obj_first_symbol[obj] + k, link_cstr(c.bufs, b, c.obj_strtab[obj] + name_offset), kind, out, link_u64(c.bufs, b, at + 8), link_u64(c.bufs, b, at + 16))
+            ^_: link_pack_local(^p, c.obj_first_symbol[obj] + k, link_cstr(c.bufs, b, c.obj_strtab[obj] + name_offset), kind, out, link_u64(c.bufs, b, at + 8), link_u64(c.bufs, b, at + 16))
         }
     }
     loop f in 0..<c.g_name.len() {
@@ -252,7 +252,7 @@ link_pack_name_kept: fn(c: LinkContext, p: ^LinkPack) Never! {
         if s < 0 -> next
         out: link_pack_out(c, p, s)
         if out < 0 -> next
-        ^_: link_pack_local(p, -1 - f, c.g_name[f].copy(), link_pack_sym_type(c, s), out, c.g_value[f], c.g_size[f])
+        ^_: link_pack_local(^p, -1 - f, c.g_name[f].copy(), link_pack_sym_type(c, s), out, c.g_value[f], c.g_size[f])
     }
 }
 
@@ -276,13 +276,13 @@ link_pack_section_name: fn(c: LinkContext, class: Int, s: Int) -> String Never! 
 // Symbol table entry; every real reserved-range section index crosses through
 // SHN_XINDEX. Absolute/common are negative linker sentinels, never indexes.
 link_pack_sym: fn(symtab: ^[U8], xindex: ^[U8], name: Int, info: Int, shndx: Int, value: Int, size: Int) Never! {
-    elf64_u32(symtab, name)
+    elf64_u32(^symtab, name)
     symtab.push(U8{info})
     symtab.push(U8{0})
     if {
         shndx >= 0xff00 -> {
-            elf64_u16(symtab, 0xffff)
-            elf64_u32(xindex, shndx)
+            elf64_u16(^symtab, 0xffff)
+            elf64_u32(^xindex, shndx)
         }
         else -> {
             encoded: if {
@@ -290,21 +290,21 @@ link_pack_sym: fn(symtab: ^[U8], xindex: ^[U8], name: Int, info: Int, shndx: Int
                 shndx == LINK_COMMON -> 0xfff2
                 else -> shndx
             }
-            elf64_u16(symtab, encoded)
-            elf64_u32(xindex, 0)
+            elf64_u16(^symtab, encoded)
+            elf64_u32(^xindex, 0)
         }
     }
-    elf64_u64(symtab, value)
-    elf64_u64(symtab, size)
+    elf64_u64(^symtab, value)
+    elf64_u64(^symtab, size)
 }
 
 link_pack_rela: fn(bytes: ^[U8], p: LinkPack, first: Int, end: Int, first_global: Int) Never! {
     loop k in first..<end {
         ref: p.r_sym[k]
         symbol: if ref >= 0 -> ref else -> first_global + (-1 - ref)
-        elf64_u64(bytes, p.r_off[k])
-        elf64_u64(bytes, (symbol << 32) | p.r_type[k])
-        elf64_u64(bytes, p.r_add[k])
+        elf64_u64(^bytes, p.r_off[k])
+        elf64_u64(^bytes, (symbol << 32) | p.r_type[k])
+        elf64_u64(^bytes, p.r_add[k])
     }
 }
 
@@ -335,9 +335,9 @@ link_pack_header: fn(h: ^LinkPackHeaders, name: Int, kind: Int, flags: Int, offs
 // The offset of `name` in the section name table `table`, written once:
 // `offsets` holds each name's offset by its id in `seen` (-1: not written).
 link_pack_shstr: fn(table: ^[U8], seen: ^NameTable, offsets: ^[Int], name: String) -> Int Never! {
-    id: name_index(name_intern(seen, name))
+    id: name_index(name_intern(^seen, name))
     loop offsets.len() <= id -> offsets.push(-1)
-    if offsets[id] < 0 -> offsets[id] = elf64_string(table, name)
+    if offsets[id] < 0 -> offsets[id] = elf64_string(^table, name)
     offsets[id]
 }
 
@@ -387,7 +387,7 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
     }
     loop f in exports {
         p.exports.add(f, true).drop("exports are unique")
-        ^_: link_pack_global(p, f)
+        ^_: link_pack_global(^p, f)
     }
     // Relocation rows of every kept section, then of `.eh_frame`.
     ^rel_first: [Int]{}
@@ -398,7 +398,7 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
         rel_first.push(p.r_off.len())
         table: link_rel_table(c, obj, s)
         count: link_rel_count(c, obj, s)
-        link_pack_relocs(c, p, obj, table, 0, count, 0)
+        link_pack_relocs(^c, ^p, obj, table, 0, count, 0)
     }
     eh_rel_first: p.r_off.len()
     // Unwind records: kept FDEs and the CIEs they use, in input order (a CIE
@@ -425,8 +425,8 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
         end: first + c.ep_reloc_count[piece]
         shift: out - c.ep_start[piece]
         table: link_rel_table(c, obj, s)
-        link_pack_relocs(c, p, obj, table, first, end, shift)
-        if cie >= 0 -> link_put32(eh, out + 4, out + 4 - (eh_out.get(cie) ?? 0))
+        link_pack_relocs(^c, ^p, obj, table, first, end, shift)
+        if cie >= 0 -> link_put32(^eh, out + 4, out + 4 - (eh_out.get(cie) ?? 0))
     }
     eh_rel_end: p.r_off.len()
     // Each input's Jet line table (DebugPrune.jet), so a program linked with
@@ -446,11 +446,11 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
             }
             lines.push(s)
             lines_rel.push(p.r_off.len())
-            link_pack_line_relocs(c, p, obj, s)
+            link_pack_line_relocs(^c, ^p, obj, s)
         }
     }
     lines_rel.push(p.r_off.len())
-    link_pack_name_kept(c, p)
+    link_pack_name_kept(c, ^p)
     eh_index: if eh.len() > 0 -> next_index else -> -1
     if eh.len() > 0 -> next_index += 1
     if eh_rel_end > eh_rel_first -> next_index += 1
@@ -478,14 +478,14 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
     if extended -> xindex.try_reserve(sym_count * 4) ?? ()
     ^strtab: [U8]{U8{0}}
     strtab.try_reserve(1 + (p.l_name.len() + p.gl_id.len()) * 32) ?? ()
-    link_pack_sym(symtab, xindex, 0, 0, 0, 0, 0)
-    loop out in p.sec_out -> link_pack_sym(symtab, xindex, 0, 3, out, 0, 0)
+    link_pack_sym(^symtab, ^xindex, 0, 0, 0, 0, 0)
+    loop out in p.sec_out -> link_pack_sym(^symtab, ^xindex, 0, 3, out, 0, 0)
     loop (j, name) in p.l_name {
-        link_pack_sym(symtab, xindex, elf64_string(strtab, name), p.l_info[j], p.l_shndx[j], p.l_value[j], p.l_size[j])
+        link_pack_sym(^symtab, ^xindex, elf64_string(^strtab, name), p.l_info[j], p.l_shndx[j], p.l_value[j], p.l_size[j])
     }
     first_global: 1 + p.sec_out.len() + p.l_name.len()
     loop f in p.gl_id {
-        name_at: elf64_string(strtab, c.g_name[f])
+        name_at: elf64_string(^strtab, c.g_name[f])
         kind: c.g_kind[f]
         if {
             kind == LINK_G_FILE -> {
@@ -493,19 +493,19 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
                 bind: if c.g_weak_def[f] -> 2 else -> 1
                 if {
                     s == LINK_ABS -> {
-                        link_pack_sym(symtab, xindex, name_at, bind << 4, LINK_ABS, c.g_value[f], c.g_size[f])
+                        link_pack_sym(^symtab, ^xindex, name_at, bind << 4, LINK_ABS, c.g_value[f], c.g_size[f])
                     }
                     else -> {
-                        link_pack_sym(symtab, xindex, name_at, (bind << 4) | link_pack_sym_type(c, s), link_pack_out(c, p, s), c.g_value[f], c.g_size[f])
+                        link_pack_sym(^symtab, ^xindex, name_at, (bind << 4) | link_pack_sym_type(c, s), link_pack_out(c, p, s), c.g_value[f], c.g_size[f])
                     }
                 }
             }
             kind == LINK_G_COMMON -> {
-                link_pack_sym(symtab, xindex, name_at, 0x11, LINK_COMMON, c.g_common_align[f], c.g_common_size[f])
+                link_pack_sym(^symtab, ^xindex, name_at, 0x11, LINK_COMMON, c.g_common_align[f], c.g_common_size[f])
             }
             else -> {
                 bind: if c.g_strong_ref[f] -> 1 else -> 2
-                link_pack_sym(symtab, xindex, name_at, bind << 4, 0, 0, 0)
+                link_pack_sym(^symtab, ^xindex, name_at, bind << 4, 0, 0, 0)
             }
         }
     }
@@ -521,26 +521,26 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
     bytes.try_reserve(bytes_est) ?? ()
     ident: [Int]{0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     loop byte in ident -> bytes.push(U8{byte})
-    elf64_u16(bytes, 1)
-    elf64_u16(bytes, 62)
-    elf64_u32(bytes, 1)
-    elf64_u64(bytes, 0)
-    elf64_u64(bytes, 0)
+    elf64_u16(^bytes, 1)
+    elf64_u16(^bytes, 62)
+    elf64_u32(^bytes, 1)
+    elf64_u64(^bytes, 0)
+    elf64_u64(^bytes, 0)
     shoff_at: bytes.len()
-    elf64_u64(bytes, 0)
-    elf64_u32(bytes, 0)
-    elf64_u16(bytes, LINK_EHDR_SIZE)
-    elf64_u16(bytes, 0)
-    elf64_u16(bytes, 0)
-    elf64_u16(bytes, 64)
-    elf64_u16(bytes, if shnum >= 0xff00 -> 0 else -> shnum)
-    elf64_u16(bytes, if shstrtab_index >= 0xff00 -> 0xffff else -> shstrtab_index)
+    elf64_u64(^bytes, 0)
+    elf64_u32(^bytes, 0)
+    elf64_u16(^bytes, LINK_EHDR_SIZE)
+    elf64_u16(^bytes, 0)
+    elf64_u16(^bytes, 0)
+    elf64_u16(^bytes, 64)
+    elf64_u16(^bytes, if shnum >= 0xff00 -> 0 else -> shnum)
+    elf64_u16(^bytes, if shstrtab_index >= 0xff00 -> 0xffff else -> shstrtab_index)
     ^h: LinkPackHeaders{name: [Int]{}, kind: [Int]{}, flags: [Int]{}, offset: [Int]{}, size: [Int]{}, link: [Int]{}, info: [Int]{}, align: [Int]{}, entry_size: [Int]{}}
     ^shstrtab: [U8]{U8{0}}
     ^shstr_seen: name_table_sized(64)
     ^shstr_at: [Int]{-1}
-    link_pack_header(h, 0, 0, 0, 0, if shnum >= 0xff00 -> shnum else -> 0, if shstrtab_index >= 0xff00 -> shstrtab_index else -> 0, 0, 0, 0)
-    rela_name: link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".rela")
+    link_pack_header(^h, 0, 0, 0, 0, if shnum >= 0xff00 -> shnum else -> 0, if shstrtab_index >= 0xff00 -> shstrtab_index else -> 0, 0, 0, 0)
+    rela_name: link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".rela")
     // A kept conditional init/fini array (StaticLink.jet cond_roots) names
     // its guard section's output header, so a program link keeps it exactly
     // when that section is live there too.
@@ -552,80 +552,80 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
         kind: link_sec_type(c, obj, s)
         align: link_sec_align(c, obj, s)
         size: link_sec_size(c, obj, s)
-        elf64_pad(bytes, align)
+        elf64_pad(^bytes, align)
         offset: bytes.len()
         if kind != LINK_SHT_NOBITS {
             start: link_sec_offset(c, obj, s)
             bytes.extend(c.bufs[c.obj_buffer[obj]][start..<start + size])
         }
-        name_at: link_pack_shstr(shstrtab, shstr_seen, shstr_at, link_pack_section_name(c, c.live_class[row], s))
+        name_at: link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, link_pack_section_name(c, c.live_class[row], s))
         flags: link_sec_flags(c, obj, s)
         info: if cond_guard.get(s) == .Val(guard) -> link_pack_out(c, p, guard) else -> 0
         // SHF_GROUP: the groups are settled.
-        link_pack_header(h, name_at, kind, flags - (flags & 0x200), offset, size, 0, info, align, 0)
+        link_pack_header(^h, name_at, kind, flags - (flags & 0x200), offset, size, 0, info, align, 0)
         if rela_out[ord] >= 0 {
-            elf64_pad(bytes, 8)
+            elf64_pad(^bytes, 8)
             rela_at: bytes.len()
             end: if ord + 1 < rel_first.len() -> rel_first[ord + 1] else -> eh_rel_first
-            link_pack_rela(bytes, p, rel_first[ord], end, first_global)
-            link_pack_header(h, rela_name, LINK_SHT_RELA, 0x40, rela_at, bytes.len() - rela_at, symtab_index, p.sec_out[ord], 8, 24)
+            link_pack_rela(^bytes, p, rel_first[ord], end, first_global)
+            link_pack_header(^h, rela_name, LINK_SHT_RELA, 0x40, rela_at, bytes.len() - rela_at, symtab_index, p.sec_out[ord], 8, 24)
         }
     }
     if eh_index >= 0 {
-        elf64_pad(bytes, 8)
+        elf64_pad(^bytes, 8)
         eh_at: bytes.len()
         eh_len: eh.len()
         bytes.extend(eh)
-        link_pack_header(h, link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".eh_frame"), LINK_SHT_PROGBITS, 2, eh_at, eh_len, 0, 0, 8, 0)
+        link_pack_header(^h, link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".eh_frame"), LINK_SHT_PROGBITS, 2, eh_at, eh_len, 0, 0, 8, 0)
         if eh_rel_end > eh_rel_first {
-            elf64_pad(bytes, 8)
+            elf64_pad(^bytes, 8)
             rela_at: bytes.len()
-            link_pack_rela(bytes, p, eh_rel_first, eh_rel_end, first_global)
-            link_pack_header(h, rela_name, LINK_SHT_RELA, 0x40, rela_at, bytes.len() - rela_at, symtab_index, eh_index, 8, 24)
+            link_pack_rela(^bytes, p, eh_rel_first, eh_rel_end, first_global)
+            link_pack_header(^h, rela_name, LINK_SHT_RELA, 0x40, rela_at, bytes.len() - rela_at, symtab_index, eh_index, 8, 24)
         }
     }
     loop (j, s) in lines {
         obj: link_obj_of(c, s)
-        elf64_pad(bytes, link_sec_align(c, obj, s))
+        elf64_pad(^bytes, link_sec_align(c, obj, s))
         at: bytes.len()
         start: link_sec_offset(c, obj, s)
         size: link_sec_size(c, obj, s)
         bytes.extend(c.bufs[c.obj_buffer[obj]][start..<start + size])
-        link_pack_header(h, link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".debug_jetline"), LINK_SHT_PROGBITS, 0, at, size, 0, 0, link_sec_align(c, obj, s), 0)
+        link_pack_header(^h, link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".debug_jetline"), LINK_SHT_PROGBITS, 0, at, size, 0, 0, link_sec_align(c, obj, s), 0)
         if lines_rel[j + 1] > lines_rel[j] {
-            elf64_pad(bytes, 8)
+            elf64_pad(^bytes, 8)
             rela_at: bytes.len()
-            link_pack_rela(bytes, p, lines_rel[j], lines_rel[j + 1], first_global)
-            link_pack_header(h, rela_name, LINK_SHT_RELA, 0x40, rela_at, bytes.len() - rela_at, symtab_index, lines_index[j], 8, 24)
+            link_pack_rela(^bytes, p, lines_rel[j], lines_rel[j + 1], first_global)
+            link_pack_header(^h, rela_name, LINK_SHT_RELA, 0x40, rela_at, bytes.len() - rela_at, symtab_index, lines_index[j], 8, 24)
         }
     }
-    link_pack_header(h, link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".note.GNU-stack"), LINK_SHT_PROGBITS, 0, bytes.len(), 0, 0, 0, 1, 0)
-    elf64_pad(bytes, 8)
+    link_pack_header(^h, link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".note.GNU-stack"), LINK_SHT_PROGBITS, 0, bytes.len(), 0, 0, 0, 1, 0)
+    elf64_pad(^bytes, 8)
     symtab_at: bytes.len()
     symtab_len: symtab.len()
     bytes.extend(symtab)
-    link_pack_header(h, link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".symtab"), LINK_SHT_SYMTAB, 0, symtab_at, symtab_len, strtab_index, first_global, 8, 24)
+    link_pack_header(^h, link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".symtab"), LINK_SHT_SYMTAB, 0, symtab_at, symtab_len, strtab_index, first_global, 8, 24)
     if extended {
-        elf64_pad(bytes, 8)
+        elf64_pad(^bytes, 8)
         xindex_at: bytes.len()
         xindex_len: xindex.len()
         bytes.extend(xindex)
-        link_pack_header(h, link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".symtab_shndx"), LINK_SHT_SYMTAB_SHNDX, 0, xindex_at, xindex_len, symtab_index, 0, 4, 4)
+        link_pack_header(^h, link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".symtab_shndx"), LINK_SHT_SYMTAB_SHNDX, 0, xindex_at, xindex_len, symtab_index, 0, 4, 4)
     }
     strtab_at: bytes.len()
     strtab_len: strtab.len()
     bytes.extend(strtab)
-    link_pack_header(h, link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".strtab"), 3, 0, strtab_at, strtab_len, 0, 0, 1, 0)
-    shstrtab_name: link_pack_shstr(shstrtab, shstr_seen, shstr_at, ".shstrtab")
+    link_pack_header(^h, link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".strtab"), 3, 0, strtab_at, strtab_len, 0, 0, 1, 0)
+    shstrtab_name: link_pack_shstr(^shstrtab, ^shstr_seen, ^shstr_at, ".shstrtab")
     shstrtab_at: bytes.len()
     shstrtab_len: shstrtab.len()
     bytes.extend(shstrtab)
-    link_pack_header(h, shstrtab_name, 3, 0, shstrtab_at, shstrtab_len, 0, 0, 1, 0)
-    elf64_pad(bytes, 8)
+    link_pack_header(^h, shstrtab_name, 3, 0, shstrtab_at, shstrtab_len, 0, 0, 1, 0)
+    elf64_pad(^bytes, 8)
     shoff: bytes.len()
     loop shift in 0..<8 -> bytes[shoff_at + shift] = U8{(shoff >> (8 * shift)) & 255}
     loop k in 0..<h.name.len() {
-        elf64_section_header(bytes, h.name[k], h.kind[k], h.flags[k], h.offset[k], h.size[k], h.link[k], h.info[k], h.align[k], h.entry_size[k])
+        elf64_section_header(^bytes, h.name[k], h.kind[k], h.flags[k], h.offset[k], h.size[k], h.link[k], h.info[k], h.align[k], h.entry_size[k])
     }
     bytes
 }
@@ -636,7 +636,7 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
 x64_link_runtime_pack: fn(names: [String], bufs: ^^[[U8]], extra_roots: [String]) -> X64ExecutableResult Never! {
     ^c: link_context(bufs, LINK_BASE)
     c.fault_report = LinkFaultReport.Import
-    link_load_inputs(c, names)
+    link_load_inputs(^c, names)
     if c.errors.len() > 0 -> return X64ExecutableResult{bytes: [U8]{}, errors: c.errors}
     if c.obj_name.len() == 0 {
         return X64ExecutableResult{bytes: [U8]{}, errors: [String]{"runtime pack: no Jet runtime object among the inputs"}}
@@ -655,23 +655,23 @@ x64_link_runtime_pack: fn(names: [String], bufs: ^^[[U8]], extra_roots: [String]
             if g < 0 -> next
             name: c.g_name[g]
             if link_pack_c_abi(name) && name_find(seen, name) == None {
-                ^_: name_intern(seen, name)
+                ^_: name_intern(^seen, name)
                 root_names.push(name.copy())
             }
         }
     }
     loop name in extra_roots {
         if name_find(seen, name) == None {
-            ^_: name_intern(seen, name)
+            ^_: name_intern(^seen, name)
             root_names.push(name.copy())
         }
     }
     loop name in root_names {
-        g: link_intern(c, name)
-        link_reference(c, g, false)
+        g: link_intern(^c, name)
+        link_reference(^c, g, false)
     }
-    entry_g: link_resolve_program(c)
-    entry_section: link_entry_section(c, entry_g)
+    entry_g: link_resolve_program(^c)
+    entry_section: link_entry_section(^c, entry_g)
     if entry_section < 0 -> return X64ExecutableResult{bytes: [U8]{}, errors: c.errors}
     // Exported too: the entry, the startup marker (StaticLink.jet
     // link_has_startup) when the archives started the pack through musl,
@@ -691,7 +691,7 @@ x64_link_runtime_pack: fn(names: [String], bufs: ^^[[U8]], extra_roots: [String]
         f: link_final(c, g)
         if c.g_kind[f] != LINK_G_FILE {
             if !optional.contains(name) {
-                link_error(c, "runtime pack: the input objects do not define the root `{name}`")
+                link_error(^c, "runtime pack: the input objects do not define the root `{name}`")
             }
             next
         }
@@ -703,14 +703,14 @@ x64_link_runtime_pack: fn(names: [String], bufs: ^^[[U8]], extra_roots: [String]
     ^imports: link_linker_names()
     imports.push("main")
     imports.push(LINK_FAULT_REPORT)
-    link_collect(c, sections, imports, [Int]{})
+    link_collect(^c, sections, imports, [Int]{})
     loop name in c.g_name {
         if link_pack_rust_symbol(name) {
-            link_error(c, "runtime pack: Rust symbol `{name}` is not an admissible runtime dependency")
+            link_error(^c, "runtime pack: Rust symbol `{name}` is not an admissible runtime dependency")
         }
     }
     if c.errors.len() > 0 -> return X64ExecutableResult{bytes: [U8]{}, errors: c.errors}
-    bytes: link_pack_write(c, exports)
+    bytes: link_pack_write(^c, exports)
     if c.errors.len() > 0 -> return X64ExecutableResult{bytes: [U8]{}, errors: c.errors}
     X64ExecutableResult{bytes: bytes, errors: [String]{}}
 }
@@ -753,13 +753,13 @@ link_runtime_image_finish: fn(c_in: ^^LinkContext, name: String, entry_g: Int, t
     // No zone-site part note: a program bound to the image writes its own
     // (MemoryLink.jet link_bind_write), and a library in the pack registers
     // its sites from its constructor.
-    layout: link_layout(c, false, false, false)
+    layout: link_layout(^c, false, false, false)
     startup: link_has_startup(c)
-    link_define_names(c, layout, startup)
+    link_define_names(^c, layout, startup)
     program_base: link_align(layout.mem_end, LINK_PAGE)
     main_g: link_global_named(c, "main")
     if main_g < 0 || c.g_kind[link_final(c, main_g)] != LINK_G_NONE {
-        link_error(c, "{name}: the runtime pack's startup does not import `main`")
+        link_error(^c, "{name}: the runtime pack's startup does not import `main`")
         return link_image_failure(c)
     }
     main_final: link_final(c, main_g)
@@ -794,23 +794,23 @@ link_runtime_image_finish: fn(c_in: ^^LinkContext, name: String, entry_g: Int, t
             kind: link_u32(c.bufs, b, at + 8)
             off: link_u64(c.bufs, b, at)
             if kind != LINK_R_PC32 && kind != LINK_R_PLT32 && kind != LINK_R_64 {
-                link_reloc_error(c, s, off, "runtime image: relocation type {kind} against `main` cannot be bound")
+                link_reloc_error(^c, s, off, "runtime image: relocation type {kind} against `main` cannot be bound")
                 next
             }
-            elf64_u64(sites, c.live_addr[row] + off)
-            elf64_u64(sites, kind)
-            elf64_u64(sites, link_s64(c.bufs, b, at + 16))
+            elf64_u64(^sites, c.live_addr[row] + off)
+            elf64_u64(^sites, kind)
+            elf64_u64(^sites, link_s64(c.bufs, b, at + 16))
             count += 1
         }
     }
-    if count == 0 -> link_error(c, "{name}: nothing in the runtime pack calls `main`")
+    if count == 0 -> link_error(^c, "{name}: nothing in the runtime pack calls `main`")
     if c.errors.len() > 0 -> return link_image_failure(c)
     entry: link_global_addr(c, entry_g)
-    debug: link_debug_sections(c, true)
+    debug: link_debug_sections(^c, true)
     emitted: link_emit_pieces(c, link_emitted_rows(layout, debug), threads)
     c = emitted.context.move()
     ^pieces: emitted.pieces.move()
-    ^image: link_write(c, layout, entry, pieces)
+    ^image: link_write(^c, layout, entry, ^pieces)
     if c.live_secs.len() > 256 {
         ^debug_est: 0
         loop sz in debug.sizes -> debug_est += sz
@@ -818,16 +818,16 @@ link_runtime_image_finish: fn(c_in: ^^LinkContext, name: String, entry_g: Int, t
         loop obj in 0..<c.obj_name.len() -> sym_est += c.obj_first_global[obj]
         image.try_reserve(image.len() + debug_est + sym_est * 72 + 1048576) ?? ()
     }
-    link_write_sections(c, image, layout, debug, pieces, false, threads)
+    link_write_sections(^c, ^image, layout, debug, ^pieces, false, threads)
     if c.errors.len() > 0 -> return link_image_failure(c)
     ^bind: [U8]{}
-    elf64_u64(bind, LINK_IMAGE_BIND_MAGIC)
-    elf64_u64(bind, program_base)
-    elf64_u64(bind, count)
+    elf64_u64(^bind, LINK_IMAGE_BIND_MAGIC)
+    elf64_u64(^bind, program_base)
+    elf64_u64(^bind, count)
     bind.extend(sites)
-    link_image_add_section(image, LINK_IMAGE_BIND_SECTION, bind)
+    link_image_add_section(^image, LINK_IMAGE_BIND_SECTION, bind)
     exports: link_image_export_index(image)
-    link_image_add_section(image, LINK_IMAGE_EXPORTS_SECTION, exports)
+    link_image_add_section(^image, LINK_IMAGE_EXPORTS_SECTION, exports)
     X64ExecutableResult{bytes: image, errors: [String]{}}
 }
 
@@ -842,10 +842,10 @@ link_runtime_image_finish: fn(c_in: ^^LinkContext, name: String, entry_g: Int, t
 // in full (JetCLI Host.jet jet_cli_native_executable).
 x64_link_runtime_image: fn(name: String, pack: ^^[U8], threads: CompilerThreads) -> X64ExecutableResult Never! {
     ^c: link_context([[U8]]{pack.move()}, LINK_RUN_BASE)
-    link_load_inputs(c, [String]{name})
+    link_load_inputs(^c, [String]{name})
     if c.errors.len() > 0 -> return link_image_failure(c)
-    entry_g: link_resolve_program(c)
-    entry_section: link_entry_section(c, entry_g)
+    entry_g: link_resolve_program(^c)
+    entry_section: link_entry_section(^c, entry_g)
     if entry_section < 0 -> return link_image_failure(c)
     // Every other definition the pack exports stays: any program may use it.
     ^sections: [Int]{entry_section}
@@ -856,7 +856,7 @@ x64_link_runtime_image: fn(name: String, pack: ^^[U8], threads: CompilerThreads)
     }
     ^imports: link_linker_names()
     imports.push("main")
-    link_collect(c, sections, imports, [Int]{})
+    link_collect(^c, sections, imports, [Int]{})
     if c.errors.len() > 0 -> return link_image_failure(c)
     link_runtime_image_finish(c, name, entry_g, threads)
 }
@@ -865,7 +865,7 @@ x64_link_runtime_image: fn(name: String, pack: ^^[U8], threads: CompilerThreads)
 // runtime image without first building an intermediate combined pack object.
 x64_link_runtime_image_objects: fn(names: [String], bufs: ^^[[U8]], threads: CompilerThreads) -> X64ExecutableResult Never! {
     ^c: link_context(bufs, LINK_RUN_BASE)
-    link_load_inputs(c, names)
+    link_load_inputs(^c, names)
     if c.errors.len() > 0 -> return link_image_failure(c)
     if c.obj_name.len() == 0 {
         return X64ExecutableResult{bytes: [U8]{}, errors: [String]{"runtime pack: no Jet runtime object among the inputs"}}
@@ -890,12 +890,12 @@ x64_link_runtime_image_objects: fn(names: [String], bufs: ^^[[U8]], threads: Com
             if link_pack_c_abi_bytes(c.bufs, strtab_buf, name_at) && !CHECKED_ALLOC_RUNTIME_EXPORTS.contains(c.g_name[g]) {
                 seen_global[g] = true
                 root_globals.push(g)
-                link_reference(c, g, false)
+                link_reference(^c, g, false)
             }
         }
     }
-    entry_g: link_resolve_program(c)
-    entry_section: link_entry_section(c, entry_g)
+    entry_g: link_resolve_program(^c)
+    entry_section: link_entry_section(^c, entry_g)
     if entry_section < 0 -> return link_image_failure(c)
     ^sections: [Int]{entry_section}
     sections.try_reserve(1 + root_globals.len() + 3) ?? ()
@@ -912,10 +912,10 @@ x64_link_runtime_image_objects: fn(names: [String], bufs: ^^[[U8]], threads: Com
     }
     ^imports: link_linker_names()
     imports.push("main")
-    link_collect(c, sections, imports, [Int]{})
+    link_collect(^c, sections, imports, [Int]{})
     loop name in c.g_name {
         if link_pack_rust_symbol(name) {
-            link_error(c, "runtime pack: Rust symbol `{name}` is not an admissible runtime dependency")
+            link_error(^c, "runtime pack: Rust symbol `{name}` is not an admissible runtime dependency")
         }
     }
     if c.errors.len() > 0 -> return link_image_failure(c)
@@ -927,7 +927,7 @@ x64_link_runtime_image_objects: fn(names: [String], bufs: ^^[[U8]], threads: Com
 link_image_add_section: fn(image: ^[U8], name: String, payload: [U8]) Never! {
     ^elf: [U8]{}
     elf.extend(image[0..<LINK_EHDR_SIZE])
-    link_image_add_section_at(elf, image, 0, name, payload)
+    link_image_add_section_at(^elf, ^image, 0, name, payload)
     loop k in 0..<LINK_EHDR_SIZE -> image[k] = elf[k]
 }
 
@@ -948,23 +948,23 @@ link_image_add_section_at: fn(elf: ^[U8], tail: ^[U8], origin: Int, name: String
     names.extend(tail[names_at..<names_at + names_size])
     ^headers: [U8]{}
     headers.extend(tail[shoff..<shoff + 64 * shnum])
-    name_at: elf64_string(names, name)
+    name_at: elf64_string(^names, name)
     if shoff + 64 * shnum == tail.len() && names_at + names_size <= shoff {
         loop tail.len() > names_at -> _: tail.pop()
     }
-    elf64_pad(tail, 8)
+    elf64_pad(^tail, 8)
     payload_at: origin + tail.len()
     tail.extend(payload[0..<payload.len()])
     new_names_at: origin + tail.len()
     names_len: names.len()
     tail.extend(names)
-    elf64_pad(tail, 8)
+    elf64_pad(^tail, 8)
     new_shoff: tail.len()
     tail.extend(headers)
-    link_put64(tail, new_shoff + names_header - shoff + 24, new_names_at)
-    link_put64(tail, new_shoff + names_header - shoff + 32, names_len)
-    elf64_section_header(tail, name_at, LINK_SHT_PROGBITS, 0, payload_at, payload.len(), 0, 0, 8, 8)
-    link_put64(elf, 40, origin + new_shoff)
+    link_put64(^tail, new_shoff + names_header - shoff + 24, new_names_at)
+    link_put64(^tail, new_shoff + names_header - shoff + 32, names_len)
+    elf64_section_header(^tail, name_at, LINK_SHT_PROGBITS, 0, payload_at, payload.len(), 0, 0, 8, 8)
+    link_put64(^elf, 40, origin + new_shoff)
     elf[60] = U8{(shnum + 1) & 255}
     elf[61] = U8{((shnum + 1) >> 8) & 255}
 }
@@ -973,11 +973,11 @@ link_image_add_section_at: fn(elf: ^[U8], tail: ^[U8], origin: Int, name: String
 // whole one is all `tail`; a bound one's ELF header is its patch at file
 // offset 0 and its section headers end its `tail` (link_bind_sections).
 x64_executable_add_section: fn(exe: ^X64Executable, name: String, payload: [U8]) Never! {
-    if exe.image_end == 0 -> return link_image_add_section(exe.tail, name, payload)
+    if exe.image_end == 0 -> return link_image_add_section(^exe.tail, name, payload)
     loop k in 0..<exe.patch_at.len() {
         if exe.patch_at[k] != 0 -> next
         ^elf: exe.patch_bytes[k].copy()
-        link_image_add_section_at(elf, exe.tail, exe.tail_at, name, payload)
+        link_image_add_section_at(^elf, ^exe.tail, exe.tail_at, name, payload)
         exe.patch_bytes[k] = elf
         return
     }
@@ -1037,8 +1037,8 @@ link_image_export_index: fn(image: [U8]) -> [U8] Never! {
     }
     ^out: [U8]{}
     out.try_reserve(16 + slots * 4) ?? ()
-    elf64_u64(out, LINK_IMAGE_EXPORTS_MAGIC)
-    elf64_u64(out, slots)
-    loop k in table -> elf64_u32(out, k)
+    elf64_u64(^out, LINK_IMAGE_EXPORTS_MAGIC)
+    elf64_u64(^out, slots)
+    loop k in table -> elf64_u32(^out, k)
     out
 }

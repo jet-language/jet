@@ -90,11 +90,11 @@ BuildRecord: struct {
             }
             nodes.push(
                 BuildNodeRecord{
-                    kind: store_build_record_string_field(node, "kind"),
-                    key: store_build_record_string_field(node, "key"),
-                    subject: store_build_record_string_field(node, "subject"),
+                    kind: store_build_record_string_field(node, "kind")?,
+                    key: store_build_record_string_field(node, "key")?,
+                    subject: store_build_record_string_field(node, "subject")?,
                     duration_ms: duration_ms,
-                    why_ran: store_build_record_string_field(node, "why_ran"),
+                    why_ran: store_build_record_string_field(node, "why_ran")?,
                     inputs: inputs,
                 },
             )
@@ -186,7 +186,7 @@ store_build_last_run_decode: fn(bytes: [U8], program: String) -> String? Never! 
 }
 
 store_build_last_run_directory: fn(root: String, create: Bool) -[FS, Env]> files.Directory ArtifactStoreError! {
-    absolute: if root.starts_with("/") -> root else -> files.join(files.cwd(), root)
+    absolute: if root.starts_with("/") -> root else -> files.join(files.cwd()?, root)
     ^parts: [String]{}
     loop part in absolute.split("/") {
         if part == "" -> next
@@ -195,8 +195,8 @@ store_build_last_run_directory: fn(root: String, create: Bool) -[FS, Env]> files
         }
         parts.push(part)
     }
-    ^held: files.open_directory("/")
-    loop part in parts -> held = held.open_directory(part)
+    ^held: files.open_directory("/")?
+    loop part in parts -> held = held.open_directory(part)?
     loop part in ([String]{".jet", "last-run"}) {
         if create && held.entry_stat(part) == .Err(error) {
             if error == .NotFound(_) {
@@ -210,19 +210,19 @@ store_build_last_run_directory: fn(root: String, create: Bool) -[FS, Env]> files
                 }
             } else { return Err(ArtifactStoreError.IO(error)) }
         }
-        held = held.open_directory(part)
+        held = held.open_directory(part)?
     }
     Ok(held)
 }
 
 store_build_write_last_run: fn(root: String, program: String, key: String) -[FS, Env, Time.Wait]> ArtifactStoreError! {
-    bytes: store_build_last_run_encode(program, key)
-    held: store_build_last_run_directory(root, true)
-    _lock: held.lock()
+    bytes: store_build_last_run_encode(program, key)?
+    held: store_build_last_run_directory(root, true)?
+    _lock: held.lock()?
     name: ArtifactDigest.hash(program.bytes()).to_hex()
     temp: ".{name}.{process.current_pid()}"
-    ^writer: held.create(temp, if_exists: .Refuse, mode: Val(0o600))
-    if store_build_last_run_fill(writer, bytes) == .Err(error) {
+    ^writer: held.create(temp, if_exists: .Refuse, mode: Val(0o600))?
+    if store_build_last_run_fill(^writer, bytes) == .Err(error) {
         close(writer)
         held.remove(temp).drop("preserve the original last-run publication error")
         return Err(ArtifactStoreError.IO(error))
@@ -232,12 +232,12 @@ store_build_write_last_run: fn(root: String, program: String, key: String) -[FS,
         held.remove(temp).drop("preserve the original last-run rename error")
         return Err(ArtifactStoreError.IO(error))
     }
-    held.fsync()
+    held.fsync()?
 }
 
 store_build_last_run_fill: fn(writer: ^files.FileWriter, bytes: [U8]) -[FS, Time.Wait]> IOError! {
-    writer.write_bytes(bytes)
-    writer.fsync()
+    writer.write_bytes(bytes)?
+    writer.fsync()?
 }
 
 store_build_last_run: fn(root: String, program: String) -[FS, Env, Time.Wait]> String? Never! {

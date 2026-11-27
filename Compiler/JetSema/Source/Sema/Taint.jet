@@ -134,7 +134,7 @@ sema_taint_slots: fn() -> SemaTaintSlots Never! {
 
 // Records `row` for `key` unless the key has a row; whether it was new.
 sema_taint_slot_add: fn(slots: ^SemaTaintSlots, key: String, row: Int) -> Bool Never! {
-    id: name_index(name_intern(slots.keys, key))
+    id: name_index(name_intern(^slots.keys, key))
     if id < slots.rows.len() {
         if slots.rows[id] >= 0 -> return false
         slots.rows[id] = row
@@ -176,7 +176,7 @@ sema_taint_index: fn() -> SemaTaintIndex Never! {
 // Records `row` of module `module_identity` under (`owner`, `member`) unless
 // that module has a row of it.
 sema_taint_index_add: fn(index: ^SemaTaintIndex, owner: String, member: String, module_identity: ModuleID, row: Int) Never! {
-    key: name_pair_slot(index.names, owner, member)
+    key: name_pair_slot(^index.names, owner, member)
     id: index.ids.get(key) ?? index.heads.len()
     if id == index.heads.len() {
         index.ids[key] = id
@@ -394,7 +394,7 @@ sema_taint_add: fn(values: ^[String], value: String) Never! {
 }
 
 sema_taint_union: fn(target: ^[String], values: [String]) Never! {
-    loop value in values -> sema_taint_add(target, value)
+    loop value in values -> sema_taint_add(^target, value)
 }
 
 sema_taint_remove: fn(values: ^[String], value: String) Never! {
@@ -432,7 +432,7 @@ sema_taint_type_tags: fn(ty: Type) -> [String] Never! {
         .Tagged(marker, inner) -> {
             ^tags: sema_taint_type_tags(inner)
             if marker == {
-                .User(name) -> { sema_taint_add(tags, name) }
+                .User(name) -> { sema_taint_add(^tags, name) }
                 .Internal(_) -> {}
             }
             return tags
@@ -442,7 +442,7 @@ sema_taint_type_tags: fn(ty: Type) -> [String] Never! {
         .Result(ok, _) -> return sema_taint_type_tags(ok)
         .Tuple(fields) -> {
             ^tags: [String]{}
-            loop field in fields -> sema_taint_union(tags, sema_taint_type_tags(field.ty))
+            loop field in fields -> sema_taint_union(^tags, sema_taint_type_tags(field.ty))
             return tags
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [String]{}
@@ -533,7 +533,7 @@ sema_taint_add_builtin_tags: fn(catalog: ^SemaTaintCatalog) Never! {
 
 sema_taint_catalog_init: fn() -> SemaTaintCatalog Never! {
     ^catalog: SemaTaintCatalog{tags: [SemaTaintTagFact]{}, callables: [SemaTaintCallableFact]{}, fields: [SemaTaintFieldFact]{}, known_sources: [String]{}, callable_index: sema_taint_index(), field_index: sema_taint_index(), struct_index: sema_taint_index(), known_source_slots: sema_taint_slots()}
-    sema_taint_add_builtin_tags(catalog)
+    sema_taint_add_builtin_tags(^catalog)
     catalog
 }
 
@@ -620,7 +620,7 @@ sema_taint_closest: fn(name: String, candidates: [String]) -> String? {
 sema_taint_tag_candidate_names: fn(catalog: SemaTaintCatalog) -> [String] Never! {
     ^names: [String]{}
     loop tag_value in catalog.tags {
-        if !tag_value.name.starts_with("$origin.") -> sema_taint_add(names, tag_value.name)
+        if !tag_value.name.starts_with("$origin.") -> sema_taint_add(^names, tag_value.name)
     }
     names
 }
@@ -683,12 +683,12 @@ sema_taint_add_tag_declaration: fn(catalog: ^SemaTaintCatalog, module_identity: 
     catalog.tags.push(sema_taint_tag_fact(module_identity, tag_def))
     loop item in tag_def.deny {
         if !sema_taint_known_destination(item.name) {
-            sema_taint_push_invalid_path(diagnostics, item.name, item.span, true, catalog)
+            sema_taint_push_invalid_path(^diagnostics, item.name, item.span, true, catalog)
         }
     }
     loop item in tag_def.from {
         if !sema_taint_known_source(item.name, catalog) {
-            sema_taint_push_invalid_path(diagnostics, item.name, item.span, false, catalog)
+            sema_taint_push_invalid_path(^diagnostics, item.name, item.span, false, catalog)
         }
     }
 }
@@ -698,24 +698,24 @@ sema_taint_collect_tag_declarations: fn(catalog: ^SemaTaintCatalog, graph: SemaR
         ^module_diagnostics: [Diagnostic]{}
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
             if graph.modules[module_row_index].program.items[item_index] == .Tag(tag_value) {
-                sema_taint_add_tag_declaration(catalog, graph.modules[module_row_index].module_identity, tag_value, module_diagnostics)
+                sema_taint_add_tag_declaration(^catalog, graph.modules[module_row_index].module_identity, tag_value, ^module_diagnostics)
             }
         }
-        sema_attach_diagnostic_source_locations(module_diagnostics, 0, graph.modules[module_row_index].source_segments)
+        sema_attach_diagnostic_source_locations(^module_diagnostics, 0, graph.modules[module_row_index].source_segments)
         loop diagnostic in module_diagnostics -> diagnostics.push(diagnostic)
     }
 }
 
 sema_taint_add_known_source: fn(catalog: ^SemaTaintCatalog, source: String) Never! {
-    if sema_taint_slot_add(catalog.known_source_slots, source, catalog.known_sources.len()) {
+    if sema_taint_slot_add(^catalog.known_source_slots, source, catalog.known_sources.len()) {
         catalog.known_sources.push(source.copy())
     }
 }
 
 sema_taint_add_source_path: fn(catalog: ^SemaTaintCatalog, module_alias: String, owner: String, name: String) Never! {
     ^local: if owner == "" -> name else -> "{owner}.{name}"
-    sema_taint_add_known_source(catalog, local)
-    sema_taint_add_known_source(catalog, "{module_alias}.{local}")
+    sema_taint_add_known_source(^catalog, local)
+    sema_taint_add_known_source(^catalog, "{module_alias}.{local}")
 }
 
 // Whether a tag of the graph names a source (`from`): only those read the
@@ -738,25 +738,25 @@ sema_taint_collect_known_sources: fn(catalog: ^SemaTaintCatalog, graph: SemaRegi
         alias: graph.modules[module_row_index].module_name
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
             if graph.modules[module_row_index].program.items[item_index] == {
-                .Func(function) -> { sema_taint_add_source_path(catalog, alias, "", function.name) }
+                .Func(function) -> { sema_taint_add_source_path(^catalog, alias, "", function.name) }
                 .Struct(definition) -> {
                     loop method in definition.methods {
-                        sema_taint_add_source_path(catalog, alias, definition.name, method.name)
+                        sema_taint_add_source_path(^catalog, alias, definition.name, method.name)
                     }
                     loop trait_impl in definition.trait_impls {
                         loop method in trait_impl.methods {
-                            sema_taint_add_source_path(catalog, alias, definition.name, method.name)
+                            sema_taint_add_source_path(^catalog, alias, definition.name, method.name)
                         }
                     }
                 }
                 .Enum(definition) -> {
                     loop method in definition.methods {
-                        sema_taint_add_source_path(catalog, alias, definition.name, method.name)
+                        sema_taint_add_source_path(^catalog, alias, definition.name, method.name)
                     }
                 }
                 .Impl(definition) -> {
                     loop method in definition.methods {
-                        sema_taint_add_source_path(catalog, alias, definition.type_name, method.name)
+                        sema_taint_add_source_path(^catalog, alias, definition.type_name, method.name)
                     }
                 }
                 .ExternRust(_) | .CModule(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -767,7 +767,7 @@ sema_taint_collect_known_sources: fn(catalog: ^SemaTaintCatalog, graph: SemaRegi
 
 // Indexes the callable row just pushed.
 sema_taint_index_callable: fn(catalog: ^SemaTaintCatalog, module_identity: ModuleID, owner: String, name: String) Never! {
-    sema_taint_index_add(catalog.callable_index, owner, name, module_identity, catalog.callables.len() - 1)
+    sema_taint_index_add(^catalog.callable_index, owner, name, module_identity, catalog.callables.len() - 1)
 }
 
 // Whether a walk of a Core body may resolve a name to a row of
@@ -785,13 +785,13 @@ sema_taint_add_callable: fn(catalog: ^SemaTaintCatalog, module_identity: ModuleI
         .None -> {}
     }
     ^ffi_origin: function.inline_foreign != None
-    if ffi_origin -> sema_taint_add(return_tags, SEMA_TAINT_ORIGIN_FFI)
+    if ffi_origin -> sema_taint_add(^return_tags, SEMA_TAINT_ORIGIN_FFI)
     ^effects: [String]{}
     if function.declared_effects == .Val(row) {
         loop entry in row -> effects.push(entry.name)
     }
     catalog.callables.push(SemaTaintCallableFact{module_identity: module_identity, owner: owner, name: function.name, parameter_tags: params, return_tags: return_tags, return_type: success, scrub_tag: function.scrub_tag, ffi_origin: ffi_origin, effects: effects, serializes: sema_taint_serializes(function), span: function.name_span})
-    sema_taint_index_callable(catalog, module_identity, owner, function.name)
+    sema_taint_index_callable(^catalog, module_identity, owner, function.name)
 }
 
 sema_taint_add_extern_callable: fn(catalog: ^SemaTaintCatalog, module_identity: ModuleID, function: ExternFn) Never! {
@@ -799,18 +799,18 @@ sema_taint_add_extern_callable: fn(catalog: ^SemaTaintCatalog, module_identity: 
     success: sema_taint_success_type(function.return_type)
     ^returns: [String]{SEMA_TAINT_ORIGIN_FFI}
     if success == .Val(ty) -> returns = sema_taint_type_tags(ty)
-    sema_taint_add(returns, SEMA_TAINT_ORIGIN_FFI)
+    sema_taint_add(^returns, SEMA_TAINT_ORIGIN_FFI)
     ^effects: [String]{}
     if function.effect_root == .Val(root) -> effects.push(sema_effect_root(root))
     catalog.callables.push(SemaTaintCallableFact{module_identity: module_identity, owner: "", name: function.name, parameter_tags: params, return_tags: returns, return_type: success, scrub_tag: None, ffi_origin: true, effects: effects, span: function.name_span})
-    sema_taint_index_callable(catalog, module_identity, "", function.name)
+    sema_taint_index_callable(^catalog, module_identity, "", function.name)
 }
 
 sema_taint_add_field: fn(catalog: ^SemaTaintCatalog, module_identity: ModuleID, owner: String, field: Field) Never! {
     catalog.fields.push(SemaTaintFieldFact{module_identity: module_identity, owner_type: owner, field: field.name, tags: sema_taint_type_tags(field.ty), type_name: sema_taint_type_name(field.ty), span: field.ty_span})
     slot: catalog.fields.len() - 1
-    sema_taint_index_add(catalog.field_index, owner, field.name, module_identity, slot)
-    sema_taint_index_add(catalog.struct_index, owner, "", module_identity, slot)
+    sema_taint_index_add(^catalog.field_index, owner, field.name, module_identity, slot)
+    sema_taint_index_add(^catalog.struct_index, owner, "", module_identity, slot)
 }
 
 sema_taint_collect_items: fn(catalog: ^SemaTaintCatalog, graph: SemaRegistrationGraph) Never! {
@@ -818,39 +818,39 @@ sema_taint_collect_items: fn(catalog: ^SemaTaintCatalog, graph: SemaRegistration
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
             if graph.modules[module_row_index].program.items[item_index] == {
                 .Func(function) -> {
-                    sema_taint_add_callable(catalog, graph.modules[module_row_index].module_identity, "", function)
+                    sema_taint_add_callable(^catalog, graph.modules[module_row_index].module_identity, "", function)
                 }
                 .Struct(definition) -> {
                     loop field in definition.fields {
-                        sema_taint_add_field(catalog, graph.modules[module_row_index].module_identity, definition.name, field)
+                        sema_taint_add_field(^catalog, graph.modules[module_row_index].module_identity, definition.name, field)
                     }
                     loop method in definition.methods {
-                        sema_taint_add_callable(catalog, graph.modules[module_row_index].module_identity, definition.name, method)
+                        sema_taint_add_callable(^catalog, graph.modules[module_row_index].module_identity, definition.name, method)
                     }
                     loop trait_impl in definition.trait_impls {
                         loop method in trait_impl.methods {
-                            sema_taint_add_callable(catalog, graph.modules[module_row_index].module_identity, definition.name, method)
+                            sema_taint_add_callable(^catalog, graph.modules[module_row_index].module_identity, definition.name, method)
                         }
                     }
                 }
                 .Enum(definition) -> {
                     loop method in definition.methods {
-                        sema_taint_add_callable(catalog, graph.modules[module_row_index].module_identity, definition.name, method)
+                        sema_taint_add_callable(^catalog, graph.modules[module_row_index].module_identity, definition.name, method)
                     }
                 }
                 .Impl(definition) -> {
                     loop method in definition.methods {
-                        sema_taint_add_callable(catalog, graph.modules[module_row_index].module_identity, definition.type_name, method)
+                        sema_taint_add_callable(^catalog, graph.modules[module_row_index].module_identity, definition.type_name, method)
                     }
                 }
                 .ExternRust(block) -> {
                     loop function in block.functions {
-                        sema_taint_add_extern_callable(catalog, graph.modules[module_row_index].module_identity, function)
+                        sema_taint_add_extern_callable(^catalog, graph.modules[module_row_index].module_identity, function)
                     }
                 }
                 .CModule(block) -> {
                     loop function in block.functions {
-                        sema_taint_add_extern_callable(catalog, graph.modules[module_row_index].module_identity, function)
+                        sema_taint_add_extern_callable(^catalog, graph.modules[module_row_index].module_identity, function)
                     }
                 }
                 .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -974,13 +974,13 @@ sema_taint_callable_scope: fn(graph: SemaRegistrationGraph, catalog: SemaTaintCa
     loop import in graph.modules[module_index].imports {
         loop binding in import.bindings {
             slot: sema_taint_index_row(catalog.callable_index, import.target_module_identity, "", binding.original) ?? next
-            _: sema_taint_slot_add(scope, binding.local, slot)
+            _: sema_taint_slot_add(^scope, binding.local, slot)
         }
     }
     loop owner in graph.modules[module_index].namespace_bindings {
         name: graph.modules[owner.module_index].symbols[owner.row].name
         slot: sema_taint_index_row(catalog.callable_index, graph.modules[owner.module_index].module_identity, "", name) ?? next
-        _: sema_taint_slot_add(scope, name, slot)
+        _: sema_taint_slot_add(^scope, name, slot)
     }
     scope
 }
@@ -1035,15 +1035,15 @@ sema_taint_validate_tag_in_catalog: fn(tag_value: String, module_identity: Modul
 sema_taint_validate_tag_graph: fn(tag_value: String, module_identity: ModuleID, graph: SemaRegistrationGraph, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     ^catalog: sema_taint_catalog_init()
     ^temporary: [Diagnostic]{}
-    sema_taint_collect_tag_declarations(catalog, graph, temporary)
-    sema_taint_validate_tag_in_catalog(tag_value, module_identity, catalog, graph, span, diagnostics)
+    sema_taint_collect_tag_declarations(^catalog, graph, ^temporary)
+    sema_taint_validate_tag_in_catalog(tag_value, module_identity, catalog, graph, span, ^diagnostics)
 }
 
 sema_taint_validate_tag: fn(tag_value: String, check: ^SemaBodyCheck, span: Span) -> Bool {
     // Snapshot: a lone program's tags are only the built-in ones.
     if check.program.registration_graph.mode != .Snapshot {
         value: check.program.registration_graph
-        return sema_taint_validate_tag_graph(tag_value, check.environment.module_identity, value, span, check.diagnostics)
+        return sema_taint_validate_tag_graph(tag_value, check.environment.module_identity, value, span, ^check.diagnostics)
     }
     if sema_taint_builtin_tag(tag_value) != None || tag_value == SEMA_TAINT_ORIGIN_NET || tag_value == SEMA_TAINT_ORIGIN_FS || tag_value == SEMA_TAINT_ORIGIN_ENV || tag_value == SEMA_TAINT_ORIGIN_PROCESS || tag_value == SEMA_TAINT_ORIGIN_FFI {
         return true
@@ -1070,11 +1070,11 @@ sema_taint_validate_type_tags: fn(graph: SemaRegistrationGraph, ty: Type, module
         .Tagged(marker, inner) -> {
             if marker == {
                 .User(name) -> {
-                    ^_: sema_taint_validate_tag_in_catalog(name, module_identity, state.catalog, graph, span, state.frames[state.top].diagnostics)
+                    ^_: sema_taint_validate_tag_in_catalog(name, module_identity, state.catalog, graph, span, ^state.frames[state.top].diagnostics)
                 }
                 .Internal(_) -> {}
             }
-            sema_taint_validate_type_tags(graph, inner, module_identity, state, span)
+            sema_taint_validate_type_tags(graph, inner, module_identity, ^state, span)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -1087,8 +1087,8 @@ sema_taint_bound: fn(state: SemaTaintFlowState, name: String) -> Bool Never! {
 }
 
 sema_taint_bind: fn(state: ^SemaTaintFlowState, name: String, tags: [String], type_name: String?) Never! {
-    id: name_index(name_intern(state.locals, name))
-    sema_flow_put(state.frames[state.top].flow.current, id, SemaFlowFact{held: true, one: type_name ?? "", many: tags.copy()})
+    id: name_index(name_intern(^state.locals, name))
+    sema_flow_put(^state.frames[state.top].flow.current, id, SemaFlowFact{held: true, one: type_name ?? "", many: tags.copy()})
 }
 
 // The tags of the binding `name`; none when no binding has that name.
@@ -1141,7 +1141,7 @@ sema_taint_source_tags: fn(state: SemaTaintFlowState, destinations: [String]) ->
                 }
             }
             if covered {
-                sema_taint_add(tags, fact.name)
+                sema_taint_add(^tags, fact.name)
                 break
             }
         }
@@ -1163,7 +1163,7 @@ sema_taint_callable_source_tags: fn(state: SemaTaintFlowState, callable: SemaTai
     loop fact in state.catalog.tags {
         if fact.module_identity != found.module_identity -> next
         named: if found.owner == "" -> fact.from.contains(found.name) else -> fact.from.contains("{found.owner}.{found.name}")
-        if named -> sema_taint_add(tags, fact.name)
+        if named -> sema_taint_add(^tags, fact.name)
     }
     tags
 }
@@ -1282,11 +1282,11 @@ sema_taint_type_of_expr: fn(state: SemaTaintFlowState, expression: Expr) -> Stri
 // callee then clears of its tag and the origins.
 sema_taint_apply_callable: fn(tags: ^[String], fact: SemaTaintCallableFact?) Never! {
     callable: fact ?? return
-    sema_taint_union(tags, callable.return_tags)
+    sema_taint_union(^tags, callable.return_tags)
     if callable.scrub_tag == {
         .Val(tag_value) -> {
-            sema_taint_remove(tags, tag_value)
-            sema_taint_clear_origins(tags)
+            sema_taint_remove(^tags, tag_value)
+            sema_taint_clear_origins(^tags)
         }
         .None -> {}
     }
@@ -1295,37 +1295,37 @@ sema_taint_apply_callable: fn(tags: ^[String], fact: SemaTaintCallableFact?) Nev
 sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String] {
     if expression == {
         .Tainted(inner, tag_value, _, _) -> {
-            ^tags: sema_taint_tags_of(state, inner)
+            ^tags: sema_taint_tags_of(^state, inner)
             ^actual: tag_value ?? "Input"
-            sema_taint_add(tags, actual)
+            sema_taint_add(^tags, actual)
             return tags
         }
         .Ident(name, _, _) -> return sema_taint_binding_tags(state, name)
         .Call(call, _) -> {
             ^tags: [String]{}
             loop argument in call.args {
-                sema_taint_union(tags, sema_taint_tags_of(state, argument.expr))
+                sema_taint_union(^tags, sema_taint_tags_of(^state, argument.expr))
             }
             if sema_taint_name_is_source(state.catalog, call.name) {
-                sema_taint_union(tags, sema_taint_source_tags(state, [String]{call.name}))
+                sema_taint_union(^tags, sema_taint_source_tags(state, [String]{call.name}))
             }
             callable: sema_taint_bare_callable(state, call.name)
             if state.catalog.has_user_from {
-                sema_taint_union(tags, sema_taint_callable_source_tags(state, callable))
+                sema_taint_union(^tags, sema_taint_callable_source_tags(state, callable))
             }
-            sema_taint_apply_callable(tags, callable)
+            sema_taint_apply_callable(^tags, callable)
 
             return tags
         }
         .MethodCall(receiver, method, _, _, _, args, _) -> {
-            ^tags: sema_taint_tags_of(state, receiver)
+            ^tags: sema_taint_tags_of(^state, receiver)
             // A list's or a string's length is public, whatever its contents carry.
             if args.len() == 0 && (method == "len" || method == "is_empty" || method == "capacity") {
-                sema_taint_drop_fixed(state, tags)
+                sema_taint_drop_fixed(state, ^tags)
                 return tags
             }
             loop argument in args {
-                sema_taint_union(tags, sema_taint_tags_of(state, argument.expr))
+                sema_taint_union(^tags, sema_taint_tags_of(^state, argument.expr))
             }
             ^destinations: sema_taint_method_destinations(state, receiver, method)
             // A method of a local type also reaches `from:` rows that name it
@@ -1334,24 +1334,24 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
                 destinations.push("{owner}.{method}")
             }
             if destinations.len() > 0 {
-                sema_taint_union(tags, sema_taint_source_tags(state, destinations))
+                sema_taint_union(^tags, sema_taint_source_tags(state, destinations))
             }
             callable: sema_taint_method_callable(state, receiver, method)
             if state.catalog.has_user_from {
-                sema_taint_union(tags, sema_taint_callable_source_tags(state, callable))
+                sema_taint_union(^tags, sema_taint_callable_source_tags(state, callable))
             }
-            sema_taint_apply_callable(tags, callable)
-            if sema_taint_is_typed_decode(state, receiver, method) -> sema_taint_clear_origins(tags)
+            sema_taint_apply_callable(^tags, callable)
+            if sema_taint_is_typed_decode(state, receiver, method) -> sema_taint_clear_origins(^tags)
             if sema_taint_is_credential_verify(state, receiver, method) {
-                sema_taint_remove(tags, "Credential")
+                sema_taint_remove(^tags, "Credential")
             }
             return tags
         }
-        .OptMethodCall(receiver, method, method_span, type_args, args, _, _) -> return sema_taint_tags_of(state, expr_optional_method_call_as_call(receiver, method, method_span, type_args, args))
+        .OptMethodCall(receiver, method, method_span, type_args, args, _, _) -> return sema_taint_tags_of(^state, expr_optional_method_call_as_call(receiver, method, method_span, type_args, args))
         .CallValue(callee, args, _, _) -> {
-            ^tags: sema_taint_tags_of(state, callee)
+            ^tags: sema_taint_tags_of(^state, callee)
             loop argument in args {
-                sema_taint_union(tags, sema_taint_tags_of(state, argument.expr))
+                sema_taint_union(^tags, sema_taint_tags_of(^state, argument.expr))
             }
             return tags
         }
@@ -1359,29 +1359,29 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
         .Binary(_, left, right, _, _) -> {
             ^tags: [String]{}
             loop operand in expr_binary_operands(state.frames[state.top].tables, left, right) {
-                sema_taint_union(tags, sema_taint_tags_of(state, operand))
+                sema_taint_union(^tags, sema_taint_tags_of(^state, operand))
             }
             return tags
         }
         .Range(left, right, _, _, _) -> {
-            ^tags: sema_taint_tags_of(state, left)
-            sema_taint_union(tags, sema_taint_tags_of(state, right))
+            ^tags: sema_taint_tags_of(^state, left)
+            sema_taint_union(^tags, sema_taint_tags_of(^state, right))
             return tags
         }
         .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> {
             ^tags: [String]{}
-            loop value in operands -> sema_taint_union(tags, sema_taint_tags_of(state, value))
+            loop value in operands -> sema_taint_union(^tags, sema_taint_tags_of(^state, value))
             return tags
         }
         .Field(base, field, _, _) | .OptField(base, field, _, _, _, _) -> {
-            ^tags: sema_taint_tags_of(state, base)
+            ^tags: sema_taint_tags_of(^state, base)
             if !state.catalog.has_tagged_field -> return tags
             ^owner: sema_taint_type_of_expr(state, base)
             if owner == {
                 .Val(type_name) -> {
                     ^fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, type_name, field)
                     if fact == {
-                        .Val(row) -> { sema_taint_union(tags, row.tags) }
+                        .Val(row) -> { sema_taint_union(^tags, row.tags) }
                         .None -> {}
                     }
                 }
@@ -1389,28 +1389,28 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
             }
             return tags
         }
-        .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .Spread(inner, _, _) -> return sema_taint_tags_of(state, inner)
+        .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .Spread(inner, _, _) -> return sema_taint_tags_of(^state, inner)
         .Try(inner, _, _, note, _) -> {
-            ^tags: sema_taint_tags_of(state, inner)
+            ^tags: sema_taint_tags_of(^state, inner)
             if note == {
-                .Val(other) -> { sema_taint_union(tags, sema_taint_tags_of(state, other)) }
+                .Val(other) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, other)) }
                 .None -> {}
             }
             return tags
         }
-        .MemberSpread(base, _, _, _) -> return sema_taint_tags_of(state, base)
+        .MemberSpread(base, _, _, _) -> return sema_taint_tags_of(^state, base)
         .Index(base, index, _, _, _) -> {
-            ^tags: sema_taint_tags_of(state, base)
-            sema_taint_union(tags, sema_taint_tags_of(state, index))
+            ^tags: sema_taint_tags_of(^state, base)
+            sema_taint_union(^tags, sema_taint_tags_of(^state, index))
             return tags
         }
         .Slice(base, start, end, range, _, _) -> {
-            ^tags: sema_taint_tags_of(state, base)
+            ^tags: sema_taint_tags_of(^state, base)
             if range == {
-                .Val(value) -> { sema_taint_union(tags, sema_taint_tags_of(state, value)) }
+                .Val(value) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, value)) }
                 .None -> {
-                    sema_taint_union(tags, sema_taint_tags_of(state, start))
-                    sema_taint_union(tags, sema_taint_tags_of(state, end))
+                    sema_taint_union(^tags, sema_taint_tags_of(^state, start))
+                    sema_taint_union(^tags, sema_taint_tags_of(^state, end))
                 }
             }
             return tags
@@ -1418,20 +1418,20 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
         .MapLit(entries, _, _) -> {
             ^tags: [String]{}
             loop entry in entries {
-                sema_taint_union(tags, sema_taint_tags_of(state, entry.key))
-                sema_taint_union(tags, sema_taint_tags_of(state, entry.value))
+                sema_taint_union(^tags, sema_taint_tags_of(^state, entry.key))
+                sema_taint_union(^tags, sema_taint_tags_of(^state, entry.value))
             }
             return tags
         }
         .TupleLit(fields, _, _, _) -> {
             ^tags: [String]{}
-            loop field in fields -> sema_taint_union(tags, sema_taint_tags_of(state, field.value))
+            loop field in fields -> sema_taint_union(^tags, sema_taint_tags_of(^state, field.value))
             return tags
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
             ^tags: [String]{}
-            loop field in fields -> sema_taint_union(tags, sema_taint_tags_of(state, field.value))
-            sema_taint_clear_origins(tags)
+            loop field in fields -> sema_taint_union(^tags, sema_taint_tags_of(^state, field.value))
+            sema_taint_clear_origins(^tags)
             return tags
         }
         .TypedLit(_, body, _, _) -> {
@@ -1439,23 +1439,23 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        sema_taint_union(tags, sema_taint_tags_of(state, field.value))
+                        sema_taint_union(^tags, sema_taint_tags_of(^state, field.value))
                     }
                 }
                 .Elements(elements) -> {
                     loop value in elements {
-                        sema_taint_union(tags, sema_taint_tags_of(state, value))
+                        sema_taint_union(^tags, sema_taint_tags_of(^state, value))
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_taint_union(tags, sema_taint_tags_of(state, entry.value))
+                        sema_taint_union(^tags, sema_taint_tags_of(^state, entry.value))
                     }
                 }
-                .Value(value) -> sema_taint_union(tags, sema_taint_tags_of(state, value))
+                .Value(value) -> sema_taint_union(^tags, sema_taint_tags_of(^state, value))
                 .ByteText(_) | .Empty -> {}
             }
-            sema_taint_clear_origins(tags)
+            sema_taint_clear_origins(^tags)
             return tags
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
@@ -1463,9 +1463,9 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
             loop argument in args {
                 if argument == {
                     .Positional(value) -> {
-                        sema_taint_union(tags, sema_taint_tags_of(state, value))
+                        sema_taint_union(^tags, sema_taint_tags_of(^state, value))
                     }
-                    .Named(_, value) -> sema_taint_union(tags, sema_taint_tags_of(state, value))
+                    .Named(_, value) -> sema_taint_union(^tags, sema_taint_tags_of(^state, value))
                 }
             }
             return tags
@@ -1474,18 +1474,18 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
             ^tags: [String]{}
             loop part in parts {
                 if part == .Interp(value, _) {
-                    sema_taint_union(tags, sema_taint_tags_of(state, value))
+                    sema_taint_union(^tags, sema_taint_tags_of(^state, value))
                 }
             }
             return tags
         }
         .OrFallback(value, fallback, _, _, _) -> {
-            ^tags: sema_taint_tags_of(state, value)
+            ^tags: sema_taint_tags_of(^state, value)
             if fallback == {
-                .Value(other) -> { sema_taint_union(tags, sema_taint_tags_of(state, other)) }
+                .Value(other) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, other)) }
                 .Return(other, _) -> {
                     if other == {
-                        .Val(item) -> { sema_taint_union(tags, sema_taint_tags_of(state, item)) }
+                        .Val(item) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, item)) }
                         .None -> {}
                     }
                 }
@@ -1494,24 +1494,24 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
             }
             return tags
         }
-        .PatternTest(subject, _, _, _) -> return sema_taint_tags_of(state, subject)
+        .PatternTest(subject, _, _, _) -> return sema_taint_tags_of(^state, subject)
         // Which arm's value it is depends on the test: a fixed test's tag
         // reaches the value (a masked branch, sema_taint_mask_branch).
         .If(cond, _, then_value, _, else_value, _, _) -> {
-            ^tags: sema_taint_tags_of(state, then_value)
-            sema_taint_union(tags, sema_taint_tags_of(state, else_value))
-            if sema_taint_fixed_in(state, cond) == .Val(tag_value) {
-                sema_taint_add(tags, tag_value)
+            ^tags: sema_taint_tags_of(^state, then_value)
+            sema_taint_union(^tags, sema_taint_tags_of(^state, else_value))
+            if sema_taint_fixed_in(^state, cond) == .Val(tag_value) {
+                sema_taint_add(^tags, tag_value)
             }
             return tags
         }
-        .PtrFromAddr(_, _, _, addr, _, _) -> return sema_taint_tags_of(state, addr)
+        .PtrFromAddr(_, _, _, addr, _, _) -> return sema_taint_tags_of(^state, addr)
         // Each step's hidden name carries the tags of the value it receives.
         .Pipe(head, steps, _, _) -> {
-            ^tags: sema_taint_tags_of(state, head)
+            ^tags: sema_taint_tags_of(^state, head)
             loop step in steps {
-                sema_taint_bind(state, step.name, tags, None)
-                tags = sema_taint_tags_of(state, step.value)
+                sema_taint_bind(^state, step.name, tags, None)
+                tags = sema_taint_tags_of(^state, step.value)
             }
             return tags
         }
@@ -1569,12 +1569,12 @@ sema_taint_fixed_of: fn(state: SemaTaintFlowState, tags: [String]) -> String? Ne
 
 // `tags` without its fixed tags.
 sema_taint_drop_fixed: fn(state: SemaTaintFlowState, tags: ^[String]) Never! {
-    loop tag_value in state.frames[state.top].fixed_tags -> sema_taint_remove(tags, tag_value)
+    loop tag_value in state.frames[state.top].fixed_tags -> sema_taint_remove(^tags, tag_value)
 }
 
 // The fixed tag `value` carries, if any.
 sema_taint_fixed_in: fn(state: ^SemaTaintFlowState, value: Expr) -> String? {
-    sema_taint_fixed_of(state, sema_taint_tags_of(state, value))
+    sema_taint_fixed_of(state, sema_taint_tags_of(^state, value))
 }
 
 sema_taint_untagged_name: fn(ty: Type) -> String Never! {
@@ -1646,8 +1646,8 @@ sema_taint_finding_names: fn(finding: SemaTaintFinding, marker: String) -> Bool 
 
 // E0737 when `value` carries a fixed tag.
 sema_taint_check_steer: fn(state: ^SemaTaintFlowState, value: Expr, steers: String) {
-    tag_value: sema_taint_fixed_in(state, value) ?? return
-    sema_taint_e0737(state, tag_value, steers, expr_span(value))
+    tag_value: sema_taint_fixed_in(^state, value) ?? return
+    sema_taint_e0737(^state, tag_value, steers, expr_span(value))
 }
 
 // The E0737 and E0739 checks at operator `op` whose operands carry the fixed
@@ -1656,31 +1656,31 @@ sema_taint_check_operator: fn(state: ^SemaTaintFlowState, op: BinOp, left: Strin
     if op == {
         .Div | .FloorDiv | .Mod | .Rem -> {
             if left == .Val(tag_value) {
-                sema_taint_e0737(state, tag_value, "a division (its time depends on its operands)", span)
+                sema_taint_e0737(^state, tag_value, "a division (its time depends on its operands)", span)
             } else if right == .Val(tag_value) {
-                sema_taint_e0737(state, tag_value, "a division (its time depends on its operands)", span)
+                sema_taint_e0737(^state, tag_value, "a division (its time depends on its operands)", span)
             }
         }
         .Shl | .Shr -> {
             tag_value: right ?? return
-            sema_taint_e0737(state, tag_value, "a shift amount (a checked shift stops when it is too wide)", span)
+            sema_taint_e0737(^state, tag_value, "a shift amount (a checked shift stops when it is too wide)", span)
         }
         .Pow -> {
             tag_value: right ?? return
-            sema_taint_e0737(state, tag_value, "an exponent (the number of multiplications)", span)
+            sema_taint_e0737(^state, tag_value, "an exponent (the number of multiplications)", span)
         }
         .And | .Or -> {
             tag_value: left ?? return
-            sema_taint_e0737(state, tag_value, "whether `&&` or `||` evaluates its right side", span)
+            sema_taint_e0737(^state, tag_value, "whether `&&` or `||` evaluates its right side", span)
         }
         .Add | .Sub | .Mul -> {
             if state.frames[state.top].wrapping || text {
                 return
             }
             if left == .Val(tag_value) {
-                sema_taint_e0739(state, tag_value, "checked `+`, `-` or `*`", span)
+                sema_taint_e0739(^state, tag_value, "checked `+`, `-` or `*`", span)
             } else if right == .Val(tag_value) {
-                sema_taint_e0739(state, tag_value, "checked `+`, `-` or `*`", span)
+                sema_taint_e0739(^state, tag_value, "checked `+`, `-` or `*`", span)
             }
         }
         .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare -> {}
@@ -1698,7 +1698,7 @@ sema_taint_check_operator: fn(state: ^SemaTaintFlowState, op: BinOp, left: Strin
 // branches.
 sema_taint_mask_branch: fn(state: ^SemaTaintFlowState, tag_value: String, total: Bool, span: Span, test_span: Span) {
     if !total {
-        sema_taint_e0737(state, tag_value, "a branch that can't be masked (an arm returns, breaks, calls, can stop or writes memory)", test_span)
+        sema_taint_e0737(^state, tag_value, "a branch that can't be masked (an arm returns, breaks, calls, can stop or writes memory)", test_span)
         return
     }
     loop masked in state.frames[state.top].masked {
@@ -1719,7 +1719,7 @@ sema_taint_mask_arms: fn(state: ^SemaTaintFlowState, subject: Expr, arms: [Switc
     ^tests: [String]{}
     ^first: -1
     loop index in 0..<arms.len() {
-        ^test: sema_taint_fixed_in(state, arms[index].cond) ?? ""
+        ^test: sema_taint_fixed_in(^state, arms[index].cond) ?? ""
         if test != "" && first < 0 -> first = index
         tests.push(test.move())
     }
@@ -1746,8 +1746,8 @@ sema_taint_mask_arms: fn(state: ^SemaTaintFlowState, subject: Expr, arms: [Switc
         if tests[index] == "" -> next
         branch: if index == 0 -> span else -> arms[index].span
         test_span: expr_span(arms[index].cond)
-        if exits -> sema_taint_pend_exit(state, tests[index], branch, test_span) else {
-            sema_taint_mask_branch(state, tests[index], total, branch, test_span)
+        if exits -> sema_taint_pend_exit(^state, tests[index], branch, test_span) else {
+            sema_taint_mask_branch(^state, tests[index], total, branch, test_span)
         }
     }
     tests
@@ -1924,13 +1924,13 @@ sema_taint_settle_exits: fn(state: ^SemaTaintFlowState, body: [Stmt], params: ^^
     state.tail_loops = [String]{}
     state.tail_same = [String]{}
     state.tail_lists = params
-    masks: sema_taint_exit_tail(state, body)
+    masks: sema_taint_exit_tail(^state, body)
     ^refused: 0
     loop index in 0..<state.frames[state.top].exits.len() {
         tag_value: state.frames[state.top].exit_tags[index]
         span: state.frames[state.top].exits[index]
         test_span: state.frames[state.top].exit_tests[index]
-        if masks -> sema_taint_mask_branch(state, tag_value, true, span, test_span) else {
+        if masks -> sema_taint_mask_branch(^state, tag_value, true, span, test_span) else {
             at: state.frames[state.top].exit_marks[index] + refused
             state.frames[state.top].diagnostics.insert(at, sema_taint_e0737_diagnostic(tag_value, "an early return that can't be masked (the code it skips calls, can stop, writes memory or loops on its own)", test_span))
             refused += 1
@@ -1952,12 +1952,12 @@ sema_taint_exit_tail: fn(state: ^SemaTaintFlowState, body: [Stmt]) -> Bool {
         reach: sema_taint_stmt_reach(statement) ?? Span{start: 0, end: 0}
         inside: sema_taint_exits_in(state, reach)
         if !started && inside == 0 {
-            sema_taint_note_guard(state, statement)
+            sema_taint_note_guard(^state, statement)
             next
         }
         started = true
         held += inside
-        if !sema_taint_tail_stmt(state, statement) -> return false
+        if !sema_taint_tail_stmt(^state, statement) -> return false
     }
     // Every exit lies in a top-level loop or `if` the tail covers.
     held == state.frames[state.top].exits.len()
@@ -2038,11 +2038,11 @@ sema_taint_tail_stmt: fn(state: ^SemaTaintFlowState, statement: Stmt) -> Bool {
         .Switch(subject, arms, else_body, _) -> {
             if !sema_taint_is_true(subject) -> return false
             loop arm in arms {
-                if !sema_taint_total_expr(state, arm.cond) || !sema_taint_tail_block(state, arm.body) {
+                if !sema_taint_total_expr(state, arm.cond) || !sema_taint_tail_block(^state, arm.body) {
                     return false
                 }
             }
-            if else_body == .Val(body) -> return sema_taint_tail_block(state, body)
+            if else_body == .Val(body) -> return sema_taint_tail_block(^state, body)
             return true
         }
         .For(counter, _, var2, kind, body, _, _, _, _) -> {
@@ -2062,7 +2062,7 @@ sema_taint_tail_stmt: fn(state: ^SemaTaintFlowState, statement: Stmt) -> Bool {
                 held: state.tail_loops.len()
                 state.tail_loops.push(counter.copy())
                 state.tail_loops.push(bound.move())
-                total: sema_taint_tail_block(state, body)
+                total: sema_taint_tail_block(^state, body)
                 loop state.tail_loops.len() > held -> ^_: state.tail_loops.pop()
                 return total
             }
@@ -2074,7 +2074,7 @@ sema_taint_tail_stmt: fn(state: ^SemaTaintFlowState, statement: Stmt) -> Bool {
 
 sema_taint_tail_block: fn(state: ^SemaTaintFlowState, body: [Stmt]) -> Bool {
     loop statement in body {
-        if !sema_taint_tail_stmt(state, statement) -> return false
+        if !sema_taint_tail_stmt(^state, statement) -> return false
     }
     true
 }
@@ -2138,15 +2138,15 @@ sema_taint_check_binary_chain: fn(state: ^SemaTaintFlowState, expression: Expr) 
             operand = inner_left
         } else { break }
     }
-    ^prefix: sema_taint_fixed_in(state, operand)
+    ^prefix: sema_taint_fixed_in(^state, operand)
     ^text: sema_taint_is_str(operand)
     ^index: nodes.len() - 1
     loop index >= 0 {
         if nodes[index] == .Binary(op, left, right, span, _) {
-            ^fixed: sema_taint_fixed_in(state, right)
+            ^fixed: sema_taint_fixed_in(^state, right)
             text = text || sema_taint_is_str(right)
-            sema_taint_check_operator(state, op, prefix, fixed, text, span)
-            sema_taint_check_struct_compare(state, op, left, right, span)
+            sema_taint_check_operator(^state, op, prefix, fixed, text, span)
+            sema_taint_check_struct_compare(^state, op, left, right, span)
             if prefix == None -> prefix = fixed
         }
         index -= 1
@@ -2161,8 +2161,8 @@ sema_taint_check_struct_compare: fn(state: ^SemaTaintFlowState, op: BinOp, left:
         .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare -> {}
         .Div | .FloorDiv | .Mod | .Rem | .Shl | .Shr | .Pow | .And | .Or | .Add | .Sub | .Mul | .BitAnd | .BitOr | .BitXor -> return
     }
-    tag_value: sema_taint_struct_fixed(state, left) ?? sema_taint_struct_fixed(state, right) ?? return
-    sema_taint_e0737(state, tag_value, "a struct comparison (a struct's `==` and `compare` leave at the first field that differs)", span)
+    tag_value: sema_taint_struct_fixed(^state, left) ?? sema_taint_struct_fixed(^state, right) ?? return
+    sema_taint_e0737(^state, tag_value, "a struct comparison (a struct's `==` and `compare` leave at the first field that differs)", span)
 }
 
 // The fixed tag a struct-typed `value` brings to a comparison: one a field of
@@ -2171,7 +2171,7 @@ sema_taint_check_struct_compare: fn(state: ^SemaTaintFlowState, op: BinOp, left:
 // sema_taint_find_callable).
 sema_taint_struct_fixed: fn(state: ^SemaTaintFlowState, value: Expr) -> String? {
     if !state.catalog.has_fixed_field {
-        tag_value: sema_taint_fixed_in(state, value) ?? return None
+        tag_value: sema_taint_fixed_in(^state, value) ?? return None
         owner: sema_taint_type_of_expr(state, value) ?? return None
         ^found: sema_taint_index_row(state.catalog.struct_index, state.frames[state.top].module_identity, owner, "")
         if found == None {
@@ -2192,7 +2192,7 @@ sema_taint_struct_fixed: fn(state: ^SemaTaintFlowState, value: Expr) -> String? 
         if declared != None -> return declared
         at += 1
     }
-    sema_taint_fixed_in(state, value)
+    sema_taint_fixed_in(^state, value)
 }
 
 // Whether `ty`, through its tags, lists and options, holds an `Int` or a
@@ -2235,7 +2235,7 @@ sema_taint_fixed_wide: fn(state: SemaTaintFlowState, ty: Type) -> String? Never!
 // E0738 when the written type `ty` puts a fixed tag over an `Int` or a `Float`.
 sema_taint_check_wide_type: fn(state: ^SemaTaintFlowState, ty: Type, span: Span) {
     tag_value: sema_taint_fixed_wide(state, ty) ?? return
-    sema_taint_e0738(state, tag_value, sema_taint_untagged_name(ty), span)
+    sema_taint_e0738(^state, tag_value, sema_taint_untagged_name(ty), span)
 }
 
 // E0738 for `Int.from_…(x)` or `Float.from_…(x)` of a fixed value.
@@ -2249,8 +2249,8 @@ sema_taint_check_wide_from: fn(state: ^SemaTaintFlowState, receiver: Expr, metho
         return
     }
     loop argument in args {
-        tag_value: sema_taint_fixed_in(state, argument.expr) ?? next
-        sema_taint_e0738(state, tag_value, holder, span)
+        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
+        sema_taint_e0738(^state, tag_value, holder, span)
         return
     }
 }
@@ -2261,8 +2261,8 @@ sema_taint_check_wide_literal: fn(state: ^SemaTaintFlowState, head: Type?, value
     if holder != "Int" && holder != "Float" {
         return
     }
-    tag_value: sema_taint_fixed_in(state, value) ?? return
-    sema_taint_e0738(state, tag_value, holder, span)
+    tag_value: sema_taint_fixed_in(^state, value) ?? return
+    sema_taint_e0738(^state, tag_value, holder, span)
 }
 
 // E0737 when the size an allocating method takes first carries a fixed tag.
@@ -2273,7 +2273,7 @@ sema_taint_check_size: fn(state: ^SemaTaintFlowState, method: String, args: [Cal
     if method != "with_capacity" && method != "reserve" && method != "repeat" && method != "resize" {
         return
     }
-    sema_taint_check_steer(state, args[0].expr, "an allocation size")
+    sema_taint_check_steer(^state, args[0].expr, "an allocation size")
 }
 
 // Fixed values across calls. A call that passes a fixed value to an
@@ -2359,7 +2359,7 @@ sema_taint_crossing_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     if state.crossings.get(key) == .Val(settled) -> return settled
     if state.cycle_paths.get(key) == .Val(found) -> return found
     if state.cross_positions.get(key) == .Val(open) {
-        sema_taint_cross_reached(state, open)
+        sema_taint_cross_reached(^state, open)
         return ""
     }
     position: state.cross_calls.len()
@@ -2367,16 +2367,16 @@ sema_taint_crossing_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     state.cross_calls.push(SemaTaintCrossCall{module_identity: module_identity, owner: owner, name: callee.name, index: index, tag_value: tag_value})
     state.cross_lows.push(position)
     state.cross_walks.push(position)
-    ^path: sema_taint_crossing_walk(graph, state, module_identity, owner, callee, index, tag_value)
+    ^path: sema_taint_crossing_walk(graph, ^state, module_identity, owner, callee, index, tag_value)
     ^_: state.cross_walks.pop()
     low: state.cross_lows[position]
     if low < position {
         // On a cycle a walk in progress entered: settled when that walk ends.
-        sema_taint_cross_reached(state, low)
+        sema_taint_cross_reached(^state, low)
         return path
     }
     if state.cross_calls.len() > position + 1 {
-        sema_taint_cycle_paths(graph, state, position)
+        sema_taint_cycle_paths(graph, ^state, position)
         return state.crossings.get(key) ?? ""
     }
     // No key its walk reached reached it again, but for a call into itself
@@ -2425,7 +2425,7 @@ sema_taint_cycle_paths: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSt
             call: calls[at]
             ^path: ""
             if sema_taint_body_of(graph, call.module_identity, call.owner, call.name) == .Val(callee) {
-                path = sema_taint_crossing_walk(graph, state, call.module_identity, call.owner, callee, call.index, call.tag_value)
+                path = sema_taint_crossing_walk(graph, ^state, call.module_identity, call.owner, callee, call.index, call.tag_value)
             }
             if path == "" {
                 left.push(at)
@@ -2457,13 +2457,13 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     ^walk_scope: state.frames[state.top].scope_at
     ^walk_tables: state.frames[state.top].tables
     if module_identity.id != state.frames[state.top].module_identity.id {
-        walk_scope = sema_taint_scope_row(graph, state, module_identity)
+        walk_scope = sema_taint_scope_row(graph, ^state, module_identity)
         if sema_registration_module_index(graph, module_identity) == .Val(walked_index) {
             walk_tables = graph.modules[walked_index].program.tables
         }
     }
     ^walk_fixed: sema_taint_fixed_tags(graph, state.catalog, module_identity)
-    sema_taint_add(walk_fixed, tag_value)
+    sema_taint_add(^walk_fixed, tag_value)
     ^walk_wrapping: false
     if sema_function_arithmetic_policy(callee.markers) == .Val(policy) {
         walk_wrapping = sema_taint_mode_wraps(Val(policy.mode))
@@ -2480,12 +2480,12 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     state.top += 1
     loop (parameter_index, parameter) in callee.params {
         ^tags: sema_taint_type_tags(parameter.ty)
-        if parameter_index == index -> sema_taint_add(tags, tag_value)
+        if parameter_index == index -> sema_taint_add(^tags, tag_value)
         ^type_name: sema_taint_type_name(parameter.ty)
         if parameter.name == "self" && owner != "" -> type_name = Val(owner)
-        sema_taint_bind(state, parameter.name, tags, type_name)
+        sema_taint_bind(^state, parameter.name, tags, type_name)
     }
-    sema_taint_check_block(graph, state, callee.body)
+    sema_taint_check_block(graph, ^state, callee.body)
     marker: "`{tag_value}`"
     ^path: ""
     loop (at, finding) in state.frames[state.top].findings {
@@ -2517,9 +2517,9 @@ sema_taint_check_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlo
     }
     ^path: ""
     if module_is_core(module_identity) && !module_is_core(state.frames[state.top].module_identity) {
-        path = sema_taint_core_crossing(graph, state, module_identity, owner, callee, index, tag_value)
+        path = sema_taint_core_crossing(graph, ^state, module_identity, owner, callee, index, tag_value)
     } else if callee.body.len() > 0 {
-        path = sema_taint_crossing_path(graph, state, module_identity, owner, callee, index, tag_value)
+        path = sema_taint_crossing_path(graph, ^state, module_identity, owner, callee, index, tag_value)
     }
     if path == "" {
         return
@@ -2546,7 +2546,7 @@ sema_taint_check_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlo
 // (sema_taint_open_switches), so neither depends on the program.
 sema_taint_core_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String) -> String {
     if callee.body.len() == 0 -> return ""
-    sema_taint_crossing_path(graph, state, module_identity, owner, callee, index, tag_value)
+    sema_taint_crossing_path(graph, ^state, module_identity, owner, callee, index, tag_value)
 }
 
 // The crossing checks of a call's arguments into `callee`, whose
@@ -2557,7 +2557,7 @@ sema_taint_check_crossings: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFl
         if argument.spread {
             return
         }
-        tag_value: sema_taint_fixed_in(state, argument.expr) ?? next
+        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
         ^index: position + offset
         if argument.label == .Val(label) {
             index = -1
@@ -2569,61 +2569,61 @@ sema_taint_check_crossings: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFl
             }
             if index < 0 -> next
         }
-        sema_taint_check_crossing(graph, state, module_identity, owner, callee, index, tag_value, argument.span)
+        sema_taint_check_crossing(graph, ^state, module_identity, owner, callee, index, tag_value, argument.span)
     }
 }
 
 // E0737 at each fixed argument of a call through a value with no known body.
 sema_taint_refuse_indirect: fn(state: ^SemaTaintFlowState, args: [CallArg]) {
     loop argument in args {
-        tag_value: sema_taint_fixed_in(state, argument.expr) ?? next
-        sema_taint_e0737(state, tag_value, "what an indirect call runs (the value it calls has no known body to check)", argument.span)
+        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
+        sema_taint_e0737(^state, tag_value, "what an indirect call runs (the value it calls has no known body to check)", argument.span)
     }
 }
 
 sema_taint_any_fixed: fn(state: ^SemaTaintFlowState, args: [CallArg]) -> Bool {
     loop argument in args {
-        if sema_taint_fixed_in(state, argument.expr) != None -> return true
+        if sema_taint_fixed_in(^state, argument.expr) != None -> return true
     }
     false
 }
 
 // `name(args)`: a function, or a local function value (no known body).
 sema_taint_check_call_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, call: Call) {
-    if !sema_taint_any_fixed(state, call.args) {
+    if !sema_taint_any_fixed(^state, call.args) {
         return
     }
     if sema_taint_bound(state, call.name) {
-        sema_taint_refuse_indirect(state, call.args)
+        sema_taint_refuse_indirect(^state, call.args)
         return
     }
     fact: sema_taint_bare_callable(state, call.name) ?? return
     callee: sema_taint_body_of(graph, fact.module_identity, "", fact.name) ?? return
-    sema_taint_check_crossings(graph, state, fact.module_identity, "", callee, call.args, 0)
+    sema_taint_check_crossings(graph, ^state, fact.module_identity, "", callee, call.args, 0)
 }
 
 // `callee(args)` on a callee expression: a named function when it names
 // one, else a value with no known body.
 sema_taint_check_value_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, callee: Expr, args: [CallArg]) {
-    if !sema_taint_any_fixed(state, args) {
+    if !sema_taint_any_fixed(^state, args) {
         return
     }
     if callee == .Ident(name, _, _) {
         if sema_taint_bare_callable(state, name) == .Val(fact) {
             if sema_taint_body_of(graph, fact.module_identity, "", fact.name) == .Val(function) {
-                sema_taint_check_crossings(graph, state, fact.module_identity, "", function, args, 0)
+                sema_taint_check_crossings(graph, ^state, fact.module_identity, "", function, args, 0)
                 return
             }
         }
     }
-    sema_taint_refuse_indirect(state, args)
+    sema_taint_refuse_indirect(^state, args)
 }
 
 // `receiver.method(args)`: a function of an imported module, or a method
 // of the receiver's declared type, whose `self` takes the receiver.
 sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, receiver: Expr, method: String, args: [CallArg]) {
-    receiver_fixed: sema_taint_fixed_in(state, receiver)
-    if receiver_fixed == None && !sema_taint_any_fixed(state, args) {
+    receiver_fixed: sema_taint_fixed_in(^state, receiver)
+    if receiver_fixed == None && !sema_taint_any_fixed(^state, args) {
         return
     }
     if receiver == .Ident(alias, _, _) {
@@ -2631,7 +2631,7 @@ sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaT
             target: sema_taint_import_module(graph, state.frames[state.top].module_identity, alias)
             if !module_is_none(target) {
                 function: sema_taint_body_of(graph, target, "", method) ?? return
-                sema_taint_check_crossings(graph, state, target, "", function, args, 0)
+                sema_taint_check_crossings(graph, ^state, target, "", function, args, 0)
                 return
             }
         }
@@ -2641,7 +2641,7 @@ sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaT
     if found == None {
         // A function held in a struct field has no known body to check.
         if sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, owner, method) != None {
-            sema_taint_refuse_indirect(state, args)
+            sema_taint_refuse_indirect(^state, args)
         }
         return
     }
@@ -2654,11 +2654,11 @@ sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaT
     // check through: a fixed value it takes steers it.
     if function.compiler_generated {
         if receiver_fixed == .Val(tag_value) {
-            sema_taint_e0737(state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", expr_span(receiver))
+            sema_taint_e0737(^state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", expr_span(receiver))
         }
         loop argument in args {
-            tag_value: sema_taint_fixed_in(state, argument.expr) ?? next
-            sema_taint_e0737(state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", argument.span)
+            tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
+            sema_taint_e0737(^state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", argument.span)
         }
         return
     }
@@ -2666,10 +2666,10 @@ sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaT
     if function.params.len() > 0 && function.params[0].name == "self" {
         offset = 1
         if receiver_fixed == .Val(tag_value) {
-            sema_taint_check_crossing(graph, state, fact.module_identity, owner, function, 0, tag_value, expr_span(receiver))
+            sema_taint_check_crossing(graph, ^state, fact.module_identity, owner, function, 0, tag_value, expr_span(receiver))
         }
     }
-    sema_taint_check_crossings(graph, state, fact.module_identity, owner, function, args, offset)
+    sema_taint_check_crossings(graph, ^state, fact.module_identity, owner, function, args, offset)
 }
 
 // Whether the overflow mode `mode` wraps or saturates.
@@ -2684,7 +2684,7 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             ^destinations: sema_taint_method_destinations(state, receiver, method)
             if sema_taint_destinations_can_deny(state.catalog, destinations) {
                 loop argument in args {
-                    ^tags: sema_taint_tags_of(state, argument.expr)
+                    ^tags: sema_taint_tags_of(^state, argument.expr)
                     ^denied: sema_taint_denied_tag(graph, state, tags, destinations)
                     if denied != None {
                         tag_value: denied ?? "Input"
@@ -2704,18 +2704,18 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
                     }
                 }
             }
-            sema_taint_check_size(state, method, args)
-            sema_taint_check_wide_from(state, receiver, method, args, method_span)
-            sema_taint_check_expr(graph, state, receiver)
-            loop argument in args -> sema_taint_check_expr(graph, state, argument.expr)
-            sema_taint_check_method_crossing(graph, state, receiver, method, args)
+            sema_taint_check_size(^state, method, args)
+            sema_taint_check_wide_from(^state, receiver, method, args, method_span)
+            sema_taint_check_expr(graph, ^state, receiver)
+            loop argument in args -> sema_taint_check_expr(graph, ^state, argument.expr)
+            sema_taint_check_method_crossing(graph, ^state, receiver, method, args)
         }
         .Call(call, _) -> {
             ^destinations: sema_taint_call_destinations(state, call.name)
             if sema_taint_destinations_can_deny(state.catalog, destinations) {
                 ^credential_sink: sema_taint_has(destinations, "Log")
                 loop argument in call.args {
-                    ^tags: sema_taint_tags_of(state, argument.expr)
+                    ^tags: sema_taint_tags_of(^state, argument.expr)
                     ^denied: sema_taint_denied_tag(graph, state, tags, destinations)
                     if denied != None {
                         tag_value: denied ?? "Input"
@@ -2737,104 +2737,104 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
                 if call.args[0].expr == .Binary(op, left, right, span, _) {
                     ^wrapped: state.frames[state.top].wrapping
                     state.frames[state.top].wrapping = true
-                    left_fixed: sema_taint_fixed_in(state, left)
-                    right_fixed: sema_taint_fixed_in(state, right)
+                    left_fixed: sema_taint_fixed_in(^state, left)
+                    right_fixed: sema_taint_fixed_in(^state, right)
                     text: sema_taint_is_str(left) || sema_taint_is_str(right)
-                    sema_taint_check_operator(state, op, left_fixed, right_fixed, text, span)
+                    sema_taint_check_operator(^state, op, left_fixed, right_fixed, text, span)
                     state.frames[state.top].wrapping = wrapped
-                    sema_taint_check_expr(graph, state, left)
-                    sema_taint_check_expr(graph, state, right)
+                    sema_taint_check_expr(graph, ^state, left)
+                    sema_taint_check_expr(graph, ^state, right)
                     return
                 }
             }
-            loop argument in call.args -> sema_taint_check_expr(graph, state, argument.expr)
-            sema_taint_check_call_crossing(graph, state, call)
+            loop argument in call.args -> sema_taint_check_expr(graph, ^state, argument.expr)
+            sema_taint_check_call_crossing(graph, ^state, call)
         }
         .CallValue(callee, args, _, _) -> {
-            sema_taint_check_steer(state, callee, "an indirect call target")
-            sema_taint_check_expr(graph, state, callee)
-            loop argument in args -> sema_taint_check_expr(graph, state, argument.expr)
-            sema_taint_check_value_crossing(graph, state, callee, args)
+            sema_taint_check_steer(^state, callee, "an indirect call target")
+            sema_taint_check_expr(graph, ^state, callee)
+            loop argument in args -> sema_taint_check_expr(graph, ^state, argument.expr)
+            sema_taint_check_value_crossing(graph, ^state, callee, args)
         }
-        .Tainted(inner, _, _, _) -> { sema_taint_check_expr(graph, state, inner) }
+        .Tainted(inner, _, _, _) -> { sema_taint_check_expr(graph, ^state, inner) }
         // A left-leaning chain (`a + b + c …`) costs no stack per operator.
         .Binary(_, left, right, _, _) -> {
-            sema_taint_check_binary_chain(state, expression)
+            sema_taint_check_binary_chain(^state, expression)
             loop operand in expr_binary_operands(state.frames[state.top].tables, left, right) {
-                sema_taint_check_expr(graph, state, operand)
+                sema_taint_check_expr(graph, ^state, operand)
             }
         }
         .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> {
-            loop value in operands -> sema_taint_check_expr(graph, state, value)
+            loop value in operands -> sema_taint_check_expr(graph, ^state, value)
         }
         .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Field(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .Spread(inner, _, _) -> {
-            sema_taint_check_expr(graph, state, inner)
+            sema_taint_check_expr(graph, ^state, inner)
         }
         .Try(inner, _, _, note, _) -> {
-            sema_taint_check_steer(state, inner, "a `?` (it branches on whether the value is an error)")
-            sema_taint_check_expr(graph, state, inner)
+            sema_taint_check_steer(^state, inner, "a `?` (it branches on whether the value is an error)")
+            sema_taint_check_expr(graph, ^state, inner)
             if note == {
-                .Val(value) -> { sema_taint_check_expr(graph, state, value) }
+                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
                 .None -> {}
             }
         }
-        .OptField(base, _, _, _, _, _) -> { sema_taint_check_expr(graph, state, base) }
+        .OptField(base, _, _, _, _, _) -> { sema_taint_check_expr(graph, ^state, base) }
         .OptMethodCall(receiver, method, method_span, type_args, args, _, _) -> {
-            sema_taint_check_expr(graph, state, expr_optional_method_call_as_call(receiver, method, method_span, type_args, args))
+            sema_taint_check_expr(graph, ^state, expr_optional_method_call_as_call(receiver, method, method_span, type_args, args))
         }
         .Index(base, index, _, _, _) -> {
-            sema_taint_check_steer(state, index, "an index (the address it reads)")
-            sema_taint_check_expr(graph, state, base)
-            sema_taint_check_expr(graph, state, index)
+            sema_taint_check_steer(^state, index, "an index (the address it reads)")
+            sema_taint_check_expr(graph, ^state, base)
+            sema_taint_check_expr(graph, ^state, index)
         }
         .Slice(base, start, end, range, _, _) -> {
-            sema_taint_check_expr(graph, state, base)
+            sema_taint_check_expr(graph, ^state, base)
             if range == {
                 .Val(value) -> {
-                    sema_taint_check_steer(state, value, "a slice bound")
-                    sema_taint_check_expr(graph, state, value)
+                    sema_taint_check_steer(^state, value, "a slice bound")
+                    sema_taint_check_expr(graph, ^state, value)
                 }
                 .None -> {
-                    sema_taint_check_steer(state, start, "a slice bound")
-                    sema_taint_check_steer(state, end, "a slice bound")
-                    sema_taint_check_expr(graph, state, start)
-                    sema_taint_check_expr(graph, state, end)
+                    sema_taint_check_steer(^state, start, "a slice bound")
+                    sema_taint_check_steer(^state, end, "a slice bound")
+                    sema_taint_check_expr(graph, ^state, start)
+                    sema_taint_check_expr(graph, ^state, end)
                 }
             }
         }
         .Range(start, end, _, _, _) -> {
-            sema_taint_check_expr(graph, state, start)
-            sema_taint_check_expr(graph, state, end)
+            sema_taint_check_expr(graph, ^state, start)
+            sema_taint_check_expr(graph, ^state, end)
         }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
-                sema_taint_check_expr(graph, state, entry.key)
-                sema_taint_check_expr(graph, state, entry.value)
+                sema_taint_check_expr(graph, ^state, entry.key)
+                sema_taint_check_expr(graph, ^state, entry.value)
             }
         }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_taint_check_expr(graph, state, field.value)
+            loop field in fields -> sema_taint_check_expr(graph, ^state, field.value)
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_taint_check_expr(graph, state, field.value)
+            loop field in fields -> sema_taint_check_expr(graph, ^state, field.value)
         }
         .TypedLit(head, body, span, _) -> {
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_taint_check_expr(graph, state, field.value)
+                    loop field in fields -> sema_taint_check_expr(graph, ^state, field.value)
                 }
                 .Elements(elements) -> {
-                    loop value in elements -> sema_taint_check_expr(graph, state, value)
+                    loop value in elements -> sema_taint_check_expr(graph, ^state, value)
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_taint_check_expr(graph, state, entry.key)
-                        sema_taint_check_expr(graph, state, entry.value)
+                        sema_taint_check_expr(graph, ^state, entry.key)
+                        sema_taint_check_expr(graph, ^state, entry.value)
                     }
                 }
                 .Value(value) -> {
-                    sema_taint_check_wide_literal(state, head, value, span)
-                    sema_taint_check_expr(graph, state, value)
+                    sema_taint_check_wide_literal(^state, head, value, span)
+                    sema_taint_check_expr(graph, ^state, value)
                 }
                 .ByteText(_) | .Empty -> {}
             }
@@ -2842,76 +2842,76 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
         .EnumLit(_, _, _, args, _, _, _) -> {
             loop argument in args {
                 if argument == {
-                    .Positional(value) -> { sema_taint_check_expr(graph, state, value) }
-                    .Named(_, value) -> sema_taint_check_expr(graph, state, value)
+                    .Positional(value) -> { sema_taint_check_expr(graph, ^state, value) }
+                    .Named(_, value) -> sema_taint_check_expr(graph, ^state, value)
                 }
             }
         }
         .Str(parts, _, _) -> {
             loop part in parts {
-                if part == .Interp(value, _) -> sema_taint_check_expr(graph, state, value)
+                if part == .Interp(value, _) -> sema_taint_check_expr(graph, ^state, value)
             }
         }
         .OrFallback(value, fallback, _, _, _) -> {
-            sema_taint_check_steer(state, value, "a `??` fallback (it branches on whether the value is there)")
-            sema_taint_check_expr(graph, state, value)
+            sema_taint_check_steer(^state, value, "a `??` fallback (it branches on whether the value is there)")
+            sema_taint_check_expr(graph, ^state, value)
             ^paths: [SemaFlowFacts]{state.frames[state.top].flow.current.copy()}
             if fallback == {
-                .Value(other) -> { sema_taint_check_expr(graph, state, other) }
+                .Value(other) -> { sema_taint_check_expr(graph, ^state, other) }
                 .Block(body, tail, _) -> {
-                    sema_taint_check_block(graph, state, body)
+                    sema_taint_check_block(graph, ^state, body)
                     if !state.frames[state.top].flow.ended {
-                        if tail == .Val(item) -> sema_taint_check_expr(graph, state, item)
+                        if tail == .Val(item) -> sema_taint_check_expr(graph, ^state, item)
                     }
                 }
                 .Return(other, _) -> {
-                    if other == .Val(item) -> sema_taint_check_expr(graph, state, item)
-                    sema_flow_end(state.frames[state.top].flow)
+                    if other == .Val(item) -> sema_taint_check_expr(graph, ^state, item)
+                    sema_flow_end(^state.frames[state.top].flow)
                 }
-                .Panic(_, _) -> sema_flow_end(state.frames[state.top].flow)
+                .Panic(_, _) -> sema_flow_end(^state.frames[state.top].flow)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {
-                    sema_flow_leave_loop(state.frames[state.top].flow)
+                    sema_flow_leave_loop(^state.frames[state.top].flow)
                 }
             }
-            sema_flow_reach(state.frames[state.top].flow, paths)
-            sema_taint_meet(state, paths)
+            sema_flow_reach(state.frames[state.top].flow, ^paths)
+            sema_taint_meet(^state, paths)
         }
-        .PatternTest(subject, _, _, _) -> { sema_taint_check_expr(graph, state, subject) }
+        .PatternTest(subject, _, _, _) -> { sema_taint_check_expr(graph, ^state, subject) }
         .If(cond, then_body, then_value, else_body, else_value, span, _) -> {
-            test: sema_taint_fixed_in(state, cond) ?? ""
+            test: sema_taint_fixed_in(^state, cond) ?? ""
             pushed_under: test != ""
             if pushed_under {
                 total: sema_taint_total_expr(state, expression)
-                sema_taint_mask_branch(state, test, total, span, expr_span(cond))
+                sema_taint_mask_branch(^state, test, total, span, expr_span(cond))
             }
-            sema_taint_check_expr(graph, state, cond)
+            sema_taint_check_expr(graph, ^state, cond)
             if pushed_under -> state.frames[state.top].under.push(test)
             before: state.frames[state.top].flow.current
             ^paths: [SemaFlowFacts]{}
-            sema_taint_check_block(graph, state, then_body)
-            if !state.frames[state.top].flow.ended -> sema_taint_check_expr(graph, state, then_value)
-            sema_flow_reach(state.frames[state.top].flow, paths)
-            sema_flow_restore(state.frames[state.top].flow, before)
-            sema_taint_check_block(graph, state, else_body)
-            if !state.frames[state.top].flow.ended -> sema_taint_check_expr(graph, state, else_value)
-            sema_flow_reach(state.frames[state.top].flow, paths)
+            sema_taint_check_block(graph, ^state, then_body)
+            if !state.frames[state.top].flow.ended -> sema_taint_check_expr(graph, ^state, then_value)
+            sema_flow_reach(state.frames[state.top].flow, ^paths)
+            sema_flow_restore(^state.frames[state.top].flow, before)
+            sema_taint_check_block(graph, ^state, else_body)
+            if !state.frames[state.top].flow.ended -> sema_taint_check_expr(graph, ^state, else_value)
+            sema_flow_reach(state.frames[state.top].flow, ^paths)
             if pushed_under -> ^_: state.frames[state.top].under.pop()
-            sema_taint_meet(state, paths)
+            sema_taint_meet(^state, paths)
         }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_taint_check_expr(graph, state, addr) }
+        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_taint_check_expr(graph, ^state, addr) }
         .Pipe(head, steps, _, _) -> {
-            sema_taint_check_expr(graph, state, head)
-            ^received: sema_taint_tags_of(state, head)
+            sema_taint_check_expr(graph, ^state, head)
+            ^received: sema_taint_tags_of(^state, head)
             loop step in steps {
-                sema_taint_bind(state, step.name, received, None)
-                sema_taint_check_expr(graph, state, step.value)
-                received = sema_taint_tags_of(state, step.value)
+                sema_taint_bind(^state, step.name, received, None)
+                sema_taint_check_expr(graph, ^state, step.value)
+                received = sema_taint_tags_of(^state, step.value)
             }
         }
         .Lambda(lambda, _) -> {
             if lambda.body == {
-                .Expr(value) -> { sema_taint_check_expr(graph, state, value) }
-                .Block(body) -> sema_taint_check_block(graph, state, body)
+                .Expr(value) -> { sema_taint_check_expr(graph, ^state, value) }
+                .Block(body) -> sema_taint_check_block(graph, ^state, body)
             }
         }
         .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
@@ -2940,22 +2940,22 @@ sema_taint_pattern_names: fn(pattern: BindPattern) -> [String] Never! {
 sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, statement: Stmt) {
     if statement == {
         .Expr(expression) | .Yield(expression, _) | .DeferClose(expression, _) -> {
-            sema_taint_check_expr(graph, state, expression)
+            sema_taint_check_expr(graph, ^state, expression)
         }
         .BreakValue(expression, _) | .BreakLabelValue(_, _, expression, _) -> {
-            sema_taint_check_expr(graph, state, expression)
+            sema_taint_check_expr(graph, ^state, expression)
         }
         .Val(binding) -> {
-            sema_taint_check_expr(graph, state, binding.init)
-            ^tags: sema_taint_tags_of(state, binding.init)
-            sema_taint_union(tags, state.frames[state.top].under)
+            sema_taint_check_expr(graph, ^state, binding.init)
+            ^tags: sema_taint_tags_of(^state, binding.init)
+            sema_taint_union(^tags, state.frames[state.top].under)
             ^type_name: String?{None}
             if binding.ty == {
                 .Val(ty) -> {
-                    sema_taint_union(tags, sema_taint_type_tags(ty))
+                    sema_taint_union(^tags, sema_taint_type_tags(ty))
                     ^module_identity: state.frames[state.top].module_identity
-                    sema_taint_validate_type_tags(graph, ty, module_identity, state, binding.ty_span ?? expr_span(binding.init))
-                    sema_taint_check_wide_type(state, ty, binding.ty_span ?? expr_span(binding.init))
+                    sema_taint_validate_type_tags(graph, ty, module_identity, ^state, binding.ty_span ?? expr_span(binding.init))
+                    sema_taint_check_wide_type(^state, ty, binding.ty_span ?? expr_span(binding.init))
                     type_name = sema_taint_type_name(ty)
                 }
                 .None -> type_name = sema_taint_type_of_expr(state, binding.init)
@@ -2963,148 +2963,148 @@ sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             if binding.pattern == {
                 .Val(pattern) -> {
                     loop name in sema_taint_pattern_names(pattern) {
-                        sema_taint_bind(state, name, tags, None)
+                        sema_taint_bind(^state, name, tags, None)
                     }
                 }
                 .None -> {
-                    if binding.name != "" -> sema_taint_bind(state, binding.name, tags, type_name)
+                    if binding.name != "" -> sema_taint_bind(^state, binding.name, tags, type_name)
                 }
             }
         }
         .Assign(target, op, op_span, value) -> {
-            sema_taint_check_expr(graph, state, value)
+            sema_taint_check_expr(graph, ^state, value)
             if op == .Val(operator) {
                 ^held: if target == {
                     .Local(name, _) -> sema_taint_binding_tags(state, name)
-                    .Index(base, _, _, _) | .Field(base, _, _) -> sema_taint_tags_of(state, base)
+                    .Index(base, _, _, _) | .Field(base, _, _) -> sema_taint_tags_of(^state, base)
                 }
                 held_fixed: sema_taint_fixed_of(state, held)
-                value_fixed: sema_taint_fixed_in(state, value)
-                sema_taint_check_operator(state, operator, held_fixed, value_fixed, sema_taint_is_str(value), op_span)
+                value_fixed: sema_taint_fixed_in(^state, value)
+                sema_taint_check_operator(^state, operator, held_fixed, value_fixed, sema_taint_is_str(value), op_span)
             }
             if target == {
                 .Local(name, _) -> {
-                    ^tags: sema_taint_tags_of(state, value)
-                    sema_taint_union(tags, state.frames[state.top].under)
-                    if op != None -> sema_taint_union(tags, sema_taint_binding_tags(state, name))
+                    ^tags: sema_taint_tags_of(^state, value)
+                    sema_taint_union(^tags, state.frames[state.top].under)
+                    if op != None -> sema_taint_union(^tags, sema_taint_binding_tags(state, name))
                     old_type: sema_taint_binding_type(state, name)
-                    sema_taint_bind(state, name, tags, old_type)
+                    sema_taint_bind(^state, name, tags, old_type)
                 }
                 .Index(base, index, _, _) -> {
-                    sema_taint_check_steer(state, index, "an index (the address it writes)")
-                    sema_taint_check_expr(graph, state, base)
-                    sema_taint_check_expr(graph, state, index)
+                    sema_taint_check_steer(^state, index, "an index (the address it writes)")
+                    sema_taint_check_expr(graph, ^state, base)
+                    sema_taint_check_expr(graph, ^state, index)
                 }
-                .Field(base, _, _) -> sema_taint_check_expr(graph, state, base)
+                .Field(base, _, _) -> sema_taint_check_expr(graph, ^state, base)
             }
         }
         .Return(value, _) -> {
-            if value == .Val(expression) -> sema_taint_check_expr(graph, state, expression)
-            sema_flow_end(state.frames[state.top].flow)
+            if value == .Val(expression) -> sema_taint_check_expr(graph, ^state, expression)
+            sema_flow_end(^state.frames[state.top].flow)
         }
         .While(cond, body, _, _, _) -> {
-            sema_taint_check_steer(state, cond, "a loop condition")
-            sema_taint_check_expr(graph, state, cond)
-            sema_taint_check_loop_body(graph, state, body)
+            sema_taint_check_steer(^state, cond, "a loop condition")
+            sema_taint_check_expr(graph, ^state, cond)
+            sema_taint_check_loop_body(graph, ^state, body)
         }
         .For(var, _, var2, kind, body, _, _, _, _) -> {
             ^collection_tags: [String]{}
             if kind == {
                 .Range(start, end, step, _) -> {
-                    sema_taint_check_steer(state, start, "a loop bound")
-                    sema_taint_check_steer(state, end, "a loop bound")
-                    sema_taint_check_expr(graph, state, start)
-                    sema_taint_check_expr(graph, state, end)
+                    sema_taint_check_steer(^state, start, "a loop bound")
+                    sema_taint_check_steer(^state, end, "a loop bound")
+                    sema_taint_check_expr(graph, ^state, start)
+                    sema_taint_check_expr(graph, ^state, end)
                     if step == {
                         .Val(value) -> {
-                            sema_taint_check_steer(state, value, "a loop step")
-                            sema_taint_check_expr(graph, state, value)
+                            sema_taint_check_steer(^state, value, "a loop step")
+                            sema_taint_check_expr(graph, ^state, value)
                         }
                         .None -> {}
                     }
                 }
                 .In(collection, step, _) -> {
-                    sema_taint_check_expr(graph, state, collection)
-                    collection_tags = sema_taint_tags_of(state, collection)
+                    sema_taint_check_expr(graph, ^state, collection)
+                    collection_tags = sema_taint_tags_of(^state, collection)
                     if step == {
-                        .Val(value) -> { sema_taint_check_expr(graph, state, value) }
+                        .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
                         .None -> {}
                     }
                 }
             }
-            sema_taint_bind(state, var, collection_tags, None)
+            sema_taint_bind(^state, var, collection_tags, None)
             if var2 == {
-                .Val(second) -> { sema_taint_bind(state, second.name, collection_tags, None) }
+                .Val(second) -> { sema_taint_bind(^state, second.name, collection_tags, None) }
                 .None -> {}
             }
-            sema_taint_check_loop_body(graph, state, body)
+            sema_taint_check_loop_body(graph, ^state, body)
         }
         .Switch(subject, arms, else_body, span) | .ComptimeSwitch(subject, arms, else_body, span) -> {
-            sema_taint_check_steer(state, subject, "a switch")
-            sema_taint_check_expr(graph, state, subject)
+            sema_taint_check_steer(^state, subject, "a switch")
+            sema_taint_check_expr(graph, ^state, subject)
             // A statement `if` is a switch on `true` whose arm conditions
             // are the branches; an arm value compared with the subject
             // decides the branch as well.
-            ^tests: sema_taint_mask_arms(state, subject, arms, else_body, span)
+            ^tests: sema_taint_mask_arms(^state, subject, arms, else_body, span)
             tests.reverse()
             under: state.frames[state.top].under.len()
             before: state.frames[state.top].flow.current.copy()
             ^paths: [SemaFlowFacts]{}
             loop index in 0..<arms.len() {
-                sema_flow_restore(state.frames[state.top].flow, before)
-                sema_taint_check_expr(graph, state, arms[index].cond)
+                sema_flow_restore(^state.frames[state.top].flow, before)
+                sema_taint_check_expr(graph, ^state, arms[index].cond)
                 test: tests.pop() ?? ""
                 if test != "" -> state.frames[state.top].under.push(test)
-                sema_taint_check_block(graph, state, arms[index].body)
-                sema_flow_reach(state.frames[state.top].flow, paths)
+                sema_taint_check_block(graph, ^state, arms[index].body)
+                sema_flow_reach(state.frames[state.top].flow, ^paths)
             }
-            if else_body == .Val(body) -> sema_taint_walk_path(graph, state, before, body, paths)
+            if else_body == .Val(body) -> sema_taint_walk_path(graph, ^state, before, body, ^paths)
             loop state.frames[state.top].under.len() > under -> ^_: state.frames[state.top].under.pop()
             // Core's own switches are all settled: none is open.
             exhaustive: if module_is_core(state.frames[state.top].module_identity) -> sema_flow_arms_exhaustive(arms, [Span]{}, span) else -> sema_flow_arms_exhaustive(arms, state.open_switches, span)
             ^splits: [SemaFlowSplit]{}
-            sema_flow_arms_meet(state.frames[state.top].flow, before, paths, else_body != None, exhaustive, splits)
+            sema_flow_arms_meet(^state.frames[state.top].flow, before, paths, else_body != None, exhaustive, ^splits)
         }
         .CountedLoop(init, cond, step, body, _, _, _) -> {
-            sema_taint_check_expr(graph, state, init.init)
-            sema_taint_check_steer(state, cond, "a loop condition")
-            sema_taint_check_expr(graph, state, cond)
-            entered: sema_flow_loop_enter(state.frames[state.top].flow)
-            sema_taint_check_block(graph, state, body)
-            if step == .Val(item) -> sema_taint_check_stmt(graph, state, item)
+            sema_taint_check_expr(graph, ^state, init.init)
+            sema_taint_check_steer(^state, cond, "a loop condition")
+            sema_taint_check_expr(graph, ^state, cond)
+            entered: sema_flow_loop_enter(^state.frames[state.top].flow)
+            sema_taint_check_block(graph, ^state, body)
+            if step == .Val(item) -> sema_taint_check_stmt(graph, ^state, item)
             ^splits: [SemaFlowSplit]{}
-            sema_flow_loop_leave(state.frames[state.top].flow, entered, splits)
+            sema_flow_loop_leave(^state.frames[state.top].flow, entered, ^splits)
         }
-        .Loop(body, _, _, _) -> { sema_taint_check_loop_body(graph, state, body) }
+        .Loop(body, _, _, _) -> { sema_taint_check_loop_body(graph, ^state, body) }
         .Unsafe(_, audit_expr, body, _) -> {
             if audit_expr == {
-                .Val(value) -> { sema_taint_check_expr(graph, state, value) }
+                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
                 .None -> {}
             }
-            sema_taint_check_block(graph, state, body)
+            sema_taint_check_block(graph, ^state, body)
         }
         .Impure(_, reason_expr, body, _) -> {
             if reason_expr == {
-                .Val(value) -> { sema_taint_check_expr(graph, state, value) }
+                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
                 .None -> {}
             }
-            sema_taint_check_block(graph, state, body)
+            sema_taint_check_block(graph, ^state, body)
         }
         .TaskGroup(_, _, args, body, _) -> {
-            if args.stack == .Val(value) -> sema_taint_check_expr(graph, state, value)
+            if args.stack == .Val(value) -> sema_taint_check_expr(graph, ^state, value)
             if args.limit == {
-                .Val(value) -> { sema_taint_check_expr(graph, state, value) }
+                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
                 .None -> {}
             }
-            sema_taint_check_block(graph, state, body)
+            sema_taint_check_block(graph, ^state, body)
         }
         .AssumeDet(_, reason_expr, body, _) -> {
-            sema_taint_check_expr(graph, state, reason_expr)
-            sema_taint_check_block(graph, state, body)
+            sema_taint_check_expr(graph, ^state, reason_expr)
+            sema_taint_check_block(graph, ^state, body)
         }
         .ScopeMember(_, _, args, _, body, _, _, _) -> {
-            loop argument in args -> sema_taint_check_expr(graph, state, argument)
-            sema_taint_check_block(graph, state, body)
+            loop argument in args -> sema_taint_check_expr(graph, ^state, argument)
+            sema_taint_check_block(graph, ^state, body)
         }
         // An `#Overflow(mode) { … }` block sets the overflow mode of its body.
         .Policy(declarations, body, _) -> {
@@ -3112,28 +3112,28 @@ sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             if sema_policy_arithmetic_mode(declarations) == .Val(mode) {
                 state.frames[state.top].wrapping = sema_taint_mode_wraps(Val(mode))
             }
-            sema_taint_check_block(graph, state, body)
+            sema_taint_check_block(graph, ^state, body)
             state.frames[state.top].wrapping = wrapped
         }
         .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Transact(_, _, body, _, _) | .Live(body, _) -> {
-            sema_taint_check_block(graph, state, body)
+            sema_taint_check_block(graph, ^state, body)
         }
         .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            sema_taint_check_expr(graph, state, cond)
+            sema_taint_check_expr(graph, ^state, cond)
             before: state.frames[state.top].flow.current.copy()
             ^paths: [SemaFlowFacts]{}
-            sema_taint_walk_path(graph, state, before, then_body, paths)
-            if else_body == .Val(body) -> sema_taint_walk_path(graph, state, before, body, paths)
+            sema_taint_walk_path(graph, ^state, before, then_body, ^paths)
+            if else_body == .Val(body) -> sema_taint_walk_path(graph, ^state, before, body, ^paths)
             ^splits: [SemaFlowSplit]{}
-            sema_flow_arms_meet(state.frames[state.top].flow, before, paths, else_body != None, false, splits)
+            sema_flow_arms_meet(^state.frames[state.top].flow, before, paths, else_body != None, false, ^splits)
         }
-        .ComptimeBlock(body, _, _) -> { sema_taint_check_block(graph, state, body) }
+        .ComptimeBlock(body, _, _) -> { sema_taint_check_block(graph, ^state, body) }
         .ContextBlock(fields, body, _) -> {
-            loop field in fields -> sema_taint_check_expr(graph, state, field.value)
-            sema_taint_check_block(graph, state, body)
+            loop field in fields -> sema_taint_check_expr(graph, ^state, field.value)
+            sema_taint_check_block(graph, ^state, body)
         }
         .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {
-            sema_flow_leave_loop(state.frames[state.top].flow)
+            sema_flow_leave_loop(^state.frames[state.top].flow)
         }
     }
 }
@@ -3143,7 +3143,7 @@ sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
 sema_taint_check_block: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, body: [Stmt]) {
     loop statement in body {
         if state.frames[state.top].flow.ended -> break
-        sema_taint_check_stmt(graph, state, statement)
+        sema_taint_check_stmt(graph, ^state, statement)
     }
 }
 
@@ -3155,9 +3155,9 @@ sema_taint_flow_start: fn() -> SemaFlowWalk<SemaTaintPlane> Never! {
 // Walk one path from `before`; when it falls through to the end of `body`,
 // its store joins `paths`.
 sema_taint_walk_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, before: SemaFlowFacts, body: [Stmt], paths: ^[SemaFlowFacts]) {
-    sema_flow_restore(state.frames[state.top].flow, before)
-    sema_taint_check_block(graph, state, body)
-    sema_flow_reach(state.frames[state.top].flow, paths)
+    sema_flow_restore(^state.frames[state.top].flow, before)
+    sema_taint_check_block(graph, ^state, body)
+    sema_flow_reach(state.frames[state.top].flow, ^paths)
 }
 
 // The taint plane's join (SemaFlowPlane): a binding on one path only keeps
@@ -3166,7 +3166,7 @@ sema_taint_join: fn(one: ^^SemaFlowFact, other: ^^SemaFlowFact) -> SemaFlowFact 
     if !one.held -> return other.move()
     if !other.held -> return one.move()
     ^tags: one.many.move()
-    sema_taint_union(tags, other.many)
+    sema_taint_union(^tags, other.many)
     ^type_name: one.one
     if type_name == "" -> type_name = other.one
     if other.one != "" && type_name != other.one -> type_name = ""
@@ -3177,15 +3177,15 @@ sema_taint_join: fn(one: ^^SemaFlowFact, other: ^^SemaFlowFact) -> SemaFlowFact 
 // no tag, so it reports no split.
 sema_taint_meet: fn(state: ^SemaTaintFlowState, paths: ^^[SemaFlowFacts]) Never! {
     ^splits: [SemaFlowSplit]{}
-    sema_flow_meet(state.frames[state.top].flow, paths, splits)
+    sema_flow_meet(^state.frames[state.top].flow, paths, ^splits)
 }
 
 // A loop's body, met by the one loop rule (sema_flow_loop_leave).
 sema_taint_check_loop_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, body: [Stmt]) {
-    entered: sema_flow_loop_enter(state.frames[state.top].flow)
-    sema_taint_check_block(graph, state, body)
+    entered: sema_flow_loop_enter(^state.frames[state.top].flow)
+    sema_taint_check_block(graph, ^state, body)
     ^splits: [SemaFlowSplit]{}
-    sema_flow_loop_leave(state.frames[state.top].flow, entered, splits)
+    sema_flow_loop_leave(^state.frames[state.top].flow, entered, ^splits)
 }
 
 sema_taint_same_span: fn(left: Span?, right: Span?) -> Bool Never! {
@@ -3260,7 +3260,7 @@ sema_taint_register_scrubbers: fn(catalog: SemaTaintCatalog, graph: SemaRegistra
         }
         if found.len() == 0 -> next
         if sema_registration_module_index(graph, fact.module_identity) == .Val(module_index) {
-            sema_attach_diagnostic_source_locations(found, 0, graph.modules[module_index].source_segments)
+            sema_attach_diagnostic_source_locations(^found, 0, graph.modules[module_index].source_segments)
         }
         loop diagnostic in found -> diagnostics.push(diagnostic)
     }
@@ -3270,8 +3270,8 @@ sema_taint_initial_parameter_bindings: fn(graph: SemaRegistrationGraph, state: ^
     loop parameter_index in 0..<function.params.len() {
         ^tags: sema_taint_type_tags(function.params[parameter_index].ty)
         ^module_identity: state.frames[state.top].module_identity
-        sema_taint_validate_type_tags(graph, function.params[parameter_index].ty, module_identity, state, function.params[parameter_index].ty_span)
-        sema_taint_check_wide_type(state, function.params[parameter_index].ty, function.params[parameter_index].ty_span)
+        sema_taint_validate_type_tags(graph, function.params[parameter_index].ty, module_identity, ^state, function.params[parameter_index].ty_span)
+        sema_taint_check_wide_type(^state, function.params[parameter_index].ty, function.params[parameter_index].ty_span)
         ^type_name: sema_taint_type_name(function.params[parameter_index].ty)
         if function.params[parameter_index].name == "self" {
             if function.params[parameter_index].ty == {
@@ -3281,7 +3281,7 @@ sema_taint_initial_parameter_bindings: fn(graph: SemaRegistrationGraph, state: ^
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
         }
-        sema_taint_bind(state, function.params[parameter_index].name, tags, type_name)
+        sema_taint_bind(^state, function.params[parameter_index].name, tags, type_name)
     }
 }
 
@@ -3294,20 +3294,20 @@ sema_taint_check_function: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlo
     if sema_function_arithmetic_policy(function.markers) == .Val(policy) {
         state.frames[state.top].wrapping = sema_taint_mode_wraps(Val(policy.mode))
     }
-    sema_taint_initial_parameter_bindings(graph, state, function, owner)
+    sema_taint_initial_parameter_bindings(graph, ^state, function, owner)
     if function.return_type == .Val(ty) {
-        sema_taint_check_wide_type(state, ty, function.return_type_span ?? function.name_span)
+        sema_taint_check_wide_type(^state, ty, function.return_type_span ?? function.name_span)
     }
     state.frames[state.top].exits = [Span]{}
     state.frames[state.top].exit_tests = [Span]{}
     state.frames[state.top].exit_tags = [String]{}
     state.frames[state.top].exit_marks = [Int]{}
-    sema_taint_check_block(graph, state, function.body)
+    sema_taint_check_block(graph, ^state, function.body)
     if state.frames[state.top].exits.len() > 0 {
         read: loop parameter in function.params if parameter.convention == .Read && sema_taint_is_list(parameter.ty) -> parameter.name.copy()
-        sema_taint_settle_exits(state, function.body, read)
+        sema_taint_settle_exits(^state, function.body, read)
     }
-    sema_taint_finish_body(graph, state, module_index, found)
+    sema_taint_finish_body(graph, ^state, module_index, ^found)
 }
 
 sema_taint_check_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, body: [Stmt], found: ^[Diagnostic]) {
@@ -3318,16 +3318,16 @@ sema_taint_check_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
     state.frames[state.top].exit_tests = [Span]{}
     state.frames[state.top].exit_tags = [String]{}
     state.frames[state.top].exit_marks = [Int]{}
-    sema_taint_check_block(graph, state, body)
-    if state.frames[state.top].exits.len() > 0 -> sema_taint_settle_exits(state, body, [String]{})
-    sema_taint_finish_body(graph, state, module_index, found)
+    sema_taint_check_block(graph, ^state, body)
+    if state.frames[state.top].exits.len() > 0 -> sema_taint_settle_exits(^state, body, [String]{})
+    sema_taint_finish_body(graph, ^state, module_index, ^found)
 }
 
 sema_taint_finish_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, found: ^[Diagnostic]) {
     if state.frames[state.top].diagnostics.len() == 0 {
         return
     }
-    sema_attach_diagnostic_source_locations(state.frames[state.top].diagnostics, 0, graph.modules[module_index].source_segments)
+    sema_attach_diagnostic_source_locations(^state.frames[state.top].diagnostics, 0, graph.modules[module_index].source_segments)
     state.frames[state.top].diagnostics.reverse()
     loop state.frames[state.top].diagnostics.len() > 0 {
         diagnostic: state.frames[state.top].diagnostics.pop() ?? break
@@ -3342,21 +3342,21 @@ sema_taint_check_module: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowS
     state.frames[state.top].masked = [Span]{}
     state.frames[state.top].module_identity = graph.modules[module_index].module_identity
     state.frames[state.top].tables = graph.modules[module_index].program.tables
-    state.frames[state.top].scope_at = sema_taint_scope_row(graph, state, graph.modules[module_index].module_identity)
+    state.frames[state.top].scope_at = sema_taint_scope_row(graph, ^state, graph.modules[module_index].module_identity)
     state.frames[state.top].fixed_tags = sema_taint_fixed_tags(graph, state.catalog, state.frames[state.top].module_identity)
     loop item in graph.modules[module_index].program.items {
         if item == {
             .Func(function) -> {
-                sema_taint_check_function(graph, state, module_index, function, "", found)
+                sema_taint_check_function(graph, ^state, module_index, function, "", ^found)
             }
             .Struct(definition) -> {
                 state.frames[state.top].diagnostics = [Diagnostic]{}
                 loop field in definition.fields {
-                    sema_taint_check_wide_type(state, field.ty, field.ty_span)
+                    sema_taint_check_wide_type(^state, field.ty, field.ty_span)
                 }
-                sema_taint_finish_body(graph, state, module_index, found)
+                sema_taint_finish_body(graph, ^state, module_index, ^found)
                 loop method in definition.methods {
-                    sema_taint_check_function(graph, state, module_index, method, definition.name, found)
+                    sema_taint_check_function(graph, ^state, module_index, method, definition.name, ^found)
                 }
                 // A derived provider's body (Prelude/Derives.jet) is no authored
                 // code: a fixed value steers it where a derived method is
@@ -3365,23 +3365,23 @@ sema_taint_check_module: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowS
                 loop trait_impl in definition.trait_impls {
                     if trait_impl.compiler_generated -> next
                     loop method in trait_impl.methods {
-                        sema_taint_check_function(graph, state, module_index, method, definition.name, found)
+                        sema_taint_check_function(graph, ^state, module_index, method, definition.name, ^found)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_taint_check_function(graph, state, module_index, method, definition.name, found)
+                    sema_taint_check_function(graph, ^state, module_index, method, definition.name, ^found)
                 }
             }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    sema_taint_check_function(graph, state, module_index, method, definition.type_name, found)
+                    sema_taint_check_function(graph, ^state, module_index, method, definition.type_name, ^found)
                 }
             }
-            .Test(test) -> { sema_taint_check_body(graph, state, module_index, test.body, found) }
+            .Test(test) -> { sema_taint_check_body(graph, ^state, module_index, test.body, ^found) }
             .ErrorConv(definition) -> {
-                sema_taint_check_body(graph, state, module_index, definition.body, found)
+                sema_taint_check_body(graph, ^state, module_index, definition.body, ^found)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -3416,9 +3416,9 @@ sema_taint_prepared_empty: fn() -> SemaTaintPrepared Never! {
 sema_taint_catalog_summarize: fn(catalog: ^SemaTaintCatalog) Never! {
     ^fixed_names: [String]{"Secret"}
     loop fact in catalog.tags {
-        if fact.fixed -> sema_taint_add(fixed_names, fact.name)
-        loop deny in fact.deny -> sema_taint_add(catalog.all_denies, deny)
-        loop source in fact.from -> sema_taint_add(catalog.all_sources, source)
+        if fact.fixed -> sema_taint_add(^fixed_names, fact.name)
+        loop deny in fact.deny -> sema_taint_add(^catalog.all_denies, deny)
+        loop source in fact.from -> sema_taint_add(^catalog.all_sources, source)
         if !module_is_none(fact.module_identity) && fact.from.len() > 0 {
             catalog.has_user_from = true
         }
@@ -3439,11 +3439,11 @@ sema_taint_catalog_summarize: fn(catalog: ^SemaTaintCatalog) Never! {
 
 sema_taint_prepare: fn(graph: SemaRegistrationGraph) -> SemaTaintPrepared {
     ^prepared: sema_taint_prepared_empty()
-    sema_taint_collect_items(prepared.catalog, graph)
-    if sema_taint_names_sources(graph) -> sema_taint_collect_known_sources(prepared.catalog, graph)
-    sema_taint_collect_tag_declarations(prepared.catalog, graph, prepared.reports)
-    sema_taint_catalog_summarize(prepared.catalog)
-    sema_taint_register_scrubbers(prepared.catalog, graph, prepared.reports)
+    sema_taint_collect_items(^prepared.catalog, graph)
+    if sema_taint_names_sources(graph) -> sema_taint_collect_known_sources(^prepared.catalog, graph)
+    sema_taint_collect_tag_declarations(^prepared.catalog, graph, ^prepared.reports)
+    sema_taint_catalog_summarize(^prepared.catalog)
+    sema_taint_register_scrubbers(prepared.catalog, graph, ^prepared.reports)
     loop module_index in 0..<graph.modules.len() {
         ^weight: 0
         loop item in graph.modules[module_index].program.items {

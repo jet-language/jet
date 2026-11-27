@@ -200,7 +200,7 @@ sema_serde_items_enum_valid: fn(items: [Item], facts: SemaDeriveItemIndex, defin
 // reporting: any problem it would report makes the generated decode invalid.
 sema_serde_items_union_shapes_invalid: fn(items: [Item], ty: Type, span: Span) -> Bool Never! {
     ^problems: [Diagnostic]{}
-    sema_registration_serde_union_shapes(items, ty, span, problems)
+    sema_registration_serde_union_shapes(items, ty, span, ^problems)
     problems.len() > 0
 }
 
@@ -1259,9 +1259,9 @@ sema_serde_items_migration_helpers: fn(definition: StructDef, items: [Item], spa
     blocks: sema_serde_items_migration_blocks(definition, items)
     ^helpers: [Item]{}
     if blocks.len() == 0 -> return helpers
-    sema_serde_items_migration_codec(definition, items, blocks, false, blocks[0].type_span, blocks[0].span, helpers, span)
+    sema_serde_items_migration_codec(definition, items, blocks, false, blocks[0].type_span, blocks[0].span, ^helpers, span)
     if sema_serde_items_has_secret(definition) {
-        sema_serde_items_migration_codec(definition, items, blocks, true, sema_serde_items_decode_span(blocks[0].type_span), sema_serde_items_decode_span(blocks[0].span), helpers, span)
+        sema_serde_items_migration_codec(definition, items, blocks, true, sema_serde_items_decode_span(blocks[0].type_span), sema_serde_items_decode_span(blocks[0].span), ^helpers, span)
     }
     loop (block_index, block) in blocks {
         loop operation in block.ops {
@@ -2036,7 +2036,7 @@ sema_codec_demand_type: fn(graph: SemaRegistrationGraph, trait_name: String, ty:
         return
     }
     ^names: [String]{}
-    sema_codec_type_names(ty, names)
+    sema_codec_type_names(ty, ^names)
     if names.len() > 0 -> sema_codec_demand_add(graph.codec_demand, trait_name, names)
 }
 
@@ -2047,24 +2047,24 @@ sema_codec_type_names: fn(ty: Type, names: ^[String]) Never! {
         .Named(name) -> { names.push(sema_serde_named_leaf(name)) }
         .Apply(name, args) -> {
             names.push(sema_serde_named_leaf(name))
-            loop arg in args -> sema_codec_type_names(arg, names)
+            loop arg in args -> sema_codec_type_names(arg, ^names)
         }
         .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> {
-            sema_codec_type_names(inner, names)
+            sema_codec_type_names(inner, ^names)
         }
         .Map(key, _, value) -> {
-            sema_codec_type_names(key, names)
-            sema_codec_type_names(value, names)
+            sema_codec_type_names(key, ^names)
+            sema_codec_type_names(value, ^names)
         }
         .Result(ok, err) -> {
-            sema_codec_type_names(ok, names)
-            sema_codec_type_names(err, names)
+            sema_codec_type_names(ok, ^names)
+            sema_codec_type_names(err, ^names)
         }
         .Tuple(fields) -> {
-            loop field in fields -> sema_codec_type_names(field.ty, names)
+            loop field in fields -> sema_codec_type_names(field.ty, ^names)
         }
         .Union(members) -> {
-            loop member in members -> sema_codec_type_names(member, names)
+            loop member in members -> sema_codec_type_names(member, ^names)
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -2075,12 +2075,12 @@ sema_codec_type_names: fn(ty: Type, names: ^[String]) Never! {
 // exists: the items a user template generates into a registered module.
 sema_serde_graph_codecs: fn(graph: SemaRegistrationGraph, items: [Item]) -> SemaCodecNames {
     ^names: [String]{}
-    loop item in items -> sema_derive_held_type_names(item, names)
+    loop item in items -> sema_derive_held_type_names(item, ^names)
     ^codecs: SemaCodecNames{names: name_table_sized(names.len() + 3)}
     loop name in names {
         loop reference in sema_registration_impl_rows_named(graph, name) {
             trait_name: graph.modules[reference.module_index].impls[reference.row].trait_name ?? next
-            if owned_trait_codec(trait_name) -> sema_codec_names_add(codecs, trait_name, name)
+            if owned_trait_codec(trait_name) -> sema_codec_names_add(^codecs, trait_name, name)
         }
     }
     codecs
@@ -2090,7 +2090,7 @@ sema_serde_graph_codecs: fn(graph: SemaRegistrationGraph, items: [Item]) -> Sema
 // `type_names`.
 sema_codec_demand_add: fn(demand: Shared<SemaCodecDemand>, trait_name: String, type_names: [String]) {
     permit: demand.guard_edit()
-    loop type_name in type_names -> sema_codec_demand_record(permit.value, trait_name, type_name)
+    loop type_name in type_names -> sema_codec_demand_record(^permit.value, trait_name, type_name)
 }
 
 // Records that `trait_name` is met at `type_name`: captured while
@@ -2099,7 +2099,7 @@ sema_codec_demand_record: fn(demand: ^SemaCodecDemand, trait_name: String, type_
     if demand.capturing {
         demand.captured.push(SemaCodecWant{trait_name: trait_name, type_name: type_name})
     }
-    slot: name_pair_slot(demand.names, trait_name, type_name)
+    slot: name_pair_slot(^demand.names, trait_name, type_name)
     if demand.present.get(slot) ?? false {
         return
     }
@@ -2109,7 +2109,7 @@ sema_codec_demand_record: fn(demand: ^SemaCodecDemand, trait_name: String, type_
 
 sema_codec_demand_take: fn(demand: Shared<SemaCodecDemand>) -> [SemaCodecWant] {
     permit: demand.guard_edit()
-    compiler_take_rows<SemaCodecWant>(permit.value.order)
+    compiler_take_rows<SemaCodecWant>(^permit.value.order)
 }
 
 // A checked call reaches a codec: a generated codec method itself, or an
@@ -2124,7 +2124,7 @@ sema_codec_demand_call: fn(program: SemaProgramTables, callee: SymbolID?, value:
         if graph.codec_method_rows.get(id.id) == .Val(found) {
             trait_name: graph.modules[found.module_index].impls[found.row].trait_name ?? return
             permit: graph.codec_demand.guard_edit()
-            sema_codec_demand_record(permit.value, trait_name, graph.modules[found.module_index].impls[found.row].target_type_name)
+            sema_codec_demand_record(^permit.value, trait_name, graph.modules[found.module_index].impls[found.row].target_type_name)
             return
         }
     }
@@ -2160,7 +2160,7 @@ sema_codec_generated_body: fn(graph: SemaRegistrationGraph, module_index: Int, r
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return None
     ^names: name_table_sized(64)
     ^positions: [SemaCodecItemKey:Int]{}
-    sema_codec_index_module(graph.modules[module_index].program.items, module_index, names, positions)
+    sema_codec_index_module(graph.modules[module_index].program.items, module_index, ^names, ^positions)
     position: sema_codec_position(names, positions, module_index, graph.modules[module_index].impls[row].target_type_name, "") ?? return None
     generated: sema_serde_items_codec_body(graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? return None
     Val(sema_serde_items_method_body(generated, method))
@@ -2206,13 +2206,13 @@ sema_codec_fill_demanded: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
                 if graph.modules[module_index].impls[row].trait_name != (Val(trait_name)) -> next
                 if !sema_codec_impl_pending(graph.modules[module_index].impls[row]) -> next
                 if indexed.get(module_index) == None {
-                    sema_codec_index_module(graph.modules[module_index].program.items, module_index, position_names, positions)
+                    sema_codec_index_module(graph.modules[module_index].program.items, module_index, ^position_names, ^positions)
                     indexed[module_index] = true
                 }
                 type_name: graph.modules[module_index].impls[row].target_type_name
                 declaration: sema_codec_position(position_names, positions, module_index, type_name, "") ?? next
                 generated: sema_serde_items_codec_body(graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? next
-                sema_codec_set_body(graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name, trait_name))
+                sema_codec_set_body(^graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name, trait_name))
                 trail.entries.push(SemaGraphUndo.CodecBody{module_index: module_index, row: row})
                 if !modules.contains(module_index) -> modules.push(module_index)
                 wave[sema_codec_wave_slot(module_index, row)] = true
@@ -2253,13 +2253,13 @@ sema_codec_index_module: fn(items: [Item], module_index: Int, names: ^NameTable,
     loop (position, item) in items {
         ^pair: 0
         if item == {
-            .Struct(definition) -> { pair = name_pair_slot(names, definition.name, "") }
-            .Enum(definition) -> { pair = name_pair_slot(names, definition.name, "") }
-            .Distinct(definition) -> { pair = name_pair_slot(names, definition.name, "") }
+            .Struct(definition) -> { pair = name_pair_slot(^names, definition.name, "") }
+            .Enum(definition) -> { pair = name_pair_slot(^names, definition.name, "") }
+            .Distinct(definition) -> { pair = name_pair_slot(^names, definition.name, "") }
             .Impl(implementation) -> {
                 if !implementation.is_generated_serde -> next
                 trait_name: implementation.trait_name ?? next
-                pair = name_pair_slot(names, implementation.type_name, trait_name)
+                pair = name_pair_slot(^names, implementation.type_name, trait_name)
             }
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 next
@@ -2304,7 +2304,7 @@ sema_codec_set_body: fn(graph: ^SemaRegistrationGraph, module_index: Int, row: I
 // same graph that reaches the codec demands it afresh.
 sema_codec_undo_body: fn(graph: ^SemaRegistrationGraph, module_index: Int, row: Int) {
     position: sema_codec_impl_position(graph.modules[module_index].program.items, graph.modules[module_index].impls[row].target_type_name, graph.modules[module_index].impls[row].trait_name)
-    sema_codec_set_body(graph, module_index, row, SemaSerdeCodecBody{body: [Stmt]{}, read: [Stmt]{}, wire: [Type]{}}, position)
+    sema_codec_set_body(^graph, module_index, row, SemaSerdeCodecBody{body: [Stmt]{}, read: [Stmt]{}, wire: [Type]{}}, position)
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return
     ^demand: graph.codec_demand
     permit: demand.guard_edit()
@@ -2338,7 +2338,7 @@ sema_derive_index_methods: fn(graph: ^SemaRegistrationGraph) {
                 key: symbol_table_key(graph.symbols, id)
                 rows[id.id] = SemaDeriveMethodRow{module_index: module_index, nominal: nominal, method: method}
                 leaf: sema_serde_named_leaf(graph.modules[module_index].nominals[nominal].symbol.name)
-                leaf_id: name_index(name_intern(types.leaves, leaf))
+                leaf_id: name_index(name_intern(^types.leaves, leaf))
                 if leaf_id == types.keys.len() -> types.keys.push([String]{})
                 types.keys[leaf_id].push(key)
             }
@@ -2352,7 +2352,7 @@ sema_derive_demand_add: fn(demand: Shared<SemaDeriveDemand>, keys: [String]) {
     permit: demand.guard_edit()
     loop key in keys {
         if permit.value.capturing -> permit.value.captured.push(key.copy())
-        ^_: name_intern(permit.value.keys, key)
+        ^_: name_intern(^permit.value.keys, key)
     }
 }
 
@@ -2387,7 +2387,7 @@ sema_demand_capture_replay: fn(graph: SemaRegistrationGraph, codecs: [SemaCodecW
     if codecs.len() > 0 {
         permit: graph.codec_demand.guard_edit()
         loop want in codecs {
-            sema_codec_demand_record(permit.value, want.trait_name, want.type_name)
+            sema_codec_demand_record(^permit.value, want.trait_name, want.type_name)
         }
     }
     if derived.len() > 0 -> sema_derive_demand_add(graph.derive_demand, derived)
@@ -2404,7 +2404,7 @@ sema_demand_drain: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
 
 sema_codec_demand_drain: fn(graph: SemaRegistrationGraph) -> [SemaCodecWant] {
     ^permit: graph.codec_demand.guard_edit()
-    ^keys: compiler_take_rows<SemaCodecWant>(permit.value.order)
+    ^keys: compiler_take_rows<SemaCodecWant>(^permit.value.order)
     permit.value.names = name_table_sized(16)
     permit.value.present = [Int:Bool]{}
     keys
@@ -2413,7 +2413,7 @@ sema_codec_demand_drain: fn(graph: SemaRegistrationGraph) -> [SemaCodecWant] {
 // The derived method keys recorded since the last drain, in key order.
 sema_derive_demand_drain: fn(graph: SemaRegistrationGraph) -> [String] {
     ^permit: graph.derive_demand.guard_edit()
-    ^texts: compiler_take_rows<String>(permit.value.keys.texts)
+    ^texts: compiler_take_rows<String>(^permit.value.keys.texts)
     permit.value.keys = name_table_sized(16)
     ^keys: [String]{}
     loop at in 1..<texts.len() -> keys.push(texts[at])
@@ -2424,13 +2424,13 @@ sema_derive_demand_drain: fn(graph: SemaRegistrationGraph) -> [String] {
 sema_codec_demand_capture_take: fn(graph: SemaRegistrationGraph, capturing: Bool) -> [SemaCodecWant] {
     ^permit: graph.codec_demand.guard_edit()
     permit.value.capturing = capturing
-    compiler_take_rows<SemaCodecWant>(permit.value.captured)
+    compiler_take_rows<SemaCodecWant>(^permit.value.captured)
 }
 
 sema_derive_demand_capture_take: fn(graph: SemaRegistrationGraph, capturing: Bool) -> [String] {
     ^permit: graph.derive_demand.guard_edit()
     permit.value.capturing = capturing
-    compiler_take_rows<String>(permit.value.captured)
+    compiler_take_rows<String>(^permit.value.captured)
 }
 
 // A checked call names a demand-checked derived method.
@@ -2453,7 +2453,7 @@ sema_derive_demand_type: fn(graph: SemaRegistrationGraph, ty: Type) {
         return
     }
     ^names: [String]{}
-    sema_codec_type_names(ty, names)
+    sema_codec_type_names(ty, ^names)
     loop name in names {
         leaf: name_find(graph.derive_type_methods.leaves, name) ?? next
         keys: graph.derive_type_methods.keys[name_index(leaf)]

@@ -175,7 +175,7 @@ sema_local_splice_demand_snapshot: fn(graph: SemaRegistrationGraph) -> SemaLocal
     ^codec_keys: codecs.value.copy()
     codec_keys.capturing = false
     codec_keys.captured = [SemaCodecWant]{}
-    SemaLocalSpliceDemand{codecs: Shared{codec_keys.move()}, derived: Shared{SemaDeriveDemand{keys: derived.value.keys.copy()}}}
+    SemaLocalSpliceDemand{codecs: Shared{codec_keys}, derived: Shared{SemaDeriveDemand{keys: derived.value.keys.copy()}}}
 }
 
 // Makes `next` the demand the graph's checks record into and returns the
@@ -406,7 +406,7 @@ sema_local_splice_drop_diagnostics: fn(diagnostics: ^[Diagnostic], dropped: [Str
     }
     ^taken: [Bool]{}
     loop _ in dropped -> taken.push(false)
-    ^held: compiler_take_rows<Diagnostic>(diagnostics)
+    ^held: compiler_take_rows<Diagnostic>(^diagnostics)
     loop diagnostic in held {
         text: "{diagnostic:Debug}"
         ^found: false
@@ -426,7 +426,7 @@ sema_local_splice_drop_diagnostics: fn(diagnostics: ^[Diagnostic], dropped: [Str
 sema_local_splice_slots: fn(functions: [FnBody]) -> SemaComptimeKeyRows Never! {
     ^slots: SemaComptimeKeyRows{keys: name_table_sized(functions.len() + 1), rows: [Int]{-1}}
     loop index in 0..<functions.len() {
-        id: name_index(name_intern(slots.keys, functions[index].key))
+        id: name_index(name_intern(^slots.keys, functions[index].key))
         if id == slots.rows.len() -> slots.rows.push(index) else -> slots.rows[id] = -1
     }
     slots
@@ -450,7 +450,7 @@ SemaLocalSpliceSlot: struct {
 sema_local_splice_settle: fn(interner: Interner, body: ^FnBody, finalized: FnBody) Never! {
     if finalized.ret == .Val(.Result(_, err)) {
         never: Type.Named{name: "Never"}
-        if err == never && body.ret != finalized.ret -> sema_failure_reconcile_function(body)
+        if err == never && body.ret != finalized.ret -> sema_failure_reconcile_function(^body)
     }
     body.effects = finalized.effects.copy()
     body.effect_scope = finalized.effect_scope.copy()
@@ -465,7 +465,7 @@ sema_local_splice_settle: fn(interner: Interner, body: ^FnBody, finalized: FnBod
 // Drops the landed sources from `sources` (`landed` holds their module and
 // key) into `aside`.
 sema_local_splice_unlanded: fn(sources: ^[SemaComptimeBodySource], landed: SemaComptimeKeySet, aside: ^[SemaComptimeBodySource]) Never! {
-    ^held: compiler_take_rows<SemaComptimeBodySource>(sources)
+    ^held: compiler_take_rows<SemaComptimeBodySource>(^sources)
     held.reverse()
     loop held.len() > 0 {
         ^source: held.pop() ?? break
@@ -493,7 +493,7 @@ sema_local_splice_valued: fn(landed: SemaComptimeKeySet, after: [SemaModuleBodyR
     ^remaining: SemaComptimeKeySet{}
     loop rows in after {
         loop source in rows.comptime_body_sources {
-            ^_: sema_comptime_key_set_add(remaining, source.module_identity, source.key)
+            ^_: sema_comptime_key_set_add(^remaining, source.module_identity, source.key)
         }
     }
     ^valued: SemaComptimeKeySet{}
@@ -501,7 +501,7 @@ sema_local_splice_valued: fn(landed: SemaComptimeKeySet, after: [SemaModuleBodyR
         module_identity: sema_comptime_key_set_module(landed, pair)
         key: sema_comptime_key_set_key(landed, pair)
         if !sema_comptime_key_set_has(remaining, module_identity, key) {
-            ^_: sema_comptime_key_set_add(valued, module_identity, key)
+            ^_: sema_comptime_key_set_add(^valued, module_identity, key)
         }
     }
     valued
@@ -620,7 +620,7 @@ sema_local_splice_hold_all: fn(interner: Interner, modules: [SemaGraphModuleResu
     ^done: sema_local_splice_hold_parts(interner, modules, owner_modules, sites, after, into, parts)
     ^holds: [SemaLocalSpliceHold]{}
     loop done_index in 0..<done.len() {
-        compiler_transfer_rows<SemaLocalSpliceHold>(holds, done[done_index].holds)
+        compiler_transfer_rows<SemaLocalSpliceHold>(^holds, ^done[done_index].holds)
     }
     holds
 }
@@ -677,7 +677,7 @@ sema_local_splice_hold: fn(interner: Interner, owner: SemaGraphModuleResult, sit
         module_texts = sema_local_splice_diagnostic_texts(owner.diagnostics)
     }
     ^settled: 0
-    refusal: sema_local_splice_hold_bodies(interner, owner.functions, sites, rows, new, into, settled)
+    refusal: sema_local_splice_hold_bodies(interner, owner.functions, sites, ^rows, new, into, ^settled)
     SemaLocalSpliceHold{rows: rows.move(), difference: difference, diagnostics_differ: differ, old_texts: old_texts.move(), new_texts: new_texts.move(), module_texts: module_texts.move(), refusal: refusal, settled: settled}
 }
 
@@ -705,7 +705,7 @@ sema_local_splice_hold_bodies: fn(interner: Interner, finalized: [FnBody], sites
         }
         slot: sema_comptime_key_row(slots, rows.functions[index].key) ?? -1
         if slot < 0 -> return Val("bodies")
-        if stamped -> sema_local_splice_settle(interner, rows.functions[index], finalized[slot])
+        if stamped -> sema_local_splice_settle(interner, ^rows.functions[index], finalized[slot])
         if rows.functions[index] != finalized[slot] -> return Val("finalized_bodies")
         settled += 1
     }
@@ -719,7 +719,7 @@ sema_local_splice_computed: fn(landed: SemaComptimeKeySet, values: [SemaComptime
     ^computed: SemaComptimeKeySet{}
     loop value in values {
         if sema_comptime_key_set_has(landed, value.module_identity, value.key) && sema_comptime_local_value_reason(value.value) == None {
-            ^_: sema_comptime_key_set_add(computed, value.module_identity, value.key)
+            ^_: sema_comptime_key_set_add(^computed, value.module_identity, value.key)
         }
     }
     computed
@@ -752,11 +752,11 @@ sema_local_splice_demands_core: fn(graph: SemaRegistrationGraph, functions: [Sem
     ^names: sema_core_demand_names_new()
     loop result in functions {
         if result.function == .Val(function) {
-            sema_core_demand_body_keys(function, graph.decls, graph.symbols, names)
+            sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^names)
         }
         loop fact in result.call_facts {
             if fact.callee == .Val(callee) {
-                sema_core_demand_symbol_key(graph.symbols, callee, names)
+                sema_core_demand_symbol_key(graph.symbols, callee, ^names)
             }
         }
     }
@@ -784,12 +784,12 @@ sema_local_splice_named_core: fn(graph: SemaRegistrationGraph, rows: [SemaModule
     loop module_rows in rows {
         loop function in module_rows.functions {
             if name_find(owners, function.key) != None {
-                sema_core_demand_body_keys(function, graph.decls, graph.symbols, names)
+                sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^names)
             }
         }
         loop fact in module_rows.call_facts {
             if fact.callee == .Val(callee) && !symbol_is_local(callee) {
-                ^_: name_intern(called, sema_core_demand_template_key(symbol_table_key(graph.symbols, callee)))
+                ^_: name_intern(^called, sema_core_demand_template_key(symbol_table_key(graph.symbols, callee)))
             }
         }
     }
@@ -798,9 +798,9 @@ sema_local_splice_named_core: fn(graph: SemaRegistrationGraph, rows: [SemaModule
         ^key: keys.pop() ?? break
         ^template: sema_core_demand_template_key(key)
         if name_find(called, template) != None -> next
-        if sema_core_demand_row(graph.core_demand, key) != None -> ^_: name_intern(named, key)
+        if sema_core_demand_row(graph.core_demand, key) != None -> ^_: name_intern(^named, key)
         if sema_core_demand_row(graph.core_demand, template) != None {
-            ^_: name_intern(named, template)
+            ^_: name_intern(^named, template)
         }
     }
     named
@@ -825,7 +825,7 @@ sema_local_splice_landed_keys: fn(landed: [SemaComptimeItemSource]) -> SemaCompt
     ^keys: SemaComptimeKeySet{}
     loop source in landed {
         if !source.local_value && !source.local_binding -> return None
-        ^_: sema_comptime_key_set_add(keys, source.module_identity, source.key)
+        ^_: sema_comptime_key_set_add(^keys, source.module_identity, source.key)
     }
     Val(keys)
 }
@@ -837,7 +837,7 @@ sema_local_splice_binding_failed: fn(landed: [SemaComptimeItemSource], values: [
     ^bindings: SemaComptimeKeySet{}
     loop source in landed {
         if source.local_binding {
-            ^_: sema_comptime_key_set_add(bindings, source.module_identity, source.key)
+            ^_: sema_comptime_key_set_add(^bindings, source.module_identity, source.key)
         }
     }
     if sema_comptime_key_set_len(bindings) == 0 -> return false
@@ -887,9 +887,9 @@ sema_local_value_splice: fn(
     // lint on Core source only rides the list until sema_finalize_graph
     // drops it, so the functions a pass adds may bring those.
     ^earlier_diagnostics: [Diagnostic]{}
-    earlier_complete: sema_comptime_function_diagnostics(earlier_functions, earlier_diagnostics)
+    earlier_complete: sema_comptime_function_diagnostics(earlier_functions, ^earlier_diagnostics)
     ^pass_diagnostics: [Diagnostic]{}
-    pass_complete: sema_comptime_function_diagnostics(comptime_functions, pass_diagnostics)
+    pass_complete: sema_comptime_function_diagnostics(comptime_functions, ^pass_diagnostics)
     if earlier_complete != pass_complete || sema_local_splice_kept_diagnostics(earlier_diagnostics, own_check: graph.core_own_check) != sema_local_splice_kept_diagnostics(pass_diagnostics, own_check: graph.core_own_check) {
         return sema_local_splice_none(graph)
     }
@@ -897,10 +897,10 @@ sema_local_value_splice: fn(
         return sema_local_splice_none(graph)
     }
     ^facts: [SemaPassFacts]{}
-    ^splice: sema_local_splice_owners(graph, trail, finalized.modules, landed_keys, SemaLocalSpliceInto.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, threads, trace_sink, facts)
+    ^splice: sema_local_splice_owners(graph, ^trail, ^finalized.modules, landed_keys, SemaLocalSpliceInto.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, threads, trace_sink, ^facts)?
     if splice.spliced {
         ^aside: sema_local_splice_aside()
-        sema_local_splice_unlanded(finalized.comptime_body_sources, splice.valued, aside.sources)
+        sema_local_splice_unlanded(^finalized.comptime_body_sources, splice.valued, ^aside.sources)
         sema_local_splice_release(aside, threads)
     }
     splice
@@ -966,7 +966,7 @@ sema_local_value_land: fn(
         sema_local_splice_refused(trace_sink, "binding_failed", sema_comptime_key_set_len(landed_keys))
         return sema_local_splice_none(graph)
     }
-    sema_local_splice_owners(graph, trail, modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, threads, trace_sink, carried)
+    sema_local_splice_owners(graph, ^trail, ^modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, threads, trace_sink, ^carried)?
 }
 
 // Checks the owner functions of the landed sites (`landed`, by module and
@@ -999,8 +999,8 @@ sema_local_splice_owners: fn(
         loop source in modules[module_index].comptime_body_sources {
             if !sema_comptime_key_set_has(landed, source.module_identity, source.key) -> next
             if source.function_key == "" -> return sema_local_splice_none(graph)
-            ^_: sema_comptime_key_set_add(found, source.module_identity, source.key)
-            ^_: name_intern(owners, source.function_key)
+            ^_: sema_comptime_key_set_add(^found, source.module_identity, source.key)
+            ^_: name_intern(^owners, source.function_key)
             owner_module[module_index] = true
         }
     }
@@ -1043,7 +1043,7 @@ sema_local_splice_owners: fn(
             }
             slot: sema_comptime_key_row(module_slots[module_index], result.function_key) ?? -1
             if slot < 0 || modules[module_index].functions[slot].stand_in -> next
-            ^_: name_intern(owners, result.function_key)
+            ^_: name_intern(^owners, result.function_key)
             owner_module[module_index] = true
         }
     }
@@ -1055,29 +1055,29 @@ sema_local_splice_owners: fn(
     graph.core_wave_rows = owners.move()
     hook_access: sema_host_hook_access(host_hooks)
     checked_types: sema_stage_checked_types(modules)
-    held: sema_module_body_rows_take(modules, owner_modules)
+    held: sema_module_body_rows_take(^modules, owner_modules)
     // Each check records the codecs and derived methods it demands afresh:
     // a generated body stands only on demand, so the two checks must demand
     // the same ones, or the full recheck generates other bodies than the
     // finalization did (the earlier check's demand includes what an owner
     // the pass's result replaces demanded as a body).
     ^earlier_start: sema_local_splice_demand_empty()
-    ^finalized_demand: sema_local_splice_demand_swap(graph, earlier_start)
+    ^finalized_demand: sema_local_splice_demand_swap(^graph, earlier_start)
     // Both checks run over the same graph rows, so the pass facts the first
     // one takes (sema_finalize_pass_open) carry to the second.
-    ^earlier_graph: sema_finalize_check_modules(graph, earlier_values, earlier_functions, checked_types, owner_modules, true, hook_access, threads, "sema.local_values", trace_sink, facts, modules)
+    ^earlier_graph: sema_finalize_check_modules(graph, earlier_values, earlier_functions, checked_types, owner_modules, true, hook_access, threads, "sema.local_values", trace_sink, ^facts, ^modules)?
     graph = earlier_graph.move()
-    before: sema_module_body_rows_take(modules, owner_modules)
+    before: sema_module_body_rows_take(^modules, owner_modules)
     ^pass_start: sema_local_splice_demand_empty()
-    earlier_demand: sema_local_splice_demand_swap(graph, pass_start)
-    ^pass_graph: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, owner_modules, true, hook_access, threads, "sema.local_values", trace_sink, facts, modules)
+    earlier_demand: sema_local_splice_demand_swap(^graph, pass_start)
+    ^pass_graph: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, owner_modules, true, hook_access, threads, "sema.local_values", trace_sink, ^facts, ^modules)?
     graph = pass_graph.move()
-    pass_demand: sema_local_splice_demand_swap(graph, finalized_demand)
-    ^after: sema_module_body_rows_take(modules, owner_modules)
+    pass_demand: sema_local_splice_demand_swap(^graph, finalized_demand)
+    ^after: sema_module_body_rows_take(^modules, owner_modules)
     if trace_sink == .Val(sink) -> sink.begin("sema.local_values.compare", "", -1, -1)
     owners = graph.core_wave_rows.move()
     graph.core_wave_rows = name_table_sized(4)
-    sema_module_body_rows_put(modules, held)
+    sema_module_body_rows_put(^modules, held)
     // A landed local whose outcome is a run-time reason stays run-time code,
     // so it is still a site of the pass's check, as of the full recheck's;
     // only the sites that got values leave the source rows.
@@ -1090,14 +1090,14 @@ sema_local_splice_owners: fn(
     // The diagnostics the whole-program half reports from the pass's
     // comptime results.
     ^replayed_diagnostics: [Diagnostic]{}
-    _: sema_comptime_function_diagnostics(comptime_functions, replayed_diagnostics)
+    _: sema_comptime_function_diagnostics(comptime_functions, ^replayed_diagnostics)
     ^dropped: [[String]]{}
     loop _ in owner_modules -> dropped.push([String]{})
     ^aside: sema_local_splice_aside()
     refusal: if {
         !same_named -> Val("named_core")
         !same_demand -> Val("demand")
-        else -> sema_local_splice_holds(graph.interner, modules, owner_modules, sites, sema_local_splice_diagnostic_texts(replayed_diagnostics), before, after, into, dropped, aside.rows, threads)
+        else -> sema_local_splice_holds(graph.interner, modules, owner_modules, sites, sema_local_splice_diagnostic_texts(replayed_diagnostics), before, after, into, ^dropped, ^aside.rows, threads)
     }
     if trace_sink == .Val(sink) {
         sink.end("sema.local_values.compare", name_count(sites.owners) - 1)
@@ -1121,7 +1121,7 @@ sema_local_splice_owners: fn(
         slots: sema_local_splice_slots(modules[module_index].functions)
         // The module's finalized bodies by slot, each with the pass's owner
         // body that takes its place while the finalized body goes aside.
-        ^finalized: compiler_take_rows<FnBody>(modules[module_index].functions)
+        ^finalized: compiler_take_rows<FnBody>(^modules[module_index].functions)
         ^spliced: [SemaLocalSpliceSlot]{}
         loop finalized.len() > 0 {
             body: finalized.pop() ?? break
@@ -1137,7 +1137,7 @@ sema_local_splice_owners: fn(
             slot: sema_comptime_key_row(slots, function.key) ?? -1
             if slot < 0 -> panic("a spliced local value lost its owner function")
             if stamped {
-                sema_local_splice_settle(graph.interner, function, spliced[slot].finalized)
+                sema_local_splice_settle(graph.interner, ^function, spliced[slot].finalized)
             }
             spliced[slot].owner = Val(function.move())
         }
@@ -1154,8 +1154,8 @@ sema_local_splice_owners: fn(
         kept.reverse()
         modules[module_index].functions = kept.move()
         aside.rows.push(rows.move())
-        sema_local_splice_drop_diagnostics(modules[module_index].diagnostics, dropped[row])
-        sema_local_splice_unlanded(modules[module_index].comptime_body_sources, sites.valued, aside.sources)
+        sema_local_splice_drop_diagnostics(^modules[module_index].diagnostics, dropped[row])
+        sema_local_splice_unlanded(^modules[module_index].comptime_body_sources, sites.valued, ^aside.sources)
     }
     sema_local_splice_release(aside, threads)
     if trace_sink == .Val(sink) {

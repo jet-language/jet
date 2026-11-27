@@ -1007,24 +1007,24 @@ sema_type_alias_references: fn(ty: Type, names: ^[String]) Never! {
         .Named(name) -> { names.push(name.copy()) }
         .Apply(name, args) -> {
             names.push(name.copy())
-            loop arg in args -> sema_type_alias_references(arg, names)
+            loop arg in args -> sema_type_alias_references(arg, ^names)
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> {
-            sema_type_alias_references(inner, names)
+            sema_type_alias_references(inner, ^names)
         }
         .Map(key, _, value) | .Result(key, value) -> {
-            sema_type_alias_references(key, names)
-            sema_type_alias_references(value, names)
+            sema_type_alias_references(key, ^names)
+            sema_type_alias_references(value, ^names)
         }
         .Tuple(fields) -> {
-            loop field in fields -> sema_type_alias_references(field.ty, names)
+            loop field in fields -> sema_type_alias_references(field.ty, ^names)
         }
         .Union(members) -> {
-            loop member in members -> sema_type_alias_references(member, names)
+            loop member in members -> sema_type_alias_references(member, ^names)
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop parameter in params -> sema_type_alias_references(parameter, names)
-            if ret == .Val(value) -> sema_type_alias_references(value, names)
+            loop parameter in params -> sema_type_alias_references(parameter, ^names)
+            if ret == .Val(value) -> sema_type_alias_references(value, ^names)
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
@@ -1035,7 +1035,7 @@ sema_type_alias_cycle_visit: fn(graph: ^SemaRegistrationGraph, rows: [SemaTypeAl
     path.push(at)
     loop target in rows[at].edges {
         if marks[target] == 0 {
-            sema_type_alias_cycle_visit(graph, rows, target, marks, path)
+            sema_type_alias_cycle_visit(^graph, rows, target, ^marks, ^path)
             next
         }
         if marks[target] == 1 {
@@ -1053,7 +1053,7 @@ sema_type_alias_cycle_visit: fn(graph: ^SemaRegistrationGraph, rows: [SemaTypeAl
             item: sema_registration_nominal_source_item(nominal.source) ?? return
             if item == .TypeAlias(definition) {
                 chain_text: chain.join(" -> ")
-                sema_registration_push_graph_diagnostic(graph, closing.module_index, sema_error("E0394", definition.target_span, "type alias cycle: {chain_text}", "transparent type aliases must expand to a non-alias type", "break the cycle by making one target a concrete type"))
+                sema_registration_push_graph_diagnostic(^graph, closing.module_index, sema_error("E0394", definition.target_span, "type alias cycle: {chain_text}", "transparent type aliases must expand to a non-alias type", "break the cycle by making one target a concrete type"))
             }
         }
     }
@@ -1080,8 +1080,8 @@ sema_type_alias_cycles_check: fn(graph: ^SemaRegistrationGraph) Never! {
         item: sema_registration_nominal_source_item(nominal.source) ?? next
         if item == .TypeAlias(definition) {
             ^names: [String]{}
-            sema_type_alias_references(definition.target, names)
-            loop choice in definition.choices -> sema_type_alias_references(choice.target, names)
+            sema_type_alias_references(definition.target, ^names)
+            loop choice in definition.choices -> sema_type_alias_references(choice.target, ^names)
             loop name in names {
                 ^bound: false
                 loop parameter in definition.type_params {
@@ -1098,7 +1098,7 @@ sema_type_alias_cycles_check: fn(graph: ^SemaRegistrationGraph) Never! {
     loop _ in rows -> marks.push(0)
     ^path: [Int]{}
     loop at in 0..<rows.len() {
-        if marks[at] == 0 -> sema_type_alias_cycle_visit(graph, rows, at, marks, path)
+        if marks[at] == 0 -> sema_type_alias_cycle_visit(^graph, rows, at, ^marks, ^path)
     }
 }
 
@@ -1305,7 +1305,7 @@ SEMA_TYPE_NAMEABLE_HANDLES: [String]{
     "Value",
 }
 
-SEMA_TYPE_NAMEABLE_HANDLES_CHECKED: #run sema_type_nameable_handles_checked(SEMA_TYPE_NAMEABLE_HANDLES)
+SEMA_TYPE_NAMEABLE_HANDLES_CHECKED: #run sema_type_nameable_handles_checked(SEMA_TYPE_NAMEABLE_HANDLES)?
 
 // The number of names in `view` (SEMA_TYPE_NAMEABLE_HANDLES), once each keys
 // a row of IR_RUNTIME_HANDLES; else the build stops naming the first stray.
@@ -1351,7 +1351,7 @@ SEMA_TYPE_NAMEABLE_RECORDS: [String]{
     "ViewProvenanceInfo",
 }
 
-SEMA_TYPE_NAMEABLE_RECORDS_CHECKED: #run sema_type_nameable_records_checked(SEMA_TYPE_NAMEABLE_RECORDS, CORE_RECORD_FIELD_ROWS, CORE_RECORD_LITERAL_ROWS)
+SEMA_TYPE_NAMEABLE_RECORDS_CHECKED: #run sema_type_nameable_records_checked(SEMA_TYPE_NAMEABLE_RECORDS, CORE_RECORD_FIELD_ROWS, CORE_RECORD_LITERAL_ROWS)?
 
 // The number of names in `view` (SEMA_TYPE_NAMEABLE_RECORDS), once each owns
 // a row of `fields` or `literals`; else the build stops naming the first
@@ -1490,27 +1490,27 @@ sema_type_bare_generic_names: fn(graph: SemaRegistrationGraph, caller: Int, ty: 
         }
         .Apply(_, args) | .Union(args) -> {
             loop arg in args {
-                sema_type_bare_generic_names(graph, caller, arg, span, generic_names, diagnostics)
+                sema_type_bare_generic_names(graph, caller, arg, span, generic_names, ^diagnostics)
             }
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> {
-            sema_type_bare_generic_names(graph, caller, inner, span, generic_names, diagnostics)
+            sema_type_bare_generic_names(graph, caller, inner, span, generic_names, ^diagnostics)
         }
         .Map(key, _, value) | .Result(key, value) -> {
-            sema_type_bare_generic_names(graph, caller, key, span, generic_names, diagnostics)
-            sema_type_bare_generic_names(graph, caller, value, span, generic_names, diagnostics)
+            sema_type_bare_generic_names(graph, caller, key, span, generic_names, ^diagnostics)
+            sema_type_bare_generic_names(graph, caller, value, span, generic_names, ^diagnostics)
         }
         .Fn(params, ret, _, _, _, _) -> {
             loop parameter in params {
-                sema_type_bare_generic_names(graph, caller, parameter, span, generic_names, diagnostics)
+                sema_type_bare_generic_names(graph, caller, parameter, span, generic_names, ^diagnostics)
             }
             if ret == .Val(value) {
-                sema_type_bare_generic_names(graph, caller, value, span, generic_names, diagnostics)
+                sema_type_bare_generic_names(graph, caller, value, span, generic_names, ^diagnostics)
             }
         }
         .Tuple(fields) -> {
             loop field in fields {
-                sema_type_bare_generic_names(graph, caller, field.ty, span, generic_names, diagnostics)
+                sema_type_bare_generic_names(graph, caller, field.ty, span, generic_names, ^diagnostics)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
@@ -1523,7 +1523,7 @@ sema_type_bare_generic_names: fn(graph: SemaRegistrationGraph, caller: Int, ty: 
 // second error.
 sema_type_names_bare_generic: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, generic_names: [String]) -> Bool {
     ^found: [Diagnostic]{}
-    sema_type_bare_generic_names(graph, caller, ty, Span{start: 0, end: 0}, generic_names, found)
+    sema_type_bare_generic_names(graph, caller, ty, Span{start: 0, end: 0}, generic_names, ^found)
     found.len() > 0
 }
 
@@ -1572,43 +1572,43 @@ sema_type_unknown_written_names: fn(graph: SemaRegistrationGraph, caller: Int, t
         }
         .Apply(name, args) -> {
             if sema_type_written_name_unknown(graph, caller, name, generic_names) {
-                sema_unknown_generic_type_name(name, span, diagnostics)
+                sema_unknown_generic_type_name(name, span, ^diagnostics)
             } else if sema_type_family_size_refused(graph, caller, name, args, generic_names) == .Val(written) {
                 diagnostics.push(sema_error("E0314", span, "`{written}` is no size of the `{name}` family", "a number family has only its standard sizes: {foundation_family_size_list(name)}", "use a standard size, or a range type such as `Int(0..127)` for a narrower set of values"))
             }
             loop arg in args {
-                sema_type_unknown_written_names(graph, caller, arg, span, generic_names, diagnostics)
+                sema_type_unknown_written_names(graph, caller, arg, span, generic_names, ^diagnostics)
             }
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> {
-            sema_type_unknown_written_names(graph, caller, inner, span, generic_names, diagnostics)
+            sema_type_unknown_written_names(graph, caller, inner, span, generic_names, ^diagnostics)
         }
         .Map(key, _, value) | .Result(key, value) -> {
-            sema_type_unknown_written_names(graph, caller, key, span, generic_names, diagnostics)
-            sema_type_unknown_written_names(graph, caller, value, span, generic_names, diagnostics)
+            sema_type_unknown_written_names(graph, caller, key, span, generic_names, ^diagnostics)
+            sema_type_unknown_written_names(graph, caller, value, span, generic_names, ^diagnostics)
         }
         .Fn(params, ret, _, _, _, _) -> {
             loop parameter in params {
-                sema_type_unknown_written_names(graph, caller, parameter, span, generic_names, diagnostics)
+                sema_type_unknown_written_names(graph, caller, parameter, span, generic_names, ^diagnostics)
             }
             if ret == .Val(value) {
-                sema_type_unknown_written_names(graph, caller, value, span, generic_names, diagnostics)
+                sema_type_unknown_written_names(graph, caller, value, span, generic_names, ^diagnostics)
             }
         }
         .Union(members) -> {
             if {
                 caller >= 0 && caller < graph.modules.len() -> {
-                    sema_type_union_case_conflicts(members, graph.modules[caller].program.items, span, diagnostics)
+                    sema_type_union_case_conflicts(members, graph.modules[caller].program.items, span, ^diagnostics)
                 }
-                else -> sema_type_union_case_conflicts(members, [Item]{}, span, diagnostics)
+                else -> sema_type_union_case_conflicts(members, [Item]{}, span, ^diagnostics)
             }
             loop member in members {
-                sema_type_unknown_written_names(graph, caller, member, span, generic_names, diagnostics)
+                sema_type_unknown_written_names(graph, caller, member, span, generic_names, ^diagnostics)
             }
         }
         .Tuple(fields) -> {
             loop field in fields {
-                sema_type_unknown_written_names(graph, caller, field.ty, span, generic_names, diagnostics)
+                sema_type_unknown_written_names(graph, caller, field.ty, span, generic_names, ^diagnostics)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
@@ -1642,10 +1642,10 @@ sema_type_union_case_conflicts: fn(members: [Type], items: [Item], span: Span, d
 sema_type_union_case_conflicts_in: fn(members: [Type], environment: SemaScopeEnvironment, program: SemaProgramTables, span: Span, diagnostics: ^[Diagnostic]) {
     graph: program.registration_graph
     if sema_scope_caller_index(environment, graph) == .Val(row) {
-        sema_type_union_case_conflicts(members, graph.modules[row].program.items, span, diagnostics)
+        sema_type_union_case_conflicts(members, graph.modules[row].program.items, span, ^diagnostics)
         return
     }
-    sema_type_union_case_conflicts(members, [Item]{}, span, diagnostics)
+    sema_type_union_case_conflicts(members, [Item]{}, span, ^diagnostics)
 }
 
 // The leaf name of nominal union member `member`, a type of the module
@@ -1666,23 +1666,23 @@ sema_type_unknown_measure_names: fn(graph: SemaRegistrationGraph, caller: Int, t
                 diagnostics.push(sema_error("E0963", span, "a fixed-size list length must resolve to a compile-time integer", "the measure name `{unknown}` is not a declared constant or module value parameter", "use an integer literal, an integer constant, or a module Int value argument"))
                 return
             }
-            sema_type_unknown_measure_names(graph, caller, inner, span, generic_names, diagnostics)
+            sema_type_unknown_measure_names(graph, caller, inner, span, generic_names, ^diagnostics)
         }
         .Apply(_, args) | .Union(args) -> {
             loop arg in args {
-                sema_type_unknown_measure_names(graph, caller, arg, span, generic_names, diagnostics)
+                sema_type_unknown_measure_names(graph, caller, arg, span, generic_names, ^diagnostics)
             }
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> {
-            sema_type_unknown_measure_names(graph, caller, inner, span, generic_names, diagnostics)
+            sema_type_unknown_measure_names(graph, caller, inner, span, generic_names, ^diagnostics)
         }
         .Map(key, _, value) | .Result(key, value) -> {
-            sema_type_unknown_measure_names(graph, caller, key, span, generic_names, diagnostics)
-            sema_type_unknown_measure_names(graph, caller, value, span, generic_names, diagnostics)
+            sema_type_unknown_measure_names(graph, caller, key, span, generic_names, ^diagnostics)
+            sema_type_unknown_measure_names(graph, caller, value, span, generic_names, ^diagnostics)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                sema_type_unknown_measure_names(graph, caller, field.ty, span, generic_names, diagnostics)
+                sema_type_unknown_measure_names(graph, caller, field.ty, span, generic_names, ^diagnostics)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
@@ -1719,10 +1719,10 @@ sema_type_func_unknown_names: fn(graph: SemaRegistrationGraph, caller: Int, func
     ^generic_names: owner_names.copy()
     loop param in func.type_params -> generic_names.push(param.name)
     loop param in func.params {
-        sema_type_unknown_written_names(graph, caller, param.ty, param.ty_span, generic_names, diagnostics)
+        sema_type_unknown_written_names(graph, caller, param.ty, param.ty_span, generic_names, ^diagnostics)
     }
     if func.return_type == .Val(ty) {
-        sema_type_unknown_written_names(graph, caller, ty, func.return_type_span ?? func.name_span, generic_names, diagnostics)
+        sema_type_unknown_written_names(graph, caller, ty, func.return_type_span ?? func.name_span, generic_names, ^diagnostics)
     }
 }
 
@@ -1892,21 +1892,21 @@ sema_type_alias_shown_params: fn(graph: SemaRegistrationGraph, caller: Int, item
     ^shown: [Int:String]{}
     loop item in items {
         if item == .Func(function) {
-            sema_type_alias_shown_add(graph, caller, function.params, shown)
+            sema_type_alias_shown_add(graph, caller, function.params, ^shown)
         }
         if item == .Struct(value) {
             loop method in value.methods {
-                sema_type_alias_shown_add(graph, caller, method.params, shown)
+                sema_type_alias_shown_add(graph, caller, method.params, ^shown)
             }
         }
         if item == .Enum(value) {
             loop method in value.methods {
-                sema_type_alias_shown_add(graph, caller, method.params, shown)
+                sema_type_alias_shown_add(graph, caller, method.params, ^shown)
             }
         }
         if item == .Impl(value) {
             loop method in value.methods {
-                sema_type_alias_shown_add(graph, caller, method.params, shown)
+                sema_type_alias_shown_add(graph, caller, method.params, ^shown)
             }
         }
     }
@@ -1949,13 +1949,13 @@ sema_type_alias_number_values: fn(graph: SemaRegistrationGraph, module_index: In
         if index >= args.len() -> break
         if args[index] == .Measure(measure) {
             if measure_literal_value(measure) == .Val(number) {
-                sema_inline_value_put(values, param.name, Expr.Int{value: number, span: param.name_span, width: None, raw: None, id: AST_NODE_GENERATED})
+                sema_inline_value_put(^values, param.name, Expr.Int{value: number, span: param.name_span, width: None, raw: None, id: AST_NODE_GENERATED})
             }
         }
     }
     loop name in sema_type_alias_constant_names(definition) {
         if sema_type_measure_constant(graph, module_index, name, 0) == .Val(number) {
-            sema_inline_value_put(values, name, Expr.Int{value: number, span: definition.name_span, width: None, raw: None, id: AST_NODE_GENERATED})
+            sema_inline_value_put(^values, name, Expr.Int{value: number, span: definition.name_span, width: None, raw: None, id: AST_NODE_GENERATED})
         }
     }
     values
@@ -2868,7 +2868,7 @@ sema_type_builtin_bound_satisfied_nominal: fn(graph: SemaRegistrationGraph, nomi
         graph.impl_traits_indexed -> {
             if sema_registration_impl_trait_name_slot(graph, bound_name) == .Val(found) {
                 loop impl_row in graph.impl_trait_name_buckets[found] {
-                    if sema_type_builtin_bound_impl_matches(graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal, bound_name, unresolved_impl) {
+                    if sema_type_builtin_bound_impl_matches(graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal, bound_name, ^unresolved_impl) {
                         return Val(true)
                     }
                 }
@@ -2877,7 +2877,7 @@ sema_type_builtin_bound_satisfied_nominal: fn(graph: SemaRegistrationGraph, nomi
         else -> {
             loop module_index in 0..<graph.modules.len() {
                 loop impl_index in 0..<graph.modules[module_index].impls.len() {
-                    if sema_type_builtin_bound_impl_matches(graph, graph.modules[module_index].impls[impl_index], nominal, bound_name, unresolved_impl) {
+                    if sema_type_builtin_bound_impl_matches(graph, graph.modules[module_index].impls[impl_index], nominal, bound_name, ^unresolved_impl) {
                         return Val(true)
                     }
                 }

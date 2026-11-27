@@ -312,7 +312,7 @@ jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     // With `finish` the process ends below with `compiled` still held, so the
     // check's compile state need not drop first (jet_cli_compile_prepared).
-    compiled: jet_cli_compile_entry(file, color, threads, JetDriverCompileMode.Check, None, trace_sink, settings, profile, target_machine, hold_check_state: finish, release_state_aside: release_state_aside)
+    compiled: jet_cli_compile_entry(file, color, threads, JetDriverCompileMode.Check, None, trace_sink, settings, profile, target_machine, hold_check_state: finish, release_state_aside: release_state_aside)?
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -380,7 +380,7 @@ jet_cli_compile_prelude_check: fn(file: String, source: String, color: Bool, qui
     watch: cli_time.start()
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Check, true)
-    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", true)
+    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", true)?
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -418,7 +418,7 @@ jet_cli_compile_core_check: fn(core: String, color: Bool, quiet: Bool, threads: 
         .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
         .Held(snapshot) -> jet_cli_prepare_request(snapshot, color, threads, JetDriverCompileMode.Check, Val(core), "", None, true)
     }
-    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", false, true, facts.layers)
+    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", false, true, facts.layers)?
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
@@ -442,7 +442,7 @@ jet_cli_check_workspace: fn(files: [String], sources: [String], color: Bool, qui
     ^exit_code: JET_DRIVER_EXIT_OK
     loop index in 0..<files.len() {
         last: index == files.len() - 1
-        output: jet_cli_compile_check(files[index], sources[index], color, quiet, threads, true, json, false, settings, profile, style, trace_sink, last, prior_exit: exit_code, release_state_aside: !last)
+        output: jet_cli_compile_check(files[index], sources[index], color, quiet, threads, true, json, false, settings, profile, style, trace_sink, last, prior_exit: exit_code, release_state_aside: !last)?
         jet_cli_write_output(output)
         if output.exit_code > exit_code -> exit_code = output.exit_code
     }
@@ -474,10 +474,10 @@ JetCLITestMemberRun: struct {
 jet_cli_test_workspace: fn(names: [String], member_args: [[String]], envs: [[String]], executable: String, heading: String, results: String, tiers: [String], quiet: Bool) -> JetDriverVerbOutput {
     handoff: if jet_cli_workspace_command(member_args) == "test" -> cli_sys.get(EVIDENCE_REPORT_ENV) ?? "" else -> ""
     if results == "" && handoff == "" {
-        return jet_cli_test_workspace_run(names, member_args, envs, executable, heading, results, tiers, "", handoff, quiet)
+        return jet_cli_test_workspace_run(names, member_args, envs, executable, heading, results, tiers, "", handoff, quiet)?
     }
     scratch: cli_files.temp_dir("jet-test-results") ?? return JetDriverVerbOutput{stdout: "", stderr: "jet test: couldn't create a scratch directory for the children's test evidence: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
-    jet_cli_test_workspace_run(names, member_args, envs, executable, heading, results, tiers, scratch.path, handoff, quiet)
+    jet_cli_test_workspace_run(names, member_args, envs, executable, heading, results, tiers, scratch.path, handoff, quiet)?
 }
 
 // The command a workspace plan's children run, `doc` or `test`: the first
@@ -510,7 +510,7 @@ jet_cli_test_workspace_run: fn(names: [String], member_args: [[String]], envs: [
     }
     width: if heading == "member" -> jet_cli_native_test_width(cli_sys.cpu_count(), jet_cli_memory_available(), JET_TEST_MEMBER_MEMORY) else -> 1
     ^exit_code: JET_DRIVER_EXIT_OK
-    loop run in jet_cli_test_members_run("{jet_cli_workspace_command(member_args)}: {heading}", names, argvs, child_envs, width, quiet) {
+    loop run in jet_cli_test_members_run("{jet_cli_workspace_command(member_args)}: {heading}", names, argvs, child_envs, width, quiet)? {
         if run.code > exit_code -> exit_code = run.code
     }
     if scratch == "" -> return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
@@ -542,7 +542,7 @@ jet_cli_test_members_run: fn(heading: String, names: [String], argvs: [[String]]
     task.group members(limit: width) {
         loop written < runs.len() {
             if started < argvs.len() && running < width {
-                task jet_cli_test_member_report(started, argvs[started], envs[started], done.copy())
+                task jet_cli_test_member_report(started, argvs[started], envs[started], done.copy())?
                 started += 1
                 running += 1
                 next
@@ -570,7 +570,7 @@ jet_cli_test_member_report: fn(index: Int, argv: [String], env: [String], done: 
 
 // One member's report to the collector; a refused send means it is gone.
 jet_cli_test_member_send: fn(done: Sender<JetCLITestMemberRun>, run: ^^JetCLITestMemberRun) Err! {
-    done.send(run)
+    done.send(run)?
 }
 
 jet_cli_test_member: fn(index: Int, argv: [String], env: [String]) -> JetCLITestMemberRun {
@@ -622,7 +622,7 @@ jet_cli_write_notice: fn(notice: String) {
 jet_cli_compile_emit: fn(file: String, source: String, color: Bool, json: Bool, tier: String, function: String?, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
     if tier == "ast" -> return jet_cli_emit_ast(file, source, color, json, function)
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_executable_file(file, None, color, None, build_options_stock("build"), trace_sink)
+    compiled: jet_cli_compile_executable_file(file, None, color, None, build_options_stock("build"), trace_sink)?
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
@@ -645,7 +645,7 @@ jet_cli_compile_eval: fn(file: String, pure: Bool, color: Bool, json: Bool) -> J
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     mode: if pure -> JetDriverCompileMode.Eval else -> JetDriverCompileMode.RootRun
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, None, mode)
-    compiled: jet_cli_compile_executable(prepared, None, build_options_stock("run"), None, None, color)
+    compiled: jet_cli_compile_executable(prepared, None, build_options_stock("run"), None, None, color)?
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
@@ -665,7 +665,7 @@ jet_cli_eval_result: fn(file: String, source: String, color: Bool, json: Bool, r
     if result.internal_problem == .Val(problem) -> jet_cli_finish(jet_cli_ice(problem))
     ^checked: inputs.move() ?? jet_cli_finish(jet_cli_ice("the Jet compiler finished `{file}` without its checked functions"))
     entry_key: checked.entry_key ?? jet_cli_finish(jet_cli_ice("the Jet compiler finished `{file}` without its `run` entry"))
-    declarations: jet_driver_checked_declarations(checked)
+    declarations: jet_driver_checked_declarations(^checked)
     // copy: the builder consumes its own type rows; the evaluator reads the value back by them.
     layouts: ir_program_new([FnBody]{}, DeclTable{}, symbol_table(), interner_empty(), declarations.type_defs.copy(), [TImplDef]{}, IRSourceTexts{}, [TConstantDef]{})
     // A failure the evaluator reports points at `run`.
@@ -677,11 +677,11 @@ jet_cli_eval_result: fn(file: String, source: String, color: Bool, json: Bool, r
     if built.failures.len() > 0 {
         ^census: [JetDriverIceRow]{}
         loop failure in built.failures {
-            jet_driver_ice_record(census, "{failure.name} [{failure.key}]", "ir.build", "unlowered", "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}")
+            jet_driver_ice_record(^census, "{failure.name} [{failure.key}]", "ir.build", "unlowered", "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}")
         }
         jet_cli_finish(jet_cli_ice("the Jet evaluator failed on `{file}`: {jet_driver_ice_text(census)}"))
     }
-    jet_plugin_link(built.program, jet_driver_entry_root_path(snapshot), jet_cli_plugin_needs(result))
+    jet_plugin_link(^built.program, jet_driver_entry_root_path(snapshot), jet_cli_plugin_needs(result))
     entry: ir_keyed_function(built.program, entry_key) ?? jet_cli_finish(jet_cli_ice("the slot IR of `{file}` has no `run` function"))
     ^config: jet_cli_eval_config()
     config.runtime_execution = true
@@ -689,7 +689,7 @@ jet_cli_eval_result: fn(file: String, source: String, color: Bool, json: Bool, r
     config.fuel = -1
     config.eval_entry = true
     ^program: jet_eval_native_load(JetEvalIRComptime{code: built.program.move(), layouts: Shared{[IRProgram]{layouts.move()}}, items: [Int]{entry}, build_failures: [String]{}}, config)
-    evaluated: jet_eval_native_run(program, 0, [TComptimeValue]{}, config, span)
+    evaluated: jet_eval_native_run(^program, 0, [TComptimeValue]{}, config, span)
     if evaluated.error == .Val(failure) {
         report: diagnostic_render_all(file, source, [Diagnostic]{failure.diagnostic}, color)
         jet_cli_finish(if json -> JetDriverVerbOutput{stdout: "", stderr: "{evaluated.stdout}{report}", exit_code: JET_DRIVER_EXIT_USER_ERROR} else -> JetDriverVerbOutput{stdout: evaluated.stdout, stderr: report, exit_code: JET_DRIVER_EXIT_USER_ERROR})
@@ -1046,15 +1046,15 @@ JetCLINativeLinked: enum {
 // (key "") is named "-".
 jet_cli_ice_trap: fn(census: ^[JetDriverIceRow], program: ^IRModule, key: String, pass: String, rule: String, message: String) Never! {
     if key == "" {
-        jet_driver_ice_record(census, "-", pass, rule, message)
+        jet_driver_ice_record(^census, "-", pass, rule, message)
         return
     }
     id: ir_keyed_function(program, key) ?? {
-        jet_driver_ice_record(census, "[{key}]", pass, rule, message)
+        jet_driver_ice_record(^census, "[{key}]", pass, rule, message)
         return
     }
-    jet_driver_ice_record(census, "{program.functions[id].name} [{key}]", pass, rule, message)
-    jet_cli_ir_trap(program.functions[id])
+    jet_driver_ice_record(^census, "{program.functions[id].name} [{key}]", pass, rule, message)
+    jet_cli_ir_trap(^program.functions[id])
 }
 
 // The ICE report of the native route's census: every row, exit 101. With
@@ -1194,7 +1194,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         bind && !jet_cli_native_c_linked(first_facts) && first_facts.inline_c.len() == 0 && rust_helper == None && sources.libs.len() == 0 && sources.link_args.len() == 0 -> {
             realizing: jet_cli_native_foreign_realize(first_facts, rust_helper, sources, runtime_dir, runtime_key, bind, initial_dynamic)
             closures.push(realizing)
-            object: jet_cli_native_object(result, checked, harness, options, runtime_exports, census, file, root, hot, recorded)
+            object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded)
             if object.failure == None && trace_sink == .Val(sink) {
                 sink.begin("native.foreign", "", -1, -1)
             }
@@ -1204,7 +1204,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
             task.group native_foreign {
                 realizing: task jet_cli_native_foreign_realize(first_facts, rust_helper, sources.copy(), runtime_dir.copy(), runtime_key, bind, initial_dynamic)
                 // Split-buffer direct handoff skips the flat ELF copy when StaticLink consumes the object directly.
-                object: jet_cli_native_object(result, checked, harness, options, runtime_exports, census, file, root, hot, recorded, !bind && !initial_dynamic && !jet_cli_link_hooked(options))
+                object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, !bind && !initial_dynamic && !jet_cli_link_hooked(options))
                 if object.failure == None && trace_sink == .Val(sink) {
                     sink.begin("native.foreign", "", -1, -1)
                 }
@@ -1248,7 +1248,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         ^needs_live_query: foreign_link.inline_c.len() > 0 || built.imports.len() == 0
         if !needs_live_query {
             ^declared_syms: name_table_sized(64)
-            loop decl in foreign_link.declarations -> ^_: name_intern(declared_syms, decl.symbol)
+            loop decl in foreign_link.declarations -> ^_: name_intern(^declared_syms, decl.symbol)
             // Only symbols not already provided by the embedded runtime image
             // require a live undefined-symbol query against the object file.
             loop symbol in built.imports {
@@ -1336,7 +1336,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         if jet_cli_native_unprovided(foreign_link, undefined, errors) == .Val(message) {
             return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: message}}
         }
-        loop error in errors -> jet_driver_ice_record(census, "-", "native.link", "link", error)
+        loop error in errors -> jet_driver_ice_record(^census, "-", "native.link", "link", error)
         return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Faulted}
     }
     JetCLINativeLinked.Image{executable: jet_cli_native_with_command(executable, result.command_record)}
@@ -1371,7 +1371,7 @@ jet_cli_native_unprovided: fn(facts: JetDriverForeignLinkFacts, undefined: [Stri
 // reads without running the program; a compile with no record adds none.
 jet_cli_native_with_command: fn(executable: ^^X64Executable, record: [U8]) -> X64Executable Never! {
     ^exe: executable.move()
-    if record.len() > 0 -> x64_executable_add_section(exe, ELF_SECTION, record)
+    if record.len() > 0 -> x64_executable_add_section(^exe, ELF_SECTION, record)
     exe
 }
 
@@ -1650,7 +1650,7 @@ jet_cli_runtime_quiet_routes: fn(runtime: JetCLIRuntimeExports) -> NameTable Nev
         }
         if !sorted -> break
         if s_has && jet_cli_bytes_range_compare(receipt, s0, s1, exp_bytes, e0, e1) == 0 -> next
-        ^_: name_intern(quiet, exports.slice(e0, e1))
+        ^_: name_intern(^quiet, exports.slice(e0, e1))
     }
     if sorted -> return quiet
     stops: String.from_bytes(receipt) ?? return name_table_sized(2)
@@ -1662,7 +1662,7 @@ jet_cli_runtime_quiet_routes: fn(runtime: JetCLIRuntimeExports) -> NameTable Nev
         loop pos < receipt.len() && receipt[pos] != (U8{10}) -> pos += 1
         end: pos
         if pos < receipt.len() -> pos += 1
-        if end > start -> ^_: name_intern(stopping, stops.slice(start, end))
+        if end > start -> ^_: name_intern(^stopping, stops.slice(start, end))
     }
     ^fallback: name_table_sized(quiet_cap)
     pos = 0
@@ -1673,7 +1673,7 @@ jet_cli_runtime_quiet_routes: fn(runtime: JetCLIRuntimeExports) -> NameTable Nev
         if pos < exp_bytes.len() -> pos += 1
         if end > start {
             symbol: exports.slice(start, end)
-            if name_find(stopping, symbol) == None -> ^_: name_intern(fallback, symbol)
+            if name_find(stopping, symbol) == None -> ^_: name_intern(^fallback, symbol)
         }
     }
     fallback
@@ -1730,10 +1730,10 @@ jet_cli_single_thread_check: fn(m: IRModule, called: [Bool], runtime: JetCLIRunt
             !JET_CLI_SINGLE_THREAD_FOREIGN.contains(name) -> { return false }
         }
     }
-    jet_cli_runtime_exports_mark(receipt, starts)
+    jet_cli_runtime_exports_mark(receipt, ^starts)
     if core_calls {
         core_receipt: runtime.core_threads ?? return false
-        jet_cli_runtime_exports_mark(core_receipt, starts)
+        jet_cli_runtime_exports_mark(core_receipt, ^starts)
     }
     loop start in starts.values() {
         if start -> return false
@@ -1848,7 +1848,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     ^checked: inputs.move()
     ^checks: jet_cli_native_checks(result, checked, options, runtime)
     checks.roots = loop key in roots -> "{key}"
-    declarations: jet_driver_checked_declarations(checked)
+    declarations: jet_driver_checked_declarations(^checked)
     // The program's C closure defines its foreign functions' symbols. An
     // `extern rust` function is called through the slot descriptor its helper
     // crate's archive defines (JetIR BuildForeign.jet ir_rust_foreign_call).
@@ -1894,17 +1894,17 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     if trace_sink == .Val(sink) -> sink.end("ir.build", function_count)
     loop failure in built.failures {
         message: "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}"
-        jet_cli_ice_trap(census, built.program, failure.key, "ir.build", "unlowered", message)
+        jet_cli_ice_trap(^census, ^built.program, failure.key, "ir.build", "unlowered", message)
     }
     // Each literal plugin artifact becomes this program's own code (JetPlugin).
-    jet_plugin_link(built.program, root, jet_cli_plugin_needs(result))
+    jet_plugin_link(^built.program, root, jet_cli_plugin_needs(result))
     // A program whose stops need no process root owns its main (JetIR
     // EntryOwned.jet): its stop points go before Lint and the optimizer. A
     // web build keeps them: its loader always runs the entry under the
     // runtime partition's root (jet_rt_main), so a stop with no stop edge
     // after it would reach the trap that follows it.
     if own && harness == None && build_options_value(options, "os") != "web" {
-        ^_: ir_entry_own(built.program)
+        ^_: ir_entry_own(^built.program)
     }
     // A runtime call the runtime does not export would fail the whole link;
     // its function fails here instead, like any construct the builder rejects.
@@ -1933,7 +1933,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
         }
     }
     if trace_sink == .Val(sink) -> sink.progress("counters.ir.build.core_calls", core_calls, -1)
-    if exported.len() > 0 -> jet_cli_runtime_exports_mark(runtime.exports, exported)
+    if exported.len() > 0 -> jet_cli_runtime_exports_mark(runtime.exports, ^exported)
     // Per name row: a runtime call of it fails its function.
     ^unexported: [Bool]{}
     ^any_unexported: false
@@ -1953,13 +1953,13 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
             }
             symbol: missing ?? next
             key: built.program.functions[index].key.copy()
-            jet_cli_ice_trap(census, built.program, key, "ir.build", "runtime-route", "runtime route {symbol}: the Jet runtime {runtime.key} exports no `{symbol}`")
+            jet_cli_ice_trap(^census, ^built.program, key, "ir.build", "runtime-route", "runtime route {symbol}: the Jet runtime {runtime.key} exports no `{symbol}`")
         }
     }
     // The memory term is read now: the compile before this holds most of it.
     threads: CompilerThreads{cap: result.compiler_threads.cap, cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     opt_options: jet_cli_opt_options(level, options)
-    jet_cli_native_optimize(built.program, opt_options, threads, census, trace_sink)
+    jet_cli_native_optimize(^built.program, opt_options, threads, ^census, trace_sink)
     // The census of the marked calls this tier's passes left (JetIR
     // OptInline.jet ir_opt_marked_calls): Compiler/test.jet's `inline_census`
     // suite holds every build of Examples, Core and the compiler to 0.
@@ -2011,24 +2011,24 @@ jet_cli_native_optimize: fn(program: ^IRModule, opt: IROptOptions, threads: Comp
     function_count: program.functions.len()
     level: opt.level
     if level <= 0 {
-        jet_cli_native_o0(program, opt, threads, census, trace_sink)
+        jet_cli_native_o0(^program, opt, threads, ^census, trace_sink)
         return
     }
     // The span is named by the level it optimizes at (`O2`).
     if trace_sink == .Val(sink) -> sink.begin("ir.opt", "O{level}", -1, -1)
-    report: ir_optimize_module(program, opt, threads)
+    report: ir_optimize_module(^program, opt, threads)
     // With `--opt-verify`, the lint of each body as the passes get it
     // (`ir.opt.prepare`) and after each pass (`ir.opt.<pass>`).
     loop finding in report.lint {
-        jet_cli_ice_trap(census, program, finding.key, finding.pass, finding.rule, finding.message)
+        jet_cli_ice_trap(^census, ^program, finding.key, finding.pass, finding.rule, finding.message)
     }
     if trace_sink == .Val(sink) -> sink.end("ir.opt", function_count)
     // IR Lint (Lint.jet) runs once, over the optimized module x86-64
     // selection reads. Each finding is an ICE row and traps its function.
     if trace_sink == .Val(sink) -> sink.begin("ir.lint", "", -1, -1)
-    lint: ir_lint_module(program, "ir.opt", threads)
+    lint: ir_lint_module(^program, "ir.opt", threads)
     loop finding in lint {
-        jet_cli_ice_trap(census, program, finding.key, finding.pass, finding.rule, finding.message)
+        jet_cli_ice_trap(^census, ^program, finding.key, finding.pass, finding.rule, finding.message)
     }
     if trace_sink == .Val(sink) -> sink.end("ir.lint", function_count)
 }
@@ -2042,30 +2042,30 @@ jet_cli_native_o0: fn(program: ^IRModule, options: IROptOptions, threads: Compil
     count: program.functions.len()
     if !options.verify && !options.stress && options.dump == "" {
         if trace_sink == .Val(sink) -> sink.begin("ir.opt", "O0", -1, -1)
-        ^_: ir_opt_module_start(program, options, threads)
+        ^_: ir_opt_module_start(^program, options, threads)
         if trace_sink == .Val(sink) -> sink.end("ir.opt", count)
         return
     }
     if trace_sink == .Val(sink) -> sink.begin("ir.opt", "O0", -1, -1)
-    ^report: ir_opt_module_start(program, options, threads)
+    ^report: ir_opt_module_start(^program, options, threads)
     if trace_sink == .Val(sink) {
         sink.end("ir.opt", count)
         sink.begin("ir.lint", "", -1, -1)
     }
     ^found: [IRLintFinding]{}
-    ir_lint_types(program, "ir.build", found)
+    ir_lint_types(program, "ir.build", ^found)
     lint: ir_lint_context(program)
     if trace_sink == .Val(sink) {
         sink.end("ir.lint", count)
         sink.begin("ir.opt", "O0", -1, -1)
     }
-    ir_opt_o0_bodies(program, options, lint, "ir.build", threads, report, found)
+    ir_opt_o0_bodies(^program, options, lint, "ir.build", threads, ^report, ^found)
     if trace_sink == .Val(sink) -> sink.end("ir.opt", count)
     loop finding in report.lint {
-        jet_cli_ice_trap(census, program, finding.key, finding.pass, finding.rule, finding.message)
+        jet_cli_ice_trap(^census, ^program, finding.key, finding.pass, finding.rule, finding.message)
     }
     loop finding in found {
-        jet_cli_ice_trap(census, program, finding.key, finding.pass, finding.rule, finding.message)
+        jet_cli_ice_trap(^census, ^program, finding.key, finding.pass, finding.rule, finding.message)
     }
 }
 
@@ -2100,7 +2100,7 @@ jet_cli_emit_log_report: fn(lines: [String]) -[FS, Env]> String Never! {
 // (`.debug_jetsource`).
 jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, hot: [String], recorded: [X64DebugSource], split: Bool{false}) -[FS, Env, Time, Exec.Args]> JetCLINativeObject Never! {
     trace_sink: result.trace_sink
-    ^built: jet_cli_native_program(result, inputs, harness, options, runtime, census, file, root)
+    ^built: jet_cli_native_program(result, inputs, harness, options, runtime, ^census, file, root)
     if built.failure == .Val(failure) -> return jet_cli_native_object_failure(failure)
     ^program: built.program.move()
     built.program = ir_module_new()
@@ -2113,13 +2113,13 @@ jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLow
     if trace_sink == .Val(sink) -> sink.end("ir.x64", compiled.functions.len())
     // ir_x64_object hands a selection's findings back as its own: each is one row.
     selection_faulted: compiled.errors.len() > 0
-    loop error in compiled.errors -> jet_driver_ice_record(census, "-", "ir.x64", "select", error)
+    loop error in compiled.errors -> jet_driver_ice_record(^census, "-", "ir.x64", "select", error)
     if log_names.len() > 0 {
         problem: jet_cli_emit_log_report(compiled.log)
-        if problem != "" -> jet_driver_ice_record(census, "-", "ir.x64", "emit-log", problem)
+        if problem != "" -> jet_driver_ice_record(^census, "-", "ir.x64", "emit-log", problem)
     }
     if trace_sink == .Val(sink) -> sink.begin("ir.object", "", -1, -1)
-    hot_missing: ir_x64_hot_order(compiled, hot)
+    hot_missing: ir_x64_hot_order(^compiled, hot)
     object: ir_x64_object(compiled, build_options_value(options, "debug_info") != "false", split)
     if trace_sink == .Val(sink) {
         sink.end("ir.object", function_count)
@@ -2128,7 +2128,7 @@ jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLow
     }
     if !selection_faulted {
         loop error in object.errors {
-            jet_driver_ice_record(census, "-", "ir.object", "object", error)
+            jet_driver_ice_record(^census, "-", "ir.object", "object", error)
         }
     }
     if object.errors.len() > 0 && object.bytes.len() == 0 {
@@ -2191,7 +2191,7 @@ jet_cli_build_native: fn(file: String, command: String, options: BuildOptions, r
     if command == "build" && build_options_value(options, "debug_info") == "split" {
         debug_link = Val("{cli_files.basename(binary)}.debug")
     }
-    linked: jet_cli_native_executable(result, inputs, None, sources, options, jet_cli_runtime_dir(), binary, base, census, file, jet_driver_entry_root_path(snapshot), hot, debug_link, recorded)
+    linked: jet_cli_native_executable(result, inputs, None, sources, options, jet_cli_runtime_dir(), binary, base, ^census, file, jet_driver_entry_root_path(snapshot), hot, debug_link, recorded)
     if census.len() > 0 {
         return JetCLIBuilt.Failed{output: jet_cli_ice_census(file, census)}
     }
@@ -2284,7 +2284,7 @@ jet_cli_ir_checks: fn(result: JetDriverCompileResult, inputs: JetDriverLoweringI
     checks.hooks = loop row in inputs.c_exports if row.exported && RUNTIME_PROVIDER_HOOKS.contains(jet_driver_c_symbol(row.name)) -> IRLibraryExportRow{key: row.key, symbol: jet_driver_c_symbol(row.name)}
     // `--deep-checks` keeps the `#On(.Deep)` bodies of the functions it
     // selects, in every profile.
-    loop key in inputs.deep_checks -> name_column_set(checks.deep_keys, checks.deep, key, 0)
+    loop key in inputs.deep_checks -> name_column_set(^checks.deep_keys, ^checks.deep, key, 0)
     loop job in inputs.jobs {
         stripped: release && !job.shipped
         if !stripped -> checks.declared_jobs.push(job.name.copy())
@@ -2486,7 +2486,7 @@ jet_cli_keep_going_lower_census: fn(file: String, options: BuildOptions, result:
     function_count: checked.functions.len()
     runtime_exports: jet_cli_runtime_exports(jet_cli_runtime_dir())
     ^census: [JetDriverIceRow]{}
-    ^_: jet_cli_native_object(result, checked, None, options, runtime_exports, census, file, jet_driver_entry_root_path(snapshot), [String]{}, [X64DebugSource]{})
+    ^_: jet_cli_native_object(result, checked, None, options, runtime_exports, ^census, file, jet_driver_entry_root_path(snapshot), [String]{}, [X64DebugSource]{})
     ^rows: [String]{}
     loop row in census -> rows.push(jet_driver_ice_keep_going_row(row))
     rows.push("lower\t{file}\tCENSUS\tlowered {function_count} functions ({census.len()} backend faults)\t-")
@@ -2648,7 +2648,7 @@ jet_cli_compile_target: fn(file: String, name: String, source: String, sources: 
             ^with_generated: request
             with_generated.generated_modules = generated
             with_generated.target_sources = sources
-            jet_cli_compile_executable(JetCLIPrepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, None, trace_sink, color)
+            jet_cli_compile_executable(JetCLIPrepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, None, trace_sink, color)?
         }
     }
     // A consuming match holds its payload until the match ends, so the
@@ -2715,14 +2715,14 @@ jet_cli_compile_release: fn(checked: ^^JetCLICheckedTarget) {
 }
 
 jet_cli_compile_build: fn(file: String, source: String, color: Bool, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, trace_sink: JetCLITraceSink?, finish: Bool{true}) -> JetDriverVerbOutput {
-    members: jet_cli_build_workspace_members(file, color, options, threads, false, trace_sink)
+    members: jet_cli_build_workspace_members(file, color, options, threads, false, trace_sink)?
     if members.exit_code != JET_DRIVER_EXIT_OK -> return members
     // A workspace index without its own `run: fn` is built once its members are.
     if jet_cli_top_level_function_lines(source, "run").len() == 0 && jet_cli_workspace_index_of(file, color) != None {
         return members
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_executable_file(file, None, color, threads, options, trace_sink)
+    compiled: jet_cli_compile_executable_file(file, None, color, threads, options, trace_sink)?
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
@@ -2840,7 +2840,7 @@ jet_cli_perf_map: fn(executable: X64Executable, pid: Int) {
     }
     jet: cli_process.current_pid()
     ^whole: executable
-    complete: x64_executable_complete(whole)
+    complete: x64_executable_complete(^whole)
     if complete != "" {
         cli_term.eprint("jet: no perf map for the program: {complete}")
         return
@@ -2885,7 +2885,7 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
     if step.move() == {
         .Output(output) -> { result = output }
         .Launch(executable, file, binary, program_args, options, invocation, read_scope, verbose, color, json) -> {
-            ^vars: jet_cli_production_receipt_env(discovery, file, program_args)
+            ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
             jet_cli_discovery_counters(discovery)
             if json -> vars.push(JetCLIEnvVar{name: ENV_JET_RUN_JSON, value: "1"})
             if options.observe {
@@ -3115,7 +3115,7 @@ jet_cli_run_build: fn(file: String, source: String, color: Bool, options: BuildO
     if result.trace_sink == .Val(sink) -> sink.end("cli.diagnostics", errors.len())
     if errors.len() > 0 {
         ^presented: jet_driver_present_diagnostics(errors, snapshot, result.generated_source_files)
-        if !json -> jet_cli_full_path_origins(presented)
+        if !json -> jet_cli_full_path_origins(^presented)
         return JetCLIBuilt.Failed{output: JetDriverVerbOutput{stdout: "", stderr: jet_cli_run_problems(file, source, presented, color, json), exit_code: jet_driver_problems_exit(presented)}}
     }
     authority: jet_cli_traced_authority(invocation, result)
@@ -3158,10 +3158,10 @@ jet_cli_compile_run: fn(file: String, entry: String?, source: String, color: Boo
     // reused (BUILD_REUSE_SAVED_WORK, off): a traced or verbose run reports
     // its compile, and one starting at a command function is never kept.
     if BUILD_REUSE_SAVED_WORK && !verbose && trace_sink == .None && entry == .None {
-        return jet_cli_compile_kept(file, source, color, json, options, threads, program_args, invocation)
+        return jet_cli_compile_kept(file, source, color, json, options, threads, program_args, invocation)?
     }
     ^step: JetCLIRunStep.Output{output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}}
-    compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)
+    compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)?
     if compiled.move() == {
         .Refused(refusal) -> { step = JetCLIRunStep.Output{output: refusal} }
         .Checked(result, inputs, snapshot) -> {
@@ -3200,7 +3200,7 @@ jet_cli_compile_kept: fn(file: String, source: String, color: Bool, json: Bool, 
         .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
     }
     kept_core: jet_cli_script_with_core(keep, prepared)
-    compiled: jet_cli_compile_executable(prepared, None, options, jet_cli_script_input_log(kept_core), None, color)
+    compiled: jet_cli_compile_executable(prepared, None, options, jet_cli_script_input_log(kept_core), None, color)?
     if compiled.move() == {
         .Refused(refusal) -> { step = JetCLIRunStep.Output{output: refusal} }
         .Checked(result, inputs, snapshot) -> {
@@ -3291,7 +3291,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     ^law_faults: [JetDriverIceRow]{}
     loop test in plan.tests {
         if test.compiler_fault == .Val(fault) {
-            jet_driver_ice_record(law_faults, "{test.name} [{test.key}]", "sema.laws", "reparse", "{fault}")
+            jet_driver_ice_record(^law_faults, "{test.name} [{test.key}]", "sema.laws", "reparse", "{fault}")
         }
     }
     selected: jet_cli_native_test_selection(plan.tests, plan.functions, options.filter, options.shuffle_seed) ?? return jet_cli_ice("The test harness of `{file}` can't build:\n{err.message}")
@@ -3353,7 +3353,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     // The harness's build, object and link are one traced span.
     if result.trace_sink == .Val(sink) -> sink.begin("native.build", "", -1, -1)
     ^census: [JetDriverIceRow]{}
-    native: jet_cli_native_executable(result, plan, Val(harness), sources, options.build, jet_cli_runtime_dir(), binary, LINK_BASE, census, file, jet_driver_entry_root_path(snapshot), [String]{}, None, jet_cli_build_digests(snapshot, options.build))
+    native: jet_cli_native_executable(result, plan, Val(harness), sources, options.build, jet_cli_runtime_dir(), binary, LINK_BASE, ^census, file, jet_driver_entry_root_path(snapshot), [String]{}, None, jet_cli_build_digests(snapshot, options.build))
     if census.len() > 0 -> return jet_cli_ice_census(file, census)
     if native == {
         .Failed(failure) -> return jet_cli_test_native_failure(file, failure, color)
@@ -3463,7 +3463,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     }
     ^how: JetCLITestReuseHow.Plain
     ^records_fault: JetNativeTestRecordsFault?{None}
-    run: jet_cli_test_reuse_run(reuse, how, spec.copy(), native_tests, check_names, jet_cli_native_test_unrun_check_report, options.serial, records_path, time_limit, records_fault) ?? {
+    run: jet_cli_test_reuse_run(reuse, ^how, spec.copy(), native_tests, check_names, jet_cli_native_test_unrun_check_report, options.serial, records_path, time_limit, ^records_fault) ?? {
         cli_files.remove(binary).drop("the native run already failed")
         if coverage -> cli_files.remove(coverage_path).drop("the native run already failed")
         if records_fault == .Val(fault) -> return jet_cli_test_records_failed(fault, color)
@@ -3482,7 +3482,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
             doctest: jet_cli_doctest_named(doctest_file, test.name) ?? next
             if index >= wires.len() -> next
             ^mismatches: [JetCLITestStop]{}
-            wires[index] = jet_cli_doctest_settle(wires[index], doctest_file, doctest, color, options.update_snapshots, rewrites, mismatches) ?? {
+            wires[index] = jet_cli_doctest_settle(wires[index], doctest_file, doctest, color, options.update_snapshots, ^rewrites, ^mismatches) ?? {
                 cli_files.remove(binary).drop("the native run already failed")
                 return jet_cli_ice(err.message)
             }
@@ -3502,13 +3502,13 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     if measure == .Val(measured) {
         loop (index, test) in native_tests {
             if index >= wires.len() -> next
-            wires[index] = jet_cli_measure_settle(wires[index], test.name, measured, color, records) ?? {
+            wires[index] = jet_cli_measure_settle(wires[index], test.name, measured, color, ^records) ?? {
                 cli_files.remove(binary).drop("the native run already failed")
                 return jet_cli_ice(err.message)
             }
         }
     }
-    ran: jet_cli_native_test_report(spec, JetNativeTestOutcomes{wires: wires, outputs: run.outputs, errors: run.errors, contracts: run.contracts}, records_path, records_fault) ?? {
+    ran: jet_cli_native_test_report(spec, JetNativeTestOutcomes{wires: wires, outputs: run.outputs, errors: run.errors, contracts: run.contracts}, records_path, ^records_fault) ?? {
         cli_files.remove(binary).drop("the native run already failed")
         if records_fault == .Val(fault) -> return jet_cli_test_records_failed(fault, color)
         return jet_cli_ice(err.message)
@@ -3574,7 +3574,7 @@ jet_cli_test_faulted: fn(output: ^^JetDriverVerbOutput, faults: [JetDriverIceRow
 
 #Test("a test the compiler could not make ends the run as an internal compiler error") {
     ^faults: [JetDriverIceRow]{}
-    jet_driver_ice_record(faults, "Equatable.reflexive for Price [law@3..4]", "sema.laws", "reparse", "the law `reflexive` of `Equatable` for `Price` does not reparse: expected a value")
+    jet_driver_ice_record(^faults, "Equatable.reflexive for Price [law@3..4]", "sema.laws", "reparse", "the law `reflexive` of `Equatable` for `Price` does not reparse: expected a value")
     ran: "Equatable.reflexive for Price: FAIL\nEquatable.symmetric for Price: ok\n"
     faulted: jet_cli_test_faulted(JetDriverVerbOutput{stdout: ran, stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}, faults)
     assert_eq(faulted.exit_code, JET_CLI_EXIT_ICE)
@@ -3646,7 +3646,7 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
     }
     // A Core library source tests as the Core unit it is.
     if jet_cli_core_test_path(file) == .Val(path) {
-        return jet_cli_compile_core_test(file, source, path, color, verbose, threads, options, trace_sink)
+        return jet_cli_compile_core_test(file, source, path, color, verbose, threads, options, trace_sink)?
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if trace_sink == .Val(sink) -> sink.begin("sources", "", -1, -1)
@@ -3661,7 +3661,7 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
             if options.measure {
                 measure = Val(jet_cli_measure_plan(held, options.project_root != None, options.profile))
             }
-            doctests = jet_cli_doctest_overlay(held, options.project_root != None)
+            doctests = jet_cli_doctest_overlay(^held, options.project_root != None)
             loop doctest_file in doctests {
                 if doctest_file.path == held.entry_path {
                     tested = jet_cli_doctest_source(doctest_file)
@@ -3671,7 +3671,7 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
         }
     }
     if trace_sink == .Val(sink) -> sink.end("sources", jet_cli_prepared_file_count(prepared))
-    compiled: jet_cli_compile_executable(prepared, None, options.build, None, trace_sink, color)
+    compiled: jet_cli_compile_executable(prepared, None, options.build, None, trace_sink, color)?
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
@@ -3721,7 +3721,7 @@ jet_cli_compile_core_test: fn(file: String, source: String, path: String, color:
         }
     }
     if trace_sink == .Val(sink) -> sink.end("sources", jet_cli_prepared_file_count(prepared))
-    compiled: jet_cli_compile_executable(prepared, None, options.build, None, trace_sink, color)
+    compiled: jet_cli_compile_executable(prepared, None, options.build, None, trace_sink, color)?
     if compiled.move() == {
         .Refused(refusal) -> refusal
         .Checked(result, inputs, snapshot) -> jet_cli_test_result(file, tested ?? source, doctests, measure, color, verbose, options, result, inputs, snapshot)
@@ -3854,11 +3854,11 @@ jet_cli_new_failed: fn(code: String, what: String, fix: String, color: Bool) -> 
 jet_cli_new_project: fn(name: String, template: String, annotated: Bool, quiet: Bool, json: Bool, color: Bool) -> JetDriverVerbOutput {
     write_failed: "correct the named problem, then run the command again"
     ^hooks: jet_cli_tool_stage_memo()
-    manifest: jet_cli_fmt_format_source(jet_cli_new_manifest(name, template, annotated), "{name}/package.jet", false, false, color, hooks)
+    manifest: jet_cli_fmt_format_source(jet_cli_new_manifest(name, template, annotated), "{name}/package.jet", false, false, color, ^hooks)?
     if manifest.report != None || manifest.diagnostics.len() > 0 {
         return jet_cli_ice("the `jet new` package.jet template does not format")
     }
-    run_source: jet_cli_fmt_format_source(jet_cli_new_run_source(template), "{name}/run.jet", false, false, color, hooks)
+    run_source: jet_cli_fmt_format_source(jet_cli_new_run_source(template), "{name}/run.jet", false, false, color, ^hooks)?
     if run_source.report != None || run_source.diagnostics.len() > 0 {
         return jet_cli_ice("the `jet new` run.jet template `{template}` does not format")
     }
@@ -3874,7 +3874,7 @@ jet_cli_new_project: fn(name: String, template: String, annotated: Bool, quiet: 
             extras.push(extra[0])
             next
         }
-        extra_source: jet_cli_fmt_format_source(extra[1], "{name}/{extra[0]}", false, false, color, hooks)
+        extra_source: jet_cli_fmt_format_source(extra[1], "{name}/{extra[0]}", false, false, color, ^hooks)?
         if extra_source.report != None || extra_source.diagnostics.len() > 0 {
             return jet_cli_ice("the `jet new` {extra[0]} template does not format")
         }
@@ -3917,7 +3917,7 @@ jet_cli_doc_undocumented_report: fn(graph: JetCLIDocGraph, modules: [JetDriverDo
     loop item in jet_cli_doc_undocumented_public(graph) {
         if !paths.contains(item.source.path) -> paths.push(item.source.path)
     }
-    jet_cli_doc_sort_strings(paths)
+    jet_cli_doc_sort_strings(^paths)
     ^rendered: ""
     loop path in paths {
         position: jet_cli_doc_module_position(modules, path) ?? next
@@ -3947,7 +3947,7 @@ jet_cli_doc_undocumented_report: fn(graph: JetCLIDocGraph, modules: [JetDriverDo
 // runtime-library seam's lowering too (Request.jet jet_cli_runtime_library).
 jet_cli_compile_doc: fn(file: String, source: String, color: Bool, json: Bool, request: JetCLIDocRequest, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_entry(file, color, None, JetDriverCompileMode.Doc, None, trace_sink)
+    compiled: jet_cli_compile_entry(file, color, None, JetDriverCompileMode.Doc, None, trace_sink)?
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -4013,7 +4013,7 @@ jet_cli_doc_result: fn(file: String, source: String, color: Bool, json: Bool, re
 // or check errors are reported on stderr with exit 1.
 jet_cli_compile_semindex: fn(file: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)
+    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)?
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -4042,7 +4042,7 @@ jet_cli_semindex_result: fn(file: String, color: Bool, json: Bool, result: JetDr
     // The entry's package facts and its workspace's overlay policy; a package
     // the model cannot compose or a stale workspace lock fails the command as
     // a check error does.
-    if semindex_attach_package_facts(index, cli_files.realpath(file) ?? file) == .Val(failure) {
+    if semindex_attach_package_facts(^index, cli_files.realpath(file) ?? file) == .Val(failure) {
         source: cli_files.read(file) ?? ""
         if json {
             return JetDriverVerbOutput{stdout: jet_cli_render_all_json(jet_cli_report_base(file), file, source, [Diagnostic]{failure}), stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
@@ -4063,7 +4063,7 @@ JetCLISemindexSide: enum {
 }
 
 jet_cli_semindex_side: fn(file: String, color: Bool, json: Bool) -> JetCLISemindexSide {
-    if jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc) == {
+    if jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)? == {
         .Refused(refusal) -> JetCLISemindexSide.Stopped{output: refusal}
         .Compiled(result, snapshot) -> {
             if jet_cli_errors(result.diagnostics).len() > 0 || result.internal_problem != None {
@@ -4079,12 +4079,12 @@ jet_cli_semindex_side: fn(file: String, color: Bool, json: Bool) -> JetCLISemind
 // (jet_cli_semindex_audit_report). The first revision that fails its check
 // stops the command with that revision's report.
 jet_cli_semindex_audit: fn(before_file: String, after_file: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
-    before: jet_cli_semindex_side(before_file, color, json)
+    before: jet_cli_semindex_side(before_file, color, json)?
     if before == {
         .Stopped(output) -> return output.move()
         .Indexed(_) -> {}
     }
-    after: jet_cli_semindex_side(after_file, color, json)
+    after: jet_cli_semindex_side(after_file, color, json)?
     if after == {
         .Stopped(output) -> return output.move()
         .Indexed(_) -> {}
@@ -4102,7 +4102,7 @@ jet_cli_semindex_audit: fn(before_file: String, after_file: String, color: Bool,
 // (SemanticBlame.jet jet_cli_semantic_blame_report). A file that fails its
 // check stops the command with its `jet inspect semindex` report.
 jet_cli_semindex_blame: fn(file: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
-    if jet_cli_semindex_side(file, color, json) == {
+    if jet_cli_semindex_side(file, color, json)? == {
         .Stopped(output) -> output.move()
         .Indexed(index) -> {
             source: cli_files.read(file) ?? return jet_cli_ice("`{file}` checked, but reading it again failed: {err}")
@@ -4194,7 +4194,7 @@ jet_cli_fmt_walk: fn(directory: String, files: ^[String]) {
         if {
             cli_files.is_dir(path) -> {
                 if !JET_CLI_FMT_IGNORED_DIRS.contains(name) && !jet_cli_fmt_skip_walk_path(path) {
-                    jet_cli_fmt_walk(path, files)
+                    jet_cli_fmt_walk(path, ^files)
                 }
             }
             name.ends_with(".jet") && name != "pkg.jet" && !jet_cli_fmt_skip_walk_path(path) -> {
@@ -4248,7 +4248,7 @@ JetCLIFmtMark: struct {
 // site using sema's Safe `.copy()` edits through the shared per-package pass.
 jet_cli_fmt_explicit_copies: fn(source: String, origin: String, color: Bool) -> JetCLIFmtSource {
     ^checks: jet_cli_fmt_check_memo()
-    jet_cli_fmt_explicit_copies_memo(source, origin, color, checks)
+    jet_cli_fmt_explicit_copies_memo(source, origin, color, ^checks)?
 }
 
 jet_cli_fmt_add_mark: fn(marks: ^[JetCLIFmtMark], edit: TextEdit, texts: [String], allow_delete: Bool, shift: Int, length: Int, report: Int) Never! {
@@ -4280,7 +4280,7 @@ jet_cli_fmt_add_mark: fn(marks: ^[JetCLIFmtMark], edit: TextEdit, texts: [String
 // hooks; `checks` caches at most one compile per package across the run.
 jet_cli_fmt_format_source: fn(source: String, origin: String, explicit_copies: Bool, simplify: Bool, color: Bool, hooks: ^JetCLIToolStageMemo) -> JetCLIFmtSource {
     ^checks: jet_cli_fmt_check_memo()
-    jet_cli_fmt_format_source_with_memo(source, origin, explicit_copies, simplify, color, hooks, checks)
+    jet_cli_fmt_format_source_with_memo(source, origin, explicit_copies, simplify, color, ^hooks, ^checks)?
 }
 
 jet_cli_fmt_format_source_with_memo: fn(source: String, origin: String, explicit_copies: Bool, simplify: Bool, color: Bool, hooks: ^JetCLIToolStageMemo, checks: ^JetCLIFmtCheckMemo) -> JetCLIFmtSource {
@@ -4289,12 +4289,12 @@ jet_cli_fmt_format_source_with_memo: fn(source: String, origin: String, explicit
     }
     ^marked: source
     if cli_files.is_file(origin) {
-        default_marks: jet_cli_fmt_default_marks(marked, origin, color, checks)
+        default_marks: jet_cli_fmt_default_marks(marked, origin, color, ^checks)?
         if default_marks.report != None || default_marks.diagnostics.len() > 0 -> return default_marks
         marked = default_marks.text
     }
     if explicit_copies && cli_files.is_file(origin) {
-        copies: jet_cli_fmt_explicit_copies_memo(marked, origin, color, checks)
+        copies: jet_cli_fmt_explicit_copies_memo(marked, origin, color, ^checks)?
         if copies.report != None || copies.diagnostics.len() > 0 -> return copies
         marked = copies.text
     }
@@ -4303,7 +4303,7 @@ jet_cli_fmt_format_source_with_memo: fn(source: String, origin: String, explicit
     if result.structure_change == .Val(change) {
         return JetCLIFmtSource{text: "", diagnostics: [Diagnostic]{}, report: Val(jet_cli_fmt_structure_report(origin, change))}
     }
-    if result.ok -> return jet_cli_fmt_block_hooks(result.text, origin, color, hooks)
+    if result.ok -> return jet_cli_fmt_block_hooks(result.text, origin, color, ^hooks)?
     // The source checked clean, so marks that do not parse are a defect in
     // the copy-site data (E0122), never carets on the user's source.
     if copy_marks_inserted {
@@ -4373,7 +4373,7 @@ JET_CLI_FMT_LIBRARY_DIRECTORIES: [String]{"Core", "Compiler/Prelude"}
 
 // Format one source (`run_fmt` preflight).
 jet_cli_fmt_one: fn(path: String, source: String, request: JetCLIFmtRequest, hooks: ^JetCLIToolStageMemo, checks: ^JetCLIFmtCheckMemo) -> JetCLIFmtFile {
-    formatted: jet_cli_fmt_format_source_with_memo(source, path, request.explicit_copies, request.simplify, request.color, hooks, checks)
+    formatted: jet_cli_fmt_format_source_with_memo(source, path, request.explicit_copies, request.simplify, request.color, ^hooks, ^checks)?
     if formatted.report != None || formatted.diagnostics.len() > 0 {
         return JetCLIFmtFile{path: path, original: source, formatted: "", changed: false, io_error: None, diagnostics: formatted.diagnostics, report: formatted.report}
     }
@@ -4408,8 +4408,8 @@ jet_cli_fmt_changed_files: fn() -> [String]? {
     if !probe.success -> return None
     cwd: cli_files.cwd() ?? "."
     ^found: [String]{}
-    jet_cli_fmt_git_changed([String]{"git", "diff", "--name-only", "HEAD"}, cwd, found)
-    jet_cli_fmt_git_changed([String]{"git", "diff", "--name-only", "--cached"}, cwd, found)
+    jet_cli_fmt_git_changed([String]{"git", "diff", "--name-only", "HEAD"}, cwd, ^found)
+    jet_cli_fmt_git_changed([String]{"git", "diff", "--name-only", "--cached"}, cwd, ^found)
     found.sort()
     Val(found)
 }
@@ -4507,7 +4507,7 @@ jet_cli_external_fmt_walk: fn(directory: String, language: String, files: ^[Stri
         if {
             stat.is_dir -> {
                 if !JET_CLI_FMT_IGNORED_DIRS.contains(name) {
-                    jet_cli_external_fmt_walk(path, language, files)
+                    jet_cli_external_fmt_walk(path, language, ^files)
                 }
             }
             stat.is_file && jet_cli_external_fmt_matches(path, language) -> { files.push(path) }
@@ -4520,13 +4520,13 @@ jet_cli_external_fmt_walk: fn(directory: String, language: String, files: ^[Stri
 // when an explicit path cannot be inspected.
 jet_cli_external_fmt_collect: fn(cwd: String, project_dir: String, explicit_paths: [String], language: String, files: ^[String]) -> String? {
     ^found: [String]{}
-    if explicit_paths.len() == 0 -> jet_cli_external_fmt_walk(project_dir, language, found) else {
+    if explicit_paths.len() == 0 -> jet_cli_external_fmt_walk(project_dir, language, ^found) else {
         loop raw in explicit_paths {
             path: if raw.starts_with("/") -> raw else -> jet_cli_authority_path(cwd, raw)
             stat: cli_files.stat(path) ?? return Val("{path}: {jet_cli_io_error_text(err)}")
             if stat.is_symlink -> next
             if {
-                stat.is_dir -> jet_cli_external_fmt_walk(path, language, found)
+                stat.is_dir -> jet_cli_external_fmt_walk(path, language, ^found)
                 stat.is_file && jet_cli_external_fmt_matches(path, language) -> { found.push(path) }
             }
         }
@@ -4708,12 +4708,12 @@ jet_cli_external_fmt: fn(raw: [String], color: Bool) -> JetDriverVerbOutput {
     formatter: plan.lifecycle.formatter ?? return jet_cli_external_fmt_fail("E1340", "no formatter is declared for language {named}", "jet fmt --lang delegates through the selected environment formatter fact", "declare a formatter package in the selected env module", color, JET_DRIVER_EXIT_USER_ERROR)
     program: jet_cli_external_formatter_program(formatter.package) ?? return jet_cli_external_fmt_fail("E1340", "the environment formatter package has no executable name", "Jetpack realizes formatter packages, and Jet invokes their package name", "use a formatter package such as `pkgs.nixfmt`", color, JET_DRIVER_EXIT_USER_ERROR)
     ^files: [String]{}
-    if jet_cli_external_fmt_collect(cwd, project_dir, explicit_paths, named, files) == .Val(problem) {
+    if jet_cli_external_fmt_collect(cwd, project_dir, explicit_paths, named, ^files) == .Val(problem) {
         return jet_cli_external_fmt_fail("E1340", "could not discover formatter input files", problem, "fix the named path or run the formatter from the environment root", color, JET_DRIVER_EXIT_USAGE)
     }
     if changed_only {
         ^changed: [String]{}
-        if jet_cli_external_fmt_changed(project_dir, changed) == .Val(problem) {
+        if jet_cli_external_fmt_changed(project_dir, ^changed) == .Val(problem) {
             return jet_cli_external_fmt_fail("E1340", "--changed needs a readable Git worktree", problem, "run inside a Git worktree or remove --changed", color, JET_DRIVER_EXIT_USAGE)
         }
         ^kept: [String]{}
@@ -4779,7 +4779,7 @@ jet_cli_completion_program: fn(shell: String, program: String, name: String) -> 
 // semantic compile); None when the project has no readable entry.
 jet_cli_project_source_request: fn(root: String, command: String, color: Bool) -> JetDriverCompileRequest? {
     ^notices: [String]{}
-    if jet_cli_find_project_entry(root, command, color, notices) == .Entry(found) {
+    if jet_cli_find_project_entry(root, command, color, ^notices) == .Entry(found) {
         if jet_cli_prepare_overlays(found.path, found.path, [JetDriverSourceDocument]{}, color, None, JetDriverCompileMode.Doc) == {
             .Refused(_) -> {}
             .Prepared(request, _) -> return Val(request)
@@ -4790,15 +4790,15 @@ jet_cli_project_source_request: fn(root: String, command: String, color: Bool) -
 
 jet_cli_schema_host: fn(action: String, root: String, before: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
     request: jet_cli_project_source_request(root, "inspect schema {action}", color)
-    if action == "status" -> return jet_cli_schema_status_host(root, request)
-    jet_cli_schema_squash_host(root, request, before, color, json)
+    if action == "status" -> return jet_cli_schema_status_host(root, request)?
+    jet_cli_schema_squash_host(root, request, before, color, json)?
 }
 
 // `jet explain` policy essays over the authorized load-only query of `file`.
 jet_cli_policy_explain_host: fn(key: PolicyKey, file: String, site: String?, line: U64?, color: Bool, json: Bool) -> JetCLIPlan {
     if jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, None, JetDriverCompileMode.Doc) == {
         .Refused(output) -> JetCLIPlan.Done{output: output}
-        .Prepared(request, _) -> jet_cli_explain_loaded_policy(key, jet_driver_source_query(request), site, line, color, json)
+        .Prepared(request, _) -> jet_cli_explain_loaded_policy(key, jet_driver_source_query(request)?, site, line, color, json)
     }
 }
 
@@ -4807,7 +4807,7 @@ jet_cli_policy_explain_host: fn(key: PolicyKey, file: String, site: String?, lin
 jet_cli_diagnostic_type_explain_host: fn(name: String, file: String, color: Bool, json: Bool) -> JetCLIPlan {
     if jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, None, JetDriverCompileMode.Doc) == {
         .Refused(output) -> JetCLIPlan.Done{output: output}
-        .Prepared(request, _) -> jet_cli_explain_loaded_diagnostic_type(name, jet_driver_source_query(request), color, json)
+        .Prepared(request, _) -> jet_cli_explain_loaded_diagnostic_type(name, jet_driver_source_query(request)?, color, json)
     }
 }
 
@@ -4824,7 +4824,7 @@ jet_cli_gates_run: fn(file: String, args: [String], color: Bool, json: Bool) -> 
         .Prepared(request, snapshot) -> {
             ^gated: request.move()
             gated.external_gate_entries = jet_cli_external_gate_rows(gated.external_gate_entries.move(), snapshot, args)
-            jet_cli_gates_host(gated, args, file, color, json)
+            jet_cli_gates_host(gated, args, file, color, json)?
         }
     }
 }
@@ -4834,12 +4834,12 @@ jet_cli_gates_run: fn(file: String, args: [String], color: Bool, json: Bool) -> 
 // `append_external_writers` writes them.
 jet_cli_external_gate_rows: fn(external: ^^[GateEntry], snapshot: JetDriverAuthorizedSourceSnapshot, args: [String]) -> [GateEntry] {
     ^ledger: GateLedger{}
-    loop entry in external.move() -> gate_ledger_push(ledger, entry)
-    jet_cli_gate_append_package_writers(ledger, snapshot)
+    loop entry in external.move() -> gate_ledger_push(^ledger, entry)
+    jet_cli_gate_append_package_writers(^ledger, snapshot)
     store: trust_store_path()
     trusted: jet_cli_gate_trust_entries(store, trust_list_records(store))
-    loop entry in trusted.move() -> gate_ledger_push(ledger, entry)
-    jet_cli_gate_append_invocation(ledger, args)
+    loop entry in trusted.move() -> gate_ledger_push(^ledger, entry)
+    jet_cli_gate_append_invocation(^ledger, args)
     ledger.rows
 }
 
@@ -4849,17 +4849,17 @@ jet_cli_output_run: fn(file: String, address: String?, color: Bool, json: Bool) 
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, None, JetDriverCompileMode.Doc)
     if prepared == {
         .Refused(output) -> output.move()
-        .Prepared(request, _) -> jet_cli_output_host(request, address, file, json)
+        .Prepared(request, _) -> jet_cli_output_host(request, address, file, json)?
     }
 }
 
 jet_cli_maintenance_host: fn(action: String, args: [String], color: Bool, json: Bool) -> JetDriverVerbOutput {
     if action == {
-        "new-ui" -> jet_cli_devtools_new_ui(args, color, json)
+        "new-ui" -> jet_cli_devtools_new_ui(args, color, json)?
         "check-fixture-paths" -> jet_cli_devtools_fixture_paths(color, json)
-        "reduce" -> jet_cli_devtools_reduce(args, color, json)
-        "embed" -> jet_cli_devtools_embed(args, color, json)
-        else -> jet_cli_devtools_ice_report(args, color, json)
+        "reduce" -> jet_cli_devtools_reduce(args, color, json)?
+        "embed" -> jet_cli_devtools_embed(args, color, json)?
+        else -> jet_cli_devtools_ice_report(args, color, json)?
     }
 }
 
@@ -4925,7 +4925,7 @@ jet_cli_main: fn(args: [String]) {
         jet_cli_finish(jet_cli_ice("ICE self-test triggered by JET_ICE_SELF_TEST"))
     }
     ^discovery: WorkspaceDeclarationCache.new()
-    plan: jet_cli_front(args, discovery)
+    plan: jet_cli_front(args, ^discovery)
     if jet_cli_plan_allows_attach(plan) -> jet_cli_allow_same_user_attach()
     ^recording: JetCLICheckRecording?{None}
     if jet_cli_check_receipt_begin(args, plan) == {
@@ -4936,7 +4936,7 @@ jet_cli_main: fn(args: [String]) {
     // A compile's load window opens here, so measuring it waits for nothing
     // (Request.jet jet_cli_default_threads).
     if compiles -> jet_cli_load_start()
-    done: if compiles -> jet_cli_compile_on_worker(plan, discovery, recording) else -> jet_cli_execute(plan)
+    done: if compiles -> jet_cli_compile_on_worker(plan, ^discovery, recording)? else -> jet_cli_execute(plan)?
     output: jet_cli_json_outcome(done.failure != None && jet_cli_settled_json(args), done)
     // A check that ends here (refused before its compile) is still recorded.
     if recording == .Val(claimed) {
@@ -4964,7 +4964,7 @@ jet_cli_compile_on_worker: fn(plan: ^^JetCLIPlan, discovery: ^WorkspaceDeclarati
     trace_sink: jet_cli_trace_sink()
     ^steps: [JetCLIRunStep]{}
     task.group compile_stack(stack: JET_CLI_COMPILE_STACK_BYTES) {
-        compiling: task jet_cli_execute_compiling(plan, recording, trace_sink, finish)
+        compiling: task jet_cli_execute_compiling(plan, recording, trace_sink, finish)?
         step: compiling.join() ?? {
             if trace_sink == .Val(sink) -> jet_cli_trace_finish(sink)
             compiler_threads_failed(err)
@@ -4973,7 +4973,7 @@ jet_cli_compile_on_worker: fn(plan: ^^JetCLIPlan, discovery: ^WorkspaceDeclarati
         steps.push(step)
     }
     step: steps.pop() ?? panic("the compile thread lost its step")
-    jet_cli_run_step(step, discovery, finish)
+    jet_cli_run_step(step, ^discovery, finish)
 }
 
 // A compiling plan, on its worker (jet_cli_compile_on_worker): `jet run`
@@ -4983,10 +4983,10 @@ jet_cli_execute_compiling: fn(plan: ^^JetCLIPlan, recording: JetCLICheckRecordin
     if plan == .Run(file, source, color, options, verbose, json, threads, program_args, invocation, notice, watch, entry) {
         if !watch {
             if finish -> jet_cli_write_notice(notice)
-            return jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish)
+            return jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish)?
         }
     }
-    JetCLIRunStep.Output{output: jet_cli_execute(plan, trace_sink, recording, finish)}
+    JetCLIRunStep.Output{output: jet_cli_execute(plan, trace_sink, recording, finish)?}
 }
 
 // A verb's output, written to the process's stdout and stderr.
@@ -5015,9 +5015,9 @@ jet_cli_locked_build_host: fn(check: [String], build: [String]) -> JetDriverVerb
     checked: jet_cli_engine_dispatch(JET_CLI_JETPACK_BINARY, "build --locked", check)
     if checked.exit_code != 0 -> return checked
     ^discovery: WorkspaceDeclarationCache.new()
-    plan: jet_cli_locked_plan(jet_cli_front(build, discovery))
-    if jet_cli_plan_compiles(plan) -> return jet_cli_compile_on_worker(plan, discovery)
-    jet_cli_execute(plan)
+    plan: jet_cli_locked_plan(jet_cli_front(build, ^discovery))
+    if jet_cli_plan_compiles(plan) -> return jet_cli_compile_on_worker(plan, ^discovery)?
+    jet_cli_execute(plan)?
 }
 
 // The build `jet build --locked` guards, refusing a dependency effect row the
@@ -5049,31 +5049,31 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
         }
         .Check(file, source, color, quiet, threads, project, notice, json, verbose, settings, profile, style, target) -> {
             if finish -> jet_cli_write_notice(notice)
-            ^checked: jet_cli_compile_check(file, source, color, quiet, threads, project, json, verbose, settings, profile, style, trace_sink, finish, recording, target)
+            ^checked: jet_cli_compile_check(file, source, color, quiet, threads, project, json, verbose, settings, profile, style, trace_sink, finish, recording, target)?
             if !finish && notice.len() > 0 -> checked.stderr = "{notice}{checked.stderr}"
             output = checked
         }
         .CheckWorkspace(files, sources, color, quiet, threads, notice, json, settings, profile, style) -> {
             if finish -> jet_cli_write_notice(notice)
-            ^checked: jet_cli_check_workspace(files, sources, color, quiet, threads, json, settings, profile, style, trace_sink)
+            ^checked: jet_cli_check_workspace(files, sources, color, quiet, threads, json, settings, profile, style, trace_sink)?
             if !finish && notice.len() > 0 -> checked.stderr = "{notice}{checked.stderr}"
             output = checked
         }
         .CheckPrelude(file, source, color, quiet, threads, json) -> {
-            output = jet_cli_compile_prelude_check(file, source, color, quiet, threads, json, trace_sink)
+            output = jet_cli_compile_prelude_check(file, source, color, quiet, threads, json, trace_sink)?
         }
         .CheckCore(core, color, quiet, threads, json) -> {
-            output = jet_cli_compile_core_check(core, color, quiet, threads, json, trace_sink)
+            output = jet_cli_compile_core_check(core, color, quiet, threads, json, trace_sink)?
         }
         .Build(file, source, color, options, threads, invocation, notice, json, sbom, quiet, verbose) -> {
             if finish -> jet_cli_write_notice(notice)
             // `jet build --lib` writes the entry's native Library (LibraryBuild.jet).
             if {
                 options.library -> {
-                    output = jet_cli_build_library(file, source, color, options.move(), threads, trace_sink)
+                    output = jet_cli_build_library(file, source, color, options.move(), threads, trace_sink)?
                 }
                 else -> {
-                    ^built: jet_cli_compile_build(file, source, color, options, threads, invocation, json, sbom, quiet, verbose, trace_sink, finish)
+                    ^built: jet_cli_compile_build(file, source, color, options, threads, invocation, json, sbom, quiet, verbose, trace_sink, finish)?
                     if !finish && notice.len() > 0 -> built.stderr = "{notice}{built.stderr}"
                     output = built
                 }
@@ -5083,54 +5083,54 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
             if finish -> jet_cli_write_notice(notice)
             check: locked ?? [String]{}
             checked: if check.len() > 0 -> jet_cli_engine_dispatch(JET_CLI_JETPACK_BINARY, "build --locked", check) else -> JetDriverVerbOutput{stdout: "", stderr: "", exit_code: 0}
-            ^built: if checked.exit_code != 0 -> checked else -> jet_cli_build_package(file, color, options, build_args, threads, invocation, locked != None, trace_sink)
+            ^built: if checked.exit_code != 0 -> checked else -> jet_cli_build_package(file, color, options, build_args, threads, invocation, locked != None, trace_sink)?
             if !finish && notice.len() > 0 -> built.stderr = "{notice}{built.stderr}"
             output = built
         }
-        .LockedBuild(check, build) -> { output = jet_cli_locked_build_host(check, build) }
+        .LockedBuild(check, build) -> { output = jet_cli_locked_build_host(check, build)? }
         .Run(file, source, color, options, verbose, json, threads, program_args, invocation, notice, watch, entry) -> {
             if finish -> jet_cli_write_notice(notice)
             ^discovery: WorkspaceDeclarationCache.new()
-            output = if watch -> jet_cli_dev_loop(file, entry, color, options, verbose, json, threads, program_args, invocation, trace_sink) else -> jet_cli_run_step(jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish), discovery, finish)
+            output = if watch -> jet_cli_dev_loop(file, entry, color, options, verbose, json, threads, program_args, invocation, trace_sink)? else -> jet_cli_run_step(jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish)?, ^discovery, finish)
         }
         .NativeSource(file, level, run, program_args, color) -> {
             output = jet_cli_native_source(file, level, run, program_args, color)
         }
         .DevWeb(file, _, color, options, threads, invocation, notice, port) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_dev_web_loop(file, color, options, threads, invocation, port, trace_sink)
+            output = jet_cli_dev_web_loop(file, color, options, threads, invocation, port, trace_sink)?
         }
         .DevCanvas(file, _, color, host, port, notice) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_dev_canvas_loop(file, color, host, port)
+            output = jet_cli_dev_canvas_loop(file, color, host, port)?
         }
         .Jobs(file, color, json, notice) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_compile_jobs(file, color, json)
+            output = jet_cli_compile_jobs(file, color, json)?
         }
         .Test(file, source, color, verbose, threads, options) -> {
-            output = jet_cli_compile_test(file, source, color, verbose, threads, options, trace_sink, finish)
+            output = jet_cli_compile_test(file, source, color, verbose, threads, options, trace_sink, finish)?
         }
         .TestWorkspace(names, member_args, envs, executable, heading, results, tiers, quiet) -> {
-            output = jet_cli_test_workspace(names, member_args, envs, executable, heading, results, tiers, quiet)
+            output = jet_cli_test_workspace(names, member_args, envs, executable, heading, results, tiers, quiet)?
         }
         .TestProfile(profile, root, settings, runs, update, quiet) -> {
-            output = jet_cli_test_profile(profile, root, settings, runs, update, quiet)
+            output = jet_cli_test_profile(profile, root, settings, runs, update, quiet)?
         }
         .New(name, template, annotated, quiet, json, color) -> {
-            output = jet_cli_new_project(name, template, annotated, quiet, json, color)
+            output = jet_cli_new_project(name, template, annotated, quiet, json, color)?
         }
         .NewApp(request) -> { output = jet_cli_new_app_run(request) }
 
         .Doc(file, source, color, json, request) -> {
-            output = jet_cli_compile_doc(file, source, color, json, request, trace_sink)
+            output = jet_cli_compile_doc(file, source, color, json, request, trace_sink)?
         }
         .Emit(file, source, color, json, tier, function) -> {
-            output = jet_cli_compile_emit(file, source, color, json, tier, function, trace_sink)
+            output = jet_cli_compile_emit(file, source, color, json, tier, function, trace_sink)?
         }
-        .Fill(target, json, color) -> { output = jet_cli_compile_fill(target, json, color) }
-        .Structural(argv, command, json) -> { output = jet_cli_structural(argv, command, json) }
-        .Review(argv, json, color) -> { output = jet_cli_review(argv, json, color) }
+        .Fill(target, json, color) -> { output = jet_cli_compile_fill(target, json, color)? }
+        .Structural(argv, command, json) -> { output = jet_cli_structural(argv, command, json)? }
+        .Review(argv, json, color) -> { output = jet_cli_review(argv, json, color)? }
         .Keygen(registry, force, color) -> { output = jet_cli_keygen(registry, force, color) }
         .KeyBackup(registry, dest, color) -> { output = jet_cli_key_backup(registry, dest, color) }
         .Publish(force, no_sign, quiet, color) -> {
@@ -5140,27 +5140,27 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
         .Lint(file, source, color, notice, category, raw, json) -> {
             jet_cli_write_notice(notice)
             output = if {
-                category == "complexity" -> jet_cli_lint_complexity(file, source, raw, color, json)
-                category == "cost" -> jet_cli_lint_cost(file, source, color, json)
-                category == "a11y" -> jet_cli_lint_a11y(file, source, color, json)
-                else -> jet_cli_lint_reports(file, source, color, json)
+                category == "complexity" -> jet_cli_lint_complexity(file, source, raw, color, json)?
+                category == "cost" -> jet_cli_lint_cost(file, source, color, json)?
+                category == "a11y" -> jet_cli_lint_a11y(file, source, color, json)?
+                else -> jet_cli_lint_reports(file, source, color, json)?
             }
         }
-        .Fmt(request) -> { output = jet_cli_format_run(request, request.json) }
+        .Fmt(request) -> { output = jet_cli_format_run(request, request.json)? }
         .FmtLang(argv, color) -> { output = jet_cli_external_fmt(argv, color) }
         .Fix(file, dry_run, all, markers, mode, color, quiet, json, notice) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_fix_run(file, dry_run, all, markers, mode, color, quiet, json)
+            output = jet_cli_fix_run(file, dry_run, all, markers, mode, color, quiet, json)?
         }
-        .Inspect(job) -> { output = jet_cli_inspect_host(job) }
+        .Inspect(job) -> { output = jet_cli_inspect_host(job)? }
         .InspectB(inspect_plan) -> { output = jet_cli_inspect_b_host(inspect_plan) }
-        .ForeignBind(binder, args, color) -> { output = jet_cli_foreign_bind(binder, args, color) }
+        .ForeignBind(binder, args, color) -> { output = jet_cli_foreign_bind(binder, args, color)? }
         .Perf(argv, color) -> { output = jet_cli_perf(argv, color) }
-        .Semindex(file, color, json) -> { output = jet_cli_compile_semindex(file, color, json) }
-        .Find(file, query, mode, json) -> { output = jet_cli_compile_find(file, query, mode, json) }
+        .Semindex(file, color, json) -> { output = jet_cli_compile_semindex(file, color, json)? }
+        .Find(file, query, mode, json) -> { output = jet_cli_compile_find(file, query, mode, json)? }
         .Eval(file, pure, color, json, notice) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_compile_eval(file, pure, color, json)
+            output = jet_cli_compile_eval(file, pure, color, json)?
         }
         .Cache(cache_args, json) -> { output = jet_cli_cache(cache_args, json) }
         .Remote(argv, json, color) -> { output = jet_cli_remote(argv, json, color) }
@@ -5169,32 +5169,32 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
         }
         .Try(plan_path, keep, json) -> { output = jet_cli_try_run(plan_path, keep, json) }
         .Maintenance(action, maintenance_args, color, json) -> {
-            output = jet_cli_maintenance_host(action, maintenance_args, color, json)
+            output = jet_cli_maintenance_host(action, maintenance_args, color, json)?
         }
         .Completion(shell, program, name) -> {
-            output = jet_cli_execute(jet_cli_completion_program(shell, program, name))
+            output = jet_cli_execute(jet_cli_completion_program(shell, program, name))?
         }
         .Schema(action, root, before, color, json) -> {
-            output = jet_cli_schema_host(action, root, before, color, json)
+            output = jet_cli_schema_host(action, root, before, color, json)?
         }
         .Codemod(action, path, yes, color, json) -> {
-            output = jet_cli_codemod_host(action, path, yes, color, json)
+            output = jet_cli_codemod_host(action, path, yes, color, json)?
         }
         .PolicyExplain(key, file, site, line, color, json) -> {
-            output = jet_cli_execute(jet_cli_policy_explain_host(key, file, site, line, color, json))
+            output = jet_cli_execute(jet_cli_policy_explain_host(key, file, site, line, color, json)?)?
         }
         .DiagnosticTypeExplain(name, file, color, json) -> {
-            output = jet_cli_execute(jet_cli_diagnostic_type_explain_host(name, file, color, json))
+            output = jet_cli_execute(jet_cli_diagnostic_type_explain_host(name, file, color, json)?)?
         }
         .BuildFactExplain(key, file, profile, settings, module_value, color, json) -> {
-            output = jet_cli_execute(jet_cli_build_fact_explain_host(key, file, profile, settings, module_value, color, json))
+            output = jet_cli_execute(jet_cli_build_fact_explain_host(key, file, profile, settings, module_value, color, json)?)?
         }
         .Gates(file, gate_args, color, json, notice) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_gates_run(file, gate_args, color, json)
+            output = jet_cli_gates_run(file, gate_args, color, json)?
         }
         .Output(file, address, color, json) -> {
-            output = jet_cli_output_run(file, address, color, json)
+            output = jet_cli_output_run(file, address, color, json)?
         }
         .Doctor(online, apply, cross_target, color) -> {
             output = jet_cli_doctor(online, apply, cross_target, color)
@@ -5204,32 +5204,32 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
         }
         .AuditCopies(file, source, color, json, notice) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_audit_copies(file, source, color, json)
+            output = jet_cli_audit_copies(file, source, color, json)?
         }
         .AuditForeign(file, source, color, json, notice) -> {
             jet_cli_write_notice(notice)
-            output = jet_cli_audit_foreign(file, source, color, json)
+            output = jet_cli_audit_foreign(file, source, color, json)?
         }
-        .CompilerService(op) -> { output = jet_cli_compiler_service(op) }
+        .CompilerService(op) -> { output = jet_cli_compiler_service(op)? }
         .Repl(project, preload, options, color) -> {
-            output = jet_cli_repl(project, preload, options, color)
+            output = jet_cli_repl(project, preload, options, color)?
         }
         .LSP -> { output = jet_cli_lsp(false) }
         .Session(mode, raw, color) -> {
-            output = jet_cli_session_dispatch(mode, raw, color, trace_sink)
+            output = jet_cli_session_dispatch(mode, raw, color, trace_sink)?
         }
         .ReplChild(invocation) -> { output = jet_cli_repl_child(invocation) }
         .EvalExpression(source, color, json) -> {
-            output = jet_cli_eval_expression(source, color, json)
+            output = jet_cli_eval_expression(source, color, json)?
         }
         .Prove(target, lenses, capture, replay, color, json) -> {
             output = jet_cli_prove_run(target, lenses, capture, replay, color, json)
         }
         .RunRemote(target, jet_argv, args, passthrough, color, quiet, verbose, threads) -> {
-            output = jet_cli_remote_run_host(target, jet_argv, args, passthrough, color, quiet, verbose, threads)
+            output = jet_cli_remote_run_host(target, jet_argv, args, passthrough, color, quiet, verbose, threads)?
         }
         .Budget(options, root, entry, color) -> {
-            output = jet_cli_budget_run(options, root, entry, color)
+            output = jet_cli_budget_run(options, root, entry, color)?
         }
     }
     output
@@ -5242,7 +5242,7 @@ jet_cli_session_dispatch: fn(mode: JetCLISessionMode, raw: [String], color: Bool
         .LSPServe -> jet_cli_lsp(true)
         .DevServe(file, entry, options, verbose, json, threads, program_args, invocation, notice) -> {
             jet_cli_write_notice(notice)
-            jet_cli_dev_serve_loop(file, entry, color, options, verbose, json, threads, program_args, invocation, trace_sink)
+            jet_cli_dev_serve_loop(file, entry, color, options, verbose, json, threads, program_args, invocation, trace_sink)?
         }
     }
 }
@@ -5323,7 +5323,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                 }
                 if !attached {
                     source: cli_files.read(file) ?? ""
-                    compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)
+                    compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)?
                     if compiled.move() == {
                         .Refused(refusal) -> {
                             if first {
@@ -5374,9 +5374,9 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
             if file == "" {
                 cli_term.eprint("jet dev: serving builds for {workspace} (session {owner.session_id})")
                 loop {
-                    if !jet_cli_session_owner_wait(owner, 250) -> break
+                    if !jet_cli_session_owner_wait(^owner, 250) -> break
                 }
-                jet_cli_session_owner_close(owner)
+                jet_cli_session_owner_close(^owner)
                 return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
             }
             cli_term.eprint("jet dev: watching {root} · serving builds for this workspace (session {owner.session_id})")
@@ -5386,7 +5386,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                 source: cli_files.read(file) ?? ""
                 ^config: jet_driver_dev_config_stock()
                 ^configured: true
-                if jet_cli_dev_config(file, source, color, threads) == {
+                if jet_cli_dev_config(file, source, color, threads)? == {
                     .Config(found) -> { config = found }
                     .Refused(output) -> {
                         cli_term.eprint(output.stderr)
@@ -5400,11 +5400,11 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                     hot_noted = true
                 }
                 ^read: [JetDriverComptimeInputRecord]{}
-                compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)
+                compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)?
                 if compiled.move() == {
                     .Refused(refusal) -> {
                         if first {
-                            jet_cli_session_owner_close(owner)
+                            jet_cli_session_owner_close(^owner)
                             return JetDriverVerbOutput{stdout: "", stderr: if configured -> refusal.stderr else -> "", exit_code: refusal.exit_code}
                         }
                         if configured -> cli_term.eprint(refusal.stderr)
@@ -5422,7 +5422,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                 ^stopped: false
                 if jet_cli_dev_inputs_current(read) {
                     loop jet_cli_dev_stamp(root, config.watch) == stamp && jet_cli_dev_inputs_stamp(read) == inputs_stamp {
-                        if !jet_cli_session_owner_wait(owner, 50) {
+                        if !jet_cli_session_owner_wait(^owner, 50) {
                             stopped = true
                             break
                         }
@@ -5430,7 +5430,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                 }
                 jet_cli_dev_stop_child(child)
                 if stopped {
-                    jet_cli_session_owner_close(owner)
+                    jet_cli_session_owner_close(^owner)
                     return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
                 }
                 cli_term.eprint("jet dev: change detected, rebuilding")
@@ -5455,7 +5455,7 @@ jet_cli_dev_config: fn(file: String, source: String, color: Bool, threads: Int?)
     if prepared.move() == {
         .Refused(output) -> JetCLIDevConfigured.Refused{output: output}
         .Prepared(request, _) -> {
-            queried: jet_driver_query_dev_config(request)
+            queried: jet_driver_query_dev_config(request)?
             if queried.internal_problem == .Val(problem) {
                 return JetCLIDevConfigured.Refused{output: jet_cli_ice(problem)}
             }
@@ -5476,7 +5476,7 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
         source: cli_files.read(file) ?? ""
         ^config: jet_driver_dev_config_stock()
         ^configured: true
-        if jet_cli_dev_config(file, source, color, threads) == {
+        if jet_cli_dev_config(file, source, color, threads)? == {
             .Config(found) -> { config = found }
             .Refused(output) -> {
                 cli_term.eprint(output.stderr)
@@ -5490,7 +5490,7 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
             hot_noted = true
         }
         ^read: [JetDriverComptimeInputRecord]{}
-        compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)
+        compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)?
         if compiled.move() == {
             .Refused(refusal) -> {
                 // jet_cli_dev_config printed the same refusal when it refused too.
@@ -5570,7 +5570,7 @@ jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], 
 // the dev server's (JET_DEV_PORT).
 jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool) -> JetCLIDevChild {
     ^discovery: WorkspaceDeclarationCache.new()
-    ^vars: jet_cli_production_receipt_env(discovery, file, program_args)
+    ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
     vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"})
     if json -> vars.push(JetCLIEnvVar{name: ENV_JET_RUN_JSON, value: "1"})
     if port == .Val(number) {

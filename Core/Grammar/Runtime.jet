@@ -64,7 +64,7 @@ push_code_point: fn(out: ^[U8], cp: Int) Never! {
 /// The text of code point `cp`.
 code_point_text: fn(cp: Int) -> String Never! {
     ^out: [U8]{}
-    push_code_point(out, cp)
+    push_code_point(^out, cp)
     String.from_bytes(out) ?? ""
 }
 
@@ -497,7 +497,7 @@ cursor_fail: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, lexeme: Grammar
 /// and the error is recorded.
 cursor_expect: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kinds: [Int]) -> GrammarLexeme Never! {
     lexeme: scan(scanner, cursor, kinds)
-    if kinds_have(kinds, lexeme.kind) -> cursor_take(cursor, lexeme) else -> cursor_fail(cursor, scanner, lexeme, kinds)
+    if kinds_have(kinds, lexeme.kind) -> cursor_take(^cursor, lexeme) else -> cursor_fail(^cursor, scanner, lexeme, kinds)
     lexeme
 }
 
@@ -539,12 +539,12 @@ cursor_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, stops: [Int])
         }
         if lexeme.kind == 0 -> return lexeme
         if lexeme.kind == NO_HOLE {
-            cursor_take(cursor, lexeme)
+            cursor_take(^cursor, lexeme)
             next
         }
         passed: scan_from(scanner, cursor, lexeme.start, lexeme.hole, any)
         if passed.kind > 0 && passed.end > passed.start {
-            cursor_take(cursor, passed)
+            cursor_take(^cursor, passed)
         } else {
             cursor.at = lexeme.start + code_point_width(Int{cursor.bytes[lexeme.start]})
         }
@@ -572,7 +572,7 @@ parse_decide: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, decision: Int)
         if target == -1 {
             fallback: scanner.fallbacks[decision]
             if fallback >= 0 -> return fallback
-            cursor_fail(cursor, scanner, lexeme, scanner.step_kinds[step])
+            cursor_fail(^cursor, scanner, lexeme, scanner.step_kinds[step])
             return -1
         }
         step = -target - 2
@@ -583,13 +583,13 @@ parse_decide: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, decision: Int)
 /// Takes the next token when it is of kind `kind`; otherwise it stays and
 /// the error is recorded. Whether it was taken.
 parse_token: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> Bool Never! {
-    cursor_expect(cursor, scanner, scanner.alone[kind]).kind == kind
+    cursor_expect(^cursor, scanner, scanner.alone[kind]).kind == kind
 }
 
 /// The text of the next token, taken, when it is of kind `kind`; otherwise
 /// it stays, the error is recorded and there is no text.
 parse_text: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> String? Never! {
-    lexeme: cursor_expect(cursor, scanner, scanner.alone[kind])
+    lexeme: cursor_expect(^cursor, scanner, scanner.alone[kind])
     if lexeme.kind != kind -> return None
     Val(lexeme_text(cursor, lexeme))
 }
@@ -598,7 +598,7 @@ parse_text: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> St
 /// no error; trailing input is recorded as the error.
 parse_end: fn(cursor: ^GrammarCursor, scanner: GrammarScanner) -> Bool Never! {
     if cursor.errors.len() > 0 -> return false
-    parse_token(cursor, scanner, 0)
+    parse_token(^cursor, scanner, 0)
 }
 
 /// The error a failed parse reports: its first. Every failed parse has
@@ -626,12 +626,12 @@ into_token: fn<S: GrammarSink>(cursor: ^GrammarCursor, scanner: GrammarScanner, 
     kinds: scanner.alone[kind]
     lexeme: scan(scanner, cursor, kinds)
     if lexeme.kind != kind {
-        cursor_fail(cursor, scanner, lexeme, kinds)
+        cursor_fail(^cursor, scanner, lexeme, kinds)
         return false
     }
-    into_skips(cursor, scanner, lexeme.start, sink)
+    into_skips(cursor, scanner, lexeme.start, ^sink)
     sink.token(kind, lexeme.start, lexeme.end)
-    cursor_take(cursor, lexeme)
+    cursor_take(^cursor, lexeme)
     true
 }
 
@@ -648,7 +648,7 @@ into_result: fn(cursor: GrammarCursor) -> Int GrammarError! {
 /// is its `separator`.
 check_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, depth: Int, stops: [Int], separator: Int) -> Bool Never! {
     cursor.depth = depth
-    stop: cursor_resync(cursor, scanner, stops)
+    stop: cursor_resync(^cursor, scanner, stops)
     separator >= 0 && stop.kind == separator
 }
 
@@ -657,7 +657,7 @@ check_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, depth: Int, st
 /// end; the input must end there.
 check_errors: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, ran: Bool) -> [GrammarError] Never! {
     if ran {
-        _: parse_token(cursor, scanner, 0)
+        _: parse_token(^cursor, scanner, 0)
     }
     // copy: the errors outlive the cursor
     cursor.errors.copy()
@@ -695,7 +695,7 @@ print_bytes: fn(out: ^[U8], pen: ^GrammarPen, printer: GrammarPrinter, kind: Int
 
 /// Writes the token of kind `kind` that no field keeps: its fixed text.
 print_token: fn(out: ^[U8], pen: ^GrammarPen, printer: GrammarPrinter, kind: Int) Never! {
-    print_bytes(out, pen, printer, kind, printer.texts[kind].bytes())
+    print_bytes(^out, ^pen, printer, kind, printer.texts[kind].bytes())
 }
 
 /// Whether all of `bytes`, and nothing less, is a token of kind `kind`: its
@@ -712,10 +712,10 @@ print_matches: fn(scanner: GrammarScanner, kind: Int, bytes: [U8]) -> Bool Never
 print_text: fn(out: ^[U8], pen: ^GrammarPen, scanner: GrammarScanner, printer: GrammarPrinter, field: String, text: String, kind: Int) -> Bool Never! {
     bytes: text.bytes()
     if print_matches(scanner, kind, bytes) {
-        print_bytes(out, pen, printer, kind, bytes)
+        print_bytes(^out, ^pen, printer, kind, bytes)
         return true
     }
-    print_fail(out, pen, "{scanner.names[kind]} for `{field}`", print_text_name(text))
+    print_fail(out, ^pen, "{scanner.names[kind]} for `{field}`", print_text_name(text))
 }
 
 /// Writes field `field`'s `text` as the first token of `kinds`, the
@@ -725,13 +725,13 @@ print_text_in: fn(out: ^[U8], pen: ^GrammarPen, scanner: GrammarScanner, printer
     bytes: text.bytes()
     loop kind in kinds {
         if print_matches(scanner, kind, bytes) {
-            print_bytes(out, pen, printer, kind, bytes)
+            print_bytes(^out, ^pen, printer, kind, bytes)
             return true
         }
     }
     ^names: [String]{}
     loop kind in kinds -> names.push(scanner.names[kind].copy())
-    print_fail(out, pen, "{expected_list(names)} for `{field}`", print_text_name(text))
+    print_fail(out, ^pen, "{expected_list(names)} for `{field}`", print_text_name(text))
 }
 
 /// A field's text as an error names it: in double quotes, with quotes,
@@ -759,19 +759,19 @@ print_text_name: fn(text: String) -> String Never! {
 /// Records that field `field` has no value, or list field `field` no more
 /// elements, where the grammar needs one. Always false.
 print_missing: fn(out: [U8], pen: ^GrammarPen, field: String) -> Bool Never! {
-    print_fail(out, pen, "a value for `{field}`", "none")
+    print_fail(out, ^pen, "a value for `{field}`", "none")
 }
 
 /// Records that list field `field` has an element the grammar has no
 /// place for. Always false.
 print_extra: fn(out: [U8], pen: ^GrammarPen, field: String) -> Bool Never! {
-    print_fail(out, pen, "the end of `{field}`", "another element")
+    print_fail(out, ^pen, "the end of `{field}`", "another element")
 }
 
 /// Records that case `case` binds looser than its place and the rule has
 /// no grouping alternative to parenthesize it. Always false.
 print_ungrouped: fn(out: [U8], pen: ^GrammarPen, case: String) -> Bool Never! {
-    print_fail(out, pen, "a value that binds as tightly as its place", "`{case}`, which the grammar cannot parenthesize")
+    print_fail(out, ^pen, "a value that binds as tightly as its place", "`{case}`, which the grammar cannot parenthesize")
 }
 
 /// Records the error at the end of the text printed so far: the first

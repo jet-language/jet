@@ -463,11 +463,11 @@ ps1: fn(bt: ^Btree, s: Int, at: Int, v: Int) Never! {
 }
 
 ps2: fn(bt: ^Btree, s: Int, at: Int, v: Int) Never! {
-    util.put2(bt.pager.pcache.pages[s].data, at, v & 65535)
+    util.put2(^bt.pager.pcache.pages[s].data, at, v & 65535)
 }
 
 ps4: fn(bt: ^Btree, s: Int, at: Int, v: Int) Never! {
-    util.put4(bt.pager.pcache.pages[s].data, at, v & os.U32_MASK)
+    util.put4(^bt.pager.pcache.pages[s].data, at, v & os.U32_MASK)
 }
 
 pzero: fn(bt: ^Btree, s: Int, at: Int, n: Int) Never! {
@@ -501,7 +501,7 @@ ensure_mem: fn(bt: ^Btree, s: Int) Never! {
 // sqlite3PagerGetExtra: the slot's MemPage, its first eight bytes zeroed
 // when the cache reset them.
 sync_extra: fn(bt: ^Btree, s: Int) Never! {
-    ensure_mem(bt, s)
+    ensure_mem(^bt, s)
     if bt.pager.pcache.pages[s].extra_reset {
         bt.pager.pcache.pages[s].extra_reset = false
         bt.mem[s].is_init = false
@@ -519,11 +519,11 @@ drain_reinit: fn(bt: ^Btree) Never! {
     slots: bt.pager.reinit.copy()
     bt.pager.reinit = [Int]{}
     loop s in slots {
-        ensure_mem(bt, s)
+        ensure_mem(^bt, s)
         bt.pager.pcache.pages[s].extra_reset = false
         if bt.mem[s].is_init {
             bt.mem[s].is_init = false
-            if pager.pager_page_refcount(bt.pager, s) > 0 -> _: btree_init_page(bt, s)
+            if pager.pager_page_refcount(bt.pager, s) > 0 -> _: btree_init_page(^bt, s)
         }
     }
 }
@@ -535,7 +535,7 @@ invalidate_overflow_cache: fn(bt: ^Btree, c: Int) Never! {
 
 // invalidateAllOverflowCache.
 invalidate_all_overflow_cache: fn(bt: ^Btree) Never! {
-    loop c in bt.cursor_list.copy() -> invalidate_overflow_cache(bt, c)
+    loop c in bt.cursor_list.copy() -> invalidate_overflow_cache(^bt, c)
 }
 
 // invalidateIncrblobCursors.
@@ -554,7 +554,7 @@ invalidate_incrblob_cursors: fn(bt: ^Btree, pgno_root: Int, i_row: Int, is_clear
 // btreeSetHasContent.
 btree_set_has_content: fn(bt: ^Btree, pgno: Int) -> Int Never! {
     if !bt.has_content.live -> bt.has_content = cache.bitvec_create(bt.n_page)
-    if pgno <= cache.bitvec_size(bt.has_content) -> cache.bitvec_set(bt.has_content, pgno)
+    if pgno <= cache.bitvec_size(bt.has_content) -> cache.bitvec_set(^bt.has_content, pgno)
     base.OK
 }
 
@@ -573,10 +573,10 @@ btree_release_all_cursor_pages: fn(bt: ^Btree, c: Int) Never! {
         n: bt.cursors[c].i_page
         loop i in 0..<n {
             s: bt.cursors[c].ap_page[i]
-            release_page_not_null(bt, s)
+            release_page_not_null(^bt, s)
         }
         s: bt.cursors[c].page
-        release_page_not_null(bt, s)
+        release_page_not_null(^bt, s)
         bt.cursors[c].i_page = -1
     }
 }
@@ -585,13 +585,13 @@ btree_release_all_cursor_pages: fn(bt: ^Btree, c: Int) Never! {
 save_cursor_key: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     ^rc: base.OK
     if bt.cursors[c].cur_int_key {
-        k: btree_integer_key(bt, c)
+        k: btree_integer_key(^bt, c)
         bt.cursors[c].n_key = k
     } else {
-        n: btree_payload_size(bt, c)
+        n: btree_payload_size(^bt, c)
         bt.cursors[c].n_key = n
         ^key: pager.zeros(n + 9 + 8)
-        rc = btree_payload(bt, c, 0, n, key)
+        rc = btree_payload(^bt, c, 0, n, ^key)
         if rc == base.OK -> bt.cursors[c].key = Val(key)
     }
     rc
@@ -603,9 +603,9 @@ save_cursor_position: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     if bt.cursors[c].state == CURSOR_SKIPNEXT -> bt.cursors[c].state = CURSOR_VALID else {
         bt.cursors[c].skip_next = 0
     }
-    rc: save_cursor_key(bt, c)
+    rc: save_cursor_key(^bt, c)
     if rc == base.OK {
-        btree_release_all_cursor_pages(bt, c)
+        btree_release_all_cursor_pages(^bt, c)
         bt.cursors[c].state = CURSOR_REQUIRESEEK
     }
     bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_VALID_NKEY | BTCF_VALID_OVFL | BTCF_AT_LAST)
@@ -624,7 +624,7 @@ save_all_cursors: fn(bt: ^Btree, i_root: Int, except: Int) -[DB]> Int Never! {
             break
         }
     }
-    if first >= 0 -> return save_cursors_on_list(bt, list, first, i_root, except)
+    if first >= 0 -> return save_cursors_on_list(^bt, list, first, i_root, except)
     if except >= 0 {
         bt.cursors[except].cur_flags = util.clear_bits(bt.cursors[except].cur_flags, BTCF_MULTIPLE)
     }
@@ -638,9 +638,9 @@ save_cursors_on_list: fn(bt: ^Btree, list: [Int], first: Int, i_root: Int, excep
         if c != except && (i_root == 0 || bt.cursors[c].pgno_root == i_root) {
             st: bt.cursors[c].state
             if st == CURSOR_VALID || st == CURSOR_SKIPNEXT {
-                rc: save_cursor_position(bt, c)
+                rc: save_cursor_position(^bt, c)
                 if rc != base.OK -> return rc
-            } else { btree_release_all_cursor_pages(bt, c) }
+            } else { btree_release_all_cursor_pages(^bt, c) }
         }
     }
     base.OK
@@ -658,11 +658,11 @@ btree_moveto: fn(bt: ^Btree, c: Int, key: [U8]?, n_key: Int, bias: Bool, res: ^I
     if key == .Val(k) {
         info: bt.cursors[c].key_info ?? return base.CORRUPT
         ^idx: record.unpacked_record_alloc(info)
-        record.record_unpack(info, n_key, k, idx)
+        record.record_unpack(info, n_key, k, ^idx)
         if idx.n_field == 0 || idx.n_field > info.n_all_field -> return base.CORRUPT
-        return btree_index_moveto(bt, c, idx, res)
+        return btree_index_moveto(^bt, c, ^idx, ^res)
     }
-    btree_table_moveto(bt, c, n_key, bias, res)
+    btree_table_moveto(^bt, c, n_key, bias, ^res)
 }
 
 // btreeRestoreCursorPosition.
@@ -672,7 +672,7 @@ btree_restore_cursor_position: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     ^skip_next: 0
     key: bt.cursors[c].key.copy()
     n_key: bt.cursors[c].n_key
-    rc: btree_moveto(bt, c, key, n_key, false, skip_next)
+    rc: btree_moveto(^bt, c, key, n_key, false, ^skip_next)
     if rc == base.OK {
         bt.cursors[c].key = None
         if skip_next != 0 -> bt.cursors[c].skip_next = skip_next
@@ -685,7 +685,7 @@ btree_restore_cursor_position: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
 
 // restoreCursorPosition.
 restore_cursor_position: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
-    if bt.cursors[c].state >= CURSOR_REQUIRESEEK -> return btree_restore_cursor_position(bt, c)
+    if bt.cursors[c].state >= CURSOR_REQUIRESEEK -> return btree_restore_cursor_position(^bt, c)
     base.OK
 }
 
@@ -695,7 +695,7 @@ btree_cursor_has_moved: fn(bt: Btree, c: Int) -> Bool Never! { bt.cursors[c].sta
 // sqlite3BtreeCursorRestore: different_row is set when the cursor no
 // longer points at the row it did.
 btree_cursor_restore: fn(bt: ^Btree, c: Int, different_row: ^Bool) -[DB]> Int Never! {
-    rc: restore_cursor_position(bt, c)
+    rc: restore_cursor_position(^bt, c)
     if rc != base.OK {
         different_row = true
         return rc
@@ -735,38 +735,38 @@ ptrmap_put: fn(bt: ^Btree, key: Int, e_type: Int, parent: Int, rc: ^Int) -[DB]> 
     }
     i_ptrmap: ptrmap_pageno(bt, key)
     ^s: cache.NO_PAGE
-    r: pager.pager_get(bt.pager, i_ptrmap, s, 0)
+    r: pager.pager_get(^bt.pager, i_ptrmap, ^s, 0)
     if r != base.OK {
         rc = r
         return
     }
-    sync_extra(bt, s)
+    sync_extra(^bt, s)
     offset: 5 * (key - i_ptrmap - 1)
     if bt.mem[s].is_init -> rc = base.CORRUPT else if offset < 0 -> rc = base.CORRUPT else if e_type != pb(bt, s, offset) || pg4(bt, s, offset + 1) != parent {
-        w: pager.pager_write(bt.pager, s)
+        w: pager.pager_write(^bt.pager, s)
         rc = w
         if w == base.OK {
-            ps1(bt, s, offset, e_type)
-            ps4(bt, s, offset + 1, parent)
+            ps1(^bt, s, offset, e_type)
+            ps4(^bt, s, offset + 1, parent)
         }
     }
-    pager.pager_unref(bt.pager, s)
+    pager.pager_unref(^bt.pager, s)
 }
 
 // ptrmapGet.
 ptrmap_get: fn(bt: ^Btree, key: Int, e_type: ^Int, pgno: ^Int) -[DB]> Int Never! {
     i_ptrmap: ptrmap_pageno(bt, key)
     ^s: cache.NO_PAGE
-    rc: pager.pager_get(bt.pager, i_ptrmap, s, 0)
+    rc: pager.pager_get(^bt.pager, i_ptrmap, ^s, 0)
     if rc != base.OK -> return rc
     offset: 5 * (key - i_ptrmap - 1)
     if offset < 0 {
-        pager.pager_unref(bt.pager, s)
+        pager.pager_unref(^bt.pager, s)
         return base.CORRUPT
     }
     e_type = pb(bt, s, offset)
     pgno = pg4(bt, s, offset + 1)
-    pager.pager_unref(bt.pager, s)
+    pager.pager_unref(^bt.pager, s)
     if e_type < 1 || e_type > 5 -> return base.CORRUPT
     base.OK
 }
@@ -836,13 +836,13 @@ parse_cell: fn(m: MemPage, usable: Int, buf: [U8], cell: Int, info: ^CellInfo) N
     ^iter: 0
     if m.parse_kind == PARSE_TABLE {
         // btreeParseCellPtr.
-        iter = payload_varint(buf, cell, n_payload)
+        iter = payload_varint(buf, cell, ^n_payload)
         v: bvarint(buf, iter)
         iter += v.len
         info.n_key = v.value
     } else {
         // btreeParseCellPtrIndex.
-        iter = payload_varint(buf, cell + m.child_ptr_size, n_payload)
+        iter = payload_varint(buf, cell + m.child_ptr_size, ^n_payload)
         info.n_key = n_payload
     }
     info.n_payload = n_payload
@@ -852,12 +852,12 @@ parse_cell: fn(m: MemPage, usable: Int, buf: [U8], cell: Int, info: ^CellInfo) N
         if sz < 4 -> sz = 4
         info.n_size = sz & 65535
         info.n_local = n_payload
-    } else { parse_cell_adjust_size_for_overflow(m, usable, cell, info) }
+    } else { parse_cell_adjust_size_for_overflow(m, usable, cell, ^info) }
 }
 
 // btreeParseCell: parse cell i of slot s.
 btree_parse_cell: fn(bt: Btree, s: Int, i: Int, info: ^CellInfo) Never! {
-    parse_cell(bt.mem[s], bt.usable_size, bt.pager.pcache.pages[s].data, find_cell(bt, s, i), info)
+    parse_cell(bt.mem[s], bt.usable_size, bt.pager.pcache.pages[s].data, find_cell(bt, s, i), ^info)
 }
 
 // xCellSize: the bytes the cell at buf[cell] takes on a page like m.
@@ -876,7 +876,7 @@ cell_size: fn(m: MemPage, usable: Int, buf: [U8], cell: Int) -> Int Never! {
     }
     start: if kind == SIZE_PTR -> cell + 4 else -> cell
     ^n_size: 0
-    ^iter: payload_varint(buf, start, n_size)
+    ^iter: payload_varint(buf, start, ^n_size)
     if kind == SIZE_TABLE_LEAF {
         // The rowid varint: up to eight bytes with the high bit, then one.
         ^k: 0
@@ -916,7 +916,7 @@ ptrmap_put_ovfl_ptr: fn(bt: ^Btree, s: Int, buf: [U8], cell: Int, limit: Int, rc
         return
     }
     ^info: cell_info_zero()
-    parse_cell(bt.mem[s], bt.usable_size, buf, cell, info)
+    parse_cell(bt.mem[s], bt.usable_size, buf, cell, ^info)
     if info.n_local < info.n_payload {
         if limit >= 0 && cell < limit && cell + info.n_local > limit {
             rc = base.CORRUPT
@@ -924,7 +924,7 @@ ptrmap_put_ovfl_ptr: fn(bt: ^Btree, s: Int, buf: [U8], cell: Int, limit: Int, rc
         }
         ovfl: bget4(buf, cell + info.n_size - 4)
         pgno: bt.mem[s].pgno
-        ptrmap_put(bt, ovfl, PTRMAP_OVERFLOW1, pgno, rc)
+        ptrmap_put(^bt, ovfl, PTRMAP_OVERFLOW1, pgno, ^rc)
     }
 }
 
@@ -955,16 +955,16 @@ defragment_page: fn(bt: ^Btree, s: Int, n_max_frag: Int) -> Int Never! {
                     if i_free + sz > i_free2 -> return base.CORRUPT
                     sz2 = pg2(bt, s, i_free2 + 2)
                     if i_free2 + sz2 > usable -> return base.CORRUPT
-                    mem_move(bt.pager.pcache.pages[s].data, i_free + sz + sz2, i_free + sz, i_free2 - (i_free + sz))
+                    mem_move(^bt.pager.pcache.pages[s].data, i_free + sz + sz2, i_free + sz, i_free2 - (i_free + sz))
                     sz += sz2
                 } else if i_free + sz > usable { return base.CORRUPT }
                 cbrk = top + sz
-                mem_move(bt.pager.pcache.pages[s].data, cbrk, top, i_free - top)
+                mem_move(^bt.pager.pcache.pages[s].data, cbrk, top, i_free - top)
                 ^addr: cell_offset
                 loop addr < i_cell_first {
                     pc: pg2(bt, s, addr)
-                    if pc < i_free -> ps2(bt, s, addr, pc + sz) else if pc < i_free2 {
-                        ps2(bt, s, addr, pc + sz2)
+                    if pc < i_free -> ps2(^bt, s, addr, pc + sz) else if pc < i_free2 {
+                        ps2(^bt, s, addr, pc + sz2)
                     }
                     addr += 2
                 }
@@ -977,7 +977,7 @@ defragment_page: fn(bt: ^Btree, s: Int, n_max_frag: Int) -> Int Never! {
         i_cell_last: usable - 4
         i_cell_start: pg2(bt, s, hdr + 5)
         if n_cell > 0 {
-            pager.copy_into(bt.pager.tmp, 0, bt.pager.pcache.pages[s].data, 0, usable)
+            pager.copy_into(^bt.pager.tmp, 0, bt.pager.pcache.pages[s].data, 0, usable)
             loop i in 0..<n_cell {
                 addr: cell_offset + i * 2
                 pc: pg2(bt, s, addr)
@@ -985,18 +985,18 @@ defragment_page: fn(bt: ^Btree, s: Int, n_max_frag: Int) -> Int Never! {
                 size: cell_size(bt.mem[s], usable, bt.pager.tmp, pc)
                 cbrk -= size
                 if cbrk < i_cell_start || pc + size > usable -> return base.CORRUPT
-                ps2(bt, s, addr, cbrk)
-                pager.copy_into(bt.pager.pcache.pages[s].data, cbrk, bt.pager.tmp, pc, size)
+                ps2(^bt, s, addr, cbrk)
+                pager.copy_into(^bt.pager.pcache.pages[s].data, cbrk, bt.pager.tmp, pc, size)
             }
         }
-        ps1(bt, s, hdr + 7, 0)
+        ps1(^bt, s, hdr + 7, 0)
     }
     // defragment_out.
     if pb(bt, s, hdr + 7) + cbrk - i_cell_first != bt.mem[s].n_free -> return base.CORRUPT
-    ps2(bt, s, hdr + 5, cbrk)
-    ps1(bt, s, hdr + 1, 0)
-    ps1(bt, s, hdr + 2, 0)
-    pzero(bt, s, i_cell_first, cbrk - i_cell_first)
+    ps2(^bt, s, hdr + 5, cbrk)
+    ps1(^bt, s, hdr + 1, 0)
+    ps1(^bt, s, hdr + 2, 0)
+    pzero(^bt, s, i_cell_first, cbrk - i_cell_first)
     base.OK
 }
 
@@ -1015,15 +1015,15 @@ page_find_slot: fn(bt: ^Btree, s: Int, n_byte: Int, rc: ^Int) -> Int Never! {
                 if pb(bt, s, hdr + 7) > 57 -> return 0
                 b0: pb(bt, s, pc)
                 b1: pb(bt, s, pc + 1)
-                ps1(bt, s, i_addr, b0)
-                ps1(bt, s, i_addr + 1, b1)
+                ps1(^bt, s, i_addr, b0)
+                ps1(^bt, s, i_addr + 1, b1)
                 frag: pb(bt, s, hdr + 7) + x
-                ps1(bt, s, hdr + 7, frag)
+                ps1(^bt, s, hdr + 7, frag)
                 return pc
             } else if x + pc > max_pc {
                 rc = base.CORRUPT
                 return 0
-            } else { ps2(bt, s, pc + 2, x) }
+            } else { ps2(^bt, s, pc + 2, x) }
             return pc + x
         }
         i_addr = pc
@@ -1047,7 +1047,7 @@ allocate_space: fn(bt: ^Btree, s: Int, n_byte: Int, idx: ^Int) -> Int Never! {
     } else if top > bt.usable_size { return base.CORRUPT }
     if (pb(bt, s, hdr + 2) != 0 || pb(bt, s, hdr + 1) != 0) && gap + 2 <= top {
         ^rc: base.OK
-        space: page_find_slot(bt, s, n_byte, rc)
+        space: page_find_slot(^bt, s, n_byte, ^rc)
         if space != 0 {
             idx = space
             if space <= gap -> return base.CORRUPT
@@ -1057,12 +1057,12 @@ allocate_space: fn(bt: ^Btree, s: Int, n_byte: Int, idx: ^Int) -> Int Never! {
     if gap + 2 + n_byte > top {
         ^frag_limit: bt.mem[s].n_free - (2 + n_byte)
         if frag_limit > 4 -> frag_limit = 4
-        rc: defragment_page(bt, s, frag_limit)
+        rc: defragment_page(^bt, s, frag_limit)
         if rc != base.OK -> return rc
         top = get2_not_zero(pg2(bt, s, hdr + 5))
     }
     top -= n_byte
-    ps2(bt, s, hdr + 5, top)
+    ps2(^bt, s, hdr + 5, top)
     idx = top
     base.OK
 }
@@ -1108,19 +1108,19 @@ free_space: fn(bt: ^Btree, s: Int, i_start_in: Int, i_size_in: Int) -> Int Never
         }
         frags: pb(bt, s, hdr + 7)
         if n_frag > frags -> return base.CORRUPT
-        ps1(bt, s, hdr + 7, frags - n_frag)
+        ps1(^bt, s, hdr + 7, frags - n_frag)
     }
     x: pg2(bt, s, hdr + 5)
-    if bt.bts_flags & BTS_FAST_SECURE != 0 -> pzero(bt, s, i_start, i_size)
+    if bt.bts_flags & BTS_FAST_SECURE != 0 -> pzero(^bt, s, i_start, i_size)
     if i_start <= x {
         if i_start < x -> return base.CORRUPT
         if i_ptr != hdr + 1 -> return base.CORRUPT
-        ps2(bt, s, hdr + 1, i_free_blk)
-        ps2(bt, s, hdr + 5, i_end)
+        ps2(^bt, s, hdr + 1, i_free_blk)
+        ps2(^bt, s, hdr + 5, i_end)
     } else {
-        ps2(bt, s, i_ptr, i_start)
-        ps2(bt, s, i_start, i_free_blk)
-        ps2(bt, s, i_start + 2, i_size)
+        ps2(^bt, s, i_ptr, i_start)
+        ps2(^bt, s, i_start, i_free_blk)
+        ps2(^bt, s, i_start + 2, i_size)
     }
     bt.mem[s].n_free += i_orig_size
     base.OK
@@ -1230,7 +1230,7 @@ btree_cell_size_check: fn(bt: Btree, s: Int) -> Int Never! {
 btree_init_page: fn(bt: ^Btree, s: Int) -> Int Never! {
     hdr: bt.mem[s].hdr_offset
     flag: pb(bt, s, hdr)
-    if decode_flags(bt, s, flag) != base.OK -> return base.CORRUPT
+    if decode_flags(^bt, s, flag) != base.OK -> return base.CORRUPT
     bt.mem[s].mask_page = (bt.page_size - 1) & 65535
     bt.mem[s].n_overflow = 0
     bt.mem[s].cell_offset = hdr + 8 + bt.mem[s].child_ptr_size
@@ -1247,14 +1247,14 @@ btree_init_page: fn(bt: ^Btree, s: Int) -> Int Never! {
 zero_page: fn(bt: ^Btree, s: Int, flags: Int) Never! {
     hdr: bt.mem[s].hdr_offset
     usable: bt.usable_size
-    if bt.bts_flags & BTS_FAST_SECURE != 0 -> pzero(bt, s, hdr, usable - hdr)
-    ps1(bt, s, hdr, flags)
+    if bt.bts_flags & BTS_FAST_SECURE != 0 -> pzero(^bt, s, hdr, usable - hdr)
+    ps1(^bt, s, hdr, flags)
     first: hdr + (if flags & PTF_LEAF == 0 -> 12 else -> 8)
-    pzero(bt, s, hdr + 1, 4)
-    ps1(bt, s, hdr + 7, 0)
-    ps2(bt, s, hdr + 5, usable)
+    pzero(^bt, s, hdr + 1, 4)
+    ps1(^bt, s, hdr + 7, 0)
+    ps2(^bt, s, hdr + 5, usable)
     bt.mem[s].n_free = (usable - first) & 65535
-    _: decode_flags(bt, s, flags)
+    _: decode_flags(^bt, s, flags)
     bt.mem[s].cell_offset = first
     bt.mem[s].n_overflow = 0
     bt.mem[s].mask_page = (bt.page_size - 1) & 65535
@@ -1267,7 +1267,7 @@ zero_page: fn(bt: ^Btree, s: Int, flags: Int) Never! {
 
 // btreePageFromDbPage.
 btree_page_from_db_page: fn(bt: ^Btree, s: Int, pgno: Int) Never! {
-    sync_extra(bt, s)
+    sync_extra(^bt, s)
     if pgno != bt.mem[s].pgno {
         bt.mem[s].pgno = pgno
         bt.mem[s].hdr_offset = if pgno == 1 -> 100 else -> 0
@@ -1277,17 +1277,17 @@ btree_page_from_db_page: fn(bt: ^Btree, s: Int, pgno: Int) Never! {
 // btreeGetPage: page gets the slot of page pgno.
 btree_get_page: fn(bt: ^Btree, pgno: Int, page: ^Int, flags: Int) -[DB]> Int Never! {
     ^s: cache.NO_PAGE
-    rc: pager.pager_get(bt.pager, pgno, s, flags)
+    rc: pager.pager_get(^bt.pager, pgno, ^s, flags)
     if rc != base.OK -> return rc
-    btree_page_from_db_page(bt, s, pgno)
+    btree_page_from_db_page(^bt, s, pgno)
     page = s
     base.OK
 }
 
 // btreePageLookup: the cached page pgno with a new reference, or NO_PAGE.
 btree_page_lookup: fn(bt: ^Btree, pgno: Int) -> Int Never! {
-    s: pager.pager_lookup(bt.pager, pgno)
-    if s != cache.NO_PAGE -> btree_page_from_db_page(bt, s, pgno)
+    s: pager.pager_lookup(^bt.pager, pgno)
+    if s != cache.NO_PAGE -> btree_page_from_db_page(^bt, s, pgno)
     s
 }
 
@@ -1303,17 +1303,17 @@ get_and_init_page: fn(bt: ^Btree, pgno: Int, page: ^Int, read_only: Int) -[DB]> 
         return base.CORRUPT
     }
     ^s: cache.NO_PAGE
-    ^rc: pager.pager_get(bt.pager, pgno, s, read_only)
+    ^rc: pager.pager_get(^bt.pager, pgno, ^s, read_only)
     if rc != base.OK {
         page = cache.NO_PAGE
         return rc
     }
-    sync_extra(bt, s)
+    sync_extra(^bt, s)
     if !bt.mem[s].is_init {
-        btree_page_from_db_page(bt, s, pgno)
-        rc = btree_init_page(bt, s)
+        btree_page_from_db_page(^bt, s, pgno)
+        rc = btree_init_page(^bt, s)
         if rc != base.OK {
-            release_page(bt, s)
+            release_page(^bt, s)
             page = cache.NO_PAGE
             return rc
         }
@@ -1323,26 +1323,26 @@ get_and_init_page: fn(bt: ^Btree, pgno: Int, page: ^Int, read_only: Int) -[DB]> 
 }
 
 // releasePageNotNull.
-release_page_not_null: fn(bt: ^Btree, s: Int) Never! { pager.pager_unref_not_null(bt.pager, s) }
+release_page_not_null: fn(bt: ^Btree, s: Int) Never! { pager.pager_unref_not_null(^bt.pager, s) }
 
 // releasePage.
 release_page: fn(bt: ^Btree, s: Int) Never! {
-    if s != cache.NO_PAGE -> release_page_not_null(bt, s)
+    if s != cache.NO_PAGE -> release_page_not_null(^bt, s)
 }
 
 // releasePageOne.
 release_page_one: fn(bt: ^Btree, s: Int) -[DB]> Never! {
-    pager.pager_unref_page_one(bt.pager, s)
-    drain_reinit(bt)
+    pager.pager_unref_page_one(^bt.pager, s)
+    drain_reinit(^bt)
 }
 
 // btreeGetUnusedPage.
 btree_get_unused_page: fn(bt: ^Btree, pgno: Int, page: ^Int, flags: Int) -[DB]> Int Never! {
     ^s: cache.NO_PAGE
-    rc: btree_get_page(bt, pgno, s, flags)
+    rc: btree_get_page(^bt, pgno, ^s, flags)
     if rc == base.OK {
         if pager.pager_page_refcount(bt.pager, s) > 1 {
-            release_page(bt, s)
+            release_page(^bt, s)
             page = cache.NO_PAGE
             return base.CORRUPT
         }
@@ -1353,7 +1353,7 @@ btree_get_unused_page: fn(bt: ^Btree, pgno: Int, page: ^Int, flags: Int) -[DB]> 
 }
 
 // btreeInvokeBusyHandler.
-btree_invoke_busy_handler: fn(bt: ^Btree) -[DB]> Bool Never! { wal.busy_invoke(bt.pager.busy) }
+btree_invoke_busy_handler: fn(bt: ^Btree) -[DB]> Bool Never! { wal.busy_invoke(^bt.pager.busy) }
 
 // ---------------------------------------------------------------------------
 // Opening and closing.
@@ -1374,10 +1374,10 @@ btree_open: fn(bt: ^Btree, path: String?, db: BtDB, flags_in: Int, vfs_flags_in:
     bt.in_trans = TRANS_NONE
     bt.db = db
     ^header: pager.zeros(100)
-    ^rc: pager.pager_open(bt.pager, path, MEMPAGE_SIZE, flags, vfs_flags, psow, nolock, immutable, readonly_shm)
-    if rc == base.OK -> rc = pager.pager_read_fileheader(bt.pager, 100, header)
+    ^rc: pager.pager_open(^bt.pager, path, MEMPAGE_SIZE, flags, vfs_flags, psow, nolock, immutable, readonly_shm)
+    if rc == base.OK -> rc = pager.pager_read_fileheader(^bt.pager, 100, ^header)
     if rc != base.OK {
-        if pager_opened(bt) -> pager.pager_close(bt.pager, false)
+        if pager_opened(bt) -> pager.pager_close(^bt.pager, false)
         bt = btree_closed()
         return rc
     }
@@ -1400,15 +1400,15 @@ btree_open: fn(bt: ^Btree, path: String?, db: BtDB, flags_in: Int, vfs_flags_in:
         bt.auto_vacuum = util.get4(header, 36 + 4 * 4) != 0
         bt.incr_vacuum = util.get4(header, 36 + 7 * 4) != 0
     }
-    rc = pager.pager_set_pagesize(bt.pager, page_size, n_reserve)
+    rc = pager.pager_set_pagesize(^bt.pager, ^page_size, n_reserve)
     bt.page_size = page_size
     if rc != base.OK {
-        pager.pager_close(bt.pager, false)
+        pager.pager_close(^bt.pager, false)
         bt = btree_closed()
         return rc
     }
     bt.usable_size = bt.page_size - n_reserve
-    btree_set_cache_size(bt, DEFAULT_CACHE_SIZE)
+    btree_set_cache_size(^bt, DEFAULT_CACHE_SIZE)
     base.OK
 }
 
@@ -1425,27 +1425,27 @@ allocate_temp_space: fn(bt: ^Btree) Never! {
 
 // sqlite3BtreeClose.
 btree_close: fn(bt: ^Btree) -[DB]> Int Never! {
-    _: btree_rollback(bt, base.OK, false)
+    _: btree_rollback(^bt, base.OK, false)
     ckpt: bt.db.flags & SQLITE_NO_CKPT_ON_CLOSE == 0
-    pager.pager_close(bt.pager, ckpt)
-    free_temp_space(bt)
+    pager.pager_close(^bt.pager, ckpt)
+    free_temp_space(^bt)
     bt = btree_closed()
     base.OK
 }
 
 // sqlite3BtreeSetCacheSize.
 btree_set_cache_size: fn(bt: ^Btree, mx_page: Int) Never! {
-    pager.pager_set_cachesize(bt.pager, mx_page)
+    pager.pager_set_cachesize(^bt.pager, mx_page)
 }
 
 // sqlite3BtreeSetSpillSize.
 btree_set_spill_size: fn(bt: ^Btree, mx_page: Int) -> Int Never! {
-    pager.pager_set_spillsize(bt.pager, mx_page)
+    pager.pager_set_spillsize(^bt.pager, mx_page)
 }
 
 // sqlite3BtreeSetPagerFlags.
 btree_set_pager_flags: fn(bt: ^Btree, pg_flags: Int) Never! {
-    pager.pager_set_flags(bt.pager, pg_flags)
+    pager.pager_set_flags(^bt.pager, pg_flags)
 }
 
 // sqlite3BtreeSetPageSize.
@@ -1459,10 +1459,10 @@ btree_set_page_size: fn(bt: ^Btree, page_size_in: Int, n_reserve_in: Int, fix: B
     if page_size >= 512 && page_size <= pager.MAX_PAGE_SIZE && (page_size - 1) & page_size == 0 {
         if n_reserve > 32 && page_size == 512 -> page_size = 1024
         bt.page_size = page_size
-        free_temp_space(bt)
+        free_temp_space(^bt)
     }
     ^ps: bt.page_size
-    rc: pager.pager_set_pagesize(bt.pager, ps, n_reserve)
+    rc: pager.pager_set_pagesize(^bt.pager, ^ps, n_reserve)
     bt.page_size = ps
     bt.usable_size = bt.page_size - (n_reserve & 65535)
     if fix -> bt.bts_flags |= BTS_PAGESIZE_FIXED
@@ -1484,7 +1484,7 @@ btree_get_requested_reserve: fn(bt: Btree) -> Int Never! {
 
 // sqlite3BtreeMaxPageCount.
 btree_max_page_count: fn(bt: ^Btree, mx_page: Int) -> Int Never! {
-    pager.pager_max_page_count(bt.pager, mx_page)
+    pager.pager_max_page_count(^bt.pager, mx_page)
 }
 
 // sqlite3BtreeSecureDelete: set it (0, 1 or 2 for fast) when new_flag >= 0;
@@ -1523,18 +1523,18 @@ page_bytes_eq: fn(bt: Btree, s: Int, at: Int, want: [U8]) -> Bool Never! {
 
 // lockBtree's page1_init_failed.
 page1_init_failed: fn(bt: ^Btree, s: Int, rc: Int) -[DB]> Int Never! {
-    release_page_one(bt, s)
+    release_page_one(^bt, s)
     bt.page1 = cache.NO_PAGE
     rc
 }
 
 // lockBtree: read page 1 and take a shared lock on the file.
 lock_btree: fn(bt: ^Btree) -[DB]> Int Never! {
-    ^rc: pager.pager_shared_lock(bt.pager)
-    drain_reinit(bt)
+    ^rc: pager.pager_shared_lock(^bt.pager)
+    drain_reinit(^bt)
     if rc != base.OK -> return rc
     ^s1: cache.NO_PAGE
-    rc = btree_get_page(bt, 1, s1, 0)
+    rc = btree_get_page(^bt, 1, ^s1, 0)
     if rc != base.OK -> return rc
     ^n_page: pg4(bt, s1, 28)
     // sqlite3PagerPagecount: the pager's dbSize.
@@ -1543,43 +1543,43 @@ lock_btree: fn(bt: ^Btree) -[DB]> Int Never! {
     if bt.db.flags & SQLITE_RESET_DATABASE != 0 -> n_page = 0
     if n_page > 0 {
         rc = base.NOTADB
-        if !page_bytes_eq(bt, s1, 0, MAGIC_HEADER) -> return page1_init_failed(bt, s1, rc)
+        if !page_bytes_eq(bt, s1, 0, MAGIC_HEADER) -> return page1_init_failed(^bt, s1, rc)
         if pb(bt, s1, 18) > 2 -> bt.bts_flags |= BTS_READ_ONLY
-        if pb(bt, s1, 19) > 2 -> return page1_init_failed(bt, s1, rc)
+        if pb(bt, s1, 19) > 2 -> return page1_init_failed(^bt, s1, rc)
         if pb(bt, s1, 19) == 2 && bt.bts_flags & BTS_NO_WAL == 0 {
             ^is_open: false
-            rc = pager.pager_open_wal(bt.pager, is_open)
-            if rc != base.OK -> return page1_init_failed(bt, s1, rc)
+            rc = pager.pager_open_wal(^bt.pager, ^is_open)
+            if rc != base.OK -> return page1_init_failed(^bt, s1, rc)
             if !is_open {
-                release_page_one(bt, s1)
+                release_page_one(^bt, s1)
                 return base.OK
             }
             rc = base.NOTADB
         }
         if pb(bt, s1, 21) != 64 || pb(bt, s1, 22) != 32 || pb(bt, s1, 23) != 32 {
-            return page1_init_failed(bt, s1, rc)
+            return page1_init_failed(^bt, s1, rc)
         }
         ^page_size: (pb(bt, s1, 16) << 8) | pb(bt, s1, 17) << 16
         if (page_size - 1) & page_size != 0 || page_size > pager.MAX_PAGE_SIZE || page_size <= 256 {
-            return page1_init_failed(bt, s1, rc)
+            return page1_init_failed(^bt, s1, rc)
         }
         usable: page_size - pb(bt, s1, 20)
         if page_size != bt.page_size {
-            release_page_one(bt, s1)
+            release_page_one(^bt, s1)
             bt.usable_size = usable
             bt.page_size = page_size
             bt.bts_flags |= BTS_PAGESIZE_FIXED
-            free_temp_space(bt)
+            free_temp_space(^bt)
             ^ps: page_size
-            r: pager.pager_set_pagesize(bt.pager, ps, page_size - usable)
+            r: pager.pager_set_pagesize(^bt.pager, ^ps, page_size - usable)
             bt.page_size = ps
             return r
         }
         if n_page > n_page_file {
-            if !writable_schema(bt.db) -> return page1_init_failed(bt, s1, base.CORRUPT)
+            if !writable_schema(bt.db) -> return page1_init_failed(^bt, s1, base.CORRUPT)
             n_page = n_page_file
         }
-        if usable < 480 -> return page1_init_failed(bt, s1, rc)
+        if usable < 480 -> return page1_init_failed(^bt, s1, rc)
         bt.bts_flags |= BTS_PAGESIZE_FIXED
         bt.page_size = page_size
         bt.usable_size = usable
@@ -1601,7 +1601,7 @@ unlock_btree_if_unused: fn(bt: ^Btree) -[DB]> Never! {
     if bt.in_transaction == TRANS_NONE && bt.page1 != cache.NO_PAGE {
         s1: bt.page1
         bt.page1 = cache.NO_PAGE
-        release_page_one(bt, s1)
+        release_page_one(^bt, s1)
     }
 }
 
@@ -1609,33 +1609,33 @@ unlock_btree_if_unused: fn(bt: ^Btree) -[DB]> Never! {
 new_database: fn(bt: ^Btree) -[DB]> Int Never! {
     if bt.n_page > 0 -> return base.OK
     s1: bt.page1
-    rc: pager.pager_write(bt.pager, s1)
+    rc: pager.pager_write(^bt.pager, s1)
     if rc != base.OK -> return rc
-    pager.copy_into(bt.pager.pcache.pages[s1].data, 0, MAGIC_HEADER, 0, 16)
-    ps1(bt, s1, 16, (bt.page_size >> 8) & 255)
-    ps1(bt, s1, 17, (bt.page_size >> 16) & 255)
-    ps1(bt, s1, 18, 1)
-    ps1(bt, s1, 19, 1)
-    ps1(bt, s1, 20, bt.page_size - bt.usable_size)
-    ps1(bt, s1, 21, 64)
-    ps1(bt, s1, 22, 32)
-    ps1(bt, s1, 23, 32)
-    pzero(bt, s1, 24, 100 - 24)
-    zero_page(bt, s1, PTF_INTKEY | PTF_LEAF | PTF_LEAFDATA)
+    pager.copy_into(^bt.pager.pcache.pages[s1].data, 0, MAGIC_HEADER, 0, 16)
+    ps1(^bt, s1, 16, (bt.page_size >> 8) & 255)
+    ps1(^bt, s1, 17, (bt.page_size >> 16) & 255)
+    ps1(^bt, s1, 18, 1)
+    ps1(^bt, s1, 19, 1)
+    ps1(^bt, s1, 20, bt.page_size - bt.usable_size)
+    ps1(^bt, s1, 21, 64)
+    ps1(^bt, s1, 22, 32)
+    ps1(^bt, s1, 23, 32)
+    pzero(^bt, s1, 24, 100 - 24)
+    zero_page(^bt, s1, PTF_INTKEY | PTF_LEAF | PTF_LEAFDATA)
     bt.bts_flags |= BTS_PAGESIZE_FIXED
     av: if bt.auto_vacuum -> 1 else -> 0
     iv: if bt.incr_vacuum -> 1 else -> 0
-    ps4(bt, s1, 36 + 4 * 4, av)
-    ps4(bt, s1, 36 + 7 * 4, iv)
+    ps4(^bt, s1, 36 + 4 * 4, av)
+    ps4(^bt, s1, 36 + 7 * 4, iv)
     bt.n_page = 1
-    ps1(bt, s1, 31, 1)
+    ps1(^bt, s1, 31, 1)
     base.OK
 }
 
 // sqlite3BtreeNewDb.
 btree_new_db: fn(bt: ^Btree) -[DB]> Int Never! {
     bt.n_page = 0
-    new_database(bt)
+    new_database(^bt)
 }
 
 // btreeBeginTrans. wrflag is 0 (read), 1 (write) or 2 (exclusive);
@@ -1658,20 +1658,20 @@ btree_begin_trans_inner: fn(bt: ^Btree, wrflag: Int, schema_version: ^Int) -[DB]
         if bt.n_page == 0 -> bt.bts_flags |= BTS_INITIALLY_EMPTY
         loop {
             loop bt.page1 == cache.NO_PAGE {
-                rc = lock_btree(bt)
+                rc = lock_btree(^bt)
                 if rc != base.OK -> break
             }
             if rc == base.OK && wrflag != 0 {
                 if bt.bts_flags & BTS_READ_ONLY != 0 -> rc = base.READONLY else {
                     tim: bt.db.temp_in_memory
-                    rc = pager.pager_begin(bt.pager, wrflag > 1, tim)
-                    if rc == base.OK -> rc = new_database(bt) else if rc == base.BUSY_SNAPSHOT && bt.in_transaction == TRANS_NONE {
+                    rc = pager.pager_begin(^bt.pager, wrflag > 1, tim)
+                    if rc == base.OK -> rc = new_database(^bt) else if rc == base.BUSY_SNAPSHOT && bt.in_transaction == TRANS_NONE {
                         rc = base.BUSY
                     }
                 }
             }
-            if rc != base.OK -> unlock_btree_if_unused(bt)
-            if !(rc & 255 == base.BUSY && bt.in_transaction == TRANS_NONE && btree_invoke_busy_handler(bt)) {
+            if rc != base.OK -> unlock_btree_if_unused(^bt)
+            if !(rc & 255 == base.BUSY && bt.in_transaction == TRANS_NONE && btree_invoke_busy_handler(^bt)) {
                 break
             }
         }
@@ -1683,8 +1683,8 @@ btree_begin_trans_inner: fn(bt: ^Btree, wrflag: Int, schema_version: ^Int) -[DB]
                 s1: bt.page1
                 n: bt.n_page
                 if n != pg4(bt, s1, 28) {
-                    rc = pager.pager_write(bt.pager, s1)
-                    if rc == base.OK -> ps4(bt, s1, 28, n)
+                    rc = pager.pager_write(^bt.pager, s1)
+                    if rc == base.OK -> ps4(^bt, s1, 28, n)
                 }
             }
         }
@@ -1694,7 +1694,7 @@ btree_begin_trans_inner: fn(bt: ^Btree, wrflag: Int, schema_version: ^Int) -[DB]
         schema_version = pg4(bt, bt.page1, 40)
         if wrflag != 0 {
             n_sp: bt.db.n_savepoint
-            pager.pager_open_savepoint(bt.pager, n_sp)
+            pager.pager_open_savepoint(^bt.pager, n_sp)
         }
     }
     rc
@@ -1703,12 +1703,12 @@ btree_begin_trans_inner: fn(bt: ^Btree, wrflag: Int, schema_version: ^Int) -[DB]
 // sqlite3BtreeBeginTrans.
 btree_begin_trans: fn(bt: ^Btree, wrflag: Int, schema_version: ^Int) -[DB]> Int Never! {
     if bt.in_trans == TRANS_NONE || (bt.in_trans == TRANS_READ && wrflag != 0) {
-        return btree_begin_trans_inner(bt, wrflag, schema_version)
+        return btree_begin_trans_inner(^bt, wrflag, ^schema_version)
     }
     schema_version = pg4(bt, bt.page1, 40)
     if wrflag != 0 {
         n_sp: bt.db.n_savepoint
-        pager.pager_open_savepoint(bt.pager, n_sp)
+        pager.pager_open_savepoint(^bt.pager, n_sp)
     }
     base.OK
 }
@@ -1719,22 +1719,22 @@ btree_begin_trans: fn(bt: ^Btree, wrflag: Int, schema_version: ^Int) -[DB]> Int 
 // setChildPtrmaps.
 set_child_ptrmaps: fn(bt: ^Btree, s: Int) -[DB]> Int Never! {
     pgno: bt.mem[s].pgno
-    ^rc: if bt.mem[s].is_init -> base.OK else -> btree_init_page(bt, s)
+    ^rc: if bt.mem[s].is_init -> base.OK else -> btree_init_page(^bt, s)
     if rc != base.OK -> return rc
     n_cell: bt.mem[s].n_cell
     limit: bt.page_size
     loop i in 0..<n_cell {
         cell: find_cell(bt, s, i)
         data: bt.pager.pcache.pages[s].data.copy()
-        ptrmap_put_ovfl_ptr(bt, s, data, cell, limit, rc)
+        ptrmap_put_ovfl_ptr(^bt, s, data, cell, limit, ^rc)
         if !bt.mem[s].leaf {
             child: pg4(bt, s, cell)
-            ptrmap_put(bt, child, PTRMAP_BTREE, pgno, rc)
+            ptrmap_put(^bt, child, PTRMAP_BTREE, pgno, ^rc)
         }
     }
     if !bt.mem[s].leaf {
         child: pg4(bt, s, bt.mem[s].hdr_offset + 8)
-        ptrmap_put(bt, child, PTRMAP_BTREE, pgno, rc)
+        ptrmap_put(^bt, child, PTRMAP_BTREE, pgno, ^rc)
     }
     rc
 }
@@ -1743,10 +1743,10 @@ set_child_ptrmaps: fn(bt: ^Btree, s: Int) -[DB]> Int Never! {
 modify_page_pointer: fn(bt: ^Btree, s: Int, i_from: Int, i_to: Int, e_type: Int) -> Int Never! {
     if e_type == PTRMAP_OVERFLOW2 {
         if pg4(bt, s, 0) != i_from -> return base.CORRUPT
-        ps4(bt, s, 0, i_to)
+        ps4(^bt, s, 0, i_to)
         return base.OK
     }
-    rc: if bt.mem[s].is_init -> base.OK else -> btree_init_page(bt, s)
+    rc: if bt.mem[s].is_init -> base.OK else -> btree_init_page(^bt, s)
     if rc != base.OK -> return rc
     n_cell: bt.mem[s].n_cell
     usable: bt.usable_size
@@ -1755,18 +1755,18 @@ modify_page_pointer: fn(bt: ^Btree, s: Int, i_from: Int, i_to: Int, e_type: Int)
         cell: find_cell(bt, s, i)
         if e_type == PTRMAP_OVERFLOW1 {
             ^info: cell_info_zero()
-            parse_cell(bt.mem[s], usable, bt.pager.pcache.pages[s].data, cell, info)
+            parse_cell(bt.mem[s], usable, bt.pager.pcache.pages[s].data, cell, ^info)
             if info.n_local < info.n_payload {
                 if cell + info.n_size > usable -> return base.CORRUPT
                 if i_from == pg4(bt, s, cell + info.n_size - 4) {
-                    ps4(bt, s, cell + info.n_size - 4, i_to)
+                    ps4(^bt, s, cell + info.n_size - 4, i_to)
                     break
                 }
             }
         } else {
             if cell + 4 > usable -> return base.CORRUPT
             if pg4(bt, s, cell) == i_from {
-                ps4(bt, s, cell, i_to)
+                ps4(^bt, s, cell, i_to)
                 break
             }
         }
@@ -1775,7 +1775,7 @@ modify_page_pointer: fn(bt: ^Btree, s: Int, i_from: Int, i_to: Int, e_type: Int)
     if i == n_cell {
         at: bt.mem[s].hdr_offset + 8
         if e_type != PTRMAP_BTREE || pg4(bt, s, at) != i_from -> return base.CORRUPT
-        ps4(bt, s, at, i_to)
+        ps4(^bt, s, at, i_to)
     }
     base.OK
 }
@@ -1785,31 +1785,31 @@ modify_page_pointer: fn(bt: ^Btree, s: Int, i_from: Int, i_to: Int, e_type: Int)
 relocate_page: fn(bt: ^Btree, s: Int, e_type: Int, i_ptr_page: Int, i_free_page: Int, is_commit: Bool) -[DB]> Int Never! {
     i_db_page: bt.mem[s].pgno
     if i_db_page < 3 -> return base.CORRUPT
-    ^rc: pager.pager_movepage(bt.pager, s, i_free_page, is_commit)
+    ^rc: pager.pager_movepage(^bt.pager, s, i_free_page, is_commit)
     if rc != base.OK -> return rc
     bt.mem[s].pgno = i_free_page
     if e_type == PTRMAP_BTREE || e_type == PTRMAP_ROOTPAGE {
-        rc = set_child_ptrmaps(bt, s)
+        rc = set_child_ptrmaps(^bt, s)
         if rc != base.OK -> return rc
     } else {
         next_ovfl: pg4(bt, s, 0)
         if next_ovfl != 0 {
-            ptrmap_put(bt, next_ovfl, PTRMAP_OVERFLOW2, i_free_page, rc)
+            ptrmap_put(^bt, next_ovfl, PTRMAP_OVERFLOW2, i_free_page, ^rc)
             if rc != base.OK -> return rc
         }
     }
     if e_type != PTRMAP_ROOTPAGE {
         ^sp: cache.NO_PAGE
-        rc = btree_get_page(bt, i_ptr_page, sp, 0)
+        rc = btree_get_page(^bt, i_ptr_page, ^sp, 0)
         if rc != base.OK -> return rc
-        rc = pager.pager_write(bt.pager, sp)
+        rc = pager.pager_write(^bt.pager, sp)
         if rc != base.OK {
-            release_page(bt, sp)
+            release_page(^bt, sp)
             return rc
         }
-        rc = modify_page_pointer(bt, sp, i_db_page, i_free_page, e_type)
-        release_page(bt, sp)
-        if rc == base.OK -> ptrmap_put(bt, i_free_page, e_type, i_ptr_page, rc)
+        rc = modify_page_pointer(^bt, sp, i_db_page, i_free_page, e_type)
+        release_page(^bt, sp)
+        if rc == base.OK -> ptrmap_put(^bt, i_free_page, e_type, i_ptr_page, ^rc)
     }
     rc
 }
@@ -1822,20 +1822,20 @@ incr_vacuum_step: fn(bt: ^Btree, n_fin: Int, i_last_pg_in: Int, commit: Bool) -[
         if n_free_list == 0 -> return base.DONE
         ^e_type: 0
         ^i_ptr_page: 0
-        ^rc: ptrmap_get(bt, i_last_pg, e_type, i_ptr_page)
+        ^rc: ptrmap_get(^bt, i_last_pg, ^e_type, ^i_ptr_page)
         if rc != base.OK -> return rc
         if e_type == PTRMAP_ROOTPAGE -> return base.CORRUPT
         if e_type == PTRMAP_FREEPAGE {
             if !commit {
                 ^i_free_pg: 0
                 ^sf: cache.NO_PAGE
-                rc = allocate_btree_page(bt, sf, i_free_pg, i_last_pg, BTALLOC_EXACT)
+                rc = allocate_btree_page(^bt, ^sf, ^i_free_pg, i_last_pg, BTALLOC_EXACT)
                 if rc != base.OK -> return rc
-                release_page(bt, sf)
+                release_page(^bt, sf)
             }
         } else {
             ^sl: cache.NO_PAGE
-            rc = btree_get_page(bt, i_last_pg, sl, 0)
+            rc = btree_get_page(^bt, i_last_pg, ^sl, 0)
             if rc != base.OK -> return rc
             ^e_mode: BTALLOC_ANY
             ^i_near: 0
@@ -1847,20 +1847,20 @@ incr_vacuum_step: fn(bt: ^Btree, n_fin: Int, i_last_pg_in: Int, commit: Bool) -[
             loop {
                 db_size: btree_pagecount(bt)
                 ^sf: cache.NO_PAGE
-                rc = allocate_btree_page(bt, sf, i_free_pg, i_near, e_mode)
+                rc = allocate_btree_page(^bt, ^sf, ^i_free_pg, i_near, e_mode)
                 if rc != base.OK {
-                    release_page(bt, sl)
+                    release_page(^bt, sl)
                     return rc
                 }
-                release_page(bt, sf)
+                release_page(^bt, sf)
                 if i_free_pg > db_size {
-                    release_page(bt, sl)
+                    release_page(^bt, sl)
                     return base.CORRUPT
                 }
                 if !(commit && i_free_pg > n_fin) -> break
             }
-            rc = relocate_page(bt, sl, e_type, i_ptr_page, i_free_pg, commit)
-            release_page(bt, sl)
+            rc = relocate_page(^bt, sl, e_type, i_ptr_page, i_free_pg, commit)
+            release_page(^bt, sl)
             if rc != base.OK -> return rc
         }
     }
@@ -1894,16 +1894,16 @@ btree_incr_vacuum: fn(bt: ^Btree) -[DB]> Int Never! {
     n_fin: final_db_size(bt, n_orig, n_free)
     if n_orig < n_fin || n_free >= n_orig -> return base.CORRUPT
     if n_free == 0 -> return base.DONE
-    ^rc: save_all_cursors(bt, 0, -1)
+    ^rc: save_all_cursors(^bt, 0, -1)
     if rc == base.OK {
-        invalidate_all_overflow_cache(bt)
-        rc = incr_vacuum_step(bt, n_fin, n_orig, false)
+        invalidate_all_overflow_cache(^bt)
+        rc = incr_vacuum_step(^bt, n_fin, n_orig, false)
     }
     if rc == base.OK {
         s1: bt.page1
-        rc = pager.pager_write(bt.pager, s1)
+        rc = pager.pager_write(^bt.pager, s1)
         n: bt.n_page
-        ps4(bt, s1, 28, n)
+        ps4(^bt, s1, 28, n)
     }
     rc
 }
@@ -1911,7 +1911,7 @@ btree_incr_vacuum: fn(bt: ^Btree) -[DB]> Int Never! {
 // autoVacuumCommit.
 auto_vacuum_commit: fn(bt: ^Btree) -[DB]> Int Never! {
     ^rc: base.OK
-    invalidate_all_overflow_cache(bt)
+    invalidate_all_overflow_cache(^bt)
     if bt.incr_vacuum -> return rc
     n_orig: btree_pagecount(bt)
     if ptrmap_is_page(bt, n_orig) || n_orig == pending_byte_page(bt) -> return base.CORRUPT
@@ -1920,26 +1920,26 @@ auto_vacuum_commit: fn(bt: ^Btree) -[DB]> Int Never! {
     n_vac: n_free
     n_fin: final_db_size(bt, n_orig, n_vac)
     if n_fin > n_orig -> return base.CORRUPT
-    if n_fin < n_orig -> rc = save_all_cursors(bt, 0, -1)
+    if n_fin < n_orig -> rc = save_all_cursors(^bt, 0, -1)
     ^i_free: n_orig
     loop i_free > n_fin && rc == base.OK {
-        rc = incr_vacuum_step(bt, n_fin, i_free, n_vac == n_free)
+        rc = incr_vacuum_step(^bt, n_fin, i_free, n_vac == n_free)
         i_free -= 1
     }
     if (rc == base.DONE || rc == base.OK) && n_free > 0 {
         s1: bt.page1
-        rc = pager.pager_write(bt.pager, s1)
+        rc = pager.pager_write(^bt.pager, s1)
         if n_vac == n_free {
-            ps4(bt, s1, 32, 0)
-            ps4(bt, s1, 36, 0)
+            ps4(^bt, s1, 32, 0)
+            ps4(^bt, s1, 36, 0)
         }
-        ps4(bt, s1, 28, n_fin)
+        ps4(^bt, s1, 28, n_fin)
         bt.do_truncate = true
         bt.n_page = n_fin
     }
     if rc != base.OK {
-        _: pager.pager_rollback(bt.pager)
-        drain_reinit(bt)
+        _: pager.pager_rollback(^bt.pager)
+        drain_reinit(^bt)
     }
     rc
 }
@@ -1951,14 +1951,14 @@ auto_vacuum_commit: fn(bt: ^Btree) -[DB]> Int Never! {
 btree_commit_phase_one: fn(bt: ^Btree, super: String?) -[DB]> Int Never! {
     if bt.in_trans != TRANS_WRITE -> return base.OK
     if bt.auto_vacuum {
-        rc: auto_vacuum_commit(bt)
+        rc: auto_vacuum_commit(^bt)
         if rc != base.OK -> return rc
     }
     if bt.do_truncate {
         n: bt.n_page
-        pager.pager_truncate_image(bt.pager, n)
+        pager.pager_truncate_image(^bt.pager, n)
     }
-    pager.pager_commit_phase_one(bt.pager, super, false)
+    pager.pager_commit_phase_one(^bt.pager, super, false)
 }
 
 // btreeEndTransaction.
@@ -1970,7 +1970,7 @@ btree_end_transaction: fn(bt: ^Btree) -[DB]> Never! {
             if bt.n_transaction == 0 -> bt.in_transaction = TRANS_NONE
         }
         bt.in_trans = TRANS_NONE
-        unlock_btree_if_unused(bt)
+        unlock_btree_if_unused(^bt)
     }
 }
 
@@ -1978,20 +1978,20 @@ btree_end_transaction: fn(bt: ^Btree) -[DB]> Never! {
 btree_commit_phase_two: fn(bt: ^Btree, cleanup: Bool) -[DB]> Int Never! {
     if bt.in_trans == TRANS_NONE -> return base.OK
     if bt.in_trans == TRANS_WRITE {
-        rc: pager.pager_commit_phase_two(bt.pager)
+        rc: pager.pager_commit_phase_two(^bt.pager)
         if rc != base.OK && !cleanup -> return rc
         bt.b_data_version -= 1
         bt.in_transaction = TRANS_READ
-        btree_clear_has_content(bt)
+        btree_clear_has_content(^bt)
     }
-    btree_end_transaction(bt)
+    btree_end_transaction(^bt)
     base.OK
 }
 
 // sqlite3BtreeCommit.
 btree_commit: fn(bt: ^Btree) -[DB]> Int Never! {
-    ^rc: btree_commit_phase_one(bt, None)
-    if rc == base.OK -> rc = btree_commit_phase_two(bt, false)
+    ^rc: btree_commit_phase_one(^bt, None)
+    if rc == base.OK -> rc = btree_commit_phase_two(^bt, false)
     rc
 }
 
@@ -2002,18 +2002,18 @@ btree_trip_all_cursors: fn(bt: ^Btree, err_code: Int, write_only: Bool) -[DB]> I
         if write_only && bt.cursors[c].cur_flags & BTCF_WRITE_FLAG == 0 {
             st: bt.cursors[c].state
             if st == CURSOR_VALID || st == CURSOR_SKIPNEXT {
-                rc = save_cursor_position(bt, c)
+                rc = save_cursor_position(^bt, c)
                 if rc != base.OK {
-                    _: btree_trip_all_cursors(bt, rc, false)
+                    _: btree_trip_all_cursors(^bt, rc, false)
                     break
                 }
             }
         } else {
-            btree_clear_cursor(bt, c)
+            btree_clear_cursor(^bt, c)
             bt.cursors[c].state = CURSOR_FAULT
             bt.cursors[c].skip_next = err_code
         }
-        btree_release_all_cursor_pages(bt, c)
+        btree_release_all_cursor_pages(^bt, c)
     }
     rc
 }
@@ -2031,33 +2031,33 @@ btree_rollback: fn(bt: ^Btree, trip_code_in: Int, write_only_in: Bool) -[DB]> In
     ^trip_code: trip_code_in
     ^write_only: write_only_in
     if trip_code == base.OK {
-        trip_code = save_all_cursors(bt, 0, -1)
+        trip_code = save_all_cursors(^bt, 0, -1)
         rc = trip_code
         if rc != base.OK -> write_only = false
     }
     if trip_code != base.OK {
-        rc2: btree_trip_all_cursors(bt, trip_code, write_only)
+        rc2: btree_trip_all_cursors(^bt, trip_code, write_only)
         if rc2 != base.OK -> rc = rc2
     }
     if bt.in_trans == TRANS_WRITE {
-        rc2: pager.pager_rollback(bt.pager)
-        drain_reinit(bt)
+        rc2: pager.pager_rollback(^bt.pager)
+        drain_reinit(^bt)
         if rc2 != base.OK -> rc = rc2
         ^s1: cache.NO_PAGE
-        if btree_get_page(bt, 1, s1, 0) == base.OK {
-            btree_set_npage(bt, s1)
-            release_page_one(bt, s1)
+        if btree_get_page(^bt, 1, ^s1, 0) == base.OK {
+            btree_set_npage(^bt, s1)
+            release_page_one(^bt, s1)
         }
         bt.in_transaction = TRANS_READ
-        btree_clear_has_content(bt)
+        btree_clear_has_content(^bt)
     }
-    btree_end_transaction(bt)
+    btree_end_transaction(^bt)
     rc
 }
 
 // sqlite3BtreeBeginStmt.
 btree_begin_stmt: fn(bt: ^Btree, i_statement: Int) -> Int Never! {
-    pager.pager_open_savepoint(bt.pager, i_statement)
+    pager.pager_open_savepoint(^bt.pager, i_statement)
     base.OK
 }
 
@@ -2066,16 +2066,16 @@ btree_begin_stmt: fn(bt: ^Btree, i_statement: Int) -> Int Never! {
 btree_savepoint: fn(bt: ^Btree, op: Int, i_savepoint: Int) -[DB]> Int Never! {
     if bt.in_trans != TRANS_WRITE -> return base.OK
     ^rc: base.OK
-    if op == base.SAVEPOINT_ROLLBACK -> rc = save_all_cursors(bt, 0, -1)
+    if op == base.SAVEPOINT_ROLLBACK -> rc = save_all_cursors(^bt, 0, -1)
     if rc == base.OK {
-        rc = pager.pager_savepoint(bt.pager, op, i_savepoint)
-        drain_reinit(bt)
+        rc = pager.pager_savepoint(^bt.pager, op, i_savepoint)
+        drain_reinit(^bt)
     }
     if rc == base.OK {
         if i_savepoint < 0 && bt.bts_flags & BTS_INITIALLY_EMPTY != 0 -> bt.n_page = 0
-        rc = new_database(bt)
+        rc = new_database(^bt)
         s1: bt.page1
-        btree_set_npage(bt, s1)
+        btree_set_npage(^bt, s1)
     }
     rc
 }
@@ -2124,7 +2124,7 @@ btree_cursor: fn(bt: ^Btree, i_table_in: Int, wr_flag: Int, key_info: record.Key
     if wr_flag != 0 {
         bt.cursors[c].cur_flags = bt.cursors[c].cur_flags | BTCF_WRITE_FLAG
         bt.cursors[c].cur_pager_flags = 0
-        allocate_temp_space(bt)
+        allocate_temp_space(^bt)
     } else { bt.cursors[c].cur_pager_flags = pager.PAGER_GET_READONLY }
     base.OK
 }
@@ -2137,10 +2137,10 @@ btree_close_cursor: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
         if x != c -> list.push(x)
     }
     bt.cursor_list = list
-    btree_release_all_cursor_pages(bt, c)
-    unlock_btree_if_unused(bt)
+    btree_release_all_cursor_pages(^bt, c)
+    unlock_btree_if_unused(^bt)
     bt.cursors[c] = cursor_closed()
-    if bt.open_flags & BTREE_SINGLE != 0 && bt.cursor_list.len() == 0 -> _: btree_close(bt)
+    if bt.open_flags & BTREE_SINGLE != 0 && bt.cursor_list.len() == 0 -> _: btree_close(^bt)
     base.OK
 }
 
@@ -2149,7 +2149,7 @@ get_cell_info: fn(bt: ^Btree, c: Int) Never! {
     if bt.cursors[c].info.n_size == 0 {
         bt.cursors[c].cur_flags = bt.cursors[c].cur_flags | BTCF_VALID_NKEY
         ^info: cell_info_zero()
-        btree_parse_cell(bt, bt.cursors[c].page, bt.cursors[c].ix, info)
+        btree_parse_cell(bt, bt.cursors[c].page, bt.cursors[c].ix, ^info)
         bt.cursors[c].info = info
     }
 }
@@ -2161,7 +2161,7 @@ btree_cursor_is_valid_nn: fn(bt: Btree, c: Int) -> Bool Never! {
 
 // sqlite3BtreeIntegerKey.
 btree_integer_key: fn(bt: ^Btree, c: Int) -> Int Never! {
-    get_cell_info(bt, c)
+    get_cell_info(^bt, c)
     bt.cursors[c].info.n_key
 }
 
@@ -2176,14 +2176,14 @@ btree_cursor_unpin: fn(bt: ^Btree, c: Int) Never! {
 
 // sqlite3BtreeOffset.
 btree_offset: fn(bt: ^Btree, c: Int) -> Int Never! {
-    get_cell_info(bt, c)
+    get_cell_info(^bt, c)
     s: bt.cursors[c].page
     bt.page_size * (bt.mem[s].pgno - 1) + bt.cursors[c].info.payload
 }
 
 // sqlite3BtreePayloadSize.
 btree_payload_size: fn(bt: ^Btree, c: Int) -> Int Never! {
-    get_cell_info(bt, c)
+    get_cell_info(^bt, c)
     bt.cursors[c].info.n_payload
 }
 
@@ -2202,7 +2202,7 @@ get_overflow_page: fn(bt: ^Btree, ovfl: Int, want_page: Bool, page: ^Int, next: 
         if i_guess <= btree_pagecount(bt) {
             ^e_type: 0
             ^pgno: 0
-            rc = ptrmap_get(bt, i_guess, e_type, pgno)
+            rc = ptrmap_get(^bt, i_guess, ^e_type, ^pgno)
             if rc == base.OK && e_type == PTRMAP_OVERFLOW2 && pgno == ovfl {
                 nxt = i_guess
                 rc = base.DONE
@@ -2211,18 +2211,18 @@ get_overflow_page: fn(bt: ^Btree, ovfl: Int, want_page: Bool, page: ^Int, next: 
     }
     if rc == base.OK {
         flags: if want_page -> 0 else -> pager.PAGER_GET_READONLY
-        rc = btree_get_page(bt, ovfl, s, flags)
+        rc = btree_get_page(^bt, ovfl, ^s, flags)
         if rc == base.OK -> nxt = pg4(bt, s, 0)
     }
     next = nxt
-    if want_page -> page = s else -> release_page(bt, s)
+    if want_page -> page = s else -> release_page(^bt, s)
     if rc == base.DONE -> base.OK else -> rc
 }
 
 // copyPayload between page s at `at` and buf at pos.
 copy_payload: fn(bt: ^Btree, s: Int, at: Int, buf: ^[U8], pos: Int, n: Int, write: Bool) -[DB]> Int Never! {
     if write {
-        rc: pager.pager_write(bt.pager, s)
+        rc: pager.pager_write(^bt.pager, s)
         if rc != base.OK -> return rc
         loop i in 0..<n -> bt.pager.pcache.pages[s].data[at + i] = buf[pos + i]
     } else {
@@ -2242,7 +2242,7 @@ ovfl_at: fn(bt: Btree, c: Int, i: Int) -> Int Never! {
 access_payload: fn(bt: ^Btree, c: Int, offset_in: Int, amt_in: Int, buf: ^[U8], write: Bool) -[DB]> Int Never! {
     s: bt.cursors[c].page
     if bt.cursors[c].ix >= bt.mem[s].n_cell -> return base.CORRUPT
-    get_cell_info(bt, c)
+    get_cell_info(^bt, c)
     payload: bt.cursors[c].info.payload
     n_local: bt.cursors[c].info.n_local
     n_payload: bt.cursors[c].info.n_payload
@@ -2254,7 +2254,7 @@ access_payload: fn(bt: ^Btree, c: Int, offset_in: Int, amt_in: Int, buf: ^[U8], 
     if offset < n_local {
         ^a: amt
         if a + offset > n_local -> a = n_local - offset
-        rc = copy_payload(bt, s, payload + offset, buf, pos, a, write)
+        rc = copy_payload(^bt, s, payload + offset, ^buf, pos, a, write)
         offset = 0
         pos += a
         amt -= a
@@ -2286,28 +2286,28 @@ access_payload: fn(bt: ^Btree, c: Int, offset_in: Int, amt_in: Int, buf: ^[U8], 
                 if ovfl_at(bt, c, i_idx + 1) != 0 -> next_page = ovfl_at(bt, c, i_idx + 1) else {
                     cur_page: next_page
                     ^ignored: cache.NO_PAGE
-                    rc = get_overflow_page(bt, cur_page, false, ignored, next_page)
+                    rc = get_overflow_page(^bt, cur_page, false, ^ignored, ^next_page)
                 }
                 offset -= ovfl_size
             } else {
                 ^a: amt
                 if a + offset > ovfl_size -> a = ovfl_size - offset
-                if !write && offset == 0 && pos >= 4 && pager.pager_direct_read_ok(bt.pager, next_page) {
+                if !write && offset == 0 && pos >= 4 && pager.pager_direct_read_ok(^bt.pager, next_page) {
                     // The SQLITE_DIRECT_OVERFLOW_READ path: the page and the
                     // next page number straight from the file.
                     ^tmp: pager.zeros(a + 4)
                     at: bt.page_size * (next_page - 1)
-                    rc = pager.pager_read_direct(bt.pager, tmp, a + 4, at)
+                    rc = pager.pager_read_direct(^bt.pager, ^tmp, a + 4, at)
                     next_page = bget4(tmp, 0)
-                    pager.copy_into(buf, pos, tmp, 4, a)
+                    pager.copy_into(^buf, pos, tmp, 4, a)
                 } else {
                     ^so: cache.NO_PAGE
                     flags: if write -> 0 else -> pager.PAGER_GET_READONLY
-                    rc = pager.pager_get(bt.pager, next_page, so, flags)
+                    rc = pager.pager_get(^bt.pager, next_page, ^so, flags)
                     if rc == base.OK {
                         next_page = pg4(bt, so, 0)
-                        rc = copy_payload(bt, so, offset + 4, buf, pos, a, write)
-                        pager.pager_unref(bt.pager, so)
+                        rc = copy_payload(^bt, so, offset + 4, ^buf, pos, a, write)
+                        pager.pager_unref(^bt.pager, so)
                         offset = 0
                     }
                 }
@@ -2325,16 +2325,16 @@ access_payload: fn(bt: ^Btree, c: Int, offset_in: Int, amt_in: Int, buf: ^[U8], 
 
 // sqlite3BtreePayload: amt bytes of the payload from offset into buf.
 btree_payload: fn(bt: ^Btree, c: Int, offset: Int, amt: Int, buf: ^[U8]) -[DB]> Int Never! {
-    access_payload(bt, c, offset, amt, buf, false)
+    access_payload(^bt, c, offset, amt, ^buf, false)
 }
 
 // sqlite3BtreePayloadChecked (accessPayloadChecked).
 btree_payload_checked: fn(bt: ^Btree, c: Int, offset: Int, amt: Int, buf: ^[U8]) -[DB]> Int Never! {
-    if bt.cursors[c].state == CURSOR_VALID -> return access_payload(bt, c, offset, amt, buf, false)
+    if bt.cursors[c].state == CURSOR_VALID -> return access_payload(^bt, c, offset, amt, ^buf, false)
     if bt.cursors[c].state == CURSOR_INVALID -> return base.ABORT
-    rc: btree_restore_cursor_position(bt, c)
+    rc: btree_restore_cursor_position(^bt, c)
     if rc != base.OK -> return rc
-    access_payload(bt, c, offset, amt, buf, false)
+    access_payload(^bt, c, offset, amt, ^buf, false)
 }
 
 // sqlite3BtreePayloadFetch (fetchPayload): the offset of the local payload
@@ -2361,9 +2361,9 @@ move_to_child: fn(bt: ^Btree, c: Int, new_pgno: Int) -[DB]> Int Never! {
     bt.cursors[c].i_page = ip + 1
     ^s: cache.NO_PAGE
     flags: bt.cursors[c].cur_pager_flags
-    ^rc: get_and_init_page(bt, new_pgno, s, flags)
+    ^rc: get_and_init_page(^bt, new_pgno, ^s, flags)
     if rc == base.OK && (bt.mem[s].n_cell < 1 || bt.mem[s].int_key != bt.cursors[c].cur_int_key) {
-        release_page(bt, s)
+        release_page(^bt, s)
         rc = base.CORRUPT
     }
     if rc != base.OK {
@@ -2384,7 +2384,7 @@ move_to_parent: fn(bt: ^Btree, c: Int) Never! {
     leaf: bt.cursors[c].page
     bt.cursors[c].page = bt.cursors[c].ap_page[ip]
     bt.cursors[c].i_page = ip
-    release_page_not_null(bt, leaf)
+    release_page_not_null(^bt, leaf)
 }
 
 // The cursor is on a table (it has no KeyInfo).
@@ -2400,14 +2400,14 @@ move_to_root: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     if bt.cursors[c].i_page >= 0 {
         if bt.cursors[c].i_page > 0 {
             top: bt.cursors[c].page
-            release_page_not_null(bt, top)
+            release_page_not_null(^bt, top)
             ^ip: bt.cursors[c].i_page
             loop {
                 ip -= 1
                 bt.cursors[c].i_page = ip
                 if ip == 0 -> break
                 s: bt.cursors[c].ap_page[ip]
-                release_page_not_null(bt, s)
+                release_page_not_null(^bt, s)
             }
             bt.cursors[c].page = bt.cursors[c].ap_page[0]
             skip_init = true
@@ -2418,12 +2418,12 @@ move_to_root: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     } else {
         if bt.cursors[c].state >= CURSOR_REQUIRESEEK {
             if bt.cursors[c].state == CURSOR_FAULT -> return bt.cursors[c].skip_next
-            btree_clear_cursor(bt, c)
+            btree_clear_cursor(^bt, c)
         }
         ^s: cache.NO_PAGE
         root: bt.cursors[c].pgno_root
         flags: bt.cursors[c].cur_pager_flags
-        rc = get_and_init_page(bt, root, s, flags)
+        rc = get_and_init_page(^bt, root, ^s, flags)
         if rc != base.OK {
             bt.cursors[c].state = CURSOR_INVALID
             return rc
@@ -2445,7 +2445,7 @@ move_to_root: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
         if bt.mem[root].pgno != 1 -> return base.CORRUPT
         subpage: pg4(bt, root, bt.mem[root].hdr_offset + 8)
         bt.cursors[c].state = CURSOR_VALID
-        rc = move_to_child(bt, c, subpage)
+        rc = move_to_child(^bt, c, subpage)
     } else {
         bt.cursors[c].state = CURSOR_INVALID
         rc = base.EMPTY
@@ -2459,7 +2459,7 @@ move_to_leftmost: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     loop rc == base.OK && !bt.mem[bt.cursors[c].page].leaf {
         s: bt.cursors[c].page
         pgno: pg4(bt, s, find_cell(bt, s, bt.cursors[c].ix))
-        rc = move_to_child(bt, c, pgno)
+        rc = move_to_child(^bt, c, pgno)
     }
     rc
 }
@@ -2470,7 +2470,7 @@ move_to_rightmost: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
         s: bt.cursors[c].page
         pgno: pg4(bt, s, bt.mem[s].hdr_offset + 8)
         bt.cursors[c].ix = bt.mem[s].n_cell
-        rc: move_to_child(bt, c, pgno)
+        rc: move_to_child(^bt, c, pgno)
         if rc != base.OK -> return rc
     }
     s: bt.cursors[c].page
@@ -2480,10 +2480,10 @@ move_to_rightmost: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
 
 // sqlite3BtreeFirst: res gets 1 for an empty table, else 0.
 btree_first: fn(bt: ^Btree, c: Int, res: ^Int) -[DB]> Int Never! {
-    ^rc: move_to_root(bt, c)
+    ^rc: move_to_root(^bt, c)
     if rc == base.OK {
         res = 0
-        rc = move_to_leftmost(bt, c)
+        rc = move_to_leftmost(^bt, c)
     } else if rc == base.EMPTY {
         res = 1
         rc = base.OK
@@ -2493,10 +2493,10 @@ btree_first: fn(bt: ^Btree, c: Int, res: ^Int) -[DB]> Int Never! {
 
 // btreeLast.
 btree_last_inner: fn(bt: ^Btree, c: Int, res: ^Int) -[DB]> Int Never! {
-    ^rc: move_to_root(bt, c)
+    ^rc: move_to_root(^bt, c)
     if rc == base.OK {
         res = 0
-        rc = move_to_rightmost(bt, c)
+        rc = move_to_rightmost(^bt, c)
         if rc == base.OK -> bt.cursors[c].cur_flags = bt.cursors[c].cur_flags | BTCF_AT_LAST else {
             bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_AT_LAST)
         }
@@ -2513,7 +2513,7 @@ btree_last: fn(bt: ^Btree, c: Int, res: ^Int) -[DB]> Int Never! {
         res = 0
         return base.OK
     }
-    btree_last_inner(bt, c, res)
+    btree_last_inner(^bt, c, ^res)
 }
 
 // sqlite3BtreeTableMoveto: move to the row int_key, or next to where it
@@ -2532,15 +2532,15 @@ btree_table_moveto: fn(bt: ^Btree, c: Int, int_key: Int, bias_right: Bool, res: 
             }
             if bt.cursors[c].info.n_key + 1 == int_key {
                 res = 0
-                rc: btree_next(bt, c, 0)
+                rc: btree_next(^bt, c, 0)
                 if rc == base.OK {
-                    get_cell_info(bt, c)
+                    get_cell_info(^bt, c)
                     if bt.cursors[c].info.n_key == int_key -> return base.OK
                 } else if rc != base.DONE { return rc }
             }
         }
     }
-    ^rc: move_to_root(bt, c)
+    ^rc: move_to_root(^bt, c)
     if rc != base.OK {
         if rc == base.EMPTY {
             res = -1
@@ -2602,7 +2602,7 @@ btree_table_moveto: fn(bt: ^Btree, c: Int, int_key: Int, bias_right: Bool, res: 
         // moveto_table_next_layer.
         chld_pg: if lwr >= bt.mem[s].n_cell -> pg4(bt, s, bt.mem[s].hdr_offset + 8) else -> pg4(bt, s, find_cell(bt, s, lwr))
         bt.cursors[c].ix = lwr & 65535
-        rc = move_to_child(bt, c, chld_pg)
+        rc = move_to_child(^bt, c, chld_pg)
         if rc != base.OK -> break
     }
     bt.cursors[c].info.n_size = 0
@@ -2615,13 +2615,13 @@ index_cell_compare_local: fn(bt: Btree, s: Int, cell: Int, kind: Int, idx: ^reco
     data: bt.pager.pcache.pages[s].data
     ^n_cell: bb(data, cell)
     if n_cell <= bt.mem[s].max1byte_payload {
-        return record.compare_by(kind, n_cell, data, cell + 1, idx)
+        return record.compare_by(kind, n_cell, data, cell + 1, ^idx)
     }
     b1: bb(data, cell + 1)
     if b1 & 128 == 0 {
         n_cell = ((n_cell & 127) << 7) + b1
         if n_cell <= bt.mem[s].max_local {
-            return record.compare_by(kind, n_cell, data, cell + 2, idx)
+            return record.compare_by(kind, n_cell, data, cell + 2, ^idx)
         }
     }
     99
@@ -2630,7 +2630,7 @@ index_cell_compare_local: fn(bt: Btree, s: Int, cell: Int, kind: Int, idx: ^reco
 // indexCellCompare.
 index_cell_compare: fn(bt: Btree, c: Int, i: Int, kind: Int, idx: ^record.UnpackedRecord) -> Int Never! {
     s: bt.cursors[c].page
-    index_cell_compare_local(bt, s, find_cell_past_ptr(bt, s, i), kind, idx)
+    index_cell_compare_local(bt, s, find_cell_past_ptr(bt, s, i), kind, ^idx)
 }
 
 // cursorOnLastPage.
@@ -2645,20 +2645,20 @@ cursor_on_last_page: fn(bt: Btree, c: Int) -> Bool Never! {
 // sqlite3BtreeIndexMoveto: move to the index entry idx, or next to where
 // it would be; res as for btree_table_moveto.
 btree_index_moveto: fn(bt: ^Btree, c: Int, idx: ^record.UnpackedRecord, res: ^Int) -[DB]> Int Never! {
-    kind: record.find_compare(idx)
+    kind: record.find_compare(^idx)
     idx.err_code = 0
     ^bypass: false
     s0: bt.cursors[c].page
     if bt.cursors[c].state == CURSOR_VALID && bt.mem[s0].leaf && cursor_on_last_page(bt, c) {
         ix: bt.cursors[c].ix
         if ix == bt.mem[s0].n_cell - 1 {
-            cmp: index_cell_compare(bt, c, ix, kind, idx)
+            cmp: index_cell_compare(bt, c, ix, kind, ^idx)
             if cmp <= 0 && idx.err_code == base.OK {
                 res = cmp
                 return base.OK
             }
         }
-        if !bypass && bt.cursors[c].i_page > 0 && index_cell_compare(bt, c, 0, kind, idx) <= 0 && idx.err_code == base.OK {
+        if !bypass && bt.cursors[c].i_page > 0 && index_cell_compare(bt, c, 0, kind, ^idx) <= 0 && idx.err_code == base.OK {
             bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_VALID_OVFL)
             if !bt.mem[s0].is_init -> return base.CORRUPT
             bypass = true
@@ -2667,7 +2667,7 @@ btree_index_moveto: fn(bt: ^Btree, c: Int, idx: ^record.UnpackedRecord, res: ^In
     }
     ^rc: base.OK
     if !bypass {
-        rc = move_to_root(bt, c)
+        rc = move_to_root(^bt, c)
         if rc != base.OK {
             if rc == base.EMPTY {
                 res = -1
@@ -2685,11 +2685,11 @@ btree_index_moveto: fn(bt: ^Btree, c: Int, idx: ^record.UnpackedRecord, res: ^In
         ^cmp: 0
         loop {
             cell: find_cell_past_ptr(bt, s, i)
-            cmp = index_cell_compare_local(bt, s, cell, kind, idx)
+            cmp = index_cell_compare_local(bt, s, cell, kind, ^idx)
             if cmp == 99 {
                 body: cell - bt.mem[s].child_ptr_size
                 ^info: cell_info_zero()
-                parse_cell(bt.mem[s], bt.usable_size, bt.pager.pcache.pages[s].data, body, info)
+                parse_cell(bt.mem[s], bt.usable_size, bt.pager.pcache.pages[s].data, body, ^info)
                 bt.cursors[c].info = info
                 n_cell: info.n_key
                 if n_cell < 2 || n_cell /% bt.usable_size > bt.n_page {
@@ -2698,13 +2698,13 @@ btree_index_moveto: fn(bt: ^Btree, c: Int, idx: ^record.UnpackedRecord, res: ^In
                 }
                 ^key: pager.zeros(n_cell + 18)
                 bt.cursors[c].ix = i & 65535
-                rc = access_payload(bt, c, 0, n_cell, key, false)
+                rc = access_payload(^bt, c, 0, n_cell, ^key, false)
                 bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_VALID_OVFL)
                 if rc != base.OK {
                     bt.cursors[c].info.n_size = 0
                     return rc
                 }
-                cmp = record.record_compare(n_cell, key, 0, idx)
+                cmp = record.record_compare(n_cell, key, 0, ^idx)
             }
             if cmp < 0 -> lwr = i + 1 else if cmp > 0 -> upr = i - 1 else {
                 res = 0
@@ -2734,9 +2734,9 @@ btree_index_moveto: fn(bt: ^Btree, c: Int, idx: ^record.UnpackedRecord, res: ^In
         bt.cursors[c].i_page = ip + 1
         ^sc: cache.NO_PAGE
         flags: bt.cursors[c].cur_pager_flags
-        rc = get_and_init_page(bt, chld_pg, sc, flags)
+        rc = get_and_init_page(^bt, chld_pg, ^sc, flags)
         if rc == base.OK && (bt.mem[sc].n_cell < 1 || bt.mem[sc].int_key != bt.cursors[c].cur_int_key) {
-            release_page(bt, sc)
+            release_page(^bt, sc)
             rc = base.CORRUPT
         }
         if rc != base.OK {
@@ -2770,7 +2770,7 @@ btree_row_count_est: fn(bt: Btree, c: Int) -> Int Never! {
 // btreeNext.
 btree_next_slow: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     if bt.cursors[c].state != CURSOR_VALID {
-        rc: restore_cursor_position(bt, c)
+        rc: restore_cursor_position(^bt, c)
         if rc != base.OK -> return rc
         if bt.cursors[c].state == CURSOR_INVALID -> return base.DONE
         if bt.cursors[c].state == CURSOR_SKIPNEXT {
@@ -2785,45 +2785,45 @@ btree_next_slow: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     if idx >= bt.mem[s].n_cell {
         if !bt.mem[s].leaf {
             child: pg4(bt, s, bt.mem[s].hdr_offset + 8)
-            rc: move_to_child(bt, c, child)
+            rc: move_to_child(^bt, c, child)
             if rc != base.OK -> return rc
-            return move_to_leftmost(bt, c)
+            return move_to_leftmost(^bt, c)
         }
         loop {
             if bt.cursors[c].i_page == 0 {
                 bt.cursors[c].state = CURSOR_INVALID
                 return base.DONE
             }
-            move_to_parent(bt, c)
+            move_to_parent(^bt, c)
             s = bt.cursors[c].page
             if bt.cursors[c].ix < bt.mem[s].n_cell -> break
         }
-        if bt.mem[s].int_key -> return btree_next(bt, c, 0)
+        if bt.mem[s].int_key -> return btree_next(^bt, c, 0)
         return base.OK
     }
     if bt.mem[s].leaf -> return base.OK
-    move_to_leftmost(bt, c)
+    move_to_leftmost(^bt, c)
 }
 
 // sqlite3BtreeNext: SQLITE_DONE past the last entry.
 btree_next: fn(bt: ^Btree, c: Int, flags: Int) -[DB]> Int Never! {
     bt.cursors[c].info.n_size = 0
     bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_VALID_NKEY | BTCF_VALID_OVFL)
-    if bt.cursors[c].state != CURSOR_VALID -> return btree_next_slow(bt, c)
+    if bt.cursors[c].state != CURSOR_VALID -> return btree_next_slow(^bt, c)
     s: bt.cursors[c].page
     bt.cursors[c].ix += 1
     if bt.cursors[c].ix >= bt.mem[s].n_cell {
         bt.cursors[c].ix -= 1
-        return btree_next_slow(bt, c)
+        return btree_next_slow(^bt, c)
     }
     if bt.mem[s].leaf -> return base.OK
-    move_to_leftmost(bt, c)
+    move_to_leftmost(^bt, c)
 }
 
 // btreePrevious.
 btree_previous_slow: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     if bt.cursors[c].state != CURSOR_VALID {
-        rc: restore_cursor_position(bt, c)
+        rc: restore_cursor_position(^bt, c)
         if rc != base.OK -> return rc
         if bt.cursors[c].state == CURSOR_INVALID -> return base.DONE
         if bt.cursors[c].state == CURSOR_SKIPNEXT {
@@ -2835,20 +2835,20 @@ btree_previous_slow: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     if !bt.mem[s].leaf {
         idx: bt.cursors[c].ix
         child: pg4(bt, s, find_cell(bt, s, idx))
-        ^rc: move_to_child(bt, c, child)
+        ^rc: move_to_child(^bt, c, child)
         if rc != base.OK -> return rc
-        return move_to_rightmost(bt, c)
+        return move_to_rightmost(^bt, c)
     }
     loop bt.cursors[c].ix == 0 {
         if bt.cursors[c].i_page == 0 {
             bt.cursors[c].state = CURSOR_INVALID
             return base.DONE
         }
-        move_to_parent(bt, c)
+        move_to_parent(^bt, c)
     }
     bt.cursors[c].ix -= 1
     p: bt.cursors[c].page
-    if bt.mem[p].int_key && !bt.mem[p].leaf -> return btree_previous(bt, c, 0)
+    if bt.mem[p].int_key && !bt.mem[p].leaf -> return btree_previous(^bt, c, 0)
     base.OK
 }
 
@@ -2857,10 +2857,10 @@ btree_previous: fn(bt: ^Btree, c: Int, flags: Int) -[DB]> Int Never! {
     bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_AT_LAST | BTCF_VALID_OVFL | BTCF_VALID_NKEY)
     bt.cursors[c].info.n_size = 0
     if bt.cursors[c].state != CURSOR_VALID || bt.cursors[c].ix == 0 {
-        return btree_previous_slow(bt, c)
+        return btree_previous_slow(^bt, c)
     }
     s: bt.cursors[c].page
-    if !bt.mem[s].leaf -> return btree_previous_slow(bt, c)
+    if !bt.mem[s].leaf -> return btree_previous_slow(^bt, c)
     bt.cursors[c].ix -= 1
     base.OK
 }
@@ -2893,7 +2893,7 @@ allocate_from_freelist: fn(bt: ^Btree, page: ^Int, pgno: ^Int, nearby: Int, e_mo
         tries: n_search
         n_search += 1
         if i_trunk > mx_page || tries > n -> rc = base.CORRUPT else {
-            rc = btree_get_unused_page(bt, i_trunk, trunk, 0)
+            rc = btree_get_unused_page(^bt, i_trunk, ^trunk, 0)
         }
         if rc != base.OK {
             trunk = cache.NO_PAGE
@@ -2902,45 +2902,45 @@ allocate_from_freelist: fn(bt: ^Btree, page: ^Int, pgno: ^Int, nearby: Int, e_mo
         t: trunk
         k: pg4(bt, t, 4)
         if k == 0 && !search_list {
-            rc = pager.pager_write(bt.pager, t)
+            rc = pager.pager_write(^bt.pager, t)
             if rc != base.OK -> return rc
             pgno = i_trunk
-            copy_page_bytes(bt, s1, 32, t, 0, 4)
+            copy_page_bytes(^bt, s1, 32, t, 0, 4)
             page = t
             trunk = cache.NO_PAGE
         } else if k > bt.usable_size /% 4 - 2 { return base.CORRUPT } else if search_list && (nearby == i_trunk || (i_trunk < nearby && e_mode == BTALLOC_LE)) {
             pgno = i_trunk
             page = t
             search_list = false
-            rc = pager.pager_write(bt.pager, t)
+            rc = pager.pager_write(^bt.pager, t)
             if rc != base.OK -> return rc
             if k == 0 {
-                if prev_trunk == cache.NO_PAGE -> copy_page_bytes(bt, s1, 32, t, 0, 4) else {
+                if prev_trunk == cache.NO_PAGE -> copy_page_bytes(^bt, s1, 32, t, 0, 4) else {
                     pt: prev_trunk
-                    rc = pager.pager_write(bt.pager, pt)
+                    rc = pager.pager_write(^bt.pager, pt)
                     if rc != base.OK -> return rc
-                    copy_page_bytes(bt, pt, 0, t, 0, 4)
+                    copy_page_bytes(^bt, pt, 0, t, 0, 4)
                 }
             } else {
                 i_new_trunk: pg4(bt, t, 8)
                 if i_new_trunk > mx_page -> return base.CORRUPT
                 ^new_trunk: cache.NO_PAGE
-                rc = btree_get_unused_page(bt, i_new_trunk, new_trunk, 0)
+                rc = btree_get_unused_page(^bt, i_new_trunk, ^new_trunk, 0)
                 if rc != base.OK -> return rc
-                rc = pager.pager_write(bt.pager, new_trunk)
+                rc = pager.pager_write(^bt.pager, new_trunk)
                 if rc != base.OK {
-                    release_page(bt, new_trunk)
+                    release_page(^bt, new_trunk)
                     return rc
                 }
-                copy_page_bytes(bt, new_trunk, 0, t, 0, 4)
-                ps4(bt, new_trunk, 4, k - 1)
-                copy_page_bytes(bt, new_trunk, 8, t, 12, (k - 1) * 4)
-                release_page(bt, new_trunk)
-                if prev_trunk == cache.NO_PAGE -> ps4(bt, s1, 32, i_new_trunk) else {
+                copy_page_bytes(^bt, new_trunk, 0, t, 0, 4)
+                ps4(^bt, new_trunk, 4, k - 1)
+                copy_page_bytes(^bt, new_trunk, 8, t, 12, (k - 1) * 4)
+                release_page(^bt, new_trunk)
+                if prev_trunk == cache.NO_PAGE -> ps4(^bt, s1, 32, i_new_trunk) else {
                     pt: prev_trunk
-                    rc = pager.pager_write(bt.pager, pt)
+                    rc = pager.pager_write(^bt.pager, pt)
                     if rc != base.OK -> return rc
-                    ps4(bt, pt, 0, i_new_trunk)
+                    ps4(^bt, pt, 0, i_new_trunk)
                 }
             }
             trunk = cache.NO_PAGE
@@ -2969,24 +2969,24 @@ allocate_from_freelist: fn(bt: ^Btree, page: ^Int, pgno: ^Int, nearby: Int, e_mo
             if i_page > mx_page || i_page < 2 -> return base.CORRUPT
             if !search_list || (i_page == nearby || (i_page < nearby && e_mode == BTALLOC_LE)) {
                 pgno = i_page
-                rc = pager.pager_write(bt.pager, t)
+                rc = pager.pager_write(^bt.pager, t)
                 if rc != base.OK -> return rc
-                if closest < k - 1 -> copy_page_bytes(bt, t, 8 + closest * 4, t, 4 + k * 4, 4)
-                ps4(bt, t, 4, k - 1)
+                if closest < k - 1 -> copy_page_bytes(^bt, t, 8 + closest * 4, t, 4 + k * 4, 4)
+                ps4(^bt, t, 4, k - 1)
                 no_content: if !btree_get_has_content(bt, i_page) -> pager.PAGER_GET_NOCONTENT else -> 0
-                rc = btree_get_unused_page(bt, i_page, page, no_content)
+                rc = btree_get_unused_page(^bt, i_page, ^page, no_content)
                 if rc == base.OK {
                     pg: page
-                    rc = pager.pager_write(bt.pager, pg)
+                    rc = pager.pager_write(^bt.pager, pg)
                     if rc != base.OK {
-                        release_page(bt, pg)
+                        release_page(^bt, pg)
                         page = cache.NO_PAGE
                     }
                 }
                 search_list = false
             }
         }
-        release_page(bt, prev_trunk)
+        release_page(^bt, prev_trunk)
         prev_trunk = cache.NO_PAGE
         if !search_list -> break
     }
@@ -3008,48 +3008,48 @@ allocate_btree_page: fn(bt: ^Btree, page: ^Int, pgno: ^Int, nearby: Int, e_mode:
             if nearby <= mx_page {
                 ^e_type: 0
                 ^parent: 0
-                rc = ptrmap_get(bt, nearby, e_type, parent)
+                rc = ptrmap_get(^bt, nearby, ^e_type, ^parent)
                 if rc != base.OK -> return rc
                 if e_type == PTRMAP_FREEPAGE -> search_list = true
             }
         } else if e_mode == BTALLOC_LE { search_list = true }
-        rc = pager.pager_write(bt.pager, s1)
+        rc = pager.pager_write(^bt.pager, s1)
         if rc != base.OK -> return rc
-        ps4(bt, s1, 36, n - 1)
+        ps4(^bt, s1, 36, n - 1)
         ^trunk: cache.NO_PAGE
         ^prev_trunk: cache.NO_PAGE
-        rc = allocate_from_freelist(bt, page, pgno, nearby, e_mode, n, mx_page, search_list, trunk, prev_trunk)
+        rc = allocate_from_freelist(^bt, ^page, ^pgno, nearby, e_mode, n, mx_page, search_list, ^trunk, ^prev_trunk)
         // end_allocate_page.
-        release_page(bt, trunk)
-        release_page(bt, prev_trunk)
+        release_page(^bt, trunk)
+        release_page(^bt, prev_trunk)
         return rc
     }
     b_no_content: if !bt.do_truncate -> pager.PAGER_GET_NOCONTENT else -> 0
-    rc = pager.pager_write(bt.pager, s1)
+    rc = pager.pager_write(^bt.pager, s1)
     if rc != base.OK -> return rc
     bt.n_page += 1
     if bt.n_page == pending_byte_page(bt) -> bt.n_page += 1
     if bt.auto_vacuum && ptrmap_is_page(bt, bt.n_page) {
         ^pg: cache.NO_PAGE
         map_pgno: bt.n_page
-        rc = btree_get_unused_page(bt, map_pgno, pg, b_no_content)
+        rc = btree_get_unused_page(^bt, map_pgno, ^pg, b_no_content)
         if rc == base.OK {
-            rc = pager.pager_write(bt.pager, pg)
-            release_page(bt, pg)
+            rc = pager.pager_write(^bt.pager, pg)
+            release_page(^bt, pg)
         }
         if rc != base.OK -> return rc
         bt.n_page += 1
         if bt.n_page == pending_byte_page(bt) -> bt.n_page += 1
     }
     n_page: bt.n_page
-    ps4(bt, s1, 28, n_page)
+    ps4(^bt, s1, 28, n_page)
     pgno = n_page
-    rc = btree_get_unused_page(bt, n_page, page, b_no_content)
+    rc = btree_get_unused_page(^bt, n_page, ^page, b_no_content)
     if rc != base.OK -> return rc
     pg: page
-    rc = pager.pager_write(bt.pager, pg)
+    rc = pager.pager_write(^bt.pager, pg)
     if rc != base.OK {
-        release_page(bt, pg)
+        release_page(^bt, pg)
         page = cache.NO_PAGE
     }
     rc
@@ -3058,58 +3058,58 @@ allocate_btree_page: fn(bt: ^Btree, page: ^Int, pgno: ^Int, nearby: Int, e_mode:
 // freePage2 up to freepage_out; the caller releases page and trunk.
 free_page2_body: fn(bt: ^Btree, page: ^Int, trunk: ^Int, i_page: Int) -[DB]> Int Never! {
     s1: bt.page1
-    ^rc: pager.pager_write(bt.pager, s1)
+    ^rc: pager.pager_write(^bt.pager, s1)
     if rc != base.OK -> return rc
     n_free: pg4(bt, s1, 36)
-    ps4(bt, s1, 36, n_free + 1)
+    ps4(^bt, s1, 36, n_free + 1)
     if bt.bts_flags & BTS_SECURE_DELETE != 0 {
         if page == cache.NO_PAGE {
-            rc = btree_get_page(bt, i_page, page, 0)
+            rc = btree_get_page(^bt, i_page, ^page, 0)
             if rc != base.OK -> return rc
         }
         pg: page
-        rc = pager.pager_write(bt.pager, pg)
+        rc = pager.pager_write(^bt.pager, pg)
         if rc != base.OK -> return rc
         size: bt.page_size
-        pzero(bt, pg, 0, size)
+        pzero(^bt, pg, 0, size)
     }
     if bt.auto_vacuum {
-        ptrmap_put(bt, i_page, PTRMAP_FREEPAGE, 0, rc)
+        ptrmap_put(^bt, i_page, PTRMAP_FREEPAGE, 0, ^rc)
         if rc != base.OK -> return rc
     }
     ^i_trunk: 0
     if n_free != 0 {
         i_trunk = pg4(bt, s1, 32)
         if i_trunk > btree_pagecount(bt) -> return base.CORRUPT
-        rc = btree_get_page(bt, i_trunk, trunk, 0)
+        rc = btree_get_page(^bt, i_trunk, ^trunk, 0)
         if rc != base.OK -> return rc
         t: trunk
         n_leaf: pg4(bt, t, 4)
         if n_leaf > bt.usable_size /% 4 - 2 -> return base.CORRUPT
         if n_leaf < bt.usable_size /% 4 - 8 {
-            rc = pager.pager_write(bt.pager, t)
+            rc = pager.pager_write(^bt.pager, t)
             if rc == base.OK {
-                ps4(bt, t, 4, n_leaf + 1)
-                ps4(bt, t, 8 + n_leaf * 4, i_page)
+                ps4(^bt, t, 4, n_leaf + 1)
+                ps4(^bt, t, 8 + n_leaf * 4, i_page)
                 if page != cache.NO_PAGE && bt.bts_flags & BTS_SECURE_DELETE == 0 {
                     pg: page
-                    pager.pager_dont_write(bt.pager, pg)
+                    pager.pager_dont_write(^bt.pager, pg)
                 }
-                rc = btree_set_has_content(bt, i_page)
+                rc = btree_set_has_content(^bt, i_page)
             }
             return rc
         }
     }
     if page == cache.NO_PAGE {
-        rc = btree_get_page(bt, i_page, page, 0)
+        rc = btree_get_page(^bt, i_page, ^page, 0)
         if rc != base.OK -> return rc
     }
     pg: page
-    rc = pager.pager_write(bt.pager, pg)
+    rc = pager.pager_write(^bt.pager, pg)
     if rc != base.OK -> return rc
-    ps4(bt, pg, 0, i_trunk)
-    ps4(bt, pg, 4, 0)
-    ps4(bt, s1, 32, i_page)
+    ps4(^bt, pg, 0, i_trunk)
+    ps4(^bt, pg, 4, 0)
+    ps4(^bt, s1, 32, i_page)
     base.OK
 }
 
@@ -3120,14 +3120,14 @@ free_page2: fn(bt: ^Btree, mem_page: Int, i_page: Int) -[DB]> Int Never! {
     ^page: cache.NO_PAGE
     if mem_page != cache.NO_PAGE {
         page = mem_page
-        pager.pager_ref(bt.pager, mem_page)
-    } else { page = btree_page_lookup(bt, i_page) }
+        pager.pager_ref(^bt.pager, mem_page)
+    } else { page = btree_page_lookup(^bt, i_page) }
     ^trunk: cache.NO_PAGE
-    rc: free_page2_body(bt, page, trunk, i_page)
+    rc: free_page2_body(^bt, ^page, ^trunk, i_page)
     // freepage_out.
     if page != cache.NO_PAGE -> bt.mem[page].is_init = false
-    release_page(bt, page)
-    release_page(bt, trunk)
+    release_page(^bt, page)
+    release_page(^bt, trunk)
     rc
 }
 
@@ -3135,7 +3135,7 @@ free_page2: fn(bt: ^Btree, mem_page: Int, i_page: Int) -[DB]> Int Never! {
 free_page: fn(bt: ^Btree, s: Int, rc: ^Int) -[DB]> Never! {
     if rc == base.OK {
         pgno: bt.mem[s].pgno
-        rc = free_page2(bt, s, pgno)
+        rc = free_page2(^bt, s, pgno)
     }
 }
 
@@ -3151,15 +3151,15 @@ clear_cell_overflow: fn(bt: ^Btree, s: Int, cell: Int, info: CellInfo) -[DB]> In
         ^ovfl: cache.NO_PAGE
         if ovfl_pgno < 2 || ovfl_pgno > btree_pagecount(bt) -> return base.CORRUPT
         if n_ovfl != 0 {
-            rc: get_overflow_page(bt, ovfl_pgno, true, ovfl, i_next)
+            rc: get_overflow_page(^bt, ovfl_pgno, true, ^ovfl, ^i_next)
             if rc != base.OK -> return rc
         }
-        if ovfl == cache.NO_PAGE -> ovfl = btree_page_lookup(bt, ovfl_pgno)
+        if ovfl == cache.NO_PAGE -> ovfl = btree_page_lookup(^bt, ovfl_pgno)
         ^rc: base.OK
         if ovfl != cache.NO_PAGE && pager.pager_page_refcount(bt.pager, ovfl) != 1 {
             rc = base.CORRUPT
-        } else { rc = free_page2(bt, ovfl, ovfl_pgno) }
-        if ovfl != cache.NO_PAGE -> pager.pager_unref(bt.pager, ovfl)
+        } else { rc = free_page2(^bt, ovfl, ovfl_pgno) }
+        if ovfl != cache.NO_PAGE -> pager.pager_unref(^bt.pager, ovfl)
         if rc != base.OK -> return rc
         ovfl_pgno = i_next
     }
@@ -3169,8 +3169,8 @@ clear_cell_overflow: fn(bt: ^Btree, s: Int, cell: Int, info: CellInfo) -[DB]> In
 // BTREE_CLEAR_CELL: parse the cell at `cell` of s into info and free its
 // overflow chain.
 clear_cell: fn(bt: ^Btree, s: Int, cell: Int, info: ^CellInfo) -[DB]> Int Never! {
-    parse_cell(bt.mem[s], bt.usable_size, bt.pager.pcache.pages[s].data, cell, info)
-    if info.n_local != info.n_payload -> return clear_cell_overflow(bt, s, cell, info.copy())
+    parse_cell(bt.mem[s], bt.usable_size, bt.pager.pcache.pages[s].data, cell, ^info)
+    if info.n_local != info.n_payload -> return clear_cell_overflow(^bt, s, cell, info.copy())
     base.OK
 }
 
@@ -3198,7 +3198,7 @@ put_bytes: fn(bt: ^Btree, s: Int, at: Int, src: [U8], n: Int) Never! {
 copy_page_bytes: fn(bt: ^Btree, to: Int, at: Int, from: Int, src_at: Int, n: Int) Never! {
     loop i in 0..<n {
         v: pb(bt, from, src_at + i)
-        ps1(bt, to, at + i, v)
+        ps1(^bt, to, at + i, v)
     }
 }
 
@@ -3215,7 +3215,7 @@ fill_bytes: fn(bt: ^Btree, slot: Int, at: Int, src: [U8], from: Int, n: Int) Nev
 fill_zero: fn(bt: ^Btree, slot: Int, at: Int, n: Int) Never! {
     if slot < 0 {
         loop i in 0..<n -> bt.tmp_space[at + i] = U8{0}
-    } else { pzero(bt, slot, at, n) }
+    } else { pzero(^bt, slot, at, n) }
 }
 
 // fillInCell: build the cell of x for page s in bt.tmp_space (the caller's
@@ -3230,15 +3230,15 @@ fill_in_cell: fn(bt: ^Btree, s: Int, x: BtreePayload, n_size: ^Int) -[DB]> Int N
         n_payload = x.n_data + x.n_zero
         src = x.data
         n_src = x.n_data
-        util.put_varint(head, n_payload)
-        util.put_varint(head, x.n_key)
+        util.put_varint(^head, n_payload)
+        util.put_varint(^head, x.n_key)
     } else {
         n_payload = x.n_key
         n_src = n_payload
         src = x.key
-        util.put_varint(head, n_payload)
+        util.put_varint(^head, n_payload)
     }
-    fill_bytes(bt, -1, n_header, head, 0, head.len())
+    fill_bytes(^bt, -1, n_header, head, 0, head.len())
     n_header += head.len()
     ^payload_slot: -1
     ^payload_at: n_header
@@ -3246,8 +3246,8 @@ fill_in_cell: fn(bt: ^Btree, s: Int, x: BtreePayload, n_size: ^Int) -[DB]> Int N
         ^n: n_header + n_payload
         if n < 4 -> n = 4
         n_size = n
-        fill_bytes(bt, -1, payload_at, src, 0, n_src)
-        fill_zero(bt, -1, payload_at + n_src, n_payload - n_src)
+        fill_bytes(^bt, -1, payload_at, src, 0, n_src)
+        fill_zero(^bt, -1, payload_at + n_src, n_payload - n_src)
         return base.OK
     }
     mn: bt.mem[s].min_local
@@ -3263,10 +3263,10 @@ fill_in_cell: fn(bt: ^Btree, s: Int, x: BtreePayload, n_size: ^Int) -[DB]> Int N
     loop {
         n = n_payload
         if n > space_left -> n = space_left
-        if n_src >= n -> fill_bytes(bt, payload_slot, payload_at, src, src_at, n) else if n_src > 0 {
+        if n_src >= n -> fill_bytes(^bt, payload_slot, payload_at, src, src_at, n) else if n_src > 0 {
             n = n_src
-            fill_bytes(bt, payload_slot, payload_at, src, src_at, n)
-        } else { fill_zero(bt, payload_slot, payload_at, n) }
+            fill_bytes(^bt, payload_slot, payload_at, src, src_at, n)
+        } else { fill_zero(^bt, payload_slot, payload_at, n) }
         n_payload -= n
         if n_payload <= 0 -> break
         payload_at += n
@@ -3285,30 +3285,30 @@ fill_in_cell: fn(bt: ^Btree, s: Int, x: BtreePayload, n_size: ^Int) -[DB]> Int N
                 }
             }
             nearby: pgno_ovfl
-            ^rc: allocate_btree_page(bt, ovfl, pgno_ovfl, nearby, 0)
+            ^rc: allocate_btree_page(^bt, ^ovfl, ^pgno_ovfl, nearby, 0)
             if bt.auto_vacuum && rc == base.OK {
                 e_type: if pgno_ptrmap != 0 -> PTRMAP_OVERFLOW2 else -> PTRMAP_OVERFLOW1
-                ptrmap_put(bt, pgno_ovfl, e_type, pgno_ptrmap, rc)
-                if rc != base.OK -> release_page(bt, ovfl)
+                ptrmap_put(^bt, pgno_ovfl, e_type, pgno_ptrmap, ^rc)
+                if rc != base.OK -> release_page(^bt, ovfl)
             }
             if rc != base.OK {
-                release_page(bt, to_release)
+                release_page(^bt, to_release)
                 return rc
             }
-            if prior_slot < 0 -> util.put4(bt.tmp_space, prior_at, pgno_ovfl) else {
-                ps4(bt, prior_slot, prior_at, pgno_ovfl)
+            if prior_slot < 0 -> util.put4(^bt.tmp_space, prior_at, pgno_ovfl) else {
+                ps4(^bt, prior_slot, prior_at, pgno_ovfl)
             }
-            release_page(bt, to_release)
+            release_page(^bt, to_release)
             to_release = ovfl
             prior_slot = ovfl
             prior_at = 0
-            ps4(bt, ovfl, 0, 0)
+            ps4(^bt, ovfl, 0, 0)
             payload_slot = ovfl
             payload_at = 4
             space_left = bt.usable_size - 4
         }
     }
-    release_page(bt, to_release)
+    release_page(^bt, to_release)
     base.OK
 }
 
@@ -3325,7 +3325,7 @@ drop_cell: fn(bt: ^Btree, s: Int, idx: Int, sz: Int, rc: ^Int) Never! {
         rc = base.CORRUPT
         return
     }
-    r: free_space(bt, s, pc, sz)
+    r: free_space(^bt, s, pc, sz)
     if r != base.OK {
         rc = r
         return
@@ -3333,13 +3333,13 @@ drop_cell: fn(bt: ^Btree, s: Int, idx: Int, sz: Int, rc: ^Int) Never! {
     n: bt.mem[s].n_cell - 1
     bt.mem[s].n_cell = n
     if n == 0 {
-        pzero(bt, s, hdr + 1, 4)
-        ps1(bt, s, hdr + 7, 0)
-        ps2(bt, s, hdr + 5, usable)
+        pzero(^bt, s, hdr + 1, 4)
+        ps1(^bt, s, hdr + 7, 0)
+        ps2(^bt, s, hdr + 5, usable)
         bt.mem[s].n_free = usable - hdr - bt.mem[s].child_ptr_size - 8
     } else {
-        mem_move(bt.pager.pcache.pages[s].data, ptr, ptr + 2, 2 * (n - idx))
-        ps2(bt, s, hdr + 3, n)
+        mem_move(^bt.pager.pcache.pages[s].data, ptr, ptr + 2, 2 * (n - idx))
+        ps2(^bt, s, hdr + 3, n)
         bt.mem[s].n_free += 2
     }
 }
@@ -3359,15 +3359,15 @@ set_ovfl: fn(bt: ^Btree, s: Int, j: Int, cell: [U8], i: Int) Never! {
 insert_cell_pointer: fn(bt: ^Btree, s: Int, i: Int, idx: Int) Never! {
     ins: bt.mem[s].cell_offset + i * 2
     n: bt.mem[s].n_cell
-    mem_move(bt.pager.pcache.pages[s].data, ins + 2, ins, 2 * (n - i))
-    ps2(bt, s, ins, idx)
+    mem_move(^bt.pager.pcache.pages[s].data, ins + 2, ins, 2 * (n - i))
+    ps2(^bt, s, ins, idx)
     bt.mem[s].n_cell = n + 1
     hdr: bt.mem[s].hdr_offset
     lo: (pb(bt, s, hdr + 4) + 1) & 255
-    ps1(bt, s, hdr + 4, lo)
+    ps1(^bt, s, hdr + 4, lo)
     if lo == 0 {
         hi: pb(bt, s, hdr + 3) + 1
-        ps1(bt, s, hdr + 3, hi)
+        ps1(^bt, s, hdr + 3, hi)
     }
 }
 
@@ -3376,24 +3376,24 @@ insert_cell_pointer: fn(bt: ^Btree, s: Int, i: Int, idx: Int) Never! {
 insert_cell: fn(bt: ^Btree, s: Int, i: Int, cell: [U8], sz: Int, i_child: Int) -[DB]> Int Never! {
     if bt.mem[s].n_overflow != 0 || sz + 2 > bt.mem[s].n_free {
         ^c: slice_of(cell, 0, if sz < 4 -> 4 else -> sz)
-        util.put4(c, 0, i_child & os.U32_MASK)
+        util.put4(^c, 0, i_child & os.U32_MASK)
         j: bt.mem[s].n_overflow
         bt.mem[s].n_overflow = j + 1
-        set_ovfl(bt, s, j, c, i)
+        set_ovfl(^bt, s, j, c, i)
         return base.OK
     }
-    ^rc: pager.pager_write(bt.pager, s)
+    ^rc: pager.pager_write(^bt.pager, s)
     if rc != base.OK -> return rc
     ^idx: 0
-    rc = allocate_space(bt, s, sz, idx)
+    rc = allocate_space(^bt, s, sz, ^idx)
     if rc != base.OK -> return rc
     bt.mem[s].n_free -= (2 + sz) & 65535
     loop k in 4..<sz -> bt.pager.pcache.pages[s].data[idx + k] = U8{bb(cell, k)}
-    ps4(bt, s, idx, i_child)
-    insert_cell_pointer(bt, s, i, idx)
+    ps4(^bt, s, idx, i_child)
+    insert_cell_pointer(^bt, s, i, idx)
     if bt.auto_vacuum {
         ^rc2: base.OK
-        ptrmap_put_ovfl_ptr(bt, s, cell, 0, -1, rc2)
+        ptrmap_put_ovfl_ptr(^bt, s, cell, 0, -1, ^rc2)
         if rc2 != base.OK -> return rc2
     }
     base.OK
@@ -3404,20 +3404,20 @@ insert_cell_fast: fn(bt: ^Btree, s: Int, i: Int, cell: [U8], sz: Int) -[DB]> Int
     if sz + 2 > bt.mem[s].n_free {
         j: bt.mem[s].n_overflow
         bt.mem[s].n_overflow = j + 1
-        set_ovfl(bt, s, j, slice_of(cell, 0, sz), i)
+        set_ovfl(^bt, s, j, slice_of(cell, 0, sz), i)
         return base.OK
     }
-    ^rc: pager.pager_write(bt.pager, s)
+    ^rc: pager.pager_write(^bt.pager, s)
     if rc != base.OK -> return rc
     ^idx: 0
-    rc = allocate_space(bt, s, sz, idx)
+    rc = allocate_space(^bt, s, sz, ^idx)
     if rc != base.OK -> return rc
     bt.mem[s].n_free -= (2 + sz) & 65535
-    put_bytes(bt, s, idx, cell, sz)
-    insert_cell_pointer(bt, s, i, idx)
+    put_bytes(^bt, s, idx, cell, sz)
+    insert_cell_pointer(^bt, s, i, idx)
     if bt.auto_vacuum {
         ^rc2: base.OK
-        ptrmap_put_ovfl_ptr(bt, s, cell, 0, -1, rc2)
+        ptrmap_put_ovfl_ptr(^bt, s, cell, 0, -1, ^rc2)
         if rc2 != base.OK -> return rc2
     }
     base.OK
@@ -3516,10 +3516,10 @@ rebuild_page: fn(bt: ^Btree, b: CellArray, i_first: Int, n_cell: Int, s: Int) ->
             if b.off[i] + sz > usable -> return base.CORRUPT
         } else if straddles(b.src[i], b.off[i], sz, src_end, bt.page_size) { return base.CORRUPT }
         data -= sz
-        ps2(bt, s, cellptr, data)
+        ps2(^bt, s, cellptr, data)
         cellptr += 2
         if data < cellptr -> return base.CORRUPT
-        put_bytes(bt, s, data, b.cells[i], sz)
+        put_bytes(^bt, s, data, b.cells[i], sz)
         i += 1
         if i >= i_end -> break
         if b.ix_nx[k] <= i {
@@ -3529,10 +3529,10 @@ rebuild_page: fn(bt: ^Btree, b: CellArray, i_first: Int, n_cell: Int, s: Int) ->
     }
     bt.mem[s].n_cell = n_cell
     bt.mem[s].n_overflow = 0
-    ps2(bt, s, hdr + 1, 0)
-    ps2(bt, s, hdr + 3, n_cell)
-    ps2(bt, s, hdr + 5, data)
-    ps1(bt, s, hdr + 7, 0)
+    ps2(^bt, s, hdr + 1, 0)
+    ps2(^bt, s, hdr + 3, n_cell)
+    ps2(^bt, s, hdr + 5, data)
+    ps1(^bt, s, hdr + 7, 0)
     base.OK
 }
 
@@ -3552,7 +3552,7 @@ page_insert_array: fn(bt: ^Btree, s: Int, p_begin: Int, data: ^Int, cellptr_in: 
         ^slot: 0
         if !(pb(bt, s, 1) == 0 && pb(bt, s, 2) == 0) {
             ^rc: base.OK
-            slot = page_find_slot(bt, s, sz, rc)
+            slot = page_find_slot(^bt, s, sz, ^rc)
         }
         if slot == 0 {
             if p_data - p_begin < sz -> return 1
@@ -3560,8 +3560,8 @@ page_insert_array: fn(bt: ^Btree, s: Int, p_begin: Int, data: ^Int, cellptr_in: 
             slot = p_data
         }
         if straddles(b.src[i], b.off[i], sz, p_end, bt.page_size) -> return 1
-        put_bytes(bt, s, slot, b.cells[i], sz)
-        ps2(bt, s, cellptr, slot)
+        put_bytes(^bt, s, slot, b.cells[i], sz)
+        ps2(^bt, s, cellptr, slot)
         cellptr += 2
         i += 1
         if i >= i_end -> break
@@ -3601,7 +3601,7 @@ page_free_array: fn(bt: ^Btree, s: Int, i_first: Int, n_cell: Int, b: CellArray)
             }
             if j >= n_free {
                 if n_free >= 10 {
-                    loop x in 0..<n_free -> _: free_space(bt, s, a_ofst[x], a_after[x] - a_ofst[x])
+                    loop x in 0..<n_free -> _: free_space(^bt, s, a_ofst[x], a_after[x] - a_ofst[x])
                     n_free = 0
                 }
                 a_ofst[n_free] = i_ofst
@@ -3612,7 +3612,7 @@ page_free_array: fn(bt: ^Btree, s: Int, i_first: Int, n_cell: Int, b: CellArray)
             n_ret += 1
         }
     }
-    loop x in 0..<n_free -> _: free_space(bt, s, a_ofst[x], a_after[x] - a_ofst[x])
+    loop x in 0..<n_free -> _: free_space(^bt, s, a_ofst[x], a_after[x] - a_ofst[x])
     n_ret
 }
 
@@ -3625,13 +3625,13 @@ edit_page_try: fn(bt: ^Btree, s: Int, i_old: Int, i_new: Int, n_new: Int, b: ^Ce
     i_old_end: i_old + bt.mem[s].n_cell + bt.mem[s].n_overflow
     i_new_end: i_new + n_new
     if i_old < i_new {
-        n_shift: page_free_array(bt, s, i_old, i_new - i_old, b)
+        n_shift: page_free_array(^bt, s, i_old, i_new - i_old, b)
         if n_shift > n_cell -> return base.CORRUPT
-        mem_move(bt.pager.pcache.pages[s].data, cell_idx, cell_idx + n_shift * 2, n_cell * 2)
+        mem_move(^bt.pager.pcache.pages[s].data, cell_idx, cell_idx + n_shift * 2, n_cell * 2)
         n_cell -= n_shift
     }
     if i_new_end < i_old_end {
-        n_tail: page_free_array(bt, s, i_new_end, i_old_end - i_new_end, b)
+        n_tail: page_free_array(^bt, s, i_new_end, i_old_end - i_new_end, b)
         n_cell -= n_tail
     }
     ^data: pg2(bt, s, hdr + 5)
@@ -3639,8 +3639,8 @@ edit_page_try: fn(bt: ^Btree, s: Int, i_old: Int, i_new: Int, n_new: Int, b: ^Ce
     if data > bt.page_size -> return EDIT_FAIL
     if i_new < i_old {
         n_add: if n_new < i_old - i_new -> n_new else -> i_old - i_new
-        mem_move(bt.pager.pcache.pages[s].data, cell_idx + n_add * 2, cell_idx, n_cell * 2)
-        if page_insert_array(bt, s, p_begin, data, cell_idx, i_new, n_add, b) != 0 {
+        mem_move(^bt.pager.pcache.pages[s].data, cell_idx + n_add * 2, cell_idx, n_cell * 2)
+        if page_insert_array(^bt, s, p_begin, ^data, cell_idx, i_new, n_add, b) != 0 {
             return EDIT_FAIL
         }
         n_cell += n_add
@@ -3650,35 +3650,35 @@ edit_page_try: fn(bt: ^Btree, s: Int, i_old: Int, i_new: Int, n_new: Int, b: ^Ce
         if i_cell >= 0 && i_cell < n_new {
             cellptr: cell_idx + i_cell * 2
             if n_cell > i_cell {
-                mem_move(bt.pager.pcache.pages[s].data, cellptr + 2, cellptr, (n_cell - i_cell) * 2)
+                mem_move(^bt.pager.pcache.pages[s].data, cellptr + 2, cellptr, (n_cell - i_cell) * 2)
             }
             n_cell += 1
-            _: cached_cell_size(b, i_cell + i_new, bt.usable_size)
-            if page_insert_array(bt, s, p_begin, data, cellptr, i_cell + i_new, 1, b) != 0 {
+            _: cached_cell_size(^b, i_cell + i_new, bt.usable_size)
+            if page_insert_array(^bt, s, p_begin, ^data, cellptr, i_cell + i_new, 1, b) != 0 {
                 return EDIT_FAIL
             }
         }
     }
     cellptr: cell_idx + n_cell * 2
-    if page_insert_array(bt, s, p_begin, data, cellptr, i_new + n_cell, n_new - n_cell, b) != 0 {
+    if page_insert_array(^bt, s, p_begin, ^data, cellptr, i_new + n_cell, n_new - n_cell, b) != 0 {
         return EDIT_FAIL
     }
     bt.mem[s].n_cell = n_new
     bt.mem[s].n_overflow = 0
-    ps2(bt, s, hdr + 3, n_new)
-    ps2(bt, s, hdr + 5, data)
+    ps2(^bt, s, hdr + 3, n_new)
+    ps2(^bt, s, hdr + 5, data)
     base.OK
 }
 
 // editPage: page s, which holds cells i_old.., is to hold the n_new cells
 // from i_new on.
 edit_page: fn(bt: ^Btree, s: Int, i_old: Int, i_new: Int, n_new: Int, b: ^CellArray) -> Int Never! {
-    rc: edit_page_try(bt, s, i_old, i_new, n_new, b)
+    rc: edit_page_try(^bt, s, i_old, i_new, n_new, ^b)
     if rc != EDIT_FAIL -> return rc
     // editpage_fail.
     if n_new < 1 -> return base.CORRUPT
-    populate_cell_cache(b, i_new, n_new, bt.usable_size)
-    rebuild_page(bt, b, i_new, n_new, s)
+    populate_cell_cache(^b, i_new, n_new, bt.usable_size)
+    rebuild_page(^bt, b, i_new, n_new, s)
 }
 
 // balance_quick: the page s, the rightmost child of parent, overflows by
@@ -3687,25 +3687,25 @@ balance_quick: fn(bt: ^Btree, parent: Int, s: Int) -[DB]> Int Never! {
     if bt.mem[s].n_cell == 0 -> return base.CORRUPT
     ^new: cache.NO_PAGE
     ^pgno_new: 0
-    ^rc: allocate_btree_page(bt, new, pgno_new, 0, 0)
+    ^rc: allocate_btree_page(^bt, ^new, ^pgno_new, 0, 0)
     if rc != base.OK -> return rc
     ^b: cell_array_new(bt.mem[s])
-    cell_array_push(b, bt.mem[s].ap_ovfl[0].copy(), -1, 0, 0)
+    cell_array_push(^b, bt.mem[s].ap_ovfl[0].copy(), -1, 0, 0)
     sz_cell: cell_size(bt.mem[s], bt.usable_size, b.cells[0], 0)
     b.sz[0] = sz_cell
-    zero_page(bt, new, PTF_INTKEY | PTF_LEAFDATA | PTF_LEAF)
+    zero_page(^bt, new, PTF_INTKEY | PTF_LEAFDATA | PTF_LEAF)
     b.ap_end[0] = s
     b.ix_nx[0] = 2
-    rc = rebuild_page(bt, b, 0, 1, new)
+    rc = rebuild_page(^bt, b, 0, 1, new)
     if rc != base.OK {
-        release_page(bt, new)
+        release_page(^bt, new)
         return rc
     }
     bt.mem[new].n_free = bt.usable_size - bt.mem[new].cell_offset - 2 - sz_cell
     if bt.auto_vacuum {
         parent_pgno: bt.mem[parent].pgno
-        ptrmap_put(bt, pgno_new, PTRMAP_BTREE, parent_pgno, rc)
-        if sz_cell > bt.mem[new].min_local -> ptrmap_put_ovfl_ptr(bt, new, b.cells[0], 0, -1, rc)
+        ptrmap_put(^bt, pgno_new, PTRMAP_BTREE, parent_pgno, ^rc)
+        if sz_cell > bt.mem[new].min_local -> ptrmap_put_ovfl_ptr(^bt, new, b.cells[0], 0, -1, ^rc)
     }
     // The divider: a child pointer, then the rowid of the last cell of s.
     ^space: pager.zeros(4)
@@ -3726,11 +3726,11 @@ balance_quick: fn(bt: ^Btree, parent: Int, s: Int) -[DB]> Int Never! {
     if rc == base.OK {
         n_parent: bt.mem[parent].n_cell
         child: bt.mem[s].pgno
-        rc = insert_cell(bt, parent, n_parent, space, space.len(), child)
+        rc = insert_cell(^bt, parent, n_parent, space, space.len(), child)
     }
     right: bt.mem[parent].hdr_offset + 8
-    ps4(bt, parent, right, pgno_new)
-    release_page(bt, new)
+    ps4(^bt, parent, right, pgno_new)
+    release_page(^bt, new)
     rc
 }
 
@@ -3742,17 +3742,17 @@ copy_node_content: fn(bt: ^Btree, from: Int, to: Int, rc: ^Int) -[DB]> Never! {
     i_from_hdr: bt.mem[from].hdr_offset
     i_to_hdr: if bt.mem[to].pgno == 1 -> 100 else -> 0
     i_data: pg2(bt, from, i_from_hdr + 5)
-    copy_page_bytes(bt, to, i_data, from, i_data, bt.usable_size - i_data)
+    copy_page_bytes(^bt, to, i_data, from, i_data, bt.usable_size - i_data)
     n_head: bt.mem[from].cell_offset + 2 * bt.mem[from].n_cell
-    copy_page_bytes(bt, to, i_to_hdr, from, i_from_hdr, n_head)
+    copy_page_bytes(^bt, to, i_to_hdr, from, i_from_hdr, n_head)
     bt.mem[to].is_init = false
-    ^r: btree_init_page(bt, to)
-    if r == base.OK -> r = btree_compute_free_space(bt, to)
+    ^r: btree_init_page(^bt, to)
+    if r == base.OK -> r = btree_compute_free_space(^bt, to)
     if r != base.OK {
         rc = r
         return
     }
-    if bt.auto_vacuum -> rc = set_child_ptrmaps(bt, to)
+    if bt.auto_vacuum -> rc = set_child_ptrmaps(^bt, to)
 }
 
 // A copy of n bytes of page s from `at`, as a cell of its own.
@@ -3792,13 +3792,13 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
     loop {
         if rc == base.OK {
             ^got: cache.NO_PAGE
-            rc = get_and_init_page(bt, pgno, got, 0)
+            rc = get_and_init_page(^bt, pgno, ^got, 0)
             ap_old[i] = got
         }
         if rc != base.OK -> return rc
         o: ap_old[i]
         if bt.mem[o].n_free < 0 {
-            rc = btree_compute_free_space(bt, o)
+            rc = btree_compute_free_space(^bt, o)
             if rc != base.OK -> return rc
         }
         n_max_cells += bt.mem[o].n_cell + 4
@@ -3821,7 +3821,7 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             // without it dropCell rewrites only the first four bytes,
             // which the divider copy below never uses.
             ap_div[i] = page_slice(bt, parent, at, sz)
-            drop_cell(bt, parent, i + nx_div - bt.mem[parent].n_overflow, sz, rc)
+            drop_cell(^bt, parent, i + nx_div - bt.mem[parent].n_overflow, sz, ^rc)
         }
     }
     // Load the cells of the old pages, and the dividers, into b.
@@ -3841,18 +3841,18 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             loop _ in 0..<limit {
                 at: bt.mem[o].mask_page & pg2(bt, o, piece)
                 n: cell_size(b.ref, usable, bt.pager.pcache.pages[o].data, at)
-                cell_array_push(b, page_slice(bt, o, at, n), o, at, 0)
+                cell_array_push(^b, page_slice(bt, o, at, n), o, at, 0)
                 piece += 2
             }
             loop k in 0..<bt.mem[o].n_overflow {
-                cell_array_push(b, bt.mem[o].ap_ovfl[k].copy(), -1, 0, 0)
+                cell_array_push(^b, bt.mem[o].ap_ovfl[k].copy(), -1, 0, 0)
             }
         }
         pi_end: bt.mem[o].cell_offset + 2 * bt.mem[o].n_cell
         loop piece < pi_end {
             at: bt.mem[o].mask_page & pg2(bt, o, piece)
             n: cell_size(b.ref, usable, bt.pager.pcache.pages[o].data, at)
-            cell_array_push(b, page_slice(bt, o, at, n), o, at, 0)
+            cell_array_push(^b, page_slice(bt, o, at, n), o, at, 0)
             piece += 2
         }
         cnt_old[io] = b.n_cell
@@ -3862,7 +3862,7 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             if !bt.mem[o].leaf {
                 ^cell: page_slice(bt, o, 8, 4)
                 loop x in 4..<sz -> cell.push(U8{bb(div, x)})
-                cell_array_push(b, cell, -1, 0, sz - leaf_correction)
+                cell_array_push(^b, cell, -1, 0, sz - leaf_correction)
             } else {
                 ^cell: slice_of(div, leaf_correction, sz - leaf_correction)
                 ^n: sz - leaf_correction
@@ -3870,7 +3870,7 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
                     cell.push(U8{0})
                     n += 1
                 }
-                cell_array_push(b, cell, -1, 0, n)
+                cell_array_push(^b, cell, -1, 0, n)
             }
         }
     }
@@ -3905,10 +3905,10 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
                 cnt_new[k - 1] = b.n_cell
             }
             if cnt_new[i] < 1 -> return base.CORRUPT
-            ^sz: 2 + cached_cell_size(b, cnt_new[i] - 1, usable)
+            ^sz: 2 + cached_cell_size(^b, cnt_new[i] - 1, usable)
             sz_new[i] = sz_new[i] - sz
             if !leaf_data {
-                if cnt_new[i] < b.n_cell -> sz = 2 + cached_cell_size(b, cnt_new[i], usable) else {
+                if cnt_new[i] < b.n_cell -> sz = 2 + cached_cell_size(^b, cnt_new[i], usable) else {
                     sz = 0
                 }
             }
@@ -3916,12 +3916,12 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             cnt_new[i] = cnt_new[i] - 1
         }
         loop cnt_new[i] < b.n_cell {
-            ^sz: 2 + cached_cell_size(b, cnt_new[i], usable)
+            ^sz: 2 + cached_cell_size(^b, cnt_new[i], usable)
             if sz_new[i] + sz > usable_space -> break
             sz_new[i] = sz_new[i] + sz
             cnt_new[i] = cnt_new[i] + 1
             if !leaf_data {
-                if cnt_new[i] < b.n_cell -> sz = 2 + cached_cell_size(b, cnt_new[i], usable) else {
+                if cnt_new[i] < b.n_cell -> sz = 2 + cached_cell_size(^b, cnt_new[i], usable) else {
                     sz = 0
                 }
             }
@@ -3940,9 +3940,9 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
         ^r: cnt_new[i - 1] - 1
         ^d: r + 1 - (if leaf_data -> 1 else -> 0)
         if r < 0 || d < 0 -> return base.CORRUPT
-        _: cached_cell_size(b, d, usable)
+        _: cached_cell_size(^b, d, usable)
         loop {
-            sz_r: cached_cell_size(b, r, usable)
+            sz_r: cached_cell_size(^b, r, usable)
             sz_d: b.sz[d]
             if sz_right != 0 && (b_bulk != 0 || sz_right + sz_d + 2 > sz_left - (sz_r + (if i == k - 1 -> 0 else -> 2))) {
                 break
@@ -3967,7 +3967,7 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             pn: ap_old[io]
             ap_new[io] = pn
             ap_old[io] = cache.NO_PAGE
-            rc = pager.pager_write(bt.pager, pn)
+            rc = pager.pager_write(^bt.pager, pn)
             n_new += 1
             n_new_out = n_new
             want: 1 + (if io == i_parent_idx - nx_div -> 1 else -> 0)
@@ -3976,9 +3976,9 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
         } else {
             ^pn: cache.NO_PAGE
             nearby: if b_bulk != 0 -> 1 else -> pgno
-            rc = allocate_btree_page(bt, pn, pgno, nearby, 0)
+            rc = allocate_btree_page(^bt, ^pn, ^pgno, nearby, 0)
             if rc != base.OK -> return rc
-            zero_page(bt, pn, page_flags)
+            zero_page(^bt, pn, page_flags)
             ap_new[io] = pn
             n_new += 1
             n_new_out = n_new
@@ -3986,7 +3986,7 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             if bt.auto_vacuum {
                 new_pgno: bt.mem[pn].pgno
                 parent_pgno: bt.mem[parent].pgno
-                ptrmap_put(bt, new_pgno, PTRMAP_BTREE, parent_pgno, rc)
+                ptrmap_put(^bt, new_pgno, PTRMAP_BTREE, parent_pgno, ^rc)
                 if rc != base.OK -> return rc
             }
         }
@@ -4006,18 +4006,18 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             pgno_temp: os.PENDING_BYTE /% page_size + 1
             fg_a: bt.pager.pcache.pages[sa].flags
             fg_b: bt.pager.pcache.pages[sb].flags
-            pager.pager_rekey(bt.pager, sa, pgno_temp, fg_b)
-            pager.pager_rekey(bt.pager, sb, pgno_a, fg_a)
-            pager.pager_rekey(bt.pager, sa, pgno_b, fg_b)
+            pager.pager_rekey(^bt.pager, sa, pgno_temp, fg_b)
+            pager.pager_rekey(^bt.pager, sb, pgno_a, fg_a)
+            pager.pager_rekey(^bt.pager, sa, pgno_b, fg_b)
             bt.mem[sa].pgno = pgno_b
             bt.mem[sb].pgno = pgno_a
         }
     }
     last_pgno: bt.mem[ap_new[n_new - 1]].pgno
-    ps4(bt, parent, p_right, last_pgno)
+    ps4(^bt, parent, p_right, last_pgno)
     if page_flags & PTF_LEAF == 0 && n_old != n_new {
         o: if n_new > n_old -> ap_new[n_old - 1] else -> ap_old[n_old - 1]
-        copy_page_bytes(bt, ap_new[n_new - 1], 8, o, 8, 4)
+        copy_page_bytes(^bt, ap_new[n_new - 1], 8, o, 8, 4)
     }
     // The pointer-map entries of cells that move to another page.
     if bt.auto_vacuum {
@@ -4042,11 +4042,11 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
             if i_old >= n_new || bt.mem[p_new].pgno != a_pgno[i_old] || !within {
                 new_pgno: bt.mem[p_new].pgno
                 if leaf_correction == 0 {
-                    ptrmap_put(bt, bget4(b.cells[ic], 0), PTRMAP_BTREE, new_pgno, rc)
+                    ptrmap_put(^bt, bget4(b.cells[ic], 0), PTRMAP_BTREE, new_pgno, ^rc)
                 }
-                if cached_cell_size(b, ic, usable) > bt.mem[p_new].min_local {
+                if cached_cell_size(^b, ic, usable) > bt.mem[p_new].min_local {
                     limit: if b.src[ic] == p_old -> page_size - b.off[ic] else -> -1
-                    ptrmap_put_ovfl_ptr(bt, p_new, b.cells[ic], 0, limit, rc)
+                    ptrmap_put_ovfl_ptr(^bt, p_new, b.cells[ic], 0, limit, ^rc)
                 }
                 if rc != base.OK -> return rc
             }
@@ -4061,16 +4061,16 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
         ^div_src: -1
         ^div_off: 0
         if !bt.mem[pn].leaf {
-            put_bytes(bt, pn, 8, b.cells[j], 4)
+            put_bytes(^bt, pn, 8, b.cells[j], 4)
             div = b.cells[j]
             div_src = b.src[j]
             div_off = b.off[j]
         } else if leaf_data {
             j -= 1
             ^info: cell_info_zero()
-            parse_cell(bt.mem[pn], usable, b.cells[j], 0, info)
+            parse_cell(bt.mem[pn], usable, b.cells[j], 0, ^info)
             div = pager.zeros(4)
-            util.put_varint(div, info.n_key)
+            util.put_varint(^div, info.n_key)
             sz = div.len()
         } else {
             div = pager.zeros(4)
@@ -4082,7 +4082,7 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
         ke: cell_array_k(b, j)
         if straddles(div_src, div_off, sz, cell_array_end(b, ke), page_size) -> return base.CORRUPT
         child: bt.mem[pn].pgno
-        rc = insert_cell(bt, parent, nx_div + io, div, sz, child)
+        rc = insert_cell(^bt, parent, nx_div + io, div, sz, child)
         if rc != base.OK -> return rc
     }
     // Put the cells on the new pages, in an order that reads every cell
@@ -4100,7 +4100,7 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
                 i_new = cnt_new[i_pg - 1] + nld
                 n_new_cell = cnt_new[i_pg] - i_new
             }
-            rc = edit_page(bt, ap_new[i_pg], i_old, i_new, n_new_cell, b)
+            rc = edit_page(^bt, ap_new[i_pg], i_old, i_new, n_new_cell, ^b)
             if rc != base.OK -> return rc
             ab_done[i_pg] = true
             bt.mem[ap_new[i_pg]].n_free = usable_space - sz_new[i_pg]
@@ -4108,17 +4108,17 @@ balance_nonroot_body: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bo
     }
     if is_root && bt.mem[parent].n_cell == 0 && bt.mem[parent].hdr_offset <= bt.mem[ap_new[0]].n_free {
         // The root is empty: its only child moves up into it.
-        rc = defragment_page(bt, ap_new[0], -1)
-        copy_node_content(bt, ap_new[0], parent, rc)
-        free_page(bt, ap_new[0], rc)
+        rc = defragment_page(^bt, ap_new[0], -1)
+        copy_node_content(^bt, ap_new[0], parent, ^rc)
+        free_page(^bt, ap_new[0], ^rc)
     } else if bt.auto_vacuum && leaf_correction == 0 {
         loop io in 0..<n_new {
             key: pg4(bt, ap_new[io], 8)
             new_pgno: bt.mem[ap_new[io]].pgno
-            ptrmap_put(bt, key, PTRMAP_BTREE, new_pgno, rc)
+            ptrmap_put(^bt, key, PTRMAP_BTREE, new_pgno, ^rc)
         }
     }
-    loop io in n_new..<n_old -> free_page(bt, ap_old[io], rc)
+    loop io in n_new..<n_old -> free_page(^bt, ap_old[io], ^rc)
     rc
 }
 
@@ -4129,10 +4129,10 @@ balance_nonroot: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bool, b
     ^ap_new: no_pages(NB + 2)
     ^n_old: 0
     ^n_new: 0
-    rc: balance_nonroot_body(bt, parent, i_parent_idx, is_root, b_bulk, ap_old, ap_new, n_old, n_new)
+    rc: balance_nonroot_body(^bt, parent, i_parent_idx, is_root, b_bulk, ^ap_old, ^ap_new, ^n_old, ^n_new)
     // balance_cleanup.
-    loop i in 0..<n_old -> release_page(bt, ap_old[i])
-    loop i in 0..<n_new -> release_page(bt, ap_new[i])
+    loop i in 0..<n_old -> release_page(^bt, ap_old[i])
+    loop i in 0..<n_new -> release_page(^bt, ap_new[i])
     rc
 }
 
@@ -4141,29 +4141,29 @@ balance_nonroot: fn(bt: ^Btree, parent: Int, i_parent_idx: Int, is_root: Bool, b
 balance_deeper: fn(bt: ^Btree, root: Int, child: ^Int) -[DB]> Int Never! {
     ^ch: cache.NO_PAGE
     ^pgno_child: 0
-    ^rc: pager.pager_write(bt.pager, root)
+    ^rc: pager.pager_write(^bt.pager, root)
     if rc == base.OK {
         root_pgno: bt.mem[root].pgno
-        rc = allocate_btree_page(bt, ch, pgno_child, root_pgno, 0)
-        copy_node_content(bt, root, ch, rc)
-        if bt.auto_vacuum -> ptrmap_put(bt, pgno_child, PTRMAP_BTREE, root_pgno, rc)
+        rc = allocate_btree_page(^bt, ^ch, ^pgno_child, root_pgno, 0)
+        copy_node_content(^bt, root, ch, ^rc)
+        if bt.auto_vacuum -> ptrmap_put(^bt, pgno_child, PTRMAP_BTREE, root_pgno, ^rc)
     }
     if rc != base.OK {
         child = cache.NO_PAGE
-        release_page(bt, ch)
+        release_page(^bt, ch)
         return rc
     }
     n: bt.mem[root].n_overflow
     loop k in 0..<n {
         cell: bt.mem[root].ap_ovfl[k]
         at: bt.mem[root].ai_ovfl[k]
-        set_ovfl(bt, ch, k, cell, at)
+        set_ovfl(^bt, ch, k, cell, at)
     }
     bt.mem[ch].n_overflow = n
     flags: util.clear_bits(pb(bt, ch, 0), PTF_LEAF)
-    zero_page(bt, root, flags)
+    zero_page(^bt, root, flags)
     right: bt.mem[root].hdr_offset + 8
-    ps4(bt, root, right, pgno_child)
+    ps4(^bt, root, right, pgno_child)
     child = ch
     base.OK
 }
@@ -4184,7 +4184,7 @@ balance: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     ^rc: base.OK
     loop {
         s: bt.cursors[c].page
-        if bt.mem[s].n_free < 0 && btree_compute_free_space(bt, s) != base.OK -> break
+        if bt.mem[s].n_free < 0 && btree_compute_free_space(^bt, s) != base.OK -> break
         if bt.mem[s].n_overflow == 0 && bt.mem[s].n_free * 3 <= bt.usable_size * 2 -> break
         i_page: bt.cursors[c].i_page
         if i_page == 0 {
@@ -4192,7 +4192,7 @@ balance: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
             rc = another_valid_cursor(bt, c)
             if rc != base.OK -> break
             ^child: cache.NO_PAGE
-            rc = balance_deeper(bt, s, child)
+            rc = balance_deeper(^bt, s, ^child)
             bt.cursors[c].ap_page[1] = child
             if rc == base.OK {
                 bt.cursors[c].i_page = 1
@@ -4204,20 +4204,20 @@ balance: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
         } else if pager.pager_page_refcount(bt.pager, s) > 1 { rc = base.CORRUPT } else {
             parent: bt.cursors[c].ap_page[i_page - 1]
             i_idx: bt.cursors[c].ai_idx[i_page - 1]
-            rc = pager.pager_write(bt.pager, parent)
+            rc = pager.pager_write(^bt.pager, parent)
             if rc == base.OK && bt.mem[parent].n_free < 0 {
-                rc = btree_compute_free_space(bt, parent)
+                rc = btree_compute_free_space(^bt, parent)
             }
             if rc == base.OK {
                 if bt.mem[s].int_key_leaf && bt.mem[s].n_overflow == 1 && bt.mem[s].ai_ovfl[0] == bt.mem[s].n_cell && bt.mem[parent].pgno != 1 && bt.mem[parent].n_cell == i_idx {
-                    rc = balance_quick(bt, parent, s)
+                    rc = balance_quick(^bt, parent, s)
                 } else {
                     bulk: bt.cursors[c].hints & BTREE_BULKLOAD
-                    rc = balance_nonroot(bt, parent, i_idx, i_page == 1, bulk)
+                    rc = balance_nonroot(^bt, parent, i_idx, i_page == 1, bulk)
                 }
             }
             bt.mem[s].n_overflow = 0
-            release_page(bt, s)
+            release_page(^bt, s)
             bt.cursors[c].i_page = i_page - 1
             bt.cursors[c].page = bt.cursors[c].ap_page[i_page - 1]
         }
@@ -4239,14 +4239,14 @@ btree_overwrite_content: fn(bt: ^Btree, s: Int, dest_at: Int, x: BtreePayload, i
         ^i: 0
         loop i < i_amt && pb(bt, s, dest_at + i) == 0 -> i += 1
         if i < i_amt {
-            rc: pager.pager_write(bt.pager, s)
+            rc: pager.pager_write(^bt.pager, s)
             if rc != base.OK -> return rc
-            pzero(bt, s, dest_at + i, i_amt - i)
+            pzero(^bt, s, dest_at + i, i_amt - i)
         }
         return base.OK
     }
     if n_data < i_amt {
-        rc: btree_overwrite_content(bt, s, dest_at + n_data, x, i_offset + n_data, i_amt - n_data)
+        rc: btree_overwrite_content(^bt, s, dest_at + n_data, x, i_offset + n_data, i_amt - n_data)
         if rc != base.OK -> return rc
         i_amt = n_data
     }
@@ -4258,9 +4258,9 @@ btree_overwrite_content: fn(bt: ^Btree, s: Int, dest_at: Int, x: BtreePayload, i
         }
     }
     if differs {
-        rc: pager.pager_write(bt.pager, s)
+        rc: pager.pager_write(^bt.pager, s)
         if rc != base.OK -> return rc
-        loop i in 0..<i_amt -> ps1(bt, s, dest_at + i, bb(x.data, i_offset + i))
+        loop i in 0..<i_amt -> ps1(^bt, s, dest_at + i, bb(x.data, i_offset + i))
     }
     base.OK
 }
@@ -4272,22 +4272,22 @@ btree_overwrite_overflow_cell: fn(bt: ^Btree, c: Int, x: BtreePayload) -[DB]> In
     s: bt.cursors[c].page
     payload: bt.cursors[c].info.payload
     n_local: bt.cursors[c].info.n_local
-    ^rc: btree_overwrite_content(bt, s, payload, x, 0, n_local)
+    ^rc: btree_overwrite_content(^bt, s, payload, x, 0, n_local)
     if rc != base.OK -> return rc
     ^i_offset: n_local
     ^ovfl_pgno: pg4(bt, s, payload + i_offset)
     ^ovfl_page_size: bt.usable_size - 4
     loop {
         ^o: cache.NO_PAGE
-        rc = btree_get_page(bt, ovfl_pgno, o, 0)
+        rc = btree_get_page(^bt, ovfl_pgno, ^o, 0)
         if rc != base.OK -> return rc
         if pager.pager_page_refcount(bt.pager, o) != 1 || bt.mem[o].is_init -> rc = base.CORRUPT else {
             if i_offset + ovfl_page_size < n_total -> ovfl_pgno = pg4(bt, o, 0) else {
                 ovfl_page_size = n_total - i_offset
             }
-            rc = btree_overwrite_content(bt, o, 4, x, i_offset, ovfl_page_size)
+            rc = btree_overwrite_content(^bt, o, 4, x, i_offset, ovfl_page_size)
         }
-        pager.pager_unref(bt.pager, o)
+        pager.pager_unref(^bt.pager, o)
         if rc != base.OK -> return rc
         i_offset += ovfl_page_size
         if i_offset >= n_total -> break
@@ -4303,8 +4303,8 @@ btree_overwrite_cell: fn(bt: ^Btree, c: Int, x: BtreePayload) -[DB]> Int Never! 
     payload: bt.cursors[c].info.payload
     n_local: bt.cursors[c].info.n_local
     if payload + n_local > bt.page_size || payload < bt.mem[s].cell_offset -> return base.CORRUPT
-    if n_local == n_total -> return btree_overwrite_content(bt, s, payload, x, 0, n_local)
-    btree_overwrite_overflow_cell(bt, c, x)
+    if n_local == n_total -> return btree_overwrite_content(^bt, s, payload, x, 0, n_local)
+    btree_overwrite_overflow_cell(^bt, c, x)
 }
 
 // sqlite3BtreeInsert: insert x into the cursor's table or index, or
@@ -4317,12 +4317,12 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
     ^sz_new: 0
     root: bt.cursors[c].pgno_root
     if bt.cursors[c].cur_flags & BTCF_MULTIPLE != 0 {
-        rc: save_all_cursors(bt, root, c)
+        rc: save_all_cursors(^bt, root, c)
         if rc != base.OK -> return rc
         if loc != 0 && bt.cursors[c].i_page < 0 -> return base.CORRUPT
     }
     if bt.cursors[c].state >= CURSOR_REQUIRESEEK {
-        rc: move_to_root(bt, c)
+        rc: move_to_root(^bt, c)
         if rc != base.OK && rc != base.EMPTY -> return rc
     }
     append: flags & BTREE_APPEND != 0
@@ -4333,25 +4333,25 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
             ^rc: base.OK
             if x.mem.len() > 0 {
                 ^r: record.UnpackedRecord{key_info: info, mem: x.mem, u_i: 0, u_z: [U8]{}, n_field: x.mem.len(), default_rc: 0, err_code: 0, r1: 0, r2: 0, eq_seen: false}
-                rc = btree_index_moveto(bt, c, r, loc)
-            } else { rc = btree_moveto(bt, c, Val(x.key), x.n_key, append, loc) }
+                rc = btree_index_moveto(^bt, c, ^r, ^loc)
+            } else { rc = btree_moveto(^bt, c, Val(x.key), x.n_key, append, ^loc) }
             if rc != base.OK -> return rc
         }
         if loc == 0 {
-            get_cell_info(bt, c)
+            get_cell_info(^bt, c)
             if bt.cursors[c].info.n_key == x.n_key {
                 x2: BtreePayload{key: [U8]{}, n_key: 0, data: x.key, n_data: x.n_key, n_zero: 0, mem: [base.Mem]{}}
-                return btree_overwrite_cell(bt, c, x2)
+                return btree_overwrite_cell(^bt, c, x2)
             }
         }
     } else {
-        if bt.has_incrblob_cur -> invalidate_incrblob_cursors(bt, root, x.n_key, false)
+        if bt.has_incrblob_cur -> invalidate_incrblob_cursors(^bt, root, x.n_key, false)
         if bt.cursors[c].cur_flags & BTCF_VALID_NKEY != 0 && x.n_key == bt.cursors[c].info.n_key {
             if bt.cursors[c].info.n_size != 0 && bt.cursors[c].info.n_payload == x.n_data + x.n_zero {
-                return btree_overwrite_cell(bt, c, x)
+                return btree_overwrite_cell(^bt, c, x)
             }
         } else if loc == 0 {
-            rc: btree_table_moveto(bt, c, x.n_key, append, loc)
+            rc: btree_table_moveto(^bt, c, x.n_key, append, ^loc)
             if rc != base.OK -> return rc
         }
     }
@@ -4359,7 +4359,7 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
     if bt.mem[s].n_free < 0 {
         ^rc: base.OK
         if bt.cursors[c].state > CURSOR_INVALID -> rc = base.CORRUPT else {
-            rc = btree_compute_free_space(bt, s)
+            rc = btree_compute_free_space(^bt, s)
         }
         if rc != base.OK -> return rc
     }
@@ -4369,23 +4369,23 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
         if sz_new < 4 -> sz_new = 4
         if bt.auto_vacuum && sz_new > bt.mem[s].max_local {
             ^info: cell_info_zero()
-            parse_cell(bt.mem[s], bt.usable_size, bt.tmp_space, 0, info)
+            parse_cell(bt.mem[s], bt.usable_size, bt.tmp_space, 0, ^info)
             if info.n_payload != info.n_local {
                 ovfl: bget4(bt.tmp_space, sz_new - 4)
                 pgno: bt.mem[s].pgno
-                ptrmap_put(bt, ovfl, PTRMAP_OVERFLOW1, pgno, rc)
+                ptrmap_put(^bt, ovfl, PTRMAP_OVERFLOW1, pgno, ^rc)
                 if rc != base.OK -> return rc
             }
         }
     } else {
-        rc = fill_in_cell(bt, s, x, sz_new)
+        rc = fill_in_cell(^bt, s, x, ^sz_new)
         if rc != base.OK -> return rc
     }
     ^idx: bt.cursors[c].ix
     bt.cursors[c].info.n_size = 0
     if loc == 0 {
         if idx >= bt.mem[s].n_cell -> return base.CORRUPT
-        rc = pager.pager_write(bt.pager, s)
+        rc = pager.pager_write(^bt.pager, s)
         if rc != base.OK -> return rc
         old_cell: find_cell(bt, s, idx)
         if !bt.mem[s].leaf {
@@ -4395,8 +4395,8 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
             }
         }
         ^info: cell_info_zero()
-        rc = clear_cell(bt, s, old_cell, info)
-        invalidate_overflow_cache(bt, c)
+        rc = clear_cell(^bt, s, old_cell, ^info)
+        invalidate_overflow_cache(^bt, c)
         if info.n_size == sz_new && info.n_local == info.n_payload && (!bt.auto_vacuum || sz_new < bt.mem[s].min_local) {
             if old_cell < bt.mem[s].hdr_offset + 10 -> return base.CORRUPT
             if old_cell + sz_new > bt.page_size -> return base.CORRUPT
@@ -4406,7 +4406,7 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
             }
             return base.OK
         }
-        drop_cell(bt, s, idx, info.n_size, rc)
+        drop_cell(^bt, s, idx, info.n_size, ^rc)
         if rc != base.OK -> return rc
     } else if loc < 0 && bt.mem[s].n_cell > 0 {
         idx = bt.cursors[c].ix + 1
@@ -4414,15 +4414,15 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
         bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_VALID_NKEY)
     }
     new_cell: slice_of(bt.tmp_space, 0, sz_new)
-    rc = insert_cell_fast(bt, s, idx, new_cell, sz_new)
+    rc = insert_cell_fast(^bt, s, idx, new_cell, sz_new)
     if bt.mem[s].n_overflow != 0 {
         bt.cursors[c].cur_flags = util.clear_bits(bt.cursors[c].cur_flags, BTCF_VALID_NKEY)
-        rc = balance(bt, c)
+        rc = balance(^bt, c)
         now: bt.cursors[c].page
         bt.mem[now].n_overflow = 0
         bt.cursors[c].state = CURSOR_INVALID
         if flags & BTREE_SAVEPOSITION != 0 && rc == base.OK {
-            btree_release_all_cursor_pages(bt, c)
+            btree_release_all_cursor_pages(^bt, c)
             if bt.cursors[c].key_info != None {
                 bt.cursors[c].key = Val(slice_of(x.key, 0, x.n_key))
             }
@@ -4440,7 +4440,7 @@ btree_insert: fn(bt: ^Btree, c: Int, x: BtreePayload, flags: Int, seek_result: I
 // order, and btree_transfer_row builds the cell from the copy. The pages
 // written are the same.
 btree_transfer_source: fn(bt: ^Btree, c: Int, out: ^[U8]) -[DB]> Int Never! {
-    get_cell_info(bt, c)
+    get_cell_info(^bt, c)
     s: bt.cursors[c].page
     n_in: bt.cursors[c].info.n_local
     at: bt.cursors[c].info.payload
@@ -4454,14 +4454,14 @@ btree_transfer_source: fn(bt: ^Btree, c: Int, out: ^[U8]) -[DB]> Int Never! {
         ^ovfl_in: pg4(bt, s, at + n_in)
         loop pos < n_rem {
             ^page_in: cache.NO_PAGE
-            rc: pager.pager_get(bt.pager, ovfl_in, page_in, pager.PAGER_GET_READONLY)
+            rc: pager.pager_get(^bt.pager, ovfl_in, ^page_in, pager.PAGER_GET_READONLY)
             if rc != base.OK -> return rc
             ovfl_in = bget4(bt.pager.pcache.pages[page_in].data, 0)
             ^n: bt.usable_size - 4
             if n > n_rem - pos -> n = n_rem - pos
             loop k in 0..<n -> buf[pos + k] = bt.pager.pcache.pages[page_in].data[4 + k]
             pos += n
-            pager.pager_unref(bt.pager, page_in)
+            pager.pager_unref(^bt.pager, page_in)
         }
     }
     out = buf
@@ -4475,9 +4475,9 @@ btree_transfer_source: fn(bt: ^Btree, c: Int, out: ^[U8]) -[DB]> Int Never! {
 btree_transfer_row: fn(bt: ^Btree, dest: Int, src: [U8], i_key: Int) -[DB]> Int Never! {
     n_payload: src.len()
     ^head: [U8]{}
-    util.put_varint(head, n_payload)
-    if bt.cursors[dest].key_info == None -> util.put_varint(head, i_key)
-    fill_bytes(bt, -1, 0, head, 0, head.len())
+    util.put_varint(^head, n_payload)
+    if bt.cursors[dest].key_info == None -> util.put_varint(^head, i_key)
+    fill_bytes(^bt, -1, 0, head, 0, head.len())
     d: bt.cursors[dest].page
     ^n_out: btree_payload_to_local(bt, bt.mem[d], n_payload)
     bt.n_preformat_size = n_out + head.len()
@@ -4498,25 +4498,25 @@ btree_transfer_row: fn(bt: ^Btree, dest: Int, src: [U8], i_key: Int) -[DB]> Int 
     ^rc: base.OK
     loop {
         n_rem -= n_out
-        fill_bytes(bt, out_slot, out_at, src, pos, n_out)
+        fill_bytes(^bt, out_slot, out_at, src, pos, n_out)
         pos += n_out
         if n_rem > 0 && ptr_slot != -2 {
             ^new_page: cache.NO_PAGE
             ^pgno_new: 0
-            rc = allocate_btree_page(bt, new_page, pgno_new, 0, 0)
-            if ptr_slot < 0 -> util.put4(bt.tmp_space, ptr_at, pgno_new & os.U32_MASK) else {
-                ps4(bt, ptr_slot, ptr_at, pgno_new)
+            rc = allocate_btree_page(^bt, ^new_page, ^pgno_new, 0, 0)
+            if ptr_slot < 0 -> util.put4(^bt.tmp_space, ptr_at, pgno_new & os.U32_MASK) else {
+                ps4(^bt, ptr_slot, ptr_at, pgno_new)
             }
             if bt.auto_vacuum && page_out != cache.NO_PAGE {
                 parent: bt.mem[page_out].pgno
-                ptrmap_put(bt, pgno_new, PTRMAP_OVERFLOW2, parent, rc)
+                ptrmap_put(^bt, pgno_new, PTRMAP_OVERFLOW2, parent, ^rc)
             }
-            release_page(bt, page_out)
+            release_page(^bt, page_out)
             page_out = new_page
             if page_out != cache.NO_PAGE {
                 ptr_slot = page_out
                 ptr_at = 0
-                ps4(bt, page_out, 0, 0)
+                ps4(^bt, page_out, 0, 0)
                 out_slot = page_out
                 out_at = 4
                 n_out = bt.usable_size - 4
@@ -4525,7 +4525,7 @@ btree_transfer_row: fn(bt: ^Btree, dest: Int, src: [U8], i_key: Int) -[DB]> Int 
         }
         if n_rem <= 0 || rc != base.OK -> break
     }
-    release_page(bt, page_out)
+    release_page(^bt, page_out)
     rc
 }
 
@@ -4535,7 +4535,7 @@ btree_transfer_row: fn(bt: ^Btree, dest: Int, src: [U8], i_key: Int) -[DB]> Int 
 btree_delete: fn(bt: ^Btree, c: Int, flags: Int) -[DB]> Int Never! {
     if bt.cursors[c].state != CURSOR_VALID {
         if bt.cursors[c].state < CURSOR_REQUIRESEEK -> return base.CORRUPT
-        rc: btree_restore_cursor_position(bt, c)
+        rc: btree_restore_cursor_position(^bt, c)
         if rc != base.OK || bt.cursors[c].state != CURSOR_VALID -> return rc
     }
     i_cell_depth: bt.cursors[c].i_page
@@ -4543,41 +4543,41 @@ btree_delete: fn(bt: ^Btree, c: Int, flags: Int) -[DB]> Int Never! {
     s: bt.cursors[c].page
     if bt.mem[s].n_cell <= i_cell_idx -> return base.CORRUPT
     cell: find_cell(bt, s, i_cell_idx)
-    if bt.mem[s].n_free < 0 && btree_compute_free_space(bt, s) != base.OK -> return base.CORRUPT
+    if bt.mem[s].n_free < 0 && btree_compute_free_space(^bt, s) != base.OK -> return base.CORRUPT
     if cell < bt.mem[s].cell_offset + 2 * bt.mem[s].n_cell -> return base.CORRUPT
     ^b_preserve: if flags & BTREE_SAVEPOSITION != 0 -> 1 else -> 0
     if b_preserve != 0 {
         sz: cell_size(bt.mem[s], bt.usable_size, bt.pager.pcache.pages[s].data, cell)
         if !bt.mem[s].leaf || bt.mem[s].n_free + sz + 2 > bt.usable_size * 2 /% 3 || bt.mem[s].n_cell == 1 {
-            rc: save_cursor_key(bt, c)
+            rc: save_cursor_key(^bt, c)
             if rc != base.OK -> return rc
         } else { b_preserve = 2 }
     }
     if !bt.mem[s].leaf {
-        rc: btree_previous(bt, c, 0)
+        rc: btree_previous(^bt, c, 0)
         if rc != base.OK -> return rc
     }
     root: bt.cursors[c].pgno_root
     if bt.cursors[c].cur_flags & BTCF_MULTIPLE != 0 {
-        rc: save_all_cursors(bt, root, c)
+        rc: save_all_cursors(^bt, root, c)
         if rc != base.OK -> return rc
     }
     if bt.cursors[c].key_info == None && bt.has_incrblob_cur {
         n_key: bt.cursors[c].info.n_key
-        invalidate_incrblob_cursors(bt, root, n_key, false)
+        invalidate_incrblob_cursors(^bt, root, n_key, false)
     }
-    ^rc: pager.pager_write(bt.pager, s)
+    ^rc: pager.pager_write(^bt.pager, s)
     if rc != base.OK -> return rc
     ^info: cell_info_zero()
-    rc = clear_cell(bt, s, cell, info)
-    drop_cell(bt, s, i_cell_idx, info.n_size, rc)
+    rc = clear_cell(^bt, s, cell, ^info)
+    drop_cell(^bt, s, i_cell_idx, info.n_size, ^rc)
     if rc != base.OK -> return rc
     if !bt.mem[s].leaf {
         // Move the leaf's last cell, the entry before the deleted one, up
         // into the interior page.
         leaf: bt.cursors[c].page
         if bt.mem[leaf].n_free < 0 {
-            rc = btree_compute_free_space(bt, leaf)
+            rc = btree_compute_free_space(^bt, leaf)
             if rc != base.OK -> return rc
         }
         ^n: bt.mem[leaf].pgno
@@ -4589,28 +4589,28 @@ btree_delete: fn(bt: ^Btree, c: Int, flags: Int) -[DB]> Int Never! {
         leaf_cell: find_cell(bt, leaf, last)
         if leaf_cell < 4 -> return base.CORRUPT
         n_cell: cell_size(bt.mem[leaf], bt.usable_size, bt.pager.pcache.pages[leaf].data, leaf_cell)
-        rc = pager.pager_write(bt.pager, leaf)
+        rc = pager.pager_write(^bt.pager, leaf)
         if rc == base.OK {
             moved: page_slice(bt, leaf, leaf_cell - 4, n_cell + 4)
-            rc = insert_cell(bt, s, i_cell_idx, moved, n_cell + 4, n)
+            rc = insert_cell(^bt, s, i_cell_idx, moved, n_cell + 4, n)
         }
-        drop_cell(bt, leaf, last, n_cell, rc)
+        drop_cell(^bt, leaf, last, n_cell, ^rc)
         if rc != base.OK -> return rc
     }
     cur: bt.cursors[c].page
-    if bt.mem[cur].n_free * 3 <= bt.usable_size * 2 -> rc = base.OK else -> rc = balance(bt, c)
+    if bt.mem[cur].n_free * 3 <= bt.usable_size * 2 -> rc = base.OK else -> rc = balance(^bt, c)
     if rc == base.OK && bt.cursors[c].i_page > i_cell_depth {
         top: bt.cursors[c].page
-        release_page_not_null(bt, top)
+        release_page_not_null(^bt, top)
         bt.cursors[c].i_page -= 1
         loop bt.cursors[c].i_page > i_cell_depth {
             ip: bt.cursors[c].i_page
             p: bt.cursors[c].ap_page[ip]
-            release_page(bt, p)
+            release_page(^bt, p)
             bt.cursors[c].i_page = ip - 1
         }
         bt.cursors[c].page = bt.cursors[c].ap_page[bt.cursors[c].i_page]
-        rc = balance(bt, c)
+        rc = balance(^bt, c)
     }
     if rc == base.OK {
         if b_preserve > 1 {
@@ -4620,9 +4620,9 @@ btree_delete: fn(bt: ^Btree, c: Int, flags: Int) -[DB]> Int Never! {
                 bt.cursors[c].ix = bt.mem[s].n_cell - 1
             } else { bt.cursors[c].skip_next = 1 }
         } else {
-            rc = move_to_root(bt, c)
+            rc = move_to_root(^bt, c)
             if b_preserve != 0 {
-                btree_release_all_cursor_pages(bt, c)
+                btree_release_all_cursor_pages(^bt, c)
                 bt.cursors[c].state = CURSOR_REQUIRESEEK
             }
             if rc == base.EMPTY -> rc = base.OK
@@ -4642,7 +4642,7 @@ btree_create_table: fn(bt: ^Btree, pi_table: ^Int, flags: Int) -[DB]> Int Never!
     ^pgno_root: 0
     ^rc: base.OK
     if bt.auto_vacuum {
-        invalidate_all_overflow_cache(bt)
+        invalidate_all_overflow_cache(^bt)
         pgno_root = btree_get_meta(bt, BTREE_LARGEST_ROOT_PAGE)
         if pgno_root > btree_pagecount(bt) -> return base.CORRUPT
         pgno_root += 1
@@ -4651,50 +4651,50 @@ btree_create_table: fn(bt: ^Btree, pi_table: ^Int, flags: Int) -[DB]> Int Never!
         }
         ^page_move: cache.NO_PAGE
         ^pgno_move: 0
-        rc = allocate_btree_page(bt, page_move, pgno_move, pgno_root, BTALLOC_EXACT)
+        rc = allocate_btree_page(^bt, ^page_move, ^pgno_move, pgno_root, BTALLOC_EXACT)
         if rc != base.OK -> return rc
         if pgno_move != pgno_root {
             ^e_type: 0
             ^i_ptr_page: 0
-            rc = save_all_cursors(bt, 0, -1)
-            release_page(bt, page_move)
+            rc = save_all_cursors(^bt, 0, -1)
+            release_page(^bt, page_move)
             if rc != base.OK -> return rc
-            rc = btree_get_page(bt, pgno_root, root, 0)
+            rc = btree_get_page(^bt, pgno_root, ^root, 0)
             if rc != base.OK -> return rc
-            rc = ptrmap_get(bt, pgno_root, e_type, i_ptr_page)
+            rc = ptrmap_get(^bt, pgno_root, ^e_type, ^i_ptr_page)
             if e_type == PTRMAP_ROOTPAGE || e_type == PTRMAP_FREEPAGE -> rc = base.CORRUPT
             if rc != base.OK {
-                release_page(bt, root)
+                release_page(^bt, root)
                 return rc
             }
-            rc = relocate_page(bt, root, e_type, i_ptr_page, pgno_move, false)
-            release_page(bt, root)
+            rc = relocate_page(^bt, root, e_type, i_ptr_page, pgno_move, false)
+            release_page(^bt, root)
             if rc != base.OK -> return rc
-            rc = btree_get_page(bt, pgno_root, root, 0)
+            rc = btree_get_page(^bt, pgno_root, ^root, 0)
             if rc != base.OK -> return rc
-            rc = pager.pager_write(bt.pager, root)
+            rc = pager.pager_write(^bt.pager, root)
             if rc != base.OK {
-                release_page(bt, root)
+                release_page(^bt, root)
                 return rc
             }
         } else { root = page_move }
-        ptrmap_put(bt, pgno_root, PTRMAP_ROOTPAGE, 0, rc)
+        ptrmap_put(^bt, pgno_root, PTRMAP_ROOTPAGE, 0, ^rc)
         if rc != base.OK {
-            release_page(bt, root)
+            release_page(^bt, root)
             return rc
         }
-        rc = btree_update_meta(bt, BTREE_LARGEST_ROOT_PAGE, pgno_root)
+        rc = btree_update_meta(^bt, BTREE_LARGEST_ROOT_PAGE, pgno_root)
         if rc != base.OK {
-            release_page(bt, root)
+            release_page(^bt, root)
             return rc
         }
     } else {
-        rc = allocate_btree_page(bt, root, pgno_root, 1, 0)
+        rc = allocate_btree_page(^bt, ^root, ^pgno_root, 1, 0)
         if rc != base.OK -> return rc
     }
     ptf: if flags & BTREE_INTKEY != 0 -> PTF_INTKEY | PTF_LEAFDATA | PTF_LEAF else -> PTF_ZERODATA | PTF_LEAF
-    zero_page(bt, root, ptf)
-    pager.pager_unref(bt.pager, root)
+    zero_page(^bt, root, ptf)
+    pager.pager_unref(^bt.pager, root)
     pi_table = pgno_root
     base.OK
 }
@@ -4705,11 +4705,11 @@ btree_create_table: fn(bt: ^Btree, pi_table: ^Int, flags: Int) -[DB]> Int Never!
 clear_database_page: fn(bt: ^Btree, pgno: Int, free_page_flag: Bool, n_change: ^Int, count: Bool) -[DB]> Int Never! {
     if pgno > btree_pagecount(bt) -> return base.CORRUPT
     ^s: cache.NO_PAGE
-    ^rc: get_and_init_page(bt, pgno, s, 0)
+    ^rc: get_and_init_page(^bt, pgno, ^s, 0)
     if rc != base.OK -> return rc
-    rc = clear_database_page_body(bt, s, pgno, free_page_flag, n_change, count)
+    rc = clear_database_page_body(^bt, s, pgno, free_page_flag, ^n_change, count)
     // cleardatabasepage_out.
-    release_page(bt, s)
+    release_page(^bt, s)
     rc
 }
 
@@ -4724,26 +4724,26 @@ clear_database_page_body: fn(bt: ^Btree, s: Int, pgno: Int, free_page_flag: Bool
         cell: find_cell(bt, s, i)
         if !bt.mem[s].leaf {
             child: pg4(bt, s, cell)
-            rc = clear_database_page(bt, child, true, n_change, count_in)
+            rc = clear_database_page(^bt, child, true, ^n_change, count_in)
             if rc != base.OK -> return rc
         }
         ^info: cell_info_zero()
-        rc = clear_cell(bt, s, cell, info)
+        rc = clear_cell(^bt, s, cell, ^info)
         if rc != base.OK -> return rc
     }
     ^count: count_in
     if !bt.mem[s].leaf {
         right: pg4(bt, s, hdr + 8)
-        rc = clear_database_page(bt, right, true, n_change, count_in)
+        rc = clear_database_page(^bt, right, true, ^n_change, count_in)
         if rc != base.OK -> return rc
         if bt.mem[s].int_key -> count = false
     }
     if count -> n_change += bt.mem[s].n_cell
-    if free_page_flag -> free_page(bt, s, rc) else {
-        rc = pager.pager_write(bt.pager, s)
+    if free_page_flag -> free_page(^bt, s, ^rc) else {
+        rc = pager.pager_write(^bt.pager, s)
         if rc == base.OK {
             flags: pb(bt, s, hdr) | PTF_LEAF
-            zero_page(bt, s, flags)
+            zero_page(^bt, s, flags)
         }
     }
     rc
@@ -4752,10 +4752,10 @@ clear_database_page_body: fn(bt: ^Btree, s: Int, pgno: Int, free_page_flag: Bool
 // sqlite3BtreeClearTable: delete every entry of table or index i_table,
 // keeping its root page; n_change gets the entries deleted added to it.
 btree_clear_table: fn(bt: ^Btree, i_table: Int, n_change: ^Int) -[DB]> Int Never! {
-    ^rc: save_all_cursors(bt, i_table, -1)
+    ^rc: save_all_cursors(^bt, i_table, -1)
     if rc == base.OK {
-        if bt.has_incrblob_cur -> invalidate_incrblob_cursors(bt, i_table, 0, true)
-        rc = clear_database_page(bt, i_table, false, n_change, true)
+        if bt.has_incrblob_cur -> invalidate_incrblob_cursors(^bt, i_table, 0, true)
+        rc = clear_database_page(^bt, i_table, false, ^n_change, true)
     }
     rc
 }
@@ -4764,7 +4764,7 @@ btree_clear_table: fn(bt: ^Btree, i_table: Int, n_change: ^Int) -[DB]> Int Never
 btree_clear_table_of_cursor: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
     root: bt.cursors[c].pgno_root
     ^unused: 0
-    btree_clear_table(bt, root, unused)
+    btree_clear_table(^bt, root, ^unused)
 }
 
 // sqlite3BtreeDropTable: free table i_table and its root page. With
@@ -4773,43 +4773,43 @@ btree_clear_table_of_cursor: fn(bt: ^Btree, c: Int) -[DB]> Int Never! {
 btree_drop_table: fn(bt: ^Btree, i_table: Int, pi_moved: ^Int) -[DB]> Int Never! {
     if i_table > btree_pagecount(bt) -> return base.CORRUPT
     ^unused: 0
-    ^rc: btree_clear_table(bt, i_table, unused)
+    ^rc: btree_clear_table(^bt, i_table, ^unused)
     if rc != base.OK -> return rc
     ^s: cache.NO_PAGE
-    rc = btree_get_page(bt, i_table, s, 0)
+    rc = btree_get_page(^bt, i_table, ^s, 0)
     if rc != base.OK {
-        release_page(bt, s)
+        release_page(^bt, s)
         return rc
     }
     pi_moved = 0
     if !bt.auto_vacuum {
-        free_page(bt, s, rc)
-        release_page(bt, s)
+        free_page(^bt, s, ^rc)
+        release_page(^bt, s)
         return rc
     }
     ^max_root: btree_get_meta(bt, BTREE_LARGEST_ROOT_PAGE)
     if i_table == max_root {
-        free_page(bt, s, rc)
-        release_page(bt, s)
+        free_page(^bt, s, ^rc)
+        release_page(^bt, s)
         if rc != base.OK -> return rc
     } else {
-        release_page(bt, s)
+        release_page(^bt, s)
         ^mv: cache.NO_PAGE
-        rc = btree_get_page(bt, max_root, mv, 0)
+        rc = btree_get_page(^bt, max_root, ^mv, 0)
         if rc != base.OK -> return rc
-        rc = relocate_page(bt, mv, PTRMAP_ROOTPAGE, 0, i_table, false)
-        release_page(bt, mv)
+        rc = relocate_page(^bt, mv, PTRMAP_ROOTPAGE, 0, i_table, false)
+        release_page(^bt, mv)
         if rc != base.OK -> return rc
         mv = cache.NO_PAGE
-        rc = btree_get_page(bt, max_root, mv, 0)
-        free_page(bt, mv, rc)
-        release_page(bt, mv)
+        rc = btree_get_page(^bt, max_root, ^mv, 0)
+        free_page(^bt, mv, ^rc)
+        release_page(^bt, mv)
         if rc != base.OK -> return rc
         pi_moved = max_root
     }
     max_root -= 1
     loop max_root == pending_byte_page(bt) || ptrmap_is_page(bt, max_root) -> max_root -= 1
-    btree_update_meta(bt, BTREE_LARGEST_ROOT_PAGE, max_root)
+    btree_update_meta(^bt, BTREE_LARGEST_ROOT_PAGE, max_root)
 }
 
 // ---------------------------------------------------------------------------
@@ -4828,9 +4828,9 @@ btree_get_meta: fn(bt: Btree, idx: Int) -> Int Never! {
 // transaction.
 btree_update_meta: fn(bt: ^Btree, idx: Int, i_meta: Int) -[DB]> Int Never! {
     p1: bt.page1
-    rc: pager.pager_write(bt.pager, p1)
+    rc: pager.pager_write(^bt.pager, p1)
     if rc == base.OK {
-        ps4(bt, p1, 36 + idx * 4, i_meta)
+        ps4(^bt, p1, 36 + idx * 4, i_meta)
         if idx == BTREE_INCR_VACUUM -> bt.incr_vacuum = i_meta & 255 != 0
     }
     rc
@@ -4842,7 +4842,7 @@ btree_update_meta: fn(bt: ^Btree, idx: Int, i_meta: Int) -[DB]> Int Never! {
 // connection is interrupted.
 btree_count: fn(bt: ^Btree, c: Int, n_entry: ^Int) -[DB]> Int Never! {
     ^n: 0
-    ^rc: move_to_root(bt, c)
+    ^rc: move_to_root(^bt, c)
     if rc == base.EMPTY {
         n_entry = 0
         return base.OK
@@ -4854,9 +4854,9 @@ btree_count: fn(bt: ^Btree, c: Int, n_entry: ^Int) -[DB]> Int Never! {
             loop {
                 if bt.cursors[c].i_page == 0 {
                     n_entry = n
-                    return move_to_root(bt, c)
+                    return move_to_root(^bt, c)
                 }
-                move_to_parent(bt, c)
+                move_to_parent(^bt, c)
                 up: bt.cursors[c].page
                 if bt.cursors[c].ix < bt.mem[up].n_cell -> break
             }
@@ -4869,7 +4869,7 @@ btree_count: fn(bt: ^Btree, c: Int, n_entry: ^Int) -[DB]> Int Never! {
             cell: find_cell(bt, s, i_idx)
             child = pg4(bt, s, cell)
         }
-        rc = move_to_child(bt, c, child)
+        rc = move_to_child(^bt, c, child)
     }
     rc
 }
@@ -4934,7 +4934,7 @@ check_prefix: fn(ck: IntegrityCk) -> String Never! {
 
 // checkAppendMsg: add one error, under the current prefix.
 check_append_msg: fn(db: BtDB, ck: ^IntegrityCk, text: String) Never! {
-    check_progress(db, ck)
+    check_progress(db, ^ck)
     if ck.mx_err == 0 {
         return
     }
@@ -4948,11 +4948,11 @@ check_append_msg: fn(db: BtDB, ck: ^IntegrityCk, text: String) Never! {
 // is out of range or was already referenced.
 check_ref: fn(db: BtDB, ck: ^IntegrityCk, i_page: Int) -> Bool Never! {
     if i_page > ck.n_ck_page || i_page == 0 {
-        check_append_msg(db, ck, "invalid page number {i_page}")
+        check_append_msg(db, ^ck, "invalid page number {i_page}")
         return true
     }
     if ck.pg_ref[i_page] {
-        check_append_msg(db, ck, "2nd reference to page {i_page}")
+        check_append_msg(db, ^ck, "2nd reference to page {i_page}")
         return true
     }
     ck.pg_ref[i_page] = true
@@ -4964,13 +4964,13 @@ check_ref: fn(db: BtDB, ck: ^IntegrityCk, i_page: Int) -> Bool Never! {
 check_ptrmap: fn(bt: ^Btree, ck: ^IntegrityCk, i_child: Int, e_type: Int, i_parent: Int) -[DB]> Never! {
     ^got_type: 0
     ^got_parent: 0
-    rc: ptrmap_get(bt, i_child, got_type, got_parent)
+    rc: ptrmap_get(^bt, i_child, ^got_type, ^got_parent)
     if rc != base.OK {
-        check_append_msg(bt.db, ck, "Failed to read ptrmap key={i_child}")
+        check_append_msg(bt.db, ^ck, "Failed to read ptrmap key={i_child}")
         return
     }
     if got_type != e_type || got_parent != i_parent {
-        check_append_msg(bt.db, ck, "Bad ptr map entry key={i_child} expected=({e_type},{i_parent}) got=({got_type},{got_parent})")
+        check_append_msg(bt.db, ^ck, "Bad ptr map entry key={i_child} expected=({e_type},{i_parent}) got=({got_type},{got_parent})")
     }
 }
 
@@ -4981,38 +4981,38 @@ check_list: fn(bt: ^Btree, ck: ^IntegrityCk, is_free_list: Bool, i_page_in: Int,
     ^n: n_expected
     n_err_at_start: ck.n_err
     loop i_page != 0 && ck.mx_err != 0 {
-        if check_ref(bt.db, ck, i_page) -> break
+        if check_ref(bt.db, ^ck, i_page) -> break
         n -= 1
         ^pg: cache.NO_PAGE
-        if pager.pager_get(bt.pager, i_page, pg, 0) != base.OK {
-            check_append_msg(bt.db, ck, "failed to get page {i_page}")
+        if pager.pager_get(^bt.pager, i_page, ^pg, 0) != base.OK {
+            check_append_msg(bt.db, ^ck, "failed to get page {i_page}")
             break
         }
         if is_free_list {
             n_leaf: pg4(bt, pg, 4)
-            if bt.auto_vacuum -> check_ptrmap(bt, ck, i_page, PTRMAP_FREEPAGE, 0)
+            if bt.auto_vacuum -> check_ptrmap(^bt, ^ck, i_page, PTRMAP_FREEPAGE, 0)
             if n_leaf > bt.usable_size /% 4 - 2 {
-                check_append_msg(bt.db, ck, "freelist leaf count too big on page {i_page}")
+                check_append_msg(bt.db, ^ck, "freelist leaf count too big on page {i_page}")
                 n -= 1
             } else {
                 loop i in 0..<n_leaf {
                     i_free_page: pg4(bt, pg, 8 + i * 4)
-                    if bt.auto_vacuum -> check_ptrmap(bt, ck, i_free_page, PTRMAP_FREEPAGE, 0)
-                    _: check_ref(bt.db, ck, i_free_page)
+                    if bt.auto_vacuum -> check_ptrmap(^bt, ^ck, i_free_page, PTRMAP_FREEPAGE, 0)
+                    _: check_ref(bt.db, ^ck, i_free_page)
                 }
                 n -= n_leaf
             }
         } else if bt.auto_vacuum && n & os.U32_MASK != 0 {
             following: pg4(bt, pg, 0)
-            check_ptrmap(bt, ck, following, PTRMAP_OVERFLOW2, i_page)
+            check_ptrmap(^bt, ^ck, following, PTRMAP_OVERFLOW2, i_page)
         }
         i_page = pg4(bt, pg, 0)
-        pager.pager_unref(bt.pager, pg)
+        pager.pager_unref(^bt.pager, pg)
     }
     if n & os.U32_MASK != 0 && n_err_at_start == ck.n_err {
         what: if is_free_list -> "size" else -> "overflow list length"
         got: (n_expected - n) & os.U32_MASK
-        check_append_msg(bt.db, ck, "{what} is {got} but should be {n_expected}")
+        check_append_msg(bt.db, ^ck, "{what} is {got} but should be {n_expected}")
     }
 }
 
@@ -5060,10 +5060,10 @@ heap_pull: fn(heap: ^[Int], out: ^Int) -> Bool Never! {
 // must not pass max_key; pi_min_key gets the least rowid. The depth of
 // the tree, 0 for a leaf (and for a page that cannot be checked).
 check_tree_page: fn(bt: ^Btree, ck: ^IntegrityCk, i_page: Int, pi_min_key: ^Int, max_key: Int) -[DB]> Int Never! {
-    check_progress(bt.db, ck)
+    check_progress(bt.db, ^ck)
     if ck.mx_err == 0 -> return 0
     if i_page == 0 -> return 0
-    if check_ref(bt.db, ck, i_page) -> return 0
+    if check_ref(bt.db, ^ck, i_page) -> return 0
     saved_pfx: ck.pfx
     saved_v1: ck.v1
     saved_v2: ck.v2
@@ -5073,15 +5073,15 @@ check_tree_page: fn(bt: ^Btree, ck: ^IntegrityCk, i_page: Int, pi_min_key: ^Int,
     ^depth: -1
     ^do_coverage: true
     ^saved_is_init: false
-    rc: btree_get_page(bt, i_page, s, 0)
-    if rc != base.OK -> check_append_msg(bt.db, ck, "unable to get the page. error code={rc}") else {
+    rc: btree_get_page(^bt, i_page, ^s, 0)
+    if rc != base.OK -> check_append_msg(bt.db, ^ck, "unable to get the page. error code={rc}") else {
         saved_is_init = bt.mem[s].is_init
         bt.mem[s].is_init = false
-        check_tree_page_body(bt, ck, s, i_page, pi_min_key, max_key, depth, do_coverage)
+        check_tree_page_body(^bt, ^ck, s, i_page, ^pi_min_key, max_key, ^depth, ^do_coverage)
     }
     // end_of_check.
     if !do_coverage -> bt.mem[s].is_init = saved_is_init
-    release_page(bt, s)
+    release_page(^bt, s)
     ck.pfx = saved_pfx
     ck.v1 = saved_v1
     ck.v2 = saved_v2
@@ -5089,14 +5089,14 @@ check_tree_page: fn(bt: ^Btree, ck: ^IntegrityCk, i_page: Int, pi_min_key: ^Int,
 }
 
 check_tree_page_body: fn(bt: ^Btree, ck: ^IntegrityCk, s: Int, i_page: Int, pi_min_key: ^Int, max_key_in: Int, depth: ^Int, do_coverage: ^Bool) -[DB]> Never! {
-    ^rc: btree_init_page(bt, s)
+    ^rc: btree_init_page(^bt, s)
     if rc != base.OK {
-        check_append_msg(bt.db, ck, "btreeInitPage() returns error code {rc}")
+        check_append_msg(bt.db, ^ck, "btreeInitPage() returns error code {rc}")
         return
     }
-    rc = btree_compute_free_space(bt, s)
+    rc = btree_compute_free_space(^bt, s)
     if rc != base.OK {
-        check_append_msg(bt.db, ck, "free space corruption")
+        check_append_msg(bt.db, ^ck, "free space corruption")
         return
     }
     usable: bt.usable_size
@@ -5113,10 +5113,10 @@ check_tree_page_body: fn(bt: ^Btree, ck: ^IntegrityCk, s: Int, i_page: Int, pi_m
         pgno: pg4(bt, s, hdr + 8)
         if bt.auto_vacuum {
             ck.pfx = PFX_RIGHT_CHILD
-            check_ptrmap(bt, ck, pgno, PTRMAP_BTREE, i_page)
+            check_ptrmap(^bt, ^ck, pgno, PTRMAP_BTREE, i_page)
         }
         mk: max_key
-        depth = check_tree_page(bt, ck, pgno, max_key, mk)
+        depth = check_tree_page(^bt, ^ck, pgno, ^max_key, mk)
         key_can_be_equal = false
     } else { ck.heap[0] = 0 }
     ^i: n_cell - 1
@@ -5126,40 +5126,40 @@ check_tree_page_body: fn(bt: ^Btree, ck: ^IntegrityCk, s: Int, i_page: Int, pi_m
         cell_idx -= 2
         i -= 1
         if pc < content_offset || pc > usable - 4 {
-            check_append_msg(bt.db, ck, "Offset {pc} out of range {content_offset}..{usable - 4}")
+            check_append_msg(bt.db, ^ck, "Offset {pc} out of range {content_offset}..{usable - 4}")
             do_coverage = false
             next
         }
         ^info: cell_info_zero()
-        parse_cell(bt.mem[s], usable, bt.pager.pcache.pages[s].data, pc, info)
+        parse_cell(bt.mem[s], usable, bt.pager.pcache.pages[s].data, pc, ^info)
         if pc + info.n_size > usable {
-            check_append_msg(bt.db, ck, "Extends off end of page")
+            check_append_msg(bt.db, ^ck, "Extends off end of page")
             do_coverage = false
             next
         }
         if bt.mem[s].int_key {
             out_of_order: if key_can_be_equal -> info.n_key > max_key else -> info.n_key >= max_key
-            if out_of_order -> check_append_msg(bt.db, ck, "Rowid {info.n_key} out of order")
+            if out_of_order -> check_append_msg(bt.db, ^ck, "Rowid {info.n_key} out of order")
             max_key = info.n_key
             key_can_be_equal = false
         }
         if info.n_payload > info.n_local {
             n_page: (info.n_payload - info.n_local + usable - 5) /% (usable - 4)
             pgno_ovfl: pg4(bt, s, pc + info.n_size - 4)
-            if bt.auto_vacuum -> check_ptrmap(bt, ck, pgno_ovfl, PTRMAP_OVERFLOW1, i_page)
-            check_list(bt, ck, false, pgno_ovfl, n_page)
+            if bt.auto_vacuum -> check_ptrmap(^bt, ^ck, pgno_ovfl, PTRMAP_OVERFLOW1, i_page)
+            check_list(^bt, ^ck, false, pgno_ovfl, n_page)
         }
         if !leaf {
             pgno: pg4(bt, s, pc)
-            if bt.auto_vacuum -> check_ptrmap(bt, ck, pgno, PTRMAP_BTREE, i_page)
+            if bt.auto_vacuum -> check_ptrmap(^bt, ^ck, pgno, PTRMAP_BTREE, i_page)
             mk: max_key
-            d2: check_tree_page(bt, ck, pgno, max_key, mk)
+            d2: check_tree_page(^bt, ^ck, pgno, ^max_key, mk)
             key_can_be_equal = false
             if d2 != depth {
-                check_append_msg(bt.db, ck, "Child page depth differs")
+                check_append_msg(bt.db, ^ck, "Child page depth differs")
                 depth = d2
             }
-        } else { heap_insert(ck.heap, (pc << 16) | pc + info.n_size - 1) }
+        } else { heap_insert(^ck.heap, (pc << 16) | pc + info.n_size - 1) }
     }
     pi_min_key = max_key
     ck.pfx = PFX_NONE
@@ -5172,22 +5172,22 @@ check_tree_page_body: fn(bt: ^Btree, ck: ^IntegrityCk, s: Int, i_page: Int, pi_m
         loop j >= 0 {
             pc: pg2(bt, s, cell_start + j * 2)
             size: cell_size(bt.mem[s], usable, bt.pager.pcache.pages[s].data, pc)
-            heap_insert(ck.heap, (pc << 16) | pc + size - 1)
+            heap_insert(^ck.heap, (pc << 16) | pc + size - 1)
             j -= 1
         }
     }
     ^fb: pg2(bt, s, hdr + 1)
     loop fb > 0 {
         size: pg2(bt, s, fb + 2)
-        heap_insert(ck.heap, (fb << 16) | fb + size - 1)
+        heap_insert(^ck.heap, (fb << 16) | fb + size - 1)
         fb = pg2(bt, s, fb)
     }
     ^n_frag: 0
     ^prev: content_offset - 1
     ^x: 0
-    loop heap_pull(ck.heap, x) {
+    loop heap_pull(^ck.heap, ^x) {
         if prev & 65535 >= (x >> 16) {
-            check_append_msg(bt.db, ck, "Multiple uses for byte {x >> 16} of page {i_page}")
+            check_append_msg(bt.db, ^ck, "Multiple uses for byte {x >> 16} of page {i_page}")
             break
         }
         n_frag += (x >> 16) - (prev & 65535) - 1
@@ -5196,7 +5196,7 @@ check_tree_page_body: fn(bt: ^Btree, ck: ^IntegrityCk, s: Int, i_page: Int, pi_m
     n_frag += usable - (prev & 65535) - 1
     reported: pb(bt, s, hdr + 7)
     if ck.heap[0] == 0 && n_frag != reported {
-        check_append_msg(bt.db, ck, "Fragmentation of {n_frag} bytes reported as {reported} on page {i_page}")
+        check_append_msg(bt.db, ^ck, "Fragmentation of {n_frag} bytes reported as {reported} on page {i_page}")
     }
 }
 
@@ -5214,7 +5214,7 @@ btree_integrity_check: fn(bt: ^Btree, roots: [Int], mx_err: Int, n_err: ^Int, ou
         if roots[1] != 1 -> b_ck_freelist = false
     }
     ^ck: IntegrityCk{n_ck_page: btree_pagecount(bt), mx_err: mx_err, n_err: 0, rc: base.OK, pg_ref: [Bool]{}, heap: [Int]{}, pfx: PFX_NONE, v0: 0, v1: 0, v2: 0, msg: ""}
-    if ck.n_ck_page != 0 -> integrity_check_body(bt, ck, roots, b_partial, b_ck_freelist)
+    if ck.n_ck_page != 0 -> integrity_check_body(^bt, ^ck, roots, b_partial, b_ck_freelist)
     // integrity_ck_cleanup.
     n_err = ck.n_err
     out = if ck.n_err == 0 -> None else -> Val(ck.msg)
@@ -5231,7 +5231,7 @@ integrity_check_body: fn(bt: ^Btree, ck: ^IntegrityCk, roots: [Int], b_partial: 
         ck.pfx = PFX_FREELIST
         first: pg4(bt, bt.page1, 32)
         n_free: pg4(bt, bt.page1, 36)
-        check_list(bt, ck, true, first, n_free)
+        check_list(^bt, ^ck, true, first, n_free)
         ck.pfx = PFX_NONE
     }
     if !b_partial {
@@ -5242,10 +5242,10 @@ integrity_check_body: fn(bt: ^Btree, ck: ^IntegrityCk, roots: [Int], b_partial: 
             }
             mx_in_hdr: pg4(bt, bt.page1, 52)
             if mx != mx_in_hdr {
-                check_append_msg(bt.db, ck, "max rootpage ({mx}) disagrees with header ({mx_in_hdr})")
+                check_append_msg(bt.db, ^ck, "max rootpage ({mx}) disagrees with header ({mx_in_hdr})")
             }
         } else if pg4(bt, bt.page1, 64) != 0 {
-            check_append_msg(bt.db, ck, "incremental_vacuum enabled with a max rootpage of zero")
+            check_append_msg(bt.db, ^ck, "incremental_vacuum enabled with a max rootpage of zero")
         }
     }
     saved_db_flags: bt.db.flags
@@ -5253,10 +5253,10 @@ integrity_check_body: fn(bt: ^Btree, ck: ^IntegrityCk, roots: [Int], b_partial: 
     loop r in roots {
         if ck.mx_err == 0 -> break
         if r == 0 -> next
-        if bt.auto_vacuum && r > 1 && !b_partial -> check_ptrmap(bt, ck, r, PTRMAP_ROOTPAGE, 0)
+        if bt.auto_vacuum && r > 1 && !b_partial -> check_ptrmap(^bt, ^ck, r, PTRMAP_ROOTPAGE, 0)
         ck.v0 = r
         ^not_used: 0
-        _: check_tree_page(bt, ck, r, not_used, LARGEST_INT64)
+        _: check_tree_page(^bt, ^ck, r, ^not_used, LARGEST_INT64)
     }
     bt.db.flags = saved_db_flags
     if b_partial {
@@ -5265,9 +5265,9 @@ integrity_check_body: fn(bt: ^Btree, ck: ^IntegrityCk, roots: [Int], b_partial: 
     ^i: 1
     loop i <= n_ck && ck.mx_err != 0 {
         is_ptrmap: ptrmap_pageno(bt, i) == i && bt.auto_vacuum
-        if !ck.pg_ref[i] && !is_ptrmap -> check_append_msg(bt.db, ck, "Page {i}: never used")
+        if !ck.pg_ref[i] && !is_ptrmap -> check_append_msg(bt.db, ^ck, "Page {i}: never used")
         if ck.pg_ref[i] && is_ptrmap {
-            check_append_msg(bt.db, ck, "Page {i}: pointer map referenced")
+            check_append_msg(bt.db, ^ck, "Page {i}: pointer map referenced")
         }
         i += 1
     }
@@ -5288,7 +5288,7 @@ btree_txn_state: fn(bt: Btree) -> Int Never! { bt.in_trans }
 // SQLITE_CHECKPOINT_*), or SQLITE_LOCKED while a transaction is open.
 btree_checkpoint: fn(bt: ^Btree, e_mode: Int, n_log: ^Int, n_ckpt: ^Int) -[DB]> Int Never! {
     if bt.in_transaction != TRANS_NONE -> return base.LOCKED
-    pager.pager_checkpoint(bt.pager, e_mode, n_log, n_ckpt)
+    pager.pager_checkpoint(^bt.pager, e_mode, ^n_log, ^n_ckpt)
 }
 
 // sqlite3BtreeIsInBackup.
@@ -5297,13 +5297,13 @@ btree_is_in_backup: fn(bt: Btree) -> Bool Never! { bt.n_backup != 0 }
 // sqlite3BtreePutData: write amt bytes of z at offset of the payload of an
 // incremental-blob write cursor.
 btree_put_data: fn(bt: ^Btree, c: Int, offset: Int, amt: Int, z: ^[U8]) -[DB]> Int Never! {
-    ^rc: restore_cursor_position(bt, c)
+    ^rc: restore_cursor_position(^bt, c)
     if rc != base.OK -> return rc
     if bt.cursors[c].state != CURSOR_VALID -> return base.ABORT
     root: bt.cursors[c].pgno_root
-    _: save_all_cursors(bt, root, c)
+    _: save_all_cursors(^bt, root, c)
     if bt.cursors[c].cur_flags & BTCF_WRITE_FLAG == 0 -> return base.READONLY
-    access_payload(bt, c, offset, amt, z, true)
+    access_payload(^bt, c, offset, amt, ^z, true)
 }
 
 // sqlite3BtreeIncrblobCursor.
@@ -5318,17 +5318,17 @@ btree_set_version: fn(bt: ^Btree, i_version: Int) -[DB]> Int Never! {
     bt.bts_flags = util.clear_bits(bt.bts_flags, BTS_NO_WAL)
     if i_version == 1 -> bt.bts_flags |= BTS_NO_WAL
     ^unused: 0
-    ^rc: btree_begin_trans(bt, 0, unused)
+    ^rc: btree_begin_trans(^bt, 0, ^unused)
     if rc == base.OK {
         v: i_version & 255
         if pb(bt, bt.page1, 18) != v || pb(bt, bt.page1, 19) != v {
-            rc = btree_begin_trans(bt, 2, unused)
+            rc = btree_begin_trans(^bt, 2, ^unused)
             if rc == base.OK {
                 p1: bt.page1
-                rc = pager.pager_write(bt.pager, p1)
+                rc = pager.pager_write(^bt.pager, p1)
                 if rc == base.OK {
-                    ps1(bt, p1, 18, v)
-                    ps1(bt, p1, 19, v)
+                    ps1(^bt, p1, 18, v)
+                    ps1(^bt, p1, 19, v)
                 }
             }
         }
@@ -5347,7 +5347,7 @@ btree_is_readonly: fn(bt: Btree) -> Bool Never! { bt.bts_flags & BTS_READ_ONLY !
 
 // sqlite3BtreeClearCache: drop the cached pages outside a transaction.
 btree_clear_cache: fn(bt: ^Btree) Never! {
-    if bt.in_transaction == TRANS_NONE -> pager.pager_clear_cache(bt.pager)
+    if bt.in_transaction == TRANS_NONE -> pager.pager_clear_cache(^bt.pager)
 }
 
 // ---------------------------------------------------------------------------
@@ -5365,12 +5365,12 @@ test_text: fn(k: Int) -> [U8] Never! {
 // Row k of t(a INTEGER PRIMARY KEY, b TEXT), and its entry in an index on b.
 test_row: fn(k: Int) -> [U8] Never! {
     ^vals: [base.Mem]{base.mem_null(), base.mem_text(test_text(k), base.UTF8)}
-    record.make_record(vals, 4)
+    record.make_record(^vals, 4)
 }
 
 test_index_key: fn(k: Int) -> [U8] Never! {
     ^vals: [base.Mem]{base.mem_text(test_text(k), base.UTF8), base.mem_int(k)}
-    record.make_record(vals, 4)
+    record.make_record(^vals, 4)
 }
 
 test_key_info: fn() -> record.KeyInfo Never! {
@@ -5381,15 +5381,15 @@ test_key_info: fn() -> record.KeyInfo Never! {
 // of several levels.
 test_open: fn(bt: ^Btree, auto_vacuum: Int) -[DB]> Never! {
     flags: os.OPEN_READWRITE | os.OPEN_CREATE | os.OPEN_MAIN_DB
-    assert_eq(btree_open(bt, Val(":memory:"), bt_db_default(), 0, flags, true, false, false, false), base.OK)
-    assert_eq(btree_set_page_size(bt, 512, -1, false), base.OK)
-    assert_eq(btree_set_auto_vacuum(bt, auto_vacuum), base.OK)
+    assert_eq(btree_open(^bt, Val(":memory:"), bt_db_default(), 0, flags, true, false, false, false), base.OK)
+    assert_eq(btree_set_page_size(^bt, 512, -1, false), base.OK)
+    assert_eq(btree_set_auto_vacuum(^bt, auto_vacuum), base.OK)
 }
 
 test_payload: fn(bt: ^Btree, c: Int) -[DB]> [U8] Never! {
-    n: btree_payload_size(bt, c)
+    n: btree_payload_size(^bt, c)
     ^buf: pager.zeros(n)
-    assert_eq(btree_payload(bt, c, 0, n, buf), base.OK)
+    assert_eq(btree_payload(^bt, c, 0, n, ^buf), base.OK)
     buf
 }
 
@@ -5397,7 +5397,7 @@ test_payload: fn(bt: ^Btree, c: Int) -[DB]> [U8] Never! {
 test_errors: fn(bt: ^Btree, roots: [Int]) -[DB]> Int Never! {
     ^n_err: 0
     ^msg: String?{None}
-    assert_eq(btree_integrity_check(bt, roots, 100, n_err, msg), base.OK)
+    assert_eq(btree_integrity_check(^bt, roots, 100, ^n_err, ^msg), base.OK)
     if n_err == 0 -> assert(msg == None)
     n_err
 }
@@ -5410,11 +5410,11 @@ test_fill: fn(bt: ^Btree, ct: Int, ci: Int, n: Int) -[DB]> Never! {
         row: test_row(k)
         n_row: row.len()
         x: BtreePayload{key: [U8]{}, n_key: k, data: row, n_data: n_row, n_zero: 0, mem: [base.Mem]{}}
-        assert_eq(btree_insert(bt, ct, x, 0, 0), base.OK)
+        assert_eq(btree_insert(^bt, ct, x, 0, 0), base.OK)
         key: test_index_key(k)
         n_key: key.len()
         y: BtreePayload{key: key, n_key: n_key, data: [U8]{}, n_data: 0, n_zero: 0, mem: [base.Mem]{}}
-        assert_eq(btree_insert(bt, ci, y, 0, 0), base.OK)
+        assert_eq(btree_insert(^bt, ci, y, 0, 0), base.OK)
     }
 }
 
@@ -5425,15 +5425,15 @@ test_delete: fn(bt: ^Btree, ct: Int, ci: Int, n: Int, m: Int, gone: Int) -[DB]> 
     ^res: 0
     loop k in 1..n {
         if k % m != 0 || k % gone == 0 -> next
-        assert_eq(btree_table_moveto(bt, ct, k, false, res), base.OK)
+        assert_eq(btree_table_moveto(^bt, ct, k, false, ^res), base.OK)
         assert_eq(res, 0)
-        assert_eq(btree_delete(bt, ct, 0), base.OK)
+        assert_eq(btree_delete(^bt, ct, 0), base.OK)
         key: test_index_key(k)
         ^r: record.unpacked_record_alloc(info)
-        record.record_unpack(info, key.len(), key, r)
-        assert_eq(btree_index_moveto(bt, ci, r, res), base.OK)
+        record.record_unpack(info, key.len(), key, ^r)
+        assert_eq(btree_index_moveto(^bt, ci, ^r, ^res), base.OK)
         assert_eq(res, 0)
-        assert_eq(btree_delete(bt, ci, 0), base.OK)
+        assert_eq(btree_delete(^bt, ci, 0), base.OK)
     }
 }
 
@@ -5441,35 +5441,35 @@ test_delete: fn(bt: ^Btree, ct: Int, ci: Int, n: Int, m: Int, gone: Int) -[DB]> 
 // rowid order, and the index one entry for each, in key order.
 test_verify: fn(bt: ^Btree, ct: Int, ci: Int, n: Int, m: Int) -[DB]> Never! {
     ^res: 0
-    assert_eq(btree_first(bt, ct, res), base.OK)
+    assert_eq(btree_first(^bt, ct, ^res), base.OK)
     ^want: 1
     ^seen: 0
     loop res == 0 && !btree_eof(bt, ct) {
         loop want % m == 0 -> want += 1
-        assert_eq(btree_integer_key(bt, ct), want)
-        assert(test_payload(bt, ct) == test_row(want))
+        assert_eq(btree_integer_key(^bt, ct), want)
+        assert(test_payload(^bt, ct) == test_row(want))
         want += 1
         seen += 1
-        rc: btree_next(bt, ct, 0)
+        rc: btree_next(^bt, ct, 0)
         if rc == base.DONE -> break
         assert_eq(rc, base.OK)
     }
     assert_eq(seen, n - n /% m)
     ^count: 0
-    assert_eq(btree_count(bt, ct, count), base.OK)
+    assert_eq(btree_count(^bt, ct, ^count), base.OK)
     assert_eq(count, seen)
     info: test_key_info()
     ^prev: record.unpacked_record_alloc(info)
     ^entries: 0
-    assert_eq(btree_first(bt, ci, res), base.OK)
+    assert_eq(btree_first(^bt, ci, ^res), base.OK)
     loop res == 0 && !btree_eof(bt, ci) {
-        key: test_payload(bt, ci)
-        if entries > 0 -> assert(record.record_compare(key.len(), key, 0, prev) > 0)
+        key: test_payload(^bt, ci)
+        if entries > 0 -> assert(record.record_compare(key.len(), key, 0, ^prev) > 0)
         prev.n_field = 2
-        record.record_unpack(info, key.len(), key, prev)
+        record.record_unpack(info, key.len(), key, ^prev)
         assert(prev.mem[1].i % m != 0)
         entries += 1
-        rc: btree_next(bt, ci, 0)
+        rc: btree_next(^bt, ci, 0)
         if rc == base.DONE -> break
         assert_eq(rc, base.OK)
     }
@@ -5480,83 +5480,83 @@ test_verify: fn(bt: ^Btree, ct: Int, ci: Int, n: Int, m: Int) -[DB]> Never! {
 // index and check what is left.
 test_scenario: fn(auto_vacuum: Int) -[DB]> Never! {
     ^bt: btree_closed()
-    test_open(bt, auto_vacuum)
+    test_open(^bt, auto_vacuum)
     ^unused: 0
-    assert_eq(btree_begin_trans(bt, 1, unused), base.OK)
+    assert_eq(btree_begin_trans(^bt, 1, ^unused), base.OK)
     ^t: 0
-    assert_eq(btree_create_table(bt, t, BTREE_INTKEY), base.OK)
+    assert_eq(btree_create_table(^bt, ^t, BTREE_INTKEY), base.OK)
     ^ix: 0
-    assert_eq(btree_create_table(bt, ix, BTREE_BLOBKEY), base.OK)
+    assert_eq(btree_create_table(^bt, ^ix, BTREE_BLOBKEY), base.OK)
     ^ct: -1
-    assert_eq(btree_cursor(bt, t, BTREE_WRCSR, None, ct), base.OK)
+    assert_eq(btree_cursor(^bt, t, BTREE_WRCSR, None, ^ct), base.OK)
     ^ci: -1
-    assert_eq(btree_cursor(bt, ix, BTREE_WRCSR, Val(test_key_info()), ci), base.OK)
+    assert_eq(btree_cursor(^bt, ix, BTREE_WRCSR, Val(test_key_info()), ^ci), base.OK)
     n: 1000
-    test_fill(bt, ct, ci, n)
-    test_verify(bt, ct, ci, n, n + 1)
-    assert_eq(test_errors(bt, [Int]{1, t, ix}), 0)
-    assert_eq(btree_close_cursor(bt, ct), base.OK)
-    assert_eq(btree_close_cursor(bt, ci), base.OK)
-    assert_eq(btree_commit(bt), base.OK)
+    test_fill(^bt, ct, ci, n)
+    test_verify(^bt, ct, ci, n, n + 1)
+    assert_eq(test_errors(^bt, [Int]{1, t, ix}), 0)
+    assert_eq(btree_close_cursor(^bt, ct), base.OK)
+    assert_eq(btree_close_cursor(^bt, ci), base.OK)
+    assert_eq(btree_commit(^bt), base.OK)
     // Deletes, committed.
-    assert_eq(btree_begin_trans(bt, 1, unused), base.OK)
-    assert_eq(btree_cursor(bt, t, BTREE_WRCSR, None, ct), base.OK)
-    assert_eq(btree_cursor(bt, ix, BTREE_WRCSR, Val(test_key_info()), ci), base.OK)
-    test_delete(bt, ct, ci, n, 3, n + 1)
-    test_verify(bt, ct, ci, n, 3)
-    assert_eq(btree_close_cursor(bt, ct), base.OK)
-    assert_eq(btree_close_cursor(bt, ci), base.OK)
-    assert_eq(btree_commit(bt), base.OK)
-    assert_eq(btree_begin_trans(bt, 0, unused), base.OK)
-    assert_eq(test_errors(bt, [Int]{1, t, ix}), 0)
+    assert_eq(btree_begin_trans(^bt, 1, ^unused), base.OK)
+    assert_eq(btree_cursor(^bt, t, BTREE_WRCSR, None, ^ct), base.OK)
+    assert_eq(btree_cursor(^bt, ix, BTREE_WRCSR, Val(test_key_info()), ^ci), base.OK)
+    test_delete(^bt, ct, ci, n, 3, n + 1)
+    test_verify(^bt, ct, ci, n, 3)
+    assert_eq(btree_close_cursor(^bt, ct), base.OK)
+    assert_eq(btree_close_cursor(^bt, ci), base.OK)
+    assert_eq(btree_commit(^bt), base.OK)
+    assert_eq(btree_begin_trans(^bt, 0, ^unused), base.OK)
+    assert_eq(test_errors(^bt, [Int]{1, t, ix}), 0)
     // Full auto-vacuum leaves no free page at a commit.
     if auto_vacuum == BTREE_AUTOVACUUM_FULL {
         assert_eq(btree_get_meta(bt, BTREE_FREE_PAGE_COUNT), 0)
     }
-    assert_eq(btree_cursor(bt, t, 0, None, ct), base.OK)
-    assert_eq(btree_cursor(bt, ix, 0, Val(test_key_info()), ci), base.OK)
-    test_verify(bt, ct, ci, n, 3)
-    assert_eq(btree_close_cursor(bt, ct), base.OK)
-    assert_eq(btree_close_cursor(bt, ci), base.OK)
-    assert_eq(btree_commit(bt), base.OK)
+    assert_eq(btree_cursor(^bt, t, 0, None, ^ct), base.OK)
+    assert_eq(btree_cursor(^bt, ix, 0, Val(test_key_info()), ^ci), base.OK)
+    test_verify(^bt, ct, ci, n, 3)
+    assert_eq(btree_close_cursor(^bt, ct), base.OK)
+    assert_eq(btree_close_cursor(^bt, ci), base.OK)
+    assert_eq(btree_commit(^bt), base.OK)
     // Deletes that roll back leave the committed rows.
-    assert_eq(btree_begin_trans(bt, 1, unused), base.OK)
-    assert_eq(btree_cursor(bt, t, BTREE_WRCSR, None, ct), base.OK)
-    assert_eq(btree_cursor(bt, ix, BTREE_WRCSR, Val(test_key_info()), ci), base.OK)
-    test_delete(bt, ct, ci, n, 2, 3)
-    assert_eq(btree_close_cursor(bt, ct), base.OK)
-    assert_eq(btree_close_cursor(bt, ci), base.OK)
-    assert_eq(btree_rollback(bt, base.OK, false), base.OK)
-    assert_eq(btree_begin_trans(bt, 0, unused), base.OK)
-    assert_eq(btree_cursor(bt, t, 0, None, ct), base.OK)
-    assert_eq(btree_cursor(bt, ix, 0, Val(test_key_info()), ci), base.OK)
-    test_verify(bt, ct, ci, n, 3)
-    assert_eq(btree_close_cursor(bt, ct), base.OK)
-    assert_eq(btree_close_cursor(bt, ci), base.OK)
-    assert_eq(btree_commit(bt), base.OK)
+    assert_eq(btree_begin_trans(^bt, 1, ^unused), base.OK)
+    assert_eq(btree_cursor(^bt, t, BTREE_WRCSR, None, ^ct), base.OK)
+    assert_eq(btree_cursor(^bt, ix, BTREE_WRCSR, Val(test_key_info()), ^ci), base.OK)
+    test_delete(^bt, ct, ci, n, 2, 3)
+    assert_eq(btree_close_cursor(^bt, ct), base.OK)
+    assert_eq(btree_close_cursor(^bt, ci), base.OK)
+    assert_eq(btree_rollback(^bt, base.OK, false), base.OK)
+    assert_eq(btree_begin_trans(^bt, 0, ^unused), base.OK)
+    assert_eq(btree_cursor(^bt, t, 0, None, ^ct), base.OK)
+    assert_eq(btree_cursor(^bt, ix, 0, Val(test_key_info()), ^ci), base.OK)
+    test_verify(^bt, ct, ci, n, 3)
+    assert_eq(btree_close_cursor(^bt, ct), base.OK)
+    assert_eq(btree_close_cursor(^bt, ci), base.OK)
+    assert_eq(btree_commit(^bt), base.OK)
     // The check finds a wrong freelist count.
-    assert_eq(btree_begin_trans(bt, 1, unused), base.OK)
+    assert_eq(btree_begin_trans(^bt, 1, ^unused), base.OK)
     free: btree_get_meta(bt, BTREE_FREE_PAGE_COUNT)
     p1: bt.page1
-    assert_eq(pager.pager_write(bt.pager, p1), base.OK)
-    ps4(bt, p1, 36, free + 5)
+    assert_eq(pager.pager_write(^bt.pager, p1), base.OK)
+    ps4(^bt, p1, 36, free + 5)
     ^n_err: 0
     ^msg: String?{None}
-    assert_eq(btree_integrity_check(bt, [Int]{1, t, ix}, 100, n_err, msg), base.OK)
+    assert_eq(btree_integrity_check(^bt, [Int]{1, t, ix}, 100, ^n_err, ^msg), base.OK)
     assert(n_err > 0)
     text: msg ?? ""
     assert(text.contains("size is {free} but should be {free + 5}"))
-    assert_eq(btree_rollback(bt, base.OK, false), base.OK)
+    assert_eq(btree_rollback(^bt, base.OK, false), base.OK)
     // Dropping the index frees its pages.
-    assert_eq(btree_begin_trans(bt, 1, unused), base.OK)
+    assert_eq(btree_begin_trans(^bt, 1, ^unused), base.OK)
     ^moved: 0
-    assert_eq(btree_drop_table(bt, ix, moved), base.OK)
+    assert_eq(btree_drop_table(^bt, ix, ^moved), base.OK)
     assert_eq(moved, 0)
-    assert_eq(btree_commit(bt), base.OK)
-    assert_eq(btree_begin_trans(bt, 0, unused), base.OK)
-    assert_eq(test_errors(bt, [Int]{1, t}), 0)
-    assert_eq(btree_commit(bt), base.OK)
-    assert_eq(btree_close(bt), base.OK)
+    assert_eq(btree_commit(^bt), base.OK)
+    assert_eq(btree_begin_trans(^bt, 0, ^unused), base.OK)
+    assert_eq(test_errors(^bt, [Int]{1, t}), 0)
+    assert_eq(btree_commit(^bt), base.OK)
+    assert_eq(btree_close(^bt), base.OK)
 }
 
 #Test("a table and its index take inserts, deletes and rollbacks and pass the integrity check") {

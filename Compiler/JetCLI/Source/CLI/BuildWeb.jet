@@ -58,14 +58,14 @@ jet_cli_build_web: fn(file: String, color: Bool, options: BuildOptions, result: 
     receipt_bytes: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_WEB_RECEIPT_FILE) ?? return jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime's web receipt: {err.message}"}, color)
     receipt: String.from_bytes(receipt_bytes) ?? return jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "the Jet runtime's web receipt {jet_cli_runtime_label(runtime_dir, JET_CLI_RUNTIME_WEB_RECEIPT_FILE)} is not UTF-8"}, color)
     ^census: [JetDriverIceRow]{}
-    built: jet_cli_native_program(result, checked, None, options, runtime, census, file, jet_driver_entry_root_path(snapshot))
+    built: jet_cli_native_program(result, checked, None, options, runtime, ^census, file, jet_driver_entry_root_path(snapshot))
     if built.failure == .Val(failure) -> return jet_cli_native_report(file, "build", failure, color)
     entry: built.program.entry
     entry_source: if entry >= 0 && entry < built.program.functions.len() -> built.program.functions[entry].source_file.copy() else -> ""
     if result.trace_sink == .Val(sink) -> sink.begin("web.module", "", -1, -1)
     web: web_program(built.program.move(), receipt)
     if result.trace_sink == .Val(sink) -> sink.end("web.module", web.bytes.len())
-    loop error in web.errors -> jet_driver_ice_record(census, "-", "web", "select", error)
+    loop error in web.errors -> jet_driver_ice_record(^census, "-", "web", "select", error)
     if census.len() > 0 -> return jet_cli_ice_census(file, census)
     build_dir: jet_cli_output_dir_path(snapshot, options)
     if jet_cli_build_dir(build_dir, color) == .Val(refused) -> return refused
@@ -73,7 +73,7 @@ jet_cli_build_web: fn(file: String, color: Bool, options: BuildOptions, result: 
     // custom section (spec.md:4675); the module addresses 32 bits.
     ^app: web.bytes.copy()
     if result.command_record.len() > 0 {
-        cli_schema_embed_wasm_record(app, result.command_record, U64{4294967295}) ?? return jet_cli_ice("the web program module of `{file}` is not a well-framed Wasm module: {err.display()}")
+        cli_schema_embed_wasm_record(^app, result.command_record, U64{4294967295}) ?? return jet_cli_ice("the web program module of `{file}` is not a well-framed Wasm module: {err.display()}")
     }
     if jet_cli_web_write(file, color, "{build_dir}/app.wasm", app) == .Val(failure) {
         return failure
@@ -205,7 +205,7 @@ jet_cli_web_write_text: fn(file: String, color: Bool, path: String, text: String
 jet_cli_dev_web_loop: fn(file: String, color: Bool, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, port: Int, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
     root: jet_cli_manifest_root(jet_cli_parent(file) ?? ".") ?? (jet_cli_parent(file) ?? ".")
     ^stamp: jet_cli_dev_stamp(root, [String]{})
-    first: jet_cli_dev_web_build(file, color, options, threads, invocation, trace_sink)
+    first: jet_cli_dev_web_build(file, color, options, threads, invocation, trace_sink)?
     if first.output.exit_code != JET_DRIVER_EXIT_OK -> return first.output
     jet_cli_write_output(first.output)
     ^revision: 1
@@ -235,7 +235,7 @@ jet_cli_dev_web_loop: fn(file: String, color: Bool, options: BuildOptions, threa
             if jet_cli_dev_web_stopped(state) != None -> break
             stamp = jet_cli_dev_stamp(root, [String]{})
             cli_term.eprint("jet dev: change detected, rebuilding")
-            built: jet_cli_dev_web_build(file, color, options, threads, invocation, trace_sink)
+            built: jet_cli_dev_web_build(file, color, options, threads, invocation, trace_sink)?
             jet_cli_write_output(built.output)
             if built.output.exit_code != JET_DRIVER_EXIT_OK -> next
             revision += 1
@@ -272,7 +272,7 @@ JetCLIDevWebBuilt: struct {
 }
 
 jet_cli_dev_web_build: fn(file: String, color: Bool, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, trace_sink: JetCLITraceSink?) -> JetCLIDevWebBuilt {
-    compiled: jet_cli_compile_executable_file(file, None, color, threads, options, trace_sink)
+    compiled: jet_cli_compile_executable_file(file, None, color, threads, options, trace_sink)?
     if compiled.move() == {
         .Refused(refusal) -> JetCLIDevWebBuilt{output: refusal, build_dir: ""}
         .Checked(result, inputs, snapshot) -> {

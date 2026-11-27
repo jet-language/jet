@@ -81,7 +81,7 @@ StoreDiagnosticSections: struct {
 store_encode_diagnostics: fn(diagnostics: [Diagnostic], closure_revisions: [String]) -> StoreDiagnosticSections StoreDiagnosticRecordError! {
     ^table: [DiagnosticOrigin]{}
     ^encoded: [RecordValue]{}
-    loop diagnostic in diagnostics -> encoded.push(store_diagnostic_encode(diagnostic, table))
+    loop diagnostic in diagnostics -> encoded.push(store_diagnostic_encode(diagnostic, ^table)?)
     ^origins: [RecordValue]{}
     loop origin in table {
         source: if closure_revisions.contains(origin.revision) -> RecordValue.Null else -> RecordValue.Str{value: origin.source}
@@ -105,10 +105,10 @@ store_encode_diagnostics: fn(diagnostics: [Diagnostic], closure_revisions: [Stri
 store_decode_diagnostics: fn(origins: [RecordValue], diagnostics: [RecordValue], source_for_revision: fn(String) -> String?) -> [Diagnostic] StoreDiagnosticRecordError! {
     ^table: [DiagnosticOrigin]{}
     loop origin in origins {
-        display: store_diagnostic_text(origin, "display")
-        path: store_diagnostic_text(origin, "path")
-        revision: store_diagnostic_text(origin, "revision")
-        source: if store_diagnostic_optional_text(origin, "source") == {
+        display: store_diagnostic_text(origin, "display")?
+        path: store_diagnostic_text(origin, "path")?
+        revision: store_diagnostic_text(origin, "revision")?
+        source: if store_diagnostic_optional_text(origin, "source")? == {
             .Val(text) -> text
             .None -> source_for_revision(revision) ?? return Err(store_diagnostic_error("diagnostic origin `{path}` is not in the closure"))
         }
@@ -119,7 +119,7 @@ store_decode_diagnostics: fn(origins: [RecordValue], diagnostics: [RecordValue],
         table.push(decoded)
     }
     ^out: [Diagnostic]{}
-    loop diagnostic in diagnostics -> out.push(store_diagnostic_decode(diagnostic, table))
+    loop diagnostic in diagnostics -> out.push(store_diagnostic_decode(diagnostic, table)?)
     Ok(out)
 }
 
@@ -363,7 +363,7 @@ store_diagnostic_encode: fn(diagnostic: Diagnostic, origins: ^[DiagnosticOrigin]
                 fields: [RecordField]{
                     {name: "code", value: RecordValue.Str{value: cause.code}},
                     {name: "span", value: store_diagnostic_optional_span(cause.span)},
-                    {name: "origin", value: store_diagnostic_origin_index(cause.origin, origins)},
+                    {name: "origin", value: store_diagnostic_origin_index(cause.origin, ^origins)},
                 },
             },
         )
@@ -378,7 +378,7 @@ store_diagnostic_encode: fn(diagnostic: Diagnostic, origins: ^[DiagnosticOrigin]
     applicability: if diagnostic.applicability == .Val(value) -> RecordValue.Str{value: store_diagnostic_applicability_name(value)} else -> RecordValue.Null
     safety: if diagnostic.safety == .Val(value) -> RecordValue.Str{value: diagnostic_fix_safety_word(value)} else -> RecordValue.Null
     structured: if diagnostic.structured == .Val(value) -> store_diagnostic_structured(value) else -> RecordValue.Null
-    origin: store_diagnostic_origin_index(diagnostic.origin, origins)
+    origin: store_diagnostic_origin_index(diagnostic.origin, ^origins)
     Ok(
         RecordValue.Map{
             fields: [RecordField]{
@@ -413,18 +413,18 @@ store_diagnostic_field: fn(value: RecordValue, name: String) -> RecordValue Stor
 }
 
 store_diagnostic_text: fn(value: RecordValue, name: String) -> String StoreDiagnosticRecordError! {
-    decoded: record_value_as_str(store_diagnostic_field(value, name))
+    decoded: record_value_as_str(store_diagnostic_field(value, name)?)
     Ok(decoded.value ?? return Err(store_diagnostic_error(decoded.problem ?? "record field `{name}` is not a string")))
 }
 
 store_diagnostic_optional_text: fn(value: RecordValue, name: String) -> String? StoreDiagnosticRecordError! {
-    decoded: record_value_as_optional_str(store_diagnostic_field(value, name))
+    decoded: record_value_as_optional_str(store_diagnostic_field(value, name)?)
     if decoded.problem == .Val(problem) -> return Err(store_diagnostic_error(problem))
     Ok(decoded.value)
 }
 
 store_diagnostic_list: fn(value: RecordValue, name: String) -> [RecordValue] StoreDiagnosticRecordError! {
-    decoded: record_value_as_list(store_diagnostic_field(value, name))
+    decoded: record_value_as_list(store_diagnostic_field(value, name)?)
     Ok(decoded.value ?? return Err(store_diagnostic_error(decoded.problem ?? "record field `{name}` is not a list")))
 }
 
@@ -434,7 +434,7 @@ store_diagnostic_offset: fn(value: RecordValue) -> Int StoreDiagnosticRecordErro
 }
 
 store_diagnostic_strings: fn(value: RecordValue, name: String) -> [String] StoreDiagnosticRecordError! {
-    decoded: record_value_str_list(store_diagnostic_field(value, name))
+    decoded: record_value_str_list(store_diagnostic_field(value, name)?)
     Ok(decoded.value ?? return Err(store_diagnostic_error(decoded.problem ?? "record field `{name}` is not a string list")))
 }
 
@@ -444,17 +444,17 @@ store_diagnostic_decode_span: fn(value: RecordValue) -> Span StoreDiagnosticReco
     if pair.len() != 2 {
         return Err(store_diagnostic_error("diagnostic span must be a [start, end] pair"))
     }
-    Ok(Span{start: store_diagnostic_offset(pair[0]), end: store_diagnostic_offset(pair[1])})
+    Ok(Span{start: store_diagnostic_offset(pair[0])?, end: store_diagnostic_offset(pair[1])?})
 }
 
 store_diagnostic_decode_optional_span: fn(value: RecordValue) -> Span? StoreDiagnosticRecordError! {
     if record_value_is_null(value) -> return Ok(None)
-    Ok(Val(store_diagnostic_decode_span(value)))
+    Ok(Val(store_diagnostic_decode_span(value)?))
 }
 
 store_diagnostic_decode_origin: fn(value: RecordValue, origins: [DiagnosticOrigin]) -> DiagnosticOrigin? StoreDiagnosticRecordError! {
     if record_value_is_null(value) -> return Ok(None)
-    index: store_diagnostic_offset(value)
+    index: store_diagnostic_offset(value)?
     if index >= origins.len() {
         return Err(store_diagnostic_error("diagnostic origin index is out of range"))
     }
@@ -462,45 +462,45 @@ store_diagnostic_decode_origin: fn(value: RecordValue, origins: [DiagnosticOrigi
 }
 
 store_diagnostic_decode_edit: fn(value: RecordValue) -> TextEdit StoreDiagnosticRecordError! {
-    Ok(TextEdit{span: store_diagnostic_decode_span(store_diagnostic_field(value, "span")), new_text: store_diagnostic_text(value, "text")})
+    Ok(TextEdit{span: store_diagnostic_decode_span(store_diagnostic_field(value, "span")?)?, new_text: store_diagnostic_text(value, "text")?})
 }
 
 store_diagnostic_decode_structured: fn(value: RecordValue) -> DiagnosticStructured StoreDiagnosticRecordError! {
-    kind: store_diagnostic_text(value, "kind")
+    kind: store_diagnostic_text(value, "kind")?
     if kind == {
         "suggested_edits" -> {
             ^edits: [TextEdit]{}
-            loop edit in store_diagnostic_list(value, "edits") {
-                edits.push(store_diagnostic_decode_edit(edit))
+            loop edit in store_diagnostic_list(value, "edits")? {
+                edits.push(store_diagnostic_decode_edit(edit)?)
             }
             Ok(DiagnosticStructured.SuggestedEdits{edits: edits})
         }
         "crypto_misuse" -> {
             ^actual: Int?{None}
-            if store_diagnostic_optional_text(value, "actual") == .Val(text) {
+            if store_diagnostic_optional_text(value, "actual")? == .Val(text) {
                 actual = Val(Int.parse(text) ?? return Err(store_diagnostic_error("invalid crypto misuse value `{text}`")))
             }
             Ok(
                 DiagnosticStructured.CryptoMisuse{
-                    reason: store_diagnostic_parse_crypto(store_diagnostic_text(value, "reason")),
-                    operation: store_diagnostic_text(value, "operation"),
-                    expected: store_diagnostic_optional_text(value, "expected"),
+                    reason: store_diagnostic_parse_crypto(store_diagnostic_text(value, "reason")?)?,
+                    operation: store_diagnostic_text(value, "operation")?,
+                    expected: store_diagnostic_optional_text(value, "expected")?,
                     actual: actual,
                 },
             )
         }
         "build_error" -> {
-            report: JetErrorReport.from_json(store_diagnostic_text(value, "report")) ?? return Err(store_diagnostic_error(err.message))
+            report: JetErrorReport.from_json(store_diagnostic_text(value, "report")?) ?? return Err(store_diagnostic_error(err.message))
             Ok(DiagnosticStructured.BuildError{report: store_diagnostic_build_error(report)})
         }
-        "runtime_host_fault" -> Ok(DiagnosticStructured.RuntimeHostFault{stdout: store_diagnostic_text(value, "stdout")})
+        "runtime_host_fault" -> Ok(DiagnosticStructured.RuntimeHostFault{stdout: store_diagnostic_text(value, "stdout")?})
         else -> Err(store_diagnostic_error("unknown structured diagnostic `{kind}`"))
     }
 }
 
 store_diagnostic_decode: fn(value: RecordValue, origins: [DiagnosticOrigin]) -> Diagnostic StoreDiagnosticRecordError! {
     ^labels: [DiagnosticLabel]{}
-    loop label in store_diagnostic_list(value, "labels") {
+    loop label in store_diagnostic_list(value, "labels")? {
         decoded: record_value_as_list(label)
         parts: decoded.value ?? return Err(store_diagnostic_error(decoded.problem ?? "diagnostic label must be [start, end, message]"))
         if parts.len() != 3 {
@@ -509,51 +509,51 @@ store_diagnostic_decode: fn(value: RecordValue, origins: [DiagnosticOrigin]) -> 
         message: record_value_as_str(parts[2])
         labels.push(
             DiagnosticLabel{
-                span: Span{start: store_diagnostic_offset(parts[0]), end: store_diagnostic_offset(parts[1])},
+                span: Span{start: store_diagnostic_offset(parts[0])?, end: store_diagnostic_offset(parts[1])?},
                 message: message.value ?? return Err(store_diagnostic_error(message.problem ?? "diagnostic label message is not a string")),
             },
         )
     }
     ^causes: [DiagnosticCause]{}
-    loop cause in store_diagnostic_list(value, "cause") {
+    loop cause in store_diagnostic_list(value, "cause")? {
         causes.push(
             DiagnosticCause{
-                code: store_diagnostic_text(cause, "code"),
-                span: store_diagnostic_decode_optional_span(store_diagnostic_field(cause, "span")),
-                origin: store_diagnostic_decode_origin(store_diagnostic_field(cause, "origin"), origins),
+                code: store_diagnostic_text(cause, "code")?,
+                span: store_diagnostic_decode_optional_span(store_diagnostic_field(cause, "span")?)?,
+                origin: store_diagnostic_decode_origin(store_diagnostic_field(cause, "origin")?, origins)?,
             },
         )
     }
-    edit_value: store_diagnostic_field(value, "edit")
-    edit: if record_value_is_null(edit_value) -> None else -> Val(store_diagnostic_decode_edit(edit_value))
-    no_fix_value: store_diagnostic_field(value, "no_fix")
-    no_fix: if record_value_is_null(no_fix_value) -> None else -> Val(store_diagnostic_parse_no_fix(store_diagnostic_text(no_fix_value, "kind"), store_diagnostic_text(no_fix_value, "next")))
-    structured_value: store_diagnostic_field(value, "structured")
-    structured: if record_value_is_null(structured_value) -> None else -> Val(store_diagnostic_decode_structured(structured_value))
-    applicability: if store_diagnostic_optional_text(value, "applicability") == .Val(text) -> Val(store_diagnostic_parse_applicability(text)) else -> None
-    safety: if store_diagnostic_optional_text(value, "safety") == .Val(text) -> Val(store_diagnostic_parse_safety(text)) else -> None
+    edit_value: store_diagnostic_field(value, "edit")?
+    edit: if record_value_is_null(edit_value) -> None else -> Val(store_diagnostic_decode_edit(edit_value)?)
+    no_fix_value: store_diagnostic_field(value, "no_fix")?
+    no_fix: if record_value_is_null(no_fix_value) -> None else -> Val(store_diagnostic_parse_no_fix(store_diagnostic_text(no_fix_value, "kind")?, store_diagnostic_text(no_fix_value, "next")?)?)
+    structured_value: store_diagnostic_field(value, "structured")?
+    structured: if record_value_is_null(structured_value) -> None else -> Val(store_diagnostic_decode_structured(structured_value)?)
+    applicability: if store_diagnostic_optional_text(value, "applicability")? == .Val(text) -> Val(store_diagnostic_parse_applicability(text)?) else -> None
+    safety: if store_diagnostic_optional_text(value, "safety")? == .Val(text) -> Val(store_diagnostic_parse_safety(text)?) else -> None
     Ok(
         Diagnostic{
-            moment: store_diagnostic_parse_moment(store_diagnostic_text(value, "moment")),
-            severity: store_diagnostic_parse_severity(store_diagnostic_text(value, "severity")),
-            code: store_diagnostic_text(value, "code"),
-            what: store_diagnostic_text(value, "what"),
-            why: store_diagnostic_text(value, "why"),
-            fix: store_diagnostic_text(value, "fix"),
-            span: store_diagnostic_decode_optional_span(store_diagnostic_field(value, "span")),
-            origin: store_diagnostic_decode_origin(store_diagnostic_field(value, "origin"), origins),
+            moment: store_diagnostic_parse_moment(store_diagnostic_text(value, "moment")?)?,
+            severity: store_diagnostic_parse_severity(store_diagnostic_text(value, "severity")?)?,
+            code: store_diagnostic_text(value, "code")?,
+            what: store_diagnostic_text(value, "what")?,
+            why: store_diagnostic_text(value, "why")?,
+            fix: store_diagnostic_text(value, "fix")?,
+            span: store_diagnostic_decode_optional_span(store_diagnostic_field(value, "span")?)?,
+            origin: store_diagnostic_decode_origin(store_diagnostic_field(value, "origin")?, origins)?,
             labels: labels,
             cause: causes,
             edit: edit,
             applicability: applicability,
             safety: safety,
             no_fix_reason: no_fix,
-            detail: store_diagnostic_optional_text(value, "detail"),
+            detail: store_diagnostic_optional_text(value, "detail")?,
             structured: structured,
-            denial_kind: store_diagnostic_optional_text(value, "denial_kind"),
-            call_chain: store_diagnostic_strings(value, "call_chain"),
-            scope_chain: store_diagnostic_strings(value, "scope_chain"),
-            nearest_granting_scope: store_diagnostic_optional_text(value, "nearest_granting_scope"),
+            denial_kind: store_diagnostic_optional_text(value, "denial_kind")?,
+            call_chain: store_diagnostic_strings(value, "call_chain")?,
+            scope_chain: store_diagnostic_strings(value, "scope_chain")?,
+            nearest_granting_scope: store_diagnostic_optional_text(value, "nearest_granting_scope")?,
         },
     )
 }

@@ -68,7 +68,7 @@ x64_comptime_spawn: fn(image: X64Executable, stdout: Bool, tracer: Int{0}) -> X6
         }
         if ends.len() != 2 {
             loop fd in pipes -> x64_comptime_close_fd(fd)
-            x64_comptime_close(child)
+            x64_comptime_close(^child)
             child.failure = "can't create the comptime child's pipes"
             return child
         }
@@ -77,7 +77,7 @@ x64_comptime_spawn: fn(image: X64Executable, stdout: Bool, tracer: Int{0}) -> X6
     }
     // No parent_death: the lifeline ends the child with the compiler instead.
     launch: X64Launch{argv: [String]{"jet-comptime"}, env: Val([String]{}), executable: "", name: "jet-comptime", relaunch: [String]{}, parent_death: false, read_scope: [String]{}}
-    shm_fd: x64_comptime_shm_open(child)
+    shm_fd: x64_comptime_shm_open(^child)
     fds: x64_comptime_spawn_fds(pipes, shm_fd)
     loaded: x64_executable_load(image)
     ^spawned: X64Spawned{pid: -1, failure: ""}
@@ -106,7 +106,7 @@ x64_comptime_spawn: fn(image: X64Executable, stdout: Bool, tracer: Int{0}) -> X6
     if spawned.failure != "" {
         x64_comptime_close_fd(pipes[8])
         child.failure = "can't start the comptime child: {spawned.failure}"
-        x64_comptime_close(child)
+        x64_comptime_close(^child)
         return child
     }
     child.pid = spawned.pid
@@ -114,27 +114,27 @@ x64_comptime_spawn: fn(image: X64Executable, stdout: Bool, tracer: Int{0}) -> X6
     x64_comptime_close_fd(pipes[8])
     if tied != 0 {
         child.failure = "can't tie the comptime child to this process ({-tied})"
-        x64_comptime_close(child)
+        x64_comptime_close(^child)
         return child
     }
-    hello: x64_comptime_receive(child) ?? {
+    hello: x64_comptime_receive(^child) ?? {
         child.failure = x64_comptime_end_text(child, "before it started")
-        x64_comptime_close(child)
+        x64_comptime_close(^child)
         return child
     }
     child.shm_ready = child.shm != 0 && x64_comptime_word(hello, 16) != 0
     count: x64_comptime_word(hello, 8)
-    table: x64_comptime_receive_bytes(child, 8 * count) ?? {
+    table: x64_comptime_receive_bytes(^child, 8 * count) ?? {
         child.failure = x64_comptime_end_text(child, "before it started")
-        x64_comptime_close(child)
+        x64_comptime_close(^child)
         return child
     }
     loop index in 0..<count -> child.entries.push(x64_comptime_word(table, 8 * index))
-    if child.entries.len() == 0 || !x64_comptime_filter_child(child, stdout, tracer) {
+    if child.entries.len() == 0 || !x64_comptime_filter_child(^child, stdout, tracer) {
         if child.failure == "" {
             child.failure = x64_comptime_end_text(child, "before it refused its effects")
         }
-        x64_comptime_close(child)
+        x64_comptime_close(^child)
     }
     child
 }
@@ -158,10 +158,10 @@ x64_comptime_filter_child: fn(child: ^X64ComptimeChild, stdout: Bool, tracer: In
     }
     program: x64_comptime_filter(stdout, child.cookie)
     handler: child.entries[0]
-    if !x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_FILTER, [Int]{handler, program.len(), child.cookie, tracer}), program) {
+    if !x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_FILTER, [Int]{handler, program.len(), child.cookie, tracer}), program) {
         return false
     }
-    done: x64_comptime_receive(child) ?? return false
+    done: x64_comptime_receive(^child) ?? return false
     loop index in 1..<5 {
         result: x64_comptime_word(done, 8 * index)
         if result != 0 {
@@ -177,7 +177,7 @@ x64_comptime_filter_child: fn(child: ^X64ComptimeChild, stdout: Bool, tracer: In
 x64_comptime_admit: fn(child: ^X64ComptimeChild, open: Bool{false}) -> Bool {
     if child.admitted == open -> return true
     child.admitted = open
-    x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_ADMIT, [Int]{if open -> 1 else -> 0}), [U8]{})
+    x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_ADMIT, [Int]{if open -> 1 else -> 0}), [U8]{})
 }
 
 // What the child left behind when it ended `when`.
@@ -275,9 +275,9 @@ x64_comptime_send: fn(child: ^X64ComptimeChild, frame: [U8], payload: [U8], via_
         }
         // Payload was either staged in child.shm or written over child.command.
     }
-    if error == 0 -> return x64_comptime_sent(child, frame, via_shm)
+    if error == 0 -> return x64_comptime_sent(^child, frame, via_shm)
     // The child is gone; its end is what its exit says.
-    x64_comptime_reap(child, false)
+    x64_comptime_reap(^child, false)
     false
 }
 
@@ -298,30 +298,30 @@ x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int) -> [U8]? {
         if ready == -4 -> next
         if os_failed(ready) {
             child.failure = "can't wait for the comptime child ({-ready})"
-            x64_comptime_reap(child, true)
+            x64_comptime_reap(^child, true)
             return None
         }
         ^events: [Int]{}
         #Unsafe("poll wrote the entries' returned events") {
             loop index in 0..<3 { events.push((os_load_word(poll + 8 * index) >> 48) & 65535) }
         }
-        if events[1] != 0 -> ^_: x64_comptime_drain(child, false)
-        if events[2] != 0 -> ^_: x64_comptime_drain(child, true)
+        if events[1] != 0 -> ^_: x64_comptime_drain(^child, false)
+        if events[2] != 0 -> ^_: x64_comptime_drain(^child, true)
         if events[0] != 0 {
             want: if count - bytes.len() < X64_COMPTIME_BUFFER -> count - bytes.len() else -> X64_COMPTIME_BUFFER
             moved: os_read(child.reply, child.scratch + 4096, want)
             if moved == -4 -> next
             if moved <= 0 {
-                x64_comptime_reap(child, false)
+                x64_comptime_reap(^child, false)
                 return None
             }
             ^appended: false
             #Unsafe("os_read just wrote `moved` bytes past the scratch page's first page") {
-                appended = x64_comptime_take(child.scratch + 4096, moved, bytes)
+                appended = x64_comptime_take(child.scratch + 4096, moved, ^bytes)
             }
             if !appended {
                 child.failure = "the comptime child's {moved} reply bytes don't fit in memory"
-                x64_comptime_reap(child, true)
+                x64_comptime_reap(^child, true)
                 return None
             }
         }
@@ -353,8 +353,8 @@ x64_comptime_settle: fn(child: ^X64ComptimeChild) {
         #Unsafe("poll wrote the entries' returned events") {
             loop index in 0..<2 { events.push((os_load_word(poll + 8 * index) >> 48) & 65535) }
         }
-        if events[0] != 0 -> ^_: x64_comptime_drain(child, false)
-        if events[1] != 0 -> ^_: x64_comptime_drain(child, true)
+        if events[0] != 0 -> ^_: x64_comptime_drain(^child, false)
+        if events[1] != 0 -> ^_: x64_comptime_drain(^child, true)
     }
 }
 
@@ -372,7 +372,7 @@ x64_comptime_drain: fn(child: ^X64ComptimeChild, errors: Bool) -> Bool {
     }
     ^appended: false
     #Unsafe("os_read just wrote `moved` bytes past the scratch page's first page") {
-        appended = if errors -> x64_comptime_take(child.scratch + 4096, moved, child.stderr) else -> x64_comptime_take(child.scratch + 4096, moved, child.stdout)
+        appended = if errors -> x64_comptime_take(child.scratch + 4096, moved, ^child.stderr) else -> x64_comptime_take(child.scratch + 4096, moved, ^child.stdout)
     }
     if !appended {
         if child.failure == "" -> child.failure = "the comptime child's {moved} reply bytes don't fit in memory"
@@ -387,7 +387,7 @@ x64_comptime_drain: fn(child: ^X64ComptimeChild, errors: Bool) -> Bool {
 // move; false if the destination buffer cannot grow.
 #Unsafe("the caller's `count` bytes at `address` lie in our mapping")
 x64_comptime_take: fn(address: Int, count: Int, bytes: ^[U8]) -> Bool {
-    mem.list_append<U8>(bytes, mem.Ptr<U8>.from_addr(address), count)
+    mem.list_append<U8>(^bytes, mem.Ptr<U8>.from_addr(address), count)
 }
 
 // Waits for the child (killing it first when `kill`), collecting what it
@@ -400,10 +400,10 @@ x64_comptime_reap: fn(child: ^X64ComptimeChild, kill: Bool) {
         #Unsafe("kills our own child") { ^_: os_syscall(62, child.pid, 9, 0, 0, 0, 0) }
     }
     // The output pipes end when the child does.
-    loop x64_comptime_drain(child, false) {
+    loop x64_comptime_drain(^child, false) {
 
     }
-    loop x64_comptime_drain(child, true) {
+    loop x64_comptime_drain(^child, true) {
 
     }
     ^result: 0
@@ -433,8 +433,8 @@ x64_comptime_reap: fn(child: ^X64ComptimeChild, kill: Bool) {
 // Ends a live child and releases its buffers.
 x64_comptime_close: fn(child: ^X64ComptimeChild) {
     if child.pid > 0 {
-        ^_: x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_EXIT, [Int]{}), [U8]{})
-        x64_comptime_reap(child, false)
+        ^_: x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_EXIT, [Int]{}), [U8]{})
+        x64_comptime_reap(^child, false)
     }
     x64_comptime_close_fd(child.command)
     x64_comptime_close_fd(child.reply)
@@ -459,7 +459,7 @@ x64_comptime_close: fn(child: ^X64ComptimeChild) {
 
 // One reply frame, or None once the child ended or ran out of time.
 x64_comptime_receive: fn(child: ^X64ComptimeChild) -> [U8]? {
-    x64_comptime_receive_bytes(child, X64_COMPTIME_FRAME_BYTES)
+    x64_comptime_receive_bytes(^child, X64_COMPTIME_FRAME_BYTES)
 }
 
 // Opens and maps the child's shared staging memfd; returns the child-side fd
@@ -509,10 +509,10 @@ x64_comptime_read_memory: fn(child: ^X64ComptimeChild, address: Int, count: Int)
         }
     }
     was_pending: child.write_pending
-    if !x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_READ, [Int]{address, count}), [U8]{}) {
+    if !x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_READ, [Int]{address, count}), [U8]{}) {
         return None
     }
-    bytes: x64_comptime_receive_bytes(child, count) ?? return None
+    bytes: x64_comptime_receive_bytes(^child, count) ?? return None
     if !was_pending && child.vm_read_ok -> child.vm_read_ok = false
     Val(bytes)
 }
@@ -521,13 +521,13 @@ x64_comptime_read_memory: fn(child: ^X64ComptimeChild, address: Int, count: Int)
 // fits, avoiding pipe payload writes and child scratch allocation.
 x64_comptime_shm_text: fn(child: ^X64ComptimeChild, bytes: [U8]) -> Int? {
     if !child.shm_ready || bytes.len() > X64_COMPTIME_SHM_SIZE - 8 -> return None
-    if !x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_SHM_TEXT, [Int]{bytes.len()}), bytes, via_shm: true) {
+    if !x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_SHM_TEXT, [Int]{bytes.len()}), bytes, via_shm: true) {
         return None
     }
-    reply: x64_comptime_receive(child) ?? return None
+    reply: x64_comptime_receive(^child) ?? return None
     if x64_comptime_word(reply, 0) != X64_COMPTIME_DONE {
         child.failure = "the comptime child answered SHM_TEXT with frame {x64_comptime_word(reply, 0)}"
-        x64_comptime_reap(child, true)
+        x64_comptime_reap(^child, true)
         return None
     }
     Val(x64_comptime_word(reply, 8))
@@ -537,13 +537,13 @@ x64_comptime_shm_text: fn(child: ^X64ComptimeChild, bytes: [U8]) -> Int? {
 // when it fits; returns false if SHM is unavailable or the write failed.
 x64_comptime_shm_write: fn(child: ^X64ComptimeChild, address: Int, bytes: [U8]) -> Bool {
     if !child.shm_ready || bytes.len() > X64_COMPTIME_SHM_SIZE - 8 -> return false
-    if !x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_SHM_WRITE, [Int]{address, bytes.len()}), bytes, via_shm: true) {
+    if !x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_SHM_WRITE, [Int]{address, bytes.len()}), bytes, via_shm: true) {
         return false
     }
-    reply: x64_comptime_receive(child) ?? return false
+    reply: x64_comptime_receive(^child) ?? return false
     if x64_comptime_word(reply, 0) != X64_COMPTIME_DONE {
         child.failure = "the comptime child answered SHM_WRITE with frame {x64_comptime_word(reply, 0)}"
-        x64_comptime_reap(child, true)
+        x64_comptime_reap(^child, true)
         return false
     }
     true
@@ -599,10 +599,10 @@ x64_comptime_facts: fn(exe: X64Executable) -> [U8] Never! {
     ^facts: x64_executable_header(exe)
     facts.extend(exe.tail)
     shift: exe.tail_at - 64
-    x64_comptime_facts_put(facts, 32, 8, 0)
-    x64_comptime_facts_put(facts, 56, 2, 0)
+    x64_comptime_facts_put(^facts, 32, 8, 0)
+    x64_comptime_facts_put(^facts, 56, 2, 0)
     sections: x64_comptime_unsigned(facts, 40, 8) - shift
-    x64_comptime_facts_put(facts, 40, 8, sections)
+    x64_comptime_facts_put(^facts, 40, 8, sections)
     header_size: x64_comptime_unsigned(facts, 58, 2)
     count: x64_comptime_unsigned(facts, 60, 2)
     loop section in 0..<count {
@@ -610,11 +610,11 @@ x64_comptime_facts: fn(exe: X64Executable) -> [U8] Never! {
         if at < 64 || at + 64 > facts.len() -> break
         offset: x64_comptime_unsigned(facts, at + 24, 8)
         if {
-            offset >= exe.tail_at -> x64_comptime_facts_put(facts, at + 24, 8, offset - shift)
+            offset >= exe.tail_at -> x64_comptime_facts_put(^facts, at + 24, 8, offset - shift)
             x64_comptime_unsigned(facts, at + 4, 4) != 0 -> {
                 // SHT_NOBITS: the section's bytes are the image's, not here.
-                x64_comptime_facts_put(facts, at + 4, 4, 8)
-                x64_comptime_facts_put(facts, at + 24, 8, 64)
+                x64_comptime_facts_put(^facts, at + 4, 4, 8)
+                x64_comptime_facts_put(^facts, at + 24, 8, 64)
             }
         }
     }
@@ -639,21 +639,21 @@ x64_comptime_load: fn(child: ^X64ComptimeChild, code: X64ComptimeCode) -> String
             if segment.flags & 1 != 0 -> protection += 4
             if segment.flags & 2 != 0 -> protection += 2
             if segment.flags & 4 != 0 -> protection += 1
-            x64_comptime_put_word(staged, low)
-            x64_comptime_put_word(staged, end - low)
-            x64_comptime_put_word(staged, segment.vaddr)
-            x64_comptime_put_word(staged, segment.file_size)
-            x64_comptime_put_word(staged, protection)
-            x64_comptime_put_word(staged, table_bytes + segment.offset)
+            x64_comptime_put_word(^staged, low)
+            x64_comptime_put_word(^staged, end - low)
+            x64_comptime_put_word(^staged, segment.vaddr)
+            x64_comptime_put_word(^staged, segment.file_size)
+            x64_comptime_put_word(^staged, protection)
+            x64_comptime_put_word(^staged, table_bytes + segment.offset)
         }
         if code.bytes.len() > 0 -> staged.extend(code.bytes)
-        if !x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_SHM_LOAD, [Int]{code.segments.len()}), staged, via_shm: true) {
+        if !x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_SHM_LOAD, [Int]{code.segments.len()}), staged, via_shm: true) {
             return x64_comptime_end_text(child, "while its code loaded")
         }
-        reply: x64_comptime_receive(child) ?? return x64_comptime_end_text(child, "while its code loaded")
+        reply: x64_comptime_receive(^child) ?? return x64_comptime_end_text(child, "while its code loaded")
         if x64_comptime_word(reply, 0) != X64_COMPTIME_DONE {
             child.failure = "the comptime child answered SHM_LOAD with frame {x64_comptime_word(reply, 0)}"
-            x64_comptime_reap(child, true)
+            x64_comptime_reap(^child, true)
             return x64_comptime_end_text(child, "while its code loaded")
         }
         status: x64_comptime_word(reply, 8)
@@ -665,14 +665,14 @@ x64_comptime_load: fn(child: ^X64ComptimeChild, code: X64ComptimeCode) -> String
     loop segment in code.segments {
         low: segment.vaddr - segment.vaddr % OS_PAGE_SIZE
         end: os_page_round(segment.vaddr + segment.memory_size)
-        mapped: x64_comptime_ask(child, X64_COMPTIME_MAP, [Int]{low, end - low}) ?? return x64_comptime_end_text(child, "while its code loaded")
+        mapped: x64_comptime_ask(^child, X64_COMPTIME_MAP, [Int]{low, end - low}) ?? return x64_comptime_end_text(child, "while its code loaded")
         if mapped != low {
             return "the comptime child couldn't map {end - low} bytes at {low} ({mapped})"
         }
         if segment.file_size > 0 {
             ^bytes: [U8]{}
             bytes.extend(code.bytes[segment.offset..<(segment.offset + segment.file_size)])
-            if !x64_comptime_send(child, x64_comptime_frame(X64_COMPTIME_WRITE, [Int]{segment.vaddr, segment.file_size}), bytes) {
+            if !x64_comptime_send(^child, x64_comptime_frame(X64_COMPTIME_WRITE, [Int]{segment.vaddr, segment.file_size}), bytes) {
                 return x64_comptime_end_text(child, "while its code loaded")
             }
         }
@@ -681,7 +681,7 @@ x64_comptime_load: fn(child: ^X64ComptimeChild, code: X64ComptimeCode) -> String
         if segment.flags & 1 != 0 -> protection += 4
         if segment.flags & 2 != 0 -> protection += 2
         if segment.flags & 4 != 0 -> protection += 1
-        protected: x64_comptime_ask(child, X64_COMPTIME_PROTECT, [Int]{low, end - low, protection}) ?? return x64_comptime_end_text(child, "while its code loaded")
+        protected: x64_comptime_ask(^child, X64_COMPTIME_PROTECT, [Int]{low, end - low, protection}) ?? return x64_comptime_end_text(child, "while its code loaded")
         if protected != 0 {
             return "the comptime child couldn't protect its code at {low} ({protected})"
         }
@@ -692,11 +692,11 @@ x64_comptime_load: fn(child: ^X64ComptimeChild, code: X64ComptimeCode) -> String
 // Sends command `kind` and returns its DONE word; None when the child
 // ended or answered anything else.
 x64_comptime_ask: fn(child: ^X64ComptimeChild, kind: Int, operands: [Int]) -> Int? {
-    if !x64_comptime_send(child, x64_comptime_frame(kind, operands), [U8]{}) -> return None
-    reply: x64_comptime_receive(child) ?? return None
+    if !x64_comptime_send(^child, x64_comptime_frame(kind, operands), [U8]{}) -> return None
+    reply: x64_comptime_receive(^child) ?? return None
     if x64_comptime_word(reply, 0) != X64_COMPTIME_DONE {
         child.failure = "the comptime child answered command {kind} with frame {x64_comptime_word(reply, 0)}"
-        x64_comptime_reap(child, true)
+        x64_comptime_reap(^child, true)
         return None
     }
     Val(x64_comptime_word(reply, 8))
@@ -760,7 +760,7 @@ x64_comptime_symbols: fn(header: [U8], file: [U8], file_at: Int, prefix: String,
             ^end: at
             loop end < file.len() && file[end] != (U8{0}) -> end += 1
             // A name that is not UTF-8 gets an id that no String finds.
-            id: name_index(name_intern_bytes(found.names, file, at, end))
+            id: name_index(name_intern_bytes(^found.names, file, at, end))
             loop found.address.len() <= id -> found.address.push(-1)
             found.address[id] = x64_comptime_unsigned(file, entry + 8, 8)
         }
@@ -808,7 +808,7 @@ x64_comptime_functions: fn(header: [U8], file: [U8], file_at: Int, symbols: ^Nam
             ^end: at
             loop end < file.len() && file[end] != (U8{0}) -> end += 1
             if at >= end -> next
-            held: if every -> Val(name_intern_bytes(symbols, file, at, end)) else -> name_find_bytes(symbols, file, at, end)
+            held: if every -> Val(name_intern_bytes(^symbols, file, at, end)) else -> name_find_bytes(symbols, file, at, end)
             name: held ?? next
             start: x64_comptime_unsigned(file, entry + 8, 8)
             found.push(X64ComptimeFunction{start: start, end: start + x64_comptime_unsigned(file, entry + 16, 8), name: name_index(name)})

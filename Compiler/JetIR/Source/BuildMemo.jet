@@ -45,7 +45,7 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) N
     ^size: 0
     loop binding in b.bindings {
         if binding.indirect >= 0 || binding.write {
-            return ir_fail(b, span, "memo key through the write parameter {binding.name}")
+            return ir_fail(^b, span, "memo key through the write parameter {binding.name}")
         }
         row: b.f.slot_type[binding.slot]
         rows.push(row)
@@ -59,7 +59,7 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) N
             "trace" -> Type.String
             else -> Type.Int
         }
-        read: ir_context_read(m, p, b, ty, field, span)
+        read: ir_context_read(^m, p, ^b, ty, field, span)
         if ir_failed(b) {
             return
         }
@@ -72,7 +72,7 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) N
     }
     loop read in function.effects.context_keys {
         if ir_unit_type(read.ty) -> next
-        value: ir_context_lookup(m, p, b, read.ty, read.key, span)
+        value: ir_context_lookup(^m, p, ^b, read.ty, read.key, span)
         if ir_failed(b) {
             return
         }
@@ -92,59 +92,59 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) N
     if result_row >= 0 -> size += ir_align8(m.types[result_row].size)
     if size == 0 -> size = 8
     key: b.f.key.copy()
-    cell: ir_memo_cell(m, b, key)
-    word_row: ir_word_row(m)
+    cell: ir_memo_cell(^m, ^b, key)
+    word_row: ir_word_row(^m)
     stopping: b.stopping
     b.stopping = true
-    _: ir_runtime(m, b, "jet_rt_memo_lock", [Int]{cell}, -1)
-    count: ir_runtime(m, b, "jet_rt_memo_len", [Int]{cell}, word_row)
-    index: ir_word_const(m, b, 0)
-    one: ir_word_const(m, b, 1)
-    missed: ir_open(b.f, IROp.Block, b.line)
-    _: ir_open(b.f, IROp.Loop, b.line)
-    more: ir_bool_op(m, b, IROp.Lt, index, count)
-    ir_exit_unless(m, b, more, missed)
-    entry: ir_runtime(m, b, "jet_rt_memo_entry", [Int]{cell, index}, word_row)
-    differ: ir_open(b.f, IROp.Block, b.line)
+    _: ir_runtime(^m, ^b, "jet_rt_memo_lock", [Int]{cell}, -1)
+    count: ir_runtime(^m, ^b, "jet_rt_memo_len", [Int]{cell}, word_row)
+    index: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+    missed: ir_open(^b.f, IROp.Block, b.line)
+    _: ir_open(^b.f, IROp.Loop, b.line)
+    more: ir_bool_op(^m, ^b, IROp.Lt, index, count)
+    ir_exit_unless(m, ^b, more, missed)
+    entry: ir_runtime(^m, ^b, "jet_rt_memo_entry", [Int]{cell, index}, word_row)
+    differ: ir_open(^b.f, IROp.Block, b.line)
     loop at in 0..<keys.len() {
-        stored: ir_load_at(m, b, entry, offsets[at], rows[at])
-        if stored >= 0 -> ir_equal_into(m, p, b, rows[at], keys[at], stored, differ, true, span)
+        stored: ir_load_at(m, ^b, entry, offsets[at], rows[at])
+        if stored >= 0 -> ir_equal_into(^m, p, ^b, rows[at], keys[at], stored, differ, true, span)
     }
     if ir_failed(b) {
         return
     }
-    _: ir_runtime(m, b, "jet_rt_memo_hit", [Int]{cell, index}, -1)
+    _: ir_runtime(^m, ^b, "jet_rt_memo_hit", [Int]{cell, index}, -1)
     ^result: -1
     if result_row >= 0 {
-        stored: ir_load_at(m, b, entry, value_offset, result_row)
-        if stored >= 0 -> result = ir_copy_value(m, p, b, stored, span)
+        stored: ir_load_at(m, ^b, entry, value_offset, result_row)
+        if stored >= 0 -> result = ir_copy_value(^m, p, ^b, stored, span)
     }
-    _: ir_runtime(m, b, "jet_rt_memo_unlock", [Int]{cell}, -1)
+    _: ir_runtime(^m, ^b, "jet_rt_memo_unlock", [Int]{cell}, -1)
     b.stopping = stopping
-    loop slot in owned -> ir_emit(b.f, IROp.Drop, -1, slot, -1, -1, b.line)
-    ir_emit_return(m, b, result)
-    ir_end(b.f, b.line)
-    ir_emit(b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
-    ir_emit(b.f, IROp.Br, -1, 0, -1, -1, b.line)
-    ir_end(b.f, b.line)
+    loop slot in owned -> ir_emit(^b.f, IROp.Drop, -1, slot, -1, -1, b.line)
+    ir_emit_return(^m, ^b, result)
+    ir_end(^b.f, b.line)
+    ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+    ir_end(^b.f, b.line)
     // The scan ran past the last entry: the miss path follows `missed`.
-    ir_end(b.f, b.line)
+    ir_end(^b.f, b.line)
     b.stopping = true
-    _: ir_runtime(m, b, "jet_rt_memo_miss", [Int]{cell}, -1)
-    _: ir_runtime(m, b, "jet_rt_memo_unlock", [Int]{cell}, -1)
+    _: ir_runtime(^m, ^b, "jet_rt_memo_miss", [Int]{cell}, -1)
+    _: ir_runtime(^m, ^b, "jet_rt_memo_unlock", [Int]{cell}, -1)
     b.stopping = stopping
-    bytes: ir_word_const(m, b, size)
+    bytes: ir_word_const(^m, ^b, size)
     // The store outlives any `#Context(allocator:)` block: its entry is the
     // heap's (jet_rt_alloc_8), and what it holds moves there (BuildMove.jet).
-    opened: ir_runtime(m, b, "jet_rt_alloc_8", [Int]{bytes}, word_row)
+    opened: ir_runtime(^m, ^b, "jet_rt_alloc_8", [Int]{bytes}, word_row)
     loop at in 0..<keys.len() {
         if m.types[rows[at]].kind == .Unit -> next
-        duplicate: if owned.contains(keys[at]) -> keys[at] else -> ir_copy_value(m, p, b, keys[at], span)
-        ir_store_at(m, p, b, opened, offsets[at], duplicate)
-        ir_move_stored(m, p, b, rows[at], opened, offsets[at])
+        duplicate: if owned.contains(keys[at]) -> keys[at] else -> ir_copy_value(^m, p, ^b, keys[at], span)
+        ir_store_at(^m, p, ^b, opened, offsets[at], duplicate)
+        ir_move_stored(^m, p, ^b, rows[at], opened, offsets[at])
     }
     if m.test_reset {
-        cell_object: ir_memo_cell_object(m, key)
+        cell_object: ir_memo_cell_object(^m, key)
         ^seen: false
         loop existing in m.test_memo_resets {
             if existing.cell == cell_object {
@@ -174,7 +174,7 @@ ir_memo_cell_object: fn(m: ^IRModule, key: String) -> Int Never! {
         m.data.push(cell)
         // No address words; the entry marks a word-aligned static object.
         m.data_relocs[object] = [IRDataReloc]{}
-        name_column_set(m.constant_rows_keys, m.constant_rows, object_key, object)
+        name_column_set(^m.constant_rows_keys, ^m.constant_rows, object_key, object)
     }
     object
 }
@@ -183,10 +183,10 @@ ir_memo_cell_object: fn(m: ^IRModule, key: String) -> Int Never! {
 // `key`, a zeroed writable static object (Memo.jet's [mutex, count,
 // capacity, entries, hits, misses]) per function instance.
 ir_memo_cell: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int Never! {
-    object: ir_memo_cell_object(m, key)
-    pointer_row: ir_pointer_row(m)
-    address: ir_temp(m, b, pointer_row)
-    ir_emit(b.f, IROp.DataAddress, address, object, -1, -1, b.line)
+    object: ir_memo_cell_object(^m, key)
+    pointer_row: ir_pointer_row(^m)
+    address: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.DataAddress, address, object, -1, -1, b.line)
     address
 }
 
@@ -197,13 +197,13 @@ ir_memo_cell: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int Never! {
 ir_memo_stats: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, function: DeclID, bound: String, span: Span) -> Int Never! {
     row: ir_decl_row(p, function)
     if row < 0 {
-        return ir_fail_slot(b, span, "memo statistics of a function (declaration {decl_id_index(function)}) outside the checked program")
+        return ir_fail_slot(^b, span, "memo statistics of a function (declaration {decl_id_index(function)}) outside the checked program")
     }
-    cell: ir_memo_cell(m, b, p.functions[row].key)
-    string_row: ir_string_row(m)
-    text: ir_temp(m, b, string_row)
-    ir_emit(b.f, IROp.ConstText, text, ir_intern_text(m, bound), -1, -1, b.line)
-    ir_route_plain(m, p, b, "jet_rt_memo_stats", [Int]{cell, text}, IRRouteCarrier.Handle{name: "MemoStats"}, ty, span)
+    cell: ir_memo_cell(^m, ^b, p.functions[row].key)
+    string_row: ir_string_row(^m)
+    text: ir_temp(m, ^b, string_row)
+    ir_emit(^b.f, IROp.ConstText, text, ir_intern_text(^m, bound), -1, -1, b.line)
+    ir_route_plain(^m, p, ^b, "jet_rt_memo_stats", [Int]{cell, text}, IRRouteCarrier.Handle{name: "MemoStats"}, ty, span)
 }
 
 // A return of `slot` (-1: nothing) from a memoized body: a copy of the result
@@ -214,36 +214,36 @@ ir_memo_file: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Spa
     result_row: b.f.result
     slot_row: if slot >= 0 -> b.f.slot_type[slot] else -> -1
     if slot >= 0 && slot_row != result_row {
-        return ir_fail(b, span, "memo result of type row {slot_row}, not the function's result row {result_row}")
+        return ir_fail(^b, span, "memo result of type row {slot_row}, not the function's result row {result_row}")
     }
     if slot >= 0 && m.types[result_row].kind != .Unit {
-        duplicate: ir_copy_value(m, p, b, slot, span)
-        ir_store_at(m, p, b, memo.entry, memo.value_offset, duplicate)
-        ir_move_stored(m, p, b, result_row, memo.entry, memo.value_offset)
+        duplicate: ir_copy_value(^m, p, ^b, slot, span)
+        ir_store_at(^m, p, ^b, memo.entry, memo.value_offset, duplicate)
+        ir_move_stored(^m, p, ^b, result_row, memo.entry, memo.value_offset)
     }
-    word_row: ir_word_row(m)
+    word_row: ir_word_row(^m)
     stopping: b.stopping
     b.stopping = true
-    _: ir_runtime(m, b, "jet_rt_memo_lock", [Int]{memo.cell}, -1)
-    bound: ir_word_const(m, b, memo.bound)
-    evicted: ir_runtime(m, b, "jet_rt_memo_file", [Int]{memo.cell, memo.entry, bound}, word_row)
-    _: ir_runtime(m, b, "jet_rt_memo_unlock", [Int]{memo.cell}, -1)
+    _: ir_runtime(^m, ^b, "jet_rt_memo_lock", [Int]{memo.cell}, -1)
+    bound: ir_word_const(^m, ^b, memo.bound)
+    evicted: ir_runtime(^m, ^b, "jet_rt_memo_file", [Int]{memo.cell, memo.entry, bound}, word_row)
+    _: ir_runtime(^m, ^b, "jet_rt_memo_unlock", [Int]{memo.cell}, -1)
     b.stopping = stopping
-    zero: ir_word_const(m, b, 0)
-    some: ir_bool_op(m, b, IROp.Ne, evicted, zero)
-    ir_open_if(b.f, some, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    some: ir_bool_op(^m, ^b, IROp.Ne, evicted, zero)
+    ir_open_if(^b.f, some, b.line)
     loop at in 0..<memo.rows.len() {
         row: memo.rows[at]
         if m.types[row].drop == "" -> next
-        stored: ir_load_at(m, b, evicted, memo.offsets[at], row)
-        ir_emit(b.f, IROp.Drop, -1, stored, -1, -1, b.line)
+        stored: ir_load_at(m, ^b, evicted, memo.offsets[at], row)
+        ir_emit(^b.f, IROp.Drop, -1, stored, -1, -1, b.line)
     }
     if result_row >= 0 && m.types[result_row].drop != "" {
-        stored: ir_load_at(m, b, evicted, memo.value_offset, result_row)
-        ir_emit(b.f, IROp.Drop, -1, stored, -1, -1, b.line)
+        stored: ir_load_at(m, ^b, evicted, memo.value_offset, result_row)
+        ir_emit(^b.f, IROp.Drop, -1, stored, -1, -1, b.line)
     }
-    bytes: ir_word_const(m, b, memo.size)
-    align: ir_word_const(m, b, 8)
-    _: ir_runtime(m, b, "jet_rt_free", [Int]{evicted, bytes, align}, -1)
-    ir_end(b.f, b.line)
+    bytes: ir_word_const(^m, ^b, memo.size)
+    align: ir_word_const(^m, ^b, 8)
+    _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{evicted, bytes, align}, -1)
+    ir_end(^b.f, b.line)
 }

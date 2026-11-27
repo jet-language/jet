@@ -17,30 +17,30 @@ use {
 
 // A protobuf field's key: its number and wire type (0 varint, 2 bytes).
 jet_cli_perf_pb_key: fn(out: ^[U8], field: Int, wire: Int) Never! {
-    record_put_uvarint(out, field * 8 + wire)
+    record_put_uvarint(^out, field * 8 + wire)
 }
 
 jet_cli_perf_pb_int: fn(out: ^[U8], field: Int, value: Int) Never! {
-    jet_cli_perf_pb_key(out, field, 0)
-    record_put_uvarint(out, value)
+    jet_cli_perf_pb_key(^out, field, 0)
+    record_put_uvarint(^out, value)
 }
 
 jet_cli_perf_pb_message: fn(out: ^[U8], field: Int, body: [U8]) Never! {
-    jet_cli_perf_pb_key(out, field, 2)
-    record_put_uvarint(out, body.len())
+    jet_cli_perf_pb_key(^out, field, 2)
+    record_put_uvarint(^out, body.len())
     loop byte in body -> out.push(byte)
 }
 
 jet_cli_perf_pb_text: fn(out: ^[U8], field: Int, text: String) Never! {
-    jet_cli_perf_pb_key(out, field, 2)
-    record_put_str(out, text)
+    jet_cli_perf_pb_key(^out, field, 2)
+    record_put_str(^out, text)
 }
 
 // A packed repeated varint field.
 jet_cli_perf_pb_packed: fn(out: ^[U8], field: Int, values: [Int]) Never! {
     ^body: [U8]{}
-    loop value in values -> record_put_uvarint(body, value)
-    jet_cli_perf_pb_message(out, field, body)
+    loop value in values -> record_put_uvarint(^body, value)
+    jet_cli_perf_pb_message(^out, field, body)
 }
 
 // The index of `text` in pprof's string table `strings`, whose first entry
@@ -56,8 +56,8 @@ jet_cli_perf_pprof_string: fn(strings: ^[String], text: ^^String) -> Int Never! 
 // A pprof `ValueType`: its type and unit.
 jet_cli_perf_pprof_value_type: fn(strings: ^[String], kind: ^^String, unit: ^^String) -> [U8] Never! {
     ^body: [U8]{}
-    jet_cli_perf_pb_int(body, 1, jet_cli_perf_pprof_string(strings, kind))
-    jet_cli_perf_pb_int(body, 2, jet_cli_perf_pprof_string(strings, unit))
+    jet_cli_perf_pb_int(^body, 1, jet_cli_perf_pprof_string(^strings, kind))
+    jet_cli_perf_pb_int(^body, 2, jet_cli_perf_pprof_string(^strings, unit))
     body
 }
 
@@ -87,42 +87,42 @@ jet_cli_perf_pprof_profile: fn(trace: CanonicalJSON) -> [U8] Never! {
         }
         if function == 0 {
             ^body: [U8]{}
-            jet_cli_perf_pb_int(body, 1, known.len() + 1)
-            jet_cli_perf_pb_int(body, 2, row.function)
-            jet_cli_perf_pb_int(body, 3, row.function)
-            jet_cli_perf_pb_int(body, 4, row.path)
-            jet_cli_perf_pb_message(functions, 5, body)
+            jet_cli_perf_pb_int(^body, 1, known.len() + 1)
+            jet_cli_perf_pb_int(^body, 2, row.function)
+            jet_cli_perf_pb_int(^body, 3, row.function)
+            jet_cli_perf_pb_int(^body, 4, row.path)
+            jet_cli_perf_pb_message(^functions, 5, body)
             known.push({name: row.function, path: row.path})
             function = known.len()
         }
         location += 1
         ^line_row: [U8]{}
-        jet_cli_perf_pb_int(line_row, 1, function)
-        jet_cli_perf_pb_int(line_row, 2, row.line)
+        jet_cli_perf_pb_int(^line_row, 1, function)
+        jet_cli_perf_pb_int(^line_row, 2, row.line)
         ^place: [U8]{}
-        jet_cli_perf_pb_int(place, 1, location)
-        jet_cli_perf_pb_message(place, 4, line_row)
-        jet_cli_perf_pb_message(locations, 4, place)
+        jet_cli_perf_pb_int(^place, 1, location)
+        jet_cli_perf_pb_message(^place, 4, line_row)
+        jet_cli_perf_pb_message(^locations, 4, place)
         ^sample: [U8]{}
-        jet_cli_perf_pb_packed(sample, 1, [Int]{location})
-        jet_cli_perf_pb_packed(sample, 2, [Int]{row.samples})
-        jet_cli_perf_pb_message(samples, 2, sample)
+        jet_cli_perf_pb_packed(^sample, 1, [Int]{location})
+        jet_cli_perf_pb_packed(^sample, 2, [Int]{row.samples})
+        jet_cli_perf_pb_message(^samples, 2, sample)
     }
     // The functions name places in the totals' names, which the string
     // table starts with.
     ^strings: totals.names.move()
     ^out: [U8]{}
-    jet_cli_perf_pb_message(out, 1, jet_cli_perf_pprof_value_type(strings, "samples", "count"))
+    jet_cli_perf_pb_message(^out, 1, jet_cli_perf_pprof_value_type(^strings, "samples", "count"))
     loop byte in samples -> out.push(byte)
     loop byte in locations -> out.push(byte)
     loop byte in functions -> out.push(byte)
-    period_type: jet_cli_perf_pprof_value_type(strings, "cpu", "nanoseconds")
+    period_type: jet_cli_perf_pprof_value_type(^strings, "cpu", "nanoseconds")
     interval: jet_cli_perf_sample_us(trace)
-    comment: jet_cli_perf_pprof_string(strings, "jet perf {trace_id(trace) ?? "trace"}: one location per source line; inclusive samples, allocations and counter events are not carried")
-    loop text in strings -> jet_cli_perf_pb_text(out, 6, text)
-    jet_cli_perf_pb_message(out, 11, period_type)
-    if interval == .Val(each) -> jet_cli_perf_pb_int(out, 12, each * 1000)
-    jet_cli_perf_pb_packed(out, 13, [Int]{comment})
+    comment: jet_cli_perf_pprof_string(^strings, "jet perf {trace_id(trace) ?? "trace"}: one location per source line; inclusive samples, allocations and counter events are not carried")
+    loop text in strings -> jet_cli_perf_pb_text(^out, 6, text)
+    jet_cli_perf_pb_message(^out, 11, period_type)
+    if interval == .Val(each) -> jet_cli_perf_pb_int(^out, 12, each * 1000)
+    jet_cli_perf_pb_packed(^out, 13, [Int]{comment})
     out
 }
 
@@ -238,11 +238,11 @@ jet_cli_perf_import: fn(path: String) -[FS]> JetCLIPerfImport JetCLIReadError! {
     bytes: perf_files.read_bytes(path) ?? return Err(jet_cli_read_error("cannot read {path}: {jet_cli_io_error_text(err)}"))
     if path.ends_with(".json") {
         text: String.from_bytes(bytes) ?? return Err(jet_cli_read_error("`{path}` is not UTF-8"))
-        return jet_cli_perf_otlp_read(text)
+        return jet_cli_perf_otlp_read(text)?
     }
-    if !perf_gzip.is_gzip(bytes) -> return jet_cli_perf_pprof_read(bytes)
+    if !perf_gzip.is_gzip(bytes) -> return jet_cli_perf_pprof_read(bytes)?
     raw: perf_gzip.decompress(bytes) ?? return Err(jet_cli_read_error("`{path}` is not a valid gzip file"))
-    jet_cli_perf_pprof_read(raw)
+    jet_cli_perf_pprof_read(raw)?
 }
 
 // A pprof `profile.proto`: each sample's first value at the innermost line
@@ -261,28 +261,28 @@ jet_cli_perf_pprof_read: fn(bytes: [U8]) -> JetCLIPerfImport JetCLIReadError! {
     ^period: 0
     ^cursor: RecordCursor{at: 0, end: bytes.len(), problem: None}
     loop cursor.at < cursor.end && cursor.problem == None {
-        key: record_read_uvarint(bytes, cursor)
+        key: record_read_uvarint(bytes, ^cursor)
         field: key >> 3
         wire: key & 7
         if field == 12 && wire == 0 {
-            period = record_read_uvarint(bytes, cursor)
+            period = record_read_uvarint(bytes, ^cursor)
             next
         }
         if field == 13 {
-            loop at in jet_cli_perf_pb_ints(bytes, cursor, wire) -> comments.push(at)
+            loop at in jet_cli_perf_pb_ints(bytes, ^cursor, wire) -> comments.push(at)
             next
         }
         if wire != 2 || (field != 2 && field != 4 && field != 5 && field != 6) {
-            jet_cli_perf_pb_skip(bytes, cursor, wire)
+            jet_cli_perf_pb_skip(bytes, ^cursor, wire)
             next
         }
-        size: record_read_len(bytes, cursor)
+        size: record_read_len(bytes, ^cursor)
         outer: cursor.end
         cursor.end = cursor.at + size
         if field == {
-            2 -> sampled.push(jet_cli_perf_pprof_sample(bytes, cursor))
-            4 -> jet_cli_perf_pprof_location(bytes, cursor, location_function, location_line)
-            5 -> jet_cli_perf_pprof_function(bytes, cursor, function_name, function_file)
+            2 -> sampled.push(jet_cli_perf_pprof_sample(bytes, ^cursor))
+            4 -> jet_cli_perf_pprof_location(bytes, ^cursor, ^location_function, ^location_line)
+            5 -> jet_cli_perf_pprof_function(bytes, ^cursor, ^function_name, ^function_file)
             else -> {
                 strings.push(String.from_bytes(bytes.slice(cursor.at, cursor.end)) ?? return Err(jet_cli_read_error("a pprof string is not UTF-8")))
                 cursor.at = cursor.end
@@ -319,13 +319,13 @@ jet_cli_perf_pprof_sample: fn(bytes: [U8], cursor: ^RecordCursor) -> {location: 
     ^value: 0
     ^valued: false
     loop cursor.at < cursor.end && cursor.problem == None {
-        key: record_read_uvarint(bytes, cursor)
+        key: record_read_uvarint(bytes, ^cursor)
         field: key >> 3
         if field != 1 && field != 2 {
-            jet_cli_perf_pb_skip(bytes, cursor, key & 7)
+            jet_cli_perf_pb_skip(bytes, ^cursor, key & 7)
             next
         }
-        values: jet_cli_perf_pb_ints(bytes, cursor, key & 7)
+        values: jet_cli_perf_pb_ints(bytes, ^cursor, key & 7)
         if field == 1 && location < 0 && values.len() > 0 -> location = values[0]
         if field == 2 && !valued && values.len() > 0 {
             value = values[0]
@@ -343,24 +343,24 @@ jet_cli_perf_pprof_location: fn(bytes: [U8], cursor: ^RecordCursor, functions: ^
     ^line: 0
     ^lined: false
     loop cursor.at < cursor.end && cursor.problem == None {
-        key: record_read_uvarint(bytes, cursor)
+        key: record_read_uvarint(bytes, ^cursor)
         if key == {
-            8 -> id = record_read_uvarint(bytes, cursor)
+            8 -> id = record_read_uvarint(bytes, ^cursor)
             34 -> {
-                size: record_read_len(bytes, cursor)
+                size: record_read_len(bytes, ^cursor)
                 outer: cursor.end
                 cursor.end = cursor.at + size
                 loop cursor.at < cursor.end && cursor.problem == None {
-                    inner: record_read_uvarint(bytes, cursor)
-                    value: if inner & 7 == 0 -> record_read_uvarint(bytes, cursor) else -> 0
-                    if inner & 7 != 0 -> jet_cli_perf_pb_skip(bytes, cursor, inner & 7)
+                    inner: record_read_uvarint(bytes, ^cursor)
+                    value: if inner & 7 == 0 -> record_read_uvarint(bytes, ^cursor) else -> 0
+                    if inner & 7 != 0 -> jet_cli_perf_pb_skip(bytes, ^cursor, inner & 7)
                     if !lined && inner == 8 -> function = value
                     if !lined && inner == 16 -> line = value
                 }
                 cursor.end = outer
                 lined = true
             }
-            else -> jet_cli_perf_pb_skip(bytes, cursor, key & 7)
+            else -> jet_cli_perf_pb_skip(bytes, ^cursor, key & 7)
         }
     }
     if lined {
@@ -375,12 +375,12 @@ jet_cli_perf_pprof_function: fn(bytes: [U8], cursor: ^RecordCursor, names: ^[Int
     ^name: 0
     ^file: 0
     loop cursor.at < cursor.end && cursor.problem == None {
-        key: record_read_uvarint(bytes, cursor)
+        key: record_read_uvarint(bytes, ^cursor)
         if key == {
-            8 -> id = record_read_uvarint(bytes, cursor)
-            16 -> name = record_read_uvarint(bytes, cursor)
-            32 -> file = record_read_uvarint(bytes, cursor)
-            else -> jet_cli_perf_pb_skip(bytes, cursor, key & 7)
+            8 -> id = record_read_uvarint(bytes, ^cursor)
+            16 -> name = record_read_uvarint(bytes, ^cursor)
+            32 -> file = record_read_uvarint(bytes, ^cursor)
+            else -> jet_cli_perf_pb_skip(bytes, ^cursor, key & 7)
         }
     }
     names[id] = name
@@ -392,17 +392,17 @@ jet_cli_perf_pprof_function: fn(bytes: [U8], cursor: ^RecordCursor, names: ^[Int
 jet_cli_perf_pb_ints: fn(bytes: [U8], cursor: ^RecordCursor, wire: Int) -> [Int] Never! {
     ^values: [Int]{}
     if wire == 0 {
-        values.push(record_read_uvarint(bytes, cursor))
+        values.push(record_read_uvarint(bytes, ^cursor))
         return values
     }
     if wire != 2 {
-        jet_cli_perf_pb_skip(bytes, cursor, wire)
+        jet_cli_perf_pb_skip(bytes, ^cursor, wire)
         return values
     }
-    size: record_read_len(bytes, cursor)
+    size: record_read_len(bytes, ^cursor)
     end: cursor.at + size
     loop cursor.at < end && cursor.problem == None {
-        values.push(record_read_uvarint(bytes, cursor))
+        values.push(record_read_uvarint(bytes, ^cursor))
     }
     if cursor.at > end && cursor.problem == None {
         cursor.problem = Val("a packed field overruns its length")
@@ -414,11 +414,11 @@ jet_cli_perf_pb_ints: fn(bytes: [U8], cursor: ^RecordCursor, wire: Int) -> [Int]
 jet_cli_perf_pb_skip: fn(bytes: [U8], cursor: ^RecordCursor, wire: Int) Never! {
     size: if wire == {
         0 -> {
-            _: record_read_uvarint(bytes, cursor)
+            _: record_read_uvarint(bytes, ^cursor)
             0
         }
         1 -> 8
-        2 -> record_read_len(bytes, cursor)
+        2 -> record_read_len(bytes, ^cursor)
         5 -> 4
         else -> {
             if cursor.problem == None {
@@ -447,17 +447,17 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
         if line.trim() == "" -> next
         request: perf_json.parse(line) ?? return Err(jet_cli_read_error("an OTLP/JSON line is not JSON"))
         if jet_cli_perf_optional(request, "resourceSpans") == .Val(resources) {
-            loop resource in jet_cli_perf_array(resources) {
-                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeSpans")) {
-                    loop span in jet_cli_perf_array(jet_cli_perf_field(scope, "spans")) {
+            loop resource in jet_cli_perf_array(resources)? {
+                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeSpans")?)? {
+                    loop span in jet_cli_perf_array(jet_cli_perf_field(scope, "spans")?)? {
                         spans += 1
                         if timeline.len() >= 16 -> next
-                        name: jet_cli_perf_text(jet_cli_perf_field(span, "name"))
-                        start: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "startTimeUnixNano"))
-                        end: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "endTimeUnixNano"))
+                        name: jet_cli_perf_text(jet_cli_perf_field(span, "name")?)?
+                        start: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "startTimeUnixNano")?)?
+                        end: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "endTimeUnixNano")?)?
                         ^browser: false
-                        if jet_cli_perf_otlp_attribute(span, "jet.kind") == .Val(kind) {
-                            browser = jet_cli_perf_text(jet_cli_perf_field(kind, "stringValue")) == "browser"
+                        if jet_cli_perf_otlp_attribute(span, "jet.kind")? == .Val(kind) {
+                            browser = jet_cli_perf_text(jet_cli_perf_field(kind, "stringValue")?)? == "browser"
                         }
                         timeline.push(if browser -> "[{start}+{end - start}] {name}" else -> "[{start}..{end}] {name}")
                     }
@@ -465,21 +465,21 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
             }
         }
         if jet_cli_perf_optional(request, "resourceMetrics") == .Val(resources) {
-            loop resource in jet_cli_perf_array(resources) {
-                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeMetrics")) {
-                    loop metric in jet_cli_perf_array(jet_cli_perf_field(scope, "metrics")) {
-                        if jet_cli_perf_text(jet_cli_perf_field(metric, "name")) != "jet.profile.samples" {
+            loop resource in jet_cli_perf_array(resources)? {
+                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeMetrics")?)? {
+                    loop metric in jet_cli_perf_array(jet_cli_perf_field(scope, "metrics")?)? {
+                        if jet_cli_perf_text(jet_cli_perf_field(metric, "name")?)? != "jet.profile.samples" {
                             next
                         }
-                        sum: jet_cli_perf_field(metric, "sum")
-                        loop point in jet_cli_perf_array(jet_cli_perf_field(sum, "dataPoints")) {
-                            path: jet_cli_perf_otlp_text(point, "code.file.path")
-                            function: jet_cli_perf_otlp_text(point, "code.function.name")
+                        sum: jet_cli_perf_field(metric, "sum")?
+                        loop point in jet_cli_perf_array(jet_cli_perf_field(sum, "dataPoints")?)? {
+                            path: jet_cli_perf_otlp_text(point, "code.file.path")?
+                            function: jet_cli_perf_otlp_text(point, "code.function.name")?
                             at: jet_cli_perf_otlp_attribute(point, "code.line.number") ?? return Err(jet_cli_read_error("a jet.profile.samples point has no code.line.number"))
-                            number: jet_cli_perf_otlp_int(jet_cli_perf_field(at, "intValue"))
-                            samples: jet_cli_perf_otlp_int(jet_cli_perf_field(point, "asInt"))
-                            path_at: jet_cli_perf_pprof_string(names, path)
-                            function_at: jet_cli_perf_pprof_string(names, function)
+                            number: jet_cli_perf_otlp_int(jet_cli_perf_field(at, "intValue")?)?
+                            samples: jet_cli_perf_otlp_int(jet_cli_perf_field(point, "asInt")?)?
+                            path_at: jet_cli_perf_pprof_string(^names, path)
+                            function_at: jet_cli_perf_pprof_string(^names, function)
                             rows.push(JetCLIPerfLineTotal{path: path_at, line: number, function: function_at, samples: samples})
                         }
                     }
@@ -495,9 +495,9 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
 // The value (an OTLP `AnyValue`) of the attribute `key` of `owner`.
 jet_cli_perf_otlp_attribute: fn(owner: Dyn, key: String) -> Dyn? JetCLIReadError! {
     attributes: jet_cli_perf_optional(owner, "attributes") ?? return Ok(None)
-    loop attribute in jet_cli_perf_array(attributes) {
-        if jet_cli_perf_text(jet_cli_perf_field(attribute, "key")) == key {
-            return Ok(Val(jet_cli_perf_field(attribute, "value")))
+    loop attribute in jet_cli_perf_array(attributes)? {
+        if jet_cli_perf_text(jet_cli_perf_field(attribute, "key")?)? == key {
+            return Ok(Val(jet_cli_perf_field(attribute, "value")?))
         }
     }
     Ok(None)
@@ -506,7 +506,7 @@ jet_cli_perf_otlp_attribute: fn(owner: Dyn, key: String) -> Dyn? JetCLIReadError
 // The text of the string attribute `key` of `owner`.
 jet_cli_perf_otlp_text: fn(owner: Dyn, key: String) -> String JetCLIReadError! {
     value: jet_cli_perf_otlp_attribute(owner, key) ?? return Err(jet_cli_read_error("a jet.profile.samples point has no {key}"))
-    jet_cli_perf_text(jet_cli_perf_field(value, "stringValue"))
+    jet_cli_perf_text(jet_cli_perf_field(value, "stringValue")?)?
 }
 
 // An OTLP integer, which OTLP/JSON writes as a decimal string.

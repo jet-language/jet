@@ -47,9 +47,9 @@ SemaStatementRollbackMethods: struct {
 }
 
 sema_stmt_check_block: fn(body: [Stmt], return_type: Type?, check: ^SemaBodyCheck, owner: String, loop_depth: Int) -> SemaStatementResult {
-    sema_scope_enter(check.scopes, check.state, owner)
-    result: sema_check_statements(body, return_type, check, loop_depth)
-    sema_single_use_leave_scope(check)
+    sema_scope_enter(^check.scopes, ^check.state, owner)
+    result: sema_check_statements(body, return_type, ^check, loop_depth)
+    sema_single_use_leave_scope(^check)
     result
 }
 
@@ -136,7 +136,7 @@ sema_stmt_check_value_block_end: fn(statements: [Stmt], checked: [TStmt], expect
                 return false
             }
             .Return(_, _) | .Switch(_, _, _, _) -> return true
-            .Unsafe(_, _, body, span) -> return sema_stmt_check_value_block_end(body, checked, expected, span, function_name, scopes, diagnostics)
+            .Unsafe(_, _, body, span) -> return sema_stmt_check_value_block_end(body, checked, expected, span, function_name, scopes, ^diagnostics)
             .Val(_) | .Assign(_, _, _, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
         }
         if !sema_stmt_tree_block_can_fall_through(checked) || sema_stmt_definitely_returns(last) {
@@ -166,7 +166,7 @@ sema_stmt_leave_statements: fn(check: ^SemaBodyCheck, depth: Int, body_id: Int, 
         ^_: check.context.lambda_statement_tails.pop()
     }
     loop check.tail_store.bodies.len() > body_id -> ^_: check.tail_store.bodies.pop()
-    if nested -> sema_leave_source_nesting(check.context)
+    if nested -> sema_leave_source_nesting(^check.context)
 }
 
 sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
@@ -174,14 +174,14 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
     // as each of its statements is.
     ^entered_nesting: false
     loop first in statements {
-        if !sema_enter_source_nesting(check, sema_compiler_index_stmt_span(first)) {
+        if !sema_enter_source_nesting(^check, sema_compiler_index_stmt_span(first)) {
             return SemaStatementResult{value: [TStmt]{}, complete: false}
         }
         entered_nesting = true
         break
     }
     ^tail_frame_depth: check.context.lambda_statement_tails.len()
-    ^tail_body_id: sema_statement_tail_store_add_body(check.tail_store, statements)
+    ^tail_body_id: sema_statement_tail_store_add_body(^check.tail_store, statements)
     check.context.lambda_statement_tails.push(SemaStatementTailFrame{body_id: tail_body_id, start_index: 0})
     ^previous_return_type: check.scopes.return_type
     ^previous_failure_carrier: check.scopes.failure_carrier
@@ -196,8 +196,8 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
     check.scopes.loop_depth = loop_depth
     // A body a derive writes (`func.compiler_generated`, the origin the
     // compiler records on the function) is no user dispatch to rewrite.
-    if !check.context.compiler_generated -> sema_stmt_lint_same_subject_dispatch(statements, check)
-    sema_stmt_lint_map_group_round_trip(statements, check)
+    if !check.context.compiler_generated -> sema_stmt_lint_same_subject_dispatch(statements, ^check)
+    sema_stmt_lint_map_group_round_trip(statements, ^check)
     ^output: [TStmt]{}
     ^complete: true
     ^reachable: true
@@ -207,7 +207,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
         // the row copied the whole statement, its nested bodies included.
         check.context.lambda_statement_tails[tail_frame_depth].start_index = index + 1
         if !reachable {
-            if !sema_stmt_check_unreachable_statement(statements[index], index, statements, return_type, check, loop_depth) {
+            if !sema_stmt_check_unreachable_statement(statements[index], index, statements, return_type, ^check, loop_depth) {
                 complete = false
             }
             index += 1
@@ -217,20 +217,20 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             index += 1
             next
         }
-        if sema_stmt_body_exit(statements[index], check) {
+        if sema_stmt_body_exit(statements[index], ^check) {
             complete = false
             index += 1
             next
         }
-        sema_ownership_release_dead_views(check, statements[index])
+        sema_ownership_release_dead_views(^check, statements[index])
         if check.context.eval_walk.rows.len() > 0 {
-            sema_eval_probe_visit(sema_eval_probe_stmt_span(statements[index]), true, check)
+            sema_eval_probe_visit(sema_eval_probe_stmt_span(statements[index]), true, ^check)
         }
         ^output_start: output.len()
         statement_diagnostics: check.diagnostics.len()
         statement_reasons: check.context.incomplete_reasons.len()
         statement_complete: complete
-        sema_marker_rules_check_statement_facts(sema_compiler_index_stmt_span(statements[index]), check)
+        sema_marker_rules_check_statement_facts(sema_compiler_index_stmt_span(statements[index]), ^check)
         // #3708: these statements own a failure route of their own (task
         // groups, transactions, reactive scopes, generators, deferred closes).
         if statements[index] == {
@@ -248,25 +248,25 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             .Val(_) | .None -> false
         }
         if index + 1 == statements.len() && statements[index] == .Expr(tail) && (check.context.value_tail_span == (Val(expr_span(tail))) || (unit_result_return && sema_stmt_return_expr_is_carrier(tail, return_type, check))) && (tail == .Todo(_, _, _) || !sema_stmt_refutable_expr_diverges(tail)) {
-            returned: sema_stmt_check_returned_value(tail, return_type, check)
+            returned: sema_stmt_check_returned_value(tail, return_type, ^check)
             if returned == {
                 .Val(value) -> {
                     output.push(TStmt.Return{value: Val(value), span: expr_span(tail)})
                 }
                 .None -> complete = false
             }
-            sema_stmt_note_silent_incomplete(statements[index], statement_complete, complete, check, statement_diagnostics, statement_reasons)
+            sema_stmt_note_silent_incomplete(statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
             index += 1
             next
         }
         if statements[index] == {
             .Expr(expr) -> {
-                if !sema_stmt_check_expression_statement(expr, return_type, check, loop_depth, output) {
+                if !sema_stmt_check_expression_statement(expr, return_type, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .DeferClose(close, span) -> {
-                ^checked: sema_stmt_check_defer_close(close, span, check)
+                ^checked: sema_stmt_check_defer_close(close, span, ^check)
                 if checked == {
                     .Val(checked_statement) -> { output.push(checked_statement) }
                     .None -> complete = false
@@ -276,7 +276,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 exit_guard: if index + 1 < statements.len() -> sema_stmt_optional_exit_guard_name(subject, arms, else_body, span, check.scopes) else -> None
                 if exit_guard == {
                     .Val(guarded_name) -> {
-                        refined: sema_stmt_check_optional_refinement(guarded_name, OrFallback.Block{body: arms[0].body, value: None, span: span}, span, check)
+                        refined: sema_stmt_check_optional_refinement(guarded_name, OrFallback.Block{body: arms[0].body, value: None, span: span}, span, ^check)
                         if refined == {
                             .Val(refined_statement) -> { output.push(refined_statement) }
                             .None -> complete = false
@@ -286,7 +286,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         // A guard table that ends a value block with no `else`
                         // can skip every arm (E0114).
                         value_guard: index + 1 == statements.len() && check.context.value_tail_span == (Val(span)) && else_body == None && sema_stmt_refutable_is_subjectless_guard(subject, span)
-                        checked: sema_stmt_check_switch(subject, arms, else_body, span, return_type, check, loop_depth)
+                        checked: sema_stmt_check_switch(subject, arms, else_body, span, return_type, ^check, loop_depth)
                         if value_guard {
                             check.diagnostics.push(sema_stmt_missing_value(return_type, sema_stmt_uncovered_guard_path(statements), check.context.function_name, span))
                             complete = false
@@ -299,7 +299,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                                 }
                                 if index + 1 < statements.len() {
                                     loop refinement in sema_stmt_exit_guard_bound_refinements(subject, arms, else_body, span, check) {
-                                        refined: sema_stmt_check_bounds_refinement(refinement, span, check)
+                                        refined: sema_stmt_check_bounds_refinement(refinement, span, ^check)
                                         if refined == {
                                             .Val(refined_statement) -> {
                                                 output.push(refined_statement)
@@ -317,47 +317,47 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 ^lambda_escapes: check.context.lambda_escapes
                 if binding.init == {
                     .Lambda(_, _) -> {
-                        lambda_escapes = sema_expression_lambda_bound_escapes(binding, statements, index + 1, check)
+                        lambda_escapes = sema_expression_lambda_bound_escapes(binding, statements, index + 1, ^check)
                     }
                     .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
                 }
-                checked: sema_stmt_check_binding(binding, lambda_escapes, check)
+                checked: sema_stmt_check_binding(binding, lambda_escapes, ^check)
                 if checked == {
                     .Val(value) -> {
-                        sema_rule_table_join(binding, check)
+                        sema_rule_table_join(binding, ^check)
                         if value == .Let(local, _, _, _, _, _) {
                             if local.ty == Type.String && sema_stmt_ascii_case_ladder(statements, index, binding) {
                                 check.diagnostics.push(sema_lint("L0521", binding.name_span, "a complete ASCII case ladder repeats a direct case conversion", "all 26 constant ASCII branches inspect the same value and only change its case", "replace the complete ladder with value.to_ascii_lower() or value.to_ascii_upper()"))
                             }
                         }
                         if !binding.mutable && binding.pattern == None {
-                            sema_scope_mark_lambda_binding(check.scopes, binding.name, value)
-                            sema_call_authority_note_binding(check, binding.name, value)
+                            sema_scope_mark_lambda_binding(^check.scopes, binding.name, value)
+                            sema_call_authority_note_binding(^check, binding.name, value)
                         }
                         if !binding.mutable && binding.pattern == None && sema_stmt_binds_map_slot(value) {
-                            sema_scope_mark_map_slot(check.scopes, binding.name)
+                            sema_scope_mark_map_slot(^check.scopes, binding.name)
                         }
                         output.push(value)
                         // A bare `None` start can check as a value after its E0308.
-                        sema_stmt_empty_start_report(binding, statements, index, return_type, check.context.value_tail_span, check.environment.*, check.scopes, check.diagnostics)
+                        sema_stmt_empty_start_report(binding, statements, index, return_type, check.context.value_tail_span, check.environment.*, check.scopes, ^check.diagnostics)
                         if !binding.mutable && binding.pattern == None && sema_shared_cycle_kept_init(binding.init) {
-                            sema_scope_mark_fresh_cell(check.scopes, binding.name, binding.init)
+                            sema_scope_mark_fresh_cell(^check.scopes, binding.name, binding.init)
                         }
                         if !binding.mutable && binding.pattern == None && sema_scope_own_cell_init(binding.init) {
-                            sema_scope_mark_own_cell(check.scopes, binding.name)
+                            sema_scope_mark_own_cell(^check.scopes, binding.name)
                         }
                         if binding.mutable && !binding.uninit && !binding.is_comptime && binding.name != "_" && binding.sigil_span != None {
-                            sema_ownership_note_mutable_binding(check.state, sema_stmt_mutable_binding(binding))
+                            sema_ownership_note_mutable_binding(^check.state, sema_stmt_mutable_binding(binding))
                         }
                     }
                     .None -> {
-                        sema_stmt_empty_start_report(binding, statements, index, return_type, check.context.value_tail_span, check.environment.*, check.scopes, check.diagnostics)
+                        sema_stmt_empty_start_report(binding, statements, index, return_type, check.context.value_tail_span, check.environment.*, check.scopes, ^check.diagnostics)
                         complete = false
                     }
                 }
             }
             .Assign(target, op, op_span, expr) -> {
-                checked: sema_stmt_check_assignment(target, op, op_span, expr, check)
+                checked: sema_stmt_check_assignment(target, op, op_span, expr, ^check)
                 if checked == {
                     .Val(value) -> { output.push(value) }
                     .None -> complete = false
@@ -365,10 +365,10 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             }
             .Return(value, span) -> {
                 if {
-                    sema_stmt_generator_return_rejected(value, return_type, check) -> {
+                    sema_stmt_generator_return_rejected(value, return_type, ^check) -> {
                         complete = false
                     }
-                    sema_stmt_never_return_rejected(value, return_type, check.context.function_name, span, check.diagnostics) -> {
+                    sema_stmt_never_return_rejected(value, return_type, check.context.function_name, span, ^check.diagnostics) -> {
                         complete = false
                     }
                     value == None -> {
@@ -383,7 +383,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                     else -> {
                         // `value` is narrowed to the returned expression here (the
                         // None arm above); it is read in place through a read parameter.
-                        checked: if return_type == None && check.context.callback_return_open -> sema_stmt_check_open_callback_return(value, check) else -> sema_stmt_check_returned_value(value, return_type, check)
+                        checked: if return_type == None && check.context.callback_return_open -> sema_stmt_check_open_callback_return(value, ^check) else -> sema_stmt_check_returned_value(value, return_type, ^check)
                         if {
                             checked == None -> { complete = false }
                             else -> { output.push(TStmt.Return{value: checked, span: span}) }
@@ -394,16 +394,16 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 // with a `return` (the returned value was moved above),
                 // `return Err(…)` included. Only a propagated failure leaves
                 // without this check.
-                sema_single_use_check_exit(check.state, check.context.duty_scope_depth, "return", Span{start: span.start, end: span.start + "return".len()}, check.diagnostics)
+                sema_single_use_check_exit(^check.state, check.context.duty_scope_depth, "return", Span{start: span.start, end: span.start + "return".len()}, ^check.diagnostics)
             }
             .For(var, var_span, var2, kind, body, span, arrow_body, label, _) -> {
                 if kind == {
                     .Range(start_expr, end_expr, step_expr, exclusive) -> {
-                        ^start_value: sema_stmt_check_range_endpoint(start_expr, "start", check)
-                        ^end_value: sema_stmt_check_range_endpoint(end_expr, "end", check)
+                        ^start_value: sema_stmt_check_range_endpoint(start_expr, "start", ^check)
+                        ^end_value: sema_stmt_check_range_endpoint(end_expr, "end", ^check)
                         ^step_value: TExpr?{None}
                         if step_expr != None {
-                            step_value = sema_stmt_check_range_stride(step_expr, check)
+                            step_value = sema_stmt_check_range_stride(step_expr, ^check)
                         }
                         // Written ends that count the wrong
                         // way are a check error; computed ends stay empty.
@@ -421,12 +421,12 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
 
                         // The body runs in place from this mark (sema_ownership_mark).
-                        loop_fork: sema_ownership_mark(check.state)
-                        sema_scope_enter(check.scopes, check.state, "for@{span.start}")
+                        loop_fork: sema_ownership_mark(^check.state)
+                        sema_scope_enter(^check.scopes, ^check.state, "for@{span.start}")
                         ^label_name: String?{None}
                         if label != None {
                             label_name = Val(label.name)
-                            if !sema_scope_push_loop_label(check.scopes, label.name) {
+                            if !sema_scope_push_loop_label(^check.scopes, label.name) {
                                 check.diagnostics.push(sema_already_defined(label.name, label.span))
                                 valid = false
                             }
@@ -435,7 +435,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         ^owner: sema_scope_local_owner_key(check.scopes)
                         key: symbol_key_text(SymbolKind.Local, module_name, owner, var)
                         ^symbol: Symbol{
-                            id: sema_symbol_id_of(check.program.*, check.context, key),
+                            id: sema_symbol_id_of(check.program.*, ^check.context, key),
                             kind: SymbolKind.Local,
                             name: var,
                             module_identity: check.environment.module_identity,
@@ -445,20 +445,20 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                             visibility: 0,
                         }
                         if {
-                            !sema_scope_declare_local(check.scopes, symbol, key, false, AccessConvention.Read, None, false) -> {
+                            !sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) -> {
                                 check.diagnostics.push(sema_already_defined(var, var_span))
                                 valid = false
                             }
                             else -> {
-                                sema_scope_mark_loop_item(check.scopes, var)
-                                sema_ownership_declare_binding(check.state, symbol, false)
+                                sema_scope_mark_loop_item(^check.scopes, var)
+                                sema_ownership_declare_binding(^check.state, symbol, false)
                             }
                         }
                         ^loop_frame_index: check.context.loop_value_frames.len()
-                        sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                        sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                         ^previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
-                        ^nested: sema_check_statements(body, return_type, check, loop_depth + 1)
+                        ^nested: sema_check_statements(body, return_type, ^check, loop_depth + 1)
                         if !nested.complete -> valid = false
                         check.context.arrow_loop_body = previous_arrow_loop_body
                         // E0364: inclusive `0..xs.len()` whose body
@@ -466,23 +466,23 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         if !exclusive && sema_stmt_range_end_len_root(end_expr) == .Val(len_root) && sema_stmt_index_root_with_stmts(body, len_root, var) {
                             check.diagnostics.push(sema_error("E0364", expr_span(end_expr), "this range includes `{len_root}.len()`, one past the last index", "`{len_root}.len()` is the count of items, so inclusive `..` runs one step too far when the body indexes `{len_root}`", "write `loop (i, item) in {len_root}` — or `loop i in {len_root}.indexes()` — or `0..<{len_root}.len()`"))
                         }
-                        if label != None -> sema_scope_pop_loop_label(check.scopes)
-                        sema_single_use_leave_scope(check)
-                        if !sema_stmt_close_loop_value_frame(check, loop_frame_index, nested.value, loop_fork, false, true) {
+                        if label != None -> sema_scope_pop_loop_label(^check.scopes)
+                        sema_single_use_leave_scope(^check)
+                        if !sema_stmt_close_loop_value_frame(^check, loop_frame_index, ^nested.value, loop_fork, false, true) {
                             valid = false
                         }
-                        sema_stmt_uninit_fill_range(check.environment.tables, check.state, check.scopes, var, start_expr, end_expr, step_expr, exclusive, body)
+                        sema_stmt_uninit_fill_range(check.environment.tables, ^check.state, check.scopes, var, start_expr, end_expr, step_expr, exclusive, body)
                         if {
                             !valid -> complete = false
                             else -> {
                                 start_tree: start_value ?? {
-                                    sema_stmt_leave_statements(check, tail_frame_depth, tail_body_id, entered_nesting)
-                                    sema_stmt_restore_statement_scopes(check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
+                                    sema_stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
+                                    sema_stmt_restore_statement_scopes(^check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
                                     return SemaStatementResult{value: output, complete: false}
                                 }
                                 end_tree: end_value ?? {
-                                    sema_stmt_leave_statements(check, tail_frame_depth, tail_body_id, entered_nesting)
-                                    sema_stmt_restore_statement_scopes(check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
+                                    sema_stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
+                                    sema_stmt_restore_statement_scopes(^check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
                                     return SemaStatementResult{value: output, complete: false}
                                 }
                                 local: checked_symbol_local(var, var_span, symbol.id, range_var_type)
@@ -494,14 +494,14 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         // `loop x in xs.move()` takes the source: every shape
                         // check below reads it as the exact take.
                         collection_expr: sema_expr_take_place_form(written_collection, check.scopes) ?? written_collection
-                        ^collection_value: sema_check_expression(collection_expr, None, check)
-                        collection: collection_value ?? sema_node(check.context, Type.Named{name: "Unit"}, NodeKind.Unit, expr_span(collection_expr))
+                        ^collection_value: sema_check_expression(collection_expr, None, ^check)
+                        collection: collection_value ?? sema_node(^check.context, Type.Named{name: "Unit"}, NodeKind.Unit, expr_span(collection_expr))
                         if collection_value != None && var2 == None {
-                            sema_stmt_lint_walk_filter(var, collection_expr, body, check)
+                            sema_stmt_lint_walk_filter(var, collection_expr, body, ^check)
                         }
                         ^step_value: TExpr?{None}
                         if step_expr != None {
-                            step_value = sema_stmt_check_source_stride(step_expr, check)
+                            step_value = sema_stmt_check_source_stride(step_expr, ^check)
                         }
                         ^valid: collection_value != None
                         if step_expr != None && step_value == None -> valid = false
@@ -510,7 +510,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         ^iterable_item_type: Type?{None}
                         ^iterable_checked_mark: false
                         if method_kind == None && !range_source {
-                            ^iterable: sema_stmt_for_in_iterable_fact(check, collection.ty, expr_span(collection_expr), span, failure_mark)
+                            ^iterable: sema_stmt_for_in_iterable_fact(^check, collection.ty, expr_span(collection_expr), span, failure_mark)
                             if iterable != None {
                                 iterable_checked_mark = true
                             } else {
@@ -526,7 +526,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                         if valid && !iterable_checked_mark {
                             if failure_mark == .Val(mark) {
-                                sema_failure_marks_warn_unused(mark, check.scopes, check.context, check.diagnostics)
+                                sema_failure_marks_warn_unused(mark, check.scopes, check.context, ^check.diagnostics)
                             }
                         }
                         ^item_type_option: sema_stmt_for_in_item_type(collection.ty, method_kind, iterable_item_type)
@@ -579,16 +579,16 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         // A list whose elements owe a `#SingleUse` duty hands each one over.
                         ^consumes_collection: sema_stmt_for_in_consumes_collection(collection.ty, item_type) || (sema_stmt_for_in_is_list(collection.ty) && sema_single_use_type(item_type, check.environment.*, check.program.*))
                         task_list_consume: consumes_collection && sema_stmt_for_in_is_list(collection.ty)
-                        ^owns_collection: !consumes_collection || (sema_stmt_for_in_can_consume_collection(collection_expr) && (!task_list_consume || sema_stmt_for_in_frame_owns(collection_expr, check)))
+                        ^owns_collection: !consumes_collection || (sema_stmt_for_in_can_consume_collection(collection_expr) && (!task_list_consume || sema_stmt_for_in_frame_owns(collection_expr, ^check)))
                         if !owns_collection {
                             if task_list_consume {
-                                check.diagnostics.push(sema_stmt_for_in_borrowed_task_list(collection_expr, collection.ty, check))
+                                check.diagnostics.push(sema_stmt_for_in_borrowed_task_list(collection_expr, collection.ty, ^check))
                             } else {
                                 check.diagnostics.push(sema_error("E0120", expr_span(collection_expr), "this loop can't take a stream or iterator out of a field or index", "each step pulls from the source itself, so the loop must take a whole value this scope owns", "bind it into a local this scope owns first (`^src: …`), then write `loop x in src {{ … }}`"))
                             }
                             valid = false
                         }
-                        loop_fork: sema_ownership_mark(check.state)
+                        loop_fork: sema_ownership_mark(^check.state)
                         // #4318 §4: the source's root, resolved before the loop
                         // names can shadow it.
                         stable_root_id: sema_stmt_for_in_stable_root_id(collection_expr, check)
@@ -602,11 +602,11 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         if parameter_elements {
                             element_places = sema_ownership_element_places(collection_expr, var_span, check)
                         }
-                        sema_scope_enter(check.scopes, check.state, "for.in@{span.start}")
+                        sema_scope_enter(^check.scopes, ^check.state, "for.in@{span.start}")
                         ^label_name: String?{None}
                         if label != None {
                             label_name = Val(label.name)
-                            if !sema_scope_push_loop_label(check.scopes, label.name) {
+                            if !sema_scope_push_loop_label(^check.scopes, label.name) {
                                 check.diagnostics.push(sema_already_defined(label.name, label.span))
                                 valid = false
                             }
@@ -630,34 +630,34 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         element_owes_duty: ((consumes_collection && sema_stmt_for_in_is_list(collection.ty)) || sema_stmt_for_in_takes_map(collection_expr, collection.ty)) && !sema_stmt_for_in_type_requires_owned_iteration(item_type)
                         ^first_local: TLocal?{None}
                         if nested_bindingless -> valid = false else {
-                            first_local = sema_stmt_for_in_decl_loop_local(var, var_span, first_local_type, element_owes_duty, check)
+                            first_local = sema_stmt_for_in_decl_loop_local(var, var_span, first_local_type, element_owes_duty, ^check)
                             if first_local == None -> valid = false
                         }
                         ^variable_two: TLocal?{None}
                         if var2 == .Val(second) && (second_type != None || !source_checked || pair_rejected) {
-                            variable_two = sema_stmt_for_in_decl_loop_local(second.name, second.span, second_local_type, element_owes_duty, check)
+                            variable_two = sema_stmt_for_in_decl_loop_local(second.name, second.span, second_local_type, element_owes_duty, ^check)
                             if variable_two == None -> valid = false
                         }
                         if borrowed_elements && !nested_bindingless {
-                            sema_scope_mark_place_alias(check.scopes, var)
+                            sema_scope_mark_place_alias(^check.scopes, var)
                             if var2 == .Val(second) {
-                                sema_scope_mark_place_alias(check.scopes, second.name)
+                                sema_scope_mark_place_alias(^check.scopes, second.name)
                             }
                         }
                         // The element name (the second of a list's index and
                         // item) keeps the parameter-owned element it reads.
                         if parameter_elements && !nested_bindingless {
                             if var2 == .Val(second) {
-                                sema_scope_mark_element_places(check.scopes, second.name, element_places)
+                                sema_scope_mark_element_places(^check.scopes, second.name, element_places)
                             } else {
-                                sema_scope_mark_element_places(check.scopes, var, element_places)
+                                sema_scope_mark_element_places(^check.scopes, var, element_places)
                             }
                         }
                         lending_depth: check.context.lending_view_parameter_keys.len()
-                        sema_stmt_for_in_lend_view_item(first_local, first_type, collection_expr, check)
-                        sema_stmt_for_in_lend_view_item(variable_two, second_type ?? item_type, collection_expr, check)
+                        sema_stmt_for_in_lend_view_item(first_local, first_type, collection_expr, ^check)
+                        sema_stmt_for_in_lend_view_item(variable_two, second_type ?? item_type, collection_expr, ^check)
                         ^loop_frame_index: check.context.loop_value_frames.len()
-                        sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                        sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                         ^previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
                         ^iter_borrowed_depth: check.context.iter_borrowed.len()
@@ -668,7 +668,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         if bindingless && !nested_bindingless {
                             check.context.implicit_loop_subject_depth += 1
                         }
-                        ^nested: sema_check_statements(body, return_type, check, loop_depth + 1)
+                        ^nested: sema_check_statements(body, return_type, ^check, loop_depth + 1)
                         if bindingless && !nested_bindingless {
                             check.context.implicit_loop_subject_depth -= 1
                         }
@@ -684,15 +684,15 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                         check.context.arrow_loop_body = previous_arrow_loop_body
                         if !nested.complete -> valid = false
-                        if label != None -> sema_scope_pop_loop_label(check.scopes)
-                        sema_single_use_leave_scope(check)
-                        if !sema_stmt_close_loop_value_frame(check, loop_frame_index, nested.value, loop_fork, false, true) {
+                        if label != None -> sema_scope_pop_loop_label(^check.scopes)
+                        sema_single_use_leave_scope(^check)
+                        if !sema_stmt_close_loop_value_frame(^check, loop_frame_index, ^nested.value, loop_fork, false, true) {
                             valid = false
                         }
                         if consumes_collection && owns_collection {
                             if collection_expr == {
                                 .Ident(_, _, _) -> {
-                                    if !sema_ownership_mark_move(check.state, collection_expr, check.scopes, "`.loop()`", check.diagnostics) {
+                                    if !sema_ownership_mark_move(^check.state, collection_expr, check.scopes, "`.loop()`", ^check.diagnostics) {
                                         valid = false
                                     }
                                 }
@@ -726,19 +726,19 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             }
             .CountedLoop(init, cond, step, body, span, arrow_body, label) -> {
                 init_lambda_escapes: check.context.lambda_escapes
-                sema_scope_enter(check.scopes, check.state, "counted@{span.start}")
+                sema_scope_enter(^check.scopes, ^check.state, "counted@{span.start}")
                 ^loop_scope_valid: true
                 ^label_name: String?{None}
                 if label != None {
                     label_name = Val(label.name)
-                    if !sema_scope_push_loop_label(check.scopes, label.name) {
+                    if !sema_scope_push_loop_label(^check.scopes, label.name) {
                         check.diagnostics.push(sema_already_defined(label.name, label.span))
                         loop_scope_valid = false
                     }
                 }
-                ^init_tree: sema_stmt_check_binding(init, init_lambda_escapes, check)
-                sema_shared_access_lint_busy_wait(check.environment.tables, cond, body, check.scopes, check.diagnostics)
-                ^cond_tree: sema_check_expression(cond, None, check)
+                ^init_tree: sema_stmt_check_binding(init, init_lambda_escapes, ^check)
+                sema_shared_access_lint_busy_wait(check.environment.tables, cond, body, check.scopes, ^check.diagnostics)
+                ^cond_tree: sema_check_expression(cond, None, ^check)
                 ^cond_valid: cond_tree != None
                 if cond_tree != None && sema_stmt_condition_type(cond_tree) != Type.Bool {
                     cond_ty: sema_stmt_condition_type(cond_tree)
@@ -747,40 +747,40 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
                 // Each iteration starts from this mark; the join base is the
                 // counted loop's own scope left (`outer`).
-                loop_fork: sema_ownership_mark(check.state)
+                loop_fork: sema_ownership_mark(^check.state)
                 ^loop_frame_index: check.context.loop_value_frames.len()
-                sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                 ^previous_arrow_loop_body: check.context.arrow_loop_body
                 check.context.arrow_loop_body = arrow_body
-                ^nested: sema_stmt_check_block(body, return_type, check, "counted.body@{span.start}", loop_depth + 1)
+                ^nested: sema_stmt_check_block(body, return_type, ^check, "counted.body@{span.start}", loop_depth + 1)
                 check.context.arrow_loop_body = previous_arrow_loop_body
                 ^step_tree: TStmt?{None}
                 ^step_valid: true
                 if step != None {
-                    checked_step: sema_stmt_check_loop_step(step, check)
+                    checked_step: sema_stmt_check_loop_step(step, ^check)
                     if checked_step == None -> step_valid = false else -> step_tree = checked_step
                 }
-                if label != None -> sema_scope_pop_loop_label(check.scopes)
-                sema_single_use_leave_scope(check)
-                if !sema_stmt_close_loop_value_frame(check, loop_frame_index, nested.value, loop_fork, true, true) {
+                if label != None -> sema_scope_pop_loop_label(^check.scopes)
+                sema_single_use_leave_scope(^check)
+                if !sema_stmt_close_loop_value_frame(^check, loop_frame_index, ^nested.value, loop_fork, true, true) {
                     loop_scope_valid = false
                 }
-                sema_stmt_uninit_fill_counted(check.environment.tables, check.state, check.scopes, init, cond, step, body)
+                sema_stmt_uninit_fill_counted(check.environment.tables, ^check.state, check.scopes, init, cond, step, body)
                 // The unchanged-state check runs once the statement is checked.
-                sema_stmt_check_state_loop_unchanged(check.environment.tables, init, cond, step, body, label, check.diagnostics)
+                sema_stmt_check_state_loop_unchanged(check.environment.tables, init, cond, step, body, label, ^check.diagnostics)
                 if {
                     init_tree == None || !cond_valid || !nested.complete || !step_valid || !loop_scope_valid -> {
                         complete = false
                     }
                     else -> {
                         init_value: init_tree ?? {
-                            sema_stmt_leave_statements(check, tail_frame_depth, tail_body_id, entered_nesting)
-                            sema_stmt_restore_statement_scopes(check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
+                            sema_stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
+                            sema_stmt_restore_statement_scopes(^check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
                             return SemaStatementResult{value: output, complete: false}
                         }
                         cond_value: cond_tree ?? {
-                            sema_stmt_leave_statements(check, tail_frame_depth, tail_body_id, entered_nesting)
-                            sema_stmt_restore_statement_scopes(check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
+                            sema_stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
+                            sema_stmt_restore_statement_scopes(^check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
                             return SemaStatementResult{value: output, complete: false}
                         }
                         output.push(TStmt.CountedLoop{label: label_name, init: init_value, condition: cond_value, step: step_tree, vectorization: None, body: nested.value, span: span})
@@ -788,18 +788,18 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             .While(condition, body, span, arrow_body, label) -> {
-                sema_shared_access_lint_busy_wait(check.environment.tables, condition, body, check.scopes, check.diagnostics)
+                sema_shared_access_lint_busy_wait(check.environment.tables, condition, body, check.scopes, ^check.diagnostics)
                 // `loop items.pop() == .Val(item) { … }` binds the payload for
                 // each pass, checked as `loop { if items.pop() == .Val(item) { … }
                 // else { break } }` so the pattern test runs before every pass.
                 binding_loop: sema_expression_condition_binds(condition)
                 if binding_loop {
                     gate: Stmt.Switch{subject: Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}, arms: [SwitchArm]{SwitchArm{cond: condition.copy(), body: body.copy(), span: expr_span(condition)}}, else_body: Val([Stmt]{Stmt.Break{span: span}}), span: span}
-                    if !sema_stmt_check_loop([Stmt]{gate}, span, arrow_body, label, return_type, check, loop_depth, output) {
+                    if !sema_stmt_check_loop([Stmt]{gate}, span, arrow_body, label, return_type, ^check, loop_depth, ^output) {
                         complete = false
                     }
                 }
-                cond: if binding_loop -> TExpr?{None} else -> sema_check_expression(condition, None, check)
+                cond: if binding_loop -> TExpr?{None} else -> sema_check_expression(condition, None, ^check)
                 if {
                     binding_loop -> {}
                     cond == None -> { complete = false }
@@ -809,35 +809,35 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         complete = false
                     }
                     else -> {
-                        loop_fork: sema_ownership_mark(check.state)
+                        loop_fork: sema_ownership_mark(^check.state)
                         ^loop_scope_valid: true
-                        sema_scope_enter(check.scopes, check.state, "while@{span.start}")
+                        sema_scope_enter(^check.scopes, ^check.state, "while@{span.start}")
                         ^label_name: String?{None}
                         if label != None {
                             label_name = Val(label.name)
-                            if !sema_scope_push_loop_label(check.scopes, label.name) {
+                            if !sema_scope_push_loop_label(^check.scopes, label.name) {
                                 check.diagnostics.push(sema_already_defined(label.name, label.span))
                                 loop_scope_valid = false
                             }
                         }
                         ^loop_frame_index: check.context.loop_value_frames.len()
-                        sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                        sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                         ^previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
-                        ^nested: sema_stmt_check_block(body, return_type, check, "while.body@{span.start}", loop_depth + 1)
+                        ^nested: sema_stmt_check_block(body, return_type, ^check, "while.body@{span.start}", loop_depth + 1)
                         check.context.arrow_loop_body = previous_arrow_loop_body
-                        if label != None -> sema_scope_pop_loop_label(check.scopes)
-                        sema_single_use_leave_scope(check)
+                        if label != None -> sema_scope_pop_loop_label(^check.scopes)
+                        sema_single_use_leave_scope(^check)
                         // A literal `true` condition never skips the body, as
                         // `loop`.
-                        if !sema_stmt_close_loop_value_frame(check, loop_frame_index, nested.value, loop_fork, false, !sema_stmt_refutable_expr_is_true(condition)) {
+                        if !sema_stmt_close_loop_value_frame(^check, loop_frame_index, ^nested.value, loop_fork, false, !sema_stmt_refutable_expr_is_true(condition)) {
                             loop_scope_valid = false
                         }
                         if index > 0 && statements[index - 1] == .Val(previous) {
-                            sema_stmt_uninit_fill_counted(check.environment.tables, check.state, check.scopes, previous, condition, None, body)
+                            sema_stmt_uninit_fill_counted(check.environment.tables, ^check.state, check.scopes, previous, condition, None, body)
                         }
                         if nested.complete && loop_scope_valid {
-                            sema_single_use_note_drain(check.environment.tables, check.state, condition, body, check.scopes)
+                            sema_single_use_note_drain(check.environment.tables, ^check.state, condition, body, check.scopes)
                         }
                         if {
                             !nested.complete || !loop_scope_valid -> complete = false
@@ -849,7 +849,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             .Loop(body, span, arrow_body, label) -> {
-                if !sema_stmt_check_loop(body, span, arrow_body, label, return_type, check, loop_depth, output) {
+                if !sema_stmt_check_loop(body, span, arrow_body, label, return_type, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
@@ -861,12 +861,12 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 if resolved == .Val(frame_index) {
                     frame: check.context.loop_value_frames[frame_index]
                     if {
-                        !sema_stmt_loop_value_break_missing_payload(frame, span, check.diagnostics) -> {
+                        !sema_stmt_loop_value_break_missing_payload(frame, span, ^check.diagnostics) -> {
                             complete = false
                         }
                         else -> {
-                            sema_single_use_check_loop_exit(check, frame_index, "break", span)
-                            sema_loop_value_record_break(check, frame_index)
+                            sema_single_use_check_loop_exit(^check, frame_index, "break", span)
+                            sema_loop_value_record_break(^check, frame_index)
                             output.push(TStmt.Break{label: None, span: span})
                         }
                     }
@@ -876,7 +876,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             .BreakValue(value, span) -> {
-                checked: sema_stmt_check_loop_value_break(value, None, span, span, check)
+                checked: sema_stmt_check_loop_value_break(value, None, span, span, ^check)
                 if checked == {
                     .Val(checked_statement) -> { output.push(checked_statement) }
                     .None -> complete = false
@@ -890,8 +890,8 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                     }
                     else -> {
                         if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) {
-                            sema_single_use_check_loop_exit(check, frame_index, "next", span)
-                            sema_ownership_check_loop_move_backedge(check.state, check.context.loop_value_frames[frame_index], check.diagnostics)
+                            sema_single_use_check_loop_exit(^check, frame_index, "next", span)
+                            sema_ownership_check_loop_move_backedge(^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                         }
                         output.push(TStmt.Continue{label: None, span: span})
                     }
@@ -902,12 +902,12 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 if resolved == .Val(frame_index) {
                     frame: check.context.loop_value_frames[frame_index]
                     if {
-                        !sema_stmt_loop_value_break_missing_payload(frame, span, check.diagnostics) -> {
+                        !sema_stmt_loop_value_break_missing_payload(frame, span, ^check.diagnostics) -> {
                             complete = false
                         }
                         else -> {
-                            sema_single_use_check_loop_exit(check, frame_index, "break", span)
-                            sema_loop_value_record_break(check, frame_index)
+                            sema_single_use_check_loop_exit(^check, frame_index, "break", span)
+                            sema_loop_value_record_break(^check, frame_index)
                             output.push(TStmt.Break{label: Val(name), span: span})
                         }
                     }
@@ -917,7 +917,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             .BreakLabelValue(name, name_span, value, span) -> {
-                checked: sema_stmt_check_loop_value_break(value, Val(name), name_span, span, check)
+                checked: sema_stmt_check_loop_value_break(value, Val(name), name_span, span, ^check)
                 if checked == {
                     .Val(checked_statement) -> { output.push(checked_statement) }
                     .None -> complete = false
@@ -931,48 +931,48 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                     }
                     else -> {
                         if sema_loop_value_resolve_frame(check.context, Val(name)) == .Val(frame_index) {
-                            sema_single_use_check_loop_exit(check, frame_index, "next", span)
-                            sema_ownership_check_loop_move_backedge(check.state, check.context.loop_value_frames[frame_index], check.diagnostics)
+                            sema_single_use_check_loop_exit(^check, frame_index, "next", span)
+                            sema_ownership_check_loop_move_backedge(^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                         }
                         output.push(TStmt.Continue{label: Val(name), span: span})
                     }
                 }
             }
             .Yield(value, span) -> {
-                checked: sema_stmt_check_yield(value, span, return_type, check)
+                checked: sema_stmt_check_yield(value, span, return_type, ^check)
                 if checked == {
                     .Val(checked_statement) -> { output.push(checked_statement) }
                     .None -> complete = false
                 }
             }
             .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Region(_, _, _, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .Switched(_, _, _) | .Transact(_, _, _, _, _) | .Policy(_, _, _) | .AuthorityScope(_, _, _, _, _) | .TaskGroup(_, _, _, _, _) -> {
-                if !sema_stmt_check_scoped_statement(statements[index], return_type, check, loop_depth, output) {
+                if !sema_stmt_check_scoped_statement(statements[index], return_type, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .ComptimeIf(cond, cond_span, then_body, else_body, span, _) -> {
-                if !sema_stmt_check_prep_if(cond, cond_span, then_body, else_body, span, return_type, check, loop_depth, output) {
+                if !sema_stmt_check_prep_if(cond, cond_span, then_body, else_body, span, return_type, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .ComptimeSwitch(subject, arms, else_body, span) -> {
-                if !sema_stmt_check_prep_switch(subject, arms, else_body, span, return_type, check, loop_depth, output) {
+                if !sema_stmt_check_prep_switch(subject, arms, else_body, span, return_type, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .ComptimeBlock(body, is_template_loop, span) -> {
                 if is_template_loop {
                     complete = false
-                    sema_check_unsupported(check.context, "the statement-level `#run` block at offset {span.start} is not executed by the self-hosted checker yet")
-                } else if !sema_stmt_check_comptime_block(body, span, check) { complete = false }
+                    sema_check_unsupported(^check.context, "the statement-level `#run` block at offset {span.start} is not executed by the self-hosted checker yet")
+                } else if !sema_stmt_check_comptime_block(body, span, ^check) { complete = false }
             }
             .ContextBlock(fields, body, span) -> {
-                if !sema_stmt_check_context_block(fields, body, span, return_type, check, loop_depth, output) {
+                if !sema_stmt_check_context_block(fields, body, span, return_type, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .Layout(name, name_span, body, span) -> {
-                if !sema_stmt_check_layout(name, name_span, body, span, check, output) {
+                if !sema_stmt_check_layout(name, name_span, body, span, ^check, ^output) {
                     complete = false
                 }
             }
@@ -1011,10 +1011,10 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
         if output.len() > output_start && sema_stmt_checked_never(output[output.len() - 1]) {
             reachable = false
         }
-        sema_stmt_note_silent_incomplete(statements[index], statement_complete, complete, check, statement_diagnostics, statement_reasons)
+        sema_stmt_note_silent_incomplete(statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
         index += 1
     }
-    sema_stmt_leave_statements(check, tail_frame_depth, tail_body_id, entered_nesting)
+    sema_stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
     check.scopes.return_type = previous_return_type
     check.scopes.failure_carrier = previous_failure_carrier
     check.scopes.loop_depth = previous_loop_depth
@@ -1040,7 +1040,7 @@ sema_stmt_note_silent_incomplete: fn(statement: Stmt, was_complete: Bool, comple
         return
     }
     span: sema_compiler_index_stmt_span(statement)
-    sema_check_unsupported(check.context, "the statement at offset {span.start}..{span.end} checked incomplete without a report")
+    sema_check_unsupported(^check.context, "the statement at offset {span.start}..{span.end} checked incomplete without a report")
 }
 
 // sema_check_statements's statement after an exit: checked on the live tables
@@ -1051,9 +1051,9 @@ sema_stmt_check_unreachable_statement: fn(statement: Stmt, index: Int, statement
     ^complete: true
     // Checked on the live tables and rolled back; only its failure
     // rows are kept.
-    dead_scope_mark: sema_scope_mark(check.scopes)
+    dead_scope_mark: sema_scope_mark(^check.scopes)
     ^dead_state: sema_ownership_state_snapshot(check.state)
-    dead_mark: sema_check_context_mark(check.context)
+    dead_mark: sema_check_context_mark(^check.context)
     // A dead last line is checked for its own diagnostics, never as the value
     // the function hands back. A dead value line keeps the promised type as
     // context (so a bare `None` still types).
@@ -1061,19 +1061,19 @@ sema_stmt_check_unreachable_statement: fn(statement: Stmt, index: Int, statement
     if index + 1 == statements.len() && statement == .Expr(tail) && check.context.value_tail_span == (Val(expr_span(tail))) && !sema_stmt_refutable_expr_diverges(tail) {
         dead_value_tail = true
         check.context.value_tail_span = None
-        sema_body_check_swap_state(check, dead_state)
-        dead_tail_complete: sema_stmt_check_dead_value_tail(tail, return_type, check)
-        sema_body_check_swap_state(check, dead_state)
+        sema_body_check_swap_state(^check, ^dead_state)
+        dead_tail_complete: sema_stmt_check_dead_value_tail(tail, return_type, ^check)
+        sema_body_check_swap_state(^check, ^dead_state)
         if !dead_tail_complete -> complete = false
     }
     check.context.value_tail_span = None
     if !dead_value_tail {
-        sema_body_check_swap_state(check, dead_state)
-        dead_result: sema_check_statements([Stmt]{statement}, return_type, check, loop_depth)
-        sema_body_check_swap_state(check, dead_state)
+        sema_body_check_swap_state(^check, ^dead_state)
+        dead_result: sema_check_statements([Stmt]{statement}, return_type, ^check, loop_depth)
+        sema_body_check_swap_state(^check, ^dead_state)
         if !dead_result.complete -> complete = false
     }
-    sema_ownership_keep_mutations(check.state, dead_state)
+    sema_ownership_keep_mutations(^check.state, dead_state)
     ^dead_edges: [String]{}
     // A dead `break value` still types its loop (`loop { break(outer, 1)
     // break 2 }` is an Int loop): the frames open at the mark keep the result
@@ -1090,8 +1090,8 @@ sema_stmt_check_unreachable_statement: fn(statement: Stmt, index: Int, statement
     dead_cases: loop case_index in dead_mark.failure_union_cases..<check.context.failure_union_cases.len() -> check.context.failure_union_cases[case_index]
     dead_union_edges: loop union_edge_index in dead_mark.failure_union_edges..<check.context.failure_union_edges.len() -> check.context.failure_union_edges[union_edge_index]
     dead_general: check.context.failure_union_general
-    sema_check_context_rollback(check.context, dead_mark.move())
-    sema_scope_rollback(check.scopes, dead_scope_mark)
+    sema_check_context_rollback(^check.context, dead_mark.move())
+    sema_scope_rollback(^check.scopes, dead_scope_mark)
     // #3708: dead source still counts toward the body's failure rows.
     loop edge in dead_edges -> check.context.failure_edges.push(edge)
     if dead_direct_source -> check.context.failure_direct_source = true
@@ -1112,12 +1112,12 @@ sema_stmt_check_unreachable_statement: fn(statement: Stmt, index: Int, statement
 sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     // A parenthesized `if` statement is the same statement as the bare one.
     if expr == .Paren(inner, _, _) && sema_stmt_is_paren_if(inner) {
-        return sema_stmt_check_expression_statement(inner, return_type, check, loop_depth, output)
+        return sema_stmt_check_expression_statement(inner, return_type, ^check, loop_depth, ^output)
     }
     ^complete: true
     // `.drop("reason")` is the explicit-discard
     // terminal; it checks its receiver without propagation.
-    dropped: sema_stmt_check_drop(expr, check)
+    dropped: sema_stmt_check_drop(expr, ^check)
     if dropped.handled {
         if dropped.value == {
             .Val(statement_value) -> { output.push(statement_value) }
@@ -1127,9 +1127,9 @@ sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: 
     // A writing call on a shared place whose arguments read shared state runs
     // in one implicit transaction with them (sema_shared_access_place_call_transaction).
     if !dropped.handled {
-        if sema_shared_access_place_call_transaction(expr, check) == .Val(transaction) {
-            checked: sema_stmt_check_shared_transaction(transaction, check)
-            sema_shared_cycle_check_hoisted_call(expr, check)
+        if sema_shared_access_place_call_transaction(expr, ^check) == .Val(transaction) {
+            checked: sema_stmt_check_shared_transaction(transaction, ^check)
+            sema_shared_cycle_check_hoisted_call(expr, ^check)
             if checked == {
                 .Val(value) -> { output.push(value) }
                 .None -> complete = false
@@ -1140,19 +1140,19 @@ sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: 
     if !dropped.handled {
         if expr == {
             .If(_, _, _, _, _, _, _) -> {
-                checked: sema_stmt_check_unit_if(expr, return_type, check, loop_depth)
+                checked: sema_stmt_check_unit_if(expr, return_type, ^check, loop_depth)
                 if {
                     !checked.complete || checked.value.len() == 0 -> complete = false
                     else -> {
                         // A hoisted dispatch subject's binding precedes the chain.
                         conditions: sema_coverage_noelse_statement_conditions(expr, checked.value[checked.value.len() - 1])
                         if conditions == .Val(table) {
-                            sema_coverage_check_unreachable_arms(table, false, check.diagnostics)
-                            sema_coverage_check_table(table, false, expr_span(expr), check)
+                            sema_coverage_check_unreachable_arms(table, false, ^check.diagnostics)
+                            sema_coverage_check_table(table, false, expr_span(expr), ^check)
                         }
                         // E0641: a table over a closed set names its cases instead of ending in `else`.
                         if sema_coverage_is_else_table(check, expr_span(expr)) {
-                            sema_coverage_check_closed_else(sema_coverage_else_statement_heads(expr, checked.value[checked.value.len() - 1]), expr_span(expr), check)
+                            sema_coverage_check_closed_else(sema_coverage_else_statement_heads(expr, checked.value[checked.value.len() - 1]), expr_span(expr), ^check)
                         }
                         loop checked_statement in checked.value -> output.push(checked_statement)
                     }
@@ -1166,7 +1166,7 @@ sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: 
                 // it unchecked (E0402) and the callback's return row becomes
                 // that carrier.
                 raw_call: check.context.failure_inference && check.context.callback_return_open && expr == .Call(_, _) && sema_failure_source_declares_failure(Val(expr), check.environment.*, check.program.*, check.scopes)
-                value: if raw_call -> sema_check_expression_carrier(expr, None, check) else -> sema_check_expression(expr, None, check)
+                value: if raw_call -> sema_check_expression_carrier(expr, None, ^check) else -> sema_check_expression(expr, None, ^check)
                 if raw_call && check.context.callback_return_row == None && value == .Val(raw) {
                     if sema_stmt_type_is_fallible(raw.ty) && sema_expr_unwrap_tag(raw.ty) == .Result(_, _) {
                         check.context.callback_return_row = Val(sema_expr_unwrap_tag(raw.ty))
@@ -1177,7 +1177,7 @@ sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: 
                         checked: value
                         // E0419: a `#MustUse` result dropped here.
                         if !sema_stmt_type_is_fallible(checked.ty) {
-                            sema_must_use_check_statement(expr, checked.ty, expr_span(expr), check)
+                            sema_must_use_check_statement(expr, checked.ty, expr_span(expr), ^check)
                         }
                         if {
                             sema_stmt_type_is_unit_success(checked.ty) -> {
@@ -1207,7 +1207,7 @@ sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: 
                                         output.push(TStmt.ExprStmt{value: checked, span: expr_span(expr)})
                                     }
                                     else -> {
-                                        sema_stmt_mark_discarded_result(check, checked, discard_fact_start)
+                                        sema_stmt_mark_discarded_result(^check, checked, discard_fact_start)
                                         output.push(TStmt.ExprStmt{value: checked, span: expr_span(expr)})
                                     }
                                 }
@@ -1239,13 +1239,13 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
     if statement == {
         .Unsafe(audit, audit_expr, body, span) -> {
             if {
-                !sema_effect_check_unsafe_region(audit, audit_expr != None, span, check.diagnostics) -> {
+                !sema_effect_check_unsafe_region(audit, audit_expr != None, span, ^check.diagnostics) -> {
                     complete = false
                 }
                 else -> {
                     ^previous_unsafe_depth: check.context.unsafe_depth
                     check.context.unsafe_depth += 1
-                    nested: sema_stmt_check_block(body, return_type, check, "unsafe@{span.start}", loop_depth)
+                    nested: sema_stmt_check_block(body, return_type, ^check, "unsafe@{span.start}", loop_depth)
                     check.context.unsafe_depth = previous_unsafe_depth
                     ^source_file: sema_source_file_at(check.environment.source_segments, check.environment.source_file, check.environment.source_origin, span)
                     ^source_line: sema_source_line_at(check.environment.source_segments, span)
@@ -1267,7 +1267,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             if reason == None && reason_expr == None {
                 check.diagnostics.push(sema_lint("L3102", span, "this `#Impure` block has no reason", "every comptime effect gate records why ambient I/O is needed", "add the reason: `#Impure(\"reading build config\") {{ … }}`"))
             }
-            nested: sema_stmt_check_block(body, return_type, check, "impure@{span.start}", loop_depth)
+            nested: sema_stmt_check_block(body, return_type, ^check, "impure@{span.start}", loop_depth)
             if {
                 !nested.complete -> { complete = false }
                 else -> { output.push(TStmt.Impure{body: nested.value, span: span}) }
@@ -1275,14 +1275,14 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
         }
         .Reactive(body, span) -> {
             check.state.reactive_bodies.push(span.copy())
-            ^checked: sema_stmt_check_reactive(body, span, check)
+            ^checked: sema_stmt_check_reactive(body, span, ^check)
             if checked == {
                 .Val(value) -> { output.push(TStmt.Reactive{executable: value, span: span}) }
                 .None -> complete = false
             }
         }
         .Shield(body, span) -> {
-            nested: sema_stmt_check_block(body, return_type, check, "shield@{span.start}", loop_depth)
+            nested: sema_stmt_check_block(body, return_type, ^check, "shield@{span.start}", loop_depth)
             if {
                 !nested.complete -> { complete = false }
                 else -> { output.push(TStmt.Shield{body: nested.value, span: span}) }
@@ -1295,8 +1295,8 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             outer_frame: check.context.defer_frame
             check.context.defer_frame = Val(SemaDeferFrame{loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
             ^moved_before: check.state.moved.len()
-            nested: sema_stmt_check_block(body, return_type, check, "defer@{span.start}", loop_depth)
-            sema_ownership_defer_moves(check.state, moved_before)
+            nested: sema_stmt_check_block(body, return_type, ^check, "defer@{span.start}", loop_depth)
+            sema_ownership_defer_moves(^check.state, moved_before)
             check.context.defer_frame = outer_frame
             if {
                 !nested.complete -> { complete = false }
@@ -1309,7 +1309,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                 complete = false
                 check.diagnostics.push(sema_error("E3301", span, "`#Live {{ … }}` is not available on a no-OS target.", "No-OS targets have no OS; only `core`-level APIs are available.", "Terminal I/O requires an OS terminal device. Select a hosted target or declare an IO.Write provider."))
             }
-            nested: sema_stmt_check_block(body, return_type, check, "live@{span.start}", loop_depth)
+            nested: sema_stmt_check_block(body, return_type, ^check, "live@{span.start}", loop_depth)
             if {
                 !nested.complete -> complete = false
                 else -> output.push(TStmt.Live{body: nested.value, span: span})
@@ -1318,21 +1318,21 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
         // The audited `#Nondeterministic("reason")` body is a lexical block
         // (the gate ledger records the audit).
         .AssumeDet(_, _, body, span) -> {
-            nested: sema_stmt_check_block(body, return_type, check, "nondeterministic@{span.start}", loop_depth)
+            nested: sema_stmt_check_block(body, return_type, ^check, "nondeterministic@{span.start}", loop_depth)
             if {
                 !nested.complete -> complete = false
                 else -> output.push(TStmt.Region{body: nested.value, span: span})
             }
         }
         .Region(_, _, body, span) -> {
-            nested: sema_stmt_check_block(body, return_type, check, "region@{span.start}", loop_depth)
+            nested: sema_stmt_check_block(body, return_type, ^check, "region@{span.start}", loop_depth)
             if {
                 !nested.complete -> { complete = false }
                 else -> { output.push(TStmt.Region{body: nested.value, span: span}) }
             }
         }
         .ScopeMember(name, _, args, args_span, body, dsl, _, span) -> {
-            ^checked: sema_stmt_check_scope_member(name, args, args_span, body, dsl, span, return_type, check, loop_depth)
+            ^checked: sema_stmt_check_scope_member(name, args, args_span, body, dsl, span, return_type, ^check, loop_depth)
             // A checked text block's
             // name, site and header were validated by the scope-member pass
             // (ScopeMembers.jet, E0927/E0355/E0617); its body is ordinary
@@ -1355,16 +1355,16 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                         check.diagnostics.push(sema_error("E0397", marker.span, "`#{marker.name}(.{condition})` is not a switch attribute.", "`#Off` takes `.Release` and `#On` takes `.Deep`: each build condition belongs to one marker.", "Write `#{pairing}(.{condition})`."))
                     }
                     kept: !wrong && condition != ""
-                    erased_scope_mark: sema_scope_mark(check.scopes)
+                    erased_scope_mark: sema_scope_mark(^check.scopes)
                     if kept && marker.name == MARKER_ON {
                         check.scopes.deep_check = Val(SemaDeepFrame{loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len(), bindings: check.scopes.bindings.len(), exits: true})
                     }
                     ^erased_state: sema_ownership_state_snapshot(check.state)
-                    erased_mark: sema_check_context_mark(check.context)
-                    sema_body_check_swap_state(check, erased_state)
-                    checked: sema_check_statements(body, return_type, check, loop_depth)
-                    sema_body_check_swap_state(check, erased_state)
-                    sema_ownership_keep_mutations(check.state, erased_state)
+                    erased_mark: sema_check_context_mark(^check.context)
+                    sema_body_check_swap_state(^check, ^erased_state)
+                    checked: sema_check_statements(body, return_type, ^check, loop_depth)
+                    sema_body_check_swap_state(^check, ^erased_state)
+                    sema_ownership_keep_mutations(^check.state, erased_state)
                     // The body reads its bindings whatever a build keeps of
                     // it, so its reads are uses for L0101/L0102: a parameter
                     // only a deep check reads is used.
@@ -1375,19 +1375,19 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                     erased_reasons: loop reason_index in erased_mark.incomplete_reasons..<check.context.incomplete_reasons.len() -> check.context.incomplete_reasons[reason_index]
                     if {
                         kept && marker.name == MARKER_ON -> {
-                            sema_check_context_rollback_keep_calls(check.context, erased_mark.move())
+                            sema_check_context_rollback_keep_calls(^check.context, erased_mark.move())
                         }
                         kept -> {
-                            sema_check_context_rollback_keep_expr_ids(check.context, erased_mark.move())
+                            sema_check_context_rollback_keep_expr_ids(^check.context, erased_mark.move())
                         }
-                        else -> sema_check_context_rollback(check.context, erased_mark.move())
+                        else -> sema_check_context_rollback(^check.context, erased_mark.move())
                     }
-                    sema_scope_rollback(check.scopes, erased_scope_mark)
+                    sema_scope_rollback(^check.scopes, erased_scope_mark)
                     if {
                         !checked.complete -> {
                             complete = false
                             loop reason in erased_reasons {
-                                sema_check_unsupported(check.context, reason)
+                                sema_check_unsupported(^check.context, reason)
                             }
                         }
                         kept && marker.name == MARKER_OFF -> {
@@ -1398,7 +1398,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                 }
                 // Any other switched marker's body checks as a plain block.
                 else -> {
-                    nested: sema_stmt_check_block(body, return_type, check, "switched@{span.start}", loop_depth)
+                    nested: sema_stmt_check_block(body, return_type, ^check, "switched@{span.start}", loop_depth)
                     if {
                         !nested.complete -> complete = false
                         else -> output.push(TStmt.Region{body: nested.value, span: span})
@@ -1407,15 +1407,15 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             }
         }
         .Transact(name, name_span, body, implicit, span) -> {
-            checked: sema_stmt_check_transaction(name, name_span, body, implicit, span, check)
+            checked: sema_stmt_check_transaction(name, name_span, body, implicit, span, ^check)
             if checked == {
                 .Val(value) -> { output.push(value) }
                 .None -> complete = false
             }
         }
         .Policy(declarations, body, span) -> {
-            ^previous_unit_policy: sema_scope_push_unit_policy(check.scopes, declarations)
-            ^previous_copies_policy: sema_string_view_push_copies_policy(check.scopes, declarations)
+            ^previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
+            ^previous_copies_policy: sema_string_view_push_copies_policy(^check.scopes, declarations)
             // `#Overflow(mode) { … }` is one lexical
             // fixed-width arithmetic mode over the block, read by the
             // operator checks as `context.arithmetic_policy`.
@@ -1434,10 +1434,10 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                 check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code runs this block", span))
                 complete = false
             }
-            nested: sema_stmt_check_block(body, return_type, check, "policy@{span.start}", loop_depth)
+            nested: sema_stmt_check_block(body, return_type, ^check, "policy@{span.start}", loop_depth)
             check.context.arithmetic_policy = outer_arithmetic
             check.context.runtime_policy = outer_runtime
-            sema_scope_pop_unit_policy(check.scopes, previous_unit_policy)
+            sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
             check.scopes.copies_explicit = previous_copies_policy
             // `#Policy(sentries: …)` turns the sentry's checks on or off over
             // its body at run time (JetIR ir_sentry_policy), so it stays a
@@ -1458,30 +1458,30 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             // The body is a lexical block; a named head binds the scoped
             // `Authority` handle. The cap subset check (E0712) runs over the
             // lowered region in the effect pass.
-            sema_scope_enter(check.scopes, check.state, "fx@{span.start}")
+            sema_scope_enter(^check.scopes, ^check.state, "fx@{span.start}")
             ^region_body: [TStmt]{}
             if binding == .Val(handle) {
                 ^owner: sema_scope_local_owner_key(check.scopes)
                 local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
                 key: symbol_key_text(SymbolKind.Local, local_module, owner, handle.name)
-                ^id: sema_symbol_id_of(check.program.*, check.context, key)
+                ^id: sema_symbol_id_of(check.program.*, ^check.context, key)
                 ^symbol: Symbol{id: id, kind: SymbolKind.Local, name: handle.name, module_identity: check.environment.module_identity, owner: Val(owner), span: handle.span, ty: Val(Type.Named{name: "Authority"}), visibility: 0}
                 if {
-                    sema_scope_declare_local(check.scopes, symbol, key, false, AccessConvention.Read, None, false) -> {
-                        sema_ownership_declare_binding(check.state, symbol, false)
+                    sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) -> {
+                        sema_ownership_declare_binding(^check.state, symbol, false)
                         // A scope head's handle names the scope; holding it
                         // is its use.
                         check.state.used_ids[id.id] = true
-                        sema_call_authority_note_scope_head(check, handle.name, caps, handle.span)
+                        sema_call_authority_note_scope_head(^check, handle.name, caps, handle.span)
                         // A used handle is an ordinary runtime
                         // `Authority` built from the resolved cap list.
                         if sema_ownership_last_use_statements(body, handle.name) {
                             rights: (loop cap in caps -> TComptimeValue.String{value: cap.name})
                             rights_value: sema_tree_node(Type.List{element: Type.String}, TExprKind.CtLit{value: TComptimeValue.List{values: rights}}, handle.span)
-                            reference: TMethodRef{symbol: sema_symbol_id(check.program.*, check.context, SymbolKind.Function, "", "JetAuthority", "from_rights"), name: "from_rights", mangled: false, trait_owner: None, operator_identity: None}
+                            reference: TMethodRef{symbol: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Function, "", "JetAuthority", "from_rights"), name: "from_rights", mangled: false, trait_owner: None, operator_identity: None}
                             // Building the handle is effect-free; record the known-pure site so
                             // the effect pass does not treat it as an unknown call.
-                            ^_: sema_effect_record_intrinsic_effects(check, "Authority.from_rights", handle.span, [EffectRowEntry]{})
+                            ^_: sema_effect_record_intrinsic_effects(^check, "Authority.from_rights", handle.span, [EffectRowEntry]{})
                             rights_arg: TCallArg{value: rights_value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
                             init: sema_tree_node(Type.Named{name: "Authority"}, TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: true, path: "JetAuthority", generics: [TPreludeArg]{}}, owner_type: None, method: reference, type_args: [Type]{}, args: [TCallArg]{rights_arg}}, handle.span)
                             region_body.push(TStmt.Let{local: checked_symbol_local(handle.name, handle.span, symbol.id, Type.Named{name: "Authority"}), let_ty: TLetTy.Annotated{ty: Type.Named{name: "Authority"}, wrapper: TLetWrapper.Plain}, init: init, gc_promotion: None, gc_transferred: false, span: handle.span})
@@ -1493,8 +1493,8 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                     }
                 }
             }
-            nested: sema_check_statements(body, return_type, check, loop_depth)
-            sema_single_use_leave_scope(check)
+            nested: sema_check_statements(body, return_type, ^check, loop_depth)
+            sema_single_use_leave_scope(^check)
             if {
                 !nested.complete -> { complete = false }
                 else -> {
@@ -1504,7 +1504,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             }
         }
         .TaskGroup(name, name_span, args, body, span) -> {
-            ^checked: sema_taskgroup_check_statement(name, name_span, args, body, span, return_type, check, loop_depth)
+            ^checked: sema_taskgroup_check_statement(name, name_span, args, body, span, return_type, ^check, loop_depth)
             if checked == {
                 .Val(value) -> { output.push(value) }
                 .None -> complete = false

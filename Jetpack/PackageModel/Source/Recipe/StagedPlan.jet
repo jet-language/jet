@@ -56,7 +56,7 @@ BuildPlanFragment: struct {
 
     canonical_bytes: fn(self) -> [U8] Never! {
         ^writer: RecipeCanonicalWriter.new("jet.build-plan-fragment.v1")
-        self.write_canonical(writer)
+        self.write_canonical(^writer)
         writer.bytes
     }
 
@@ -133,17 +133,17 @@ StagedPlanAction: struct {
             }
             declared.push(input.path)
         }
-        ^_: pkg_staged_unique_tools(self.authority.tools)
-        ^_: pkg_staged_unique_effects(self.authority.effects)
+        ^_: pkg_staged_unique_tools(self.authority.tools)?
+        ^_: pkg_staged_unique_effects(self.authority.effects)?
     }
 
     // Validate the fragment before it can enter the executable graph.
     validate: fn(self, fragment: BuildPlanFragment) StagedPlanError! {
-        self.validate_declaration()
+        self.validate_declaration()?
         ^declared_inputs: [String]{}
         loop input in self.inputs -> declared_inputs.push(input.path)
-        authority_tools: pkg_staged_unique_tools(self.authority.tools)
-        authority_effects: pkg_staged_unique_effects(self.authority.effects)
+        authority_tools: pkg_staged_unique_tools(self.authority.tools)?
+        authority_effects: pkg_staged_unique_effects(self.authority.effects)?
         ^names: [String]{}
         ^output_owners: [{output: String, owner: String}]{}
         ^dependencies: [String:[String]]{}
@@ -165,7 +165,7 @@ StagedPlanAction: struct {
             if action.platform != self.authority.platform {
                 return Err(StagedPlanError.PlatformMismatch{action: action.name, expected: self.authority.platform, actual: action.platform})
             }
-            loop build_effect in pkg_staged_unique_effects(action.effects) {
+            loop build_effect in pkg_staged_unique_effects(action.effects)? {
                 if !authority_effects.contains(build_effect) {
                     return Err(StagedPlanError.UnauthorizedEffect{action: action.name, build_effect: build_effect})
                 }
@@ -216,27 +216,27 @@ StagedPlanAction: struct {
                 }
             }
         }
-        pkg_staged_detect_cycle(dependencies)
+        pkg_staged_detect_cycle(dependencies)?
     }
 
     // Stable identity over the declaration and emitted fragment. Exact input
     // digests and every authority fact are part of the identity.
     identity: fn(self, fragment: BuildPlanFragment) -> String StagedPlanError! {
-        self.validate(fragment)
+        self.validate(fragment)?
         ^writer: RecipeCanonicalWriter.new(STAGED_PLAN_FORMAT)
-        self.write_canonical(writer)
-        fragment.write_canonical(writer)
+        self.write_canonical(^writer)
+        fragment.write_canonical(^writer)
         Ok("staged-plan-sha256:{pkg_sha256_hex(writer.bytes)}")
     }
 
     fragment_digest: fn(self, fragment: BuildPlanFragment) -> String StagedPlanError! {
-        self.validate(fragment)
+        self.validate(fragment)?
         Ok("sha256-{pkg_sha256_hex(fragment.canonical_bytes())}")
     }
 
     lock: fn(self, fragment: BuildPlanFragment) -> StagedPlanLock StagedPlanError! {
-        identity: self.identity(fragment)
-        fragment_digest: self.fragment_digest(fragment)
+        identity: self.identity(fragment)?
+        fragment_digest: self.fragment_digest(fragment)?
         Ok(StagedPlanLock{action_identity: identity, fragment_digest: fragment_digest, stage: self.stage, stage_bound: self.stage_bound, inputs: self.inputs, authority: self.authority})
     }
 
@@ -422,7 +422,7 @@ pkg_staged_sorted_keys: fn(map: [String:[String]]) -> [String] Never! {
 pkg_staged_detect_cycle: fn(dependencies: [String:[String]]) StagedPlanError! {
     ^states: [String:StagedPlanVisit]{}
     loop node in pkg_staged_sorted_keys(dependencies) {
-        pkg_staged_visit(node, dependencies, states, [String]{})
+        pkg_staged_visit(node, dependencies, ^states, [String]{})?
     }
 }
 
@@ -441,7 +441,7 @@ pkg_staged_visit: fn(node: String, dependencies: [String:[String]], states: ^[St
     ^path: stack
     path.push(node.copy())
     edges: dependencies.get(node) ?? [String]{}
-    loop dependency in edges -> pkg_staged_visit(dependency, dependencies, states, path)
+    loop dependency in edges -> pkg_staged_visit(dependency, dependencies, ^states, path)?
     states[node] = StagedPlanVisit.Done
 }
 

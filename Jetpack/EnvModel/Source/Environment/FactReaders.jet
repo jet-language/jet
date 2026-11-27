@@ -33,8 +33,8 @@ ENVMODEL_DEFAULT_DEBOUNCE_MS: 250
 
 envmodel_presets_from_value: fn(value: CtValue) -> [PresetSpec] EnvironmentFactError! {
     ^presets: [PresetSpec]{}
-    loop entry in envmodel_preset_entries(value) {
-        presets.push(envmodel_preset_from_value(entry.name, entry.value))
+    loop entry in envmodel_preset_entries(value)? {
+        presets.push(envmodel_preset_from_value(entry.name, entry.value)?)
     }
     Ok(presets)
 }
@@ -72,7 +72,7 @@ envmodel_preset_entries: fn(value: CtValue) -> [EnvNamedValue] EnvironmentFactEr
         }
         .List(values) -> {
             loop item in values {
-                fields: envmodel_checked_struct_fields_named(item, "preset")
+                fields: envmodel_checked_struct_fields_named(item, "preset")?
                 name: envmodel_optional_string_field(fields, "name") ?? ""
                 if name.trim() == "" {
                     return Err(EnvironmentFactError.new("preset list entries need a non-empty `name`"))
@@ -88,7 +88,7 @@ envmodel_preset_entries: fn(value: CtValue) -> [EnvNamedValue] EnvironmentFactEr
 }
 
 envmodel_preset_from_value: fn(name: String, value: CtValue) -> PresetSpec EnvironmentFactError! {
-    fields: envmodel_checked_struct_fields_named(value, "preset")
+    fields: envmodel_checked_struct_fields_named(value, "preset")?
     if envmodel_optional_string_field(fields, "name") == .Val(declared) {
         if declared != name {
             return Err(EnvironmentFactError.new("preset map key `{name}` conflicts with its `name: {declared}` field"))
@@ -96,16 +96,16 @@ envmodel_preset_from_value: fn(name: String, value: CtValue) -> PresetSpec Envir
     }
     ^spec: PresetSpec{name: name}
     if fields.get("extends") == .Val(extends) {
-        spec.extends = envmodel_list_strings_named(extends, "preset.extends")
+        spec.extends = envmodel_list_strings_named(extends, "preset.extends")?
     }
     if fields.get("packages") == .Val(packages) {
-        spec.packages = envmodel_list_strings_named(packages, "preset.packages")
+        spec.packages = envmodel_list_strings_named(packages, "preset.packages")?
     }
     if fields.get("variables") == .Val(variables) {
-        spec.variables = envmodel_string_map_named(variables, "preset.variables")
+        spec.variables = envmodel_string_map_named(variables, "preset.variables")?
     }
-    spec.hostname = envmodel_optional_string_named(fields, "hostname", "preset.hostname")
-    spec.user = envmodel_optional_string_named(fields, "user", "preset.user")
+    spec.hostname = envmodel_optional_string_named(fields, "hostname", "preset.hostname")?
+    spec.user = envmodel_optional_string_named(fields, "user", "preset.user")?
     Ok(spec)
 }
 
@@ -117,8 +117,8 @@ envmodel_checked_struct_fields_named: fn(value: CtValue, scope: String) -> [Stri
             return Err(EnvironmentFactError.new("{scope} entries must be typed records"))
         }
     }
-    unique: envmodel_checked_unique_fields(fields, scope)
-    envmodel_require_known_fields(unique, scope, [String]{"name", "extends", "packages", "variables", "hostname", "user"})
+    unique: envmodel_checked_unique_fields(fields, scope)?
+    envmodel_require_known_fields(unique, scope, [String]{"name", "extends", "packages", "variables", "hostname", "user"})?
     Ok(unique)
 }
 
@@ -136,19 +136,19 @@ envmodel_languages_from_value: fn(value: CtValue) -> [LanguageSpec] EnvironmentF
                         return Err(EnvironmentFactError.new("language maps need string language names"))
                     }
                 }
-                selections.push(envmodel_language_record(Val(name), entry.value))
+                selections.push(envmodel_language_record(Val(name), entry.value)?)
             }
         }
         .List(values) -> {
             unnamed: "language lists need names or typed Lang records"
             loop item in values {
                 if item == {
-                    .Str(name) -> { selections.push(envmodel_language_name(name)) }
+                    .Str(name) -> { selections.push(envmodel_language_name(name)?) }
                     .Enum(_, variant, args) -> {
                         if args.len() != 0 -> return Err(EnvironmentFactError.new(unnamed))
-                        selections.push(envmodel_language_name(envmodel_last_segment(variant)))
+                        selections.push(envmodel_language_name(envmodel_last_segment(variant))?)
                     }
-                    .Struct(_, _) -> { selections.push(envmodel_language_record(None, item)) }
+                    .Struct(_, _) -> { selections.push(envmodel_language_record(None, item)?) }
                     .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
                         return Err(EnvironmentFactError.new(unnamed))
                     }
@@ -159,7 +159,7 @@ envmodel_languages_from_value: fn(value: CtValue) -> [LanguageSpec] EnvironmentF
             if envmodel_last_segment(type_name) != "Lang" {
                 return Err(EnvironmentFactError.new(unsupported))
             }
-            selections.push(envmodel_language_record(None, value))
+            selections.push(envmodel_language_record(None, value)?)
         }
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(EnvironmentFactError.new(unsupported))
@@ -199,7 +199,7 @@ envmodel_language_record: fn(name_hint: String?, value: CtValue) -> LanguageSpec
     if envmodel_last_segment(type_name) != "Lang" {
         return Err(EnvironmentFactError.new("language selection must be a Lang record, not `{type_name}`"))
     }
-    fields: envmodel_checked_unique_fields_named(value, "language selection", [String]{"name", "enable", "version", "channel", "venv", "extra", "extras", "packages"})
+    fields: envmodel_checked_unique_fields_named(value, "language selection", [String]{"name", "enable", "version", "channel", "venv", "extra", "extras", "packages"})?
     field_name: if fields.get("name") == {
         .Val(raw) -> Val(envmodel_string_value(raw) ?? return Err(EnvironmentFactError.new("language selection `name` must be a string")))
         .None -> None
@@ -218,7 +218,7 @@ envmodel_language_record: fn(name_hint: String?, value: CtValue) -> LanguageSpec
             chosen = field_name ?? return Err(EnvironmentFactError.new("a Lang record needs a language name or a map key"))
         }
     }
-    validated: envmodel_language_name(chosen)
+    validated: envmodel_language_name(chosen)?
     name: validated.name
     enable_value: fields.get("enable") ?? return Err(EnvironmentFactError.new("a Lang record needs a Bool `enable` field"))
     enable: if enable_value == {
@@ -228,11 +228,11 @@ envmodel_language_record: fn(name_hint: String?, value: CtValue) -> LanguageSpec
         }
     }
     version: if fields.get("version") == {
-        .Val(raw) -> Val(envmodel_language_token(raw, "Lang.version"))
+        .Val(raw) -> Val(envmodel_language_token(raw, "Lang.version")?)
         .None -> None
     }
     channel: if fields.get("channel") == {
-        .Val(raw) -> Val(envmodel_language_token(raw, "Lang.channel"))
+        .Val(raw) -> Val(envmodel_language_token(raw, "Lang.channel")?)
         .None -> None
     }
     ^venv: false
@@ -249,7 +249,7 @@ envmodel_language_record: fn(name_hint: String?, value: CtValue) -> LanguageSpec
     aliases: [String]{"extra", "extras", "packages"}
     loop alias in aliases {
         raw: fields.get(alias) ?? next
-        packages: envmodel_list_strings_named(raw, "Lang.{alias}")
+        packages: envmodel_list_strings_named(raw, "Lang.{alias}")?
         loop package in packages {
             if package.trim() == "" || envmodel_has_whitespace(package) {
                 return Err(EnvironmentFactError.new("Lang.{alias} must contain non-empty package refs"))
@@ -294,16 +294,16 @@ envmodel_language_token: fn(value: CtValue, field: String) -> String Environment
 // lifecycle field.
 envmodel_lifecycle_from_field: fn(lifecycle: ^EnvironmentLifecycle, name: String, value: CtValue) -> Bool EnvironmentFactError! {
     if name == {
-        ENV_FIELD_FORMATTER -> lifecycle.formatter = Val(envmodel_formatter_from_value(value))
-        "dotenv" -> lifecycle.dotenv = envmodel_dotenv_from_value(value)
-        "unset" -> lifecycle.unset = envmodel_env_names_named(value, "unset")
-        "on_enter" -> lifecycle.on_enter = envmodel_hooks_from_value("on_enter", value)
-        "checks" -> lifecycle.checks = envmodel_hooks_from_value("check", value)
+        ENV_FIELD_FORMATTER -> lifecycle.formatter = Val(envmodel_formatter_from_value(value)?)
+        "dotenv" -> lifecycle.dotenv = envmodel_dotenv_from_value(value)?
+        "unset" -> lifecycle.unset = envmodel_env_names_named(value, "unset")?
+        "on_enter" -> lifecycle.on_enter = envmodel_hooks_from_value("on_enter", value)?
+        "checks" -> lifecycle.checks = envmodel_hooks_from_value("check", value)?
         ENV_FIELD_GIT_HOOKS_PATH -> {
-            lifecycle.git_hooks_path = Val(envmodel_git_hooks_path_from_value(value))
+            lifecycle.git_hooks_path = Val(envmodel_git_hooks_path_from_value(value)?)
         }
         "reload" -> {
-            lifecycle.reload = envmodel_reload_from_value(value)
+            lifecycle.reload = envmodel_reload_from_value(value)?
             lifecycle.reload_explicit = true
         }
         else -> { return Ok(false) }
@@ -352,20 +352,20 @@ envmodel_dotenv_from_value: fn(value: CtValue) -> [DotenvSpec] EnvironmentFactEr
         spec: if item == {
             .Str(file) -> DotenvSpec{file: file}
             .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                fields: envmodel_checked_dotenv_fields(item)
+                fields: envmodel_checked_dotenv_fields(item)?
                 file: envmodel_optional_string_field(fields, "file") ?? return Err(EnvironmentFactError.new("a Dotenv record needs a string `file`"))
                 allow: if fields.get("allow") == {
-                    .Val(raw) -> envmodel_dotenv_names(raw)
+                    .Val(raw) -> envmodel_dotenv_names(raw)?
                     .None -> [String]{}
                 }
                 secrets: if fields.get("secrets") == {
-                    .Val(raw) -> envmodel_dotenv_names(raw)
+                    .Val(raw) -> envmodel_dotenv_names(raw)?
                     .None -> [String]{}
                 }
                 DotenvSpec{file: file, allow: allow, secrets: secrets}
             }
         }
-        envmodel_validate_dotenv_spec(spec)
+        envmodel_validate_dotenv_spec(spec)?
         specs.push(spec)
     }
     ^seen: [String:DotenvSpec]{}
@@ -472,7 +472,7 @@ envmodel_hooks_from_value: fn(prefix: String, value: CtValue) -> [HookSpec] Envi
             hooks.push(HookSpec{name: "{prefix}.{index}", action: HookAction.Task(job)})
             next
         }
-        fields: envmodel_checked_unique_fields_named(item, "{prefix}[{index}]", [String]{"name", "command", "cwd", "trusted"})
+        fields: envmodel_checked_unique_fields_named(item, "{prefix}[{index}]", [String]{"name", "command", "cwd", "trusted"})?
         command: envmodel_optional_string_field(fields, "command") ?? ""
         if command.trim() == "" {
             return Err(EnvironmentFactError.new("{prefix}[{index}] needs a non-empty string `command`"))
@@ -517,13 +517,13 @@ envmodel_reload_from_value: fn(value: CtValue) -> ReloadPolicy EnvironmentFactEr
             else -> Err(EnvironmentFactError.new("unknown or malformed reload policy `{variant}`"))
         }
         .Struct(_, _) -> {
-            fields: envmodel_checked_unique_fields_named(value, "reload", [String]{"watch", "debounce"})
+            fields: envmodel_checked_unique_fields_named(value, "reload", [String]{"watch", "debounce"})?
             paths: if fields.get("watch") == {
-                .Val(raw) -> envmodel_reload_paths(raw)
+                .Val(raw) -> envmodel_reload_paths(raw)?
                 .None -> [String]{}
             }
             debounce_ms: if fields.get("debounce") == {
-                .Val(raw) -> envmodel_duration_ms(raw)
+                .Val(raw) -> envmodel_duration_ms(raw)?
                 .None -> ENVMODEL_DEFAULT_DEBOUNCE_MS
             }
             Ok(ReloadPolicy.Watch{paths: paths, debounce_ms: debounce_ms})
@@ -545,8 +545,8 @@ envmodel_reload_watch_from_args: fn(args: [CtEnumArg]) -> ReloadPolicy Environme
         if arg.label == {
             .Val(label) -> {
                 if label == {
-                    "watch" -> paths = envmodel_reload_paths(arg.value)
-                    "debounce" -> debounce_ms = envmodel_duration_ms(arg.value)
+                    "watch" -> paths = envmodel_reload_paths(arg.value)?
+                    "debounce" -> debounce_ms = envmodel_duration_ms(arg.value)?
                     else -> {
                         return Err(EnvironmentFactError.new("unknown Reload.Watch field `{label}`"))
                     }
@@ -555,9 +555,9 @@ envmodel_reload_watch_from_args: fn(args: [CtEnumArg]) -> ReloadPolicy Environme
             .None -> {
                 if {
                     paths.len() == 0 && envmodel_is_list(arg.value) -> {
-                        paths = envmodel_reload_paths(arg.value)
+                        paths = envmodel_reload_paths(arg.value)?
                     }
-                    else -> debounce_ms = envmodel_duration_ms(arg.value)
+                    else -> debounce_ms = envmodel_duration_ms(arg.value)?
                 }
             }
         }
@@ -573,7 +573,7 @@ envmodel_is_list: fn(value: CtValue) -> Bool Never! {
 }
 
 envmodel_reload_paths: fn(value: CtValue) -> [String] EnvironmentFactError! {
-    paths: envmodel_list_strings_named(value, "reload.watch")
+    paths: envmodel_list_strings_named(value, "reload.watch")?
     loop path in paths {
         if !envmodel_contained_path(path) {
             return Err(EnvironmentFactError.new("reload.watch path `{path}` must stay inside the project"))
@@ -588,7 +588,7 @@ envmodel_duration_ms: fn(value: CtValue) -> Int EnvironmentFactError! {
     raw: if value == {
         .Int(number) -> envmodel_positive_u64(number)
         .Struct(type_name, fields) -> {
-            unique: envmodel_checked_unique_fields(fields, "duration")
+            unique: envmodel_checked_unique_fields(fields, "duration")?
             chosen: if unique.get("value") != None -> unique.get("value") else -> unique.get("milliseconds")
             envmodel_duration_scaled(envmodel_last_segment(type_name), chosen)
         }
@@ -646,7 +646,7 @@ envmodel_list_strings_named: fn(value: CtValue, scope: String) -> [String] Envir
 }
 
 envmodel_env_names_named: fn(value: CtValue, scope: String) -> [String] EnvironmentFactError! {
-    names: envmodel_list_strings_named(value, scope)
+    names: envmodel_list_strings_named(value, scope)?
     loop name in names {
         if !envmodel_valid_env_name(name) {
             return Err(EnvironmentFactError.new("{scope} variable '{name}' is not a valid environment name"))
@@ -740,8 +740,8 @@ envmodel_checked_unique_fields_named: fn(value: CtValue, scope: String, allowed:
             return Err(EnvironmentFactError.new("{scope} must be a typed record"))
         }
     }
-    unique: envmodel_checked_unique_fields(fields, scope)
-    envmodel_require_known_fields(unique, scope, allowed)
+    unique: envmodel_checked_unique_fields(fields, scope)?
+    envmodel_require_known_fields(unique, scope, allowed)?
     Ok(unique)
 }
 

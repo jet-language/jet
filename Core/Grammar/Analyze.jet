@@ -34,17 +34,17 @@ GrammarWork: struct {
 /// Reads `text`, merges what it imports, binds every reference and checks
 /// the names. The faults it finds are in the result's `faults`.
 resolve: fn(text: String, start: String, imports: [GrammarSource]) -> GrammarWork GrammarFaults! {
-    tree: read_notation(text)
+    tree: read_notation(text)?
     ^work: GrammarWork{tree: tree, start: -1, faults: [GrammarFault]{}, owner: [Int]{}, parent: [Int]{}, nullable: [Bool]{}, operators: [GrammarOperatorRule]{}, operator_of: [Int]{}, tokens: [GrammarToken]{}, first: [[Int]]{}, follow: [[Int]]{}, decisions: [GrammarDecision]{}, steps: 0}
-    check_rule_names(work)
+    check_rule_names(^work)
     ^seen: [String]{}
     wanted: work.tree.imports.copy()
-    merge_imports(work, wanted, imports, seen, -1)
-    mark_owners(work)
-    bind(work)
-    check_alternatives(work)
-    check_labels(work)
-    work.start = start_rule(work, start)
+    merge_imports(^work, wanted, imports, ^seen, -1)
+    mark_owners(^work)
+    bind(^work)
+    check_alternatives(^work)
+    check_labels(^work)
+    work.start = start_rule(^work, start)
     Ok(work)
 }
 
@@ -175,8 +175,8 @@ merge_imports: fn(work: ^GrammarWork, wanted: [GrammarImport], sources: [Grammar
         }
         if read_notation(sources[found].text) == {
             .Ok(sub) -> {
-                merge_rules(work, sub, name, at)
-                merge_imports(work, sub.imports, sources, seen, at)
+                merge_rules(^work, sub, name, at)
+                merge_imports(^work, sub.imports, sources, ^seen, at)
             }
             .Err(_) -> {
                 work.faults.push(grammar_fault(.UndefinedRule, at, "the imported grammar `{name}` has faults of its own", "Fix `{name}` first"))
@@ -211,13 +211,13 @@ merge_rules: fn(work: ^GrammarWork, sub: RuleTree, source: String, at: Int) Neve
 mark_owners: fn(work: ^GrammarWork) Never! {
     work.owner = [Int]{}
     loop _ in 0..<work.tree.nodes.len() -> work.owner.push(-1)
-    loop r in 0..<work.tree.rules.len() -> mark_owner(work, work.tree.rules[r].body, r)
+    loop r in 0..<work.tree.rules.len() -> mark_owner(^work, work.tree.rules[r].body, r)
 }
 
 mark_owner: fn(work: ^GrammarWork, node: Int, rule: Int) Never! {
     work.owner[node] = rule
     children: work.tree.nodes[node].children.copy()
-    loop child in children -> mark_owner(work, child, rule)
+    loop child in children -> mark_owner(^work, child, rule)
 }
 
 bind: fn(work: ^GrammarWork) Never! {
@@ -356,8 +356,8 @@ split_operators: fn(work: ^GrammarWork) Never! {
         if operands == 0 {
             work.faults.push(grammar_fault(.LeftRecursive, rule.at, "every alternative of `{rule.name}` starts or ends with `{rule.name}`, so it has no operand", "Add an alternative that parses an operand, such as a number or `'(' {rule.name} ')'`"))
         }
-        primary: new_node(work, .Choice, rule.at)
-        tails: new_node(work, .Choice, rule.at)
+        primary: new_node(^work, .Choice, rule.at)
+        tails: new_node(^work, .Choice, rule.at)
         ^ops: [GrammarOperator]{}
         loop (i, alt) in alts {
             kids: work.tree.nodes[alt].children
@@ -368,7 +368,7 @@ split_operators: fn(work: ^GrammarWork) Never! {
             ^levels: [Int]{}
             loop _ in kids -> levels.push(-1)
             if lead {
-                tail: new_node(work, .Alt, work.tree.nodes[alt].at)
+                tail: new_node(^work, .Alt, work.tree.nodes[alt].at)
                 loop k in 1..<kids.len() -> work.tree.nodes[tail].children.push(kids[k])
                 work.tree.nodes[tails].children.push(tail)
                 kind: if trail -> GrammarOperatorKind.Binary else -> GrammarOperatorKind.Suffix
@@ -380,15 +380,15 @@ split_operators: fn(work: ^GrammarWork) Never! {
                 }
             }
         }
-        repeat: new_node(work, .Star, rule.at)
+        repeat: new_node(^work, .Star, rule.at)
         work.tree.nodes[repeat].children.push(tails)
-        seq: new_node(work, .Alt, rule.at)
+        seq: new_node(^work, .Alt, rule.at)
         work.tree.nodes[seq].children.push(primary)
         work.tree.nodes[seq].children.push(repeat)
-        body: new_node(work, .Choice, rule.at)
+        body: new_node(^work, .Choice, rule.at)
         work.tree.nodes[body].children.push(seq)
         work.tree.rules[r].body = body
-        mark_owner(work, body, r)
+        mark_owner(^work, body, r)
         work.operator_of[r] = work.operators.len()
         work.operators.push(GrammarOperatorRule{rule: r, alts: alts, primary: primary, repeat: repeat, operators: ops})
     }
@@ -402,7 +402,7 @@ mark_parents: fn(work: ^GrammarWork) Never! {
     loop _ in 0..<work.tree.nodes.len() -> work.parent.push(-2)
     loop rule in work.tree.rules {
         work.parent[rule.body] = -1
-        mark_parent(work, rule.body)
+        mark_parent(^work, rule.body)
     }
 }
 
@@ -410,7 +410,7 @@ mark_parent: fn(work: ^GrammarWork, node: Int) Never! {
     children: work.tree.nodes[node].children.copy()
     loop child in children {
         work.parent[child] = node
-        mark_parent(work, child)
+        mark_parent(^work, child)
     }
 }
 
@@ -462,7 +462,7 @@ leading_rules: fn(work: GrammarWork, node: Int, out: ^[Int]) Never! {
     }
     if n.kind == .Alt {
         loop child in n.children {
-            leading_rules(work, child, out)
+            leading_rules(work, child, ^out)
             if !work.nullable[child] {
                 return
             }
@@ -470,7 +470,7 @@ leading_rules: fn(work: GrammarWork, node: Int, out: ^[Int]) Never! {
         return
     }
     if n.kind == .Choice || n.kind == .Optional || n.kind == .Star || n.kind == .Plus {
-        loop child in n.children -> leading_rules(work, child, out)
+        loop child in n.children -> leading_rules(work, child, ^out)
     }
 }
 
@@ -521,7 +521,7 @@ report_left_recursion: fn(work: ^GrammarWork) Never! {
     ^edges: [[Int]]{}
     loop r in 0..<count {
         ^out: [Int]{}
-        if work.tree.rules[r].kind == .Parser -> leading_rules(work, work.tree.rules[r].body, out)
+        if work.tree.rules[r].kind == .Parser -> leading_rules(work, work.tree.rules[r].body, ^out)
         edges.push(out)
     }
     ^graph: Components{edges: edges, index: [Int]{}, low: [Int]{}, on_stack: [Bool]{}, stack: [Int]{}, next_index: 0, found: [[Int]]{}}

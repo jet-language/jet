@@ -169,7 +169,7 @@ ir_opt_report_text: fn(r: IROptReport) -> String Never! {
 // it is done with.
 ir_opt_report_add: fn(total: ^IROptReport, part: ^IROptReport) Never! {
     total.inlined_calls += part.inlined_calls
-    total.inlines.extend(compiler_take_rows<IROptInlined>(part.inlines))
+    total.inlines.extend(compiler_take_rows<IROptInlined>(^part.inlines))
     total.direct_calls += part.direct_calls
     total.folded += part.folded
     total.branches_folded += part.branches_folded
@@ -187,15 +187,15 @@ ir_opt_report_add: fn(total: ^IROptReport, part: ^IROptReport) Never! {
     total.ssa_fresh += part.ssa_fresh
     total.reduced += part.reduced
     total.reductions_declined += part.reductions_declined
-    total.reductions.extend(compiler_take_rows<String>(part.reductions))
+    total.reductions.extend(compiler_take_rows<String>(^part.reductions))
     total.stepped += part.stepped
     total.steps_declined += part.steps_declined
     total.factors += part.factors
     total.factors_declined += part.factors_declined
-    total.steps.extend(compiler_take_rows<String>(part.steps))
-    total.text_lengths.extend(compiler_take_rows<String>(part.text_lengths))
-    total.dumps.extend(compiler_take_rows<String>(part.dumps))
-    total.lint.extend(compiler_take_rows<IRLintFinding>(part.lint))
+    total.steps.extend(compiler_take_rows<String>(^part.steps))
+    total.text_lengths.extend(compiler_take_rows<String>(^part.text_lengths))
+    total.dumps.extend(compiler_take_rows<String>(^part.dumps))
+    total.lint.extend(compiler_take_rows<IRLintFinding>(^part.lint))
 }
 
 // Optimizing threads (compiler_threads_admit): a thread is admitted for at
@@ -222,68 +222,68 @@ IR_FRAME_BOX_BYTES: 64
 // ir_optimize_module_measured fills them.
 ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport Never! {
     level: options.level
-    ^report: ir_opt_module_start(m, options, threads)
+    ^report: ir_opt_module_start(^m, options, threads)
     names: ir_opt_dump_names(options)
     if level <= 0 {
-        ir_opt_inline_stop_frames(m)
-        ir_opt_module_facts(m, options, report, threads)
-        ir_opt_dump(m, names, "after", report)
+        ir_opt_inline_stop_frames(^m)
+        ir_opt_module_facts(^m, options, ^report, threads)
+        ir_opt_dump(m, names, "after", ^report)
         return report
     }
     // IR Lint reads every callee's signature while the bodies are out.
     lint: if options.verify -> ir_lint_context(m) else -> ir_lint_context_none()
     ^entry_lint: if options.verify -> ir_lint_context(m) else -> ir_lint_context_none()
     ^functions: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(functions, m.functions)
+    compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
     ^keys: [String]{}
     loop f in functions -> keys.push(f.key.copy())
     // Before the call graph: the `#unique<..>` calls this moves into callers
     // are edges of it.
     if ir_opt_enabled(options, "unique") {
-        report.unique_hoisted += ir_opt_unique_to_callers(m, functions, keys, report.steps, threads)
+        report.unique_hoisted += ir_opt_unique_to_callers(m, ^functions, keys, ^report.steps, threads)
     }
     ^weights: [Int]{}
     loop f in functions -> weights.push(1 + f.op.len())
     glue: if ir_opt_enabled(options, "glue") -> ir_opt_glue_table(m) else -> [Int]{}
     light: ir_opt_glue_light(m, functions, glue)
     ^calls: OptCalls{start: [Int]{}, to: [Int]{}}
-    report.direct_calls += ir_opt_prepare(functions, weights, glue, light, threads, calls)
+    report.direct_calls += ir_opt_prepare(^functions, weights, glue, light, threads, ^calls)
     order: ir_opt_bottom_up(calls)
     // Before `entry`, whose guard then stays in front of the loop. The call
     // graph stays: a function this rewrites stays recursive, and a guarded
     // call is still the same call.
     if ir_opt_enabled(options, "accumulate") {
-        ir_opt_accumulate(m, functions, order.recursive, keys)
+        ir_opt_accumulate(^m, ^functions, order.recursive, keys)
     }
     if options.inline == .Auto && ir_opt_enabled(options, "entry") {
-        ir_opt_entry(m, functions, order.recursive, keys)
+        ir_opt_entry(m, ^functions, order.recursive, keys)
     }
     sites: ir_opt_call_sites(calls)
-    if level >= 1 -> ir_opt_mark_cold(functions, calls)
+    if level >= 1 -> ir_opt_mark_cold(^functions, calls)
     ^total: 0
     loop weight in weights -> total += weight
     workers: compiler_threads_admit(threads, functions.len(), total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers > 1 {
-        ir_opt_scheduled(m, functions, keys, order, sites, calls, weights, options, lint, workers, report)
+        ir_opt_scheduled(^m, ^functions, keys, order, sites, calls, weights, options, lint, workers, ^report)
     } else {
-        ^view: ir_opt_view(m, keys)
-        ^bodies: ir_opt_rows(functions)
-        ir_opt_serial(view, bodies, keys, order.recursive, sites, options, lint, order.order, report)
-        ir_opt_unview(m, view)
-        ir_opt_unrows(functions, bodies)
+        ^view: ir_opt_view(^m, keys)
+        ^bodies: ir_opt_rows(^functions)
+        ir_opt_serial(view, ^bodies, keys, order.recursive, sites, options, lint, order.order, ^report)
+        ir_opt_unview(^m, ^view)
+        ir_opt_unrows(^functions, ^bodies)
     }
     if level >= 2 && ir_opt_enabled(options, "version") && ir_opt_enabled(options, "range") && ir_opt_enabled(options, "ssa") {
-        ir_opt_version_entries(m, functions, options, entry_lint, threads, report)
+        ir_opt_version_entries(^m, ^functions, options, entry_lint, threads, ^report)
     }
     if level >= 1 && ir_opt_enabled(options, "reduce") {
-        reduced: ir_opt_reduce_module(m, functions, threads, report)
+        reduced: ir_opt_reduce_module(^m, ^functions, threads, ^report)
         if options.verify && reduced.len() > 0 {
             // The leaf is new: IR Lint reads its signature from the module,
             // for these bodies and every later pass.
-            compiler_transfer_rows<IRFunction>(m.functions, functions)
+            compiler_transfer_rows<IRFunction>(^m.functions, ^functions)
             entry_lint = ir_lint_context(m)
-            compiler_transfer_rows<IRFunction>(functions, m.functions)
-            loop id in reduced -> ^_: ir_opt_lint(m, entry_lint, functions[id], "reduce", report)
+            compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
+            loop id in reduced -> ^_: ir_opt_lint(m, entry_lint, functions[id], "reduce", ^report)
         }
     }
     if level >= 1 {
@@ -291,20 +291,20 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
         do_strength: ir_opt_enabled(options, "strength")
         do_strip_mine: ir_opt_enabled(options, "stops")
         if do_licm || do_strength || do_strip_mine {
-            ir_opt_post_loops(m, functions, do_licm, do_strength, do_strip_mine, options, entry_lint, threads, report)
+            ir_opt_post_loops(^m, ^functions, do_licm, do_strength, do_strip_mine, options, entry_lint, threads, ^report)
         }
     }
     if level >= 2 && ir_opt_enabled(options, "split") {
-        split: ir_opt_split_module(m, functions, threads)
+        split: ir_opt_split_module(^m, ^functions, threads)
         if options.verify {
-            loop id in split -> ^_: ir_opt_lint(m, entry_lint, functions[id], "split", report)
+            loop id in split -> ^_: ir_opt_lint(m, entry_lint, functions[id], "split", ^report)
         }
     }
-    if ir_opt_enabled(options, "stops") -> ir_opt_stop_facts(m, functions, threads)
-    if ir_opt_enabled(options, "fold") -> ^_: ir_opt_fold_identical(m, functions, threads)
-    compiler_transfer_rows<IRFunction>(m.functions, functions)
-    ir_opt_inline_stop_frames(m)
-    ir_opt_dump(m, names, "after", report)
+    if ir_opt_enabled(options, "stops") -> ir_opt_stop_facts(m, ^functions, threads)
+    if ir_opt_enabled(options, "fold") -> ^_: ir_opt_fold_identical(^m, ^functions, threads)
+    compiler_transfer_rows<IRFunction>(^m.functions, ^functions)
+    ir_opt_inline_stop_frames(^m)
+    ir_opt_dump(m, names, "after", ^report)
     report
 }
 
@@ -344,9 +344,9 @@ ir_opt_dump: fn(m: IRModule, names: [String], stage: String, report: ^IROptRepor
 // value, before any pass that reads the call graph.
 ir_opt_module_start: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport Never! {
     ^report: ir_opt_report(options.level)
-    ir_opt_dump(m, ir_opt_dump_names(options), "before", report)
-    if ir_opt_enabled(options, "retslot") -> ^_: ir_opt_return_slots(m, threads)
-    ir_opt_inline_marked_module(m, report, threads)
+    ir_opt_dump(m, ir_opt_dump_names(options), "before", ^report)
+    if ir_opt_enabled(options, "retslot") -> ^_: ir_opt_return_slots(^m, threads)
+    ir_opt_inline_marked_module(^m, ^report, threads)
     report
 }
 
@@ -366,7 +366,7 @@ ir_opt_module_facts: fn(m: ^IRModule, options: IROptOptions, report: ^IROptRepor
     work: IROptBodyWork{facts: true, versions: false, lint: false, drop: false, licm: false, strength: false, strip_mine: false, serial: false, poll: -1, trap: -1, turn: -1, stop_keys: [Bool]{}, safe_routes: [Int]{}, char_len_route: -2}
     ^found: [IRLintFinding]{}
     lint: if options.verify -> ir_lint_context(m) else -> ir_lint_context_none()
-    ir_opt_module_bodies(m, work, options, lint, "", threads, report, found)
+    ir_opt_module_bodies(^m, work, options, lint, "", threads, ^report, ^found)
 }
 
 // A compiled program's O0 back end before selection, after
@@ -387,9 +387,9 @@ ir_opt_o0_bodies: fn(m: ^IRModule, options: IROptOptions, lint: IRLintContext, p
     trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1
     turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
     work: IROptBodyWork{facts: facts, versions: false, lint: true, drop: !m.dropped_early, licm: false, strength: false, strip_mine: false, serial: false, poll: poll, trap: trap, turn: turn, stop_keys: [Bool]{}, safe_routes: [Int]{}, char_len_route: -2}
-    ir_opt_module_bodies(m, work, options, lint, pass, threads, report, found)
+    ir_opt_module_bodies(^m, work, options, lint, pass, threads, ^report, ^found)
     m.dropped_early = true
-    ir_opt_dump(m, ir_opt_dump_names(options), "after", report)
+    ir_opt_dump(m, ir_opt_dump_names(options), "after", ^report)
 }
 
 // Fast unverified O0 bodies pass: skips SSA construction, range analysis, and
@@ -409,14 +409,14 @@ ir_opt_o0_fast: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads
         loop id in 0..<m.functions.len() {
             if m.functions[id].asm != None -> next
             plan: ir_drop_plan(m, m.functions[id], poll, trap, turn)
-            if plan.slots.len() > 0 -> ir_drop_apply(m.functions[id], plan)
+            if plan.slots.len() > 0 -> ir_drop_apply(^m.functions[id], plan)
         }
         m.dropped_early = true
         return
     }
     work: IROptBodyWork{facts: false, facts_loops_only: false, versions: false, lint: false, drop: true, licm: false, strength: false, strip_mine: false, serial: false, poll: poll, trap: trap, turn: turn, stop_keys: [Bool]{}, safe_routes: [Int]{}, char_len_route: -2}
     ^found: [IRLintFinding]{}
-    ir_opt_module_bodies(m, work, options, ir_lint_context_none(), "", threads, report, found)
+    ir_opt_module_bodies(^m, work, options, ir_lint_context_none(), "", threads, ^report, ^found)
     m.dropped_early = true
 }
 
@@ -424,15 +424,15 @@ ir_opt_o0_fast: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads
 // (ir_opt_view) and its names (an early Drop's cleanup routes).
 ir_opt_module_bodies: fn(m: ^IRModule, work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String, threads: CompilerThreads, report: ^IROptReport, found: ^[IRLintFinding]) Never! {
     ^functions: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(functions, m.functions)
+    compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
     ^keys: [String]{}
     loop f in functions -> keys.push(f.key.copy())
-    ^view: ir_opt_view(m, keys)
-    compiler_transfer_rows<String>(view.names, m.names)
-    ir_opt_bodies(view, functions, work, options, lint, pass, threads, report, found)
-    compiler_transfer_rows<String>(m.names, view.names)
-    ir_opt_unview(m, view)
-    compiler_transfer_rows<IRFunction>(m.functions, functions)
+    ^view: ir_opt_view(^m, keys)
+    compiler_transfer_rows<String>(^view.names, ^m.names)
+    ir_opt_bodies(view, ^functions, work, options, lint, pass, threads, ^report, ^found)
+    compiler_transfer_rows<String>(^m.names, ^view.names)
+    ir_opt_unview(^m, ^view)
+    compiler_transfer_rows<IRFunction>(^m.functions, ^functions)
 }
 
 // What ir_opt_bodies runs on each body, in this order: entry versioning
@@ -503,21 +503,21 @@ ir_opt_bodies: fn(view: IRModule, functions: ^[IRFunction], work: IROptBodyWork,
     workers: if work.serial -> 1 else -> compiler_threads_admit(threads, count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers <= 1 {
         loop id in 0..<count {
-            ir_opt_body_run(view, work, options, lint, pass, functions[id], report, found)
+            ir_opt_body_run(view, work, options, lint, pass, ^functions[id], ^report, ^found)
         }
         return
     }
     if options.level == 0 || !options.verify {
-        ir_opt_bodies_partitioned(view, functions, weights, workers, work, options, lint, pass, report, found)
+        ir_opt_bodies_partitioned(view, ^functions, weights, workers, work, options, lint, pass, ^report, ^found)
         return
     }
-    claims: IROptClaims{cells: ir_opt_cells(functions), order: compiler_threads_heaviest_first(weights), next: 0}
+    claims: IROptClaims{cells: ir_opt_cells(^functions), order: compiler_threads_heaviest_first(weights), next: 0}
     ^parts: ir_opt_body_claimers(view, claims, work, options, lint, pass, workers)
     loop id in 0..<count -> functions.push(ir_opt_cell_take(claims.cells[id]))
     ^kept: [IROptBodyDone]{}
     loop at in 0..<parts.len() {
-        ir_opt_report_add(report, parts[at].total)
-        kept.extend(compiler_take_rows<IROptBodyDone>(parts[at].done))
+        ir_opt_report_add(^report, ^parts[at].total)
+        kept.extend(compiler_take_rows<IROptBodyDone>(^parts[at].done))
     }
     ^rows: [Int]{}
     loop _ in 0..<count -> rows.push(-1)
@@ -525,8 +525,8 @@ ir_opt_bodies: fn(view: IRModule, functions: ^[IRFunction], work: IROptBodyWork,
     loop id in 0..<count {
         row: rows[id]
         if row < 0 -> next
-        ir_opt_report_add(report, kept[row].report)
-        found.extend(compiler_take_rows<IRLintFinding>(kept[row].found))
+        ir_opt_report_add(^report, ^kept[row].report)
+        found.extend(compiler_take_rows<IRLintFinding>(^kept[row].found))
     }
 }
 
@@ -555,11 +555,11 @@ ir_opt_bodies_partitioned: fn(view: IRModule, functions: ^[IRFunction], weights:
         part -= 1
     }
     parts.reverse()
-    ^done: ir_opt_bodies_part_threads(view, parts, work, options, lint, pass, 0)
+    ^done: ir_opt_bodies_part_threads(view, ^parts, work, options, lint, pass, 0)
     loop at in 0..<done.len() {
-        functions.extend(compiler_take_rows<IRFunction>(done[at].functions))
-        ir_opt_report_add(report, done[at].report)
-        found.extend(compiler_take_rows<IRLintFinding>(done[at].found))
+        functions.extend(compiler_take_rows<IRFunction>(^done[at].functions))
+        ir_opt_report_add(^report, ^done[at].report)
+        found.extend(compiler_take_rows<IRLintFinding>(^done[at].found))
     }
 }
 
@@ -567,15 +567,15 @@ ir_opt_bodies_part_threads: fn(view: IRModule, parts: ^[[IRFunction]], work: IRO
     ^done: [IROptPartitionDone]{}
     if at >= parts.len() -> return done
     if at == parts.len() - 1 {
-        done.push(ir_opt_bodies_part_run(view, compiler_take_rows<IRFunction>(parts[at]), work, options, lint, pass))
+        done.push(ir_opt_bodies_part_run(view, compiler_take_rows<IRFunction>(^parts[at]), work, options, lint, pass))
         return done
     }
-    head_rows: compiler_take_rows<IRFunction>(parts[at])
+    head_rows: compiler_take_rows<IRFunction>(^parts[at])
     task.group ir_opt_part_threads {
         head: task ^^head_rows {
             ir_opt_bodies_part_run(view, head_rows, work, options, lint, pass)
         }
-        rest: ir_opt_bodies_part_threads(view, parts, work, options, lint, pass, at + 1)
+        rest: ir_opt_bodies_part_threads(view, ^parts, work, options, lint, pass, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() -> done.push(item)
     }
@@ -587,7 +587,7 @@ ir_opt_bodies_part_run: fn(view: IRModule, functions: ^^[IRFunction], work: IROp
     ^part_report: ir_opt_report(options.level)
     ^part_found: [IRLintFinding]{}
     loop id in 0..<rows.len() {
-        ir_opt_body_run(view, work, options, lint, pass, rows[id], part_report, part_found)
+        ir_opt_body_run(view, work, options, lint, pass, ^rows[id], ^part_report, ^part_found)
     }
     IROptPartitionDone{functions: rows.move(), report: part_report, found: part_found}
 }
@@ -617,36 +617,36 @@ ir_opt_body_claimed: fn(view: IRModule, claims: IROptClaims, work: IROptBodyWork
         id: claims.order[rank]
         ^body: ir_opt_cell_take(claims.cells[id])
         ^done: IROptBodyDone{id: id, report: ir_opt_report(options.level), found: [IRLintFinding]{}}
-        ir_opt_body_run(view, work, options, lint, pass, body, done.report, done.found)
+        ir_opt_body_run(view, work, options, lint, pass, ^body, ^done.report, ^done.found)
         ir_opt_cell_put(claims.cells[id], body)
         if done.found.len() > 0 || ir_opt_report_rows(done.report) {
             part.done.push(done)
             next
         }
-        ir_opt_report_add(part.total, done.report)
+        ir_opt_report_add(^part.total, ^done.report)
     }
     part
 }
 
 // One body through `work` (IROptBodyWork).
 ir_opt_body_run: fn(view: IRModule, work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String, f: ^IRFunction, report: ^IROptReport, found: ^[IRLintFinding]) Never! {
-    if work.versions -> ir_opt_version_body(view, f, options, lint, report)
-    if work.facts -> ^_: ir_opt_ssa_facts(view, f, options, lint, report, work.facts_loops_only)
-    if work.licm && ir_opt_licm_with(view, work.stop_keys, work.safe_routes, work.char_len_route, f) > 0 {
-        if options.verify -> ^_: ir_opt_lint(view, lint, f, "licm", report)
+    if work.versions -> ir_opt_version_body(view, ^f, options, lint, ^report)
+    if work.facts -> ^_: ir_opt_ssa_facts(view, ^f, options, lint, ^report, work.facts_loops_only)
+    if work.licm && ir_opt_licm_with(view, work.stop_keys, work.safe_routes, work.char_len_route, ^f) > 0 {
+        if options.verify -> ^_: ir_opt_lint(view, lint, f, "licm", ^report)
     }
-    if work.strength && ir_opt_strength(view, f) > 0 {
-        if options.verify -> ^_: ir_opt_lint(view, lint, f, "strength", report)
+    if work.strength && ir_opt_strength(view, ^f) > 0 {
+        if options.verify -> ^_: ir_opt_lint(view, lint, f, "strength", ^report)
     }
-    if work.strip_mine && ir_opt_strip_mine_with(view, f, work.poll, work.trap, work.turn) > 0 {
-        if options.verify -> ^_: ir_opt_lint(view, lint, f, "stripmine", report)
+    if work.strip_mine && ir_opt_strip_mine_with(view, ^f, work.poll, work.trap, work.turn) > 0 {
+        if options.verify -> ^_: ir_opt_lint(view, lint, f, "stripmine", ^report)
     }
-    if work.lint -> ir_lint_function(view, lint, f, pass, found)
+    if work.lint -> ir_lint_function(view, lint, f, pass, ^found)
     if !work.drop || f.asm != None {
         return
     }
     plan: ir_drop_plan(view, f, work.poll, work.trap, work.turn)
-    if plan.slots.len() > 0 -> ir_drop_apply(f, plan)
+    if plan.slots.len() > 0 -> ir_drop_apply(^f, plan)
 }
 
 // Whether `report` holds a row (a note, a dump or a finding), not only
@@ -666,10 +666,10 @@ ir_opt_post_loops: fn(m: ^IRModule, functions: ^[IRFunction], do_licm: Bool, do_
     trap: if do_strip_mine -> (ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1) else -> -1
     turn: if do_strip_mine -> (ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1) else -> -1
     work: IROptBodyWork{facts: false, versions: false, lint: false, drop: false, licm: do_licm, strength: do_strength, strip_mine: do_strip_mine && turn >= 0, serial: options.verify, poll: poll, trap: trap, turn: turn, stop_keys: stop_keys, safe_routes: safe_routes, char_len_route: char_len_route}
-    ^lent: ir_opt_lend(m)
+    ^lent: ir_opt_lend(^m)
     ^found: [IRLintFinding]{}
-    ir_opt_bodies(lent, functions, work, options, lint, "", threads, report, found)
-    ir_opt_lend_into(m, lent)
+    ir_opt_bodies(lent, ^functions, work, options, lint, "", threads, ^report, ^found)
+    ir_opt_lend_into(^m, ^lent)
 }
 
 // The entry form of versioning (OptVersion.jet) over the final bodies, and
@@ -682,23 +682,23 @@ ir_opt_post_loops: fn(m: ^IRModule, functions: ^[IRFunction], do_licm: Bool, do_
 // calling thread.
 ir_opt_version_entries: fn(m: ^IRModule, functions: ^[IRFunction], options: IROptOptions, lint: IRLintContext, threads: CompilerThreads, report: ^IROptReport) Never! {
     work: IROptBodyWork{facts: false, versions: true, lint: false, drop: false, licm: false, strength: false, strip_mine: false, serial: options.verify, poll: -1, trap: -1, turn: -1, stop_keys: [Bool]{}, safe_routes: [Int]{}, char_len_route: -2}
-    ^lent: ir_opt_lend(m)
+    ^lent: ir_opt_lend(^m)
     ^found: [IRLintFinding]{}
-    ir_opt_bodies(lent, functions, work, options, lint, "", threads, report, found)
-    ir_opt_lend_into(m, lent)
+    ir_opt_bodies(lent, ^functions, work, options, lint, "", threads, ^report, ^found)
+    ir_opt_lend_into(^m, ^lent)
 }
 
 // One body's entry versioning and SSA round trip (ir_opt_version_entries).
 ir_opt_version_body: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: IRLintContext, report: ^IROptReport) Never! {
-    if f.cold || !ir_range_wanted(m, f) || ir_opt_version_entry(m, f) == 0 {
+    if f.cold || !ir_range_wanted(m, f) || ir_opt_version_entry(m, ^f) == 0 {
         return
     }
-    if options.verify && !ir_opt_lint(m, lint, f, "version", report) {
+    if options.verify && !ir_opt_lint(m, lint, f, "version", ^report) {
         return
     }
     before: report.lint.len()
-    ir_opt_ssa(m, f, options, lint, report)
-    if options.verify && report.lint.len() == before -> ^_: ir_opt_lint(m, lint, f, "ssa", report)
+    ir_opt_ssa(m, ^f, options, lint, ^report)
+    if options.verify && report.lint.len() == before -> ^_: ir_opt_lint(m, lint, f, "ssa", ^report)
 }
 
 // The rows of `m` the passes after the bodies read besides the bodies (the
@@ -707,19 +707,19 @@ ir_opt_version_body: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint
 // exactly what `m` holds. ir_opt_lend_into(m, lent) moves them back.
 ir_opt_lend: fn(m: ^IRModule) -> IRModule Never! {
     ^lent: ir_module_new()
-    ir_opt_lend_into(lent, m)
+    ir_opt_lend_into(^lent, ^m)
     lent
 }
 
 ir_opt_lend_into: fn(to: ^IRModule, from: ^IRModule) Never! {
-    compiler_transfer_rows<IRType>(to.types, from.types)
-    compiler_transfer_rows<Interner>(to.interner, from.interner)
-    compiler_transfer_rows<String>(to.type_keys, from.type_keys)
-    compiler_transfer_rows<[U8]>(to.data, from.data)
-    compiler_transfer_rows<String>(to.names, from.names)
-    ir_opt_lend_rows(to.name_rows_keys, to.name_rows, from.name_rows_keys, from.name_rows)
-    ir_opt_lend_rows(to.function_rows_keys, to.function_rows, from.function_rows_keys, from.function_rows)
-    ir_opt_lend_rows(to.type_rows_keys, to.type_rows, from.type_rows_keys, from.type_rows)
+    compiler_transfer_rows<IRType>(^to.types, ^from.types)
+    compiler_transfer_rows<Interner>(^to.interner, ^from.interner)
+    compiler_transfer_rows<String>(^to.type_keys, ^from.type_keys)
+    compiler_transfer_rows<[U8]>(^to.data, ^from.data)
+    compiler_transfer_rows<String>(^to.names, ^from.names)
+    ir_opt_lend_rows(^to.name_rows_keys, ^to.name_rows, ^from.name_rows_keys, ^from.name_rows)
+    ir_opt_lend_rows(^to.function_rows_keys, ^to.function_rows, ^from.function_rows_keys, ^from.function_rows)
+    ir_opt_lend_rows(^to.type_rows_keys, ^to.type_rows, ^from.type_rows_keys, ^from.type_rows)
     to.entry = from.entry
 }
 
@@ -732,12 +732,12 @@ ir_opt_lend_rows: fn(to_keys: ^NameTable, to: ^[Int], from_keys: ^NameTable, fro
     to_keys.hashes.clear()
     to_keys.slots.clear()
     to.clear()
-    compiler_transfer_rows<String>(to_keys.texts, from_keys.texts)
-    compiler_transfer_rows<U8>(to_keys.bytes, from_keys.bytes)
-    compiler_transfer_rows<Int>(to_keys.ends, from_keys.ends)
-    compiler_transfer_rows<Int>(to_keys.hashes, from_keys.hashes)
-    compiler_transfer_rows<Int>(to_keys.slots, from_keys.slots)
-    compiler_transfer_rows<Int>(to, from)
+    compiler_transfer_rows<String>(^to_keys.texts, ^from_keys.texts)
+    compiler_transfer_rows<U8>(^to_keys.bytes, ^from_keys.bytes)
+    compiler_transfer_rows<Int>(^to_keys.ends, ^from_keys.ends)
+    compiler_transfer_rows<Int>(^to_keys.hashes, ^from_keys.hashes)
+    compiler_transfer_rows<Int>(^to_keys.slots, ^from_keys.slots)
+    compiler_transfer_rows<Int>(^to, ^from)
     to_keys.mask = from_keys.mask
 }
 
@@ -797,33 +797,33 @@ ir_opt_mark_cold: fn(functions: ^[IRFunction], calls: OptCalls) Never! {
 // ir_range_unique_call).
 ir_opt_view: fn(m: ^IRModule, keys: [String]) -> IRModule Never! {
     ^view: ir_module_new()
-    compiler_transfer_rows<IRType>(view.types, m.types)
-    compiler_transfer_rows<Interner>(view.interner, m.interner)
-    compiler_transfer_rows<[U8]>(view.data, m.data)
+    compiler_transfer_rows<IRType>(^view.types, ^m.types)
+    compiler_transfer_rows<Interner>(^view.interner, ^m.interner)
+    compiler_transfer_rows<[U8]>(^view.data, ^m.data)
     loop route in ir_opt_routes() {
         id: ir_interned_name(m, route) ?? -1
-        if id >= 0 -> name_column_set(view.name_rows_keys, view.name_rows, route, id)
+        if id >= 0 -> name_column_set(^view.name_rows_keys, ^view.name_rows, route, id)
     }
     points: [String]{IR_STOP_POLL_KEY, IR_STOP_TRAP_KEY, IR_STOP_TURN_KEY}
     loop key in points {
         id: ir_keyed_function(m, key) ?? -1
-        if id >= 0 -> name_column_set(view.name_rows_keys, view.name_rows, key, id)
+        if id >= 0 -> name_column_set(^view.name_rows_keys, ^view.name_rows, key, id)
     }
     loop (id, key) in keys {
         if !key.starts_with("#unique<") -> next
         bytes: key.bytes()
         inner: String.from_bytes(bytes.slice(8, bytes.len() - 1)) ?? ""
         row: name_column_value(m.type_rows_keys, m.type_rows, inner) ?? -1
-        if row >= 0 -> name_column_set(view.name_rows_keys, view.name_rows, "#unique@{row}", id)
+        if row >= 0 -> name_column_set(^view.name_rows_keys, ^view.name_rows, "#unique@{row}", id)
     }
     view
 }
 
 // The type, interner and data rows ir_opt_view moved out of `m`, back into it.
 ir_opt_unview: fn(m: ^IRModule, view: ^IRModule) Never! {
-    compiler_transfer_rows<IRType>(m.types, view.types)
-    compiler_transfer_rows<Interner>(m.interner, view.interner)
-    compiler_transfer_rows<[U8]>(m.data, view.data)
+    compiler_transfer_rows<IRType>(^m.types, ^view.types)
+    compiler_transfer_rows<Interner>(^m.interner, ^view.interner)
+    compiler_transfer_rows<[U8]>(^m.data, ^view.data)
 }
 
 // Each body moves into a one-row list, so a pass takes its function out and
@@ -856,7 +856,7 @@ ir_opt_unrows: fn(functions: ^[IRFunction], bodies: ^[[IRFunction]]) Never! {
 ir_opt_serial: fn(view: IRModule, bodies: ^[[IRFunction]], keys: [String], recursive: [Bool], sites: [Int], options: IROptOptions, lint: IRLintContext, ids: [Int], report: ^IROptReport) Never! {
     loop id in ids {
         ^body: bodies[id].pop() ?? panic("the IR optimizer has no body for function {id}")
-        ^optimized: ir_opt_function(view, bodies, keys, body, recursive, sites, options, lint, report)
+        ^optimized: ir_opt_function(view, bodies, keys, body, recursive, sites, options, lint, ^report)
         bodies[id].push(optimized)
     }
 }
@@ -865,7 +865,7 @@ ir_opt_serial: fn(view: IRModule, bodies: ^[[IRFunction]], keys: [String], recur
 // the passes (the decisions report shows them; a build never counts).
 ir_optimize_module_measured: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport Never! {
     before: ir_opt_module_size(m)
-    ^report: ir_optimize_module(m, options, threads)
+    ^report: ir_optimize_module(^m, options, threads)
     report.instructions_before = before
     report.instructions_after = ir_opt_module_size(m)
     report
@@ -927,9 +927,9 @@ ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], ligh
     if workers <= 1 {
         ^direct: 0
         loop id in 0..<count {
-            direct += ir_opt_prepare_function(functions[id], glue, light)
+            direct += ir_opt_prepare_function(^functions[id], glue, light)
             calls.start.push(calls.to.len())
-            _: ir_opt_calls_of(functions[id], count, calls.to)
+            _: ir_opt_calls_of(functions[id], count, ^calls.to)
         }
         calls.start.push(calls.to.len())
         return direct
@@ -953,21 +953,21 @@ ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], ligh
     direct: ir_opt_preparers(slots, table, 0)
     loop slot in slots {
         ^held: slot.guard_edit()
-        functions.extend(compiler_take_rows<IRFunction>(held.value.functions))
+        functions.extend(compiler_take_rows<IRFunction>(^held.value.functions))
         ^at: calls.to.len()
         loop n in held.value.call_counts {
             calls.start.push(at)
             at += n
         }
-        calls.to.extend(compiler_take_rows<Int>(held.value.calls))
+        calls.to.extend(compiler_take_rows<Int>(^held.value.calls))
     }
     calls.start.push(calls.to.len())
     direct
 }
 
 ir_opt_prepare_function: fn(f: ^IRFunction, glue: [Int], light: [Bool]) -> Int Never! {
-    direct: ir_opt_direct_calls(f)
-    if glue.len() > 0 -> ir_opt_glue_calls(f, glue, light)
+    direct: ir_opt_direct_calls(^f)
+    if glue.len() > 0 -> ir_opt_glue_calls(^f, glue, light)
     direct
 }
 
@@ -990,8 +990,8 @@ ir_opt_prepare_part: fn(slot: Shared<IROptPart>, table: Shared<IROptGlue>) -> In
     ^counts: [Int]{}
     ^calls: [Int]{}
     loop id in 0..<held.value.functions.len() {
-        direct += ir_opt_prepare_function(held.value.functions[id], reads.value.table, reads.value.light)
-        counts.push(ir_opt_calls_of(held.value.functions[id], reads.value.functions, calls))
+        direct += ir_opt_prepare_function(^held.value.functions[id], reads.value.table, reads.value.light)
+        counts.push(ir_opt_calls_of(held.value.functions[id], reads.value.functions, ^calls))
     }
     held.value.call_counts = counts.move()
     held.value.calls = calls.move()
@@ -1026,7 +1026,7 @@ ir_opt_split_module: fn(m: ^IRModule, functions: ^[IRFunction], threads: Compile
     workers: compiler_threads_admit(threads, count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers <= 1 {
         loop id in 0..<count {
-            if ir_opt_split_loops(m, functions[id]) > 0 -> split.push(id)
+            if ir_opt_split_loops(m, ^functions[id]) > 0 -> split.push(id)
         }
         return split
     }
@@ -1046,19 +1046,19 @@ ir_opt_split_module: fn(m: ^IRModule, functions: ^[IRFunction], threads: Compile
     }
     slots.reverse()
     ^view: ir_module_new()
-    compiler_transfer_rows<IRType>(view.types, m.types)
-    compiler_transfer_rows<Interner>(view.interner, m.interner)
+    compiler_transfer_rows<IRType>(^view.types, ^m.types)
+    compiler_transfer_rows<Interner>(^view.interner, ^m.interner)
     types: Shared{IROptTypes{views: [IRModule]{view.move()}}}
     _: ir_opt_splitters(slots, types, 0)
     loop slot in slots {
         ^held: slot.guard_edit()
         at: functions.len()
         loop id in held.value.split -> split.push(at + id)
-        functions.extend(compiler_take_rows<IRFunction>(held.value.functions))
+        functions.extend(compiler_take_rows<IRFunction>(^held.value.functions))
     }
     ^held: types.guard_edit()
-    compiler_transfer_rows<IRType>(m.types, held.value.views[0].types)
-    compiler_transfer_rows<Interner>(m.interner, held.value.views[0].interner)
+    compiler_transfer_rows<IRType>(^m.types, ^held.value.views[0].types)
+    compiler_transfer_rows<Interner>(^m.interner, ^held.value.views[0].interner)
     split
 }
 
@@ -1092,7 +1092,7 @@ ir_opt_split_part: fn(slot: Shared<IROptSplitPart>, types: Shared<IROptTypes>) -
     ^held: slot.guard_edit()
     ^split: [Int]{}
     loop id in 0..<held.value.functions.len() {
-        if ir_opt_split_loops(reads.value.views[0], held.value.functions[id]) > 0 -> split.push(id)
+        if ir_opt_split_loops(reads.value.views[0], ^held.value.functions[id]) > 0 -> split.push(id)
     }
     count: split.len()
     held.value.split = split.move()
@@ -1126,65 +1126,65 @@ ir_opt_calls_route: fn(m: IRModule, f: IRFunction, at: Int, route: String) -> Bo
 ir_opt_function: fn(m: IRModule, bodies: [[IRFunction]], keys: [String], f: ^^IRFunction, recursive: [Bool], sites: [Int], options: IROptOptions, lint: IRLintContext, report: ^IROptReport) -> IRFunction Never! {
     level: options.level
     ^body: f.move()
-    ^checking: options.verify && ir_opt_lint(m, lint, body, "prepare", report)
+    ^checking: options.verify && ir_opt_lint(m, lint, body, "prepare", ^report)
     if ir_opt_enabled(options, "unique") {
-        report.unique_hoisted += ir_opt_hoist_unique(m, body, keys, report.steps)
-        if checking -> checking = ir_opt_lint(m, lint, body, "unique", report)
+        report.unique_hoisted += ir_opt_hoist_unique(m, ^body, keys, ^report.steps)
+        if checking -> checking = ir_opt_lint(m, lint, body, "unique", ^report)
     }
     // `small`, and a cold body (ir_opt_mark_cold), keep inlining to O1's:
     // its callee limit and budget, and no once-called callees (each copy
     // adds up to its callee's size).
     inline_level: if options.small || body.cold -> 1 else -> level
-    ^out: if options.inline == .Marked -> body.move() else -> ir_opt_inline_build(m, bodies, body, recursive, sites, inline_level >= 2 && ir_opt_enabled(options, "once"), inline_level, IROptInline.Auto, report) ?? body.move()
-    if checking -> checking = ir_opt_lint(m, lint, out, "inline", report)
+    ^out: if options.inline == .Marked -> body.move() else -> ir_opt_inline_build(m, bodies, body, recursive, sites, inline_level >= 2 && ir_opt_enabled(options, "once"), inline_level, IROptInline.Auto, ^report) ?? body.move()
+    if checking -> checking = ir_opt_lint(m, lint, out, "inline", ^report)
     if ir_opt_enabled(options, "glue") {
-        ir_opt_glue_drops(out, m, keys)
-        if checking -> checking = ir_opt_lint(m, lint, out, "glue", report)
+        ir_opt_glue_drops(^out, m, keys)
+        if checking -> checking = ir_opt_lint(m, lint, out, "glue", ^report)
     }
     // Polls fold before simplify: a folded poll inside an inlined body takes
     // its stop edge along, so simplify can unwrap the Block that edge left.
     stops: ir_opt_enabled(options, "stops")
     if stops {
-        ir_opt_fold_polls(out, m)
-        if checking -> checking = ir_opt_lint(m, lint, out, "polls", report)
+        ir_opt_fold_polls(^out, m)
+        if checking -> checking = ir_opt_lint(m, lint, out, "polls", ^report)
     }
-    effect_specialized: level >= 1 && ir_opt_enabled(options, "effect") && ir_opt_effect_context(m, out) > 0
-    if effect_specialized && checking -> checking = ir_opt_lint(m, lint, out, "effect", report)
-    ir_opt_simplify(m, out, report)
-    if checking -> checking = ir_opt_lint(m, lint, out, "simplify", report)
+    effect_specialized: level >= 1 && ir_opt_enabled(options, "effect") && ir_opt_effect_context(m, ^out) > 0
+    if effect_specialized && checking -> checking = ir_opt_lint(m, lint, out, "effect", ^report)
+    ir_opt_simplify(m, ^out, ^report)
+    if checking -> checking = ir_opt_lint(m, lint, out, "simplify", ^report)
     if effect_specialized && options.inline != .Marked {
-        if ir_opt_inline_build(m, bodies, out, recursive, sites, inline_level >= 2 && ir_opt_enabled(options, "once"), inline_level, IROptInline.Auto, report) == .Val(inlined_effect) {
+        if ir_opt_inline_build(m, bodies, out, recursive, sites, inline_level >= 2 && ir_opt_enabled(options, "once"), inline_level, IROptInline.Auto, ^report) == .Val(inlined_effect) {
             out = inlined_effect.move()
-            if checking -> checking = ir_opt_lint(m, lint, out, "inline", report)
-            ir_opt_simplify(m, out, report)
-            if checking -> checking = ir_opt_lint(m, lint, out, "simplify", report)
+            if checking -> checking = ir_opt_lint(m, lint, out, "inline", ^report)
+            ir_opt_simplify(m, ^out, ^report)
+            if checking -> checking = ir_opt_lint(m, lint, out, "simplify", ^report)
         }
     }
     // Local boxes after simplify: the copies between a box and its uses are
     // coalesced, and the unique tests the frame answers fold away again.
-    if level >= 1 && ir_opt_enabled(options, "localbox") && ir_opt_local_boxes(m, out) > 0 {
-        if checking -> checking = ir_opt_lint(m, lint, out, "localbox", report)
-        ir_opt_simplify(m, out, report)
-        if checking -> checking = ir_opt_lint(m, lint, out, "simplify", report)
+    if level >= 1 && ir_opt_enabled(options, "localbox") && ir_opt_local_boxes(m, ^out) > 0 {
+        if checking -> checking = ir_opt_lint(m, lint, out, "localbox", ^report)
+        ir_opt_simplify(m, ^out, ^report)
+        if checking -> checking = ir_opt_lint(m, lint, out, "simplify", ^report)
     }
     // Scalar replacement runs from O1 (an aggregate an inlined call returns
     // lives in registers there too); its loans (`promote`) wait for O2: the
     // fields' trips to the storage around each loan grow the code.
     if level >= 1 && ir_opt_enabled(options, "scalar") {
-        replaced: ir_opt_scalar_replace(m, out, level >= 2 && ir_opt_enabled(options, "promote"))
+        replaced: ir_opt_scalar_replace(m, ^out, level >= 2 && ir_opt_enabled(options, "promote"))
         report.aggregates_replaced += replaced
-        if replaced > 0 -> ir_opt_simplify(m, out, report)
-        if checking -> checking = ir_opt_lint(m, lint, out, "scalar", report)
+        if replaced > 0 -> ir_opt_simplify(m, ^out, ^report)
+        if checking -> checking = ir_opt_lint(m, lint, out, "scalar", ^report)
     }
-    if level >= 1 && ir_opt_enabled(options, "builder") && ir_opt_builders(m, out) > 0 {
-        if checking -> checking = ir_opt_lint(m, lint, out, "builder", report)
-        ir_opt_simplify(m, out, report)
-        if checking -> checking = ir_opt_lint(m, lint, out, "simplify", report)
+    if level >= 1 && ir_opt_enabled(options, "builder") && ir_opt_builders(m, ^out) > 0 {
+        if checking -> checking = ir_opt_lint(m, lint, out, "builder", ^report)
+        ir_opt_simplify(m, ^out, ^report)
+        if checking -> checking = ir_opt_lint(m, lint, out, "simplify", ^report)
     }
-    if level >= 1 && ir_opt_enabled(options, "strength") && ir_opt_strength(m, out) > 0 {
-        if checking -> checking = ir_opt_lint(m, lint, out, "strength", report)
-        ir_opt_simplify(m, out, report)
-        if checking -> checking = ir_opt_lint(m, lint, out, "simplify", report)
+    if level >= 1 && ir_opt_enabled(options, "strength") && ir_opt_strength(m, ^out) > 0 {
+        if checking -> checking = ir_opt_lint(m, lint, out, "strength", ^report)
+        ir_opt_simplify(m, ^out, ^report)
+        if checking -> checking = ir_opt_lint(m, lint, out, "simplify", ^report)
     }
     if level >= 1 {
         // The SSA form is built only from a body IR Lint passed. A body
@@ -1192,14 +1192,14 @@ ir_opt_function: fn(m: IRModule, bodies: [[IRFunction]], keys: [String], f: ^^IR
         // (ir_opt_version_function).
         ^ssa_done: false
         if !out.cold && ir_opt_enabled(options, "version") && ir_opt_enabled(options, "range") && ir_opt_enabled(options, "ssa") && ir_range_wanted(m, out) {
-            ssa_done = ir_opt_version_function(m, out, if level >= 2 -> IR_VERSION_BODY else -> IR_VERSION_BODY_SMALL, options, lint, checking, report)
-            if checking && ssa_done -> checking = ir_opt_lint(m, lint, out, "ssa", report)
+            ssa_done = ir_opt_version_function(m, ^out, if level >= 2 -> IR_VERSION_BODY else -> IR_VERSION_BODY_SMALL, options, lint, ^checking, ^report)
+            if checking && ssa_done -> checking = ir_opt_lint(m, lint, out, "ssa", ^report)
         }
         if !ssa_done && ir_opt_enabled(options, "ssa") && (checking || !options.verify) {
             before: report.lint.len()
-            ir_opt_ssa(m, out, options, lint, report)
+            ir_opt_ssa(m, ^out, options, lint, ^report)
             if checking {
-                checking = report.lint.len() == before && ir_opt_lint(m, lint, out, "ssa", report)
+                checking = report.lint.len() == before && ir_opt_lint(m, lint, out, "ssa", ^report)
             }
         }
     }
@@ -1207,19 +1207,19 @@ ir_opt_function: fn(m: IRModule, bodies: [[IRFunction]], keys: [String], f: ^^IR
     // between two polls (inlined bodies' Blocks and stop edges, aggregate
     // copies) kept the earlier one from folding.
     if stops {
-        ir_opt_fold_polls(out, m)
-        if checking -> checking = ir_opt_lint(m, lint, out, "polls", report)
+        ir_opt_fold_polls(^out, m)
+        if checking -> checking = ir_opt_lint(m, lint, out, "polls", ^report)
         // After Simplify, which would unwrap a Block whose stop edges no
         // longer branch.
-        ir_opt_stops_hand_off(out, m)
-        if checking -> checking = ir_opt_lint(m, lint, out, "handoff", report)
-        ir_opt_stops_after_calls(out, m, keys)
-        if checking -> checking = ir_opt_lint(m, lint, out, "stops", report)
+        ir_opt_stops_hand_off(^out, m)
+        if checking -> checking = ir_opt_lint(m, lint, out, "handoff", ^report)
+        ir_opt_stops_after_calls(^out, m, keys)
+        if checking -> checking = ir_opt_lint(m, lint, out, "stops", ^report)
     }
     // Last: every pass before may leave an address sum away from its access.
     if ir_opt_enabled(options, "sink") {
-        ^_: ir_opt_sink_addresses(m, keys, out)
-        if checking -> ^_: ir_opt_lint(m, lint, out, "sink", report)
+        ^_: ir_opt_sink_addresses(m, keys, ^out)
+        if checking -> ^_: ir_opt_lint(m, lint, out, "sink", ^report)
     }
     out
 }
@@ -1228,7 +1228,7 @@ ir_opt_function: fn(m: IRModule, bodies: [[IRFunction]], keys: [String], f: ^^IR
 // the report; whether it found none.
 ir_opt_lint: fn(m: IRModule, lint: IRLintContext, f: IRFunction, pass: String, report: ^IROptReport) -> Bool Never! {
     before: report.lint.len()
-    ir_lint_function(m, lint, f, "ir.opt.{pass}", report.lint)
+    ir_lint_function(m, lint, f, "ir.opt.{pass}", ^report.lint)
     report.lint.len() == before
 }
 
@@ -1244,12 +1244,12 @@ ir_opt_lint: fn(m: IRModule, lint: IRLintContext, f: IRFunction, pass: String, r
 // form is an IR Lint row of "ir.opt.ssa" (rule ssa.form), and the function
 // leaves the round trip as it came.
 ir_opt_ssa: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: IRLintContext, report: ^IROptReport) Never! {
-    if ir_opt_ssa_facts(m, f, options, lint, report) <= 0 {
+    if ir_opt_ssa_facts(m, ^f, options, lint, ^report) <= 0 {
         return
     }
     // The comparisons the ranges decided leave constant branches and Nops.
     folded: report.branches_folded
-    ir_opt_simplify(m, f, report)
+    ir_opt_simplify(m, ^f, ^report)
     // A folded branch can leave one write where a phi merged one per arm (a
     // range loop's test once its step's sign is decided), so the comparison
     // is the value tested: one more round on a fresh form.
@@ -1257,12 +1257,12 @@ ir_opt_ssa: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: IRLintC
         return
     }
     ^s: ir_ssa_build(f)
-    if !ir_opt_ssa_valid(f, s, options, report) {
+    if !ir_opt_ssa_valid(f, s, options, ^report) {
         return
     }
-    more: ir_opt_int_facts(m, f, s)
+    more: ir_opt_int_facts(m, ^f, ^s)
     report.int_facts += more
-    if more > 0 -> ir_opt_simplify(m, f, report)
+    if more > 0 -> ir_opt_simplify(m, ^f, ^report)
 }
 
 // The SSA round trip's facts (O0 runs these alone, ir_opt_module_facts):
@@ -1276,21 +1276,21 @@ ir_opt_ssa_facts: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: I
     ranges: ir_opt_enabled(options, "range") && ir_range_wanted(m, f)
     if !ranges && !options.verify && !options.stress -> return 0
     ^s: ir_ssa_build(f)
-    if !ir_opt_ssa_valid(f, s, options, report) -> return -1
+    if !ir_opt_ssa_valid(f, s, options, ^report) -> return -1
     traps: if ranges && !loops_only -> ir_range_traps(m, f) else -> 0
-    ^facts: if ranges -> ir_opt_int_facts(m, f, s) else -> 0
+    ^facts: if ranges -> ir_opt_int_facts(m, ^f, ^s) else -> 0
     // The stop points the ranges dropped leave the form stale, and the values
     // they kept unbounded at a join bounded now: one more round on a fresh
     // form (skipped on fast O0).
     if !loops_only && facts > 0 && ir_range_traps(m, f) < traps {
         s = ir_ssa_build(f)
-        if !ir_opt_ssa_valid(f, s, options, report) -> return -1
-        facts += ir_opt_int_facts(m, f, s)
+        if !ir_opt_ssa_valid(f, s, options, ^report) -> return -1
+        facts += ir_opt_int_facts(m, ^f, ^s)
     }
     report.int_facts += facts
     report.ssa_functions += 1
     if options.stress {
-        stats: ir_ssa_out(m, f, s, true)
+        stats: ir_ssa_out(m, ^f, s, true)
         if stats.changed {
             report.ssa_changed += 1
             report.ssa_moves += stats.moves
@@ -1298,8 +1298,8 @@ ir_opt_ssa_facts: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: I
         }
     } else if options.verify {
         ^out: f.copy()
-        ^_: ir_ssa_out(m, out, s, false)
-        ^_: ir_opt_lint(m, lint, out, "ssa", report)
+        ^_: ir_ssa_out(m, ^out, s, false)
+        ^_: ir_opt_lint(m, lint, out, "ssa", ^report)
     }
     facts
 }
@@ -1427,10 +1427,10 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
     count: functions.len()
     ^callee_start: [Int]{}
     ^callees: [Int]{}
-    ir_opt_callee_edges(calls, order.recursive, callee_start, callees)
+    ir_opt_callee_edges(calls, order.recursive, ^callee_start, ^callees)
     ^caller_start: [Int]{}
     ^callers: [Int]{}
-    ir_opt_caller_edges(count, callee_start, callees, caller_start, callers)
+    ir_opt_caller_edges(count, callee_start, callees, ^caller_start, ^callers)
     // Callers come after their callees bottom-up, so walking the order back
     // finds every caller's rank before its callees need it.
     ^ranks: [Int]{}
@@ -1450,21 +1450,21 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
         waits: callee_start[id + 1] - callee_start[id]
         pending.push(IROptCount{value: waits})
         sizes.push(IROptCount{value: -1})
-        if waits == 0 -> ir_opt_heap_push(heap, ranks, id)
+        if waits == 0 -> ir_opt_heap_push(^heap, ranks, id)
     }
-    cells: ir_opt_cells(functions)
-    view: ir_opt_view(m, keys)
+    cells: ir_opt_cells(^functions)
+    view: ir_opt_view(^m, keys)
     graph: Shared{IROptGraph{views: [IRModule]{view.move()}, keys: keys.move(), recursive: order.recursive.copy(), sites: sites.move(), options: options.copy(), lint: lint.move(), cells: cells.move(), sizes: sizes.move(), pending: pending.move(), ranks: ranks.move(), callee_start: callee_start.move(), callees: callees.move(), caller_start: caller_start.move(), callers: callers.move(), queue: Shared{IROptQueue{heap: heap.move(), claimed: 0, count: count, failed: false}}, changed: Condition.new()}}
     ^parts: ir_opt_schedulers(graph, workers)
-    loop at in 0..<parts.len() -> ir_opt_report_add(report, parts[at])
+    loop at in 0..<parts.len() -> ir_opt_report_add(^report, ^parts[at])
     ^held: graph.guard_edit()
     ^bodies: [[IRFunction]]{}
     loop cell in held.value.cells {
         ^own: cell.guard_edit()
-        bodies.push(compiler_take_rows<IRFunction>(own.value.body))
+        bodies.push(compiler_take_rows<IRFunction>(^own.value.body))
     }
-    ir_opt_unview(m, held.value.views[0])
-    ir_opt_unrows(functions, bodies)
+    ir_opt_unview(^m, ^held.value.views[0])
+    ir_opt_unrows(^functions, ^bodies)
 }
 
 // Runs `tasks` optimizing threads, one task each; returns each one's report.
@@ -1507,7 +1507,7 @@ ir_opt_scheduled_thread: fn(graph: Shared<IROptGraph>) -> IROptReport {
             }
         }
         body: ir_opt_cell_take(reads.value.cells[id])
-        optimized: ir_opt_function(reads.value.views[0], callees, reads.value.keys, body, reads.value.recursive, reads.value.sites, reads.value.options, reads.value.lint, report)
+        optimized: ir_opt_function(reads.value.views[0], callees, reads.value.keys, body, reads.value.recursive, reads.value.sites, reads.value.options, reads.value.lint, ^report)
         size: ir_opt_inline_cost(reads.value.views[0], optimized)
         ir_opt_cell_put(reads.value.cells[id], optimized)
         loop k in first..<last -> callees[reads.value.callees[k]] = [IRFunction]{}
@@ -1516,7 +1516,7 @@ ir_opt_scheduled_thread: fn(graph: Shared<IROptGraph>) -> IROptReport {
             caller: reads.value.callers[k]
             if reads.value.pending[caller].value.add(-1) == 1 -> ready.push(caller)
         }
-        id = ir_opt_ready_and_claim(reads.value.queue, reads.value.changed, reads.value.ranks, ready)
+        id = ir_opt_ready_and_claim(reads.value.queue, reads.value.changed, reads.value.ranks, ^ready)
     }
     report
 }
@@ -1528,7 +1528,7 @@ ir_opt_claim: fn(queue: Shared<IROptQueue>, changed: Condition, ranks: [Int]) ->
     ^held: queue.guard_edit()
     held.wait(changed, fn(value) { value.heap.len() > 0 || value.claimed == value.count || value.failed }) ?? return -1
     if held.value.failed || held.value.heap.len() == 0 -> return -1
-    id: ir_opt_heap_pop(held.value.heap, ranks)
+    id: ir_opt_heap_pop(^held.value.heap, ranks)
     held.value.claimed += 1
     // The threads still waiting have nothing left to claim.
     if held.value.claimed == held.value.count -> changed.notify_all()
@@ -1542,12 +1542,12 @@ ir_opt_ready_and_claim: fn(queue: Shared<IROptQueue>, changed: Condition, ranks:
     ^held: queue.guard_edit()
     added: ready.len()
     if added > 0 {
-        loop rid in ready -> ir_opt_heap_push(held.value.heap, ranks, rid)
+        loop rid in ready -> ir_opt_heap_push(^held.value.heap, ranks, rid)
         ready.clear()
     }
     held.wait(changed, fn(value) { value.heap.len() > 0 || value.claimed == value.count || value.failed }) ?? return -1
     if held.value.failed || held.value.heap.len() == 0 -> return -1
-    id: ir_opt_heap_pop(held.value.heap, ranks)
+    id: ir_opt_heap_pop(^held.value.heap, ranks)
     held.value.claimed += 1
     if held.value.claimed == held.value.count -> changed.notify_all() else if added > 1 && held.value.heap.len() > 0 {
         if added == 2 -> changed.notify_one() else -> changed.notify_all()
@@ -1620,7 +1620,7 @@ ir_opt_cells: fn(functions: ^[IRFunction]) -> [Shared<IROptCell>] {
 
 ir_opt_cell_take: fn(cell: Shared<IROptCell>) -> IRFunction {
     ^held: cell.guard_edit()
-    ^body: compiler_threads_taken(held.value.body)
+    ^body: compiler_threads_taken(^held.value.body)
     body.move()
 }
 
@@ -1666,7 +1666,7 @@ OptFacts: struct {
 
 ir_opt_facts: fn(f: IRFunction) -> OptFacts Never! {
     ^facts: OptFacts{defs: [Int]{}, def_at: [Int]{}, uses: [Int]{}, region: [Int]{}, parent: [Int]{}}
-    ir_opt_facts_refill(f, facts)
+    ir_opt_facts_refill(f, ^facts)
     facts
 }
 
@@ -1739,7 +1739,7 @@ ir_opt_facts_refill_counts: fn(f: IRFunction, facts: ^OptFacts) Never! {
     count: f.slot_type.len()
     op_count: f.op.len()
     if facts.region.len() != op_count {
-        ir_opt_facts_refill(f, facts)
+        ir_opt_facts_refill(f, ^facts)
         return
     }
     if facts.defs.len() == count {
@@ -1851,7 +1851,7 @@ ir_opt_compact_links: fn(f: ^IRFunction) Never! {
             f.b[at] = -1
             open.push(I64{at})
         } else if op == .Else { f.b[Int{open[open.len() - 1]}] = at } else if op == .End {
-            opener: Int{ir_construct_closed(open)}
+            opener: Int{ir_construct_closed(^open)}
             f.a[at] = opener
             if f.op[opener] == .If {
                 f.c[opener] = at
@@ -1870,7 +1870,7 @@ ir_opt_compact: fn(f: ^IRFunction) Never! {
         }
     }
     if !has_nop {
-        ir_opt_compact_links(f)
+        ir_opt_compact_links(^f)
         return
     }
     // Single pass: move kept rows down over Nops and recompute structural
@@ -1892,7 +1892,7 @@ ir_opt_compact: fn(f: ^IRFunction) Never! {
             f.b[kept] = -1
             open.push(I64{kept})
         } else if op == .Else { f.b[Int{open[open.len() - 1]}] = kept } else if op == .End {
-            opener: Int{ir_construct_closed(open)}
+            opener: Int{ir_construct_closed(^open)}
             f.a[kept] = opener
             if f.op[opener] == .If {
                 f.c[opener] = kept
@@ -1925,7 +1925,7 @@ ir_opt_compact_facts: fn(f: ^IRFunction, facts: ^OptFacts) Never! {
         }
     }
     if !has_nop {
-        ir_opt_compact_links(f)
+        ir_opt_compact_links(^f)
         return
     }
     count: facts.defs.len()
@@ -1951,7 +1951,7 @@ ir_opt_compact_facts: fn(f: ^IRFunction, facts: ^OptFacts) Never! {
             f.b[kept] = -1
             open.push(I64{kept})
         } else if op == .Else { f.b[Int{open[open.len() - 1]}] = kept } else if op == .End {
-            opener: Int{ir_construct_closed(open)}
+            opener: Int{ir_construct_closed(^open)}
             f.a[kept] = opener
             if f.op[opener] == .If {
                 f.c[opener] = kept
@@ -2041,7 +2041,7 @@ ir_opt_bottom_up: fn(calls: OptCalls) -> OptOrder Never! {
     ^work: [Int]{}
     ^edge: [Int]{}
     loop node in 0..<count {
-        if t.index[node] < 0 -> ir_opt_tarjan_visit(t, calls, node, work, edge)
+        if t.index[node] < 0 -> ir_opt_tarjan_visit(^t, calls, node, ^work, ^edge)
     }
     loop node in 0..<count {
         loop k in calls.start[node]..<calls.start[node + 1] {
@@ -2112,48 +2112,48 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 // carrying the arm, and IR Lint finds nothing after any pass.
 #Test("A counted loop whose only inner loop sits in an exit arm is versioned") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
-    n: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
-    stop: ir_slot(g, flag, IRSlotKind.Param, ir_intern_name(m, "stop"), 1)
-    i: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_open_if(g, stop, 4)
-    ^_: ir_open(g, IROp.Block, 4)
-    ^_: ir_open(g, IROp.Loop, 4)
-    ^_: ir_emit(g, IROp.BrIf, -1, stop, 1, -1, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, -1, -1, -1, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, -1, -1, -1, 6)
+    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    stop: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "stop"), 1)
+    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_open_if(^g, stop, 4)
+    ^_: ir_open(^g, IROp.Block, 4)
+    ^_: ir_open(^g, IROp.Loop, 4)
+    ^_: ir_emit(^g, IROp.BrIf, -1, stop, 1, -1, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 6)
     ^versioned: g.copy()
     ^notes: ir_opt_report(2)
-    assert_eq(ir_opt_version_loops(m, versioned, IR_VERSION_BODY, notes), 1)
+    assert_eq(ir_opt_version_loops(m, ^versioned, IR_VERSION_BODY, ^notes), 1)
     ^loops: 0
     loop op in versioned.op {
         if op == .Loop -> loops += 1
     }
     assert_eq(loops, 4)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
 }
 
@@ -2162,30 +2162,30 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 // changes (the test of i and its branch stay, no Simplify folds them).
 #Test("O0 marks a bounded counter's step and leaves the rest of the body") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
-    i: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    ten: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, ten, 10, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, ten, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    step: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, -1, -1, -1, 5)
+    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    ten: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, ten, 10, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, ten, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    step: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 5)
     ops: g.op.copy()
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
-    report: ir_optimize_module(m, ir_opt_options(0), compiler_threads_single())
+    report: ir_optimize_module(^m, ir_opt_options(0), compiler_threads_single())
     assert(report.int_facts >= 1)
     f: m.functions[0]
     assert_eq(f.op.len(), ops.len())
@@ -2200,17 +2200,17 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 #Test("O0's body pass is the facts, IR Lint and early Drops in turn, for any thread count") {
     options: ir_opt_options(0)
     ^apart: ir_opt_slot_test_wide(12, false)
-    report: ir_optimize_module(apart, options, compiler_threads_single())
-    lint: ir_lint_module(apart, "ir.build", compiler_threads_single())
-    ir_drop_early(apart, compiler_threads_single())
+    report: ir_optimize_module(^apart, options, compiler_threads_single())
+    lint: ir_lint_module(^apart, "ir.build", compiler_threads_single())
+    ir_drop_early(^apart, compiler_threads_single())
     loop variant in 0..<2 {
         threads: if variant == 0 -> compiler_threads_single() else -> CompilerThreads{cap: Val(8), cores: 8, memory_available: None}
         ^m: ir_opt_slot_test_wide(12, false)
-        ^started: ir_opt_module_start(m, options, threads)
+        ^started: ir_opt_module_start(^m, options, threads)
         ^found: [IRLintFinding]{}
-        ir_lint_types(m, "ir.build", found)
+        ir_lint_types(m, "ir.build", ^found)
         context: ir_lint_context(m)
-        ir_opt_o0_bodies(m, options, context, "ir.build", threads, started, found)
+        ir_opt_o0_bodies(^m, options, context, "ir.build", threads, ^started, ^found)
         assert(m.dropped_early)
         assert_eq(found.len(), lint.len())
         assert_eq(started.int_facts, report.int_facts)
@@ -2227,34 +2227,34 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 // of the compacted function gives.
 #Test("Compacting with facts leaves the facts a refill gives") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
-    n: ir_slot(g, exact, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
-    i: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
+    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
     ^gone: [Int]{}
-    gone.push(ir_emit(g, IROp.Const, one, 7, -1, -1, 2))
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    gone.push(ir_emit(g, IROp.Const, done, 0, -1, -1, 3))
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_open_if(g, done, 4)
-    gone.push(ir_emit(g, IROp.Add, one, one, one, IR_OVERFLOW_TRAP, 4))
-    ir_else(g, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, i, -1, -1, 6)
-    loop at in gone -> ir_opt_kill(g, at)
+    gone.push(ir_emit(^g, IROp.Const, one, 7, -1, -1, 2))
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    gone.push(ir_emit(^g, IROp.Const, done, 0, -1, -1, 3))
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_open_if(^g, done, 4)
+    gone.push(ir_emit(^g, IROp.Add, one, one, one, IR_OVERFLOW_TRAP, 4))
+    ir_else(^g, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 6)
+    loop at in gone -> ir_opt_kill(^g, at)
     ^facts: ir_opt_facts(g)
-    ir_opt_compact_facts(g, facts)
+    ir_opt_compact_facts(^g, ^facts)
     assert_eq(g.op.len(), 14)
     fresh: ir_opt_facts(g)
     assert_eq(facts.defs, fresh.defs)
@@ -2270,39 +2270,39 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 // correction toward zero.
 #Test("the inline Int facts mark a division of a nonnegative dividend IR_OVERFLOW_NONNEG") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
+    exact: ir_scalar_type_row(^m, Type.Int)
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
-    i: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    seven: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    ten: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    quotient: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    remainder: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    back: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    signed: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, seven, 7, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, ten, 10, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, ten, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    div: ir_emit(g, IROp.Div, quotient, i, seven, IR_OVERFLOW_TRAP, 4)
-    rem: ir_emit(g, IROp.Rem, remainder, i, seven, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Sub, back, i, ten, IR_OVERFLOW_TRAP, 4)
-    below: ir_emit(g, IROp.Div, signed, back, seven, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, -1, -1, -1, 5)
+    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    seven: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    ten: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    quotient: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    remainder: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    back: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    signed: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, seven, 7, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, ten, 10, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, ten, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    div: ir_emit(^g, IROp.Div, quotient, i, seven, IR_OVERFLOW_TRAP, 4)
+    rem: ir_emit(^g, IROp.Rem, remainder, i, seven, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Sub, back, i, ten, IR_OVERFLOW_TRAP, 4)
+    below: ir_emit(^g, IROp.Div, signed, back, seven, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
-    ^_: ir_optimize_module(m, ir_opt_options(0), compiler_threads_single())
+    ^_: ir_optimize_module(^m, ir_opt_options(0), compiler_threads_single())
     f: m.functions[0]
     assert_eq(f.c[div], IR_OVERFLOW_NONNEG)
     assert_eq(f.c[rem], IR_OVERFLOW_NONNEG)
@@ -2315,40 +2315,40 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 // steps by 1 stay inside I64 and wrap, the step by 2 keeps its test.
 #Test("A word step by 1 toward a value it is compared past wraps") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(m, Type.Bool)
+    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
-    n: ir_slot(g, word, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
-    i: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    zero: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    one: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    two: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    positive: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    less: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    skip: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, zero, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, two, 2, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Gt, positive, n, zero, -1, 2)
-    ^_: ir_open_if(g, positive, 2)
-    down: ir_emit(g, IROp.Sub, less, n, one, IR_OVERFLOW_TRAP, 2)
-    ir_end(g, 2)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 3)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    far: ir_emit(g, IROp.Add, skip, i, two, IR_OVERFLOW_TRAP, 4)
-    step: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, -1, -1, -1, 5)
+    n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    zero: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    one: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    two: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    positive: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    less: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    skip: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, two, 2, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Gt, positive, n, zero, -1, 2)
+    ^_: ir_open_if(^g, positive, 2)
+    down: ir_emit(^g, IROp.Sub, less, n, one, IR_OVERFLOW_TRAP, 2)
+    ir_end(^g, 2)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 3)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    far: ir_emit(^g, IROp.Add, skip, i, two, IR_OVERFLOW_TRAP, 4)
+    step: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind(^m, g.key, 0)
     m.functions.push(g)
-    ^_: ir_optimize_module(m, ir_opt_options(0), compiler_threads_single())
+    ^_: ir_optimize_module(^m, ir_opt_options(0), compiler_threads_single())
     f: m.functions[0]
     assert_eq(f.c[down], IR_OVERFLOW_WRAP)
     assert_eq(f.c[step], IR_OVERFLOW_WRAP)
@@ -2361,10 +2361,10 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 // it), callback (its address is taken) and run (no direct caller) are not.
 #Test("Cold functions are the CLI parser and what only cold functions call") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     ^parse: ir_function_new("__jet_cli_parse", "test:cli.jet.__jet_cli_parse", "", "cli.jet", 1)
-    address: ir_slot(parse, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(parse, IROp.FunctionAddress, address, 5, -1, -1, 1)
+    address: ir_slot(^parse, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^parse, IROp.FunctionAddress, address, 5, -1, -1, 1)
     ^functions: [IRFunction]{
         parse,
         ir_function_new("unknown", "test:cli.jet.unknown", "", "cli.jet", 2),
@@ -2374,7 +2374,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
         ir_function_new("callback", "test:cli.jet.callback", "", "cli.jet", 6),
     }
     calls: OptCalls{start: [Int]{0, 3, 4, 4, 5, 5, 5}, to: [Int]{1, 2, 5, 4, 2}}
-    ir_opt_mark_cold(functions, calls)
+    ir_opt_mark_cold(^functions, calls)
     cold: (loop f in functions -> f.cold)
     assert_eq(cold, [Bool]{true, true, false, false, true, false})
 }

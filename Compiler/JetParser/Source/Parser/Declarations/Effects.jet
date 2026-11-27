@@ -49,35 +49,35 @@ parser_type_companions: fn(marker: MarkerDecl?, effect_impl: EffectImpl?) -> [It
 // once an enum's cases are known. A `repeated` block is reported and parsed
 // for recovery; it yields None so the type keeps its first block.
 parser_parse_effect_impl: fn(state: ^JetParserState, type_name: String, repeated: Bool) -> EffectImpl? {
-    start: parser_bump(state)
-    if repeated -> parser_add_report(state, parser_effect_repeated_report(start.span, type_name))
-    parser_bump(state)
-    parser_expect(state, TOKEN_LBRACE, "`{{` to open the `impl Effect` body")
+    start: parser_bump(^state)
+    if repeated -> parser_add_report(^state, parser_effect_repeated_report(start.span, type_name))
+    parser_bump(^state)
+    parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl Effect` body")
     ^declared: EffectImpl{span: start.span, irreversible: None, method_span: None, decls: [EffectDecl]{}}
-    loop parser_current_kind(state) != TOKEN_RBRACE && parser_current_kind(state) != TOKEN_EOF && !parser_aborting(state) {
-        parser_skip_semicolons(state)
-        if parser_current_kind(state) == TOKEN_RBRACE -> break
-        token: parser_current(state)
-        if token.kind == TOKEN_IDENT && parser_kind_at(state, 1) == TOKEN_COLON && !parser_method_starts_here(state) {
-            written: parser_parse_effect_setting(state) ?? next
+    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
+        parser_skip_semicolons(^state)
+        if parser_current_kind(^state) == TOKEN_RBRACE -> break
+        token: parser_current(^state)
+        if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON && !parser_method_starts_here(^state) {
+            written: parser_parse_effect_setting(^state) ?? next
             if declared.parent != None {
-                parser_add_report(state, parser_effect_parent_twice_report(written.span))
+                parser_add_report(^state, parser_effect_parent_twice_report(written.span))
                 next
             }
             declared.parent = Val(written)
             next
         }
-        if !parser_method_starts_here(state) {
+        if !parser_method_starts_here(^state) {
             found: parser_describe_token(state, token)
-            parser_add_error(state, token.span, "expected `irreversible: fn` or `parent:` in `impl Effect`, found {found}", "an `impl Effect` block is empty or holds the method `irreversible: fn(self) -> Bool` and a package effect's `parent: Name`", "write `irreversible: fn(self) -> Bool {{ true }}`, write `parent: Log` for a kind of `Log`, or leave the block empty for an effect a rollback can undo")
+            parser_add_error(^state, token.span, "expected `irreversible: fn` or `parent:` in `impl Effect`, found {found}", "an `impl Effect` block is empty or holds the method `irreversible: fn(self) -> Bool` and a package effect's `parent: Name`", "write `irreversible: fn(self) -> Bool {{ true }}`, write `parent: Log` for a kind of `Log`, or leave the block empty for an effect a rollback can undo")
             break
         }
-        method: parser_parse_type_method(state)
+        method: parser_parse_type_method(^state)
         ^reports: [Diagnostic]{}
-        parser_effect_method_take(declared, method, type_name, reports)
-        loop report in reports -> parser_add_report(state, report)
+        parser_effect_method_take(^declared, method, type_name, ^reports)
+        loop report in reports -> parser_add_report(^state, report)
     }
-    parser_expect(state, TOKEN_RBRACE, "`}}` to close the `impl Effect` body")
+    parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Effect` body")
     if repeated -> return None
     Val(declared)
 }
@@ -120,25 +120,25 @@ parser_effect_method_take: fn(declared: ^EffectImpl, method: Func, type_name: St
 // `name: value` in `impl Effect`: the one setting `parent: Name`, a dotted
 // name as a row writes it. None, reported, for any other setting.
 parser_parse_effect_setting: fn(state: ^JetParserState) -> NamedSpan? {
-    key_token: parser_bump(state)
-    parser_bump(state)
+    key_token: parser_bump(^state)
+    parser_bump(^state)
     key: parser_value(state, key_token)
     if key != "parent" {
-        ^_: parser_parse_expression(state, 1, 0)
-        parser_finish_data_member(state, "setting")
-        parser_add_report(state, parser_effect_setting_report(key_token.span, key))
+        ^_: parser_parse_expression(^state, 1, 0)
+        parser_finish_data_member(^state, "setting")
+        parser_add_report(^state, parser_effect_setting_report(key_token.span, key))
         return None
     }
-    first: parser_expect_name(state, "for the parent effect after `parent:`")
+    first: parser_expect_name(^state, "for the parent effect after `parent:`")
     ^name: parser_value(state, first)
     ^end: first.span
-    loop parser_current_kind(state) == TOKEN_DOT {
-        parser_bump(state)
-        segment: parser_expect_name(state, "for an effect path segment after `.`")
+    loop parser_current_kind(^state) == TOKEN_DOT {
+        parser_bump(^state)
+        segment: parser_expect_name(^state, "for an effect path segment after `.`")
         name = "{name}.{parser_value(state, segment)}"
         end = segment.span
     }
-    parser_finish_data_member(state, "setting")
+    parser_finish_data_member(^state, "setting")
     Val(NamedSpan{name: name, span: parser_cover(first.span, end)})
 }
 
@@ -152,7 +152,7 @@ parser_effect_access_report: fn(span: Span, type_name: String) -> Diagnostic Nev
 
 // `report`, unless the parser is abandoning the item it is in.
 parser_add_report: fn(state: ^JetParserState, report: ^^Diagnostic) {
-    if !parser_aborting(state) -> state.diagnostics.push(report.move())
+    if !parser_aborting(^state) -> state.diagnostics.push(report.move())
 }
 
 // The report for a second `impl Effect` block of `type_name` at `span`.
@@ -203,8 +203,8 @@ parser_effect_method_body: fn(method: Func) -> Expr? Never! {
 parser_finish_effect_type: fn(state: ^JetParserState, type_name: String, name_span: Span, effect_impl: EffectImpl?, cases: [Variant]) -> EffectImpl? {
     declared: effect_impl ?? return None
     ^reports: [Diagnostic]{}
-    finished: parser_effect_type_decls(type_name, name_span, declared, cases, reports)
-    loop report in reports -> parser_add_report(state, report)
+    finished: parser_effect_type_decls(type_name, name_span, declared, cases, ^reports)
+    loop report in reports -> parser_add_report(^state, report)
     Val(finished)
 }
 
@@ -339,7 +339,7 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
     loop index in 0..<items.len() {
         ^replaced: Item?{None}
         if items[index] == .Struct(definition) {
-            attached: parser_joined_effect_impl(definition.name, definition.name_span, definition.effect_impl, [Variant]{}, items, pending, reports)
+            attached: parser_joined_effect_impl(definition.name, definition.name_span, definition.effect_impl, [Variant]{}, items, pending, ^reports)
             if attached != None {
                 ^updated: definition
                 updated.effect_impl = attached
@@ -348,7 +348,7 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
             }
         }
         if items[index] == .Enum(definition) {
-            attached: parser_joined_effect_impl(definition.name, definition.name_span, definition.effect_impl, definition.variants, items, pending, reports)
+            attached: parser_joined_effect_impl(definition.name, definition.name_span, definition.effect_impl, definition.variants, items, pending, ^reports)
             if attached != None {
                 ^updated: definition
                 updated.effect_impl = attached
@@ -358,7 +358,7 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
         }
         if items[index] == .CodeModule(definition) && definition.body == .Val(inner) {
             ^body: inner
-            parser_attach_effect_impls(body, reports)
+            parser_attach_effect_impls(^body, ^reports)
             ^updated: definition
             updated.body = Val(body)
             replaced = Val(Item.CodeModule{value: updated})
@@ -421,11 +421,11 @@ parser_joined_effect_impl: fn(type_name: String, name_span: Span, own: EffectImp
                 reports.push(parser_effect_repeated_report(definition.trait_span ?? definition.type_span, type_name))
                 next
             }
-            found = Val(parser_effect_impl_from(definition, type_name, reports))
+            found = Val(parser_effect_impl_from(definition, type_name, ^reports))
         }
     }
     written: found ?? return None
-    Val(parser_effect_type_decls(type_name, name_span, written, cases, reports))
+    Val(parser_effect_type_decls(type_name, name_span, written, cases, ^reports))
 }
 
 // An outside `impl Name.Effect` block read as the block a type body holds:
@@ -454,7 +454,7 @@ parser_effect_impl_from: fn(definition: ImplDef, type_name: String, reports: ^[D
         parent = Val(NamedSpan{name: name, span: value_span})
     }
     loop method in definition.methods {
-        parser_effect_method_take(declared, method, type_name, reports)
+        parser_effect_method_take(^declared, method, type_name, ^reports)
     }
     declared.parent = parent
     declared

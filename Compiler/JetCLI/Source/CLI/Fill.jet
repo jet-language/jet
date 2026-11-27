@@ -29,7 +29,7 @@ jet_cli_fill_expr: fn(tree: BodyTree, expression: Int, rows: [TTypedGoal], goals
     if node.kind == .Never(reason, _) && reason == "todo" {
         goals.push(jet_cli_fill_goal(rows, node.span))
     }
-    body_each_expr_child(tree, node, fn(child: Int) { jet_cli_fill_expr(tree, child, rows, goals) })
+    body_each_expr_child(tree, node, fn(child: Int) { jet_cli_fill_expr(tree, child, rows, ^goals) })
 }
 
 jet_cli_fill_function_name: fn(function: FnBody) -> String Never! {
@@ -103,12 +103,12 @@ jet_cli_fill_card: fn(unit: JetDriverDocModule, span: Span, goal_line: Int, name
         checked -> {
             literal: jet_cli_fill_literal(goal.expected)
             loop candidate in goal.candidates {
-                if !candidate.ends_with("(…)") && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, candidate) {
+                if !candidate.ends_with("(…)") && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, candidate)? {
                     values.push(jet_cli_status_text(candidate))
                     listed = "{listed}    {values.len()}. {candidate} (checked)\n"
                 }
             }
-            if literal != "" && !goal.candidates.contains(literal) && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, literal) {
+            if literal != "" && !goal.candidates.contains(literal) && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, literal)? {
                 values.push(jet_cli_status_text(literal))
                 listed = "{listed}    {values.len()}. {literal} (checked)\n"
             }
@@ -155,7 +155,7 @@ jet_cli_fill_report: fn(result: JetDriverCompileResult, file: String?, line: Int
             if function.synthetic -> next
             ^goals: [JetCLIFillGoal]{}
             loop statement in function.body {
-                body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { jet_cli_fill_expr(function.tree, expression, function.typed_goals, goals) })
+                body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { jet_cli_fill_expr(function.tree, expression, function.typed_goals, ^goals) })
             }
             loop goal in goals {
                 goal_line: diagnostic_line_at(unit.source, goal.span.start)
@@ -164,11 +164,11 @@ jet_cli_fill_report: fn(result: JetDriverCompileResult, file: String?, line: Int
                 effects: jet_cli_fill_effects(function, unit.alias, index.effects)
                 if {
                     goal.row >= 0 -> {
-                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, function.typed_goals[goal.row], checked, cards)}"
+                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, function.typed_goals[goal.row], checked, ^cards)?}"
                     }
                     else -> {
                         unknown: TTypedGoal{span: goal.span, expected: "(unknown)", candidates: [String]{}}
-                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, unknown, checked, cards)}"
+                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, unknown, checked, ^cards)?}"
                     }
                 }
             }
@@ -190,7 +190,7 @@ jet_cli_check_goal_cards: fn(file: String, color: Bool) -> String JetCLIReadErro
     if compiled == {
         .Refused(_) -> Err(jet_cli_read_error("the goal-card projection of `{file}` was refused after its check passed"))
         .Compiled(result, _) -> {
-            report: jet_cli_fill_report(result, Val(file), None, false, false)
+            report: jet_cli_fill_report(result, Val(file), None, false, false)?
             report ?? ""
         }
     }
@@ -209,7 +209,7 @@ jet_cli_compile_fill: fn(target: String, json: Bool, color: Bool) -> JetDriverVe
         }
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)
+    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)?
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {

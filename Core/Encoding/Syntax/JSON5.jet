@@ -72,7 +72,7 @@ translate_to_jsonb: fn(raw: [U8]) -> JSONBResult? Never! {
     }
     ^out: [U8]{}
     ^nonstd: has_nonstd_trivia(raw)
-    if !emit_value(doc.val, out, nonstd, 0) -> return None
+    if !emit_value(doc.val, ^out, ^nonstd, 0) -> return None
     Val(JSONBResult{blob: out, has_nonstd: nonstd})
 }
 
@@ -136,12 +136,12 @@ priv append_header: fn(out: ^[U8], e_type: Int, sz: Int) Never! {
 }
 
 priv append_node: fn(out: ^[U8], e_type: Int, payload: [U8]) Never! {
-    append_header(out, e_type, payload.len())
+    append_header(^out, e_type, payload.len())
     loop b in payload -> out.push(b)
 }
 
 priv append_slice: fn(out: ^[U8], e_type: Int, raw: [U8], start: Int, end: Int) Never! {
-    append_header(out, e_type, end - start)
+    append_header(^out, e_type, end - start)
     loop i in start..<end -> out.push(raw[i])
 }
 
@@ -193,7 +193,7 @@ priv emit_string: fn(quoted: String, is_single: Bool, out: ^[U8], nonstd: ^Bool)
         }
         j += 1
     }
-    append_slice(out, opcode, raw, 1, end)
+    append_slice(^out, opcode, raw, 1, end)
     true
 }
 
@@ -207,7 +207,7 @@ priv emit_ident: fn(text: String, out: ^[U8], nonstd: ^Bool) Never! {
             break
         }
     }
-    append_node(out, opcode, raw)
+    append_node(^out, opcode, raw)
 }
 
 priv emit_special: fn(text: String, out: ^[U8], nonstd: ^Bool) Never! {
@@ -217,8 +217,8 @@ priv emit_special: fn(text: String, out: ^[U8], nonstd: ^Bool) Never! {
     negative: raw[0] == (U8{45})
     start: if raw[0] == (U8{43}) || raw[0] == (U8{45}) -> 1 else -> 0
     if start < raw.len() && (raw[start] == (U8{73}) || raw[start] == (U8{105})) {
-        if negative -> append_node(out, JSONB_FLOAT, "-9e999".bytes()) else {
-            append_node(out, JSONB_FLOAT, "9e999".bytes())
+        if negative -> append_node(^out, JSONB_FLOAT, "-9e999".bytes()) else {
+            append_node(^out, JSONB_FLOAT, "9e999".bytes())
         }
         return
     }
@@ -229,7 +229,7 @@ priv emit_hex: fn(text: String, out: ^[U8], nonstd: ^Bool) Never! {
     nonstd = true
     raw: text.bytes()
     start: if raw.len() > 0 && raw[0] == (U8{43}) -> 1 else -> 0
-    append_slice(out, JSONB_INT5, raw, start, raw.len())
+    append_slice(^out, JSONB_INT5, raw, start, raw.len())
 }
 
 priv emit_number: fn(text: String, out: ^[U8], nonstd: ^Bool) Never! {
@@ -258,7 +258,7 @@ priv emit_number: fn(text: String, out: ^[U8], nonstd: ^Bool) Never! {
             t |= 2
         }
     }
-    append_slice(out, JSONB_INT + t, raw, start, raw.len())
+    append_slice(^out, JSONB_INT + t, raw, start, raw.len())
 }
 
 priv emit_value: fn(val: Value, out: ^[U8], nonstd: ^Bool, depth: Int) -> Bool Never! {
@@ -270,16 +270,16 @@ priv emit_value: fn(val: Value, out: ^[U8], nonstd: ^Bool, depth: Int) -> Bool N
             loop m in obj.members {
                 if m.key == {
                     .KeyDouble(s) -> {
-                        if !emit_string(s, false, body, nonstd) -> return false
+                        if !emit_string(s, false, ^body, ^nonstd) -> return false
                     }
                     .KeySingle(s) -> {
-                        if !emit_string(s, true, body, nonstd) -> return false
+                        if !emit_string(s, true, ^body, ^nonstd) -> return false
                     }
-                    .KeyIdent(s) -> emit_ident(s, body, nonstd)
+                    .KeyIdent(s) -> emit_ident(s, ^body, ^nonstd)
                 }
-                if !emit_value(m.val, body, nonstd, depth + 1) -> return false
+                if !emit_value(m.val, ^body, ^nonstd, depth + 1) -> return false
             }
-            append_node(out, JSONB_OBJECT, body)
+            append_node(^out, JSONB_OBJECT, body)
             true
         }
         .Arr(arr) -> {
@@ -287,13 +287,13 @@ priv emit_value: fn(val: Value, out: ^[U8], nonstd: ^Bool, depth: Int) -> Bool N
             if arr.trailing -> nonstd = true
             ^body: [U8]{}
             loop item in arr.items {
-                if !emit_value(item, body, nonstd, depth + 1) -> return false
+                if !emit_value(item, ^body, ^nonstd, depth + 1) -> return false
             }
-            append_node(out, JSONB_ARRAY, body)
+            append_node(^out, JSONB_ARRAY, body)
             true
         }
-        .DoubleString(s) -> emit_string(s, false, out, nonstd)
-        .SingleString(s) -> emit_string(s, true, out, nonstd)
+        .DoubleString(s) -> emit_string(s, false, ^out, ^nonstd)
+        .SingleString(s) -> emit_string(s, true, ^out, ^nonstd)
         .BoolVal(s) -> {
             out.push(U8{if s == "true" -> JSONB_TRUE else -> JSONB_FALSE})
             true
@@ -303,15 +303,15 @@ priv emit_value: fn(val: Value, out: ^[U8], nonstd: ^Bool, depth: Int) -> Bool N
             true
         }
         .SpecialNum(s) -> {
-            emit_special(s, out, nonstd)
+            emit_special(s, ^out, ^nonstd)
             true
         }
         .HexNum(s) -> {
-            emit_hex(s, out, nonstd)
+            emit_hex(s, ^out, ^nonstd)
             true
         }
         .NumberVal(s) -> {
-            emit_number(s, out, nonstd)
+            emit_number(s, ^out, ^nonstd)
             true
         }
     }

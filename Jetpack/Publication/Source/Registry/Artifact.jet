@@ -7,17 +7,17 @@ use {
 }
 
 publication_artifact_path: fn(repo: String, name: String, version: String) -> String IOError! {
-    publication_validate_index_component(name, "package name")
-    publication_validate_index_component(version, "package version")
+    publication_validate_index_component(name, "package name")?
+    publication_validate_index_component(version, "package version")?
     Ok(files.join(files.join(files.join(repo, "artifacts"), name), version))
 }
 
 publication_ensure_real_directory: fn(path: String, label: String) -[FS, Env]> IOError! {
-    info: files.stat(path)
+    info: files.stat(path)?
     if info.is_symlink || !info.is_dir {
         return Err(publication_read_error(.InvalidInput, path, "{label} is not a real directory"))
     }
-    _: foundation_open_directory_authority(path)
+    _: foundation_open_directory_authority(path)?
 }
 
 publication_load_publish_lock: fn(source: String) -[FS, Env]> LockFile? IOError! {
@@ -31,8 +31,8 @@ publication_load_publish_lock: fn(source: String) -[FS, Env]> LockFile? IOError!
 }
 
 publication_registry_artifact_hash: fn(root: String) -[FS, Env]> String IOError! {
-    held: foundation_open_directory_authority(root)
-    held.tree_hash()
+    held: foundation_open_directory_authority(root)?
+    held.tree_hash()?
 }
 
 PublicationArtifactSnapshot: struct {
@@ -46,16 +46,16 @@ PublicationArtifactSnapshot: struct {
 }
 
 publication_snapshot_verified_artifact: fn(repo: String, entry: PublicationIndexEntry) -[FS, Env, Time]> PublicationArtifactSnapshot IOError! {
-    path: publication_artifact_path(repo, entry.name, entry.version)
-    held: foundation_open_directory_authority(repo)
-    artifacts: held.child("artifacts")
-    package: artifacts.child(entry.name)
-    source: package.child(entry.version)
-    before: source.tree_hash()
+    path: publication_artifact_path(repo, entry.name, entry.version)?
+    held: foundation_open_directory_authority(repo)?
+    artifacts: held.child("artifacts")?
+    package: artifacts.child(entry.name)?
+    source: package.child(entry.version)?
+    before: source.tree_hash()?
     if entry.content_hash != "" && before != entry.content_hash {
         return Err(publication_invalid_oci("registry source artifact for {entry.name} {entry.version} failed its content hash"))
     }
-    publication_verify_oci_referrers(repo, entry)
+    publication_verify_oci_referrers(repo, entry)?
     // Keep the private snapshot on the checkout's disk rather than /tmp.
     snapshot: pkg_source_snapshot_into(source, held) ?? return Err(publication_invalid_oci(err.diagnostic.what))
     if entry.content_hash != "" && snapshot.content_hash != entry.content_hash {
@@ -86,7 +86,7 @@ publication_snapshot_verified_artifact: fn(repo: String, entry: PublicationIndex
 // stage and any OCI referrer state this publish created.
 publication_ensure_real_directory_if_present: fn(path: String, label: String) -[FS, Env]> IOError! {
     if files.stat(path) == {
-        .Ok(_) -> { publication_ensure_real_directory(path, label) }
+        .Ok(_) -> { publication_ensure_real_directory(path, label)? }
         .Err(error) -> {
             if error == {
                 .NotFound(_) -> {}
@@ -99,30 +99,30 @@ publication_ensure_real_directory_if_present: fn(path: String, label: String) -[
 }
 
 publication_publish_artifact: fn(repo: String, source: String, name: String, version: String, expected_hash: String) -[FS, Env, Time]> String IOError! {
-    destination: publication_artifact_path(repo, name, version)
-    publication_ensure_real_directory(repo, "registry checkout")
-    held: foundation_open_directory_authority(repo)
-    snapshot: pkg_source_snapshot_into(foundation_open_directory_authority(source), held) ?? return Err(publication_invalid_oci(err.diagnostic.what))
-    result: publication_publish_snapshot(repo, snapshot.parent, source, snapshot.directory, snapshot.content_hash, name, version, expected_hash, destination)
+    destination: publication_artifact_path(repo, name, version)?
+    publication_ensure_real_directory(repo, "registry checkout")?
+    held: foundation_open_directory_authority(repo)?
+    snapshot: pkg_source_snapshot_into(foundation_open_directory_authority(source)?, held) ?? return Err(publication_invalid_oci(err.diagnostic.what))
+    result: publication_publish_snapshot(repo, snapshot.parent, source, snapshot.directory, snapshot.content_hash, name, version, expected_hash, destination)?
     close(snapshot)
     result
 }
 
 publication_publish_snapshot: fn(repo: String, held: FoundationDirectoryAuthority, source: String, snapshot: FoundationDirectoryAuthority, actual: String, name: String, version: String, expected_hash: String, destination: String) -[FS, Env, Time]> String IOError! {
-    publication_validate_registry_metadata_file(snapshot.path(), name, version)
+    publication_validate_registry_metadata_file(snapshot.path(), name, version)?
     if expected_hash != "" && actual != expected_hash {
         return Err(publication_read_error(.InvalidInput, source, "registry source hash changed during publish: expected {expected_hash}, got {actual}"))
     }
-    publication_ensure_real_directory_if_present(files.join(repo, "artifacts"), "registry artifact root")
-    publication_ensure_real_directory_if_present(files.dirname(destination), "registry artifact package directory")
-    package: held.child("artifacts", true).child(name, true)
+    publication_ensure_real_directory_if_present(files.join(repo, "artifacts"), "registry artifact root")?
+    publication_ensure_real_directory_if_present(files.dirname(destination), "registry artifact package directory")?
+    package: held.child("artifacts", true)?.child(name, true)?
     if package.child(version) == {
         .Ok(existing) -> {
-            if existing.tree_hash() != actual {
+            if existing.tree_hash()? != actual {
                 return Err(publication_read_error(.AlreadyExists, destination, "registry artifact already exists with conflicting source bytes"))
             }
-            publication_stage_oci_sbom(repo, source, name, version, actual)
-            publication_finalize_oci_referrers_for_package(repo, name, version)
+            publication_stage_oci_sbom(repo, source, name, version, actual)?
+            publication_finalize_oci_referrers_for_package(repo, name, version)?
             return Ok(destination)
         }
         .Err(error) -> {
@@ -138,7 +138,7 @@ publication_publish_snapshot: fn(repo: String, held: FoundationDirectoryAuthorit
     subject_root_existed: files.stat(subject_root) == .Ok(_)
     pending: files.join(subject_root, PUBLICATION_OCI_PENDING_SBOM)
     pending_existed: files.stat(pending) == .Ok(_)
-    stage: package.private_child("artifact")
+    stage: package.private_child("artifact")?
     stage_name: files.basename(stage.path())
     ^published: false
     ^failure: IOError?{None}
@@ -171,22 +171,22 @@ publication_publish_snapshot: fn(repo: String, held: FoundationDirectoryAuthorit
 }
 
 publication_publish_stage: fn(repo: String, source: String, name: String, version: String, actual: String, stage: FoundationDirectoryAuthority, snapshot: FoundationDirectoryAuthority) -[FS, Env, Time]> IOError! {
-    publication_stage_oci_sbom(repo, source, name, version, actual)
-    stage.copy_tree_from(snapshot)
-    if stage.tree_hash() != actual {
+    publication_stage_oci_sbom(repo, source, name, version, actual)?
+    stage.copy_tree_from(snapshot)?
+    if stage.tree_hash()? != actual {
         return Err(publication_read_error(.InvalidInput, stage.path(), "staged registry artifact does not match its source hash"))
     }
     // The machine lock is published evidence beside, not inside, the digest.
-    if publication_load_publish_lock(source) == .Val(lock) {
+    if publication_load_publish_lock(source)? == .Val(lock) {
         foundation_write_file_nofollow_at_root(stage.path(), UNIFIED_LOCK_FILE, pkg_lock_write(lock).bytes(), None) ?? return Err(err.error)
     }
 }
 
 publication_verify_artifact: fn(repo: String, entry: PublicationIndexEntry) -[FS, Env]> String IOError! {
-    path: publication_artifact_path(repo, entry.name, entry.version)
-    publication_ensure_real_directory_if_present(repo, "registry checkout")
-    publication_ensure_real_directory_if_present(files.join(repo, "artifacts"), "registry artifact root")
-    publication_ensure_real_directory_if_present(files.dirname(path), "registry artifact package directory")
+    path: publication_artifact_path(repo, entry.name, entry.version)?
+    publication_ensure_real_directory_if_present(repo, "registry checkout")?
+    publication_ensure_real_directory_if_present(files.join(repo, "artifacts"), "registry artifact root")?
+    publication_ensure_real_directory_if_present(files.dirname(path), "registry artifact package directory")?
     info: files.stat(path) ?? {
         if err == .NotFound(_) {
             return Err(publication_read_error(.NotFound, path, "registry has no source artifact for {entry.name} {entry.version}"))
@@ -196,10 +196,10 @@ publication_verify_artifact: fn(repo: String, entry: PublicationIndexEntry) -[FS
     if info.is_symlink || !info.is_dir {
         return Err(publication_read_error(.NotFound, path, "registry has no source artifact for {entry.name} {entry.version}"))
     }
-    if entry.content_hash != "" && publication_registry_artifact_hash(path) != entry.content_hash {
+    if entry.content_hash != "" && publication_registry_artifact_hash(path)? != entry.content_hash {
         return Err(publication_read_error(.InvalidInput, path, "registry source artifact for {entry.name} {entry.version} failed its content hash"))
     }
-    publication_verify_oci_referrers(repo, entry)
+    publication_verify_oci_referrers(repo, entry)?
     Ok(path)
 }
 
@@ -207,21 +207,21 @@ publication_verify_artifact: fn(repo: String, entry: PublicationIndexEntry) -[FS
 // at `apis/<name>/<version>.api`, written once beside the source artifact;
 // the next publish's SemVer gate (E1218) diffs against it.
 publication_api_snapshot_path: fn(repo: String, name: String, version: String) -> String IOError! {
-    publication_validate_index_component(name, "package name")
-    publication_validate_index_component(version, "package version")
+    publication_validate_index_component(name, "package name")?
+    publication_validate_index_component(version, "package version")?
     Ok(files.join(files.join(files.join(repo, "apis"), name), "{version}.api"))
 }
 
 publication_write_api_snapshot: fn(repo: String, name: String, version: String, text: String) -[FS, Env, Time]> String IOError! {
-    path: publication_api_snapshot_path(repo, name, version)
-    publication_write_oci_file(path, text.bytes(), "registry API snapshot")
+    path: publication_api_snapshot_path(repo, name, version)?
+    publication_write_oci_file(path, text.bytes(), "registry API snapshot")?
     Ok(path)
 }
 
 // None when the version has no snapshot; a present snapshot must be this
 // format version, name this package and version, and hold only signature rows.
 publication_read_api_snapshot: fn(repo: String, name: String, version: String) -[FS, Env]> PackageCapabilitySnapshot? IOError! {
-    path: publication_api_snapshot_path(repo, name, version)
+    path: publication_api_snapshot_path(repo, name, version)?
     bytes: foundation_read_file_nofollow_at_root(files.dirname(path), files.basename(path), PUBLICATION_MAX_OCI_REFERRER_BYTES) ?? {
         if err == .NotFound(_) -> return Ok(None)
         return Err(err)

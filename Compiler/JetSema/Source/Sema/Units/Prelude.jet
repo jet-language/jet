@@ -20,7 +20,7 @@ sema_units_catalog_read: fn() -> [UnitFamilyDef] SemaPreludeTextError! {
     loop item in parsed.program.items {
         if item == .UnitFamily(family) -> families.push(family)
     }
-    sema_units_resolve_standard(families)
+    sema_units_resolve_standard(^families)
     Ok(families)
 }
 
@@ -111,7 +111,7 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
     ^min_len: 0
     ^max_len: 0
     loop family in catalog {
-        ^_: name_intern(wanted, family.family)
+        ^_: name_intern(^wanted, family.family)
         fb: family.family.bytes()
         if fb.len() > 0 {
             if min_len == 0 || fb.len() < min_len -> min_len = fb.len()
@@ -125,7 +125,7 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
         }
         members: loop member in family.members -> {
             type_name: sema_registration_unit_type_name(member.name)
-            ^_: name_intern(wanted, type_name)
+            ^_: name_intern(^wanted, type_name)
             tb: type_name.bytes()
             if tb.len() > 0 {
                 if min_len == 0 || tb.len() < min_len -> min_len = tb.len()
@@ -137,7 +137,7 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
                     else -> non_ascii = true
                 }
             }
-            ^_: name_intern(members_named, member.name)
+            ^_: name_intern(^members_named, member.name)
             length: member.name.count_bytes()
             if length > 0 && !member_lengths.contains(length) -> member_lengths.push(length)
             type_name
@@ -216,10 +216,10 @@ sema_units_scan_mentions: fn(inputs: ^[SemaRegistrationModuleInput], skipped: Mo
     ^order: [Int]{}
     loop rank in compiler_threads_heaviest_first(weights) -> order.push(jobs[rank])
     shared_state: Shared{SemaUnitsScanShared{inputs: [SemaRegistrationModuleInput]{}, names: [SemaUnitsCatalogNames]{names}, order: order.move()}}
-    sema_units_scan_fill(shared_state, inputs)
+    sema_units_scan_fill(shared_state, ^inputs)
     queue: SemaUnitsScanQueue{next: 0}
-    sema_units_scanners(shared_state, queue, 0, workers, rows)
-    sema_units_scan_take(shared_state, inputs)
+    sema_units_scanners(shared_state, queue, 0, workers, ^rows)?
+    sema_units_scan_take(shared_state, ^inputs)
     rows
 }
 
@@ -251,12 +251,12 @@ SemaUnitsScanned: struct {
 
 sema_units_scan_fill: fn(shared_state: Shared<SemaUnitsScanShared>, inputs: ^[SemaRegistrationModuleInput]) {
     permit: shared_state.guard_edit()
-    compiler_transfer_rows<SemaRegistrationModuleInput>(permit.value.inputs, inputs)
+    compiler_transfer_rows<SemaRegistrationModuleInput>(^permit.value.inputs, ^inputs)
 }
 
 sema_units_scan_take: fn(shared_state: Shared<SemaUnitsScanShared>, inputs: ^[SemaRegistrationModuleInput]) {
     permit: shared_state.guard_edit()
-    compiler_transfer_rows<SemaRegistrationModuleInput>(inputs, permit.value.inputs)
+    compiler_transfer_rows<SemaRegistrationModuleInput>(^inputs, ^permit.value.inputs)
 }
 
 // Runs scanning threads `from..<workers`, one task each, and moves every row
@@ -267,7 +267,7 @@ sema_units_scanners: fn(shared_state: Shared<SemaUnitsScanShared>, queue: SemaUn
     }
     task.group sema_units_scan_threads {
         head: task sema_units_scan_claimed(shared_state, queue)
-        sema_units_scanners(shared_state, queue, from + 1, workers, rows)
+        sema_units_scanners(shared_state, queue, from + 1, workers, ^rows)?
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             ^done: claimed.pop() ?? break
@@ -300,7 +300,7 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
     }
     ^occupied: [String:Bool]{}
     ^local_families: [String:Bool]{}
-    sema_units_local_names(input.program.items, occupied, local_families)
+    sema_units_local_names(input.program.items, ^occupied, ^local_families)
     ^rows: [String:Int]{}
     ^selected: [String:Bool]{}
     ^queue: [Int]{}
@@ -328,7 +328,7 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
         if family.dimension == .Val(claim) {
             if claim == .Derived(expression) {
                 ^dependencies: [String]{}
-                sema_units_dimension_dependencies(expression, dependencies)
+                sema_units_dimension_dependencies(expression, ^dependencies)
                 loop dependency in dependencies {
                     if selected.get(dependency) != None -> next
                     selected[dependency] = true

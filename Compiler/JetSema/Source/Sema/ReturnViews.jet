@@ -209,7 +209,7 @@ sema_function_return_view_rows: fn(scopes: SemaScopeTable, rows: ^[U32:Int]) Nev
 
 // The first frame-0 binding of `id`.
 sema_function_return_view_row: fn(scopes: SemaScopeTable, rows: ^[U32:Int], id: SymbolID) -> Int? Never! {
-    if rows.len() == 0 -> sema_function_return_view_rows(scopes, rows)
+    if rows.len() == 0 -> sema_function_return_view_rows(scopes, ^rows)
     if rows.get(id.id) == .Val(recorded) {
         if recorded < scopes.bindings.len() && scopes.bindings[recorded].frame == 0 && scopes.bindings[recorded].symbol.id == id {
             return Val(recorded)
@@ -227,7 +227,7 @@ sema_function_return_view_row: fn(scopes: SemaScopeTable, rows: ^[U32:Int], id: 
 // first publish fills it. `id` is `function`'s symbol.
 sema_function_publish_return_views: fn(scopes: ^SemaScopeTable, rows: ^[U32:Int], function: FnBody, id: SymbolID) -> Bool Never! {
     provenance: function.return_view_provenance ?? return false
-    index: sema_function_return_view_row(scopes, rows, id) ?? return false
+    index: sema_function_return_view_row(scopes, ^rows, id) ?? return false
     binding: scopes.bindings[index]
     if binding.symbol.ty == .Val(type_value) {
         if type_value == .Fn(params, ret, effect_bound, param_contract, metadata, existing) {
@@ -251,37 +251,37 @@ sema_check_type_contains_view: fn(graph: SemaRegistrationGraph, module_identity:
                 return true
             }
             loop arg in args {
-                if sema_check_type_contains_view(graph, module_identity, arg, seen) -> return true
+                if sema_check_type_contains_view(graph, module_identity, arg, ^seen) -> return true
             }
-            return sema_check_struct_contains_view(graph, module_identity, name, seen)
+            return sema_check_struct_contains_view(graph, module_identity, name, ^seen)
         }
-        .Named(name) -> return sema_check_struct_contains_view(graph, module_identity, name, seen)
-        .Option(inner) -> return sema_check_type_contains_view(graph, module_identity, inner, seen)
-        .List(element) -> return sema_check_type_contains_view(graph, module_identity, element, seen)
-        .Shared(inner) -> return sema_check_type_contains_view(graph, module_identity, inner, seen)
-        .Tagged(_, inner) -> return sema_check_type_contains_view(graph, module_identity, inner, seen)
+        .Named(name) -> return sema_check_struct_contains_view(graph, module_identity, name, ^seen)
+        .Option(inner) -> return sema_check_type_contains_view(graph, module_identity, inner, ^seen)
+        .List(element) -> return sema_check_type_contains_view(graph, module_identity, element, ^seen)
+        .Shared(inner) -> return sema_check_type_contains_view(graph, module_identity, inner, ^seen)
+        .Tagged(_, inner) -> return sema_check_type_contains_view(graph, module_identity, inner, ^seen)
         .Result(ok, err) -> {
-            if sema_check_type_contains_view(graph, module_identity, ok, seen) -> return true
-            return sema_check_type_contains_view(graph, module_identity, err, seen)
+            if sema_check_type_contains_view(graph, module_identity, ok, ^seen) -> return true
+            return sema_check_type_contains_view(graph, module_identity, err, ^seen)
         }
         .Map(key, _, value) -> {
-            if sema_check_type_contains_view(graph, module_identity, key, seen) -> return true
-            return sema_check_type_contains_view(graph, module_identity, value, seen)
+            if sema_check_type_contains_view(graph, module_identity, key, ^seen) -> return true
+            return sema_check_type_contains_view(graph, module_identity, value, ^seen)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_check_type_contains_view(graph, module_identity, field.ty, seen) {
+                if sema_check_type_contains_view(graph, module_identity, field.ty, ^seen) {
                     return true
                 }
             }
         }
-        .FixedList(elem, _) -> return sema_check_type_contains_view(graph, module_identity, elem, seen)
+        .FixedList(elem, _) -> return sema_check_type_contains_view(graph, module_identity, elem, ^seen)
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_check_type_contains_view(graph, module_identity, param, seen) -> return true
+                if sema_check_type_contains_view(graph, module_identity, param, ^seen) -> return true
             }
             if ret == .Val(value) {
-                return sema_check_type_contains_view(graph, module_identity, value, seen)
+                return sema_check_type_contains_view(graph, module_identity, value, ^seen)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -298,7 +298,7 @@ sema_check_struct_contains_view: fn(graph: SemaRegistrationGraph, module_identit
     if seen.get(nominal.symbol.id.id) != None -> return false
     seen[nominal.symbol.id.id] = true
     loop field in nominal.fields {
-        if sema_check_type_contains_view(graph, nominal.symbol.module_identity, field.ty, seen) {
+        if sema_check_type_contains_view(graph, nominal.symbol.module_identity, field.ty, ^seen) {
             return true
         }
     }
@@ -318,7 +318,7 @@ sema_check_view_summary_jobs: fn(environment: SemaScopeEnvironment, program: Sem
             if func.inline_foreign != None || sema_function_is_guest_import(func) -> next
             return_type: func.return_type ?? next
             ^seen: [U32:Bool]{}
-            if sema_check_type_contains_view(graph, graph.modules[module_index].module_identity, return_type, seen) {
+            if sema_check_type_contains_view(graph, graph.modules[module_index].module_identity, return_type, ^seen) {
                 jobs.push(item_index)
                 names.push(func.name)
             }
@@ -372,8 +372,8 @@ sema_check_sort_view_summary_jobs: fn(jobs: ^[Int], names: [String]) Never! {
 // graph.
 sema_check_sorted_view_summary_jobs: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int) -> [Int] {
     ^names: [String]{}
-    ^jobs: sema_check_view_summary_jobs(environment, program, module_index, names)
-    sema_check_sort_view_summary_jobs(jobs, names)
+    ^jobs: sema_check_view_summary_jobs(environment, program, module_index, ^names)
+    sema_check_sort_view_summary_jobs(^jobs, names)
     jobs
 }
 
@@ -398,10 +398,10 @@ sema_check_view_rounds_equal: fn(left: [ViewProvenanceMap?], right: [ViewProvena
 // which the trace counter `summary_functions_checked` reports.
 sema_check_view_summaries: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, module_index: Int, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, view_jobs: [Int]?, counter_phase: String, trace_sink: CompilerTraceSink?) -> Int {
     if view_jobs == .Val(found) {
-        return sema_check_view_summaries_with(environment, program, scopes, module_index, host_hooks, memory_plan, comptime_functions, comptime_rows, found, counter_phase, trace_sink)
+        return sema_check_view_summaries_with(^environment, program, ^scopes, module_index, host_hooks, memory_plan, comptime_functions, comptime_rows, found, counter_phase, trace_sink)
     }
     computed: sema_check_sorted_view_summary_jobs(environment, program, module_index)
-    sema_check_view_summaries_with(environment, program, scopes, module_index, host_hooks, memory_plan, comptime_functions, comptime_rows, computed, counter_phase, trace_sink)
+    sema_check_view_summaries_with(^environment, program, ^scopes, module_index, host_hooks, memory_plan, comptime_functions, comptime_rows, computed, counter_phase, trace_sink)
 }
 
 priv sema_check_view_summaries_with: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, module_index: Int, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, summary_jobs: [Int], counter_phase: String, trace_sink: CompilerTraceSink?) -> Int {
@@ -414,16 +414,16 @@ priv sema_check_view_summaries_with: fn(environment: ^SemaScopeEnvironment, prog
     loop job_count > 0 && summary_round <= job_count {
         ^round: [ViewProvenanceMap?]{}
         loop item_index in summary_jobs {
-            round.push(sema_check_view_summary_function(program.registration_graph, item_index, module_index, memory_plan, environment, program, scopes, host_hooks, comptime_functions, comptime_rows, return_view_rows, summary_functions_checked))
+            round.push(sema_check_view_summary_function(program.registration_graph, item_index, module_index, memory_plan, ^environment, program, ^scopes, host_hooks, comptime_functions, comptime_rows, ^return_view_rows, ^summary_functions_checked))
         }
         graph: program.registration_graph
         loop job in method_jobs {
             if job.kind == {
                 .Nominal -> {
-                    round.push(sema_check_view_summary_method(job, graph.modules[module_index].nominals[job.owner].methods[job.method_index].declaration, module_index, memory_plan, environment, program, scopes, host_hooks))
+                    round.push(sema_check_view_summary_method(job, graph.modules[module_index].nominals[job.owner].methods[job.method_index].declaration, module_index, memory_plan, ^environment, program, ^scopes, host_hooks))
                 }
                 .Impl -> {
-                    round.push(sema_check_view_summary_method(job, graph.modules[module_index].impls[job.owner].methods[job.method_index].declaration, module_index, memory_plan, environment, program, scopes, host_hooks))
+                    round.push(sema_check_view_summary_method(job, graph.modules[module_index].impls[job.owner].methods[job.method_index].declaration, module_index, memory_plan, ^environment, program, ^scopes, host_hooks))
                 }
             }
         }
@@ -452,7 +452,7 @@ sema_check_view_summary_function: fn(graph: SemaRegistrationGraph, item_index: I
         ^cached: sema_comptime_find_checked_function(comptime_functions, comptime_rows, environment.module_identity, sema_program_symbol_key(program, owner_id))
         if cached == .Val(checked_function) {
             if checked_function.function == .Val(function) {
-                ^_: sema_function_publish_return_views(scopes, return_view_rows, function, owner_id)
+                ^_: sema_function_publish_return_views(^scopes, ^return_view_rows, function, owner_id)
                 return function.return_view_provenance
             }
             return None
@@ -463,9 +463,9 @@ sema_check_view_summary_function: fn(graph: SemaRegistrationGraph, item_index: I
         ^summary_name_references: [SemaNameReferenceFact]{}
         memory_position: sema_check_registered_memory_position(job, declaration, module_index, memory_plan, environment, program)
         summary_functions_checked += 1
-        ^checked: sema_function_check_registered(job, declaration, module_index, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, environment, program, scopes, host_hooks, summary_diagnostics, summary_calls, summary_comptime_requests, summary_name_references)
+        ^checked: sema_function_check_registered(job, declaration, module_index, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks, ^summary_diagnostics, ^summary_calls, ^summary_comptime_requests, ^summary_name_references)
         if checked.value == .Val(function) {
-            ^_: sema_function_publish_return_views(scopes, return_view_rows, function, owner_id)
+            ^_: sema_function_publish_return_views(^scopes, ^return_view_rows, function, owner_id)
             return function.return_view_provenance
         }
     }
@@ -479,7 +479,7 @@ sema_check_view_summary_method_jobs: fn(program: SemaProgramTables, module_index
     graph: program.registration_graph
     ^jobs: [SemaMethodJob]{}
     ^scanned: 0
-    loop job in sema_check_method_jobs(graph, graph.modules[module_index], scanned, false) {
+    loop job in sema_check_method_jobs(graph, graph.modules[module_index], ^scanned, false) {
         selected: if job.kind == {
             .Nominal -> sema_check_view_summary_method_selected(graph, module_index, graph.modules[module_index].nominals[job.owner].methods[job.method_index].declaration)
             .Impl -> sema_check_view_summary_method_selected(graph, module_index, graph.modules[module_index].impls[job.owner].methods[job.method_index].declaration)
@@ -495,7 +495,7 @@ sema_check_view_summary_method_selected: fn(graph: SemaRegistrationGraph, module
     }
     return_type: declaration.return_type ?? return false
     ^seen: [U32:Bool]{}
-    sema_check_type_contains_view(graph, graph.modules[module_index].module_identity, return_type, seen)
+    sema_check_type_contains_view(graph, graph.modules[module_index].module_identity, return_type, ^seen)
 }
 
 // One summary check of method `method`, set up as the method body pass sets
@@ -514,12 +514,12 @@ sema_check_view_summary_method: fn(method: SemaMethodJob, declaration: Func, mod
     environment.generic_params = input.generic_params.move()
     // copy: `previous_location` restores scopes.location_function after the check overwrites it.
     previous_location: scopes.location_function.copy()
-    sema_function_check_registered_location(declaration, memory_plan, input.memory_position, scopes)
+    sema_function_check_registered_location(declaration, memory_plan, input.memory_position, ^scopes)
     ^summary_diagnostics: [Diagnostic]{}
     ^summary_calls: [SemaCallSiteFact]{}
     ^summary_comptime_requests: [SemaComptimeRequest]{}
     ^summary_name_references: [SemaNameReferenceFact]{}
-    ^checked: sema_function_check_registered(job, declaration, module_index, memory_plan, input.memory_position, owner_id, input.function_kind, raw_protocol_return, environment, program, scopes, host_hooks, summary_diagnostics, summary_calls, summary_comptime_requests, summary_name_references)
+    ^checked: sema_function_check_registered(job, declaration, module_index, memory_plan, input.memory_position, owner_id, input.function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^summary_diagnostics, ^summary_calls, ^summary_comptime_requests, ^summary_name_references)
     scopes.location_function = previous_location
     environment.generic_params = base_generic_params.move()
     ^provenance: ViewProvenanceMap?{None}

@@ -50,8 +50,8 @@ lsp_input: fn() -> LSPInput Never! {
 // Waits for input, then frames what came.
 lsp_read_waiting: fn(input: ^LSPInput) -[IO, Time.Wait]> {
     ^stdin: lsp_loop_term.stdin()
-    bytes: stdin.read_bytes(LSP_READ_BYTES) ?? return lsp_read_failed(input, err)
-    lsp_take_in(input, bytes)
+    bytes: stdin.read_bytes(LSP_READ_BYTES) ?? return lsp_read_failed(^input, err)
+    lsp_take_in(^input, bytes)
 }
 
 // Frames the input that has already arrived, without waiting for more.
@@ -59,11 +59,11 @@ lsp_read_more: fn(input: ^LSPInput) -[IO, Time.Wait]> {
     loop !input.ended {
         if lsp_loop_term.take_within(LSP_READ_BYTES, 0ms) == {
             .Ok(got) -> {
-                if got == .Val(bytes) -> lsp_take_in(input, bytes) else {
+                if got == .Val(bytes) -> lsp_take_in(^input, bytes) else {
                     return
                 }
             }
-            .Err(failure) -> return lsp_read_failed(input, failure)
+            .Err(failure) -> return lsp_read_failed(^input, failure)
         }
     }
 }
@@ -79,7 +79,7 @@ LSPHeaderEnd: struct {
 // A read that failed ends the session after the messages framed before it.
 lsp_read_failed: fn(input: ^LSPInput, failure: IOError) Never! {
     part: if lsp_header_end(input.pending, 0).offset < 0 -> "header" else -> "body"
-    lsp_stop_input(input, "could not read a message {part}: {failure}")
+    lsp_stop_input(^input, "could not read a message {part}: {failure}")
 }
 
 // An empty read is the end of input.
@@ -88,7 +88,7 @@ lsp_take_in: fn(input: ^LSPInput, bytes: ^^[U8]) Never! {
         bytes.is_empty() -> input.ended = true
         else -> input.pending.extend(bytes)
     }
-    lsp_frame(input)
+    lsp_frame(^input)
 }
 
 lsp_stop_input: fn(input: ^LSPInput, problem: String) Never! {
@@ -106,13 +106,13 @@ lsp_frame: fn(input: ^LSPInput) Never! {
     loop at < size {
         end: lsp_header_end(input.pending, at)
         if end.offset < 0 && !input.ended -> break
-        length: lsp_content_length(foundation_byte_text(input.pending, at, if end.offset < 0 -> size else -> end.offset)) ?? return lsp_stop_input(input, err.message)
+        length: lsp_content_length(foundation_byte_text(input.pending, at, if end.offset < 0 -> size else -> end.offset)) ?? return lsp_stop_input(^input, err.message)
         start: end.offset + end.sep_len
         if end.offset < 0 || size - start < length {
-            if input.ended -> return lsp_stop_input(input, "input ended inside a message body")
+            if input.ended -> return lsp_stop_input(^input, "input ended inside a message body")
             break
         }
-        text: String.from_bytes(input.pending.slice(start, start + length)) ?? return lsp_stop_input(input, "a message body is not UTF-8")
+        text: String.from_bytes(input.pending.slice(start, start + length)) ?? return lsp_stop_input(^input, "a message body is not UTF-8")
         input.arrived.push(lsp_queued(text))
         at = start + length
     }
@@ -222,13 +222,13 @@ lsp_serve: fn(checker: ^^LSPChecker) -> Int {
     ^input: lsp_input()
     loop {
         if {
-            lsp_next_queued(input) == .Val(queued) -> {
+            lsp_next_queued(^input) == .Val(queued) -> {
                 if queued.stop != "" -> return lsp_stop(queued.stop)
-                lsp_serve_message(server, queued, input, stdout) ?? return lsp_stop("could not write to the client: {err}")
+                lsp_serve_message(^server, queued, ^input, ^stdout) ?? return lsp_stop("could not write to the client: {err}")
                 if server.exited -> return lsp_exit_code(server)
             }
             input.ended -> return lsp_exit_code(server)
-            else -> lsp_read_waiting(input)
+            else -> lsp_read_waiting(^input)
         }
     }
 }
@@ -243,12 +243,12 @@ lsp_serve_with_hook: fn(checker: ^^LSPChecker, hook: ^^LSPServeHook) -> Int {
     ^code: 1
     loop {
         if {
-            lsp_next_queued(input) == .Val(queued) -> {
+            lsp_next_queued(^input) == .Val(queued) -> {
                 if queued.stop != "" {
                     code = lsp_stop(queued.stop)
                     break
                 }
-                if lsp_serve_message(server, queued, input, stdout) == .Err(error) {
+                if lsp_serve_message(^server, queued, ^input, ^stdout) == .Err(error) {
                     code = lsp_stop("could not write to the client: {error}")
                     break
                 }
@@ -267,7 +267,7 @@ lsp_serve_with_hook: fn(checker: ^^LSPChecker, hook: ^^LSPServeHook) -> Int {
                     code = lsp_exit_code(server)
                     break
                 }
-                lsp_read_waiting(input)
+                lsp_read_waiting(^input)
             }
         }
     }
@@ -283,7 +283,7 @@ lsp_stop: fn(message: String) -> Int {
 }
 
 lsp_serve_message: fn(server: ^LSPServer, queued: LSPQueued, input: ^LSPInput, stdout: ^lsp_loop_term.Stdout) IOError! {
-    message: queued.message ?? return lsp_write_message(stdout, queued.refusal)
+    message: queued.message ?? return lsp_write_message(^stdout, queued.refusal)?
     method: lsp_text_member(message, "method") ?? return
     params: lsp_member(message, "params")
     if lsp_member(message, "id") == {
@@ -291,25 +291,25 @@ lsp_serve_message: fn(server: ^LSPServer, queued: LSPQueued, input: ^LSPInput, s
             if !server.initialized && method != "exit" {
                 return
             }
-            lsp_handle_notification(server, method, params, input, stdout) ?? return Err(err)
+            lsp_handle_notification(^server, method, params, ^input, ^stdout) ?? return Err(err)
         }
         .Val(id) -> {
             if !server.initialized && method != "initialize" {
-                return lsp_write_message(stdout, lsp_error_response(id, -32002, "the server is not initialized"))
+                return lsp_write_message(^stdout, lsp_error_response(id, -32002, "the server is not initialized"))?
             }
             if server.shutdown {
-                return lsp_write_message(stdout, lsp_error_response(id, -32600, "the server is shutting down"))
+                return lsp_write_message(^stdout, lsp_error_response(id, -32600, "the server is shutting down"))?
             }
             if method == "initialize" && server.initialized {
-                return lsp_write_message(stdout, lsp_error_response(id, -32600, "the server is already initialized"))
+                return lsp_write_message(^stdout, lsp_error_response(id, -32600, "the server is already initialized"))?
             }
-            lsp_read_more(input)
+            lsp_read_more(^input)
             if lsp_cancel_queued(input, id) {
-                return lsp_write_message(stdout, lsp_error_response(id, -32800, "the request was canceled"))
+                return lsp_write_message(^stdout, lsp_error_response(id, -32800, "the request was canceled"))?
             }
             if method == "initialize" -> server.initialized = true
-            lsp_flush_dirty(server, input, stdout) ?? return Err(err)
-            lsp_write_message(stdout, lsp_handle_request(server, method, params, id)) ?? return Err(err)
+            lsp_flush_dirty(^server, input, ^stdout) ?? return Err(err)
+            lsp_write_message(^stdout, lsp_handle_request(^server, method, params, id)) ?? return Err(err)
         }
     }
 }

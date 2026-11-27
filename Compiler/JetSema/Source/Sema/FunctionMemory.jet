@@ -149,7 +149,7 @@ sema_function_memory_append_policy_unique: fn(values: ^[PolicyDeclaration], decl
 sema_function_memory_add_package_policies: fn(values: ^[PolicyDeclaration], declarations: [PolicyDeclaration]) Never! {
     loop declaration in declarations {
         if declaration.key == PolicyKey.ScopedGC && declaration.scope == PolicyScope.Package {
-            sema_function_memory_append_policy_unique(values, declaration)
+            sema_function_memory_append_policy_unique(^values, declaration)
         }
     }
 }
@@ -182,7 +182,7 @@ sema_function_memory_packages_of: fn(graph: SemaRegistrationGraph) -> SemaFuncti
             packages.policies.push([PolicyDeclaration]{})
         }
         row: sema_function_memory_package_row(graph, packages, graph_module.package_identity) ?? packages.policies.len() - 1
-        sema_function_memory_add_package_policies(packages.policies[row], graph_module.program.policy_declarations)
+        sema_function_memory_add_package_policies(^packages.policies[row], graph_module.program.policy_declarations)
     }
     packages
 }
@@ -228,13 +228,13 @@ sema_function_memory_resolve_policy: fn(declarations: [PolicyDeclaration], diagn
     ^provenance: [PolicyDeclaration]{}
     loop declaration in ordered {
         if policy_scope_rank(declaration.scope) == 0 {
-            sema_function_memory_policy_error(diagnostics, declaration.span)
+            sema_function_memory_policy_error(^diagnostics, declaration.span)
             complete = false
             return None
         }
         loop previous in provenance {
             if previous.scope == declaration.scope && previous.target == declaration.target {
-                sema_function_memory_policy_error(diagnostics, declaration.span)
+                sema_function_memory_policy_error(^diagnostics, declaration.span)
                 complete = false
                 return None
             }
@@ -276,25 +276,25 @@ sema_function_memory_collect_items: fn(items: [Item], module_identity: ModuleID,
     loop item in items {
         if item == {
             .Func(function) -> {
-                sema_function_memory_visit(walk, module_identity, "", function, top_level, outer, declarations)
+                sema_function_memory_visit(^walk, module_identity, "", function, top_level, outer, declarations)
             }
             .Struct(definition) -> {
                 loop function in definition.methods {
-                    sema_function_memory_visit(walk, module_identity, definition.name, function, false, outer, declarations)
+                    sema_function_memory_visit(^walk, module_identity, definition.name, function, false, outer, declarations)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        sema_function_memory_visit(walk, module_identity, definition.name, function, false, outer, declarations)
+                        sema_function_memory_visit(^walk, module_identity, definition.name, function, false, outer, declarations)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop function in definition.methods {
-                    sema_function_memory_visit(walk, module_identity, definition.name, function, false, outer, declarations)
+                    sema_function_memory_visit(^walk, module_identity, definition.name, function, false, outer, declarations)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        sema_function_memory_visit(walk, module_identity, definition.name, function, false, outer, declarations)
+                        sema_function_memory_visit(^walk, module_identity, definition.name, function, false, outer, declarations)
                     }
                 }
             }
@@ -305,12 +305,12 @@ sema_function_memory_collect_items: fn(items: [Item], module_identity: ModuleID,
                 // (sema_function_memory_type_owner).
                 owner: if sema_registration_builtin_scalar(implementation.type_name) == .Val(scalar) -> sema_function_memory_type_owner(scalar) else -> implementation.type_name
                 loop function in implementation.methods {
-                    sema_function_memory_visit(walk, module_identity, owner, function, false, outer, declarations)
+                    sema_function_memory_visit(^walk, module_identity, owner, function, false, outer, declarations)
                 }
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
-                    sema_function_memory_collect_items(body, module_identity, false, outer, declarations, walk)
+                    sema_function_memory_collect_items(body, module_identity, false, outer, declarations, ^walk)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -352,7 +352,7 @@ sema_function_memory_walk_module: fn(packages: SemaFunctionMemoryPackages, packa
         }
     }
     start_row: walk.sources.len()
-    sema_function_memory_collect_items(items, module_identity, true, outer, declarations, walk)
+    sema_function_memory_collect_items(items, module_identity, true, outer, declarations, ^walk)
     if walk.plain && !walk.fetching && !sema_function_memory_module_keys_unique(walk.sources, start_row) {
         walk.plain = false
     }
@@ -364,14 +364,14 @@ sema_function_memory_walk_module: fn(packages: SemaFunctionMemoryPackages, packa
 sema_function_memory_walk_modules: fn(graph: SemaRegistrationGraph, packages: SemaFunctionMemoryPackages, from: Int, to: Int, walk: ^SemaFunctionMemoryWalk) -> Int Never! {
     ^limit: 0
     loop module_row_index in from..<to {
-        limit += sema_function_memory_walk_module(packages, sema_function_memory_package_row(graph, packages, graph.modules[module_row_index].package_identity), graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.policy_declarations, graph.modules[module_row_index].program.items, walk)
+        limit += sema_function_memory_walk_module(packages, sema_function_memory_package_row(graph, packages, graph.modules[module_row_index].package_identity), graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.policy_declarations, graph.modules[module_row_index].program.items, ^walk)
     }
     limit
 }
 
 sema_function_memory_walk_graph: fn(graph: SemaRegistrationGraph, walk: ^SemaFunctionMemoryWalk) -> Int Never! {
     packages: sema_function_memory_packages_of(graph)
-    sema_function_memory_walk_modules(graph, packages, 0, graph.modules.len(), walk)
+    sema_function_memory_walk_modules(graph, packages, 0, graph.modules.len(), ^walk)
 }
 
 // A memory-walk thread is admitted for at least this much module source, so
@@ -400,7 +400,7 @@ sema_function_memory_collect_graph: fn(graph: SemaRegistrationGraph, threads: Co
         work += bytes
     }
     workers: compiler_threads_admit(threads, weights.len(), work, SEMA_FUNCTION_MEMORY_MIN_BYTES_PER_THREAD, 0, 0)
-    if workers <= 1 -> return sema_function_memory_walk_graph(graph, walk)
+    if workers <= 1 -> return sema_function_memory_walk_graph(graph, ^walk)
     packages: sema_function_memory_packages_of(graph)
     ^parts: sema_function_memory_walk_parts(graph, packages, compiler_threads_partition(weights, workers), 0)
     ^limit: 0
@@ -438,14 +438,14 @@ sema_function_memory_walk_parts: fn(graph: SemaRegistrationGraph, packages: Sema
 
 sema_function_memory_walk_part: fn(graph: SemaRegistrationGraph, packages: SemaFunctionMemoryPackages, from: Int, to: Int) -> SemaFunctionMemoryWalked Never! {
     ^walk: sema_function_memory_walk_new()
-    limit: sema_function_memory_walk_modules(graph, packages, from, to, walk)
+    limit: sema_function_memory_walk_modules(graph, packages, from, to, ^walk)
     SemaFunctionMemoryWalked{sources: walk.sources.move(), limit: limit, plain: walk.plain}
 }
 
 sema_function_memory_walk_program: fn(program: Program, module_identity: ModuleID, walk: ^SemaFunctionMemoryWalk) -> Int Never! {
     ^packages: SemaFunctionMemoryPackages{modules: [Int]{0}, policies: [[PolicyDeclaration]]{[PolicyDeclaration]{}}}
-    sema_function_memory_add_package_policies(packages.policies[0], program.policy_declarations)
-    sema_function_memory_walk_module(packages, Val(0), module_identity, program.policy_declarations, program.items, walk)
+    sema_function_memory_add_package_policies(^packages.policies[0], program.policy_declarations)
+    sema_function_memory_walk_module(packages, Val(0), module_identity, program.policy_declarations, program.items, ^walk)
 }
 
 sema_function_memory_plan_new: fn() -> SemaFunctionMemoryPlan Never! {
@@ -463,12 +463,12 @@ sema_function_memory_plan_rows: fn(plan: ^SemaFunctionMemoryPlan, sources: [Sema
         ^function_complete: true
         if source.function == .Val(declared) {
             ^function: declared
-            ^effective: sema_function_memory_resolve_policy(source.chain, function_diagnostics, function_complete)
+            ^effective: sema_function_memory_resolve_policy(source.chain, ^function_diagnostics, ^function_complete)
             function.gc_scope = false
             if effective == .Val(policy) && policy.value == PolicyValue.Enabled {
                 function.gc_scope = true
             }
-            function.gc_return = sema_function_memory_annotate_scope(function.body, source.chain, function_diagnostics, function_complete)
+            function.gc_return = sema_function_memory_annotate_scope(^function.body, source.chain, ^function_diagnostics, ^function_complete)
             planned.functions.push(function)
             planned.rows.push(row)
         }
@@ -477,7 +477,7 @@ sema_function_memory_plan_rows: fn(plan: ^SemaFunctionMemoryPlan, sources: [Sema
         plan.functions.push(SemaFunctionMemoryFunction{module_identity: source.module_identity, owner: source.owner, function: None, diagnostics: function_diagnostics, transfer_root: source.transfer_root, complete: function_complete})
         sema_function_memory_key(source.module_identity, source.owner, source.name, source.span)
     }
-    sema_function_memory_fill_positions(plan, planned, keys)
+    sema_function_memory_fill_positions(^plan, ^planned, keys)
     ^iteration: 0
     loop iteration < limit {
         promoted: sema_function_memory_promoted(plan, planned)
@@ -486,7 +486,7 @@ sema_function_memory_plan_rows: fn(plan: ^SemaFunctionMemoryPlan, sources: [Sema
             // Updated in place: copying each function out and back would
             // copy every rewritten body once per round.
             if plan.functions[planned.rows[index]].transfer_root {
-                changed = sema_function_memory_propagate_transfers(planned.functions[index], promoted) || changed
+                changed = sema_function_memory_propagate_transfers(^planned.functions[index], promoted) || changed
             }
         }
         if !changed -> break
@@ -518,7 +518,7 @@ sema_function_memory_promoted: fn(plan: SemaFunctionMemoryPlan, planned: SemaFun
     ^promoted: [String]{}
     loop index in 0..<planned.functions.len() {
         if plan.functions[planned.rows[index]].transfer_root && planned.functions[index].gc_return {
-            sema_function_memory_append_name_unique(promoted, planned.functions[index].name)
+            sema_function_memory_append_name_unique(^promoted, planned.functions[index].name)
         }
     }
     promoted
@@ -606,7 +606,7 @@ sema_function_memory_boundary_diagnostics: fn(function: Func, promoted: [String]
 // (sema_function_memory_collect_graph).
 sema_function_memory_plan_from_graph: fn(graph: SemaRegistrationGraph, threads: CompilerThreads) -> SemaFunctionMemoryPlan {
     ^walk: sema_function_memory_walk_new()
-    limit: sema_function_memory_collect_graph(graph, threads, walk)
+    limit: sema_function_memory_collect_graph(graph, threads, ^walk)
     if walk.plain {
         ^plain_plan: sema_function_memory_plan_new()
         plain_plan.all_plain = true
@@ -614,29 +614,29 @@ sema_function_memory_plan_from_graph: fn(graph: SemaRegistrationGraph, threads: 
         return plain_plan
     }
     ^plan: sema_function_memory_plan_new()
-    ^planned: sema_function_memory_plan_rows(plan, walk.sources, limit)
+    ^planned: sema_function_memory_plan_rows(^plan, walk.sources, limit)
     walk.wanted = sema_function_memory_wanted_rows(plan, planned)
     if walk.wanted.len() > 0 {
         walk.fetching = true
         walk.next_row = 0
-        ^_: sema_function_memory_walk_graph(graph, walk)
+        ^_: sema_function_memory_walk_graph(graph, ^walk)
     }
-    sema_function_memory_plan_finish(plan, planned, walk.fetched)
+    sema_function_memory_plan_finish(^plan, ^planned, walk.fetched)
     plan
 }
 
 sema_function_memory_plan_for_program: fn(program: Program, module_identity: ModuleID) -> SemaFunctionMemoryPlan {
     ^walk: sema_function_memory_walk_new()
-    limit: sema_function_memory_walk_program(program, module_identity, walk)
+    limit: sema_function_memory_walk_program(program, module_identity, ^walk)
     ^plan: sema_function_memory_plan_new()
-    ^planned: sema_function_memory_plan_rows(plan, walk.sources, limit)
+    ^planned: sema_function_memory_plan_rows(^plan, walk.sources, limit)
     walk.wanted = sema_function_memory_wanted_rows(plan, planned)
     if walk.wanted.len() > 0 {
         walk.fetching = true
         walk.next_row = 0
-        ^_: sema_function_memory_walk_program(program, module_identity, walk)
+        ^_: sema_function_memory_walk_program(program, module_identity, ^walk)
     }
-    sema_function_memory_plan_finish(plan, planned, walk.fetched)
+    sema_function_memory_plan_finish(^plan, ^planned, walk.fetched)
     plan
 }
 
@@ -737,7 +737,7 @@ sema_function_memory_annotate_scope: fn(stmts: ^[Stmt], chain: [PolicyDeclaratio
     loop stmt in stmts {
         if stmt == {
             .Val(binding) -> {
-                sema_function_memory_append_name_unique(binding_names, binding.name)
+                sema_function_memory_append_name_unique(^binding_names, binding.name)
             }
             .Expr(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
         }
@@ -748,12 +748,12 @@ sema_function_memory_annotate_scope: fn(stmts: ^[Stmt], chain: [PolicyDeclaratio
             if stmt == {
                 .Val(binding) -> {
                     if sema_function_memory_contains_name(promoted_names, binding.name) {
-                        sema_function_memory_collect_expr_idents(binding.init, discovered)
+                        sema_function_memory_collect_expr_idents(binding.init, ^discovered)
                     }
                 }
                 .Assign(target, _, _, value) -> {
                     if sema_function_memory_lvalue_root(target) != None && sema_function_memory_contains_name(promoted_names, sema_function_memory_lvalue_root(target) ?? "") {
-                        sema_function_memory_collect_expr_idents(value, discovered)
+                        sema_function_memory_collect_expr_idents(value, ^discovered)
                     }
                 }
                 .Expr(_) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
@@ -762,12 +762,12 @@ sema_function_memory_annotate_scope: fn(stmts: ^[Stmt], chain: [PolicyDeclaratio
         ^before: promoted_names.len()
         loop name in discovered {
             if sema_function_memory_contains_name(binding_names, name) {
-                sema_function_memory_append_name_unique(promoted_names, name)
+                sema_function_memory_append_name_unique(^promoted_names, name)
             }
         }
         if promoted_names.len() == before -> break
     }
-    ^effective: sema_function_memory_resolve_policy(chain, diagnostics, complete)
+    ^effective: sema_function_memory_resolve_policy(chain, ^diagnostics, ^complete)
     ^promoted_return: false
     ^index: 0
     loop index < stmts.len() {
@@ -784,7 +784,7 @@ sema_function_memory_annotate_scope: fn(stmts: ^[Stmt], chain: [PolicyDeclaratio
                             filtered_edges.push(edge)
                         }
                     }
-                    sema_function_memory_sort_and_deduplicate_edges(filtered_edges)
+                    sema_function_memory_sort_and_deduplicate_edges(^filtered_edges)
                     updated_binding.gc_promotion = Val(GCPromotion{
                         span: updated_binding.name_span,
                         scope: policy_scope_name(scope),
@@ -803,40 +803,40 @@ sema_function_memory_annotate_scope: fn(stmts: ^[Stmt], chain: [PolicyDeclaratio
                 ^updated_body: body
                 ^nested: chain
                 loop declaration in declarations -> nested.push(declaration)
-                promoted_return = sema_function_memory_annotate_scope(updated_body, nested, diagnostics, complete) || promoted_return
+                promoted_return = sema_function_memory_annotate_scope(^updated_body, nested, ^diagnostics, ^complete) || promoted_return
                 stmts[index] = Stmt.Policy{declarations: declarations, body: updated_body, span: span}
             }
             .While(condition, body, span, arrow_body, label) -> {
                 ^updated_body: body
-                promoted_return = sema_function_memory_annotate_scope(updated_body, chain, diagnostics, complete) || promoted_return
+                promoted_return = sema_function_memory_annotate_scope(^updated_body, chain, ^diagnostics, ^complete) || promoted_return
                 stmts[index] = Stmt.While{cond: condition, body: updated_body, span: span, arrow_body: arrow_body, label: label}
             }
             .For(variable, var_span, variable_two, kind, body, span, arrow_body, label, vectorization) -> {
                 ^updated_body: body
-                promoted_return = sema_function_memory_annotate_scope(updated_body, chain, diagnostics, complete) || promoted_return
+                promoted_return = sema_function_memory_annotate_scope(^updated_body, chain, ^diagnostics, ^complete) || promoted_return
                 stmts[index] = Stmt.For{var: variable, var_span: var_span, var2: variable_two, kind: kind, body: updated_body, span: span, arrow_body: arrow_body, label: label, auto_vectorization: vectorization}
             }
             .Loop(body, span, arrow_body, label) -> {
                 ^updated_body: body
-                promoted_return = sema_function_memory_annotate_scope(updated_body, chain, diagnostics, complete) || promoted_return
+                promoted_return = sema_function_memory_annotate_scope(^updated_body, chain, ^diagnostics, ^complete) || promoted_return
                 stmts[index] = Stmt.Loop{body: updated_body, span: span, arrow_body: arrow_body, label: label}
             }
             .CountedLoop(init, condition, step, body, span, arrow_body, label) -> {
                 ^updated_body: body
-                promoted_return = sema_function_memory_annotate_scope(updated_body, chain, diagnostics, complete) || promoted_return
+                promoted_return = sema_function_memory_annotate_scope(^updated_body, chain, ^diagnostics, ^complete) || promoted_return
                 stmts[index] = Stmt.CountedLoop{init: init, cond: condition, step: step, body: updated_body, span: span, arrow_body: arrow_body, label: label}
             }
             .Switch(subject, arms, else_body, span) -> {
                 ^updated_arms: arms.copy()
                 loop arm_index in 0..<updated_arms.len() {
                     ^arm_body: updated_arms[arm_index].body
-                    promoted_return = sema_function_memory_annotate_scope(arm_body, chain, diagnostics, complete) || promoted_return
+                    promoted_return = sema_function_memory_annotate_scope(^arm_body, chain, ^diagnostics, ^complete) || promoted_return
                     updated_arms[arm_index].body = arm_body
                 }
                 ^updated_else_body: [Stmt]?{None}
                 if else_body == .Val(else_statements) {
                     ^body: else_statements.copy()
-                    promoted_return = sema_function_memory_annotate_scope(body, chain, diagnostics, complete) || promoted_return
+                    promoted_return = sema_function_memory_annotate_scope(^body, chain, ^diagnostics, ^complete) || promoted_return
                     updated_else_body = Val(body)
                 }
                 stmts[index] = Stmt.Switch{subject: subject, arms: updated_arms, else_body: updated_else_body, span: span}
@@ -935,23 +935,23 @@ sema_function_memory_returned_names: fn(stmts: [Stmt]) -> [String] Never! {
             .Return(value, _) -> {
                 if value == .Val(expression) {
                     ^name: sema_function_memory_returned_name(expression)
-                    if name != None -> sema_function_memory_append_name_unique(names, name ?? "")
+                    if name != None -> sema_function_memory_append_name_unique(^names, name ?? "")
                 }
             }
             .Policy(_, body, _) | .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) -> {
                 loop name in sema_function_memory_returned_names(body) {
-                    sema_function_memory_append_name_unique(names, name)
+                    sema_function_memory_append_name_unique(^names, name)
                 }
             }
             .Switch(_, arms, else_body, _) -> {
                 loop arm in arms {
                     loop name in sema_function_memory_returned_names(arm.body) {
-                        sema_function_memory_append_name_unique(names, name)
+                        sema_function_memory_append_name_unique(^names, name)
                     }
                 }
                 if else_body == .Val(body) {
                     loop name in sema_function_memory_returned_names(body) {
-                        sema_function_memory_append_name_unique(names, name)
+                        sema_function_memory_append_name_unique(^names, name)
                     }
                 }
             }
@@ -982,70 +982,70 @@ sema_function_memory_lvalue_root: fn(target: LValue) -> String? {
 
 sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String]) {
     if expression == {
-        .Ident(name, _, _) -> { sema_function_memory_append_name_unique(names, name) }
+        .Ident(name, _, _) -> { sema_function_memory_append_name_unique(^names, name) }
         .Call(call, _) -> {
             loop argument in call.args {
-                sema_function_memory_collect_expr_idents(argument.expr, names)
+                sema_function_memory_collect_expr_idents(argument.expr, ^names)
             }
         }
         .MethodCall(receiver, _, _, _, _, args, _) | .OptMethodCall(receiver, _, _, _, args, _, _) | .CallValue(receiver, args, _, _) -> {
-            sema_function_memory_collect_expr_idents(receiver, names)
-            loop argument in args -> sema_function_memory_collect_expr_idents(argument.expr, names)
+            sema_function_memory_collect_expr_idents(receiver, ^names)
+            loop argument in args -> sema_function_memory_collect_expr_idents(argument.expr, ^names)
         }
         .Binary(_, left, right, _, _) -> {
-            sema_function_memory_collect_expr_idents(left, names)
-            sema_function_memory_collect_expr_idents(right, names)
+            sema_function_memory_collect_expr_idents(left, ^names)
+            sema_function_memory_collect_expr_idents(right, ^names)
         }
         .Unary(_, inner, _, _) | .Field(inner, _, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) -> {
-            sema_function_memory_collect_expr_idents(inner, names)
+            sema_function_memory_collect_expr_idents(inner, ^names)
         }
         .Try(inner, _, _, note, _) -> {
-            sema_function_memory_collect_expr_idents(inner, names)
-            if note == .Val(value) -> sema_function_memory_collect_expr_idents(value, names)
+            sema_function_memory_collect_expr_idents(inner, ^names)
+            if note == .Val(value) -> sema_function_memory_collect_expr_idents(value, ^names)
         }
-        .OptField(base, _, _, _, _, _) -> { sema_function_memory_collect_expr_idents(base, names) }
+        .OptField(base, _, _, _, _, _) -> { sema_function_memory_collect_expr_idents(base, ^names) }
         .Index(base, index, _, _, _) -> {
-            sema_function_memory_collect_expr_idents(base, names)
-            sema_function_memory_collect_expr_idents(index, names)
+            sema_function_memory_collect_expr_idents(base, ^names)
+            sema_function_memory_collect_expr_idents(index, ^names)
         }
         .Slice(base, start, end, range, _, _) -> {
-            sema_function_memory_collect_expr_idents(base, names)
+            sema_function_memory_collect_expr_idents(base, ^names)
             if range == {
-                .Val(value) -> { sema_function_memory_collect_expr_idents(value, names) }
+                .Val(value) -> { sema_function_memory_collect_expr_idents(value, ^names) }
                 .None -> {
-                    sema_function_memory_collect_expr_idents(start, names)
-                    sema_function_memory_collect_expr_idents(end, names)
+                    sema_function_memory_collect_expr_idents(start, ^names)
+                    sema_function_memory_collect_expr_idents(end, ^names)
                 }
             }
         }
         .ListLit(items, _, _) -> {
-            loop item in items -> sema_function_memory_collect_expr_idents(item, names)
+            loop item in items -> sema_function_memory_collect_expr_idents(item, ^names)
         }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
-                sema_function_memory_collect_expr_idents(entry.key, names)
-                sema_function_memory_collect_expr_idents(entry.value, names)
+                sema_function_memory_collect_expr_idents(entry.key, ^names)
+                sema_function_memory_collect_expr_idents(entry.value, ^names)
             }
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, names)
+            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, ^names)
         }
-        .TypedLit(_, body, _, _) -> { sema_function_memory_collect_typed_lit_idents(body, names) }
+        .TypedLit(_, body, _, _) -> { sema_function_memory_collect_typed_lit_idents(body, ^names) }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, names)
+            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, ^names)
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
             loop argument in args {
                 if argument == {
-                    .Positional(value) -> { sema_function_memory_collect_expr_idents(value, names) }
-                    .Named(_, value) -> { sema_function_memory_collect_expr_idents(value, names) }
+                    .Positional(value) -> { sema_function_memory_collect_expr_idents(value, ^names) }
+                    .Named(_, value) -> { sema_function_memory_collect_expr_idents(value, ^names) }
                 }
             }
         }
         .Str(parts, _, _) -> {
             loop part in parts {
                 if part == {
-                    .Interp(value, _) -> { sema_function_memory_collect_expr_idents(value, names) }
+                    .Interp(value, _) -> { sema_function_memory_collect_expr_idents(value, ^names) }
                     .Lit(_) | .Byte(_) -> {}
                 }
             }
@@ -1057,25 +1057,25 @@ sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String])
 sema_function_memory_collect_typed_lit_idents: fn(body: TypedLitBody, names: ^[String]) {
     if body == {
         .Fields(fields) -> {
-            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, names)
+            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, ^names)
         }
         .Elements(elements) -> {
-            loop value in elements -> sema_function_memory_collect_expr_idents(value, names)
+            loop value in elements -> sema_function_memory_collect_expr_idents(value, ^names)
         }
         .Entries(entries) -> {
             loop entry in entries {
-                sema_function_memory_collect_expr_idents(entry.key, names)
-                sema_function_memory_collect_expr_idents(entry.value, names)
+                sema_function_memory_collect_expr_idents(entry.key, ^names)
+                sema_function_memory_collect_expr_idents(entry.value, ^names)
             }
         }
-        .Value(value) -> sema_function_memory_collect_expr_idents(value, names)
+        .Value(value) -> sema_function_memory_collect_expr_idents(value, ^names)
         .ByteText(_) | .Empty -> {}
     }
 }
 
 sema_function_memory_collect_sorted_idents: fn(expression: Expr) -> [String] {
     ^names: [String]{}
-    sema_function_memory_collect_expr_idents(expression, names)
+    sema_function_memory_collect_expr_idents(expression, ^names)
     ^index: 1
     loop index < names.len() {
         ^cursor: index
@@ -1101,24 +1101,24 @@ sema_function_memory_promotion_edges: fn(expression: Expr) -> [GCPromotionEdge] 
     if expression == {
         .StructLit(_, _, _, _, fields, _, _, _) -> {
             loop field in fields {
-                sema_function_memory_add_promotion_edges(field.value, "field:{field.name}", 0, edges)
+                sema_function_memory_add_promotion_edges(field.value, "field:{field.name}", 0, ^edges)
             }
         }
-        .TypedLit(_, body, _, _) -> { sema_function_memory_typed_lit_edges(body, edges) }
+        .TypedLit(_, body, _, _) -> { sema_function_memory_typed_lit_edges(body, ^edges) }
         .ListLit(items, _, _) -> {
             ^index: 0
             loop item in items {
-                sema_function_memory_add_promotion_edges(item, "collection", index, edges)
+                sema_function_memory_add_promotion_edges(item, "collection", index, ^edges)
                 index += 1
             }
         }
         .TupleLit(fields, _, _, _) -> {
             loop field in fields {
-                sema_function_memory_add_promotion_edges(field.value, "field:{field.name}", 0, edges)
+                sema_function_memory_add_promotion_edges(field.value, "field:{field.name}", 0, ^edges)
             }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            sema_function_memory_add_promotion_edges(expression, "value", 0, edges)
+            sema_function_memory_add_promotion_edges(expression, "value", 0, ^edges)
         }
     }
     edges
@@ -1128,21 +1128,21 @@ sema_function_memory_typed_lit_edges: fn(body: TypedLitBody, edges: ^[GCPromotio
     if body == {
         .Fields(fields) -> {
             loop field in fields {
-                sema_function_memory_add_promotion_edges(field.value, "typed_lit", 0, edges)
+                sema_function_memory_add_promotion_edges(field.value, "typed_lit", 0, ^edges)
             }
         }
         .Elements(elements) -> {
             loop value in elements {
-                sema_function_memory_add_promotion_edges(value, "typed_lit", 0, edges)
+                sema_function_memory_add_promotion_edges(value, "typed_lit", 0, ^edges)
             }
         }
         .Entries(entries) -> {
             loop entry in entries {
-                sema_function_memory_add_promotion_edges(entry.key, "typed_lit", 0, edges)
-                sema_function_memory_add_promotion_edges(entry.value, "typed_lit", 0, edges)
+                sema_function_memory_add_promotion_edges(entry.key, "typed_lit", 0, ^edges)
+                sema_function_memory_add_promotion_edges(entry.value, "typed_lit", 0, ^edges)
             }
         }
-        .Value(value) -> sema_function_memory_add_promotion_edges(value, "typed_lit", 0, edges)
+        .Value(value) -> sema_function_memory_add_promotion_edges(value, "typed_lit", 0, ^edges)
         .ByteText(_) | .Empty -> {}
     }
 }

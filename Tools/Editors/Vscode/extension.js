@@ -785,6 +785,32 @@ function activate(context) {
       {
         documentSelector: [{ scheme: "file", language: "jet" }],
         middleware: {
+          async provideHover(document, position, token, next) {
+            const editor = vscode.window.activeTextEditor;
+            if (
+              client &&
+              editor &&
+              editor.document.uri.toString() === document.uri.toString() &&
+              !editor.selection.isEmpty &&
+              editor.selection.contains(position)
+            ) {
+              const sel = editor.selection;
+              const raw = await client.sendRequest(
+                "textDocument/hover",
+                {
+                  textDocument: { uri: document.uri.toString() },
+                  position: { line: position.line, character: position.character },
+                  range: {
+                    start: { line: sel.start.line, character: sel.start.character },
+                    end: { line: sel.end.line, character: sel.end.character },
+                  },
+                },
+                token
+              );
+              return client.protocol2CodeConverter.asHover(raw);
+            }
+            return next(document, position, token);
+          },
           async provideRenameEdits(document, position, newName, token, next) {
             const versions = new Map(vscode.workspace.textDocuments.map(
               (open) => [open.uri.toString(), open.version]

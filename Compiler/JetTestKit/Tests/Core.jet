@@ -45,7 +45,7 @@ kit_test_run_limits: fn() -> KitLimits {
     assert(counts.contains("\"KNOWN-FAILING\":1"))
     assert(counts.contains("\"UNEXPECTED-PASS\":1"))
     ^results: [KitCaseResult]{known, unexpected}
-    kit_golden_mark_tier_splits(results)
+    kit_golden_mark_tier_splits(^results)
     assert(results[0].detail.starts_with("tier-split:"))
     assert(results[1].detail.starts_with("tier-split:"))
 }
@@ -313,7 +313,7 @@ kit_test_pool_report: fn(env: KitEnv, root: String, index: Int, done: Sender<Int
     kit_test_pool_send(done, run.code).drop("nobody collects a stopped pool")
 }
 
-kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code) }
+kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code)? }
 
 // Every running entry's reporting task joins the entry's own task, which waits on its
 // children itself (kit_exec_wait). A join on a fiber parks and frees its scheduler
@@ -329,7 +329,7 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code) }
     ^seen: 0
     task.group pool(limit: jobs) {
         loop index in 0..<jobs {
-            task kit_test_pool_report(env.copy(), root.copy(), index, done.copy())
+            task kit_test_pool_report(env.copy(), root.copy(), index, done.copy())?
         }
         loop seen < jobs {
             code: finished.receive() ?? break
@@ -471,7 +471,7 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code) }
     assert_eq(kit_exec_defaults().timeout, 60)
     ^options: kit_exec_defaults()
     options.timeout = 9223372036854775807
-    assert_eq(kit_execute_suites(options, "", ["golden"], None).code, 2)
+    assert_eq(kit_execute_suites(options, "", ["golden"], None)?.code, 2)
 }
 
 #Test("the pool takes every core and all the room") {
@@ -546,7 +546,7 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code) }
     ]
     paths: ["ok", "three", "missing"]
     keys: paths.map(fn(path) { kit_history_key("pool", path) })
-    runs: kit_pool_run(specs, kit_schedule_claims(keys, [String:KitHistory]{}, 1073741824, 2, 0, 0))
+    runs: kit_pool_run(specs, kit_schedule_claims(keys, [String:KitHistory]{}, 1073741824, 2, 0, 0))?
     assert_eq(runs.map(fn(run) { run.index }), [0, 1, 2])
     assert_eq((runs[0].receipt ?? panic("the first run has no receipt: {runs[0].error}")).code, 0)
     assert_eq((runs[1].receipt ?? panic("the second run has no receipt: {runs[1].error}")).code, 3)
@@ -610,7 +610,7 @@ kit_test_selected: fn(suite: String, path: String) -> KitSelected {
 
 #Test("pool rows keep corpus order, suite then path, whatever the pool's size") {
     ^mixed: [kit_test_selected("ui", "b"), kit_test_selected("cases", "z"), kit_test_selected("golden", "a"), kit_test_selected("cases", "a")]
-    kit_execute_corpus_order(mixed)
+    kit_execute_corpus_order(^mixed)
     assert_eq(mixed.map(fn(item) { "{item.suite} {item.entry.path}" }), ["cases a", "cases z", "golden a", "ui b"])
     root: cases_test_root("pool-order")
     names: ["a", "b", "c", "d", "e"]
@@ -625,7 +625,7 @@ kit_test_selected: fn(suite: String, path: String) -> KitSelected {
         files.create_dir_all(run_scratch) ?? panic("pool run scratch: {err}")
         schedule: kit_execute_schedule(corpus, [String:KitHistory]{}, jobs, 0, 0)
         ^rows: [String]{}
-        loop run in kit_execute_entries(corpus, schedule, context.options, context.env, context.known, root, run_scratch) {
+        loop run in kit_execute_entries(corpus, schedule, context.options, context.env, context.known, root, run_scratch)? {
             loop result in run.results -> rows.push("{result.case} {result.status}")
         }
         assert_eq(rows, corpus.map(fn(item) { "{item.entry.path} PASS" }))
@@ -634,8 +634,8 @@ kit_test_selected: fn(suite: String, path: String) -> KitSelected {
 }
 
 #Test("a run naming a suite that isn't installed is refused") {
-    assert_eq(kit_execute_suites(kit_exec_defaults(), "", ["golden", "nope"], None).code, 2)
-    assert_eq(kit_execute_suites(kit_exec_defaults(), "", [], None).code, 2)
+    assert_eq(kit_execute_suites(kit_exec_defaults(), "", ["golden", "nope"], None)?.code, 2)
+    assert_eq(kit_execute_suites(kit_exec_defaults(), "", [], None)?.code, 2)
 }
 
 #Test("each suite finishes its own report and rows, and a filtered run writes only its own") {

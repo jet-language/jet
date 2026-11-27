@@ -74,7 +74,7 @@ JavaScalar: enum {
 
 // JavaScalar picks from the built-in Jet types (TYPE_NAMES), apart from
 // `Void`, a JVM method that returns nothing.
-JAVA_SCALAR_COUNT: #run effect_vocabulary_enum_view_count("Foreign/Binders/Java.jet", embed_file("Java.jet"), "JavaScalar", TYPE_NAMES, "TYPE_NAMES", [String]{"Void"})
+JAVA_SCALAR_COUNT: #run effect_vocabulary_enum_view_count("Foreign/Binders/Java.jet", embed_file("Java.jet"), "JavaScalar", TYPE_NAMES, "TYPE_NAMES", [String]{"Void"})?
 
 JavaMethod: struct {
     name: String,
@@ -98,24 +98,24 @@ JavaSurface: struct {
 
 // Compile and bind the public class of the Java source at `source_path`.
 pkg_java_bind: fn(source_path: String, source: String, lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> JavaBindResult ForeignBindError! {
-    pkg_binder_require_lib_name(lib)
-    path: pkg_binder_canonicalize(source_path, "could not resolve Java source")
-    on_disk: pkg_binder_read_text(path, "could not read Java source")
+    pkg_binder_require_lib_name(lib)?
+    path: pkg_binder_canonicalize(source_path, "could not resolve Java source")?
+    on_disk: pkg_binder_read_text(path, "could not read Java source")?
     if on_disk != source {
         return Err(ForeignBindError.Source("Java source text does not match the declared source file"))
     }
-    descriptor: pkg_binder_descriptor_for(JAVA_MODULE_ROOT, "Java")
+    descriptor: pkg_binder_descriptor_for(JAVA_MODULE_ROOT, "Java")?
     class: pkg_java_file_stem(path)
     if !pkg_binder_is_ident(class) {
         return Err(ForeignBindError.Source("Java source needs an identifier filename matching its public class"))
     }
-    pkg_binder_create_dir_all(cache, "could not create JVM binding cache")
+    pkg_binder_create_dir_all(cache, "could not create JVM binding cache")?
     classes: files.join(cache, "{lib}.classes")
     pkg_binder_remove_tree_quiet(classes)
-    pkg_binder_create_dir_all(classes, "could not create JVM class cache")
-    pkg_binder_run_reporting_detail([String]{"javac", "-encoding", "UTF-8", "-d", classes, path}, "javac", PKG_JAVA_TOOL_ACTION)
-    javap: pkg_binder_run_reporting_detail([String]{"javap", "-s", "-public", "-classpath", classes, class}, "javap", PKG_JAVA_TOOL_ACTION)
-    surface: pkg_java_parse_javap(class, String.from_bytes_lossy(javap.stdout))
+    pkg_binder_create_dir_all(classes, "could not create JVM class cache")?
+    pkg_binder_run_reporting_detail([String]{"javac", "-encoding", "UTF-8", "-d", classes, path}, "javac", PKG_JAVA_TOOL_ACTION)?
+    javap: pkg_binder_run_reporting_detail([String]{"javap", "-s", "-public", "-classpath", classes, class}, "javap", PKG_JAVA_TOOL_ACTION)?
+    surface: pkg_java_parse_javap(class, String.from_bytes_lossy(javap.stdout))?
     java_home: sys.get("JAVA_HOME") ?? return Err(ForeignBindError.ToolMissing("JAVA_HOME"))
     host: VariantOS.current()
     jvm_dir: files.join(java_home, "lib/server")
@@ -127,10 +127,10 @@ pkg_java_bind: fn(source_path: String, source: String, lib: String, cache: Strin
     object: files.join(cache, "{abi}.o")
     archive: files.join(cache, "lib{abi}.a")
     bridge_source: pkg_java_render_c(lib, surface, classes)
-    pkg_binder_write(bridge, bridge_source, "could not write JNI bridge")
+    pkg_binder_write(bridge, bridge_source, "could not write JNI bridge")?
     include: files.join(java_home, "include")
-    pkg_binder_run_reporting_detail([String]{"cc", "-std=c11", "-fPIC", "-c", "-I", include, "-I", files.join(include, host.java_include()), bridge, "-o", object}, "cc", PKG_JAVA_TOOL_ACTION)
-    pkg_binder_run_reporting_detail([String]{"ar", "rcs", archive, object}, "ar", PKG_JAVA_TOOL_ACTION)
+    pkg_binder_run_reporting_detail([String]{"cc", "-std=c11", "-fPIC", "-c", "-I", include, "-I", files.join(include, host.java_include()), bridge, "-o", object}, "cc", PKG_JAVA_TOOL_ACTION)?
+    pkg_binder_run_reporting_detail([String]{"ar", "rcs", archive, object}, "ar", PKG_JAVA_TOOL_ACTION)?
     pkg_binder_remove_file_quiet(object)
     pkg_binder_remove_file_quiet(bridge)
     javac_identity: pkg_bridge_tool_identity("javac")
@@ -207,7 +207,7 @@ pkg_java_parse_javap: fn(class: String, text: String) -> JavaSurface ForeignBind
         loop stripped.starts_with("descriptor:") -> stripped = stripped.removeprefix("descriptor:")
         descriptor: stripped.trim()
         if sig.contains(" {class}(") || sig.starts_with("public {class}(") {
-            types: pkg_java_descriptor_types(descriptor.copy())
+            types: pkg_java_descriptor_types(descriptor.copy())?
             if types.result != JavaScalar.Void {
                 return Err(ForeignBindError.Source("JVM constructor descriptor must return void"))
             }
@@ -227,7 +227,7 @@ pkg_java_parse_javap: fn(class: String, text: String) -> JavaSurface ForeignBind
             return Err(ForeignBindError.Source("overloaded Java method `{name}` needs an explicit overlay"))
         }
         names.push(name.copy())
-        types: pkg_java_descriptor_types(descriptor.copy())
+        types: pkg_java_descriptor_types(descriptor.copy())?
         if types.result == JavaScalar.Void {
             return Err(ForeignBindError.Source("void Java method `{name}` needs a typed overlay"))
         }

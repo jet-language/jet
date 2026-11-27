@@ -374,7 +374,7 @@ constant_case: fn(value: String, context: String) -> String DiagnosticRowsError!
 // The literal body of a string constant, or `fallback` when the impl omits it.
 constant_literal: fn(source: DiagnosticSource, name: String, fallback: String) -> String DiagnosticRowsError! {
     value: entry(source.constants, name) ?? return Ok(fallback.copy())
-    literal_body(value, "{source.name}.{name}")
+    literal_body(value, "{source.name}.{name}")?
 }
 
 render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
@@ -761,10 +761,10 @@ source_codes: fn(facts: [RowFacts], text: String, codes: ^[String]) {
         loop end < bytes.len() && code_byte(Int{bytes[end]}) -> end += 1
         if end == index + 1 || end >= bytes.len() || (Int{bytes[end]}) != close -> next
         code: String.from_bytes(bytes.slice(index + 1, end)) ?? next
-        if source_code(code) -> add_code(codes, code)
+        if source_code(code) -> add_code(^codes, code)
     }
     loop named in MESSAGE_NAME.matches(text) {
-        if row_named(facts, named.groups[0]) == .Val(row) -> add_code(codes, row.code)
+        if row_named(facts, named.groups[0]) == .Val(row) -> add_code(^codes, row.code)
     }
 }
 
@@ -778,11 +778,11 @@ emitted_codes: fn(facts: [RowFacts], directory: String, codes: ^[String]) -[FS]>
         path: "{directory}/{child.name}"
         if child.is_dir {
             if !child.name.starts_with(".") && !COVERAGE_SKIPPED.contains(child.name) {
-                emitted_codes(facts, path, codes) ?? return Err(err)
+                emitted_codes(facts, path, ^codes) ?? return Err(err)
             }
         } else if child.name.ends_with(".jet") && path != SOURCE_PATH && path != ROWS_PATH {
             text: files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
-            source_codes(facts, text, codes)
+            source_codes(facts, text, ^codes)
         }
     }
     Ok()
@@ -799,10 +799,10 @@ report_codes: fn(facts: [RowFacts], text: String, codes: ^[String]) {
         token: line_name(line) ?? next
         if token.starts_with(NAME_PATH) {
             loop row in facts {
-                if row.name == token -> add_code(codes, row.code)
+                if row.name == token -> add_code(^codes, row.code)
             }
         } else if source_code(token) && !facts.any(fn(row) { row.code == token }) {
-            add_code(codes, token)
+            add_code(^codes, token)
         }
     }
 }
@@ -814,7 +814,7 @@ rendered_codes: fn(facts: [RowFacts]) -[FS]> [String] DiagnosticRowsError! {
     loop directory in SNAPSHOT_DIRS {
         loop snapshot in
             (ui_snapshots("", directory, directory == LINT_SNAPSHOT_DIR) ?? return Err(err)) {
-            report_codes(facts, snapshot.text, codes)
+            report_codes(facts, snapshot.text, ^codes)
         }
     }
     loop pair in COVERAGE_REPORTS {
@@ -825,7 +825,7 @@ rendered_codes: fn(facts: [RowFacts]) -[FS]> [String] DiagnosticRowsError! {
             (files.list_dir(directory) ?? return Err(rows_fail("cannot list {directory}: {err}"))) {
             if child.is_dir || !child.name.ends_with(suffix) -> next
             text: files.read(child.path) ?? return Err(rows_fail("cannot read {child.path}: {err}"))
-            report_codes(facts, text, codes)
+            report_codes(facts, text, ^codes)
         }
     }
     Ok(codes)
@@ -857,12 +857,12 @@ render_allowlist: fn(facts: [RowFacts], emitted: [String], rendered: [String], e
     ^left: [String]{}
     loop row in facts {
         if row.active && emitted.contains(row.code) && !excluded.contains(row.code) {
-            add_code(left, row.code)
+            add_code(^left, row.code)
         }
     }
     ^right: [String]{}
     loop code in rendered {
-        if !excluded.contains(code) -> add_code(right, code)
+        if !excluded.contains(code) -> add_code(^right, code)
     }
     ^rows: [String]{}
     ^ordered_left: left.copy()
@@ -899,10 +899,10 @@ allowlist: fn(facts: [RowFacts]) -[FS]> String DiagnosticRowsError! {
     kit: files.read(KIT_UI_PATH) ?? return Err(rows_fail("cannot read {KIT_UI_PATH}: {err}"))
     excluded: excluded_codes(kit) ?? return Err(err)
     ^emitted: [String]{}
-    loop root in COVERAGE_ROOTS -> emitted_codes(facts, root, emitted) ?? return Err(err)
+    loop root in COVERAGE_ROOTS -> emitted_codes(facts, root, ^emitted) ?? return Err(err)
     rendered: rendered_codes(facts) ?? return Err(err)
     committed: if files.exists(ALLOWLIST_PATH) -> files.read(ALLOWLIST_PATH) ?? return Err(rows_fail("cannot read {ALLOWLIST_PATH}: {err}")) else -> ""
-    render_allowlist(facts, emitted, rendered, excluded, committed)
+    render_allowlist(facts, emitted, rendered, excluded, committed)?
 }
 
 // Whether a UI source is a fixture module the suite imports rather than runs:
@@ -2074,7 +2074,7 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
         files.write("{root}/{path}", "report: \"{text_after(row, "\t")}\"\n") ?? panic("{path}: {err}")
     }
     ^codes: [String]{}
-    emitted_codes([RowFacts]{}, "{root}/src", codes) ?? panic(err.message)
+    emitted_codes([RowFacts]{}, "{root}/src", ^codes) ?? panic(err.message)
     assert_eq(codes, [String]{"E9991"})
     files.remove_all(root) ?? panic("remove scratch: {err}")
 }
@@ -2097,10 +2097,10 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 #Test("the coverage allowlist lists each uncovered code and never gains one") {
     rows: render_rows(MINIMAL_ROW) ?? panic(err.message)
     ^codes: [String]{}
-    source_codes(rows.facts, "x: \"E0109\" [L0302] \"FS\" \"E-WEB-ABI-TYPE\" \"JT0001\" \"E-X\" \"E01090\" [W0001 \"Stop: Jet.BadPath: x\" \"Error: Jet.Unknown: y\"", codes)
+    source_codes(rows.facts, "x: \"E0109\" [L0302] \"FS\" \"E-WEB-ABI-TYPE\" \"JT0001\" \"E-X\" \"E01090\" [W0001 \"Stop: Jet.BadPath: x\" \"Error: Jet.Unknown: y\"", ^codes)
     assert_eq(codes, [String]{"E0109", "L0302", "E-WEB-ABI-TYPE", "JT0001", "E9999"})
     ^rendered: [String]{}
-    report_codes(rows.facts, "Error: E9999: an Err message\nError: Jet.BadPath: x\n Warning: E0001: indented\nStop: FFI01: meta\nStop: E0002: unregistered\nLint: Jet.Unknown: y\nError: couldn't read: x\n", rendered)
+    report_codes(rows.facts, "Error: E9999: an Err message\nError: Jet.BadPath: x\n Warning: E0001: indented\nStop: FFI01: meta\nStop: E0002: unregistered\nLint: Jet.Unknown: y\nError: couldn't read: x\n", ^rendered)
     assert_eq(rendered, [String]{"E9999", "E0002"})
     assert_eq(line_name(" Trail (2 calls passed it up, origin first):") ?? "", TRAIL_ROW)
     assert(line_name("  Trail (in prose)") == None && line_name("Trail (no indent)") == None)

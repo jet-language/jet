@@ -94,17 +94,17 @@ LexerChunkOutput: struct {
 }
 
 lex_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads {
-    lex_with_terminators_threads(source, false, false, threads)
+    lex_with_terminators_threads(source, false, false, threads)?
 }
 
 lex_generated_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads {
-    lex_with_terminators_threads(source, false, true, threads)
+    lex_with_terminators_threads(source, false, true, threads)?
 }
 
 // Lexes `source` into verified per-chunk `LexedChunk`s without flattening
 // tokens or merging `TokenTables`.
 lex_chunks_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedChunks {
-    outputs: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)
+    outputs: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)?
     ^has_fences: false
     ^chunks: [LexedChunk]{}
     chunks.try_reserve(outputs.len()) ?? ()
@@ -152,7 +152,7 @@ LEXER_CHUNK_HEAD_WORDS: [String]{"fn", "priv", "struct", "enum", "impl", "trait"
 // scanner still reads as an item head. While the compiler builds,
 // LEXER_CHUNK_HEAD_WORDS_COUNT stops the build naming any other word
 // KEYWORD_NAMES lacks.
-LEXER_CHUNK_HEAD_WORDS_COUNT: #run effect_vocabulary_list_view_count("Lexer/Chunks.jet", LEXER_CHUNK_HEAD_WORDS, "LEXER_CHUNK_HEAD_WORDS", KEYWORD_NAMES, "KEYWORD_NAMES", [String]{"const"})
+LEXER_CHUNK_HEAD_WORDS_COUNT: #run effect_vocabulary_list_view_count("Lexer/Chunks.jet", LEXER_CHUNK_HEAD_WORDS, "LEXER_CHUNK_HEAD_WORDS", KEYWORD_NAMES, "KEYWORD_NAMES", [String]{"const"})?
 
 // The byte offset of the column-0 `}` immediately before `cut` (`\n}\n` or
 // `\n}\r\n`), or -1 when `cut` does not sit right after a column-0 `}` line.
@@ -263,7 +263,7 @@ lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_i
         return [LexerChunkOutput]{lexer_lex_chunk_range(source, config_surface, allow_reserved_identifiers, 0, source.len())}
     }
     parts: loop chunk in 0..<(bounds.len() - 1) -> Shared{LexerChunkPart{start: bounds[chunk], end: bounds[chunk + 1], outputs: [LexerChunkOutput]{}}}
-    ^_: lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, 0)
+    ^_: lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, 0)?
     ^all_clean: true
     chunk_count: parts.len()
     ^clean_flags: [Bool]{}
@@ -335,12 +335,12 @@ lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_i
 
 // lex_with_terminators on the admitted compiler threads.
 lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedThreads {
-    ^chunks: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)
+    ^chunks: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)?
     if chunks.len() == 1 && chunks.pop() == .Val(popped) {
         ^only: popped
         ^diagnostics: only.diagnostics.move()
-        compiler_transfer_rows<Diagnostic>(diagnostics, only.bidi_diagnostics)
-        compiler_transfer_rows<Diagnostic>(diagnostics, only.terminator_diagnostics)
+        compiler_transfer_rows<Diagnostic>(^diagnostics, ^only.bidi_diagnostics)
+        compiler_transfer_rows<Diagnostic>(^diagnostics, ^only.terminator_diagnostics)
         count: only.tokens.len()
         return LexedThreads{lexed: Lexed{tokens: only.tokens.move(), tables: only.tables.move(), diagnostics: diagnostics.move()}, line_starts: only.line_starts.move(), runs: [Int]{0, count}}
     }
@@ -362,7 +362,7 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     ^total_line_starts: first.line_starts.len()
     ^literal_base: total_literals
     loop chunk in 1..<parts.len() {
-        map: lexer_chunk_name_map(parts[chunk], tables)
+        map: lexer_chunk_name_map(parts[chunk], ^tables)
         ^permit: parts[chunk].guard_edit()
         total_tokens += permit.value.outputs[0].tokens.len()
         chunk_literals: permit.value.outputs[0].tables.literals.len()
@@ -372,7 +372,7 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
         permit.value.outputs[0].literal_base = literal_base
         literal_base += chunk_literals
     }
-    ^_: lexer_remap_chunk_parts(parts, 1)
+    ^_: lexer_remap_chunk_parts(parts, 1)?
     ^tokens: first.tokens.move()
     tokens.try_reserve(total_tokens - tokens.len()) ?? ()
     if total_literals > tables.literals.len() {
@@ -391,16 +391,16 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
         if output.tables.has_fences -> tables.has_fences = true
         if output.tables.has_paste -> tables.has_paste = true
         runs.push(tokens.len())
-        compiler_transfer_rows<Token>(tokens, output.tokens)
-        compiler_transfer_rows<TokenLiteral>(tables.literals, output.tables.literals)
-        compiler_transfer_rows<Diagnostic>(diagnostics, output.diagnostics)
-        compiler_transfer_rows<Diagnostic>(bidi_diagnostics, output.bidi_diagnostics)
-        compiler_transfer_rows<Diagnostic>(terminator_diagnostics, output.terminator_diagnostics)
-        compiler_transfer_rows<Int>(line_starts, output.line_starts)
+        compiler_transfer_rows<Token>(^tokens, ^output.tokens)
+        compiler_transfer_rows<TokenLiteral>(^tables.literals, ^output.tables.literals)
+        compiler_transfer_rows<Diagnostic>(^diagnostics, ^output.diagnostics)
+        compiler_transfer_rows<Diagnostic>(^bidi_diagnostics, ^output.bidi_diagnostics)
+        compiler_transfer_rows<Diagnostic>(^terminator_diagnostics, ^output.terminator_diagnostics)
+        compiler_transfer_rows<Int>(^line_starts, ^output.line_starts)
     }
     runs.push(tokens.len())
-    compiler_transfer_rows<Diagnostic>(diagnostics, bidi_diagnostics)
-    compiler_transfer_rows<Diagnostic>(diagnostics, terminator_diagnostics)
+    compiler_transfer_rows<Diagnostic>(^diagnostics, ^bidi_diagnostics)
+    compiler_transfer_rows<Diagnostic>(^diagnostics, ^terminator_diagnostics)
     LexedThreads{lexed: Lexed{tokens: tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}, line_starts: line_starts.move(), runs: runs.move()}
 }
 
@@ -408,13 +408,13 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
 // order via `name_table_merge` (reusing precomputed hashes and strings).
 lexer_chunk_name_map: fn(part: Shared<LexerChunkPart>, tables: ^TokenTables) -> [Name] {
     reads: part.guard_read()
-    name_table_merge(tables.names, reads.value.outputs[0].tables.names, 0)
+    name_table_merge(^tables.names, reads.value.outputs[0].tables.names, 0)
 }
 
 // A part's output row, after its threads joined.
 lexer_chunk_part_take: fn(part: Shared<LexerChunkPart>) -> LexerChunkOutput {
     permit: part.guard_edit()
-    compiler_threads_taken(permit.value.outputs)
+    compiler_threads_taken(^permit.value.outputs)
 }
 
 // Lexes `parts[from..]`, one task per part and the last part on this
@@ -426,7 +426,7 @@ lexer_lex_chunk_parts: fn(source: [U8], config_surface: Bool, allow_reserved_ide
     ^lexed: 0
     task.group lexer_chunk_threads {
         head: task lexer_lex_chunk_part(source, config_surface, allow_reserved_identifiers, parts[from])
-        lexed = lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, from + 1)
+        lexed = lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, from + 1)?
         lexed += compiler_threads_joined(head)
     }
     lexed
@@ -465,8 +465,8 @@ lexer_lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_ide
     seed: from > 0
     seed_rbrace: if seed -> lexer_chunk_rbrace_before(source, from) else -> -1
     previous_code: if seed -> TOKEN_RBRACE else -> -1
-    if seed && seed_rbrace >= 0 -> emit(facts, TOKEN_RBRACE, seed_rbrace, seed_rbrace + 1, false)
-    scanned: raw_token_facts_range(source, config_surface, from, to, previous_code, facts)
+    if seed && seed_rbrace >= 0 -> emit(^facts, TOKEN_RBRACE, seed_rbrace, seed_rbrace + 1, false)
+    scanned: raw_token_facts_range(source, config_surface, from, to, previous_code, ^facts)
     ^clean: true
     if seed && seed_rbrace < 0 -> clean = false
     if seed && !scanned.bodies_local -> clean = false
@@ -485,7 +485,7 @@ lexer_lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_ide
     events: terminator_events(source, facts)
     ^terminator_diagnostics: [Diagnostic]{}
     ^bidi_diagnostics: [Diagnostic]{}
-    lexed: lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, 0, from, to, seed && seed_rbrace >= 0, tables, terminator_diagnostics, bidi_diagnostics)
+    lexed: lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, 0, from, to, seed && seed_rbrace >= 0, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
     LexerChunkOutput{start: from, end: to, tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: lexed.diagnostics.move(), bidi_diagnostics: bidi_diagnostics.move(), terminator_diagnostics: terminator_diagnostics.move(), line_starts: lexer_line_starts(source, from, to, from == 0), clean: clean, bodies_local: !seed || scanned.bodies_local, map: [Name]{}, literal_base: 0}
 }
 
@@ -504,7 +504,7 @@ lexer_remap_chunk_parts: fn(parts: [Shared<LexerChunkPart>], from: Int) -> Int {
     ^remapped: 0
     task.group lexer_remap_threads {
         head: task lexer_remap_chunk_part(parts[from])
-        remapped = lexer_remap_chunk_parts(parts, from + 1)
+        remapped = lexer_remap_chunk_parts(parts, from + 1)?
         remapped += compiler_threads_joined(head)
     }
     remapped
@@ -515,10 +515,10 @@ lexer_remap_chunk_parts: fn(parts: [Shared<LexerChunkPart>], from: Int) -> Int {
 // joined table's.
 lexer_remap_chunk_part: fn(part: Shared<LexerChunkPart>) -> Int {
     ^permit: part.guard_edit()
-    ^output: compiler_threads_taken(permit.value.outputs)
+    ^output: compiler_threads_taken(^permit.value.outputs)
     map: output.map.move()
     base: output.literal_base
-    lexer_remap_tokens(output.tokens, map, base)
+    lexer_remap_tokens(^output.tokens, map, base)
     loop row in 0..<output.tables.literals.len() {
         output.tables.literals[row].suffix = lexer_remap_name(output.tables.literals[row].suffix, map)
         output.tables.literals[row].head_decoded = lexer_remap_name(output.tables.literals[row].head_decoded, map)
@@ -527,7 +527,7 @@ lexer_remap_chunk_part: fn(part: Shared<LexerChunkPart>) -> Int {
         }
         loop part_index in 0..<output.tables.literals[row].string_parts.len() {
             output.tables.literals[row].string_parts[part_index].text = lexer_remap_name(output.tables.literals[row].string_parts[part_index].text, map)
-            lexer_remap_tokens(output.tables.literals[row].string_parts[part_index].tokens, map, base)
+            lexer_remap_tokens(^output.tables.literals[row].string_parts[part_index].tokens, map, base)
         }
     }
     permit.value.outputs.push(LexerChunkOutput{start: output.start, end: output.end, tokens: output.tokens.move(), tables: output.tables.move(), diagnostics: output.diagnostics.move(), bidi_diagnostics: output.bidi_diagnostics.move(), terminator_diagnostics: output.terminator_diagnostics.move(), line_starts: output.line_starts.move(), clean: output.clean, bodies_local: output.bodies_local, map: map.move(), literal_base: base})

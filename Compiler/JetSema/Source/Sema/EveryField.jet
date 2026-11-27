@@ -41,7 +41,7 @@ sema_every_field_check_function: fn(func: Func, flat: FnBody, environment: SemaS
     ^targets: [SemaEveryFieldTarget]{}
     loop marker in func.markers {
         if marker.negated || !sema_marker_is_hook(marker, MarkerHook.EveryField) -> next
-        target: sema_every_field_resolve_target(marker, environment, program, generic_params, diagnostics) ?? next
+        target: sema_every_field_resolve_target(marker, environment, program, generic_params, ^diagnostics) ?? next
         if sema_every_field_target_duplicate(targets, target) {
             diagnostics.push(sema_error("E0974", marker.span, "duplicate `#EveryField` marker for `{target.display_name}`", "each struct needs at most one `#EveryField` marker on a function", "remove the duplicate `#EveryField` marker"))
             next
@@ -290,36 +290,36 @@ sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target:
                     .Nested(field_name, nested, _) -> {
                         if matched -> read[field_name] = true
                         nested_ty: if subject_ty == .Val(st) -> sema_every_field_struct_field_type(st, field_name, environment, program, generic_params) else -> None
-                        sema_every_field_pattern(nested.shape, nested_ty, target, read, environment, program, generic_params)
+                        sema_every_field_pattern(nested.shape, nested_ty, target, ^read, environment, program, generic_params)
                     }
                 }
             }
         }
         .Or(alternatives, _) -> {
             loop alternative in alternatives {
-                sema_every_field_pattern(alternative, subject_ty, target, read, environment, program, generic_params)
+                sema_every_field_pattern(alternative, subject_ty, target, ^read, environment, program, generic_params)
             }
         }
         .Present(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                sema_every_field_pattern(nested.shape, sema_every_field_option_inner(subject_ty), target, read, environment, program, generic_params)
+                sema_every_field_pattern(nested.shape, sema_every_field_option_inner(subject_ty), target, ^read, environment, program, generic_params)
             }
         }
         .Ok(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                sema_every_field_pattern(nested.shape, sema_every_field_result_part(subject_ty, true), target, read, environment, program, generic_params)
+                sema_every_field_pattern(nested.shape, sema_every_field_result_part(subject_ty, true), target, ^read, environment, program, generic_params)
             }
         }
         .Err(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                sema_every_field_pattern(nested.shape, sema_every_field_result_part(subject_ty, false), target, read, environment, program, generic_params)
+                sema_every_field_pattern(nested.shape, sema_every_field_result_part(subject_ty, false), target, ^read, environment, program, generic_params)
             }
         }
         .List(items, _, _) -> {
             elem_ty: sema_every_field_list_elem(subject_ty)
             loop item in items {
                 if item == .Nested(nested) {
-                    sema_every_field_pattern(nested.shape, elem_ty, target, read, environment, program, generic_params)
+                    sema_every_field_pattern(nested.shape, elem_ty, target, ^read, environment, program, generic_params)
                 }
             }
         }
@@ -327,7 +327,7 @@ sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target:
             val_ty: sema_every_field_map_value(subject_ty)
             loop entry in entries {
                 if entry.slot == .Nested(nested) {
-                    sema_every_field_pattern(nested.shape, val_ty, target, read, environment, program, generic_params)
+                    sema_every_field_pattern(nested.shape, val_ty, target, ^read, environment, program, generic_params)
                 }
             }
         }
@@ -336,7 +336,7 @@ sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target:
             loop (index, binding) in bindings {
                 if binding == .Nested(nested) {
                     slot_ty: if index < payload_tys.len() -> Val(payload_tys[index]) else -> None
-                    sema_every_field_pattern(nested.shape, slot_ty, target, read, environment, program, generic_params)
+                    sema_every_field_pattern(nested.shape, slot_ty, target, ^read, environment, program, generic_params)
                 }
             }
         }
@@ -348,12 +348,12 @@ sema_every_field_if_cond: fn(condition: BodyIfCond, tree: BodyTree, target: Sema
     if condition == {
         .Plain(_) -> {}
         .And(left, right) -> {
-            sema_every_field_if_cond(left, tree, target, read, environment, program, generic_params, type_delta)
-            sema_every_field_if_cond(right, tree, target, read, environment, program, generic_params, type_delta)
+            sema_every_field_if_cond(left, tree, target, ^read, environment, program, generic_params, type_delta)
+            sema_every_field_if_cond(right, tree, target, ^read, environment, program, generic_params, type_delta)
         }
         .IfLet(pattern, subj) -> {
             subj_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, subj)
-            sema_every_field_pattern(pattern.shape, subj_ty, target, read, environment, program, generic_params)
+            sema_every_field_pattern(pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
         }
     }
 }
@@ -392,21 +392,21 @@ sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: 
         }
         if statement == .RefutableBind(pattern, init, _, _) {
             init_ty: sema_every_field_node_type(interner, type_delta, tree, init)
-            sema_every_field_pattern(pattern.shape, init_ty, target, read, environment, program, generic_params)
+            sema_every_field_pattern(pattern.shape, init_ty, target, ^read, environment, program, generic_params)
         }
         if statement == .If(condition, _, _, _, _) {
-            sema_every_field_if_cond(condition, tree, target, read, environment, program, generic_params, type_delta)
+            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, type_delta)
         }
         if statement == .Match(subject, arms, _, _) {
             subj_ty: sema_every_field_node_type(interner, type_delta, tree, subject)
             loop arm in arms {
-                sema_every_field_pattern(arm.pattern.shape, subj_ty, target, read, environment, program, generic_params)
+                sema_every_field_pattern(arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
             }
         }
         if statement == .EnumMatch(scrutinee, arms, _, _, _) {
             subj_ty: sema_every_field_node_type(interner, type_delta, tree, scrutinee)
             loop arm in arms {
-                sema_every_field_pattern(arm.pattern.shape, subj_ty, target, read, environment, program, generic_params)
+                sema_every_field_pattern(arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
             }
         }
     }
@@ -426,17 +426,17 @@ sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: 
         }
         if kind == .PatternMatches(subject, pattern) {
             subj_ty: sema_every_field_node_type(interner, type_delta, tree, subject)
-            sema_every_field_pattern(pattern.shape, subj_ty, target, read, environment, program, generic_params)
+            sema_every_field_pattern(pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
         }
         if kind == .IfExpr(condition, _, _, _, _) {
-            sema_every_field_if_cond(condition, tree, target, read, environment, program, generic_params, type_delta)
+            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, type_delta)
         }
         if kind == .SharedGuardMap(_, path, _) {
-            sema_every_field_note_guard_path(path, target, read)
+            sema_every_field_note_guard_path(path, target, ^read)
         }
         if kind == .SharedGuardSplit(_, first, second, _) {
-            sema_every_field_note_guard_path(first, target, read)
-            sema_every_field_note_guard_path(second, target, read)
+            sema_every_field_note_guard_path(first, target, ^read)
+            sema_every_field_note_guard_path(second, target, ^read)
         }
     }
     read

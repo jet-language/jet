@@ -334,13 +334,13 @@ jet_cli_perf_outside_sample: fn(pid: Int, window_ms: Int) -[FS.Read, Time, FFI.A
     ^fold: jet_cli_perf_outside_fold()
     // Where each process's code is mapped is read before the window opens,
     // so a process that exits in it still names its frames.
-    loop each in family -> _: jet_cli_perf_outside_read(fold, each)
+    loop each in family -> _: jet_cli_perf_outside_read(^fold, each)
     if fold.images.len() == 0 -> return Err(jet_cli_read_error(fold.failure))
     ^sampler: x64_sampler_open(threads, JET_CLI_PERF_OUTSIDE_PERIOD_NS)
     sampled: sampler.rings.len()
     if sampled == 0 {
         why: if sampler.failure != "" -> "the kernel won't sample it: {sampler.failure}" else -> "it has no thread left to sample"
-        x64_sampler_close(sampler)
+        x64_sampler_close(^sampler)
         return Err(jet_cli_read_error(why))
     }
     fold.origin_ns = sampler.origin_ns
@@ -355,8 +355,8 @@ jet_cli_perf_outside_sample: fn(pid: Int, window_ms: Int) -[FS.Read, Time, FFI.A
     // The rings are drained every 20 ms, well before one fills.
     loop _ in 0..<(window_ms + 19) /% 20 {
         perf_time.sleep(20ms)
-        x64_sampler_drain(sampler, taken)
-        jet_cli_perf_outside_take(fold, taken)
+        x64_sampler_drain(sampler, ^taken)
+        jet_cli_perf_outside_take(^fold, ^taken)
         if jet_cli_perf_outside_exited(pid) {
             exited_ms = Val(started.elapsed().ns /% 1000000)
             break
@@ -364,10 +364,10 @@ jet_cli_perf_outside_sample: fn(pid: Int, window_ms: Int) -[FS.Read, Time, FFI.A
     }
     after: jet_cli_perf_outside_cpu(sampler.rings, family, owner)
     window: jet_cli_perf_attach_closed(U64{started.elapsed().ns}, before, after)
-    x64_sampler_drain(sampler, taken)
-    x64_sampler_close(sampler)
-    jet_cli_perf_outside_take(fold, taken)
-    sections: jet_cli_perf_outside_sections(fold, taken, family.len(), sampled, window_ms, exited_ms, sampler.origin_unix_ns, [JetCLIPerfOutsidePhase]{})
+    x64_sampler_drain(sampler, ^taken)
+    x64_sampler_close(^sampler)
+    jet_cli_perf_outside_take(^fold, ^taken)
+    sections: jet_cli_perf_outside_sections(^fold, taken, family.len(), sampled, window_ms, exited_ms, sampler.origin_unix_ns, [JetCLIPerfOutsidePhase]{})
     Ok(JetCLIPerfOutsideTaken{sections: sections, window: window})
 }
 
@@ -416,15 +416,15 @@ jet_cli_perf_attach_sampled: fn(command: ^^[String], out: String?, allowlist: [S
     ^taken: X64Samples{words: [Int]{}, execs: [Int]{}, maps: [X64SampleMapping]{}, forks: [Int]{}, samples: 0, lost: 0}
     // The rings are drained every 20 ms, well before one fills, until the
     // command is reaped; the last drain follows its reap.
-    loop !x64_sampled_reaped(run) {
+    loop !x64_sampled_reaped(^run) {
         perf_time.sleep(20ms)
-        x64_sampler_drain(run.sampler, taken)
-        jet_cli_perf_outside_take(fold, taken)
+        x64_sampler_drain(run.sampler, ^taken)
+        jet_cli_perf_outside_take(^fold, ^taken)
     }
     wall: started.elapsed().ns
-    x64_sampler_drain(run.sampler, taken)
-    x64_sampled_close(run)
-    jet_cli_perf_outside_take(fold, taken)
+    x64_sampler_drain(run.sampler, ^taken)
+    x64_sampled_close(^run)
+    jet_cli_perf_outside_take(^fold, ^taken)
     ^phases: [JetCLIPerfOutsidePhase]{}
     if phased {
         phases = jet_cli_perf_outside_phases(perf_files.join(perf_sys.temp_dir(), "{stem}{root}.trace"))
@@ -433,7 +433,7 @@ jet_cli_perf_attach_sampled: fn(command: ^^[String], out: String?, allowlist: [S
     if run.failure != "" {
         return jet_cli_perf_failed("Jet can't run `{name}`: {run.failure}", color)
     }
-    sections: jet_cli_perf_outside_sections(fold, taken, fold.pids.len(), fold.tids.len(), wall /% 1000000, None, run.sampler.origin_unix_ns, phases)
+    sections: jet_cli_perf_outside_sections(^fold, taken, fold.pids.len(), fold.tids.len(), wall /% 1000000, None, run.sampler.origin_unix_ns, phases)
     lines: jet_cli_perf_outside_lines(sections.functions.value)
     // After the sections, which sort the rows the hottest first.
     profiled: jet_cli_perf_outside_profile(fold, taken, path)
@@ -682,9 +682,9 @@ jet_cli_perf_outside_fold: fn() -[FS.Read]> JetCLIPerfOutsideFold Never! {
 // the first such failure is the fold's.
 jet_cli_perf_outside_read: fn(fold: ^JetCLIPerfOutsideFold, pid: Int) -[FS.Read]> Int Never! {
     slot: fold.processes.len()
-    ^mapped: jet_cli_perf_outside_recorded(fold, pid)
+    ^mapped: jet_cli_perf_outside_recorded(^fold, pid)
     if mapped.len() == 0 {
-        if jet_cli_perf_outside_process(pid, fold.images) == {
+        if jet_cli_perf_outside_process(pid, ^fold.images) == {
             .Ok(found) -> { mapped = found }
             .Err(failure) -> {
                 if fold.failure == "" -> fold.failure = failure.message
@@ -705,7 +705,7 @@ jet_cli_perf_outside_slot: fn(fold: ^JetCLIPerfOutsideFold, pid: Int, time: Int)
     if exec >= 0 && time < exec -> return fold.before[pid, or: -1]
     slot: fold.slots[pid, or: -1]
     if slot >= 0 -> return slot
-    jet_cli_perf_outside_read(fold, pid)
+    jet_cli_perf_outside_read(^fold, pid)
 }
 
 // Read process `pid`'s mappings into its current `slot` again, at most once
@@ -714,12 +714,12 @@ jet_cli_perf_outside_slot: fn(fold: ^JetCLIPerfOutsideFold, pid: Int, time: Int)
 jet_cli_perf_outside_reread: fn(fold: ^JetCLIPerfOutsideFold, pid: Int, slot: Int) -[FS.Read]> Bool Never! {
     if fold.slots[pid, or: -1] != slot || fold.read_at[slot] >= fold.drains -> return false
     fold.read_at[slot] = fold.drains
-    recorded: jet_cli_perf_outside_recorded(fold, pid)
+    recorded: jet_cli_perf_outside_recorded(^fold, pid)
     if recorded.len() > 0 {
         fold.processes[slot] = recorded.move()
         return true
     }
-    mapped: jet_cli_perf_outside_process(pid, fold.images) ?? return false
+    mapped: jet_cli_perf_outside_process(pid, ^fold.images) ?? return false
     fold.processes[slot] = mapped
     true
 }
@@ -740,7 +740,7 @@ jet_cli_perf_outside_recorded: fn(fold: ^JetCLIPerfOutsideFold, pid: Int) -[FS.R
         since: fold.execs[owner, or: -1]
         loop mapping in fold.mappings {
             if mapping.pid != owner || mapping.time < since -> next
-            if !jet_cli_perf_outside_known(fold.images, fold.unreadable, mapping.path) -> next
+            if !jet_cli_perf_outside_known(^fold.images, ^fold.unreadable, mapping.path) -> next
             range: jet_cli_perf_outside_mapped(mapping.start, mapping.end, mapping.offset, mapping.path, fold.images)
             if range.image >= 0 -> ranges.push(range)
         }
@@ -757,7 +757,7 @@ jet_cli_perf_outside_recorded: fn(fold: ^JetCLIPerfOutsideFold, pid: Int) -[FS.R
 // its own image can't be read.
 jet_cli_perf_outside_known: fn(images: ^[JetCLIPerfOutsideImage], unreadable: ^[String:Bool], path: String) -[FS.Read]> Bool Never! {
     if unreadable[path, or: false] -> return false
-    if jet_cli_perf_outside_load(images, path, path) != "" {
+    if jet_cli_perf_outside_load(^images, path, path) != "" {
         unreadable[path] = true
         return false
     }
@@ -792,7 +792,7 @@ jet_cli_perf_outside_take: fn(fold: ^JetCLIPerfOutsideFold, taken: ^X64Samples) 
         count: taken.words[at + 3]
         fold.pids[pid] = true
         fold.tids[taken.words[at + 1]] = true
-        slot: jet_cli_perf_outside_slot(fold, pid, time)
+        slot: jet_cli_perf_outside_slot(^fold, pid, time)
         // The sample's named frames' rows, the innermost first.
         ^chain: [Int]{}
         // Whether the last frame read, the outermost, is in a root.
@@ -806,13 +806,13 @@ jet_cli_perf_outside_take: fn(fold: ^JetCLIPerfOutsideFold, taken: ^X64Samples) 
             // A caller's frame holds its return address, the byte after its call.
             pc: if k == 0 -> taken.words[at + 4] else -> taken.words[at + 4 + k] - 1
             ^range: jet_cli_perf_outside_range(fold.processes[slot], pc)
-            if range < 0 && jet_cli_perf_outside_reread(fold, pid, slot) {
+            if range < 0 && jet_cli_perf_outside_reread(^fold, pid, slot) {
                 range = jet_cli_perf_outside_range(fold.processes[slot], pc)
             }
             image: if range < 0 -> -1 else -> fold.processes[slot][range].image
             link: if range < 0 -> 0 else -> pc + fold.processes[slot][range].delta
             index: if range < 0 -> -1 else -> x64_image_function_find(fold.images[image].functions, link)
-            listed: if index < 0 -> jet_cli_perf_outside_listed(fold, pid, pc) else -> -1
+            listed: if index < 0 -> jet_cli_perf_outside_listed(^fold, pid, pc) else -> -1
             if index < 0 && listed < 0 {
                 if k == 0 -> fold.unnamed += 1
                 next
@@ -846,7 +846,7 @@ jet_cli_perf_outside_take: fn(fold: ^JetCLIPerfOutsideFold, taken: ^X64Samples) 
             }
         }
         fold.working[package] = fold.working[package, or: 0] + 1
-        node: jet_cli_perf_outside_tree_add(fold.tree, chain)
+        node: jet_cli_perf_outside_tree_add(^fold.tree, chain)
         if {
             fold.timeline.len() < JET_CLI_PERF_OUTSIDE_TIMELINE -> {
                 fold.timeline.push(JetCLIPerfOutsideMoment{us: (time - fold.origin_ns) /% 1000, node: node})
@@ -889,7 +889,7 @@ jet_cli_perf_outside_sections: fn(fold: ^JetCLIPerfOutsideFold, taken: X64Sample
     stacks: jet_cli_perf_outside_folded(fold.tree, fold.rows, taken.samples)
     // Before the rows are sorted: the timeline names them by index. It
     // sorts the samples by their time, as the phases' sweep needs.
-    timeline: jet_cli_perf_outside_timeline(fold, origin_unix_ns)
+    timeline: jet_cli_perf_outside_timeline(^fold, origin_unix_ns)
     phased: jet_cli_perf_outside_phase_samples(fold.timeline, phases, origin_unix_ns)
     ^packages: [JetCLIPerfOutsidePackage]{}
     loop (package, samples) in fold.working {
@@ -1279,7 +1279,7 @@ jet_cli_perf_outside_process: fn(pid: Int, images: ^[JetCLIPerfOutsideImage]) -[
     // A replaced executable's link says so; its mappings name the path alone.
     path: if exe.ends_with(" (deleted)") -> exe.slice(0..<exe.len() - 10) else -> exe
     // The link opens the file the process runs, replaced or not.
-    failure: jet_cli_perf_outside_load(images, "/proc/{pid}/exe", path)
+    failure: jet_cli_perf_outside_load(^images, "/proc/{pid}/exe", path)
     if failure != "" {
         return Err(jet_cli_read_error("process {pid}'s executable {path} {failure}"))
     }
@@ -1572,13 +1572,13 @@ jet_cli_perf_outside_flame: fn(value: CanonicalJSON) -> [String] Never! {
     // depth.
     ^pending: [Int]{}
     ^depths: [Int]{}
-    jet_cli_perf_outside_flame_push(pending, depths, roots, totals, 0)
+    jet_cli_perf_outside_flame_push(^pending, ^depths, roots, totals, 0)
     loop pending.len() > 0 {
         node: pending.pop() ?? break
         depth: depths.pop() ?? break
         width: totals[node] * 40 /% (if samples > 0 -> samples else -> 1)
         lines.push("{depth} {names[node]} {jet_cli_perf_outside_share(totals[node], samples)} {jet_cli_perf_bar(width)}")
-        jet_cli_perf_outside_flame_push(pending, depths, calls[node], totals, depth + 1)
+        jet_cli_perf_outside_flame_push(^pending, ^depths, calls[node], totals, depth + 1)
     }
     lines
 }

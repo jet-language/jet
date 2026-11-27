@@ -164,8 +164,8 @@ Regex: struct {
                 out.push(raw[k])
                 k += 1
             }
-            m: make_match(self, raw, run, chars)
-            loop b in replacer(m).bytes() -> out.push(b)
+            m: make_match(self, raw, run, ^chars)
+            loop b in replacer(m)?.bytes() -> out.push(b)
             cur = run.end
         }
         loop cur < raw.len() {
@@ -251,11 +251,11 @@ escape: fn(text: String) -> String Never! {
 }
 
 compile: fn(pattern: String) -> Regex RegexError! {
-    compile_with(pattern, flags(false, false, false))
+    compile_with(pattern, flags(false, false, false))?
 }
 
 compile_with: fn(pattern: String, flags: RegexFlags) -> Regex RegexError! {
-    compile_program(pattern, flags, true)
+    compile_program(pattern, flags, true)?
 }
 
 /// `with_dfa` is false for a pattern used once, where building the DFA would
@@ -310,7 +310,7 @@ compile_program: fn(pattern: String, flags: RegexFlags, with_dfa: Bool) -> Regex
             look_behind: [Bool]{},
             look_neg: [Bool]{},
         }
-        root = p.parse_alt(-1)
+        root = p.parse_alt(-1)?
         if p.i != p.cps.len() -> return Err(fail(p.i, "this `)` has no matching `(`"))
         nodes = p.nodes
         kids = p.kids
@@ -405,7 +405,7 @@ match_full: fn(pattern: Regex, text: String) -> Match? Never! {
     runs: scan(pattern, raw, true, true, pattern.groups > 0, false, 1)
     if runs.len() == 0 -> return None
     ^chars: CharCursor{byte: 0, count: 0}
-    Val(make_match(pattern, raw, runs[0], chars))
+    Val(make_match(pattern, raw, runs[0], ^chars))
 }
 
 // The needle prefilter behind every String entry point, not part of the
@@ -455,12 +455,12 @@ find: fn(pattern: Regex, text: String) -> String? Never! {
 // `is_match`/`find`; a pattern that does not compile fails with compile's
 // RegexError.
 #Builtin.Role(.StringMatches) priv __string_matches: fn(text: String, pattern: String) -> Bool RegexError! {
-    compiled: compile_program(pattern, flags(false, false, false), false)
+    compiled: compile_program(pattern, flags(false, false, false), false)?
     is_match(compiled, text)
 }
 
 #Builtin.Role(.StringMatch) priv __string_match: fn(text: String, pattern: String) -> String? RegexError! {
-    compiled: compile_program(pattern, flags(false, false, false), false)
+    compiled: compile_program(pattern, flags(false, false, false), false)?
     find(compiled, text)
 }
 
@@ -519,7 +519,7 @@ matches: fn(pattern: Regex, text: String) -> [Match] Never! {
     raw: text.bytes()
     ^chars: CharCursor{byte: 0, count: 0}
     loop run in scan(pattern, raw, false, false, pattern.groups > 0, false, -1) {
-        m: make_match(pattern, raw, run, chars)
+        m: make_match(pattern, raw, run, ^chars)
         out.push(m)
     }
     out
@@ -634,7 +634,7 @@ replace_n: fn(pattern: Regex, text: String, replacement: String, first_only: Boo
             out.push(raw[k])
             k += 1
         }
-        m: make_match(pattern, raw, run, chars)
+        m: make_match(pattern, raw, run, ^chars)
         loop b in expand(m, replacement).bytes() -> out.push(b)
         cur = run.end
     }
@@ -759,11 +759,11 @@ PatternParser: struct {
     /// or -1 for the whole pattern, whose stray `)` the caller reports.
     parse_alt: fn(^self, open: Int) -> Int RegexError! {
         ^arms: [Int]{}
-        first: self.parse_seq()
+        first: self.parse_seq()?
         arms.push(first)
         loop self.peek() == 124 {
             self.i += 1
-            arm: self.parse_seq()
+            arm: self.parse_seq()?
             arms.push(arm)
         }
         if open >= 0 {
@@ -779,8 +779,8 @@ PatternParser: struct {
         loop {
             c: self.peek()
             if c < 0 || c == 124 || c == 41 -> break
-            atom: self.parse_atom()
-            piece: self.parse_quant(atom)
+            atom: self.parse_atom()?
+            piece: self.parse_quant(atom)?
             parts.push(piece)
         }
         if parts.len() == 0 -> return Ok(self.emit(N_EMPTY, 0, 0, -1, false))
@@ -794,9 +794,9 @@ PatternParser: struct {
         if c == 46 -> return Ok(self.emit(N_ANY, 0, 0, -1, false))
         if c == 94 -> return Ok(self.emit(N_ASSERT, A_LINE_START, 0, -1, false))
         if c == 36 -> return Ok(self.emit(N_ASSERT, A_TEXT_END, 0, -1, false))
-        if c == 40 -> return self.parse_group(at)
-        if c == 91 -> return self.parse_class(at)
-        if c == 92 -> return self.parse_escape_atom(at)
+        if c == 40 -> return self.parse_group(at)?
+        if c == 91 -> return self.parse_class(at)?
+        if c == 92 -> return self.parse_escape_atom(at)?
         if c == 42 || c == 43 || c == 63 {
             return Err(fail(at, "`{scalar_text(c)}` has nothing to repeat"))
         }
@@ -822,12 +822,12 @@ PatternParser: struct {
                 capture = false
             } else if kind == 60 && after != 61 && after != 33 {
                 self.i += 1
-                name = self.parse_group_name(open)
+                name = self.parse_group_name(open)?
             } else if kind == 80 && after == 60 {
                 self.i += 2
-                name = self.parse_group_name(open)
+                name = self.parse_group_name(open)?
             } else if kind == 61 || kind == 33 || kind == 60 {
-                return self.parse_look(open, kind, after)
+                return self.parse_look(open, kind, after)?
             } else if kind == 105 || kind == 109 || kind == 115 || kind == 120 || kind == 85 || kind == 45 {
                 return Err(fail(open, "inline flags are not supported; pass the flags to `compile_with`"))
             } else if kind < 0 {
@@ -843,7 +843,7 @@ PatternParser: struct {
             self.names.push(name)
         }
         self.depth += 1
-        inner: self.parse_alt(open)
+        inner: self.parse_alt(open)?
         self.depth -= 1
         if !capture -> return Ok(inner)
         Ok(self.emit(N_GROUP, index, 0, inner, false))
@@ -871,7 +871,7 @@ PatternParser: struct {
         self.i = if behind -> self.i + 2 else -> self.i + 1
         groups: self.groups
         self.depth += 1
-        inner: self.parse_alt(open)
+        inner: self.parse_alt(open)?
         self.depth -= 1
         if self.groups != groups {
             return Err(fail(open, "a lookaround holds no capture group; write `(?:…)` inside it"))
@@ -919,12 +919,12 @@ PatternParser: struct {
         ^lo: 0
         ^hi: -1
         if kind == N_RANGE {
-            lo = self.parse_count(at)
+            lo = self.parse_count(at)?
             hi = lo
             if self.peek() == 44 {
                 self.i += 1
                 hi = -1
-                if self.peek() != 125 -> hi = self.parse_count(at)
+                if self.peek() != 125 -> hi = self.parse_count(at)?
             }
             if self.peek() != 125 {
                 return Err(fail(at, "the counted repetition is never closed by a `}}`"))
@@ -985,10 +985,10 @@ PatternParser: struct {
                 break
             }
             at: self.i
-            first: self.parse_class_item(self.kinds.len() == lo)
+            first: self.parse_class_item(self.kinds.len() == lo)?
             if self.peek() == 45 && self.peek_at(1) != 93 && self.peek_at(1) >= 0 {
                 self.i += 1
-                last: self.parse_class_item(false)
+                last: self.parse_class_item(false)?
                 if first < 0 || last < 0 {
                     return Err(fail(at, "a class range needs one character at each end"))
                 }
@@ -1011,7 +1011,7 @@ PatternParser: struct {
         if c == 93 && leading -> return Ok(c)
         if c == 91 -> return Err(fail(at, "write `\\[` for a literal `[` inside a class"))
         if c != 92 -> return Ok(c)
-        self.parse_escape(at, true)
+        self.parse_escape(at, true)?
     }
 
     parse_escape_atom: fn(^self, at: Int) -> Int RegexError! {
@@ -1025,7 +1025,7 @@ PatternParser: struct {
             self.i += 1
             return Ok(self.emit(N_ASSERT, kind, 0, -1, false))
         }
-        code: self.parse_escape(at, false)
+        code: self.parse_escape(at, false)?
         if code >= 0 -> return Ok(self.emit(N_LIT, code, 0, -1, false))
         member: -code - 1
         lo: self.kinds.len()
@@ -1052,11 +1052,11 @@ PatternParser: struct {
         if c == 115 -> return Ok(-(K_SPACE + 1))
         if c == 83 -> return Ok(-(K_SPACE + K_NEGATED + 1))
         if c == 112 {
-            kind: self.parse_unicode_class(at)
+            kind: self.parse_unicode_class(at)?
             return Ok(-(kind + 1))
         }
         if c == 80 {
-            kind: self.parse_unicode_class(at)
+            kind: self.parse_unicode_class(at)?
             return Ok(-(kind + K_NEGATED + 1))
         }
         if c == 110 -> return Ok(10)
@@ -1065,7 +1065,7 @@ PatternParser: struct {
         if c == 102 -> return Ok(12)
         if c == 118 -> return Ok(11)
         if c == 97 -> return Ok(7)
-        if c == 120 || c == 117 -> return self.parse_code_point(at, c)
+        if c == 120 || c == 117 -> return self.parse_code_point(at, c)?
         if in_class && (c == 98 || c == 66 || c == 65 || c == 122) {
             return Err(fail(at, "`\\{scalar_text(c)}` is an assertion, so it cannot appear inside `[]`"))
         }
@@ -1782,7 +1782,7 @@ build_dfa: fn(re: Regex) -> Dfa Never! {
         scan_start_mid: -1,
         scan_first_byte: [U8]{},
     }
-    build_scan_dfa(re, class, reps, width, budget, dfa)
+    build_scan_dfa(re, class, reps, width, budget, ^dfa)
     dfa
 }
 
@@ -2349,7 +2349,7 @@ assert_holds: fn(re: Regex, text: [U8], kind: Int, pos: Int, hi: Int, looks: [Bo
 /// ```
 look_tables: fn(re: Regex, text: [U8]) -> [Bool] Never! {
     ^looks: [Bool]{}
-    loop look in 0..<re.look_starts.len() -> ^_: look_pass(re, text, look, looks)
+    loop look in 0..<re.look_starts.len() -> ^_: look_pass(re, text, look, ^looks)
     looks
 }
 
@@ -2469,7 +2469,7 @@ scan: fn(re: Regex, text: [U8], anchored: Bool, full: Bool, capture: Bool, stop_
     single_start: anchored || re.anchored_start
     ^pos: 0
     if !full && !capture && !stop_on_match && re.dfa.scan_next.len() > 0 {
-        pos = dfa_scan(re, text, single_start, limit, out)
+        pos = dfa_scan(re, text, single_start, limit, ^out)
         if pos > hi -> return out
     }
     if out.len() == 0 {
@@ -2635,7 +2635,7 @@ backtrack: fn(re: Regex, text: [U8], single: Bool, full: Bool, capture: Bool, lo
             pos = find_bytes(text, re.prefix, pos)
             if pos < 0 -> break
         }
-        end: backtrack_from(re, text, pos, full, capture, visited, jobs, caps, looks)
+        end: backtrack_from(re, text, pos, full, capture, ^visited, ^jobs, ^caps, looks)
         if end >= 0 {
             if capture {
                 caps[0] = pos
@@ -2683,14 +2683,14 @@ backtrack_from: fn(re: Regex, text: [U8], start: Int, full: Bool, capture: Bool,
             visited[cell >> 5] = word | bit
             op: re.ops[pc]
             if op == OP_SPLIT {
-                push_pair(jobs, re.ys[pc], pos)
+                push_pair(^jobs, re.ys[pc], pos)
                 pc = re.xs[pc]
                 next
             }
             if op == OP_SAVE {
                 slot: re.args[pc]
                 if capture && slot >= 0 {
-                    push_pair(jobs, -slot - 1, caps[slot])
+                    push_pair(^jobs, -slot - 1, caps[slot])
                     caps[slot] = pos
                 }
                 pc = re.xs[pc]
@@ -2882,7 +2882,7 @@ find_match: fn(pattern: Regex, text: String) -> Match? Never! {
     runs: scan(pattern, raw, false, false, pattern.groups > 0, false, 1)
     if runs.len() == 0 -> return None
     ^chars: CharCursor{byte: 0, count: 0}
-    Val(make_match(pattern, raw, runs[0], chars))
+    Val(make_match(pattern, raw, runs[0], ^chars))
 }
 
 /// The Match for one run; its captures come from the scan itself.
@@ -2943,7 +2943,7 @@ is_meta: fn(b: U8) -> Bool Never! {
 }
 
 /// Python-style constructor spelling for a runtime pattern.
-regex: fn(pattern: String) -> Regex RegexError! { compile(pattern) }
+regex: fn(pattern: String) -> Regex RegexError! { compile(pattern)? }
 
 /// Return the canonical source pattern represented by a compiled regex.
 join: fn(pattern: Regex) -> String Never! { pattern.pattern }

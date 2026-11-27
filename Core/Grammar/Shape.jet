@@ -89,7 +89,7 @@ atom_field: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) Neve
         return
     }
     list: node.append || mode == SHAPE_REPEAT
-    add_field(work, out, GrammarField{name: name, kind: kind, rule: rule, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
+    add_field(^work, ^out, GrammarField{name: name, kind: kind, rule: rule, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
 }
 
 /// Adds the fields node `n` of an alternative sets to `out`.
@@ -97,7 +97,7 @@ collect_fields: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) 
     node: work.tree.nodes[n]
     kind: node.kind
     if kind == .Alt {
-        loop child in node.children -> collect_fields(work, child, mode, out)
+        loop child in node.children -> collect_fields(^work, child, mode, ^out)
     } else if kind == .Choice && node.label != "" {
         loop alt in node.children {
             kids: work.tree.nodes[alt].children
@@ -111,19 +111,19 @@ collect_fields: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) 
             work.faults.push(grammar_fault(.FieldShape, node.at, "`{node.label}=` inside a repeat keeps only the last one", "Write `{node.label}+=` to keep each one"))
             return
         }
-        add_field(work, out, GrammarField{name: node.label.copy(), kind: .Text, rule: -1, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
-    } else if kind == .Choice { collect_branches(work, node.children, mode, out) } else if kind == .Optional {
+        add_field(^work, ^out, GrammarField{name: node.label.copy(), kind: .Text, rule: -1, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
+    } else if kind == .Choice { collect_branches(^work, node.children, mode, ^out) } else if kind == .Optional {
         child: work.tree.nodes[node.children[0]]
         if child.kind == .Literal && child.label != "" && !child.append && mode != SHAPE_REPEAT {
-            add_field(work, out, GrammarField{name: child.label.copy(), kind: .Flag, rule: -1, optional: false, list: false, nodes: [Int]{node.children[0]}})
+            add_field(^work, ^out, GrammarField{name: child.label.copy(), kind: .Flag, rule: -1, optional: false, list: false, nodes: [Int]{node.children[0]}})
             return
         }
         ^inner: SHAPE_OPTIONAL
         if mode == SHAPE_REPEAT -> inner = SHAPE_REPEAT
-        collect_fields(work, node.children[0], inner, out)
+        collect_fields(^work, node.children[0], inner, ^out)
     } else if kind == .Star || kind == .Plus {
-        collect_fields(work, node.children[0], SHAPE_REPEAT, out)
-    } else if kind == .Ref || kind == .Literal || kind == .Hole { atom_field(work, n, mode, out) }
+        collect_fields(^work, node.children[0], SHAPE_REPEAT, ^out)
+    } else if kind == .Ref || kind == .Literal || kind == .Hole { atom_field(^work, n, mode, ^out) }
 }
 
 /// Adds the fields of a group's alternatives: a field every alternative
@@ -133,7 +133,7 @@ collect_branches: fn(work: ^GrammarWork, alts: [Int], mode: Int, out: ^[GrammarF
     ^counts: [Int]{}
     loop alt in alts {
         ^branch: [GrammarField]{}
-        collect_fields(work, alt, mode, branch)
+        collect_fields(^work, alt, mode, ^branch)
         loop field in branch {
             ^found: -1
             loop (i, have) in merged {
@@ -154,7 +154,7 @@ collect_branches: fn(work: ^GrammarWork, alts: [Int], mode: Int, out: ^[GrammarF
     loop (i, field) in merged {
         ^shaped: field.copy()
         if counts[i] < alts.len() && !shaped.list && shaped.kind != .Flag -> shaped.optional = true
-        add_field(work, out, shaped)
+        add_field(^work, ^out, shaped)
     }
 }
 
@@ -201,7 +201,7 @@ rule_shape: fn(work: ^GrammarWork, r: Int) -> GrammarShape Never! {
     if work.operator_of[r] >= 0 -> alts = work.operators[work.operator_of[r]].alts.copy()
     ^shape: GrammarShape{rule: r, name: pascal_name(rule.name), is_enum: alts.len() > 1, fields: [GrammarField]{}, cases: [GrammarCase]{}}
     if alts.len() == 1 {
-        collect_fields(work, alts[0], SHAPE_PLAIN, shape.fields)
+        collect_fields(^work, alts[0], SHAPE_PLAIN, ^shape.fields)
         return shape
     }
     named: work.tree.nodes[alts[0]].text != ""
@@ -243,7 +243,7 @@ rule_shape: fn(work: ^GrammarWork, r: Int) -> GrammarShape Never! {
             next
         }
         ^fields: [GrammarField]{}
-        if wraps < 0 -> collect_fields(work, alt, SHAPE_PLAIN, fields)
+        if wraps < 0 -> collect_fields(^work, alt, SHAPE_PLAIN, ^fields)
         shape.cases.push(GrammarCase{name: name, alt: alt, fields: fields, wraps: wraps})
     }
     shape
@@ -258,7 +258,7 @@ plan_shapes: fn(work: ^GrammarWork) -> [GrammarShape] Never! {
         if !productive[r] {
             work.faults.push(grammar_fault(.FieldShape, rule.at, "the rule `{rule.name}` cannot end: every alternative of it needs a rule that needs it again", "Add an alternative that ends the recursion, or make the recursive part optional"))
         }
-        shapes.push(rule_shape(work, r))
+        shapes.push(rule_shape(^work, r))
     }
     shapes
 }

@@ -62,13 +62,13 @@ jet_cli_declares_build_entry: fn(source: String) -> Bool Never! {
 jet_cli_package_declares_build_entry: fn(file: String) -[FS, Env]> Bool Never! {
     ^cache: WorkspaceDeclarationCache.new()
     ^found: String?{None}
-    if jet_cli_find_package_root_checked(cache, jet_cli_parent(file) ?? ".") == {
+    if jet_cli_find_package_root_checked(^cache, jet_cli_parent(file) ?? ".") == {
         .Ok(value) -> found = value
         .Err(_) -> return false
     }
     root: found ?? return false
     ^files: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_package_sources(root, files) != None -> return false
+    if jet_cli_package_sources(root, ^files) != None -> return false
     loop source_file in files {
         if jet_cli_declares_build_entry(source_file.source) -> return true
     }
@@ -135,10 +135,10 @@ jet_cli_build_run_graph: fn(graph: BuildPlanExecution, receipt: BuildGraph, made
         loop index in 0..<selected.libraries.len() {
             nodes.push(JetCLIBuildNode{kind: .Library, id: index, name: selected.libraries[index].name.copy(), needs: [Int]{}})
         }
-        return jet_cli_build_run_nodes(nodes, None, None, [BuildEffect]{}, [BuildProbeFact]{}, graph, receipt, made, settings, selected, JetCLIBuildNeeds{steps: [Int]{}, host: [Int]{}, images: [Int]{}}, root, member, options, threads, invocation, generated, [String:String]{}, trace_sink, color)
+        return jet_cli_build_run_nodes(nodes, None, None, [BuildEffect]{}, [BuildProbeFact]{}, graph, receipt, made, settings, selected, JetCLIBuildNeeds{steps: [Int]{}, host: [Int]{}, images: [Int]{}}, root, member, options, threads, invocation, generated, [String:String]{}, trace_sink, color)?
     }
     ^workspace: OverlayPolicy.empty()
-    policy_refusal: jet_cli_build_workspace_policy(workspace, root)
+    policy_refusal: jet_cli_build_workspace_policy(^workspace, root)
     if policy_refusal.move() == .Val(refused) {
         return jet_cli_build_policy_refused(refused, color)
     }
@@ -180,7 +180,7 @@ jet_cli_build_run_graph: fn(graph: BuildPlanExecution, receipt: BuildGraph, made
             if BUILD_REUSE_SAVED_WORK && needs.steps.len() > 0 {
                 store = Val(BuildArtifactStoreHandle.open() ?? return jet_cli_build_execution_failed("E3505", "couldn't open the build store: {err.message()}", None, "point `JET_STORE_DIR` at a writable store directory", color))
             }
-            jet_cli_build_run_nodes(nodes, Val(plan), store, grants, probes, graph, receipt, made, settings, selected, needs, root, member, options, threads, invocation, generated, last.kept, trace_sink, color)
+            jet_cli_build_run_nodes(nodes, Val(plan), store, grants, probes, graph, receipt, made, settings, selected, needs, root, member, options, threads, invocation, generated, last.kept, trace_sink, color)?
         }
     }
 }
@@ -321,7 +321,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
                     states[jet_cli_build_step_node(nodes, step)] = JET_CLI_BUILD_RUNNING
                 }
                 stepping = true
-                task jet_cli_build_steps_task(plan, ready_steps.move(), store, grants, probes, jobs, traces, step_threads, graph, root, trace_sink, done)
+                task jet_cli_build_steps_task(plan, ready_steps.move(), store, grants, probes, jobs, traces, step_threads, graph, root, trace_sink, done)?
             }
             running_steps: jet_cli_build_running_steps(nodes, states)
             loop index in ready_targets {
@@ -331,7 +331,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
                 }
                 states[index] = JET_CLI_BUILD_RUNNING
                 compiling += 1
-                task jet_cli_build_target_task(index, nodes[index], graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color, done)
+                task jet_cli_build_target_task(index, nodes[index], graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color, done)?
             }
             if !stepping && compiling == 0 -> break
             message: finished.receive() ?? break
@@ -409,7 +409,7 @@ JetCLIBuildDone: enum {
 
 // Hands the run loop what a task did; an error means the loop is gone.
 jet_cli_build_done_send: fn(done: Sender<JetCLIBuildDone>, value: ^^JetCLIBuildDone) Err! {
-    done.send(value)
+    done.send(value)?
 }
 
 // The rows `slots` holds, in slot (node) order: what finished in any order
@@ -511,7 +511,7 @@ jet_cli_build_target_task: fn(index: Int, node: JetCLIBuildNode, graph: BuildPla
     ^joined: [JetCLIBuildDone]{}
     compiler_threads_join()
     task.group build_target {
-        compiling: task jet_cli_build_target_done(index, node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)
+        compiling: task jet_cli_build_target_done(index, node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)?
         joined.push(compiling.join() ?? JetCLIBuildDone.Stopped{reason: compiler_threads_failure_text(err)})
     }
     compiler_threads_leave()
@@ -521,7 +521,7 @@ jet_cli_build_target_task: fn(index: Int, node: JetCLIBuildNode, graph: BuildPla
 
 jet_cli_build_target_done: fn(index: Int, node: JetCLIBuildNode, graph: BuildPlanExecution, selected: BuildPlanSelection, needs: JetCLIBuildNeeds, root: String, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, generated: [JetDriverGeneratedModule], trace_sink: JetCLITraceSink?, color: Bool) -> JetCLIBuildDone {
     watch: cli_time.start()
-    output: jet_cli_build_target_node(node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)
+    output: jet_cli_build_target_node(node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)?
     JetCLIBuildDone.Target{node: index, output: output, wall_ms: watch.elapsed_millis()}
 }
 
@@ -732,7 +732,7 @@ jet_cli_build_target_node: fn(node: JetCLIBuildNode, graph: BuildPlanExecution, 
         library: selected.libraries[node.id]
         source_path: jet_cli_entry_join(root, library.source)
         source: cli_files.read(source_path) ?? return jet_cli_build_failed("couldn't read the target source `{source_path}`: {err}", jet_cli_why("E2105"), "correct the source path given to `b.add_library`", color)
-        return jet_cli_check_library(source_path, source, library.sources, generated, color, threads, trace_sink)
+        return jet_cli_check_library(source_path, source, library.sources, generated, color, threads, trace_sink)?
     }
     target: node.id
     row: graph.targets[target]
@@ -746,16 +746,16 @@ jet_cli_build_target_node: fn(node: JetCLIBuildNode, graph: BuildPlanExecution, 
     host_options.output = row.name
     host_options.output_settings = row.settings
     if node.kind == .Host {
-        return jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)
+        return jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)?
     }
     target_options: jet_cli_build_toolchain_options(graph, row, options)
-    built: jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, target_options.copy(), threads, invocation, trace_sink)
+    built: jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, target_options.copy(), threads, invocation, trace_sink)?
     if built.exit_code != JET_DRIVER_EXIT_OK -> return built
     wants_host: needs.host.contains(target)
     cross: build_options_value(target_options, "os") != "linux" || build_options_value(target_options, "min_os") != ""
     if !needs.images.contains(target) && (!wants_host || cross) {
         if !wants_host -> return built
-        return jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)
+        return jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)?
     }
     if trace_sink == .Val(sink) -> sink.begin("build.image", row.name, -1, -1)
     image: jet_cli_build_target_image(source_path, row.name, target_options, root)
@@ -767,7 +767,7 @@ jet_cli_build_target_node: fn(node: JetCLIBuildNode, graph: BuildPlanExecution, 
     }
     if !wants_host -> return built
     if cross {
-        return jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)
+        return jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)?
     }
     tool: cli_files.join(host_dir, row.name)
     cli_files.create_dir_all(host_dir) ?? return jet_cli_build_failed("couldn't create `{host_dir}` for the host copy of `{row.name}`: {err}", jet_cli_why("E2105"), "make `{host_dir}` writable", color)
@@ -788,7 +788,7 @@ jet_cli_build_target_image: fn(source_path: String, name: String, options: Build
     source_dir: jet_cli_parent(cli_files.realpath(source_path) ?? source_path) ?? root
     ^cache: WorkspaceDeclarationCache.new()
     ^source_root: source_dir
-    if jet_cli_find_package_root_checked(cache, source_dir) == .Ok(found) && found == .Val(package_root) {
+    if jet_cli_find_package_root_checked(^cache, source_dir) == .Ok(found) && found == .Val(package_root) {
         source_root = package_root
     }
     written: build_options_value(options, "output_dir")
@@ -1032,14 +1032,14 @@ jet_cli_build_cycle: fn(nodes: [JetCLIBuildNode]) -> [String] Never! {
 // could not read.
 jet_cli_build_workspace_policy: fn(policy: ^OverlayPolicy, root: String) -[FS, Env]> String? Never! {
     ^cache: WorkspaceDeclarationCache.new()
-    found: if jet_cli_find_workspace_root_checked(cache, root) == {
+    found: if jet_cli_find_workspace_root_checked(^cache, root) == {
         .Ok(nearest) -> nearest
         .Err(error) -> {
             return Val("Workspace build policy above `{root}` is present but unavailable: {error.diagnostic.what}")
         }
     }
     workspace: found ?? return None
-    resolved: if pkg_resolve_workspace_source(cache, workspace) == {
+    resolved: if pkg_resolve_workspace_source(^cache, workspace) == {
         .Ok(read) -> read
         .Err(error) -> {
             return Val("Workspace build policy in `{workspace}` is present but unavailable: {error.diagnostic.what}")
@@ -1066,7 +1066,7 @@ jet_cli_build_grants: fn(policy: JetDriverAuthorityPolicy?, workspace: OverlayPo
         }
     }
     authority.granted = jet_cli_sorted_set(granted)
-    jet_cli_with_invocation(authority, invocation)
+    jet_cli_with_invocation(^authority, invocation)
     ^denied: authority.denied.copy()
     loop right in jet_cli_policy_effects(workspace.build_deny) -> denied.push(right)
     authority.denied = jet_cli_sorted_set(denied)
@@ -1169,7 +1169,7 @@ jet_cli_build_hermetic_plan: fn(graph: BuildPlanExecution, action_timeout_ms: In
     ^toolchains: [ToolchainHandle]{build.default_host_toolchain()}
     loop index in 1..<graph.toolchains.len() {
         declared: graph.toolchains[index]
-        toolchains.push(build.toolchain(declared.name, jet_cli_build_toolchain_spec(declared, provenance)))
+        toolchains.push(build.toolchain(declared.name, jet_cli_build_toolchain_spec(declared, provenance))?)
     }
     runs_jet: loop action in graph.actions {
         if graph.files[action.tool].kind == "jet" {
@@ -1193,13 +1193,13 @@ jet_cli_build_hermetic_plan: fn(graph: BuildPlanExecution, action_timeout_ms: In
         jet_path = "{JET_CLI_BUILD_JET_MOUNT}/{cli_files.basename(compiler)}"
         mounted: ToolchainSpec.host("host", provenance).with_read_only_mount_identity(jet_cli_executable_dir(), JET_CLI_BUILD_JET_MOUNT, jet_identity)
         if runs_jet {
-            jet_toolchain = build.toolchain(JET_CLI_BUILD_JET_TOOLCHAIN, mounted.with_tool("jet", jet_path).declared_only())
+            jet_toolchain = build.toolchain(JET_CLI_BUILD_JET_TOOLCHAIN, mounted.with_tool("jet", jet_path).declared_only())?
         }
         if passes_jet {
-            jet_file_toolchain = build.toolchain(JET_CLI_BUILD_JET_FILE_TOOLCHAIN, mounted)
+            jet_file_toolchain = build.toolchain(JET_CLI_BUILD_JET_FILE_TOOLCHAIN, mounted)?
         }
     }
-    signing: loop identity in graph.signing -> build.signing_identity(identity.name, SigningIdentitySpec.new(identity.label, provenance))
+    signing: loop identity in graph.signing -> build.signing_identity(identity.name, SigningIdentitySpec.new(identity.label, provenance))?
     ^probes: [ProbeHandle]{}
     loop probe in graph.probes {
         spec: if probe.kind == {
@@ -1209,7 +1209,7 @@ jet_cli_build_hermetic_plan: fn(graph: BuildPlanExecution, action_timeout_ms: In
             "header" -> ProbeSpec.header_check(probe.value)
             else -> ProbeSpec.compile_check(probe.value, [String]{}, probe.code)
         }
-        probes.push(build.probe(probe.name, spec.with_toolchain(toolchains[probe.toolchain])))
+        probes.push(build.probe(probe.name, spec.with_toolchain(toolchains[probe.toolchain]))?)
     }
     ^actions: [HermeticActionHandle]{}
     loop action in graph.actions {
@@ -1222,7 +1222,7 @@ jet_cli_build_hermetic_plan: fn(graph: BuildPlanExecution, action_timeout_ms: In
         // A step passed `b.jet()` gets the path of the compiler running the build.
         ^spec: if action.jets.len() > 0 -> jet_cli_build_action_spec(action, jet_cli_build_jet_argv(action, jet_path), graph.files, toolchain, probes, signing, action_timeout_ms, last_kept) else -> jet_cli_build_action_spec(action, action.argv, graph.files, toolchain, probes, signing, action_timeout_ms, last_kept)
         if runs_this_jet -> spec = spec.with_env(JET_CLI_COMPILER_IDENTITY_ENV, jet_identity)
-        actions.push(build.action(action.name, spec))
+        actions.push(build.action(action.name, spec)?)
     }
     ^targets: [TargetRef]{}
     loop target in graph.targets {
@@ -1235,11 +1235,11 @@ jet_cli_build_hermetic_plan: fn(graph: BuildPlanExecution, action_timeout_ms: In
         loop probe in target.probes -> spec = spec.with_probe(probes[probe])
         if target.signing == .Val(identity) -> spec = spec.with_signing_identity(signing[identity])
         loop key in target.metadata.keys() -> spec = spec.with_metadata(key, target.metadata[key])
-        added: jet_cli_build_add_target(build, target, spec)
+        added: jet_cli_build_add_target(^build, target, spec)?
         targets.push(added)
     }
-    if graph.default >= 0 -> return build.plan_with_default(targets[graph.default])
-    build.plan()
+    if graph.default >= 0 -> return build.plan_with_default(targets[graph.default])?
+    build.plan()?
 }
 
 jet_cli_build_toolchain_spec: fn(declared: BuildSessionToolchain, provenance: BuildProvenance) -> ToolchainSpec Never! {
@@ -1288,14 +1288,14 @@ jet_cli_build_action_spec: fn(action: BuildSessionAction, argv: [String], files:
 
 jet_cli_build_add_target: fn(build: ^HermeticBuildContext, target: BuildSessionTarget, spec: TargetSpec) -> TargetRef HermeticBuildError! {
     if target.kind == {
-        "executable" -> build.add_executable(target.name, spec)
-        "library" -> build.add_library(target.name, spec)
-        "test" -> build.add_test(target.name, spec)
-        "asset-bundle" -> build.add_asset_bundle(target.name, spec)
-        "doc" -> build.add_doc(target.name, spec)
-        "install" -> build.add_install(target.name, spec)
-        "package" -> build.add_package(target.name, spec)
-        else -> build.add_publish(target.name, spec)
+        "executable" -> build.add_executable(target.name, spec)?
+        "library" -> build.add_library(target.name, spec)?
+        "test" -> build.add_test(target.name, spec)?
+        "asset-bundle" -> build.add_asset_bundle(target.name, spec)?
+        "doc" -> build.add_doc(target.name, spec)?
+        "install" -> build.add_install(target.name, spec)?
+        "package" -> build.add_package(target.name, spec)?
+        else -> build.add_publish(target.name, spec)?
     }
 }
 

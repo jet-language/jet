@@ -234,7 +234,7 @@ XMLReader: struct<R: Reader> {
                 .Val(event) -> Val(event)
                 .None -> None
                 .Err(error) -> {
-                    return self.fail(stream_error(error))
+                    return self.fail(stream_error(error))?
                 }
             }
             if candidate == .Val(event) {
@@ -242,13 +242,13 @@ XMLReader: struct<R: Reader> {
                 // Charge that projection before building so a hostile token
                 // fails closed without retaining the projected tree.
                 prospective: (event.raw_bytes.len() + event.bom.len()) * dyn_heap_cost()
-                if !self.allocation.charge(prospective) -> return self.fail(heap_error(self.total))
+                if !self.allocation.charge(prospective) -> return self.fail(heap_error(self.total))?
                 value: engine.stream_event_value(event)
                 full: value_heap_cost(value)
                 extra: max(full - prospective, 0)
                 if !self.allocation.charge(extra) {
                     self.allocation.release(prospective)
-                    return self.fail(heap_error(self.total))
+                    return self.fail(heap_error(self.total))?
                 }
                 self.allocation.release(prospective + extra)
                 return Val(value)
@@ -259,26 +259,26 @@ XMLReader: struct<R: Reader> {
                 read_bytes = min(read_bytes, max(maximum - self.total, 0) + 1)
             }
             ^bytes: [U8]{}
-            if !stream.reserve(self.allocation, bytes, read_bytes) {
-                return self.fail(heap_error(self.total))
+            if !stream.reserve(^self.allocation, ^bytes, read_bytes) {
+                return self.fail(heap_error(self.total))?
             }
             capacity: mem.__list_capacity<U8>(bytes)
-            count: self.input.read_into(bytes, read_bytes) ?? {
+            count: self.input.read_into(^bytes, read_bytes) ?? {
                 self.allocation.release(capacity)
-                return self.fail(io_error(self.total, stream.io_cause(err)))
+                return self.fail(io_error(self.total, stream.io_cause(err)))?
             }
             // A Reader may grow the buffer past its reserve (FileReader keeps
             // its error words there); the growth is charged like any other.
             grown: mem.__list_capacity<U8>(bytes) - capacity
             if grown > 0 && !self.allocation.charge(grown) {
                 self.allocation.release(capacity)
-                return self.fail(heap_error(self.total))
+                return self.fail(heap_error(self.total))?
             }
             held: capacity + max(grown, 0)
             if count == 0 {
                 self.allocation.release(held)
                 self.eof = true
-                self.scanner.finish_input() ?? return self.fail(stream_error(err))
+                self.scanner.finish_input() ?? return self.fail(stream_error(err))?
             } else {
                 self.total += count
                 if self.limits.max_total_bytes == .Val(maximum) {
@@ -295,13 +295,13 @@ XMLReader: struct<R: Reader> {
                                 reason: "max_total_bytes {maximum} exceeded",
                                 cause: None,
                             },
-                        )
+                        )?
                     }
                 }
                 window: bytes[0..<bytes.len()]
                 self.scanner.push(window) ?? {
                     self.allocation.release(held)
-                    return self.fail(stream_error(err))
+                    return self.fail(stream_error(err))?
                 }
                 self.allocation.release(held)
             }
@@ -348,7 +348,7 @@ XMLWriter: struct<W: Writer> {
     write: fn(^self, event: Dyn) -[IO]> EncodingError! {
         if self.terminal == .Val(error) -> return Err(error.copy())
         if self.finished {
-            return self.fail(writer_error(.State, self.total, "write called after finish"))
+            return self.fail(writer_error(.State, self.total, "write called after finish"))?
         }
         bytes: self.renderer.write(event) ?? {
             // The engine marks lifecycle-order faults with a `[state] ` reason prefix.
@@ -358,23 +358,23 @@ XMLWriter: struct<W: Writer> {
                 error.kind = .State
                 error.reason = error.reason.slice(8, error.reason.len())
             }
-            return self.fail(error)
+            return self.fail(error)?
         }
-        if !self.allocation.charge(bytes.len()) -> return self.fail(heap_error(self.total))
+        if !self.allocation.charge(bytes.len()) -> return self.fail(heap_error(self.total))?
         if bytes.len() > self.limits.max_item_bytes {
             self.allocation.release(bytes.len())
-            return self.fail(writer_error(.Limit, self.total, "max_item_bytes {self.limits.max_item_bytes} exceeded"))
+            return self.fail(writer_error(.Limit, self.total, "max_item_bytes {self.limits.max_item_bytes} exceeded"))?
         }
         next_total: self.total + bytes.len()
         if self.limits.max_total_bytes == .Val(maximum) {
             if next_total > maximum {
                 self.allocation.release(bytes.len())
-                return self.fail(writer_error(.Limit, self.total, "max_total_bytes {maximum} exceeded"))
+                return self.fail(writer_error(.Limit, self.total, "max_total_bytes {maximum} exceeded"))?
             }
         }
         self.output.write_bytes(bytes) ?? {
             self.allocation.release(bytes.len())
-            return self.fail(io_error(self.total, stream.io_cause(err)))
+            return self.fail(io_error(self.total, stream.io_cause(err)))?
         }
         self.allocation.release(bytes.len())
         self.total = next_total
@@ -382,7 +382,7 @@ XMLWriter: struct<W: Writer> {
 
     flush: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) -> return Err(error.copy())
-        self.output.flush() ?? return self.fail(io_error(self.total, stream.io_cause(err)))
+        self.output.flush() ?? return self.fail(io_error(self.total, stream.io_cause(err)))?
     }
 
     finish: fn(^self) -[IO]> EncodingError! {
@@ -391,7 +391,7 @@ XMLWriter: struct<W: Writer> {
             return
         }
         if !self.renderer.is_finished() {
-            return self.fail(writer_error(.State, self.total, "finish requires document_end"))
+            return self.fail(writer_error(.State, self.total, "finish requires document_end"))?
         }
         self.flush() ?? return Err(err)
         self.finished = true

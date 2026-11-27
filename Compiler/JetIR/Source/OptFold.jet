@@ -37,22 +37,22 @@ ir_opt_fold_identical: fn(m: ^IRModule, functions: ^[IRFunction], threads: Compi
     // Each candidate's body is spelled once, as its shape: everything but
     // the functions it reaches, which a round reads by their class. Bodies
     // of one shape number the same: the first of them.
-    found: ir_opt_fold_shapes(m, functions, threads)
+    found: ir_opt_fold_shapes(m, ^functions, threads)
     admitted: compiler_threads_admit(threads, count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     ^groups: IROptFoldGroups{first: start.move(), shape_of: [Int]{}, shapes: found.move(), workers: if admitted < 1 -> 1 else -> admitted, rounds: 0}
-    _: ir_opt_fold_grouped(groups, count)
+    _: ir_opt_fold_grouped(^groups, count)
     loop classes > 0 {
-        found_classes: ir_opt_fold_grouped(groups, count)
+        found_classes: ir_opt_fold_grouped(^groups, count)
         if found_classes == classes -> break
         classes = found_classes
     }
-    first: compiler_take_rows<Int>(groups.first)
+    first: compiler_take_rows<Int>(^groups.first)
     ^folded: 0
     loop id in 0..<count {
         if first[id] >= 0 && first[id] != id -> folded += 1
     }
     if folded == 0 -> return 0
-    loop id in 0..<count -> ir_opt_fold_calls(functions[id], first)
+    loop id in 0..<count -> ir_opt_fold_calls(^functions[id], first)
     loop row in 0..<m.types.len() {
         m.types[row].drop = ir_opt_fold_name(m, functions, m.types[row].drop, first)
         m.types[row].clone = ir_opt_fold_name(m, functions, m.types[row].clone, first)
@@ -101,10 +101,10 @@ ir_opt_fold_shapes: fn(m: IRModule, functions: ^[IRFunction], threads: CompilerT
         part -= 1
     }
     parts.reverse()
-    ^shaped: ir_opt_fold_shape_parts(m, rows, parts, 0)
+    ^shaped: ir_opt_fold_shape_parts(m, rows, ^parts, 0)
     loop at in 0..<shaped.len() {
-        functions.extend(compiler_take_rows<IRFunction>(shaped[at].functions))
-        found.extend(compiler_take_rows<IROptFoldShape>(shaped[at].shapes))
+        functions.extend(compiler_take_rows<IRFunction>(^shaped[at].functions))
+        found.extend(compiler_take_rows<IROptFoldShape>(^shaped[at].shapes))
     }
     found
 }
@@ -128,12 +128,12 @@ ir_opt_fold_shape_parts: fn(m: IRModule, rows: [Int], parts: ^[[IRFunction]], at
     ^done: [IROptFoldPart]{}
     if at >= parts.len() -> return done
     if at == parts.len() - 1 {
-        done.push(ir_opt_fold_part(m, rows, compiler_take_rows<IRFunction>(parts[at])))
+        done.push(ir_opt_fold_part(m, rows, compiler_take_rows<IRFunction>(^parts[at])))
         return done
     }
     task.group ir_opt_fold_group {
-        head: task ir_opt_fold_part(m, rows, compiler_take_rows<IRFunction>(parts[at]))
-        rest: ir_opt_fold_shape_parts(m, rows, parts, at + 1)
+        head: task ir_opt_fold_part(m, rows, compiler_take_rows<IRFunction>(^parts[at]))
+        rest: ir_opt_fold_shape_parts(m, rows, ^parts, at + 1)
         done.push(compiler_threads_joined(head))
         loop part in rest.move() -> done.push(part)
     }
@@ -226,7 +226,7 @@ ir_opt_fold_bucket: fn(groups: IROptFoldGroups, bucket: Int) -> IROptFoldBucket 
         spread: if shaping -> groups.shapes[id].spread else -> groups.shape_of[id]
         if spread % groups.workers != bucket -> next
         text: if shaping -> groups.shapes[id].text else -> ir_opt_fold_key(groups.first, id, groups.shape_of[id], groups.shapes[id].reached)
-        key: name_index(name_intern(seen, text))
+        key: name_index(name_intern(^seen, text))
         if key == first_of.len() -> first_of.push(id)
         found.ids.push(id)
         found.firsts.push(first_of[key])
@@ -264,7 +264,7 @@ ir_opt_fold_callee: fn(first: [Int], callee: Int) -> Int Never! {
 ir_opt_fold_rows: fn(m: IRModule) -> [Int] Never! {
     ^layouts: name_table()
     ^rows: [Int]{}
-    loop ty in m.types -> rows.push(name_index(name_intern(layouts, ir_opt_fold_row(m, ty))))
+    loop ty in m.types -> rows.push(name_index(name_intern(^layouts, ir_opt_fold_row(m, ty))))
     rows
 }
 
@@ -363,11 +363,11 @@ ir_opt_fold_key: fn(first: [Int], id: Int, shape: Int, reached: [Int]) -> String
         eight.functions[id].source_file = ""
     }
     ^alone: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(alone, one.functions)
+    compiler_transfer_rows<IRFunction>(^alone, ^one.functions)
     ^shared: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(shared, eight.functions)
-    assert_eq(ir_opt_fold_identical(one, alone, compiler_threads_single()), 11)
-    assert_eq(ir_opt_fold_identical(eight, shared, CompilerThreads{cap: Val(8), cores: 8, memory_available: None}), 11)
+    compiler_transfer_rows<IRFunction>(^shared, ^eight.functions)
+    assert_eq(ir_opt_fold_identical(^one, ^alone, compiler_threads_single()), 11)
+    assert_eq(ir_opt_fold_identical(^eight, ^shared, CompilerThreads{cap: Val(8), cores: 8, memory_available: None}), 11)
     assert_eq(shared.len(), alone.len())
     loop id in 0..<alone.len() {
         assert_eq(ir_function_text(eight, shared[id]), ir_function_text(one, alone[id]))

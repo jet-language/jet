@@ -63,7 +63,7 @@ foundation_named_type: fn(name: String) -> Type Never! {
 // alias `U8` are one type and every report shows `U8`. The family names are
 // read from the Prelude while the compiler builds, so no list of them is
 // written here.
-FOUNDATION_NUMBER_FAMILIES: #run foundation_number_family_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))
+FOUNDATION_NUMBER_FAMILIES: #run foundation_number_family_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))?
 
 foundation_number_family: fn(name: String) -> Bool Never! {
     FOUNDATION_NUMBER_FAMILIES.contains(name)
@@ -138,7 +138,7 @@ FoundationSizeAlias: struct {
 // The size names, read from the Prelude while the compiler builds, so the
 // parser's and Sema's spellings are the aliases Core declares and no list
 // of them is written here.
-FOUNDATION_SIZE_ALIASES: #run foundation_size_alias_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))
+FOUNDATION_SIZE_ALIASES: #run foundation_size_alias_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))?
 
 // Each top-level line `NAME: Family<sizes>` of `text` whose family is a
 // number family `text` declares, in source order. An alias of a size no
@@ -943,7 +943,7 @@ symbol_key_rows: fn(slots: Int) -> SymbolKeyRows Never! {
     ^capacity: 2
     loop capacity < slots -> capacity *= 2
     ^rows: SymbolKeyRows{texts: [String]{}, hashes: [Int]{}, slots: (loop _ in 0..<capacity -> 0), mask: capacity - 1}
-    ^_: symbol_key_rows_intern(rows, "")
+    ^_: symbol_key_rows_intern(^rows, "")
     rows
 }
 
@@ -997,7 +997,7 @@ symbol_key_rows_intern: fn(rows: ^SymbolKeyRows, key: String) -> Int Never! {
 // (TYPE_NAMES), which SYMBOL_BUILTIN_TYPES_CHECKED holds it to.
 SYMBOL_BUILTIN_TYPES: [String]{"Task", "Receiver", "Sender", "Event", "Hook", "DecisionHook", "AsyncEvent", "DispatchReport", "EventScope", "Subscription", "EventTrace"}
 
-SYMBOL_BUILTIN_TYPES_CHECKED: #run effect_vocabulary_list_view_count("Types/Types.jet", SYMBOL_BUILTIN_TYPES, "SYMBOL_BUILTIN_TYPES", TYPE_NAMES, "the built-in type catalog TYPE_NAMES", [String]{})
+SYMBOL_BUILTIN_TYPES_CHECKED: #run effect_vocabulary_list_view_count("Types/Types.jet", SYMBOL_BUILTIN_TYPES, "SYMBOL_BUILTIN_TYPES", TYPE_NAMES, "the built-in type catalog TYPE_NAMES", [String]{})?
 
 // The compiler-owned declarations no module declares: every owned trait
 // (OWNED_TRAITS, which a bound may name bare), the builtin owner types, then
@@ -1010,15 +1010,15 @@ SYMBOL_BUILTIN_TYPES_CHECKED: #run effect_vocabulary_list_view_count("Types/Type
 symbol_builtin_keys_build: fn() -> SymbolKeys Never! {
     ^keys: symbol_keys(0, SYMBOL_LOCAL_BOUND)
     loop index in 0..<OWNED_TRAITS.len() {
-        ^_: symbol_keys_intern(keys, symbol_key_text(SymbolKind.Trait, OWNED_TRAITS[index].declared_in, "", OWNED_TRAITS[index].name))
+        ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Trait, OWNED_TRAITS[index].declared_in, "", OWNED_TRAITS[index].name))
     }
     loop name in SYMBOL_BUILTIN_TYPES {
-        ^_: symbol_keys_intern(keys, symbol_key_text(SymbolKind.Type, "", "", name))
+        ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Type, "", "", name))
     }
     loop index in 0..<OWNED_TRAITS.len() {
         if OWNED_TRAITS[index].contract == .Methods(methods, _, _) {
             loop declared in methods {
-                ^_: symbol_keys_intern(keys, symbol_key_text(SymbolKind.Function, "", OWNED_TRAITS[index].name, declared.name))
+                ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Function, "", OWNED_TRAITS[index].name, declared.name))
             }
         }
     }
@@ -1082,7 +1082,7 @@ symbol_builtin_method: fn(trait_name: String, method: String) -> SymbolID? Never
 
 // The id of `key` in `keys`, interned when it is new.
 symbol_keys_intern: fn(keys: ^SymbolKeys, key: String) -> SymbolID Never! {
-    row: symbol_key_rows_intern(keys.keys, key)
+    row: symbol_key_rows_intern(^keys.keys, key)
     if row >= keys.bound -> panic("symbol range at {keys.base} is full ({keys.bound} keys)")
     SymbolID{id: checked(U32{keys.base + row}) ?? panic("symbol id out of range")}
 }
@@ -1175,29 +1175,29 @@ symbol_find: fn(table: SymbolTable, key: String) -> SymbolID? Never! {
 // module's range) calls this.
 symbol_intern: fn(table: ^SymbolTable, key: String) -> SymbolID Never! {
     if symbol_find(table, key) == .Val(found) -> return found
-    symbol_keys_intern(table.ranges[table.ranges.len() - 1], key)
+    symbol_keys_intern(^table.ranges[table.ranges.len() - 1], key)
 }
 
 // The id of the declaration with this kind, module, owner and name,
 // interned as `symbol_intern` does.
 symbol_mint: fn(table: ^SymbolTable, kind: SymbolKind, module_name: String, owner: String, name: String) -> SymbolID Never! {
-    symbol_intern(table, symbol_key_text(kind, module_name, owner, name))
+    symbol_intern(^table, symbol_key_text(kind, module_name, owner, name))
 }
 
 #Test("symbol keys intern once, grow past their slots, and resolve across closed and open ranges") {
     ^module_keys: SymbolKeys{base: 1000, bound: 100, keys: symbol_key_rows(2)}
     loop index in 0..<40 {
-        assert_eq(Int{symbol_keys_intern(module_keys, "local:m:f:v{index}").id}, 1001 + index)
+        assert_eq(Int{symbol_keys_intern(^module_keys, "local:m:f:v{index}").id}, 1001 + index)
     }
-    assert_eq(Int{symbol_keys_intern(module_keys, "local:m:f:v7").id}, 1008)
+    assert_eq(Int{symbol_keys_intern(^module_keys, "local:m:f:v7").id}, 1008)
     assert_eq(module_keys.keys.texts.len(), 41)
     assert(symbol_key_rows_find(module_keys.keys, "local:m:f:v40", name_text_hash("local:m:f:v40")) == None)
     ^table: symbol_table_of([SymbolKeys]{symbol_builtin_keys(), module_keys})
     assert_eq(Int{(symbol_find(table, "local:m:f:v39") ?? symbol_none()).id}, 1040)
     assert(symbol_find(table, "") != None)
-    fresh: symbol_mint(table, SymbolKind.Function, "m", "", "g")
+    fresh: symbol_mint(^table, SymbolKind.Function, "m", "", "g")
     assert_eq(Int{fresh.id}, 1101)
-    assert(symbol_intern(table, "function:m.g") == fresh)
+    assert(symbol_intern(^table, "function:m.g") == fresh)
     assert_eq(symbol_table_key(table, fresh), "function:m.g")
     assert_eq(symbol_table_key(table, SymbolID{id: U32{1001}}), "local:m:f:v0")
 }
@@ -1205,9 +1205,9 @@ symbol_mint: fn(table: ^SymbolTable, kind: SymbolKind, module_name: String, owne
 #Test("a body's symbol keys intern once, grow past their slots, and spell each key back") {
     ^keys: symbol_local_keys()
     loop index in 0..<40 {
-        assert_eq(Int{symbol_local_keys_intern(keys, "local:m:f:v{index}").id}, SYMBOL_LOCAL_BASE + 1 + index)
+        assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v{index}").id}, SYMBOL_LOCAL_BASE + 1 + index)
     }
-    assert_eq(Int{symbol_local_keys_intern(keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
+    assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
     assert_eq(symbol_local_keys_count(keys), 41)
     assert(symbol_local_keys_find(keys, "local:m:f:v40") == None)
     assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v39") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 40)
@@ -1218,14 +1218,14 @@ symbol_mint: fn(table: ^SymbolTable, kind: SymbolKind, module_name: String, owne
 
 #Test("sealed symbol keys still find each key, and an intern rebuilds their slots") {
     ^keys: symbol_local_keys()
-    loop index in 0..<40 -> ^_: symbol_local_keys_intern(keys, "local:m:f:v{index}")
-    symbol_local_keys_seal(keys)
+    loop index in 0..<40 -> ^_: symbol_local_keys_intern(^keys, "local:m:f:v{index}")
+    symbol_local_keys_seal(^keys)
     assert_eq(keys.slots.len(), 0)
     assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v39") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 40)
     assert(symbol_local_keys_find(keys, "local:m:f:v40") == None)
-    assert_eq(Int{symbol_local_keys_intern(keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
+    assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
     assert_eq(keys.slots.len(), 0)
-    assert_eq(Int{symbol_local_keys_intern(keys, "local:m:f:v40").id}, SYMBOL_LOCAL_BASE + 41)
+    assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v40").id}, SYMBOL_LOCAL_BASE + 41)
     assert_eq(keys.slots.len(), 128)
     assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v0") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 1)
     assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v40") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 41)
@@ -1320,7 +1320,7 @@ decl_table_add: fn(table: ^DeclTable, symbol: Symbol) -> DeclID Never! {
 // symbol is the first one met, and a symbol an earlier index keyed keeps its
 // row.
 decl_table_index: fn(table: ^DeclTable) Never! {
-    loop id in compiler_take_rows<DeclID>(table.pending) {
+    loop id in compiler_take_rows<DeclID>(^table.pending) {
         symbol: table.rows[id.row].symbol.id
         if table.by_symbol.get(symbol) != None -> next
         table.by_symbol[symbol] = table.ids.len()

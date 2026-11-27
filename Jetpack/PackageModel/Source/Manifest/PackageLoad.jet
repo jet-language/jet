@@ -40,14 +40,14 @@ pkg_has_both_manifests: fn(dir: String) -[FS, Env]> Bool Never! {
 
 // Load and parse the package manifest in a directory; None when absent.
 pkg_manifest_load: fn(dir: String) -[FS, Env]> Manifest? ManifestError! {
-    pkg_manifest_load_with_hardlink_policy(dir, false)
+    pkg_manifest_load_with_hardlink_policy(dir, false)?
 }
 
 // A sealed Hangar object's manifest: its payload files are shared hard links
 // (the CAS and the build-deps materialization), so the one-link rule of a
 // mutable source tree does not apply.
 pkg_store_manifest_load: fn(dir: String) -[FS, Env]> Manifest? ManifestError! {
-    pkg_manifest_load_with_hardlink_policy(dir, true)
+    pkg_manifest_load_with_hardlink_policy(dir, true)?
 }
 
 pkg_manifest_load_with_hardlink_policy: fn(dir: String, allow_hardlinks: Bool) -[FS, Env]> Manifest? ManifestError! {
@@ -68,7 +68,7 @@ pkg_manifest_load_with_hardlink_policy: fn(dir: String, allow_hardlinks: Bool) -
     if resolver.revalidate_file(checked.file) == .Err(error) {
         return Err(ManifestError{diagnostic: error.diagnostic()})
     }
-    result: pkg_manifest_parse(checked.file.path, raw)
+    result: pkg_manifest_parse(checked.file.path, raw)?
     if resolver.revalidate_file(checked.file) == .Err(error) {
         return Err(ManifestError{diagnostic: error.diagnostic()})
     }
@@ -110,7 +110,7 @@ impl PackageFacts {
         }
         ^facts: checked.facts
         ^compose_error: PackageParseError?{None}
-        if pkg_load_compose_and_validate(facts, resolver) == .Err(error) {
+        if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
             compose_error = Val(error)
         }
         if resolver.revalidate_file(checked.file) == .Err(error) {
@@ -140,7 +140,7 @@ impl PackageFacts {
     compose_configs: fn(^self, dir: String) -[FS, Env]> PackageParseError! {
         resolver: AuthorityResolver.open(dir) ?? return Err(pkg_authority_package_error(err))
         directory: resolver.checked_directory(".") ?? return Err(pkg_authority_package_error(err))
-        self.compose_configs_checked(resolver, directory)
+        self.compose_configs_checked(resolver, directory)?
     }
 
     // Resolve every declared Config before changing any fact; a failure
@@ -156,7 +156,7 @@ impl PackageFacts {
             if relative.starts_with("/") || pkg_path_has_parent_component(relative) {
                 return Err(PackageParseError.InvalidValue{field: "configs", value: relative})
             }
-            checked: pkg_checked_config_file(resolver, pkg_authority_relative_join(directory.relative, relative))
+            checked: pkg_checked_config_file(resolver, pkg_authority_relative_join(directory.relative, relative))?
             relative_path: (if directory.relative == "" -> checked.relative else -> checked.relative.removeprefix("{directory.relative}/")).replace("\\", "/")
             if !resolved_config_paths.contains(relative_path) {
                 resolved_config_paths.push(relative_path)
@@ -170,7 +170,7 @@ impl PackageFacts {
             if resolver.revalidate_file(checked) == .Err(error) {
                 return Err(pkg_authority_package_error(error))
             }
-            config: ConfigFacts.parse(text, checked.path)
+            config: ConfigFacts.parse(text, checked.path)?
             if resolver.revalidate_file(checked) == .Err(error) {
                 return Err(pkg_authority_package_error(error))
             }
@@ -187,17 +187,17 @@ impl PackageFacts {
 
     // Validate member paths against the physical Package root.
     validate_members_in: fn(self, dir: String) -[FS, Env]> PackageParseError! {
-        self.member_names_in(dir)
+        self.member_names_in(dir)?
     }
 
     validate_members_in_checked: fn(self, resolver: AuthorityResolver) -[FS, Env]> PackageParseError! {
-        self.member_names_in_checked(resolver)
+        self.member_names_in_checked(resolver)?
     }
 
     // Resolve the flat member references from the same checked authority
     // used by `load`.
     checked_members_in: fn(self, resolver: AuthorityResolver, directory: CheckedDirectory) -[FS, Env]> [CheckedPackage] AuthorityError! {
-        root_relative: resolver.relative_identity(directory)
+        root_relative: resolver.relative_identity(directory)?
         if self.validate_members() == .Err(error) {
             return Err(AuthorityError.Invalid{path: self.origin, detail: error.message()})
         }
@@ -207,15 +207,15 @@ impl PackageFacts {
         loop member in self.members {
             relative: pkg_authority_relative_join(directory.relative, member.path())
             candidates: if member == {
-                .Find(_) -> resolver.discover_members(relative)
-                .Path(_) -> [CheckedMember]{resolver.checked_member(relative)}
+                .Find(_) -> resolver.discover_members(relative)?
+                .Path(_) -> [CheckedMember]{resolver.checked_member(relative)?}
             }
             loop candidate in candidates.move() {
                 if candidate.manifest.facts.members.len() > 0 {
                     return Err(AuthorityError.NestedMembers{root: self.origin, member: candidate.manifest.file.path})
                 }
-                package: resolver.complete_checked_package(candidate)
-                canonical: resolver.relative_identity(package.member.directory)
+                package: resolver.complete_checked_package(candidate)?
+                canonical: resolver.relative_identity(package.member.directory)?
                 manifest_path: package.member.manifest.file.path
                 if canonical == root_relative {
                     return Err(AuthorityError.Invalid{path: manifest_path, detail: "member reference `{relative}` resolves to its Package root"})
@@ -231,14 +231,14 @@ impl PackageFacts {
                 packages.push(package)
             }
         }
-        resolver.revalidate_directory(directory)
+        resolver.revalidate_directory(directory)?
         Ok(packages)
     }
 
     // The canonical member names discovered in the physical Package root.
     member_names_in: fn(self, dir: String) -[FS, Env]> [String] PackageParseError! {
         resolver: AuthorityResolver.open(dir) ?? return Err(pkg_authority_package_error(err))
-        self.member_names_in_checked(resolver)
+        self.member_names_in_checked(resolver)?
     }
 
     member_names_in_checked: fn(self, resolver: AuthorityResolver) -[FS, Env]> [String] PackageParseError! {
@@ -257,7 +257,7 @@ impl PackageFacts {
     // is bound before `??`, which would fold the error into absence.
     resolve_run_entry: fn(self, root: String) -[FS, Env, IO]> String? PackageEntryError! {
         resolver: AuthorityResolver.open(root) ?? return Err(pkg_entry_error(self.origin, err.message()))
-        resolved: self.resolve_run_entry_checked(resolver)
+        resolved: self.resolve_run_entry_checked(resolver)?
         entry: resolved ?? return Ok(None)
         Ok(Val(entry.file.path))
     }
@@ -304,7 +304,7 @@ impl PackageFacts {
     // The package's optional `build: fn` from the checked source tree.
     resolve_build_entry: fn(self, root: String) -[FS, Env]> String? PackageEntryError! {
         resolver: AuthorityResolver.open(root) ?? return Err(pkg_entry_error(self.origin, err.message()))
-        resolved: self.resolve_build_entry_checked(resolver)
+        resolved: self.resolve_build_entry_checked(resolver)?
         file: resolved ?? return Ok(None)
         Ok(Val(file.path))
     }
@@ -340,7 +340,7 @@ impl PackageFacts {
     // package-root role home, then one root file, then one `src/` file.
     resolve_command_entry: fn(self, root: String, command: String) -[FS, Env]> String? PackageEntryError! {
         resolver: AuthorityResolver.open(root) ?? return Err(pkg_entry_error(self.origin, err.message()))
-        resolved: self.resolve_command_entry_checked(resolver, command)
+        resolved: self.resolve_command_entry_checked(resolver, command)?
         file: resolved ?? return Ok(None)
         Ok(Val(file.path))
     }
@@ -366,13 +366,13 @@ impl PackageFacts {
                 }
             } else if parent == "src" { src_files.push(file) }
         }
-        ^role_entries: self.command_entries(resolver, role_files, command)
+        ^role_entries: self.command_entries(resolver, role_files, command)?
         if role_entries.len() > 0 {
             role_entry: role_entries.remove(0, .Slot) ?? return Ok(None)
             return Ok(role_entry.file.move())
         }
-        root_entries: self.command_entries(resolver, root_files, command)
-        ^entries: if root_entries.len() == 0 -> self.command_entries(resolver, src_files, command) else -> root_entries.move()
+        root_entries: self.command_entries(resolver, root_files, command)?
+        ^entries: if root_entries.len() == 0 -> self.command_entries(resolver, src_files, command)? else -> root_entries.move()
         if entries.len() > 1 {
             ^locations: [String]{}
             loop entry in entries -> locations.push("{entry.path}:{entry.line}")
@@ -418,19 +418,19 @@ impl PackageFacts {
                     if err.is_missing() -> next
                     return Err(err)
                 }
-                resolver.revalidate_file(file)
+                resolver.revalidate_file(file)?
                 return Ok(Val(CheckedPackageEntry{file: file.move(), callable: run_name}))
             }
             return Ok(None)
         }
         if parts.len() == 1 {
-            ^matches: self.discover_function_entries_checked(resolver, parts[0], false, false)
+            ^matches: self.discover_function_entries_checked(resolver, parts[0], false, false)?
             if matches.len() != 1 -> return Ok(None)
             found: matches.pop() ?? return Ok(None)
             file: found.file.move() ?? return Ok(None)
             return Ok(Val(CheckedPackageEntry{file: file.move(), callable: parts[0]}))
         }
-        ^listed: self.source_files_checked(resolver)
+        ^listed: self.source_files_checked(resolver)?
         ^selected: String?{None}
         if pkg_parse_sources(listed) == .Val(sources) {
             targets: pkg_reachable_import_module_targets(resolver.root, parts[0], sources)
@@ -445,8 +445,8 @@ impl PackageFacts {
                 if matched.len() == 1 -> selected = Val(matched[0])
             }
         }
-        loop file in listed -> resolver.revalidate_file(file)
-        resolver.revalidate_root()
+        loop file in listed -> resolver.revalidate_file(file)?
+        resolver.revalidate_root()?
         path: selected ?? return Ok(None)
         ^position: -1
         ^index: 0
@@ -463,8 +463,8 @@ impl PackageFacts {
     }
 
     discover_function_entries_checked: fn(self, resolver: AuthorityResolver, wanted: String, exclude_imported: Bool, include_manifest: Bool) -[FS, Env]> [PackageFunctionEntry] AuthorityError! {
-        listed: self.source_files_checked(resolver)
-        self.discover_function_entries_from_files(resolver, listed, wanted, exclude_imported, include_manifest)
+        listed: self.source_files_checked(resolver)?
+        self.discover_function_entries_from_files(resolver, listed, wanted, exclude_imported, include_manifest)?
     }
 
     // Top-level functions from one checked listing; output references and
@@ -499,14 +499,14 @@ impl PackageFacts {
                 scanned.push([Int]{})
                 next
             }
-            text: file.text()
+            text: file.text()?
             source: if is_manifest -> pkg_build_entry_source(text) ?? "" else -> text
             structural: pkg_top_level_function_lines(source, wanted)
             lines: if wanted == BUILD_ENTRY_FN -> pkg_real_build_entry_lines(source, structural) ?? structural else -> structural
             scanned.push(lines)
         }
-        loop file in candidates -> resolver.revalidate_file(file)
-        resolver.revalidate_root()
+        loop file in candidates -> resolver.revalidate_file(file)?
+        resolver.revalidate_root()?
         ^entries: [PackageFunctionEntry]{}
         ^position: 0
         loop file in candidates.move() {
@@ -527,7 +527,7 @@ impl PackageFacts {
     // The package's own checked source files: nested packages, reserved
     // metadata files, and Config files are excluded; sorted by relative path.
     source_files_checked: fn(self, resolver: AuthorityResolver) -[FS, Env]> [CheckedFile] AuthorityError! {
-        listed: resolver.discover_source_files()
+        listed: resolver.discover_source_files()?
         ^nested_packages: [String]{}
         loop file in listed {
             if pkg_path_file_name(file.relative) != PACKAGE_FILE -> next
@@ -589,11 +589,11 @@ pkg_checked_config_file: fn(resolver: AuthorityResolver, relative: String) -[FS,
         if !pkg_path_file_name(relative).contains(".") {
             fallback: resolver.checked_file("{relative}.jet") ?? {
                 if !err.is_missing() -> return Err(pkg_authority_package_error(err))
-                return pkg_discover_config_path(resolver, relative)
+                return pkg_discover_config_path(resolver, relative)?
             }
             return Ok(fallback)
         }
-        return pkg_discover_config_path(resolver, relative)
+        return pkg_discover_config_path(resolver, relative)?
     }
     Ok(file)
 }
@@ -629,10 +629,10 @@ pkg_discover_config_path: fn(resolver: AuthorityResolver, name: String) -[FS, En
 // Compose Configs, then guarantees, defaults, and members (the `load` path).
 pkg_load_compose_and_validate: fn(facts: ^PackageFacts, resolver: AuthorityResolver) -[FS, Env]> PackageParseError! {
     directory: resolver.checked_directory(".") ?? return Err(pkg_authority_package_error(err))
-    facts.compose_configs_checked(resolver, directory)
-    facts.validate_guarantees()
+    facts.compose_configs_checked(resolver, directory)?
+    facts.validate_guarantees()?
     if facts.validate_defaults() == .Err(error) {
         return Err(PackageParseError.Composition(error.message()))
     }
-    facts.validate_members_in_checked(resolver)
+    facts.validate_members_in_checked(resolver)?
 }

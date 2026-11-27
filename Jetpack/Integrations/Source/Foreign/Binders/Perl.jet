@@ -106,30 +106,30 @@ PerlBoundFunction: struct {
 // Bind the named top-level subs of the Perl script at `path`.
 pkg_perl_bind: fn(path: String, source: String, lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> ForeignBindResult ForeignBindError! {
     language: PERL_MODULE_ROOT
-    pkg_worker_require_supported_host(language, pkg_binder_host_is_unix())
-    pkg_binder_require_lib_name(lib)
+    pkg_worker_require_supported_host(language, pkg_binder_host_is_unix())?
+    pkg_binder_require_lib_name(lib)?
     perl: pkg_binder_resolved_tool_path("perl") ?? return Err(ForeignBindError.ToolMissing("perl"))
-    script: pkg_binder_canonicalize(path, "could not resolve the Perl script")
-    build: pkg_worker_prepare_build(cache, "perl", lib, "Perl")
+    script: pkg_binder_canonicalize(path, "could not resolve the Perl script")?
+    build: pkg_worker_prepare_build(cache, "perl", lib, "Perl")?
     // Discovery is deliberately source-only. `perl -c` executes BEGIN/CHECK
     // blocks and `use` imports, so it is not a safe parser for attacker-owned
     // binding input. The worker remains the explicit runtime boundary after a
     // binding has been generated.
-    functions: pkg_perl_parse_function_names(source.bytes())
+    functions: pkg_perl_parse_function_names(source.bytes())?
     worker_source: pkg_perl_render_worker(functions)
     worker_file: files.join(cache, "{lib}_worker.pl")
-    pkg_binder_write(worker_file, worker_source, "could not write Perl worker")
-    worker: pkg_binder_canonicalize(worker_file, "could not resolve the Perl worker")
+    pkg_binder_write(worker_file, worker_source, "could not write Perl worker")?
+    worker: pkg_binder_canonicalize(worker_file, "could not resolve the Perl worker")?
     abi: "jet_perl_{lib}"
     ^wrappers: [String]{}
     loop function in functions {
         wrappers.push(pkg_worker_invoke_wrapper(abi, function.jet, "invoke", function.perl))
     }
     bridge: pkg_worker_render_supervisor_c(abi, perl, worker, script, wrappers.join(""), "worker_path,script_path")
-    archive: pkg_worker_build_archive(language, abi, build, cache, bridge, "could not write Perl process bridge")
+    archive: pkg_worker_build_archive(language, abi, build, cache, bridge, "could not write Perl process bridge")?
     digest: pkg_binder_identity_digest([String]{"jet-perl-bind-v1", source, script, perl, worker_source})
     ^provenance: "schema=jet-perl-bind-v1\nsha256={digest}\nperl={perl}\nscript={script}\nworker={worker}\n"
-    pkg_binder_append_artifact_boundary(provenance, language, "Perl", lib, script, archive, "perl={perl};{pkg_binder_cc_ar_identity()}")
+    pkg_binder_append_artifact_boundary(^provenance, language, "Perl", lib, script, archive, "perl={perl};{pkg_binder_cc_ar_identity()}")?
     ^bound: [String]{}
     loop function in functions -> bound.push(function.jet)
     result: ForeignBindResult{source: pkg_perl_render_jet(lib, functions), bound: bound, archive: archive, provenance: provenance}
@@ -140,7 +140,7 @@ pkg_perl_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
 // Source-only discovery of `sub Name` declarations; never runs Perl.
 pkg_perl_parse_function_names: fn(bytes: [U8]) -> [PerlBoundFunction] ForeignBindError! {
     text: String.from_bytes(bytes) ?? return Err(ForeignBindError.Source("Perl source is not UTF-8"))
-    pkg_perl_validate_structure(text)
+    pkg_perl_validate_structure(text)?
     ^out: [PerlBoundFunction]{}
     loop raw_line in pkg_binder_lines(text) {
         line: raw_line.trim_start()

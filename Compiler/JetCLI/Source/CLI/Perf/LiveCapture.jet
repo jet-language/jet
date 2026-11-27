@@ -167,7 +167,7 @@ jet_cli_perf_process_stat: fn(pid: Int) -[FS.Read, Time.Wait]> String JetCLIRead
 }
 
 jet_cli_perf_process_start: fn(pid: Int) -[FS.Read, Time.Wait]> String JetCLIReadError! {
-    text: jet_cli_perf_process_stat(pid)
+    text: jet_cli_perf_process_stat(pid)?
     // The comm field can contain spaces and ')'; only its LAST ') ' closes it.
     parts: text.split(") ").to_list()
     if parts.len() < 2 -> return Err(jet_cli_read_error("process identity stat is malformed"))
@@ -193,16 +193,16 @@ jet_cli_perf_live_from: fn(live: ^^JetLiveSnapshot) -> JetCLIPerfLive Never! {
 }
 
 jet_cli_perf_live_read: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfLive JetCLIReadError! {
-    stat: jet_cli_perf_process_stat(pid)
+    stat: jet_cli_perf_process_stat(pid)?
     path: perf_files.join(perf_sys.temp_dir(), "jet-observe-{pid}.json")
-    bytes: jet_cli_perf_read_private(path, 1048576)
+    bytes: jet_cli_perf_read_private(path, 1048576)?
     ^live: jet_live_decode(bytes) ?? return Err(jet_cli_read_error(err.message))
     if live.pid != pid {
         return Err(jet_cli_read_error("live snapshot does not belong to process {pid}"))
     }
-    jet_live_bind(live, stat) ?? return Err(jet_cli_read_error(err.message))
+    jet_live_bind(^live, stat) ?? return Err(jet_cli_read_error(err.message))
     // The process must still be the one the snapshot was bound to.
-    if jet_cli_perf_process_start(pid) != live.start_id {
+    if jet_cli_perf_process_start(pid)? != live.start_id {
         return Err(jet_cli_read_error("live snapshot does not belong to process {pid}"))
     }
     now: perf_time.unix_ns() /% 1000000
@@ -221,7 +221,7 @@ jet_cli_perf_live_read: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfLive JetCL
 // ticks, it is the run's CPU.
 jet_cli_perf_live_read_reaped: fn(pid: Int, stat: String, cpu_ns: Int?) -[FS.Read, Env, Time.Wait]> JetCLIPerfLive JetCLIReadError! {
     path: perf_files.join(perf_sys.temp_dir(), "jet-observe-{pid}.json")
-    bytes: jet_cli_perf_read_private(path, 1048576)
+    bytes: jet_cli_perf_read_private(path, 1048576)?
     ^live: jet_live_decode(bytes) ?? return Err(jet_cli_read_error(err.message))
     if live.pid != pid {
         return Err(jet_cli_read_error("live snapshot does not belong to process {pid}"))
@@ -229,7 +229,7 @@ jet_cli_perf_live_read_reaped: fn(pid: Int, stat: String, cpu_ns: Int?) -[FS.Rea
     if !live.runtime.exit {
         return Err(jet_cli_read_error("process {pid} exited before its final runtime snapshot"))
     }
-    jet_live_bind(live, stat) ?? return Err(jet_cli_read_error(err.message))
+    jet_live_bind(^live, stat) ?? return Err(jet_cli_read_error(err.message))
     parts: stat.split(") ").to_list()
     live.runtime.cpu_ns = if cpu_ns == .Val(spent) -> jet_cli_perf_reaped_cpu(jet_cli_find_words(parts[parts.len() - 1]), live, spent) else -> None
     Ok(jet_cli_perf_live_from(live))

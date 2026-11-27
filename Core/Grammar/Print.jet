@@ -94,7 +94,7 @@ live_columns: fn(lexer: GrammarLexer, states: [Int]) -> [Int] Never! {
     loop s in states {
         if lexer.accept[s] == 2 -> next
         loop column in 0..<lexer.columns {
-            if lexer.next[s * lexer.columns + column] >= 0 -> set_add(set, column)
+            if lexer.next[s * lexer.columns + column] >= 0 -> set_add(^set, column)
         }
     }
     set
@@ -132,7 +132,7 @@ run_on: fn(work: ^GrammarWork, lexer: GrammarLexer, points: [[Int]], a: Int, k: 
                 return
             }
         }
-        _: set_union(ext, char_columns(lexer, ck[ca.len()], tk.fold))
+        _: set_union(^ext, char_columns(lexer, ck[ca.len()], tk.fold))
     } else if literal_kind(work, a) {
         ^states: [Int]{lexer.starts[k]}
         loop c in points[a] {
@@ -142,14 +142,14 @@ run_on: fn(work: ^GrammarWork, lexer: GrammarLexer, points: [[Int]], a: Int, k: 
                 return
             }
         }
-        _: set_union(ext, live_columns(lexer, states))
+        _: set_union(^ext, live_columns(lexer, states))
     } else if literal_kind(work, k) {
         ck: points[k]
         ^states: [Int]{lexer.starts[a]}
         loop i in 0..<ck.len() {
             work.steps += 1
             columns: char_columns(lexer, ck[i], tk.fold)
-            if i > 0 && accepting(lexer, states) -> _: set_union(ext, columns)
+            if i > 0 && accepting(lexer, states) -> _: set_union(^ext, columns)
             states = dfa_step(lexer, states, columns)
             if states.len() == 0 {
                 return
@@ -168,7 +168,7 @@ run_on: fn(work: ^GrammarWork, lexer: GrammarLexer, points: [[Int]], a: Int, k: 
             sa: pair /% count
             sk: pair % count
             if pair != first && lexer.accept[sa] > 0 {
-                _: set_union(ext, live_columns(lexer, [Int]{sk}))
+                _: set_union(^ext, live_columns(lexer, [Int]{sk}))
             }
             if lexer.accept[sa] == 2 || lexer.accept[sk] == 2 -> next
             loop column in 0..<lexer.columns {
@@ -188,12 +188,12 @@ run_on: fn(work: ^GrammarWork, lexer: GrammarLexer, points: [[Int]], a: Int, k: 
 /// Marks node `n` and everything under it as kept by a field.
 mark_kept: fn(work: GrammarWork, kept: ^[Bool], n: Int) Never! {
     kept[n] = true
-    loop child in work.tree.nodes[n].children -> mark_kept(work, kept, child)
+    loop child in work.tree.nodes[n].children -> mark_kept(work, ^kept, child)
 }
 
 mark_fields: fn(work: GrammarWork, kept: ^[Bool], fields: [GrammarField]) Never! {
     loop field in fields {
-        loop n in field.nodes -> mark_kept(work, kept, n)
+        loop n in field.nodes -> mark_kept(work, ^kept, n)
     }
 }
 
@@ -203,8 +203,8 @@ report_textless: fn(work: ^GrammarWork, shapes: [GrammarShape], texts: [String])
     ^kept: [Bool]{}
     loop _ in work.tree.nodes -> kept.push(false)
     loop shape in shapes {
-        mark_fields(work, kept, shape.fields)
-        loop case in shape.cases -> mark_fields(work, kept, case.fields)
+        mark_fields(work, ^kept, shape.fields)
+        loop case in shape.cases -> mark_fields(work, ^kept, case.fields)
     }
     ^reported: [Bool]{}
     loop _ in work.tokens -> reported.push(false)
@@ -260,7 +260,7 @@ viable_kinds: fn(work: GrammarWork) -> [[Int]] Never! {
     words: set_words(work.tokens.len())
     ^skips: empty_set(words)
     loop (k, token) in work.tokens {
-        if token.skip -> set_add(skips, k)
+        if token.skip -> set_add(^skips, k)
     }
     ^viable: [[Int]]{}
     loop _ in work.tokens -> viable.push(skips.copy())
@@ -271,14 +271,14 @@ viable_kinds: fn(work: GrammarWork) -> [[Int]] Never! {
         if done.get(key) ?? false -> next
         _: done.add(key, true)
         loop a in set_items(work.follow[n]) {
-            if a < work.tokens.len() -> _: set_union(viable[a], work.follow[n])
+            if a < work.tokens.len() -> _: set_union(^viable[a], work.follow[n])
         }
     }
     loop (r, rule) in work.tree.rules {
         if rule.kind != .Parser || (work.start >= 0 && work.start != r) -> next
         opening: work.first[rule.body]
         loop a in set_items(opening) {
-            if a < work.tokens.len() -> _: set_union(viable[a], opening)
+            if a < work.tokens.len() -> _: set_union(^viable[a], opening)
         }
     }
     viable
@@ -314,7 +314,7 @@ word_columns: fn(lexer: GrammarLexer) -> [Int] Never! {
         ascii: (low <= 57 && high >= 48) || (low <= 90 && high >= 65) || (low <= 95 && high >= 95) || (low <= 122 && high >= 97)
         loop bits in 0..<width {
             if ascii || (high >= 128 && (!lexer.masked || (bits & 3) != 0)) {
-                set_add(set, i * width + bits)
+                set_add(^set, i * width + bits)
             }
         }
     }
@@ -363,12 +363,12 @@ plan_printer: fn(work: ^GrammarWork, lexer: GrammarLexer, shapes: [GrammarShape]
             points.push([Int]{})
         }
     }
-    report_textless(work, shapes, texts)
+    report_textless(^work, shapes, texts)
     viable: viable_kinds(work)
     words: set_words(lexer.columns)
     ^word_bytes: empty_set(words)
     loop c in 0..<128 {
-        if is_word_byte(c) -> _: set_union(word_bytes, char_columns(lexer, c, false))
+        if is_word_byte(c) -> _: set_union(^word_bytes, char_columns(lexer, c, false))
     }
     // The literals that run on past each literal text, by their folded
     // prefixes; a literal can run on only into one of these, or into a
@@ -404,17 +404,17 @@ plan_printer: fn(work: ^GrammarWork, lexer: GrammarLexer, shapes: [GrammarShape]
             at: prefix_of.get(folded_key(points[a], points[a].len())) ?? -1
             if at >= 0 {
                 loop k in extending[at] {
-                    if set_has(viable[a], k) -> run_on(work, lexer, points, a, k, run)
+                    if set_has(viable[a], k) -> run_on(^work, lexer, points, a, k, ^run)
                 }
             }
             loop k in rule_kinds {
-                if set_has(viable[a], k) -> run_on(work, lexer, points, a, k, run)
+                if set_has(viable[a], k) -> run_on(^work, lexer, points, a, k, ^run)
             }
-            if word_shaped(work.tokens[a].text) -> _: set_union(run, word_bytes)
+            if word_shaped(work.tokens[a].text) -> _: set_union(^run, word_bytes)
             if points[a].len() > 0 -> start = char_columns(lexer, points[a][0], work.tokens[a].fold)
         } else if printed_kind(work, a) {
             loop k in set_items(viable[a]) {
-                if k < kinds && printed_kind(work, k) -> run_on(work, lexer, points, a, k, run)
+                if k < kinds && printed_kind(work, k) -> run_on(^work, lexer, points, a, k, ^run)
             }
             start = live_columns(lexer, [Int]{lexer.starts[a]})
         }
@@ -444,8 +444,8 @@ plan_printer: fn(work: ^GrammarWork, lexer: GrammarLexer, shapes: [GrammarShape]
     ^spaced: blank.copy()
     loop b in 0..<kinds {
         if !printed_kind(work, b) -> next
-        loop c in set_items(starts[b]) -> set_add(by_column[c], b)
-        if spacer >= 0 && set_meets(starts[b], word) && !set_meets(runs[spacer], starts[b]) -> set_add(spaced, b)
+        loop c in set_items(starts[b]) -> set_add(^by_column[c], b)
+        if spacer >= 0 && set_meets(starts[b], word) && !set_meets(runs[spacer], starts[b]) -> set_add(^spaced, b)
     }
     // Each kind's clashes: the kinds a text of it can run on into. Kinds
     // that run on into the same columns share one.
@@ -463,15 +463,15 @@ plan_printer: fn(work: ^GrammarWork, lexer: GrammarLexer, shapes: [GrammarShape]
         if at < 0 {
             at = clashes.len()
             ^clash: blank.copy()
-            loop c in set_items(runs[a]) -> _: set_union(clash, by_column[c])
+            loop c in set_items(runs[a]) -> _: set_union(^clash, by_column[c])
             clashes.push(clash)
             _: clash_of.add(key, at)
         }
         clash_at.push(at)
         ^row: clashes[at].copy()
         apart: separator != "" && !set_meets(runs[a], separator_columns)
-        if apart && ends_in_word(work, lexer, points, word, a) -> _: set_union(row, spaced)
-        place_row(glue, row, a * kinds)
+        if apart && ends_in_word(work, lexer, points, word, a) -> _: set_union(^row, spaced)
+        place_row(^glue, row, a * kinds)
     }
     ^reported: [Int:Bool]{}
     loop n in 0..<work.tree.nodes.len() {

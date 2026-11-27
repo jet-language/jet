@@ -98,45 +98,45 @@ pkg_dotnet_bind: fn(path: String, source: String, lib: String, cache: String) -[
     if !pkg_binder_is_ident(class) {
         return Err(ForeignBindError.Source("C# source needs an identifier filename matching its public class"))
     }
-    pkg_binder_create_dir_all(cache, "could not create .NET binding cache")
+    pkg_binder_create_dir_all(cache, "could not create .NET binding cache")?
     build: files.join(cache, ".dotnet-build-{lib}")
     pkg_binder_remove_tree_quiet(build)
-    pkg_binder_create_dir_all(build, "could not create .NET build directory")
-    pkg_binder_write(files.join(build, "{class}.cs"), source, "could not stage C# source")
+    pkg_binder_create_dir_all(build, "could not create .NET build directory")?
+    pkg_binder_write(files.join(build, "{class}.cs"), source, "could not stage C# source")?
     project: files.join(build, "Inspect.csproj")
-    pkg_binder_write(project, DOTNET_PROJECT.replace("@OUTPUT@", "Exe"), "could not write reflection project")
-    pkg_binder_write(files.join(build, "Program.cs"), DOTNET_INSPECTOR, "could not write reflection inspector")
-    pkg_dotnet_run([String]{"dotnet", "build", project, "-c", "Release", "--nologo", "-v:q", "--disable-build-servers"}, "dotnet")
-    inspected: pkg_dotnet_run([String]{"dotnet", files.join(build, "bin/Release/net8.0/Inspect.dll"), class}, "dotnet")
-    surface: pkg_dotnet_parse_surface(inspected.stdout, class)
+    pkg_binder_write(project, DOTNET_PROJECT.replace("@OUTPUT@", "Exe"), "could not write reflection project")?
+    pkg_binder_write(files.join(build, "Program.cs"), DOTNET_INSPECTOR, "could not write reflection inspector")?
+    pkg_dotnet_run([String]{"dotnet", "build", project, "-c", "Release", "--nologo", "-v:q", "--disable-build-servers"}, "dotnet")?
+    inspected: pkg_dotnet_run([String]{"dotnet", files.join(build, "bin/Release/net8.0/Inspect.dll"), class}, "dotnet")?
+    surface: pkg_dotnet_parse_surface(inspected.stdout, class)?
     files.remove(files.join(build, "Program.cs")) ?? return Err(ForeignBindError.IO("could not replace reflection inspector: {err}"))
-    pkg_binder_write(files.join(build, "Bridge.cs"), pkg_dotnet_render_cs(lib, surface), "could not write managed .NET bridge")
-    pkg_binder_write(project, DOTNET_PROJECT.replace("@OUTPUT@", "Library"), "could not write managed bridge project")
-    pkg_dotnet_run([String]{"dotnet", "build", project, "-c", "Release", "--nologo", "-v:q", "--disable-build-servers", "-p:AssemblyName=JetBinding"}, "dotnet")
+    pkg_binder_write(files.join(build, "Bridge.cs"), pkg_dotnet_render_cs(lib, surface), "could not write managed .NET bridge")?
+    pkg_binder_write(project, DOTNET_PROJECT.replace("@OUTPUT@", "Library"), "could not write managed bridge project")?
+    pkg_dotnet_run([String]{"dotnet", "build", project, "-c", "Release", "--nologo", "-v:q", "--disable-build-servers", "-p:AssemblyName=JetBinding"}, "dotnet")?
     managed: files.join(cache, "{lib}.dotnet")
     pkg_binder_remove_tree_quiet(managed)
-    pkg_binder_create_dir_all(managed, "could not create managed runtime cache")
+    pkg_binder_create_dir_all(managed, "could not create managed runtime cache")?
     assembly: files.join(managed, "JetBinding.dll")
-    pkg_binder_copy(files.join(build, "bin/Release/net8.0/JetBinding.dll"), assembly, "could not retain managed bridge assembly")
+    pkg_binder_copy(files.join(build, "bin/Release/net8.0/JetBinding.dll"), assembly, "could not retain managed bridge assembly")?
     runtime_config: files.join(managed, "JetBinding.runtimeconfig.json")
-    pkg_binder_write(runtime_config, DOTNET_RUNTIME_CONFIG, "could not write .NET runtime config")
-    hostfxr: pkg_dotnet_find_hostfxr()
+    pkg_binder_write(runtime_config, DOTNET_RUNTIME_CONFIG, "could not write .NET runtime config")?
+    hostfxr: pkg_dotnet_find_hostfxr()?
     stem: "jet_cs_{lib}"
     bridge: files.join(build, "{stem}.c")
     object: files.join(build, "{stem}.o")
     archive: files.join(cache, "lib{stem}.a")
-    pkg_binder_write(bridge, pkg_dotnet_render_c(lib, surface, hostfxr, assembly, runtime_config), "could not write native hostfxr bridge")
-    pkg_dotnet_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge, "-o", object}, "cc")
+    pkg_binder_write(bridge, pkg_dotnet_render_c(lib, surface, hostfxr, assembly, runtime_config), "could not write native hostfxr bridge")?
+    pkg_dotnet_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge, "-o", object}, "cc")?
     pkg_binder_remove_file_quiet(archive)
-    pkg_dotnet_run([String]{"ar", "rcs", archive, object}, "ar")
+    pkg_dotnet_run([String]{"ar", "rcs", archive, object}, "ar")?
     jet: pkg_dotnet_render_jet(lib, surface)
     ^identity: [U8]{}
-    pkg_binder_append_field(identity, DOTNET_BIND_SCHEMA.bytes())
-    pkg_binder_append_field(identity, source.bytes())
-    pkg_binder_append_field(identity, inspected.stdout)
+    pkg_binder_append_field(^identity, DOTNET_BIND_SCHEMA.bytes())
+    pkg_binder_append_field(^identity, source.bytes())
+    pkg_binder_append_field(^identity, inspected.stdout)
     loop byte in hostfxr.bytes() -> identity.push(byte)
     ^provenance: "schema={DOTNET_BIND_SCHEMA}\nsha256={pkg_sha256_hex(identity)}\nclass={surface.class}\nhostfxr={hostfxr}\n"
-    pkg_binder_append_artifact_boundary(provenance, CS_MODULE_ROOT, ".NET", lib, path, archive, "dotnet/cc/ar")
+    pkg_binder_append_artifact_boundary(^provenance, CS_MODULE_ROOT, ".NET", lib, path, archive, "dotnet/cc/ar")?
     ^bound: [String]{"new"}
     loop method in surface.methods -> bound.push(method.name)
     pkg_binder_remove_tree_quiet(build)
@@ -156,7 +156,7 @@ pkg_dotnet_parse_surface: fn(bytes: [U8], expected: String) -> DotNetSurface For
                 if fields.len() == 2 -> class = Val(fields[1])
             }
             "CTOR" -> {
-                params: pkg_dotnet_parse_scalars(fields, 1, "constructor")
+                params: pkg_dotnet_parse_scalars(fields, 1, "constructor")?
                 if ctor != None {
                     return Err(ForeignBindError.Source("overloaded C# constructors need an explicit overlay"))
                 }
@@ -173,7 +173,7 @@ pkg_dotnet_parse_surface: fn(bytes: [U8], expected: String) -> DotNetSurface For
                 }
                 names.push(name.copy())
                 result: DotNetScalar.parse(fields[3]) ?? return Err(ForeignBindError.Source("C# method `{name}` uses an unsupported return type; use long or double"))
-                params: pkg_dotnet_parse_scalars(fields, 4, name)
+                params: pkg_dotnet_parse_scalars(fields, 4, name)?
                 methods.push(DotNetMethod{name: name, is_static: fields[2] == "S", result: result, params: params})
             }
             else -> {}
@@ -334,7 +334,7 @@ pkg_dotnet_c_escape: fn(value: String) -> String Never! {
 
 // Every failing dotnet/cc/ar run is a `ToolFailed` with laundered detail.
 pkg_dotnet_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> BinderToolOutput ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, DOTNET_TOOL_ACTION)
+    output: pkg_binder_capture(argv, None, tool, DOTNET_TOOL_ACTION)?
     if output.success -> return Ok(output)
     Err(ForeignBindError.ToolFailed{tool: tool, action: DOTNET_TOOL_ACTION, detail: pkg_dotnet_launder(output.stdout, output.stderr)})
 }

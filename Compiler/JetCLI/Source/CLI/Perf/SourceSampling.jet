@@ -528,10 +528,10 @@ jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counter
     objects: jet_cli_perf_heap_objects(image)
     ^sampled: jet_cli_perf_samples_count(facts.lines, functions, inlines, owned, periods, allocs, names, words, jet_cli_perf_code_low(image), files: files.at, window: window)
     sampled.sampler = sampler
-    jet_cli_perf_samples_sources(sampled, files.paths)
-    jet_cli_perf_system_read(sampled, owned, threads, calls)
+    jet_cli_perf_samples_sources(^sampled, files.paths)
+    jet_cli_perf_system_read(^sampled, owned, threads, calls)
     loop index in 0..<sampled.heaps.len() {
-        jet_cli_perf_heap_retain(facts, objects, names, sampled.heaps[index])
+        jet_cli_perf_heap_retain(facts, objects, names, ^sampled.heaps[index])
     }
     sampled.instructions = jet_cli_perf_instructions_section(image, facts.level, sampled)
     Val(sampled)
@@ -1242,7 +1242,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             loop k in 2..<size + 1 {
                 word: at + k * 8
                 if word + 8 > words.len() -> break
-                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(sampled, places, resolved, owned, link_debug_addr(words, word), true))
+                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, link_debug_addr(words, word), true))
                 if held < 0 -> next
                 sampled.lines[held].allocations += allocations
                 break
@@ -1558,7 +1558,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             event: pc >> JET_CLI_PERF_TOPDOWN_EVENT_BITS
             past: pc & ((1 << JET_CLI_PERF_TOPDOWN_EVENT_BITS) - 1)
             if past != 0 {
-                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(sampled, places, resolved, owned, code_low + past - 1, false))
+                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, code_low + past - 1, false))
                 if held >= 0 {
                     loop sampled.lines[held].topdown.len() <= event {
                         sampled.lines[held].topdown.push(0)
@@ -1574,7 +1574,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             // A counter the session did not ask for has no period to weigh.
             counter: kind - 1
             if counter < sampled.periods.len() {
-                named: jet_cli_perf_pc_entry(sampled, pc)
+                named: jet_cli_perf_pc_entry(^sampled, pc)
                 sampled.pcs[named].events[counter] = sampled.pcs[named].events[counter] + sampled.periods[counter]
             }
             loop k in 0..<record {
@@ -1582,7 +1582,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 if counter >= sampled.periods.len() || word + 8 > words.len() -> break
                 // The first word keeps the record's length and kind above its program counter.
                 address: if k == 0 -> pc else -> link_debug_addr(words, word)
-                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(sampled, places, resolved, owned, address, k > 0))
+                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, address, k > 0))
                 if held < 0 -> next
                 sampled.lines[held].events[counter] = sampled.lines[held].events[counter] + sampled.periods[counter]
                 break
@@ -1609,9 +1609,9 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
         sample += 1
         sampled.total += U64{1}
         sampled.signals += U64{1}
-        sampled_at: jet_cli_perf_pc_entry(sampled, pc)
+        sampled_at: jet_cli_perf_pc_entry(^sampled, pc)
         sampled.pcs[sampled_at].samples += U64{1}
-        ^chain: jet_cli_perf_samples_chain(sampled, places, resolved, owned, pc, false)
+        ^chain: jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, pc, false)
         if chain.len() == 0 {
             if !native_at.has_key(pc) {
                 native_at[pc] = x64_image_function_find(sampled.functions, pc)
@@ -1619,11 +1619,11 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             native: native_at[pc]
             if native >= 0 && sampled.functions[native].name.starts_with(JET_CLI_PERF_HELPER_PREFIX) {
                 loop site in stack {
-                    held: jet_cli_perf_samples_chain(sampled, places, resolved, owned, site, true)
+                    held: jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, site, true)
                     if held.len() == 0 -> next
                     chain = held
                     sampled.helpers += U64{1}
-                    jet_cli_perf_helper_count(sampled.lines, chain[0], native)
+                    jet_cli_perf_helper_count(^sampled.lines, chain[0], native)
                     break
                 }
             }
@@ -1645,7 +1645,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
         // The innermost line of the checked source on the sample's stack.
         ^own: -1
         loop k in 0..<depth {
-            held: if k == 0 -> chain else -> jet_cli_perf_samples_chain(sampled, places, resolved, owned, stack[k - 1], true)
+            held: if k == 0 -> chain else -> jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, stack[k - 1], true)
             if own < 0 -> own = jet_cli_perf_samples_own(sampled, held)
             loop place in held {
                 if counted.has_key(place) && counted[place] == sample -> next
@@ -2510,8 +2510,8 @@ JetCLIPerfRunPlace: struct {
 jet_cli_perf_run_place: fn(source: JetCLIPerfSource) -> JetCLIPerfRunPlace? JetCLIReadError! {
     span: source.run_span ?? return Ok(None)
     if span.end <= span.start -> return Err(jet_cli_read_error("source sampling span is empty"))
-    start: jet_cli_perf_source_position(source.text, span.start)
-    end: jet_cli_perf_source_position(source.text, span.end)
+    start: jet_cli_perf_source_position(source.text, span.start)?
+    end: jet_cli_perf_source_position(source.text, span.end)?
     Ok(Val(JetCLIPerfRunPlace{location: TraceProfileSource{path: source.identity.path, sha256: source.identity.sha256, start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column}, symbol: JetSymbolRef{path: source.identity.path, name: "run"}}))
 }
 

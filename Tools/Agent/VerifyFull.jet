@@ -125,11 +125,11 @@ run: fn() {
         Setting{name: "TERM", value: "dumb"},
     }) -> state.env.push(setting)
 
-    closeout: run_child(state, "closeout-gate", [String]{binary, "{repo}/Tools/Agent/CloseoutGate.jet", "check"})
-    record(state, closeout.row)
+    closeout: run_child(^state, "closeout-gate", [String]{binary, "{repo}/Tools/Agent/CloseoutGate.jet", "check"})
+    record(^state, closeout.row)
     if closeout.row.status != "PASS" -> process.exit(1)
-    if !pin_source(state) -> process.exit(1)
-    if !check_pin(state, "source-integrity-before") -> process.exit(1)
+    if !pin_source(^state) -> process.exit(1)
+    if !check_pin(^state, "source-integrity-before") -> process.exit(1)
     root: state.repo.copy()
     state.env.push(Setting{name: "JET_TOOLCHAIN_ROOT", value: root.copy()})
     state.env.push(Setting{name: "JET_SCRATCH_ROOT", value: scratch_root()})
@@ -148,49 +148,49 @@ run: fn() {
     }) {
         ^argv: [String]{gate[1], "{root}/Tools/Agent/{gate[2]}"}
         loop index in 3..<gate.len() -> argv.push(gate[index])
-        ran: run_child(state, gate[0], argv)
-        record(state, ran.row)
+        ran: run_child(^state, gate[0], argv)
+        record(^state, ran.row)
     }
     // The standing native safety gate (Docs/Spec/safety.md): the full gate when
     // JET_SAFETY_ARTIFACTS names admitted native artifacts, else its source leg
     // with this compiler as the exact-head checker.
     artifacts: process.env_nonempty("JET_SAFETY_ARTIFACTS") ?? ""
     safety: if artifacts != "" -> [String]{binary, "{root}/Tools/Agent/SafetyGate.jet", "{scratch}/safety", artifacts} else -> [String]{binary, "{root}/Tools/Agent/SafetyGate.jet", "--source", "{scratch}/safety", binary}
-    safety_ran: run_child(state, "safety-gate", safety)
-    record(state, safety_ran.row)
+    safety_ran: run_child(^state, "safety-gate", safety)
+    record(^state, safety_ran.row)
     head: state.pin ?? ""
     loop suite in suites {
         if suite != "registries" {
             // `jet test Compiler --profile <suite>` runs that corpus in process with
             // JET from this environment, stages its rows in memory and writes its
             // case verdicts to $JET_CI_EVIDENCE_DIR/<suite>.json.
-            ^ran: run_child(state, suite, [String]{binary.copy(), "test", "{root}/Compiler", "--profile", suite.copy(), "--color=never"})
+            ^ran: run_child(^state, suite, [String]{binary.copy(), "test", "{root}/Compiler", "--profile", suite.copy(), "--color=never"})
             if ran.row.status == "PASS" {
-                testkit_verdict(ran.row, "{evidence}/{suite}.json", binary, suite)
+                testkit_verdict(^ran.row, "{evidence}/{suite}.json", binary, suite)
             }
-            record(state, ran.row)
+            record(^state, ran.row)
             next
         }
         output: "{scratch}/registries"
         manifest: "{output}/manifest.json"
-        ^listed: run_child(state, "registry-manifest", [String]{binary.copy(), "{root}/Tools/Agent/CompilerRegistries.jet", "manifest", head.copy(), "--out", output})
+        ^listed: run_child(^state, "registry-manifest", [String]{binary.copy(), "{root}/Tools/Agent/CompilerRegistries.jet", "manifest", head.copy(), "--out", output})
         if listed.row.status == "PASS" {
-            registry_verdict(listed.row, manifest, None, head, root, binary)
+            registry_verdict(^listed.row, manifest, None, head, root, binary)
         }
         passed: listed.row.status == "PASS"
-        record(state, listed.row)
+        record(^state, listed.row)
         if !passed {
-            record(state, blocked_row("registries", "prerequisite registry-manifest did not pass", "{evidence}/registries.log"))
+            record(^state, blocked_row("registries", "prerequisite registry-manifest did not pass", "{evidence}/registries.log"))
             next
         }
         receipt: "{evidence}/registries.json"
-        ^ran: run_child(state, "registries", [String]{binary.copy(), "{root}/Tools/Agent/CompilerRegistries.jet", "run", "--jet", binary.copy(), "--manifest", manifest.copy(), "--receipt", receipt.copy()})
+        ^ran: run_child(^state, "registries", [String]{binary.copy(), "{root}/Tools/Agent/CompilerRegistries.jet", "run", "--jet", binary.copy(), "--manifest", manifest.copy(), "--receipt", receipt.copy()})
         if ran.row.status == "PASS" {
-            registry_verdict(ran.row, manifest, Val(receipt), head, root, binary)
+            registry_verdict(^ran.row, manifest, Val(receipt), head, root, binary)
         }
-        record(state, ran.row)
+        record(^state, ran.row)
     }
-    check_pin(state, "source-integrity-after")
+    check_pin(^state, "source-integrity-after")
     verdict: if all_pass(state.rows) -> "PASS" else -> "FAIL"
     summary: "verify-full: {verdict}; complete evidence: {evidence}/verify-full-summary.tsv"
     if verdict == "PASS" -> term.eprint(summary) else -> process.fail(1, summary)
@@ -298,9 +298,9 @@ pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool Never
     }
     commit: head.output.trim()
     state.pin = Val(commit.copy())
-    export: run_child(state, "source-export", [String]{state.binary, "{state.repo}/Tools/Agent/ProofSource.jet", commit, state.repo})
+    export: run_child(^state, "source-export", [String]{state.binary, "{state.repo}/Tools/Agent/ProofSource.jet", commit, state.repo})
     passed: export.row.status == "PASS"
-    record(state, export.row)
+    record(^state, export.row)
     if passed -> state.repo = export.output.trim().copy()
     passed
 }
@@ -341,7 +341,7 @@ check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool Never! {
     }
     files.write(log, text) ?? return abort("verify-full: `{log}` cannot be written: {err}")
     passed: row.status == "PASS"
-    record(state, row)
+    record(^state, row)
     passed
 }
 
@@ -403,10 +403,10 @@ fail_row: fn(row: ^Row, reason: String) Never! {
 // A testkit suite passes only when its report names this compiler and every
 // case of that suite is PASS.
 testkit_verdict: fn(row: ^Row, report: String, binary: String, suite: String) -[FS]> () {
-    tree: read_document(report) ?? return fail_row(row, "testkit report `{report}` is missing or not JSON")
+    tree: read_document(report) ?? return fail_row(^row, "testkit report `{report}` is missing or not JSON")
     results: array_field(tree, "results")
     if text_field(tree, "jet") != binary || results.len() == 0 || results.any(fn(result) { text_field(result, "status") != "PASS" || text_field(result, "suite") != suite }) {
-        return fail_row(row, "missing, skipped, refused, wrong-suite or non-PASS testkit case verdict")
+        return fail_row(^row, "missing, skipped, refused, wrong-suite or non-PASS testkit case verdict")
     }
     row.total = Val(results.len())
     row.passed = Val(results.len())
@@ -415,16 +415,16 @@ testkit_verdict: fn(row: ^Row, report: String, binary: String, suite: String) -[
 // The registry manifest must be pinned to this source and complete; the run
 // receipt, when given, must pass every manifest entry with this compiler.
 registry_verdict: fn(row: ^Row, manifest_path: String, receipt_path: String?, head: String, root: String, binary: String) -[FS]> () {
-    manifest: read_document(manifest_path) ?? return fail_row(row, "registry manifest `{manifest_path}` is missing or not JSON")
+    manifest: read_document(manifest_path) ?? return fail_row(^row, "registry manifest `{manifest_path}` is missing or not JSON")
     entries: array_field(manifest, "entries")
     complete: if field(manifest, "completeCompilerRegistries") == .Bool(flag) -> flag else -> false
     if text_field(manifest, "head") != head || text_field(manifest, "repo") != root || !complete || entries.len() == 0 || entries.any(fn(entry) { text_field(entry, "status") == "BLOCKED" }) {
-        return fail_row(row, "registry manifest is missing, unpinned, incomplete or BLOCKED")
+        return fail_row(^row, "registry manifest is missing, unpinned, incomplete or BLOCKED")
     }
     ^ids: [String]{}
     loop entry in entries {
         id: text_field(entry, "id")
-        if ids.contains(id) -> return fail_row(row, "duplicate registry manifest entries")
+        if ids.contains(id) -> return fail_row(^row, "duplicate registry manifest entries")
         ids.push(id.copy())
     }
     count: ids.len()
@@ -432,7 +432,7 @@ registry_verdict: fn(row: ^Row, manifest_path: String, receipt_path: String?, he
         row.total = Val(count)
         return
     }
-    receipt: read_document(path) ?? return fail_row(row, "registry receipt `{path}` is missing or not JSON")
+    receipt: read_document(path) ?? return fail_row(^row, "registry receipt `{path}` is missing or not JSON")
     ran: array_field(receipt, "entries")
     // Same length, each receipt id a distinct manifest id: the same id set.
     ^ran_ids: [String]{}
@@ -443,7 +443,7 @@ registry_verdict: fn(row: ^Row, manifest_path: String, receipt_path: String?, he
         ran_ids.push(id.copy())
     }
     if text_field(receipt, "status") != "PASS" || text_field(receipt, "head") != head || text_field(receipt, "jet") != binary || int_field(receipt, "total") != Val(count) || int_field(receipt, "passed") != Val(count) || int_field(receipt, "blocked") != Val(0) || int_field(receipt, "failed") != Val(0) || ran.len() != count || ran.any(fn(entry) { text_field(entry, "status") != "PASS" }) || !same_ids {
-        return fail_row(row, "registry receipt has missing, unpinned, blocked, failed or non-PASS entries")
+        return fail_row(^row, "registry receipt has missing, unpinned, blocked, failed or non-PASS entries")
     }
     row.total = Val(count)
     row.passed = Val(count)

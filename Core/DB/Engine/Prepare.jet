@@ -164,7 +164,7 @@ take_parse: fn(p: ^cg.Parse) -> cg.Parse Never! {
 // left in pNewTable is freed, and the statement's parameter list. Triggers
 // are not in this build, so pNewTrigger is never set.
 run_parser_cleanup: fn(p: ^cg.Parse, a: ^ast.AST) Never! {
-    if p.f.new_table >= 0 && !cg.in_special_parse(a) -> conn.delete_table(p.db, p.f.new_table)
+    if p.f.new_table >= 0 && !cg.in_special_parse(a) -> conn.delete_table(^p.db, p.f.new_table)
     p.f.new_table = -1
     a.ctx.vlist = [ast.SQLVar]{}
 }
@@ -185,37 +185,37 @@ finish_coding: fn(p: ^cg.Parse, a: ^ast.AST) -[DB]> Never! {
             a.ctx.rc = base.DONE
             return
         }
-        cg.get_vdbe(p)
+        cg.get_vdbe(^p)
     }
     // RETURNING is not in this build (add_returning fails), so bReturning
     // is never set and its cursor loop is not coded.
-    _: cg.op0(p, opc.OP_HALT)
+    _: cg.op0(^p, opc.OP_HALT)
     // The cookie mask has a bit for each database the statement uses:
     // start a transaction on each and verify its schema cookie.
-    cg.v_jump_here(p, 0)
+    cg.v_jump_here(^p, 0)
     loop i_db in 0..<p.db.dbs.len() {
         bit: 1 << i_db
         if p.f.cookie_mask & bit == 0 -> next
-        cg.v_uses_btree(p, i_db)
+        cg.v_uses_btree(^p, i_db)
         s: p.db.dbs[i_db].schema
         write: if p.f.write_mask & bit != 0 -> 1 else -> 0
-        _: cg.op4_int(p, opc.OP_TRANSACTION, i_db, write, p.db.schemas[s].schema_cookie, p.db.schemas[s].generation)
-        if !p.db.init.busy -> cg.v_change_p5(p, 1)
+        _: cg.op4_int(^p, opc.OP_TRANSACTION, i_db, write, p.db.schemas[s].schema_cookie, p.db.schemas[s].generation)
+        if !p.db.init.busy -> cg.v_change_p5(^p, 1)
     }
     // apVtabLock is empty: no virtual table exists in this build, so no
     // OP_VBegin is coded. Table locks are shared-cache only (not built).
     p.f.vtab_lock = [Int]{}
-    if p.f.ainc >= 0 -> ins.autoincrement_begin(p, a)
+    if p.f.ainc >= 0 -> ins.autoincrement_begin(^p, ^a)
     l: p.f.const_expr
     if l >= 0 {
         p.f.ok_const_factor = false
         loop i in 0..<ast.list_len(a, l) {
-            ex.expr_code(p, a, a.lists[l].items[i].expr, a.lists[l].items[i].const_reg)
+            ex.expr_code(^p, ^a, a.lists[l].items[i].expr, a.lists[l].items[i].const_reg)
         }
     }
-    _: cg.goto(p, 1)
+    _: cg.goto(^p, 1)
     if a.ctx.nerr == 0 {
-        aux.make_ready(p.db, p.f.v, a.ctx.nvar, p.f.n_mem, p.f.n_tab, a.ctx.explain, p.f.is_multi_write && p.f.may_abort)
+        aux.make_ready(^p.db, ^p.f.v, a.ctx.nvar, p.f.n_mem, p.f.n_tab, a.ctx.explain, p.f.is_multi_write && p.f.may_abort)
         // p->pVList = pParse->pVList: the names of the parameters.
         ^names: [[U8]?]{}
         loop _ in 0..<a.ctx.nvar -> names.push(None)
@@ -234,54 +234,54 @@ EngineBuilder: struct {
     p: cg.Parse,
 
     impl parse.SQLBuilder {
-        finish_coding: fn(^self, a: ^ast.AST) -[DB]> Never! { finish_coding(self.p, a) }
+        finish_coding: fn(^self, a: ^ast.AST) -[DB]> Never! { finish_coding(^self.p, ^a) }
 
         begin_transaction: fn(^self, a: ^ast.AST, kind: Int) -[DB]> Never! {
-            bld.begin_transaction(self.p, a, kind)
+            bld.begin_transaction(^self.p, ^a, kind)
         }
 
         end_transaction: fn(^self, a: ^ast.AST, op: Int) -[DB]> Never! {
-            bld.end_transaction(self.p, a, op)
+            bld.end_transaction(^self.p, ^a, op)
         }
 
         savepoint: fn(^self, a: ^ast.AST, op: Int, name: ast.SQLTok) -[DB]> Never! {
-            unsupported(a, "SAVEPOINT")
+            unsupported(^a, "SAVEPOINT")
         }
 
         start_table: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, is_temp: Int, is_view: Int, is_virtual: Int, no_err: Int) -[DB]> Never! {
-            bld.start_table(self.p, a, name1, name2, is_temp != 0, is_view != 0, is_virtual != 0, no_err != 0)
+            bld.start_table(^self.p, ^a, name1, name2, is_temp != 0, is_view != 0, is_virtual != 0, no_err != 0)
         }
 
         end_table: fn(^self, a: ^ast.AST, cons: ast.SQLTok, end: ast.SQLTok, tab_opts: Int, select: Int) -[DB]> Never! {
-            bld.end_table(self.p, a, cons, end, tab_opts, select)
+            bld.end_table(^self.p, ^a, cons, end, tab_opts, select)
         }
 
         add_column: fn(^self, a: ^ast.AST, name: ast.SQLTok, typ: ast.SQLTok) -[DB]> Never! {
-            bld.add_column(self.p, a, name, typ)
+            bld.add_column(^self.p, ^a, name, typ)
         }
 
         add_default_value: fn(^self, a: ^ast.AST, e: Int, start: Int, end: Int) -[DB]> Never! {
-            bld.add_default_value(self.p, a, e, start, end)
+            bld.add_default_value(^self.p, ^a, e, start, end)
         }
 
         add_not_null: fn(^self, a: ^ast.AST, on_error: Int) -[DB]> Never! {
-            bld.add_not_null(self.p, a, on_error)
+            bld.add_not_null(^self.p, a, on_error)
         }
 
         add_primary_key: fn(^self, a: ^ast.AST, list: Int, on_error: Int, autoinc: Int, sort_order: Int) -[DB]> Never! {
-            bld.add_primary_key(self.p, a, list, on_error, autoinc != 0, sort_order)
+            bld.add_primary_key(^self.p, ^a, list, on_error, autoinc != 0, sort_order)
         }
 
         create_index: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, tbl: Int, list: Int, on_error: Int, start: ast.SQLTok, where_expr: Int, sort_order: Int, if_not_exist: Int, idx_type: Int) -[DB]> Never! {
-            bld.create_index(self.p, a, name1, name2, tbl, list, on_error, start, where_expr, sort_order, if_not_exist != 0, idx_type)
+            bld.create_index(^self.p, ^a, name1, name2, tbl, list, on_error, start, where_expr, sort_order, if_not_exist != 0, idx_type)
         }
 
         add_check_constraint: fn(^self, a: ^ast.AST, e: Int, start: Int, end: Int) -[DB]> Never! {
-            bld.add_check_constraint(self.p, a, e, start, end)
+            bld.add_check_constraint(^self.p, ^a, e, start, end)
         }
 
         create_foreign_key: fn(^self, a: ^ast.AST, from_cols: Int, to: ast.SQLTok, to_cols: Int, flags: Int) -[DB]> Never! {
-            unsupported(a, "FOREIGN KEY")
+            unsupported(^a, "FOREIGN KEY")
         }
 
         // sqlite3DeferForeignKey returns when the table has no foreign key,
@@ -289,130 +289,130 @@ EngineBuilder: struct {
         defer_foreign_key: fn(^self, a: ^ast.AST, deferred: Int) -[DB]> Never! {}
 
         add_collate_type: fn(^self, a: ^ast.AST, name: ast.SQLTok) -[DB]> Never! {
-            bld.add_collate_type(self.p, a, name)
+            bld.add_collate_type(^self.p, ^a, name)
         }
 
         add_generated: fn(^self, a: ^ast.AST, e: Int, typ: ast.SQLTok) -[DB]> Never! {
-            bld.add_generated(self.p, a, e, typ)
+            bld.add_generated(^self.p, ^a, e, typ)
         }
 
         drop_table: fn(^self, a: ^ast.AST, name: Int, is_view: Int, no_err: Int) -[DB]> Never! {
-            bld.drop_table(self.p, a, name, is_view != 0, no_err != 0)
+            bld.drop_table(^self.p, ^a, name, is_view != 0, no_err != 0)
         }
 
         create_view: fn(^self, a: ^ast.AST, begin: ast.SQLTok, name1: ast.SQLTok, name2: ast.SQLTok, cols: Int, select: Int, is_temp: Int, no_err: Int) -[DB]> Never! {
-            unsupported(a, "CREATE VIEW")
+            unsupported(^a, "CREATE VIEW")
         }
 
         // cmd ::= select: sqlite3Select with an SRT_Output destination.
         select_output: fn(^self, a: ^ast.AST, select: Int) -[DB]> Never! {
             ^dest: ex.select_dest_init(cg.SRT_OUTPUT, 0)
-            _: sel.select(self.p, a, select, dest)
+            _: sel.select(^self.p, ^a, select, ^dest)
         }
 
         // The grammar passes ORDER BY and LIMIT on DELETE only when built with
         // SQLITE_ENABLE_UPDATE_DELETE_LIMIT, which this build is not.
         delete_from: fn(^self, a: ^ast.AST, src: Int, where_expr: Int, order_by: Int, limit: Int) -[DB]> Never! {
             if order_by >= 0 || limit >= 0 {
-                unsupported(a, "ORDER BY or LIMIT on DELETE")
-                ast.src_list_delete(a, src)
-                ast.expr_delete(a, where_expr)
+                unsupported(^a, "ORDER BY or LIMIT on DELETE")
+                ast.src_list_delete(^a, src)
+                ast.expr_delete(^a, where_expr)
                 return
             }
-            del.delete_from(self.p, a, src, where_expr)
+            del.delete_from(^self.p, ^a, src, where_expr)
         }
 
         add_returning: fn(^self, a: ^ast.AST, list: Int) -[DB]> Never! {
-            unsupported(a, "RETURNING")
+            unsupported(^a, "RETURNING")
         }
 
         update: fn(^self, a: ^ast.AST, src: Int, changes: Int, where_expr: Int, on_error: Int, order_by: Int, limit: Int, upsert: Int) -[DB]> Never! {
-            upd.update(self.p, a, src, changes, where_expr, on_error, order_by, limit, upsert)
+            upd.update(^self.p, ^a, src, changes, where_expr, on_error, order_by, limit, upsert)
         }
 
         insert: fn(^self, a: ^ast.AST, src: Int, select: Int, cols: Int, on_error: Int, upsert: Int) -[DB]> Never! {
-            ins.insert(self.p, a, src, select, cols, on_error, upsert)
+            ins.insert(^self.p, ^a, src, select, cols, on_error, upsert)
         }
 
         drop_index: fn(^self, a: ^ast.AST, name: Int, if_exists: Int) -[DB]> Never! {
-            unsupported(a, "DROP INDEX")
+            unsupported(^a, "DROP INDEX")
         }
 
         vacuum: fn(^self, a: ^ast.AST, name: ast.SQLTok, into: Int) -[DB]> Never! {
-            unsupported(a, "VACUUM")
+            unsupported(^a, "VACUUM")
         }
 
         pragma: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, value: ast.SQLTok, minus: Int) -[DB]> Never! {
-            func.pragma(self.p, a, name1, name2, value, minus)
+            func.pragma(^self.p, ^a, name1, name2, value, minus)
         }
 
         begin_trigger: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, tr_tm: Int, op: Int, columns: Int, table: Int, when: Int, is_temp: Int, no_err: Int) -[DB]> Never! {
-            unsupported(a, "CREATE TRIGGER")
+            unsupported(^a, "CREATE TRIGGER")
         }
 
         finish_trigger: fn(^self, a: ^ast.AST, steps: Int, all: ast.SQLTok) -[DB]> Never! {
-            unsupported(a, "CREATE TRIGGER")
+            unsupported(^a, "CREATE TRIGGER")
         }
 
         drop_trigger: fn(^self, a: ^ast.AST, name: Int, no_err: Int) -[DB]> Never! {
-            unsupported(a, "DROP TRIGGER")
+            unsupported(^a, "DROP TRIGGER")
         }
 
         attach: fn(^self, a: ^ast.AST, filename: Int, dbname: Int, key: Int) -[DB]> Never! {
-            unsupported(a, "ATTACH")
+            unsupported(^a, "ATTACH")
         }
 
-        detach: fn(^self, a: ^ast.AST, dbname: Int) -[DB]> Never! { unsupported(a, "DETACH") }
+        detach: fn(^self, a: ^ast.AST, dbname: Int) -[DB]> Never! { unsupported(^a, "DETACH") }
 
         reindex: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok) -[DB]> Never! {
-            unsupported(a, "REINDEX")
+            unsupported(^a, "REINDEX")
         }
 
         analyze: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok) -[DB]> Never! {
-            unsupported(a, "ANALYZE")
+            unsupported(^a, "ANALYZE")
         }
 
         alter_rename_table: fn(^self, a: ^ast.AST, src: Int, name: ast.SQLTok) -[DB]> Never! {
-            alter_table(self.p, a, src)
+            alter_table(^self.p, ^a, src)
         }
 
         alter_begin_add_column: fn(^self, a: ^ast.AST, src: Int) -[DB]> Never! {
-            alter_table(self.p, a, src)
+            alter_table(^self.p, ^a, src)
         }
 
         alter_finish_add_column: fn(^self, a: ^ast.AST, col_def: ast.SQLTok) -[DB]> Never! {
-            unsupported(a, "ALTER TABLE")
+            unsupported(^a, "ALTER TABLE")
         }
 
         alter_drop_column: fn(^self, a: ^ast.AST, src: Int, name: ast.SQLTok) -[DB]> Never! {
-            alter_table(self.p, a, src)
+            alter_table(^self.p, ^a, src)
         }
 
         alter_rename_column: fn(^self, a: ^ast.AST, src: Int, old_name: ast.SQLTok, new_name: ast.SQLTok) -[DB]> Never! {
-            alter_table(self.p, a, src)
+            alter_table(^self.p, ^a, src)
         }
 
         vtab_begin_parse: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, module_name: ast.SQLTok, if_not_exists: Int) -[DB]> Never! {
-            unsupported(a, "CREATE VIRTUAL TABLE")
+            unsupported(^a, "CREATE VIRTUAL TABLE")
         }
 
         vtab_finish_parse: fn(^self, a: ^ast.AST, end: ast.SQLTok) -[DB]> Never! {
-            unsupported(a, "CREATE VIRTUAL TABLE")
+            unsupported(^a, "CREATE VIRTUAL TABLE")
         }
 
         vtab_arg_init: fn(^self, a: ^ast.AST) -[DB]> Never! {
-            unsupported(a, "CREATE VIRTUAL TABLE")
+            unsupported(^a, "CREATE VIRTUAL TABLE")
         }
 
         vtab_arg_extend: fn(^self, a: ^ast.AST, t: ast.SQLTok) -[DB]> Never! {
-            unsupported(a, "CREATE VIRTUAL TABLE")
+            unsupported(^a, "CREATE VIRTUAL TABLE")
         }
     }
 }
 
 // The error of a statement this build does not have.
 unsupported: fn(a: ^ast.AST, what: String) Never! {
-    if a.ctx.nerr == 0 -> ast.error(a, "{what} is not supported in this build")
+    if a.ctx.nerr == 0 -> ast.error(^a, "{what} is not supported in this build")
 }
 
 // The start of sqlite3AlterRenameTable, sqlite3AlterBeginAddColumn,
@@ -421,10 +421,10 @@ unsupported: fn(a: ^ast.AST, what: String) Never! {
 alter_table: fn(p: ^cg.Parse, a: ^ast.AST, src: Int) -[DB]> Never! {
     if !p.db.malloc_failed {
         si: ast.src_item(a, src, 0)
-        t: cat.locate_table_item(p, a, 0, si)
-        if t >= 0 -> unsupported(a, "ALTER TABLE")
+        t: cat.locate_table_item(^p, ^a, 0, si)
+        if t >= 0 -> unsupported(^a, "ALTER TABLE")
     }
-    ast.src_list_delete(a, src)
+    ast.src_list_delete(^a, src)
 }
 
 // ---------------------------------------------------------------------------
@@ -437,10 +437,10 @@ EngineGen: struct {
         // sqlite3ReadSchema (prepare.c).
         read_schema: fn(self, p: ^cg.Parse, a: ^ast.AST) -[DB]> Int Never! {
             if p.db.init.busy -> return base.OK
-            ^db: cg.take_conn(p.db)
+            ^db: cg.take_conn(^p.db)
             ^h: EngineHost{unused: 0}
             ^err: [U8]?{None}
-            rc: init<EngineHost>(h, db, a, err)
+            rc: init<EngineHost>(^h, ^db, ^a, ^err)
             if rc != base.OK {
                 a.ctx.rc = rc
                 a.ctx.nerr += 1
@@ -516,10 +516,10 @@ EngineGen: struct {
             p.f.rename = -1
             saved_flags: p.db.m_db_flags
             p.db.m_db_flags |= conn.DBFLAG_PREFER_BUILTIN
-            ^b: EngineBuilder{p: take_parse(p)}
-            _: parse.run_parser<EngineBuilder>(b, a)
+            ^b: EngineBuilder{p: take_parse(^p)}
+            _: parse.run_parser<EngineBuilder>(^b, ^a)
             p = b.p
-            run_parser_cleanup(p, a)
+            run_parser_cleanup(^p, ^a)
             p.db.m_db_flags = saved_flags
             a.ctx.sql = s_sql
             a.ctx.tail = s_tail
@@ -545,26 +545,26 @@ EngineGen: struct {
         }
 
         select: fn(self, p: ^cg.Parse, a: ^ast.AST, s: Int, dest: ^cg.SelectDest) -[DB]> Int Never! {
-            sel.select(p, a, s, dest)
+            sel.select(^p, ^a, s, ^dest)
         }
 
         select_prep: fn(self, p: ^cg.Parse, a: ^ast.AST, s: Int, outer_nc: Int) -[DB]> Never! {
-            sel.select_prep(p, a, s, outer_nc)
+            sel.select_prep(^p, ^a, s, outer_nc)
         }
 
         select_expand: fn(self, p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Never! {
-            sel.select_expand(p, a, s)
+            sel.select_expand(^p, ^a, s)
         }
 
         result_set_of_select: fn(self, p: ^cg.Parse, a: ^ast.AST, s: Int, aff: Int) -[DB]> Int Never! {
-            sel.result_set_of_select(p, a, s, aff)
+            sel.result_set_of_select(^p, ^a, s, aff)
         }
 
         // sqlite3ViewGetColumnNames: an ordinary table has its columns. Views
         // and virtual tables are not in this build.
         view_get_column_names: fn(self, p: ^cg.Parse, a: ^ast.AST, t: Int) -[DB]> Int Never! {
             if p.db.tables[t].tab_type == conn.TABTYP_NORM -> return 0
-            ast.error(a, "Views are not supported in this build")
+            ast.error(^a, "Views are not supported in this build")
             1
         }
 
@@ -649,7 +649,7 @@ EngineHost: struct {
 
         // The builtin SQL functions (func.c, json.c, window.c).
         func_call: fn(^self, db: ^conn.Conn, v: ^conn.Vdbe, method: Int) -[DB]> Never! {
-            func.builtin_call(db, v, method)
+            func.builtin_call(^db, ^v, method)
         }
 
         // No commit, rollback or update hook can be set in this build.
@@ -684,9 +684,9 @@ EngineHost: struct {
                 db.m_trace = 0
             }
             ^h: EngineHost{unused: 0}
-            ^a: cg.take_ast(db)
+            ^a: cg.take_ast(^db)
             ^data: init_data_new(0, 0)
-            rc: exec_in<EngineHost>(h, db, a, sql, false, data, err)
+            rc: exec_in<EngineHost>(^h, ^db, ^a, sql, false, ^data, ^err)
             db.ast = a
             db.has_auth = saved_auth
             db.m_trace = saved_trace
@@ -696,8 +696,8 @@ EngineHost: struct {
         // OP_ParseSchema without a WHERE clause: sqlite3InitOne.
         init_one: fn(^self, db: ^conn.Conn, i_db: Int, flags: Int, err: ^[U8]?) -[DB]> Int Never! {
             ^h: EngineHost{unused: 0}
-            ^a: cg.take_ast(db)
-            rc: init_one<EngineHost>(h, db, a, i_db, err, flags)
+            ^a: cg.take_ast(^db)
+            rc: init_one<EngineHost>(^h, ^db, ^a, i_db, ^err, flags)
             db.ast = a
             rc
         }
@@ -706,7 +706,7 @@ EngineHost: struct {
         // rows, through sqlite3InitCallback with db->init.busy set.
         parse_schema: fn(^self, db: ^conn.Conn, i_db: Int, where: [U8], err: ^[U8]?) -[DB]> Int Never! {
             ^h: EngineHost{unused: 0}
-            ^a: cg.take_ast(db)
+            ^a: cg.take_ast(^db)
             ^data: init_data_new(i_db, 0)
             data.mx_page = btree.btree_last_page(db.btrees[db.dbs[i_db].bt])
             ^sql: concat("SELECT*FROM\"".bytes(), quote_w(db.dbs[i_db].name))
@@ -715,7 +715,7 @@ EngineHost: struct {
             sql = concat(sql, " ORDER BY rowid".bytes())
             db.init.busy = true
             ^ignored: [U8]?{None}
-            ^rc: exec_in<EngineHost>(h, db, a, sql, true, data, ignored)
+            ^rc: exec_in<EngineHost>(^h, ^db, ^a, sql, true, ^data, ^ignored)
             if rc == base.OK -> rc = data.rc
             // The reparse must find at least one row, or the schema table is
             // corrupt.
@@ -739,7 +739,7 @@ EngineHost: struct {
 
         reprepare: fn(^self, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
             ^h: EngineHost{unused: 0}
-            reprepare<EngineHost>(h, db, v)
+            reprepare<EngineHost>(^h, ^db, ^v)
         }
     }
 }
@@ -776,11 +776,11 @@ init_callback: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, data: ^InitDa
     argv: argv0
     data.n_init_row += 1
     if db.malloc_failed {
-        corrupt_schema(db, data, argv[0], argv[1], None)
+        corrupt_schema(db, ^data, argv[0], argv[1], None)
         return 1
     }
     sql: argv[4] ?? [U8]{}
-    if argv[3] == None -> corrupt_schema(db, data, argv[0], argv[1], None) else if argv[4] != None && sql.len() >= 2 && init_lower(Int{sql[0]}) == 99 && init_lower(Int{sql[1]}) == 114 {
+    if argv[3] == None -> corrupt_schema(db, ^data, argv[0], argv[1], None) else if argv[4] != None && sql.len() >= 2 && init_lower(Int{sql[0]}) == 99 && init_lower(Int{sql[1]}) == 114 {
         // A CREATE TABLE, INDEX or VIEW: with db->init.busy set, the parser
         // builds the schema object and generates no code.
         saved_i_db: db.init.i_db
@@ -789,36 +789,36 @@ init_callback: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, data: ^InitDa
         db.init.new_tnum = tnum ?? 0
         // sqlite3Config.bExtraSchemaChecks is on by default.
         if tnum == None || (db.init.new_tnum > data.mx_page && data.mx_page > 0) {
-            corrupt_schema(db, data, argv[0], argv[1], Val("invalid rootpage".bytes()))
+            corrupt_schema(db, ^data, argv[0], argv[1], Val("invalid rootpage".bytes()))
         }
         db.init.orphan_trigger = false
         ^az: [[U8]]{}
         loop x in argv -> az.push(x ?? [U8]{})
         db.init.az_init = az
-        r: prepare_in<H>(h, db, a, sql, -1, 0, None)
+        r: prepare_in<H>(^h, ^db, ^a, sql, -1, 0, None)
         rc: db.err_code
         db.init.i_db = saved_i_db
         if rc != base.OK {
             if !db.init.orphan_trigger {
                 if rc > data.rc -> data.rc = rc
-                if rc == base.NOMEM -> aux.oom_fault(db) else if rc != base.INTERRUPT && rc & 255 != base.LOCKED {
-                    corrupt_schema(db, data, argv[0], argv[1], Val(errmsg(db).bytes()))
+                if rc == base.NOMEM -> aux.oom_fault(^db) else if rc != base.INTERRUPT && rc & 255 != base.LOCKED {
+                    corrupt_schema(db, ^data, argv[0], argv[1], Val(errmsg(db).bytes()))
                 }
             }
         }
         db.init.az_init = [[U8]]{}
-        _: finalize_stmt_in<H>(h, db, r.stmt)
+        _: finalize_stmt_in<H>(^h, ^db, r.stmt)
     } else if argv[1] == None || (argv[4] != None && sql.len() > 0 && sql[0] != (U8{0})) {
-        corrupt_schema(db, data, argv[0], argv[1], None)
+        corrupt_schema(db, ^data, argv[0], argv[1], None)
     } else {
         // An empty sql column is an index a CREATE TABLE's PRIMARY KEY or
         // UNIQUE made, which it already built: record its root page.
         ix: conn.find_index(db, argv[1] ?? [U8]{}, Val(db.dbs[i_db].name))
-        if ix < 0 -> corrupt_schema(db, data, argv[0], argv[1], Val("orphan index".bytes())) else {
+        if ix < 0 -> corrupt_schema(db, ^data, argv[0], argv[1], Val("orphan index".bytes())) else {
             tnum: util.get_uint32(argv[3] ?? [U8]{})
             db.indexes[ix].tnum = tnum ?? 0
             if tnum == None || db.indexes[ix].tnum < 2 || db.indexes[ix].tnum > data.mx_page || bld.index_has_duplicate_root_page(db, ix) {
-                corrupt_schema(db, data, argv[0], argv[1], Val("invalid rootpage".bytes()))
+                corrupt_schema(db, ^data, argv[0], argv[1], Val("invalid rootpage".bytes()))
             }
         }
     }
@@ -833,21 +833,21 @@ init_one: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, err: ^[
     schema_name: bld.schema_table(i_db).bytes()
     ^data: init_data_new(i_db, flags)
     ^args: [[U8]?]{Val("table".bytes()), Val(schema_name), Val(schema_name), Val("1".bytes()), Val(SCHEMA_TABLE_SQL.bytes())}
-    _: init_callback<H>(h, db, a, data, Val(args))
+    _: init_callback<H>(^h, ^db, ^a, ^data, Val(args))
     db.m_db_flags &= mask
     if data.err != None -> err = data.err
     ^rc: data.rc
     ^opened: false
     if rc == base.OK {
         bt: db.dbs[i_db].bt
-        if bt < 0 -> db_set_property(db, 1, conn.DB_SCHEMA_LOADED) else {
-            rc = init_one_read(h, db, a, i_db, err, data, opened)
-            if opened -> _: btree.btree_commit(db.btrees[db.dbs[i_db].bt])
+        if bt < 0 -> db_set_property(^db, 1, conn.DB_SCHEMA_LOADED) else {
+            rc = init_one_read(^h, ^db, ^a, i_db, ^err, ^data, ^opened)
+            if opened -> _: btree.btree_commit(^db.btrees[db.dbs[i_db].bt])
         }
     }
     if rc != base.OK {
-        if rc == base.NOMEM || rc == base.IOERR_NOMEM -> aux.oom_fault(db)
-        conn.reset_one_schema(db, i_db)
+        if rc == base.NOMEM || rc == base.IOERR_NOMEM -> aux.oom_fault(^db)
+        conn.reset_one_schema(^db, i_db)
     }
     db.init.busy = false
     rc
@@ -860,7 +860,7 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
     s: db.dbs[i_db].schema
     if btree.btree_txn_state(db.btrees[bt]) == btree.TRANS_NONE {
         ^ignored: 0
-        rc: btree.btree_begin_trans(db.btrees[bt], 0, ignored)
+        rc: btree.btree_begin_trans(^db.btrees[bt], 0, ^ignored)
         if rc != base.OK {
             err = Val(base.error_string(rc).bytes())
             return rc
@@ -882,7 +882,7 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
             if db.n_vdbe_active > 0 && encoding != db.enc && db.m_db_flags & conn.DBFLAG_VACUUM == 0 {
                 return base.LOCKED
             }
-            cat.set_text_encoding(db, encoding)
+            cat.set_text_encoding(^db, encoding)
         } else if meta[btree.BTREE_TEXT_ENCODING - 1] & 3 != db.enc {
             err = Val("attached databases must use the same text encoding as main database".bytes())
             return base.ERROR
@@ -894,7 +894,7 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
         if size < 0 -> size = 0 - size
         if size == 0 -> size = btree.DEFAULT_CACHE_SIZE
         db.schemas[s].cache_size = size
-        btree.btree_set_cache_size(db.btrees[bt], size)
+        btree.btree_set_cache_size(^db.btrees[bt], size)
     }
     db.schemas[s].file_format = meta[btree.BTREE_FILE_FORMAT - 1] & 255
     if db.schemas[s].file_format == 0 -> db.schemas[s].file_format = 1
@@ -913,18 +913,18 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
     saved_auth: db.has_auth
     db.has_auth = false
     ^ignored: [U8]?{None}
-    ^rc: exec_in<H>(h, db, a, sql, true, data, ignored)
+    ^rc: exec_in<H>(^h, ^db, ^a, sql, true, ^data, ^ignored)
     db.has_auth = saved_auth
     if data.err != None -> err = data.err
     if rc == base.OK -> rc = data.rc
-    if rc == base.OK -> _: h.load_analysis(db, i_db)
+    if rc == base.OK -> _: h.load_analysis(^db, i_db)
     if db.malloc_failed {
         rc = base.NOMEM
-        conn.reset_all_schemas(db)
+        conn.reset_all_schemas(^db)
     } else if rc == base.OK || (db.flags & conn.SQLITE_NO_SCHEMA_ERROR != 0 && rc != base.NOMEM) {
         // With SQLITE_NoSchemaError the schema counts as loaded even after
         // an error other than OOM.
-        db_set_property(db, i_db, conn.DB_SCHEMA_LOADED)
+        db_set_property(^db, i_db, conn.DB_SCHEMA_LOADED)
         rc = base.OK
     }
     rc
@@ -936,18 +936,18 @@ init: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, err: ^[U8]?) -[DB]> In
     commit_internal: db.m_db_flags & conn.DBFLAG_SCHEMA_CHANGE == 0
     db.enc = db.schemas[db.dbs[0].schema].enc
     if !db_has_property(db, 0, conn.DB_SCHEMA_LOADED) {
-        rc: init_one<H>(h, db, a, 0, err, 0)
+        rc: init_one<H>(^h, ^db, ^a, 0, ^err, 0)
         if rc != base.OK -> return rc
     }
     ^i: db.dbs.len() - 1
     loop i > 0 {
         if !db_has_property(db, i, conn.DB_SCHEMA_LOADED) {
-            rc: init_one<H>(h, db, a, i, err, 0)
+            rc: init_one<H>(^h, ^db, ^a, i, ^err, 0)
             if rc != base.OK -> return rc
         }
         i -= 1
     }
-    if commit_internal -> aux.commit_internal_changes(db)
+    if commit_internal -> aux.commit_internal_changes(^db)
     base.OK
 }
 
@@ -960,9 +960,9 @@ schema_is_valid: fn(p: ^cg.Parse, a: ^ast.AST) -[DB]> Never! {
         ^opened: false
         if btree.btree_txn_state(p.db.btrees[bt]) == btree.TRANS_NONE {
             ^ignored: 0
-            rc: btree.btree_begin_trans(p.db.btrees[bt], 0, ignored)
+            rc: btree.btree_begin_trans(^p.db.btrees[bt], 0, ^ignored)
             if rc == base.NOMEM || rc == base.IOERR_NOMEM {
-                aux.oom_fault(p.db)
+                aux.oom_fault(^p.db)
                 a.ctx.rc = base.NOMEM
             }
             if rc != base.OK {
@@ -973,9 +973,9 @@ schema_is_valid: fn(p: ^cg.Parse, a: ^ast.AST) -[DB]> Never! {
         cookie: btree.btree_get_meta(p.db.btrees[bt], btree.BTREE_SCHEMA_VERSION)
         if cookie != p.db.schemas[p.db.dbs[i_db].schema].schema_cookie {
             if db_has_property(p.db, i_db, conn.DB_SCHEMA_LOADED) -> a.ctx.rc = base.SCHEMA
-            conn.reset_one_schema(p.db, i_db)
+            conn.reset_one_schema(^p.db, i_db)
         }
-        if opened -> _: btree.btree_commit(p.db.btrees[bt])
+        if opened -> _: btree.btree_commit(^p.db.btrees[bt])
     }
 }
 
@@ -995,29 +995,29 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
     saved_offset: a.err_offset
     saved_limits: a.limits
     saved_opt: a.opt_flags
-    ^p: cg.parse_new(cg.take_conn(db), EngineGen{unused: 0})
+    ^p: cg.parse_new(cg.take_conn(^db), EngineGen{unused: 0})
     if rep == .Val(r) -> p.reprepare_vars = r.vars
     if p.db.malloc_failed {
         p.db.err_code = base.NOMEM
         out.rc = base.NOMEM
-        db = cg.take_conn(p.db)
+        db = cg.take_conn(^p.db)
         return out
     }
     p.f.prep_flags = prep_flags & 255
     // The schema lock check is shared-cache only (sqlite3BtreeSchemaLocked
     // is 0 without it).
-    if p.db.disconnect >= 0 -> conn.vtab_unlock_list(p.db)
+    if p.db.disconnect >= 0 -> conn.vtab_unlock_list(^p.db)
     ^sql: sql0
     if n_bytes >= 0 {
         if n_bytes > p.db.limits[ast.LIMIT_SQL_LENGTH] {
-            aux.error_with_msg(p.db, base.TOOBIG, "statement too long".bytes())
-            out.rc = aux.api_exit(p.db, base.TOOBIG)
-            db = cg.take_conn(p.db)
+            aux.error_with_msg(^p.db, base.TOOBIG, "statement too long".bytes())
+            out.rc = aux.api_exit(^p.db, base.TOOBIG)
+            db = cg.take_conn(^p.db)
             return out
         }
         if n_bytes < sql0.len() -> sql = sql0[0..<n_bytes].copy()
     }
-    ast.begin_statement(a, sql)
+    ast.begin_statement(^a, sql)
     a.init_busy = p.db.init.busy
     a.limits = p.db.limits
     a.opt_flags = p.db.db_opt_flags
@@ -1028,42 +1028,42 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
         a.ctx.explain = r.explain
     }
     ^b: EngineBuilder{p: p}
-    _: parse.run_parser<EngineBuilder>(b, a)
+    _: parse.run_parser<EngineBuilder>(^b, ^a)
     p = b.p
-    run_parser_cleanup(p, a)
+    run_parser_cleanup(^p, ^a)
     out.tail = a.ctx.tail
     if !p.db.init.busy && p.f.has_vdbe {
-        aux.set_sql(p.f.v, a.ctx.sql[0..<out.tail].copy(), prep_flags)
+        aux.set_sql(^p.f.v, a.ctx.sql[0..<out.tail].copy(), prep_flags)
     }
     if p.db.malloc_failed {
         a.ctx.rc = base.NOMEM
         p.f.check_schema = false
     }
     if a.ctx.rc != base.OK && a.ctx.rc != base.DONE {
-        if p.f.check_schema && !p.db.init.busy -> schema_is_valid(p, a)
+        if p.f.check_schema && !p.db.init.busy -> schema_is_valid(^p, ^a)
         if p.f.has_vdbe {
             ^v: p.f.v
             p.f.v = conn.vdbe_new()
             p.f.has_vdbe = false
-            _: aux.finalize<H>(h, p.db, v)
+            _: aux.finalize<H>(^h, ^p.db, v)
         }
         out.rc = a.ctx.rc
         if a.ctx.errmsg == .Val(msg) {
-            aux.error_with_msg(p.db, out.rc, msg.bytes())
+            aux.error_with_msg(^p.db, out.rc, msg.bytes())
             p.db.err_byte_offset = a.err_offset
-        } else { aux.sql_error(p.db, out.rc) }
+        } else { aux.sql_error(^p.db, out.rc) }
     } else {
         if p.f.has_vdbe {
             ^v: p.f.v
             p.f.v = conn.vdbe_new()
             p.f.has_vdbe = false
             out.stmt = v.slot
-            conn.vdbe_put(p.db, v)
+            conn.vdbe_put(^p.db, v)
         }
         out.rc = base.OK
-        error_clear(p.db)
+        error_clear(^p.db)
     }
-    db = cg.take_conn(p.db)
+    db = cg.take_conn(^p.db)
     a.ctx = saved_ctx
     a.init_busy = saved_busy
     a.suppress_err = saved_suppress
@@ -1081,20 +1081,20 @@ lock_and_prepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql: [U8],
     ^cnt: 0
     ^out: Prepared{rc: base.OK, stmt: -1, tail: 0}
     loop {
-        out = prepare_in<H>(h, db, a, sql, n_bytes, prep_flags, rep)
+        out = prepare_in<H>(^h, ^db, ^a, sql, n_bytes, prep_flags, rep)
         if out.rc == base.OK || db.malloc_failed -> break
         if out.rc == base.ERROR_RETRY && cnt < MAX_PREPARE_RETRY {
             cnt += 1
             next
         }
         if out.rc == base.SCHEMA && cnt == 0 {
-            conn.reset_one_schema(db, -1)
+            conn.reset_one_schema(^db, -1)
             cnt += 1
             next
         }
         break
     }
-    out.rc = aux.api_exit(db, out.rc)
+    out.rc = aux.api_exit(^db, out.rc)
     // db->busyHandler.nBusy = 0, in the copy each pager holds.
     loop i in 0..<db.dbs.len() {
         b: db.dbs[i].bt
@@ -1107,17 +1107,17 @@ lock_and_prepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql: [U8],
 // program takes v's place (sqlite3VdbeSwap), v keeping its slot, SQL,
 // expiry mask, flags and counters, and v's bound values move to it.
 reprepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
-    ^a: cg.take_ast(db)
-    r: lock_and_prepare<H>(h, db, a, v.sql, -1, v.prep_flags, Val(PrepareFrom{explain: v.explain, vars: v.vars}))
+    ^a: cg.take_ast(^db)
+    r: lock_and_prepare<H>(^h, ^db, ^a, v.sql, -1, v.prep_flags, Val(PrepareFrom{explain: v.explain, vars: v.vars}))
     db.ast = a
     if r.rc != base.OK {
-        if r.rc == base.NOMEM -> aux.oom_fault(db)
+        if r.rc == base.NOMEM -> aux.oom_fault(^db)
         return r.rc
     }
     // sqlite3VdbeSwap: the contents trade places; each keeps its list
     // place (the slot) and its SQL.
     ^old: v
-    v = conn.vdbe_take(db, r.stmt)
+    v = conn.vdbe_take(^db, r.stmt)
     v.slot = old.slot
     v.sql = old.sql
     v.expmask = old.expmask
@@ -1136,8 +1136,8 @@ reprepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Neve
         v.vars[i] = old.vars[i]
         old.vars[i] = base.mem_null()
     }
-    aux.reset_step_result(old)
-    _: aux.finalize<H>(h, db, old)
+    aux.reset_step_result(^old)
+    _: aux.finalize<H>(^h, ^db, old)
     base.OK
 }
 
@@ -1154,11 +1154,11 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
     ^rc: base.OK
     ^pos: 0
     ^s: -1
-    aux.sql_error(db, base.OK)
+    aux.sql_error(^db, base.OK)
     loop rc == base.OK && pos < sql.len() {
         ^n_col: 0
         s = -1
-        r: lock_and_prepare<H>(h, db, a, sql[pos..<sql.len()].copy(), -1, conn.PREPARE_SAVESQL, None)
+        r: lock_and_prepare<H>(^h, ^db, ^a, sql[pos..<sql.len()].copy(), -1, conn.PREPARE_SAVESQL, None)
         rc = r.rc
         if rc != base.OK -> next
         if r.stmt < 0 {
@@ -1170,7 +1170,7 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
         ^callback_is_init: false
         ^failed: false
         loop {
-            rc = api.stmt_step<H>(h, db, s)
+            rc = api.stmt_step<H>(^h, ^db, s)
             if cb && (rc == base.ROW || (rc == base.DONE && !callback_is_init && db.flags & conn.SQLITE_NULL_CALLBACK != 0)) {
                 // The column names, azCols, go only to the callback, which
                 // sqlite3InitCallback ignores.
@@ -1182,9 +1182,9 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
                 if rc == base.ROW {
                     ^row: [[U8]?]{}
                     loop i in 0..<n_col {
-                        z: api.column_text(db, s, i)
-                        if z == None && api.column_type(db, s, i) != base.SQL_NULL {
-                            aux.oom_fault(db)
+                        z: api.column_text(^db, s, i)
+                        if z == None && api.column_type(^db, s, i) != base.SQL_NULL {
+                            aux.oom_fault(^db)
                             failed = true
                             break
                         }
@@ -1193,17 +1193,17 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
                     if failed -> break
                     vals = Val(row)
                 }
-                if init_callback<H>(h, db, a, data, vals) != 0 {
+                if init_callback<H>(^h, ^db, ^a, ^data, vals) != 0 {
                     rc = base.ABORT
-                    _: finalize_stmt_in<H>(h, db, s)
+                    _: finalize_stmt_in<H>(^h, ^db, s)
                     s = -1
-                    aux.sql_error(db, base.ABORT)
+                    aux.sql_error(^db, base.ABORT)
                     failed = true
                     break
                 }
             }
             if rc != base.ROW {
-                rc = finalize_stmt_in<H>(h, db, s)
+                rc = finalize_stmt_in<H>(^h, ^db, s)
                 s = -1
                 pos += r.tail
                 loop pos < sql.len() && util.is_space(Int{sql[pos]}) -> pos += 1
@@ -1212,8 +1212,8 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
         }
         if failed -> break
     }
-    if s >= 0 -> _: finalize_stmt_in<H>(h, db, s)
-    rc = aux.api_exit(db, rc)
+    if s >= 0 -> _: finalize_stmt_in<H>(^h, ^db, s)
+    rc = aux.api_exit(^db, rc)
     if rc != base.OK -> err = Val(errmsg(db).bytes()) else -> err = None
     rc
 }
@@ -1221,8 +1221,8 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
 // sqlite3VdbeFinalize of statement s (none for -1).
 finalize_stmt_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
     if s < 0 -> return base.OK
-    ^v: conn.vdbe_take(db, s)
-    aux.finalize<H>(h, db, v)
+    ^v: conn.vdbe_take(^db, s)
+    aux.finalize<H>(^h, ^db, v)
 }
 
 // ---------------------------------------------------------------------------
@@ -1251,15 +1251,15 @@ open_v2: fn(path: String, flags_in: Int) -[DB]> {rc: Int, db: conn.Conn} Never! 
     ^rc: base.OK
     if (1 << (flags & 7)) & 70 == 0 {
         rc = base.MISUSE
-        aux.sql_error(db, rc)
+        aux.sql_error(^db, rc)
     } else if flags & os.OPEN_URI != 0 && path.starts_with("file:") {
         // sqlite3ParseUri's URI branch.
         rc = base.ERROR
-        aux.error_with_msg(db, rc, "URI filenames are not supported in this build".bytes())
+        aux.error_with_msg(^db, rc, "URI filenames are not supported in this build".bytes())
     } else {
         // sqlite3ParseUri of a plain filename: the URI bit goes.
         flags = util.clear_bits(flags, os.OPEN_URI)
-        rc = open_main(db, path, flags)
+        rc = open_main(^db, path, flags)
     }
     rc = db.err_code
     if rc != base.OK -> db.open_state = conn.STATE_SICK
@@ -1272,21 +1272,21 @@ open_main: fn(db: ^conn.Conn, path: String, flags: Int) -[DB]> Int Never! {
         conn.DBSlot{name: "main".bytes(), bt: -1, safety_level: pgr.DEFAULT_SYNCHRONOUS + 1, b_sync_set: false, schema: -1},
         conn.DBSlot{name: "temp".bytes(), bt: -1, safety_level: pgr.PAGER_SYNCHRONOUS_OFF, b_sync_set: false, schema: -1},
     }
-    bt: conn.btree_slot_new(db)
+    bt: conn.btree_slot_new(^db)
     bd: conn.bt_db_of(db)
-    ^rc: btree.btree_open(db.btrees[bt], Val(path), bd, 0, flags | os.OPEN_MAIN_DB, true, false, false, false)
+    ^rc: btree.btree_open(^db.btrees[bt], Val(path), bd, 0, flags | os.OPEN_MAIN_DB, true, false, false, false)
     if rc != base.OK {
-        conn.btree_slot_free(db, bt)
+        conn.btree_slot_free(^db, bt)
         if rc == base.IOERR_NOMEM -> rc = base.NOMEM
-        aux.sql_error(db, rc)
+        aux.sql_error(^db, rc)
         return rc
     }
     db.dbs[0].bt = bt
-    db.dbs[0].schema = conn.schema_alloc(db)
-    cat.set_text_encoding(db, db.schemas[db.dbs[0].schema].enc)
-    db.dbs[1].schema = conn.schema_alloc(db)
+    db.dbs[0].schema = conn.schema_alloc(^db)
+    cat.set_text_encoding(^db, db.schemas[db.dbs[0].schema].enc)
+    db.dbs[1].schema = conn.schema_alloc(^db)
     db.open_state = conn.STATE_OPEN
-    aux.sql_error(db, base.OK)
+    aux.sql_error(^db, base.OK)
     // The builtin functions are a process-wide table (Catalog's
     // init_builtin_funcs) the function lookup reads, so there is nothing
     // to register per connection. sqlite3_wal_autocheckpoint's default is
@@ -1301,9 +1301,9 @@ close_v2: fn(db: ^conn.Conn) -[DB]> Int Never! {
     if !safety_check_sick_or_ok(db) -> return base.MISUSE
     ^h: EngineHost{unused: 0}
     // disconnectAllVtab and sqlite3VtabRollback: no virtual tables here.
-    aux.vtab_rollback<EngineHost>(h, db)
+    aux.vtab_rollback<EngineHost>(^h, ^db)
     db.open_state = conn.STATE_ZOMBIE
-    close_zombie<EngineHost>(h, db)
+    close_zombie<EngineHost>(^h, ^db)
     base.OK
 }
 
@@ -1313,20 +1313,20 @@ close_zombie: fn<H: aux.Host>(h: ^H, db: ^conn.Conn) -[DB]> Never! {
     if db.open_state != conn.STATE_ZOMBIE || db.vdbe_head >= 0 {
         return
     }
-    aux.rollback_all<H>(h, db, base.OK)
-    aux.close_savepoints(db)
+    aux.rollback_all<H>(^h, ^db, base.OK)
+    aux.close_savepoints(^db)
     loop j in 0..<db.dbs.len() {
         bt: db.dbs[j].bt
         if bt >= 0 {
-            _: btree.btree_close(db.btrees[bt])
-            conn.btree_slot_free(db, bt)
+            _: btree.btree_close(^db.btrees[bt])
+            conn.btree_slot_free(^db, bt)
             db.dbs[j].bt = -1
             if j != 1 -> db.dbs[j].schema = -1
         }
     }
-    if db.dbs.len() > 1 && db.dbs[1].schema >= 0 -> conn.schema_clear(db, db.dbs[1].schema)
-    conn.vtab_unlock_list(db)
-    aux.vtab_reap<H>(h, db)
+    if db.dbs.len() > 1 && db.dbs[1].schema >= 0 -> conn.schema_clear(^db, db.dbs[1].schema)
+    conn.vtab_unlock_list(^db)
+    aux.vtab_reap<H>(^h, ^db)
     db.err_code = base.OK
     db.err_msg = None
     db.open_state = conn.STATE_CLOSED
@@ -1376,8 +1376,8 @@ changes: fn(db: conn.Conn) -> Int Never! { db.n_change }
 // rest.
 prepare_v3: fn(db: ^conn.Conn, sql: [U8], flags: Int) -[DB]> {rc: Int, stmt: Int, tail: Int} Never! {
     ^h: EngineHost{unused: 0}
-    ^a: cg.take_ast(db)
-    r: lock_and_prepare<EngineHost>(h, db, a, sql, sql.len(), conn.PREPARE_SAVESQL | flags & conn.PREPARE_MASK, None)
+    ^a: cg.take_ast(^db)
+    r: lock_and_prepare<EngineHost>(^h, ^db, ^a, sql, sql.len(), conn.PREPARE_SAVESQL | flags & conn.PREPARE_MASK, None)
     db.ast = a
     {rc: r.rc, stmt: r.stmt, tail: r.tail}
 }
@@ -1389,7 +1389,7 @@ prepare_v3: fn(db: ^conn.Conn, sql: [U8], flags: Int) -[DB]> {rc: Int, stmt: Int
 prepare_tables: fn(db: ^conn.Conn, sql: [U8], flags: Int) -[DB]> {rc: Int, stmt: Int, tail: Int, tables: [[U8]]} Never! {
     db.has_auth = true
     db.auth_tables = [[U8]]{}
-    r: prepare_v3(db, sql, flags)
+    r: prepare_v3(^db, sql, flags)
     db.has_auth = false
     ^tables: db.auth_tables
     db.auth_tables = [[U8]]{}
@@ -1399,31 +1399,31 @@ prepare_tables: fn(db: ^conn.Conn, sql: [U8], flags: Int) -[DB]> {rc: Int, stmt:
 // sqlite3_step.
 step: fn(db: ^conn.Conn, s: Int) -[DB]> Int Never! {
     ^h: EngineHost{unused: 0}
-    api.stmt_step<EngineHost>(h, db, s)
+    api.stmt_step<EngineHost>(^h, ^db, s)
 }
 
 // sqlite3_reset.
 reset_stmt: fn(db: ^conn.Conn, s: Int) -[DB]> Int Never! {
     ^h: EngineHost{unused: 0}
-    api.stmt_reset<EngineHost>(h, db, s)
+    api.stmt_reset<EngineHost>(^h, ^db, s)
 }
 
 // sqlite3_finalize: a zombie connection closes with its last statement.
 finalize_stmt: fn(db: ^conn.Conn, s: Int) -[DB]> Int Never! {
     if s < 0 -> return base.OK
     ^h: EngineHost{unused: 0}
-    rc: api.stmt_finalize<EngineHost>(h, db, s)
-    close_zombie<EngineHost>(h, db)
+    rc: api.stmt_finalize<EngineHost>(^h, ^db, s)
+    close_zombie<EngineHost>(^h, ^db)
     rc
 }
 
 // sqlite3_exec without a callback.
 exec_sql: fn(db: ^conn.Conn, sql: [U8]) -[DB]> Int Never! {
     ^h: EngineHost{unused: 0}
-    ^a: cg.take_ast(db)
+    ^a: cg.take_ast(^db)
     ^data: init_data_new(0, 0)
     ^ignored: [U8]?{None}
-    rc: exec_in<EngineHost>(h, db, a, sql, false, data, ignored)
+    rc: exec_in<EngineHost>(^h, ^db, ^a, sql, false, ^data, ^ignored)
     db.ast = a
     rc
 }

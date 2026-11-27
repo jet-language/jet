@@ -82,7 +82,7 @@ CTRDrbg: struct {
     impl Close {
         close: fn(^^self) {
             ^counter: self.counter.move()
-            core.crypto.wipe(counter)
+            core.crypto.wipe(^counter)
         }
     }
 }
@@ -136,10 +136,10 @@ block_cipher_df: fn(data: [U8], len: Int) -> [U8] DrbgError! {
     loop j < CTR_SEEDLEN {
         ^iv: cipher.zero_bytes(CTR_BLOCKSIZE)
         ^chain: [U8]{}
-        cipher.blocks(k, cipher.CBC_ENC, iv, buf, 0, nblocks, chain)
+        cipher.blocks(k, cipher.CBC_ENC, ^iv, buf, 0, nblocks, ^chain)
         loop i in 0..<CTR_BLOCKSIZE -> tmp[j + i] = chain[(nblocks - 1) * CTR_BLOCKSIZE + i]
-        core.crypto.wipe(chain)
-        core.crypto.wipe(iv)
+        core.crypto.wipe(^chain)
+        core.crypto.wipe(^iv)
         buf[3] = buf[3] + U8{1}
         j += CTR_BLOCKSIZE
     }
@@ -149,14 +149,14 @@ block_cipher_df: fn(data: [U8], len: Int) -> [U8] DrbgError! {
     ^out: cipher.zero_bytes(CTR_SEEDLEN)
     j = 0
     loop j < CTR_SEEDLEN {
-        cipher.encrypt_in_place(k2, x)
+        cipher.encrypt_in_place(k2, ^x)
         loop i in 0..<CTR_BLOCKSIZE -> out[j + i] = x[i]
         j += CTR_BLOCKSIZE
     }
-    core.crypto.wipe(buf)
-    core.crypto.wipe(tmp)
-    core.crypto.wipe(key_bytes)
-    core.crypto.wipe(x)
+    core.crypto.wipe(^buf)
+    core.crypto.wipe(^tmp)
+    core.crypto.wipe(^key_bytes)
+    core.crypto.wipe(^x)
     Ok(out)
 }
 
@@ -165,21 +165,21 @@ block_cipher_df: fn(data: [U8], len: Int) -> [U8] DrbgError! {
 ctr_blocks: fn(ctx: ^CTRDrbg, count: Int, out: ^[U8]) Never! {
     ^ctrs: cipher.zero_bytes(count * CTR_BLOCKSIZE)
     loop b in 0..<count {
-        cipher.increment(ctx.counter, CTR_BLOCKSIZE)
+        cipher.increment(^ctx.counter, CTR_BLOCKSIZE)
         loop i in 0..<CTR_BLOCKSIZE -> ctrs[b * CTR_BLOCKSIZE + i] = ctx.counter[i]
     }
-    cipher.ecb(ctx.key, false, ctrs, 0, count, out)
-    core.crypto.wipe(ctrs)
+    cipher.ecb(ctx.key, false, ctrs, 0, count, ^out)
+    core.crypto.wipe(^ctrs)
 }
 
 /// CTR_DRBG_Update (SP 800-90A section 10.2.1.2) with CTR_SEEDLEN bytes.
 ctr_update_internal: fn(ctx: ^CTRDrbg, data: [U8]) Never! {
     ^tmp: [U8]{}
-    ctr_blocks(ctx, CTR_SEEDLEN /% CTR_BLOCKSIZE, tmp)
+    ctr_blocks(^ctx, CTR_SEEDLEN /% CTR_BLOCKSIZE, ^tmp)
     loop i in 0..<CTR_SEEDLEN -> tmp[i] = tmp[i] ~ data[i]
     ctx.key = aes256(cipher.bytes_of(tmp, 0, CTR_KEYSIZE))
     loop i in 0..<CTR_BLOCKSIZE -> ctx.counter[i] = tmp[CTR_KEYSIZE + i]
-    core.crypto.wipe(tmp)
+    core.crypto.wipe(^tmp)
 }
 
 /// Mix `additional` into the state (mbedtls_ctr_drbg_update); empty input
@@ -188,9 +188,9 @@ ctr_drbg_update: fn(ctx: ^CTRDrbg, additional: [U8]) DrbgError! {
     if additional.len() == 0 {
         return
     }
-    ^seed: block_cipher_df(additional, additional.len())
-    ctr_update_internal(ctx, seed)
-    core.crypto.wipe(seed)
+    ^seed: block_cipher_df(additional, additional.len())?
+    ctr_update_internal(^ctx, seed)
+    core.crypto.wipe(^seed)
 }
 
 ctr_reseed_internal: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, additional: [U8], nonce_len: Int) DrbgError! {
@@ -200,32 +200,32 @@ ctr_reseed_internal: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, additional: [U8], no
         return Err(.InputTooBig)
     }
     ^seed: cipher.zero_bytes(ctx.entropy_len)
-    if !entropy.fill(seed) {
-        core.crypto.wipe(seed)
+    if !entropy.fill(^seed) {
+        core.crypto.wipe(^seed)
         return Err(.EntropySourceFailed)
     }
     if nonce_len != 0 {
         ^nonce: cipher.zero_bytes(nonce_len)
-        ok: entropy.fill(nonce)
+        ok: entropy.fill(^nonce)
         loop b in nonce -> seed.push(b)
-        core.crypto.wipe(nonce)
+        core.crypto.wipe(^nonce)
         if !ok {
-            core.crypto.wipe(seed)
+            core.crypto.wipe(^seed)
             return Err(.EntropySourceFailed)
         }
     }
     loop b in additional -> seed.push(b)
     // The length checks above keep the input within block_cipher_df's bound.
     ^derived: block_cipher_df(seed, seed.len()) ?? return Err(err)
-    ctr_update_internal(ctx, derived)
-    core.crypto.wipe(seed)
-    core.crypto.wipe(derived)
+    ctr_update_internal(^ctx, derived)
+    core.crypto.wipe(^seed)
+    core.crypto.wipe(^derived)
     ctx.reseed_counter = 0
 }
 
 /// Fresh entropy and `additional` (mbedtls_ctr_drbg_reseed).
 ctr_drbg_reseed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, additional: [U8]) DrbgError! {
-    ctr_reseed_internal(ctx, entropy, additional, 0)
+    ctr_reseed_internal(^ctx, ^entropy, additional, 0)?
 }
 
 /// Instantiate from `entropy` with personalization `custom`
@@ -240,7 +240,7 @@ ctr_drbg_seed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, custom: [U8]) DrbgError! {
         else -> (ctx.entropy_len + 1) /% 2
     }
     ctx.key = aes256(cipher.zero_bytes(CTR_KEYSIZE))
-    ctr_reseed_internal(ctx, entropy, custom, nonce_len)
+    ctr_reseed_internal(^ctx, ^entropy, custom, nonce_len)?
 }
 
 /// `len` output bytes after mixing in `additional`, reseeding first when
@@ -252,34 +252,34 @@ ctr_drbg_random_with_add: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, len: Int, addit
     ^add_input: cipher.zero_bytes(CTR_SEEDLEN)
     ^use_add: additional.len() > 0
     if ctx.reseed_counter >= ctx.reseed_interval || ctx.prediction_resistance {
-        ctr_drbg_reseed(ctx, entropy, additional)
+        ctr_drbg_reseed(^ctx, ^entropy, additional)?
         use_add = false
     }
     if use_add {
-        ^derived: block_cipher_df(additional, additional.len())
+        ^derived: block_cipher_df(additional, additional.len())?
         loop i in 0..<CTR_SEEDLEN -> add_input[i] = derived[i]
-        core.crypto.wipe(derived)
-        ctr_update_internal(ctx, add_input)
+        core.crypto.wipe(^derived)
+        ctr_update_internal(^ctx, add_input)
     }
     ^stream: [U8]{}
-    ctr_blocks(ctx, (len + CTR_BLOCKSIZE - 1) /% CTR_BLOCKSIZE, stream)
+    ctr_blocks(^ctx, (len + CTR_BLOCKSIZE - 1) /% CTR_BLOCKSIZE, ^stream)
     out: cipher.bytes_of(stream, 0, len)
-    core.crypto.wipe(stream)
-    ctr_update_internal(ctx, add_input)
-    core.crypto.wipe(add_input)
+    core.crypto.wipe(^stream)
+    ctr_update_internal(^ctx, add_input)
+    core.crypto.wipe(^add_input)
     ctx.reseed_counter += 1
     Ok(out)
 }
 
 /// `len` output bytes (mbedtls_ctr_drbg_random).
 ctr_drbg_random: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, len: Int) -> [U8] DrbgError! {
-    out: ctr_drbg_random_with_add(ctx, entropy, len, [U8]{})
+    out: ctr_drbg_random_with_add(^ctx, ^entropy, len, [U8]{})?
     Ok(out)
 }
 
 /// The CTR_MAX_INPUT bytes mbedtls_ctr_drbg_write_seed_file stores.
 ctr_drbg_seed_bytes: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E) -> [U8] DrbgError! {
-    out: ctr_drbg_random(ctx, entropy, CTR_MAX_INPUT)
+    out: ctr_drbg_random(^ctx, ^entropy, CTR_MAX_INPUT)?
     Ok(out)
 }
 
@@ -288,8 +288,8 @@ ctr_drbg_seed_bytes: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E) -> [U8] DrbgError! {
 ctr_drbg_update_seed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, file: [U8]) -> [U8] DrbgError! {
     if file.len() > CTR_MAX_INPUT -> return Err(.InputTooBig)
     if file.len() == 0 -> return Err(.FileIO)
-    ctr_drbg_update(ctx, file)
-    out: ctr_drbg_seed_bytes(ctx, entropy)
+    ctr_drbg_update(^ctx, file)?
+    out: ctr_drbg_seed_bytes(^ctx, ^entropy)?
     Ok(out)
 }
 
@@ -322,7 +322,7 @@ HMACDrbg: struct {
     impl Close {
         close: fn(^^self) {
             ^v: self.v.move()
-            core.crypto.wipe(v)
+            core.crypto.wipe(^v)
         }
     }
 
@@ -331,9 +331,9 @@ HMACDrbg: struct {
     impl RNG {
         fill: fn(^self, out: ^[U8]) -> Bool Never! {
             ^none: NoEntropy{}
-            ^bytes: hmac_drbg_random(self, none, out.len()) ?? return false
+            ^bytes: hmac_drbg_random(^self, ^none, out.len()) ?? return false
             loop i in 0..<out.len() -> out[i] = bytes[i]
-            core.crypto.wipe(bytes)
+            core.crypto.wipe(^bytes)
             true
         }
     }
@@ -368,14 +368,14 @@ hmac_drbg_update: fn(ctx: ^HMACDrbg, data: [U8]) Never! {
     rounds: if data.len() > 0 -> 2 else -> 1
     loop sep in 0..<rounds {
         ^inner: hashes.hash_clone(ctx.key.inner)
-        hashes.hash_update(inner, ctx.v)
-        hashes.hash_update_byte(inner, U8{sep})
-        hashes.hash_update(inner, data)
-        ^k: hashes.hmac_finish(ctx.key, inner)
+        hashes.hash_update(^inner, ctx.v)
+        hashes.hash_update_byte(^inner, U8{sep})
+        hashes.hash_update(^inner, data)
+        ^k: hashes.hmac_finish(ctx.key, ^inner)
         ctx.key = hashes.hmac_key(ctx.md, k)
-        core.crypto.wipe(k)
+        core.crypto.wipe(^k)
         ^next_v: hashes.hmac_mac(ctx.key, ctx.v)
-        core.crypto.wipe(ctx.v)
+        core.crypto.wipe(^ctx.v)
         ctx.v = next_v.move()
     }
 }
@@ -383,8 +383,8 @@ hmac_drbg_update: fn(ctx: ^HMACDrbg, data: [U8]) Never! {
 /// Instantiate from `data` alone, with no entropy source
 /// (mbedtls_hmac_drbg_seed_buf).
 hmac_drbg_seed_buf: fn(ctx: ^HMACDrbg, data: [U8]) Never! {
-    hmac_drbg_reset(ctx)
-    hmac_drbg_update(ctx, data)
+    hmac_drbg_reset(^ctx)
+    hmac_drbg_update(^ctx, data)
 }
 
 hmac_reseed_core: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, additional: [U8], use_nonce: Bool{false}) DrbgError! {
@@ -393,38 +393,38 @@ hmac_reseed_core: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, additional: [U8], use_
         return Err(.InputTooBig)
     }
     ^seed: cipher.zero_bytes(ctx.entropy_len)
-    if !entropy.fill(seed) {
-        core.crypto.wipe(seed)
+    if !entropy.fill(^seed) {
+        core.crypto.wipe(^seed)
         return Err(.EntropySourceFailed)
     }
     // The nonce is a second draw, as mbedtls makes it: a source may return
     // less entropy per call than asked for.
     if use_nonce {
         ^nonce: cipher.zero_bytes(ctx.entropy_len /% 2)
-        ok: entropy.fill(nonce)
+        ok: entropy.fill(^nonce)
         loop b in nonce -> seed.push(b)
-        core.crypto.wipe(nonce)
+        core.crypto.wipe(^nonce)
         if !ok {
-            core.crypto.wipe(seed)
+            core.crypto.wipe(^seed)
             return Err(.EntropySourceFailed)
         }
     }
     loop b in additional -> seed.push(b)
-    hmac_drbg_update(ctx, seed)
-    core.crypto.wipe(seed)
+    hmac_drbg_update(^ctx, seed)
+    core.crypto.wipe(^seed)
     ctx.reseed_counter = 0
 }
 
 /// Fresh entropy and `additional` (mbedtls_hmac_drbg_reseed).
 hmac_drbg_reseed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, additional: [U8]) DrbgError! {
-    hmac_reseed_core(ctx, entropy, additional)
+    hmac_reseed_core(^ctx, ^entropy, additional)?
 }
 
 /// Instantiate from `entropy` with personalization `custom`
 /// (mbedtls_hmac_drbg_seed). The default entropy length follows the digest's
 /// security strength: 16 bytes up to 160 bits, 24 up to 224, else 32.
 hmac_drbg_seed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, custom: [U8]) DrbgError! {
-    hmac_drbg_reset(ctx)
+    hmac_drbg_reset(^ctx)
     ctx.seeded = true
     if ctx.entropy_len == 0 {
         size: hashes.md_size(ctx.md)
@@ -434,7 +434,7 @@ hmac_drbg_seed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, custom: [U8]) DrbgError!
             else -> 32
         }
     }
-    hmac_reseed_core(ctx, entropy, custom, use_nonce: true)
+    hmac_reseed_core(^ctx, ^entropy, custom, use_nonce: true)?
 }
 
 /// `len` output bytes after mixing in `additional`, reseeding first when
@@ -445,34 +445,34 @@ hmac_drbg_random_with_add: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, len: Int, add
     if additional.len() > HMAC_MAX_INPUT -> return Err(.InputTooBig)
     ^use_add: additional.len() > 0
     if ctx.seeded && (ctx.prediction_resistance || ctx.reseed_counter >= ctx.reseed_interval) {
-        hmac_drbg_reseed(ctx, entropy, additional)
+        hmac_drbg_reseed(^ctx, ^entropy, additional)?
         use_add = false
     }
-    if use_add -> hmac_drbg_update(ctx, additional)
+    if use_add -> hmac_drbg_update(^ctx, additional)
     ^out: cipher.zero_bytes(len)
     ^at: 0
     loop at < len {
         ^next_v: hashes.hmac_mac(ctx.key, ctx.v)
-        core.crypto.wipe(ctx.v)
+        core.crypto.wipe(^ctx.v)
         ctx.v = next_v.move()
         n: if len - at < ctx.v.len() -> len - at else -> ctx.v.len()
         loop i in 0..<n -> out[at + i] = ctx.v[i]
         at += n
     }
-    if use_add -> hmac_drbg_update(ctx, additional) else -> hmac_drbg_update(ctx, [U8]{})
+    if use_add -> hmac_drbg_update(^ctx, additional) else -> hmac_drbg_update(^ctx, [U8]{})
     ctx.reseed_counter += 1
     Ok(out)
 }
 
 /// `len` output bytes (mbedtls_hmac_drbg_random).
 hmac_drbg_random: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, len: Int) -> [U8] DrbgError! {
-    out: hmac_drbg_random_with_add(ctx, entropy, len, [U8]{})
+    out: hmac_drbg_random_with_add(^ctx, ^entropy, len, [U8]{})?
     Ok(out)
 }
 
 /// The HMAC_MAX_INPUT bytes mbedtls_hmac_drbg_write_seed_file stores.
 hmac_drbg_seed_bytes: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E) -> [U8] DrbgError! {
-    out: hmac_drbg_random(ctx, entropy, HMAC_MAX_INPUT)
+    out: hmac_drbg_random(^ctx, ^entropy, HMAC_MAX_INPUT)?
     Ok(out)
 }
 
@@ -481,8 +481,8 @@ hmac_drbg_seed_bytes: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E) -> [U8] DrbgError!
 hmac_drbg_update_seed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, file: [U8]) -> [U8] DrbgError! {
     if file.len() > HMAC_MAX_INPUT -> return Err(.InputTooBig)
     if file.len() == 0 -> return Err(.FileIO)
-    hmac_drbg_update(ctx, file)
-    out: hmac_drbg_seed_bytes(ctx, entropy)
+    hmac_drbg_update(^ctx, file)
+    out: hmac_drbg_seed_bytes(^ctx, ^entropy)?
     Ok(out)
 }
 

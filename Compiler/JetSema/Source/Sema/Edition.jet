@@ -112,20 +112,20 @@ sema_lifecycle_inline_walk: fn(expr: Expr, parameters: [Param], operand: Bool, c
         }
         .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) | .Unit(_, _) -> return true
         .Str(parts, _, _) -> return sema_lifecycle_plain_text(parts)
-        .Paren(inner, _, _) -> return sema_lifecycle_inline_walk(inner, parameters, false, conditional, body)
-        .Field(base, _, _, _) -> return sema_lifecycle_inline_walk(base, parameters, true, conditional, body)
+        .Paren(inner, _, _) -> return sema_lifecycle_inline_walk(inner, parameters, false, conditional, ^body)
+        .Field(base, _, _, _) -> return sema_lifecycle_inline_walk(base, parameters, true, conditional, ^body)
         .Unary(_, inner, _, _) -> {
-            if !sema_lifecycle_inline_walk(inner, parameters, true, conditional, body) {
+            if !sema_lifecycle_inline_walk(inner, parameters, true, conditional, ^body) {
                 return false
             }
             body.effects += 1
             return true
         }
         .Binary(op, left, right, _, _) -> {
-            if !sema_lifecycle_inline_walk(left, parameters, true, conditional, body) {
+            if !sema_lifecycle_inline_walk(left, parameters, true, conditional, ^body) {
                 return false
             }
-            if !sema_lifecycle_inline_walk(right, parameters, true, conditional || op == BinOp.And || op == BinOp.Or, body) {
+            if !sema_lifecycle_inline_walk(right, parameters, true, conditional || op == BinOp.And || op == BinOp.Or, ^body) {
                 return false
             }
             body.effects += 1
@@ -135,7 +135,7 @@ sema_lifecycle_inline_walk: fn(expr: Expr, parameters: [Param], operand: Bool, c
             if call.type_args.len() > 0 || sema_lifecycle_inline_parameter(parameters, call.name) != None {
                 return false
             }
-            if !sema_lifecycle_inline_walk_args(call.args, parameters, conditional, body) {
+            if !sema_lifecycle_inline_walk_args(call.args, parameters, conditional, ^body) {
                 return false
             }
             body.free_names.push(Span{start: call.name_span.start, end: call.name_span.end})
@@ -144,10 +144,10 @@ sema_lifecycle_inline_walk: fn(expr: Expr, parameters: [Param], operand: Bool, c
         }
         .MethodCall(receiver, _, _, owner_type_args, type_args, args, _) -> {
             if owner_type_args.len() > 0 || type_args.len() > 0 -> return false
-            if !sema_lifecycle_inline_walk(receiver, parameters, true, conditional, body) {
+            if !sema_lifecycle_inline_walk(receiver, parameters, true, conditional, ^body) {
                 return false
             }
-            if !sema_lifecycle_inline_walk_args(args, parameters, conditional, body) -> return false
+            if !sema_lifecycle_inline_walk_args(args, parameters, conditional, ^body) -> return false
             body.effects += 1
             return true
         }
@@ -160,7 +160,7 @@ sema_lifecycle_inline_walk: fn(expr: Expr, parameters: [Param], operand: Bool, c
 sema_lifecycle_inline_walk_args: fn(args: [CallArg], parameters: [Param], conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool Never! {
     loop argument in args {
         if argument.spread || argument.mark != None -> return false
-        if !sema_lifecycle_inline_walk(argument.expr, parameters, false, conditional, body) {
+        if !sema_lifecycle_inline_walk(argument.expr, parameters, false, conditional, ^body) {
             return false
         }
     }
@@ -287,7 +287,7 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
         caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
         if function_body[0] == .Expr(value) {
             ^body: SemaLifecycleInlineBody{uses: [SemaLifecycleInlineUse]{}, free_names: [Span]{}, effects: 0}
-            if !sema_lifecycle_inline_walk(value, declaration.params, false, false, body) {
+            if !sema_lifecycle_inline_walk(value, declaration.params, false, false, ^body) {
                 return None
             }
             raw: graph.modules[caller].source.bytes()
@@ -491,7 +491,7 @@ sema_lifecycle_edit: fn(payload: CoreMarkerApplication, span: Span) -> TextEdit?
 // (sema_lifecycle_inline_edit) and never by a rename; a use with no such
 // edit is edited by hand.
 sema_lifecycle_record: fn(payload: CoreMarkerApplication, rename: Bool?, hidden: Bool, inlined: Bool, inline_edit: TextEdit?, source: String, span: Span, edition: String, result: ^SemaLifecycleResult, seen: ^SemaKeyRows) {
-    if !sema_key_report_first(seen, source, Val(span), payload.member) {
+    if !sema_key_report_first(^seen, source, Val(span), payload.member) {
         return
     }
     // One language edition and no edition-gated behavior (7bef65ccd4): a
@@ -539,12 +539,12 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     ^editions: [String:String]{}
     loop policy in policies -> editions[policy.package_identity] = policy.edition
     loop graph_module_index in 0..<graph.modules.len() {
-        sema_lifecycle_functions(graph.modules[graph_module_index].functions, payloads, inlines)
+        sema_lifecycle_functions(graph.modules[graph_module_index].functions, ^payloads, ^inlines)
         loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
-            sema_lifecycle_functions(graph.modules[graph_module_index].impls[implementation_index].methods, payloads, inlines)
+            sema_lifecycle_functions(graph.modules[graph_module_index].impls[implementation_index].methods, ^payloads, ^inlines)
         }
         loop nominal_index in 0..<graph.modules[graph_module_index].nominals.len() {
-            sema_lifecycle_functions(graph.modules[graph_module_index].nominals[nominal_index].methods, payloads, inlines)
+            sema_lifecycle_functions(graph.modules[graph_module_index].nominals[nominal_index].methods, ^payloads, ^inlines)
             ^markers: [Marker]{}
             if graph.modules[graph_module_index].nominals[nominal_index].source == .SourceAST(item) {
                 if item == {
@@ -573,7 +573,7 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
             if segments.len() > 0 && sema_source_location_at(segments, reference.span) == None {
                 next
             }
-            sema_lifecycle_record(payload, renames.get(reference.symbol.id.id), false, inlines.get(reference.symbol.id.id) != None, None, graph_module.source_file, reference.span, edition, result, seen)
+            sema_lifecycle_record(payload, renames.get(reference.symbol.id.id), false, inlines.get(reference.symbol.id.id) != None, None, graph_module.source_file, reference.span, edition, ^result, ^seen)
         }
         loop call in checked.call_facts {
             // A Core member carries its resolved marker; a declared function
@@ -599,9 +599,9 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
             }
             payload: detail.lifecycle ?? declared ?? next
             if segments.len() > 0 && sema_source_location_at(segments, call.span) == None -> next
-            sema_lifecycle_record(payload, rename, detail.replacement_hidden, inlined, detail.lifecycle_inline, graph_module.source_file, call.span, edition, result, seen)
+            sema_lifecycle_record(payload, rename, detail.replacement_hidden, inlined, detail.lifecycle_inline, graph_module.source_file, call.span, edition, ^result, ^seen)
         }
-        sema_attach_diagnostic_source_locations(result.diagnostics, start, graph_module.source_segments)
+        sema_attach_diagnostic_source_locations(^result.diagnostics, start, graph_module.source_segments)
     }
     result
 }

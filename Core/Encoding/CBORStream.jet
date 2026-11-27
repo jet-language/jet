@@ -32,7 +32,7 @@ allocation_error: fn(failure: stream.__ReserveFailure, offset: Int, path: String
 
 reserve: fn<T>(allocation: ^stream.AllocationBudget, values: ^[T], additional: Int, offset: Int, path: String, reason: String) -> Int EncodingError! {
     old: mem.__list_capacity<T>(values) * mem.__type_size<T>()
-    stream.__reserve_checked<T>(allocation, values, additional) ?? return Err(allocation_error(err, offset, path, reason))
+    stream.__reserve_checked<T>(^allocation, ^values, additional) ?? return Err(allocation_error(err, offset, path, reason))
     Ok(mem.__list_capacity<T>(values) * mem.__type_size<T>() - old)
 }
 
@@ -88,7 +88,7 @@ CBORPull: struct<R: Reader> {
         ^nested: 0
         loop frame in self.frames -> nested += (Int{frame.keys_heap})
         self.allocation.release(nested)
-        release<ReadFrame>(self.allocation, self.frames)
+        release<ReadFrame>(^self.allocation, ^self.frames)
         self.retained = 0
     }
 
@@ -120,7 +120,7 @@ CBORPull: struct<R: Reader> {
             // A Reader may grow the buffer (FileReader keeps its error words
             // there); the growth is charged like any other.
             capacity: mem.__list_capacity<U8>(self.byte)
-            _: self.input.read_into(self.byte, 1) ?? return Err(io_error(self.total, self.path(), stream.io_cause(err)))
+            _: self.input.read_into(^self.byte, 1) ?? return Err(io_error(self.total, self.path(), stream.io_cause(err)))
             grown: mem.__list_capacity<U8>(self.byte) - capacity
             if grown > 0 && !self.allocation.charge(grown) {
                 return Err(error(.Limit, self.total, self.path(), "CBOR stream heap exceeded the bounded codec heap ceiling"))
@@ -139,7 +139,7 @@ CBORPull: struct<R: Reader> {
     }
 
     required: fn(^self, start: Int, reason: String) -[IO, Time.Wait]> U8 EncodingError! {
-        found: self.read_byte()
+        found: self.read_byte()?
         offset: if self.total > start -> self.total else -> start
         Ok(found ?? return Err(error(.Truncated, offset, self.path(), reason)))
     }
@@ -166,7 +166,7 @@ CBORPull: struct<R: Reader> {
         }
         next: if capacity == 0 -> 8 else -> capacity * 2
         additional: next - bytes.len()
-        _: reserve<U8>(self.allocation, bytes, additional, self.total, self.path(), "CBOR payload allocation failed") ?? return Err(err)
+        _: reserve<U8>(^self.allocation, ^bytes, additional, self.total, self.path(), "CBOR payload allocation failed") ?? return Err(err)
     }
 
     payload: fn(^self, length: U64, start: Int) -[IO, Time.Wait]> [U8] EncodingError! {
@@ -175,9 +175,9 @@ CBORPull: struct<R: Reader> {
         }
         ^out: [U8]{}
         loop _ in 0..<(Int{length}) {
-            self.grow_payload(out) ?? return Err(err)
+            self.grow_payload(^out) ?? return Err(err)
             byte: self.required(start, "CBOR payload ended before its declared length") ?? {
-                release<U8>(self.allocation, out)
+                release<U8>(^self.allocation, ^out)
                 return Err(err)
             }
             out.push(byte)
@@ -187,8 +187,8 @@ CBORPull: struct<R: Reader> {
     }
 
     string: fn(^self, major: Int, additional: Int, start: Int) -[IO, Time.Wait]> [U8] EncodingError! {
-        length: self.argument(additional, start)
-        if length == .Val(count) -> return self.payload(count, start)
+        length: self.argument(additional, start)?
+        if length == .Val(count) -> return self.payload(count, start)?
         if self.frames.len() + 1 > self.limits.max_depth {
             return Err(error(.Limit, start, self.path(), "max_depth {self.limits.max_depth} exceeded"))
         }
@@ -196,34 +196,34 @@ CBORPull: struct<R: Reader> {
         loop {
             chunk: self.total
             head: self.required(chunk, "indefinite CBOR string ended before break") ?? {
-                release<U8>(self.allocation, out)
+                release<U8>(^self.allocation, ^out)
                 return Err(err)
             }
             if head == (U8{255}) -> break
             byte: Int{head}
             if (byte >> 5) != major || (byte & 31) == 31 {
-                release<U8>(self.allocation, out)
+                release<U8>(^self.allocation, ^out)
                 return Err(error(.Syntax, chunk, self.path(), "indefinite CBOR string contains a wrong or indefinite chunk"))
             }
             count: if self.argument(byte & 31, chunk) == {
                 .Ok(value) -> value
                 .Err(failure) -> {
-                    release<U8>(self.allocation, out)
+                    release<U8>(^self.allocation, ^out)
                     return Err(failure)
                 }
             }
             n: count ?? {
-                release<U8>(self.allocation, out)
+                release<U8>(^self.allocation, ^out)
                 return Err(error(.Syntax, chunk, self.path(), "indefinite CBOR string contains a wrong or indefinite chunk"))
             }
             if (Int{n}) + self.retained + out.len() > self.limits.max_item_bytes {
-                release<U8>(self.allocation, out)
+                release<U8>(^self.allocation, ^out)
                 return Err(error(.Limit, chunk, self.path(), "max_item_bytes {self.limits.max_item_bytes} exceeded"))
             }
             loop _ in 0..<(Int{n}) {
-                self.grow_payload(out) ?? return Err(err)
+                self.grow_payload(^out) ?? return Err(err)
                 value: self.required(chunk, "CBOR payload ended before its declared length") ?? {
-                    release<U8>(self.allocation, out)
+                    release<U8>(^self.allocation, ^out)
                     return Err(err)
                 }
                 out.push(value)
@@ -241,7 +241,7 @@ CBORPull: struct<R: Reader> {
             }
         }
         ^stored: [U8]{}
-        _: reserve<U8>(self.allocation, stored, text.count_bytes(), start, self.path(), "CBOR map key allocation failed") ?? return Err(err)
+        _: reserve<U8>(^self.allocation, ^stored, text.count_bytes(), start, self.path(), "CBOR map key allocation failed") ?? return Err(err)
         capacity: mem.__list_capacity<U8>(stored)
         loop i in 0..<text.count_bytes() -> stored.push(stream.byte_at(text, i))
         ^key: ""
@@ -249,7 +249,7 @@ CBORPull: struct<R: Reader> {
             key = rt.bytes_into_text(stored)
         }
         path: self.path()
-        growth: reserve<String>(self.allocation, self.frames[at].keys, 1, start, path, "CBOR map key table allocation failed") ?? {
+        growth: reserve<String>(^self.allocation, ^self.frames[at].keys, 1, start, path, "CBOR map key table allocation failed") ?? {
             self.allocation.release(capacity)
             return Err(err)
         }
@@ -282,7 +282,7 @@ CBORPull: struct<R: Reader> {
         if !eligible -> return Ok(None)
         ^close: self.frames[at].remaining == (Val(U64{0}))
         if self.frames[at].remaining == None {
-            byte: self.read_byte()
+            byte: self.read_byte()?
             if byte == (Val(U8{255})) -> close = true else -> self.lookahead = byte
         }
         if !close -> return Ok(None)
@@ -314,10 +314,10 @@ CBORPull: struct<R: Reader> {
 
     next_inner: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! {
         if self.eof -> return Ok(None)
-        closed: self.close_event()
+        closed: self.close_event()?
         if closed != None -> return Ok(Val(closed))
         if self.root_done {
-            found: self.read_byte()
+            found: self.read_byte()?
             if found == None {
                 self.eof = true
                 return Ok(None)
@@ -325,7 +325,7 @@ CBORPull: struct<R: Reader> {
             return Err(error(.Syntax, self.total - 1, "$", "trailing CBOR data after root value"))
         }
         start: if self.lookahead != None -> self.total - 1 else -> self.total
-        next: self.read_byte()
+        next: self.read_byte()?
         if next == None {
             if self.frames.len() == 0 {
                 self.eof = true
@@ -345,7 +345,7 @@ CBORPull: struct<R: Reader> {
         }
         ^event: DataEvent.Null
         if major == 0 || major == 1 {
-            value: self.argument(additional, start)
+            value: self.argument(additional, start)?
             n: value ?? return Err(error(.Syntax, start, self.path(), "indefinite CBOR integer"))
             integer: Int{n}
             event = DataEvent.Int(if major == 0 -> integer else -> -integer - 1)
@@ -374,10 +374,10 @@ CBORPull: struct<R: Reader> {
             if self.frames.len() + 1 > self.limits.max_depth {
                 return Err(error(.Limit, start, self.path(), "max_depth {self.limits.max_depth} exceeded"))
             }
-            count: self.argument(additional, start)
+            count: self.argument(additional, start)?
             if self.frames.len() == mem.__list_capacity<ReadFrame>(self.frames) {
                 path: self.path()
-                _: reserve<ReadFrame>(self.allocation, self.frames, 1, start, path, "CBOR reader frame allocation failed") ?? return Err(err)
+                _: reserve<ReadFrame>(^self.allocation, ^self.frames, 1, start, path, "CBOR reader frame allocation failed") ?? return Err(err)
             }
             self.frames.push(ReadFrame{object: major == 5, remaining: count, index: U64{0}, expecting_key: true, key: None, keys: [String]{}, keys_heap: U64{0}})
             return Ok(Val(if major == 4 -> DataEvent.ArrayStart else -> DataEvent.ObjectStart))
@@ -434,7 +434,7 @@ length: fn(out: ^[U8], major: Int, n: Int) Never! {
     size: length_size(n)
     if size == 1 -> out.push(U8{(major << 5) | n}) else {
         out.push(U8{(major << 5) | (if size == 2 -> 24 else if size == 3 -> 25 else if size == 5 -> 26 else -> 27)})
-        uint(out, n, size - 1)
+        uint(^out, n, size - 1)
     }
 }
 
@@ -447,13 +447,13 @@ preferred_float: fn(out: ^[U8], value: Float) Never! {
     bits: math.to_bits(value)
     if parser.narrow_bits(bits, 5, 10) == .Val(half) {
         out.push(U8{249})
-        uint(out, half, 2)
+        uint(^out, half, 2)
     } else if parser.narrow_bits(bits, 8, 23) == .Val(single) {
         out.push(U8{250})
-        uint(out, single, 4)
+        uint(^out, single, 4)
     } else {
         out.push(U8{251})
-        uint(out, bits, 8)
+        uint(^out, bits, 8)
     }
 }
 
@@ -485,13 +485,13 @@ sort_entries: fn(entries: ^[{key: [U8], value: [U8]}]) Never! {
     loop start > 0 {
         start -= 1
         end: entries.len()
-        sift_entries(entries, start, end)
+        sift_entries(^entries, start, end)
     }
     ^end: entries.len()
     loop end > 1 {
         end -= 1
         entries.__swap(0, end)
-        sift_entries(entries, 0, end)
+        sift_entries(^entries, 0, end)
     }
 }
 
@@ -525,7 +525,7 @@ CBORPush: struct<W: Writer> {
         ^nested: 0
         loop frame in self.frames -> nested += frame_heap(frame)
         self.allocation.release(nested)
-        release<WriteFrame>(self.allocation, self.frames)
+        release<WriteFrame>(^self.allocation, ^self.frames)
         self.retained = 0
     }
 
@@ -544,7 +544,7 @@ CBORPush: struct<W: Writer> {
 
     allocate: fn(^self, size: Int) -> [U8] EncodingError! {
         ^out: [U8]{}
-        _: reserve<U8>(self.allocation, out, size, self.total, "$", "CBOR item allocation failed") ?? return Err(err)
+        _: reserve<U8>(^self.allocation, ^out, size, self.total, "$", "CBOR item allocation failed") ?? return Err(err)
         Ok(out)
     }
 
@@ -580,15 +580,15 @@ CBORPush: struct<W: Writer> {
             .Null -> { out.push(U8{246}) }
             .Bool(value) -> { out.push(if value -> U8{245} else -> U8{244}) }
             .Int(value) -> {
-                length(out, if value >= 0 -> 0 else -> 1, if value >= 0 -> value else -> -(value + 1))
+                length(^out, if value >= 0 -> 0 else -> 1, if value >= 0 -> value else -> -(value + 1))
             }
-            .Float(value) -> { preferred_float(out, value) }
+            .Float(value) -> { preferred_float(^out, value) }
             .Text(text) -> {
-                length(out, 3, text.count_bytes())
+                length(^out, 3, text.count_bytes())
                 loop i in 0..<text.count_bytes() -> out.push(stream.byte_at(text, i))
             }
             .Bytes(bytes) -> {
-                length(out, 2, bytes.len())
+                length(^out, 2, bytes.len())
                 loop byte in bytes -> out.push(byte)
             }
             .Number(_) | .ArrayStart | .ArrayEnd | .ObjectStart | .Key(_) | .ObjectEnd -> {
@@ -602,18 +602,18 @@ CBORPush: struct<W: Writer> {
         ^bytes: input.move()
         size: bytes.len()
         self.replacement(0, size) ?? {
-            release<U8>(self.allocation, bytes)
+            release<U8>(^self.allocation, ^bytes)
             return Err(err)
         }
         if self.frames.len() > 0 {
             at: self.frames.len() - 1
             if self.frames[at].object {
                 if self.frames[at].key == None {
-                    release<U8>(self.allocation, bytes)
+                    release<U8>(^self.allocation, ^bytes)
                     return Err(error(.State, self.total, "$", "CBOR object value written before Key"))
                 }
-                _: reserve<{key: [U8], value: [U8]}>(self.allocation, self.frames[at].entries, 1, self.total, "$", "CBOR object table allocation failed") ?? {
-                    release<U8>(self.allocation, bytes)
+                _: reserve<{key: [U8], value: [U8]}>(^self.allocation, ^self.frames[at].entries, 1, self.total, "$", "CBOR object table allocation failed") ?? {
+                    release<U8>(^self.allocation, ^bytes)
                     return Err(err)
                 }
                 ^frame: self.frames.pop() ?? panic("checked CBOR object")
@@ -622,8 +622,8 @@ CBORPush: struct<W: Writer> {
                 frame.entries.push({key: key, value: bytes})
                 self.frames.push(frame)
             } else {
-                _: reserve<[U8]>(self.allocation, self.frames[at].items, 1, self.total, "$", "CBOR array table allocation failed") ?? {
-                    release<U8>(self.allocation, bytes)
+                _: reserve<[U8]>(^self.allocation, ^self.frames[at].items, 1, self.total, "$", "CBOR array table allocation failed") ?? {
+                    release<U8>(^self.allocation, ^bytes)
                     return Err(err)
                 }
                 self.frames[at].items.push(bytes)
@@ -632,22 +632,22 @@ CBORPush: struct<W: Writer> {
             return
         }
         if self.root_written {
-            release<U8>(self.allocation, bytes)
+            release<U8>(^self.allocation, ^bytes)
             return Err(error(.State, self.total, "$", "CBOR writer accepts exactly one root"))
         }
         if self.limits.max_total_bytes == .Val(maximum) {
             if self.total + size > maximum {
-                release<U8>(self.allocation, bytes)
+                release<U8>(^self.allocation, ^bytes)
                 return Err(error(.Limit, self.total, "$", "max_total_bytes {maximum} exceeded"))
             }
         }
         self.output.write_bytes(bytes) ?? {
-            release<U8>(self.allocation, bytes)
+            release<U8>(^self.allocation, ^bytes)
             return Err(io_error(self.total, "$", stream.io_cause(err)))
         }
         self.total += size
         self.root_written = true
-        release<U8>(self.allocation, bytes)
+        release<U8>(^self.allocation, ^bytes)
     }
 
     write_key: fn(^self, text: String) EncodingError! {
@@ -658,11 +658,11 @@ CBORPush: struct<W: Writer> {
         size: length_size(text.count_bytes()) + text.count_bytes()
         self.replacement(0, size) ?? return Err(err)
         ^encoded: self.allocate(size) ?? return Err(err)
-        length(encoded, 3, text.count_bytes())
+        length(^encoded, 3, text.count_bytes())
         loop i in 0..<text.count_bytes() -> encoded.push(stream.byte_at(text, i))
         loop entry in self.frames[at].entries {
             if entry.key == encoded {
-                release<U8>(self.allocation, encoded)
+                release<U8>(^self.allocation, ^encoded)
                 return Err(error(.Unsupported, self.total, "$", "duplicate CBOR text map key"))
             }
         }
@@ -687,14 +687,14 @@ CBORPush: struct<W: Writer> {
             self.allocation.release(heap)
             return Err(err)
         }
-        if frame.object -> sort_entries(frame.entries)
+        if frame.object -> sort_entries(^frame.entries)
         ^out: self.allocate(size) ?? {
             frame = WriteFrame{object: false, items: [[U8]]{}, entries: [{key: [U8], value: [U8]}]{}, key: None}
             self.retained -= old
             self.allocation.release(heap)
             return Err(err)
         }
-        length(out, if frame.object -> 5 else -> 4, count)
+        length(^out, if frame.object -> 5 else -> 4, count)
         if frame.object {
             loop entry in frame.entries {
                 loop byte in entry.key -> out.push(byte)
@@ -708,7 +708,7 @@ CBORPush: struct<W: Writer> {
         frame = WriteFrame{object: false, items: [[U8]]{}, entries: [{key: [U8], value: [U8]}]{}, key: None}
         self.retained -= old
         self.allocation.release(heap)
-        self.accept(out)
+        self.accept(out)?
     }
 
     write_inner: fn(^self, event: DataEvent) -[IO, Time.Wait]> EncodingError! {
@@ -718,7 +718,7 @@ CBORPush: struct<W: Writer> {
                 if self.frames.len() + 1 > self.limits.max_depth {
                     return Err(error(.Limit, self.total, "$", "max_depth {self.limits.max_depth} exceeded"))
                 }
-                _: reserve<WriteFrame>(self.allocation, self.frames, 1, self.total, "$", "CBOR writer frame allocation failed") ?? return Err(err)
+                _: reserve<WriteFrame>(^self.allocation, ^self.frames, 1, self.total, "$", "CBOR writer frame allocation failed") ?? return Err(err)
                 self.frames.push(WriteFrame{object: event == .ObjectStart, items: [[U8]]{}, entries: [{key: [U8], value: [U8]}]{}, key: None})
             }
             .Key(text) -> { self.write_key(text) ?? return Err(err) }

@@ -246,7 +246,7 @@ sema_fact_enum_literal: fn(enum_name: String, variant: String, args: [EnumLitArg
         return sema_fact_read_failed()
     }
     value: sema_tree_node(ty, TExprKind.EnumLit{enum_type: enum_name, variant: variant, payload: TEnumPayload.Unit}, span)
-    SemaFactReadCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaFactReadCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_fact_field_when: fn(condition: Bool, ty: Type) -> Type? {
@@ -1010,7 +1010,7 @@ sema_fact_build_setting: fn(key: String, span: Span, environment: SemaScopeEnvir
     row: if sema_registration_module_index(graph, environment.module_identity) == .Val(index) -> graph.modules[index].settings_row else -> -1
     loop setting in sema_build_facts_settings_at(graph.build_facts, row) {
         if setting.name == key {
-            return sema_fact_build_setting_value(setting, span, environment, program, diagnostics)
+            return sema_fact_build_setting_value(setting, span, environment, program, ^diagnostics)
         }
     }
     diagnostics.push(sema_fact_build_setting_undeclared(key, span))
@@ -1039,16 +1039,16 @@ sema_fact_build_read: fn(base: Expr, member: String, span: Span, expected: Type?
         return sema_fact_read_failed()
     }
     if sema_fact_build_setting_key(path) == .Val(key) {
-        resolved: sema_fact_build_setting(key, span, environment, program, diagnostics) ?? return sema_fact_read_failed()
-        prepared: sema_fact_prepared_expr(resolved.value, resolved.ty, span, environment, program, context) ?? return sema_fact_read_failed()
-        return SemaFactReadCheck{handled: true, value: sema_expr_expected(prepared, expected, environment, program, diagnostics)}
+        resolved: sema_fact_build_setting(key, span, environment, program, ^diagnostics) ?? return sema_fact_read_failed()
+        prepared: sema_fact_prepared_expr(resolved.value, resolved.ty, span, environment, program, ^context) ?? return sema_fact_read_failed()
+        return SemaFactReadCheck{handled: true, value: sema_expr_expected(prepared, expected, environment, program, ^diagnostics)}
     }
     // Snapshot: a lone program's check has no build facts to read.
     if program.registration_graph.mode == .Snapshot -> return sema_fact_read_unhandled()
     graph: program.registration_graph
     resolved: sema_fact_build_value(path, graph.build_facts, graph.target_machine) ?? return sema_fact_read_unhandled()
-    prepared: sema_fact_prepared_expr(resolved.value, resolved.ty, span, environment, program, context) ?? return sema_fact_read_failed()
-    SemaFactReadCheck{handled: true, value: sema_expr_expected(prepared, expected, environment, program, diagnostics)}
+    prepared: sema_fact_prepared_expr(resolved.value, resolved.ty, span, environment, program, ^context) ?? return sema_fact_read_failed()
+    SemaFactReadCheck{handled: true, value: sema_expr_expected(prepared, expected, environment, program, ^diagnostics)}
 }
 
 // A prepared value as a checked expression: scalars keep their literal forms,
@@ -1062,7 +1062,7 @@ sema_fact_prepared_expr: fn(value: TComptimeValue, ty: Type, span: Span, environ
         return sema_expr_int_literal_tree(number, ty, width, span, environment, program)
     }
     if value == .Bool(flag) {
-        return Val(sema_node(context, ty, NodeKind.BoolLit{value: flag}, span))
+        return Val(sema_node(^context, ty, NodeKind.BoolLit{value: flag}, span))
     }
     kind: if value == {
         .String(text) -> TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text}}}
@@ -1195,10 +1195,10 @@ sema_fact_type_info: fn(symbol: Symbol?, name: String, args: [Type], check: ^Sem
     graph: check.program.registration_graph
     if symbol == .Val(resolved) {
         if resolved.kind != SymbolKind.Type -> return None
-        return sema_comptime_reflection_type_info(graph, check.context.type_delta, resolved.module_identity, name, catalog, args)
+        return sema_comptime_reflection_type_info(graph, ^check.context.type_delta, resolved.module_identity, name, catalog, args)
     }
     row: sema_type_resolve_nominal_row(graph, Type.Named{name: name}, check.environment.module_identity) ?? return None
-    sema_comptime_reflection_type_info(graph, check.context.type_delta, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args)
+    sema_comptime_reflection_type_info(graph, ^check.context.type_delta, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args)
 }
 
 // The TypeInfo record `ty.reflect()` folds to, `ty` a type a checked body
@@ -1214,10 +1214,10 @@ sema_fact_type_info_of: fn(graph: SemaRegistrationGraph, types: ^[InternerDelta]
         if sema_fact_nominal_row_of(graph, plain, module_identity) == .Val(row) {
             catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
             args: if plain == .Apply(_, values) -> values else -> [Type]{}
-            return sema_comptime_reflection_type_info(graph, types, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args)
+            return sema_comptime_reflection_type_info(graph, ^types, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args)
         }
     }
-    sema_comptime_reflection_builtin_type_info(graph, types, type_name(plain))
+    sema_comptime_reflection_builtin_type_info(graph, ^types, type_name(plain))
 }
 
 // The nominal row of the declared type `ty` names: the row a checked type
@@ -1275,12 +1275,12 @@ sema_fact_instance_constants: fn(graph: ^SemaRegistrationGraph, modules: [SemaGr
         if !counts -> next
         caller: sema_registration_module_index(graph, reflection.module_identity) ?? -1
         if reflection.type_id {
-            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: Type.Named{name: "TypeId"}, is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, types, caller, reflection.ty)})
+            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: Type.Named{name: "TypeId"}, is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, ^types, caller, reflection.ty)})
             next
         }
         if reflection.site == "" {
-            info: sema_fact_type_info_of(graph, types, reflection.ty, reflection.module_identity) ?? {
-                sema_fact_report_located(graph, reflection.read_module_identity, sema_fact_no_type_info_error(reflection.span, reflection.params[0], type_name(reflection.ty)), diagnostics)
+            info: sema_fact_type_info_of(graph, ^types, reflection.ty, reflection.module_identity) ?? {
+                sema_fact_report_located(graph, reflection.read_module_identity, sema_fact_no_type_info_error(reflection.span, reflection.params[0], type_name(reflection.ty)), ^diagnostics)
                 next
             }
             rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_REFLECTION_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named("TypeInfo"), is_comptime: true, is_storage: false, value: sema_fact_declared_value(info)})
@@ -1298,17 +1298,17 @@ sema_fact_instance_constants: fn(graph: ^SemaRegistrationGraph, modules: [SemaGr
         ^ids: [TComptimeValue]{}
         ^infos: [TComptimeValue?]{}
         loop arg in args {
-            ids.push(sema_comptime_reflection_type_id(graph, types, caller, arg))
-            infos.push(if sema_fact_type_info_of(graph, types, arg, reflection.module_identity) == .Val(info) -> Val(sema_fact_declared_value(info)) else -> None)
+            ids.push(sema_comptime_reflection_type_id(graph, ^types, caller, arg))
+            infos.push(if sema_fact_type_info_of(graph, ^types, arg, reflection.module_identity) == .Val(info) -> Val(sema_fact_declared_value(info)) else -> None)
         }
         sources.push(sema_comptime_generic_site_instance(site, reflection.params, ids, infos, type_carrier_identity(reflection.ty)))
     }
-    remap: sema_comptime_reflection_merge_types(graph.interner, types)
+    remap: sema_comptime_reflection_merge_types(^graph.interner, ^types)
     if remap.types.len() > 0 {
-        loop index in 0..<rows.len() -> comptime_value_remap_types(rows[index].value, remap)
+        loop index in 0..<rows.len() -> comptime_value_remap_types(^rows[index].value, remap)
         loop index in 0..<sources.len() {
             loop local in 0..<sources[index].prepared.len() {
-                comptime_value_remap_types(sources[index].prepared[local].value, remap)
+                comptime_value_remap_types(^sources[index].prepared[local].value, remap)
             }
         }
     }
@@ -1392,7 +1392,7 @@ sema_fact_no_type_info_error: fn(span: Span, param: String, shown: String) -> Di
 sema_fact_report_located: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostic: Diagnostic, diagnostics: ^[Diagnostic]) {
     ^located: [Diagnostic]{diagnostic}
     if sema_registration_module_index(graph, module_identity) == .Val(index) {
-        sema_attach_diagnostic_source_locations(located, 0, graph.modules[index].source_segments)
+        sema_attach_diagnostic_source_locations(^located, 0, graph.modules[index].source_segments)
     }
     diagnostics.push(located[0])
 }
@@ -1418,12 +1418,12 @@ sema_fact_function_info: fn(symbol: Symbol, graph: SemaRegistrationGraph, types:
             }
             bindings = sema_comptime_reflection_specialization(registered.declaration.type_params, written)
         }
-        markers: sema_comptime_reflection_written_markers(graph, types, registered_module.module_identity, registered_module.program, catalog, registered.declaration.markers, registry) ?? return None
+        markers: sema_comptime_reflection_written_markers(graph, ^types, registered_module.module_identity, registered_module.program, catalog, registered.declaration.markers, ^registry) ?? return None
         identity: "{registered_module.module_name}.{registered.declaration.name}"
         if bindings.len() == 0 {
-            return Val(sema_comptime_reflection_function_info(graph, types, index, registered.declaration, registered_module.module_name, identity, registered_module.package_identity, registered_module, markers, bindings))
+            return Val(sema_comptime_reflection_function_info(graph, ^types, index, registered.declaration, registered_module.module_name, identity, registered_module.package_identity, registered_module, markers, bindings))
         }
-        return Val(sema_comptime_reflection_function_info(graph, types, index, sema_comptime_reflection_specialize_func(registered.declaration, bindings), registered_module.module_name, sema_comptime_reflection_specialized_identity(identity, bindings), registered_module.package_identity, registered_module, markers, bindings))
+        return Val(sema_comptime_reflection_function_info(graph, ^types, index, sema_comptime_reflection_specialize_func(registered.declaration, bindings), registered_module.module_name, sema_comptime_reflection_specialized_identity(identity, bindings), registered_module.package_identity, registered_module, markers, bindings))
     }
     None
 }
@@ -1530,18 +1530,18 @@ sema_fact_type_info_read: fn(read: FactRead, info: TComptimeValue) -> SemaFactRe
 // and its checked code is dropped. None for any other name, fact or place.
 sema_fact_type_param_read: fn(read: FactRead, name: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaFactReadCheck? {
     ty: sema_fact_type_info_read_type(read) ?? return None
-    if sema_comptime_bound_reflection(name, check) == .Val(info) {
+    if sema_comptime_bound_reflection(name, ^check) == .Val(info) {
         resolved: sema_fact_type_info_read(read, info) ?? return None
         folded: sema_tree_node(resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
-        return Val(SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, check.diagnostics)})
+        return Val(SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)})
     }
-    if sema_comptime_unreflected(name, span, check) -> return Val(sema_fact_read_failed())
+    if sema_comptime_unreflected(name, span, ^check) -> return Val(sema_fact_read_failed())
     if !check.context.generic_site || !sema_type_name_is_generic(check.environment.generic_params, name) {
         return None
     }
     check.context.generic_reflections.push(Type.Named{name: name})
-    typed: sema_node(check.context, ty, NodeKind.TraitConst{owner: Type.Named{name: name}, trait_name: TYPE_REFLECTION_TRAIT, name: ""}, span)
-    Val(SemaFactReadCheck{handled: true, value: sema_expr_expected(typed, expected, check.environment.*, check.program.*, check.diagnostics)})
+    typed: sema_node(^check.context, ty, NodeKind.TraitConst{owner: Type.Named{name: name}, trait_name: TYPE_REFLECTION_TRAIT, name: ""}, span)
+    Val(SemaFactReadCheck{handled: true, value: sema_expr_expected(typed, expected, check.environment.*, check.program.*, ^check.diagnostics)})
 }
 
 // One subject named by a bare identifier that is not a local: a type, a
@@ -1558,7 +1558,7 @@ sema_fact_subject_value: fn(read: FactRead, name: String, symbol: Symbol?, check
                 return Val(SemaFactReadValue{ty: sema_fact_named("LayoutInfo"), value: sema_fact_declared_value(layout)})
             }
         }
-        info: sema_fact_type_info(symbol, name, [Type]{}, check) ?? return None
+        info: sema_fact_type_info(symbol, name, [Type]{}, ^check) ?? return None
         return sema_fact_type_info_read(read, info)
     }
     if read == FactRead.Range {
@@ -1575,7 +1575,7 @@ sema_fact_subject_value: fn(read: FactRead, name: String, symbol: Symbol?, check
         return Val(SemaFactReadValue{ty: sema_fact_named("DimensionInfo"), value: sema_comptime_reflection_dimension(dimension)})
     }
     if read == FactRead.Measure || read == FactRead.Exactness || read == FactRead.Classification || read == FactRead.Obligation {
-        info: sema_fact_type_info(symbol, name, [Type]{}, check) ?? return None
+        info: sema_fact_type_info(symbol, name, [Type]{}, ^check) ?? return None
         return sema_fact_type_info_read(read, info)
     }
     if read == FactRead.States {
@@ -1656,9 +1656,9 @@ SemaFactUsesTarget: struct {
 sema_fact_uses_check: fn(name: String, symbol: Symbol?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaFactReadCheck {
     graph: check.program.registration_graph
     resolved: sema_fact_uses_marker(graph, check.environment.module_identity, name, symbol)
-    marker: resolved.declaration ?? return sema_fact_read_no_value("$uses", span, check.diagnostics)
-    reader: sema_registration_module_index(graph, check.environment.module_identity) ?? return sema_fact_read_no_value("$uses", span, check.diagnostics)
-    owner: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return sema_fact_read_no_value("$uses", span, check.diagnostics)
+    marker: resolved.declaration ?? return sema_fact_read_no_value("$uses", span, ^check.diagnostics)
+    reader: sema_registration_module_index(graph, check.environment.module_identity) ?? return sema_fact_read_no_value("$uses", span, ^check.diagnostics)
+    owner: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return sema_fact_read_no_value("$uses", span, ^check.diagnostics)
     if graph.modules[reader].package_identity != graph.modules[owner].package_identity {
         check.diagnostics.push(sema_error("E1136", span, "`{name}.reflect().uses` is read outside the package that declares `{name}`", "a marker's uses span every package that writes it, so only the marker's own package reads them", "read `{name}.reflect().uses` inside the package that declares `{name}`, and export what it builds from them"))
         return sema_fact_read_failed()
@@ -1666,7 +1666,7 @@ sema_fact_uses_check: fn(name: String, symbol: Symbol?, span: Span, expected: Ty
     target: SemaFactUsesTarget{module_identity: resolved.declaring_module_identity, marker: marker, field: sema_casing_snake_words(marker.name)}
     ^uses: [TComptimeValue]{}
     loop module_index in 0..<graph.modules.len() {
-        if !sema_fact_uses_in_items(graph, module_index, graph.modules[module_index].program.items, "", target, uses, span, check.diagnostics) {
+        if !sema_fact_uses_in_items(graph, module_index, graph.modules[module_index].program.items, "", target, ^uses, span, ^check.diagnostics) {
             return sema_fact_read_failed()
         }
     }
@@ -1678,7 +1678,7 @@ sema_fact_uses_check: fn(name: String, symbol: Symbol?, span: Span, expected: Ty
         },
     }
     folded: sema_tree_node(Type.List{element: use_type}, TExprKind.CtLit{value: TComptimeValue.List{values: uses}}, span)
-    SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // The marker declaration a `uses` subject names: the marker struct a bare
@@ -1707,64 +1707,64 @@ sema_fact_uses_in_items: fn(graph: SemaRegistrationGraph, module_index: Int, ite
         if item == {
             .Struct(definition) -> {
                 owner: sema_fact_uses_path(base, definition.name)
-                if !sema_fact_uses_at(graph, module_index, definition.type_markers, definition.name, owner, "struct", target, uses, span, diagnostics) {
+                if !sema_fact_uses_at(graph, module_index, definition.type_markers, definition.name, owner, "struct", target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 loop field in definition.fields {
-                    if !sema_fact_uses_at(graph, module_index, field.serde_markers, field.name, sema_fact_uses_path(owner, field.name), "field", target, uses, span, diagnostics) {
+                    if !sema_fact_uses_at(graph, module_index, field.serde_markers, field.name, sema_fact_uses_path(owner, field.name), "field", target, ^uses, span, ^diagnostics) {
                         return false
                     }
                 }
-                if !sema_fact_uses_in_methods(graph, module_index, definition.methods, owner, target, uses, span, diagnostics) {
+                if !sema_fact_uses_in_methods(graph, module_index, definition.methods, owner, target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 loop block in definition.trait_impls {
-                    if !sema_fact_uses_in_methods(graph, module_index, block.methods, owner, target, uses, span, diagnostics) {
+                    if !sema_fact_uses_in_methods(graph, module_index, block.methods, owner, target, ^uses, span, ^diagnostics) {
                         return false
                     }
                 }
             }
             .Enum(definition) -> {
                 owner: sema_fact_uses_path(base, definition.name)
-                if !sema_fact_uses_at(graph, module_index, definition.type_markers, definition.name, owner, "enum", target, uses, span, diagnostics) {
+                if !sema_fact_uses_at(graph, module_index, definition.type_markers, definition.name, owner, "enum", target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 loop variant in definition.variants {
-                    if !sema_fact_uses_at(graph, module_index, variant.serde_markers, variant.name, sema_fact_uses_path(owner, variant.name), "variant", target, uses, span, diagnostics) {
+                    if !sema_fact_uses_at(graph, module_index, variant.serde_markers, variant.name, sema_fact_uses_path(owner, variant.name), "variant", target, ^uses, span, ^diagnostics) {
                         return false
                     }
                 }
-                if !sema_fact_uses_in_methods(graph, module_index, definition.methods, owner, target, uses, span, diagnostics) {
+                if !sema_fact_uses_in_methods(graph, module_index, definition.methods, owner, target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 loop block in definition.trait_impls {
-                    if !sema_fact_uses_in_methods(graph, module_index, block.methods, owner, target, uses, span, diagnostics) {
+                    if !sema_fact_uses_in_methods(graph, module_index, block.methods, owner, target, ^uses, span, ^diagnostics) {
                         return false
                     }
                 }
             }
             .Distinct(definition) -> {
-                if !sema_fact_uses_at(graph, module_index, definition.type_markers, definition.name, sema_fact_uses_path(base, definition.name), "distinct", target, uses, span, diagnostics) {
+                if !sema_fact_uses_at(graph, module_index, definition.type_markers, definition.name, sema_fact_uses_path(base, definition.name), "distinct", target, ^uses, span, ^diagnostics) {
                     return false
                 }
             }
             .Func(function) -> {
-                if !sema_fact_uses_at(graph, module_index, function.markers, function.name, sema_fact_uses_path(base, function.name), "function", target, uses, span, diagnostics) {
+                if !sema_fact_uses_at(graph, module_index, function.markers, function.name, sema_fact_uses_path(base, function.name), "function", target, ^uses, span, ^diagnostics) {
                     return false
                 }
             }
             .Impl(implementation) -> {
-                if !sema_fact_uses_in_methods(graph, module_index, implementation.methods, sema_fact_uses_path(base, implementation.type_name), target, uses, span, diagnostics) {
+                if !sema_fact_uses_in_methods(graph, module_index, implementation.methods, sema_fact_uses_path(base, implementation.type_name), target, ^uses, span, ^diagnostics) {
                     return false
                 }
             }
             .CodeModule(code_module) -> {
                 inner: if scope == "" -> code_module.name.copy() else -> "{scope}.{code_module.name}"
-                if !sema_fact_uses_at(graph, module_index, code_module.markers, code_module.name, sema_fact_uses_path(base, code_module.name), "module", target, uses, span, diagnostics) {
+                if !sema_fact_uses_at(graph, module_index, code_module.markers, code_module.name, sema_fact_uses_path(base, code_module.name), "module", target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 if code_module.body == .Val(body) {
-                    if !sema_fact_uses_in_items(graph, module_index, body, inner, target, uses, span, diagnostics) {
+                    if !sema_fact_uses_in_items(graph, module_index, body, inner, target, ^uses, span, ^diagnostics) {
                         return false
                     }
                 }
@@ -1777,7 +1777,7 @@ sema_fact_uses_in_items: fn(graph: SemaRegistrationGraph, module_index: Int, ite
 
 sema_fact_uses_in_methods: fn(graph: SemaRegistrationGraph, module_index: Int, methods: [Func], owner: String, target: SemaFactUsesTarget, uses: ^[TComptimeValue], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     loop method in methods {
-        if !sema_fact_uses_at(graph, module_index, method.markers, method.name, sema_fact_uses_path(owner, method.name), "method", target, uses, span, diagnostics) {
+        if !sema_fact_uses_at(graph, module_index, method.markers, method.name, sema_fact_uses_path(owner, method.name), "method", target, ^uses, span, ^diagnostics) {
             return false
         }
     }
@@ -1865,10 +1865,10 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
             bound: symbol ?? return sema_fact_read_failed()
             check.state.used_ids[bound.id.id] = true
             if read == FactRead.Sendability {
-                local_ty: bound.ty ?? return sema_fact_read_no_value(member, span, check.diagnostics)
+                local_ty: bound.ty ?? return sema_fact_read_no_value(member, span, ^check.diagnostics)
                 problem: sema_ownership_crossing_problem_for_name(name, local_ty, SemaSendCrossing.TaskCapture, true, check.environment.*, check.program.*, check.scopes, check.state, check.context)
                 value: sema_fact_known("SendabilityInfo", problem == None)
-                return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(sema_fact_named("SendabilityInfo"), TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, check.diagnostics)}
+                return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(sema_fact_named("SendabilityInfo"), TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
             if read == FactRead.Movedness {
                 ^moved: false
@@ -1877,7 +1877,7 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
                     moved = sema_ownership_place_moved(check.state, found) != None
                 }
                 value: sema_fact_known("MovednessInfo", moved)
-                return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(sema_fact_named("MovednessInfo"), TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, check.diagnostics)}
+                return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(sema_fact_named("MovednessInfo"), TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
             if read == FactRead.Origin {
                 binding_index: index ?? return sema_fact_read_failed()
@@ -1887,65 +1887,65 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
                     origin = None
                 }
                 value: sema_fact_local_origin(origin)
-                return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(sema_fact_optional("OriginInfo"), TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, check.diagnostics)}
+                return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(sema_fact_optional("OriginInfo"), TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
             if read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields {
                 return sema_fact_read_unhandled()
             }
-            return sema_fact_read_no_value(member, span, check.diagnostics)
+            return sema_fact_read_no_value(member, span, ^check.diagnostics)
         }
         if !is_constant && read == FactRead.Uses {
-            return sema_fact_uses_check(name, symbol, span, expected, check)
+            return sema_fact_uses_check(name, symbol, span, expected, ^check)
         }
         if symbol == None {
-            if sema_fact_type_param_read(read, name, span, expected, check) == .Val(answered) {
+            if sema_fact_type_param_read(read, name, span, expected, ^check) == .Val(answered) {
                 return answered
             }
         }
         if !is_constant {
-            resolved: sema_fact_subject_value(read, name, symbol, check) ?? {
+            resolved: sema_fact_subject_value(read, name, symbol, ^check) ?? {
                 if read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields {
                     return sema_fact_read_unhandled()
                 }
-                return sema_fact_read_no_value(member, span, check.diagnostics)
+                return sema_fact_read_no_value(member, span, ^check.diagnostics)
             }
             folded: sema_tree_node(resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
-            return SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, check.diagnostics)}
+            return SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)}
         }
     }
     // `module.Marker.reflect().uses` names a marker struct of another module.
     if base == .Field(_, _, _, _) && read == FactRead.Uses {
         if sema_fact_expr_path(base) == .Val(path) {
-            return sema_fact_uses_check(path, None, span, expected, check)
+            return sema_fact_uses_check(path, None, span, expected, ^check)
         }
     }
     // `module.Type.reflect().name`: a qualified type path is no value to check; it reads
     // the reflected type it names.
     if base == .Field(_, _, _, _) && (read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields) {
         if sema_fact_expr_path(base) == .Val(path) {
-            if sema_fact_subject_value(read, path, None, check) == .Val(resolved) {
+            if sema_fact_subject_value(read, path, None, ^check) == .Val(resolved) {
                 folded: sema_tree_node(resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
-                return SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, check.diagnostics)}
+                return SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
         }
     }
-    checked_base: sema_check_expression(base, None, check) ?? return sema_fact_read_failed()
+    checked_base: sema_check_expression(base, None, ^check) ?? return sema_fact_read_failed()
     aggregate_ty: sema_fact_reflected_type(checked_base.ty, read)
     if aggregate_ty == .Val(ty) {
         if checked_base.kind == .CtLit(aggregate) {
-            value: sema_fact_reflected_field(aggregate, member) ?? return sema_fact_read_no_value(member, span, check.diagnostics)
-            return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(ty, TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, check.diagnostics)}
+            value: sema_fact_reflected_field(aggregate, member) ?? return sema_fact_read_no_value(member, span, ^check.diagnostics)
+            return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(ty, TExprKind.CtLit{value: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)}
         }
         if sema_fact_constant_path(checked_base, check.context) {
             reference: TFieldRef{owner: None, name: member, ty: ty, boxed: false}
-            return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(ty, TExprKind.Field{receiver: checked_base, field: reference}, span), expected, check.environment.*, check.program.*, check.diagnostics)}
+            return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(ty, TExprKind.Field{receiver: checked_base, field: reference}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)}
         }
-        return sema_fact_read_no_value(member, span, check.diagnostics)
+        return sema_fact_read_no_value(member, span, ^check.diagnostics)
     }
     if read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields {
         return sema_fact_read_unhandled()
     }
-    sema_fact_read_no_value(member, span, check.diagnostics)
+    sema_fact_read_no_value(member, span, ^check.diagnostics)
 }
 
 // `T.reflect().values`: every case of enum `T` once, in declaration order, a
@@ -1965,7 +1965,7 @@ sema_fact_enum_values: fn(base: Expr, span: Span, expected: Type?, check: ^SemaB
             check.diagnostics.push(sema_fact_enum_values_not_enum(written, at))
             return sema_fact_read_failed()
         }
-        symbol: sema_expression_type_symbol(check.scopes, check.environment.*, check.program.*, written) ?? return sema_fact_read_unhandled()
+        symbol: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, written) ?? return sema_fact_read_unhandled()
         shape: sema_scope_declaration_enum(check, symbol.id) ?? {
             check.diagnostics.push(sema_fact_enum_values_not_enum(written, at))
             return sema_fact_read_failed()
@@ -1983,7 +1983,7 @@ sema_fact_enum_values: fn(base: Expr, span: Span, expected: Type?, check: ^SemaB
         }
         head: Type.List{element: Type.Named{name: written}}
         catalog: Expr.TypedLit{head: Val(head), body: TypedLitBody.Elements{elements: elements}, span: span, id: AST_NODE_GENERATED}
-        return SemaFactReadCheck{handled: true, value: sema_check_expression(catalog, expected, check)}
+        return SemaFactReadCheck{handled: true, value: sema_check_expression(catalog, expected, ^check)}
     }
     sema_fact_read_unhandled()
 }

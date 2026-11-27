@@ -1012,12 +1012,12 @@ column_preflight: fn(side: String, jet: String, identity: String, tree: String, 
 // the refusal when its compiler can't read its tree's Core.
 release_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Never! {
     if column_preflight("release", ctx.baseline.jet, ctx.baseline.identity, ctx.release_tree, ctx.baseline.commit, ctx.work, ctx.vars) == .Val(refused) {
-        row(ctx, "preflight:release", "FAIL", refused)
+        row(^ctx, "preflight:release", "FAIL", refused)
         return Val(refused.copy())
     }
     other: if ctx.baseline.dir != ctx.release.dir -> " (chain seed {ctx.release.name} is not that release's jet)" else -> ""
     passed: "{ctx.baseline.name}'s compiler {ctx.baseline.jet} ({short(ctx.baseline.jet_sha, 16)}) runs on its tree {short(ctx.baseline.commit, 10)}{other}"
-    row(ctx, "preflight:release", "PASS", passed)
+    row(^ctx, "preflight:release", "PASS", passed)
     None
 }
 
@@ -1028,11 +1028,11 @@ candidate_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never!
         return
     }
     if column_preflight("candidate", ctx.candidate.jet, ctx.candidate.identity, ctx.tree, ctx.sha, ctx.work, ctx.vars) == .Val(refused) {
-        row(ctx, "preflight:candidate", "FAIL", refused)
+        row(^ctx, "preflight:candidate", "FAIL", refused)
         return
     }
     passed: "s2 {ctx.candidate.jet} ({short(ctx.candidate.sha, 16)}) runs on its tree {short(ctx.sha, 10)}"
-    row(ctx, "preflight:candidate", "PASS", passed)
+    row(^ctx, "preflight:candidate", "PASS", passed)
 }
 
 // REPORT.md of a run its release column's preflight refused: the columns
@@ -1051,7 +1051,7 @@ refused_report: fn(ctx: Ctx, refused: String) -> String Never! {
 // The gate's first step: refuses the run, writing REPORT.md, when the
 // release column's compiler can't read its tree's Core.
 gate_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Never! {
-    refused: release_preflight(ctx) ?? return None
+    refused: release_preflight(^ctx) ?? return None
     files.write(files.join(ctx.work, "REPORT.md"), refused_report(ctx, refused)) ?? ()
     Val(refused.copy())
 }
@@ -1061,7 +1061,7 @@ chain_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     log: files.join(ctx.work, "logs/chain.log")
     result: run_logged([String]{ctx.release.jet.copy(), files.join(ctx.root, "Tools/Agent/Chain.jet"), ctx.tree.copy(), "full", "--out", out}, ctx.work, [Var]{set_var("CHAIN_SEED", ctx.release.dir), set_var("JET_COMPILER_IDENTITY", ctx.release.identity), set_var("JET_TOOLCHAIN_ROOT", ctx.root)}, log, 4 * 3600)
     text: read_text(files.join(out, "RESULT")) ?? {
-        row(ctx, "chain", "FAIL", "Tools/Agent/Chain.jet rc={result.rc} wrote no RESULT: {tail_of(log, 8)}")
+        row(^ctx, "chain", "FAIL", "Tools/Agent/Chain.jet rc={result.rc} wrote no RESULT: {tail_of(log, 8)}")
         return
     }
     rows: parse_chain_result(text)
@@ -1087,7 +1087,7 @@ chain_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         if found.stage != "verdict" -> stages.push("{found.stage} {found.status}")
     }
     if problems.len() > 0 {
-        row(ctx, "chain", "FAIL", "{problems.join("; ")} ({stages.join(", ")})")
+        row(^ctx, "chain", "FAIL", "{problems.join("; ")} ({stages.join(", ")})")
         return
     }
     sha: sha256_file(s2)
@@ -1098,7 +1098,7 @@ chain_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     named: identity_digest_file(s2)
     ctx.candidate = Built{jet: s2, runtime: files.join(out, "s2/jet-runtime"), sha: sha, identity: "jet@{ctx.next}#{named}", jetpack: "", s2: "jet@{ctx.next}#{named}", s3: "jet@{ctx.next}#{identity_digest_file(s3)}"}
     ctx.built = true
-    row(ctx, "chain", "PASS", "fixed point s2 == s3 (jet {short(sha, 16)}) from {ctx.release.name}, no Rust ({stages.join(", ")}; {verdict_note})")
+    row(^ctx, "chain", "PASS", "fixed point s2 == s3 (jet {short(sha, 16)}) from {ctx.release.name}, no Rust ({stages.join(", ")}; {verdict_note})")
 }
 
 // The regular files of the tree `root` that differ from `other`, and how
@@ -1106,8 +1106,8 @@ chain_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
 tree_differences: fn(root: String, other: String) -[FS]> {differ: [String], files: Int} Never! {
     ^left: [Artifact]{}
     ^right: [Artifact]{}
-    tree_artifacts(root, "", left)
-    tree_artifacts(other, "", right)
+    tree_artifacts(root, "", ^left)
+    tree_artifacts(other, "", ^right)
     ^theirs: [String:String]{}
     loop artifact in right -> theirs[artifact.path.copy()] = artifact.sha256.copy()
     ^ours: [String:Bool]{}
@@ -1140,7 +1140,7 @@ pack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     result: run_logged(argv, ctx.tree, vars, log, 3600)
     pack: files.join(built, "jet-runtime")
     if result.rc != 0 || !files.exists(files.join(pack, "native.key")) {
-        row(ctx, "pack", "FAIL", "the pack rebuild by s2 failed rc={result.rc}: {tail_of(log, 8)}")
+        row(^ctx, "pack", "FAIL", "the pack rebuild by s2 failed rc={result.rc}: {tail_of(log, 8)}")
         return
     }
     compared: tree_differences(pack, ctx.candidate.runtime)
@@ -1154,24 +1154,24 @@ pack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         _: copy_tree(pack, files.join(kept, "jet-runtime"))
         copy_file(files.join(built, "jet-bare"), files.join(kept, "jet-bare"), true) ?? ()
         shown: compared.differ[0..<if compared.differ.len() > 8 -> 8 else -> compared.differ.len()].join(", ")
-        row(ctx, "pack", "FAIL", "the rebuilt pack differs from pack2 in {compared.differ.len()} file(s): {shown} (kept in {kept})")
+        row(^ctx, "pack", "FAIL", "the rebuilt pack differs from pack2 in {compared.differ.len()} file(s): {shown} (kept in {kept})")
         return
     }
-    row(ctx, "pack", "PASS", "rebuilt by s2 without Rust, byte-identical to pack2 ({compared.files} files, {result.wall}s)")
+    row(^ctx, "pack", "PASS", "rebuilt by s2 without Rust, byte-identical to pack2 ({compared.files} files, {result.wall}s)")
 }
 
 // Builds this host's C toolchain pack with Tools/Agent/cc-pack.nix (Nix runs
 // only on the release machine) and checks it against the hash jet embeds;
 // it goes beside s2 for the suites, and assemble ships it beside jet.
 cc_pack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
-    pinned_asset_stage(ctx, "cc-pack", "Tools/Agent/cc-pack.nix", CC_PACK_SOURCE, CC_PACK_TABLE, host_target())
+    pinned_asset_stage(^ctx, "cc-pack", "Tools/Agent/cc-pack.nix", CC_PACK_SOURCE, CC_PACK_TABLE, host_target())
 }
 
 // Builds the sandbox's pinned bubblewrap for this host's architecture with
 // Tools/Agent/bwrap.nix and checks it against the hash jet embeds; assemble
 // ships it beside jet, where jet looks before fetching it from the release.
 bwrap_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
-    pinned_asset_stage(ctx, "bwrap", "Tools/Agent/bwrap.nix", BWRAP_SOURCE, BWRAP_TABLE, sys.arch())
+    pinned_asset_stage(^ctx, "bwrap", "Tools/Agent/bwrap.nix", BWRAP_SOURCE, BWRAP_TABLE, sys.arch())
 }
 
 // One pinned-asset check: the row of `table` in `source` whose platform or
@@ -1187,7 +1187,7 @@ pinned_asset_stage: fn(ctx: ^Ctx, check: String, nix: String, source: String, ta
         }
     }
     asset: expected ?? {
-        row(ctx, check, "FAIL", "{table} in {source} embeds no asset for {key}")
+        row(^ctx, check, "FAIL", "{table} in {source} embeds no asset for {key}")
         return
     }
     link: files.join(ctx.work, "{check}-result")
@@ -1195,23 +1195,23 @@ pinned_asset_stage: fn(ctx: ^Ctx, check: String, nix: String, source: String, ta
     result: run_logged([String]{"nix-build", files.join(ctx.tree, nix), "--out-link", link.copy()}, ctx.tree, ctx.vars, log, 12 * 3600)
     path: files.join(link, asset.file)
     if result.rc != 0 || !files.exists(path) {
-        row(ctx, check, "FAIL", "nix-build {nix} failed rc={result.rc}: {tail_of(log, 8)}")
+        row(^ctx, check, "FAIL", "nix-build {nix} failed rc={result.rc}: {tail_of(log, 8)}")
         return
     }
     problem_text: pinned_asset_problem(asset, sha256_file(path), files.getsize(path) ?? -1, table, source)
     if problem_text != "" {
-        row(ctx, check, "FAIL", problem_text)
+        row(^ctx, check, "FAIL", problem_text)
         return
     }
     if ctx.built {
         beside: files.join(files.dirname(ctx.candidate.jet), asset.file)
         copy_file(path, beside, !path.ends_with(".tar.zst")) ?? {
-            row(ctx, check, "FAIL", "cannot copy {asset.file} beside s2: {err}")
+            row(^ctx, check, "FAIL", "cannot copy {asset.file} beside s2: {err}")
             return
         }
     }
     ctx.pinned.push(path.copy())
-    row(ctx, check, "PASS", "{asset.file} rebuilt from pinned sources matches the hash jet embeds ({short(asset.sha256, 16)}, {asset.size} bytes, {result.wall}s)")
+    row(^ctx, check, "PASS", "{asset.file} rebuilt from pinned sources matches the hash jet embeds ({short(asset.sha256, 16)}, {asset.size} bytes, {result.wall}s)")
 }
 
 bootstrap_scratch: fn(state: String, worker: String) -[FS]> [String] Never! {
@@ -1317,16 +1317,16 @@ jetpack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     }
     if !before.finished && !after.finished {
         ctx.jetpack_summary = "Jetpack census finishes on neither {ctx.baseline.name} nor s2"
-        row(ctx, "jetpack", "NOTE", "the census finishes on neither side, so nothing regressed (release: {before.detail}; candidate: {after.detail})")
+        row(^ctx, "jetpack", "NOTE", "the census finishes on neither side, so nothing regressed (release: {before.detail}; candidate: {after.detail})")
         return
     }
     if !after.finished {
-        row(ctx, "jetpack", "FAIL", "the census finishes for {ctx.baseline.name} ({before.detail}) but not for the candidate: {after.detail}")
+        row(^ctx, "jetpack", "FAIL", "the census finishes for {ctx.baseline.name} ({before.detail}) but not for the candidate: {after.detail}")
         return
     }
     if !before.finished {
         ctx.jetpack_summary = "Jetpack census restored ({after.keys.len()} rows; {ctx.baseline.name} could not finish it)"
-        row(ctx, "jetpack", "NOTE", "census restored: {ctx.baseline.name} could not finish it ({before.detail}); candidate {after.detail}")
+        row(^ctx, "jetpack", "NOTE", "census restored: {ctx.baseline.name} could not finish it ({before.detail}); candidate {after.detail}")
         return
     }
     ^old: [String:Bool]{}
@@ -1343,11 +1343,11 @@ jetpack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     }
     ctx.jetpack_fixed = fixed.copy()
     if added.len() > 0 {
-        row(ctx, "jetpack", "FAIL", "{added.len()} new census row(s): {shown_keys(added, 6)}")
+        row(^ctx, "jetpack", "FAIL", "{added.len()} new census row(s): {shown_keys(added, 6)}")
         return
     }
     ctx.jetpack_summary = "Jetpack census 0 new rows, {fixed.len()} fixed"
-    row(ctx, "jetpack", "PASS", "no new census rows ({after.keys.len()} rows, {fixed.len()} fixed; release {before.detail}; candidate {after.detail})")
+    row(^ctx, "jetpack", "PASS", "no new census rows ({after.keys.len()} rows, {fixed.len()} fixed; release {before.detail}; candidate {after.detail})")
 }
 
 hosted_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
@@ -1374,16 +1374,16 @@ hosted_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     clear_scratch(ctx.state, worker)
     if ok {
         engine_sha: sha256_file(ctx.candidate.jetpack.copy())
-        row(ctx, "jetpack-engine", "PASS", "Check.jet --hosted built jetpack with s2 without Rust ({short(engine_sha, 16)}, {result.wall}s)")
+        row(^ctx, "jetpack-engine", "PASS", "Check.jet --hosted built jetpack with s2 without Rust ({short(engine_sha, 16)}, {result.wall}s)")
         return
     }
     why: "Check.jet --hosted rc={result.rc}{if result.timed_out -> " (timed out)" else -> ""}: {tail_of(log, 8)}"
     // Losing the engine the current release ships is a regression; a release
     // that never had one only notes it.
     if ctx.baseline.jetpack != "" {
-        row(ctx, "jetpack-engine", "FAIL", "{ctx.baseline.name} ships jetpack and s2 cannot build it: {why}")
+        row(^ctx, "jetpack-engine", "FAIL", "{ctx.baseline.name} ships jetpack and s2 cannot build it: {why}")
     } else {
-        row(ctx, "jetpack-engine", "NOTE", "no jetpack engine ({ctx.baseline.name} ships none either): {why}")
+        row(^ctx, "jetpack-engine", "NOTE", "no jetpack engine ({ctx.baseline.name} ships none either): {why}")
     }
 }
 
@@ -1994,7 +1994,7 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
     }
     carry: if carried.from == "" -> "none carried from the release cache" else -> "{picks.len() - wanted.len()} carried from the release cache of the run at {short(carried.from, 10)}, which dropped {carried.dropped} of its rows as stale"
     why: if diff.rc != 0 -> "; git diff {short(ctx.baseline.commit, 10)} {short(ctx.sha, 10)} failed, so every row runs: {diff.err}" else -> ""
-    row(ctx, "release-column", "NOTE", "{picks.len()} of {all_ids.len()} row IDs run on {ctx.baseline.name} ({if reasons.len() > 0 -> reasons.join(", ") else -> "none"}; {carry}); the rest pass on s2 with the files and ledger lines the release had, so they count as passing there{why}")
+    row(^ctx, "release-column", "NOTE", "{picks.len()} of {all_ids.len()} row IDs run on {ctx.baseline.name} ({if reasons.len() > 0 -> reasons.join(", ") else -> "none"}; {carry}); the rest pass on s2 with the files and ledger lines the release had, so they count as passing there{why}")
     out
 }
 
@@ -2006,9 +2006,9 @@ judge_columns: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Tim
     if candidate.error == "" && ctx.options.filter == "" {
         files.write(files.join(ctx.work, "evidence/rows-candidate.json"), row_file_text(RowFile{commit: ctx.sha.copy(), source: ctx.source.copy(), compiler: ctx.candidate.identity.copy(), rows: candidate.rows.copy()})) ?? ()
     }
-    release: if candidate.error == "" -> release_rows(ctx, candidate) else -> SuiteRun{rows: [SuiteRow]{}, error: "not run: the candidate's rows are incomplete"}
+    release: if candidate.error == "" -> release_rows(^ctx, candidate) else -> SuiteRun{rows: [SuiteRow]{}, error: "not run: the candidate's rows are incomplete"}
     kit: kit_suites(ctx.native)
-    judge_suites(ctx, kit, (loop suite in kit -> suite_part(release, suite)), (loop suite in kit -> suite_part(candidate, suite)))
+    judge_suites(^ctx, kit, (loop suite in kit -> suite_part(release, suite)), (loop suite in kit -> suite_part(candidate, suite)))
 }
 
 // The candidate column from a row file (--reuse): its rows stand, except
@@ -2019,7 +2019,7 @@ reused_suites: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     plan: reuse_plan(ctx)
     if plan.error != "" {
         loop suite in kit_suites(ctx.native) {
-            row(ctx, "suite:{suite}", "BLOCKED", "--reuse {ctx.options.reuse}: {plan.error}")
+            row(^ctx, "suite:{suite}", "BLOCKED", "--reuse {ctx.options.reuse}: {plan.error}")
         }
         return
     }
@@ -2058,10 +2058,10 @@ reused_suites: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         candidate.rows.extend(rows.copy())
     }
     candidate.error = errors.join("; ")
-    judge_columns(ctx, candidate)
+    judge_columns(^ctx, candidate)
     note: "candidate rows of {short(plan.prior, 10)} (compiler source {ctx.source}) reused from {reuse_file(ctx.options.reuse)}; {plan.paths.len()} changed file(s); rows run again: {reran.join(", ")}; untracked failures verified again: {if verified.len() == 0 -> "none" else -> verified.join(" | ")}"
-    row(ctx, "reuse", "NOTE", note)
-    disposition_note(ctx)
+    row(^ctx, "reuse", "NOTE", note)
+    disposition_note(^ctx)
 }
 
 // Each kit suite's verdict from both sides' rows: `release[i]` and
@@ -2106,7 +2106,7 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
             ^parts: [String]{}
             if release[index].error != "" -> parts.push("release: {release[index].error}")
             if candidate[index].error != "" -> parts.push("candidate: {candidate[index].error}")
-            row(ctx, "suite:{suite}", "BLOCKED", parts.join("; "))
+            row(^ctx, "suite:{suite}", "BLOCKED", parts.join("; "))
             next
         }
         ^compared: firsts[index].copy()
@@ -2123,13 +2123,13 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
         taken: judged[index].len() - release[index].rows.len()
         summary: "{compared.rows} rows ({taken} not run on the release: release-column): {compared.gained.len()} gained, {compared.lost.len()} lost ({compared.lost.len() - open.len()} dispositioned), {compared.added.len()} new passing, {compared.flaky.len()} passed on retry"
         if open.len() > 0 {
-            row(ctx, "suite:{suite}", "FAIL", "{summary}; lost without a disposition: {lost_shown(open, 6)}")
-        } else { row(ctx, "suite:{suite}", "PASS", summary) }
+            row(^ctx, "suite:{suite}", "FAIL", "{summary}; lost without a disposition: {lost_shown(open, 6)}")
+        } else { row(^ctx, "suite:{suite}", "PASS", summary) }
         // Every untracked failure is listed in REPORT.md; any one fails.
         untracked: untracked_row(suite, compared)
-        row(ctx, untracked.check, untracked.status, untracked.detail)
+        row(^ctx, untracked.check, untracked.status, untracked.detail)
         flaked: flaky_row(suite, compared)
-        row(ctx, flaked.check, flaked.status, flaked.detail)
+        row(^ctx, flaked.check, flaked.status, flaked.detail)
     }
 }
 
@@ -2144,7 +2144,7 @@ registries_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     check: "suite:{REGISTRY_SUITE}"
     if ctx.options.filter != "" {
         why: "not run: --filter {ctx.options.filter} narrows the kit suites, and a filtered run is never a release"
-        row(ctx, check, "NOTE", why)
+        row(^ctx, check, "NOTE", why)
         return
     }
     dir: files.join(ctx.work, "registries")
@@ -2155,7 +2155,7 @@ registries_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     pinned: run_logged(in_dev_shell(ctx.candidate.jet, ctx.tree, false, [String]{ctx.candidate.jet.copy(), script, "manifest", ctx.sha.copy(), "--out", dir}), ctx.root, vars, log, 3600)
     if pinned.rc != 0 {
         why: "CompilerRegistries.jet manifest {short(ctx.sha, 10)} rc={pinned.rc}{if pinned.timed_out -> " (timed out)" else -> ""}: {tail_of(log, 3)}"
-        row(ctx, check, "FAIL", why)
+        row(^ctx, check, "FAIL", why)
         return
     }
     ^receipts: [String]{}
@@ -2171,7 +2171,7 @@ registries_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     texts: receipts.map(fn(receipt) { read_text(receipt) ?? "" })
     verdict: registries_verdict(texts, ctx.sha, ctx.dispositions)
     timed_out: ran.any(fn(one) { one.timed_out })
-    row(ctx, check, verdict.status, "{verdict.detail}{if timed_out -> " (timed out)" else -> ""}; logs {ctx.work}/logs/registries.*.log")
+    row(^ctx, check, verdict.status, "{verdict.detail}{if timed_out -> " (timed out)" else -> ""}; logs {ctx.work}/logs/registries.*.log")
 }
 
 // The registries row of the CompilerRegistries.jet shard receipts `texts` for
@@ -2243,7 +2243,7 @@ SPEED_CELL_MODES: "check,O0,release"
 
 speed_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     if ctx.options.filter != "" {
-        row(ctx, "speed", "NOTE", "not measured: --filter {ctx.options.filter} narrows the gate, and a filtered run is never a release")
+        row(^ctx, "speed", "NOTE", "not measured: --filter {ctx.options.filter} narrows the gate, and a filtered run is never a release")
         return
     }
     work: files.join(ctx.work, "speed")
@@ -2267,13 +2267,13 @@ speed_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     status: if waiver == None -> measured else -> "WARN"
     accepted: if waiver == .Val(entry) -> "accepted by {entry.card}: {entry.reason}; " else -> ""
     timed: if gate.timed_out -> " (timed out)" else -> ""
-    row(ctx, "speed", status, "{accepted}s2 against {ctx.release.name}, {SPEED_GATE_MODES} level, {SPEED_RUNS} rounds: {if said.verdict == "" -> "no verdict, rc={gate.rc}{timed}: {tail_of(log, 3)}" else -> said.detail}; log {log}")
+    row(^ctx, "speed", status, "{accepted}s2 against {ctx.release.name}, {SPEED_GATE_MODES} level, {SPEED_RUNS} rounds: {if said.verdict == "" -> "no verdict, rc={gate.rc}{timed}: {tail_of(log, 3)}" else -> said.detail}; log {log}")
     ^cell_args: [String]{ctx.candidate.jet.copy(), tool.copy(), "--modes", SPEED_CELL_MODES, "--runs", "1", "--work", files.join(work, "cell")}
     cell_args.extend(shared.copy())
     cell: run_logged(in_dev_shell(ctx.candidate.jet, ctx.tree, true, cell_args), ctx.tree, vars, log, 2 * 3600, true)
     passed: if cell.rc == 0 -> "PASS" else -> "FAIL"
     said_cell: if cell.rc == 0 -> "s2 compiled the compiler corpus once at each of {SPEED_CELL_MODES}; every compile is a row of evidence/throughput.tsv" else -> "a {SPEED_CELL_MODES} compile of the compiler corpus by s2 failed, rc={cell.rc}{if cell.timed_out -> " (timed out)" else -> ""}: {tail_of(log, 3)}"
-    row(ctx, "throughput", passed, said_cell)
+    row(^ctx, "throughput", passed, said_cell)
     remove_tree(work)
 }
 
@@ -2366,7 +2366,7 @@ unused_dispositions: fn(dispositions: [Disposition], suites: [SuiteResult]) -> [
 disposition_note: fn(ctx: ^Ctx) -[FS, IO, Time]> Never! {
     unused: unused_dispositions(ctx.dispositions, ctx.suites)
     if unused.len() > 0 {
-        row(ctx, "dispositions", "WARN", "{unused.len()} disposition(s) match no lost row, no row failing alike on both columns and no flaky row: {unused.join(" | ")}")
+        row(^ctx, "dispositions", "WARN", "{unused.len()} disposition(s) match no lost row, no row failing alike on both columns and no flaky row: {unused.join(" | ")}")
     }
 }
 
@@ -2779,16 +2779,16 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
         term.eprint("admit: {why}")
         return 2
     }
-    if gate_preflight(ctx) == .Val(refused) {
+    if gate_preflight(^ctx) == .Val(refused) {
         remove_tree(ctx.tree)
         remove_tree(ctx.release_tree)
         term.eprint("admit: preflight refused: {refused}. Report: {files.join(work, "REPORT.md")}")
         return 2
     }
-    chain_stage(ctx)
-    candidate_preflight(ctx)
-    cc_pack_stage(ctx)
-    bwrap_stage(ctx)
+    chain_stage(^ctx)
+    candidate_preflight(^ctx)
+    cc_pack_stage(^ctx)
+    bwrap_stage(^ctx)
     // A fresh gate starts the candidate's rows as soon as the chain, cc-pack, bwrap
     // and the jetpack engine that serves them pass, so they run beside pack
     // and jetpack, in --shards kit processes with the slot to themselves
@@ -2797,9 +2797,9 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     // rows and judges none. The release column runs after them, on the rows
     // release_picks names from theirs.
     early: ctx.built && options.reuse == ""
-    if ctx.built -> hosted_stage(ctx) else {
+    if ctx.built -> hosted_stage(^ctx) else {
         blocked: [String]{"pack", "jetpack", "jetpack-engine"}
-        loop check in blocked -> row(ctx, check, "BLOCKED", "no s2: the chain failed")
+        loop check in blocked -> row(^ctx, check, "BLOCKED", "no s2: the chain failed")
     }
     launch: early && failed_rows(ctx).len() == 0
     batch: if launch -> suite_batch(ctx, "candidate", CORPORA_PROFILE, "", [String]{}, options.shards) else -> SuiteBatch{labels: [String]{}, jobs: [Job]{}}
@@ -2807,8 +2807,8 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     task.group candidate_rows(limit: 1) {
         started: task run_batch(batch.jobs.copy())
         if ctx.built {
-            pack_stage(ctx)
-            jetpack_stage(ctx)
+            pack_stage(^ctx)
+            jetpack_stage(^ctx)
         }
         finished = started.join() ?? [Finished]{}
     }
@@ -2819,23 +2819,23 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     files.write(files.join(work, "preflight.json"), "{json.to_string_pretty(Dyn.Object([String:Dyn]{"commit": text_dyn(ctx.sha), "rows": Dyn.Array(preflight)})) ?? "{{}}"}\n") ?? ()
     if failed_rows(ctx).len() > 0 {
         loop suite in ctx.native {
-            row(ctx, "suite:{suite}", "BLOCKED", "{if launch -> "not judged" else -> "not launched"}: the cheap checks above are not clean (preflight.json)")
+            row(^ctx, "suite:{suite}", "BLOCKED", "{if launch -> "not judged" else -> "not launched"}: the cheap checks above are not clean (preflight.json)")
         }
-        row(ctx, "speed", "BLOCKED", "not measured: the cheap checks above are not clean (preflight.json)")
+        row(^ctx, "speed", "BLOCKED", "not measured: the cheap checks above are not clean (preflight.json)")
     } else {
         if early {
             candidate: suite_rows(ctx, batch, finished)
-            judge_columns(ctx, candidate)
-            disposition_note(ctx)
-        } else { reused_suites(ctx) }
+            judge_columns(^ctx, candidate)
+            disposition_note(^ctx)
+        } else { reused_suites(^ctx) }
         // Then the registries, and then the speed gate, each with the slot to
         // itself.
-        registries_stage(ctx)
-        speed_stage(ctx)
+        registries_stage(^ctx)
+        speed_stage(^ctx)
     }
     gains: gains_of(ctx)
     if failed_rows(ctx).len() == 0 {
-        row(ctx, "gains", if gains.total >= options.min_gains -> "PASS" else -> "FAIL", "{gains.total} gains ({gains.suites} suite rows, {gains.jetpack} Jetpack rows); --min-gains {options.min_gains}")
+        row(^ctx, "gains", if gains.total >= options.min_gains -> "PASS" else -> "FAIL", "{gains.total} gains ({gains.suites} suite rows, {gains.jetpack} Jetpack rows); --min-gains {options.min_gains}")
     }
     plan: merge_plan(ctx)
     failed: failed_rows(ctx)

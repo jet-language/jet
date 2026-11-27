@@ -76,7 +76,7 @@ priv sema_state_graph_add_typed_method: fn(method: Func, owner: String, state_na
 
 sema_state_graph_add_typed_transitions: fn(methods: [Func], owner: String, state_names: [String], entries: ^[String], transitions: ^[SemaStateGraphTransition]) Never! {
     loop method in methods {
-        sema_state_graph_add_typed_method(method, owner, state_names, entries, transitions)
+        sema_state_graph_add_typed_method(method, owner, state_names, ^entries, ^transitions)
     }
 }
 
@@ -90,16 +90,16 @@ sema_state_graph_for_struct: fn(definition: StructDef, items: [Item]) -> SemaSta
         if item == {
             .Impl(implementation) -> {
                 if implementation.type_name == definition.name {
-                    sema_state_graph_add_typed_transitions(implementation.methods, definition.name, state_names, entries, transitions)
+                    sema_state_graph_add_typed_transitions(implementation.methods, definition.name, state_names, ^entries, ^transitions)
                 }
             }
             .Struct(candidate) -> {
                 if candidate.name == definition.name {
-                    sema_state_graph_add_typed_transitions(candidate.methods, definition.name, state_names, entries, transitions)
+                    sema_state_graph_add_typed_transitions(candidate.methods, definition.name, state_names, ^entries, ^transitions)
                 }
             }
             .Func(function) -> {
-                sema_state_graph_add_typed_method(function, definition.name, state_names, entries, transitions)
+                sema_state_graph_add_typed_method(function, definition.name, state_names, ^entries, ^transitions)
             }
             .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -220,7 +220,7 @@ sema_state_check_reference: fn(state: String, type_name: String, kind: String, s
 sema_state_validate_list: fn(state: StateDecl, type_name: String, kind: String, seen: [String], diagnostics: ^[Diagnostic]) Never! {
     loop arrow in state.arrows {
         loop target in arrow.to {
-            sema_state_check_reference(target.name, type_name, kind, seen, target.span, diagnostics)
+            sema_state_check_reference(target.name, type_name, kind, seen, target.span, ^diagnostics)
         }
     }
     ^groups: [String]{}
@@ -229,7 +229,7 @@ sema_state_validate_list: fn(state: StateDecl, type_name: String, kind: String, 
             diagnostics.push(sema_error("E0166", group.name.span, "state `{group.name.name}` is declared more than once for `{type_name}`", "the owning {kind} has one bounded state set, so a group named like a state would make `{type_name}.{group.name.name}` ambiguous", "rename the group or the state so each name is declared once"))
         } else { groups.push(group.name.name) }
         loop member in group.members {
-            sema_state_check_reference(member.name, type_name, kind, seen, member.span, diagnostics)
+            sema_state_check_reference(member.name, type_name, kind, seen, member.span, ^diagnostics)
         }
     }
 }
@@ -252,7 +252,7 @@ sema_state_declared_names: fn(state: StateDecl, type_name: String, kind: String,
 // An enum's state list: its states are the enum's cases (E0151 otherwise).
 sema_state_validate_enum: fn(definition: EnumDef, state: StateDecl, diagnostics: ^[Diagnostic]) Never! {
     type_name: definition.name
-    seen: sema_state_declared_names(state, type_name, "enum", diagnostics)
+    seen: sema_state_declared_names(state, type_name, "enum", ^diagnostics)
     cases: loop variant in definition.variants -> variant.name
     loop member in state.states {
         if sema_state_graph_contains(cases, member.name) -> next
@@ -265,15 +265,15 @@ sema_state_validate_enum: fn(definition: EnumDef, state: StateDecl, diagnostics:
         diagnostic: sema_error("E0151", member.span, "`{member.name}` is not a case of `{type_name}`", "the states of an enum are its cases, so a state list in `{type_name}: enum` names only cases", fix)
         diagnostics.push(if suggestion == .Val(candidate) -> diagnostic_with_edit(diagnostic, TextEdit{span: member.span, new_text: candidate}) else -> diagnostic)
     }
-    sema_state_validate_list(state, type_name, "enum", seen, diagnostics)
+    sema_state_validate_list(state, type_name, "enum", seen, ^diagnostics)
 }
 
 // One owner's section: empty (E0169), repeated (E0166) and member-colliding
 // (E0167) labels and entry reachability (L0153).
 sema_state_validate_owner: fn(definition: StructDef, state: StateDecl, all_items: [Item], diagnostics: ^[Diagnostic]) {
     type_name: definition.name
-    seen: sema_state_declared_names(state, type_name, "struct", diagnostics)
-    sema_state_validate_list(state, type_name, "struct", seen, diagnostics)
+    seen: sema_state_declared_names(state, type_name, "struct", ^diagnostics)
+    sema_state_validate_list(state, type_name, "struct", seen, ^diagnostics)
     ^members: [String]{}
     loop field_index in 0..<definition.fields.len() {
         members.push(definition.fields[field_index].name)
@@ -317,31 +317,31 @@ sema_state_validate_declarations: fn(items: [Item], all_items: [Item]) -> [Diagn
         if item == {
             .Struct(definition) -> {
                 state: definition.state ?? next
-                sema_state_validate_owner(definition, state, all_items, diagnostics)
+                sema_state_validate_owner(definition, state, all_items, ^diagnostics)
             }
             .Enum(definition) -> {
                 state: definition.state ?? next
-                sema_state_validate_enum(definition, state, diagnostics)
+                sema_state_validate_enum(definition, state, ^diagnostics)
             }
             .Impl(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     loop item in items {
         if item == {
-            .Func(function) -> { sema_state_validate_typed(function, all_items, diagnostics) }
+            .Func(function) -> { sema_state_validate_typed(function, all_items, ^diagnostics) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_state_validate_typed(method, all_items, diagnostics)
+                    sema_state_validate_typed(method, all_items, ^diagnostics)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_state_validate_typed(method, all_items, diagnostics)
+                    sema_state_validate_typed(method, all_items, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_state_validate_typed(method, all_items, diagnostics)
+                    sema_state_validate_typed(method, all_items, ^diagnostics)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}

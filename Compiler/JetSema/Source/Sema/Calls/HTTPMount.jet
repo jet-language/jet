@@ -172,7 +172,7 @@ sema_app_marker_span: fn(marker: Marker, at: Int) -> Span {
 // registration.
 sema_app_marker_checked: fn(marker: Marker, at: Int, expected: Type, check: ^SemaBodyCheck) -> TCallArg? {
     if marker.args[at] == .Expr(value) {
-        checked: sema_check_expression(value, Val(expected), check) ?? return None
+        checked: sema_check_expression(value, Val(expected), ^check) ?? return None
         return Val(sema_call_http_static_tree_arg(checked, sema_http_mount_arg(value, expr_span(value))))
     }
     None
@@ -290,10 +290,10 @@ sema_call_app_remote_method: fn(receiver: Expr, service: Type, method: String, m
                 if !endpoint -> next
                 if owner_type_args.len() != 0 || type_args.len() != 0 {
                     check.diagnostics.push(sema_call_not_generic_diagnostic(method, method_span))
-                    sema_data_check_discarded_arguments(args, check)
+                    sema_data_check_discarded_arguments(args, ^check)
                     return None
                 }
-                return sema_app_remote_call(receiver, service, shown, declaration, service_module, method_span, args, expected, check)
+                return sema_app_remote_call(receiver, service, shown, declaration, service_module, method_span, args, expected, ^check)
             }
         }
     }
@@ -306,7 +306,7 @@ sema_call_app_remote_method: fn(receiver: Expr, service: Type, method: String, m
             check.diagnostics.push(sema_error("E0102", method_span, "`{shown}` has no method `{method}`", "`{shown}` offers only the methods of its service that `#App.SignedIn` or `#App.Public` marks", "call a marked method of the service"))
         }
     }
-    sema_data_check_discarded_arguments(args, check)
+    sema_data_check_discarded_arguments(args, ^check)
     None
 }
 
@@ -317,8 +317,8 @@ sema_call_app_remote_method: fn(receiver: Expr, service: Type, method: String, m
 sema_call_app_endpoints: fn(alias: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     callee: "{alias}.endpoints"
     if args.len() != 0 {
-        sema_data_arity_diagnostic(callee, 0, args.len(), span, check.diagnostics)
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_arity_diagnostic(callee, 0, args.len(), span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(args, ^check)
         return sema_live_rejected()
     }
     if type_args.len() != 1 {
@@ -327,8 +327,8 @@ sema_call_app_endpoints: fn(alias: String, type_args: [Type], args: [CallArg], s
     }
     graph: check.program.registration_graph
     service: sema_type_resolve_declared_with_generics(graph, type_args[0], check.environment.module_identity, check.environment.generic_params)
-    row: sema_type_resolve_nominal_row(graph, service, check.environment.module_identity) ?? return sema_app_endpoints_no_service(callee, service, span, check.diagnostics)
-    definition: sema_http_route_find_struct(check, service, check.environment.module_identity) ?? return sema_app_endpoints_no_service(callee, service, span, check.diagnostics)
+    row: sema_type_resolve_nominal_row(graph, service, check.environment.module_identity) ?? return sema_app_endpoints_no_service(callee, service, span, ^check.diagnostics)
+    definition: sema_http_route_find_struct(check, service, check.environment.module_identity) ?? return sema_app_endpoints_no_service(callee, service, span, ^check.diagnostics)
     service_module: graph.modules[row.module_index].module_identity
     ^names: [Expr]{}
     loop declaration in definition.methods {
@@ -340,7 +340,7 @@ sema_call_app_endpoints: fn(alias: String, type_args: [Type], args: [CallArg], s
         if endpoint -> names.push(sema_live_string(declaration.name, span))
     }
     listed: Expr.TypedLit{head: Val(Type.List{element: Type.String}), body: TypedLitBody.Elements{elements: names}, span: span, id: AST_NODE_GENERATED}
-    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(listed, expected, check)}
+    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(listed, expected, ^check)}
 }
 
 sema_app_endpoints_no_service: fn(callee: String, service: Type, span: Span, diagnostics: ^[Diagnostic]) -> SemaDirectSpecialCheck {
@@ -378,13 +378,13 @@ sema_app_remote_call: fn(receiver: Expr, service: Type, shown: String, declarati
     } ?? true
     if !concrete || !read_only {
         check.diagnostics.push(sema_error("E2805", method_span, "`{shown}.{method}` needs read-only self, read parameters and a concrete signature", "a remote call sends its arguments to the server as data and runs the method on the server's service", "write `{method}: fn(self, ...)` with read parameters and without method type parameters"))
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_check_discarded_arguments(args, ^check)
         return None
     }
     wanted: declaration.params.len() - 1
     if args.len() != wanted {
         check.diagnostics.push(sema_call_arity_diagnostic(method, wanted, args.len(), false, method_span))
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_check_discarded_arguments(args, ^check)
         return None
     }
     loop index in 0..<args.len() {
@@ -395,21 +395,21 @@ sema_app_remote_call: fn(receiver: Expr, service: Type, shown: String, declarati
         }
         if args[index].spread || named_other {
             check.diagnostics.push(sema_error("E0104", args[index].span, "`{shown}.{method}` takes its arguments in order", "a remote call checks each argument against the parameter in its place", "pass `{name}` as argument {index + 1}, without a spread or another label"))
-            sema_data_check_discarded_arguments(args, check)
+            sema_data_check_discarded_arguments(args, ^check)
             return None
         }
     }
     start: method_span.start
     hidden: "__jet_app_remote_{start}"
-    sema_scope_enter(check.scopes, check.state, "app.remote:{start}")
+    sema_scope_enter(^check.scopes, ^check.state, "app.remote:{start}")
     ^body: [TStmt]{}
     remote: if {
         receiver == .Ident(written, _, _) -> "{written}"
         else -> "{hidden}"
     }
     if !(receiver == .Ident(_, _, _)) {
-        held: sema_stmt_check_binding(ast_binding(remote, expr_span(receiver), false, receiver, None), None, check) ?? {
-            sema_single_use_leave_scope(check)
+        held: sema_stmt_check_binding(ast_binding(remote, expr_span(receiver), false, receiver, None), None, ^check) ?? {
+            sema_single_use_leave_scope(^check)
             return None
         }
         body.push(held)
@@ -426,8 +426,8 @@ sema_app_remote_call: fn(receiver: Expr, service: Type, shown: String, declarati
         if !(args[index].expr == .Ident(_, _, _)) {
             ^binding: ast_binding(local_name, args[index].span, false, args[index].expr, None)
             binding.ty = Val(sema_type_resolve_declared(graph, declaration.params[index + 1].ty, service_module))
-            statement: sema_stmt_check_binding(binding, None, check) ?? {
-                sema_single_use_leave_scope(check)
+            statement: sema_stmt_check_binding(binding, None, ^check) ?? {
+                sema_single_use_leave_scope(^check)
                 return None
             }
             body.push(statement)
@@ -456,14 +456,14 @@ sema_app_remote_call: fn(receiver: Expr, service: Type, shown: String, declarati
     }
     // The lowered call keeps its Result carrier: the remote call is the call
     // root, which its consumer (`??`, `?`) reads or auto-propagates.
-    checked: sema_check_expression_carrier(lowered, None, check) ?? {
-        sema_single_use_leave_scope(check)
+    checked: sema_check_expression_carrier(lowered, None, ^check) ?? {
+        sema_single_use_leave_scope(^check)
         return None
     }
     result_type: checked.ty
     body.push(TStmt.ExprStmt{value: checked, span: method_span})
-    sema_single_use_leave_scope(check)
-    sema_expression_call_expected(sema_tree_node(result_type, TExprKind.InlineBlock{body: body}, method_span), expected, check)
+    sema_single_use_leave_scope(^check)
+    sema_expression_call_expected(sema_tree_node(result_type, TExprKind.InlineBlock{body: body}, method_span), expected, ^check)
 }
 
 // `remote.__call<R, E>(method, args, direct, fail)` for an endpoint method
@@ -588,13 +588,13 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
     }
     value_arg: args[args.len() - 1]
     call_frame: check.scopes.current
-    sema_scope_enter(check.scopes, check.state, "http.mount:{span.start}")
+    sema_scope_enter(^check.scopes, ^check.state, "http.mount:{span.start}")
     ^body: [TStmt]{}
     mux_name: "__jet_http_mount_mux_{span.start}"
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     mux_key: symbol_key_text(SymbolKind.Local, local_module, owner, mux_name)
-    mux_id: sema_symbol_id_of(check.program.*, check.context, mux_key)
+    mux_id: sema_symbol_id_of(check.program.*, ^check.context, mux_key)
     mux_symbol: Symbol{
         id: mux_id,
         kind: SymbolKind.Local,
@@ -605,8 +605,8 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
         ty: Val(receiver_value.ty),
         visibility: 0,
     }
-    ^_: sema_scope_declare_local(check.scopes, mux_symbol, mux_key, false, AccessConvention.Read, None, false)
-    sema_ownership_declare_binding(check.state, mux_symbol, false)
+    ^_: sema_scope_declare_local(^check.scopes, mux_symbol, mux_key, false, AccessConvention.Read, None, false)
+    sema_ownership_declare_binding(^check.state, mux_symbol, false)
     mux_local: checked_symbol_local(mux_name, span, mux_id, receiver_value.ty)
     body.push(
         TStmt.Let{
@@ -620,7 +620,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
     )
     value_name: "__jet_http_mount_value_{span.start}"
     binding: ast_binding(value_name, span, false, value_arg.expr, None)
-    ^checked_binding: sema_stmt_check_binding(binding, None, check)
+    ^checked_binding: sema_stmt_check_binding(binding, None, ^check)
     if checked_binding == .Val(statement) {
         body.push(statement)
         binding_index: sema_scope_resolve_index(check.scopes, value_name) ?? {
@@ -655,7 +655,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                         break
                     }
                     mux_node: sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span)
-                    endpoint: if uploads.len() == 0 -> sema_app_mount_endpoint(mux_node, value_name, method, method_module, access, marker, prefix, span, check) else -> sema_app_mount_upload(mux_node, value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].identity_key, definition.methods, method, method_module, uploads, access, marker, prefix, span, check)
+                    endpoint: if uploads.len() == 0 -> sema_app_mount_endpoint(mux_node, value_name, method, method_module, access, marker, prefix, span, ^check) else -> sema_app_mount_upload(mux_node, value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].identity_key, definition.methods, method, method_module, uploads, access, marker, prefix, span, ^check)
                     if endpoint == .Val(value) {
                         body.push(TStmt.ExprStmt{value: value, span: span})
                     }
@@ -679,7 +679,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                         check.diagnostics.push(sema_app_graph_mount_refused(method.name, "a webhook", marker.span))
                         break
                     }
-                    hook: sema_app_mount_webhook(sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, definition.methods, method, method_module, marker, prefix, span, check)
+                    hook: sema_app_mount_webhook(sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, definition.methods, method, method_module, marker, prefix, span, ^check)
                     if hook == .Val(value) -> body.push(TStmt.ExprStmt{value: value, span: span})
                     break
                 }
@@ -692,7 +692,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                         check.diagnostics.push(sema_app_graph_mount_refused(method.name, "a schedule", marker.span))
                         break
                     }
-                    schedule: sema_app_mount_schedule(sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, method, method_module, marker, span, check)
+                    schedule: sema_app_mount_schedule(sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, method, method_module, marker, span, ^check)
                     if schedule == .Val(value) {
                         body.push(TStmt.ExprStmt{value: value, span: span})
                     }
@@ -703,7 +703,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                     if !sema_app_marker_is(marker, SEMA_APP_JOB_MARKER, graph, method_module) {
                         next
                     }
-                    job: sema_app_mount_job(sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, method, method_module, marker, span, check)
+                    job: sema_app_mount_job(sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, method, method_module, marker, span, ^check)
                     if job == .Val(value) -> body.push(TStmt.ExprStmt{value: value, span: span})
                     break
                 }
@@ -762,15 +762,15 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                     ^stand_in_rules: if sema_call_rules_heard_here(check.scopes) -> sema_call_rules_of_type(graph, receiver_value.ty, check.environment.module_row) else -> [SemaCallRule]{}
                     ^hearing: SemaCallRuleHearing{from: check.context.comptime_body_sources.len()}
                     if stand_in_rules.len() > 0 {
-                        hearing = sema_call_rules_hear(stand_in_rules, None, verb, marker.span, marked, [Type]{}, Val(receiver), Val(receiver_value.ty), None, receiver_value.span, None, "mount{span.start}", call_frame, check)
+                        hearing = sema_call_rules_hear(stand_in_rules, None, verb, marker.span, marked, [Type]{}, Val(receiver), Val(receiver_value.ty), None, receiver_value.span, None, "mount{span.start}", call_frame, ^check)
                         if hearing.rejected -> next
                     }
                     ^held: [Diagnostic]{}
-                    if hearing.staged -> sema_body_check_swap_diagnostics(check, held)
-                    registration: sema_call_try_http_router(receiver, sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), verb, marked, marker.span, None, check)
+                    if hearing.staged -> sema_body_check_swap_diagnostics(^check, ^held)
+                    registration: sema_call_try_http_router(receiver, sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), verb, marked, marker.span, None, ^check)
                     if hearing.staged {
-                        sema_body_check_swap_diagnostics(check, held)
-                        if sema_call_rules_hold(hearing, held, check) -> next
+                        sema_body_check_swap_diagnostics(^check, ^held)
+                        if sema_call_rules_hold(hearing, held, ^check) -> next
                     }
                     if registration.value == .Val(value) {
                         body.push(TStmt.ExprStmt{value: value, span: marker.span})
@@ -783,9 +783,9 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
     }
     // The block's value is the App, so `app.mount(value)` chains.
     body.push(TStmt.ExprStmt{value: sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), span: span})
-    sema_single_use_leave_scope(check)
+    sema_single_use_leave_scope(^check)
     value: sema_tree_node(receiver_value.ty, TExprKind.InlineBlock{body: body}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // E2805 for the method `method` of a service the app graph mounts that is
@@ -816,7 +816,7 @@ sema_app_mount_endpoint: fn(mux: TExpr, value_name: String, method: Func, method
     }
     address: "{prefix}/{method.name}"
     path: sema_call_http_static_tree_arg(sema_call_http_core_string(address, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: address}}, span: span, id: AST_NODE_GENERATED}, span))
-    ^limit: sema_app_endpoint_limit(marker, check) ?? return None
+    ^limit: sema_app_endpoint_limit(marker, ^check) ?? return None
     window: limit.pop() ?? {
         check.context.incomplete_reasons.push("an endpoint limit has no window")
         return None
@@ -828,17 +828,17 @@ sema_app_mount_endpoint: fn(mux: TExpr, value_name: String, method: Func, method
     member: if access == "SignedIn" -> "__remote_signed_in" else -> "__remote_public"
     on_graph: sema_app_is_graph(mux.ty, check.environment.*, check.program.*)
     if on_graph && access == "SignedIn" {
-        return sema_call_http_mux_source_call(mux, member, [TCallArg]{path, calls, window}, span, None, check).value
+        return sema_call_http_mux_source_call(mux, member, [TCallArg]{path, calls, window}, span, None, ^check).value
     }
-    answer: sema_app_mount_answer(value_name, method, method_module, sema_app_mux_param_type(mux, member, 1, span, check) ?? return None, span, check) ?? return None
+    answer: sema_app_mount_answer(value_name, method, method_module, sema_app_mux_param_type(mux, member, 1, span, ^check) ?? return None, span, ^check) ?? return None
     if on_graph || access == "SignedIn" {
-        return sema_call_http_mux_source_call(mux, member, [TCallArg]{path, answer, calls, window}, span, None, check).value
+        return sema_call_http_mux_source_call(mux, member, [TCallArg]{path, answer, calls, window}, span, None, ^check).value
     }
     declared_return: sema_type_resolve_declared(graph, method.return_type ?? Type.Named{name: "Unit"}, method_module)
     replied: if declared_return == .Result(ok, _) -> ok else -> declared_return
     key: sema_app_reply_key(graph, replied, method_module)
     reply: sema_call_http_static_tree_arg(sema_call_http_core_string(key, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: key}}, span: span, id: AST_NODE_GENERATED}, span))
-    sema_call_http_mux_source_call(mux, member, [TCallArg]{path, answer, calls, window, reply}, span, None, check).value
+    sema_call_http_mux_source_call(mux, member, [TCallArg]{path, answer, calls, window, reply}, span, None, ^check).value
 }
 
 // The endpoint method `method` of the mounted value `value_name`, of the
@@ -888,24 +888,24 @@ sema_app_mount_upload: fn(mux: TExpr, value_name: String, service: String, metho
         return None
     }
     upload_at: uploads[0]
-    upload_check: sema_app_upload_check(mux, value_name, methods[check_method_at], method, method_module, upload_at, span, check) ?? return None
+    upload_check: sema_app_upload_check(mux, value_name, methods[check_method_at], method, method_module, upload_at, span, ^check) ?? return None
     address: "{prefix}/{method.name}"
     path: sema_call_http_static_tree_arg(sema_call_http_core_string(address, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: address}}, span: span, id: AST_NODE_GENERATED}, span))
     service_arg: sema_call_http_static_tree_arg(sema_call_http_core_string(service, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: service}}, span: span, id: AST_NODE_GENERATED}, span))
     // The call's arguments hold the file at the Upload's position.
     at_value: Expr.Int{value: upload_at - 1, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
-    at_checked: sema_check_expression(at_value, Val(sema_app_mux_param_type(mux, "__remote_upload", 2, span, check) ?? return None), check) ?? return None
+    at_checked: sema_check_expression(at_value, Val(sema_app_mux_param_type(mux, "__remote_upload", 2, span, ^check) ?? return None), ^check) ?? return None
     at_arg: sema_call_http_static_tree_arg(at_checked, sema_http_mount_arg(at_value, span))
     signed_value: Expr.Bool{value: access == "SignedIn", span: span, id: AST_NODE_GENERATED}
-    signed_checked: sema_check_expression(signed_value, Val(sema_app_mux_param_type(mux, "__remote_upload", 3, span, check) ?? return None), check) ?? return None
+    signed_checked: sema_check_expression(signed_value, Val(sema_app_mux_param_type(mux, "__remote_upload", 3, span, ^check) ?? return None), ^check) ?? return None
     signed_arg: sema_call_http_static_tree_arg(signed_checked, sema_http_mount_arg(signed_value, span))
     // The app module's own steps of the file: staging, ending the request,
     // serving a kept blob (core.app's `FileJob.run`).
     files_name: "__jet_http_upload_files_{span.start}"
     run: Expr.MethodCall{receiver: sema_app_remote_ident(files_name, span), method: "run", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-    files: sema_app_mount_callback(files_name, [Stmt]{Stmt.Expr{expr: Expr.Ok{value: run, span: span, id: AST_NODE_GENERATED}}}, sema_app_mux_param_type(mux, "__remote_upload", 5, span, check) ?? return None, span, check) ?? return None
-    answer: sema_app_mount_answer(value_name, method, method_module, sema_app_mux_param_type(mux, "__remote_upload", 6, span, check) ?? return None, span, check) ?? return None
-    ^limit: sema_app_endpoint_limit(marker, check) ?? return None
+    files: sema_app_mount_callback(files_name, [Stmt]{Stmt.Expr{expr: Expr.Ok{value: run, span: span, id: AST_NODE_GENERATED}}}, sema_app_mux_param_type(mux, "__remote_upload", 5, span, ^check) ?? return None, span, ^check) ?? return None
+    answer: sema_app_mount_answer(value_name, method, method_module, sema_app_mux_param_type(mux, "__remote_upload", 6, span, ^check) ?? return None, span, ^check) ?? return None
+    ^limit: sema_app_endpoint_limit(marker, ^check) ?? return None
     window: limit.pop() ?? {
         check.context.incomplete_reasons.push("an endpoint limit has no window")
         return None
@@ -914,7 +914,7 @@ sema_app_mount_upload: fn(mux: TExpr, value_name: String, service: String, metho
         check.context.incomplete_reasons.push("an endpoint limit has no count")
         return None
     }
-    sema_call_http_mux_source_call(mux, "__remote_upload", [TCallArg]{path, service_arg, at_arg, signed_arg, upload_check, files, answer, calls, window}, span, None, check).value
+    sema_call_http_mux_source_call(mux, "__remote_upload", [TCallArg]{path, service_arg, at_arg, signed_arg, upload_check, files, answer, calls, window}, span, None, ^check).value
 }
 
 // Whether a mounted method `method` has read-only self, read parameters and
@@ -1000,12 +1000,12 @@ sema_app_mount_webhook: fn(mux: TExpr, value_name: String, service: String, meth
         check.diagnostics.push(sema_error("E2814", sema_app_marker_span(marker, key_at), entry.what.replace("{{key}}", key_name).replace("{{service}}", service), entry.why, entry.fix.replace("{{key}}", key_name)))
         return None
     }
-    key: sema_app_webhook_key(mux, value_name, methods[key_method_at], method, method_module, path_params, address, span, check) ?? return None
-    signature: sema_app_marker_checked(marker, signature_at, sema_app_mux_param_type(mux, "__webhook", 1, span, check) ?? return None, check) ?? return None
+    key: sema_app_webhook_key(mux, value_name, methods[key_method_at], method, method_module, path_params, address, span, ^check) ?? return None
+    signature: sema_app_marker_checked(marker, signature_at, sema_app_mux_param_type(mux, "__webhook", 1, span, ^check) ?? return None, ^check) ?? return None
     path: sema_call_http_static_tree_arg(sema_call_http_core_string(address, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: address}}, span: span, id: AST_NODE_GENERATED}, span))
     params: sema_call_http_static_tree_arg(sema_call_http_core_string(joined, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: joined}}, span: span, id: AST_NODE_GENERATED}, span))
-    answer: sema_app_mount_answer(value_name, method, method_module, sema_app_mux_param_type(mux, "__webhook", 4, span, check) ?? return None, span, check) ?? return None
-    sema_call_http_mux_source_call(mux, "__webhook", [TCallArg]{path, signature, params, key, answer}, span, None, check).value
+    answer: sema_app_mount_answer(value_name, method, method_module, sema_app_mux_param_type(mux, "__webhook", 4, span, ^check) ?? return None, span, ^check) ?? return None
+    sema_call_http_mux_source_call(mux, "__webhook", [TCallArg]{path, signature, params, key, answer}, span, None, ^check).value
 }
 
 // The schedule method `method` of the mounted value `value_name`, of the
@@ -1037,8 +1037,8 @@ sema_app_mount_schedule: fn(mux: TExpr, value_name: String, service: String, met
     cron_arg: sema_call_http_static_tree_arg(sema_call_http_core_string(cron, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: cron}}, span: span, id: AST_NODE_GENERATED}, span))
     args_name: "__jet_http_schedule_args_{span.start}"
     statements: sema_app_job_statements(args_name, value_name, method, method_module, span, graph, check.environment.*)
-    run: sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__every", 2, span, check) ?? return None, span, check) ?? return None
-    sema_call_http_mux_source_call(mux, "__every", [TCallArg]{name_arg, cron_arg, run}, span, None, check).value
+    run: sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__every", 2, span, ^check) ?? return None, span, ^check) ?? return None
+    sema_call_http_mux_source_call(mux, "__every", [TCallArg]{name_arg, cron_arg, run}, span, None, ^check).value
 }
 
 // The job method `method` of the mounted value `value_name`, of the service
@@ -1071,12 +1071,12 @@ sema_app_mount_job: fn(mux: TExpr, value_name: String, service: String, method: 
     name: "{module_text(graph.module_table, method_module)}.{service}.{method.name}"
     name_arg: sema_call_http_static_tree_arg(sema_call_http_core_string(name, span), sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: name}}, span: span, id: AST_NODE_GENERATED}, span))
     retries: sema_app_job_retries(marker)
-    retries_checked: sema_check_expression(retries, Val(sema_app_mux_param_type(mux, "__job", 1, span, check) ?? return None), check) ?? return None
+    retries_checked: sema_check_expression(retries, Val(sema_app_mux_param_type(mux, "__job", 1, span, ^check) ?? return None), ^check) ?? return None
     retries_arg: sema_call_http_static_tree_arg(retries_checked, sema_http_mount_arg(retries, expr_span(retries)))
     args_name: "__jet_http_job_args_{span.start}"
     statements: sema_app_job_statements(args_name, value_name, method, method_module, span, graph, check.environment.*)
-    run: sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__job", 2, span, check) ?? return None, span, check) ?? return None
-    sema_call_http_mux_source_call(mux, "__job", [TCallArg]{name_arg, retries_arg, run}, span, None, check).value
+    run: sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__job", 2, span, ^check) ?? return None, span, ^check) ?? return None
+    sema_call_http_mux_source_call(mux, "__job", [TCallArg]{name_arg, retries_arg, run}, span, None, ^check).value
 }
 
 // Why `text` is not a cron line, in the grammar the app module's scheduler
@@ -1160,14 +1160,14 @@ sema_app_webhook_key: fn(mux: TExpr, value_name: String, key_method: Func, metho
     }
     call: Expr.MethodCall{receiver: sema_app_remote_ident(value_name, span), method: key_method.name, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: reads, id: AST_NODE_GENERATED}
     statements.push(Stmt.Expr{expr: Expr.Ok{value: call, span: span, id: AST_NODE_GENERATED}})
-    sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__webhook", 3, span, check) ?? return None, span, check)
+    sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__webhook", 3, span, ^check) ?? return None, span, ^check)
 }
 
 // The type of parameter `index` of the App's registration method `name`;
 // None, with the reason on `check`, when the App surface does not declare it.
 sema_app_mux_param_type: fn(mux: TExpr, name: String, index: Int, span: Span, check: ^SemaBodyCheck) -> Type? {
     graph: check.program.registration_graph
-    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, mux.ty, name, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, check.diagnostics)
+    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, mux.ty, name, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, ^check.diagnostics)
     candidate: candidates.pop() ?? {
         check.context.incomplete_reasons.push("App.{name} is not registered")
         return None
@@ -1202,8 +1202,8 @@ sema_app_mount_answer: fn(value_name: String, method: Func, method_module: Modul
         sema_http_mount_arg(sema_app_remote_ident(local_name, span), span)
     }
     invocation: Expr.MethodCall{receiver: sema_app_remote_ident(value_name, span), method: method.name, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: reads, id: AST_NODE_GENERATED}
-    sema_app_mount_reply(args_name, statements, invocation, sema_type_resolve_declared(graph, method.return_type ?? Type.Named{name: "Unit"}, method_module), span)
-    sema_app_mount_callback(args_name, statements, answer_type, span, check)
+    sema_app_mount_reply(args_name, ^statements, invocation, sema_type_resolve_declared(graph, method.return_type ?? Type.Named{name: "Unit"}, method_module), span)
+    sema_app_mount_callback(args_name, statements, answer_type, span, ^check)
 }
 
 // Pushes onto `statements` the reply of `invocation`, a call, on the mounted
@@ -1266,8 +1266,8 @@ sema_app_upload_check: fn(mux: TExpr, value_name: String, check_method: Func, me
         sema_http_mount_arg(sema_app_remote_ident(local_name, span), span)
     }
     invocation: Expr.MethodCall{receiver: sema_app_remote_ident(value_name, span), method: check_method.name, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: reads, id: AST_NODE_GENERATED}
-    sema_app_mount_reply(args_name, statements, invocation, sema_type_resolve_declared(graph, check_method.return_type ?? Type.Named{name: "Unit"}, method_module), span)
-    sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__remote_upload", 4, span, check) ?? return None, span, check)
+    sema_app_mount_reply(args_name, ^statements, invocation, sema_type_resolve_declared(graph, check_method.return_type ?? Type.Named{name: "Unit"}, method_module), span)
+    sema_app_mount_callback(args_name, statements, sema_app_mux_param_type(mux, "__remote_upload", 4, span, ^check) ?? return None, span, ^check)
 }
 
 // The lambda of one parameter `args_name` running `statements`, checked as
@@ -1282,8 +1282,8 @@ sema_app_mount_callback: fn(args_name: String, statements: [Stmt], callback_type
         callback_type == .Fn(params, ret, _, contract, metadata, provenance) -> Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance}
         else -> callback_type
     }
-    callback: sema_check_expression_with_lambda_escapes(callback_arg.expr, Val(unbounded), check, Val(true)) ?? return None
-    if !sema_ownership_check_http_handler_callback(callback, check) -> return None
+    callback: sema_check_expression_with_lambda_escapes(callback_arg.expr, Val(unbounded), ^check, Val(true)) ?? return None
+    if !sema_ownership_check_http_handler_callback(callback, ^check) -> return None
     callback_arg.convention = AccessConvention.Move
     Val(sema_call_http_static_tree_arg(callback, callback_arg))
 }
@@ -1315,7 +1315,7 @@ sema_app_endpoint_limit: fn(marker: Marker, check: ^SemaBodyCheck) -> [TCallArg]
     ^args: [TCallArg]{}
     written: [Expr]{calls, window}
     loop expression in written {
-        value: sema_check_expression(expression, Val(Type.Int), check) ?? return None
+        value: sema_check_expression(expression, Val(Type.Int), ^check) ?? return None
         args.push(sema_call_http_static_tree_arg(value, sema_http_mount_arg(expression, expr_span(expression))))
     }
     Val(args)
@@ -1341,7 +1341,7 @@ sema_http_collect_mounted: fn(tree: BodyTree, expression: Int, graph: SemaRegist
             }
         }
     }
-    body_each_expr_child(tree, node, fn(child: Int) { sema_http_collect_mounted(tree, child, graph, module_identity, mounted) })
+    body_each_expr_child(tree, node, fn(child: Int) { sema_http_collect_mounted(tree, child, graph, module_identity, ^mounted) })
 }
 
 // One function body's mounts. Its own function so the visitor closure lends
@@ -1349,7 +1349,7 @@ sema_http_collect_mounted: fn(tree: BodyTree, expression: Int, graph: SemaRegist
 // copying the whole registration graph per function.
 sema_http_collect_mounted_body: fn(function: FnBody, graph: SemaRegistrationGraph, identity: ModuleID, mounted: ^[U32]) Never! {
     loop statement in function.body {
-        body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { sema_http_collect_mounted(function.tree, expression, graph, identity, mounted) })
+        body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { sema_http_collect_mounted(function.tree, expression, graph, identity, ^mounted) })
     }
 }
 
@@ -1377,7 +1377,7 @@ sema_http_unmounted_warnings: fn(graph: SemaRegistrationGraph, modules: [SemaGra
     loop module_row in modules {
         identity: module_row.module_identity
         loop function in module_row.functions {
-            sema_http_collect_mounted_body(function, graph, identity, mounted)
+            sema_http_collect_mounted_body(function, graph, identity, ^mounted)
         }
     }
     ^diagnostics: [Diagnostic]{}
@@ -1404,7 +1404,7 @@ sema_http_unmounted_warnings: fn(graph: SemaRegistrationGraph, modules: [SemaGra
                 }
             }
         }
-        sema_attach_diagnostic_source_locations(diagnostics, diagnostic_start, graph.modules[module_row_index].source_segments)
+        sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, graph.modules[module_row_index].source_segments)
     }
     diagnostics
 }
@@ -1435,13 +1435,13 @@ sema_call_http_static_tree_arg: fn(value: TExpr, argument: CallArg) -> TCallArg 
 }
 
 sema_call_http_check_value: fn(argument: CallArg, required: Type, check: ^SemaBodyCheck) -> TExpr? {
-    checked: sema_check_expression(argument.expr, Val(required), check) ?? return None
+    checked: sema_check_expression(argument.expr, Val(required), ^check) ?? return None
     if type_identity_equal(checked.ty, required) -> return Val(checked)
     compatible: sema_call_type_assignable(required, checked.ty, check) ?? return None
     if compatible -> return Val(checked)
     if sema_expr_numeric_value_widening(checked, required) == (.Val(true)) {
         line: sema_source_line_at(check.environment.source_segments, checked.span) ?? 0
-        return sema_expr_numeric_literal_conversion(checked, required, checked.span, line, check.diagnostics)
+        return sema_expr_numeric_literal_conversion(checked, required, checked.span, line, ^check.diagnostics)
     }
     check.diagnostics.push(sema_type_mismatch(required, checked.ty, argument.span, check.program.*))
     None
@@ -1453,7 +1453,7 @@ sema_call_http_record_effect: fn(effect_name: String, api: String, result_type: 
         check.environment.*,
         check.program.*,
         check.scopes,
-        check.context,
+        ^check.context,
         api,
         span,
         SemaCallFacts{
@@ -1463,7 +1463,7 @@ sema_call_http_record_effect: fn(effect_name: String, api: String, result_type: 
             type_args: [Type]{},
             default_refs: [FunctionDefaultRef]{},
         },
-        check.diagnostics,
+        ^check.diagnostics,
     )
 }
 
@@ -1471,50 +1471,50 @@ sema_call_http_middleware: fn(receiver: Expr, receiver_value: TExpr, args: [Call
     ^updated_args: args
     if updated_args.len() != 1 {
         check.diagnostics.push(sema_call_arity_diagnostic("middleware", 1, updated_args.len(), false, span))
-        loop argument in updated_args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in updated_args -> ^_: sema_check_expression(argument.expr, None, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     handler_ty: sema_call_resolved_type(Type.Named{name: "HTTPHandler"}, check.environment.*, check.program.*)
     ^callback_type: Type.Fn{params: [Type]{handler_ty}, ret: Val(handler_ty), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    callback: sema_check_expression_with_lambda_escapes(updated_args[0].expr, Val(callback_type), check, Val(true)) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    callback: sema_check_expression_with_lambda_escapes(updated_args[0].expr, Val(callback_type), ^check, Val(true)) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     compatible: sema_call_type_assignable(callback_type, callback.ty, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if !compatible {
         check.diagnostics.push(sema_type_mismatch(callback_type, callback.ty, updated_args[0].span, check.program.*))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_ownership_check_http_handler_callback(callback, check) {
+    if !sema_ownership_check_http_handler_callback(callback, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     updated_args[0].convention = AccessConvention.Move
     ^parameter: SemaCallParam{label: "middleware", name: "middleware", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(callback_type), variadic: false}
-    ^ownership: sema_ownership_check_method_call(check, "middleware", receiver, AccessConvention.Read, [SemaCallParam]{parameter}, updated_args, span)
+    ^ownership: sema_ownership_check_method_call(^check, "middleware", receiver, AccessConvention.Read, [SemaCallParam]{parameter}, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_call_http_mux_source_call(receiver_value, "__http_middleware", [TCallArg]{sema_call_http_static_tree_arg(callback, updated_args[0])}, span, expected, check)
+    sema_call_http_mux_source_call(receiver_value, "__http_middleware", [TCallArg]{sema_call_http_static_tree_arg(callback, updated_args[0])}, span, expected, ^check)
 }
 
 sema_call_http_mux_source_call: fn(receiver_value: TExpr, method: String, args: ^^[TCallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     owner: sema_call_http_nominal_leaf(receiver_value.ty)
     if check.program.registration_graph.mode == .Snapshot {
-        return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` has no registration graph to resolve it in")
+        return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` has no registration graph to resolve it in")
     }
     graph: check.program.registration_graph
-    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, receiver_value.ty, method, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, check.diagnostics)
-    ^candidate: candidates.pop() ?? return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` is not registered")
-    params: sema_call_params_from_type_after(candidate.signature, candidate.receiver_offset) ?? return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` has no parameter list")
+    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, receiver_value.ty, method, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, ^check.diagnostics)
+    ^candidate: candidates.pop() ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` is not registered")
+    params: sema_call_params_from_type_after(candidate.signature, candidate.receiver_offset) ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` has no parameter list")
     ^filled: args.move()
     if filled.len() > params.len() {
-        return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` takes {params.len()} arguments, and its registration passed {filled.len()}")
+        return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` takes {params.len()} arguments, and its registration passed {filled.len()}")
     }
     loop index in filled.len()..<params.len() {
-        reference: params[index].default_ref ?? return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` parameter `{params[index].name}` has no default")
-        declared: (sema_registration_resolve_default(graph, reference) ?? return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` parameter `{params[index].name}` lost its default")).expression
+        reference: params[index].default_ref ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` has no default")
+        declared: (sema_registration_resolve_default(graph, reference) ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` lost its default")).expression
         if !sema_site_is_caller(declared) {
-            return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` parameter `{params[index].name}` has a default other than `#caller`")
+            return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` has a default other than `#caller`")
         }
-        declared_ty: params[index].ty ?? return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` parameter `{params[index].name}` has no type")
-        location: sema_check_expression(sema_site_location_expr("", check.environment.*, check.program.*, check.scopes, span), Val(sema_call_resolved_type(declared_ty, check.environment.*, check.program.*)), check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        declared_ty: params[index].ty ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` has no type")
+        location: sema_check_expression(sema_site_location_expr("", check.environment.*, check.program.*, check.scopes, span), Val(sema_call_resolved_type(declared_ty, check.environment.*, check.program.*)), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         filled.push(sema_call_http_static_tree_arg(location, sema_call_http_core_synthetic_arg(declared, span)))
     }
     app: sema_app_is_route_table(receiver_value.ty, check.environment.*, check.program.*) || sema_app_is_graph(receiver_value.ty, check.environment.*, check.program.*)
@@ -1523,8 +1523,8 @@ sema_call_http_mux_source_call: fn(receiver_value: TExpr, method: String, args: 
         if receiver_value.ty == .Named(name) -> result_type = Type.Named{name: "{name}"}
     }
     ^built: sema_tree_node(result_type, TExprKind.MethodCall{receiver: receiver_value, method: candidate.method.move(), type_args: [Type]{}, args: filled.move()}, span)
-    if !app -> sema_call_http_record_effect("Net", "{owner}.{method}", built.ty, span, check)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)}
+    if !app -> sema_call_http_record_effect("Net", "{owner}.{method}", built.ty, span, ^check)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_http_mux_unavailable: fn(context: ^SemaCheckContext, reason: String) -> SemaMethodSpecialCheck {
@@ -1877,9 +1877,9 @@ sema_http_route_invalid_diagnostic: fn(pattern: String, reason: String, span: Sp
 }
 
 sema_http_route_path_value: fn(argument: CallArg, check: ^SemaBodyCheck) -> TExpr? {
-    checked: sema_check_expression(argument.expr, None, check) ?? return None
+    checked: sema_check_expression(argument.expr, None, ^check) ?? return None
     if checked.ty == .Named(name) && name == "Path" {
-        return sema_expr_check_declared_method(argument.expr, checked, "to_string", "to_string", argument.span, [Type]{}, [Type]{}, [CallArg]{}, Val(Type.String), check)
+        return sema_expr_check_declared_method(argument.expr, checked, "to_string", "to_string", argument.span, [Type]{}, [Type]{}, [CallArg]{}, Val(Type.String), ^check)
     }
     if type_identity_equal(checked.ty, Type.String) -> return Val(checked)
     compatible: sema_call_type_assignable(Type.String, checked.ty, check) ?? return None
@@ -1931,7 +1931,7 @@ sema_http_route_json_quote: fn(value: String) -> String Never! {
 sema_http_route_schema_type: fn(ty: Type, check: SemaBodyCheck, module_identity: ModuleID, active: [SymbolID]) -> String? {
     ^stack: [U32]{}
     loop previous in active -> stack.push(previous.id)
-    sema_http_route_schema_type_in(ty, check, module_identity, stack)
+    sema_http_route_schema_type_in(ty, check, module_identity, ^stack)
 }
 
 priv sema_http_route_schema_type_in: fn(ty: Type, check: SemaBodyCheck, module_identity: ModuleID, active: ^[U32]) -> String? {
@@ -1941,20 +1941,20 @@ priv sema_http_route_schema_type_in: fn(ty: Type, check: SemaBodyCheck, module_i
         .Bool -> return Val("{{\"type\":\"boolean\"}}")
         .String | .Char -> return Val("{{\"type\":\"string\"}}")
         .List(inner) | .FixedList(inner, _) -> {
-            item: sema_http_route_schema_type_in(inner, check, module_identity, active) ?? return None
+            item: sema_http_route_schema_type_in(inner, check, module_identity, ^active) ?? return None
             return Val("{{\"type\":\"array\",\"items\":{item}}}")
         }
         .Option(inner) -> {
-            item: sema_http_route_schema_type_in(inner, check, module_identity, active) ?? return None
+            item: sema_http_route_schema_type_in(inner, check, module_identity, ^active) ?? return None
             return Val("{{\"anyOf\":[{item},{{\"type\":\"null\"}}]}}")
         }
-        .Result(ok, _) | .Shared(ok) | .Tagged(_, ok) | .Case(_, ok) | .Quantity(ok, _) | .InlineRange(ok, _, _) -> return sema_http_route_schema_type_in(ok, check, module_identity, active)
+        .Result(ok, _) | .Shared(ok) | .Tagged(_, ok) | .Case(_, ok) | .Quantity(ok, _) | .InlineRange(ok, _, _) -> return sema_http_route_schema_type_in(ok, check, module_identity, ^active)
         .Map(_, _, _) -> return Val("{{\"type\":\"object\",\"properties\":{{}},\"additionalProperties\":true}}")
         .Tuple(fields) -> {
             ^properties: [String]{}
             ^required: [String]{}
             loop field in fields {
-                field_schema: sema_http_route_schema_type_in(field.ty, check, module_identity, active) ?? return None
+                field_schema: sema_http_route_schema_type_in(field.ty, check, module_identity, ^active) ?? return None
                 properties.push("{sema_http_route_json_quote(field.name)}:{field_schema}")
                 required.push(sema_http_route_json_quote(field.name))
             }
@@ -1963,7 +1963,7 @@ priv sema_http_route_schema_type_in: fn(ty: Type, check: SemaBodyCheck, module_i
         .Union(members) -> {
             ^schemas: [String]{}
             loop member in members {
-                schemas.push(sema_http_route_schema_type_in(member, check, module_identity, active) ?? return None)
+                schemas.push(sema_http_route_schema_type_in(member, check, module_identity, ^active) ?? return None)
             }
             return Val("{{\"oneOf\":[{schemas.join(",")}]}}")
         }
@@ -1995,7 +1995,7 @@ priv sema_http_route_schema_type_in: fn(ty: Type, check: SemaBodyCheck, module_i
             ^failed: false
             loop field in nominal.fields {
                 if field.symbol.visibility != 2 -> next
-                field_schema: sema_http_route_schema_type_in(field.ty, check, graph.modules[nominal_row.module_index].module_identity, active) ?? {
+                field_schema: sema_http_route_schema_type_in(field.ty, check, graph.modules[nominal_row.module_index].module_identity, ^active) ?? {
                     failed = true
                     break
                 }
@@ -2152,12 +2152,12 @@ sema_http_route_response_adapter_returns_response: fn(method: String, args: [Cal
     response_nominal: graph.modules[response_row.module_index].nominals[response_row.row]
     routed: core_source_receiver_method("{module_text(graph.module_table, response_nominal.symbol.module_identity)}.{response_nominal.symbol.name}", method, updated_args.len())
     ^probe_diagnostics: [Diagnostic]{}
-    ^candidates: sema_expr_registration_method_candidates(graph, module_identity, response_nominal.ty, routed, [Type]{}, type_args, span, check.environment.*, check.program.*, probe_diagnostics)
+    ^candidates: sema_expr_registration_method_candidates(graph, module_identity, response_nominal.ty, routed, [Type]{}, type_args, span, check.environment.*, check.program.*, ^probe_diagnostics)
     if candidates.len() == 0 -> return false
     ^matched: false
     ^all_return_response: true
     loop candidate in candidates {
-        if sema_call_bind_method(routed, candidate.signature, candidate.receiver_offset, updated_args, span, probe_diagnostics) == None {
+        if sema_call_bind_method(routed, candidate.signature, candidate.receiver_offset, ^updated_args, span, ^probe_diagnostics) == None {
             next
         }
         matched = true
@@ -2443,7 +2443,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if app && method == "mount" {
-        return sema_call_http_mount(receiver, receiver_value, args, span, expected, check)
+        return sema_call_http_mount(receiver, receiver_value, args, span, expected, ^check)
     }
     custom: method == sema_http_route_custom_verb()
     if !custom && !sema_http_route_verbs().contains(method) {
@@ -2452,7 +2452,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
     arity: if custom -> 3 else -> 2
     if updated_args.len() != arity {
         check.diagnostics.push(sema_call_arity_diagnostic(method, arity, updated_args.len(), false, span))
-        loop argument in updated_args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in updated_args -> ^_: sema_check_expression(argument.expr, None, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^token_argument: CallArg?{None}
@@ -2462,7 +2462,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
         updated_args.reverse()
     }
     known_pattern: sema_http_route_constant_string(updated_args[0].expr, check)
-    path_value: sema_http_route_path_value(updated_args[0], check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    path_value: sema_http_route_path_value(updated_args[0], ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     dynamic: known_pattern == None
     pattern: known_pattern ?? ""
     if dynamic && !app {
@@ -2474,7 +2474,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
         if sema_http_route_constant_string(token_arg.expr, check) == .Val(token) {
             wire = token
         } else {
-            token_value = Val(sema_call_http_check_value(token_arg, Type.String, check) ?? return SemaMethodSpecialCheck{handled: true, value: None})
+            token_value = Val(sema_call_http_check_value(token_arg, Type.String, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None})
             wire = ""
         }
     }
@@ -2496,7 +2496,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
     if request_names.len() > 1 {
         request_ty: sema_call_resolved_type(Type.Named{name: "HTTPRequest"}, check.environment.*, check.program.*)
         required: Type.Fn{params: [Type]{request_ty}, ret: Val(Type.Result{ok: Type.Named{name: "HTTPResponse"}, err: Type.Named{name: "HTTPError"}}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-        handler_value: sema_expression_lambda_host_callback(updated_args[1].expr, Val(required), false, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        handler_value: sema_expression_lambda_host_callback(updated_args[1].expr, Val(required), false, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         if sema_call_host_callback_assignable(required, handler_value.ty, check) == (.Val(false)) {
             check.diagnostics.push(sema_error("E0112", expr_span(updated_args[1].expr), "`{method}` wants {sema_type_show(required)} for argument 2, but this is {sema_type_show(handler_value.ty)}", "every argument must match its parameter's type", sema_type_fix_hint(required, handler_value.ty)))
         }
@@ -2547,7 +2547,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
     read_only_route: wire == "GET" || wire == "HEAD"
     ^handler_bound: [EffectRowEntry]?{None}
     if !app || read_only_route {
-        if sema_app_mux_param_type(receiver_value, target, 2, span, check) == .Val(.Fn(_, _, declared_bound, _, _, _)) {
+        if sema_app_mux_param_type(receiver_value, target, 2, span, ^check) == .Val(.Fn(_, _, declared_bound, _, _, _)) {
             if app && declared_bound == .Val(rows) {
                 ^app_read_bound: rows
                 extras: [String]{"DB.Read", "Log", "Time"}
@@ -2565,13 +2565,13 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
         }
     }
     handler_type: Type.Fn{params: [Type]{request_ty}, ret: Val(result), effect_bound: handler_bound, param_contract: None, call_metadata: None, return_view_provenance: None}
-    callback: sema_check_expression_with_lambda_escapes(updated_args[1].expr, Val(handler_type), check, Val(true)) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_ownership_check_http_handler_callback(callback, check) {
+    callback: sema_check_expression_with_lambda_escapes(updated_args[1].expr, Val(handler_type), ^check, Val(true)) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if !sema_ownership_check_http_handler_callback(callback, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     updated_args[1].convention = AccessConvention.Move
     ^params: [SemaCallParam]{SemaCallParam{label: "path", name: "path", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}, SemaCallParam{label: "handler", name: "handler", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(handler_type), variadic: false}}
-    ^ownership: sema_ownership_check_method_call(check, "{receiver_name}.{method}", receiver, AccessConvention.Read, params, updated_args, span)
+    ^ownership: sema_ownership_check_method_call(^check, "{receiver_name}.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -2599,7 +2599,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
         check.diagnostics.push(sema_error("E2805", updated_args[1].span, "HTTP route handler has no complete checked endpoint contract", "router registration needs response metadata and serializable path/query/body schemas", "return a typed `HTTPResponse` constructor from every handler path"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    verb: if token_value == .Val(found) -> found else -> sema_check_expression(Expr.Str{parts: [StrPart]{StrPart.Lit{text: wire}}, span: span, id: AST_NODE_GENERATED}, Val(Type.String), check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    verb: if token_value == .Val(found) -> found else -> sema_check_expression(Expr.Str{parts: [StrPart]{StrPart.Lit{text: wire}}, span: span, id: AST_NODE_GENERATED}, Val(Type.String), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     contract_value: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: contract}}}, span)
     ^route_args: [TCallArg]{
         sema_call_http_static_tree_arg(verb, sema_call_http_core_synthetic_arg(updated_args[0].expr, span)),
@@ -2607,7 +2607,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
         sema_call_http_static_tree_arg(callback, updated_args[1]),
         sema_call_http_static_tree_arg(contract_value, sema_call_http_core_synthetic_arg(updated_args[0].expr, span)),
     }
-    sema_call_http_mux_source_call(receiver_value, target, route_args, span, expected, check)
+    sema_call_http_mux_source_call(receiver_value, target, route_args, span, expected, ^check)
 }
 
 sema_http_mux_ident: fn(name: String, span: Span) -> Expr Never! {

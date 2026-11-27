@@ -12781,6 +12781,33 @@ CallbackReadsContext: struct {
     }
 }
 
+ExportedCFunctionTouchesModuleState: struct {
+    export_name: String,
+    state_name: String,
+
+    impl Diagnostic {
+        code: "E3219",
+        safety_class: .Soundness,
+        safety_reason: "A C host can call `#Export(c)` on any thread, where unsynchronized access to changeable module state would race Jet tasks.",
+        expert_path: "pass the state as a parameter, keep shared state in `Shared{…}`, or confine every write inside `#Unsafe`",
+        stage: [.Sema],
+        meaning: "An `#Export(c)` function reads or writes changeable module state directly or transitively",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Pass the state as a parameter, keep shared state in `Shared{…}`, or confine every write inside `#Unsafe`.",
+
+        what: fn(self) -> String { "`#Export(c)` `{self.export_name}` uses changeable module state `{self.state_name}`." }
+
+        why: fn(self) -> String {
+            "A C host can call `#Export(c)` `{self.export_name}` on any thread, where accessing changeable module state `{self.state_name}` would race Jet tasks."
+        }
+
+        fix: fn(self) -> String {
+            "Pass `{self.state_name}` as a parameter, keep shared state in `Shared{{…}}`, or confine every write to `{self.state_name}` inside `#Unsafe`."
+        }
+    }
+}
+
 NoInlineForeignBinder: struct {
     impl Diagnostic {
         code: "E3220",
@@ -13825,18 +13852,18 @@ ImpureCallInPureContext: struct {
         safety_class: .Soundness,
         safety_reason: "A pure function's effect row is part of its type, so an impure call would break it.",
         expert_path: "none: the function's row declares the effect",
-        meaning: "Impure call inside a `fn … -[]>` / pure-eval context, or reached from comptime evaluation — call-trace path",
+        meaning: "Impure call or changeable module state read/write inside a `fn … -[]>` / pure-eval context, or reached from comptime evaluation — call-trace path",
         detail: true,
-        fix_next: "Remove the call, drop the empty effect bound, or compute the value at runtime.",
+        fix_next: "Remove the impure call or module-state access, pass the value as a parameter, drop the empty effect bound, or compute the value at runtime.",
 
         what: fn(self) -> String { "`{self.pure_fn}` calls the impure function `{self.call}`." }
 
         why: fn(self) -> String {
-            "A `fn … -[]>` may only call functions whose effect row is empty, declared or inferred, and pure builtins. Impure calls make the result non-deterministic. In `jet eval --pure` the whole call graph from `run` is checked transitively; the why-line shows the full chain (`run → a → b calls \\`print\\``) so the user can find the leak. Compile-time work (`#run` blocks and values) shares this same call-graph walk: the message reads `{self.call}` is not allowed in comptime code instead, since there is no enclosing `-[]>` function name to report."
+            "A `fn … -[]>` may only call functions whose effect row is empty, declared or inferred, and pure builtins, and may not read or write changeable module state (`^name:`). Impure calls or changeable module state make the result depend on ambient state instead of its arguments alone. In `jet eval --pure` the whole call graph from `run` is checked transitively; the why-line shows the full chain (`run → a → b calls \\`print\\``) so the user can find the leak. Compile-time work (`#run` blocks and values) shares this same call-graph walk: the message reads `{self.call}` is not allowed in comptime code instead, since there is no enclosing `-[]>` function name to report."
         }
 
         fix: fn(self) -> String {
-            "Remove the call from `{self.pure_fn}`, or drop the `-[]>` bound from `{self.pure_fn}` so its effects are inferred; at compile time, compute the value at runtime instead."
+            "Remove the impure call or pass the changeable module state as a parameter, or drop the `-[]>` bound from `{self.pure_fn}` so its effects are inferred; at compile time, compute the value at runtime instead."
         }
     }
 }
@@ -14950,15 +14977,15 @@ MemoNotPure: struct {
         safety_class: .Soundness,
         safety_reason: "A cached call skips the body, so an impure function would lose its effects and return stale results.",
         expert_path: "none: `#Memo` takes pure functions",
-        meaning: "`#Memo` on a function that isn't pure",
+        meaning: "`#Memo` on a function that has effects or reads/writes changeable module state",
 
         what: fn(self) -> String { "`#Memo` requires a pure function" }
 
         why: fn(self) -> String {
-            "A cached result is reused for the same arguments, which is safe only when the function always returns the same value and has no effects"
+            "A cached result is reused for the same arguments, which is safe only when the function has no effects and neither reads nor writes changeable module state (`^name:`)"
         }
 
-        fix: fn(self) -> String { "Make the `#Memo` function pure." }
+        fix: fn(self) -> String { "Remove effects and changeable module state access from the `#Memo` function (pass state as a parameter), or drop `#Memo`." }
     }
 }
 

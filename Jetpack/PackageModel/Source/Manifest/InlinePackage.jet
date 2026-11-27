@@ -31,9 +31,9 @@ PKG_MANIFEST_SCALAR_FIELDS: #run { [String]{MANIFEST_FIELD_NAME, MANIFEST_FIELD_
 // `build: fn` remains.
 pkg_build_entry_source: fn(text: String) -> String? Never! {
     ^masked: text.bytes()
-    pkg_mask_manifest_blocks(text.bytes(), masked)
+    pkg_mask_manifest_blocks(text.bytes(), ^masked)
     if pkg_package_markers(text) == .Ok(markers) {
-        loop marker in markers -> pkg_blank_range(masked, marker.start, marker.end)
+        loop marker in markers -> pkg_blank_range(^masked, marker.start, marker.end)
     }
     source: String.from_bytes(masked) ?? return None
     if !pkg_has_top_level_build_function(source.bytes()) -> return None
@@ -72,13 +72,13 @@ pkg_mask_manifest_blocks: fn(bytes: [U8], masked: ^[U8]) Never! {
         if brace_depth == 0 && bracket_depth == 0 && paren_depth == 0 {
             if pkg_manifest_block_start(bytes, i) == .Val(block) {
                 if pkg_balanced_block_end(bytes, block.end) == .Val(end) {
-                    pkg_blank_range(masked, block.start, end)
+                    pkg_blank_range(^masked, block.start, end)
                     i = end
                     next
                 }
             }
             if pkg_manifest_scalar_start(bytes, i) == .Val(scalar) {
-                pkg_blank_range(masked, scalar.start, scalar.end)
+                pkg_blank_range(^masked, scalar.start, scalar.end)
                 i = scalar.end
                 next
             }
@@ -337,7 +337,7 @@ InlinePackageBlock: struct {
     // The source with the carrier blanked, every offset and line ending kept.
     mask_source: fn(self, source: String) -> String Never! {
         ^masked: source.bytes()
-        pkg_blank_range(masked, self.span.start, self.span.end)
+        pkg_blank_range(^masked, self.span.start, self.span.end)
         String.from_bytes(masked) ?? source
     }
 }
@@ -410,7 +410,7 @@ MaskedInlineSource: struct {
 }
 
 pkg_mask_inline_package_source: fn(source: String) -> MaskedInlineSource InlinePackageError! {
-    block: pkg_extract_inline_package(source)
+    block: pkg_extract_inline_package(source)?
     masked: if block == {
         .Val(found) -> found.mask_source(source)
         .None -> source
@@ -626,7 +626,7 @@ pkg_package_marker_args_end: fn(bytes: [U8], open: Int) -> Int? Never! {
 // the record the field readers see.
 pkg_package_markers_masked: fn(text: String, markers: [PackageMarker]) -> String Never! {
     ^masked: text.bytes()
-    loop marker in markers -> pkg_blank_range(masked, marker.start, marker.end)
+    loop marker in markers -> pkg_blank_range(^masked, marker.start, marker.end)
     String.from_bytes(masked) ?? text
 }
 
@@ -635,6 +635,6 @@ pkg_package_markers_masked: fn(text: String, markers: [PackageMarker]) -> String
 // every span stays a `package.jet` span.
 pkg_package_marker_source: fn(text: String, marker: PackageMarker) -> String Never! {
     ^masked: pkg_binder_slice(text, 0, marker.end).bytes()
-    pkg_blank_range(masked, 0, marker.start)
+    pkg_blank_range(^masked, 0, marker.start)
     String.from_bytes(masked) ?? ""
 }

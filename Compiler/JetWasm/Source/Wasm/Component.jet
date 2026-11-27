@@ -312,8 +312,8 @@ wasm_decode_component: fn(bytes: ^^[U8]) -> WasmComponent WasmError! {
     }
     ^out: WasmComponent.empty()
     loop !reader.done() {
-        id: reader.byte()
-        size: reader.u32()
+        id: reader.byte()?
+        size: reader.u32()?
         start: reader.at
         if size > end - start {
             return Err(WasmError.new("section size mismatch: unexpected end", start))
@@ -322,18 +322,18 @@ wasm_decode_component: fn(bytes: ^^[U8]) -> WasmComponent WasmError! {
         reader.at = start + size
         if {
             id == 0 -> {
-                _: section.name()
+                _: section.name()?
                 section.at = section.end
             }
             id == 1 -> {
-                nested: wasm_decode_nested_module(section)
+                nested: wasm_decode_nested_module(^section)?
                 out.modules.push(nested)
             }
-            id == 2 -> { wasm_decode_core_instances(out, section) }
+            id == 2 -> { wasm_decode_core_instances(^out, ^section)? }
             id == 3 -> {
-                count: wasm_count(section, 100000, "core types")
+                count: wasm_count(^section, 100000, "core types")?
                 loop _ in 0..<count {
-                    ty: wasm_read_core_type(section)
+                    ty: wasm_read_core_type(^section)?
                     out.core_types.push(ty)
                 }
             }
@@ -344,30 +344,30 @@ wasm_decode_component: fn(bytes: ^^[U8]) -> WasmComponent WasmError! {
                 return Err(WasmError.new("component instantiation is not supported by the plugin engine", start))
             }
             id == 6 -> {
-                count: wasm_count(section, 1000000, "aliases")
-                loop _ in 0..<count -> wasm_decode_alias(out, section)
+                count: wasm_count(^section, 1000000, "aliases")?
+                loop _ in 0..<count -> wasm_decode_alias(^out, ^section)?
             }
             id == 7 -> {
-                count: wasm_count(section, 1000000, "types")
+                count: wasm_count(^section, 1000000, "types")?
                 loop _ in 0..<count {
-                    ty: wasm_read_component_type(section, out.types)
+                    ty: wasm_read_component_type(^section, out.types)?
                     out.types.push(ty)
                 }
             }
             id == 8 -> {
-                count: wasm_count(section, 1000000, "canonical functions")
-                loop _ in 0..<count -> wasm_decode_canon(out, section)
+                count: wasm_count(^section, 1000000, "canonical functions")?
+                loop _ in 0..<count -> wasm_decode_canon(^out, ^section)?
             }
             id == 9 -> {
                 return Err(WasmError.new("component start functions are not supported by the plugin engine", start))
             }
             id == 10 -> {
-                count: wasm_count(section, 100000, "imports")
-                loop _ in 0..<count -> wasm_decode_component_import(out, section)
+                count: wasm_count(^section, 100000, "imports")?
+                loop _ in 0..<count -> wasm_decode_component_import(^out, ^section)?
             }
             id == 11 -> {
-                count: wasm_count(section, 100000, "exports")
-                loop _ in 0..<count -> wasm_decode_component_export(out, section)
+                count: wasm_count(^section, 100000, "exports")?
+                loop _ in 0..<count -> wasm_decode_component_export(^out, ^section)?
             }
             id == 12 -> {
                 return Err(WasmError.new("component values are not supported by the plugin engine", start))
@@ -381,24 +381,24 @@ wasm_decode_component: fn(bytes: ^^[U8]) -> WasmComponent WasmError! {
 
 wasm_decode_nested_module: fn(section: ^WasmReader) -> WasmModule WasmError! {
     start: section.at
-    magic: section.fixed(4)
-    version: section.fixed(4)
+    magic: section.fixed(4)?
+    version: section.fixed(4)?
     if magic != WASM_MAGIC || version != WASM_CORE_VERSION {
         return Err(WasmError.new("malformed core module in component", start))
     }
     // The nested module gets its own bytes, so its offsets (and trap frames) are module-relative.
     bytes: section.bytes[start..<section.end]
     count: bytes.len()
-    nested: wasm_decode_module_body(bytes, 8, count)
+    nested: wasm_decode_module_body(bytes, 8, count)?
     section.at = section.end
     Ok(nested)
 }
 
 wasm_read_sort: fn(section: ^WasmReader) -> Int WasmError! {
     at: section.at
-    sort: section.byte()
+    sort: section.byte()?
     if sort == WASM_SORT_CORE {
-        core: section.byte()
+        core: section.byte()?
         if core > 0x12 || (core > 0x03 && core < 0x10) {
             return Err(WasmError.new("malformed core sort 0x{wasm_hex(core)}", at))
         }
@@ -411,27 +411,27 @@ wasm_read_sort: fn(section: ^WasmReader) -> Int WasmError! {
 }
 
 wasm_decode_core_instances: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
-    count: wasm_count(section, 10000, "core instances")
+    count: wasm_count(^section, 10000, "core instances")?
     loop _ in 0..<count {
         at: section.at
-        form: section.byte()
+        form: section.byte()?
         ^instance: WasmCoreInstance{source: -1, arg_names: [String]{}, arg_instances: [Int]{}, export_names: [String]{}, export_sorts: [Int]{}, export_indexes: [Int]{}}
         if {
             form == 0x00 -> {
-                source: section.u32()
+                source: section.u32()?
                 if source >= out.modules.len() {
                     return Err(WasmError.new("unknown core module {source}", at))
                 }
                 instance.source = source
-                args: wasm_count(section, 10000, "instantiation arguments")
+                args: wasm_count(^section, 10000, "instantiation arguments")?
                 loop _ in 0..<args {
-                    name: section.name()
+                    name: section.name()?
                     arg_at: section.at
-                    sort: section.byte()
+                    sort: section.byte()?
                     if sort != WASM_CORE_SORT_INSTANCE {
                         return Err(WasmError.new("core instantiation arguments must be instances", arg_at))
                     }
-                    index: section.u32()
+                    index: section.u32()?
                     if index >= out.core_instances.len() {
                         return Err(WasmError.new("unknown core instance {index}", arg_at))
                     }
@@ -440,15 +440,15 @@ wasm_decode_core_instances: fn(out: ^WasmComponent, section: ^WasmReader) WasmEr
                 }
             }
             form == 0x01 -> {
-                exports: wasm_count(section, 100000, "inline exports")
+                exports: wasm_count(^section, 100000, "inline exports")?
                 loop _ in 0..<exports {
-                    name: section.name()
+                    name: section.name()?
                     sort_at: section.at
-                    sort: section.byte()
+                    sort: section.byte()?
                     if sort > WASM_CORE_SORT_GLOBAL {
                         return Err(WasmError.new("malformed inline export sort", sort_at))
                     }
-                    index: section.u32()
+                    index: section.u32()?
                     instance.export_names.push(name)
                     instance.export_sorts.push(sort)
                     instance.export_indexes.push(index)
@@ -468,11 +468,11 @@ wasm_core_alias: fn(instance: Int, name: String) -> WasmCoreItem Never! {
 
 wasm_decode_alias: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
     at: section.at
-    sort: wasm_read_sort(section)
-    target: section.byte()
+    sort: wasm_read_sort(^section)?
+    target: section.byte()?
     if target == 0x01 {
-        instance: section.u32()
-        name: section.name()
+        instance: section.u32()?
+        name: section.name()?
         if instance >= out.core_instances.len() {
             return Err(WasmError.new("unknown core instance {instance}", at))
         }
@@ -489,8 +489,8 @@ wasm_decode_alias: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
         return
     }
     if target == 0x00 {
-        instance: section.u32()
-        name: section.name()
+        instance: section.u32()?
+        name: section.name()?
         if instance >= out.instances.len() {
             return Err(WasmError.new("unknown instance {instance}", at))
         }
@@ -520,18 +520,18 @@ wasm_decode_alias: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
 }
 
 wasm_read_canon_options: fn(section: ^WasmReader) -> WasmCanonOptions WasmError! {
-    count: wasm_count(section, 16, "canonical options")
+    count: wasm_count(^section, 16, "canonical options")?
     ^options: WasmCanonOptions.none()
     loop _ in 0..<count {
         at: section.at
-        code: section.byte()
+        code: section.byte()?
         if {
             code == 0x00 -> options.encoding = WASM_ENCODING_UTF8
             code == 0x01 -> { options.encoding = WASM_ENCODING_UTF16 }
             code == 0x02 -> { options.encoding = WASM_ENCODING_LATIN1_UTF16 }
-            code == 0x03 -> { options.memory = section.u32() }
-            code == 0x04 -> { options.realloc = section.u32() }
-            code == 0x05 -> { options.post_return = section.u32() }
+            code == 0x03 -> { options.memory = section.u32()? }
+            code == 0x04 -> { options.realloc = section.u32()? }
+            code == 0x05 -> { options.post_return = section.u32()? }
             code == 0x06 || code == 0x07 -> {
                 return Err(WasmError.new("async canonical options are not supported by the plugin engine", at))
             }
@@ -545,13 +545,13 @@ wasm_read_canon_options: fn(section: ^WasmReader) -> WasmCanonOptions WasmError!
 
 wasm_decode_canon: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
     at: section.at
-    form: section.byte()
+    form: section.byte()?
     if form == 0x00 {
-        marker: section.byte()
+        marker: section.byte()?
         if marker != 0x00 -> return Err(WasmError.new("malformed canon lift", at))
-        core_func: section.u32()
-        options: wasm_read_canon_options(section)
-        type_index: section.u32()
+        core_func: section.u32()?
+        options: wasm_read_canon_options(^section)?
+        type_index: section.u32()?
         if core_func >= out.core_funcs.len() {
             return Err(WasmError.new("unknown core func {core_func}", at))
         }
@@ -562,16 +562,16 @@ wasm_decode_canon: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
         return
     }
     if form == 0x01 {
-        marker: section.byte()
+        marker: section.byte()?
         if marker != 0x00 -> return Err(WasmError.new("malformed canon lower", at))
-        func: section.u32()
-        options: wasm_read_canon_options(section)
+        func: section.u32()?
+        options: wasm_read_canon_options(^section)?
         if func >= out.funcs.len() -> return Err(WasmError.new("unknown func {func}", at))
         out.core_funcs.push(WasmCoreItem{origin: WASM_ORIGIN_LOWER, instance: -1, name: "", target: func, options: options})
         return
     }
     if form == 0x02 || form == 0x03 || form == 0x04 {
-        resource: section.u32()
+        resource: section.u32()?
         origin: if {
             form == 0x02 -> WASM_ORIGIN_RESOURCE_NEW
             form == 0x03 -> WASM_ORIGIN_RESOURCE_DROP
@@ -586,13 +586,13 @@ wasm_decode_canon: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
 // An import or export name: 0x00 name, or 0x01 name with a version suffix.
 wasm_read_extern_name: fn(section: ^WasmReader) -> String WasmError! {
     at: section.at
-    form: section.byte()
+    form: section.byte()?
     if form != 0x00 && form != 0x01 {
         return Err(WasmError.new("malformed extern name form 0x{wasm_hex(form)}", at))
     }
-    name: section.name()
+    name: section.name()?
     if form == 0x01 {
-        suffix: section.name()
+        suffix: section.name()?
         return Ok("{name}{suffix}")
     }
     Ok(name)
@@ -601,19 +601,19 @@ wasm_read_extern_name: fn(section: ^WasmReader) -> String WasmError! {
 // An extern description: (kind, type index). Type bounds return the eq target, or -1 for `sub resource`.
 wasm_read_extern_desc: fn(section: ^WasmReader) -> [Int] WasmError! {
     at: section.at
-    kind: section.byte()
+    kind: section.byte()?
     if kind == 0x00 {
-        core: section.byte()
+        core: section.byte()?
         if core != WASM_CORE_SORT_MODULE {
             return Err(WasmError.new("malformed core extern description", at))
         }
-        index: section.u32()
+        index: section.u32()?
         return Ok([Int]{0x111, index})
     }
     if kind == WASM_SORT_TYPE {
-        bound: section.byte()
+        bound: section.byte()?
         if bound == 0x00 {
-            index: section.u32()
+            index: section.u32()?
             return Ok([Int]{WASM_SORT_TYPE, index})
         }
         if bound == 0x01 -> return Ok([Int]{WASM_SORT_TYPE, -1})
@@ -625,13 +625,13 @@ wasm_read_extern_desc: fn(section: ^WasmReader) -> [Int] WasmError! {
     if kind > WASM_SORT_INSTANCE {
         return Err(WasmError.new("malformed extern description 0x{wasm_hex(kind)}", at))
     }
-    index: section.u32()
+    index: section.u32()?
     Ok([Int]{kind, index})
 }
 
 wasm_decode_component_import: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
-    name: wasm_read_extern_name(section)
-    desc: wasm_read_extern_desc(section)
+    name: wasm_read_extern_name(^section)?
+    desc: wasm_read_extern_desc(^section)?
     kind: desc[0]
     index: desc[1]
     import_index: out.imports.len()
@@ -655,14 +655,14 @@ wasm_decode_component_import: fn(out: ^WasmComponent, section: ^WasmReader) Wasm
 
 wasm_decode_component_export: fn(out: ^WasmComponent, section: ^WasmReader) WasmError! {
     at: section.at
-    name: wasm_read_extern_name(section)
-    sort: wasm_read_sort(section)
-    index: section.u32()
-    has_type: section.byte()
+    name: wasm_read_extern_name(^section)?
+    sort: wasm_read_sort(^section)?
+    index: section.u32()?
+    has_type: section.byte()?
     ^type_index: -1
     if {
         has_type == 0x01 -> {
-            desc: wasm_read_extern_desc(section)
+            desc: wasm_read_extern_desc(^section)?
             type_index = desc[1]
         }
         has_type != 0x00 -> { return Err(WasmError.new("malformed export type ascription", at)) }
@@ -701,24 +701,24 @@ wasm_read_value_type: fn(section: ^WasmReader) -> Int WasmError! {
     if peek == 0x64 {
         return Err(WasmError.new("error-context is not supported by the plugin engine", at))
     }
-    index: section.signed(33)
+    index: section.signed(33)?
     if index < 0 -> return Err(WasmError.new("malformed value type", at))
     Ok(index)
 }
 
 wasm_read_optional_value_type: fn(section: ^WasmReader) -> Int WasmError! {
     at: section.at
-    flag: section.byte()
+    flag: section.byte()?
     if flag == 0x00 -> return Ok(WASM_CT_NONE)
     if flag != 0x01 -> return Err(WasmError.new("malformed optional value type", at))
-    wasm_read_value_type(section)
+    wasm_read_value_type(^section)?
 }
 
 wasm_read_labels: fn(section: ^WasmReader) -> [String] WasmError! {
-    count: wasm_count(section, 100000, "labels")
+    count: wasm_count(^section, 100000, "labels")?
     ^out: [String]{}
     loop _ in 0..<count {
-        label: section.name()
+        label: section.name()?
         out.push(label)
     }
     Ok(out)
@@ -728,7 +728,7 @@ wasm_read_labels: fn(section: ^WasmReader) -> [String] WasmError! {
 // (outer aliases inside instance types read the enclosing spaces).
 wasm_read_component_type: fn(section: ^WasmReader, space: [WasmCtype]) -> WasmCtype WasmError! {
     at: section.at
-    form: section.byte()
+    form: section.byte()?
     if form >= 0x73 && form <= 0x7f {
         ^ty: WasmCtype.of(WASM_CT_PRIMITIVE)
         ty.ok = 0 - form
@@ -737,19 +737,19 @@ wasm_read_component_type: fn(section: ^WasmReader, space: [WasmCtype]) -> WasmCt
     if form == 0x72 || form == 0x71 {
         kind: if form == 0x72 -> WASM_CT_RECORD else -> WASM_CT_VARIANT
         ^ty: WasmCtype.of(kind)
-        count: wasm_count(section, 100000, "cases")
+        count: wasm_count(^section, 100000, "cases")?
         loop _ in 0..<count {
-            label: section.name()
+            label: section.name()?
             ty.names.push(label)
             if {
                 kind == WASM_CT_RECORD -> {
-                    field: wasm_read_value_type(section)
+                    field: wasm_read_value_type(^section)?
                     ty.types.push(field)
                 }
                 else -> {
-                    payload: wasm_read_optional_value_type(section)
+                    payload: wasm_read_optional_value_type(^section)?
                     ty.types.push(payload)
-                    refines: section.byte()
+                    refines: section.byte()?
                     if refines != 0x00 {
                         return Err(WasmError.new("variant case refinement is not supported", at))
                     }
@@ -766,44 +766,44 @@ wasm_read_component_type: fn(section: ^WasmReader, space: [WasmCtype]) -> WasmCt
             else -> WASM_CT_BORROW
         }
         ^ty: WasmCtype.of(kind)
-        ty.ok = if kind == WASM_CT_OWN || kind == WASM_CT_BORROW -> section.u32() else -> wasm_read_value_type(section)
+        ty.ok = if kind == WASM_CT_OWN || kind == WASM_CT_BORROW -> section.u32()? else -> wasm_read_value_type(^section)?
         return Ok(ty)
     }
     if form == 0x6f {
         ^ty: WasmCtype.of(WASM_CT_TUPLE)
-        count: wasm_count(section, 100000, "tuple fields")
+        count: wasm_count(^section, 100000, "tuple fields")?
         loop _ in 0..<count {
-            field: wasm_read_value_type(section)
+            field: wasm_read_value_type(^section)?
             ty.types.push(field)
         }
         return Ok(ty)
     }
     if form == 0x6e || form == 0x6d {
         ^ty: WasmCtype.of(if form == 0x6e -> WASM_CT_FLAGS else -> WASM_CT_ENUM)
-        ty.names = wasm_read_labels(section)
+        ty.names = wasm_read_labels(^section)?
         return Ok(ty)
     }
     if form == 0x6a {
         ^ty: WasmCtype.of(WASM_CT_RESULT)
-        ty.ok = wasm_read_optional_value_type(section)
-        ty.err = wasm_read_optional_value_type(section)
+        ty.ok = wasm_read_optional_value_type(^section)?
+        ty.err = wasm_read_optional_value_type(^section)?
         return Ok(ty)
     }
     if form == 0x40 {
         ^ty: WasmCtype.of(WASM_CT_FUNC)
-        count: wasm_count(section, 10000, "parameters")
+        count: wasm_count(^section, 10000, "parameters")?
         loop _ in 0..<count {
-            label: section.name()
-            param: wasm_read_value_type(section)
+            label: section.name()?
+            param: wasm_read_value_type(^section)?
             ty.names.push(label)
             ty.types.push(param)
         }
         result_form_at: section.at
-        result_form: section.byte()
+        result_form: section.byte()?
         if {
-            result_form == 0x00 -> ty.ok = wasm_read_value_type(section)
+            result_form == 0x00 -> ty.ok = wasm_read_value_type(^section)?
             result_form == 0x01 -> {
-                none: section.byte()
+                none: section.byte()?
                 if none != 0x00 {
                     return Err(WasmError.new("named function results are not supported", result_form_at))
                 }
@@ -813,15 +813,15 @@ wasm_read_component_type: fn(section: ^WasmReader, space: [WasmCtype]) -> WasmCt
         return Ok(ty)
     }
     if form == 0x41 || form == 0x42 {
-        return wasm_read_declarator_type(section, form == 0x41, space)
+        return wasm_read_declarator_type(^section, form == 0x41, space)?
     }
     if form == 0x3f {
-        rep: section.byte()
+        rep: section.byte()?
         if rep != 0x7f -> return Err(WasmError.new("resource representation must be i32", at))
-        has_dtor: section.byte()
+        has_dtor: section.byte()?
         ^ty: WasmCtype.of(WASM_CT_RESOURCE)
         if {
-            has_dtor == 0x01 -> ty.ok = section.u32()
+            has_dtor == 0x01 -> ty.ok = section.u32()?
             has_dtor != 0x00 -> { return Err(WasmError.new("malformed resource destructor", at)) }
         }
         return Ok(ty)
@@ -832,38 +832,38 @@ wasm_read_component_type: fn(section: ^WasmReader, space: [WasmCtype]) -> WasmCt
 // An instance (or component) type: its own type space plus export (and import) declarations.
 wasm_read_declarator_type: fn(section: ^WasmReader, component: Bool, outer: [WasmCtype]) -> WasmCtype WasmError! {
     ^ty: WasmCtype.of(if component -> WASM_CT_COMPONENT else -> WASM_CT_INSTANCE)
-    count: wasm_count(section, 100000, "declarations")
+    count: wasm_count(^section, 100000, "declarations")?
     ^import_names: [String]{}
     ^import_types: [Int]{}
     ^import_kinds: [Int]{}
     loop _ in 0..<count {
         at: section.at
-        decl: section.byte()
+        decl: section.byte()?
         if {
             decl == 0x00 -> {
-                core: wasm_read_core_type(section)
+                core: wasm_read_core_type(^section)?
                 ty.inner.push(core)
             }
             decl == 0x01 -> {
-                inner: wasm_read_component_type(section, ty.inner)
+                inner: wasm_read_component_type(^section, ty.inner)?
                 ty.inner.push(inner)
             }
             decl == 0x02 -> {
-                sort: wasm_read_sort(section)
-                target: section.byte()
+                sort: wasm_read_sort(^section)?
+                target: section.byte()?
                 if target != 0x02 || sort != WASM_SORT_TYPE {
                     return Err(WasmError.new("only outer type aliases are supported in instance types", at))
                 }
-                depth: section.u32()
-                index: section.u32()
+                depth: section.u32()?
+                index: section.u32()?
                 if depth != 1 || index >= outer.len() {
                     return Err(WasmError.new("outer alias out of range", at))
                 }
                 ty.inner.push(outer[index])
             }
             decl == 0x03 && component -> {
-                name: wasm_read_extern_name(section)
-                desc: wasm_read_extern_desc(section)
+                name: wasm_read_extern_name(^section)?
+                desc: wasm_read_extern_desc(^section)?
                 import_names.push(name)
                 import_kinds.push(desc[0])
                 import_types.push(desc[1])
@@ -872,8 +872,8 @@ wasm_read_declarator_type: fn(section: ^WasmReader, component: Bool, outer: [Was
                 }
             }
             decl == 0x04 -> {
-                name: wasm_read_extern_name(section)
-                desc: wasm_read_extern_desc(section)
+                name: wasm_read_extern_name(^section)?
+                desc: wasm_read_extern_desc(^section)?
                 ty.names.push(name)
                 ty.decl_kinds.push(desc[0])
                 ty.types.push(desc[1])
@@ -898,34 +898,34 @@ wasm_read_declarator_type: fn(section: ^WasmReader, component: Bool, outer: [Was
 // in `inner` as primitives) or a module type, whose declarations are skipped.
 wasm_read_core_type: fn(section: ^WasmReader) -> WasmCtype WasmError! {
     at: section.at
-    form: section.byte()
+    form: section.byte()?
     if form == 0x60 {
         ^ty: WasmCtype.of(WASM_CT_CORE_FUNC)
-        ty.types = wasm_read_valtypes(section, "parameters")
-        ty.decl_kinds = wasm_read_valtypes(section, "results")
+        ty.types = wasm_read_valtypes(^section, "parameters")?
+        ty.decl_kinds = wasm_read_valtypes(^section, "results")?
         return Ok(ty)
     }
     if form == 0x50 {
-        count: wasm_count(section, 100000, "module type declarations")
+        count: wasm_count(^section, 100000, "module type declarations")?
         loop _ in 0..<count {
             decl_at: section.at
-            decl: section.byte()
+            decl: section.byte()?
             if {
                 decl == 0x00 -> {
-                    module_name: section.name()
-                    name: section.name()
-                    wasm_skip_core_import_desc(section)
+                    module_name: section.name()?
+                    name: section.name()?
+                    wasm_skip_core_import_desc(^section)?
                 }
-                decl == 0x01 -> { inner: wasm_read_core_type(section) }
+                decl == 0x01 -> { inner: wasm_read_core_type(^section)? }
                 decl == 0x02 -> {
-                    sort: section.byte()
-                    target: section.byte()
-                    depth: section.u32()
-                    index: section.u32()
+                    sort: section.byte()?
+                    target: section.byte()?
+                    depth: section.u32()?
+                    index: section.u32()?
                 }
                 decl == 0x03 -> {
-                    name: section.name()
-                    wasm_skip_core_import_desc(section)
+                    name: section.name()?
+                    wasm_skip_core_import_desc(^section)?
                 }
                 else -> { return Err(WasmError.new("malformed module type declaration", decl_at)) }
             }
@@ -937,12 +937,12 @@ wasm_read_core_type: fn(section: ^WasmReader) -> WasmCtype WasmError! {
 
 wasm_skip_core_import_desc: fn(section: ^WasmReader) WasmError! {
     at: section.at
-    kind: section.byte()
+    kind: section.byte()?
     if {
-        kind == WASM_EXTERN_FUNC -> _: section.u32()
-        kind == WASM_EXTERN_TABLE -> { _: wasm_read_table_type(section) }
-        kind == WASM_EXTERN_MEMORY -> { _: wasm_read_limits(section, WASM_MAX_PAGES) }
-        kind == WASM_EXTERN_GLOBAL -> { _: wasm_read_global_type(section) }
+        kind == WASM_EXTERN_FUNC -> _: section.u32()?
+        kind == WASM_EXTERN_TABLE -> { _: wasm_read_table_type(^section)? }
+        kind == WASM_EXTERN_MEMORY -> { _: wasm_read_limits(^section, WASM_MAX_PAGES)? }
+        kind == WASM_EXTERN_GLOBAL -> { _: wasm_read_global_type(^section)? }
         else -> { return Err(WasmError.new("malformed core import description", at)) }
     }
 }

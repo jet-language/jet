@@ -77,7 +77,7 @@ sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) Never! {
                     next
                 }
                 if bytes.len() == 0 -> bytes = row.source.bytes()
-                ^_: name_intern(declared.names, definition.name)
+                ^_: name_intern(^declared.names, definition.name)
                 first: declared.law_rows.len()
                 loop law in definition.laws {
                     if law.span.start < 0 || law.span.end > bytes.len() -> next
@@ -101,7 +101,7 @@ sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) Never! {
                 // the impl past the one its trait defaults take.
                 offset: written.at.start + 2 + index
                 if offset >= written.end -> break
-                tests.push(sema_trait_law_test(graph, module_index, written, law, offset, faults))
+                tests.push(sema_trait_law_test(graph, module_index, written, law, offset, ^faults))
             }
         }
         if tests.len() == 0 -> next
@@ -111,7 +111,7 @@ sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) Never! {
             if faults[index] == .Val(fault) {
                 graph.law_faults.push(SemaTraitLawFault{key: "{key}", fault: "{fault}"})
             }
-            ^_: symbol_intern(graph.symbols, key)
+            ^_: symbol_intern(^graph.symbols, key)
             graph.modules[module_index].program.items.push(Item.Test{value: test})
         }
     }
@@ -149,10 +149,10 @@ sema_trait_law_impls: fn(items: [Item]) -> [SemaTraitLawImpl] Never! {
                 found.push(SemaTraitLawImpl{type_name: definition.type_name, trait_name: trait_name, at: definition.trait_span ?? definition.type_span, end: definition.span.end, markers: definition.markers, rhs: definition.operator_rhs})
             }
             .Struct(definition) -> {
-                sema_trait_law_blocks(definition.name, definition.trait_impls, found)
+                sema_trait_law_blocks(definition.name, definition.trait_impls, ^found)
             }
             .Enum(definition) -> {
-                sema_trait_law_blocks(definition.name, definition.trait_impls, found)
+                sema_trait_law_blocks(definition.name, definition.trait_impls, ^found)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -184,22 +184,22 @@ sema_trait_law_test: fn(graph: SemaRegistrationGraph, module_index: Int, written
     trait_name: sema_trait_law_leaf(written.trait_name)
     name: "{trait_name}.{law.name} for {written.type_name}"
     if sema_trait_law_waiver(written.markers, law.name) == .Val(reason) {
-        return sema_trait_law_skipped(offset, "{name}, waived: {reason}", faults)
+        return sema_trait_law_skipped(offset, "{name}, waived: {reason}", ^faults)
     }
     if written.rhs == .Val(rhs) {
         if rhs != (Type.Named{name: written.type_name}) {
-            return sema_trait_law_skipped(offset, "{name}, not checked: the impl compares with `{type_name(rhs)}`", faults)
+            return sema_trait_law_skipped(offset, "{name}, not checked: the impl compares with `{type_name(rhs)}`", ^faults)
         }
     }
     // The law already parsed in its trait, and `Self` becomes a type name:
     // text that does not parse now is the compiler's fault, not the law's.
     ^test: sema_trait_law_parse(offset, sema_trait_law_self(law.source, written.type_name)) ?? {
-        return sema_trait_law_stopped(offset, name, "the law `{law.name}` of `{trait_name}` for `{written.type_name}` does not reparse: {err.message}", faults)
+        return sema_trait_law_stopped(offset, name, "the law `{law.name}` of `{trait_name}` for `{written.type_name}` does not reparse: {err.message}", ^faults)
     }
     loop parameter in test.params {
         ^seen: [Int]{}
-        reason: sema_property_param_ungeneratable(graph, module_index, parameter.ty, seen) ?? next
-        return sema_trait_law_skipped(offset, "{name}, not checked: {reason}", faults)
+        reason: sema_property_param_ungeneratable(graph, module_index, parameter.ty, ^seen) ?? next
+        return sema_trait_law_skipped(offset, "{name}, not checked: {reason}", ^faults)
     }
     test.name = Val(name)
     faults.push(None)
@@ -235,7 +235,7 @@ SEMA_TRAIT_LAW_SKIP: "#Test(\"law\") {{\n    .skip {{}}\n}}\n"
 // A test named `name` that runs no case: the runner lists it as skipped.
 sema_trait_law_skipped: fn(offset: Int, name: String, faults: ^[String?]) -> TestDef Never! {
     ^test: sema_trait_law_parse(offset, SEMA_TRAIT_LAW_SKIP) ?? {
-        return sema_trait_law_stopped(offset, name, "the skipped law test `{name}` does not reparse: {err.message}", faults)
+        return sema_trait_law_stopped(offset, name, "the skipped law test `{name}` does not reparse: {err.message}", ^faults)
     }
     test.name = Val(name)
     test.name_expr = None
@@ -340,7 +340,7 @@ sema_trait_law_name_byte: fn(byte: U8) -> Bool Never! {
         }
     }
     ^faults: [String?]{}
-    skipped: sema_trait_law_skipped(7, "Equatable.reflexive for Ledger, not checked: `Ledger.entries`", faults)
+    skipped: sema_trait_law_skipped(7, "Equatable.reflexive for Ledger, not checked: `Ledger.entries`", ^faults)
     assert_eq(skipped.name, Val("Equatable.reflexive for Ledger, not checked: `Ledger.entries`"))
     assert_eq(skipped.body.len(), 1)
     assert_eq(faults, [String?]{None})
@@ -354,7 +354,7 @@ sema_trait_law_name_byte: fn(byte: U8) -> Bool Never! {
     loop (index, source) in laws {
         name: "Equatable.law{index} for Price"
         ^test: sema_trait_law_parse(index + 3, source) ?? {
-            tests.push(sema_trait_law_stopped(index + 3, name, "the law `law{index}` of `Equatable` for `Price` does not reparse: {err.message} \"{{\\\n", faults))
+            tests.push(sema_trait_law_stopped(index + 3, name, "the law `law{index}` of `Equatable` for `Price` does not reparse: {err.message} \"{{\\\n", ^faults))
             next
         }
         test.name = Val(name)

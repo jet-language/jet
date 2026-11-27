@@ -210,7 +210,7 @@ JET_CLI_REVIEW_NO_ORDER: 9223372036854775807
 
 // `run_review`. `argv` starts at the command word.
 jet_cli_review: fn(argv: [String], json: Bool, color: Bool) -> JetDriverVerbOutput {
-    if argv.contains("--diagnostics") -> return jet_cli_review_diagnostics(argv, json, color)
+    if argv.contains("--diagnostics") -> return jet_cli_review_diagnostics(argv, json, color)?
     paths: jet_cli_review_positional(argv)
     if paths.len() != 2 {
         return jet_cli_review_error("E2104", "`jet review` needs a base and a reviewed Jet file", "run `jet review base.jet head.jet --base-receipt base.jetproof --receipt head.jetproof`", color, json)
@@ -231,13 +231,13 @@ jet_cli_review: fn(argv: [String], json: Bool, color: Bool) -> JetDriverVerbOutp
     if annotations != "auto" && annotations != "none" && annotations != "github" {
         return jet_cli_review_error("E2104", "`--annotations` accepts auto, none, or github", "pass `--annotations auto`, `--annotations none`, or `--annotations github`", color, json)
     }
-    base: jet_cli_review_load(paths[0])
+    base: jet_cli_review_load(paths[0])?
     if base == {
         .Failed(message) -> return jet_cli_review_input_error(paths[0], message, color, json)
         .Refused(output) -> return output.move()
         .Loaded(_) -> {}
     }
-    head: jet_cli_review_load(paths[1])
+    head: jet_cli_review_load(paths[1])?
     if head == {
         .Failed(message) -> return jet_cli_review_input_error(paths[1], message, color, json)
         .Refused(output) -> return output.move()
@@ -340,7 +340,7 @@ jet_cli_review_load: fn(path: String) -> JetCLIReviewLoaded {
             ^gated: request.move()
             gated.external_gate_entries = jet_cli_external_gate_rows(gated.external_gate_entries.move(), snapshot, [String]{})
             gated.capture_gate_ledger = true
-            if jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: gated.move(), snapshot: snapshot.move()}, None, None) == {
+            if jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: gated.move(), snapshot: snapshot.move()}, None, None)? == {
                 .Refused(output) -> JetCLIReviewLoaded.Refused{output: output.move()}
                 .Compiled(result, _) -> jet_cli_review_side(path, result)
             }
@@ -387,7 +387,7 @@ jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIR
         first: ledger.diagnostic_rows[0].diagnostic
         return JetCLIReviewLoaded.Failed{message: diagnostic_headline(first.code, first.what)}
     }
-    gate_ledger_sort(ledger)
+    gate_ledger_sort(^ledger)
     index: jet_cli_checked_semindex(result)
     closure: if {
         unique.len() == 0 -> "unknown"
@@ -466,9 +466,9 @@ jet_cli_review_key_counts: fn(facts: [SemDefinitionFact]) -> [String:Int] Never!
         k0: jet_cli_review_fact_key(fact, 0)
         k1: jet_cli_review_fact_key(fact, 1)
         same01: k0 == k1
-        jet_cli_review_bump_count(counts, k0.move())
-        if !same01 -> jet_cli_review_bump_count(counts, k1.move())
-        jet_cli_review_bump_count(counts, jet_cli_review_fact_key(fact, 2))
+        jet_cli_review_bump_count(^counts, k0.move())
+        if !same01 -> jet_cli_review_bump_count(^counts, k1.move())
+        jet_cli_review_bump_count(^counts, jet_cli_review_fact_key(fact, 2))
     }
     counts
 }
@@ -517,7 +517,7 @@ jet_cli_review_checked_ops: fn(before: SemIndex, after: SemIndex) -> [JetCLIRevi
     ^matched_after: [Int:Bool]{}
     ^pairs: [JetCLIReviewPair]{}
     loop stage in 0..<3 {
-        jet_cli_review_pair(old_defs, new_defs, matched_before, matched_after, stage, pairs)
+        jet_cli_review_pair(old_defs, new_defs, ^matched_before, ^matched_after, stage, ^pairs)
     }
     ^operations: [JetCLIReviewOp]{}
     loop pair in pairs {
@@ -549,8 +549,8 @@ jet_cli_review_checked_ops: fn(before: SemIndex, after: SemIndex) -> [JetCLIRevi
         identity: jet_cli_review_identity(after.derivations, fact)
         operations.push(JetCLIReviewOp{kind: "added", stable_id: fact.stable_id.copy(), identity: identity.copy(), before: None, after: Val(identity.copy()), before_identity: None, after_identity: Val(identity.move()), alignment: jet_cli_review_unmatched_alignment(fact, old_counts, new_counts, false), source_operation: None})
     }
-    jet_cli_review_effect_ops(operations, before.effects, after.effects)
-    jet_cli_review_sort(operations, false)
+    jet_cli_review_effect_ops(^operations, before.effects, after.effects)
+    jet_cli_review_sort(^operations, false)
     operations
 }
 
@@ -753,7 +753,7 @@ jet_cli_review_meaning: fn(before: SemIndex, after: SemIndex, receipts: [JetCLIS
         }
         filtered.push(operation)
     }
-    jet_cli_review_sort(filtered, true)
+    jet_cli_review_sort(^filtered, true)
     filtered
 }
 
@@ -785,7 +785,7 @@ jet_cli_review_authority: fn(ledger: GateLedger, index: SemIndex) -> [JetCLIRevi
     ^facts: [JetCLIReviewFact]{}
     ^slots: [String:Int]{}
     loop entry in ledger.rows {
-        slot: jet_cli_review_slot(facts, slots, "{gate_kind_name(entry.kind)}:{entry.domain}:{entry.scope}:{entry.subject}")
+        slot: jet_cli_review_slot(^facts, ^slots, "{gate_kind_name(entry.kind)}:{entry.domain}:{entry.scope}:{entry.subject}")
         status: entry.status ?? ""
         reason: entry.reason ?? ""
         facts[slot].display.push("status={status};detail={entry.detail};reason={reason}")
@@ -818,7 +818,7 @@ jet_cli_review_authority: fn(ledger: GateLedger, index: SemIndex) -> [JetCLIRevi
         }
     }
     loop row in index.effects {
-        slot: jet_cli_review_slot(facts, slots, "effect:{row.function}")
+        slot: jet_cli_review_slot(^facts, ^slots, "effect:{row.function}")
         maximal: if row.maximal -> "true" else -> "false"
         facts[slot].display.push("direct={jet_cli_review_sorted_join(row.direct)};inferred={jet_cli_review_sorted_join(row.inferred)};maximal={maximal}")
         // More direct or inferred effects, or a maximal row, is wider use.
@@ -994,9 +994,9 @@ jet_cli_review_parse_derivation: fn(object: Dyn) -> JetCLIReviewDerivation JetCL
             producer: jet_cli_review_text_field(object, "producer") ?? "",
             method: jet_cli_review_text_field(object, "method") ?? "unknown",
             rule: jet_cli_review_text_field(object, "rule") ?? "",
-            premises: jet_cli_review_strings(object, "premises"),
-            identity: jet_cli_review_parse_identity(object),
-            assumptions: jet_cli_review_strings(object, "assumptions"),
+            premises: jet_cli_review_strings(object, "premises")?,
+            identity: jet_cli_review_parse_identity(object)?,
+            assumptions: jet_cli_review_strings(object, "assumptions")?,
             disposition: jet_cli_review_text_field(object, "disposition") ?? "unknown",
             event: event.move(),
             counterexample: counterexample.move(),
@@ -1016,7 +1016,7 @@ jet_cli_review_evidence_derivation: fn(object: Dyn, table: [JetCLIReviewDerivati
     loop derivation in table {
         if derivation.id == id -> return Ok(Val(derivation.copy()))
     }
-    Ok(Val(jet_cli_review_parse_derivation(value)))
+    Ok(Val(jet_cli_review_parse_derivation(value)?))
 }
 
 // `is_proven_derivation`: a current static derivation or formal proof.
@@ -1188,7 +1188,7 @@ jet_cli_review_read_receipt: fn(path: String?) -> JetCLIReviewReceipt JetCLIRead
         outcome: jet_cli_review_text_field(item, "outcome") ?? jet_cli_review_text_field(item, "result") ?? "unknown"
         state: jet_cli_review_claim_state(item)
         label: jet_cli_review_text_field(item, "claimId") ?? jet_cli_review_text_field(item, "claim") ?? jet_cli_review_text_field(item, "id") ?? jet_cli_review_text_field(item, "property") ?? key.copy()
-        derivation: jet_cli_review_evidence_derivation(item, derivations)
+        derivation: jet_cli_review_evidence_derivation(item, derivations)?
         proven: jet_cli_review_proven(derivation)
         observation: jet_cli_review_observation(item, derivation, outcome, state, order)
         claims.push(
@@ -1402,7 +1402,7 @@ jet_cli_review_receipt_diff: fn(before: JetCLIReviewReceipt, after: JetCLIReview
                                 status = "changed"
                             }
                         }
-                        jet_cli_review_record_comparison(diff, first_order, jet_cli_review_compare_observations(key, previous, current, meaning))
+                        jet_cli_review_record_comparison(^diff, ^first_order, jet_cli_review_compare_observations(key, previous, current, meaning))
                     }
                     previous.proven -> status = "lost"
                 }
@@ -1519,7 +1519,7 @@ jet_cli_failure_functions: fn(interner: Interner, modules: [JetDriverDocModule],
             key: semindex_function_key(function.key, aliases) ?? next
             can_fail: jet_cli_failure_carrier_fails(function.failure_carrier)
             ^points: [JetCLIFailurePoint]{}
-            jet_cli_failure_points(interner, doc_module, function, aliases, infallible, points)
+            jet_cli_failure_points(interner, doc_module, function, aliases, infallible, ^points)
             functions.push(JetCLIFailureFunction{function: jet_cli_failure_name(alias, key.local), can_fail: can_fail, points: points})
         }
     }
@@ -2077,12 +2077,12 @@ jet_cli_review_diagnostics: fn(argv: [String], json: Bool, color: Bool) -> JetDr
     if paths.len() != 2 {
         return jet_cli_review_error("E2104", "`jet review --diagnostics` needs a base and a reviewed Jet file", "provide a base and reviewed Jet file after `--diagnostics`", color, json)
     }
-    base: jet_cli_review_diagnostic_load(paths[0])
+    base: jet_cli_review_diagnostic_load(paths[0])?
     if base == {
         .Refused(output) -> return output.move()
         .Loaded(_) -> {}
     }
-    head: jet_cli_review_diagnostic_load(paths[1])
+    head: jet_cli_review_diagnostic_load(paths[1])?
     if head == {
         .Refused(output) -> return output.move()
         .Loaded(_) -> {}
@@ -2101,7 +2101,7 @@ jet_cli_review_diagnostics: fn(argv: [String], json: Bool, color: Bool) -> JetDr
 // diagnostics even when it has errors. It is complete when the checker got past
 // loading; it is valid when complete and error-free.
 jet_cli_review_diagnostic_load: fn(path: String) -> JetCLIReviewDiagnosticLoaded {
-    if jet_cli_compile_file(path, false, None, JetDriverCompileMode.Doc) == {
+    if jet_cli_compile_file(path, false, None, JetDriverCompileMode.Doc)? == {
         .Refused(output) -> JetCLIReviewDiagnosticLoaded.Refused{output: output.move()}
         .Compiled(result, snapshot) -> {
             checked_source: jet_cli_snapshot_entry_source(snapshot) ?? ""

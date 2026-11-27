@@ -56,13 +56,13 @@ lambda_shape1_lines: fn(path: String, text: String) -> MigrationOutcome {
             end += 1
         }
         if {
-            ticks -> rewritten += lambda_shape1_spans(bytes, start, end, 96, false, edits)
-            else -> rewritten += lambda_shape1_plain(bytes, start, end, false, edits)
+            ticks -> rewritten += lambda_shape1_spans(bytes, start, end, 96, false, ^edits)
+            else -> rewritten += lambda_shape1_plain(bytes, start, end, false, ^edits)
         }
         start = end + 1
     }
     if rewritten == 0 -> return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{}}
-    result: lambda_shape1_apply(bytes, edits) ?? return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{"{path}: overlapping edits, file left alone"}}
+    result: lambda_shape1_apply(bytes, ^edits) ?? return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{"{path}: overlapping edits, file left alone"}}
     MigrationOutcome{text: result, rewritten: rewritten, skipped: [String]{}}
 }
 
@@ -74,10 +74,10 @@ lambda_shape1_source: fn(path: String, text: String) -> MigrationOutcome {
     lexed: lex_generated(bytes)
     ^edits: [LambdaShapeEdit]{}
     ^skipped: [String]{}
-    ^rewritten: lambda_shape1_scan(path, bytes, lexed.tables, lexed.tokens, TOKEN_LBRACE, edits, skipped)
+    ^rewritten: lambda_shape1_scan(path, bytes, lexed.tables, lexed.tokens, TOKEN_LBRACE, ^edits, ^skipped)
     loop token in lexed.tokens {
         if token.kind != TOKEN_RAW_STRING && token.kind != TOKEN_STRING -> next
-        if lambda_shape1_quoted(path, bytes, token, skipped) == .Val(quoted_edit) {
+        if lambda_shape1_quoted(path, bytes, token, ^skipped) == .Val(quoted_edit) {
             rewritten += quoted_edit.rewritten
             edits.push(LambdaShapeEdit{start: quoted_edit.start, end: quoted_edit.end, text: quoted_edit.text})
             next
@@ -85,17 +85,17 @@ lambda_shape1_source: fn(path: String, text: String) -> MigrationOutcome {
         if {
             lambda_shape1_text(bytes, token.span.start, token.span.end).contains("`") -> {
                 if token.kind == TOKEN_STRING {
-                    rewritten += lambda_shape1_spans(bytes, token.span.start, token.span.end, 96, true, edits)
+                    rewritten += lambda_shape1_spans(bytes, token.span.start, token.span.end, 96, true, ^edits)
                 }
             }
             // An interpolated literal's holes are code, read with the file's.
             token.literal < 0 || !lexed.tables.literals[token.literal].string_parts.any(fn(part) { part.kind == STRING_PART_INTERPOLATION }) -> {
-                rewritten += lambda_shape1_snippet(bytes, token, edits)
+                rewritten += lambda_shape1_snippet(bytes, token, ^edits)
             }
         }
     }
     if edits.len() == 0 -> return MigrationOutcome{text: text, rewritten: 0, skipped: skipped}
-    result: lambda_shape1_apply(bytes, edits) ?? {
+    result: lambda_shape1_apply(bytes, ^edits) ?? {
         skipped.push("{path}: overlapping edits, file left alone")
         return MigrationOutcome{text: text, rewritten: 0, skipped: skipped}
     }
@@ -159,7 +159,7 @@ lambda_shape1_scan: fn(path: String, bytes: [U8], tables: TokenTables, raw: [Tok
         if token.literal >= 0 {
             loop part in tables.literals[token.literal].string_parts {
                 if part.kind == STRING_PART_INTERPOLATION {
-                    rewritten += lambda_shape1_scan(path, bytes, tables, part.tokens, TOKEN_LPAREN, edits, skipped)
+                    rewritten += lambda_shape1_scan(path, bytes, tables, part.tokens, TOKEN_LPAREN, ^edits, ^skipped)
                 }
             }
         }
@@ -174,7 +174,7 @@ lambda_shape1_scan: fn(path: String, bytes: [U8], tables: TokenTables, raw: [Tok
             body: lambda_shape1_after_arrow(tokens, params_end + 1)
             if body > 0 && body < tokens.len() {
                 end: lambda_shape1_body_end(bytes, tokens, body, enclosing, stack.len() > 0)
-                reason: if end < 0 -> "unclosed group" else -> lambda_shape1_site_edits(bytes, tokens, index, params_end, body, end, edits)
+                reason: if end < 0 -> "unclosed group" else -> lambda_shape1_site_edits(bytes, tokens, index, params_end, body, end, ^edits)
                 if {
                     reason == "" -> rewritten += 1
                     else -> {
@@ -318,7 +318,7 @@ lambda_shape1_spans: fn(bytes: [U8], start: Int, end: Int, mark: Int, doubled: B
             index = close
             next
         }
-        rewritten += lambda_shape1_span(bytes, index + 1, close, LAMBDA_SHAPE_SPAN, doubled, edits)
+        rewritten += lambda_shape1_span(bytes, index + 1, close, LAMBDA_SHAPE_SPAN, doubled, ^edits)
         index = close + 1
     }
     rewritten
@@ -337,15 +337,15 @@ lambda_shape1_snippet: fn(bytes: [U8], token: Token, edits: ^[LambdaShapeEdit]) 
     to: token.span.end - quote
     inner_raw: lambda_shape1_text(bytes, from, to)
     if raw_string || !inner_raw.contains("\\") {
-        return lambda_shape1_plain(bytes, from, to, !raw_string, edits)
+        return lambda_shape1_plain(bytes, from, to, !raw_string, ^edits)
     }
     inner: lambda_shape1_unquote(inner_raw) ?? return 0
     if lambda_shape1_quote(inner) != inner_raw -> return 0
     inner_bytes: inner.bytes()
     ^inner_edits: [LambdaShapeEdit]{}
-    count: lambda_shape1_plain(inner_bytes, 0, inner_bytes.len(), false, inner_edits)
+    count: lambda_shape1_plain(inner_bytes, 0, inner_bytes.len(), false, ^inner_edits)
     if count == 0 -> return 0
-    rewritten_inner: lambda_shape1_apply(inner_bytes, inner_edits) ?? return 0
+    rewritten_inner: lambda_shape1_apply(inner_bytes, ^inner_edits) ?? return 0
     edits.push(LambdaShapeEdit{start: from, end: to, text: lambda_shape1_quote(rewritten_inner)})
     count
 }
@@ -354,9 +354,9 @@ lambda_shape1_snippet: fn(bytes: [U8], token: Token, edits: ^[LambdaShapeEdit]) 
 // (`jet -e '…'`) when it has any, otherwise the whole text as one span.
 lambda_shape1_plain: fn(bytes: [U8], from: Int, to: Int, doubled: Bool, edits: ^[LambdaShapeEdit]) -> Int {
     loop at in from..<to {
-        if bytes[at] == 39 -> return lambda_shape1_spans(bytes, from, to, 39, doubled, edits)
+        if bytes[at] == 39 -> return lambda_shape1_spans(bytes, from, to, 39, doubled, ^edits)
     }
-    lambda_shape1_span(bytes, from, to, LAMBDA_SHAPE_TEXT, doubled, edits)
+    lambda_shape1_span(bytes, from, to, LAMBDA_SHAPE_TEXT, doubled, ^edits)
 }
 
 // Rewrites the arrow lambdas of one code span or text, the bytes from `from`
@@ -370,7 +370,7 @@ lambda_shape1_span: fn(bytes: [U8], from: Int, to: Int, mode: Int, doubled: Bool
     lexed: lex_generated(content)
     ^span_edits: [LambdaShapeEdit]{}
     ^span_skipped: [String]{}
-    count: lambda_shape1_scan("", content, lexed.tables, lexed.tokens, mode, span_edits, span_skipped)
+    count: lambda_shape1_scan("", content, lexed.tables, lexed.tokens, mode, ^span_edits, ^span_skipped)
     if count == 0 || span_skipped.len() > 0 -> return 0
     loop edit in span_edits {
         restored: if placeholder -> edit.text.replace("___", "…") else -> edit.text.copy()
@@ -606,9 +606,9 @@ lambda_shape1_markdown: fn(path: String, text: String) -> MigrationOutcome {
         if !line.trim().starts_with("```") {
             line_bytes: line.bytes()
             ^edits: [LambdaShapeEdit]{}
-            count: lambda_shape1_spans(line_bytes, 0, line_bytes.len(), 96, false, edits)
+            count: lambda_shape1_spans(line_bytes, 0, line_bytes.len(), 96, false, ^edits)
             if {
-                count > 0 && lambda_shape1_apply(line_bytes, edits) == .Val(rewritten_line) -> {
+                count > 0 && lambda_shape1_apply(line_bytes, ^edits) == .Val(rewritten_line) -> {
                     rewritten += count
                     out.push(rewritten_line)
                 }

@@ -202,7 +202,7 @@ gen_image_checked: fn(width: Int, height: Int, checks_x: Int, checks_y: Int, fir
     loop y in 0..<height {
         loop x in 0..<width {
             rgba: if (x /% step_x + y /% step_y) %% 2 == 0 -> even else -> odd
-            push_rgba(pixels, rgba)
+            push_rgba(^pixels, rgba)
         }
     }
     Image{width: width, height: height, pixels: pixels}
@@ -223,7 +223,7 @@ image_clear_background: fn(image: ^Image, color: Color) Never! {
     rgba: premultiply(pack_rgba(color))
     ^at: 0
     loop at < image.pixels.len() {
-        put_rgba(image.pixels, at, rgba)
+        put_rgba(^image.pixels, at, rgba)
         at += 4
     }
 }
@@ -232,11 +232,11 @@ image_draw_pixel: fn(image: ^Image, x: Int, y: Int, color: Color) Never! {
     if x < 0 || x >= image.width || y < 0 || y >= image.height {
         return
     }
-    put_rgba(image.pixels, (y * image.width + x) * 4, premultiply(pack_rgba(color)))
+    put_rgba(^image.pixels, (y * image.width + x) * 4, premultiply(pack_rgba(color)))
 }
 
 image_draw_rectangle: fn(image: ^Image, x: Int, y: Int, width: Int, height: Int, color: Color) Never! {
-    image_draw_rectangle_rec(image, int_rectangle(x, y, width, height), color)
+    image_draw_rectangle_rec(^image, int_rectangle(x, y, width, height), color)
 }
 
 // The rectangle is clipped to the image and truncated to whole pixels. A
@@ -276,12 +276,12 @@ image_draw_rectangle_rec: fn(image: ^Image, rec: Rect, color: Color) Never! {
     columns: trunc_int(width)
     rgba: premultiply(pack_rgba(color))
     if columns < 1 {
-        put_rgba(image.pixels, (top * image.width + left) * 4, rgba)
+        put_rgba(^image.pixels, (top * image.width + left) * 4, rgba)
         return
     }
     loop row in top..<(top + max_int(trunc_int(height), 1)) {
         loop column in left..<(left + columns) {
-            put_rgba(image.pixels, (row * image.width + column) * 4, rgba)
+            put_rgba(^image.pixels, (row * image.width + column) * 4, rgba)
         }
     }
 }
@@ -391,7 +391,7 @@ image_rotate_cw: fn(image: ^Image) Never! {
             y -= 1
         }
     }
-    turn_image(image, pixels)
+    turn_image(^image, pixels)
 }
 
 // A quarter turn counterclockwise: row i of the result is column
@@ -406,7 +406,7 @@ image_rotate_ccw: fn(image: ^Image) Never! {
         }
         x -= 1
     }
-    turn_image(image, pixels)
+    turn_image(^image, pixels)
 }
 
 // The color operations work on each pixel's straight color and store it
@@ -425,7 +425,7 @@ image_color_tint: fn(image: ^Image, color: Color) Never! {
             tinted = (tinted << 8) + ((rgba >> shift) & 255) * ((tint >> shift) & 255) /% 255
             shift -= 8
         }
-        put_rgba(image.pixels, at, premultiply(tinted))
+        put_rgba(^image.pixels, at, premultiply(tinted))
         at += 4
     }
 }
@@ -435,7 +435,7 @@ image_color_invert: fn(image: ^Image) Never! {
     ^at: 0
     loop at + 4 <= image.pixels.len() {
         rgba: straight_at(image.pixels, at)
-        put_rgba(image.pixels, at, premultiply(0xFFFFFF00 - (rgba & 0xFFFFFF00) + (rgba & 255)))
+        put_rgba(^image.pixels, at, premultiply(0xFFFFFF00 - (rgba & 0xFFFFFF00) + (rgba & 255)))
         at += 4
     }
 }
@@ -456,7 +456,7 @@ image_color_brightness: fn(image: ^Image, brightness: Int) Never! {
             bright = (bright << 8) + value
             shift -= 8
         }
-        put_rgba(image.pixels, at, premultiply((bright << 8) + (rgba & 255)))
+        put_rgba(^image.pixels, at, premultiply((bright << 8) + (rgba & 255)))
         at += 4
     }
 }
@@ -469,7 +469,7 @@ image_color_replace: fn(image: ^Image, color: Color, replace: Color) Never! {
     rgba: premultiply(pack_rgba(replace))
     ^at: 0
     loop at < image.pixels.len() {
-        if image_rgba(image.pixels, at) == target -> put_rgba(image.pixels, at, rgba)
+        if image_rgba(image.pixels, at) == target -> put_rgba(^image.pixels, at, rgba)
         at += 4
     }
 }
@@ -497,7 +497,7 @@ straight_pixels: fn(pixels: [U8]) -> [U8] {
     ^out: [U8]{}
     ^at: 0
     loop at + 4 <= pixels.len() {
-        push_rgba(out, straight_at(pixels, at))
+        push_rgba(^out, straight_at(pixels, at))
         at += 4
     }
     out
@@ -542,13 +542,13 @@ trunc_int: fn(value: Float) -> Int {
 
 // Clears copy the color, alpha included.
 clear_background: fn(target: ^Image, color: Color) Never! {
-    fill(target, 0, 0, target.width, target.height, pack_rgba(color), true)
+    fill(^target, 0, 0, target.width, target.height, pack_rgba(color), true)
 }
 
 // A rectangle is the hot call of a frame, so it fills directly, without a
 // run list; `fill` clips it.
 draw_rectangle: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, color: Color) Never! {
-    fill(target, x, y, width, height, pack_rgba(color), false)
+    fill(^target, x, y, width, height, pack_rgba(color), false)
 }
 
 // The built-in face, read once for the program on its first use: reading
@@ -602,7 +602,7 @@ draw_text: fn(target: ^Image, set: ^Typeset, text: String, x: Int, y: Int, size:
                 whole: floor_px(at)
                 mask: set.cache.glyph(face, glyph.id, px, at - Float{whole})
                 origin_y: baseline + round_px(glyph.y)
-                paint_mask(target, mask, whole, origin_y, ramp)
+                paint_mask(^target, mask, whole, origin_y, ramp)
                 if mask.width > 0 && mask.height > 0 {
                     left: whole + mask.left
                     top: origin_y - mask.top
@@ -760,38 +760,38 @@ floor_px: fn(value: Float) -> Int { checked(Int{core.math.floor(value)}) ?? 0 }
 // A line; both endpoints are drawn.
 draw_line: fn(target: ^Image, start_x: Int, start_y: Int, end_x: Int, end_y: Int, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, line_runs(extent, start_x, start_y, end_x, end_y, pack_rgba(color)))
+    paint(^target, line_runs(extent, start_x, start_y, end_x, end_y, pack_rgba(color)))
 }
 
 // A filled circle with a whole-pixel radius; a radius below 1 draws nothing.
 draw_circle: fn(target: ^Image, center_x: Int, center_y: Int, radius: Int, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, circle_runs(extent, center_x, center_y, radius, pack_rgba(color)))
+    paint(^target, circle_runs(extent, center_x, center_y, radius, pack_rgba(color)))
 }
 
 // A filled triangle on integer vertices. Either winding fills; a
 // degenerate triangle draws nothing.
 draw_triangle: fn(target: ^Image, x0: Int, y0: Int, x1: Int, y1: Int, x2: Int, y2: Int, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, triangle_runs(extent, x0, y0, x1, y1, x2, y2, pack_rgba(color)))
+    paint(^target, triangle_runs(extent, x0, y0, x1, y1, x2, y2, pack_rgba(color)))
 }
 
 // One pixel.
 draw_pixel: fn(target: ^Image, x: Int, y: Int, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, rect_runs(extent, x, y, 1, 1, pack_rgba(color)))
+    paint(^target, rect_runs(extent, x, y, 1, 1, pack_rgba(color)))
 }
 
 // A rectangle in Float geometry.
 draw_rectangle_rec: fn(target: ^Image, rec: Rect, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, rec_runs(extent, rec, pack_rgba(color)))
+    paint(^target, rec_runs(extent, rec, pack_rgba(color)))
 }
 
 // A one-pixel border inside the rectangle.
 draw_rectangle_lines: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, rect_lines_runs(extent, x, y, width, height, pack_rgba(color)))
+    paint(^target, rect_lines_runs(extent, x, y, width, height, pack_rgba(color)))
 }
 
 // Four bands `line_thick` wide inside the rectangle, drawn one after
@@ -799,7 +799,7 @@ draw_rectangle_lines: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int
 draw_rectangle_lines_ex: fn(target: ^Image, rec: Rect, line_thick: Float, color: Color) Never! {
     extent: extent_of(target)
     rgba: pack_rgba(color)
-    loop band in lines_ex_bands(rec, line_thick) -> paint(target, rec_runs(extent, band, rgba))
+    loop band in lines_ex_bands(rec, line_thick) -> paint(^target, rec_runs(extent, band, rgba))
 }
 
 // A vertical gradient: `top` along the top edge, `bottom` along
@@ -818,7 +818,7 @@ draw_rectangle_gradient_v: fn(target: ^Image, x: Int, y: Int, width: Int, height
     }
     span: box.right - box.left
     loop k in 0..<levels.len() {
-        if levels[k] >= 0 -> fill(target, box.left, box.top + k, span, 1, levels[k], false)
+        if levels[k] >= 0 -> fill(^target, box.left, box.top + k, span, 1, levels[k], false)
     }
     ^across: [Float]{}
     ^pixels: target.pixels
@@ -831,7 +831,7 @@ draw_rectangle_gradient_v: fn(target: ^Image, x: Int, y: Int, width: Int, height
         line: tie_line(tie_axis(first, last, v), v, across)
         ^at: (row * target.width + box.left) * 4
         loop rgba in line {
-            blend_pixel(pixels, at, (rgba >> 24) & 255, (rgba >> 16) & 255, (rgba >> 8) & 255, rgba & 255)
+            blend_pixel(^pixels, at, (rgba >> 24) & 255, (rgba >> 16) & 255, (rgba >> 8) & 255, rgba & 255)
             at += 4
         }
     }
@@ -858,7 +858,7 @@ draw_rectangle_gradient_h: fn(target: ^Image, x: Int, y: Int, width: Int, height
     // takes black here and its own pixels below); translucent, blended.
     if opaque {
         ^line: [U8]{}
-        loop level in levels -> push_rgba(line, max_int(level, 0))
+        loop level in levels -> push_rgba(^line, max_int(level, 0))
         loop row in box.top..<box.bottom {
             start: (row * target.width + box.left) * 4
             target.pixels.fill_repeat(start..<start + span * 4, line)
@@ -868,7 +868,7 @@ draw_rectangle_gradient_h: fn(target: ^Image, x: Int, y: Int, width: Int, height
             ^at: (row * target.width + box.left) * 4
             loop level in levels {
                 if level >= 0 {
-                    blend_pixel(target.pixels, at, (level >> 24) & 255, (level >> 16) & 255, (level >> 8) & 255, level & 255)
+                    blend_pixel(^target.pixels, at, (level >> 24) & 255, (level >> 16) & 255, (level >> 8) & 255, level & 255)
                 }
                 at += 4
             }
@@ -886,7 +886,7 @@ draw_rectangle_gradient_h: fn(target: ^Image, x: Int, y: Int, width: Int, height
         line: tie_line(tie_axis(first, last, u), u, across)
         ^at: box.top * stride + column * 4
         loop rgba in line {
-            blend_pixel(pixels, at, (rgba >> 24) & 255, (rgba >> 16) & 255, (rgba >> 8) & 255, rgba & 255)
+            blend_pixel(^pixels, at, (rgba >> 24) & 255, (rgba >> 16) & 255, (rgba >> 8) & 255, rgba & 255)
             at += stride
         }
     }
@@ -1020,7 +1020,7 @@ centers: fn(start: Int, end: Int, origin: Float, size: Float) -> [Float] {
 // from the top left.
 draw_rectangle_gradient_ex: fn(target: ^Image, rec: Rect, top_left: Color, bottom_left: Color, bottom_right: Color, top_right: Color) Never! {
     extent: extent_of(target)
-    paint(target, gradient_runs(extent, rec, pack_rgba(top_left), pack_rgba(bottom_left), pack_rgba(bottom_right), pack_rgba(top_right)))
+    paint(^target, gradient_runs(extent, rec, pack_rgba(top_left), pack_rgba(bottom_left), pack_rgba(bottom_right), pack_rgba(top_right)))
 }
 
 // A rounded rectangle: one convex outline of four corner arcs. A segment
@@ -1030,10 +1030,10 @@ draw_rectangle_rounded: fn(target: ^Image, rec: Rect, roundness: Float, segments
     extent: extent_of(target)
     rgba: pack_rgba(color)
     if roundness <= 0.0 || rec.width < 1.0 || rec.height < 1.0 {
-        paint(target, rec_runs(extent, rec, rgba))
+        paint(^target, rec_runs(extent, rec, rgba))
         return
     }
-    paint(target, cover_runs(extent, pieces_cover(extent, rounded_pieces(rec, roundness, segments, 0.0, 4.0)), rgba))
+    paint(^target, cover_runs(extent, pieces_cover(extent, rounded_pieces(rec, roundness, segments, 0.0, 4.0)), rgba))
 }
 
 // A one-pixel band just outside the
@@ -1043,33 +1043,33 @@ draw_rectangle_rounded_lines: fn(target: ^Image, rec: Rect, roundness: Float, se
     rgba: pack_rgba(color)
     if roundness <= 0.0 {
         around: Rect{x: rec.x - 1.0, y: rec.y - 1.0, width: rec.width + 2.0, height: rec.height + 2.0}
-        loop band in lines_ex_bands(around, 1.0) -> paint(target, rec_runs(extent, band, rgba))
+        loop band in lines_ex_bands(around, 1.0) -> paint(^target, rec_runs(extent, band, rgba))
         return
     }
     outer: pieces_cover(extent, rounded_pieces(rec, roundness, segments, 1.0, 2.0))
     inner: pieces_cover(extent, rounded_pieces(rec, roundness, segments, 0.0, 2.0))
-    paint(target, difference_runs(extent, outer, inner, rgba))
+    paint(^target, difference_runs(extent, outer, inner, rgba))
 }
 
 // A circle outline with a whole-pixel radius: the pixels of
 // draw_circle's disc that touch a pixel outside it.
 draw_circle_lines: fn(target: ^Image, center_x: Int, center_y: Int, radius: Int, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, outline_runs(extent, disc_cover(extent, center_x, center_y, radius), pack_rgba(color)))
+    paint(^target, outline_runs(extent, disc_cover(extent, center_x, center_y, radius), pack_rgba(color)))
 }
 
 // A filled ellipse: the pixels at whole offsets (dx, dy) from the center
 // with (dx * radius_v)^2 + (dy * radius_h)^2 <= (radius_h * radius_v)^2.
 draw_ellipse: fn(target: ^Image, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, cover_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(color)))
+    paint(^target, cover_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(color)))
 }
 
 // An ellipse outline: the pixels of draw_ellipse's area that touch a
 // pixel outside it.
 draw_ellipse_lines: fn(target: ^Image, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, outline_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(color)))
+    paint(^target, outline_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(color)))
 }
 
 // A ring: the annulus sector between the radii from `start_angle` to
@@ -1078,7 +1078,7 @@ draw_ellipse_lines: fn(target: ^Image, center_x: Int, center_y: Int, radius_h: F
 draw_ring: fn(target: ^Image, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, color: Color) Never! {
     extent: extent_of(target)
     pieces: ring_pieces(center, inner_radius, outer_radius, start_angle, end_angle, segments)
-    paint(target, cover_runs(extent, pieces_cover(extent, pieces), pack_rgba(color)))
+    paint(^target, cover_runs(extent, pieces_cover(extent, pieces), pack_rgba(color)))
 }
 
 // A ring outline: the pixels of draw_ring's area that touch a pixel
@@ -1086,21 +1086,21 @@ draw_ring: fn(target: ^Image, center: Point, inner_radius: Float, outer_radius: 
 draw_ring_lines: fn(target: ^Image, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, color: Color) Never! {
     extent: extent_of(target)
     pieces: ring_pieces(center, inner_radius, outer_radius, start_angle, end_angle, segments)
-    paint(target, outline_runs(extent, pieces_cover(extent, pieces), pack_rgba(color)))
+    paint(^target, outline_runs(extent, pieces_cover(extent, pieces), pack_rgba(color)))
 }
 
 // A regular polygon with its first vertex at `rotation`
 // degrees; fewer than 3 sides draw 3.
 draw_poly: fn(target: ^Image, center: Point, sides: Int, radius: Float, rotation: Float, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, cover_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(color)))
+    paint(^target, cover_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(color)))
 }
 
 // A polygon outline: the pixels of draw_poly's area that touch a pixel
 // outside it.
 draw_poly_lines: fn(target: ^Image, center: Point, sides: Int, radius: Float, rotation: Float, color: Color) Never! {
     extent: extent_of(target)
-    paint(target, outline_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(color)))
+    paint(^target, outline_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(color)))
 }
 
 // A texture atlas: named regions of one texture. `texture` is the decoded
@@ -1337,7 +1337,7 @@ extent_of: fn(image: Image) -> Extent { Extent{width: image.width, height: image
 
 // Paints the runs as `fill` does.
 paint: fn(target: ^Image, runs: [Run]) {
-    loop run in runs -> fill(target, run.x, run.y, run.width, run.height, run.rgba, false)
+    loop run in runs -> fill(^target, run.x, run.y, run.width, run.height, run.rgba, false)
 }
 
 // Paints the `width` x `height` rectangle at (x, y), clipped to the image,
@@ -1406,7 +1406,7 @@ fill: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, rgba: Int, rep
 solid_row: fn(rgba: Int, count: Int) -> [U8] {
     ^row: [U8]{}
     if count <= 0 -> return row
-    push_rgba(row, rgba)
+    push_rgba(^row, rgba)
     loop row.len() * 2 <= count * 4 -> row.extend(row.copy())
     if row.len() < count * 4 -> row.extend(row[0..<(count * 4 - row.len())].copy())
     row
@@ -1488,7 +1488,7 @@ push_clipped: fn(runs: ^[Run], extent: Extent, x: Int, y: Int, width: Int, heigh
 
 rect_runs: fn(extent: Extent, x: Int, y: Int, width: Int, height: Int, rgba: Int) -> [Run] {
     ^runs: [Run]{}
-    push_clipped(runs, extent, x, y, width, height, rgba)
+    push_clipped(^runs, extent, x, y, width, height, rgba)
     runs
 }
 
@@ -1498,7 +1498,7 @@ rect_runs: fn(extent: Extent, x: Int, y: Int, width: Int, height: Int, rgba: Int
 line_runs: fn(extent: Extent, x0: Int, y0: Int, x1: Int, y1: Int, rgba: Int) -> [Run] {
     ^runs: [Run]{}
     if x0 == x1 && y0 == y1 {
-        push_clipped(runs, extent, x0, y0, 1, 1, rgba)
+        push_clipped(^runs, extent, x0, y0, 1, 1, rgba)
         return runs
     }
     ^ax: x0
@@ -1520,14 +1520,14 @@ line_runs: fn(extent: Extent, x0: Int, y0: Int, x1: Int, y1: Int, rgba: Int) -> 
         loop x <= last {
             y: ay + round_div((x - ax) * (by - ay), bx - ax)
             if run_width > 0 && y == run_y && x == run_x + run_width -> run_width += 1 else {
-                if run_width > 0 -> push_clipped(runs, extent, run_x, run_y, run_width, 1, rgba)
+                if run_width > 0 -> push_clipped(^runs, extent, run_x, run_y, run_width, 1, rgba)
                 run_x = x
                 run_y = y
                 run_width = 1
             }
             x += 1
         }
-        if run_width > 0 -> push_clipped(runs, extent, run_x, run_y, run_width, 1, rgba)
+        if run_width > 0 -> push_clipped(^runs, extent, run_x, run_y, run_width, 1, rgba)
         return runs
     }
     if y0 > y1 {
@@ -1544,14 +1544,14 @@ line_runs: fn(extent: Extent, x0: Int, y0: Int, x1: Int, y1: Int, rgba: Int) -> 
     loop y <= last {
         x: ax + round_div((y - ay) * (bx - ax), by - ay)
         if run_height > 0 && x == run_x && y == run_y + run_height -> run_height += 1 else {
-            if run_height > 0 -> push_clipped(runs, extent, run_x, run_y, 1, run_height, rgba)
+            if run_height > 0 -> push_clipped(^runs, extent, run_x, run_y, 1, run_height, rgba)
             run_x = x
             run_y = y
             run_height = 1
         }
         y += 1
     }
-    if run_height > 0 -> push_clipped(runs, extent, run_x, run_y, 1, run_height, rgba)
+    if run_height > 0 -> push_clipped(^runs, extent, run_x, run_y, 1, run_height, rgba)
     runs
 }
 
@@ -1565,7 +1565,7 @@ circle_runs: fn(extent: Extent, center_x: Int, center_y: Int, radius: Int, rgba:
     loop row <= last {
         dy: row - center_y
         half: isqrt_floor(radius * radius - dy * dy)
-        push_clipped(runs, extent, center_x - half, row, 2 * half + 1, 1, rgba)
+        push_clipped(^runs, extent, center_x - half, row, 2 * half + 1, 1, rgba)
         row += 1
     }
     runs
@@ -1662,7 +1662,7 @@ rec_runs: fn(extent: Extent, rec: Rect, rgba: Int) -> [Run] {
     top: center_from(subpixel(rec.y))
     right: center_from(subpixel(rec.x + rec.width))
     bottom: center_from(subpixel(rec.y + rec.height))
-    push_clipped(runs, extent, left, top, right - left, bottom - top, rgba)
+    push_clipped(^runs, extent, left, top, right - left, bottom - top, rgba)
     runs
 }
 
@@ -1670,12 +1670,12 @@ rec_runs: fn(extent: Extent, rec: Rect, rgba: Int) -> [Run] {
 rect_lines_runs: fn(extent: Extent, x: Int, y: Int, width: Int, height: Int, rgba: Int) -> [Run] {
     ^runs: [Run]{}
     if width <= 0 || height <= 0 -> return runs
-    push_clipped(runs, extent, x, y, width, 1, rgba)
+    push_clipped(^runs, extent, x, y, width, 1, rgba)
     if height > 2 {
-        push_clipped(runs, extent, x, y + 1, 1, height - 2, rgba)
-        if width > 1 -> push_clipped(runs, extent, x + width - 1, y + 1, 1, height - 2, rgba)
+        push_clipped(^runs, extent, x, y + 1, 1, height - 2, rgba)
+        if width > 1 -> push_clipped(^runs, extent, x + width - 1, y + 1, 1, height - 2, rgba)
     }
-    if height > 1 -> push_clipped(runs, extent, x, y + height - 1, width, 1, rgba)
+    if height > 1 -> push_clipped(^runs, extent, x, y + height - 1, width, 1, rgba)
     runs
 }
 
@@ -1836,7 +1836,7 @@ pieces_cover: fn(extent: Extent, pieces: [Piece]) -> Cover {
             span: piece_span(piece, row, -1, extent.width)
             if span.lo <= span.hi -> row_spans.push(span)
         }
-        merge_spans(spans, row_spans)
+        merge_spans(^spans, row_spans)
         starts.push(spans.len())
         row += 1
     }
@@ -1933,7 +1933,7 @@ cover_runs: fn(extent: Extent, cover: Cover, rgba: Int) -> [Run] {
     ^runs: [Run]{}
     loop k in 0..<(cover.starts.len() - 1) {
         loop at in cover.starts[k]..<cover.starts[k + 1] {
-            push_clipped(runs, extent, cover.spans[at].lo, cover.top + k, cover.spans[at].hi - cover.spans[at].lo + 1, 1, rgba)
+            push_clipped(^runs, extent, cover.spans[at].lo, cover.top + k, cover.spans[at].hi - cover.spans[at].lo + 1, 1, rgba)
         }
     }
     runs
@@ -1948,7 +1948,7 @@ outline_runs: fn(extent: Extent, cover: Cover, rgba: Int) -> [Run] {
         loop at in cover.starts[k]..<cover.starts[k + 1] {
             lo: cover.spans[at].lo
             hi: cover.spans[at].hi
-            push_gaps(runs, extent, row, lo, hi, interior_spans(cover, k, lo + 1, hi - 1), rgba)
+            push_gaps(^runs, extent, row, lo, hi, interior_spans(cover, k, lo + 1, hi - 1), rgba)
         }
     }
     runs
@@ -1984,7 +1984,7 @@ difference_runs: fn(extent: Extent, outer: Cover, inner: Cover, rgba: Int) -> [R
             }
         }
         loop at in outer.starts[k]..<outer.starts[k + 1] {
-            push_gaps(runs, extent, row, outer.spans[at].lo, outer.spans[at].hi, holes, rgba)
+            push_gaps(^runs, extent, row, outer.spans[at].lo, outer.spans[at].hi, holes, rgba)
         }
     }
     runs
@@ -1995,10 +1995,10 @@ push_gaps: fn(runs: ^[Run], extent: Extent, row: Int, lo: Int, hi: Int, holes: [
     ^pen: lo
     loop hole in holes {
         if hole.hi < pen || hole.lo > hi -> next
-        push_clipped(runs, extent, pen, row, hole.lo - pen, 1, rgba)
+        push_clipped(^runs, extent, pen, row, hole.lo - pen, 1, rgba)
         pen = hole.hi + 1
     }
-    push_clipped(runs, extent, pen, row, hi + 1 - pen, 1, rgba)
+    push_clipped(^runs, extent, pen, row, hi + 1 - pen, 1, rgba)
 }
 
 // acos(2 * (1 - 0.5 / radius)^2 - 1): the widest arc step whose chord
@@ -2048,7 +2048,7 @@ rounded_pieces: fn(rec: Rect, roundness: Float, segments: Int, grow: Float, divi
             ys.push(cy + core.math.sin(angle) * reach)
         }
     }
-    push_piece(pieces, xs, ys)
+    push_piece(^pieces, xs, ys)
     pieces
 }
 
@@ -2100,7 +2100,7 @@ ring_pieces: fn(center: Point, inner_radius: Float, outer_radius: Float, start_a
         }
         xs.push(center.x + core.math.cos(after) * outer)
         ys.push(center.y + core.math.sin(after) * outer)
-        push_piece(pieces, xs, ys)
+        push_piece(^pieces, xs, ys)
     }
     pieces
 }
@@ -2116,7 +2116,7 @@ poly_pieces: fn(center: Point, sides: Int, radius: Float, rotation: Float) -> [P
         ys.push(center.y + core.math.sin(angle) * radius)
     }
     ^pieces: [Piece]{}
-    push_piece(pieces, xs, ys)
+    push_piece(^pieces, xs, ys)
     pieces
 }
 
@@ -2173,7 +2173,7 @@ decode_png: fn(data: [U8]) -> Image {
     ^at: 0
     loop at < decoded.pixels.len() {
         rgba: premultiply(image_rgba(decoded.pixels, at))
-        put_rgba(decoded.pixels, at, rgba)
+        put_rgba(^decoded.pixels, at, rgba)
         at += 4
     }
     Image{width: decoded.width, height: decoded.height, pixels: decoded.pixels}
@@ -2397,13 +2397,13 @@ axis_matches: fn(width: Int, height: Int, x: Int, y: Int, gw: Int, gh: Int, firs
     f: pack_rgba(first)
     l: pack_rgba(last)
     ^vertical: gen_image_color(width, height, color(9, 30, 60, 200))
-    draw_rectangle_gradient_v(vertical, x, y, gw, gh, first, last)
+    draw_rectangle_gradient_v(^vertical, x, y, gw, gh, first, last)
     ^vertical_runs: gen_image_color(width, height, color(9, 30, 60, 200))
-    reference_paint(vertical_runs, gradient_runs(extent, rec, f, l, l, f))
+    reference_paint(^vertical_runs, gradient_runs(extent, rec, f, l, l, f))
     ^horizontal: gen_image_color(width, height, color(9, 30, 60, 200))
-    draw_rectangle_gradient_h(horizontal, x, y, gw, gh, first, last)
+    draw_rectangle_gradient_h(^horizontal, x, y, gw, gh, first, last)
     ^horizontal_runs: gen_image_color(width, height, color(9, 30, 60, 200))
-    reference_paint(horizontal_runs, gradient_runs(extent, rec, f, f, l, l))
+    reference_paint(^horizontal_runs, gradient_runs(extent, rec, f, f, l, l))
     vertical.pixels == vertical_runs.pixels && horizontal.pixels == horizontal_runs.pixels
 }
 
@@ -2493,7 +2493,7 @@ checks_20x10: fn() -> Image {
 
 triangle_piece: fn(xs: [Float], ys: [Float]) -> [Piece] {
     ^pieces: [Piece]{}
-    push_piece(pieces, xs, ys)
+    push_piece(^pieces, xs, ys)
     pieces
 }
 
@@ -2739,25 +2739,25 @@ push_be32: fn(out: ^[U8], value: Int) {
 }
 
 push_chunk: fn(out: ^[U8], kind: Int, body: [U8]) {
-    push_be32(out, body.len())
-    push_be32(out, kind)
+    push_be32(^out, body.len())
+    push_be32(^out, kind)
     loop byte in body -> out.push(byte)
-    push_be32(out, 0)
+    push_be32(^out, 0)
 }
 
 // A PNG of one zlib stream of already filtered scanlines.
 png_bytes: fn(width: Int, height: Int, depth: Int, color_type: Int, interlace: Int, palette: [U8], key: [U8], raw: [U8]) -> [U8] {
     ^out: [U8]{137, 80, 78, 71, 13, 10, 26, 10}
     ^header: [U8]{}
-    push_be32(header, width)
-    push_be32(header, height)
+    push_be32(^header, width)
+    push_be32(^header, height)
     fields: [Int]{depth, color_type, 0, 0, interlace}
     loop value in fields -> header.push(U8{value})
-    push_chunk(out, C_PNG_IHDR, header)
-    if palette.len() > 0 -> push_chunk(out, C_PNG_PLTE, palette)
-    if key.len() > 0 -> push_chunk(out, C_PNG_TRNS, key)
-    push_chunk(out, C_PNG_IDAT, core.archive.compress(raw) ?? panic("compress"))
-    push_chunk(out, C_PNG_IEND, [U8]{})
+    push_chunk(^out, C_PNG_IHDR, header)
+    if palette.len() > 0 -> push_chunk(^out, C_PNG_PLTE, palette)
+    if key.len() > 0 -> push_chunk(^out, C_PNG_TRNS, key)
+    push_chunk(^out, C_PNG_IDAT, core.archive.compress(raw) ?? panic("compress"))
+    push_chunk(^out, C_PNG_IEND, [U8]{})
     out
 }
 

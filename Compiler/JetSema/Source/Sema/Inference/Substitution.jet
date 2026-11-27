@@ -67,47 +67,47 @@ priv sema_inference_substitute_named: fn(name: String, bindings: [SemaInferenceB
     binding_index: sema_inference_substitution_binding_index(name, bindings, seen) ?? return None
     if bindings[binding_index].ty == .Named(bound_name) && bound_name == name -> return None
     seen.push(name.copy())
-    substituted: sema_inference_substitute_type_inner(bindings[binding_index].ty, bindings, seen, chain)
+    substituted: sema_inference_substitute_type_inner(bindings[binding_index].ty, bindings, ^seen, chain)
     ^_: seen.pop()
     Val(substituted)
 }
 
 sema_inference_substitute_type_inner: fn(ty: Type, bindings: [SemaInferenceBinding], seen: ^[String], chain: Bool) -> Type Never! {
     if ty == {
-        .Named(name) -> sema_inference_substitute_named(name, bindings, seen, chain) ?? ty.copy()
-        .List(inner) -> Type.List{element: sema_inference_substitute_type_inner(inner, bindings, seen, chain)}
-        .Case(name, payload) -> Type.Case{name: name, payload: sema_inference_substitute_type_inner(payload, bindings, seen, chain)}
+        .Named(name) -> sema_inference_substitute_named(name, bindings, ^seen, chain) ?? ty.copy()
+        .List(inner) -> Type.List{element: sema_inference_substitute_type_inner(inner, bindings, ^seen, chain)}
+        .Case(name, payload) -> Type.Case{name: name, payload: sema_inference_substitute_type_inner(payload, bindings, ^seen, chain)}
         // copy: `key_span` is a payload of read parameter `ty`, which keeps the original; field `key_span` of the new Type.Map owns this one
-        .Map(key, key_span, value) -> Type.Map{key: sema_inference_substitute_type_inner(key, bindings, seen, chain), key_span: key_span.copy(), value: sema_inference_substitute_type_inner(value, bindings, seen, chain)}
-        .Shared(inner) -> Type.Shared{inner: sema_inference_substitute_type_inner(inner, bindings, seen, chain)}
-        .Option(inner) -> Type.Option{inner: sema_inference_substitute_type_inner(inner, bindings, seen, chain)}
-        .Result(ok, err) -> Type.Result{ok: sema_inference_substitute_type_inner(ok, bindings, seen, chain), err: sema_inference_substitute_type_inner(err, bindings, seen, chain)}
+        .Map(key, key_span, value) -> Type.Map{key: sema_inference_substitute_type_inner(key, bindings, ^seen, chain), key_span: key_span.copy(), value: sema_inference_substitute_type_inner(value, bindings, ^seen, chain)}
+        .Shared(inner) -> Type.Shared{inner: sema_inference_substitute_type_inner(inner, bindings, ^seen, chain)}
+        .Option(inner) -> Type.Option{inner: sema_inference_substitute_type_inner(inner, bindings, ^seen, chain)}
+        .Result(ok, err) -> Type.Result{ok: sema_inference_substitute_type_inner(ok, bindings, ^seen, chain), err: sema_inference_substitute_type_inner(err, bindings, ^seen, chain)}
         .Fn(params, ret, effects, contract, metadata, provenance) -> {
-            normalized: loop param in params -> sema_inference_substitute_type_inner(param, bindings, seen, chain)
-            normalized_ret: if ret == .Val(declared) -> Val(sema_inference_substitute_type_inner(declared, bindings, seen, chain)) else -> None
+            normalized: loop param in params -> sema_inference_substitute_type_inner(param, bindings, ^seen, chain)
+            normalized_ret: if ret == .Val(declared) -> Val(sema_inference_substitute_type_inner(declared, bindings, ^seen, chain)) else -> None
             Type.Fn{params: normalized, ret: normalized_ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance}
         }
         .Apply(name, args) -> {
-            normalized: loop arg in args -> sema_inference_substitute_type_inner(arg, bindings, seen, chain)
+            normalized: loop arg in args -> sema_inference_substitute_type_inner(arg, bindings, ^seen, chain)
             Type.Apply{name: name, args: normalized}
         }
         .Tuple(fields) -> {
-            normalized: loop field in fields -> TypeTupleField{name: field.name, ty: sema_inference_substitute_type_inner(field.ty, bindings, seen, chain)}
+            normalized: loop field in fields -> TypeTupleField{name: field.name, ty: sema_inference_substitute_type_inner(field.ty, bindings, ^seen, chain)}
             Type.Tuple{fields: normalized}
         }
-        .FixedList(element, length) -> Type.FixedList{elem: sema_inference_substitute_type_inner(element, bindings, seen, chain), len: sema_inference_substitute_length(length, bindings, seen, chain)}
-        .InlineRange(base, lo, hi) -> Type.InlineRange{base: sema_inference_substitute_type_inner(base, bindings, seen, chain), lo: lo, hi: hi}
+        .FixedList(element, length) -> Type.FixedList{elem: sema_inference_substitute_type_inner(element, bindings, ^seen, chain), len: sema_inference_substitute_length(length, bindings, ^seen, chain)}
+        .InlineRange(base, lo, hi) -> Type.InlineRange{base: sema_inference_substitute_type_inner(base, bindings, ^seen, chain), lo: lo, hi: hi}
         // copy: `marker` is a payload of read parameter `ty`, which keeps the original; field `marker` of the new Type.Tagged owns this one
-        .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: sema_inference_substitute_type_inner(inner, bindings, seen, chain)}
+        .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: sema_inference_substitute_type_inner(inner, bindings, ^seen, chain)}
         .Union(members) -> {
-            normalized: loop member in members -> sema_inference_substitute_type_inner(member, bindings, seen, chain)
+            normalized: loop member in members -> sema_inference_substitute_type_inner(member, bindings, ^seen, chain)
             if sema_inference_union_binds_member(members, bindings, chain) {
                 return sema_inference_failure_union(normalized)
             }
             Type.Union{members: normalized}
         }
         // copy: `dimension` is a payload of read parameter `ty`, which keeps the original; field `dimension` of the new Type.Quantity owns this one
-        .Quantity(base, dimension) -> Type.Quantity{base: sema_inference_substitute_type_inner(base, bindings, seen, chain), dimension: dimension.copy()}
+        .Quantity(base, dimension) -> Type.Quantity{base: sema_inference_substitute_type_inner(base, bindings, ^seen, chain), dimension: dimension.copy()}
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty
     }
 }
@@ -132,7 +132,7 @@ sema_inference_union_binds_member: fn(members: [Type], bindings: [SemaInferenceB
 // `Never`.
 sema_inference_failure_union: fn(members: [Type]) -[]> Type {
     ^flat: [Type]{}
-    loop member in members -> sema_failure_union_flatten(member, flat)
+    loop member in members -> sema_failure_union_flatten(member, ^flat)
     ^index: flat.len()
     loop index > 0 {
         index -= 1
@@ -147,7 +147,7 @@ sema_inference_failure_union: fn(members: [Type]) -[]> Type {
 // 4) becomes that number in the slot's own measure kind.
 sema_inference_substitute_length: fn(length: Measure, bindings: [SemaInferenceBinding], seen: ^[String], chain: Bool) -> Measure Never! {
     if length == .Symbol(kind, name) {
-        if sema_inference_substitute_named(name, bindings, seen, chain) == .Val(bound) {
+        if sema_inference_substitute_named(name, bindings, ^seen, chain) == .Val(bound) {
             if bound == .Measure(number) && number == .Literal(_, value) {
                 return Measure.Literal{kind: kind, value: value}
             }
@@ -162,7 +162,7 @@ priv sema_inference_substitute_with_chain: fn(ty: Type, bindings: [SemaInference
     // the rebuild that copied every part of it.
     if bindings.len() == 0 || !sema_inference_type_changes(ty, bindings, chain) -> return ty.copy()
     ^seen: [String]{}
-    sema_inference_substitute_type_inner(ty, bindings, seen, chain)
+    sema_inference_substitute_type_inner(ty, bindings, ^seen, chain)
 }
 
 sema_inference_substitute_type_bindings: fn(ty: Type, bindings: [SemaInferenceBinding]) -> Type Never! {

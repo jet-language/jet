@@ -11,10 +11,10 @@ use {
 impl MCPCodec {
     // Encode one protocol message using this revision profile.
     encode_message: fn(self, message: MCPMessage, limits: MCPLimits) -> String MCPCodecError! {
-        limits.validate()
-        value: message.to_json_tree()
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
-        pkg_mcp_ensure_encodable(value)
+        limits.validate()?
+        value: message.to_json_tree()?
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
+        pkg_mcp_ensure_encodable(value)?
         text: pkg_json_render(value)
         if text.bytes().len() > limits.max_message_bytes {
             return Err(MCPCodecError.MessageTooLarge{actual: text.bytes().len(), maximum: limits.max_message_bytes})
@@ -24,14 +24,14 @@ impl MCPCodec {
 
     // Decode one bounded protocol message using this revision profile.
     decode_message: fn(self, text: String, limits: MCPLimits) -> MCPMessage MCPCodecError! {
-        limits.validate()
+        limits.validate()?
         if text.bytes().len() > limits.max_message_bytes {
             return Err(MCPCodecError.MessageTooLarge{actual: text.bytes().len(), maximum: limits.max_message_bytes})
         }
         if pkg_json_parse_bounded(text, limits.max_message_bytes) == {
             .Parsed(value) -> {
-                pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
-                return MCPMessage.from_json_tree(value, limits)
+                pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
+                return MCPMessage.from_json_tree(value, limits)?
             }
             .Failed(_) -> return Err(MCPCodecError.InvalidJSON)
         }
@@ -66,13 +66,13 @@ MCPRequest: struct {
     // A request with an optional object or array params value.
     new: fn(id: MCPRequestID, method: String, params: Dyn?) -> MCPRequest MCPCodecError! {
         request: MCPRequest{id: id, method: method, params: params}
-        request.validate()
+        request.validate()?
         Ok(request)
     }
 
     validate: fn(self) MCPCodecError! {
-        pkg_mcp_validate_method(self.method)
-        pkg_mcp_validate_params(self.params)
+        pkg_mcp_validate_method(self.method)?
+        pkg_mcp_validate_params(self.params)?
     }
 }
 
@@ -84,13 +84,13 @@ MCPNotification: struct {
     // A notification with an optional object or array params value.
     new: fn(method: String, params: Dyn?) -> MCPNotification MCPCodecError! {
         notification: MCPNotification{method: method, params: params}
-        notification.validate()
+        notification.validate()?
         Ok(notification)
     }
 
     validate: fn(self) MCPCodecError! {
-        pkg_mcp_validate_method(self.method)
-        pkg_mcp_validate_params(self.params)
+        pkg_mcp_validate_method(self.method)?
+        pkg_mcp_validate_params(self.params)?
     }
 }
 
@@ -118,7 +118,7 @@ MCPRPCError: struct {
     from_json_tree: fn(value: Dyn) -> MCPRPCError MCPCodecError! {
         object: pkg_json_object(value) ?? return Err(MCPCodecError.InvalidMessage("response error must be a JSON object"))
         code: foundation_json_integer(object.get("code") ?? Dyn.Null) ?? return Err(MCPCodecError.InvalidMessage("response error code must be an integer"))
-        Ok(MCPRPCError{code: code, message: pkg_mcp_required_string(object, "message"), data: object.get("data")})
+        Ok(MCPRPCError{code: code, message: pkg_mcp_required_string(object, "message")?, data: object.get("data")})
     }
 }
 
@@ -161,19 +161,19 @@ MCPMessage: enum {
 
     // Encode this message through a selected revision codec.
     encode_with: fn(self, codec: MCPCodec, limits: MCPLimits) -> String MCPCodecError! {
-        codec.encode_message(self, limits)
+        codec.encode_message(self, limits)?
     }
 
     // Decode a message through a selected revision codec.
     decode_with: fn(codec: MCPCodec, text: String, limits: MCPLimits) -> MCPMessage MCPCodecError! {
-        codec.decode_message(text, limits)
+        codec.decode_message(text, limits)?
     }
 
     to_json_tree: fn(self) -> Dyn MCPCodecError! {
         ^object: [String:Dyn]{}
         if self == {
             .Request(request) -> {
-                request.validate()
+                request.validate()?
                 object["id"] = request.id.to_json_tree()
                 object["jsonrpc"] = Dyn.Text("2.0")
                 object["method"] = Dyn.Text(request.method)
@@ -183,7 +183,7 @@ MCPMessage: enum {
                 }
             }
             .Notification(notification) -> {
-                notification.validate()
+                notification.validate()?
                 object["jsonrpc"] = Dyn.Text("2.0")
                 object["method"] = Dyn.Text(notification.method)
                 if notification.params == {
@@ -192,7 +192,7 @@ MCPMessage: enum {
                 }
             }
             .Response(response) -> {
-                response.validate()
+                response.validate()?
                 if response.error == {
                     .Val(error) -> { object["error"] = error.to_json_tree() }
                     .None -> {}
@@ -212,8 +212,8 @@ MCPMessage: enum {
     }
 
     from_json_tree: fn(value: Dyn, limits: MCPLimits) -> MCPMessage MCPCodecError! {
-        limits.validate()
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
+        limits.validate()?
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
         object: pkg_json_object(value) ?? return Err(MCPCodecError.InvalidMessage("message must be a JSON object"))
         if pkg_json_text(object.get("jsonrpc") ?? Dyn.Null) != Val("2.0") {
             return Err(MCPCodecError.InvalidMessage("jsonrpc must be \"2.0\""))
@@ -223,13 +223,13 @@ MCPMessage: enum {
             return Err(MCPCodecError.InvalidMessage("request or notification cannot contain result or error"))
         }
         params: object.get("params")
-        pkg_mcp_validate_params(params)
+        pkg_mcp_validate_params(params)?
         if method == {
             .Val(raw_method) -> {
                 name: pkg_json_text(raw_method) ?? return Err(MCPCodecError.InvalidMessage("method must be a string"))
-                pkg_mcp_validate_method(name)
+                pkg_mcp_validate_method(name)?
                 if object.get("id") == {
-                    .Val(id) -> return Ok(MCPMessage.Request(MCPRequest{id: MCPRequestID.from_json_tree(id), method: name, params: params}))
+                    .Val(id) -> return Ok(MCPMessage.Request(MCPRequest{id: MCPRequestID.from_json_tree(id)?, method: name, params: params}))
                     .None -> return Ok(MCPMessage.Notification(MCPNotification{method: name, params: params}))
                 }
             }
@@ -238,14 +238,14 @@ MCPMessage: enum {
         raw_id: object.get("id") ?? return Err(MCPCodecError.InvalidMessage("response is missing id"))
         id: if raw_id == {
             .Null -> None
-            .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Val(MCPRequestID.from_json_tree(raw_id))
+            .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Val(MCPRequestID.from_json_tree(raw_id)?)
         }
         error: if object.get("error") == {
-            .Val(raw_error) -> Val(MCPRPCError.from_json_tree(raw_error))
+            .Val(raw_error) -> Val(MCPRPCError.from_json_tree(raw_error)?)
             .None -> None
         }
         response: MCPResponse{id: id, result: object.get("result"), error: error}
-        response.validate()
+        response.validate()?
         if object.has_key("params") {
             return Err(MCPCodecError.InvalidMessage("response cannot contain params"))
         }
@@ -269,7 +269,7 @@ MCPCapabilities: struct {
     get: fn(self, name: String) -> Dyn? Never! { self.values.get(name) }
 
     to_json_tree: fn(self, limits: MCPLimits) -> Dyn MCPCodecError! {
-        limits.validate()
+        limits.validate()?
         if self.values.len() > limits.max_capability_entries {
             return Err(MCPCodecError.CapabilityLimitExceeded{actual: self.values.len(), maximum: limits.max_capability_entries})
         }
@@ -278,13 +278,13 @@ MCPCapabilities: struct {
             object[name] = self.values[name]
         }
         value: Dyn.Object(object)
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
         Ok(value)
     }
 
     from_json_tree: fn(value: Dyn, limits: MCPLimits) -> MCPCapabilities MCPCodecError! {
-        limits.validate()
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
+        limits.validate()?
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
         object: pkg_json_object(value) ?? return Err(MCPCodecError.InvalidMessage("capabilities must be a JSON object"))
         if object.len() > limits.max_capability_entries {
             return Err(MCPCodecError.CapabilityLimitExceeded{actual: object.len(), maximum: limits.max_capability_entries})
@@ -307,36 +307,36 @@ MCPInitializeParams: struct {
 
     // The `initialize` request carrying these parameters.
     into_request: fn(self, id: MCPRequestID) -> MCPRequest MCPCodecError! {
-        MCPRequest.new(id, "initialize", Val(self.to_json_tree(MCPLimits.defaults())))
+        MCPRequest.new(id, "initialize", Val(self.to_json_tree(MCPLimits.defaults())?))?
     }
 
     to_json_tree: fn(self, limits: MCPLimits) -> Dyn MCPCodecError! {
-        limits.validate()
+        limits.validate()?
         revision: MCPRevision.parse(self.protocol_version) ?? return Err(MCPCodecError.InvalidMessage("unknown initialize protocol version"))
         ^object: [String:Dyn]{}
-        object["capabilities"] = self.capabilities.to_json_tree(limits)
+        object["capabilities"] = self.capabilities.to_json_tree(limits)?
         if self.client_info == {
-            .Val(client_info) -> { object["clientInfo"] = client_info.to_json_tree() }
+            .Val(client_info) -> { object["clientInfo"] = client_info.to_json_tree()? }
             .None -> {}
         }
         object["protocolVersion"] = Dyn.Text(revision.as_str())
         value: Dyn.Object(object)
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
         Ok(value)
     }
 
     from_json_tree: fn(value: Dyn, limits: MCPLimits) -> MCPInitializeParams MCPCodecError! {
-        limits.validate()
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
+        limits.validate()?
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
         object: pkg_json_object(value) ?? return Err(MCPCodecError.InvalidMessage("initialize params must be a JSON object"))
-        protocol_version: pkg_mcp_required_string(object, "protocolVersion")
+        protocol_version: pkg_mcp_required_string(object, "protocolVersion")?
         if MCPRevision.parse(protocol_version) == None {
             return Err(MCPCodecError.InvalidMessage("unknown initialize protocol version"))
         }
         raw_capabilities: object.get("capabilities") ?? return Err(MCPCodecError.InvalidMessage("initialize params missing capabilities"))
-        capabilities: MCPCapabilities.from_json_tree(raw_capabilities, limits)
+        capabilities: MCPCapabilities.from_json_tree(raw_capabilities, limits)?
         client_info: if object.get("clientInfo") == {
-            .Val(raw_info) -> Val(MCPImplementation.from_json_tree(raw_info))
+            .Val(raw_info) -> Val(MCPImplementation.from_json_tree(raw_info)?)
             .None -> None
         }
         Ok(MCPInitializeParams{protocol_version: protocol_version, capabilities: capabilities, client_info: client_info})
@@ -355,36 +355,36 @@ MCPInitializeResult: struct {
 
     // The `initialize` response carrying this result.
     into_response: fn(self, id: MCPRequestID) -> MCPResponse MCPCodecError! {
-        Ok(MCPResponse.success(id, self.to_json_tree(MCPLimits.defaults())))
+        Ok(MCPResponse.success(id, self.to_json_tree(MCPLimits.defaults())?))
     }
 
     to_json_tree: fn(self, limits: MCPLimits) -> Dyn MCPCodecError! {
-        limits.validate()
+        limits.validate()?
         ^object: [String:Dyn]{}
-        object["capabilities"] = self.capabilities.to_json_tree(limits)
+        object["capabilities"] = self.capabilities.to_json_tree(limits)?
         object["protocolVersion"] = Dyn.Text(self.protocol_version.as_str())
-        object["serverInfo"] = self.server_info.to_json_tree()
+        object["serverInfo"] = self.server_info.to_json_tree()?
         value: Dyn.Object(object)
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
         Ok(value)
     }
 
     from_json_tree: fn(value: Dyn, limits: MCPLimits) -> MCPInitializeResult MCPCodecError! {
-        limits.validate()
-        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)
+        limits.validate()?
+        pkg_mcp_ensure_depth(value, 0, limits.max_schema_depth)?
         object: pkg_json_object(value) ?? return Err(MCPCodecError.InvalidMessage("initialize result must be a JSON object"))
-        raw_version: pkg_mcp_required_string(object, "protocolVersion")
+        raw_version: pkg_mcp_required_string(object, "protocolVersion")?
         protocol_version: MCPRevision.parse(raw_version) ?? return Err(MCPCodecError.InvalidMessage("unknown initialize protocol version"))
         raw_capabilities: object.get("capabilities") ?? return Err(MCPCodecError.InvalidMessage("initialize result missing capabilities"))
-        capabilities: MCPCapabilities.from_json_tree(raw_capabilities, limits)
+        capabilities: MCPCapabilities.from_json_tree(raw_capabilities, limits)?
         raw_info: object.get("serverInfo") ?? return Err(MCPCodecError.InvalidMessage("initialize result missing serverInfo"))
-        Ok(MCPInitializeResult{protocol_version: protocol_version, capabilities: capabilities, server_info: MCPImplementation.from_json_tree(raw_info)})
+        Ok(MCPInitializeResult{protocol_version: protocol_version, capabilities: capabilities, server_info: MCPImplementation.from_json_tree(raw_info)?})
     }
 }
 
 impl MCPImplementation {
     to_json_tree: fn(self) -> Dyn MCPCodecError! {
-        self.validate()
+        self.validate()?
         ^object: [String:Dyn]{}
         object["name"] = Dyn.Text(self.name.copy())
         object["version"] = Dyn.Text(self.version.copy())
@@ -393,7 +393,7 @@ impl MCPImplementation {
 
     from_json_tree: fn(value: Dyn) -> MCPImplementation MCPCodecError! {
         object: pkg_json_object(value) ?? return Err(MCPCodecError.InvalidMessage("implementation must be a JSON object"))
-        MCPImplementation.new(pkg_mcp_required_string(object, "name"), pkg_mcp_required_string(object, "version"))
+        MCPImplementation.new(pkg_mcp_required_string(object, "name")?, pkg_mcp_required_string(object, "version")?)?
     }
 }
 
@@ -423,10 +423,10 @@ pkg_mcp_ensure_depth: fn(value: Dyn, depth: Int, maximum: Int) MCPCodecError! {
     if depth > maximum -> return Err(MCPCodecError.SchemaTooDeep(maximum))
     if value == {
         .Array(items) -> {
-            loop item in items -> pkg_mcp_ensure_depth(item, depth + 1, maximum)
+            loop item in items -> pkg_mcp_ensure_depth(item, depth + 1, maximum)?
         }
         .Object(fields) -> {
-            loop pair in fields -> pkg_mcp_ensure_depth(pair.value, depth + 1, maximum)
+            loop pair in fields -> pkg_mcp_ensure_depth(pair.value, depth + 1, maximum)?
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
     }
@@ -442,10 +442,10 @@ pkg_mcp_ensure_encodable: fn(value: Dyn) MCPCodecError! {
         }
 
         .Array(items) -> {
-            loop item in items -> pkg_mcp_ensure_encodable(item)
+            loop item in items -> pkg_mcp_ensure_encodable(item)?
         }
         .Object(fields) -> {
-            loop pair in fields -> pkg_mcp_ensure_encodable(pair.value)
+            loop pair in fields -> pkg_mcp_ensure_encodable(pair.value)?
         }
         .Null | .Bool(_) | .Int(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
     }

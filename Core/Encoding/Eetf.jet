@@ -65,10 +65,10 @@ Atom: struct {
     /// targets see as Bool and null.
     impl Decode {
         decode: fn(tree: Dyn) -> Atom [FieldError]! {
-            if tree == .Text(name) -> return atom_field(name)
+            if tree == .Text(name) -> return atom_field(name)?
             if tree == .Bool(value) -> return Ok(Atom{name: if value -> "true" else -> "false"})
             if tree == .Null -> return Ok(Atom{name: "nil"})
-            if atom_name(tree) == Val(name) -> return atom_field(name)
+            if atom_name(tree) == Val(name) -> return atom_field(name)?
             Err([FieldError{path: "", reason: "expected an atom, found {tree}"}])
         }
     }
@@ -222,7 +222,7 @@ read: fn(bytes: [U8], view: Bool, layout: TermLayout, strings: StringEncoding, l
             return Err(etf_error(.Limit, 2, "$", "max_item_bytes {limits.max_item_bytes} exceeded by a compressed term of {size} bytes"))
         }
         ^inflated: [U8]{}
-        status: zlib.decompress_into(slice(bytes, 6, bytes.len()), inflated)
+        status: zlib.decompress_into(slice(bytes, 6, bytes.len()), ^inflated)
         if status != zlib.C_INFLATE_OK {
             return Err(etf_error(.Syntax, 6, "$", "the compressed term is not a valid zlib stream ({zlib.fault(status)})"))
         }
@@ -352,7 +352,7 @@ TermReader: struct {
             self.need(8, path) ?? return Err(err)
             value: binary.unpack_f64be(self.bytes, self.at) ?? return Err(self.fail(.Syntax, path, "a NEW_FLOAT_EXT needs eight bytes"))
             self.at += 8
-            return self.finite(value, path)
+            return self.finite(value, path)?
         }
         if op == 99 {
             // FLOAT_EXT: 31 bytes of printf text, NUL-padded.
@@ -366,7 +366,7 @@ TermReader: struct {
             self.at += 31
             digits: stream.text_from_bytes(text) ?? return Err(self.fail(.Syntax, path, "a FLOAT_EXT is not ASCII text"))
             value: Float.parse(digits.trim()) ?? return Err(self.fail(.Syntax, path, "a FLOAT_EXT does not hold a float"))
-            return self.finite(value, path)
+            return self.finite(value, path)?
         }
         if op == 100 || op == 115 || op == 118 || op == 119 {
             name: self.atom(op, path) ?? return Err(err)
@@ -379,7 +379,7 @@ TermReader: struct {
             self.need(if op == 104 -> 1 else -> 4, path) ?? return Err(err)
             ^count: 0
             if op == 104 -> count = self.byte() else -> count = self.take_u32()
-            return self.elements(count, path, depth)
+            return self.elements(count, path, depth)?
         }
         if op == 106 -> return Ok(Dyn.Array([Dyn]{}))
         if op == 107 {
@@ -497,7 +497,7 @@ TermReader: struct {
         self.item(count, path, "an atom") ?? return Err(err)
         ^raw: [U8]{}
         if op == 100 || op == 115 {
-            loop i in 0..<count -> append_scalar(raw, Int{self.bytes[self.at + i]})
+            loop i in 0..<count -> append_scalar(^raw, Int{self.bytes[self.at + i]})
         } else { raw = slice(self.bytes, self.at, self.at + count) }
         self.at += count
         text: stream.text_from_bytes(raw) ?? return Err(self.fail(.Syntax, path, "an atom is not valid UTF-8"))
@@ -513,7 +513,7 @@ TermReader: struct {
     key: fn(^self, path: String) -> String EncodingError! {
         self.need(1, path) ?? return Err(err)
         op: self.byte()
-        if op == 100 || op == 115 || op == 118 || op == 119 -> return self.atom(op, path)
+        if op == 100 || op == 115 || op == 118 || op == 119 -> return self.atom(op, path)?
         if op == 109 {
             self.need(4, path) ?? return Err(err)
             count: self.take_u32()
@@ -532,7 +532,7 @@ TermReader: struct {
                 self.item(count, path, "a byte-list key") ?? return Err(err)
                 loop _ in 0..<count {
                     element: self.byte()
-                    if self.view -> append_scalar(raw, element) else -> raw.push(U8{element})
+                    if self.view -> append_scalar(^raw, element) else -> raw.push(U8{element})
                 }
             } else {
                 self.need(4, path) ?? return Err(err)
@@ -553,7 +553,7 @@ TermReader: struct {
                         if scalar < 0 || scalar > 1114111 || (scalar >= 55296 && scalar <= 57343) {
                             return Err(self.fail(.Syntax, path, "a list key holds something other than Unicode scalars"))
                         }
-                        append_scalar(raw, scalar)
+                        append_scalar(^raw, scalar)
                     } else {
                         if scalar < 0 || scalar > 255 {
                             return Err(self.fail(.Syntax, path, "a list key holds something other than bytes"))
@@ -654,7 +654,7 @@ TermWriter: struct {
                     self.put(106)
                 }
                 .Object(_) -> {
-                    if atom_name(tree) == Val(name) -> return self.atom(name, path)
+                    if atom_name(tree) == Val(name) -> return self.atom(name, path)?
                     entries: stream.object_entries(tree)
                     self.item(entries.len(), path, "a map") ?? return Err(err)
                     if self.layout == .Map {

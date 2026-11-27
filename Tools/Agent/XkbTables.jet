@@ -113,7 +113,7 @@ parse_keysyms: fn(source: String) -> [Keysym] TableError! {
         if name == "" || !value_split.head.starts_with("0x") {
             return Err(fail("bad keysym row '{raw}'"))
         }
-        value: hex_value(value_split.head.remove_prefix("0x"))
+        value: hex_value(value_split.head.remove_prefix("0x"))?
         rows.push(Keysym{name: name, value: value, scalar: comment_scalar(value_split.tail)})
     }
     if rows.len() == 0 -> return Err(fail("{KEYSYMS_PATH} has no keysym rows"))
@@ -204,7 +204,7 @@ parse_compose: fn(source: String, names: [String:Int], scalars: [Int:Int]) -> [N
             } else { known = false }
         }
         if !known || keys.len() == 0 -> next
-        ^text: quoted(sides.tail)
+        ^text: quoted(sides.tail)?
         rest: sides.tail.partition("\"").tail
         after: rest.bytes()
         ^close: 0
@@ -259,7 +259,7 @@ render: fn(keysyms: [Keysym], nodes: [Node], keysyms_sha: String, compose_sha: S
     ^text_keys: [Int]{}
     loop row in keysyms {
         names.push(row.name.copy())
-        push_be(values, row.value, 4)
+        push_be(^values, row.value, 4)
         if derived_scalar(row.value) < 0 && row.scalar > 0 && scalars.get(row.value) == None {
             _: scalars.add(row.value, row.scalar)
             text_keys.push(row.value)
@@ -268,8 +268,8 @@ render: fn(keysyms: [Keysym], nodes: [Node], keysyms_sha: String, compose_sha: S
     text_keys.sort_by(fn(value: Int) { value })
     ^text_rows: [U8]{}
     loop value in text_keys {
-        push_be(text_rows, value, 4)
-        push_be(text_rows, scalars.get(value) ?? 0, 3)
+        push_be(^text_rows, value, 4)
+        push_be(^text_rows, scalars.get(value) ?? 0, 3)
     }
     name_text: names.join("\n")
     // Breadth-first, each node's children contiguous and sorted by keysym.
@@ -282,7 +282,7 @@ render: fn(keysyms: [Keysym], nodes: [Node], keysyms_sha: String, compose_sha: S
     ^position: 0
     loop position < order.len() {
         node: nodes[order[position]]
-        push_be(compose_rows, node.keysym, 4)
+        push_be(^compose_rows, node.keysym, 4)
         if node.leaf {
             bytes: node.text.bytes()
             if bytes.len() > 32767 -> return Err(fail("Compose text overflows its row"))
@@ -291,13 +291,13 @@ render: fn(keysyms: [Keysym], nodes: [Node], keysyms_sha: String, compose_sha: S
                 _: pooled.add(node.text.copy(), offset)
                 loop b in bytes -> pool.push(b)
             }
-            push_be(compose_rows, offset, 3)
-            push_be(compose_rows, 32768 + bytes.len(), 2)
+            push_be(^compose_rows, offset, 3)
+            push_be(^compose_rows, 32768 + bytes.len(), 2)
         } else {
             ^children: node.children.copy()
             children.sort_by(fn(at: Int) { nodes[at].keysym })
-            push_be(compose_rows, order.len(), 3)
-            push_be(compose_rows, children.len(), 2)
+            push_be(^compose_rows, order.len(), 3)
+            push_be(^compose_rows, children.len(), 2)
             loop child in children -> order.push(child)
         }
         position += 1
@@ -364,7 +364,7 @@ pinned_digest: fn(sums: String, name: String) -> String TableError! {
 
 read_pinned: fn(path: String, sums: String) -[FS]> String TableError! {
     bytes: files.read_bytes(path) ?? return Err(fail("cannot read {path}: {err}"))
-    expected: pinned_digest(sums, path.partition("Tests/Data/Xkb/").tail)
+    expected: pinned_digest(sums, path.partition("Tests/Data/Xkb/").tail)?
     actual: crypto.sha256(bytes).hex()
     if actual != expected -> return Err(fail("{path} sha256 {actual}, SHA256SUMS pins {expected}"))
     String.from_bytes(bytes) ?? return Err(fail("{path} is not UTF-8"))
@@ -372,15 +372,15 @@ read_pinned: fn(path: String, sums: String) -[FS]> String TableError! {
 
 generated_files: fn() -[FS]> [TableFile] TableError! {
     sums: files.read(SUMS_PATH) ?? return Err(fail("cannot read {SUMS_PATH}: {err}"))
-    keysyms: parse_keysyms(read_pinned(KEYSYMS_PATH, sums))
+    keysyms: parse_keysyms(read_pinned(KEYSYMS_PATH, sums)?)?
     ^names: [String:Int]{}
     ^scalars: [Int:Int]{}
     loop row in keysyms {
         if names.get(row.name) == None -> _: names.add(row.name.copy(), row.value)
         if row.scalar > 0 && scalars.get(row.value) == None -> _: scalars.add(row.value, row.scalar)
     }
-    nodes: parse_compose(read_pinned(COMPOSE_PATH, sums), names, scalars)
-    render(keysyms, nodes, pinned_digest(sums, "xkbcommon-keysyms.h"), pinned_digest(sums, "Compose"))
+    nodes: parse_compose(read_pinned(COMPOSE_PATH, sums)?, names, scalars)?
+    render(keysyms, nodes, pinned_digest(sums, "xkbcommon-keysyms.h")?, pinned_digest(sums, "Compose")?)?
 }
 
 table_main: fn(args: [String]) -[FS]> String TableError! {
@@ -388,7 +388,7 @@ table_main: fn(args: [String]) -[FS]> String TableError! {
     if args.len() > 1 || (args.len() == 1 && !check) {
         return Err(fail("usage: XkbTables.jet [--check]"))
     }
-    outputs: generated_files()
+    outputs: generated_files()?
     if check {
         loop output in outputs {
             current: files.read_bytes(output.path) ?? return Err(fail("cannot read {output.path}: {err}"))

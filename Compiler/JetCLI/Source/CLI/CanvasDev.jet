@@ -119,7 +119,7 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
     fix: "pass a free port with `--canvas-port=N`, or leave `--canvas-port` out to let the Canvas listener choose one"
     state: canvas_host_new(file, source_id, host) ?? return JetDriverVerbOutput{stdout: "", stderr: jet_cli_report("E2105", err.message, jet_cli_why("E2105"), "run `jet dev {file} --canvas` again", color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
     ^stamp: jet_cli_dev_stamp(root, [String]{})
-    jet_cli_dev_canvas_project(state, file, source_id)
+    jet_cli_dev_canvas_project(state, file, source_id)?
     listen: "{canvas_host_url_host(host)}:{port}"
     { sender: edits, receiver: taken }: channel<CanvasHostEdit>()
     bound: canvas_host_app(state, edits).bind(listen) ?? return JetDriverVerbOutput{stdout: "", stderr: jet_cli_report("E2105", "couldn't listen for Canvas on {listen}: {err}", jet_cli_why("E2105"), fix, color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
@@ -157,14 +157,14 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
             loop {
                 edit: taken.try_receive() ?? break
                 if edit.route == .Debug {
-                    canvas_debug_answer(debugs, jet_cli_canvas_debug_host(), state, file, source_id, edit)
+                    canvas_debug_answer(^debugs, jet_cli_canvas_debug_host(), state, file, source_id, edit)?
                     next
                 }
                 if edit.route == .Profile {
-                    jet_cli_canvas_profile_answer(profiles, file, source_id, edit)
+                    jet_cli_canvas_profile_answer(^profiles, file, source_id, edit)?
                     next
                 }
-                if jet_cli_dev_canvas_transact(state, file, source_id, edit) {
+                if jet_cli_dev_canvas_transact(state, file, source_id, edit)? {
                     stamp = jet_cli_dev_stamp(root, [String]{})
                 }
             }
@@ -174,7 +174,7 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
             if now == stamp -> next
             stamp = now
             cli_term.eprint("jet dev: change detected, checking again")
-            jet_cli_dev_canvas_project(state, file, source_id)
+            jet_cli_dev_canvas_project(state, file, source_id)?
         }
         if jet_cli_dev_web_stopped(stop) == .Val(reason) && reason == JET_CLI_CANVAS_INTERRUPTED {
             debugs.release_all()
@@ -223,7 +223,7 @@ jet_cli_dev_canvas_source_id: fn(root: String, file: String) -[FS]> String Never
 // cannot be read) carries its rendered report, and the status names E2105.
 jet_cli_dev_canvas_project: fn(state: Shared<CanvasHostState>, file: String, source_id: String) {
     watch: cli_time.start()
-    compiled: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Doc)
+    compiled: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Doc)?
     if compiled == {
         .Refused(refusal) -> {
             src: cli_files.read(file) ?? ""
@@ -292,9 +292,9 @@ jet_cli_dev_canvas_publish_project: fn(state: Shared<CanvasHostState>, snapshot:
 // transaction was made against, and the graph is projected again before the
 // transaction is answered. The answer is whether the entry was written.
 jet_cli_dev_canvas_transact: fn(state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) -> Bool {
-    if canvas_host_edit_admit(state, taken) == {
+    if canvas_host_edit_admit(state, taken)? == {
         .Answered -> false
-        .Admitted(edit, text) -> jet_cli_dev_canvas_apply(state, file, source_id, edit, text)
+        .Admitted(edit, text) -> jet_cli_dev_canvas_apply(state, file, source_id, edit, text)?
     }
 }
 
@@ -311,7 +311,7 @@ jet_cli_dev_canvas_apply: fn(state: Shared<CanvasHostState>, file: String, sourc
     changed: candidate != edit.before
     if changed {
         overlay: candidate.copy()  // copy: the check reads the candidate in place of the entry, and the write needs it after
-        if jet_cli_compile_entry(file, false, None, JetDriverCompileMode.Doc, Val(overlay), None) == {
+        if jet_cli_compile_entry(file, false, None, JetDriverCompileMode.Doc, Val(overlay), None)? == {
             .Refused(refusal) -> {
                 canvas_host_edit_refuse(state, edit, "check", refusal.stderr)
                 return false
@@ -329,8 +329,8 @@ jet_cli_dev_canvas_apply: fn(state: Shared<CanvasHostState>, file: String, sourc
             }
         }
         if !canvas_host_edit_write(state, edit, candidate) -> return false
-        jet_cli_dev_canvas_project(state, file, source_id)
+        jet_cli_dev_canvas_project(state, file, source_id)?
     }
-    canvas_host_edit_accept(state, edit, candidate)
+    canvas_host_edit_accept(state, edit, candidate)?
     changed
 }

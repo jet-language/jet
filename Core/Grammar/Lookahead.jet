@@ -173,7 +173,7 @@ plan_sets: fn(work: ^GrammarWork) Never! {
     ^dirty: [Bool]{}
     loop n in 0..<count {
         ^first: blank.copy()
-        if parsed(work, n) && is_terminal(work, n) -> set_add(first, work.tree.nodes[n].token)
+        if parsed(work, n) && is_terminal(work, n) -> set_add(^first, work.tree.nodes[n].token)
         work.first.push(first)
         work.follow.push(blank.copy())
         dirty.push(true)
@@ -189,12 +189,12 @@ plan_sets: fn(work: ^GrammarWork) Never! {
             if node.kind == .Ref {
                 if node.rule >= 0 {
                     from: work.first[work.tree.rules[node.rule].body].copy()
-                    if set_union(work.first[n], from) -> changed = true
+                    if set_union(^work.first[n], from) -> changed = true
                 }
             } else {
                 loop child in node.children {
                     from: work.first[child].copy()
-                    if set_union(work.first[n], from) -> changed = true
+                    if set_union(^work.first[n], from) -> changed = true
                     if node.kind == .Alt && !work.nullable[child] -> break
                 }
             }
@@ -203,7 +203,7 @@ plan_sets: fn(work: ^GrammarWork) Never! {
     ^rule_follow: [[Int]]{}
     loop (r, rule) in work.tree.rules {
         ^set: blank.copy()
-        if rule.kind == .Parser && (work.start == r || work.start < 0) -> set_add(set, 0)
+        if rule.kind == .Parser && (work.start == r || work.start < 0) -> set_add(^set, 0)
         rule_follow.push(set)
     }
     changed = true
@@ -217,7 +217,7 @@ plan_sets: fn(work: ^GrammarWork) Never! {
             p: work.parent[n]
             ^grew: false
             if p == -1 {
-                grew = set_union(work.follow[n], rule_follow[work.owner[n]])
+                grew = set_union(^work.follow[n], rule_follow[work.owner[n]])
             } else {
                 parent: work.tree.nodes[p]
                 ^rest_nullable: true
@@ -226,18 +226,18 @@ plan_sets: fn(work: ^GrammarWork) Never! {
                     loop sibling in parent.children {
                         if after && rest_nullable {
                             from: work.first[sibling].copy()
-                            if set_union(work.follow[n], from) -> grew = true
+                            if set_union(^work.follow[n], from) -> grew = true
                             if !work.nullable[sibling] -> rest_nullable = false
                         }
                         if sibling == n -> after = true
                     }
                 } else if parent.kind == .Star || parent.kind == .Plus {
                     from: work.first[n].copy()
-                    if set_union(work.follow[n], from) -> grew = true
+                    if set_union(^work.follow[n], from) -> grew = true
                 }
                 if rest_nullable {
                     from: work.follow[p].copy()
-                    if set_union(work.follow[n], from) -> grew = true
+                    if set_union(^work.follow[n], from) -> grew = true
                 }
             }
             if !grew -> next
@@ -245,7 +245,7 @@ plan_sets: fn(work: ^GrammarWork) Never! {
             loop child in work.tree.nodes[n].children -> dirty[child] = true
             node: work.tree.nodes[n]
             if node.kind == .Ref && node.rule >= 0 && work.tree.rules[node.rule].kind == .Parser {
-                if set_union(rule_follow[node.rule], work.follow[n]) -> dirty[work.tree.rules[node.rule].body] = true
+                if set_union(^rule_follow[node.rule], work.follow[n]) -> dirty[work.tree.rules[node.rule].body] = true
             }
         }
     }
@@ -292,17 +292,17 @@ Explorer: struct {
             }
             ^inner: stack.copy()
             inner.push(n)
-            self.enter(work, work.tree.rules[node.rule].body, inner, out)
+            self.enter(work, work.tree.rules[node.rule].body, inner, ^out)
             return
         }
         if kind == .Alt {
-            if node.children.len() == 0 -> self.after(work, n, stack, out) else {
-                self.enter(work, node.children[0], stack, out)
+            if node.children.len() == 0 -> self.after(work, n, stack, ^out) else {
+                self.enter(work, node.children[0], stack, ^out)
             }
             return
         }
-        loop child in node.children -> self.enter(work, child, stack, out)
-        if kind == .Optional || kind == .Star -> self.after(work, n, stack, out)
+        loop child in node.children -> self.enter(work, child, stack, ^out)
+        if kind == .Optional || kind == .Star -> self.after(work, n, stack, ^out)
     }
 
     /// The configurations from just after node `n`.
@@ -319,11 +319,11 @@ Explorer: struct {
                 ^back: stack.copy()
                 ref: back[back.len() - 1]
                 _: back.pop()
-                self.after(work, ref, back, out)
+                self.after(work, ref, back, ^out)
                 return
             }
             rule: work.owner[n]
-            loop ref in self.refs[rule] -> self.after(work, ref, [Int]{}, out)
+            loop ref in self.refs[rule] -> self.after(work, ref, [Int]{}, ^out)
             if work.start == rule || work.start < 0 -> out.push(Config{node: -1, stack: [Int]{}})
             return
         }
@@ -334,12 +334,12 @@ Explorer: struct {
                 if child == n -> at = j
             }
             if at + 1 < parent.children.len() {
-                self.enter(work, parent.children[at + 1], stack, out)
-            } else { self.after(work, p, stack, out) }
+                self.enter(work, parent.children[at + 1], stack, ^out)
+            } else { self.after(work, p, stack, ^out) }
             return
         }
-        if parent.kind == .Star || parent.kind == .Plus -> self.enter(work, n, stack, out)
-        self.after(work, p, stack, out)
+        if parent.kind == .Star || parent.kind == .Plus -> self.enter(work, n, stack, ^out)
+        self.after(work, p, stack, ^out)
     }
 }
 
@@ -399,7 +399,7 @@ Deepening: struct {
                     self.explorer.seen = [String]{}
                     loop config in configs {
                         if config_kind(work, config) == kind {
-                            self.explorer.after(work, config.node, config.stack, out)
+                            self.explorer.after(work, config.node, config.stack, ^out)
                         }
                     }
                 }
@@ -471,14 +471,14 @@ plan_decisions: fn(work: ^GrammarWork) Never! {
                 next
             }
             ^set: work.first[start].copy()
-            if work.nullable[start] -> _: set_union(set, work.follow[n])
+            if work.nullable[start] -> _: set_union(^set, work.follow[n])
             sets.push(set)
         }
         ^clash: false
         ^seen: empty_set(words)
         loop set in sets {
             if set_meets(seen, set) -> clash = true
-            _: set_union(seen, set)
+            _: set_union(^seen, set)
         }
         if !clash {
             // Each kind is in one branch's set: sort the kinds, each with its
@@ -507,8 +507,8 @@ plan_decisions: fn(work: ^GrammarWork) Never! {
         loop start in starts {
             deepening.explorer.seen = [String]{}
             ^out: [Config]{}
-            if start < 0 -> deepening.explorer.after(work, n, [Int]{}, out) else {
-                deepening.explorer.enter(work, start, [Int]{}, out)
+            if start < 0 -> deepening.explorer.after(work, n, [Int]{}, ^out) else {
+                deepening.explorer.enter(work, start, [Int]{}, ^out)
             }
             branches.push(out)
         }

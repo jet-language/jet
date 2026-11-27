@@ -107,7 +107,7 @@ sema_failure_union_typed: fn(ty: Type) -> Bool Never! {
 sema_failure_union_add_member: fn(context: ^SemaCheckContext, ty: Type) Never! {
     if ty == {
         .Union(members) -> {
-            loop member in members -> sema_failure_union_add_member(context, member)
+            loop member in members -> sema_failure_union_add_member(^context, member)
             return
         }
         .String -> {
@@ -144,7 +144,7 @@ sema_failure_union_unparen: fn(value: Expr) -> Expr Never! {
 // so the ordinary check that follows sees the body unchanged.
 sema_failure_union_probe_type: fn(value: Expr, check: ^SemaBodyCheck) -> Type? {
     ^probe_diagnostics: [Diagnostic]{}
-    checked: sema_probe_expression(value, None, check, probe_diagnostics) ?? return None
+    checked: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return None
     Val(checked.ty)
 }
 
@@ -165,10 +165,10 @@ sema_failure_union_record_err: fn(call: Call, check: ^SemaBodyCheck) {
             loop argument in args {
                 if argument == {
                     .Positional(inner) -> {
-                        payload.push(SemaFailureCaseField{label: None, ty: sema_failure_union_probe_type(inner, check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
+                        payload.push(SemaFailureCaseField{label: None, ty: sema_failure_union_probe_type(inner, ^check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
                     }
                     .Named(label, inner) -> {
-                        payload.push(SemaFailureCaseField{label: Val(label), ty: sema_failure_union_probe_type(inner, check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
+                        payload.push(SemaFailureCaseField{label: Val(label), ty: sema_failure_union_probe_type(inner, ^check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
                     }
                 }
             }
@@ -180,11 +180,11 @@ sema_failure_union_record_err: fn(call: Call, check: ^SemaBodyCheck) {
         check.context.failure_union_general = true
         return
     }
-    ty: sema_failure_union_probe_type(value, check) ?? {
+    ty: sema_failure_union_probe_type(value, ^check) ?? {
         check.context.failure_union_general = true
         return
     }
-    sema_failure_union_add_member(check.context, ty)
+    sema_failure_union_add_member(^check.context, ty)
 }
 
 // `find` gives `FindError`; `parse_age` gives `ParseAgeError`; known
@@ -279,8 +279,8 @@ sema_failure_union_mint: fn(graph: ^SemaRegistrationGraph, row: SemaFailureUnion
     start: diagnostics.len()
     if clash {
         diagnostics.push(sema_error("E0105", cases[0].span, "`{name}` creates error cases, but the type `{owned}` already exists", "cases written as `Err(.Case(…))` in `{name}` form its own error type, named `{owned}` after the function", "write the failure contract of `{name}` (for example `-> T {owned}!`), or rename the declared `{owned}`"))
-        sema_attach_diagnostic_source_locations(diagnostics, start, segments)
-        sema_failure_union_settle_untyped(row.module_index, cases, settled)
+        sema_attach_diagnostic_source_locations(^diagnostics, start, segments)
+        sema_failure_union_settle_untyped(row.module_index, cases, ^settled)
         return None
     }
     ^variants: [Variant]{}
@@ -312,11 +312,11 @@ sema_failure_union_mint: fn(graph: ^SemaRegistrationGraph, row: SemaFailureUnion
     source_origin: graph.modules[module_index].source_origin.copy()
     ^register_diagnostics: [Diagnostic]{}
     registered_module: module_text(graph.module_table, graph.modules[module_index].module_identity)
-    if !sema_registration_add_root(graph.modules[module_index], registered_module, graph.symbols, item, source_file, source_origin, segments, register_diagnostics) || register_diagnostics.len() > 0 {
-        sema_graph_module_rollback(graph.modules[module_index], mark, owned)
+    if !sema_registration_add_root(^graph.modules[module_index], registered_module, ^graph.symbols, item, source_file, source_origin, segments, ^register_diagnostics) || register_diagnostics.len() > 0 {
+        sema_graph_module_rollback(^graph.modules[module_index], mark, owned)
         loop diagnostic in register_diagnostics -> diagnostics.push(diagnostic)
-        sema_attach_diagnostic_source_locations(diagnostics, start, segments)
-        sema_failure_union_settle_untyped(module_index, cases, settled)
+        sema_attach_diagnostic_source_locations(^diagnostics, start, segments)
+        sema_failure_union_settle_untyped(module_index, cases, ^settled)
         return None
     }
     graph.modules[module_index].program.items.push(item.move())
@@ -332,8 +332,8 @@ sema_failure_union_mint: fn(graph: ^SemaRegistrationGraph, row: SemaFailureUnion
         trail.entries.push(SemaGraphUndo.NominalIndexes{symbol_rows: graph.nominal_symbol_rows, slots: graph.nominal_row_names, buckets: graph.nominal_row_buckets})
         trail.nominal_indexes_saved = true
     }
-    sema_registration_index_nominal_rows(graph, module_index, first_nominal)
-    sema_attach_diagnostic_source_locations(diagnostics, start, segments)
+    sema_registration_index_nominal_rows(^graph, module_index, first_nominal)
+    sema_attach_diagnostic_source_locations(^diagnostics, start, segments)
     Val(Type.Named{name: owned})
 }
 
@@ -376,7 +376,7 @@ sema_failure_union_drop_settled: fn(modules: ^[SemaGraphModuleResult], settled: 
 
 sema_failure_union_flatten: fn(ty: Type, flat: ^[Type]) Never! {
     if ty == .Union(members) {
-        loop member in members -> sema_failure_union_flatten(member, flat)
+        loop member in members -> sema_failure_union_flatten(member, ^flat)
         return
     }
     loop existing in flat {
@@ -391,8 +391,8 @@ sema_failure_union_flatten: fn(ty: Type, flat: ^[Type]) Never! {
 // canonical order (type_union_sort); one surviving member is that member.
 sema_failure_union_canonical: fn(members: [Type]) -> Type Never! {
     ^flat: [Type]{}
-    loop member in members -> sema_failure_union_flatten(member, flat)
-    type_union_sort(flat)
+    loop member in members -> sema_failure_union_flatten(member, ^flat)
+    type_union_sort(^flat)
     if flat.len() == 0 -> return Type.Named{name: "Unit"}
     if flat.len() == 1 -> return flat[0]
     Type.Union{members: flat}
@@ -450,7 +450,7 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         ^updated: sema_registration_function_with_body(graph.modules[module_index], graph.modules[module_index].functions[projection.row])
         updated.return_type = Val(projection.return_type)
         updated.return_type_span = None
-        ^row: sema_registration_function(updated, graph.modules[module_index].functions[projection.row].raw_protocol_return, graph.modules[module_index].module_identity, module_text(graph.module_table, graph.modules[module_index].module_identity), None, graph.symbols, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].source_segments, unused_diagnostics, false, graph.modules[module_index].functions[projection.row].item_index)
+        ^row: sema_registration_function(updated, graph.modules[module_index].functions[projection.row].raw_protocol_return, graph.modules[module_index].module_identity, module_text(graph.module_table, graph.modules[module_index].module_identity), None, ^graph.symbols, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].source_segments, ^unused_diagnostics, false, graph.modules[module_index].functions[projection.row].item_index)
         if declaring_slot[module_index] < 0 {
             declaring_slot[module_index] = declaring.len()
             declaring.push(module_index)
@@ -543,7 +543,7 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
     if rows.len() == 0 -> return projected
     loop row_index in 0..<rows.len() {
         cases: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index].union_cases
-        minted: sema_failure_union_mint(graph, rows[row_index], cases, diagnostics, trail, projected.settled) ?? next
+        minted: sema_failure_union_mint(^graph, rows[row_index], cases, ^diagnostics, ^trail, ^projected.settled) ?? next
         rows[row_index].members.push(minted)
         projected.modules.push(rows[row_index].module_index)
         projected.minted = true
@@ -609,7 +609,7 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
         projections.push(SemaFailureProjection{key: key, module_index: module_index, row: function_row, return_type: contract})
         projected.modules.push(module_index)
     }
-    sema_failure_project_returns(graph, projections, trail)
+    sema_failure_project_returns(^graph, projections, ^trail)
     projected.keys = loop projection in projections -> projection.key
     projected
 }
@@ -679,13 +679,13 @@ sema_failure_project_infallible: fn(graph: ^SemaRegistrationGraph, solved: [Stri
             .Foreign(_, _) -> {}
             .NominalMethod(_, _, _) | .ImplMethod(_, _, _) -> {
                 loop site in sema_failure_method_rows(graph, row) {
-                    sema_failure_project_method_site(graph, site, trail)
+                    sema_failure_project_method_site(^graph, site, ^trail)
                 }
                 methods.push(key.copy())
             }
         }
     }
-    sema_failure_project_returns(graph, projections, trail)
+    sema_failure_project_returns(^graph, projections, ^trail)
     ^projected: loop projection in projections -> projection.key
     loop key in methods -> projected.push(key)
     projected

@@ -74,7 +74,7 @@ PEMBlock: struct {
     impl Close {
         close: fn(^^self) {
             ^der: self.der.move()
-            core.crypto.wipe(der)
+            core.crypto.wipe(^der)
         }
     }
 }
@@ -144,7 +144,7 @@ LAYOUT_INVALID: U8{5}
 /// The padded Base64 of src, no line breaks (mbedtls_base64_encode).
 base64_encode: fn(src: [U8]) -> [U8] Never! {
     ^out: [U8]{}
-    cipher.reserve(out, (src.len() + 2) /% 3 * 4)
+    cipher.reserve(^out, (src.len() + 2) /% 3 * 4)
     whole: src.len() /% 3
     loop b in 0..<whole {
         c1: src[3 * b]
@@ -208,7 +208,7 @@ base64_decode: fn(src: [U8]) -> [U8] Base64Error! {
     // Digits come in 4k, 4k + 2 or 4k + 3; with the padding, in 4k.
     if (n - equals) %% 4 == 1 || n %% 4 != 0 -> return Err(.InvalidCharacter)
     ^out: [U8]{}
-    cipher.reserve(out, n /% 4 * 3 - equals)
+    cipher.reserve(^out, n /% 4 * 3 - equals)
     ^x: U32{0}
     ^digits: 0
     loop c in src {
@@ -333,24 +333,24 @@ get_iv: fn(data: [U8], at: Int, count: Int) -> [U8] PEMError! {
 // (pem_pbkdf1).
 pbkdf1: fn(keylen: Int, iv: [U8], pwd: [U8]) -> [U8] Never! {
     ^ctx: hashes.hash_start(.MD5)
-    hashes.hash_update(ctx, pwd)
-    hashes.hash_update_range(ctx, iv, 0, 8)
-    ^first: hashes.hash_finish(ctx)
+    hashes.hash_update(^ctx, pwd)
+    hashes.hash_update_range(^ctx, iv, 0, 8)
+    ^first: hashes.hash_finish(^ctx)
     if keylen <= 16 {
         key: cipher.bytes_of(first, 0, keylen)
-        core.crypto.wipe(first)
+        core.crypto.wipe(^first)
         return key
     }
     ^key: first.copy()
     ^more: hashes.hash_start(.MD5)
-    hashes.hash_update(more, first)
-    hashes.hash_update(more, pwd)
-    hashes.hash_update_range(more, iv, 0, 8)
-    ^second: hashes.hash_finish(more)
+    hashes.hash_update(^more, first)
+    hashes.hash_update(^more, pwd)
+    hashes.hash_update_range(^more, iv, 0, 8)
+    ^second: hashes.hash_finish(^more)
     count: if keylen < 32 -> keylen - 16 else -> 16
     loop i in 0..<count -> key.push(second[i])
-    core.crypto.wipe(first)
-    core.crypto.wipe(second)
+    core.crypto.wipe(^first)
+    core.crypto.wipe(^second)
     key
 }
 
@@ -366,26 +366,26 @@ decrypt: fn(alg: PEMCipher, iv: ^[U8], body: [U8], pwd: [U8]) -> [U8] PEMError! 
     ^key: pbkdf1(keylen, iv, pwd)
     if alg == .DESCBC {
         k: des.des_setkey_dec(key) ?? {
-            core.crypto.wipe(key)
+            core.crypto.wipe(^key)
             return Err(.DES(err))
         }
-        core.crypto.wipe(key)
-        out: des.des_crypt_cbc(k, .Decrypt, iv, body)
+        core.crypto.wipe(^key)
+        out: des.des_crypt_cbc(k, .Decrypt, ^iv, body)?
         return Ok(out)
     }
     if alg == .DESEDE3CBC {
         k: des.des3_set3key_dec(key) ?? {
-            core.crypto.wipe(key)
+            core.crypto.wipe(^key)
             return Err(.DES(err))
         }
-        core.crypto.wipe(key)
-        out: des.des_crypt_cbc(k, .Decrypt, iv, body)
+        core.crypto.wipe(^key)
+        out: des.des_crypt_cbc(k, .Decrypt, ^iv, body)?
         return Ok(out)
     }
     k: cipher.aes_key(key, true) ?? panic("PEM AES key size")
-    core.crypto.wipe(key)
+    core.crypto.wipe(^key)
     ^out: [U8]{}
-    if !cipher.cbc(k, true, iv, body, 0, body.len(), out) -> return Err(.AESInvalidInputLength)
+    if !cipher.cbc(k, true, ^iv, body, 0, body.len(), ^out) -> return Err(.AESInvalidInputLength)
     Ok(out)
 }
 
@@ -472,7 +472,7 @@ pem_read_buffer: fn(header: String, footer: String, data: [U8], pwd: [U8]?) -> P
     if body.len() == 0 -> return Err(.BadInputData)
     if !encrypted -> return Ok(PEMBlock{der: body.move(), used: used})
     ^sealed: sealed_body(body)
-    der: open_block(alg, iv, sealed, pwd)
+    der: open_block(alg, ^iv, ^sealed, pwd)?
     Ok(PEMBlock{der: der, used: used})
 }
 
@@ -484,18 +484,18 @@ sealed_body: fn(body: [U8]) -> [U8] Never! { body.copy() }
 // The decrypted, unpadded body of an encrypted block; body is wiped on every
 // path.
 open_block: fn(alg: PEMCipher, iv: ^[U8], body: ^[U8], pwd: [U8]?) -> [U8] PEMError! {
-    secret: pwd ?? return refuse(body, .PasswordRequired)
-    ^plain: decrypt(alg, iv, body, secret) ?? return refuse(body, err)
-    core.crypto.wipe(body)
-    keep: unpadded_len(plain) ?? return refuse(plain, err)
+    secret: pwd ?? return refuse(^body, .PasswordRequired)?
+    ^plain: decrypt(alg, ^iv, body, secret) ?? return refuse(^body, err)?
+    core.crypto.wipe(^body)
+    keep: unpadded_len(plain) ?? return refuse(^plain, err)?
     der: cipher.bytes_of(plain, 0, keep)
-    core.crypto.wipe(plain)
+    core.crypto.wipe(^plain)
     Ok(der)
 }
 
 // Wipe buf and fail with e.
 refuse: fn(buf: ^[U8], e: PEMError) -> [U8] PEMError! {
-    core.crypto.wipe(buf)
+    core.crypto.wipe(^buf)
     Err(e.copy())
 }
 
@@ -515,7 +515,7 @@ pem_write_buffer: fn(header: String, footer: String, der: [U8]) -> [U8] Never! {
     hb: header.bytes()
     fb: footer.bytes()
     ^out: [U8]{}
-    cipher.reserve(out, hb.len() + encoded.len() + (encoded.len() + 63) /% 64 + fb.len())
+    cipher.reserve(^out, hb.len() + encoded.len() + (encoded.len() + 63) /% 64 + fb.len())
     loop b in hb -> out.push(b)
     ^at: 0
     loop at < encoded.len() {

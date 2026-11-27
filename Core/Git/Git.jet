@@ -56,11 +56,11 @@ Repo: struct {
         // `added TAB deleted TAB path` records, a renamed file under its new
         // path; the patch's `rename from` lines name the paths renames remove.
         loop record in git_fields(receipt.output) {
-            git_add_path(paths, record.partition("\t").tail.partition("\t").tail)
+            git_add_path(^paths, record.partition("\t").tail.partition("\t").tail)
         }
         loop line in (core.files.read(patch) ?? "").lines() {
             if line.starts_with("rename from ") {
-                git_add_path(paths, line.removeprefix("rename from "))
+                git_add_path(^paths, line.removeprefix("rename from "))
             }
         }
         paths
@@ -72,7 +72,7 @@ Repo: struct {
         if !git_ran(self.spec(Sh{"git apply --index {patch}"})) -> return Err(.NoApply)
         listed: self.spec(Sh{"git diff --cached --name-only --no-renames -z"}).run() ?? return Err(.NoCommit)
         paths: git_fields(listed.output).filter(fn(path) { path != "" })
-        sha: git_commit_staged(self, paths.copy(), message)
+        sha: git_commit_staged(self, paths.copy(), message)?
         Landed{sha: sha, paths: paths}
     }
 
@@ -81,15 +81,15 @@ Repo: struct {
     /// the new commit's short sha.
     commit: fn(self, paths: [String], message: String) -[Exec, Time.Wait]> String GitError! {
         if !git_ran(self.spec(Sh{"git add -A -f --"}.extend(paths.copy()))) -> return Err(.NoCommit)
-        git_commit_staged(self, paths, message)
+        git_commit_staged(self, paths, message)?
     }
 
     /// The tree of `commit` written into `dir`, created first
     /// (`git archive COMMIT | tar -x -C DIR`).
     export: fn(self, commit: String, dir: String) -[Exec, Time.Wait, FS.Write]> IOError! {
-        core.files.create_dir_all(dir)
-        receipt: core.process.pipeline([ProcessSpec]{self.spec(Sh{"git archive {commit}"}), Sh{"tar -x -C {dir}"}.spec()})
-        core.process.check(receipt)
+        core.files.create_dir_all(dir)?
+        receipt: core.process.pipeline([ProcessSpec]{self.spec(Sh{"git archive {commit}"}), Sh{"tar -x -C {dir}"}.spec()})?
+        core.process.check(receipt)?
     }
 
     /// How the tracked files differ from the tree at `dir` (an export that
@@ -98,8 +98,8 @@ Repo: struct {
     /// compared; `skip` names directories never entered under `dir` (build
     /// output).
     drift: fn(self, dir: String, skip: [String]{[String]{}}) -[Exec, Time.Wait, FS.Read]> [Drift] IOError! {
-        listed: self.spec(Sh{"git ls-files -z"}).run()
-        core.process.check(listed)
+        listed: self.spec(Sh{"git ls-files -z"}).run()?
+        core.process.check(listed)?
         tracked: git_fields(listed.output).filter(fn(path) { path != "" })
         ^found: [Drift]{}
         loop path in tracked.copy() {
@@ -117,7 +117,7 @@ Repo: struct {
                 }
             }
         }
-        git_extra(dir, "", Set.from(tracked), skip, found)
+        git_extra(dir, "", Set.from(tracked), skip, ^found)
         found
     }
 }
@@ -198,7 +198,7 @@ priv internal: module {
             path: if rel == "" -> entry.name.copy() else -> "{rel}/{entry.name}"
             if {
                 entry.is_dir && !core.files.is_symlink(entry.path) -> {
-                    if !skip.contains(entry.name) -> git_extra(root, path, tracked, skip, found)
+                    if !skip.contains(entry.name) -> git_extra(root, path, tracked, skip, ^found)
                 }
                 !tracked.has(path) -> found.push(Drift{path: path, tracked: false, tested: true})
             }

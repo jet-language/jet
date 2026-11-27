@@ -80,7 +80,7 @@ sema_recorded_note: fn(check: ^SemaBodyCheck, callee: SymbolID, name: String, na
         receiver_known = sema_rule_known(value, check)
         receiver_span = value.span
     }
-    heard: sema_rule_call_value(graph, Val(callee), name, name_span, Span{start: name_span.start, end: end}, args, type_args, receiver_type, receiver_known, receiver_span, None, [String]{}, owner, check)
+    heard: sema_rule_call_value(graph, Val(callee), name, name_span, Span{start: name_span.start, end: end}, args, type_args, receiver_type, receiver_known, receiver_span, None, [String]{}, owner, ^check)
     check.context.recorded_calls.push(SemaRecordedCall{function_key: owner, call: sema_recorded_call_value(heard), at: name_span.start, returned: false})
 }
 
@@ -171,8 +171,8 @@ sema_recorded_info_filled: fn(info: ^^TComptimeValue, source: SemaRuleFunctionSo
 sema_recorded_info_with: fn(info: ^^TComptimeValue, lists: ^^SemaRecordedLists) -> TComptimeValue {
     ^value: info.move()
     if value.in_place() == .Struct(_, fields) {
-        sema_recorded_field_put(fields, "recorded", lists.recorded.move())
-        sema_recorded_field_put(fields, "returns", lists.returns.move())
+        sema_recorded_field_put(^fields, "recorded", lists.recorded.move())
+        sema_recorded_field_put(^fields, "returns", lists.returns.move())
     }
     value
 }
@@ -194,7 +194,7 @@ sema_recorded_field_put: fn(fields: ^[TComptimeField], name: String, values: ^^[
 // call's value that one of them names.
 sema_recorded_mark_returned: fn(statements: [Stmt], calls: ^[SemaRecordedCall]) {
     ^returned: [Int]{}
-    sema_recorded_returned_statements(statements, [SemaRecordedAlias]{}, returned, tail: true)
+    sema_recorded_returned_statements(statements, [SemaRecordedAlias]{}, ^returned, tail: true)
     loop index in 0..<calls.len() {
         if returned.contains(calls[index].at) -> calls[index].returned = true
     }
@@ -209,33 +209,33 @@ sema_recorded_returned_statements: fn(statements: [Stmt], initial: [SemaRecorded
         last: tail && position == statements.len() - 1
         if statement == {
             .Expr(expression) -> {
-                values: sema_recorded_returned_expr(expression, aliases, returned)
+                values: sema_recorded_returned_expr(expression, aliases, ^returned)
                 if last -> returned.extend(values)
             }
             .Return(value, _) -> {
                 if value == .Val(expression) {
-                    values: sema_recorded_returned_expr(expression, aliases, returned)
+                    values: sema_recorded_returned_expr(expression, aliases, ^returned)
                     returned.extend(values)
                 }
             }
             .Val(binding) -> {
-                values: sema_recorded_returned_expr(binding.init, aliases, returned)
-                sema_recorded_alias_bind(aliases, binding.name, values.move())
+                values: sema_recorded_returned_expr(binding.init, aliases, ^returned)
+                sema_recorded_alias_bind(^aliases, binding.name, values.move())
             }
             .Assign(target, _, _, value) -> {
-                values: sema_recorded_returned_expr(value, aliases, returned)
-                if target == .Local(name, _) -> sema_recorded_alias_bind(aliases, name, values.move())
+                values: sema_recorded_returned_expr(value, aliases, ^returned)
+                if target == .Local(name, _) -> sema_recorded_alias_bind(^aliases, name, values.move())
             }
             .Switch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_recorded_returned_statements(arm.body, aliases, returned, tail: last)
-                if else_body == .Val(body) -> sema_recorded_returned_statements(body, aliases, returned, tail: last)
+                loop arm in arms -> sema_recorded_returned_statements(arm.body, aliases, ^returned, tail: last)
+                if else_body == .Val(body) -> sema_recorded_returned_statements(body, aliases, ^returned, tail: last)
             }
             // A block whose last line is its value.
             .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Shield(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ContextBlock(_, body, _) | .AssumeDet(_, _, body, _) -> {
-                sema_recorded_returned_statements(body, aliases, returned, tail: last)
+                sema_recorded_returned_statements(body, aliases, ^returned, tail: last)
             }
             .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .Reactive(body, _) | .Defer(body, _) | .Switched(_, body, _) | .TaskGroup(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .Live(body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-                sema_recorded_returned_statements(body, aliases, returned)
+                sema_recorded_returned_statements(body, aliases, ^returned)
             }
             .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
         }
@@ -259,12 +259,12 @@ sema_recorded_alias_bind: fn(aliases: ^[SemaRecordedAlias], name: String, values
 // A `return` inside it appends to `returned`.
 sema_recorded_returned_expr: fn(expression: Expr, aliases: [SemaRecordedAlias], returned: ^[Int]) -> [Int] {
     if expression == {
-        .Paren(inner, _, _) | .Ok(inner, _, _) | .Try(inner, _, _, _, _) -> return sema_recorded_returned_expr(inner, aliases, returned)
+        .Paren(inner, _, _) | .Ok(inner, _, _) | .Try(inner, _, _, _, _) -> return sema_recorded_returned_expr(inner, aliases, ^returned)
         .If(_, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_recorded_returned_statements(then_body, aliases, returned)
-            sema_recorded_returned_statements(else_body, aliases, returned)
-            ^values: sema_recorded_returned_expr(then_value, aliases, returned)
-            values.extend(sema_recorded_returned_expr(else_value, aliases, returned))
+            sema_recorded_returned_statements(then_body, aliases, ^returned)
+            sema_recorded_returned_statements(else_body, aliases, ^returned)
+            ^values: sema_recorded_returned_expr(then_value, aliases, ^returned)
+            values.extend(sema_recorded_returned_expr(else_value, aliases, ^returned))
             return values
         }
         .Ident(name, _, _) -> {
@@ -274,21 +274,21 @@ sema_recorded_returned_expr: fn(expression: Expr, aliases: [SemaRecordedAlias], 
         }
         .Call(call, _) -> {
             // `Ok(value)` parses as a call named `Ok`.
-            if call.name == "Ok" && call.args.len() == 1 -> return sema_recorded_returned_expr(call.args[0].expr, aliases, returned)
+            if call.name == "Ok" && call.args.len() == 1 -> return sema_recorded_returned_expr(call.args[0].expr, aliases, ^returned)
             return [Int]{call.name_span.start}
         }
         .MethodCall(_, _, method_span, _, _, _, _) -> return [Int]{method_span.start}
         .OrFallback(inner, fallback, _, _, _) -> {
-            ^values: sema_recorded_returned_expr(inner, aliases, returned)
+            ^values: sema_recorded_returned_expr(inner, aliases, ^returned)
             if fallback == {
-                .Value(other) -> values.extend(sema_recorded_returned_expr(other, aliases, returned))
+                .Value(other) -> values.extend(sema_recorded_returned_expr(other, aliases, ^returned))
                 .Block(body, value, _) -> {
-                    sema_recorded_returned_statements(body, aliases, returned)
-                    if value == .Val(other) -> values.extend(sema_recorded_returned_expr(other, aliases, returned))
+                    sema_recorded_returned_statements(body, aliases, ^returned)
+                    if value == .Val(other) -> values.extend(sema_recorded_returned_expr(other, aliases, ^returned))
                 }
                 .Return(value, _) -> {
                     if value == .Val(other) {
-                        found: sema_recorded_returned_expr(other, aliases, returned)
+                        found: sema_recorded_returned_expr(other, aliases, ^returned)
                         returned.extend(found)
                     }
                 }

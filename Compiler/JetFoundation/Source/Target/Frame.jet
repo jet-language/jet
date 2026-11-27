@@ -39,8 +39,8 @@ jet_frame_types: fn(defs: ^^[TTypeDef]) -> JetFrameTypes Never! {
     owned: defs.move()
     ^keys: name_column_table(owned.len() * 2)
     ^rows: name_column(owned.len() * 2)
-    loop (index, definition) in owned { name_column_set_first(keys, rows, definition.key, index) }
-    loop (index, definition) in owned { name_column_set_first(keys, rows, definition.name, index) }
+    loop (index, definition) in owned { name_column_set_first(^keys, ^rows, definition.key, index) }
+    loop (index, definition) in owned { name_column_set_first(^keys, ^rows, definition.name, index) }
     // -3 not yet computed, -2 generic, -1 unknown/cycle, >= 0 cached storage bytes.
     ^fixed: [Int]{}
     if owned.len() > 0 -> fixed.try_reserve(owned.len()) ?? ()
@@ -49,7 +49,7 @@ jet_frame_types: fn(defs: ^^[TTypeDef]) -> JetFrameTypes Never! {
     // Precompute every non-generic declaration's storage once.
     ^laying: [Int]{}
     loop row in 0..<types.defs.len() {
-        if types.fixed_storage[row] == -3 -> ^_: jet_frame_precompute_row(types, row, laying)
+        if types.fixed_storage[row] == -3 -> ^_: jet_frame_precompute_row(^types, row, ^laying)
     }
     types
 }
@@ -64,8 +64,8 @@ jet_frame_precompute_row: fn(types: ^JetFrameTypes, row: Int, laying: ^[Int]) ->
     ^result: -1
     if types.defs[row].kind == {
         .Enum(_, _) | .UnitFamily(_, _) -> { result = 0 }
-        .Distinct(base, _) -> { result = jet_frame_precompute_type(types, base, laying) }
-        .Alias(target) -> { result = jet_frame_precompute_type(types, target, laying) }
+        .Distinct(base, _) -> { result = jet_frame_precompute_type(^types, base, ^laying) }
+        .Alias(target) -> { result = jet_frame_precompute_type(^types, target, ^laying) }
         .Struct(fields, _) -> {
             ^total: 0
             ^ok: true
@@ -75,7 +75,7 @@ jet_frame_precompute_row: fn(types: ^JetFrameTypes, row: Int, laying: ^[Int]) ->
                     total += 8
                     next
                 }
-                bytes: jet_frame_precompute_type(types, fields[field_idx].ty, laying)
+                bytes: jet_frame_precompute_type(^types, fields[field_idx].ty, ^laying)
                 if bytes < 0 {
                     ok = false
                     break
@@ -94,12 +94,12 @@ jet_frame_precompute_type: fn(types: ^JetFrameTypes, ty: Type, laying: ^[Int]) -
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Measure(_) -> 0
         .List(_) | .Map(_, _, _) -> 24
-        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_precompute_type(types, base, laying)
-        .Tagged(_, inner) -> jet_frame_precompute_type(types, inner, laying)
+        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_precompute_type(^types, base, ^laying)
+        .Tagged(_, inner) -> jet_frame_precompute_type(^types, inner, ^laying)
         .Tuple(fields) -> {
             ^total: 0
             loop field in fields {
-                bytes: jet_frame_precompute_type(types, field.ty, laying)
+                bytes: jet_frame_precompute_type(^types, field.ty, ^laying)
                 if bytes < 0 -> return -1
                 total += jet_frame_member_bytes(bytes)
             }
@@ -107,7 +107,7 @@ jet_frame_precompute_type: fn(types: ^JetFrameTypes, ty: Type, laying: ^[Int]) -
         }
         .FixedList(elem, len) -> {
             if len == .Literal(_, count) {
-                element: jet_frame_precompute_type(types, elem, laying)
+                element: jet_frame_precompute_type(^types, elem, ^laying)
                 if element < 0 -> return -1
                 inline: count * jet_frame_member_bytes(element)
                 return if inline > 24 -> inline else -> 24
@@ -118,11 +118,11 @@ jet_frame_precompute_type: fn(types: ^JetFrameTypes, ty: Type, laying: ^[Int]) -
             if name == "Unit" || name == "()" || name == "Never" -> return 0
             row: name_column_get(types.keys, types.rows, name) ?? return -1
             if types.fixed_storage[row] == -2 -> return -1
-            jet_frame_precompute_row(types, row, laying)
+            jet_frame_precompute_row(^types, row, ^laying)
         }
         .Apply(name, args) -> {
             if name == "SharedSnapshot" && args.len() == 2 {
-                captured: jet_frame_precompute_type(types, args[1], laying)
+                captured: jet_frame_precompute_type(^types, args[1], ^laying)
                 if captured < 0 -> return -1
                 return 16 + jet_frame_member_bytes(captured)
             }

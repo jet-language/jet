@@ -47,7 +47,7 @@ SemaWebTypes: struct {
 
 // The id of `name` in `types`, with its columns grown to cover it.
 sema_web_type_id: fn(types: ^SemaWebTypes, name: String) -> Int Never! {
-    id: name_index(name_intern(types.names, name))
+    id: name_index(name_intern(^types.names, name))
     loop types.struct_at.len() <= id {
         types.struct_at.push(-1)
         types.enum_at.push(-1)
@@ -69,7 +69,7 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         is_entry: graph.modules[registration].module_identity == graph.entry_module_identity
         file_prefix: if is_entry -> String?{None} else -> Val(graph.modules[registration].module_name)
         spans: sema_web_rows(modules[module_index].functions)
-        sema_web_collect(program.items, program.web_target_ceiling, None, None, file_prefix, module_index, registration, spans, metas, types, active: active)
+        sema_web_collect(program.items, program.web_target_ceiling, None, None, file_prefix, module_index, registration, spans, ^metas, ^types, active: active)
     }
     if metas.len() == 0 {
         return
@@ -109,10 +109,10 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         ^meta_of: [Int]{-1}
         loop at in 0..<metas.len() {
             if metas[at].row < 0 -> next
-            id: name_index(name_intern(keys, modules[metas[at].slot].functions[metas[at].row].key))
+            id: name_index(name_intern(^keys, modules[metas[at].slot].functions[metas[at].row].key))
             if id == meta_of.len() -> meta_of.push(at) else -> meta_of[id] = at
         }
-        edges: sema_web_resolve_edges(modules, metas, keys, meta_of, threads)
+        edges: sema_web_resolve_edges(modules, metas, keys, meta_of, threads)?
         callee_first = edges.first.move()
         callees = edges.callees.move()
     }
@@ -145,7 +145,7 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         }
     }
     if any_js || active || any_server {
-        sema_web_placement_check(modules, graph, metas, buckets, callee_first, callees, active, diagnostics)
+        sema_web_placement_check(modules, graph, metas, buckets, callee_first, callees, active, ^diagnostics)
     }
     if !active {
         return
@@ -184,7 +184,7 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
             found.push(sema_error("E-WEB-CROSS-PARTITION", meta.name_span, "`{meta.key}` is compiled to {sema_web_bucket_name(buckets[at])} but calls `{metas[callee].name}`, which lives in {sema_web_bucket_name(buckets[callee])}", "the web backend keeps DOM/view code in JS and compute in WASM; a direct call across that boundary is not allowed yet", "move the call behind a generated bridge, colocate both functions in the same bucket, or adjust their `#Target(Wasm|JS)` markers"))
         }
         if found.len() == 0 -> next
-        sema_attach_diagnostic_source_locations(found, 0, graph.modules[meta.registration].source_segments)
+        sema_attach_diagnostic_source_locations(^found, 0, graph.modules[meta.registration].source_segments)
         loop diagnostic in found -> diagnostics.push(diagnostic)
     }
 }
@@ -260,8 +260,8 @@ sema_web_placement_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
             }
         }
         if found.len() == 0 -> next
-        ^_: name_intern(reported, function.key)
-        sema_attach_diagnostic_source_locations(found, 0, graph.modules[meta.registration].source_segments)
+        ^_: name_intern(^reported, function.key)
+        sema_attach_diagnostic_source_locations(^found, 0, graph.modules[meta.registration].source_segments)
         loop diagnostic in found -> diagnostics.push(diagnostic)
     }
 }
@@ -342,7 +342,7 @@ sema_web_resolve_edges: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta
     workers: compiler_threads_admit(threads, metas.len(), work, SEMA_WEB_EDGES_PER_THREAD, 0, 0)
     bounds: compiler_threads_partition(weights, workers)
     ^edges: SemaWebEdges{first: [Int]{}, callees: [Int]{}}
-    loop part in sema_web_resolve_parts(modules, metas, keys, meta_of, bounds, 0) {
+    loop part in sema_web_resolve_parts(modules, metas, keys, meta_of, bounds, 0)? {
         base: edges.callees.len()
         loop start in part.first -> edges.first.push(base + start)
         loop callee in part.callees -> edges.callees.push(callee)
@@ -363,7 +363,7 @@ sema_web_resolve_parts: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta
     }
     task.group sema_web_threads {
         head: task sema_web_resolve_part(modules, metas, keys, meta_of, bounds[part], bounds[part + 1])
-        rest: sema_web_resolve_parts(modules, metas, keys, meta_of, bounds, part + 1)
+        rest: sema_web_resolve_parts(modules, metas, keys, meta_of, bounds, part + 1)?
         done.push(compiler_threads_joined(head))
         loop edges in rest.move() -> done.push(edges)
     }
@@ -446,51 +446,51 @@ sema_web_collect: fn(items: [Item], file_ceiling: WebBucket?, module_ceiling: We
     loop item in items {
         if item == {
             .Func(function) -> {
-                sema_web_push(function, None, file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, metas, active: active)
+                sema_web_push(function, None, file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
             }
             .Struct(structure) -> {
                 if active {
-                    type_id: sema_web_type_id(types, structure.name)
+                    type_id: sema_web_type_id(^types, structure.name)
                     if types.struct_at[type_id] < 0 {
                         types.struct_at[type_id] = types.structs.len()
                         types.structs.push(structure.copy())  // copy: the program's items keep the declaration
                     }
                 }
                 loop method in structure.methods {
-                    sema_web_push(method, Val(structure.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, metas, active: active)
+                    sema_web_push(method, Val(structure.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                 }
                 loop implementation in structure.trait_impls {
                     loop method in implementation.methods {
-                        sema_web_push(method, Val(structure.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, metas, active: active)
+                        sema_web_push(method, Val(structure.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                     }
                 }
             }
             .Enum(enumeration) -> {
                 if active {
-                    type_id: sema_web_type_id(types, enumeration.name)
+                    type_id: sema_web_type_id(^types, enumeration.name)
                     if types.enum_at[type_id] < 0 {
                         types.enum_at[type_id] = types.enums.len()
                         types.enums.push(enumeration.copy())  // copy: the program's items keep the declaration
                     }
                 }
                 loop method in enumeration.methods {
-                    sema_web_push(method, Val(enumeration.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, metas, active: active)
+                    sema_web_push(method, Val(enumeration.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                 }
                 loop implementation in enumeration.trait_impls {
                     loop method in implementation.methods {
-                        sema_web_push(method, Val(enumeration.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, metas, active: active)
+                        sema_web_push(method, Val(enumeration.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                     }
                 }
             }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_web_push(method, Val(implementation.type_name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, metas, active: active)
+                    sema_web_push(method, Val(implementation.type_name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                 }
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
                     inner: sema_web_ceiling_or(code_module.web_target, sema_web_ceiling_or(module_ceiling, file_ceiling))
-                    sema_web_collect(body, file_ceiling, inner, Val(code_module.name), file_prefix, module_index, registration, spans, metas, types, active: active)
+                    sema_web_collect(body, file_ceiling, inner, Val(code_module.name), file_prefix, module_index, registration, spans, ^metas, ^types, active: active)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}

@@ -386,7 +386,7 @@ jet_cli_web_collect_functions: fn(items: [Item], out: ^[Func]) {
         if item == {
             .Func(function) -> { out.push(function.copy()) }
             .CodeModule(module_value) -> {
-                if module_value.body == .Val(body) -> jet_cli_web_collect_functions(body, out)
+                if module_value.body == .Val(body) -> jet_cli_web_collect_functions(body, ^out)
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -396,7 +396,7 @@ jet_cli_web_collect_functions: fn(items: [Item], out: ^[Func]) {
 jet_cli_web_user_functions: fn(modules: [JetDriverDocModule]) -> [Func] {
     ^functions: [Func]{}
     loop doc_module in modules {
-        if doc_module.alias == "" -> jet_cli_web_collect_functions(doc_module.items, functions)
+        if doc_module.alias == "" -> jet_cli_web_collect_functions(doc_module.items, ^functions)
     }
     functions
 }
@@ -419,7 +419,7 @@ jet_cli_web_module_function: fn(modules: [JetDriverDocModule], name: String) -> 
     loop doc_module in modules {
         if doc_module.alias != "" -> next
         ^declared: [Func]{}
-        jet_cli_web_collect_functions(doc_module.items, declared)
+        jet_cli_web_collect_functions(doc_module.items, ^declared)
         if jet_cli_web_function(declared, name) == .Val(function) {
             return Val(JetCLIWebFunction{tables: doc_module.tables, function: function})
         }
@@ -480,7 +480,7 @@ jet_cli_web_collect_serializable: fn(items: [Item], out: ^[String]) {
                 if jet_cli_web_has_serde_derive(names) -> out.push(definition.name)
             }
             .CodeModule(module_value) -> {
-                if module_value.body == .Val(body) -> jet_cli_web_collect_serializable(body, out)
+                if module_value.body == .Val(body) -> jet_cli_web_collect_serializable(body, ^out)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -662,19 +662,19 @@ jet_cli_web_walk: fn(tables: ASTTables, expression: ExprNode, walk: ^JetCLIWebWa
                 return
             }
             on_app: jet_cli_web_on_app(tables, receiver, walk.app_names)
-            jet_cli_web_walk(tables, receiver, walk, functions)
-            jet_cli_web_apply(tables, method, args, method_span, on_app, walk, functions)
+            jet_cli_web_walk(tables, receiver, ^walk, functions)
+            jet_cli_web_apply(tables, method, args, method_span, on_app, ^walk, functions)
         }
         .Copy(inner, _, _) | .Paren(inner, _, _) | .Ok(inner, _, _) -> {
-            jet_cli_web_walk(tables, inner, walk, functions)
+            jet_cli_web_walk(tables, inner, ^walk, functions)
         }
-        .Place(inner, _, _, _) -> { jet_cli_web_walk(tables, inner, walk, functions) }
+        .Place(inner, _, _, _) -> { jet_cli_web_walk(tables, inner, ^walk, functions) }
         .Call(call, _) -> {
             if (call.name == "app" || call.name == "web.app" || call.name == "core.web.app") && call.args.len() == 0 {
                 walk.found_app = true
                 return
             }
-            loop argument in call.args -> jet_cli_web_walk(tables, argument.expr, walk, functions)
+            loop argument in call.args -> jet_cli_web_walk(tables, argument.expr, ^walk, functions)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -690,7 +690,7 @@ jet_cli_web_apply: fn(tables: ASTTables, method: String, args: [CallArg], span: 
         walk.next_override = None
         render: walk.render.copy()
         walk.graph.table.push(jet_cli_web_row("GET", path, handler, "page", span))
-        jet_cli_web_record_route(walk, jet_cli_web_new_route(path, handler, render, override_mode, "builder", span))
+        jet_cli_web_record_route(^walk, jet_cli_web_new_route(path, handler, render, override_mode, "builder", span))
         return
     }
     if on_app && jet_cli_web_verb(method) == .Val(verb) {
@@ -799,7 +799,7 @@ jet_cli_web_apply: fn(tables: ASTTables, method: String, args: [CallArg], span: 
         return
     }
     if on_app && method == "images" {
-        jet_cli_web_images_apply(tables, args, walk.graph.image_settings)
+        jet_cli_web_images_apply(tables, args, ^walk.graph.image_settings)
         return
     }
     if method == "hydration_release" -> walk.graph.hydration = "release-keep-server"
@@ -890,19 +890,19 @@ jet_cli_web_const_bool: fn(tables: ASTTables, expression: ExprNode) -> Bool? {
 jet_cli_web_walk_run: fn(tables: ASTTables, run: Func, walk: ^JetCLIWebWalk, functions: [Func]) {
     loop statement in run.body {
         if ast_stmt(tables, statement) == {
-            .Expr(expression) -> { jet_cli_web_walk(tables, expression, walk, functions) }
+            .Expr(expression) -> { jet_cli_web_walk(tables, expression, ^walk, functions) }
             .Return(value, _) -> {
                 if value == .Val(expression) {
-                    jet_cli_web_walk(tables, expression, walk, functions)
+                    jet_cli_web_walk(tables, expression, ^walk, functions)
                 }
             }
             .Val(binding) -> {
                 if jet_cli_web_on_app(tables, binding.init, walk.app_names) {
                     walk.app_names.push(binding.name)
                 }
-                jet_cli_web_walk(tables, binding.init, walk, functions)
+                jet_cli_web_walk(tables, binding.init, ^walk, functions)
             }
-            .Assign(_, _, _, value) -> jet_cli_web_walk(tables, value, walk, functions)
+            .Assign(_, _, _, value) -> jet_cli_web_walk(tables, value, ^walk, functions)
             .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
         }
     }
@@ -923,7 +923,7 @@ jet_cli_web_expand_roots: fn(walk: ^JetCLIWebWalk, roots: [AppRouteRoot]) {
                 if address.bad_part != None -> next
                 stem: if file.path.ends_with(".jet") -> file.path.slice(0, file.path.len() - 4) else -> file.path
                 handler: stem.replace("/", "_").replace("\\", "_").replace("[", "_").replace("]", "_")
-                jet_cli_web_record_route(walk, jet_cli_web_new_route(address.path, handler, render.copy(), override_mode.copy(), "{given.root}/{file.path}", given.span))
+                jet_cli_web_record_route(^walk, jet_cli_web_new_route(address.path, handler, render.copy(), override_mode.copy(), "{given.root}/{file.path}", given.span))
                 ^row: jet_cli_web_row("GET", address.path, "page", "page", Span{start: 0, end: 0})
                 row.file = "{given.root}/{file.path}"
                 walk.graph.table.push(row)
@@ -1018,7 +1018,7 @@ jet_cli_web_route_function: fn(modules: [JetDriverDocModule], route: JetCLIWebRo
     loop doc_module in modules {
         if doc_module.alias != "" || !doc_module.path.ends_with(route.provenance) -> next
         ^page: [Func]{}
-        jet_cli_web_collect_functions(doc_module.items, page)
+        jet_cli_web_collect_functions(doc_module.items, ^page)
         function: jet_cli_web_function(page, "page") ?? return None
         return Val(JetCLIWebFunction{tables: doc_module.tables, function: function})
     }
@@ -1083,7 +1083,7 @@ jet_cli_web_route_contracts: fn(modules: [JetDriverDocModule], functions: [Func]
             graph.routes[index].loader = Val(JetCLIWebLoader{handler: action.handler, data_type: data_type, dependency: if action.name == "" -> action.handler else -> action.name, preload: action.preload, cache_identity: graph.routes[index].route_identity})
         }
         if jet_cli_web_route_function(modules, graph.routes[index]) == .Val(route_handler) {
-            jet_cli_web_route_inputs(modules, route_handler, graph.routes[index])
+            jet_cli_web_route_inputs(modules, route_handler, ^graph.routes[index])
         }
     }
 }
@@ -1393,9 +1393,9 @@ jet_cli_web_collect_uses: fn(modules: [JetDriverDocModule], functions: [Func], g
     loop doc_module in modules {
         if doc_module.alias != "" -> next
         ^module_functions: [Func]{}
-        jet_cli_web_collect_functions(doc_module.items, module_functions)
+        jet_cli_web_collect_functions(doc_module.items, ^module_functions)
         loop function in module_functions {
-            ast_visit_body(doc_module.tables, function.body, fn(expression: ExprNode) { jet_cli_web_note_use(doc_module.tables, uses, expression, modules, functions, function.name) }, true)
+            ast_visit_body(doc_module.tables, function.body, fn(expression: ExprNode) { jet_cli_web_note_use(doc_module.tables, ^uses, expression, modules, functions, function.name) }, true)
         }
     }
     ^queries: uses.queries
@@ -1455,31 +1455,31 @@ jet_cli_web_graph: fn(modules: [JetDriverDocModule], entry_identity: String) -> 
     ^walk: JetCLIWebWalk{graph: JetCLIWebGraph{entry: entry.path}}
     if {
         app_entry_run_fn(entry.items) == .Val(run) -> {
-            jet_cli_web_walk_run(entry.tables, run, walk, functions)
+            jet_cli_web_walk_run(entry.tables, run, ^walk, functions)
         }
         else -> {
             // A `run: fn` written without its `App` return is an app entry when its
             // chain starts at `app()`.
             ^entry_functions: [Func]{}
-            jet_cli_web_collect_functions(entry.items, entry_functions)
+            jet_cli_web_collect_functions(entry.items, ^entry_functions)
             run: jet_cli_web_function(entry_functions, "run") ?? return None
-            jet_cli_web_walk_run(entry.tables, run, walk, functions)
+            jet_cli_web_walk_run(entry.tables, run, ^walk, functions)
             if !walk.found_app -> return None
         }
     }
-    jet_cli_web_expand_roots(walk, entry.app_route_roots)
-    jet_cli_web_expand_mounts(modules, walk.graph.table)
+    jet_cli_web_expand_roots(^walk, entry.app_route_roots)
+    jet_cli_web_expand_mounts(modules, ^walk.graph.table)
     ^graph: walk.graph
-    jet_cli_web_route_contracts(modules, functions, graph)
-    jet_cli_web_sort_routes(graph.routes)
+    jet_cli_web_route_contracts(modules, functions, ^graph)
+    jet_cli_web_sort_routes(^graph.routes)
     ^serializable: [String]{}
     loop doc_module in modules {
         if doc_module.alias == "" {
-            jet_cli_web_collect_serializable(doc_module.items, serializable)
+            jet_cli_web_collect_serializable(doc_module.items, ^serializable)
         }
     }
-    jet_cli_web_render_facts(modules, entry_identity, functions, serializable, graph)
-    jet_cli_web_collect_uses(modules, functions, graph)
+    jet_cli_web_render_facts(modules, entry_identity, functions, serializable, ^graph)
+    jet_cli_web_collect_uses(modules, functions, ^graph)
     Val(graph)
 }
 
@@ -1897,7 +1897,7 @@ jet_cli_web_row_line: fn(modules: [JetDriverDocModule], file: String, row: JetCL
     ^start: row.span.start
     if row.file != "" && row.form == "page" {
         ^functions: [Func]{}
-        jet_cli_web_collect_functions(modules[index].items, functions)
+        jet_cli_web_collect_functions(modules[index].items, ^functions)
         if jet_cli_web_function(functions, "page") == .Val(page) -> start = page.name_span.start
     }
     diagnostic_line_at(modules[index].source, start)

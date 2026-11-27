@@ -227,25 +227,25 @@ parser_expression_comparison_token: fn(kind: Int) -> Bool Never! {
 // A comparison after `==`, `!=` or `<=>`, or an equality after a relational
 // chain, is fatal.
 parser_report_chained_comparison: fn(state: ^JetParserState) {
-    span: parser_current(state).span
-    parser_add_error(state, span, "comparisons can't be chained", "`a < b < c` doesn't compare all three; check each pair and join with `&&`", "write `a < b && b < c`")
+    span: parser_current(^state).span
+    parser_add_error(^state, span, "comparisons can't be chained", "`a < b < c` doesn't compare all three; check each pair and join with `&&`", "write `a < b && b < c`")
 }
 
 parser_parse_expression: fn(state: ^JetParserState, minimum: Int, depth: Int) -> ParsedExpr {
-    parser_parse_expression_restricted(state, minimum, depth, true, false)
+    parser_parse_expression_restricted(^state, minimum, depth, true, false)
 }
 
 parser_parse_expression_no_struct_lit: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    parser_parse_expression_restricted(state, 1, depth, false, false)
+    parser_parse_expression_restricted(^state, 1, depth, false, false)
 }
 
 parser_parse_expression_no_struct_lit_no_cmp: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    parser_parse_expression_restricted(state, 6, depth, false, true)
+    parser_parse_expression_restricted(^state, 6, depth, false, true)
 }
 
 // A dispatch arm atom stops before `|`, which separates arm alternatives.
 parser_parse_expression_dispatch_atom: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    parser_parse_expression_restricted(state, 7, depth, false, true)
+    parser_parse_expression_restricted(^state, 7, depth, false, true)
 }
 
 // A pipe belongs to the loosest expression at its bracket depth: that one
@@ -254,17 +254,17 @@ parser_parse_expression_dispatch_atom: fn(state: ^JetParserState, depth: Int) ->
 // blocks and string holes start a depth of their own.
 parser_parse_expression_restricted: fn(state: ^JetParserState, minimum: Int, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
     if minimum > 1 || stop_before_comparison {
-        return parser_parse_operators(state, minimum, depth, allow_struct_lit, stop_before_comparison)
+        return parser_parse_operators(^state, minimum, depth, allow_struct_lit, stop_before_comparison)
     }
-    level: parser_token_depth(state, state.position)
+    level: parser_token_depth(^state, state.position)
     owners: state.pipe_owner_depths.len()
     if owners > 0 && state.pipe_owner_depths[owners - 1] == level {
-        return parser_parse_operators(state, minimum, depth, allow_struct_lit, stop_before_comparison)
+        return parser_parse_operators(^state, minimum, depth, allow_struct_lit, stop_before_comparison)
     }
     state.pipe_owner_depths.push(level)
-    ^left: parser_parse_operators(state, minimum, depth, allow_struct_lit, stop_before_comparison)
-    if parser_current_kind(state) == TOKEN_PIPE_GT {
-        left = parser_parse_pipe(state, left, depth + 1, allow_struct_lit)
+    ^left: parser_parse_operators(^state, minimum, depth, allow_struct_lit, stop_before_comparison)
+    if parser_current_kind(^state) == TOKEN_PIPE_GT {
+        left = parser_parse_pipe(^state, left, depth + 1, allow_struct_lit)
     }
     ^_: state.pipe_owner_depths.pop()
     left
@@ -297,8 +297,8 @@ parser_token_depth: fn(state: ^JetParserState, index: Int) -> Int {
 parser_parse_pipe: fn(state: ^JetParserState, head: ParsedExpr, depth: Int, allow_struct_lit: Bool) -> ParsedExpr {
     ^steps: [PipeStep]{}
     ^end: head.span
-    loop parser_current_kind(state) == TOKEN_PIPE_GT {
-        bar: parser_bump(state)
+    loop parser_current_kind(^state) == TOKEN_PIPE_GT {
+        bar: parser_bump(^state)
         ^name: pipe_value_name(bar.span.start)
         if steps.len() == 0 {
             // copy: the head keeps its name; the first step reads it as `<>`.
@@ -308,18 +308,18 @@ parser_parse_pipe: fn(state: ^JetParserState, head: ParsedExpr, depth: Int, allo
         saved_diagnostics: state.diagnostics.len()
         saved_blocks: state.block_spans.len()
         saved_else_arms: state.else_arms.len()
-        ^step: parser_parse_pipe_step(state, name, depth, allow_struct_lit)
+        ^step: parser_parse_pipe_step(^state, name, depth, allow_struct_lit)
         if !pipe_value_is_name(name) && parser_pipe_step_writes(state, start, name) {
-            parser_rewind(state, start, saved_diagnostics, saved_blocks, saved_else_arms)
+            parser_rewind(^state, start, saved_diagnostics, saved_blocks, saved_else_arms)
             name = pipe_value_name(bar.span.start)
-            step = parser_parse_pipe_step(state, name, depth, allow_struct_lit)
+            step = parser_parse_pipe_step(^state, name, depth, allow_struct_lit)
         }
         step_span: parser_cover(bar.span, step.value.span)
         end = step.value.span
         steps.push(PipeStep{name: name, value: step.value.expr, reads: step.reads, span: step_span})
     }
     span: parser_cover(head.span, end)
-    ParsedExpr{expr: Expr.Pipe{head: head.expr, steps: steps, span: span, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.Pipe{head: head.expr, steps: steps, span: span, id: parser_node_id(^state)}, span: span}
 }
 
 // One step's expression, parsed with `name` open as its `<>`, and how often
@@ -328,7 +328,7 @@ parser_parse_pipe_step: fn(state: ^JetParserState, name: String, depth: Int, all
     // copy: the open-step stack keeps the name; the caller's step keeps it too.
     state.pipe_step_names.push(name.copy())
     state.pipe_step_reads.push(0)
-    value: parser_parse_expression_restricted(state, 1, depth + 1, allow_struct_lit, false)
+    value: parser_parse_expression_restricted(^state, 1, depth + 1, allow_struct_lit, false)
     reads: state.pipe_step_reads.pop() ?? 0
     ^_: state.pipe_step_names.pop()
     {value: value, reads: reads}
@@ -356,8 +356,8 @@ parser_pipe_step_writes: fn(state: JetParserState, start: Int, name: String) -> 
 // stays a `<>` name: an `if` table header reads it as its hole, and sema
 // refuses one anywhere else (E0437).
 parser_parse_pipe_value: fn(state: ^JetParserState, token: Token) -> ParsedExpr {
-    parser_bump(state)
-    next: parser_current(state)
+    parser_bump(^state)
+    next: parser_current(^state)
     if next.span.start == token.span.end && parser_pipe_value_touches(next.kind) {
         touching: Span{start: token.span.start, end: next.span.end}
         diagnostic: diagnostic_from_registry("E0439", Val(touching), "`<>` touches `{parser_text(state, next)}`", "`<>` written against another `<` or `>` reads as a different operator", "Add a space after `<>`")
@@ -365,10 +365,10 @@ parser_parse_pipe_value: fn(state: ^JetParserState, token: Token) -> ParsedExpr 
     }
     count: state.pipe_step_names.len()
     if count == 0 {
-        return ParsedExpr{expr: Expr.Ident{name: "<>", span: token.span, id: parser_node_id(state)}, span: token.span}
+        return ParsedExpr{expr: Expr.Ident{name: "<>", span: token.span, id: parser_node_id(^state)}, span: token.span}
     }
     state.pipe_step_reads[count - 1] = state.pipe_step_reads[count - 1] + 1
-    ParsedExpr{expr: Expr.Ident{name: state.pipe_step_names[count - 1], span: token.span, id: parser_node_id(state)}, span: token.span}
+    ParsedExpr{expr: Expr.Ident{name: state.pipe_step_names[count - 1], span: token.span, id: parser_node_id(^state)}, span: token.span}
 }
 
 parser_pipe_value_touches: fn(kind: Int) -> Bool Never! {
@@ -377,53 +377,53 @@ parser_pipe_value_touches: fn(kind: Int) -> Bool Never! {
 
 parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
     if depth > MAX_EXPRESSION_DEPTH {
-        span: parser_current(state).span
-        parser_add_fatal_code(state, "E1403", span, "this expression is nested too deeply", "recursive expression parsing is bounded against adversarial nesting", "reduce the nesting depth")
-        return ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(state)}, span: span}
+        span: parser_current(^state).span
+        parser_add_fatal_code(^state, "E1403", span, "this expression is nested too deeply", "recursive expression parsing is bounded against adversarial nesting", "reduce the nesting depth")
+        return ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(^state)}, span: span}
     }
 
     // `^` and `^^` open a call mark on a receiver
     // (parser_parse_receiver_mark).
     ^left: if {
-        parser_write_mark(parser_current_kind(state)) || parser_take_mark(parser_current_kind(state)) -> parser_parse_receiver_mark(state, depth + 1, allow_struct_lit, stop_before_comparison)
+        parser_write_mark(parser_current_kind(^state)) || parser_take_mark(parser_current_kind(^state)) -> parser_parse_receiver_mark(^state, depth + 1, allow_struct_lit, stop_before_comparison)
         else -> {
-            prefix: parser_parse_prefix(state, depth + 1, allow_struct_lit, stop_before_comparison)
-            parser_parse_postfix(state, prefix, depth + 1, allow_struct_lit, false)
+            prefix: parser_parse_prefix(^state, depth + 1, allow_struct_lit, stop_before_comparison)
+            parser_parse_postfix(^state, prefix, depth + 1, allow_struct_lit, false)
         }
     }
     loop {
-        ^operator: parser_current_kind(state)
+        ^operator: parser_current_kind(^state)
         // `<>` only ever stands for a value, so after a value it joins
         // nothing (`a <> b`): name the operators that do, then read on.
         if operator == TOKEN_LT_GT {
-            stray: parser_bump(state)
-            parser_add_error(state, stray.span, "something unexpected appeared after this value, found `<>`", "after a value, an expression continues only with an operator: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `/`, `&&`, `||`, `??` or `|>`", "write the operator you mean, such as `!=` for not equal")
-            ^_: parser_parse_operators(state, minimum, depth + 1, allow_struct_lit, stop_before_comparison)
+            stray: parser_bump(^state)
+            parser_add_error(^state, stray.span, "something unexpected appeared after this value, found `<>`", "after a value, an expression continues only with an operator: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `/`, `&&`, `||`, `??` or `|>`", "write the operator you mean, such as `!=` for not equal")
+            ^_: parser_parse_operators(^state, minimum, depth + 1, allow_struct_lit, stop_before_comparison)
             break
         }
         // `~=` updates by exclusive-or, so in an `if` or `loop` header it is
         // a mistyped `!=`: reported, then read as that comparison.
         if operator == TOKEN_TILDE_EQ && !allow_struct_lit && !stop_before_comparison && minimum <= 5 && !state.reading_loop_step {
-            parser_report_condition_xor_update(state)
+            parser_report_condition_xor_update(^state)
             operator = TOKEN_NOT_EQ
         }
-        habit: parser_operator_habit_kind(state, operator)
+        habit: parser_operator_habit_kind(^state, operator)
         if habit != 0 -> operator = habit
-        power: parser_power_habit_ahead(state, operator)
+        power: parser_power_habit_ahead(^state, operator)
         precedence: parser_expression_precedence(operator)
         if precedence == 0 || precedence < minimum -> break
         if stop_before_comparison && parser_expression_comparison_boundary(operator) -> break
-        if habit != 0 -> parser_report_operator_habit(state, habit)
-        power_start: parser_current(state).span.start
-        if power -> parser_bump(state)
-        operator_token: parser_bump(state)
-        pattern_test: operator == TOKEN_EQ_EQ && parser_comparison_pattern_rhs_ahead(state, allow_struct_lit)
+        if habit != 0 -> parser_report_operator_habit(^state, habit)
+        power_start: parser_current(^state).span.start
+        if power -> parser_bump(^state)
+        operator_token: parser_bump(^state)
+        pattern_test: operator == TOKEN_EQ_EQ && parser_comparison_pattern_rhs_ahead(^state, allow_struct_lit)
         if operator == TOKEN_QUESTION_QUESTION {
-            fallback: parser_parse_or_fallback(state, depth + 1, allow_struct_lit, stop_before_comparison)
+            fallback: parser_parse_or_fallback(^state, depth + 1, allow_struct_lit, stop_before_comparison)
             fallback_span: parser_fallback_span(fallback)
             span: parser_cover(left.span, fallback_span)
             left = ParsedExpr{
-                expr: Expr.OrFallback{value: left.expr.move(), fallback: fallback, is_option: false, span: span, id: parser_node_id(state)},
+                expr: Expr.OrFallback{value: left.expr.move(), fallback: fallback, is_option: false, span: span, id: parser_node_id(^state)},
                 span: span,
             }
             next
@@ -435,34 +435,34 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
             // A `Point{…}` head that does not read as a pattern
             // (`Envelope{ badge: dep.Badge{ … } }`) is the struct value it
             // spells.
-            named: parser_named_struct_pattern_ahead(state, allow_struct_lit)
+            named: parser_named_struct_pattern_ahead(^state, allow_struct_lit)
             saved_position: state.position
             saved_diagnostics: state.diagnostics.len()
             saved_blocks: state.block_spans.len()
             saved_else_arms: state.else_arms.len()
-            pattern: parser_parse_pattern(state, depth + 1, allow_struct_lit)
+            pattern: parser_parse_pattern(^state, depth + 1, allow_struct_lit)
             if !named || !parser_error_since(state, saved_diagnostics) {
                 span: parser_cover(left.span, pattern.span)
-                left = ParsedExpr{expr: Expr.PatternTest{subject: left.expr.move(), pattern: pattern.pattern, span: span, id: parser_node_id(state)}, span: span}
+                left = ParsedExpr{expr: Expr.PatternTest{subject: left.expr.move(), pattern: pattern.pattern, span: span, id: parser_node_id(^state)}, span: span}
                 next
             }
-            parser_rewind(state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
+            parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
         }
 
-        right: parser_parse_expression_restricted(state, precedence + 1, depth + 1, allow_struct_lit, stop_before_comparison)
+        right: parser_parse_expression_restricted(^state, precedence + 1, depth + 1, allow_struct_lit, stop_before_comparison)
         if power {
-            parser_report_power_habit(state, left.expr, left.span, Span{start: power_start, end: operator_token.span.end}, right.span)
+            parser_report_power_habit(^state, left.expr, left.span, Span{start: power_start, end: operator_token.span.end}, right.span)
         }
         span: parser_cover(left.span, right.span)
 
         if operator == TOKEN_DOT_DOT || operator == TOKEN_DOT_DOT_LT {
             left = ParsedExpr{
-                expr: Expr.Range{start: left.expr.move(), end: right.expr.move(), exclusive: operator == TOKEN_DOT_DOT_LT, span: span, id: parser_node_id(state)},
+                expr: Expr.Range{start: left.expr.move(), end: right.expr.move(), exclusive: operator == TOKEN_DOT_DOT_LT, span: span, id: parser_node_id(^state)},
                 span: span,
             }
             // One range, never chained (`1..2..3`); the second `..` is left for
             // the enclosing construct to reject.
-            if parser_current_kind(state) == TOKEN_DOT_DOT || parser_current_kind(state) == TOKEN_DOT_DOT_LT {
+            if parser_current_kind(^state) == TOKEN_DOT_DOT || parser_current_kind(^state) == TOKEN_DOT_DOT_LT {
                 break
             }
             next
@@ -473,22 +473,22 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
             ^operands: [Expr]{left.expr, right.expr}
             direction: parser_compare_direction(operator)
             ^end: right.span
-            loop parser_is_relational(parser_current_kind(state)) && parser_compare_direction(parser_current_kind(state)) == direction {
-                next_operator: parser_current_kind(state)
-                parser_bump(state)
-                next_operand: parser_parse_expression_restricted(state, precedence + 1, depth + 1, allow_struct_lit, stop_before_comparison)
+            loop parser_is_relational(parser_current_kind(^state)) && parser_compare_direction(parser_current_kind(^state)) == direction {
+                next_operator: parser_current_kind(^state)
+                parser_bump(^state)
+                next_operand: parser_parse_expression_restricted(^state, precedence + 1, depth + 1, allow_struct_lit, stop_before_comparison)
                 ops.push(parser_binary_operator(next_operator))
                 operands.push(next_operand.expr)
                 end = next_operand.span
             }
             // A chain reads in one direction only.
-            if parser_is_relational(parser_current_kind(state)) {
-                turn: parser_current(state)
-                parser_add_fatal_code(state, "E0333", turn.span, "this comparison chain changes direction", "a chain like `0 <= sev < 10` reads in one direction; mixing `<` and `>` in one chain is almost always a mistake and has no single meaning", "split it into two comparisons joined with `&&`")
+            if parser_is_relational(parser_current_kind(^state)) {
+                turn: parser_current(^state)
+                parser_add_fatal_code(^state, "E0333", turn.span, "this comparison chain changes direction", "a chain like `0 <= sev < 10` reads in one direction; mixing `<` and `>` in one chain is almost always a mistake and has no single meaning", "split it into two comparisons joined with `&&`")
             }
             // `==` and `!=` never extend a relational chain.
-            if parser_current_kind(state) == TOKEN_EQ_EQ || parser_current_kind(state) == TOKEN_NOT_EQ {
-                parser_report_chained_comparison(state)
+            if parser_current_kind(^state) == TOKEN_EQ_EQ || parser_current_kind(^state) == TOKEN_NOT_EQ {
+                parser_report_chained_comparison(^state)
             }
             chain_span: parser_cover(left.span, end)
             if {
@@ -499,30 +499,30 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
                         hooks.push(false)
                         hook_index += 1
                     }
-                    left = ParsedExpr{expr: Expr.CompareChain{operands: operands, ops: ops, hooks: hooks, span: chain_span, id: parser_node_id(state)}, span: chain_span}
+                    left = ParsedExpr{expr: Expr.CompareChain{operands: operands, ops: ops, hooks: hooks, span: chain_span, id: parser_node_id(^state)}, span: chain_span}
                 }
                 else -> {
-                    left = ParsedExpr{expr: Expr.Binary{op: parser_binary_operator(operator), left: left.expr, right: right.expr, span: chain_span, id: parser_node_id(state)}, span: chain_span}
+                    left = ParsedExpr{expr: Expr.Binary{op: parser_binary_operator(operator), left: left.expr, right: right.expr, span: chain_span, id: parser_node_id(^state)}, span: chain_span}
                 }
             }
             next
         }
 
         if operator == TOKEN_OR_OR {
-            parser_check_mixed_logic(state, left)
-            parser_check_mixed_logic(state, right)
+            parser_check_mixed_logic(^state, left)
+            parser_check_mixed_logic(^state, right)
         }
         // `==`, `!=` and `<=>` never chain: any comparison after one is E0003.
-        if (operator == TOKEN_EQ_EQ || operator == TOKEN_NOT_EQ || operator == TOKEN_COMPARE) && parser_expression_comparison_token(parser_current_kind(state)) {
-            parser_report_chained_comparison(state)
+        if (operator == TOKEN_EQ_EQ || operator == TOKEN_NOT_EQ || operator == TOKEN_COMPARE) && parser_expression_comparison_token(parser_current_kind(^state)) {
+            parser_report_chained_comparison(^state)
         }
         ^right_value: right.expr.move()
         if operator == TOKEN_AMP_TILDE {
             complement_span: Span{start: operator_token.span.start + 1, end: right.span.end}
-            right_value = Expr.Unary{op: UnOp.Complement, operand: right_value.move(), span: complement_span, id: parser_node_id(state)}
+            right_value = Expr.Unary{op: UnOp.Complement, operand: right_value.move(), span: complement_span, id: parser_node_id(^state)}
         }
         left = ParsedExpr{
-            expr: Expr.Binary{op: parser_binary_operator(operator), left: left.expr.move(), right: right_value.move(), span: span, id: parser_node_id(state)},
+            expr: Expr.Binary{op: parser_binary_operator(operator), left: left.expr.move(), right: right_value.move(), span: span, id: parser_node_id(^state)},
             span: span,
         }
         if operator_token.span.end > left.span.end -> left.span.end = operator_token.span.end
@@ -531,8 +531,8 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
 }
 
 parser_report_condition_xor_update: fn(state: ^JetParserState) {
-    span: parser_current(state).span
-    parser_add_error_code_edit(state, "E0398", span, "`~=` updates by exclusive-or; a condition compares with `!=`", "`~=` assigns `a ~ b` back to `a`, and a header needs a Bool", "write `!=` to test that the values differ", TextEdit{span: span, new_text: "!="})
+    span: parser_current(^state).span
+    parser_add_error_code_edit(^state, "E0398", span, "`~=` updates by exclusive-or; a condition compares with `!=`", "`~=` assigns `a ~ b` back to `a`, and a header needs a Bool", "write `!=` to test that the values differ", TextEdit{span: span, new_text: "!="})
 }
 
 // E0082 (amended 2026-09-28): an unparenthesized `^^`
@@ -578,7 +578,7 @@ parser_source_text: fn(state: JetParserState, span: Span) -> String Never! {
 }
 
 parser_typed_literal_head_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    first: parser_current_kind(state)
+    first: parser_current_kind(^state)
     head: state.position
     // The optional typed-literal head is
     // `T?{ body }`; the `?` sits between the head type and its body.
@@ -642,9 +642,9 @@ parser_typed_literal_head_ahead: fn(state: ^JetParserState) -> Bool Never! {
 // the head and whose closing `}` is followed by a body (`->` or `{`): the
 // header form `if a > I32{0} -> …` that a header can't read.
 parser_header_typed_literal_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    before: parser_kind_at(state, -1)
+    before: parser_kind_at(^state, -1)
     if !parser_expression_comparison_token(before) && before != TOKEN_KW_IN -> return false
-    if !parser_typed_literal_head_ahead(state) -> return false
+    if !parser_typed_literal_head_ahead(^state) -> return false
     // The literal's `{`: the first one outside the head's `[…]` and `<…>`.
     ^open: -1
     ^nested: 0
@@ -680,16 +680,16 @@ parser_header_typed_literal_ahead: fn(state: ^JetParserState) -> Bool Never! {
 }
 
 parser_literal_fields_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    first: parser_kind_at(state, 1)
+    first: parser_kind_at(^state, 1)
     if first == TOKEN_RBRACE -> return true
     if first != TOKEN_IDENT -> return false
-    second: parser_kind_at(state, 2)
+    second: parser_kind_at(^state, 2)
     second == TOKEN_COLON || second == TOKEN_COMMA || second == TOKEN_SEMI || second == TOKEN_RBRACE
 }
 
 parser_literal_close_terminators: fn(state: ^JetParserState) Never! {
-    loop parser_current_kind(state) == TOKEN_SEMI && parser_kind_at(state, 1) == TOKEN_RBRACE {
-        parser_bump(state)
+    loop parser_current_kind(^state) == TOKEN_SEMI && parser_kind_at(^state, 1) == TOKEN_RBRACE {
+        parser_bump(^state)
     }
 }
 
@@ -704,37 +704,37 @@ parser_typed_literal_byte_head: fn(head: Type?) -> Bool Never! {
 }
 
 parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: Span, depth: Int) -> ParsedExpr {
-    if parser_shared_cell_head(head) && parser_kind_at(state, 1) != TOKEN_RBRACE {
-        return parser_parse_shared_cell(state, head, start, depth)
+    if parser_shared_cell_head(head) && parser_kind_at(^state, 1) != TOKEN_RBRACE {
+        return parser_parse_shared_cell(^state, head, start, depth)
     }
     record_head: if head == {
         None -> true
         Val(ty) -> if ty == {
             // A constraint `Layout{…}` body holds comparisons, never
             // `field:` entries, so a user record named `Layout` stays a record.
-            .Named(name) -> name != "Layout" || (parser_kind_at(state, 1) == TOKEN_IDENT && parser_kind_at(state, 2) == TOKEN_COLON)
+            .Named(name) -> name != "Layout" || (parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_COLON)
             .Apply(_, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
     }
-    if record_head && parser_literal_fields_ahead(state) {
-        fields: parser_parse_expression_fields(state, depth + 1)
+    if record_head && parser_literal_fields_ahead(^state) {
+        fields: parser_parse_expression_fields(^state, depth + 1)
         span: parser_cover(start, fields.span)
         if head == None {
-            return ParsedExpr{expr: Expr.StructLit{type_name: "", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields.fields.move(), inferred: true, span: span, id: parser_node_id(state)}, span: span}
+            return ParsedExpr{expr: Expr.StructLit{type_name: "", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields.fields.move(), inferred: true, span: span, id: parser_node_id(^state)}, span: span}
         }
         body: if fields.fields.len() == 0 -> TypedLitBody.Empty else -> TypedLitBody.Fields{fields: fields.fields.move()}
-        return ParsedExpr{expr: Expr.TypedLit{head: Val(head), body: body.move(), span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.TypedLit{head: Val(head), body: body.move(), span: span, id: parser_node_id(^state)}, span: span}
     }
-    parser_expect(state, TOKEN_LBRACE, "`{{` to open a typed literal")
-    if parser_current_kind(state) == TOKEN_RBRACE {
-        close: parser_bump(state)
+    parser_expect(^state, TOKEN_LBRACE, "`{{` to open a typed literal")
+    if parser_current_kind(^state) == TOKEN_RBRACE {
+        close: parser_bump(^state)
         span: parser_cover(start, close.span)
-        return ParsedExpr{expr: Expr.TypedLit{head: head, body: TypedLitBody.Empty, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.TypedLit{head: head, body: TypedLitBody.Empty, span: span, id: parser_node_id(^state)}, span: span}
     }
-    saved_head: parser_mark_head_body(state)
-    if parser_typed_literal_byte_head(head) && (parser_current_kind(state) == TOKEN_STRING || parser_current_kind(state) == TOKEN_RAW_STRING) && parser_kind_at(state, 1) == TOKEN_RBRACE {
-        text: parser_parse_string(state, depth + 1)
+    saved_head: parser_mark_head_body(^state)
+    if parser_typed_literal_byte_head(head) && (parser_current_kind(^state) == TOKEN_STRING || parser_current_kind(^state) == TOKEN_RAW_STRING) && parser_kind_at(^state, 1) == TOKEN_RBRACE {
+        text: parser_parse_string(^state, depth + 1)
         state.head_text_at = saved_head
         ^parts: [ByteTextPart]{}
         ^run: [U8]{}
@@ -758,11 +758,11 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
             }
         }
         if run.len() > 0 -> parts.push(ByteTextPart.Bytes{values: run.move()})
-        parser_literal_close_terminators(state)
-        close: parser_expect(state, TOKEN_RBRACE, "`}}` to close a typed literal")
+        parser_literal_close_terminators(^state)
+        close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close a typed literal")
         span: parser_cover(start, close.span)
         body: if interpolated -> TypedLitBody.Value{value: text.expr} else -> TypedLitBody.ByteText{parts: parts}
-        return ParsedExpr{expr: Expr.TypedLit{head: head, body: body, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.TypedLit{head: head, body: body, span: span, id: parser_node_id(^state)}, span: span}
     }
     map_head: if head == {
         Val(ty) -> if ty == {
@@ -789,32 +789,32 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
         }
         None -> false
     }
-    first: parser_parse_expression(state, 1, depth + 1)
-    parser_literal_close_terminators(state)
+    first: parser_parse_expression(^state, 1, depth + 1)
+    parser_literal_close_terminators(^state)
     // #3739: a map head's lone expression with no `:` stays a one-expression
     // body; sema reads it as the whole value. Every part moves into the body:
     // a copied element list costs a clone and a drop of every element tree.
     body: if {
-        (map_head && parser_current_kind(state) != TOKEN_RBRACE) || ((head == None || named_head) && parser_current_kind(state) == TOKEN_COLON) -> {
-            parser_expect(state, TOKEN_COLON, "`:` between a map key and its value")
-            first_value: parser_parse_expression(state, 1, depth + 1)
+        (map_head && parser_current_kind(^state) != TOKEN_RBRACE) || ((head == None || named_head) && parser_current_kind(^state) == TOKEN_COLON) -> {
+            parser_expect(^state, TOKEN_COLON, "`:` between a map key and its value")
+            first_value: parser_parse_expression(^state, 1, depth + 1)
             ^entries: [ExprPair]{ExprPair{key: first.expr.move(), value: first_value.expr.move()}}
-            loop parser_current_kind(state) == TOKEN_COMMA {
-                parser_bump(state)
-                if parser_current_kind(state) == TOKEN_RBRACE -> break
-                key: parser_parse_expression(state, 1, depth + 1)
-                parser_expect(state, TOKEN_COLON, "`:` between a map key and its value")
-                value: parser_parse_expression(state, 1, depth + 1)
+            loop parser_current_kind(^state) == TOKEN_COMMA {
+                parser_bump(^state)
+                if parser_current_kind(^state) == TOKEN_RBRACE -> break
+                key: parser_parse_expression(^state, 1, depth + 1)
+                parser_expect(^state, TOKEN_COLON, "`:` between a map key and its value")
+                value: parser_parse_expression(^state, 1, depth + 1)
                 entries.push(ExprPair{key: key.expr.move(), value: value.expr.move()})
             }
             TypedLitBody.Entries{entries: entries.move()}
         }
-        list_head || ((head == None || named_head) && parser_current_kind(state) == TOKEN_COMMA) -> {
+        list_head || ((head == None || named_head) && parser_current_kind(^state) == TOKEN_COMMA) -> {
             ^elements: [Expr]{first.expr.move()}
-            loop parser_current_kind(state) == TOKEN_COMMA {
-                parser_bump(state)
-                if parser_current_kind(state) == TOKEN_RBRACE -> break
-                element: parser_parse_expression(state, 1, depth + 1)
+            loop parser_current_kind(^state) == TOKEN_COMMA {
+                parser_bump(^state)
+                if parser_current_kind(^state) == TOKEN_RBRACE -> break
+                element: parser_parse_expression(^state, 1, depth + 1)
                 elements.push(element.expr.move())
             }
             TypedLitBody.Elements{elements: elements.move()}
@@ -823,12 +823,12 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
     }
     state.head_text_at = saved_head
     if parser_typed_literal_mixed_loop(body) == .Val(loop_span) {
-        parser_add_error_code(state, "E0445", loop_span, "this collection literal mixes items with a loop", "A typed head holds either its items or one loop that builds them, so a reader sees at once what makes the collection", "Build the items and the loop's collection apart, then join them, such as `[0].concat(loop x in xs -> x)`")
+        parser_add_error_code(^state, "E0445", loop_span, "this collection literal mixes items with a loop", "A typed head holds either its items or one loop that builds them, so a reader sees at once what makes the collection", "Build the items and the loop's collection apart, then join them, such as `[0].concat(loop x in xs -> x)`")
     }
-    parser_literal_close_terminators(state)
-    close: parser_expect(state, TOKEN_RBRACE, "`}}` to close a typed literal")
+    parser_literal_close_terminators(^state)
+    close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close a typed literal")
     span: parser_cover(start, close.span)
-    ParsedExpr{expr: Expr.TypedLit{head: head, body: body.move(), span: span, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.TypedLit{head: head, body: body.move(), span: span, id: parser_node_id(^state)}, span: span}
 }
 
 // The span of a collecting loop written beside other items or entries in a
@@ -860,17 +860,17 @@ parser_typed_literal_mixed_loop: fn(body: TypedLitBody) -> Span? Never! {
 // same empty value it is in an expression (`xs: [Int]{}` defaults to `[]`).
 // The span runs from the type through the closing `}`.
 parser_parse_declared_default: fn(state: ^JetParserState, ty: Type, ty_span: Span, closer: String) -> ParsedExpr {
-    if parser_kind_at(state, 1) == TOKEN_RBRACE {
-        parser_bump(state)
-        close: parser_bump(state)
+    if parser_kind_at(^state, 1) == TOKEN_RBRACE {
+        parser_bump(^state)
+        close: parser_bump(^state)
         span: parser_cover(ty_span, close.span)
-        return ParsedExpr{expr: Expr.TypedLit{head: Val(ty), body: TypedLitBody.Empty, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.TypedLit{head: Val(ty), body: TypedLitBody.Empty, span: span, id: parser_node_id(^state)}, span: span}
     }
-    parser_bump(state)
-    saved_head: parser_mark_head_body(state)
-    parsed: parser_parse_expression(state, 1, 0)
+    parser_bump(^state)
+    saved_head: parser_mark_head_body(^state)
+    parsed: parser_parse_expression(^state, 1, 0)
     state.head_text_at = saved_head
-    close: parser_expect(state, TOKEN_RBRACE, closer)
+    close: parser_expect(^state, TOKEN_RBRACE, closer)
     ParsedExpr{expr: parsed.expr.move(), span: parser_cover(ty_span, close.span)}
 }
 
@@ -879,15 +879,15 @@ parser_try_parse_typed_literal: fn(state: ^JetParserState, depth: Int) -> Parsed
     saved_diagnostics: state.diagnostics.len()
     saved_gt: state.pending_type_gt
     saved_gt_span: state.pending_type_gt_span
-    parsed: parser_parse_type(state, depth + 1)
-    if state.diagnostics.len() != saved_diagnostics || parser_current_kind(state) != TOKEN_LBRACE {
+    parsed: parser_parse_type(^state, depth + 1)
+    if state.diagnostics.len() != saved_diagnostics || parser_current_kind(^state) != TOKEN_LBRACE {
         state.position = saved_position
         loop state.diagnostics.len() > saved_diagnostics -> ^_: state.diagnostics.pop()
         state.pending_type_gt = saved_gt
         state.pending_type_gt_span = saved_gt_span
         return None
     }
-    Val(parser_parse_typed_literal_body(state, Val(parsed.ty), parsed.span, depth + 1))
+    Val(parser_parse_typed_literal_body(^state, Val(parsed.ty), parsed.span, depth + 1))
 }
 
 // A list type before `.name(`: `[Int?].filled(3, None)` or
@@ -926,21 +926,21 @@ parser_try_parse_list_type_static: fn(state: ^JetParserState, depth: Int) -> Par
     saved_diagnostics: state.diagnostics.len()
     saved_gt: state.pending_type_gt
     saved_gt_span: state.pending_type_gt_span
-    parsed: parser_parse_type(state, depth + 1)
-    if state.diagnostics.len() != saved_diagnostics || parser_current_kind(state) != TOKEN_DOT {
+    parsed: parser_parse_type(^state, depth + 1)
+    if state.diagnostics.len() != saved_diagnostics || parser_current_kind(^state) != TOKEN_DOT {
         state.position = saved_position
         loop state.diagnostics.len() > saved_diagnostics -> ^_: state.diagnostics.pop()
         state.pending_type_gt = saved_gt
         state.pending_type_gt_span = saved_gt_span
         return None
     }
-    parser_bump(state)
-    method: parser_bump(state)
-    args: parser_parse_call_args(state, depth + 1, false)
-    span: parser_cover(parsed.span, parser_lookahead(state, -1).span)
-    owner: Expr.Ident{name: LIST_TYPE_OWNER, span: parsed.span, id: parser_node_id(state)}
+    parser_bump(^state)
+    method: parser_bump(^state)
+    args: parser_parse_call_args(^state, depth + 1, false)
+    span: parser_cover(parsed.span, parser_lookahead(^state, -1).span)
+    owner: Expr.Ident{name: LIST_TYPE_OWNER, span: parsed.span, id: parser_node_id(^state)}
     Val(ParsedExpr{
-        expr: Expr.MethodCall{receiver: owner, method: parser_value(state, method), method_span: method.span, owner_type_args: [Type]{parsed.ty}, type_args: [Type]{}, args: args, id: parser_node_id(state)},
+        expr: Expr.MethodCall{receiver: owner, method: parser_value(state, method), method_span: method.span, owner_type_args: [Type]{parsed.ty}, type_args: [Type]{}, args: args, id: parser_node_id(^state)},
         span: span,
     })
 }
@@ -962,14 +962,14 @@ parser_shared_cell_head: fn(head: Type?) -> Bool Never! {
 // shape every tier lowers, with `T` as its owner type argument when written.
 // The cell owns its payload, so the operand moves in.
 parser_parse_shared_cell: fn(state: ^JetParserState, head: Type?, start: Span, depth: Int) -> ParsedExpr {
-    parser_expect(state, TOKEN_LBRACE, "`{{` to open a `Shared{{…}}` cell")
-    operand: parser_parse_expression(state, 1, depth + 1)
-    parser_literal_close_terminators(state)
-    close: parser_expect(state, TOKEN_RBRACE, "`}}` to close a `Shared{{…}}` cell")
+    parser_expect(^state, TOKEN_LBRACE, "`{{` to open a `Shared{{…}}` cell")
+    operand: parser_parse_expression(^state, 1, depth + 1)
+    parser_literal_close_terminators(^state)
+    close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close a `Shared{{…}}` cell")
     ^owner_type_args: [Type]{}
     // copy: `inner` is part of read parameter `head`; the call owns its owner type argument.
     if head == .Val(.Shared(inner)) -> owner_type_args.push(inner.copy())
-    parser_shared_cell(state, operand.expr, operand.span, owner_type_args, start, parser_cover(start, close.span))
+    parser_shared_cell(^state, operand.expr, operand.span, owner_type_args, start, parser_cover(start, close.span))
 }
 
 parser_shared_cell: fn(state: ^JetParserState, operand: Expr, operand_span: Span, owner_type_args: [Type], head: Span, span: Span) -> ParsedExpr {
@@ -977,203 +977,203 @@ parser_shared_cell: fn(state: ^JetParserState, operand: Expr, operand_span: Span
     flags.shared_operand = true
     argument: CallArg{convention: AccessConvention.Move, expr: operand, span: operand_span, flags: flags, label: None, spread: false}
     ParsedExpr{
-        expr: Expr.MethodCall{receiver: Expr.Ident{name: "Shared", span: head, id: parser_node_id(state)}, method: "new", method_span: head, owner_type_args: owner_type_args, type_args: [Type]{}, args: [CallArg]{argument}, id: parser_node_id(state)},
+        expr: Expr.MethodCall{receiver: Expr.Ident{name: "Shared", span: head, id: parser_node_id(^state)}, method: "new", method_span: head, owner_type_args: owner_type_args, type_args: [Type]{}, args: [CallArg]{argument}, id: parser_node_id(^state)},
         span: span,
     }
 }
 
 parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
-    token: parser_current(state)
+    token: parser_current(^state)
     kind: token.kind
-    if kind == TOKEN_IDENT && parser_token_decoded_is_id(token, state.words.id_task) && parser_task_surface_ahead(state) {
-        return parser_parse_task_surface(state, depth + 1)
+    if kind == TOKEN_IDENT && parser_token_decoded_is_id(token, state.words.id_task) && parser_task_surface_ahead(^state) {
+        return parser_parse_task_surface(^state, depth + 1)
     }
     // `#run { … }` in value position. The block's final
     // expression is its value, but no build-time value fold exists yet, so
     // the block is consumed and E0391 teaches the statement form.
-    if allow_struct_lit && parser_prep_verb_ahead(state, 0, TOKEN_LBRACE) {
-        parser_bump(state)
-        block: parser_parse_block(state)
+    if allow_struct_lit && parser_prep_verb_ahead(^state, 0, TOKEN_LBRACE) {
+        parser_bump(^state)
+        block: parser_parse_block(^state)
         span: parser_cover(token.span, block.span)
-        parser_add_error_code(state, "E0391", span, "`#run {{ … }}` is used as a value in a form this compiler does not support yet", "Jet makes the block's final expression its value; today only `name: #run value` with a single final expression is evaluated while building", "write `name: #run value` with one final expression, or bind the result inside a `#run {{ … }}` statement block")
-        return ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(state)}, span: span}
+        parser_add_error_code(^state, "E0391", span, "`#run {{ … }}` is used as a value in a form this compiler does not support yet", "Jet makes the block's final expression its value; today only `name: #run value` with a single final expression is evaluated while building", "write `name: #run value` with one final expression, or bind the result inside a `#run {{ … }}` statement block")
+        return ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(^state)}, span: span}
     }
     // `#run operand` inside a larger value, such as a field of a literal, gets
     // the same answer: only a binding's whole value is evaluated while building.
-    if allow_struct_lit && parser_prep_operand_ahead(state, 0) {
-        operand: parser_parse_prep_operand(state)
-        parser_add_error_code(state, "E0391", operand.span, "`#run value` is used inside a larger value, which this compiler does not support yet", "today only a binding's whole value, `name: #run value`, is evaluated while building", "bind the value as `name: #run value` first, then use `name` here")
-        return ParsedExpr{expr: Expr.Unit{span: operand.span, id: parser_node_id(state)}, span: operand.span}
+    if allow_struct_lit && parser_prep_operand_ahead(^state, 0) {
+        operand: parser_parse_prep_operand(^state)
+        parser_add_error_code(^state, "E0391", operand.span, "`#run value` is used inside a larger value, which this compiler does not support yet", "today only a binding's whole value, `name: #run value`, is evaluated while building", "bind the value as `name: #run value` first, then use `name` here")
+        return ParsedExpr{expr: Expr.Unit{span: operand.span, id: parser_node_id(^state)}, span: operand.span}
     }
     if kind == TOKEN_AT {
-        parser_bump(state)
-        operand: parser_parse_expression_restricted(state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
-        return parser_make_link_expr(state, token.span, operand)
+        parser_bump(^state)
+        operand: parser_parse_expression_restricted(^state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
+        return parser_make_link_expr(^state, token.span, operand)
     }
     if kind == TOKEN_IDENT && parser_decoded_first_byte(state, token) == 64 && parser_decoded_byte_len(state, token) > 1 {
         word: parser_value(state, token)
-        if !(word == "@Unsafe" && parser_kind_at(state, 1) == TOKEN_LPAREN) {
-            parser_bump(state)
+        if !(word == "@Unsafe" && parser_kind_at(^state, 1) == TOKEN_LPAREN) {
+            parser_bump(^state)
             inner_name: String.from_bytes(word.bytes()[1..<word.bytes().len()]) ?? ""
             at_span: Span{start: token.span.start, end: token.span.start + 1}
             inner_span: Span{start: token.span.start + 1, end: token.span.end}
             base: if {
-                allow_struct_lit && parser_pascal_name(inner_name) && parser_current_kind(state) == TOKEN_LBRACE -> {
+                allow_struct_lit && parser_pascal_name(inner_name) && parser_current_kind(^state) == TOKEN_LBRACE -> {
                     head: parser_named_type(state, inner_name)
-                    parser_parse_typed_literal_body(state, Val(head), inner_span, depth + 1)
+                    parser_parse_typed_literal_body(^state, Val(head), inner_span, depth + 1)
                 }
-                allow_struct_lit && parser_pascal_name(inner_name) && parser_current_kind(state) == TOKEN_LT && parser_turbofish_ahead(state, TOKEN_LBRACE) -> {
-                    type_args: parser_parse_call_type_args(state, depth + 1)
-                    parser_parse_typed_literal_body(state, Val(Type.Apply{name: inner_name, args: type_args}), inner_span, depth + 1)
+                allow_struct_lit && parser_pascal_name(inner_name) && parser_current_kind(^state) == TOKEN_LT && parser_turbofish_ahead(^state, TOKEN_LBRACE) -> {
+                    type_args: parser_parse_call_type_args(^state, depth + 1)
+                    parser_parse_typed_literal_body(^state, Val(Type.Apply{name: inner_name, args: type_args}), inner_span, depth + 1)
                 }
-                else -> ParsedExpr{expr: Expr.Ident{name: inner_name, span: inner_span, id: parser_node_id(state)}, span: inner_span}
+                else -> ParsedExpr{expr: Expr.Ident{name: inner_name, span: inner_span, id: parser_node_id(^state)}, span: inner_span}
             }
-            operand: parser_parse_postfix(state, base.move(), depth + 1, allow_struct_lit, false)
-            return parser_make_link_expr(state, at_span, operand)
+            operand: parser_parse_postfix(^state, base.move(), depth + 1, allow_struct_lit, false)
+            return parser_make_link_expr(^state, at_span, operand)
         }
     }
-    if allow_struct_lit && parser_typed_literal_head_ahead(state) {
-        typed: parser_try_parse_typed_literal(state, depth + 1)
+    if allow_struct_lit && parser_typed_literal_head_ahead(^state) {
+        typed: parser_try_parse_typed_literal(^state, depth + 1)
         if typed == .Val(parsed) -> return parsed
     }
     // In an `if` or `loop` header `{` opens the body, so a typed literal
     // straight after a comparison or `in` can't be read there. When its
     // closing `}` is followed by the body, one diagnostic names the cause and
     // the literal is still parsed, so the body after it checks.
-    if !allow_struct_lit && parser_header_typed_literal_ahead(state) {
-        typed: parser_try_parse_typed_literal(state, depth + 1)
+    if !allow_struct_lit && parser_header_typed_literal_ahead(^state) {
+        typed: parser_try_parse_typed_literal(^state, depth + 1)
         if typed == .Val(parsed) {
-            parser_add_error_code(state, "E0637", parsed.span, "the `{{` of this typed literal is read as the start of the body", "in an `if` or `loop` header, `{{` opens the body, so `a > I32{{0}}` reads as `a > I32` followed by the body `{{0}}`", "compare with a plain number, as in `if a > 0 ->`, or group the literal, as in `if a > (I32{{0}}) ->`")
+            parser_add_error_code(^state, "E0637", parsed.span, "the `{{` of this typed literal is read as the start of the body", "in an `if` or `loop` header, `{{` opens the body, so `a > I32{{0}}` reads as `a > I32` followed by the body `{{0}}`", "compare with a plain number, as in `if a > 0 ->`, or group the literal, as in `if a > (I32{{0}}) ->`")
             return parsed
         }
     }
-    if kind == TOKEN_LT_GT -> return parser_parse_pipe_value(state, token)
-    if kind == TOKEN_IDENT && parser_text_prefix_ahead(state) {
-        parser_bump(state)
-        parser_report_text_prefix(state, token)
-        return parser_parse_prefix(state, depth, allow_struct_lit, stop_before_comparison)
+    if kind == TOKEN_LT_GT -> return parser_parse_pipe_value(^state, token)
+    if kind == TOKEN_IDENT && parser_text_prefix_ahead(^state) {
+        parser_bump(^state)
+        parser_report_text_prefix(^state, token)
+        return parser_parse_prefix(^state, depth, allow_struct_lit, stop_before_comparison)
     }
-    if kind == TOKEN_IDENT && parser_arrow_habit_ahead(state) {
-        parser_bump(state)
-        parser_bump(state)
-        arrow: parser_bump(state)
-        body: parser_parse_expression_restricted(state, 1, depth + 1, allow_struct_lit, stop_before_comparison)
-        parser_report_arrow_habit(state, token, arrow.span, body.span)
+    if kind == TOKEN_IDENT && parser_arrow_habit_ahead(^state) {
+        parser_bump(^state)
+        parser_bump(^state)
+        arrow: parser_bump(^state)
+        body: parser_parse_expression_restricted(^state, 1, depth + 1, allow_struct_lit, stop_before_comparison)
+        parser_report_arrow_habit(^state, token, arrow.span, body.span)
         return body
     }
-    if kind == TOKEN_IDENT && parser_token_decoded_is_id(token, state.words.id_not) && parser_not_habit_ahead(state) {
-        parser_bump(state)
-        parser_report_not_habit(state, token)
-        operand: parser_parse_expression_restricted(state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
+    if kind == TOKEN_IDENT && parser_token_decoded_is_id(token, state.words.id_not) && parser_not_habit_ahead(^state) {
+        parser_bump(^state)
+        parser_report_not_habit(^state, token)
+        operand: parser_parse_expression_restricted(^state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
         span: parser_cover(token.span, operand.span)
-        return ParsedExpr{expr: Expr.Unary{op: UnOp.Not, operand: operand.expr, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.Unary{op: UnOp.Not, operand: operand.expr, span: span, id: parser_node_id(^state)}, span: span}
     }
     // `+1` falls through to "expected a value". Prefix `~` complements an
     // integer's bits.
     if kind == TOKEN_MINUS || kind == TOKEN_BANG || kind == TOKEN_TILDE {
-        parser_bump(state)
-        operand: parser_parse_expression_restricted(state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
+        parser_bump(^state)
+        operand: parser_parse_expression_restricted(^state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
         op: if {
             kind == TOKEN_MINUS -> UnOp.Neg
             kind == TOKEN_BANG -> UnOp.Not
             else -> UnOp.Complement
         }
         span: parser_cover(token.span, operand.span)
-        return ParsedExpr{expr: Expr.Unary{op: op, operand: operand.expr, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.Unary{op: op, operand: operand.expr, span: span, id: parser_node_id(^state)}, span: span}
     }
     if kind == TOKEN_STAR {
-        parser_bump(state)
-        operand: parser_parse_expression_restricted(state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
+        parser_bump(^state)
+        operand: parser_parse_expression_restricted(^state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
         span: parser_cover(token.span, operand.span)
-        return ParsedExpr{expr: Expr.RawOf{value: operand.expr, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.RawOf{value: operand.expr, span: span, id: parser_node_id(^state)}, span: span}
     }
     // `if` and `loop` in value position are always the value forms
     // (`if cond -> a else -> b`, tables, collecting or result loops).
     if kind == TOKEN_KW_IF || kind == TOKEN_KW_LOOP {
-        return parser_parse_expression_form(state, depth + 1)
+        return parser_parse_expression_form(^state, depth + 1)
     }
     // This rule a=A: `.new(...)` leaves only the static receiver implicit; sema
     // fills the empty receiver name from the expected type.
-    if kind == TOKEN_DOT && parser_kind_at(state, 1) == TOKEN_IDENT && parser_token_decoded_is_id(parser_lookahead(state, 1), state.words.id_new) {
-        parser_bump(state)
-        method: parser_bump(state)
-        if parser_current_kind(state) != TOKEN_LPAREN {
-            parser_expect(state, TOKEN_LPAREN, "`(` after `.new`")
+    if kind == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_token_decoded_is_id(parser_lookahead(^state, 1), state.words.id_new) {
+        parser_bump(^state)
+        method: parser_bump(^state)
+        if parser_current_kind(^state) != TOKEN_LPAREN {
+            parser_expect(^state, TOKEN_LPAREN, "`(` after `.new`")
         }
-        args: if parser_current_kind(state) == TOKEN_LPAREN -> parser_parse_call_args(state, depth + 1, false) else -> [CallArg]{}
-        span: parser_cover(token.span, parser_lookahead(state, -1).span)
+        args: if parser_current_kind(^state) == TOKEN_LPAREN -> parser_parse_call_args(^state, depth + 1, false) else -> [CallArg]{}
+        span: parser_cover(token.span, parser_lookahead(^state, -1).span)
         return ParsedExpr{
-            expr: Expr.MethodCall{receiver: Expr.Ident{name: "", span: token.span, id: parser_node_id(state)}, method: "new", method_span: method.span, owner_type_args: [Type]{}, type_args: [Type]{}, args: args, id: parser_node_id(state)},
+            expr: Expr.MethodCall{receiver: Expr.Ident{name: "", span: token.span, id: parser_node_id(^state)}, method: "new", method_span: method.span, owner_type_args: [Type]{}, type_args: [Type]{}, args: args, id: parser_node_id(^state)},
             span: span,
         }
     }
     // A lower-case `.member` is the implicit-receiver
     // member shorthand; the postfix loop reads the rest of `.member.m(x)`.
-    if kind == TOKEN_DOT && parser_kind_at(state, 1) == TOKEN_IDENT {
-        first_byte: parser_decoded_first_byte(state, parser_lookahead(state, 1))
+    if kind == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT {
+        first_byte: parser_decoded_first_byte(state, parser_lookahead(^state, 1))
         if first_byte >= 97 && first_byte <= 122 {
-            parser_bump(state)
-            member: parser_bump(state)
+            parser_bump(^state)
+            member: parser_bump(^state)
             // The field node is spanned at its member name, as in the
             // reference; the parsed span covers the leading `.` too.
             shorthand_span: parser_cover(token.span, member.span)
-            return ParsedExpr{expr: Expr.Field{base: Expr.Ident{name: "", span: token.span, id: parser_node_id(state)}, member: parser_value(state, member), span: member.span, id: parser_node_id(state)}, span: shorthand_span}
+            return ParsedExpr{expr: Expr.Field{base: Expr.Ident{name: "", span: token.span, id: parser_node_id(^state)}, member: parser_value(state, member), span: member.span, id: parser_node_id(^state)}, span: shorthand_span}
         }
     }
-    if kind == TOKEN_DOT && (parser_kind_at(state, 1) == TOKEN_IDENT || parser_kind_at(state, 1) == TOKEN_NULL) {
-        parser_bump(state)
-        variant: if parser_current_kind(state) == TOKEN_NULL -> parser_bump(state) else -> parser_expect_name(state, "after `.` in an enum value")
-        args: parser_parse_variant_args(state, depth + 1, allow_struct_lit)
+    if kind == TOKEN_DOT && (parser_kind_at(^state, 1) == TOKEN_IDENT || parser_kind_at(^state, 1) == TOKEN_NULL) {
+        parser_bump(^state)
+        variant: if parser_current_kind(^state) == TOKEN_NULL -> parser_bump(^state) else -> parser_expect_name(^state, "after `.` in an enum value")
+        args: parser_parse_variant_args(^state, depth + 1, allow_struct_lit)
         ^end: variant.span
         if state.position > 0 {
-            previous: parser_lookahead(state, -1)
+            previous: parser_lookahead(^state, -1)
             if previous.kind == TOKEN_RPAREN || previous.kind == TOKEN_RBRACE -> end = previous.span
         }
         span: parser_cover(token.span, end)
         return ParsedExpr{
-            expr: Expr.EnumLit{type_name: "", variant: parser_value(state, variant), variant_span: Val(variant.span), args: args, leading_dot: true, span: span, id: parser_node_id(state)},
+            expr: Expr.EnumLit{type_name: "", variant: parser_value(state, variant), variant_span: Val(variant.span), args: args, leading_dot: true, span: span, id: parser_node_id(^state)},
             span: span,
         }
     }
-    if parser_code_value_ahead(state) -> return parser_parse_code_value(state)
+    if parser_code_value_ahead(^state) -> return parser_parse_code_value(^state)
     // `#package`, `#here` and `#caller`: the site values, one name written
     // against the `#`. A marker path `#here.Name` stays a marker.
-    if kind == TOKEN_HASH && parser_kind_at(state, 1) == TOKEN_IDENT && parser_site_value_ahead(state) {
-        parser_bump(state)
-        name_token: parser_bump(state)
+    if kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_site_value_ahead(^state) {
+        parser_bump(^state)
+        name_token: parser_bump(^state)
         span: parser_cover(token.span, name_token.span)
-        return ParsedExpr{expr: Expr.Ident{name: "#{parser_value(state, name_token)}", span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.Ident{name: "#{parser_value(state, name_token)}", span: span, id: parser_node_id(^state)}, span: span}
     }
     // One marker read at expression position: the marker name is read first,
     // then classified. Any name without its own value meaning is a declared tag
     // applied to the value after it.
-    if kind == TOKEN_HASH && parser_kind_at(state, 1) == TOKEN_IDENT {
-        return parser_parse_marker_value(state, depth + 1, allow_struct_lit, stop_before_comparison)
+    if kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT {
+        return parser_parse_marker_value(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     }
-    if kind == TOKEN_LPAREN -> return parser_parse_parenthesized(state, depth + 1)
-    if kind == TOKEN_KW_FN && parser_kind_at(state, 1) == TOKEN_LPAREN {
-        return parser_parse_fn_lambda(state, depth + 1)
+    if kind == TOKEN_LPAREN -> return parser_parse_parenthesized(^state, depth + 1)
+    if kind == TOKEN_KW_FN && parser_kind_at(^state, 1) == TOKEN_LPAREN {
+        return parser_parse_fn_lambda(^state, depth + 1)
     }
     if kind == TOKEN_LBRACKET && parser_list_type_owner_ahead(state) {
-        static_call: parser_try_parse_list_type_static(state, depth + 1)
+        static_call: parser_try_parse_list_type_static(^state, depth + 1)
         if static_call == .Val(parsed) -> return parsed
     }
-    if kind == TOKEN_LBRACKET -> return parser_parse_collection(state, depth + 1)
+    if kind == TOKEN_LBRACKET -> return parser_parse_collection(^state, depth + 1)
     if allow_struct_lit && kind == TOKEN_LBRACE {
-        return parser_parse_typed_literal_body(state, None, token.span, depth + 1)
+        return parser_parse_typed_literal_body(^state, None, token.span, depth + 1)
     }
 
     // Optional constructors keep the contextual EnumLit shape; sema supplies
     // the payload type from the expected optional type.
     // `Val` without `(` is still an ordinary identifier.
-    if kind == TOKEN_IDENT && parser_token_decoded_is_id(token, state.words.id_val) && parser_kind_at(state, 1) == TOKEN_LPAREN {
-        parser_bump(state)
-        parser_expect(state, TOKEN_LPAREN, "after `Val`")
-        inner: parser_parse_expression(state, 0, depth + 1)
-        parser_expect(state, TOKEN_RPAREN, "after the value inside `Val(...)`")
+    if kind == TOKEN_IDENT && parser_token_decoded_is_id(token, state.words.id_val) && parser_kind_at(^state, 1) == TOKEN_LPAREN {
+        parser_bump(^state)
+        parser_expect(^state, TOKEN_LPAREN, "after `Val`")
+        inner: parser_parse_expression(^state, 0, depth + 1)
+        parser_expect(^state, TOKEN_RPAREN, "after the value inside `Val(...)`")
         span: parser_cover(token.span, inner.span)
         return ParsedExpr{
-            expr: Expr.EnumLit{type_name: "", variant: "Val", variant_span: Val(token.span), args: [EnumLitArg]{EnumLitArg.Positional{value: inner.expr}}, leading_dot: false, span: span, id: parser_node_id(state)},
+            expr: Expr.EnumLit{type_name: "", variant: "Val", variant_span: Val(token.span), args: [EnumLitArg]{EnumLitArg.Positional{value: inner.expr}}, leading_dot: false, span: span, id: parser_node_id(^state)},
             span: span,
         }
     }
@@ -1182,123 +1182,123 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
     // `$` word is no name.
     if kind == TOKEN_IDENT && !state.allow_environment_reads && parser_decoded_first_byte(state, token) == 36 {
         word: parser_value(state, token)
-        parser_bump(state)
-        parser_report_unknown_fact_root(state, word, token.span)
-        return ParsedExpr{expr: Expr.Ident{name: word, span: token.span, id: parser_node_id(state)}, span: token.span}
+        parser_bump(^state)
+        parser_report_unknown_fact_root(^state, word, token.span)
+        return ParsedExpr{expr: Expr.Ident{name: word, span: token.span, id: parser_node_id(^state)}, span: token.span}
     }
     if kind == TOKEN_IDENT || kind == TOKEN_SELF {
-        parser_bump(state)
-        return ParsedExpr{expr: Expr.Ident{name: parser_value(state, token), span: token.span, id: parser_node_id(state)}, span: token.span}
+        parser_bump(^state)
+        return ParsedExpr{expr: Expr.Ident{name: parser_value(state, token), span: token.span, id: parser_node_id(^state)}, span: token.span}
     }
     if kind == TOKEN_TRUE || kind == TOKEN_FALSE {
-        parser_bump(state)
-        return ParsedExpr{expr: Expr.Bool{value: kind == TOKEN_TRUE, span: token.span, id: parser_node_id(state)}, span: token.span}
+        parser_bump(^state)
+        return ParsedExpr{expr: Expr.Bool{value: kind == TOKEN_TRUE, span: token.span, id: parser_node_id(^state)}, span: token.span}
     }
     if kind == TOKEN_NULL {
-        parser_bump(state)
-        return ParsedExpr{expr: Expr.EnumLit{type_name: "", variant: "None", variant_span: Val(token.span), args: [EnumLitArg]{}, leading_dot: false, span: token.span, id: parser_node_id(state)}, span: token.span}
+        parser_bump(^state)
+        return ParsedExpr{expr: Expr.EnumLit{type_name: "", variant: "None", variant_span: Val(token.span), args: [EnumLitArg]{}, leading_dot: false, span: token.span, id: parser_node_id(^state)}, span: token.span}
     }
     if kind == TOKEN_INT {
-        parser_bump(state)
+        parser_bump(^state)
         value: parser_integer(state, token) ?? 0
-        return ParsedExpr{expr: Expr.Int{value: value, span: token.span, width: None, raw: Val(parser_text(state, token)), id: parser_node_id(state)}, span: token.span}
+        return ParsedExpr{expr: Expr.Int{value: value, span: token.span, width: None, raw: Val(parser_text(state, token)), id: parser_node_id(^state)}, span: token.span}
     }
     if kind == TOKEN_UNIT_NUMBER {
-        parser_bump(state)
+        parser_bump(^state)
         // `raw` is the lexer's digit spelling and the suffix span covers only
         // the suffix.
         suffix: parser_suffix(state, token)
         suffix_span: Span{start: token.span.end - suffix.bytes().len(), end: token.span.end}
         return ParsedExpr{
-            expr: Expr.UnitLit{raw: parser_value(state, token), int: parser_integer(state, token), float: parser_decimal(state, token), suffix: suffix, suffix_span: suffix_span, span: token.span, id: parser_node_id(state)},
+            expr: Expr.UnitLit{raw: parser_value(state, token), int: parser_integer(state, token), float: parser_decimal(state, token), suffix: suffix, suffix_span: suffix_span, span: token.span, id: parser_node_id(^state)},
             span: token.span,
         }
     }
     if kind == TOKEN_FLOAT {
-        parser_bump(state)
+        parser_bump(^state)
         value: parser_decimal(state, token) ?? 0.0
-        return ParsedExpr{expr: Expr.Float{value: value, span: token.span, is_f32: false, raw: Val(parser_value(state, token)), id: parser_node_id(state)}, span: token.span}
+        return ParsedExpr{expr: Expr.Float{value: value, span: token.span, is_f32: false, raw: Val(parser_value(state, token)), id: parser_node_id(^state)}, span: token.span}
     }
     if kind == TOKEN_CHAR {
-        parser_bump(state)
-        return ParsedExpr{expr: Expr.Char{value: parser_value(state, token), span: token.span, id: parser_node_id(state)}, span: token.span}
+        parser_bump(^state)
+        return ParsedExpr{expr: Expr.Char{value: parser_value(state, token), span: token.span, id: parser_node_id(^state)}, span: token.span}
     }
     if kind == TOKEN_STRING || kind == TOKEN_RAW_STRING {
-        return parser_parse_string(state, depth + 1)
+        return parser_parse_string(^state, depth + 1)
     }
     if kind == TOKEN_DOT_DOT_DOT {
-        parser_bump(state)
-        value: parser_parse_expression(state, 13, depth + 1)
+        parser_bump(^state)
+        value: parser_parse_expression(^state, 13, depth + 1)
         span: parser_cover(token.span, value.span)
-        return ParsedExpr{expr: Expr.Spread{value: value.expr, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.Spread{value: value.expr, span: span, id: parser_node_id(^state)}, span: span}
     }
 
     // A hole's token stream ends at its closing `}`, which has no token text of its own.
     if kind == TOKEN_EOF && state.in_hole {
-        parser_add_error(state, token.span, "expected a value before this hole's closing `}}`", "a `{{ }}` hole holds one complete value", "finish the value, for example `{{a + b}}`, or remove the hole")
-        return ParsedExpr{expr: Expr.Unit{span: token.span, id: parser_node_id(state)}, span: token.span}
+        parser_add_error(^state, token.span, "expected a value before this hole's closing `}}`", "a `{{ }}` hole holds one complete value", "finish the value, for example `{{a + b}}`, or remove the hole")
+        return ParsedExpr{expr: Expr.Unit{span: token.span, id: parser_node_id(^state)}, span: token.span}
     }
     found: parser_text(state, token)
-    parser_add_error(state, token.span, "expected a value, found `{found}`", "a value can be a name, literal, collection, call, or parenthesized expression", "write an expression such as `x`, `42`, or `\"hello\"`")
+    parser_add_error(^state, token.span, "expected a value, found `{found}`", "a value can be a name, literal, collection, call, or parenthesized expression", "write an expression such as `x`, `42`, or `\"hello\"`")
     if kind != TOKEN_EOF && kind != TOKEN_RBRACE && kind != TOKEN_RPAREN && kind != TOKEN_RBRACKET && kind != TOKEN_COMMA && kind != TOKEN_SEMI {
-        parser_bump(state)
+        parser_bump(^state)
     }
-    ParsedExpr{expr: Expr.Unit{span: token.span, id: parser_node_id(state)}, span: token.span}
+    ParsedExpr{expr: Expr.Unit{span: token.span, id: parser_node_id(^state)}, span: token.span}
 }
 
 // `#Name value` at expression position. `#Todo` is a typed goal; `#Meta` and
 // the statement switches carry no value. Sema validates the tag.
 parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
-    hash: parser_bump(state)
-    first: parser_bump(state)
+    hash: parser_bump(^state)
+    first: parser_bump(^state)
     ^name: parser_value(state, first)
     ^name_end: first.span.end
-    loop parser_current_kind(state) == TOKEN_DOT && parser_kind_at(state, 1) == TOKEN_IDENT {
-        parser_bump(state)
-        segment: parser_bump(state)
+    loop parser_current_kind(^state) == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT {
+        parser_bump(^state)
+        segment: parser_bump(^state)
         name = "{name}.{parser_value(state, segment)}"
         name_end = segment.span.end
     }
     head_span: Span{start: hash.span.start, end: name_end}
     if name == {
         "Meta" -> {
-            parser_add_fatal_code(state, "E0349", head_span, "`#Meta` attaches to a binding or function", "`#Meta` is a tooling fact about a named source item; expressions do not carry it", "move `#Meta(...)` before a binding or function, or remove it")
-            return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(state)}, span: head_span}
+            parser_add_fatal_code(^state, "E0349", head_span, "`#Meta` attaches to a binding or function", "`#Meta` is a tooling fact about a named source item; expressions do not carry it", "move `#Meta(...)` before a binding or function, or remove it")
+            return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(^state)}, span: head_span}
         }
         "Off" -> {
-            parser_add_fatal_code(state, "E0343", head_span, "`#Off` does not produce a value", "statement switch attributes control a whole statement; expressions must still produce values in every build", "put it before the statement: `#Off <statement>` or `#Off(.Release) <statement>`")
-            return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(state)}, span: head_span}
+            parser_add_fatal_code(^state, "E0343", head_span, "`#Off` does not produce a value", "statement switch attributes control a whole statement; expressions must still produce values in every build", "put it before the statement: `#Off <statement>` or `#Off(.Release) <statement>`")
+            return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(^state)}, span: head_span}
         }
         "On" -> {
-            parser_add_fatal_code(state, "E0343", head_span, "`#On` does not produce a value", "statement switch attributes control a whole statement; expressions must still produce values in every build", "put it before the statement: `#On(.Deep) <statement>`")
-            return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(state)}, span: head_span}
+            parser_add_fatal_code(^state, "E0343", head_span, "`#On` does not produce a value", "statement switch attributes control a whole statement; expressions must still produce values in every build", "put it before the statement: `#On(.Deep) <statement>`")
+            return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(^state)}, span: head_span}
         }
-        "Todo" -> return ParsedExpr{expr: Expr.Todo{span: head_span, expected_type: None, id: parser_node_id(state)}, span: head_span}
+        "Todo" -> return ParsedExpr{expr: Expr.Todo{span: head_span, expected_type: None, id: parser_node_id(^state)}, span: head_span}
         else -> {}
     }
     // A marker with no value after it is no tag application: an unregistered
     // name applies to the expression site, where sema reports it from the shared
     // applied-rule vocabulary (E0927) like every other unknown marker.
-    if !parser_starts_expression(parser_current_kind(state)) && !marker_registered(name) {
+    if !parser_starts_expression(parser_current_kind(^state)) && !marker_registered(name) {
         marker: Marker{name: name, negated: false, name_span: Span{start: first.span.start, end: name_end}, args: [], arg_labels: [], span: head_span, ct: None}
         state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(head_span), site: Val(RuleSite.Expression)})
-        return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(state)}, span: head_span}
+        return ParsedExpr{expr: Expr.Unit{span: head_span, id: parser_node_id(^state)}, span: head_span}
     }
-    named: parser_current_kind(state) == TOKEN_IDENT
-    ^inner: parser_parse_prefix(state, depth + 1, allow_struct_lit, stop_before_comparison)
+    named: parser_current_kind(^state) == TOKEN_IDENT
+    ^inner: parser_parse_prefix(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     // A bare name's call or member call is read with the name, so
     // `#Checked Die.from_int(1)` tags the call's value.
     if named && inner.expr == .Ident(_, _, _) {
-        inner = parser_parse_postfix(state, inner, depth + 1, allow_struct_lit, true)
+        inner = parser_parse_postfix(^state, inner, depth + 1, allow_struct_lit, true)
     }
     span: parser_cover(head_span, inner.span)
-    ParsedExpr{expr: Expr.Tainted{value: inner.expr, tag: Val(name), span: span, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.Tainted{value: inner.expr, tag: Val(name), span: span, id: parser_node_id(^state)}, span: span}
 }
 
 // Quoted text as a value. Text that starts a typed literal's body takes the
 // head's reading (parser_mark_head_body); any other text reads plain.
 parser_parse_string: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    token: parser_take_text(state, state.position == state.head_text_at)
+    token: parser_take_text(^state, state.position == state.head_text_at)
     ^parts: [StrPart]{}
     ^index: 0
     token_parts: parser_string_parts(state, token)
@@ -1307,13 +1307,13 @@ parser_parse_string: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
         if part.kind == {
             STRING_PART_TEXT -> parts.push(StrPart.Lit{text: parser_part_text(state, part)})
             STRING_PART_BYTE -> parts.push(StrPart.Byte{value: U8{part.byte}})
-            STRING_PART_INTERPOLATION -> parser_parse_interpolation(state, part, depth, parts)
+            STRING_PART_INTERPOLATION -> parser_parse_interpolation(^state, part, depth, ^parts)
             else -> {}
         }
         index += 1
     }
     if token_parts.len() == 0 -> parts.push(StrPart.Lit{text: parser_value(state, token)})
-    ParsedExpr{expr: Expr.Str{parts: parts, span: token.span, id: parser_node_id(state)}, span: token.span}
+    ParsedExpr{expr: Expr.Str{parts: parts, span: token.span, id: parser_node_id(^state)}, span: token.span}
 }
 
 // A string hole: one value, an optional debug label `=`, one optional
@@ -1340,55 +1340,55 @@ parser_parse_interpolation: fn(state: ^JetParserState, part: StringPart, depth: 
     }
     // The nested state parses with the outer tables and source; every exit
     // hands them back.
-    parser_lend_hole(state, nested)
-    if parser_current_kind(nested) == TOKEN_EQ {
-        parser_return_hole(state, nested)
-        parser_add_error(state, parser_current(nested).span, "empty debug-label interpolation `{{=}}`", "`{{expr=}}` needs an expression before `=`", "write `{{count=}}` or `{{x + 1=}}`")
+    parser_lend_hole(^state, ^nested)
+    if parser_current_kind(^nested) == TOKEN_EQ {
+        parser_return_hole(^state, ^nested)
+        parser_add_error(^state, parser_current(^nested).span, "empty debug-label interpolation `{{=}}`", "`{{expr=}}` needs an expression before `=`", "write `{{count=}}` or `{{x + 1=}}`")
         return
     }
-    value: parser_parse_expression(nested, 1, depth + 1)
+    value: parser_parse_expression(^nested, 1, depth + 1)
     loop index in 0..<state.pipe_step_reads.len() {
         state.pipe_step_reads[index] = nested.pipe_step_reads[index]
     }
     loop block in nested.block_spans -> state.block_spans.push(block)
     if nested.has_scope_member -> state.has_scope_member = true
     if nested.diagnostics.len() > 0 {
-        parser_return_hole(state, nested)
-        parser_take_nested_failure(state, nested.diagnostics)
+        parser_return_hole(^state, ^nested)
+        parser_take_nested_failure(^state, nested.diagnostics)
         return
     }
     ^label: ""
-    if parser_current_kind(nested) == TOKEN_EQ {
+    if parser_current_kind(^nested) == TOKEN_EQ {
         loop index in 0..<nested.position {
             token: nested.tokens[index]
             piece: parser_debug_label_piece(nested, token)
             if piece == "" {
                 found: parser_describe_token(nested, token)
-                parser_return_hole(state, nested)
-                parser_add_error(state, token.span, "`{{…=}}` debug labels need a simple expression, not {found}", "the label reprints the expression text before `=`", "use a name or a short expression such as `{{count=}}`")
+                parser_return_hole(^state, ^nested)
+                parser_add_error(^state, token.span, "`{{…=}}` debug labels need a simple expression, not {found}", "the label reprints the expression text before `=`", "use a name or a short expression such as `{{count=}}`")
                 return
             }
             label = "{label}{piece}"
         }
         if label == "" {
-            parser_return_hole(state, nested)
-            parser_add_error(state, parser_current(nested).span, "empty debug-label interpolation", "`{{expr=}}` needs an expression before `=`", "write `{{count=}}`")
+            parser_return_hole(^state, ^nested)
+            parser_add_error(^state, parser_current(^nested).span, "empty debug-label interpolation", "`{{expr=}}` needs an expression before `=`", "write `{{count=}}`")
             return
         }
-        parser_bump(nested)
+        parser_bump(^nested)
     }
     ^computed: [Expr]{}
-    format: parser_parse_string_format(nested, depth + 1, computed)
-    extra: parser_current(nested)
+    format: parser_parse_string_format(^nested, depth + 1, ^computed)
+    extra: parser_current(^nested)
     extra_found: parser_describe_token(nested, extra)
-    parser_return_hole(state, nested)
+    parser_return_hole(^state, ^nested)
     if nested.abort_mark != 0 {
-        parser_take_nested_failure(state, nested.diagnostics)
+        parser_take_nested_failure(^state, nested.diagnostics)
         return
     }
     loop diagnostic in nested.diagnostics -> state.diagnostics.push(diagnostic)
     if extra.kind != TOKEN_EOF {
-        parser_add_error(state, extra.span, "unexpected {extra_found} inside this interpolated `{{ }}`", "the braces hold exactly one value, optional trailing `=`, and one optional format selector", "keep one value per `{{ }}`, for example \"{{a}}\", \"{{a=}}\", or \"{{a:Unit(bare)}}\"")
+        parser_add_error(^state, extra.span, "unexpected {extra_found} inside this interpolated `{{ }}`", "the braces hold exactly one value, optional trailing `=`, and one optional format selector", "keep one value per `{{ }}`, for example \"{{a}}\", \"{{a=}}\", or \"{{a:Unit(bare)}}\"")
         return
     }
     if label != "" {
@@ -1424,7 +1424,7 @@ parser_debug_label_piece: fn(state: JetParserState, token: Token) -> String Neve
 // A nested hole parser failed: its diagnostics reach the file and the enclosing
 // statement stops.
 parser_take_nested_failure: fn(state: ^JetParserState, diagnostics: ^^[Diagnostic]) {
-    if parser_aborting(state) {
+    if parser_aborting(^state) {
         return
     }
     ^source: diagnostics.move()
@@ -1447,34 +1447,34 @@ parser_take_nested_failure: fn(state: ^JetParserState, diagnostics: ^^[Diagnosti
 // is not an Int literal, a quoted text or (for `:Unit`) a style word is an
 // expression, pushed to `computed`.
 parser_parse_string_format: fn(state: ^JetParserState, depth: Int, computed: ^[Expr]) -> StrSelector? {
-    if parser_current_kind(state) != TOKEN_COLON && parser_current_kind(state) != TOKEN_HASH {
+    if parser_current_kind(^state) != TOKEN_COLON && parser_current_kind(^state) != TOKEN_HASH {
         return None
     }
-    parser_bump(state)
-    if parser_current_kind(state) != TOKEN_IDENT {
-        parser_expect_name(state, "after `:` in interpolation")
+    parser_bump(^state)
+    if parser_current_kind(^state) != TOKEN_IDENT {
+        parser_expect_name(^state, "after `:` in interpolation")
         return None
     }
-    selector: parser_bump(state)
+    selector: parser_bump(^state)
     name: parser_value(state, selector)
     head: ":{name}"
     ^args: [StrSelectorArg]{}
-    if parser_current_kind(state) == TOKEN_LPAREN {
-        parser_bump(state)
-        close: parser_current(state)
+    if parser_current_kind(^state) == TOKEN_LPAREN {
+        parser_bump(^state)
+        close: parser_current(^state)
         if close.kind == TOKEN_RPAREN {
-            parser_add_error(state, close.span, "expected an argument inside `{head}( )`", "a selector's parentheses hold its arguments: Int literals, quoted text or expressions", "write an argument such as `{head}(2)`, or drop the parentheses")
+            parser_add_error(^state, close.span, "expected an argument inside `{head}( )`", "a selector's parentheses hold its arguments: Int literals, quoted text or expressions", "write an argument such as `{head}(2)`, or drop the parentheses")
         }
-        loop parser_current_kind(state) != TOKEN_RPAREN && parser_current_kind(state) != TOKEN_EOF {
-            args.push(parser_parse_selector_argument(state, name, depth, computed))
-            if parser_current_kind(state) != TOKEN_COMMA -> break
-            parser_bump(state)
+        loop parser_current_kind(^state) != TOKEN_RPAREN && parser_current_kind(^state) != TOKEN_EOF {
+            args.push(parser_parse_selector_argument(^state, name, depth, ^computed))
+            if parser_current_kind(^state) != TOKEN_COMMA -> break
+            parser_bump(^state)
         }
-        parser_expect(state, TOKEN_RPAREN, "after the arguments of `{head}( )`")
+        parser_expect(^state, TOKEN_RPAREN, "after the arguments of `{head}( )`")
     }
     ^failure_mark: Span?{None}
-    if parser_current_kind(state) == TOKEN_QUESTION {
-        mark: parser_bump(state)
+    if parser_current_kind(^state) == TOKEN_QUESTION {
+        mark: parser_bump(^state)
         failure_mark = Val(mark.span)
     }
     Val(StrSelector{name: name, span: selector.span, args: args, failure_mark: failure_mark})
@@ -1485,38 +1485,38 @@ parser_parse_string_format: fn(state: ^JetParserState, depth: Int, computed: ^[E
 // (`:Pad(width)`) runs after the value and is pushed to `computed`.
 parser_parse_selector_argument: fn(state: ^JetParserState, name: String, depth: Int, computed: ^[Expr]) -> StrSelectorArg {
     head: ":{name}"
-    current: parser_current(state)
-    ends: parser_kind_at(state, 1) == TOKEN_RPAREN || parser_kind_at(state, 1) == TOKEN_COMMA
+    current: parser_current(^state)
+    ends: parser_kind_at(^state, 1) == TOKEN_RPAREN || parser_kind_at(^state, 1) == TOKEN_COMMA
     if current.kind == TOKEN_INT && ends {
-        parser_bump(state)
+        parser_bump(^state)
         return StrSelectorArg.Number{value: parser_integer(state, current) ?? 0}
     }
     if (current.kind == TOKEN_STRING || current.kind == TOKEN_RAW_STRING) && ends {
-        return StrSelectorArg.Text{value: parser_parse_selector_fill(state, head)}
+        return StrSelectorArg.Text{value: parser_parse_selector_fill(^state, head)}
     }
     if name == "Unit" && current.kind == TOKEN_IDENT {
-        parser_bump(state)
+        parser_bump(^state)
         style: parser_value(state, current)
         if style != "name" && style != "bare" {
-            parser_add_error(state, current.span, "unknown unit style `{style}`", "`{head}` accepts `name` or `bare`", "write `{head}(name)` or `{head}(bare)`")
+            parser_add_error(^state, current.span, "unknown unit style `{style}`", "`{head}` accepts `name` or `bare`", "write `{head}(name)` or `{head}(bare)`")
         }
         return StrSelectorArg.Word{name: style}
     }
     if current.kind == TOKEN_COMMA {
-        parser_add_error(state, current.span, "expected an argument inside `{head}( )`", "a selector's parentheses hold its arguments: Int literals, quoted text or expressions", "write an argument such as `{head}(2)`, or drop the parentheses")
+        parser_add_error(^state, current.span, "expected an argument inside `{head}( )`", "a selector's parentheses hold its arguments: Int literals, quoted text or expressions", "write an argument such as `{head}(2)`, or drop the parentheses")
         return StrSelectorArg.Number{value: 0}
     }
-    computed.push(parser_parse_expression(state, 1, depth).expr)
+    computed.push(parser_parse_expression(^state, 1, depth).expr)
     StrSelectorArg.Computed
 }
 
 // A selector's quoted text (the fill of `:Pad(n, "fill")`): fixed text,
 // never a second interpolation.
 parser_parse_selector_fill: fn(state: ^JetParserState, head: String) -> String {
-    token: parser_take_text(state, false)
+    token: parser_take_text(^state, false)
     if token.kind == TOKEN_RAW_STRING -> return parser_value(state, token)
     if token.kind != TOKEN_STRING {
-        parser_add_error(state, token.span, "expected a quoted text inside `{head}( )`", "a selector's text argument is a quoted string", "write a text such as `{head}(8, \"0\")`")
+        parser_add_error(^state, token.span, "expected a quoted text inside `{head}( )`", "a selector's text argument is a quoted string", "write a text such as `{head}(8, \"0\")`")
         return ""
     }
     token_parts: parser_string_parts(state, token)
@@ -1524,7 +1524,7 @@ parser_parse_selector_fill: fn(state: ^JetParserState, head: String) -> String {
     ^fill: ""
     loop part in token_parts {
         if part.kind == STRING_PART_INTERPOLATION {
-            parser_add_error(state, token.span, "text inside `{head}( )` cannot interpolate", "a selector's text argument is fixed text, not a second interpolation", "write a quoted text such as `{head}(8, \"0\")`")
+            parser_add_error(^state, token.span, "text inside `{head}( )` cannot interpolate", "a selector's text argument is fixed text, not a second interpolation", "write a quoted text such as `{head}(8, \"0\")`")
             return ""
         }
         if part.kind == STRING_PART_TEXT -> fill = "{fill}{parser_part_text(state, part)}"
@@ -1537,17 +1537,17 @@ parser_parse_selector_fill: fn(state: ^JetParserState, head: String) -> String {
 }
 
 parser_parse_parenthesized: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    open: parser_bump(state)
-    if parser_current_kind(state) == TOKEN_RPAREN {
-        close: parser_bump(state)
+    open: parser_bump(^state)
+    if parser_current_kind(^state) == TOKEN_RPAREN {
+        close: parser_bump(^state)
         span: parser_cover(open.span, close.span)
-        return ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(^state)}, span: span}
     }
 
-    value: parser_parse_expression(state, 1, depth + 1)
-    close: parser_expect(state, TOKEN_RPAREN, "`)` after the expression")
+    value: parser_parse_expression(^state, 1, depth + 1)
+    close: parser_expect(^state, TOKEN_RPAREN, "`)` after the expression")
     span: parser_cover(open.span, close.span)
-    ParsedExpr{expr: Expr.Paren{value: value.expr, span: span, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.Paren{value: value.expr, span: span, id: parser_node_id(^state)}, span: span}
 }
 
 // Whether the `{` at offset `at` opens a record value where a braced block
@@ -1560,7 +1560,7 @@ parser_parse_parenthesized: fn(state: ^JetParserState, depth: Int) -> ParsedExpr
 // skipped where the generic-head test holds, so `Pair<Int, Int>{…}` is one
 // member value.
 parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Bool) -> Bool Never! {
-    if parser_kind_at(state, at) != TOKEN_LBRACE -> return false
+    if parser_kind_at(^state, at) != TOKEN_LBRACE -> return false
     ^offset: at + 1
     ^depth: 0
     ^commas: 0
@@ -1568,7 +1568,7 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
     ^loop_value: false
     ^member_start: true
     loop {
-        kind: parser_kind_at(state, offset)
+        kind: parser_kind_at(^state, offset)
         if kind == TOKEN_EOF -> return false
         if depth == 0 {
             if kind == TOKEN_RBRACE {
@@ -1577,20 +1577,20 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
             if kind == TOKEN_SEMI {
                 if !member_start {
                     ^end: offset
-                    loop parser_kind_at(state, end) == TOKEN_SEMI -> end += 1
-                    return parser_kind_at(state, end) == TOKEN_RBRACE && (commas > 0 || (one_field && fields == 1 && !loop_value))
+                    loop parser_kind_at(^state, end) == TOKEN_SEMI -> end += 1
+                    return parser_kind_at(^state, end) == TOKEN_RBRACE && (commas > 0 || (one_field && fields == 1 && !loop_value))
                 }
                 offset += 1
                 next
             }
             if member_start {
-                follower: parser_kind_at(state, offset + 1)
+                follower: parser_kind_at(^state, offset + 1)
                 if kind != TOKEN_IDENT || (follower != TOKEN_COLON && follower != TOKEN_COMMA && follower != TOKEN_RBRACE && follower != TOKEN_SEMI) {
                     return false
                 }
                 if follower == TOKEN_COLON {
                     fields += 1
-                    if parser_kind_at(state, offset + 2) == TOKEN_KW_LOOP -> loop_value = true
+                    if parser_kind_at(^state, offset + 2) == TOKEN_KW_LOOP -> loop_value = true
                 }
                 member_start = false
                 offset += 1
@@ -1603,7 +1603,7 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
                 next
             }
             if kind == TOKEN_LT {
-                close: parser_generic_head_close_at(state, offset)
+                close: parser_generic_head_close_at(^state, offset)
                 if close > offset {
                     offset = close + 1
                     next
@@ -1620,14 +1620,14 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
 // before it, and its matching `>` (or the `>>` that closes it) touches a
 // following `{` or `(`. The offset of that `>`, or -1 when the test fails.
 parser_generic_head_close_at: fn(state: ^JetParserState, at: Int) -> Int Never! {
-    name: parser_lookahead(state, at - 1)
-    open: parser_lookahead(state, at)
+    name: parser_lookahead(^state, at - 1)
+    open: parser_lookahead(^state, at)
     if name.kind != TOKEN_IDENT || name.span.end != open.span.start -> return -1
     ^nested: 0
     ^braces: 0
     ^offset: at
     loop {
-        token: parser_lookahead(state, offset)
+        token: parser_lookahead(^state, offset)
         kind: token.kind
         if kind == TOKEN_EOF -> return -1
         if braces > 0 {
@@ -1643,7 +1643,7 @@ parser_generic_head_close_at: fn(state: ^JetParserState, at: Int) -> Int Never! 
             if kind == TOKEN_GT -> nested -= 1
             if kind == TOKEN_SHR -> nested -= 2
             if (kind == TOKEN_GT || kind == TOKEN_SHR) && nested <= 0 {
-                after: parser_lookahead(state, offset + 1)
+                after: parser_lookahead(^state, offset + 1)
                 if after.span.start == token.span.end && (after.kind == TOKEN_LBRACE || after.kind == TOKEN_LPAREN) {
                     return offset
                 }
@@ -1658,29 +1658,29 @@ parser_generic_head_close_at: fn(state: ^JetParserState, at: Int) -> Int Never! 
 // name with an optional `: Type`.
 parser_parse_lambda_params: fn(state: ^JetParserState, depth: Int) -> [LambdaParam] {
     ^params: [LambdaParam]{}
-    if parser_current_kind(state) == TOKEN_RPAREN -> return params
-    loop !parser_aborting(state) {
-        name: parser_expect_name(state, "as a lambda parameter")
+    if parser_current_kind(^state) == TOKEN_RPAREN -> return params
+    loop !parser_aborting(^state) {
+        name: parser_expect_name(^state, "as a lambda parameter")
         ^ty: Type?{None}
         ^ty_span: Span?{None}
         ^convention: AccessConvention.Read
-        if parser_current_kind(state) == TOKEN_COLON {
-            parser_bump(state)
+        if parser_current_kind(^state) == TOKEN_COLON {
+            parser_bump(^state)
             // A written type may mark a written `^` or taken `^^` input, as a
             // function type's parameter does: `fn(buf: ^[Int]) { … }`.
-            mark_kind: parser_current_kind(state)
+            mark_kind: parser_current_kind(^state)
             if parser_write_mark(mark_kind) || parser_take_mark(mark_kind) {
-                parser_bump(state)
+                parser_bump(^state)
                 convention = if parser_write_mark(mark_kind) -> AccessConvention.Write else -> AccessConvention.Move
             }
-            parsed: parser_parse_type(state, depth + 1)
+            parsed: parser_parse_type(^state, depth + 1)
             ty = Val(parsed.ty)
             ty_span = Val(parsed.span)
         }
         params.push(LambdaParam{name: parser_value(state, name), name_span: name.span, ty: ty, ty_span: ty_span, convention: convention})
-        if parser_current_kind(state) == TOKEN_RPAREN -> break
-        parser_expect(state, TOKEN_COMMA, "`,` between lambda parameters")
-        if parser_current_kind(state) == TOKEN_RPAREN -> break
+        if parser_current_kind(^state) == TOKEN_RPAREN -> break
+        parser_expect(^state, TOKEN_COMMA, "`,` between lambda parameters")
+        if parser_current_kind(^state) == TOKEN_RPAREN -> break
     }
     params
 }
@@ -1692,21 +1692,21 @@ parser_parse_lambda_params: fn(state: ^JetParserState, depth: Int) -> [LambdaPar
 // callable type fixes it. The body is always braced; its last value is the
 // result.
 parser_parse_fn_lambda: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    keyword: parser_bump(state)
-    parser_expect(state, TOKEN_LPAREN, "`(` before lambda parameters")
-    params: parser_parse_lambda_params(state, depth)
-    parser_expect(state, TOKEN_RPAREN, "`)` after lambda parameters")
-    signature: parser_parse_callable_result(state)
+    keyword: parser_bump(^state)
+    parser_expect(^state, TOKEN_LPAREN, "`(` before lambda parameters")
+    params: parser_parse_lambda_params(^state, depth)
+    parser_expect(^state, TOKEN_RPAREN, "`)` after lambda parameters")
+    signature: parser_parse_callable_result(^state)
     effects: signature.effects
     via: signature.via
     if via == .Val(written) {
-        parser_add_fatal_code(state, "E0119", written.span, "a lambda effect row cannot publish `via`", "a lambda stores a concrete effect row as part of its callable interface", "write the effects directly, for example `-[Net]>`")
+        parser_add_fatal_code(^state, "E0119", written.span, "a lambda effect row cannot publish `via`", "a lambda stores a concrete effect row as part of its callable interface", "write the effects directly, for example `-[Net]>`")
     }
-    if parser_current_kind(state) != TOKEN_LBRACE {
-        missing: parser_expect(state, TOKEN_LBRACE, "`{{` to open the lambda body")
-        return ParsedExpr{expr: Expr.Unit{span: missing.span, id: parser_node_id(state)}, span: parser_cover(keyword.span, missing.span)}
+    if parser_current_kind(^state) != TOKEN_LBRACE {
+        missing: parser_expect(^state, TOKEN_LBRACE, "`{{` to open the lambda body")
+        return ParsedExpr{expr: Expr.Unit{span: missing.span, id: parser_node_id(^state)}, span: parser_cover(keyword.span, missing.span)}
     }
-    block: parser_parse_callable_body(state, true, parser_return_type_has_value(signature.return_type))
+    block: parser_parse_callable_body(^state, true, parser_return_type_has_value(signature.return_type))
     span: Span{start: keyword.span.start, end: block.span.end}
     lambda: Lambda{
         take_names: [NamedSpan]{},
@@ -1717,81 +1717,81 @@ parser_parse_fn_lambda: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
         meta: ast_empty_lambda_meta(),
         result: signature.return_type,
     }
-    ParsedExpr{expr: Expr.Lambda{lambda: lambda, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.Lambda{lambda: lambda, id: parser_node_id(^state)}, span: span}
 }
 
 // After `.`, `[a, b, c]` lists member names that hang off the
 // prefix; S84 package names may be dashed (`util-linux`). Anything else in
 // the list is E0961, skipped to the next `,` or `]`.
 parser_parse_member_spread: fn(state: ^JetParserState, base: ParsedExpr) -> ParsedExpr {
-    parser_bump(state)
+    parser_bump(^state)
     ^members: [ExprMember]{}
-    if parser_current_kind(state) != TOKEN_RBRACKET {
+    if parser_current_kind(^state) != TOKEN_RBRACKET {
         loop {
             if {
-                parser_current_kind(state) == TOKEN_IDENT -> {
-                    first: parser_bump(state)
+                parser_current_kind(^state) == TOKEN_IDENT -> {
+                    first: parser_bump(^state)
                     ^name: parser_value(state, first)
                     ^end: first.span.end
-                    loop parser_current_kind(state) == TOKEN_MINUS && parser_current(state).span.start == end && parser_kind_at(state, 1) == TOKEN_IDENT && parser_lookahead(state, 1).span.start == end + 1 {
-                        parser_bump(state)
-                        segment: parser_bump(state)
+                    loop parser_current_kind(^state) == TOKEN_MINUS && parser_current(^state).span.start == end && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_lookahead(^state, 1).span.start == end + 1 {
+                        parser_bump(^state)
+                        segment: parser_bump(^state)
                         name = "{name}-{parser_value(state, segment)}"
                         end = segment.span.end
                     }
                     if {
-                        parser_current_kind(state) == TOKEN_COMMA || parser_current_kind(state) == TOKEN_RBRACKET -> {
+                        parser_current_kind(^state) == TOKEN_COMMA || parser_current_kind(^state) == TOKEN_RBRACKET -> {
                             members.push(ExprMember{name: name, span: Span{start: first.span.start, end: end}})
                         }
-                        else -> { parser_report_member_spread_entry(state) }
+                        else -> { parser_report_member_spread_entry(^state) }
                     }
                 }
-                else -> { parser_report_member_spread_entry(state) }
+                else -> { parser_report_member_spread_entry(^state) }
             }
-            if parser_current_kind(state) != TOKEN_COMMA -> break
-            parser_bump(state)
-            if parser_current_kind(state) == TOKEN_RBRACKET -> break
+            if parser_current_kind(^state) != TOKEN_COMMA -> break
+            parser_bump(^state)
+            if parser_current_kind(^state) == TOKEN_RBRACKET -> break
         }
     }
-    close: parser_expect(state, TOKEN_RBRACKET, "`]` to close a member spread `.[…]`")
+    close: parser_expect(^state, TOKEN_RBRACKET, "`]` to close a member spread `.[…]`")
     span: parser_cover(base.span, close.span)
-    ParsedExpr{expr: Expr.MemberSpread{base: base.expr, members: members.move(), span: span, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.MemberSpread{base: base.expr, members: members.move(), span: span, id: parser_node_id(^state)}, span: span}
 }
 
 parser_report_member_spread_entry: fn(state: ^JetParserState) {
-    bad: parser_current(state).span
-    parser_add_error_code(state, "E0961", bad, "`.[ ]` lists member names, not calls or expressions", "member spread names fields or package names that hang off the prefix", "write bare names like `default.[cargo, ripgrep]`")
-    loop parser_current_kind(state) != TOKEN_COMMA && parser_current_kind(state) != TOKEN_RBRACKET && parser_current_kind(state) != TOKEN_EOF {
-        parser_bump(state)
+    bad: parser_current(^state).span
+    parser_add_error_code(^state, "E0961", bad, "`.[ ]` lists member names, not calls or expressions", "member spread names fields or package names that hang off the prefix", "write bare names like `default.[cargo, ripgrep]`")
+    loop parser_current_kind(^state) != TOKEN_COMMA && parser_current_kind(^state) != TOKEN_RBRACKET && parser_current_kind(^state) != TOKEN_EOF {
+        parser_bump(^state)
     }
 }
 
 parser_task_call: fn(state: ^JetParserState, head: Span, form: TaskForm, method_span: Span, argument: Expr, argument_span: Span) -> Expr Never! {
-    receiver_id: parser_node_id(state)
-    task_form_call(form, head, method_span, argument, argument_span, receiver_id, parser_node_id(state))
+    receiver_id: parser_node_id(^state)
+    task_form_call(form, head, method_span, argument, argument_span, receiver_id, parser_node_id(^state))
 }
 
 parser_task_spawn: fn(state: ^JetParserState, head: Span, take_names: [NamedSpan], body: LambdaBody, body_span: Span) -> Expr Never! {
     lambda: Lambda{take_names: take_names, params: [LambdaParam]{}, effects: None, body: body, span: body_span, meta: ast_empty_lambda_meta()}
-    body_lambda: Expr.Lambda{lambda: lambda, id: parser_node_id(state)}
-    parser_task_call(state, head, TaskForm.Spawn, head, body_lambda, body_span)
+    body_lambda: Expr.Lambda{lambda: lambda, id: parser_node_id(^state)}
+    parser_task_call(^state, head, TaskForm.Spawn, head, body_lambda, body_span)
 }
 
 // Only the complete `task` surface spawns: `task {`, `task ^^name`, a
 // `task.all/race/any/group/timeout` selector, or an atom or control operand.
 // Followed by `(`, `[`, another `.`, or an operator, `task` is an ordinary name.
 parser_task_surface_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    next: parser_kind_at(state, 1)
+    next: parser_kind_at(^state, 1)
     if next == TOKEN_LBRACE -> return true
     // `task ^^name` takes a name written right after the mark; `task && ok`
     // stays a boolean operand.
     if parser_take_mark(next) {
-        mark: parser_lookahead(state, 1)
-        taken: parser_lookahead(state, 2)
+        mark: parser_lookahead(^state, 1)
+        taken: parser_lookahead(^state, 2)
         return taken.kind == TOKEN_IDENT && mark.span.end == taken.span.start
     }
     if next == TOKEN_DOT {
-        selector: parser_lookahead(state, 2)
+        selector: parser_lookahead(^state, 2)
         if selector.kind != TOKEN_IDENT -> return false
         name: parser_value(state, selector)
         return name == "all" || name == "race" || name == "any" || name == "group" || name == "timeout"
@@ -1807,36 +1807,36 @@ parser_task_surface_ahead: fn(state: ^JetParserState) -> Bool Never! {
 // and the `all`/`race`/`any` combinators. Named `task.all` branches build a
 // tuple, positional ones a list; mixing the two is E1117.
 parser_parse_task_surface: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    head: parser_bump(state).span
-    if parser_current_kind(state) == TOKEN_DOT {
-        parser_bump(state)
-        selector: parser_expect_name(state, "after `task.`")
+    head: parser_bump(^state).span
+    if parser_current_kind(^state) == TOKEN_DOT {
+        parser_bump(^state)
+        selector: parser_expect_name(^state, "after `task.`")
         name: parser_value(state, selector)
         if name == "group" {
-            parser_add_error(state, selector.span, "`task.group` is a statement, not a value", "a task group owns a block and its children until the closing brace", "write `task.group name {{ … }}`")
-            return ParsedExpr{expr: Expr.Unit{span: head, id: parser_node_id(state)}, span: head}
+            parser_add_error(^state, selector.span, "`task.group` is a statement, not a value", "a task group owns a block and its children until the closing brace", "write `task.group name {{ … }}`")
+            return ParsedExpr{expr: Expr.Unit{span: head, id: parser_node_id(^state)}, span: head}
         }
         if name == "timeout" {
-            parser_expect(state, TOKEN_LPAREN, "after `task.timeout`")
-            argument: parser_parse_expression(state, 1, depth + 1)
-            close: parser_expect(state, TOKEN_RPAREN, "to finish `task.timeout`")
+            parser_expect(^state, TOKEN_LPAREN, "after `task.timeout`")
+            argument: parser_parse_expression(^state, 1, depth + 1)
+            close: parser_expect(^state, TOKEN_RPAREN, "to finish `task.timeout`")
             span: parser_cover(head, close.span)
-            return ParsedExpr{expr: parser_task_call(state, head, TaskForm.Timeout, selector.span, argument.expr, argument.span), span: span}
+            return ParsedExpr{expr: parser_task_call(^state, head, TaskForm.Timeout, selector.span, argument.expr, argument.span), span: span}
         }
-        open: parser_expect(state, TOKEN_LBRACE, "after the task selector")
+        open: parser_expect(^state, TOKEN_LBRACE, "after the task selector")
         ^named: [TupleField]{}
         ^positional: [Expr]{}
         ^saw_named: false
         ^saw_positional: false
         ^mixed: Span?{None}
-        if parser_current_kind(state) != TOKEN_RBRACE {
-            loop !parser_aborting(state) {
+        if parser_current_kind(^state) != TOKEN_RBRACE {
+            loop !parser_aborting(^state) {
                 ^label: ""
-                ^style_span: parser_current(state).span
+                ^style_span: parser_current(^state).span
                 if {
-                    name == "all" && parser_current_kind(state) == TOKEN_IDENT && parser_kind_at(state, 1) == TOKEN_COLON -> {
-                        label_token: parser_bump(state)
-                        parser_bump(state)
+                    name == "all" && parser_current_kind(^state) == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON -> {
+                        label_token: parser_bump(^state)
+                        parser_bump(^state)
                         label = parser_value(state, label_token)
                         style_span = label_token.span
                         saw_named = true
@@ -1844,48 +1844,48 @@ parser_parse_task_surface: fn(state: ^JetParserState, depth: Int) -> ParsedExpr 
                     else -> { saw_positional = true }
                 }
                 if saw_named && saw_positional && mixed == None -> mixed = Val(style_span)
-                ^spawn: Expr.Unit{span: style_span, id: parser_node_id(state)}
+                ^spawn: Expr.Unit{span: style_span, id: parser_node_id(^state)}
                 if {
-                    parser_current_kind(state) == TOKEN_LBRACE -> {
-                        block: parser_parse_block(state)
-                        spawn = parser_task_spawn(state, head, [NamedSpan]{}, LambdaBody.Block{body: block.statements}, block.span)
+                    parser_current_kind(^state) == TOKEN_LBRACE -> {
+                        block: parser_parse_block(^state)
+                        spawn = parser_task_spawn(^state, head, [NamedSpan]{}, LambdaBody.Block{body: block.statements}, block.span)
                     }
                     else -> {
-                        value: parser_parse_expression(state, 1, depth + 1)
-                        spawn = parser_task_spawn(state, head, [NamedSpan]{}, LambdaBody.Expr{value: value.expr}, value.span)
+                        value: parser_parse_expression(^state, 1, depth + 1)
+                        spawn = parser_task_spawn(^state, head, [NamedSpan]{}, LambdaBody.Expr{value: value.expr}, value.span)
                     }
                 }
                 if label.len() > 0 -> named.push(TupleField{name: label, value: spawn}) else {
                     positional.push(spawn)
                 }
-                parser_skip_semicolons(state)
-                if parser_current_kind(state) == TOKEN_RBRACE -> break
-                parser_expect(state, TOKEN_COMMA, "between task branches")
-                if parser_current_kind(state) == TOKEN_RBRACE -> break
+                parser_skip_semicolons(^state)
+                if parser_current_kind(^state) == TOKEN_RBRACE -> break
+                parser_expect(^state, TOKEN_COMMA, "between task branches")
+                if parser_current_kind(^state) == TOKEN_RBRACE -> break
             }
         }
-        close: parser_expect(state, TOKEN_RBRACE, "to close the task combinator")
+        close: parser_expect(^state, TOKEN_RBRACE, "to close the task combinator")
         list_span: parser_cover(open.span, close.span)
         if mixed == .Val(mixed_span) {
-            parser_add_fatal_code(state, "E1117", mixed_span, "`task.all` branches must all be named or all positional.", "Jet gives named results stable record fields and keeps positional results as ordered lists; mixing the two shapes would make the result type ambiguous.", "Use `task.all {{ first: work(), second: other() }}`, or remove every branch label.")
+            parser_add_fatal_code(^state, "E1117", mixed_span, "`task.all` branches must all be named or all positional.", "Jet gives named results stable record fields and keeps positional results as ordered lists; mixing the two shapes would make the result type ambiguous.", "Use `task.all {{ first: work(), second: other() }}`, or remove every branch label.")
         }
-        argument: if saw_named -> Expr.TupleLit{fields: named, span: list_span, ty: None, id: parser_node_id(state)} else -> Expr.ListLit{elements: positional, span: list_span, id: parser_node_id(state)}
+        argument: if saw_named -> Expr.TupleLit{fields: named, span: list_span, ty: None, id: parser_node_id(^state)} else -> Expr.ListLit{elements: positional, span: list_span, id: parser_node_id(^state)}
         span: parser_cover(head, close.span)
         form: task_form_combinator(name) ?? TaskForm.All
-        return ParsedExpr{expr: parser_task_call(state, head, form, selector.span, argument, list_span), span: span}
+        return ParsedExpr{expr: parser_task_call(^state, head, form, selector.span, argument, list_span), span: span}
     }
     // `task ^^name { … }` consumes one enclosing binding.
     ^take_names: [NamedSpan]{}
-    if parser_take_mark(parser_current_kind(state)) {
-        mark: parser_bump(state)
+    if parser_take_mark(parser_current_kind(^state)) {
+        mark: parser_bump(^state)
         mark_text: parser_text(state, mark)
-        taken: parser_expect_name(state, "after the task capture `{mark_text}`")
+        taken: parser_expect_name(^state, "after the task capture `{mark_text}`")
         take_names.push(NamedSpan{name: parser_value(state, taken), span: parser_cover(mark.span, taken.span)})
     }
-    if parser_current_kind(state) != TOKEN_LBRACE {
-        value: parser_parse_expression(state, 1, depth + 1)
+    if parser_current_kind(^state) != TOKEN_LBRACE {
+        value: parser_parse_expression(^state, 1, depth + 1)
         span: parser_cover(head, value.span)
-        return ParsedExpr{expr: parser_task_spawn(state, head, take_names, LambdaBody.Expr{value: value.expr}, value.span), span: span.move()}
+        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Expr{value: value.expr}, value.span), span: span.move()}
     }
     // A brace body holding one tail expression folds into an expression
     // body, so every tier sees one task-value shape. A lone finite loop
@@ -1895,19 +1895,19 @@ parser_parse_task_surface: fn(state: ^JetParserState, depth: Int) -> ParsedExpr 
     saved_diagnostics: state.diagnostics.len()
     saved_blocks: state.block_spans.len()
     saved_else_arms: state.else_arms.len()
-    open: parser_bump(state)
-    tail: parser_parse_expression(state, 1, depth + 1)
-    if parser_current_kind(state) == TOKEN_SEMI && parser_kind_at(state, 1) == TOKEN_RBRACE {
-        parser_bump(state)
+    open: parser_bump(^state)
+    tail: parser_parse_expression(^state, 1, depth + 1)
+    if parser_current_kind(^state) == TOKEN_SEMI && parser_kind_at(^state, 1) == TOKEN_RBRACE {
+        parser_bump(^state)
     }
-    if parser_current_kind(state) == TOKEN_RBRACE && !parser_error_since(state, saved_diagnostics) && !parser_task_tail_is_finite_loop(tail.expr) {
-        close: parser_bump(state)
+    if parser_current_kind(^state) == TOKEN_RBRACE && !parser_error_since(state, saved_diagnostics) && !parser_task_tail_is_finite_loop(tail.expr) {
+        close: parser_bump(^state)
         body_span: parser_cover(open.span, close.span)
-        return ParsedExpr{expr: parser_task_spawn(state, head, take_names, LambdaBody.Expr{value: tail.expr}, body_span), span: parser_cover(head, close.span)}
+        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Expr{value: tail.expr}, body_span), span: parser_cover(head, close.span)}
     }
-    parser_rewind(state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
-    block: parser_parse_block(state)
-    ParsedExpr{expr: parser_task_spawn(state, head, take_names, LambdaBody.Block{body: block.statements}, block.span), span: parser_cover(head, block.span)}
+    parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
+    block: parser_parse_block(^state)
+    ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: block.statements}, block.span), span: parser_cover(head, block.span)}
 }
 
 parser_task_tail_is_finite_loop: fn(tail: Expr) -> Bool Never! {
@@ -1920,55 +1920,55 @@ parser_task_tail_is_finite_loop: fn(tail: Expr) -> Bool Never! {
 }
 
 parser_parse_collection: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    open: parser_bump(state)
-    if parser_current_kind(state) == TOKEN_RBRACKET {
-        close: parser_bump(state)
+    open: parser_bump(^state)
+    if parser_current_kind(^state) == TOKEN_RBRACKET {
+        close: parser_bump(^state)
         span: parser_cover(open.span, close.span)
-        return ParsedExpr{expr: Expr.ListLit{elements: [Expr]{}, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.ListLit{elements: [Expr]{}, span: span, id: parser_node_id(^state)}, span: span}
     }
     // The first element decides list or map; the retired `[:]` is an ordinary
     // missing-value error at the `:`.
-    first: parser_parse_expression(state, 1, depth + 1)
-    if parser_current_kind(state) == TOKEN_COLON {
-        parser_bump(state)
-        first_value: parser_parse_expression(state, 1, depth + 1)
+    first: parser_parse_expression(^state, 1, depth + 1)
+    if parser_current_kind(^state) == TOKEN_COLON {
+        parser_bump(^state)
+        first_value: parser_parse_expression(^state, 1, depth + 1)
         ^entries: [ExprPair]{ExprPair{key: first.expr, value: first_value.expr}}
-        loop parser_current_kind(state) == TOKEN_COMMA {
-            parser_bump(state)
-            if parser_current_kind(state) == TOKEN_RBRACKET -> break
-            key: parser_parse_expression(state, 1, depth + 1)
-            parser_expect(state, TOKEN_COLON, "`:` between a map key and its value")
-            value: parser_parse_expression(state, 1, depth + 1)
+        loop parser_current_kind(^state) == TOKEN_COMMA {
+            parser_bump(^state)
+            if parser_current_kind(^state) == TOKEN_RBRACKET -> break
+            key: parser_parse_expression(^state, 1, depth + 1)
+            parser_expect(^state, TOKEN_COLON, "`:` between a map key and its value")
+            value: parser_parse_expression(^state, 1, depth + 1)
             entries.push(ExprPair{key: key.expr, value: value.expr})
         }
-        if parser_current_kind(state) != TOKEN_RBRACKET && parser_unclosed_delimiter(state, "map") {
-            cut_span: parser_cover(open.span, parser_lookahead(state, -1).span)
-            return ParsedExpr{expr: Expr.MapLit{entries: entries, span: cut_span, id: parser_node_id(state)}, span: cut_span}
+        if parser_current_kind(^state) != TOKEN_RBRACKET && parser_unclosed_delimiter(^state, "map") {
+            cut_span: parser_cover(open.span, parser_lookahead(^state, -1).span)
+            return ParsedExpr{expr: Expr.MapLit{entries: entries, span: cut_span, id: parser_node_id(^state)}, span: cut_span}
         }
-        close: parser_expect(state, TOKEN_RBRACKET, "`]` to close the map literal")
+        close: parser_expect(^state, TOKEN_RBRACKET, "`]` to close the map literal")
         span: parser_cover(open.span, close.span)
-        return ParsedExpr{expr: Expr.MapLit{entries: entries, span: span, id: parser_node_id(state)}, span: span}
+        return ParsedExpr{expr: Expr.MapLit{entries: entries, span: span, id: parser_node_id(^state)}, span: span}
     }
     ^values: [Expr]{first.expr}
-    loop parser_current_kind(state) == TOKEN_COMMA {
-        parser_bump(state)
-        if parser_current_kind(state) == TOKEN_RBRACKET -> break
-        values.push(parser_parse_expression(state, 1, depth + 1).expr)
+    loop parser_current_kind(^state) == TOKEN_COMMA {
+        parser_bump(^state)
+        if parser_current_kind(^state) == TOKEN_RBRACKET -> break
+        values.push(parser_parse_expression(^state, 1, depth + 1).expr)
     }
-    if parser_current_kind(state) != TOKEN_RBRACKET && parser_unclosed_delimiter(state, "list") {
-        cut_span: parser_cover(open.span, parser_lookahead(state, -1).span)
-        return ParsedExpr{expr: Expr.ListLit{elements: values, span: cut_span, id: parser_node_id(state)}, span: cut_span}
+    if parser_current_kind(^state) != TOKEN_RBRACKET && parser_unclosed_delimiter(^state, "list") {
+        cut_span: parser_cover(open.span, parser_lookahead(^state, -1).span)
+        return ParsedExpr{expr: Expr.ListLit{elements: values, span: cut_span, id: parser_node_id(^state)}, span: cut_span}
     }
-    close: parser_expect(state, TOKEN_RBRACKET, "`]` to close the list literal")
+    close: parser_expect(^state, TOKEN_RBRACKET, "`]` to close the list literal")
     span: parser_cover(open.span, close.span)
-    ParsedExpr{expr: Expr.ListLit{elements: values, span: span, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.ListLit{elements: values, span: span, id: parser_node_id(^state)}, span: span}
 }
 
 // Whether `expr` is a module's type (`crypto.Secret`) with `.member` next,
 // which a primary tail reads on: `#Reviewed crypto.Secret.from_text(…)` tags
 // the call's value, as `#Checked Die.from_int(1)` does.
 parser_module_type_member_ahead: fn(state: ^JetParserState, expr: Expr) -> Bool Never! {
-    if parser_current_kind(state) != TOKEN_DOT || parser_kind_at(state, 1) != TOKEN_IDENT {
+    if parser_current_kind(^state) != TOKEN_DOT || parser_kind_at(^state, 1) != TOKEN_IDENT {
         return false
     }
     if expr == .Field(base, member, _, _) && parser_pascal_name(member) {
@@ -2009,33 +2009,33 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
     ^tail_member: false
     ^tail_done: false
     loop {
-        kind: parser_current_kind(state)
+        kind: parser_current_kind(^state)
         if primary_tail {
             if tail_done -> break
             if kind == TOKEN_LBRACKET || kind == TOKEN_QUESTION || kind == TOKEN_QUESTION_DOT {
                 break
             }
-            if tail_member && kind != TOKEN_LPAREN && kind != TOKEN_LT && kind != TOKEN_LBRACE && !parser_module_type_member_ahead(state, expression.expr) {
+            if tail_member && kind != TOKEN_LPAREN && kind != TOKEN_LT && kind != TOKEN_LBRACE && !parser_module_type_member_ahead(^state, expression.expr) {
                 break
             }
         }
         // `Box<>{…}` / `id<>(…)`: an empty type-argument list, refused as
         // in a type and read on without it.
-        if kind == TOKEN_LT_GT && parser_current(state).span.start == expression.span.end {
+        if kind == TOKEN_LT_GT && parser_current(^state).span.start == expression.span.end {
             written: if expression.expr == {
                 .Ident(name, _, _) -> name
                 .Field(_, member, _, _) -> member
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
             }
             if written != "" {
-                empty: parser_bump(state)
+                empty: parser_bump(^state)
                 diagnostic: diagnostic_from_registry("E0440", Val(empty.span), "`{written}<>` has an empty type-argument list", "A type's arguments go between `<` and `>`; `<>` lists none, so it only adds noise", "Write the type arguments, such as `{written}<Int>`, or drop the `<>`")
                 state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: empty.span, new_text: ""}))
                 // A typed literal's head refuses with a diagnostic, so the
                 // literal is read here, as `Box{…}` would be.
-                if expression.expr == .Ident(_, _, _) && allow_struct_lit && parser_current_kind(state) == TOKEN_LBRACE {
+                if expression.expr == .Ident(_, _, _) && allow_struct_lit && parser_current_kind(^state) == TOKEN_LBRACE {
                     head: parser_named_type(state, written)
-                    expression = parser_parse_typed_literal_body(state, Val(head), expression.span, depth + 1)
+                    expression = parser_parse_typed_literal_body(^state, Val(head), expression.span, depth + 1)
                     tail_done = true
                 }
                 next
@@ -2046,35 +2046,35 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             // type, not a comparison.
             if expression.expr == .Field(base, member, _, _) && member == "Ptr" {
                 if parser_dotted_ident_path(base) == .Val(path) {
-                    expression = parser_parse_ptr_from_addr(state, path.name, path.span, depth)
+                    expression = parser_parse_ptr_from_addr(^state, path.name, path.span, depth)
                     next
                 }
             }
             literal_name: if expression.expr == {
                 .Ident(name, _, _) -> name
-                .Field(_, member, _, _) -> if parser_turbofish_ahead(state, TOKEN_LBRACE) -> member else -> ""
+                .Field(_, member, _, _) -> if parser_turbofish_ahead(^state, TOKEN_LBRACE) -> member else -> ""
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
             }
             // An adjacent `Owner<T>.` names a generic owner even where a
             // struct literal can't start (`if Tally<Int>.new() == {`). A
             // spaced `MAX < n` stays a comparison.
-            touching: state.position > 0 && state.tokens[state.position - 1].span.end == parser_current(state).span.start
-            if owner_type_args.len() == 0 && touching && parser_pascal_name(literal_name) && (allow_struct_lit || parser_turbofish_ahead(state, TOKEN_DOT)) {
-                owner_type_args = parser_parse_call_type_args(state, depth + 1)
+            touching: state.position > 0 && state.tokens[state.position - 1].span.end == parser_current(^state).span.start
+            if owner_type_args.len() == 0 && touching && parser_pascal_name(literal_name) && (allow_struct_lit || parser_turbofish_ahead(^state, TOKEN_DOT)) {
+                owner_type_args = parser_parse_call_type_args(^state, depth + 1)
                 next
             }
             callee: if expression.expr == {
                 .Ident(_, _, _) | .Field(_, _, _, _) -> true
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
             }
-            if callee && call_type_args.len() == 0 && parser_turbofish_ahead(state, TOKEN_LPAREN) {
-                call_type_args = parser_parse_call_type_args(state, depth + 1)
+            if callee && call_type_args.len() == 0 && parser_turbofish_ahead(^state, TOKEN_LPAREN) {
+                call_type_args = parser_parse_call_type_args(^state, depth + 1)
                 next
             }
             break
         }
         if kind == TOKEN_LPAREN {
-            paren_start: parser_current(state).span.start
+            paren_start: parser_current(^state).span.start
             method_name: if expression.expr == {
                 .Field(_, method, _, _) -> method
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
@@ -2082,21 +2082,21 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             ^args: [CallArg]{}
             if {
                 method_name == "take_pattern" -> {
-                    parser_bump(state)
-                    pattern: parser_parse_take_pattern_literal(state, depth + 1)
+                    parser_bump(^state)
+                    pattern: parser_parse_take_pattern_literal(^state, depth + 1)
                     args.push(CallArg{convention: AccessConvention.Read, expr: pattern.expr, span: pattern.span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
-                    parser_expect(state, TOKEN_RPAREN, "`)` after the take_pattern literal")
+                    parser_expect(^state, TOKEN_RPAREN, "`)` after the take_pattern literal")
                 }
-                else -> { args = parser_parse_call_args(state, depth + 1, false) }
+                else -> { args = parser_parse_call_args(^state, depth + 1, false) }
             }
-            generated_block: parser_parse_generate_template_arg(state, method_name, args)
+            generated_block: parser_parse_generate_template_arg(^state, method_name, ^args)
             // Code arguments are `fn() { … }` lambdas inside
             // the parentheses; a bare `{ }` after a direct call is E0335.
             optional_call: if expression.expr == {
                 .OptField(_, _, _, _, _, _) -> true
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
             }
-            if allow_struct_lit && !optional_call && !generated_block && parser_current_kind(state) == TOKEN_LBRACE {
+            if allow_struct_lit && !optional_call && !generated_block && parser_current_kind(^state) == TOKEN_LBRACE {
                 ^callee_text: "callee"
                 if {
                     expression.expr == .Ident(_, _, _) -> {
@@ -2106,37 +2106,37 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                         callee_text = parser_source_slice(state, expression.span.start, paren_start)
                     }
                 }
-                brace_span: parser_current(state).span
-                parser_add_fatal_code(state, "E0335", brace_span, "trailing blocks are gone — pass code with `fn() {{ … }}`", "a bare `{{ }}` after a call used to fill one last zero-parameter function argument; that sugar is retired", "write `{callee_text}(…, fn() {{ … }})` — put the block inside the parentheses as `fn() {{ … }}`")
+                brace_span: parser_current(^state).span
+                parser_add_fatal_code(^state, "E0335", brace_span, "trailing blocks are gone — pass code with `fn() {{ … }}`", "a bare `{{ }}` after a call used to fill one last zero-parameter function argument; that sugar is retired", "write `{callee_text}(…, fn() {{ … }})` — put the block inside the parentheses as `fn() {{ … }}`")
                 break
             }
-            close_span: parser_current(state)
+            close_span: parser_current(^state)
             ^end: close_span.span
-            if state.position > 0 -> end = parser_lookahead(state, -1).span
+            if state.position > 0 -> end = parser_lookahead(^state, -1).span
             span: parser_cover(expression.span, end)
             if expression.expr == {
                 .Ident(name, name_span, _) -> {
                     type_args: if call_type_args.len() > 0 -> call_type_args else -> owner_type_args
                     call: Call{name: name, name_span: name_span, type_args: type_args, args: args}
-                    expression = ParsedExpr{expr: Expr.Call{call: call, id: parser_node_id(state)}, span: span}
+                    expression = ParsedExpr{expr: Expr.Call{call: call, id: parser_node_id(^state)}, span: span}
                 }
                 .Field(receiver, method, field_span, _) -> {
                     // A method call is spanned at its method name, the
                     // field path's trailing bytes; `span` covers the call.
                     method_span: Span{start: field_span.end - method.count_bytes(), end: field_span.end}
                     expression = ParsedExpr{
-                        expr: Expr.MethodCall{receiver: receiver, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: call_type_args, args: args, id: parser_node_id(state)},
+                        expr: Expr.MethodCall{receiver: receiver, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: call_type_args, args: args, id: parser_node_id(^state)},
                         span: span,
                     }
                 }
                 .OptField(receiver, method, method_span, _, _, _) -> {
                     expression = ParsedExpr{
-                        expr: Expr.OptMethodCall{receiver: receiver, method: method, method_span: method_span, type_args: [Type]{}, args: args, span: span, id: parser_node_id(state)},
+                        expr: Expr.OptMethodCall{receiver: receiver, method: method, method_span: method_span, type_args: [Type]{}, args: args, span: span, id: parser_node_id(^state)},
                         span: span,
                     }
                 }
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-                    expression = ParsedExpr{expr: Expr.CallValue{callee: expression.expr, args: args.move(), span: span, id: parser_node_id(state)}, span: span}
+                    expression = ParsedExpr{expr: Expr.CallValue{callee: expression.expr, args: args.move(), span: span, id: parser_node_id(^state)}, span: span}
                 }
             }
             owner_type_args = [Type]{}
@@ -2166,58 +2166,58 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
             }
             if bad_block {
-                bad_span: parser_current(state).span
-                parser_add_fatal_code(state, "E0335", bad_span, "trailing blocks are only valid on direct calls", "a bare `{{ }}` here is not a call argument; code arguments use `fn() {{ … }}` inside a call's parentheses", "write `callee(fn() {{ … }})` on a call")
+                bad_span: parser_current(^state).span
+                parser_add_fatal_code(^state, "E0335", bad_span, "trailing blocks are only valid on direct calls", "a bare `{{ }}` here is not a call argument; code arguments use `fn() {{ … }}` inside a call's parentheses", "write `callee(fn() {{ … }})` on a call")
                 break
             }
             if alias.len() == 0 -> break
-            parsed: parser_parse_expression_fields(state, depth + 1)
+            parsed: parser_parse_expression_fields(^state, depth + 1)
             span: parser_cover(expression.span, parsed.span)
             first_byte: Int{alias.bytes()[0]}
             upper: first_byte >= 65 && first_byte <= 90
-            literal: if upper -> Expr.StructLit{type_name: "{alias}.{type_name}", type_args: owner_type_args, import_ns: None, as_trait: None, fields: parsed.fields, inferred: false, span: span, id: parser_node_id(state)} else -> Expr.StructLit{type_name: type_name, type_args: owner_type_args, import_ns: Val(alias), as_trait: None, fields: parsed.fields, inferred: false, span: span, id: parser_node_id(state)}
+            literal: if upper -> Expr.StructLit{type_name: "{alias}.{type_name}", type_args: owner_type_args, import_ns: None, as_trait: None, fields: parsed.fields, inferred: false, span: span, id: parser_node_id(^state)} else -> Expr.StructLit{type_name: type_name, type_args: owner_type_args, import_ns: Val(alias), as_trait: None, fields: parsed.fields, inferred: false, span: span, id: parser_node_id(^state)}
             expression = ParsedExpr{expr: literal, span: span}
             owner_type_args = [Type]{}
             tail_done = true
             next
         }
         if kind == TOKEN_LBRACKET {
-            open: parser_bump(state)
+            open: parser_bump(^state)
             // `[.field]` (or `[.field..end]`) is a typed
             // layout selector, kept as an identifier with an internal name.
-            if parser_current_kind(state) == TOKEN_DOT && parser_kind_at(state, 1) == TOKEN_IDENT && (parser_kind_at(state, 2) == TOKEN_RBRACKET || parser_kind_at(state, 2) == TOKEN_DOT_DOT) {
-                dot: parser_bump(state)
-                field: parser_bump(state)
-                selector: Expr.Ident{name: "\u{0}jet.layout.selector.{parser_value(state, field)}", span: parser_cover(dot.span, field.span), id: parser_node_id(state)}
-                if parser_current_kind(state) == TOKEN_DOT_DOT {
-                    parser_bump(state)
-                    end: parser_parse_expression(state, 1, depth + 1)
-                    slice_close: parser_expect(state, TOKEN_RBRACKET, "`]` after a slice range")
+            if parser_current_kind(^state) == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_kind_at(^state, 2) == TOKEN_RBRACKET || parser_kind_at(^state, 2) == TOKEN_DOT_DOT) {
+                dot: parser_bump(^state)
+                field: parser_bump(^state)
+                selector: Expr.Ident{name: "\u{0}jet.layout.selector.{parser_value(state, field)}", span: parser_cover(dot.span, field.span), id: parser_node_id(^state)}
+                if parser_current_kind(^state) == TOKEN_DOT_DOT {
+                    parser_bump(^state)
+                    end: parser_parse_expression(^state, 1, depth + 1)
+                    slice_close: parser_expect(^state, TOKEN_RBRACKET, "`]` after a slice range")
                     slice_span: parser_cover(open.span, slice_close.span)
-                    expression = ParsedExpr{expr: Expr.Slice{base: expression.expr.move(), start: selector, end: end.expr, range: None, span: slice_span, id: parser_node_id(state)}, span: slice_span}
+                    expression = ParsedExpr{expr: Expr.Slice{base: expression.expr.move(), start: selector, end: end.expr, range: None, span: slice_span, id: parser_node_id(^state)}, span: slice_span}
                     next
                 }
-                selector_close: parser_expect(state, TOKEN_RBRACKET, "`]` after an index")
+                selector_close: parser_expect(^state, TOKEN_RBRACKET, "`]` after an index")
                 selector_span: parser_cover(open.span, selector_close.span)
-                expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: selector.move(), span: selector_span, kind: IndexKind.Unknown, id: parser_node_id(state)}, span: selector_span}
+                expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: selector.move(), span: selector_span, kind: IndexKind.Unknown, id: parser_node_id(^state)}, span: selector_span}
                 next
             }
-            index: parser_parse_expression(state, 1, depth + 1)
+            index: parser_parse_expression(^state, 1, depth + 1)
             // `m[key, or: start]`: the map slot that starts at `start` when the
             // key is missing, kept as an internal call of the key and the start.
-            if parser_current_kind(state) == TOKEN_COMMA && parser_kind_at(state, 1) == TOKEN_IDENT && parser_kind_at(state, 2) == TOKEN_COLON && parser_value(state, parser_lookahead(state, 1)) == "or" {
-                parser_bump(state)
-                label: parser_bump(state)
-                parser_bump(state)
-                start: parser_parse_expression(state, 1, depth + 1)
-                slot_close: parser_expect(state, TOKEN_RBRACKET, "`]` after the starting value")
+            if parser_current_kind(^state) == TOKEN_COMMA && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_COLON && parser_value(state, parser_lookahead(^state, 1)) == "or" {
+                parser_bump(^state)
+                label: parser_bump(^state)
+                parser_bump(^state)
+                start: parser_parse_expression(^state, 1, depth + 1)
+                slot_close: parser_expect(^state, TOKEN_RBRACKET, "`]` after the starting value")
                 slot_span: parser_cover(open.span, slot_close.span)
                 slot_whole: parser_cover(expression.span, slot_close.span)
-                slot: expr_map_slot_or(index.expr, start.expr, label.span, parser_node_id(state))
-                expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: slot, span: slot_span, kind: IndexKind.Unknown, id: parser_node_id(state)}, span: slot_whole}
+                slot: expr_map_slot_or(index.expr, start.expr, label.span, parser_node_id(^state))
+                expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: slot, span: slot_span, kind: IndexKind.Unknown, id: parser_node_id(^state)}, span: slot_whole}
                 next
             }
-            close: parser_expect(state, TOKEN_RBRACKET, "`]` after the index")
+            close: parser_expect(^state, TOKEN_RBRACKET, "`]` after the index")
             span: parser_cover(expression.span, close.span)
             // An index or slice is spanned at its brackets, as in the
             // reference; `span` covers the base too.
@@ -2226,53 +2226,53 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 .Range(start, end, exclusive, _, _) -> {
                     range_expr: index.expr
                     expression = ParsedExpr{
-                        expr: Expr.Slice{base: expression.expr.move(), start: start, end: end, range: Val(range_expr), span: bracket_span, id: parser_node_id(state)},
+                        expr: Expr.Slice{base: expression.expr.move(), start: start, end: end, range: Val(range_expr), span: bracket_span, id: parser_node_id(^state)},
                         span: span,
                     }
                 }
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-                    expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: index.expr, span: bracket_span, kind: IndexKind.Unknown, id: parser_node_id(state)}, span: span}
+                    expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: index.expr, span: bracket_span, kind: IndexKind.Unknown, id: parser_node_id(^state)}, span: span}
                 }
             }
             next
         }
         if kind == TOKEN_DOT || kind == TOKEN_QUESTION_DOT {
-            operator: parser_bump(state)
+            operator: parser_bump(^state)
             tail_member = true
             // A capitalized name's `<…>` belongs only to the member it names.
             owner_head: parser_literal_head_path(expression.expr)
             if owner_head == "" || owner_head.contains(".") -> owner_type_args = [Type]{}
             // Postfix `p.*` dereferences a raw pointer (`p.*.field`
             // composes); sema gates it to `#Unsafe`.
-            if operator.kind == TOKEN_DOT && parser_current_kind(state) == TOKEN_STAR {
-                star: parser_bump(state)
+            if operator.kind == TOKEN_DOT && parser_current_kind(^state) == TOKEN_STAR {
+                star: parser_bump(^state)
                 deref_span: parser_cover(expression.span, star.span)
-                expression = ParsedExpr{expr: Expr.Deref{value: expression.expr.move(), span: deref_span, id: parser_node_id(state)}, span: deref_span}
+                expression = ParsedExpr{expr: Expr.Deref{value: expression.expr.move(), span: deref_span, id: parser_node_id(^state)}, span: deref_span}
                 next
             }
             // `prefix.[a, b, c]` member spread.
-            if operator.kind == TOKEN_DOT && parser_current_kind(state) == TOKEN_LBRACKET {
-                expression = parser_parse_member_spread(state, expression)
+            if operator.kind == TOKEN_DOT && parser_current_kind(^state) == TOKEN_LBRACKET {
+                expression = parser_parse_member_spread(^state, expression)
                 next
             }
             // After `.` or `?.` a member is a name even when the word is a
             // keyword elsewhere (`x.copy()`, `p.effect`): no keyword
             // syntax starts at a member position.
-            next_token: parser_current(state)
+            next_token: parser_current(^state)
             keyword_member: parser_is_keyword_token(state, next_token)
-            member: if keyword_member -> parser_bump(state) else -> parser_expect_name(state, "after the field-access operator")
+            member: if keyword_member -> parser_bump(^state) else -> parser_expect_name(^state, "after the field-access operator")
             member_name: if keyword_member -> parser_text(state, member) else -> parser_value(state, member)
             // A program reads a compiler fact through `x.reflect().fact`, and a
             // template pastes a member name as `x.#{name}`.
             if member_name.starts_with("$") {
-                parser_add_error_code(state, "E0003", member.span, "`{member_name}` is not a member name", "a member after `.` is a plain name", "write the member's name")
+                parser_add_error_code(^state, "E0003", member.span, "`{member_name}` is not a member name", "a member after `.` is a plain name", "write the member's name")
             }
             span: parser_cover(expression.span, member.span)
             // `x.reflect().fact` reads the compiler fact `fact` of `x`; the
             // tree keeps it as the `$fact` member of `x`.
-            if operator.kind == TOKEN_DOT && parser_current_kind(state) != TOKEN_LPAREN && fact_read_kind("${member_name}") != None {
+            if operator.kind == TOKEN_DOT && parser_current_kind(^state) != TOKEN_LPAREN && fact_read_kind("${member_name}") != None {
                 if parser_reflect_subject(expression.expr) == .Val(subject) {
-                    expression = ParsedExpr{expr: Expr.Field{base: subject, member: "${member_name}", span: member.span, id: parser_node_id(state)}, span: span}
+                    expression = ParsedExpr{expr: Expr.Field{base: subject, member: "${member_name}", span: member.span, id: parser_node_id(^state)}, span: span}
                     next
                 }
             }
@@ -2280,38 +2280,38 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             // names when no call, literal or member type arguments follow to
             // take them, so a unit variant or a group path carries its type
             // arguments.
-            follow: parser_current_kind(state)
+            follow: parser_current_kind(^state)
             if operator.kind == TOKEN_DOT && owner_type_args.len() > 0 && follow != TOKEN_LPAREN && follow != TOKEN_LBRACE && follow != TOKEN_LT {
                 if expression.expr == .Ident(owner_name, _, _) {
                     owner_type: Type.Apply{name: owner_name.copy(), args: owner_type_args.move()}
                     owner_type_args = [Type]{}
                     type_span: Span{start: expression.span.start, end: operator.span.start}
-                    expression = ParsedExpr{expr: Expr.TypeValue{ty: owner_type, span: type_span, id: parser_node_id(state)}, span: type_span}
+                    expression = ParsedExpr{expr: Expr.TypeValue{ty: owner_type, span: type_span, id: parser_node_id(^state)}, span: type_span}
                 }
             }
             // A field access is spanned at its member name, as in the
             // reference; `span` covers the base too.
-            expression = if operator.kind == TOKEN_QUESTION_DOT -> ParsedExpr{expr: Expr.OptField{base: expression.expr.move(), member: member_name, member_span: member.span, flatten: false, span: span, id: parser_node_id(state)}, span: span} else -> ParsedExpr{expr: Expr.Field{base: expression.expr.move(), member: member_name, span: member.span, id: parser_node_id(state)}, span: span}
+            expression = if operator.kind == TOKEN_QUESTION_DOT -> ParsedExpr{expr: Expr.OptField{base: expression.expr.move(), member: member_name, member_span: member.span, flatten: false, span: span, id: parser_node_id(^state)}, span: span} else -> ParsedExpr{expr: Expr.Field{base: expression.expr.move(), member: member_name, span: member.span, id: parser_node_id(^state)}, span: span}
             next
         }
         if kind == TOKEN_QUESTION {
-            operator: parser_bump(state)
+            operator: parser_bump(^state)
             // Bare `?` marks a propagating call (`call()?`) or wraps a value
             // as `x?)`; `x?(note)` adds a failure-context frame.
-            if parser_current_kind(state) == TOKEN_LPAREN {
-                parser_bump(state)
-                note: parser_parse_expression(state, 1, depth + 1)
-                parser_expect(state, TOKEN_RPAREN, "`)` to finish the failure context")
+            if parser_current_kind(^state) == TOKEN_LPAREN {
+                parser_bump(^state)
+                note: parser_parse_expression(^state, 1, depth + 1)
+                parser_expect(^state, TOKEN_RPAREN, "`)` to finish the failure context")
                 note_span: parser_cover(expression.span, note.span)
-                expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: note_span, conversion: TryConvert.NoConversion, context: Val(note.expr), id: parser_node_id(state)}, span: note_span}
+                expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: note_span, conversion: TryConvert.NoConversion, context: Val(note.expr), id: parser_node_id(^state)}, span: note_span}
                 next
             }
-            if parser_current_kind(state) != TOKEN_RPAREN && !parser_expression_is_call(expression.expr) {
-                parser_add_fatal_code(state, "E-ERR-PROPAGATE", operator.span, "A bare `?` has no meaning.", "Fallible calls propagate automatically; `?(text)` is reserved for adding one failure-context frame.", "remove the trailing `?`, or write `?(text)` to add one context frame.")
+            if parser_current_kind(^state) != TOKEN_RPAREN && !parser_expression_is_call(expression.expr) {
+                parser_add_fatal_code(^state, "E-ERR-PROPAGATE", operator.span, "A bare `?` has no meaning.", "Fallible calls propagate automatically; `?(text)` is reserved for adding one failure-context frame.", "remove the trailing `?`, or write `?(text)` to add one context frame.")
                 break
             }
             span: parser_cover(expression.span, operator.span)
-            expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: span, conversion: TryConvert.NoConversion, context: None, id: parser_node_id(state)}, span: span}
+            expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: span, conversion: TryConvert.NoConversion, context: None, id: parser_node_id(^state)}, span: span}
             next
         }
         break
@@ -2321,7 +2321,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
     // keeps the whole type, and sema refuses it as a value.
     if owner_type_args.len() > 0 && expression.expr == .Ident(name, _, _) {
         type_span: Span{start: expression.span.start, end: parser_previous_end(state)}
-        return ParsedExpr{expr: Expr.TypeValue{ty: Type.Apply{name: name, args: owner_type_args.move()}, span: type_span, id: parser_node_id(state)}, span: type_span}
+        return ParsedExpr{expr: Expr.TypeValue{ty: Type.Apply{name: name, args: owner_type_args.move()}, span: type_span, id: parser_node_id(^state)}, span: type_span}
     }
     expression
 }
@@ -2335,38 +2335,38 @@ parser_expression_is_call: fn(expression: Expr) -> Bool Never! {
 
 // The tail of `alias.Ptr<T>.from_addr(addr)`, with the cursor at the `<`.
 parser_parse_ptr_from_addr: fn(state: ^JetParserState, alias: String, alias_span: Span, depth: Int) -> ParsedExpr {
-    parser_bump(state)
-    elem: parser_parse_type(state, depth + 1).ty
-    absent: ParsedExpr{expr: Expr.Absent{span: alias_span, id: parser_node_id(state)}, span: alias_span}
-    if parser_current_kind(state) == TOKEN_COMMA {
-        comma_span: parser_current(state).span
-        parser_add_fatal_code(state, "E0003", comma_span, "`Ptr<…>` takes exactly one element type", "a pointer points at a single element type", "write `{alias}.Ptr<Int>.from_addr(addr)`")
+    parser_bump(^state)
+    elem: parser_parse_type(^state, depth + 1).ty
+    absent: ParsedExpr{expr: Expr.Absent{span: alias_span, id: parser_node_id(^state)}, span: alias_span}
+    if parser_current_kind(^state) == TOKEN_COMMA {
+        comma_span: parser_current(^state).span
+        parser_add_fatal_code(^state, "E0003", comma_span, "`Ptr<…>` takes exactly one element type", "a pointer points at a single element type", "write `{alias}.Ptr<Int>.from_addr(addr)`")
         return absent
     }
-    if !parser_type_close_here(state) {
-        parser_add_error_here(state, "expected `>` after `Ptr<…>`", "generic type arguments must be closed", "add `>`")
+    if !parser_type_close_here(^state) {
+        parser_add_error_here(^state, "expected `>` after `Ptr<…>`", "generic type arguments must be closed", "add `>`")
         return absent
     }
-    ^_: parser_type_gt_span(state)
-    parser_expect(state, TOKEN_DOT, "`.` after `Ptr<…>`")
-    method: parser_expect_name(state, "after `Ptr<…>.`")
+    ^_: parser_type_gt_span(^state)
+    parser_expect(^state, TOKEN_DOT, "`.` after `Ptr<…>`")
+    method: parser_expect_name(^state, "after `Ptr<…>.`")
     method_name: parser_value(state, method)
     if method_name != "from_addr" {
-        parser_add_fatal_code(state, "E0003", method.span, "`Ptr<…>` has no static method `{method_name}`", "a typed pointer is built from an address", "write `{alias}.Ptr<Int>.from_addr(addr)`")
+        parser_add_fatal_code(^state, "E0003", method.span, "`Ptr<…>` has no static method `{method_name}`", "a typed pointer is built from an address", "write `{alias}.Ptr<Int>.from_addr(addr)`")
         return absent
     }
-    parser_expect(state, TOKEN_LPAREN, "`(` after `from_addr`")
-    address: parser_parse_expression(state, 1, depth + 1)
-    close: parser_expect(state, TOKEN_RPAREN, "`)` to finish the call")
+    parser_expect(^state, TOKEN_LPAREN, "`(` after `from_addr`")
+    address: parser_parse_expression(^state, 1, depth + 1)
+    close: parser_expect(^state, TOKEN_RPAREN, "`)` to finish the call")
     span: parser_cover(alias_span, close.span)
-    ParsedExpr{expr: Expr.PtrFromAddr{alias: alias, alias_span: alias_span, elem: elem, addr: address.expr, span: span, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.PtrFromAddr{alias: alias, alias_span: alias_span, elem: elem, addr: address.expr, span: span, id: parser_node_id(^state)}, span: span}
 }
 
 parser_make_link_expr: fn(state: ^JetParserState, at_span: Span, operand: ParsedExpr) -> ParsedExpr Never! {
     span: parser_cover(at_span, operand.span)
     arg: CallArg{convention: AccessConvention.Read, expr: operand.expr, span: operand.span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     call: Call{name: "__jet_link", name_span: at_span, type_args: [Type]{}, args: [CallArg]{arg}}
-    ParsedExpr{expr: Expr.Call{call: call, id: parser_node_id(state)}, span: span}
+    ParsedExpr{expr: Expr.Call{call: call, id: parser_node_id(^state)}, span: span}
 }
 
 parser_dotted_ident_path: fn(expr: Expr) -> NamedSpan? Never! {
@@ -2383,7 +2383,7 @@ parser_dotted_ident_path: fn(expr: Expr) -> NamedSpan? Never! {
 // Adjacent generic heads before calls or qualified literals; spaced
 // `f < T > (x)` stays a comparison.
 parser_turbofish_ahead: fn(state: ^JetParserState, following: Int) -> Bool Never! {
-    if state.position == 0 || state.tokens[state.position - 1].span.end != parser_current(state).span.start {
+    if state.position == 0 || state.tokens[state.position - 1].span.end != parser_current(^state).span.start {
         return false
     }
     ^nested: 0
@@ -2415,19 +2415,19 @@ parser_turbofish_ahead: fn(state: ^JetParserState, following: Int) -> Bool Never
 // A turbofish or capitalized-name `<…>`: comma-separated types, a trailing
 // comma allowed, closed by `>` (or half of `>>`).
 parser_parse_call_type_args: fn(state: ^JetParserState, depth: Int) -> [Type] {
-    parser_bump(state)
+    parser_bump(^state)
     ^args: [Type]{}
     loop {
-        args.push(parser_parse_type_argument(state, depth + 1))
-        if state.pending_type_gt || parser_current_kind(state) != TOKEN_COMMA -> break
-        parser_bump(state)
-        if parser_type_close_here(state) -> break
+        args.push(parser_parse_type_argument(^state, depth + 1))
+        if state.pending_type_gt || parser_current_kind(^state) != TOKEN_COMMA -> break
+        parser_bump(^state)
+        if parser_type_close_here(^state) -> break
     }
-    if !parser_type_close_here(state) {
-        parser_add_error_here(state, "expected `>` after call type arguments", "generic type arguments must be closed", "add `>`")
+    if !parser_type_close_here(^state) {
+        parser_add_error_here(^state, "expected `>` after call type arguments", "generic type arguments must be closed", "add `>`")
         return args
     }
-    ^_: parser_type_gt_span(state)
+    ^_: parser_type_gt_span(^state)
     args
 }
 
@@ -2456,20 +2456,20 @@ parser_is_write_window: fn(expr: Expr) -> Bool Never! {
 // `#Policy(writes: .Explicit)` (parser_receiver_mark). Any other `^` or `^^`
 // in value position is the ordinary "expected a value" report.
 parser_parse_receiver_mark: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
-    mark: parser_bump(state)
+    mark: parser_bump(^state)
     access: if parser_write_mark(mark.kind) -> PlaceAccess.Write else -> PlaceAccess.Take
-    operand: parser_parse_expression_restricted(state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
+    operand: parser_parse_expression_restricted(^state, 13, depth + 1, allow_struct_lit, stop_before_comparison)
     span: parser_cover(mark.span, operand.span)
-    if parser_receiver_mark(state, operand.expr, access, mark.span) == .Val(call) {
+    if parser_receiver_mark(^state, operand.expr, access, mark.span) == .Val(call) {
         return ParsedExpr{expr: call, span: span}
     }
-    parser_report_mark_not_value(state, mark)
+    parser_report_mark_not_value(^state, mark)
     operand
 }
 
 parser_report_mark_not_value: fn(state: ^JetParserState, mark: Token) {
     found: parser_text(state, mark)
-    parser_add_error(state, mark.span, "expected a value, found `{found}`", "a value can be a name, literal, collection, call, or parenthesized expression", "write an expression such as `x`, `42`, or `\"hello\"`")
+    parser_add_error(^state, mark.span, "expected a value, found `{found}`", "a value can be a name, literal, collection, call, or parenthesized expression", "write an expression such as `x`, `42`, or `\"hello\"`")
 }
 
 // The write mark: `^` (`^T`, `^self`, `^count: 0`). `^` is only the bit-and
@@ -2488,10 +2488,10 @@ parser_take_mark: fn(kind: Int) -> Bool Never! { kind == TOKEN_CARET_CARET }
 parser_receiver_mark: fn(state: ^JetParserState, expr: Expr, access: PlaceAccess, mark: Span) -> Expr? {
     if expr == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, id) {
         if parser_mark_place(receiver) {
-            place: Expr.Place{value: receiver, access: access, span: Span{start: mark.start, end: expr_span(receiver).end}, id: parser_node_id(state)}
+            place: Expr.Place{value: receiver, access: access, span: Span{start: mark.start, end: expr_span(receiver).end}, id: parser_node_id(^state)}
             return Val(Expr.MethodCall{receiver: place, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: args, id: id})
         }
-        inner: parser_receiver_mark(state, receiver, access, mark) ?? return None
+        inner: parser_receiver_mark(^state, receiver, access, mark) ?? return None
         return Val(Expr.MethodCall{receiver: inner, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: args, id: id})
     }
     None
@@ -2510,50 +2510,50 @@ parser_mark_place: fn(expr: Expr) -> Bool Never! {
 }
 
 parser_parse_call_args: fn(state: ^JetParserState, depth: Int, allow_marker_labels: Bool) -> [CallArg] {
-    parser_expect(state, TOKEN_LPAREN, "`(` before call arguments")
+    parser_expect(^state, TOKEN_LPAREN, "`(` before call arguments")
     ^args: [CallArg]{}
-    if parser_current_kind(state) != TOKEN_RPAREN {
+    if parser_current_kind(^state) != TOKEN_RPAREN {
         loop {
             // A call cut off before its next argument reports its opener, not
             // a missing value at the cutoff.
-            if parser_unclosed_delimiter(state, "call") -> return args
-            argument_span: parser_current(state).span
-            spread: parser_current_kind(state) == TOKEN_DOT_DOT_DOT
-            if spread -> parser_bump(state)
+            if parser_unclosed_delimiter(^state, "call") -> return args
+            argument_span: parser_current(^state).span
+            spread: parser_current_kind(^state) == TOKEN_DOT_DOT_DOT
+            if spread -> parser_bump(^state)
             ^label: CallLabel?{None}
-            label_kind: parser_current_kind(state)
+            label_kind: parser_current_kind(^state)
             has_label: label_kind == TOKEN_IDENT || (allow_marker_labels && label_kind == TOKEN_KW_USE)
-            if has_label && parser_kind_at(state, 1) == TOKEN_COLON {
-                label_token: parser_bump(state)
-                parser_bump(state)
+            if has_label && parser_kind_at(^state, 1) == TOKEN_COLON {
+                label_token: parser_bump(^state)
+                parser_bump(^state)
                 ^label_name: parser_value(state, label_token)
                 if label_token.kind == TOKEN_KW_USE -> label_name = "use"
                 label = Val(CallLabel{name: label_name, span: label_token.span})
-            } else if allow_marker_labels && label_kind == TOKEN_IDENT && (parser_kind_at(state, 1) == TOKEN_DOT || parser_kind_at(state, 1) == TOKEN_LT) {
-                label = parser_try_parse_marker_path_label(state)
+            } else if allow_marker_labels && label_kind == TOKEN_IDENT && (parser_kind_at(^state, 1) == TOKEN_DOT || parser_kind_at(^state, 1) == TOKEN_LT) {
+                label = parser_try_parse_marker_path_label(^state)
             }
-            mark_kind: parser_current_kind(state)
+            mark_kind: parser_current_kind(^state)
             if {
                 parser_write_mark(mark_kind) || parser_take_mark(mark_kind) -> {
-                    args.push(parser_parse_marked_argument(state, depth, argument_span, label.move(), spread))
+                    args.push(parser_parse_marked_argument(^state, depth, argument_span, label.move(), spread))
                 }
                 else -> {
-                    argument: parser_parse_expression(state, 1, depth + 1)
+                    argument: parser_parse_expression(^state, 1, depth + 1)
                     args.push(CallArg{convention: AccessConvention.Read, expr: argument.expr, span: argument_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: label.move(), spread: spread})
                 }
             }
-            if parser_current_kind(state) == TOKEN_RPAREN -> break
-            if parser_current_kind(state) != TOKEN_COMMA && !parser_semicolon_as_comma(state) {
-                if parser_unclosed_delimiter(state, "call") -> return args
-                token: parser_current(state)
-                parser_add_error(state, token.span, "expected `,` between call arguments", "call arguments are comma-separated", "add a comma or close the call")
+            if parser_current_kind(^state) == TOKEN_RPAREN -> break
+            if parser_current_kind(^state) != TOKEN_COMMA && !parser_semicolon_as_comma(^state) {
+                if parser_unclosed_delimiter(^state, "call") -> return args
+                token: parser_current(^state)
+                parser_add_error(^state, token.span, "expected `,` between call arguments", "call arguments are comma-separated", "add a comma or close the call")
                 break
             }
-            parser_bump(state)
-            if parser_current_kind(state) == TOKEN_RPAREN -> break
+            parser_bump(^state)
+            if parser_current_kind(^state) == TOKEN_RPAREN -> break
         }
     }
-    parser_expect(state, TOKEN_RPAREN, "`)` after call arguments")
+    parser_expect(^state, TOKEN_RPAREN, "`)` after call arguments")
     args
 }
 
@@ -2567,17 +2567,17 @@ parser_try_parse_marker_path_label: fn(state: ^JetParserState) -> CallLabel? {
     saved_else_arms: state.else_arms.len()
     saved_type_gt: state.pending_type_gt
     saved_type_gt_span: Span{start: state.pending_type_gt_span.start, end: state.pending_type_gt_span.end}
-    start: parser_current(state).span.start
-    ^name: parser_parse_bound_path(state, "as a marker label")
-    if parser_current_kind(state) == TOKEN_LT {
-        name = "{name}{parser_parse_trait_args(state)}"
+    start: parser_current(^state).span.start
+    ^name: parser_parse_bound_path(^state, "as a marker label")
+    if parser_current_kind(^state) == TOKEN_LT {
+        name = "{name}{parser_parse_trait_args(^state)}"
     }
     end: parser_previous_end(state)
-    if state.diagnostics.len() == saved_diagnostics && parser_current_kind(state) == TOKEN_COLON {
-        parser_bump(state)
+    if state.diagnostics.len() == saved_diagnostics && parser_current_kind(^state) == TOKEN_COLON {
+        parser_bump(^state)
         return Val(CallLabel{name: name, span: Span{start: start, end: end}})
     }
-    parser_rewind(state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
+    parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     state.pending_type_gt = saved_type_gt
     state.pending_type_gt_span = saved_type_gt_span
     None
@@ -2588,14 +2588,14 @@ parser_try_parse_marker_path_label: fn(state: ^JetParserState) -> CallLabel? {
 // (`parser_receiver_mark`); a mark before a fresh value stays on the argument so
 // sema refuses it with E0225 and a Safe removal edit.
 parser_parse_marked_argument: fn(state: ^JetParserState, depth: Int, argument_span: Span, label: CallLabel?, spread: Bool) -> CallArg {
-    mark_token: parser_bump(state)
+    mark_token: parser_bump(^state)
     access: if parser_write_mark(mark_token.kind) -> PlaceAccess.Write else -> PlaceAccess.Take
     saved_diagnostics: state.diagnostics.len()
-    argument: parser_parse_expression(state, 1, depth + 1)
+    argument: parser_parse_expression(^state, 1, depth + 1)
     if parser_mark_place(argument.expr) {
         return CallArg{convention: AccessConvention.Read, expr: argument.expr, span: argument_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: label, spread: spread, mark: Val(CallMark{access: access, span: mark_token.span})}
     }
-    if parser_receiver_mark(state, argument.expr, access, mark_token.span) == .Val(marked) {
+    if parser_receiver_mark(^state, argument.expr, access, mark_token.span) == .Val(marked) {
         return CallArg{convention: AccessConvention.Read, expr: marked, span: argument_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: label, spread: spread}
     }
     if state.diagnostics.len() > saved_diagnostics {
@@ -2605,38 +2605,38 @@ parser_parse_marked_argument: fn(state: ^JetParserState, depth: Int, argument_sp
 }
 
 parser_parse_expression_fields: fn(state: ^JetParserState, depth: Int) -> ParsedExprFields {
-    open: parser_expect(state, TOKEN_LBRACE, "`{{` before record fields")
+    open: parser_expect(^state, TOKEN_LBRACE, "`{{` before record fields")
     ^fields: [ExprField]{}
-    if parser_current_kind(state) != TOKEN_RBRACE {
+    if parser_current_kind(^state) != TOKEN_RBRACE {
         loop {
             entry_start: state.position
-            if parser_state_section_ahead(state) {
-                section_start: parser_current(state).span
-                section: parser_parse_state_section(state, "", section_start)
-                parser_report_ineligible_state_section(state, section, "anonymous shape")
-                if parser_current_kind(state) == TOKEN_COMMA || parser_current_kind(state) == TOKEN_SEMI {
-                    parser_bump(state)
+            if parser_state_section_ahead(^state) {
+                section_start: parser_current(^state).span
+                section: parser_parse_state_section(^state, "", section_start)
+                parser_report_ineligible_state_section(^state, section, "anonymous shape")
+                if parser_current_kind(^state) == TOKEN_COMMA || parser_current_kind(^state) == TOKEN_SEMI {
+                    parser_bump(^state)
                 }
-                if parser_current_kind(state) == TOKEN_RBRACE || parser_current_kind(state) == TOKEN_EOF {
+                if parser_current_kind(^state) == TOKEN_RBRACE || parser_current_kind(^state) == TOKEN_EOF {
                     break
                 }
                 next
             }
-            name_token: parser_field_name(state, "for a record field")
-            ^value: Expr.Ident{name: parser_value(state, name_token), span: name_token.span, id: parser_node_id(state)}
-            if parser_current_kind(state) == TOKEN_COLON {
-                parser_bump(state)
-                parsed_value: parser_parse_expression(state, 1, depth + 1)
+            name_token: parser_field_name(^state, "for a record field")
+            ^value: Expr.Ident{name: parser_value(state, name_token), span: name_token.span, id: parser_node_id(^state)}
+            if parser_current_kind(^state) == TOKEN_COLON {
+                parser_bump(^state)
+                parsed_value: parser_parse_expression(^state, 1, depth + 1)
                 value = parsed_value.expr.move()
             }
             fields.push(ExprField{name: parser_value(state, name_token), name_span: name_token.span, value: value.move()})
-            parser_finish_data_member(state, "record entry")
-            if parser_current_kind(state) == TOKEN_RBRACE || parser_current_kind(state) == TOKEN_EOF || parser_aborting(state) || state.position == entry_start {
+            parser_finish_data_member(^state, "record entry")
+            if parser_current_kind(^state) == TOKEN_RBRACE || parser_current_kind(^state) == TOKEN_EOF || parser_aborting(^state) || state.position == entry_start {
                 break
             }
         }
     }
-    close: parser_expect(state, TOKEN_RBRACE, "`}}` after record fields")
+    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after record fields")
     ParsedExprFields{fields: fields.move(), span: parser_cover(open.span, close.span)}
 }
 
@@ -2645,32 +2645,32 @@ parser_parse_expression_fields: fn(state: ^JetParserState, depth: Int) -> Parsed
 parser_parse_variant_args: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool) -> [EnumLitArg] {
     ^args: [EnumLitArg]{}
     if {
-        parser_current_kind(state) == TOKEN_LPAREN -> {
-            parser_bump(state)
-            if parser_current_kind(state) != TOKEN_RPAREN {
+        parser_current_kind(^state) == TOKEN_LPAREN -> {
+            parser_bump(^state)
+            if parser_current_kind(^state) != TOKEN_RPAREN {
                 loop {
                     if {
-                        parser_current_kind(state) == TOKEN_IDENT && parser_kind_at(state, 1) == TOKEN_COLON -> {
-                            label: parser_bump(state)
-                            parser_bump(state)
-                            value: parser_parse_expression(state, 1, depth + 1)
+                        parser_current_kind(^state) == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON -> {
+                            label: parser_bump(^state)
+                            parser_bump(^state)
+                            value: parser_parse_expression(^state, 1, depth + 1)
                             args.push(EnumLitArg.Named{label: parser_value(state, label), expr: value.expr})
                         }
                         else -> {
-                            value: parser_parse_expression(state, 1, depth + 1)
+                            value: parser_parse_expression(^state, 1, depth + 1)
                             args.push(EnumLitArg.Positional{value: value.expr})
                         }
                     }
-                    if parser_current_kind(state) == TOKEN_RPAREN -> break
-                    if parser_current_kind(state) != TOKEN_COMMA -> break
-                    parser_bump(state)
-                    if parser_current_kind(state) == TOKEN_RPAREN -> break
+                    if parser_current_kind(^state) == TOKEN_RPAREN -> break
+                    if parser_current_kind(^state) != TOKEN_COMMA -> break
+                    parser_bump(^state)
+                    if parser_current_kind(^state) == TOKEN_RPAREN -> break
                 }
             }
-            parser_expect(state, TOKEN_RPAREN, "`)` after enum payload")
+            parser_expect(^state, TOKEN_RPAREN, "`)` after enum payload")
         }
-        allow_struct_lit && parser_current_kind(state) == TOKEN_LBRACE -> {
-            fields: parser_parse_expression_fields(state, depth + 1)
+        allow_struct_lit && parser_current_kind(^state) == TOKEN_LBRACE -> {
+            fields: parser_parse_expression_fields(^state, depth + 1)
             ^field_index: 0
             loop field_index < fields.fields.len() {
                 field: fields.fields[field_index]
@@ -2683,16 +2683,16 @@ parser_parse_variant_args: fn(state: ^JetParserState, depth: Int, allow_struct_l
 }
 
 parser_parse_or_fallback: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> OrFallback {
-    if parser_current_kind(state) == TOKEN_LBRACE && !parser_brace_record_value_at(state, 0, false) {
-        block: parser_parse_value_block(state, depth + 1, false)
+    if parser_current_kind(^state) == TOKEN_LBRACE && !parser_brace_record_value_at(^state, 0, false) {
+        block: parser_parse_value_block(^state, depth + 1, false)
         return OrFallback.Block{body: block.statements, value: block.tail, span: block.span}
     }
-    token: parser_current(state)
+    token: parser_current(^state)
     if token.kind == TOKEN_RETURN {
-        parser_bump(state)
+        parser_bump(^state)
         ^value: Expr?{None}
-        if parser_starts_expression(parser_current_kind(state)) {
-            value = Val(parser_parse_expression_restricted(state, 1, depth + 1, allow_struct_lit, stop_before_comparison).expr)
+        if parser_starts_expression(parser_current_kind(^state)) {
+            value = Val(parser_parse_expression_restricted(^state, 1, depth + 1, allow_struct_lit, stop_before_comparison).expr)
         }
         return OrFallback.Return{value: value, span: token.span}
     }
@@ -2700,28 +2700,28 @@ parser_parse_or_fallback: fn(state: ^JetParserState, depth: Int, allow_struct_li
     // `break(name)` / `next(name)` exit the named loop; `?? next(value)`
     // with anything but one name stays an ordinary call fallback.
     if token.kind == TOKEN_BREAK {
-        parser_bump(state)
-        if parser_current_kind(state) == TOKEN_LPAREN {
-            parser_bump(state)
-            name: parser_expect_name(state, "as the loop name in `break(name)`")
-            close: parser_expect(state, TOKEN_RPAREN, "`)` after the named break target")
+        parser_bump(^state)
+        if parser_current_kind(^state) == TOKEN_LPAREN {
+            parser_bump(^state)
+            name: parser_expect_name(^state, "as the loop name in `break(name)`")
+            close: parser_expect(^state, TOKEN_RPAREN, "`)` after the named break target")
             return OrFallback.BreakLabel{name: parser_value(state, name), span: parser_cover(token.span, close.span)}
         }
         return OrFallback.Break{span: token.span}
     }
-    if token.kind == TOKEN_IDENT && parser_value(state, token) == "next" && (parser_kind_at(state, 1) != TOKEN_LPAREN || (parser_kind_at(state, 2) == TOKEN_IDENT && parser_kind_at(state, 3) == TOKEN_RPAREN)) {
-        parser_bump(state)
-        if parser_current_kind(state) == TOKEN_LPAREN {
-            parser_bump(state)
-            name: parser_bump(state)
-            close: parser_bump(state)
+    if token.kind == TOKEN_IDENT && parser_value(state, token) == "next" && (parser_kind_at(^state, 1) != TOKEN_LPAREN || (parser_kind_at(^state, 2) == TOKEN_IDENT && parser_kind_at(^state, 3) == TOKEN_RPAREN)) {
+        parser_bump(^state)
+        if parser_current_kind(^state) == TOKEN_LPAREN {
+            parser_bump(^state)
+            name: parser_bump(^state)
+            close: parser_bump(^state)
             return OrFallback.ContinueLabel{name: parser_value(state, name), span: parser_cover(token.span, close.span)}
         }
         return OrFallback.Continue{span: token.span}
     }
     // `??` groups from the right, so `a ?? b ?? c`
     // is `a ?? (b ?? c)`: the fallback operand parses at `??`'s own level.
-    value: parser_parse_expression_restricted(state, 1, depth + 1, allow_struct_lit, stop_before_comparison)
+    value: parser_parse_expression_restricted(^state, 1, depth + 1, allow_struct_lit, stop_before_comparison)
     // A bare `panic(...)` call is the panic fallback.
     if value.expr == .Call(call, _) {
         if call.name == "panic" {

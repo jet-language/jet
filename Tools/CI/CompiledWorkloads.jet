@@ -383,7 +383,7 @@ put: fn(buffer: ^[U8], bytes: [U8]) Never! {
 }
 
 put_text: fn(buffer: ^[U8], text: String) Never! {
-    put(buffer, text.bytes())
+    put(^buffer, text.bytes())
     buffer.push(U8{0})
 }
 
@@ -401,7 +401,7 @@ collect_files: fn(root: String, relative: String, out: ^[String]) -[FS]> Problem
         if files.basename(path) == ".jet" -> return Ok()
         listed: files.list_dir(path) ?? return Err(problem("`{relative}` cannot be listed: {err}"))
         loop entry in listed {
-            collect_files(root, "{relative}/{entry.name}", out) ?? return Err(err)
+            collect_files(root, "{relative}/{entry.name}", ^out) ?? return Err(err)
         }
         return Ok()
     }
@@ -412,12 +412,12 @@ collect_files: fn(root: String, relative: String, out: ^[String]) -[FS]> Problem
 // SHA-256 over `path NUL bytes NUL` of every file under the named roots, by path.
 hash_relative_files: fn(root: String, roots: [String]) -[FS]> String Problem! {
     ^found: [String]{}
-    loop relative in roots -> collect_files(root, relative, found) ?? return Err(err)
+    loop relative in roots -> collect_files(root, relative, ^found) ?? return Err(err)
     found.sort()
     ^buffer: [U8]{}
     loop relative in found {
-        put_text(buffer, relative)
-        put(buffer, files.read_bytes("{root}/{relative}") ?? return Err(problem("`{relative}` cannot be read: {err}")))
+        put_text(^buffer, relative)
+        put(^buffer, files.read_bytes("{root}/{relative}") ?? return Err(problem("`{relative}` cannot be read: {err}")))
         buffer.push(U8{0})
     }
     crypto.sha256(buffer).hex()
@@ -430,8 +430,8 @@ hash_report_files: fn(dir: String) -[FS]> String Problem! {
     loop name in names {
         path: "{dir}/{name}"
         if !files.is_file(path) -> return Err(problem("`{name}` is not a file"))
-        put_text(buffer, name)
-        put(buffer, files.read_bytes(path) ?? return Err(problem("`{name}` cannot be read: {err}")))
+        put_text(^buffer, name)
+        put(^buffer, files.read_bytes(path) ?? return Err(problem("`{name}` cannot be read: {err}")))
         buffer.push(U8{0})
     }
     crypto.sha256(buffer).hex()
@@ -454,7 +454,7 @@ walk_tree: fn(relative: String, path: String, out: ^[TreeEntry]) -[FS]> Problem!
         loop entry in listed {
             if relative == "." && entry.name == ".fixture-modes.tsv" -> next
             child: if relative == "." -> entry.name.copy() else -> "{relative}/{entry.name}"
-            walk_tree(child, "{path}/{entry.name}", out) ?? return Err(err)
+            walk_tree(child, "{path}/{entry.name}", ^out) ?? return Err(err)
         }
     }
     Ok()
@@ -517,7 +517,7 @@ hash_input_path: fn(input: String) -[FS]> String Problem! {
     override_keys: spec.keys
     overrides: spec.modes
     ^entries: [TreeEntry]{}
-    walk_tree(".", input, entries) ?? return Err(err)
+    walk_tree(".", input, ^entries) ?? return Err(err)
     loop relative in override_keys {
         ^kind: ""
         loop entry in entries {
@@ -531,26 +531,26 @@ hash_input_path: fn(input: String) -[FS]> String Problem! {
     loop entry in entries {
         link: if entry.kind == "symlink" -> files.read_link(entry.path) ?? return Err(problem("`{entry.path}` cannot be read: {err}")) else -> ""
         mode: if has(overrides, entry.relative) -> at(overrides, entry.relative) else -> entry.mode.copy()
-        put_text(buffer, entry.relative)
-        put_text(buffer, entry.kind)
-        put_text(buffer, mode)
-        put_text(buffer, link)
+        put_text(^buffer, entry.relative)
+        put_text(^buffer, entry.kind)
+        put_text(^buffer, mode)
+        put_text(^buffer, link)
         if entry.kind == "file" {
-            put(buffer, files.read_bytes(entry.path) ?? return Err(problem("`{entry.path}` cannot be read: {err}")))
-        } else if entry.kind == "symlink" { put(buffer, link.bytes()) }
+            put(^buffer, files.read_bytes(entry.path) ?? return Err(problem("`{entry.path}` cannot be read: {err}")))
+        } else if entry.kind == "symlink" { put(^buffer, link.bytes()) }
         buffer.push(U8{0})
     }
     if has_sidecar {
-        put_text(buffer, ".fixture-modes.tsv")
-        put_text(buffer, "control")
-        put(buffer, sidecar_bytes)
+        put_text(^buffer, ".fixture-modes.tsv")
+        put_text(^buffer, "control")
+        put(^buffer, sidecar_bytes)
         buffer.push(U8{0})
         ^sorted: override_keys.copy()
         sorted.sort()
         loop relative in sorted {
-            put_text(buffer, "mode")
-            put_text(buffer, relative)
-            put_text(buffer, at(overrides, relative))
+            put_text(^buffer, "mode")
+            put_text(^buffer, relative)
+            put_text(^buffer, at(overrides, relative))
         }
     }
     crypto.sha256(buffer).hex()
@@ -630,7 +630,7 @@ require_manifest_loss_owner: fn(contract: Contract, owners: ^Owners, task: Strin
         shown: if expected == "" -> "missing" else -> expected.copy()
         return Err(problem("loss owner does not match manifest loss_cards: {context} ({owner} != {shown})"))
     }
-    require_live_loss_owner(contract, owners, owner, context)
+    require_live_loss_owner(contract, ^owners, owner, context)?
 }
 
 // --- the frozen contract -----------------------------------------------------
@@ -1202,7 +1202,7 @@ statistics_agree: fn(csv: String, median: String, minimum_text: String, maximum:
     }
     count: values.len()
     if count < 1 -> return false
-    sort_floats(values)
+    sort_floats(^values)
     med: median_of(values)
     low: values[0]
     high: values[count - 1]
@@ -1214,7 +1214,7 @@ statistics_agree: fn(csv: String, median: String, minimum_text: String, maximum:
     relative: if mean == (Float{0.0}) -> Float{0.0} else -> math.sqrt(variance / Float{count}) / absf(mean)
     ^deviations: [Float]{}
     loop value in values -> deviations.push(absf(value - med))
-    sort_floats(deviations)
+    sort_floats(^deviations)
     mad: median_of(deviations)
     limit: if mad == (Float{0.0}) -> Float{0.0} else -> mad * num(multiplier_text)
     ^outliers: 0
@@ -1527,7 +1527,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         if row[13] != "pass" -> return Err(problem("peer result is not measured: {id}"))
         loss_owner: row[14]
         if jet_status == "loss" {
-            require_manifest_loss_owner(contract, owners, id, loss_owner, id) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, loss_owner, id) ?? return Err(err)
         } else if loss_owner != "-" { return Err(problem("unexpected Jet loss owner: {id}")) }
         if row[15] != "pending" || row[16] != "-" {
             return Err(problem("producer report already carries review claims: {id}"))
@@ -1624,7 +1624,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             return Err(problem("peer measurement cannot be a loss: {id}/{metric}"))
         }
         if status == "loss" {
-            require_manifest_loss_owner(contract, owners, id, row[9], "{id}/{language}/{metric}") ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, row[9], "{id}/{language}/{metric}") ?? return Err(err)
         } else if row[9] != "-" {
             return Err(problem("unexpected metric loss owner: {id}/{language}/{metric}"))
         }
@@ -1654,7 +1654,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
                 if at(metric_status, jet_key) != "loss" {
                     return Err(problem("Jet metric loss is not recorded: {id}/{metric}"))
                 }
-                require_manifest_loss_owner(contract, owners, id, at(metric_owner, jet_key), "{id}/{metric}") ?? return Err(err)
+                require_manifest_loss_owner(contract, ^owners, id, at(metric_owner, jet_key), "{id}/{metric}") ?? return Err(err)
                 if at(metric_owner, jet_key) != at(outcome_loss_owner, id) {
                     return Err(problem("Jet loss owners disagree: {id}/{metric}"))
                 }
@@ -1671,7 +1671,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             if at(outcome_jet_status, id) != "loss" {
                 return Err(problem("Jet outcome hides metric loss: {id}"))
             }
-            require_manifest_loss_owner(contract, owners, id, at(outcome_loss_owner, id), id) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, at(outcome_loss_owner, id), id) ?? return Err(err)
         }
     }
 
@@ -1708,7 +1708,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
                 return Err(problem("peer statistics cannot be a loss: {id}/{metric}"))
             }
         } else if status == "loss" {
-            require_manifest_loss_owner(contract, owners, id, owner, "{id}/{metric}") ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, owner, "{id}/{metric}") ?? return Err(err)
         } else if owner != "-" {
             return Err(problem("unexpected statistics loss owner: {id}/{metric}"))
         }
@@ -1926,7 +1926,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             if language != "jet" {
                 return Err(problem("peer tier cannot be a loss: {key}/{language}"))
             }
-            require_manifest_loss_owner(contract, owners, id, loss, key) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, loss, key) ?? return Err(err)
             if !tier_loss_tasks.contains(id) -> tier_loss_tasks.push(id.copy())
             tier_loss_rows[id.copy()] = "{at(tier_loss_rows, id)}{platform}/{target}/{tier},"
             if at(outcome_jet_status, id) != "loss" {
@@ -1970,7 +1970,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             if at(outcome_jet_status, id) != "loss" {
                 return Err(problem("Jet outcome hides measured loss: {id}"))
             }
-            require_manifest_loss_owner(contract, owners, id, at(outcome_loss_owner, id), id) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, at(outcome_loss_owner, id), id) ?? return Err(err)
         } else if !(at(outcome_jet_status, id) == "pass" && at(outcome_loss_owner, id) == "-") {
             return Err(problem("Jet outcome contradicts measured results: {id}"))
         }
@@ -2922,7 +2922,7 @@ edit_selects: fn(where: String, index: Int, fields: [String], changed: Bool) -> 
 
 refresh_review_digest: fn(dir: String) -[FS]> Problem! {
     digest: hash_report_files(dir) ?? return Err(err)
-    apply_edit(dir, set("review.tsv", 7, digest, "row2"))
+    apply_edit(dir, set("review.tsv", 7, digest, "row2"))?
 }
 
 write_lines: fn(path: String, lines: [String]) -[FS]> Problem! {
@@ -3711,7 +3711,7 @@ run_measured: fn(state: Producer, command: String, args: [String], cwd: String, 
 }
 
 // The stop to the RSS sampler; a refused send means it has already ended.
-stop_sampler: fn(sender: Sender<Int>) Err! { sender.send(1) }
+stop_sampler: fn(sender: Sender<Int>) Err! { sender.send(1)? }
 
 // Samples every 5 ms until the measured command has closed.
 peak_rss_until_stopped: fn(platform: String, pid: Int, stop: Receiver<Int>) -[Env, Exec, FS, Time, Time.Wait]> Int Never! {
@@ -3925,7 +3925,7 @@ peer_measured: fn(state: Producer, task: [String:String], command: String, args:
     ^env: [EnvVar]{env_var("TMPDIR", temporary), env_var("TMP", temporary), env_var("TEMP", temporary)}
     loop pair in extra -> env.push(pair.copy())
     env.push(env_var("JET_COMPILED_WORKLOAD_PEER_CONTRACT", PEER_LAUNCHER_CONTRACT))
-    run_measured(state, launcher.path, launch, cwd, env)
+    run_measured(state, launcher.path, launch, cwd, env)?
 }
 
 command_family: fn(command: String) -> String Never! {
@@ -4011,18 +4011,18 @@ copy_path: fn(source: String, destination: String, exclude_control: Bool) -[Env,
             }
             copy_path("{source}/{entry.name}", "{destination}/{entry.name}", exclude_control) ?? return Err(err)
         }
-        return preserve_mode(source, destination, meta.mode % 4096)
+        return preserve_mode(source, destination, meta.mode % 4096)?
     }
     if !meta.is_file -> return Err(problem("unsupported path entry: {source}"))
     files.copy(source, destination) ?? return Err(problem("`{source}` cannot be copied: {err}"))
-    preserve_mode(source, destination, meta.mode % 4096)
+    preserve_mode(source, destination, meta.mode % 4096)?
 }
 
 // A fixture copied with its `.fixture-modes.tsv` modes applied, deepest first.
 stage_path: fn(source: String, destination: String) -[Env, FS]> Problem! {
     remove_tree(destination) ?? return Err(err)
     meta: files.stat(source) ?? return Err(problem("`{source}` cannot be read: {err}"))
-    if !meta.is_dir -> return copy_path(source, destination, false)
+    if !meta.is_dir -> return copy_path(source, destination, false)?
     spec: fixture_modes(source) ?? return Err(err)
     loop relative in spec.keys {
         target: files.stat("{source}/{relative}") ?? return Err(problem("`{spec.sidecar}` names a missing entry"))
@@ -4089,7 +4089,7 @@ closure_walk: fn(file: String, out: ^[String]) -[FS]> Problem! {
     if meta.is_dir {
         if files.basename(file) == ".jet" -> return Ok()
         listed: files.list_dir(file) ?? return Err(problem("`{file}` cannot be listed: {err}"))
-        loop entry in listed -> closure_walk("{file}/{entry.name}", out) ?? return Err(err)
+        loop entry in listed -> closure_walk("{file}/{entry.name}", ^out) ?? return Err(err)
         return Ok()
     }
     if !meta.is_file && !meta.is_symlink {
@@ -4105,7 +4105,7 @@ source_closure_files: fn(source: String) -[FS]> [String] Problem! {
     if meta.is_file -> return [String]{source.copy()}
     if !meta.is_dir -> return Err(problem("source is not a file or directory: {source}"))
     ^found: [String]{}
-    closure_walk(source, found) ?? return Err(err)
+    closure_walk(source, ^found) ?? return Err(err)
     found.sort()
     found
 }
@@ -4270,8 +4270,8 @@ write_workload_package: fn(project: String, task: [String:String], source: Strin
 hash_closure: fn(entries: [ClosureFile]) -[FS]> String Never! {
     ^buffer: [U8]{}
     loop entry in entries {
-        put_text(buffer, entry.name)
-        put_text(buffer, file_sha256(entry.file))
+        put_text(^buffer, entry.name)
+        put_text(^buffer, file_sha256(entry.file))
     }
     crypto.sha256(buffer).hex()
 }
@@ -4447,11 +4447,11 @@ peer_run: fn(state: Producer, task: [String:String], ledger: [String:String], la
         node: node_path(state) ?? return Err(err)
         args: [String]{artifact.copy(), input.copy()}
         assert_frozen_peer_command(task_id, language, "run", node, args, ledger) ?? return Err(err)
-        return peer_measured(state, task, node, args, cwd, [EnvVar]{})
+        return peer_measured(state, task, node, args, cwd, [EnvVar]{})?
     }
     args: [String]{input.copy()}
     assert_frozen_peer_command(task_id, language, "run", artifact, args, ledger) ?? return Err(err)
-    peer_measured(state, task, artifact, args, cwd, [EnvVar]{})
+    peer_measured(state, task, artifact, args, cwd, [EnvVar]{})?
 }
 
 // diagnostic-rubric-v1: classification, location, cause, action and source.
@@ -4820,13 +4820,13 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
         task_id: at(task, "task_id")
         adapter: adapter_by_task.get(task_id) ?? return Err(problem("missing selected adapter or peer: {task_id}"))
         peer: selected.get(task_id) ?? return Err(problem("missing selected adapter or peer: {task_id}"))
-        measure_task(state, rows, task, adapter, peer, jet_tool, tier_rows) ?? return Err(err)
+        measure_task(state, ^rows, task, adapter, peer, jet_tool, tier_rows) ?? return Err(err)
     }
     loop peer in peers {
         key: peer_key(peer)
         task: task_by_id.get(at(peer, "task_id")) ?? return Err(problem("peer coverage task or adapter missing: {key}"))
         adapter: peer_adapter_by_key.get(key) ?? return Err(problem("peer coverage task or adapter missing: {key}"))
-        run_peer_coverage(state, rows, peer, task, adapter, metric_rows) ?? return Err(err)
+        run_peer_coverage(state, ^rows, peer, task, adapter, metric_rows) ?? return Err(err)
     }
     stats: sample_statistics(rows.samples, policies, selected) ?? return Err(err)
     loss_rows: stat_losses(stats, selected, task_by_id) ?? return Err(err)
@@ -4945,9 +4945,9 @@ side_build: fn(state: Producer, task: [String:String], peer: [String:String], si
 
 side_run: fn(state: Producer, task: [String:String], peer: [String:String], side: Side, input: String, cwd: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Measured Problem! {
     if side.jet {
-        return peer_measured(state, task, side.artifact, [String]{input.copy()}, cwd, [EnvVar]{})
+        return peer_measured(state, task, side.artifact, [String]{input.copy()}, cwd, [EnvVar]{})?
     }
-    peer_run(state, task, peer, side.language, side.artifact, input, cwd)
+    peer_run(state, task, peer, side.language, side.artifact, input, cwd)?
 }
 
 // The task's file paths every sample of it reads.
@@ -5016,25 +5016,25 @@ measure_sample: fn(state: Producer, task: [String:String], peer: [String:String]
 side_hostile: fn(state: Producer, task: [String:String], peer: [String:String], side: Side, sample: Int, hostile_input: String, cwd: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Measured Problem! {
     if side.jet && at(task, "task_id") == "cross-platform-notes" {
         built: jet_build(state, task, "{cwd}/jet-hostile-{sample}", side.source, "", hostile_input) ?? return Err(err)
-        return peer_measured(state, task, built.artifact, [String]{}, cwd, [EnvVar]{})
+        return peer_measured(state, task, built.artifact, [String]{}, cwd, [EnvVar]{})?
     }
-    side_run(state, task, peer, side, hostile_input, cwd)
+    side_run(state, task, peer, side, hostile_input, cwd)?
 }
 
 side_samples: fn(state: Producer, rows: ^Rows, task_id: String, side: Side, order: String) Problem! {
     count: state.sample_count
     language: side.language
     methods: side.diagnostic_methods.join("|")
-    add_samples(state, rows, task_id, language, "source_effort", repeated(side.source_effort, count), "count", "{order};source-closure") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "build_time", side.build_values, "nanoseconds", "{order};cold-build") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "edit_time", side.edit_values, "nanoseconds", "{order};warmup-then-source-edit-rebuild") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "runtime", side.runtime_values, "nanoseconds", "{order};native-run") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "memory", side.memory_values, "bytes", "{order};native-maximum-process-tree-rss") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "artifact_size", side.artifact_sizes, "bytes", "{order};artifact-closure") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "diagnostics", side.diagnostic_values, "count-and-review", "{order};diagnostic-rubric-output-digests={methods}") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "debugging", side.debugging_values, "nanoseconds-and-steps", "{order};debugging-replay={methods}") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "deployment", side.deployment_values, "count-and-time", "{order};copy-count=1;closure-rehash=1;rerun-count=1") ?? return Err(err)
-    add_samples(state, rows, task_id, language, "unsafe_burden", repeated(side.unsafe_sites.count, count), "count-and-review", "{order};{side.unsafe_sites.method}") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "source_effort", repeated(side.source_effort, count), "count", "{order};source-closure") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "build_time", side.build_values, "nanoseconds", "{order};cold-build") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "edit_time", side.edit_values, "nanoseconds", "{order};warmup-then-source-edit-rebuild") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "runtime", side.runtime_values, "nanoseconds", "{order};native-run") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "memory", side.memory_values, "bytes", "{order};native-maximum-process-tree-rss") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "artifact_size", side.artifact_sizes, "bytes", "{order};artifact-closure") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "diagnostics", side.diagnostic_values, "count-and-review", "{order};diagnostic-rubric-output-digests={methods}") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "debugging", side.debugging_values, "nanoseconds-and-steps", "{order};debugging-replay={methods}") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "deployment", side.deployment_values, "count-and-time", "{order};copy-count=1;closure-rehash=1;rerun-count=1") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "unsafe_burden", repeated(side.unsafe_sites.count, count), "count-and-review", "{order};{side.unsafe_sites.method}") ?? return Err(err)
     Ok()
 }
 
@@ -5256,7 +5256,7 @@ measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [
     if language == "rust" -> executable = process.env_nonempty("RUSTC") ?? command
     if language == "domain" -> executable = node_path(state) ?? return Err(err)
     peer_tool: toolchain_identity(state.toolchain_prefix, language, executable, version_args(language)) ?? return Err(err)
-    remember_tool(rows, peer_tool.copy())
+    remember_tool(^rows, peer_tool.copy())
     rows.toolchain_by_key["{task_id}\tjet"] = jet_tool.version.copy()
     rows.toolchain_by_key["{task_id}\t{language}"] = peer_tool.version.copy()
     paths: TaskPaths{
@@ -5272,14 +5272,14 @@ measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [
     ^order: [String]{}
     loop sample in 1..<(state.sample_count + 1) {
         order.push("jet:{sample}")
-        measure_sample(state, task, peer, jet_side, sample, paths) ?? return Err(err)
+        measure_sample(state, task, peer, ^jet_side, sample, paths) ?? return Err(err)
         order.push("peer:{sample}")
-        measure_sample(state, task, peer, peer_side, sample, paths) ?? return Err(err)
+        measure_sample(state, task, peer, ^peer_side, sample, paths) ?? return Err(err)
     }
     method: "paired-interleave-v1:order={order.join(",")}"
-    side_samples(state, rows, task_id, jet_side, method) ?? return Err(err)
+    side_samples(state, ^rows, task_id, jet_side, method) ?? return Err(err)
     rows.receipts.push(side_receipt(state, task, peer, jet_side, paths, expected_hash, jet_tool.version) ?? return Err(err))
-    side_samples(state, rows, task_id, peer_side, method) ?? return Err(err)
+    side_samples(state, ^rows, task_id, peer_side, method) ?? return Err(err)
     rows.receipts.push(side_receipt(state, task, peer, peer_side, paths, expected_hash, peer_tool.version) ?? return Err(err))
     launcher: state.launcher
     rows.outcomes.push(
@@ -5304,7 +5304,7 @@ measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [
         },
     )
     evidence: tier_evidence(state, task, peer, adapter, paths) ?? return Err(err)
-    tier_rows_for(state, rows, task, peer, tiers, evidence, jet_side, peer_side)
+    tier_rows_for(state, ^rows, task, peer, tiers, evidence, jet_side, peer_side)
     Ok()
 }
 
@@ -5313,7 +5313,7 @@ measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [
 coverage_numbers: fn(values: [Int]) -> String Never! {
     ^sorted: [Float]{}
     loop value in values -> sorted.push(Float{value})
-    sort_floats(sorted)
+    sort_floats(^sorted)
     count: sorted.len()
     ^total: Float{0.0}
     loop value in sorted -> total += value
@@ -5353,7 +5353,7 @@ run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task:
     ^executable: command.copy()
     if language == "domain" -> executable = node_path(state) ?? return Err(err)
     tool: toolchain_identity(state.toolchain_prefix, language, executable, version_args(language)) ?? return Err(err)
-    remember_tool(rows, tool.copy())
+    remember_tool(^rows, tool.copy())
     lines: source_effort(adapter_path) ?? return Err(err)
     sites: unsafe_inventory(adapter_path, language) ?? return Err(err)
     ^build_values: [Int]{}
@@ -5482,7 +5482,7 @@ sample_statistics: fn(samples: [[String]], policies: [String:[String:String]], s
             return Err(problem("sample threshold failed: {label}"))
         }
         ^sorted: values.copy()
-        sort_floats(sorted)
+        sort_floats(^sorted)
         med: median_of(sorted)
         ^total: Float{0.0}
         loop value in values -> total += value
@@ -5492,7 +5492,7 @@ sample_statistics: fn(samples: [[String]], policies: [String:[String:String]], s
         relative: if mean == (Float{0.0}) -> Float{0.0} else -> math.sqrt(spread / Float{count}) / absf(mean)
         ^deviations: [Float]{}
         loop value in values -> deviations.push(absf(value - med))
-        sort_floats(deviations)
+        sort_floats(^deviations)
         mad: median_of(deviations)
         limit: if mad == (Float{0.0}) -> Float{0.0} else -> mad * num(at(policy, "outlier_mad_multiplier"))
         ^outliers: 0

@@ -265,7 +265,7 @@ sema_library_effect_kernel_list: fn(cap: ModuleCap?) -> [String] Never! {
     loop entry in written.entries {
         if entry.name.starts_with("!") -> next
         effect_name: sema_effect_parse_name(entry.name) ?? next
-        sema_effect_set_add(kernel, effect_name)
+        sema_effect_set_add(^kernel, effect_name)
     }
     kernel
 }
@@ -367,10 +367,10 @@ sema_library_effects: fn(graph: SemaRegistrationGraph) -> [SemaLibraryEffect] Ne
     ^effects: [SemaLibraryEffect]{}
     loop (module_index, module_row) in graph.modules {
         if module_row.module_identity == graph.canonical_effect_module_identity -> next
-        sema_library_effect_collect(effects, graph, module_row.package_identity, module_index, module_row.program.items)
+        sema_library_effect_collect(^effects, graph, module_row.package_identity, module_index, module_row.program.items)
     }
     ^states: (loop _ in effects -> 0)
-    loop index in 0..<effects.len() -> sema_library_effect_resolve(effects, graph, states, index)
+    loop index in 0..<effects.len() -> sema_library_effect_resolve(^effects, graph, ^states, index)
     effects
 }
 
@@ -423,7 +423,7 @@ sema_library_effect_resolve: fn(effects: ^[SemaLibraryEffect], graph: SemaRegist
         return
     }
     name: effects[index].name  // copy: as above.
-    parent: sema_library_effect_parent(effects, graph, states, name, written, effects[index].module_index)
+    parent: sema_library_effect_parent(^effects, graph, ^states, name, written, effects[index].module_index)
     states[index] = 2
     if parent.problem != None || parent.blocked {
         effects[index].problem = parent.problem
@@ -458,7 +458,7 @@ sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistr
     if states[row] == 1 {
         return sema_library_effect_parent_problem(sema_error("E0758", written.span, "the parents of `{name}` form a cycle through `{written.name}`", "a package effect is a kind of its parent, so following the parents must end at an open Prelude effect or at a package effect without one", "remove `parent: {written.name}`, or name an effect that is no kind of `{name}`"))
     }
-    sema_library_effect_resolve(effects, graph, states, row)
+    sema_library_effect_resolve(^effects, graph, ^states, row)
     if effects[row].problem != None || (effects[row].parent != None && effects[row].ancestors.len() == 0) {
         return SemaLibraryEffectParent{limit: [String]{}, ancestors: [String]{}, problem: None, blocked: true}
     }
@@ -489,9 +489,9 @@ sema_library_effect_push_name: fn(names: ^[SemaLibraryEffectName], written: Stri
 
 sema_library_effect_add_names: fn(names: ^[SemaLibraryEffectName], prefix: String, declared: SemaLibraryEffect) Never! {
     token: if declared.canonical_token != "" -> declared.canonical_token else -> "{declared.package_identity}/{declared.name}"
-    sema_library_effect_push_name(names, "{prefix}{declared.name}", token, declared)
+    sema_library_effect_push_name(^names, "{prefix}{declared.name}", token, declared)
     if declared.leaf != "" && declared.parent == .Val(parent_span) {
-        sema_library_effect_push_name(names, "{prefix}{parent_span.name}.{declared.leaf}", token, declared)
+        sema_library_effect_push_name(^names, "{prefix}{parent_span.name}.{declared.leaf}", token, declared)
     }
     loop (index, case_name) in declared.cases {
         case_access: if index < declared.case_accesses.len() -> declared.case_accesses[index] else -> declared.access
@@ -506,7 +506,7 @@ sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrat
     if effects.len() == 0 -> return names
     loop declared in effects {
         if declared.package_identity == source.package_identity {
-            sema_library_effect_add_names(names, "", declared)
+            sema_library_effect_add_names(^names, "", declared)
         }
     }
     loop declared in effects {
@@ -519,7 +519,7 @@ sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrat
                 break
             }
         }
-        if !seen -> sema_library_effect_add_names(names, "", declared)
+        if !seen -> sema_library_effect_add_names(^names, "", declared)
     }
     loop import_row in source.imports {
         if import_row.target_package_identity == source.package_identity -> next
@@ -527,7 +527,7 @@ sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrat
         if alias == "" -> next
         loop declared in effects {
             if declared.package_identity == import_row.target_package_identity {
-                sema_library_effect_add_names(names, "{alias}.", declared)
+                sema_library_effect_add_names(^names, "{alias}.", declared)
             }
         }
     }
@@ -658,7 +658,7 @@ sema_library_effect_reach_diagnostic: fn(node: SemaEffectNode, over: [String]) -
     effects: sema_effect_show(written)
     ^listed: [String]{}
     loop row in rare.library_rows {
-        loop name in row.kernel -> sema_effect_set_add(listed, name)
+        loop name in row.kernel -> sema_effect_set_add(^listed, name)
     }
     stands: if listed.len() == 0 -> "no kernel effect" else -> "`{sema_effect_show(listed)}`"
     span: node.row_span ?? node.name_span
@@ -676,13 +676,13 @@ sema_library_effect_check_lists: fn(items: [Item], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                sema_library_effect_check_list(items, definition.name, definition.cap, diagnostics)
+                sema_library_effect_check_list(items, definition.name, definition.cap, ^diagnostics)
             }
             .Enum(definition) -> {
-                sema_library_effect_check_list(items, definition.name, definition.cap, diagnostics)
+                sema_library_effect_check_list(items, definition.name, definition.cap, ^diagnostics)
             }
             .Trait(definition) -> {
-                sema_library_effect_check_list(items, definition.name, definition.cap, diagnostics)
+                sema_library_effect_check_list(items, definition.name, definition.cap, ^diagnostics)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -743,11 +743,11 @@ sema_effect_edge_discharges: fn(caller: SemaEffectNode, callee_key: String, call
 }
 
 sema_library_effect_seed_one: fn(reached: ^[String], pending: ^[SemaEffectPending], index: Int, token: String, ancestors: [String]) Never! {
-    if sema_effect_set_add(reached, token) {
+    if sema_effect_set_add(^reached, token) {
         pending.push(SemaEffectPending{node: index, name: token.copy()})  // copy: the queue keeps its own name.
     }
     loop ancestor in ancestors {
-        if sema_effect_set_add(reached, ancestor) {
+        if sema_effect_set_add(^reached, ancestor) {
             pending.push(SemaEffectPending{node: index, name: ancestor.copy()})  // copy: as above.
         }
     }
@@ -791,11 +791,11 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
     loop (index, node) in nodes {
         rare: node.rare ?? next
         loop row in rare.library_rows {
-            sema_library_effect_seed_one(reached[index], pending, index, row.token, row.ancestors)
+            sema_library_effect_seed_one(^reached[index], ^pending, index, row.token, row.ancestors)
         }
         loop direct in rare.direct_library {
             ancestors: ancestry.get(direct.name) ?? [String]{}
-            sema_library_effect_seed_one(reached[index], pending, index, direct.name, ancestors)
+            sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, ancestors)
         }
     }
     ^cursor: 0
@@ -806,7 +806,7 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
         callee_type_params: nodes[incoming.node].type_params
         loop caller in callers[incoming.node] {
             if sema_effect_edge_discharges(nodes[caller], callee_key, callee_type_params, incoming.name, ancestry) -> next
-            if sema_effect_set_add(reached[caller], incoming.name) {
+            if sema_effect_set_add(^reached[caller], incoming.name) {
                 pending.push(SemaEffectPending{node: caller, name: incoming.name})
             }
         }
@@ -911,12 +911,12 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
     ^own: [String]{}
     ^roots: [String]{}
     loop row in rare.library_rows {
-        sema_effect_set_add(named, row.token)
+        sema_effect_set_add(^named, row.token)
         // A value's other values are sema_library_effect_check_values's.
-        sema_effect_set_add(own, effect_value_base(row.token))
+        sema_effect_set_add(^own, effect_value_base(row.token))
         loop ancestor in row.ancestors {
-            sema_effect_set_add(own, ancestor)
-            if !ancestor.contains("/") -> sema_effect_set_add(roots, ancestor)
+            sema_effect_set_add(^own, ancestor)
+            if !ancestor.contains("/") -> sema_effect_set_add(^roots, ancestor)
         }
     }
     if roots.len() == 0 {

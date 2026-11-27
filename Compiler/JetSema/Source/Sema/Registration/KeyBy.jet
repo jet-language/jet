@@ -75,18 +75,18 @@ sema_key_by_alone: fn(graph: SemaRegistrationGraph, module_row: SemaRegistration
             }
         } else if item == .Struct(definition) {
             if definition.name == owner_name {
-                sema_key_by_declaration(graph, module_row, item, definition.type_markers, owner_name, key_span, owner, key_fields, diagnostics)
+                sema_key_by_declaration(graph, module_row, item, definition.type_markers, owner_name, key_span, owner, key_fields, ^diagnostics)
             }
         } else if item == .Enum(definition) {
             if definition.name == owner_name {
-                sema_key_by_declaration(graph, module_row, item, definition.type_markers, owner_name, key_span, owner, key_fields, diagnostics)
+                sema_key_by_declaration(graph, module_row, item, definition.type_markers, owner_name, key_span, owner, key_fields, ^diagnostics)
             }
         }
     }
     row: owner ?? return
     key: sema_comparability_nominal_key(graph, graph.modules[row.module_index].nominals[row.row]) ?? return
     ^visited: [Int:Bool]{}
-    if sema_key_by_reaches(graph, row, key, row.module_index, visited) {
+    if sema_key_by_reaches(graph, row, key, row.module_index, ^visited) {
         diagnostics.push(sema_error("E0502", key_span, "the key of `{owner_name}` comes back to `{owner_name}`", "comparing two `{owner_name}` values compares their keys, so a key that holds the type itself would never finish", "key the type by values that don't hold it"))
     }
 }
@@ -94,12 +94,12 @@ sema_key_by_alone: fn(graph: SemaRegistrationGraph, module_row: SemaRegistration
 // Whether the key type `ty`, followed through the keys of the KeyBy types it
 // holds, reaches the nominal `owner`.
 sema_key_by_reaches: fn(graph: SemaRegistrationGraph, owner: SemaRegistrationRowRef, ty: Type, caller: Int, visited: ^[Int:Bool]) -> Bool {
-    if ty == .List(inner) -> return sema_key_by_reaches(graph, owner, inner, caller, visited)
-    if ty == .Option(inner) -> return sema_key_by_reaches(graph, owner, inner, caller, visited)
-    if ty == .Tagged(_, inner) -> return sema_key_by_reaches(graph, owner, inner, caller, visited)
+    if ty == .List(inner) -> return sema_key_by_reaches(graph, owner, inner, caller, ^visited)
+    if ty == .Option(inner) -> return sema_key_by_reaches(graph, owner, inner, caller, ^visited)
+    if ty == .Tagged(_, inner) -> return sema_key_by_reaches(graph, owner, inner, caller, ^visited)
     if ty == .Tuple(fields) {
         loop field in fields {
-            if sema_key_by_reaches(graph, owner, field.ty, caller, visited) -> return true
+            if sema_key_by_reaches(graph, owner, field.ty, caller, ^visited) -> return true
         }
         return false
     }
@@ -110,7 +110,7 @@ sema_key_by_reaches: fn(graph: SemaRegistrationGraph, owner: SemaRegistrationRow
         if visited.get(seen) != None -> return false
         visited[seen] = true
         key: sema_comparability_nominal_key(graph, graph.modules[row.module_index].nominals[row.row]) ?? return false
-        return sema_key_by_reaches(graph, owner, key, row.module_index, visited)
+        return sema_key_by_reaches(graph, owner, key, row.module_index, ^visited)
     }
     false
 }
@@ -129,7 +129,7 @@ sema_key_by_declaration: fn(graph: SemaRegistrationGraph, module_row: SemaRegist
         diagnostics.push(sema_key_by_second(owner_name, "`{sign}{marker.name}`", marker.name, marker.name_span, key_span, None))
     }
     ^visited: SemaKeyRows{}
-    if sema_key_by_changing_item(graph, module_row.module_identity, item, visited) == .Val(held) {
+    if sema_key_by_changing_item(graph, module_row.module_identity, item, ^visited) == .Val(held) {
         diagnostics.push(sema_error("E0502", key_span, "`{owner_name}` holds `{held}`, so its key could change while it is stored", "a Map or Set files a value under its key once; a Shared, Cell, Atomic, weak or runtime-handle value can change after that", "keep the changing value out of the key type, or store an id for it"))
     }
 }
@@ -174,7 +174,7 @@ sema_key_by_methods_key_fields: fn(graph: SemaRegistrationGraph, row: SemaRegist
         if method.name != "key" || method.body.len() != 1 -> next
         if method.body[0] == .Expr(value) {
             ^fields: [Int]{}
-            if sema_key_by_path_fields(graph, row, value, fields) != None -> return Val(fields)
+            if sema_key_by_path_fields(graph, row, value, ^fields) != None -> return Val(fields)
         }
     }
     None
@@ -189,7 +189,7 @@ sema_key_by_agreeing: fn(graph: SemaRegistrationGraph, owner: SemaRegistrationRo
     row: owner ?? return None
     block: span ?? return None
     ^written: [Int]{}
-    if sema_key_by_written_path(graph, row, methods, written) == None || written != expected {
+    if sema_key_by_written_path(graph, row, methods, ^written) == None || written != expected {
         return None
     }
     Val(Span{start: sema_key_by_code_end(source, block.start), end: block.end})
@@ -240,7 +240,7 @@ sema_key_by_migration_of: fn(graph: SemaRegistrationGraph, written: SemaWrittenO
     span: written.span ?? return None
     home: graph.modules[written.module_index]
     ^fields: [Int]{}
-    path: sema_key_by_written_path(graph, written.row, methods, fields) ?? return sema_key_by_rule_migration(graph, written, methods, head, indent)
+    path: sema_key_by_written_path(graph, written.row, methods, ^fields) ?? return sema_key_by_rule_migration(graph, written, methods, head, indent)
     type_span: sema_key_by_field_type_span(graph, path.last) ?? return None
     key_text: foundation_byte_text(home.source.bytes(), path.span.start, path.span.end)
     type_text: foundation_byte_text(home.source.bytes(), type_span.start, type_span.end)
@@ -271,7 +271,7 @@ sema_key_by_rule_migration: fn(graph: SemaRegistrationGraph, written: SemaWritte
     }
     ^types: [String]{}
     ^reads: [String]{}
-    if !sema_key_by_all_fields(home.source, nominal, types, reads) -> return None
+    if !sema_key_by_all_fields(home.source, nominal, ^types, ^reads) -> return None
     joined_types: types.join(", ")
     joined_reads: reads.join(", ")
     key_type: if types.len() == 1 -> joined_types else -> "({joined_types})"
@@ -361,7 +361,7 @@ sema_complete_call_rewrites: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
     loop index in 0..<diagnostics.len() {
         rewrite: diagnostics[index].fix_calls ?? next
         ^edits: [TextEdit]{}
-        if sema_call_rewrite_edits(graph, modules, rewrite, edits) {
+        if sema_call_rewrite_edits(graph, modules, rewrite, ^edits) {
             diagnostics[index].fix_edits.extend(edits.move())
             diagnostics[index].fix_calls = None
         } else { diagnostics[index] = diagnostic_without_fix(diagnostics[index]) }
@@ -427,10 +427,10 @@ sema_key_by_written_path: fn(graph: SemaRegistrationGraph, row: SemaRegistration
     if other == "self" -> return None
     if methods[0].body[0] == .Expr(value) {
         if methods[0].name == "equal" && value == .Binary(op, left, right, _, _) && op == BinOp.Eq && sema_key_by_same_path(left, right, other) {
-            return sema_key_by_path_at(graph, row, left, fields)
+            return sema_key_by_path_at(graph, row, left, ^fields)
         }
         if methods[0].name == "compare" && value == .MethodCall(receiver, called, _, _, _, args, _) && called == "compare" && args.len() == 1 && sema_key_by_same_path(receiver, args[0].expr, other) {
-            return sema_key_by_path_at(graph, row, receiver, fields)
+            return sema_key_by_path_at(graph, row, receiver, ^fields)
         }
     }
     None
@@ -440,7 +440,7 @@ sema_key_by_written_path: fn(graph: SemaRegistrationGraph, row: SemaRegistration
 // at its member, so the path's text runs from its `self`
 // (expr_source_span).
 sema_key_by_path_at: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, path: Expr, fields: ^[Int]) -> SemaKeyByPath? {
-    last: sema_key_by_path_fields(graph, row, path, fields) ?? return None
+    last: sema_key_by_path_fields(graph, row, path, ^fields) ?? return None
     Val(SemaKeyByPath{span: expr_source_span(path), last: last})
 }
 
@@ -467,7 +467,7 @@ sema_key_by_path_fields: fn(graph: SemaRegistrationGraph, row: SemaRegistrationR
         if base == .Ident(root, _, _) {
             if root != "self" -> return None
         } else {
-            inner: sema_key_by_path_fields(graph, row, base, fields) ?? return None
+            inner: sema_key_by_path_fields(graph, row, base, ^fields) ?? return None
             holder = sema_key_by_field_type_row(graph, inner) ?? return None
         }
         if holder.module_index != row.module_index -> return None
@@ -538,14 +538,14 @@ sema_key_by_changing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID
         .Named(name) -> {
             leaf: sema_serde_named_leaf(name)
             if leaf.starts_with("Atomic") || ir_runtime_handle_row(leaf) != None -> return Val(leaf)
-            name_id: sema_key_text(visited, name)
-            seen: sema_key_pair(visited, Int{module_identity.id}, name_id)
-            if !sema_key_first(visited, seen) -> return None
+            name_id: sema_key_text(^visited, name)
+            seen: sema_key_pair(^visited, Int{module_identity.id}, name_id)
+            if !sema_key_first(^visited, seen) -> return None
             resolved: sema_type_graph_lookup_symbol_at(graph, sema_type_module_row(graph, module_identity), name) ?? return None
             row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
             nominal: graph.modules[row.module_index].nominals[row.row]
             if nominal.source == .SourceAST(item) {
-                return sema_key_by_changing_item(graph, nominal.symbol.module_identity, item, visited)
+                return sema_key_by_changing_item(graph, nominal.symbol.module_identity, item, ^visited)
             }
             None
         }
@@ -555,22 +555,22 @@ sema_key_by_changing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID
                 return Val(type_name(ty))
             }
             loop arg in args {
-                if sema_key_by_changing(graph, module_identity, arg, visited) == .Val(held) {
+                if sema_key_by_changing(graph, module_identity, arg, ^visited) == .Val(held) {
                     return Val(held)
                 }
             }
             None
         }
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_key_by_changing(graph, module_identity, inner, visited)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_key_by_changing(graph, module_identity, inner, ^visited)
         .Map(first, _, second) | .Result(first, second) -> {
-            if sema_key_by_changing(graph, module_identity, first, visited) == .Val(held) {
+            if sema_key_by_changing(graph, module_identity, first, ^visited) == .Val(held) {
                 return Val(held)
             }
-            sema_key_by_changing(graph, module_identity, second, visited)
+            sema_key_by_changing(graph, module_identity, second, ^visited)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_key_by_changing(graph, module_identity, field.ty, visited) == .Val(held) {
+                if sema_key_by_changing(graph, module_identity, field.ty, ^visited) == .Val(held) {
                     return Val(held)
                 }
             }
@@ -578,7 +578,7 @@ sema_key_by_changing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID
         }
         .Union(members) -> {
             loop member in members {
-                if sema_key_by_changing(graph, module_identity, member, visited) == .Val(held) {
+                if sema_key_by_changing(graph, module_identity, member, ^visited) == .Val(held) {
                     return Val(held)
                 }
             }
@@ -592,7 +592,7 @@ sema_key_by_changing_item: fn(graph: SemaRegistrationGraph, module_identity: Mod
     if item == .Struct(definition) {
         loop field in definition.fields {
             if field.computed != None -> next
-            if sema_key_by_changing(graph, module_identity, field.ty, visited) == .Val(held) {
+            if sema_key_by_changing(graph, module_identity, field.ty, ^visited) == .Val(held) {
                 return Val(held)
             }
         }
@@ -603,13 +603,13 @@ sema_key_by_changing_item: fn(graph: SemaRegistrationGraph, module_identity: Mod
             if variant.payload == {
                 .Unit -> {}
                 .Single(ty, _) -> {
-                    if sema_key_by_changing(graph, module_identity, ty, visited) == .Val(held) {
+                    if sema_key_by_changing(graph, module_identity, ty, ^visited) == .Val(held) {
                         return Val(held)
                     }
                 }
                 .Named(fields) -> {
                     loop field in fields {
-                        if sema_key_by_changing(graph, module_identity, field.ty, visited) == .Val(held) {
+                        if sema_key_by_changing(graph, module_identity, field.ty, ^visited) == .Val(held) {
                             return Val(held)
                         }
                     }
@@ -619,7 +619,7 @@ sema_key_by_changing_item: fn(graph: SemaRegistrationGraph, module_identity: Mod
         return None
     }
     if item == .Distinct(definition) {
-        return sema_key_by_changing(graph, module_identity, definition.base, visited)
+        return sema_key_by_changing(graph, module_identity, definition.base, ^visited)
     }
     None
 }

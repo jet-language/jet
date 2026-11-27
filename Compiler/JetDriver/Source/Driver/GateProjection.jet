@@ -51,7 +51,7 @@ JetDriverGateQueryResult: struct {
 // The ledger is the program's own: compiler-owned Core sources carry no
 // package policy and are not inspected, as in jet_driver_unsafe_check.
 jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQueryResult {
-    load: jet_driver_load_with_names(request)
+    load: jet_driver_load_with_names(request)?
     source: jet_driver_source_query_loaded(load, request)
     if !source.complete {
         return JetDriverGateQueryResult{source: source, ledger: GateLedger{}, diagnostics: source.diagnostics, complete: false}
@@ -63,7 +63,7 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
         if jet_driver_unit_is_core(load.source_units[load.modules[index].source_unit_index]) -> next
         if index == source.entry_module_index -> entry_index = modules.len()
         ^row: SemaGateModule{source: module_row.path, program: module_row.program}
-        jet_driver_gate_module_policy(row, request, load.packages, module_row.package_identity, module_row.physical_path)
+        jet_driver_gate_module_policy(^row, request, load.packages, module_row.package_identity, module_row.physical_path)
         modules.push(row)
         programs.push(module_row.program)
     }
@@ -83,7 +83,7 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
         }
         diagnostics.push(diagnostic_with_source_path(entry.diagnostic, path, 0))
     }
-    gate_ledger_sort(ledger)
+    gate_ledger_sort(^ledger)
     JetDriverGateQueryResult{source: source, ledger: ledger, diagnostics: diagnostics, complete: !jet_driver_has_errors(diagnostics)}
 }
 
@@ -138,13 +138,13 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
         }
         unit_paths[physical] = source
         ^program: ast_program()
-        compiler_transfer_rows<Item>(program.items, load.modules[index].program.items)
-        compiler_transfer_rows<Stmt>(program.script_body, load.modules[index].program.script_body)
+        compiler_transfer_rows<Item>(^program.items, ^load.modules[index].program.items)
+        compiler_transfer_rows<Stmt>(^program.script_body, ^load.modules[index].program.script_body)
         program.policy_declarations = load.modules[index].program.policy_declarations.copy()
         program.rule_facts = load.modules[index].program.rule_facts.copy()
         program.no_prelude = load.modules[index].program.no_prelude
         ^row: SemaGateModule{source: physical, program: program.move()}
-        jet_driver_gate_module_policy(row, request, load.packages, load.modules[index].package_identity, physical)
+        jet_driver_gate_module_policy(^row, request, load.packages, load.modules[index].package_identity, physical)
         row.unit = unit.move()
         modules.push(row)
         owners.push(index)
@@ -155,8 +155,8 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
     inspection: sema_unsafe_inspect(modules, request.gate_set)
     refusals: sema_gate_source_policy_diagnostics(modules)
     loop position in 0..<owners.len() {
-        compiler_transfer_rows<Item>(load.modules[owners[position]].program.items, modules[position].program.items)
-        compiler_transfer_rows<Stmt>(load.modules[owners[position]].program.script_body, modules[position].program.script_body)
+        compiler_transfer_rows<Item>(^load.modules[owners[position]].program.items, ^modules[position].program.items)
+        compiler_transfer_rows<Stmt>(^load.modules[owners[position]].program.script_body, ^modules[position].program.script_body)
     }
     loop entry in inspection.diagnostics {
         load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, unit_paths.get(entry.source) ?? entry.source, 0))

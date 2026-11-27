@@ -34,7 +34,7 @@ Actor: struct<M> {
     ask: fn<R, E>(self, request: fn(Reply<R>) -> M E!) -[Time.Wait]> R? E! {
         { sender: reply, receiver: answer }: channel<R>(capacity: 1)
         { sender: done, receiver: handled }: channel<Bool>(capacity: 1)
-        message: request(Reply<R>{sender: reply})
+        message: request(Reply<R>{sender: reply})?
         self.inbox.send(Envelope<M>{message: message, done: Val(done)}) ?? return None
         _: handled.receive() ?? false
         answer.try_receive()
@@ -70,7 +70,7 @@ spawn: fn<S, M>(state: ^^S, handler: ^^fn(S, M) -> S) -> Actor<M> {
     worker: task ^^mailbox {
         ^current: state
         loop envelope in mailbox {
-            if !turn(current, handler, envelope) -> break
+            if !turn(^current, handler, envelope) -> break
         }
         drain(mailbox)
     }
@@ -87,14 +87,14 @@ spawn: fn<S, M>(state: ^^S, handler: ^^fn(S, M) -> S) -> Actor<M> {
 supervise: fn<S, M>(start: ^^fn() -> S, handler: ^^fn(S, M) -> S, strategy: Strategy) -> Actor<M> {
     { sender: inbox, receiver: mailbox }: channel<Envelope<M>>()
     worker: task ^^mailbox {
-        ^current: start()
+        ^current: start()?
         ^restarts: 0
         loop envelope in mailbox {
-            if !supervised_turn(current, handler, envelope) {
+            if !supervised_turn(^current, handler, envelope)? {
                 retry: if strategy == .Restart(limit) -> restarts < limit else -> false
                 if !retry -> break
                 restarts += 1
-                current = start()
+                current = start()?
             }
         }
         drain(mailbox)
@@ -135,7 +135,7 @@ priv turn: fn<S, M>(current: ^S, handler: fn(S, M) -> S, envelope: Envelope<M>) 
 priv supervised_turn: fn<S, M>(current: ^S, handler: fn(S, M) -> S, envelope: Envelope<M>) -> Bool {
     ^outcome: S?{None}
     task.group group {
-        attempt: task handler(current, envelope.message)
+        attempt: task handler(current, envelope.message)?
         if attempt.join() == {
             .Ok(next) -> { outcome = Val(next) }
             .Err(_) -> {}

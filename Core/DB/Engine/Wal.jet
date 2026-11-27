@@ -255,7 +255,7 @@ le_put2: fn(b: ^[U8], at: Int, v: Int) Never! {
 // A field of the snapshot header.
 hdr_get: fn(w: Wal, off: Int) -> Int Never! { le_get4(w.hdr, off) }
 
-hdr_set: fn(w: ^Wal, off: Int, v: Int) Never! { le_put4(w.hdr, off, v & os.U32_MASK) }
+hdr_set: fn(w: ^Wal, off: Int, v: Int) Never! { le_put4(^w.hdr, off, v & os.U32_MASK) }
 
 // pWal->hdr.mxFrame.
 wal_mx_frame: fn(w: Wal) -> Int Never! { le_get4(w.hdr, HDR_MXFRAME) }
@@ -301,10 +301,10 @@ wi_read: fn(w: ^Wal, db: ^file.SQLFile, offset: Int, buf: ^[U8], at: Int, n: Int
         loop i in 0..<n -> buf[at + i] = w.wi[0][offset + i]
         return
     }
-    rc: file.file_shm_read(db, offset, buf, at, n)
+    rc: file.file_shm_read(^db, offset, ^buf, at, n)
     if rc != base.OK {
         loop i in 0..<n -> buf[at + i] = U8{0}
-        shm_fail(w, rc)
+        shm_fail(^w, rc)
     }
 }
 
@@ -317,26 +317,26 @@ wi_write: fn(w: ^Wal, db: ^file.SQLFile, offset: Int, data: [U8], at: Int, n: In
         loop i in 0..<n -> w.wi[0][offset + i] = data[at + i]
         return
     }
-    shm_fail(w, file.file_shm_write(db, offset, data, at, n))
+    shm_fail(^w, file.file_shm_write(^db, offset, data, at, n))
 }
 
 // A 32-bit word of the shared header or checkpoint information.
 wi_get4: fn(w: ^Wal, db: ^file.SQLFile, offset: Int) -[DB]> Int Never! {
     ^b: wal_zeros(4)
-    wi_read(w, db, offset, b, 0, 4)
+    wi_read(^w, ^db, offset, ^b, 0, 4)
     le_get4(b, 0)
 }
 
 wi_set4: fn(w: ^Wal, db: ^file.SQLFile, offset: Int, v: Int) -[DB]> Never! {
     ^b: wal_zeros(4)
-    le_put4(b, 0, v & os.U32_MASK)
-    wi_write(w, db, offset, b, 0, 4)
+    le_put4(^b, 0, v & os.U32_MASK)
+    wi_write(^w, ^db, offset, b, 0, 4)
 }
 
 // The shared header aHdr[0], 48 bytes.
 wi_live_hdr: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> [U8] Never! {
     ^h: wal_zeros(HDR_SIZE)
-    wi_read(w, db, 0, h, 0, HDR_SIZE)
+    wi_read(^w, ^db, 0, ^h, 0, HDR_SIZE)
     h
 }
 
@@ -353,13 +353,13 @@ wi_dirty: fn(w: ^Wal, i: Int, lo: Int, hi: Int) Never! {
 
 // Store words in region i's copy.
 wi_put4: fn(w: ^Wal, i: Int, at: Int, v: Int) Never! {
-    le_put4(w.wi[i], at, v)
-    wi_dirty(w, i, at, at + 4)
+    le_put4(^w.wi[i], at, v)
+    wi_dirty(^w, i, at, at + 4)
 }
 
 wi_put2: fn(w: ^Wal, i: Int, at: Int, v: Int) Never! {
-    le_put2(w.wi[i], at, v)
-    wi_dirty(w, i, at, at + 2)
+    le_put2(^w.wi[i], at, v)
+    wi_dirty(^w, i, at, at + 2)
 }
 
 // memset of region i's copy over lo..<hi.
@@ -368,7 +368,7 @@ wi_zero: fn(w: ^Wal, i: Int, lo: Int, hi: Int) Never! {
         return
     }
     loop k in lo..<hi -> w.wi[i][k] = U8{0}
-    wi_dirty(w, i, lo, hi)
+    wi_dirty(^w, i, lo, hi)
 }
 
 // Write the changed ranges of the region copies to the shared memory,
@@ -383,8 +383,8 @@ wal_flush: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Never! {
         if local || hi <= lo -> next
         if i == 0 && lo < WALINDEX_HDR_SIZE -> lo = WALINDEX_HDR_SIZE
         if hi <= lo -> next
-        rc: file.file_shm_write(db, i * WALINDEX_PGSZ + lo, w.wi[i], lo, hi - lo)
-        shm_fail(w, rc)
+        rc: file.file_shm_write(^db, i * WALINDEX_PGSZ + lo, w.wi[i], lo, hi - lo)
+        shm_fail(^w, rc)
     }
 }
 
@@ -442,7 +442,7 @@ wal_index_page: fn(w: ^Wal, db: ^file.SQLFile, i: Int, present: ^Bool) -[DB]> In
         return base.OK
     }
     ^mapped: false
-    ^rc: file.file_shm_map(db, i, WALINDEX_PGSZ, w.write_lock, mapped)
+    ^rc: file.file_shm_map(^db, i, WALINDEX_PGSZ, w.write_lock, ^mapped)
     if rc != base.OK && rc & 255 == base.READONLY {
         w.read_only |= WAL_SHM_RDONLY
         if rc == base.READONLY -> rc = base.OK
@@ -453,7 +453,7 @@ wal_index_page: fn(w: ^Wal, db: ^file.SQLFile, i: Int, present: ^Bool) -[DB]> In
         return rc
     }
     if w.wi[i].len() != WALINDEX_PGSZ -> w.wi[i] = wal_zeros(WALINDEX_PGSZ)
-    got: file.file_shm_read(db, i * WALINDEX_PGSZ, w.wi[i], 0, WALINDEX_PGSZ)
+    got: file.file_shm_read(^db, i * WALINDEX_PGSZ, ^w.wi[i], 0, WALINDEX_PGSZ)
     if got != base.OK {
         w.wi[i] = [U8]{}
         w.wi_fresh[i] = false
@@ -498,31 +498,31 @@ wal_checksum: fn(native: Bool, a: [U8], at: Int, n: Int, s1_in: Int, s2_in: Int)
 // walIndexWriteHdr: publish w.hdr as the shared header, after the region
 // bytes the writer changed.
 wal_index_write_hdr: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Never! {
-    wal_flush(w, db)
+    wal_flush(^w, ^db)
     w.hdr[HDR_ISINIT] = U8{1}
-    hdr_set(w, HDR_VERSION, WALINDEX_MAX_VERSION)
+    hdr_set(^w, HDR_VERSION, WALINDEX_MAX_VERSION)
     ck: wal_checksum(true, w.hdr, 0, HDR_CKSUM, 0, 0)
-    hdr_set(w, HDR_CKSUM, ck.s1)
-    hdr_set(w, HDR_CKSUM + 4, ck.s2)
+    hdr_set(^w, HDR_CKSUM, ck.s1)
+    hdr_set(^w, HDR_CKSUM + 4, ck.s2)
     h: w.hdr.copy()
-    wi_write(w, db, HDR_SIZE, h, 0, HDR_SIZE)
-    wi_write(w, db, 0, h, 0, HDR_SIZE)
+    wi_write(^w, ^db, HDR_SIZE, h, 0, HDR_SIZE)
+    wi_write(^w, ^db, 0, h, 0, HDR_SIZE)
 }
 
 // walEncodeFrame: the 24-byte header of the frame of page pgno whose data
 // is data[at..<at+sz_page], into frame; it advances the running checksum.
 wal_encode_frame: fn(w: ^Wal, pgno: Int, n_truncate: Int, data: [U8], at: Int, frame: ^[U8]) Never! {
-    util.put4(frame, 0, pgno)
-    util.put4(frame, 4, n_truncate)
+    util.put4(^frame, 0, pgno)
+    util.put4(^frame, 4, n_truncate)
     if w.re_cksum == 0 {
         loop k in 0..<8 -> frame[8 + k] = w.hdr[HDR_SALT + k]
         native: Int{w.hdr[HDR_BIGEND]} == 0
         c0: wal_checksum(native, frame, 0, 8, hdr_get(w, HDR_FRAME_CKSUM), hdr_get(w, HDR_FRAME_CKSUM + 4))
         c1: wal_checksum(native, data, at, w.sz_page, c0.s1, c0.s2)
-        hdr_set(w, HDR_FRAME_CKSUM, c1.s1)
-        hdr_set(w, HDR_FRAME_CKSUM + 4, c1.s2)
-        util.put4(frame, 16, c1.s1)
-        util.put4(frame, 20, c1.s2)
+        hdr_set(^w, HDR_FRAME_CKSUM, c1.s1)
+        hdr_set(^w, HDR_FRAME_CKSUM + 4, c1.s2)
+        util.put4(^frame, 16, c1.s1)
+        util.put4(^frame, 20, c1.s2)
     } else {
         loop k in 8..<24 -> frame[k] = U8{0}
     }
@@ -539,8 +539,8 @@ wal_decode_frame: fn(w: ^Wal, frame: [U8], pgno: ^Int, n_truncate: ^Int) -> Bool
     native: Int{w.hdr[HDR_BIGEND]} == 0
     c0: wal_checksum(native, frame, 0, 8, hdr_get(w, HDR_FRAME_CKSUM), hdr_get(w, HDR_FRAME_CKSUM + 4))
     c1: wal_checksum(native, frame, WAL_FRAME_HDRSIZE, w.sz_page, c0.s1, c0.s2)
-    hdr_set(w, HDR_FRAME_CKSUM, c1.s1)
-    hdr_set(w, HDR_FRAME_CKSUM + 4, c1.s2)
+    hdr_set(^w, HDR_FRAME_CKSUM, c1.s1)
+    hdr_set(^w, HDR_FRAME_CKSUM + 4, c1.s2)
     if c1.s1 != util.get4(frame, 16) || c1.s2 != util.get4(frame, 20) -> return false
     pgno = pg
     n_truncate = util.get4(frame, 4)
@@ -551,26 +551,26 @@ wal_decode_frame: fn(w: ^Wal, frame: [U8], pgno: ^Int, n_truncate: ^Int) -> Bool
 // no-ops in exclusive mode.
 wal_lock_shared: fn(w: Wal, db: ^file.SQLFile, idx: Int) -[DB]> Int Never! {
     if w.exclusive_mode != WAL_NORMAL_MODE -> return base.OK
-    file.file_shm_lock(db, idx, 1, os.SHM_LOCK | os.SHM_SHARED)
+    file.file_shm_lock(^db, idx, 1, os.SHM_LOCK | os.SHM_SHARED)
 }
 
 wal_unlock_shared: fn(w: Wal, db: ^file.SQLFile, idx: Int) -[DB]> Never! {
     if w.exclusive_mode != WAL_NORMAL_MODE {
         return
     }
-    _: file.file_shm_lock(db, idx, 1, os.SHM_UNLOCK | os.SHM_SHARED)
+    _: file.file_shm_lock(^db, idx, 1, os.SHM_UNLOCK | os.SHM_SHARED)
 }
 
 wal_lock_exclusive: fn(w: Wal, db: ^file.SQLFile, idx: Int, n: Int) -[DB]> Int Never! {
     if w.exclusive_mode != WAL_NORMAL_MODE -> return base.OK
-    file.file_shm_lock(db, idx, n, os.SHM_LOCK | os.SHM_EXCLUSIVE)
+    file.file_shm_lock(^db, idx, n, os.SHM_LOCK | os.SHM_EXCLUSIVE)
 }
 
 wal_unlock_exclusive: fn(w: Wal, db: ^file.SQLFile, idx: Int, n: Int) -[DB]> Never! {
     if w.exclusive_mode != WAL_NORMAL_MODE {
         return
     }
-    _: file.file_shm_lock(db, idx, n, os.SHM_UNLOCK | os.SHM_EXCLUSIVE)
+    _: file.file_shm_lock(^db, idx, n, os.SHM_UNLOCK | os.SHM_EXCLUSIVE)
 }
 
 // walHash and walNextHash.
@@ -596,7 +596,7 @@ wal_hash_loc: fn() -> WalHashLoc Never! { WalHashLoc{page: 0, pgno_at: 0, zero: 
 // walHashGet.
 wal_hash_get: fn(w: ^Wal, db: ^file.SQLFile, i: Int, loc: ^WalHashLoc) -[DB]> Int Never! {
     ^present: false
-    ^rc: wal_index_page(w, db, i, present)
+    ^rc: wal_index_page(^w, ^db, i, ^present)
     if present {
         loc.page = i
         if i == 0 {
@@ -634,27 +634,27 @@ wal_cleanup_hash: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Never! {
         return
     }
     ^loc: wal_hash_loc()
-    if wal_hash_get(w, db, wal_frame_page(mx), loc) != base.OK {
+    if wal_hash_get(^w, ^db, wal_frame_page(mx), ^loc) != base.OK {
         return
     }
     limit: mx - loc.zero
     pg: loc.page
     loop k in 0..<HASHTABLE_NSLOT {
         at: HASH_AT + 2 * k
-        if le_get2(w.wi[pg], at) > limit -> wi_put2(w, pg, at, 0)
+        if le_get2(w.wi[pg], at) > limit -> wi_put2(^w, pg, at, 0)
     }
-    wi_zero(w, pg, loc.pgno_at + 4 * limit, HASH_AT)
+    wi_zero(^w, pg, loc.pgno_at + 4 * limit, HASH_AT)
 }
 
 // walIndexAppend: index frame `frame` as holding page pgno.
 wal_index_append: fn(w: ^Wal, db: ^file.SQLFile, frame: Int, pgno: Int) -[DB]> Int Never! {
     ^loc: wal_hash_loc()
-    rc: wal_hash_get(w, db, wal_frame_page(frame), loc)
+    rc: wal_hash_get(^w, ^db, wal_frame_page(frame), ^loc)
     if rc != base.OK -> return rc
     pg: loc.page
     idx: frame - loc.zero
-    if idx == 1 -> wi_zero(w, pg, loc.pgno_at, WALINDEX_PGSZ)
-    if loc_pgno(w, loc, idx - 1) != 0 -> wal_cleanup_hash(w, db)
+    if idx == 1 -> wi_zero(^w, pg, loc.pgno_at, WALINDEX_PGSZ)
+    if loc_pgno(w, loc, idx - 1) != 0 -> wal_cleanup_hash(^w, ^db)
     ^n_collide: idx
     ^key: wal_hash(pgno)
     loop loc_hash(w, loc, key) != 0 {
@@ -662,8 +662,8 @@ wal_index_append: fn(w: ^Wal, db: ^file.SQLFile, frame: Int, pgno: Int) -[DB]> I
         n_collide -= 1
         key = wal_next_hash(key)
     }
-    wi_put4(w, pg, loc.pgno_at + 4 * (idx - 1), pgno)
-    wi_put2(w, pg, HASH_AT + 2 * key, idx)
+    wi_put4(^w, pg, loc.pgno_at + 4 * (idx - 1), pgno)
+    wi_put2(^w, pg, HASH_AT + 2 * key, idx)
     base.OK
 }
 
@@ -673,17 +673,17 @@ recover_region: fn(w: ^Wal, db: ^file.SQLFile, first: Int, last: Int, sz_page: I
     sz_frame: sz_page + WAL_FRAME_HDRSIZE
     ^f: first
     loop f <= last {
-        rc = file.file_read(w.fd, frame, sz_frame, wal_frame_offset(f, sz_page))
+        rc = file.file_read(^w.fd, ^frame, sz_frame, wal_frame_offset(f, sz_page))
         if rc != base.OK -> return false
         ^pgno: 0
         ^n_truncate: 0
-        if !wal_decode_frame(w, frame, pgno, n_truncate) -> return false
-        rc = wal_index_append(w, db, f, pgno)
+        if !wal_decode_frame(^w, frame, ^pgno, ^n_truncate) -> return false
+        rc = wal_index_append(^w, ^db, f, pgno)
         if rc != base.OK -> return false
         if n_truncate != 0 {
-            hdr_set(w, HDR_MXFRAME, f)
-            hdr_set(w, HDR_NPAGE, n_truncate)
-            le_put2(w.hdr, HDR_SZPAGE, sz_page & 65280 | sz_page >> 16)
+            hdr_set(^w, HDR_MXFRAME, f)
+            hdr_set(^w, HDR_NPAGE, n_truncate)
+            le_put2(^w.hdr, HDR_SZPAGE, sz_page & 65280 | sz_page >> 16)
             saved.s1 = hdr_get(w, HDR_FRAME_CKSUM)
             saved.s2 = hdr_get(w, HDR_FRAME_CKSUM + 4)
         }
@@ -695,10 +695,10 @@ recover_region: fn(w: ^Wal, db: ^file.SQLFile, first: Int, last: Int, sz_page: I
 // The body of walIndexRecover from reading the log to its finished label.
 recover_log: fn(w: ^Wal, db: ^file.SQLFile, saved: ^WalCksum) -[DB]> Int Never! {
     ^n_size: 0
-    ^rc: file.file_size(w.fd, n_size)
+    ^rc: file.file_size(^w.fd, ^n_size)
     if rc != base.OK || n_size <= WAL_HDRSIZE -> return rc
     ^buf: wal_zeros(WAL_HDRSIZE)
-    rc = file.file_read(w.fd, buf, WAL_HDRSIZE, 0)
+    rc = file.file_read(^w.fd, ^buf, WAL_HDRSIZE, 0)
     if rc != base.OK -> return rc
     magic: util.get4(buf, 0)
     sz_page: util.get4(buf, 8)
@@ -710,8 +710,8 @@ recover_log: fn(w: ^Wal, db: ^file.SQLFile, saved: ^WalCksum) -[DB]> Int Never! 
     w.n_ckpt = util.get4(buf, 12)
     loop k in 0..<8 -> w.hdr[HDR_SALT + k] = buf[16 + k]
     ck: wal_checksum(magic & 1 == 0, buf, 0, WAL_HDRSIZE - 8, 0, 0)
-    hdr_set(w, HDR_FRAME_CKSUM, ck.s1)
-    hdr_set(w, HDR_FRAME_CKSUM + 4, ck.s2)
+    hdr_set(^w, HDR_FRAME_CKSUM, ck.s1)
+    hdr_set(^w, HDR_FRAME_CKSUM + 4, ck.s2)
     if ck.s1 != util.get4(buf, 24) || ck.s2 != util.get4(buf, 28) -> return base.OK
     if util.get4(buf, 4) != WAL_MAX_VERSION -> return base.CANTOPEN
     sz_frame: sz_page + WAL_FRAME_HDRSIZE
@@ -723,13 +723,13 @@ recover_log: fn(w: ^Wal, db: ^file.SQLFile, saved: ^WalCksum) -[DB]> Int Never! 
         if last_frame < last -> last = last_frame
         first: if pg == 0 -> 1 else -> 1 + HASHTABLE_NPAGE_ONE + (pg - 1) * HASHTABLE_NPAGE
         ^present: false
-        rc = wal_index_page(w, db, pg, present)
+        rc = wal_index_page(^w, ^db, pg, ^present)
         if !present -> break
         // The region is built in a private copy (aPrivate) and then copied
         // over the shared one past its header.
         share: w.wi[pg].copy()
         w.wi[pg] = wal_zeros(WALINDEX_PGSZ)
-        complete: recover_region(w, db, first, last, sz_page, frame, saved, rc)
+        complete: recover_region(^w, ^db, first, last, sz_page, ^frame, ^saved, ^rc)
         n_hdr: if pg == 0 -> WALINDEX_HDR_SIZE else -> 0
         loop k in 0..<n_hdr -> w.wi[pg][k] = share[k]
         w.wi_fresh[pg] = true
@@ -743,36 +743,36 @@ recover_log: fn(w: ^Wal, db: ^file.SQLFile, saved: ^WalCksum) -[DB]> Int Never! 
 // walIndexRecover: rebuild the wal-index from the log file.
 wal_index_recover: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int Never! {
     i_lock: WAL_ALL_BUT_WRITE + (if w.ckpt_lock -> 1 else -> 0)
-    ^rc: wal_lock_exclusive(w, db, i_lock, read_lock(0) - i_lock)
+    ^rc: wal_lock_exclusive(w, ^db, i_lock, read_lock(0) - i_lock)
     if rc != base.OK -> return rc
     w.hdr = wal_zeros(HDR_SIZE)
     ^saved: WalCksum{s1: 0, s2: 0}
-    rc = recover_log(w, db, saved)
+    rc = recover_log(^w, ^db, ^saved)
     if rc == base.OK {
-        hdr_set(w, HDR_FRAME_CKSUM, saved.s1)
-        hdr_set(w, HDR_FRAME_CKSUM + 4, saved.s2)
-        wal_index_write_hdr(w, db)
+        hdr_set(^w, HDR_FRAME_CKSUM, saved.s1)
+        hdr_set(^w, HDR_FRAME_CKSUM + 4, saved.s2)
+        wal_index_write_hdr(^w, ^db)
         mx: wal_mx_frame(w)
-        wi_set4(w, db, CKPT_NBACKFILL, 0)
-        wi_set4(w, db, CKPT_ATTEMPTED, mx)
-        wi_set4(w, db, CKPT_READMARK, 0)
+        wi_set4(^w, ^db, CKPT_NBACKFILL, 0)
+        wi_set4(^w, ^db, CKPT_ATTEMPTED, mx)
+        wi_set4(^w, ^db, CKPT_READMARK, 0)
         loop i in 1..<WAL_NREADER {
-            rc = wal_lock_exclusive(w, db, read_lock(i), 1)
+            rc = wal_lock_exclusive(w, ^db, read_lock(i), 1)
             if rc == base.OK {
                 mark: if i == 1 && mx != 0 -> mx else -> READMARK_NOT_USED
-                wi_set4(w, db, CKPT_READMARK + 4 * i, mark)
-                wal_unlock_exclusive(w, db, read_lock(i), 1)
+                wi_set4(^w, ^db, CKPT_READMARK + 4 * i, mark)
+                wal_unlock_exclusive(w, ^db, read_lock(i), 1)
             } else if rc != base.BUSY { break }
         }
     }
-    wal_unlock_exclusive(w, db, i_lock, read_lock(0) - i_lock)
+    wal_unlock_exclusive(w, ^db, i_lock, read_lock(0) - i_lock)
     rc
 }
 
 // walIndexClose.
 wal_index_close: fn(w: ^Wal, db: ^file.SQLFile, delete: Bool) -[DB]> Never! {
-    wal_free_pages(w)
-    if w.exclusive_mode != WAL_HEAPMEMORY_MODE -> file.file_shm_unmap(db, delete)
+    wal_free_pages(^w)
+    if w.exclusive_mode != WAL_HEAPMEMORY_MODE -> file.file_shm_unmap(^db, delete)
 }
 
 // sqlite3WalOpen: open the log `name` of database file db into w;
@@ -786,15 +786,15 @@ wal_open: fn(w: ^Wal, db: ^file.SQLFile, name: String, no_shm: Bool, mx_wal_size
     w.pad_to_sector_boundary = true
     w.exclusive_mode = if no_shm -> WAL_HEAPMEMORY_MODE else -> WAL_NORMAL_MODE
     flags: os.OPEN_READWRITE | os.OPEN_CREATE | os.OPEN_WAL
-    rc: file.file_open(w.fd, name, flags)
+    rc: file.file_open(^w.fd, name, flags)
     if rc != base.OK {
-        wal_index_close(w, db, false)
-        file.file_close(w.fd)
+        wal_index_close(^w, ^db, false)
+        file.file_close(^w.fd)
         w = wal_closed()
         return rc
     }
     if w.fd.os.flags & os.OPEN_READONLY != 0 -> w.read_only = WAL_RDONLY
-    dc: file.file_device_characteristics(db)
+    dc: file.file_device_characteristics(^db)
     if dc & os.IOCAP_SEQUENTIAL != 0 -> w.sync_header = false
     if dc & os.IOCAP_POWERSAFE_OVERWRITE != 0 -> w.pad_to_sector_boundary = false
     w.open = true
@@ -822,7 +822,7 @@ wal_iterator_init: fn(w: ^Wal, db: ^file.SQLFile, n_backfill: Int, iter: ^WalIte
     ^i: wal_frame_page(n_backfill + 1)
     loop rc == base.OK && i < n_segment {
         ^loc: wal_hash_loc()
-        rc = wal_hash_get(w, db, i, loc)
+        rc = wal_hash_get(^w, ^db, i, ^loc)
         if rc == base.OK {
             n_entry: if i + 1 == n_segment -> last - loc.zero else -> (HASH_AT - loc.pgno_at) /% 4
             loop j in 0..<n_entry -> keys.push(loc_pgno(w, loc, j) * 4294967296 + loc.zero + 1 + j)
@@ -843,8 +843,8 @@ wal_iterator_init: fn(w: ^Wal, db: ^file.SQLFile, n_backfill: Int, iter: ^WalIte
 
 // walBusyLock.
 wal_busy_lock: fn(w: Wal, db: ^file.SQLFile, busy: ^BusyHandler, use_busy: Bool, idx: Int, n: Int) -[DB]> Int Never! {
-    ^rc: wal_lock_exclusive(w, db, idx, n)
-    loop use_busy && rc == base.BUSY && busy_invoke(busy) -> rc = wal_lock_exclusive(w, db, idx, n)
+    ^rc: wal_lock_exclusive(w, ^db, idx, n)
+    loop use_busy && rc == base.BUSY && busy_invoke(^busy) -> rc = wal_lock_exclusive(w, ^db, idx, n)
     rc
 }
 
@@ -857,31 +857,31 @@ wal_pagesize: fn(w: Wal) -> Int Never! {
 // walRestartHdr: start the log over with salt1 as the second salt.
 wal_restart_hdr: fn(w: ^Wal, db: ^file.SQLFile, salt1: [U8]) -[DB]> Never! {
     w.n_ckpt += 1
-    hdr_set(w, HDR_MXFRAME, 0)
+    hdr_set(^w, HDR_MXFRAME, 0)
     // C reads aSalt[0] big-endian and stores the sum as a native word.
     salt: util.get4(w.hdr, HDR_SALT) + 1
-    le_put4(w.hdr, HDR_SALT, salt & os.U32_MASK)
+    le_put4(^w.hdr, HDR_SALT, salt & os.U32_MASK)
     loop k in 0..<4 -> w.hdr[HDR_SALT + 4 + k] = salt1[k]
-    wal_index_write_hdr(w, db)
-    wi_set4(w, db, CKPT_NBACKFILL, 0)
-    wi_set4(w, db, CKPT_ATTEMPTED, 0)
-    wi_set4(w, db, CKPT_READMARK + 4, 0)
-    loop i in 2..<WAL_NREADER -> wi_set4(w, db, CKPT_READMARK + 4 * i, READMARK_NOT_USED)
+    wal_index_write_hdr(^w, ^db)
+    wi_set4(^w, ^db, CKPT_NBACKFILL, 0)
+    wi_set4(^w, ^db, CKPT_ATTEMPTED, 0)
+    wi_set4(^w, ^db, CKPT_READMARK + 4, 0)
+    loop i in 2..<WAL_NREADER -> wi_set4(^w, ^db, CKPT_READMARK + 4 * i, READMARK_NOT_USED)
 }
 
 // The backfill of walCheckpoint while it holds READ_LOCK(0): copy the
 // iterator's frames in n_backfill+1..mx_safe to the database file.
 ckpt_backfill: fn(w: ^Wal, db: ^file.SQLFile, iter: WalIterator, mx_safe: Int, mx_page: Int, sz_page: Int, sync_flags: Int, buf: ^[U8]) -[DB]> Int Never! {
-    n_backfill: wi_get4(w, db, CKPT_NBACKFILL)
-    wi_set4(w, db, CKPT_ATTEMPTED, mx_safe)
-    ^rc: file.file_sync(w.fd, ckpt_sync_flags(sync_flags))
+    n_backfill: wi_get4(^w, ^db, CKPT_NBACKFILL)
+    wi_set4(^w, ^db, CKPT_ATTEMPTED, mx_safe)
+    ^rc: file.file_sync(^w.fd, ckpt_sync_flags(sync_flags))
     if rc == base.OK {
         n_req: mx_page * sz_page
         ^n_size: 0
-        rc = file.file_size(db, n_size)
+        rc = file.file_size(^db, ^n_size)
         if rc == base.OK && n_size < n_req {
             if n_size + 65536 + wal_mx_frame(w) * sz_page < n_req -> rc = base.CORRUPT else {
-                file.file_size_hint(db, n_req)
+                file.file_size_hint(^db, n_req)
             }
         }
     }
@@ -891,16 +891,16 @@ ckpt_backfill: fn(w: ^Wal, db: ^file.SQLFile, iter: WalIterator, mx_safe: Int, m
         frame: iter.frames[k]
         k += 1
         if frame <= n_backfill || frame > mx_safe || db_page > mx_page -> next
-        rc = file.file_read(w.fd, buf, sz_page, wal_frame_offset(frame, sz_page) + WAL_FRAME_HDRSIZE)
+        rc = file.file_read(^w.fd, ^buf, sz_page, wal_frame_offset(frame, sz_page) + WAL_FRAME_HDRSIZE)
         if rc != base.OK -> break
-        rc = file.file_write(db, buf, sz_page, (db_page - 1) * sz_page)
+        rc = file.file_write(^db, buf, sz_page, (db_page - 1) * sz_page)
     }
     if rc == base.OK {
-        if mx_safe == wi_get4(w, db, HDR_MXFRAME) {
-            rc = file.file_truncate(db, hdr_get(w, HDR_NPAGE) * sz_page)
-            if rc == base.OK -> rc = file.file_sync(db, ckpt_sync_flags(sync_flags))
+        if mx_safe == wi_get4(^w, ^db, HDR_MXFRAME) {
+            rc = file.file_truncate(^db, hdr_get(w, HDR_NPAGE) * sz_page)
+            if rc == base.OK -> rc = file.file_sync(^db, ckpt_sync_flags(sync_flags))
         }
-        if rc == base.OK -> wi_set4(w, db, CKPT_NBACKFILL, mx_safe)
+        if rc == base.OK -> wi_set4(^w, ^db, CKPT_NBACKFILL, mx_safe)
     }
     rc
 }
@@ -912,17 +912,17 @@ wal_checkpoint_run: fn(w: ^Wal, db: ^file.SQLFile, mode: Int, busy: ^BusyHandler
     ^x_busy: use_busy
     sz_page: wal_pagesize(w)
     mx: wal_mx_frame(w)
-    if wi_get4(w, db, CKPT_NBACKFILL) < mx {
+    if wi_get4(^w, ^db, CKPT_NBACKFILL) < mx {
         ^mx_safe: mx
         mx_page: hdr_get(w, HDR_NPAGE)
         loop i in 1..<WAL_NREADER {
-            y: wi_get4(w, db, CKPT_READMARK + 4 * i)
+            y: wi_get4(^w, ^db, CKPT_READMARK + 4 * i)
             if mx_safe > y {
-                rc = wal_busy_lock(w, db, busy, x_busy, read_lock(i), 1)
+                rc = wal_busy_lock(w, ^db, ^busy, x_busy, read_lock(i), 1)
                 if rc == base.OK {
                     mark: if i == 1 -> mx_safe else -> READMARK_NOT_USED
-                    wi_set4(w, db, CKPT_READMARK + 4 * i, mark)
-                    wal_unlock_exclusive(w, db, read_lock(i), 1)
+                    wi_set4(^w, ^db, CKPT_READMARK + 4 * i, mark)
+                    wal_unlock_exclusive(w, ^db, read_lock(i), 1)
                 } else if rc == base.BUSY {
                     mx_safe = y
                     x_busy = false
@@ -931,30 +931,30 @@ wal_checkpoint_run: fn(w: ^Wal, db: ^file.SQLFile, mode: Int, busy: ^BusyHandler
         }
         ^iter: WalIterator{pages: [Int]{}, frames: [Int]{}}
         ^has_iter: false
-        if wi_get4(w, db, CKPT_NBACKFILL) < mx_safe {
-            n_backfill: wi_get4(w, db, CKPT_NBACKFILL)
-            rc = wal_iterator_init(w, db, n_backfill, iter)
+        if wi_get4(^w, ^db, CKPT_NBACKFILL) < mx_safe {
+            n_backfill: wi_get4(^w, ^db, CKPT_NBACKFILL)
+            rc = wal_iterator_init(^w, ^db, n_backfill, ^iter)
             has_iter = rc == base.OK
         }
         if has_iter {
-            rc = wal_busy_lock(w, db, busy, x_busy, read_lock(0), 1)
+            rc = wal_busy_lock(w, ^db, ^busy, x_busy, read_lock(0), 1)
             if rc == base.OK {
-                rc = ckpt_backfill(w, db, iter, mx_safe, mx_page, sz_page, sync_flags, buf)
-                wal_unlock_exclusive(w, db, read_lock(0), 1)
+                rc = ckpt_backfill(^w, ^db, iter, mx_safe, mx_page, sz_page, sync_flags, ^buf)
+                wal_unlock_exclusive(w, ^db, read_lock(0), 1)
             }
         }
         if rc == base.BUSY -> rc = base.OK
     }
     if rc == base.OK && mode != CHECKPOINT_PASSIVE {
-        if wi_get4(w, db, CKPT_NBACKFILL) < wal_mx_frame(w) -> rc = base.BUSY else if mode >= CHECKPOINT_RESTART {
+        if wi_get4(^w, ^db, CKPT_NBACKFILL) < wal_mx_frame(w) -> rc = base.BUSY else if mode >= CHECKPOINT_RESTART {
             salt1: os.os_random_bytes(4)
-            rc = wal_busy_lock(w, db, busy, x_busy, read_lock(1), WAL_NREADER - 1)
+            rc = wal_busy_lock(w, ^db, ^busy, x_busy, read_lock(1), WAL_NREADER - 1)
             if rc == base.OK {
                 if mode == CHECKPOINT_TRUNCATE {
-                    wal_restart_hdr(w, db, salt1)
-                    rc = file.file_truncate(w.fd, 0)
+                    wal_restart_hdr(^w, ^db, salt1)
+                    rc = file.file_truncate(^w.fd, 0)
                 }
-                wal_unlock_exclusive(w, db, read_lock(1), WAL_NREADER - 1)
+                wal_unlock_exclusive(w, ^db, read_lock(1), WAL_NREADER - 1)
             }
         }
     }
@@ -964,8 +964,8 @@ wal_checkpoint_run: fn(w: ^Wal, db: ^file.SQLFile, mode: Int, busy: ^BusyHandler
 // walLimitSize: truncate the log to at most n_max bytes.
 wal_limit_size: fn(w: ^Wal, n_max: Int) -[DB]> Never! {
     ^sz: 0
-    rx: file.file_size(w.fd, sz)
-    if rx == base.OK && sz > n_max -> _: file.file_truncate(w.fd, n_max)
+    rx: file.file_size(^w.fd, ^sz)
+    if rx == base.OK && sz > n_max -> _: file.file_truncate(^w.fd, n_max)
 }
 
 // sqlite3WalClose. checkpoint is C's zBuf != 0: checkpoint and delete the
@@ -975,22 +975,22 @@ wal_close: fn(w: ^Wal, db: ^file.SQLFile, sync_flags: Int, page_size: Int, check
     if !w.open -> return rc
     ^is_delete: false
     if checkpoint {
-        rc = file.file_lock(db, os.LOCK_EXCLUSIVE)
+        rc = file.file_lock(^db, os.LOCK_EXCLUSIVE)
         if rc == base.OK {
             if w.exclusive_mode == WAL_NORMAL_MODE -> w.exclusive_mode = WAL_EXCLUSIVE_MODE
             ^no_busy: BusyHandler{timeout: 0, n_busy: 0}
             ^n_log: 0
             ^n_ckpt: 0
-            rc = wal_checkpoint(w, db, CHECKPOINT_PASSIVE, no_busy, false, sync_flags, page_size, buf, n_log, n_ckpt)
+            rc = wal_checkpoint(^w, ^db, CHECKPOINT_PASSIVE, ^no_busy, false, sync_flags, page_size, ^buf, ^n_log, ^n_ckpt)
             if rc == base.OK {
-                if !file.file_persist_wal(db) -> is_delete = true else if w.mx_wal_size >= 0 {
-                    wal_limit_size(w, 0)
+                if !file.file_persist_wal(^db) -> is_delete = true else if w.mx_wal_size >= 0 {
+                    wal_limit_size(^w, 0)
                 }
             }
         }
     }
-    wal_index_close(w, db, is_delete)
-    file.file_close(w.fd)
+    wal_index_close(^w, ^db, is_delete)
+    file.file_close(^w.fd)
     if is_delete -> _: file.file_delete(w.name, false)
     w = wal_closed()
     rc
@@ -1001,8 +1001,8 @@ wal_close: fn(w: ^Wal, db: ^file.SQLFile, sync_flags: Int, page_size: Int, check
 wal_index_try_hdr: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Bool Never! {
     ^h1: wal_zeros(HDR_SIZE)
     ^h2: wal_zeros(HDR_SIZE)
-    wi_read(w, db, 0, h1, 0, HDR_SIZE)
-    wi_read(w, db, HDR_SIZE, h2, 0, HDR_SIZE)
+    wi_read(^w, ^db, 0, ^h1, 0, HDR_SIZE)
+    wi_read(^w, ^db, HDR_SIZE, ^h2, 0, HDR_SIZE)
     if h1 != h2 -> return true
     if (Int{h1[HDR_ISINIT]}) == 0 -> return true
     ck: wal_checksum(true, h1, 0, HDR_CKSUM, 0, 0)
@@ -1011,7 +1011,7 @@ wal_index_try_hdr: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Bool Ne
         changed = true
         w.hdr = h1
         w.sz_page = wal_pagesize(w)
-        wal_stale_all(w)
+        wal_stale_all(^w)
     }
     false
 }
@@ -1020,7 +1020,7 @@ wal_index_try_hdr: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Bool Ne
 // damaged.
 wal_index_read_hdr: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int Never! {
     ^present: false
-    ^rc: wal_index_page(w, db, 0, present)
+    ^rc: wal_index_page(^w, ^db, 0, ^present)
     if rc != base.OK {
         if rc != base.READONLY_CANTINIT -> return rc
         // The -shm file is read-only and no connection keeps it current:
@@ -1030,34 +1030,34 @@ wal_index_read_hdr: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int Ne
         changed = true
     }
     ^bad: true
-    if present -> bad = wal_index_try_hdr(w, db, changed)
+    if present -> bad = wal_index_try_hdr(^w, ^db, ^changed)
     if bad {
         if !w.shm_unreliable && w.read_only & WAL_SHM_RDONLY != 0 {
-            rc = wal_lock_shared(w, db, WAL_WRITE_LOCK)
+            rc = wal_lock_shared(w, ^db, WAL_WRITE_LOCK)
             if rc == base.OK {
-                wal_unlock_shared(w, db, WAL_WRITE_LOCK)
+                wal_unlock_shared(w, ^db, WAL_WRITE_LOCK)
                 rc = base.READONLY_RECOVERY
             }
         } else {
             had_lock: w.write_lock
             ^locked: had_lock
             if !had_lock {
-                rc = wal_lock_exclusive(w, db, WAL_WRITE_LOCK, 1)
+                rc = wal_lock_exclusive(w, ^db, WAL_WRITE_LOCK, 1)
                 locked = rc == base.OK
             }
             if locked {
                 w.write_lock = true
-                rc = wal_index_page(w, db, 0, present)
+                rc = wal_index_page(^w, ^db, 0, ^present)
                 if rc == base.OK {
-                    bad = wal_index_try_hdr(w, db, changed)
+                    bad = wal_index_try_hdr(^w, ^db, ^changed)
                     if bad {
-                        rc = wal_index_recover(w, db)
+                        rc = wal_index_recover(^w, ^db)
                         changed = true
                     }
                 }
                 if !had_lock {
                     w.write_lock = false
-                    wal_unlock_exclusive(w, db, WAL_WRITE_LOCK, 1)
+                    wal_unlock_exclusive(w, ^db, WAL_WRITE_LOCK, 1)
                 }
             }
         }
@@ -1065,7 +1065,7 @@ wal_index_read_hdr: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int Ne
     if !bad && hdr_get(w, HDR_VERSION) != WALINDEX_MAX_VERSION -> rc = base.CANTOPEN
     if w.shm_unreliable {
         if rc != base.OK {
-            wal_index_close(w, db, false)
+            wal_index_close(^w, ^db, false)
             w.shm_unreliable = false
             if rc == base.IOERR_SHORT_READ -> rc = WAL_RETRY
         }
@@ -1078,16 +1078,16 @@ wal_index_read_hdr: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int Ne
 // shared memory is confirmed unreliable: check that the log has no commit
 // past the header recovered into heap memory.
 shm_unreliable_check: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int Never! {
-    w.hdr = wi_live_hdr(w, db)
+    w.hdr = wi_live_hdr(^w, ^db)
     ^sz_wal: 0
-    ^rc: file.file_size(w.fd, sz_wal)
+    ^rc: file.file_size(^w.fd, ^sz_wal)
     if rc != base.OK -> return rc
     if sz_wal < WAL_HDRSIZE {
         changed = true
         return if wal_mx_frame(w) == 0 -> base.OK else -> WAL_RETRY
     }
     ^buf: wal_zeros(WAL_HDRSIZE)
-    rc = file.file_read(w.fd, buf, WAL_HDRSIZE, 0)
+    rc = file.file_read(^w.fd, ^buf, WAL_HDRSIZE, 0)
     if rc != base.OK -> return rc
     loop k in 0..<8 {
         if w.hdr[HDR_SALT + k] != buf[16 + k] -> return WAL_RETRY
@@ -1098,40 +1098,40 @@ shm_unreliable_check: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int 
     save1: hdr_get(w, HDR_FRAME_CKSUM + 4)
     ^off: wal_frame_offset(wal_mx_frame(w) + 1, w.sz_page)
     loop off + sz_frame <= sz_wal {
-        rc = file.file_read(w.fd, frame, sz_frame, off)
+        rc = file.file_read(^w.fd, ^frame, sz_frame, off)
         if rc != base.OK -> break
         ^pgno: 0
         ^n_truncate: 0
-        if !wal_decode_frame(w, frame, pgno, n_truncate) -> break
+        if !wal_decode_frame(^w, frame, ^pgno, ^n_truncate) -> break
         if n_truncate != 0 {
             rc = WAL_RETRY
             break
         }
         off += sz_frame
     }
-    hdr_set(w, HDR_FRAME_CKSUM, save0)
-    hdr_set(w, HDR_FRAME_CKSUM + 4, save1)
+    hdr_set(^w, HDR_FRAME_CKSUM, save0)
+    hdr_set(^w, HDR_FRAME_CKSUM + 4, save1)
     rc
 }
 
 // walBeginShmUnreliable: a read transaction over the heap-memory index of
 // an unreliable read-only -shm file.
 wal_begin_shm_unreliable: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int Never! {
-    ^rc: wal_lock_shared(w, db, read_lock(0))
+    ^rc: wal_lock_shared(w, ^db, read_lock(0))
     if rc != base.OK {
         if rc == base.BUSY -> rc = WAL_RETRY
     } else {
         w.read_lock = 0
         ^dummy: false
-        rc = file.file_shm_map(db, 0, WALINDEX_PGSZ, false, dummy)
+        rc = file.file_shm_map(^db, 0, WALINDEX_PGSZ, false, ^dummy)
         if rc != base.READONLY_CANTINIT {
             if rc == base.READONLY -> rc = WAL_RETRY
-        } else { rc = shm_unreliable_check(w, db, changed) }
+        } else { rc = shm_unreliable_check(^w, ^db, ^changed) }
     }
     if rc != base.OK {
-        wal_free_pages(w)
+        wal_free_pages(^w)
         w.shm_unreliable = false
-        wal_end_read_transaction(w, db)
+        wal_end_read_transaction(^w, ^db)
         changed = true
     }
     rc
@@ -1148,25 +1148,25 @@ wal_try_begin_read: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool, use_wal: Bool
     }
     ^rc: base.OK
     if !use_wal {
-        if !w.shm_unreliable -> rc = wal_index_read_hdr(w, db, changed)
+        if !w.shm_unreliable -> rc = wal_index_read_hdr(^w, ^db, ^changed)
         if rc == base.BUSY {
             if w.wi.len() == 0 || w.wi[0].len() == 0 -> rc = WAL_RETRY else {
-                rc = wal_lock_shared(w, db, WAL_RECOVER_LOCK)
+                rc = wal_lock_shared(w, ^db, WAL_RECOVER_LOCK)
                 if rc == base.OK {
-                    wal_unlock_shared(w, db, WAL_RECOVER_LOCK)
+                    wal_unlock_shared(w, ^db, WAL_RECOVER_LOCK)
                     rc = WAL_RETRY
                 } else if rc == base.BUSY { rc = base.BUSY_RECOVERY }
             }
         }
         if rc != base.OK -> return rc
-        if w.shm_unreliable -> return wal_begin_shm_unreliable(w, db, changed)
+        if w.shm_unreliable -> return wal_begin_shm_unreliable(^w, ^db, ^changed)
     }
     mx: wal_mx_frame(w)
-    if !use_wal && wi_get4(w, db, CKPT_NBACKFILL) == mx {
-        rc = wal_lock_shared(w, db, read_lock(0))
+    if !use_wal && wi_get4(^w, ^db, CKPT_NBACKFILL) == mx {
+        rc = wal_lock_shared(w, ^db, read_lock(0))
         if rc == base.OK {
-            if wi_live_hdr(w, db) != w.hdr {
-                wal_unlock_shared(w, db, read_lock(0))
+            if wi_live_hdr(^w, ^db) != w.hdr {
+                wal_unlock_shared(w, ^db, read_lock(0))
                 return WAL_RETRY
             }
             w.read_lock = 0
@@ -1176,7 +1176,7 @@ wal_try_begin_read: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool, use_wal: Bool
     ^mx_read_mark: 0
     ^mx_i: 0
     loop i in 1..<WAL_NREADER {
-        this: wi_get4(w, db, CKPT_READMARK + 4 * i)
+        this: wi_get4(^w, ^db, CKPT_READMARK + 4 * i)
         if mx_read_mark <= this && this <= mx {
             mx_read_mark = this
             mx_i = i
@@ -1184,22 +1184,22 @@ wal_try_begin_read: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool, use_wal: Bool
     }
     if w.read_only & WAL_SHM_RDONLY == 0 && (mx_read_mark < mx || mx_i == 0) {
         loop i in 1..<WAL_NREADER {
-            rc = wal_lock_exclusive(w, db, read_lock(i), 1)
+            rc = wal_lock_exclusive(w, ^db, read_lock(i), 1)
             if rc == base.OK {
-                wi_set4(w, db, CKPT_READMARK + 4 * i, mx)
+                wi_set4(^w, ^db, CKPT_READMARK + 4 * i, mx)
                 mx_read_mark = mx
                 mx_i = i
-                wal_unlock_exclusive(w, db, read_lock(i), 1)
+                wal_unlock_exclusive(w, ^db, read_lock(i), 1)
                 break
             } else if rc != base.BUSY { return rc }
         }
     }
     if mx_i == 0 -> return if rc == base.BUSY -> WAL_RETRY else -> base.READONLY_CANTINIT
-    rc = wal_lock_shared(w, db, read_lock(mx_i))
+    rc = wal_lock_shared(w, ^db, read_lock(mx_i))
     if rc != base.OK -> return if rc & 255 == base.BUSY -> WAL_RETRY else -> rc
-    w.min_frame = wi_get4(w, db, CKPT_NBACKFILL) + 1
-    if wi_get4(w, db, CKPT_READMARK + 4 * mx_i) != mx_read_mark || wi_live_hdr(w, db) != w.hdr {
-        wal_unlock_shared(w, db, read_lock(mx_i))
+    w.min_frame = wi_get4(^w, ^db, CKPT_NBACKFILL) + 1
+    if wi_get4(^w, ^db, CKPT_READMARK + 4 * mx_i) != mx_read_mark || wi_live_hdr(^w, ^db) != w.hdr {
+        wal_unlock_shared(w, ^db, read_lock(mx_i))
         return WAL_RETRY
     }
     w.read_lock = mx_i
@@ -1211,16 +1211,16 @@ wal_try_begin_read: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool, use_wal: Bool
 wal_begin_read_transaction: fn(w: ^Wal, db: ^file.SQLFile, changed: ^Bool) -[DB]> Int Never! {
     ^cnt: 0
     ^rc: WAL_RETRY
-    loop rc == WAL_RETRY -> rc = wal_try_begin_read(w, db, changed, false, cnt)
-    wal_shm_result(w, rc)
+    loop rc == WAL_RETRY -> rc = wal_try_begin_read(^w, ^db, ^changed, false, ^cnt)
+    wal_shm_result(^w, rc)
 }
 
 // sqlite3WalEndReadTransaction.
 wal_end_read_transaction: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Never! {
-    _: wal_end_write_transaction(w, db)
+    _: wal_end_write_transaction(^w, ^db)
     if w.read_lock >= 0 {
         slot: read_lock(w.read_lock)
-        wal_unlock_shared(w, db, slot)
+        wal_unlock_shared(w, ^db, slot)
         w.read_lock = -1
     }
 }
@@ -1235,7 +1235,7 @@ wal_find_frame_in: fn(w: ^Wal, db: ^file.SQLFile, pgno: Int, frame: ^Int) -[DB]>
     ^h: wal_frame_page(last)
     loop h >= min_hash {
         ^loc: wal_hash_loc()
-        rc: wal_hash_get(w, db, h, loc)
+        rc: wal_hash_get(^w, ^db, h, ^loc)
         if rc != base.OK -> return rc
         ^n_collide: HASHTABLE_NSLOT
         ^key: wal_hash(pgno)
@@ -1258,8 +1258,8 @@ wal_find_frame_in: fn(w: ^Wal, db: ^file.SQLFile, pgno: Int, frame: ^Int) -[DB]>
 // sqlite3WalFindFrame: the last frame of page pgno in the snapshot, or 0
 // when the page is read from the database file.
 wal_find_frame: fn(w: ^Wal, db: ^file.SQLFile, pgno: Int, frame: ^Int) -[DB]> Int Never! {
-    rc: wal_find_frame_in(w, db, pgno, frame)
-    wal_shm_result(w, rc)
+    rc: wal_find_frame_in(^w, ^db, pgno, ^frame)
+    wal_shm_result(^w, rc)
 }
 
 // sqlite3WalReadFrame: the page data of a frame into out[0..<min(n_out,
@@ -1267,7 +1267,7 @@ wal_find_frame: fn(w: ^Wal, db: ^file.SQLFile, pgno: Int, frame: ^Int) -[DB]> In
 wal_read_frame: fn(w: ^Wal, frame: Int, n_out: Int, out: ^[U8]) -[DB]> Int Never! {
     sz: wal_pagesize(w)
     n: if n_out > sz -> sz else -> n_out
-    file.file_read(w.fd, out, n, wal_frame_offset(frame, sz) + WAL_FRAME_HDRSIZE)
+    file.file_read(^w.fd, ^out, n, wal_frame_offset(frame, sz) + WAL_FRAME_HDRSIZE)
 }
 
 // sqlite3WalDbsize: the database size in pages of the snapshot.
@@ -1280,13 +1280,13 @@ wal_dbsize: fn(w: Wal) -> Int Never! {
 // else BUSY or BUSY_SNAPSHOT.
 wal_begin_write_transaction: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int Never! {
     if w.read_only != WAL_RDWR -> return base.READONLY
-    ^rc: wal_lock_exclusive(w, db, WAL_WRITE_LOCK, 1)
+    ^rc: wal_lock_exclusive(w, ^db, WAL_WRITE_LOCK, 1)
     if rc != base.OK -> return rc
     w.write_lock = true
-    if wi_live_hdr(w, db) != w.hdr -> rc = base.BUSY_SNAPSHOT
-    rc = wal_shm_result(w, rc)
+    if wi_live_hdr(^w, ^db) != w.hdr -> rc = base.BUSY_SNAPSHOT
+    rc = wal_shm_result(^w, rc)
     if rc != base.OK {
-        wal_unlock_exclusive(w, db, WAL_WRITE_LOCK, 1)
+        wal_unlock_exclusive(w, ^db, WAL_WRITE_LOCK, 1)
         w.write_lock = false
         return rc
     }
@@ -1299,11 +1299,11 @@ wal_begin_write_transaction: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int Never! {
 // sqlite3WalEndWriteTransaction.
 wal_end_write_transaction: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int Never! {
     if w.write_lock {
-        wal_unlock_exclusive(w, db, WAL_WRITE_LOCK, 1)
+        wal_unlock_exclusive(w, ^db, WAL_WRITE_LOCK, 1)
         w.write_lock = false
         w.re_cksum = 0
         w.truncate_on_commit = false
-        wal_drop_dirty(w)
+        wal_drop_dirty(^w)
     }
     base.OK
 }
@@ -1314,13 +1314,13 @@ wal_end_write_transaction: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int Never! {
 wal_undo: fn(w: ^Wal, db: ^file.SQLFile, pgnos: ^[Int]) -[DB]> Int Never! {
     if !w.write_lock -> return base.OK
     mx_old: wal_mx_frame(w)
-    w.hdr = wi_live_hdr(w, db)
+    w.hdr = wi_live_hdr(^w, ^db)
     mx: wal_mx_frame(w)
     lo: mx + 1
     hi: mx_old + 1
     loop f in lo..<hi -> pgnos.push(wal_frame_pgno(w, f))
-    if mx_old != mx -> wal_cleanup_hash(w, db)
-    wal_shm_result(w, base.OK)
+    if mx_old != mx -> wal_cleanup_hash(^w, ^db)
+    wal_shm_result(^w, base.OK)
 }
 
 // sqlite3WalSavepoint: aWalData.
@@ -1336,12 +1336,12 @@ wal_savepoint_undo: fn(w: ^Wal, db: ^file.SQLFile, data: ^[Int]) -[DB]> Int Neve
         data[3] = w.n_ckpt
     }
     if data[0] < wal_mx_frame(w) {
-        hdr_set(w, HDR_MXFRAME, data[0])
-        hdr_set(w, HDR_FRAME_CKSUM, data[1])
-        hdr_set(w, HDR_FRAME_CKSUM + 4, data[2])
-        wal_cleanup_hash(w, db)
+        hdr_set(^w, HDR_MXFRAME, data[0])
+        hdr_set(^w, HDR_FRAME_CKSUM, data[1])
+        hdr_set(^w, HDR_FRAME_CKSUM + 4, data[2])
+        wal_cleanup_hash(^w, ^db)
     }
-    wal_shm_result(w, base.OK)
+    wal_shm_result(^w, base.OK)
 }
 
 // walRestartLog: a writer whose readers are all past the log starts it
@@ -1349,21 +1349,21 @@ wal_savepoint_undo: fn(w: ^Wal, db: ^file.SQLFile, data: ^[Int]) -[DB]> Int Neve
 wal_restart_log: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int Never! {
     ^rc: base.OK
     if w.read_lock != 0 -> return rc
-    if wi_get4(w, db, CKPT_NBACKFILL) > 0 {
+    if wi_get4(^w, ^db, CKPT_NBACKFILL) > 0 {
         salt1: os.os_random_bytes(4)
-        rc = wal_lock_exclusive(w, db, read_lock(1), WAL_NREADER - 1)
+        rc = wal_lock_exclusive(w, ^db, read_lock(1), WAL_NREADER - 1)
         if rc == base.OK {
-            wal_restart_hdr(w, db, salt1)
-            wal_unlock_exclusive(w, db, read_lock(1), WAL_NREADER - 1)
+            wal_restart_hdr(^w, ^db, salt1)
+            wal_unlock_exclusive(w, ^db, read_lock(1), WAL_NREADER - 1)
         } else if rc != base.BUSY { return rc }
     }
-    wal_unlock_shared(w, db, read_lock(0))
+    wal_unlock_shared(w, ^db, read_lock(0))
     w.read_lock = -1
     ^cnt: 0
     rc = WAL_RETRY
     loop rc == WAL_RETRY {
         ^not_used: false
-        rc = wal_try_begin_read(w, db, not_used, true, cnt)
+        rc = wal_try_begin_read(^w, ^db, ^not_used, true, ^cnt)
     }
     rc
 }
@@ -1380,23 +1380,23 @@ WalWriter: struct {
 wal_write_to_log: fn(w: ^Wal, wr: WalWriter, data: [U8], amt: Int, offset: Int) -[DB]> Int Never! {
     if offset < wr.sync_point && offset + amt >= wr.sync_point {
         first: wr.sync_point - offset
-        ^rc: file.file_write(w.fd, data, first, offset)
+        ^rc: file.file_write(^w.fd, data, first, offset)
         if rc != base.OK -> return rc
-        rc = file.file_sync(w.fd, wal_sync_flags(wr.sync_flags))
+        rc = file.file_sync(^w.fd, wal_sync_flags(wr.sync_flags))
         if amt == first || rc != base.OK -> return rc
         rest: data.slice(first, amt)
-        return file.file_write(w.fd, rest, amt - first, offset + first)
+        return file.file_write(^w.fd, rest, amt - first, offset + first)
     }
-    file.file_write(w.fd, data, amt, offset)
+    file.file_write(^w.fd, data, amt, offset)
 }
 
 // walWriteOneFrame.
 wal_write_one_frame: fn(w: ^Wal, wr: WalWriter, pgno: Int, data: [U8], n_truncate: Int, offset: Int) -[DB]> Int Never! {
     ^frame: wal_zeros(WAL_FRAME_HDRSIZE)
-    wal_encode_frame(w, pgno, n_truncate, data, 0, frame)
-    rc: wal_write_to_log(w, wr, frame, WAL_FRAME_HDRSIZE, offset)
+    wal_encode_frame(^w, pgno, n_truncate, data, 0, ^frame)
+    rc: wal_write_to_log(^w, wr, frame, WAL_FRAME_HDRSIZE, offset)
     if rc != base.OK -> return rc
-    wal_write_to_log(w, wr, data, wr.sz_page, offset + WAL_FRAME_HDRSIZE)
+    wal_write_to_log(^w, wr, data, wr.sz_page, offset + WAL_FRAME_HDRSIZE)
 }
 
 // walRewriteChecksums: recompute the checksums of frames re_cksum..last
@@ -1406,17 +1406,17 @@ wal_rewrite_checksums: fn(w: ^Wal, last: Int) -[DB]> Int Never! {
     ^buf: wal_zeros(sz_page + WAL_FRAME_HDRSIZE)
     ^frame: wal_zeros(WAL_FRAME_HDRSIZE)
     cksum_off: if w.re_cksum == 1 -> 24 else -> wal_frame_offset(w.re_cksum - 1, sz_page) + 16
-    ^rc: file.file_read(w.fd, buf, 8, cksum_off)
-    hdr_set(w, HDR_FRAME_CKSUM, util.get4(buf, 0))
-    hdr_set(w, HDR_FRAME_CKSUM + 4, util.get4(buf, 4))
+    ^rc: file.file_read(^w.fd, ^buf, 8, cksum_off)
+    hdr_set(^w, HDR_FRAME_CKSUM, util.get4(buf, 0))
+    hdr_set(^w, HDR_FRAME_CKSUM + 4, util.get4(buf, 4))
     ^f: w.re_cksum
     w.re_cksum = 0
     loop rc == base.OK && f <= last {
         off: wal_frame_offset(f, sz_page)
-        rc = file.file_read(w.fd, buf, sz_page + WAL_FRAME_HDRSIZE, off)
+        rc = file.file_read(^w.fd, ^buf, sz_page + WAL_FRAME_HDRSIZE, off)
         if rc == base.OK {
-            wal_encode_frame(w, util.get4(buf, 0), util.get4(buf, 4), buf, WAL_FRAME_HDRSIZE, frame)
-            rc = file.file_write(w.fd, frame, WAL_FRAME_HDRSIZE, off)
+            wal_encode_frame(^w, util.get4(buf, 0), util.get4(buf, 4), buf, WAL_FRAME_HDRSIZE, ^frame)
+            rc = file.file_write(^w.fd, frame, WAL_FRAME_HDRSIZE, off)
         }
         f += 1
     }
@@ -1426,26 +1426,26 @@ wal_rewrite_checksums: fn(w: ^Wal, last: Int) -[DB]> Int Never! {
 // The WAL file header of walFrames when the log starts over.
 wal_write_header: fn(w: ^Wal, sz_page: Int, sync_flags: Int) -[DB]> Int Never! {
     ^hdr: wal_zeros(WAL_HDRSIZE)
-    util.put4(hdr, 0, WAL_MAGIC)
-    util.put4(hdr, 4, WAL_MAX_VERSION)
-    util.put4(hdr, 8, sz_page)
-    util.put4(hdr, 12, w.n_ckpt)
+    util.put4(^hdr, 0, WAL_MAGIC)
+    util.put4(^hdr, 4, WAL_MAX_VERSION)
+    util.put4(^hdr, 8, sz_page)
+    util.put4(^hdr, 12, w.n_ckpt)
     if w.n_ckpt == 0 {
         salt: os.os_random_bytes(8)
         loop k in 0..<8 -> w.hdr[HDR_SALT + k] = salt[k]
     }
     loop k in 0..<8 -> hdr[16 + k] = w.hdr[HDR_SALT + k]
     ck: wal_checksum(true, hdr, 0, WAL_HDRSIZE - 8, 0, 0)
-    util.put4(hdr, 24, ck.s1)
-    util.put4(hdr, 28, ck.s2)
+    util.put4(^hdr, 24, ck.s1)
+    util.put4(^hdr, 28, ck.s2)
     w.sz_page = sz_page
     w.hdr[HDR_BIGEND] = U8{0}
-    hdr_set(w, HDR_FRAME_CKSUM, ck.s1)
-    hdr_set(w, HDR_FRAME_CKSUM + 4, ck.s2)
+    hdr_set(^w, HDR_FRAME_CKSUM, ck.s1)
+    hdr_set(^w, HDR_FRAME_CKSUM + 4, ck.s2)
     w.truncate_on_commit = true
-    ^rc: file.file_write(w.fd, hdr, WAL_HDRSIZE, 0)
+    ^rc: file.file_write(^w.fd, hdr, WAL_HDRSIZE, 0)
     if rc != base.OK -> return rc
-    if w.sync_header -> rc = file.file_sync(w.fd, ckpt_sync_flags(sync_flags))
+    if w.sync_header -> rc = file.file_sync(^w.fd, ckpt_sync_flags(sync_flags))
     rc
 }
 
@@ -1453,13 +1453,13 @@ wal_write_header: fn(w: ^Wal, sz_page: Int, sync_flags: Int) -[DB]> Int Never! {
 // number) to the log; a commit then publishes the new snapshot.
 wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, list: [Int], n_truncate: Int, is_commit: Bool, sync_flags: Int) -[DB]> Int Never! {
     ^i_first: 0
-    live: wi_live_hdr(w, db)
+    live: wi_live_hdr(^w, ^db)
     if live != w.hdr -> i_first = le_get4(live, HDR_MXFRAME) + 1
-    ^rc: wal_restart_log(w, db)
+    ^rc: wal_restart_log(^w, ^db)
     if rc != base.OK -> return rc
     ^frame: wal_mx_frame(w)
     if frame == 0 {
-        rc = wal_write_header(w, sz_page, sync_flags)
+        rc = wal_write_header(^w, sz_page, sync_flags)
         if rc != base.OK -> return rc
     }
     if w.sz_page != sz_page -> return base.CORRUPT
@@ -1473,12 +1473,12 @@ wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, l
         has_next: k + 1 < n
         if i_first != 0 && (has_next || !is_commit) {
             ^i_write: 0
-            _: wal_find_frame_in(w, db, pc.pages[s].pgno, i_write)
+            _: wal_find_frame_in(^w, ^db, pc.pages[s].pgno, ^i_write)
             if i_write >= i_first {
                 // The page is already in this transaction's frames:
                 // overwrite it in place.
                 if w.re_cksum == 0 || i_write < w.re_cksum -> w.re_cksum = i_write
-                rc = file.file_write(w.fd, pc.pages[s].data, sz_page, wal_frame_offset(i_write, sz_page) + WAL_FRAME_HDRSIZE)
+                rc = file.file_write(^w.fd, pc.pages[s].data, sz_page, wal_frame_offset(i_write, sz_page) + WAL_FRAME_HDRSIZE)
                 if rc != base.OK -> return rc
                 pc.pages[s].flags = util.clear_bits(pc.pages[s].flags, cache.PGHDR_WAL_APPEND)
                 next
@@ -1486,37 +1486,37 @@ wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, l
         }
         frame += 1
         n_db_size: if is_commit && !has_next -> n_truncate else -> 0
-        rc = wal_write_one_frame(w, wr, pc.pages[s].pgno, pc.pages[s].data, n_db_size, offset)
+        rc = wal_write_one_frame(^w, wr, pc.pages[s].pgno, pc.pages[s].data, n_db_size, offset)
         if rc != base.OK -> return rc
         last = s
         offset += sz_frame
         pc.pages[s].flags = pc.pages[s].flags | cache.PGHDR_WAL_APPEND
     }
     if is_commit && w.re_cksum != 0 {
-        rc = wal_rewrite_checksums(w, frame)
+        rc = wal_rewrite_checksums(^w, frame)
         if rc != base.OK -> return rc
     }
     ^n_extra: 0
     if is_commit && wal_sync_flags(sync_flags) != 0 {
         ^b_sync: true
         if w.pad_to_sector_boundary {
-            sector: file.sector_size_of(w.fd)
+            sector: file.sector_size_of(^w.fd)
             wr.sync_point = ((offset + sector - 1) /% sector) * sector
             b_sync = wr.sync_point == offset
             loop offset < wr.sync_point {
-                rc = wal_write_one_frame(w, wr, pc.pages[last].pgno, pc.pages[last].data, n_truncate, offset)
+                rc = wal_write_one_frame(^w, wr, pc.pages[last].pgno, pc.pages[last].data, n_truncate, offset)
                 if rc != base.OK -> return rc
                 offset += sz_frame
                 n_extra += 1
             }
         }
-        if b_sync -> rc = file.file_sync(w.fd, wal_sync_flags(sync_flags))
+        if b_sync -> rc = file.file_sync(^w.fd, wal_sync_flags(sync_flags))
     }
     if is_commit && w.truncate_on_commit && w.mx_wal_size >= 0 {
         ^sz: w.mx_wal_size
         end: wal_frame_offset(frame + n_extra + 1, sz_page)
         if end > w.mx_wal_size -> sz = end
-        wal_limit_size(w, sz)
+        wal_limit_size(^w, sz)
         w.truncate_on_commit = false
     }
     frame = wal_mx_frame(w)
@@ -1525,21 +1525,21 @@ wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, l
         s: list[k]
         if pc.pages[s].flags & cache.PGHDR_WAL_APPEND == 0 -> next
         frame += 1
-        rc = wal_index_append(w, db, frame, pc.pages[s].pgno)
+        rc = wal_index_append(^w, ^db, frame, pc.pages[s].pgno)
     }
     loop rc == base.OK && n_extra > 0 {
         frame += 1
         n_extra -= 1
-        rc = wal_index_append(w, db, frame, pc.pages[last].pgno)
+        rc = wal_index_append(^w, ^db, frame, pc.pages[last].pgno)
     }
     if rc == base.OK {
-        le_put2(w.hdr, HDR_SZPAGE, sz_page & 65280 | sz_page >> 16)
-        hdr_set(w, HDR_MXFRAME, frame)
+        le_put2(^w.hdr, HDR_SZPAGE, sz_page & 65280 | sz_page >> 16)
+        hdr_set(^w, HDR_MXFRAME, frame)
         if is_commit {
             change: hdr_get(w, HDR_CHANGE) + 1
-            hdr_set(w, HDR_CHANGE, change)
-            hdr_set(w, HDR_NPAGE, n_truncate)
-            wal_index_write_hdr(w, db)
+            hdr_set(^w, HDR_CHANGE, change)
+            hdr_set(^w, HDR_NPAGE, n_truncate)
+            wal_index_write_hdr(^w, ^db)
             w.callback = frame
         }
     }
@@ -1548,8 +1548,8 @@ wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, l
 
 // sqlite3WalFrames.
 wal_frames: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, list: [Int], n_truncate: Int, is_commit: Bool, sync_flags: Int) -[DB]> Int Never! {
-    rc: wal_frames_in(w, db, pc, sz_page, list, n_truncate, is_commit, sync_flags)
-    wal_shm_result(w, rc)
+    rc: wal_frames_in(^w, ^db, ^pc, sz_page, list, n_truncate, is_commit, sync_flags)
+    wal_shm_result(^w, rc)
 }
 
 // sqlite3WalCheckpoint: n_log and n_ckpt get the log's frame count and the
@@ -1560,11 +1560,11 @@ wal_checkpoint: fn(w: ^Wal, db: ^file.SQLFile, mode: Int, busy: ^BusyHandler, us
     ^changed: false
     ^mode2: mode
     ^busy2: use_busy
-    ^rc: wal_lock_exclusive(w, db, WAL_CKPT_LOCK, 1)
+    ^rc: wal_lock_exclusive(w, ^db, WAL_CKPT_LOCK, 1)
     if rc == base.OK {
         w.ckpt_lock = true
         if mode != CHECKPOINT_PASSIVE {
-            rc = wal_busy_lock(w, db, busy, busy2, WAL_WRITE_LOCK, 1)
+            rc = wal_busy_lock(w, ^db, ^busy, busy2, WAL_WRITE_LOCK, 1)
             if rc == base.OK -> w.write_lock = true else if rc == base.BUSY {
                 mode2 = CHECKPOINT_PASSIVE
                 busy2 = false
@@ -1572,22 +1572,22 @@ wal_checkpoint: fn(w: ^Wal, db: ^file.SQLFile, mode: Int, busy: ^BusyHandler, us
             }
         }
     }
-    if rc == base.OK -> rc = wal_index_read_hdr(w, db, changed)
+    if rc == base.OK -> rc = wal_index_read_hdr(^w, ^db, ^changed)
     if rc == base.OK {
         if wal_mx_frame(w) != 0 && wal_pagesize(w) != n_buf -> rc = base.CORRUPT else {
-            rc = wal_checkpoint_run(w, db, mode2, busy, busy2, sync_flags, buf)
+            rc = wal_checkpoint_run(^w, ^db, mode2, ^busy, busy2, sync_flags, ^buf)
         }
         if rc == base.OK || rc == base.BUSY {
             n_log = wal_mx_frame(w)
-            n_ckpt = wi_get4(w, db, CKPT_NBACKFILL)
+            n_ckpt = wi_get4(^w, ^db, CKPT_NBACKFILL)
         }
     }
-    rc = wal_shm_result(w, rc)
+    rc = wal_shm_result(^w, rc)
     // A new header was read: the next read transaction reloads it.
     if changed -> w.hdr = wal_zeros(HDR_SIZE)
-    _: wal_end_write_transaction(w, db)
+    _: wal_end_write_transaction(^w, ^db)
     if w.ckpt_lock {
-        wal_unlock_exclusive(w, db, WAL_CKPT_LOCK, 1)
+        wal_unlock_exclusive(w, ^db, WAL_CKPT_LOCK, 1)
         w.ckpt_lock = false
     }
     if rc == base.OK && mode != mode2 -> return base.BUSY
@@ -1610,12 +1610,12 @@ wal_exclusive_mode: fn(w: ^Wal, db: ^file.SQLFile, op: Int) -[DB]> Int Never! {
         if w.exclusive_mode == WAL_NORMAL_MODE -> return 0
         w.exclusive_mode = WAL_NORMAL_MODE
         slot: read_lock(w.read_lock)
-        if wal_lock_shared(w, db, slot) != base.OK -> w.exclusive_mode = WAL_EXCLUSIVE_MODE
+        if wal_lock_shared(w, ^db, slot) != base.OK -> w.exclusive_mode = WAL_EXCLUSIVE_MODE
         return if w.exclusive_mode == WAL_NORMAL_MODE -> 1 else -> 0
     }
     if op > 0 {
         slot: read_lock(w.read_lock)
-        wal_unlock_shared(w, db, slot)
+        wal_unlock_shared(w, ^db, slot)
         w.exclusive_mode = WAL_EXCLUSIVE_MODE
         return 1
     }

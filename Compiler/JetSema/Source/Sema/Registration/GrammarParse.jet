@@ -94,10 +94,10 @@ sema_grammar_add_import: fn(imports: ^[ImportDecl], name: ^^String, span: Span) 
 // is empty: no source wrote them.
 sema_grammar_imports: fn(imports: ^[ImportDecl]) Never! {
     span: Span{start: 0, end: 0}
-    sema_grammar_add_import(imports, SEMA_GRAMMAR_ERROR_MODULE, span)
-    sema_grammar_add_import(imports, SEMA_GRAMMAR_PLAN_MODULE, span)
-    sema_grammar_add_import(imports, SEMA_GRAMMAR_RUNTIME_MODULE, span)
-    sema_grammar_add_import(imports, SEMA_GRAMMAR_SINK_MODULE, span)
+    sema_grammar_add_import(^imports, SEMA_GRAMMAR_ERROR_MODULE, span)
+    sema_grammar_add_import(^imports, SEMA_GRAMMAR_PLAN_MODULE, span)
+    sema_grammar_add_import(^imports, SEMA_GRAMMAR_RUNTIME_MODULE, span)
+    sema_grammar_add_import(^imports, SEMA_GRAMMAR_SINK_MODULE, span)
 }
 
 // The generated function of rule `rule`.
@@ -320,17 +320,17 @@ sema_grammar_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields
     if field < 0 -> field = inherited
     branch: "__jet_branch_{n}"
     if node.kind == {
-        "Alt" -> loop child in node.children -> sema_grammar_element(gen, plan, fields, field_of, child, field, body)
+        "Alt" -> loop child in node.children -> sema_grammar_element(gen, plan, fields, field_of, child, field, ^body)
         "Choice" -> {
             if node.children.len() == 1 {
-                sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, body)
+                sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, ^body)
                 return
             }
             body.push(sema_grammar_decide(branch, plan.decision_of[n], span))
             ^arms: [[Stmt]]{}
             loop alt in node.children {
                 ^arm: [Stmt]{}
-                sema_grammar_element(gen, plan, fields, field_of, alt, field, arm)
+                sema_grammar_element(gen, plan, fields, field_of, alt, field, ^arm)
                 arms.push(arm)
             }
             body.push(sema_grammar_branches(branch, arms.move(), span))
@@ -339,17 +339,17 @@ sema_grammar_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields
             body.push(sema_grammar_decide(branch, plan.decision_of[n], span))
             body.push(sema_grammar_failed(branch, span))
             ^taken: [Stmt]{}
-            sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, taken)
+            sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, ^taken)
             body.push(sema_grammar_when(branch, 0, taken, span))
         }
         "Star" -> {
             ^repeat: [Stmt]{sema_grammar_decide(branch, plan.decision_of[n], span), sema_grammar_failed(branch, span), sema_grammar_when(branch, 1, [Stmt]{Stmt.Break{span: span}}, span)}
-            sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, repeat)
+            sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, ^repeat)
             body.push(Stmt.Loop{body: repeat, span: span, arrow_body: false, label: None})
         }
         "Plus" -> {
             ^repeat: [Stmt]{}
-            sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, repeat)
+            sema_grammar_element(gen, plan, fields, field_of, node.children[0], field, ^repeat)
             repeat.push(sema_grammar_decide(branch, plan.decision_of[n], span))
             repeat.push(sema_grammar_failed(branch, span))
             repeat.push(sema_grammar_when(branch, 1, [Stmt]{Stmt.Break{span: span}}, span))
@@ -357,15 +357,15 @@ sema_grammar_element: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields
         }
         "Ref" -> {
             if node.token >= 0 {
-                sema_grammar_token(fields, field, node.token, body, span)
+                sema_grammar_token(fields, field, node.token, ^body, span)
                 return
             }
             value: sema_grammar_or_none(sema_grammar_rule_call(sema_grammar_function(gen, plan, node.rule), [Expr]{}, span), span)
             if field >= 0 -> body.push(sema_grammar_store(fields[field], value, span)) else -> body.push(Stmt.Expr{expr: value})
         }
-        "Literal" -> sema_grammar_token(fields, field, node.token, body, span)
-        "Hole" -> sema_grammar_token(fields, field, node.token, body, span)
-        "End" -> sema_grammar_token(fields, field, node.token, body, span)
+        "Literal" -> sema_grammar_token(fields, field, node.token, ^body, span)
+        "Hole" -> sema_grammar_token(fields, field, node.token, ^body, span)
+        "End" -> sema_grammar_token(fields, field, node.token, ^body, span)
         // A class or `.` is a token rule's alone: no parser rule holds one.
         else -> {}
     }
@@ -384,7 +384,7 @@ sema_grammar_alt_elements: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, r
             if f >= 0 -> body.push(sema_grammar_store(fields[f], value, span)) else -> body.push(Stmt.Expr{expr: value})
             next
         }
-        sema_grammar_element(gen, plan, fields, field_of, kids[k], -1, body)
+        sema_grammar_element(gen, plan, fields, field_of, kids[k], -1, ^body)
     }
 }
 
@@ -398,17 +398,17 @@ sema_grammar_case_body: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, rule
         body.push(sema_serde_items_binding(SEMA_GRAMMAR_WRAPPED, None, sema_grammar_or_none(sema_grammar_rule_call(sema_grammar_function(gen, plan, case.wraps), [Expr]{}, span), span), false, span))
         // copy: generated Expr.EnumLit owns type_name and case.name apart from gen.types and plan
         wrapped: Expr.EnumLit{type_name: type_name.copy(), variant: case.name.copy(), variant_span: None, args: [EnumLitArg]{EnumLitArg.Positional{value: sema_serde_items_take(SEMA_GRAMMAR_WRAPPED, span)}}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
-        sema_grammar_finish(wrapped, into_left, body, span)
+        sema_grammar_finish(wrapped, into_left, ^body, span)
         return
     }
     field_of: sema_grammar_field_of(plan, case.fields)
-    sema_grammar_locals(gen, case.fields, body)
+    sema_grammar_locals(gen, case.fields, ^body)
     if from > 0 {
         lead: field_of[plan.nodes[case.alt].children[0]]
         if lead >= 0 -> body.push(sema_grammar_store(case.fields[lead], sema_grammar_or_none(sema_serde_items_take(SEMA_GRAMMAR_LEFT, span), span), span))
     }
-    sema_grammar_alt_elements(gen, plan, rule, case.fields, field_of, case.alt, operands, from, body)
-    sema_grammar_finish(sema_grammar_case_value(type_name, case, span), into_left, body, span)
+    sema_grammar_alt_elements(gen, plan, rule, case.fields, field_of, case.alt, operands, from, ^body)
+    sema_grammar_finish(sema_grammar_case_value(type_name, case, span), into_left, ^body, span)
 }
 
 // The case of `shape` that alternative `alt` parses, or -1.
@@ -457,16 +457,16 @@ sema_grammar_rule_functions: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan,
         loop alt in plan.nodes[rule_body].children {
             ^arm: [Stmt]{}
             case: sema_grammar_case_of(shape, alt)
-            if case >= 0 -> sema_grammar_case_body(gen, plan, r, shape.cases[case], [Int]{}, 0, false, arm)
+            if case >= 0 -> sema_grammar_case_body(gen, plan, r, shape.cases[case], [Int]{}, 0, false, ^arm)
             arms.push(arm)
         }
         body.push(sema_grammar_branches(branch, arms.move(), span))
         body.push(sema_grammar_return_none(span))
     } else {
         field_of: sema_grammar_field_of(plan, shape.fields)
-        sema_grammar_locals(gen, shape.fields, body)
-        sema_grammar_element(gen, plan, shape.fields, field_of, rule_body, -1, body)
-        sema_grammar_finish(sema_grammar_struct_value(gen.types[r], shape.fields, span), false, body, span)
+        sema_grammar_locals(gen, shape.fields, ^body)
+        sema_grammar_element(gen, plan, shape.fields, field_of, rule_body, -1, ^body)
+        sema_grammar_finish(sema_grammar_struct_value(gen.types[r], shape.fields, span), false, ^body, span)
     }
     items.push(sema_grammar_free_function(sema_grammar_function(gen, plan, r), params, sema_grammar_rule_result(gen, r), body.move(), sema_grammar_span_at(gen, r)))
 }
@@ -491,9 +491,9 @@ sema_grammar_operator_body: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, 
         if case >= 0 {
             empty_operands: [Int]{}
             if prefix >= 0 {
-                if single_primary -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op_rule.operators[prefix].operands, 0, true, body) else -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op_rule.operators[prefix].operands, 0, true, arm)
+                if single_primary -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op_rule.operators[prefix].operands, 0, true, ^body) else -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op_rule.operators[prefix].operands, 0, true, ^arm)
             } else {
-                if single_primary -> sema_grammar_case_body(gen, plan, r, shape.cases[case], empty_operands, 0, true, body) else -> sema_grammar_case_body(gen, plan, r, shape.cases[case], empty_operands, 0, true, arm)
+                if single_primary -> sema_grammar_case_body(gen, plan, r, shape.cases[case], empty_operands, 0, true, ^body) else -> sema_grammar_case_body(gen, plan, r, shape.cases[case], empty_operands, 0, true, ^arm)
             }
         }
         primary_arms.push(arm)
@@ -517,10 +517,10 @@ sema_grammar_operator_body: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, 
             case: sema_grammar_case_of(shape, op.alt)
             if single_tail {
                 repeat.push(stop)
-                if case >= 0 -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op.operands, 1, true, repeat)
+                if case >= 0 -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op.operands, 1, true, ^repeat)
             } else {
                 arm.push(stop)
-                if case >= 0 -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op.operands, 1, true, arm)
+                if case >= 0 -> sema_grammar_case_body(gen, plan, r, shape.cases[case], op.operands, 1, true, ^arm)
             }
         }
         tail_arms.push(arm)
@@ -648,5 +648,5 @@ sema_grammar_scanner_item: fn(gen: SemaGrammarGen, scanner_entries: ^^[NamedCtVa
 sema_grammar_parser_items: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, scanner_entries: ^^[NamedCtValue], items: ^[Item]) Never! {
     if plan.shapes.len() == 0 -> return
     items.push(sema_grammar_scanner_item(gen, scanner_entries.move()))
-    loop shape in plan.shapes -> sema_grammar_rule_functions(gen, plan, shape, items)
+    loop shape in plan.shapes -> sema_grammar_rule_functions(gen, plan, shape, ^items)
 }

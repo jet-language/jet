@@ -181,7 +181,7 @@ native_fix_symbols: fn(elf: [U8]) -> NativeFixSymbols Never! {
             if address <= 0 -> next
             name: x64_jetline_text(elf, names + link_debug_le(elf, at, 4))
             if name == "" -> next
-            native_fix_symbol_add(symbols, name, NativeFixSymbol{address: address, size: link_debug_addr(elf, at + 16)})
+            native_fix_symbol_add(^symbols, name, NativeFixSymbol{address: address, size: link_debug_addr(elf, at + 16)})
         }
     }
     symbols
@@ -416,7 +416,7 @@ native_fix_diff: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
         alike: if found == .Val(was) -> native_fix_same_bytes(function, was) else -> false
         if alike && found == .Val(was) {
             loop reloc in function.relocs {
-                native_fix_learn(targets, reloc, edit.object.runtime_symbols, native_fix_reached(was, reloc.at))
+                native_fix_learn(^targets, reloc, edit.object.runtime_symbols, native_fix_reached(was, reloc.at))
             }
         }
         running.push(found)
@@ -628,7 +628,7 @@ native_fix_place_all: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, plan: N
             if reloc.kind == X64_RELOC_FUNCTION -> pending.push(row_of.get(reloc.target) ?? -1)
         }
     }
-    native_fix_lay_out(edit, symbols, plan.targets, rows, row_of, loop _ in edit.functions -> false, trapped: true)
+    native_fix_lay_out(edit, symbols, plan.targets, rows, row_of, loop _ in edit.functions -> false, trapped: true)?
 }
 
 // The region that places the functions of `rows`, then each data object
@@ -761,7 +761,7 @@ native_fix_region: fn(plan: NativeFixPlan, edit: NativeFixEdit, symbols: NativeF
             loop reloc in function.relocs {
                 at: piece.offset + reloc.at
                 reached: native_fix_address(plan, symbols, edit.object.runtime_symbols, base, reloc)
-                native_fix_put(region, at, reached - (base + at + 4), 4)
+                native_fix_put(^region, at, reached - (base + at + 4), 4)
             }
             next
         }
@@ -769,10 +769,10 @@ native_fix_region: fn(plan: NativeFixPlan, edit: NativeFixEdit, symbols: NativeF
         loop (k, byte) in object.bytes -> region[piece.offset + k] = byte
         loop reloc in object.relocs {
             reached: native_fix_address(plan, symbols, edit.object.runtime_symbols, base, x64_reloc_data(0, reloc.target.value))
-            native_fix_put(region, piece.offset + reloc.offset, reached + reloc.addend, 8)
+            native_fix_put(^region, piece.offset + reloc.offset, reached + reloc.addend, 8)
         }
     }
-    native_fix_pack_write(region, plan.loaded, base, plan.routes)
+    native_fix_pack_write(^region, plan.loaded, base, plan.routes)
     region
 }
 
@@ -786,7 +786,7 @@ native_fix_is_syscall: fn(bytes: [U8], at: Int) -> Bool Never! {
 // The `jmp rel32` at `from` to `to`, NATIVE_FIX_JUMP bytes.
 native_fix_jump: fn(from: Int, to: Int) -> [U8] Never! {
     ^jump: [U8]{0xe9, 0, 0, 0, 0}
-    native_fix_put(jump, 1, to - (from + NATIVE_FIX_JUMP), 4)
+    native_fix_put(^jump, 1, to - (from + NATIVE_FIX_JUMP), 4)
     jump
 }
 
@@ -794,7 +794,7 @@ native_fix_jump: fn(from: Int, to: Int) -> [U8] Never! {
 // named, filed and declared as `like` says, its rows from `debug`.
 native_fix_lines: fn(lines: ^X64Jetline, low: Int, size: Int, debug: X64FunctionDebug, name: String, file: String, dir: String, decl: Int) Never! {
     rows: lines.table.len()
-    x64_jetline_rows(lines.table, debug.lines)
+    x64_jetline_rows(^lines.table, debug.lines)
     // A function placed below the table's last one leaves the table out of
     // order, searched function by function (X64Jetline.ascending).
     count: lines.functions.len()
@@ -820,9 +820,9 @@ native_fix_line_address: fn(debug: X64FunctionDebug, low: Int, line: Int) -> Int
     loop text.len() < 32 -> text.push(U8{0x90})
     text.extend([U8]{0xe8, 0xeb, 0xff, 0xff, 0xff, 0xc3})
     ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    native_fix_symbol_add(symbols, "main", NativeFixSymbol{address: 0x1000, size: 6})
-    native_fix_symbol_add(symbols, "p.g", NativeFixSymbol{address: 0x1010, size: 6})
-    native_fix_symbol_add(symbols, "p.run", NativeFixSymbol{address: 0x1020, size: 6})
+    native_fix_symbol_add(^symbols, "main", NativeFixSymbol{address: 0x1000, size: 6})
+    native_fix_symbol_add(^symbols, "p.g", NativeFixSymbol{address: 0x1010, size: 6})
+    native_fix_symbol_add(^symbols, "p.run", NativeFixSymbol{address: 0x1020, size: 6})
     image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     call: [U8]{0xe8, 0, 0, 0, 0, 0xc3}
     main: X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: call, relocs: [X64Reloc]{x64_reloc_function(1, 1)}, align: 16}
@@ -850,9 +850,9 @@ native_fix_line_address: fn(debug: X64FunctionDebug, low: Int, line: Int) -> Int
     loop text.len() < 32 -> text.push(U8{0x90})
     text.push(U8{0xc3})
     ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    native_fix_symbol_add(symbols, "p.eq", NativeFixSymbol{address: 0x1000, size: 6})
-    native_fix_symbol_add(symbols, "p.eq", NativeFixSymbol{address: 0x1010, size: 6})
-    native_fix_symbol_add(symbols, "main", NativeFixSymbol{address: 0x1020, size: 1})
+    native_fix_symbol_add(^symbols, "p.eq", NativeFixSymbol{address: 0x1000, size: 6})
+    native_fix_symbol_add(^symbols, "p.eq", NativeFixSymbol{address: 0x1010, size: 6})
+    native_fix_symbol_add(^symbols, "main", NativeFixSymbol{address: 0x1020, size: 1})
     image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     main: X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: [U8]{0xc3}, relocs: [X64Reloc]{}, align: 16}
     one: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.eq", code: [U8]{0xb8, 1, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}

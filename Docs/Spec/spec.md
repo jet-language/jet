@@ -2233,12 +2233,14 @@ Core error types (`IOError`, `DBError`, `HTTPError`, `NetError`, `AuthError`,
 `ServiceError`, `PluginError`, `EncodingError`, `DataError`, `TaskFailure`,
 `ParseError`, `SendError`, `RangeError`, `AllocError`, and siblings) implement
 `Describe` so `public()` reports only a safe failure category while `detail()`
-retains full diagnostics. Each Core boundary chooses the audience automatically:
+retains full diagnostics. Core's external boundaries separate caller and operator
+audiences through `Describe`:
 
 - **HTTP (`core.http.server`, `core.web`):** `HTTPMux` and `web.App` answer
-  failed handlers and `respond_error` calls with `error.public()` while
-  recording `HTTPErrorRecord` (carrying `error.detail()`, request ID, method,
-  path, and status) to operator `on_error` sinks and `error_records()`.
+  failed routes, actions, mounts, error boundaries, uploads, and `respond_error`
+  calls with `error.public()` while recording `HTTPErrorRecord` (carrying
+  `error.detail()`, request ID, method, path, and status) to operator `on_error`
+  sinks and `error_records()`.
 - **CLI (`core.args`):** `CLIErrorReport.from_error` and `ArgsSpec.report_error`
   / `fail_described` write `error.public()` to stderr for the caller and
   preserve/log `error.detail()` for operators.

@@ -21,12 +21,12 @@ pkg_lock_file_path: fn(project_root: String) -> String Never! {
 // Read one lock without letting a corrupt line grow the buffer without
 // bound: the line and whole-file limits are checked per buffered segment.
 pkg_lock_read_text: fn(path: String) -[FS]> String LockError! {
-    ^reader: files.open(path)
+    ^reader: files.open(path)?
     ^raw: [U8]{}
     ^line_length: 0
     ^line_number: 1
     loop {
-        chunk: reader.read_bytes(8192)
+        chunk: reader.read_bytes(8192)?
         if chunk.len() == 0 -> break
         ^offset: 0
         loop offset < chunk.len() {
@@ -67,7 +67,7 @@ pkg_lock_load: fn(project_root: String) -[FS]> LockFile? {
 pkg_lock_load_strict: fn(project_root: String) -[FS]> LockFile? LockError! {
     path: pkg_lock_file_path(project_root)
     if pkg_lock_read_text(path) == {
-        .Ok(raw) -> Ok(Val(pkg_lock_parse(raw)))
+        .Ok(raw) -> Ok(Val(pkg_lock_parse(raw)?))
         .Err(error) -> {
             if error.is_not_found() -> return Ok(None)
             Err(LockError.Invalid("could not read `{path}`: {error.message()}"))
@@ -81,7 +81,7 @@ pkg_lock_load_strict: fn(project_root: String) -[FS]> LockFile? LockError! {
 pkg_lock_load_strict_with_path: fn(project_root: String) -[FS]> LockFile? LockError! {
     path: pkg_lock_file_path(project_root)
     if pkg_lock_read_text(path) == {
-        .Ok(raw) -> Ok(Val(pkg_lock_parse_with_path(raw, path)))
+        .Ok(raw) -> Ok(Val(pkg_lock_parse_with_path(raw, path)?))
         .Err(error) -> {
             if error.is_not_found() -> return Ok(None)
             Err(LockError.Reported(pkg_lock_e1205_lock_corrupt(path)))
@@ -141,7 +141,7 @@ pkg_lock_record_inferred_layer: fn(project_root: String, package_name: String, l
     loop index in 0..<lock.packages.len() {
         if lock.packages[index].name == package_name {
             lock.packages[index].inferred_layer = Val(layer)
-            pkg_lock_ensure_build_stamp(project_root, lock)
+            pkg_lock_ensure_build_stamp(project_root, ^lock)
             pkg_lock_publish_or_report(project_root, pkg_lock_write(lock))
             return
         }
@@ -156,7 +156,7 @@ pkg_lock_record_envelope: fn(project_root: String, package_name: String, envelop
     loop index in 0..<lock.packages.len() {
         if lock.packages[index].name == package_name {
             lock.packages[index].envelope = Val(envelope)
-            pkg_lock_ensure_build_stamp(project_root, lock)
+            pkg_lock_ensure_build_stamp(project_root, ^lock)
             pkg_lock_publish_or_report(project_root, pkg_lock_write(lock))
             return
         }
@@ -194,8 +194,8 @@ pkg_lock_envelope_output_is: fn(package: LockedPackage, output_hash: String) -> 
 // entry is the trust root a later offline replay matches before reusing the
 // Hangar copy. Upserts by package name.
 pkg_lock_record_nix_realization: fn(project_root: String, name: String, version: String, reference_input: String, output: String, nix_closure: NixClosureRecord, envelope: LockEnvelope) -[FS, Env, Exec, Time, Time.Wait]> LockError! {
-    nix_closure.validate()
-    envelope.validate_nix_catalog()
+    nix_closure.validate()?
+    envelope.validate_nix_catalog()?
     if nix_closure.output != output || envelope.output_hash != output {
         return Err(LockError.Invalid("Nix closure and envelope outputs must match the realized output digest"))
     }
@@ -203,7 +203,7 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
         return Err(LockError.Invalid("Nix closure system does not match the lock envelope platform"))
     }
     reference: pkg_canonical_locked_ref(reference_input)
-    ^lock: pkg_lock_load_for_update(project_root)
+    ^lock: pkg_lock_load_for_update(project_root)?
     source_name: pkg_lock_reference_source_name(reference)
     if lock.find_source_channel(source_name) == None {
         // The channel label is presentation metadata; the exact input is the
@@ -231,9 +231,9 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
         }
     }
     entry: LockedPackage{name: name, version: version, source: LockSource.Nix{reference: reference, output: output}, nix_closure: Val(nix_closure), envelope: Val(envelope), receipt: existing_receipt, provenance: existing_provenance}
-    pkg_lock_upsert_package(lock, entry, fn(package) { package.name == name && package.is_nix() })
-    pkg_lock_ensure_build_stamp(project_root, lock)
-    pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())
+    pkg_lock_upsert_package(^lock, entry, fn(package) { package.name == name && package.is_nix() })
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
+    pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())?
 }
 
 // The source token of `reference` (`…@<source>#…`), defaulting to Jetpack.
@@ -250,7 +250,7 @@ pkg_lock_reference_source_name: fn(reference: String) -> String Never! {
 // foreign dependency name keeps a provider change visible and preserves the
 // receipt only when the identity and envelope are unchanged.
 pkg_lock_record_foreign_realization: fn(project_root: String, name: String, version: String, language: String, reference: String, output: String, envelope: LockEnvelope) -[FS, Env, Exec, Time, Time.Wait]> LockError! {
-    ^lock: pkg_lock_load_for_update(project_root)
+    ^lock: pkg_lock_load_for_update(project_root)?
     lock.version = PKG_LOCK_VERSION
     source: LockSource.Foreign{language: language, reference: reference, output: output}
     ^existing_receipt: String?{None}
@@ -261,9 +261,9 @@ pkg_lock_record_foreign_realization: fn(project_root: String, name: String, vers
         }
     }
     entry: LockedPackage{name: name, version: version, source: source, fingerprint: envelope.output_hash, envelope: Val(envelope), receipt: existing_receipt}
-    pkg_lock_upsert_package(lock, entry, fn(package) { package.name == name && package.is_foreign() })
-    pkg_lock_ensure_build_stamp(project_root, lock)
-    pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())
+    pkg_lock_upsert_package(^lock, entry, fn(package) { package.name == name && package.is_foreign() })
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
+    pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())?
 }
 
 // Record the resolved packages of a Rust FFI bridge in the unified package
@@ -278,7 +278,7 @@ pkg_lock_record_rust_bridge: fn(project_root: String, bridge_identity: String, p
     if packages.len() == 0 {
         return
     }
-    ^lock: pkg_lock_load_for_update(project_root)
+    ^lock: pkg_lock_load_for_update(project_root)?
     lock.version = PKG_LOCK_VERSION
     ^kept: [LockedPackage]{}
     loop package in lock.packages {
@@ -292,8 +292,8 @@ pkg_lock_record_rust_bridge: fn(project_root: String, bridge_identity: String, p
     }
     loop package in packages -> kept.push(package.copy())
     lock.packages = kept
-    pkg_lock_ensure_build_stamp(project_root, lock)
-    pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
+    pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())?
 }
 
 // The complete recorded Nix realization for `reference`.
@@ -308,7 +308,7 @@ pkg_lock_nix_realization: fn(project_root: String, reference: String) -[FS]> {cl
 // trust-state failure, never a cache miss.
 pkg_lock_nix_realization_strict: fn(project_root: String, reference: String) -[FS]> {closure: NixClosureRecord, envelope: LockEnvelope}? LockError! {
     // `??` would fold a LockError into the miss; let the error propagate.
-    found: pkg_lock_locked_nix_package_strict(project_root, reference)
+    found: pkg_lock_locked_nix_package_strict(project_root, reference)?
     record: found ?? return Ok(None)
     Ok(Val({closure: record.closure, envelope: record.envelope}))
 }
@@ -323,7 +323,7 @@ pkg_lock_locked_nix_package: fn(project_root: String, reference: String) -[FS]> 
 // Strict `pkg_lock_locked_nix_package`: a present but malformed lock is a
 // trust-state failure, never a cache miss.
 pkg_lock_locked_nix_package_strict: fn(project_root: String, reference_input: String) -[FS]> {name: String, version: String, closure: NixClosureRecord, envelope: LockEnvelope}? LockError! {
-    loaded: pkg_lock_load_strict(project_root)
+    loaded: pkg_lock_load_strict(project_root)?
     lock: loaded ?? return Ok(None)
     reference: pkg_canonical_locked_ref(reference_input)
     loop package in lock.packages {
@@ -342,7 +342,7 @@ pkg_lock_locked_nix_package_strict: fn(project_root: String, reference_input: St
                 if envelope.output_hash != closure.output || envelope.platform != closure.system {
                     return Err(LockError.Invalid("Nix envelope identity disagrees with its closure record"))
                 }
-                envelope.validate_nix_catalog()
+                envelope.validate_nix_catalog()?
                 return Ok(Val({closure: closure, envelope: envelope, name: package.name, version: package.version}))
             }
             .Root | .Path(_) | .Git(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> {}
@@ -367,8 +367,8 @@ pkg_lock_record_source_realization: fn(project_root: String, name: String, versi
         .None -> None
     }
     entry: LockedPackage{name: name, version: version, source: source, fingerprint: source_hash, dependencies: dependencies, envelope: Val(envelope), receipt: existing_receipt, provenance: existing_provenance}
-    pkg_lock_upsert_package(lock, entry, fn(package) { package.name == name && same_provider(package) })
-    pkg_lock_ensure_build_stamp(project_root, lock)
+    pkg_lock_upsert_package(^lock, entry, fn(package) { package.name == name && same_provider(package) })
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_publish_or_report(project_root, pkg_lock_write(lock))
 }
 
@@ -463,8 +463,8 @@ pkg_lock_registry_realization: fn(project_root: String, registry: String, refere
 // a minimal lock, since `jet update jet` / `jet init` may run before any
 // dependency lock exists.
 pkg_lock_record_toolchain: fn(project_root: String, toolchain: LockedToolchain) -[FS, Env, Exec, Time, Time.Wait]> LockError! {
-    toolchain.validate_completeness()
-    loaded: pkg_lock_load_strict(project_root)
+    toolchain.validate_completeness()?
+    loaded: pkg_lock_load_strict(project_root)?
     ^lock: loaded ?? LockFile.empty()
     lock.version = PKG_LOCK_VERSION
     ^replaced: false
@@ -475,8 +475,8 @@ pkg_lock_record_toolchain: fn(project_root: String, toolchain: LockedToolchain) 
         }
     }
     if !replaced -> lock.toolchains.push(toolchain.copy())
-    lock.validate_completeness()
-    pkg_lock_ensure_build_stamp(project_root, lock)
+    lock.validate_completeness()?
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
     if pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) == {
         .Ok(_) -> {}
         .Err(error) -> return Err(LockError.Invalid("could not write `{UNIFIED_LOCK_FILE}`: {error.message()}"))
@@ -496,7 +496,7 @@ pkg_lock_record_browser: fn(project_root: String, browser: LockedBrowser) -[FS, 
         }
     }
     if !replaced -> lock.browsers.push(browser.copy())
-    pkg_lock_ensure_build_stamp(project_root, lock)
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_publish_or_report(project_root, pkg_lock_write(lock))
 }
 
@@ -511,8 +511,8 @@ pkg_lock_locked_source_channel: fn(project_root: String, name: String) -[FS]> Lo
 pkg_lock_record_source_channel: fn(project_root: String, input: LockedSourceChannel) -[FS, Env, Exec, Time, Time.Wait]> LockError! {
     ^source: input
     source.exact = pkg_canonical_locked_ref(source.exact)
-    source.validate_completeness()
-    loaded: pkg_lock_load_strict(project_root)
+    source.validate_completeness()?
+    loaded: pkg_lock_load_strict(project_root)?
     ^lock: loaded ?? LockFile.empty()
     lock.version = PKG_LOCK_VERSION
     ^replaced: false
@@ -523,8 +523,8 @@ pkg_lock_record_source_channel: fn(project_root: String, input: LockedSourceChan
         }
     }
     if !replaced -> lock.source_channels.push(source)
-    lock.validate_completeness()
-    pkg_lock_ensure_build_stamp(project_root, lock)
+    lock.validate_completeness()?
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
     if pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) == {
         .Ok(_) -> {}
         .Err(error) -> return Err(LockError.Invalid("could not write `{UNIFIED_LOCK_FILE}`: {error.message()}"))

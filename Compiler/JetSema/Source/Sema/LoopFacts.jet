@@ -81,7 +81,7 @@ sema_loop_range_facts: fn(tree: BodyTree, local: String, start: Int, end: Int, s
     if low < 0 || high >= SEMA_LOOP_EXTENT_LIMIT -> return None
     extent: if exclusive -> high else -> high + 1
     ^scan: SemaLoopScan{local: local, extent: extent, readable: true, early_exit: false, effect_free: true, independent: true, aliasing_free: true, element: None, proven: [Int]{}, written: [String]{}, read_elsewhere: [String]{}}
-    loop row in body -> sema_loop_scan_stmt(tree, row, scan, program, context)
+    loop row in body -> sema_loop_scan_stmt(tree, row, ^scan, program, context)
     if !scan.readable -> return None
     loop name in scan.read_elsewhere {
         if scan.written.contains(name) -> scan.independent = false
@@ -111,31 +111,31 @@ sema_loop_scan_stmt: fn(tree: BodyTree, row: Int, scan: ^SemaLoopScan, program: 
                     if target.name == scan.local -> scan.readable = false
                     scan.independent = false
                 }
-                .Expr(target) -> sema_loop_scan_write(tree, target, scan, program, context)
+                .Expr(target) -> sema_loop_scan_write(tree, target, ^scan, program, context)
             }
-            sema_loop_scan_expr(tree, value, scan, program, context)
+            sema_loop_scan_expr(tree, value, ^scan, program, context)
         }
         .Let(bound, _, init, _, _, _) -> {
             if bound.name == scan.local -> scan.readable = false
-            sema_loop_scan_expr(tree, init, scan, program, context)
+            sema_loop_scan_expr(tree, init, ^scan, program, context)
         }
-        .ExprStmt(value, _) -> { sema_loop_scan_expr(tree, value, scan, program, context) }
+        .ExprStmt(value, _) -> { sema_loop_scan_expr(tree, value, ^scan, program, context) }
         .If(condition, then_body, else_body, _, _) -> {
-            sema_loop_scan_condition(tree, condition, scan, program, context)
-            loop inner in then_body -> sema_loop_scan_stmt(tree, inner, scan, program, context)
+            sema_loop_scan_condition(tree, condition, ^scan, program, context)
+            loop inner in then_body -> sema_loop_scan_stmt(tree, inner, ^scan, program, context)
             if else_body == .Val(rows) {
-                loop inner in rows -> sema_loop_scan_stmt(tree, inner, scan, program, context)
+                loop inner in rows -> sema_loop_scan_stmt(tree, inner, ^scan, program, context)
             }
         }
         .Return(value, _) -> {
             scan.early_exit = true
             if value == .Val(returned) {
-                sema_loop_scan_expr(tree, returned, scan, program, context)
+                sema_loop_scan_expr(tree, returned, ^scan, program, context)
             }
         }
         .Break(_, _) | .Continue(_, _) -> { scan.early_exit = true }
         .Inline(rows, _) -> {
-            loop inner in rows -> sema_loop_scan_stmt(tree, inner, scan, program, context)
+            loop inner in rows -> sema_loop_scan_stmt(tree, inner, ^scan, program, context)
         }
         .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .BreakValue(_, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .SentryPolicy(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) | .GCEdit(_, _, _, _, _, _, _) -> {
             scan.readable = false
@@ -145,10 +145,10 @@ sema_loop_scan_stmt: fn(tree: BodyTree, row: Int, scan: ^SemaLoopScan, program: 
 
 sema_loop_scan_condition: fn(tree: BodyTree, condition: BodyIfCond, scan: ^SemaLoopScan, program: SemaProgramTables, context: SemaCheckContext) Never! {
     if condition == {
-        .Plain(value) -> { sema_loop_scan_expr(tree, value, scan, program, context) }
+        .Plain(value) -> { sema_loop_scan_expr(tree, value, ^scan, program, context) }
         .And(left, right) -> {
-            sema_loop_scan_condition(tree, left, scan, program, context)
-            sema_loop_scan_condition(tree, right, scan, program, context)
+            sema_loop_scan_condition(tree, left, ^scan, program, context)
+            sema_loop_scan_condition(tree, right, ^scan, program, context)
         }
         .IfLet(_, _) -> scan.readable = false
     }
@@ -162,14 +162,14 @@ sema_loop_scan_write: fn(tree: BodyTree, target: Int, scan: ^SemaLoopScan, progr
             scan.element = Val(sema_type_syntax_in(program, context, body_type_id(tree, target)))
         }
         name: sema_loop_local_name(tree, base) ?? ""
-        if sema_loop_scan_access(tree, base, index, scan, program, context) && name != "" {
+        if sema_loop_scan_access(tree, base, index, ^scan, program, context) && name != "" {
             if !scan.written.contains(name) -> scan.written.push(name)
         } else { scan.independent = false }
-        sema_loop_scan_expr(tree, index, scan, program, context)
+        sema_loop_scan_expr(tree, index, ^scan, program, context)
         return
     }
     scan.independent = false
-    sema_loop_scan_expr(tree, target, scan, program, context)
+    sema_loop_scan_expr(tree, target, ^scan, program, context)
 }
 
 // One read or write `base[index]`: whether it is at the loop index. An access
@@ -211,36 +211,36 @@ sema_loop_scan_expr: fn(tree: BodyTree, id: Int, scan: ^SemaLoopScan, program: S
             if overflow || (tid.id != TYPE_ID_FLOAT.id && tid.id != TYPE_ID_BOOL.id) {
                 scan.effect_free = false
             }
-            sema_loop_scan_expr(tree, lhs, scan, program, context)
-            sema_loop_scan_expr(tree, rhs, scan, program, context)
+            sema_loop_scan_expr(tree, lhs, ^scan, program, context)
+            sema_loop_scan_expr(tree, rhs, ^scan, program, context)
         }
         .CompareChain(operands, _, _) -> {
-            loop operand in operands -> sema_loop_scan_expr(tree, operand, scan, program, context)
+            loop operand in operands -> sema_loop_scan_expr(tree, operand, ^scan, program, context)
         }
         .Unary(_, operand) -> {
             // An Int negation can overflow; Float and Bool operators cannot stop.
             tid: body_type_id(tree, id)
             if tid.id != TYPE_ID_FLOAT.id && tid.id != TYPE_ID_BOOL.id -> scan.effect_free = false
-            sema_loop_scan_expr(tree, operand, scan, program, context)
+            sema_loop_scan_expr(tree, operand, ^scan, program, context)
         }
         .Move(value) | .Clone(value, _) | .ExplicitCopy(value) -> {
-            sema_loop_scan_expr(tree, value, scan, program, context)
+            sema_loop_scan_expr(tree, value, ^scan, program, context)
         }
-        .Field(receiver, _) -> { sema_loop_scan_expr(tree, receiver, scan, program, context) }
+        .Field(receiver, _) -> { sema_loop_scan_expr(tree, receiver, ^scan, program, context) }
         .Index(base, index, _, _, _, _) -> {
             if scan.element == None {
                 scan.element = Val(sema_type_syntax_in(program, context, body_type_id(tree, id)))
             }
-            if !sema_loop_scan_access(tree, base, index, scan, program, context) {
+            if !sema_loop_scan_access(tree, base, index, ^scan, program, context) {
                 name: sema_loop_local_name(tree, base) ?? ""
                 if name != "" -> scan.read_elsewhere.push(name)
             }
-            sema_loop_scan_expr(tree, base, scan, program, context)
-            sema_loop_scan_expr(tree, index, scan, program, context)
+            sema_loop_scan_expr(tree, base, ^scan, program, context)
+            sema_loop_scan_expr(tree, index, ^scan, program, context)
         }
         .Call(_, _, args) -> {
             scan.effect_free = false
-            loop arg in args -> sema_loop_scan_expr(tree, arg.value, scan, program, context)
+            loop arg in args -> sema_loop_scan_expr(tree, arg.value, ^scan, program, context)
         }
         .StrLit(_) | .InlineBlock(_) | .Uninit | .CtLit(_) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {
             scan.readable = false

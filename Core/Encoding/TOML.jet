@@ -33,13 +33,13 @@ syntax_error: fn(format: EncodingFormat, offset: Int, line: Int, column: Int, pa
     }
 }
 
-parse: fn(text: String) -> Dyn EncodingError! { parse_toml(text, false) }
+parse: fn(text: String) -> Dyn EncodingError! { parse_toml(text, false)? }
 
 /// TOML → `Dyn`, except that a key defined again keeps the later value at the
 /// first definition's position.
-parse_allow_duplicates: fn(text: String) -> Dyn EncodingError! { parse_toml(text, true) }
+parse_allow_duplicates: fn(text: String) -> Dyn EncodingError! { parse_toml(text, true)? }
 
-decode: fn(text: String) -> Dyn EncodingError! { parse_toml(text, false) }
+decode: fn(text: String) -> Dyn EncodingError! { parse_toml(text, false)? }
 
 // Compiler-private typed entry for `toml.decode<T>(text)`: the document's
 // tree decodes into the target, a parse failure as one root FieldError.
@@ -49,9 +49,9 @@ decode: fn(text: String) -> Dyn EncodingError! { parse_toml(text, false) }
     Ok(value)
 }
 
-loads: fn(text: String) -> Dyn EncodingError! { parse(text) }
+loads: fn(text: String) -> Dyn EncodingError! { parse(text)? }
 
-load: fn(text: String) -> Dyn EncodingError! { parse(text) }
+load: fn(text: String) -> Dyn EncodingError! { parse(text)? }
 
 to_string: fn<T: Encode>(value: T) -> String Never! { render_toml(value.encode()) }
 
@@ -216,7 +216,7 @@ TOMLParser: struct {
             if b == (U8{91}) {
                 line: self.line
                 column: self.column
-                header: self.parse_header()
+                header: self.parse_header()?
                 self.__record(header, line, column)
                 current = header
                 next
@@ -224,7 +224,7 @@ TOMLParser: struct {
             at: self.index
             line: self.line
             column: self.column
-            keys: self.parse_dotted_key()
+            keys: self.parse_dotted_key()?
             ^path: [String]{}
             loop k in current -> path.push(k.copy())
             loop k in keys -> path.push(k.copy())
@@ -233,7 +233,7 @@ TOMLParser: struct {
             got: self.bump() ?? return Err(self.fail("expected '=' after a key"))
             if got != (U8{61}) -> return Err(self.fail("expected '=' after a key"))
             self.skip_ws() ?? return Err(self.fail("TOML whitespace scan failed"))
-            value: self.parse_value()
+            value: self.parse_value()?
             _: self.assign(current, keys, value) ?? return Err(err)
             self.skip_space() ?? return Err(self.fail("TOML whitespace scan failed"))
         }
@@ -249,13 +249,13 @@ TOMLParser: struct {
             _: self.bump()
         }
         ^keys: [String]{}
-        key: self.parse_key()
+        key: self.parse_key()?
         keys.push(key)
         loop {
             b: self.peek() ?? (U8{0})
             if b != (U8{46}) -> break
             _: self.bump()
-            key2: self.parse_key()
+            key2: self.parse_key()?
             keys.push(key2)
         }
         self.skip_ws() ?? return Err(self.fail("TOML whitespace scan failed"))
@@ -276,7 +276,7 @@ TOMLParser: struct {
     parse_key: fn(^self) -> String EncodingError! {
         self.skip_ws() ?? return Err(self.fail("TOML whitespace scan failed"))
         b: self.peek() ?? return Err(self.fail("expected a key"))
-        if b == (U8{34}) -> return self.parse_basic_string()
+        if b == (U8{34}) -> return self.parse_basic_string()?
         ^out: [U8]{}
         loop {
             c: self.peek() ?? break
@@ -292,13 +292,13 @@ TOMLParser: struct {
 
     parse_dotted_key: fn(^self) -> [String] EncodingError! {
         ^keys: [String]{}
-        key: self.parse_key()
+        key: self.parse_key()?
         keys.push(key)
         loop {
             b: self.peek() ?? (U8{0})
             if b != (U8{46}) -> break
             _: self.bump()
-            next_key: self.parse_key()
+            next_key: self.parse_key()?
             keys.push(next_key)
         }
         Ok(keys)
@@ -313,18 +313,18 @@ TOMLParser: struct {
         }
         if n == {
             34 -> {
-                s: self.parse_basic_string()
+                s: self.parse_basic_string()?
                 return Ok(Dyn.Text(s))
             }
             39 -> {
-                s: self.parse_literal_string()
+                s: self.parse_literal_string()?
                 return Ok(Dyn.Text(s))
             }
-            91 -> return self.parse_array()
-            123 -> return self.parse_inline_table()
-            116 -> return self.parse_word("true", Dyn.Bool(true))
-            102 -> return self.parse_word("false", Dyn.Bool(false))
-            else -> self.parse_number_or_text()
+            91 -> return self.parse_array()?
+            123 -> return self.parse_inline_table()?
+            116 -> return self.parse_word("true", Dyn.Bool(true))?
+            102 -> return self.parse_word("false", Dyn.Bool(false))?
+            else -> self.parse_number_or_text()?
         }
     }
 
@@ -383,7 +383,7 @@ TOMLParser: struct {
 
     parse_array: fn(^self) -> Dyn EncodingError! {
         _: self.bump()
-        enter_nesting(self) ?? return Err(err)
+        enter_nesting(^self) ?? return Err(err)
         ^items: [Dyn]{}
         loop {
             self.skip_space() ?? return Err(self.fail("TOML whitespace scan failed"))
@@ -393,7 +393,7 @@ TOMLParser: struct {
                 self.depth -= 1
                 return Ok(Dyn.Array(items))
             }
-            value: self.parse_value()
+            value: self.parse_value()?
             items.push(value)
             self.skip_space() ?? return Err(self.fail("TOML whitespace scan failed"))
             b: self.peek() ?? return Err(self.fail("unterminated TOML array"))
@@ -411,7 +411,7 @@ TOMLParser: struct {
 
     parse_inline_table: fn(^self) -> Dyn EncodingError! {
         _: self.bump()
-        enter_nesting(self) ?? return Err(err)
+        enter_nesting(^self) ?? return Err(err)
         // Dyn objects retain insertion order; `names` holds where each key
         // is first defined, for a repeat's report.
         ^entries: Dyn.object()
@@ -427,7 +427,7 @@ TOMLParser: struct {
             at: self.index
             line: self.line
             column: self.column
-            key: self.parse_key()
+            key: self.parse_key()?
             if names.get(key) == .Val(first) {
                 if !self.allow_duplicates {
                     return Err(self.__repeated(key, at, line, column, first))
@@ -437,7 +437,7 @@ TOMLParser: struct {
             eq: self.bump() ?? return Err(self.fail("expected '='"))
             if eq != (U8{61}) -> return Err(self.fail("expected '='"))
             self.skip_ws() ?? return Err(self.fail("TOML whitespace scan failed"))
-            value: self.parse_value()
+            value: self.parse_value()?
             entries[key] = value
             self.skip_ws() ?? return Err(self.fail("TOML whitespace scan failed"))
             b: self.peek() ?? return Err(self.fail("unterminated TOML inline table"))
