@@ -32,6 +32,7 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [TaskGroup](TaskGroup.jet) — Structured `task.group` with nested combinators.
 - [TaskGroupParameter](TaskGroupParameter.jet) — Pass a task group to a named helper.
 - [TaskPanic](TaskPanic.jet) — A joined child keeps its panic text and task identity on the TaskFailure rail.
+- [TaskNestedJoin](TaskNestedJoin.jet) — `task f()` of a fallible `f` is a `Task<T E!>`; its join matches `.Ok(.Ok(v))`, `.Ok(.Err(e))` and `.Err(failure)` directly.
 - [Tasks](Tasks.jet)
 - [TasksJoinAll](TasksJoinAll.jet) — A bound `Task` handle owes `join`.
 - [TaskStateDuty](TaskStateDuty.jet) — Task state and join duty are compiler facts.

@@ -1,0 +1,81 @@
+// `task f()` of a fallible `f` is a `Task<T E!>`: the call's own failure stays
+// in the task's element and never leaves the spawning function, so the call
+// takes no `?`. The join is `(T E!) TaskFailure!`: a match reads the nested
+// result directly, `h.join() ?? …` or `h.join()?` settles the task rail and
+// yields `T E!`, and `task.all`/`task.race`/`task.any` take such branches like
+// any other.
+package: {
+    name: "task_nested_join"
+    authority: { allow: [IO, Time.Wait] }
+}
+
+#Error
+Bad: enum {
+    Neg(Int),
+}
+
+may: fn(n: Int) -> Int Bad! {
+    if n < 0 -> return Err(Bad.Neg(n))
+    Ok(n * 2)
+}
+
+boom: fn(n: Int) -> Int Bad! {
+    if n > 0 -> panic("worker crash")
+    Ok(n)
+}
+
+show: fn(label: String, n: Int) -> String Never! {
+    h: task may(n)
+    if h.join() == {
+        .Ok(.Ok(v)) -> "{label}: ok={v}"
+        .Ok(.Err(.Neg(e))) -> "{label}: bad={e}"
+        .Err(failure) -> "{label}: task={failure.detail()}"
+    }
+}
+
+crashed: fn() -> String Never! {
+    h: task boom(1)
+    if h.join() == {
+        .Ok(.Ok(v)) -> "crash: ok={v}"
+        .Ok(.Err(.Neg(e))) -> "crash: bad={e}"
+        .Err(failure) -> "crash: task={failure.detail()}"
+    }
+}
+
+// The join's own failure is handled with `??`; the inner `Int Bad!` is this
+// function's result as it stands.
+settled: fn(n: Int) -> Int Bad! {
+    h: task may(n)
+    inner: h.join() ?? return Err(Bad.Neg(0))
+    inner
+}
+
+// `?` passes the task rail up and keeps the inner `Int Bad!` as a value.
+passed: fn(n: Int) -> (Int Bad!) TaskFailure! {
+    h: task may(n)
+    inner: h.join()?
+    Ok(inner)
+}
+
+text: fn(result: Int Bad!) -> String Never! {
+    if result == {
+        .Ok(v) -> "ok={v}"
+        .Err(.Neg(e)) -> "bad={e}"
+    }
+}
+
+run: fn() {
+    print(show("five", 5))
+    print(show("neg", -3))
+    print(crashed())
+    print("settled: {text(settled(4))}")
+    print("settled neg: {text(settled(-2))}")
+    if passed(-6) == {
+        .Ok(inner) -> print("passed: {text(inner)}")
+        .Err(failure) -> print("passed: task={failure.detail()}")
+    }
+    all: task.all {may(1), may(-2)} ?? panic("task.all failed")
+    print("all: {text(all[0])}, {text(all[1])}")
+    print("race: {text(task.race {may(3), may(3)} ?? panic("race failed"))}")
+    print("any: {text(task.any {may(-7), may(-7)} ?? panic("any failed"))}")
+}

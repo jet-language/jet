@@ -4893,6 +4893,17 @@ by the failure route, as for every `#SingleUse` value. A failure is
 task body whose element is not a `Result` or `Option` stops the task as a panic
 does: its join reports `.Panicked(reason)` with the error's text.
 
+`task f()` whose call `f()` fails with a typed `T E!` (an `E` other than the
+default `Err`) and has no other expected task type is a `Task<T E!>`: the
+call's failure stays in the task's own element and never leaves the spawning
+function, so the call takes no `?` mark. Its join is `(T E!) TaskFailure!` and
+matches `.Ok(.Ok(v))`, `.Ok(.Err(e))`, and `.Err(failure)` directly;
+`h.join() ?? …` or `h.join()?` settles the task rail and yields `T E!`.
+`task.all`, `task.race`, and `task.any` take such branches like any other. A
+call on the default `Err` route and a marked `task f()?` keep passing the
+failure out of the body. The example and golden output are
+`Examples/Concurrency/TaskNestedJoin.jet` and `TaskNestedJoin.out`.
+
 `handle.detach()` consumes the handle and lets the task run in the background;
 it discharges the same duty. Detach is sound only when the child owns all data it
 can use. A detached child that captures or returns a `view` borrow reports

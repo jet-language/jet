@@ -1163,7 +1163,27 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, che
             }
         }
     }
-    checked_body: sema_check_expression_with_lambda_escapes(args[0].expr, expected_body, ^check, Val(true))
+    // `task f()` whose unmarked call fails with a typed `T E!` keeps that
+    // failure in the task's own element (`Task<T E!>`): the body is
+    // `{ f()? }` into the task's own carrier, so the failure never leaves the
+    // spawning function and needs no mark there. A join matches
+    // `.Ok(.Ok(v))`/`.Ok(.Err(e))`/`.Err(failure)` with no typed wrapper. The
+    // default `Err` route (an unannotated callee's) and a marked `task f()?`
+    // still pass the failure up.
+    // copy: `args` is a read parameter; the body check may take its own copy.
+    ^body_expr: args[0].expr.copy()
+    if check.context.taskgroups.spawn_body && expected_body == None && args[0].expr == .Lambda(spawn_lambda, lambda_id) {
+        if spawn_lambda.params.len() == 0 && spawn_lambda.body == .Expr(spawned) && (spawned == .Call(_, _) || spawned == .MethodCall(_, _, _, _, _, _, _)) {
+            probed: sema_expr_probe_type(spawned, true, ^check)
+            if probed == .Val(result) && result == .Result(_, err) && err != (Type.Named{name: "Never"}) && err != (Type.Named{name: "Err"}) {
+                expected_body = Val(Type.Fn{params: [Type]{}, ret: Val(result.copy()), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+                ^carried: spawn_lambda.copy()
+                carried.body = LambdaBody.Expr{value: Expr.Try{value: spawned.copy(), span: expr_span(spawned), conversion: TryConvert.NoConversion, context: None, id: AST_NODE_GENERATED}}
+                body_expr = Expr.Lambda{lambda: carried, id: lambda_id}
+            }
+        }
+    }
+    checked_body: sema_check_expression_with_lambda_escapes(body_expr, expected_body, ^check, Val(true))
     check.context.taskgroups.combinator_branch = branch
     check.context.taskgroups.spawn_scoped = saved_spawn_scoped
     check.context.taskgroups.spawn_body = saved_spawn_body
