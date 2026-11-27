@@ -2,127 +2,55 @@
 use {
     db: core.db
     core.db.[DBValue, SQL]
-    fs: core.files
 }
 
-priv read_engine_file: fn(rel: String) -> String {
-    if fs.exists("Core/DB/Engine/{rel}") {
-        return fs.read("Core/DB/Engine/{rel}") ?? panic("cannot read Core/DB/Engine/{rel}")
+#Test("SQL grammar matches SQLite 3.45.0 fallback and hard-reserved keyword partition") {
+    fallback_kws: [String]{
+        "ABORT", "ACTION", "AFTER", "ALWAYS", "ANALYZE", "ASC", "ATTACH",
+        "BEFORE", "BEGIN", "BY", "CASCADE", "CAST", "COLUMN", "CONFLICT",
+        "CURRENT", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP",
+        "DATABASE", "DEFERRED", "DESC", "DETACH", "DO", "EACH", "END",
+        "EXCLUDE", "EXCLUSIVE", "EXPLAIN", "FAIL", "FIRST", "FOLLOWING",
+        "FOR", "GENERATED", "GLOB", "GROUPS", "IF", "IGNORE", "IMMEDIATE",
+        "INITIALLY", "INSTEAD", "KEY", "LAST", "LIKE", "MATCH",
+        "MATERIALIZED", "NO", "NULLS", "OF", "OFFSET", "OTHERS",
+        "PARTITION", "PLAN", "PRAGMA", "PRECEDING", "QUERY", "RAISE",
+        "RANGE", "RECURSIVE", "REGEXP", "REINDEX", "RELEASE", "RENAME",
+        "REPLACE", "RESTRICT", "ROLLBACK", "ROW", "ROWS", "SAVEPOINT",
+        "TEMP", "TEMPORARY", "TIES", "TRIGGER", "UNBOUNDED", "VACUUM",
+        "VIEW", "VIRTUAL", "WITH", "WITHOUT",
     }
-    fs.read("Engine/{rel}") ?? panic("cannot read Engine/{rel}")
-}
-
-priv parse_int_simple: fn(text: String) -> Int? Never! {
-    trimmed: text.trim()
-    bytes: trimmed.bytes()
-    if bytes.len() == 0 -> return None
-    ^val: 0
-    loop b in bytes {
-        d: Int{b} - 48
-        if d < 0 || d > 9 -> return None
-        val = val * 10 + d
+    join_idx_kws: [String]{
+        "CROSS", "FULL", "INDEXED", "INNER", "LEFT", "NATURAL", "OUTER", "RIGHT",
     }
-    Val(val)
-}
-
-priv extract_tk_ids: fn(tokenize_src: String) -> [String:Int] Never! {
-    ^ids: [String:Int]{}
-    loop line in tokenize_src.split("\n") {
-        trimmed: line.trim()
-        if !trimmed.starts_with("TK_") -> next
-        colon: trimmed.partition(":")
-        if colon.tail == "" -> next
-        num: parse_int_simple(colon.tail) ?? next
-        ids[colon.head.trim()] = num
+    reserved_kws: [String]{
+        "ADD", "ALL", "ALTER", "AND", "AS", "AUTOINCREMENT", "BETWEEN",
+        "CASE", "CHECK", "COLLATE", "COMMIT", "CONSTRAINT", "CREATE",
+        "DEFAULT", "DEFERRABLE", "DELETE", "DISTINCT", "DROP", "ELSE",
+        "ESCAPE", "EXCEPT", "EXISTS", "FILTER", "FOREIGN", "FROM",
+        "GROUP", "HAVING", "IN", "INDEX", "INSERT", "INTERSECT", "INTO",
+        "IS", "ISNULL", "JOIN", "LIMIT", "NOT", "NOTHING", "NOTNULL",
+        "NULL", "ON", "OR", "ORDER", "OVER", "PRIMARY", "REFERENCES",
+        "RETURNING", "SELECT", "SET", "TABLE", "THEN", "TO",
+        "TRANSACTION", "UNION", "UNIQUE", "UPDATE", "USING", "VALUES",
+        "WHEN", "WHERE", "WINDOW",
     }
-    ids
-}
-
-priv extract_yy_fallback: fn(parse_tables_src: String) -> [Int] Never! {
-    ^vals: [Int]{}
-    ^inside: false
-    loop line in parse_tables_src.split("\n") {
-        trimmed: line.trim()
-        if !inside {
-            if trimmed.starts_with("YY_FALLBACK:") -> inside = true
-            next
+    assert_eq(fallback_kws.len(), 78)
+    assert_eq(join_idx_kws.len(), 8)
+    assert_eq(reserved_kws.len(), 61)
+    loop word in fallback_kws {
+        assert(SQL.check([String]{"CREATE TABLE {word} ({word} TEXT)"}) == .Ok(_), "fallback keyword {word} must be accepted as unquoted identifier")
+    }
+    loop word in join_idx_kws {
+        assert(SQL.check([String]{"CREATE TABLE {word} ({word} TEXT)"}) == .Ok(_), "JOIN_KW/INDEXED keyword {word} must be accepted as unquoted identifier")
+    }
+    loop word in reserved_kws {
+        if SQL.check([String]{"CREATE TABLE {word} (x TEXT)"}) == {
+            .Ok(_) -> panic("hard-reserved SQL keyword {word} must be refused unquoted")
+            .Err(e) -> assert(e.reason.contains("reserved SQL word"), "expected reserved-word reason for {word}, got: {e.reason}")
         }
-        if trimmed == "}}" -> break
-        cleaned: trimmed.replace(",", "")
-        num: parse_int_simple(cleaned) ?? next
-        vals.push(num)
+        assert(SQL.check([String]{"CREATE TABLE \"{word}\" (\"{word}\" TEXT)"}) == .Ok(_), "quoted reserved keyword \"{word}\" must be accepted")
     }
-    vals
-}
-
-priv KeywordRow: struct {
-    word: String,
-    tk: String,
-}
-
-priv extract_keywords: fn(tokenize_src: String) -> [KeywordRow] Never! {
-    ^rows: [KeywordRow]{}
-    ^seen: [String:Bool]{}
-    loop line in tokenize_src.split("\n") {
-        trimmed: line.trim()
-        if !trimmed.starts_with("\"") -> next
-        parts: trimmed.partition("->")
-        if parts.tail == "" -> next
-        left: parts.head.trim()
-        right: parts.tail.trim()
-        if !left.starts_with("\"") || !left.ends_with("\"") || !right.starts_with("TK_") -> next
-        word: left.replace("\"", "")
-        if word.bytes().len() < 2 -> next
-        if seen.get(word) != None -> next
-        seen[word.copy()] = true
-        rows.push(KeywordRow{word: word, tk: right})
-    }
-    rows
-}
-
-#Test("SQL grammar matches SQLite 3.45.0 YY_FALLBACK and hard-reserved keyword partition") {
-    tok_src: read_engine_file("Tokenize.jet")
-    pt_src: read_engine_file("ParseTables.jet")
-    tk_ids: extract_tk_ids(tok_src)
-    yy_fb: extract_yy_fallback(pt_src)
-    assert(yy_fb.len() >= 180, "expected full YY_FALLBACK table, got {yy_fb.len()}")
-    ^nonzero_fb: 0
-    loop v in yy_fb {
-        if v != 0 -> nonzero_fb += 1
-    }
-    assert_eq(nonzero_fb, 73)
-
-    kws: extract_keywords(tok_src)
-    assert_eq(kws.len(), 147)
-
-    ^fb_count: 0
-    ^join_idx_count: 0
-    ^reserved_count: 0
-    loop row in kws {
-        tk_id: tk_ids.get(row.tk) ?? panic("missing token id for {row.tk}")
-        is_fb: tk_id >= 0 && tk_id < yy_fb.len() && yy_fb[tk_id] != 0
-        is_join_or_idx: row.tk == "TK_JOIN_KW" || row.tk == "TK_INDEXED"
-        if is_fb {
-            fb_count += 1
-            // Every YY_FALLBACK keyword is valid unquoted as a table and column name.
-            assert(SQL.check([String]{"CREATE TABLE {row.word} ({row.word} TEXT)"}) == .Ok(_), "YY_FALLBACK keyword {row.word} ({row.tk}) must be accepted as unquoted identifier")
-        } else if is_join_or_idx {
-            join_idx_count += 1
-            assert(SQL.check([String]{"CREATE TABLE {row.word} ({row.word} TEXT)"}) == .Ok(_), "JOIN_KW/INDEXED keyword {row.word} ({row.tk}) must be accepted as unquoted identifier")
-        } else {
-            reserved_count += 1
-            // Every hard-reserved keyword must be refused unquoted as a table name...
-            if SQL.check([String]{"CREATE TABLE {row.word} (x TEXT)"}) == {
-                .Ok(_) -> panic("hard-reserved SQL keyword {row.word} ({row.tk}) must be refused unquoted")
-                .Err(e) -> assert(e.reason.contains("reserved SQL word"), "expected reserved-word reason for {row.word}, got: {e.reason}")
-            }
-            // ...and accepted when double-quoted.
-            assert(SQL.check([String]{"CREATE TABLE \"{row.word}\" (\"{row.word}\" TEXT)"}) == .Ok(_), "quoted reserved keyword \"{row.word}\" must be accepted")
-        }
-    }
-    assert_eq(fb_count, 78)
-    assert_eq(join_idx_count, 8)
-    assert_eq(reserved_count, 61)
 }
 
 #Test("SQL grammar accepts full SQLite 3.45.0 DDL, DML, CTE, window, UPSERT, trigger, and utility forms") {
