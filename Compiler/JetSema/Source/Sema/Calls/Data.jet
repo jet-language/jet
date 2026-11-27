@@ -43,18 +43,18 @@ sema_data_check_field_error_under: fn(args: [CallArg], span: Span, expected: Typ
         sema_data_check_discarded_arguments(args, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^segment: sema_data_check_argument("FieldError.under", 0, args[0], Type.String, ^check)
-    inner: sema_check_expression_carrier(args[1].expr, None, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    segment: sema_data_check_argument("FieldError.under", 0, args[0], Type.String, check)
+    inner: sema_check_expression_carrier(args[1].expr, None, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     segment_value: segment ?? return SemaMethodSpecialCheck{handled: true, value: None}
     ^framed: false
     if inner.ty == .Result(_, failure) -> framed = failure == sema_data_decode_error()
     if !framed {
         check.diagnostics.push(sema_error("E0905", expr_span(args[1].expr), "`FieldError.under` expects a result with `[FieldError]` errors", "the framing helper preserves the child result and prefixes every accumulated decode failure", "pass a typed decode/accessor result, such as `tree.field(\"name\")?.decode<T>()`"))
     }
-    segment_row: sema_arena_adopt(^check.context, segment_value)
-    inner_row: sema_arena_adopt(^check.context, inner)
-    ^value: sema_node(^check.context, inner.ty, NodeKind.DecodeUnder{segment: segment_row, inner: inner_row}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    segment_row: sema_arena_adopt(check.context, segment_value)
+    inner_row: sema_arena_adopt(check.context, inner)
+    value: sema_node(check.context, inner.ty, NodeKind.DecodeUnder{segment: segment_row, inner: inner_row}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
 }
 
 sema_data_query_row_type: fn(ty: Type) -> Type? Never! {
@@ -430,7 +430,7 @@ sema_data_check_list_query: fn(receiver: Expr, receiver_value: TExpr, row: Type,
 }
 
 sema_call_try_data_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    ^resolved_ty: sema_call_resolved_type(receiver_value.ty, check.environment.*, check.program.*)
+    resolved_ty: sema_call_resolved_type(receiver_value.ty, check.environment.*, check.program.*)
     if resolved_ty == .Apply(name, parameters) {
         query: sema_data_try_query_method(receiver, receiver_value, name, parameters, method, args, type_args, span, expected, ^check)
         if query.handled -> return query
@@ -487,10 +487,10 @@ sema_data_core_emit_with_accesses: fn(record: CoreCallRecord, call_name: String,
         }
         index += 1
     }
-    ^ownership: sema_ownership_check_call_arguments(^check.state, call_name, params, ^updated_source_args, check.scopes, ^check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(check.state, call_name, params, updated_source_args, check.scopes, check.diagnostics)
     if !ownership.accepted || !ownership.complete -> return None
-    ^fallibility: sema_call_failure_carrier(Val(result_type))
-    if !sema_call_core_record_effects(record, span, type_args, result_type, fallibility, [FunctionDefaultRef]{}, ^check) {
+    fallibility: sema_call_failure_carrier(Val(result_type))
+    if !sema_call_core_record_effects(record, span, type_args, result_type, fallibility, [FunctionDefaultRef]{}, check) {
         return None
     }
 
@@ -638,8 +638,8 @@ sema_call_try_args_decode: fn(module_name: String, member: String, alias: String
 }
 
 sema_data_sql_ascii_equal: fn(left: String, right: String) -> Bool Never! {
-    ^a: left.bytes()
-    ^b: right.bytes()
+    a: left.bytes()
+    b: right.bytes()
     if a.len() != b.len() -> return false
     loop index in 0..<a.len() {
         ^l: a[index]
@@ -661,7 +661,7 @@ sema_data_sql_column_token: fn(raw: String) -> String Never! {
     if pieces.len() > 1 -> value = pieces[pieces.len() - 1]
     pieces = value.split(".").to_list()
     if pieces.len() > 1 -> value = pieces[pieces.len() - 1]
-    ^bytes: value.bytes()
+    bytes: value.bytes()
     ^start: 0
     ^end: bytes.len()
     loop start < end && !sema_data_sql_word_character(bytes[start]) -> start += 1
@@ -698,11 +698,10 @@ sema_data_analytics_sql_literal: fn(expression: Expr) -> String? {
 }
 
 sema_data_analytics_sql_columns: fn(sql: String) -> [String] Never! {
-    ^normalized: sql.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    normalized: sql.replace("\n", " ").replace("\r", " ").replace("\t", " ")
     ^tokens: [String]{}
     loop token in normalized.split(" ") {
-        ^value: token.trim()
-        if value != "" -> tokens.push(value)
+        if token.trim() != "" -> tokens.push(token.trim())
     }
     ^columns: [String]{}
     ^select: -1
@@ -713,20 +712,20 @@ sema_data_analytics_sql_columns: fn(sql: String) -> [String] Never! {
     }
     if select >= 0 && from > select + 1 {
         loop index in (select + 1)..<from {
-            ^token: sema_data_sql_column_token(tokens[index])
+            token: sema_data_sql_column_token(tokens[index])
             if token != "" && token != "*" && !sema_data_sql_ascii_equal(token, "as") {
                 columns.push(token)
             }
         }
     }
     loop (index, token) in tokens {
-        ^offset: if {
+        offset: if {
             sema_data_sql_ascii_equal(token, "where") -> 1
             sema_data_sql_ascii_equal(token, "order") || sema_data_sql_ascii_equal(token, "group") -> 2
             else -> 0
         }
         if offset > 0 && index + offset < tokens.len() {
-            ^name: sema_data_sql_column_token(tokens[index + offset])
+            name: sema_data_sql_column_token(tokens[index + offset])
             if name != "" -> columns.push(name)
         }
     }

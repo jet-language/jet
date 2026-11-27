@@ -155,7 +155,22 @@ db_set_property: fn(db: ^conn.Conn, i_db: Int, prop: Int) Never! {
 
 // Move the Parse out of `p`, leaving an empty one, for a builder to own.
 take_parse: fn(p: ^cg.Parse) -> cg.Parse Never! {
-    ^out: p
+    out: cg.Parse{
+        db: cg.take_conn(p.db),
+        up: EngineGen{unused: 0},
+        f: p.f,
+        outer: p.outer,
+        walks: p.walks,
+        ncs: p.ncs,
+        aggs: p.aggs,
+        idx_exprs: p.idx_exprs,
+        aincs: p.aincs,
+        trigger_prgs: p.trigger_prgs,
+        returnings: p.returnings,
+        renames: p.renames,
+        wfuncs: p.wfuncs,
+        reprepare_vars: p.reprepare_vars,
+    }
     p = cg.parse_new(conn.conn_new(), EngineGen{unused: 0})
     out
 }
@@ -832,8 +847,8 @@ init_one: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, err: ^[
     // The schema table itself, by the parser, as row 1 of a schema.
     schema_name: bld.schema_table(i_db).bytes()
     ^data: init_data_new(i_db, flags)
-    ^args: [[U8]?]{Val("table".bytes()), Val(schema_name), Val(schema_name), Val("1".bytes()), Val(SCHEMA_TABLE_SQL.bytes())}
-    _: init_callback<H>(^h, ^db, ^a, ^data, Val(args))
+    args: [[U8]?]{Val("table".bytes()), Val(schema_name), Val(schema_name), Val("1".bytes()), Val(SCHEMA_TABLE_SQL.bytes())}
+    _: init_callback<H>(h, db, a, data, Val(args))
     db.m_db_flags &= mask
     if data.err != None -> err = data.err
     ^rc: data.rc
@@ -1042,7 +1057,7 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
     if a.ctx.rc != base.OK && a.ctx.rc != base.DONE {
         if p.f.check_schema && !p.db.init.busy -> schema_is_valid(^p, ^a)
         if p.f.has_vdbe {
-            ^v: p.f.v
+            v: p.f.v.copy()
             p.f.v = conn.vdbe_new()
             p.f.has_vdbe = false
             _: aux.finalize<H>(^h, ^p.db, v)
@@ -1054,7 +1069,7 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
         } else { aux.sql_error(^p.db, out.rc) }
     } else {
         if p.f.has_vdbe {
-            ^v: p.f.v
+            v: p.f.v.copy()
             p.f.v = conn.vdbe_new()
             p.f.has_vdbe = false
             out.stmt = v.slot
@@ -1221,8 +1236,8 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
 // sqlite3VdbeFinalize of statement s (none for -1).
 finalize_stmt_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int Never! {
     if s < 0 -> return base.OK
-    ^v: conn.vdbe_take(^db, s)
-    aux.finalize<H>(^h, ^db, v)
+    v: conn.vdbe_take(db, s)
+    aux.finalize<H>(h, db, v)
 }
 
 // ---------------------------------------------------------------------------
@@ -1391,7 +1406,7 @@ prepare_tables: fn(db: ^conn.Conn, sql: [U8], flags: Int) -[DB]> {rc: Int, stmt:
     db.auth_tables = [[U8]]{}
     r: prepare_v3(^db, sql, flags)
     db.has_auth = false
-    ^tables: db.auth_tables
+    tables: db.auth_tables
     db.auth_tables = [[U8]]{}
     {rc: r.rc, stmt: r.stmt, tail: r.tail, tables: tables}
 }

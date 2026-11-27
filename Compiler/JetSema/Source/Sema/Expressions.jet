@@ -263,14 +263,14 @@ sema_expr_integer_range_for_type: fn(ty: Type) -> SemaIntegerRange? {
 }
 
 sema_expr_numeric_widening_to: fn(source: Type, target: Type) -> Bool? {
-    ^source_base: sema_expr_numeric_base(source)
-    ^target_base: sema_expr_numeric_base(target)
+    source_base: sema_expr_numeric_base(source)
+    target_base: sema_expr_numeric_base(target)
     if type_identity_equal(source, target) && sema_expr_is_numeric(source) -> return Val(false)
-    ^source_bounds: sema_expr_integer_range_for_type(source)
-    ^target_bounds: sema_expr_integer_range_for_type(target)
+    source_bounds: sema_expr_integer_range_for_type(source)
+    target_bounds: sema_expr_integer_range_for_type(target)
     if source_bounds != None && target_bounds != None {
-        source_range: source_bounds ?? SemaIntegerRange{lo: 0, hi: 0}
-        target_range: target_bounds ?? SemaIntegerRange{lo: 0, hi: 0}
+        source_range: source_bounds
+        target_range: target_bounds
         // Interval containment is the only fixed-width widening; a pair that
         // neither contains has no join (`U8` and `I8`).
         if target_range.lo <= source_range.lo && source_range.hi <= target_range.hi {
@@ -318,8 +318,8 @@ sema_expr_numeric_widening_to: fn(source: Type, target: Type) -> Bool? {
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
-        ^precision: if target_base == Type.Float32 -> 24 else -> 53
-        ^exact: if signed -> bits <= precision + 1 else -> bits <= precision
+        precision: if target_base == Type.Float32 -> 24 else -> 53
+        exact: if signed -> bits <= precision + 1 else -> bits <= precision
         return Val(!exact)
     }
     None
@@ -338,12 +338,12 @@ sema_expr_numeric_join: fn(left: Type, right: Type) -> Type? {
 }
 
 sema_expr_numeric_join_values: fn(left: TExpr, right: TExpr) -> Type? {
-    ^left_literal: sema_expr_integer_literal_value(left)
-    ^right_literal: sema_expr_integer_literal_value(right)
+    left_literal: sema_expr_integer_literal_value(left)
+    right_literal: sema_expr_integer_literal_value(right)
     if left_literal != None {
         if right.ty == {
             .IntN(signed, bits) -> {
-                if sema_expr_integer_fits(left_literal ?? 0, signed, bits) -> return Val(right.ty)
+                if sema_expr_integer_fits(left_literal, signed, bits) -> return Val(right.ty)
                 return Val(Type.Int)
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -352,7 +352,7 @@ sema_expr_numeric_join_values: fn(left: TExpr, right: TExpr) -> Type? {
     if right_literal != None {
         if left.ty == {
             .IntN(signed, bits) -> {
-                if sema_expr_integer_fits(right_literal ?? 0, signed, bits) -> return Val(left.ty)
+                if sema_expr_integer_fits(right_literal, signed, bits) -> return Val(left.ty)
                 return Val(Type.Int)
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -375,13 +375,13 @@ sema_expr_numeric_value_widening: fn(value: TExpr, target: Type) -> Bool? {
 }
 
 sema_expr_numeric_rust_type: fn(ty: Type) -> String? {
-    ^base: sema_expr_numeric_base(ty)
+    base: sema_expr_numeric_base(ty)
     if base == {
         .Int -> return Val("i64")
         .Float -> return Val("f64")
         .Float32 -> return Val("f32")
         .IntN(signed, bits) -> {
-            ^prefix: if signed -> "i" else -> "u"
+            prefix: if signed -> "i" else -> "u"
             if bits == 8 || bits == 16 || bits == 32 || bits == 64 -> return Val("{prefix}{bits}")
         }
         .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -390,7 +390,7 @@ sema_expr_numeric_rust_type: fn(ty: Type) -> String? {
 }
 
 sema_expr_numeric_host_kind: fn(ty: Type) -> Int? {
-    ^base: sema_expr_numeric_base(ty)
+    base: sema_expr_numeric_base(ty)
     if base == {
         .IntN(signed, bits) -> {
             if {
@@ -489,8 +489,8 @@ sema_expr_integer_literal_value: fn(value: TExpr) -> Int? {
 }
 
 sema_expr_numeric_conversion: fn(value: TExpr, target: Type, span: Span, line: Int) -> TExpr? {
-    ^source: sema_expr_numeric_base(value.ty)
-    ^destination: sema_expr_numeric_base(target)
+    source: sema_expr_numeric_base(value.ty)
+    destination: sema_expr_numeric_base(target)
     // A transparent fact tag (`#Raw Int`) has its inner type's identity; the
     // operand still takes the plain numeric type the operator computes in.
     tagged: value.ty == .Tagged(_, _)
@@ -506,7 +506,7 @@ sema_expr_numeric_conversion: fn(value: TExpr, target: Type, span: Span, line: I
             operation = Val(TNumericOp.CheckedIntToFloat{source_signed: source_signed, target_f32: destination == Type.Float32, line: line})
         }
     }
-    ^destination_is_fixed: if destination == {
+    destination_is_fixed: if destination == {
         .IntN(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -571,12 +571,12 @@ sema_expr_precise_name: fn(ty: Type) -> String? {
 sema_expr_precise_integer: fn(value: TExpr, type_name_value: String, span: Span) -> TExpr? {
     literal: sema_expr_integer_literal_value(value) ?? return None
     if type_name_value == "Fraction" {
-        ^one: sema_tree_node(Type.Int, TExprKind.IntLit{value: 1, width: None}, span)
+        one: sema_tree_node(Type.Int, TExprKind.IntLit{value: 1, width: None}, span)
         numerator: sema_expr_unbounded_integer_literal(literal, span)
         return Val(sema_tree_node(Type.Named{name: "Fraction"}, TExprKind.PreciseBuiltin{type_name: "Fraction", function: "from_parts", args: [TExpr]{numerator, one}}, span))
     }
     if type_name_value == "Decimal" {
-        ^text: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: "{literal}"}}}, span)
+        text: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: "{literal}"}}}, span)
         return Val(sema_tree_node(Type.Named{name: "Decimal"}, TExprKind.PreciseBuiltin{type_name: "Decimal", function: "from_str", args: [TExpr]{text}}, span))
     }
     None
@@ -588,8 +588,8 @@ sema_expr_decimal_from_int: fn(value: TExpr, span: Span) -> TExpr Never! {
 
 sema_expr_precise_complex: fn(value: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
     if !sema_expr_is_numeric(value.ty) -> return None
-    real: sema_expr_numeric_literal_conversion(value, Type.Float, span, line, ^check.diagnostics) ?? return None
-    ^imaginary: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
+    real: sema_expr_numeric_literal_conversion(value, Type.Float, span, line, check.diagnostics) ?? return None
+    imaginary: sema_node(check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
     Val(sema_tree_node(Type.Named{name: "Complex"}, TExprKind.PreciseBuiltin{type_name: "Complex", function: "from_parts", args: [TExpr]{real, imaginary}}, span))
 }
 
@@ -608,7 +608,7 @@ sema_expr_precise_quaternion: fn(value: TExpr, span: Span, line: Int, check: ^Se
 // The owned operator trait a binary operator calls (`Equatable` for `!=`):
 // the trait that fills the operator's role.
 sema_expr_operator_trait: fn(op: BinOp) -> String? {
-    ^owned: owned_trait_for_role(owned_operator_role(sema_expr_binary_name(op))) ?? return None
+    owned: owned_trait_for_role(owned_operator_role(sema_expr_binary_name(op))) ?? return None
     Val(owned.name.move())
 }
 
@@ -695,14 +695,14 @@ sema_expr_operator_resolution: fn(op: BinOp, lhs: Type, rhs: Type, span: Span, e
     trait_name: sema_expr_operator_trait(op) ?? return None
     method: sema_expr_operator_method(op) ?? return None
     graph: program.registration_graph
-    ^direct: sema_expr_registration_operator_candidates(graph, lhs, rhs, trait_name, method, false, span, environment, program, ^scopes, ^diagnostics)
+    direct: sema_expr_registration_operator_candidates(graph, lhs, rhs, trait_name, method, false, span, environment, program, scopes, diagnostics)
     if direct.len() > 1 {
         diagnostics.push(sema_error("E0772", span, "this operator matches more than one callable body", "operator dispatch requires one exact registered trait implementation", "remove the duplicate operator implementation or make the right-hand type unambiguous"))
         return None
     }
     if direct.len() == 1 -> return Val(direct[0])
     if sema_expr_operator_commutative(op) {
-        ^reverse: sema_expr_registration_operator_candidates(graph, rhs, lhs, trait_name, method, true, span, environment, program, ^scopes, ^diagnostics)
+        reverse: sema_expr_registration_operator_candidates(graph, rhs, lhs, trait_name, method, true, span, environment, program, scopes, diagnostics)
         if reverse.len() > 1 {
             diagnostics.push(sema_error("E0772", span, "this operator matches more than one callable body", "commutative operator dispatch requires one exact registered trait implementation", "remove the duplicate operator implementation or make the right-hand type unambiguous"))
             return None
@@ -725,8 +725,8 @@ sema_expr_operator_ordering_variant: fn(op: BinOp) -> String Never! {
 }
 
 sema_expr_operator_ordering_test: fn(op: BinOp, comparison: TExpr, span: Span, line: Int) -> TExpr Never! {
-    ^variant: sema_expr_operator_ordering_variant(op)
-    ^ordering: sema_tree_node(Type.Named{name: "Ordering"}, TExprKind.EnumLit{enum_type: "Ordering", variant: variant, payload: TEnumPayload.Unit}, span)
+    variant: sema_expr_operator_ordering_variant(op)
+    ordering: sema_tree_node(Type.Named{name: "Ordering"}, TExprKind.EnumLit{enum_type: "Ordering", variant: variant, payload: TEnumPayload.Unit}, span)
     ^test_op: BinOp.Eq
     if op == BinOp.Le || op == BinOp.Ge || op == BinOp.Ne -> test_op = BinOp.Ne
     sema_tree_node(Type.Bool, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: comparison, rhs: ordering}, span)
@@ -770,9 +770,9 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
         argument_expr = left
     }
     site: SemaOperatorSite{negated: op == BinOp.Ne, receiver: expr_span(receiver_expr), argument: expr_span(argument_expr), bare: sema_expr_operand_bare(receiver_expr)}
-    ^argument: CallArg{convention: AccessConvention.Read, expr: argument_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    argument: CallArg{convention: AccessConvention.Read, expr: argument_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     check.scopes.ownership_call_depth += 1
-    ^checked: sema_call_check_method_candidate_from_value_owned(^check, receiver_expr, receiver_value, resolved.candidate, [CallArg]{argument}, [SemaCallDefaultValue]{}, span, None)
+    checked: sema_call_check_method_candidate_from_value_owned(check, receiver_expr, receiver_value, resolved.candidate, [CallArg]{argument}, [SemaCallDefaultValue]{}, span, None)
     check.scopes.ownership_call_depth -= 1
     value_checked: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value_checked.return_view_facts})
@@ -795,12 +795,12 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
     }
     if op == BinOp.Eq || op == BinOp.Ne {
         if resolved.candidate.method.name == "compare" {
-            ^result: sema_expr_operator_ordering_test(op, value, span, line)
-            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            result: sema_expr_operator_ordering_test(op, value, span, line)
+            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, check.diagnostics)
         }
         if op == BinOp.Ne {
-            ^result: sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span)
-            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            result: sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span)
+            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, check.diagnostics)
         }
     }
     if op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge {
@@ -847,7 +847,7 @@ sema_expr_registration_operator_candidates: fn(graph: SemaRegistrationGraph, rec
         receiver_name = scalar_name
     }
     caller_module: scopes.module_identity
-    ^caller_package: environment.package_identity
+    caller_package: environment.package_identity
     // Only the nominals and impls registered under the receiver's base name,
     // in the module/row order of the whole-graph scans these rows replace.
     // The rows are keyed by the declared spelling (`Vec2`); a resolved
@@ -1193,8 +1193,8 @@ sema_expr_expected_trait_coercion: fn(value: ^^TExpr, required: Type, offered: T
         .TraitObject(bounds) -> {
             if bounds.len() != 1 -> return updated
             if offered == .TraitObject(_) -> return updated
-            ^source: updated
-            tree_expr_retype(^updated, required)
+            source: updated
+            tree_expr_retype(updated, required)
             updated.kind = TExprKind.TraitBox{value: source, target: required}
             return updated
         }
@@ -1268,7 +1268,7 @@ sema_expr_none_comparison_refused: fn(ty: Type, equal: Bool, span: Span, check: 
 // None when it does not lift. Decided from the types alone, so an owning
 // caller moves its value into the lift.
 sema_expr_optional_lift_type: fn(required: Type, offered: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Type? {
-    ^normalized: sema_expr_unwrap_tag(required)
+    normalized: sema_expr_unwrap_tag(required)
     ^lifts: false
     if normalized == {
         .Option(payload) -> {
@@ -1298,7 +1298,7 @@ sema_expr_expected: fn(value: TExpr, expected: Type?, environment: SemaScopeEnvi
 }
 
 sema_expr_expected_owned: fn(value: ^^TExpr, expected: Type?, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> TExpr? {
-    ^owned: value.move()
+    owned: value.move()
     // `expected` is known present below this line.
     if expected == None -> return Val(owned.move())
     // A `Never` value never arrives, so it fits every slot whatever its type:
@@ -1309,8 +1309,8 @@ sema_expr_expected_owned: fn(value: ^^TExpr, expected: Type?, environment: SemaS
     // A value of the very named type expected resolves to the same type on
     // both sides: no Dyn wrap, lift, zone or trait coercion applies to it.
     if sema_type_same_named(expected, owned.ty) -> return Val(owned.move())
-    ^required: sema_expr_expected_type(expected, environment, program)
-    ^offered: sema_expr_expected_type(owned.ty, environment, program)
+    required: sema_expr_expected_type(expected, environment, program)
+    offered: sema_expr_expected_type(owned.ty, environment, program)
     // A Dyn has no truthiness, and a wrappable value placed where a Dyn is
     // expected wraps into one. A literal map keeps its source order; any other
     // value goes through its Encode.
@@ -1497,8 +1497,8 @@ sema_expr_precise_orders_by_compare: fn(op: BinOp, lhs: Type, rhs: Type) -> Bool
 }
 
 sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
-    ^left_name: sema_expr_precise_name(lhs.ty)
-    ^right_name: sema_expr_precise_name(rhs.ty)
+    left_name: sema_expr_precise_name(lhs.ty)
+    right_name: sema_expr_precise_name(rhs.ty)
     if left_name == None && right_name == None -> return None
     ^left: lhs
     ^right: rhs
@@ -1582,7 +1582,7 @@ sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span
         sema_expr_precise_error(op, lhs.ty, rhs.ty, span, ^check.diagnostics)
         return None
     }
-    ^value: sema_tree_node(result_ty, TExprKind.PreciseBuiltin{type_name: precise_name, function: operation, args: [TExpr]{left, right}}, span)
+    value: sema_tree_node(result_ty, TExprKind.PreciseBuiltin{type_name: precise_name, function: operation, args: [TExpr]{left, right}}, span)
     if op == BinOp.Ne {
         return Val(sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span))
     }
@@ -1713,7 +1713,7 @@ sema_expr_math_scalar_operand: fn(ty: Type) -> Bool Never! {
 }
 
 sema_expr_math_result: fn(op: BinOp, left_name: String, right_name: String) -> Type? {
-    ^same: left_name == right_name
+    same: left_name == right_name
     if op == BinOp.Add || op == BinOp.Sub {
         if same && sema_expr_is_math_type_name(left_name) -> return Val(Type.Named{name: left_name})
         return None
@@ -1753,8 +1753,8 @@ sema_expr_math_scalar_to_float: fn(value: TExpr, span: Span, line: Int, diagnost
 sema_expr_check_math_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
     left_name: sema_expr_type_base_name(lhs.ty)
     right_name: sema_expr_type_base_name(rhs.ty)
-    ^left_math: left_name != None && sema_expr_is_math_type_name(left_name ?? "")
-    ^right_math: right_name != None && sema_expr_is_math_type_name(right_name ?? "")
+    left_math: left_name != None && sema_expr_is_math_type_name(left_name ?? "")
+    right_math: right_name != None && sema_expr_is_math_type_name(right_name ?? "")
     if !left_math && !right_math -> return None
     if left_math && right_math {
         result: sema_expr_math_result(op, left_name ?? "", right_name ?? "") ?? return None
@@ -1767,22 +1767,22 @@ sema_expr_check_math_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
         if op == BinOp.Div -> function = "div"
         if op == BinOp.Eq -> function = "equal"
         if op == BinOp.Ne -> function = "equal"
-        ^value: sema_tree_node(result, TExprKind.MathBuiltin{type_name: left_name ?? "", function: function, args: [TExpr]{lhs, rhs}}, span)
+        value: sema_tree_node(result, TExprKind.MathBuiltin{type_name: left_name ?? "", function: function, args: [TExpr]{lhs, rhs}}, span)
         if op == BinOp.Ne {
             return Val(sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span))
         }
         return Val(value)
     }
     if left_math {
-        ^scalar_result: sema_expr_math_scalar_result(op, left_name ?? "", rhs.ty) ?? return None
-        scalar: sema_expr_math_scalar_to_float(rhs, span, line, ^diagnostics) ?? return None
-        ^function: if op == BinOp.Mul -> "mul" else -> "div"
+        scalar_result: sema_expr_math_scalar_result(op, left_name ?? "", rhs.ty) ?? return None
+        scalar: sema_expr_math_scalar_to_float(rhs, span, line, diagnostics) ?? return None
+        function: if op == BinOp.Mul -> "mul" else -> "div"
         return Val(sema_tree_node(scalar_result, TExprKind.MathBuiltin{type_name: left_name ?? "", function: function, args: [TExpr]{lhs, scalar}}, span))
     }
-    ^scalar_result: sema_expr_math_scalar_result(op, right_name ?? "", lhs.ty) ?? return None
-    scalar: sema_expr_math_scalar_to_float(lhs, span, line, ^diagnostics) ?? return None
-    ^right_name_value: right_name ?? ""
-    ^function: if op == BinOp.Mul -> "mul_{right_name_value}" else -> "div_{right_name_value}"
+    scalar_result: sema_expr_math_scalar_result(op, right_name ?? "", lhs.ty) ?? return None
+    scalar: sema_expr_math_scalar_to_float(lhs, span, line, diagnostics) ?? return None
+    right_name_value: right_name ?? ""
+    function: if op == BinOp.Mul -> "mul_{right_name_value}" else -> "div_{right_name_value}"
     Val(sema_tree_node(scalar_result, TExprKind.MathBuiltin{type_name: "Float", function: function, args: [TExpr]{scalar, rhs}}, span))
 }
 
@@ -1900,7 +1900,7 @@ sema_expr_check_time_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
     }
     if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge || op == BinOp.Compare {
         if lhs.ty != rhs.ty -> return None
-        ^result_ty: if op == BinOp.Compare -> Type.Named{name: "Ordering"} else -> Type.Bool
+        result_ty: if op == BinOp.Compare -> Type.Named{name: "Ordering"} else -> Type.Bool
         return Val(sema_tree_node(result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span))
     }
     ^result: Type?{None}
@@ -1973,7 +1973,7 @@ sema_expr_declared_distinct_facts: fn(ty: Type, admit_quantity: Bool, check: ^Se
         .Named(value) -> name = value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
-    ^owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) ?? return None
+    owner: sema_expression_type_symbol(check.scopes, check.environment.*, check.program.*, name) ?? return None
     definition_value: sema_scope_declaration_distinct(check, owner.id) ?? return None
     if definition_value.quantity != None && !admit_quantity -> return None
     // Imported projections retain nominal bases from the declaring module.
@@ -1994,7 +1994,7 @@ sema_expr_declared_distinct_facts: fn(ty: Type, admit_quantity: Bool, check: ^Se
 
 sema_expr_check_distinct_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, left_facts: SemaExprDistinctFacts?, right_facts: SemaExprDistinctFacts?, check: ^SemaBodyCheck) -> TExpr? {
     if left_facts == None && right_facts == None -> return None
-    ^arithmetic: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
+    arithmetic: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
     if arithmetic {
         distinct: if left_facts != None -> left_facts else -> right_facts ?? return None
         if !distinct.numeric {
@@ -2009,8 +2009,8 @@ sema_expr_check_distinct_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Spa
         ^effective_rhs: rhs
         ^result_ty: lhs.ty
         if distinct.range != None {
-            ^_: sema_scope_require_knowledge_gate(^check, SemaKnowledgePlane.Range, SemaKnowledgeGate.BoundedArithmetic, span)
-            ^base: distinct.base
+            ^_: sema_scope_require_knowledge_gate(check, SemaKnowledgePlane.Range, SemaKnowledgeGate.BoundedArithmetic, span)
+            base: distinct.base
             effective_lhs = sema_tree_node(base, TExprKind.DistinctRaw{value: lhs}, span)
             effective_rhs = sema_tree_node(base, TExprKind.DistinctRaw{value: rhs}, span)
             result_ty = base
@@ -2051,8 +2051,8 @@ sema_expr_unit_ratio_abs: fn(value: UnitRatio) -> UnitRatio Never! {
 }
 
 sema_expr_unit_ratio_le: fn(left: UnitRatio, right: UnitRatio) -> Bool Never! {
-    ^left_abs: sema_expr_unit_ratio_abs(left)
-    ^right_abs: sema_expr_unit_ratio_abs(right)
+    left_abs: sema_expr_unit_ratio_abs(left)
+    right_abs: sema_expr_unit_ratio_abs(right)
     left_abs.numerator * right_abs.denominator <= right_abs.numerator * left_abs.denominator
 }
 
@@ -2083,22 +2083,22 @@ sema_expr_unit_conversion_total: fn(source: SemaRegistrationUnitFact, destinatio
 }
 
 sema_expr_unit_conversion_method: fn(fact: SemaRegistrationUnitFact) -> String Never! {
-    ^parts: fact.name.split(".").to_list()
-    ^leaf: if parts.len() > 0 -> parts[parts.len() - 1] else -> fact.name
-    ^bytes: leaf.bytes()
+    parts: fact.name.split(".").to_list()
+    leaf: if parts.len() > 0 -> parts[parts.len() - 1] else -> fact.name
+    bytes: leaf.bytes()
     ^output: [U8]{}
     ^index: 0
     loop index < bytes.len() {
-        ^code: Int{bytes[index]}
-        ^previous: if index > 0 -> (Int{bytes[index - 1]}) else -> 0
-        ^next: if index + 1 < bytes.len() -> (Int{bytes[index + 1]}) else -> 0
-        ^uppercase: code >= 65 && code <= 90
-        ^boundary: uppercase && index > 0 && ((previous >= 97 && previous <= 122) || (previous >= 65 && previous <= 90 && next >= 97 && next <= 122))
+        code: Int{bytes[index]}
+        previous: if index > 0 -> (Int{bytes[index - 1]}) else -> 0
+        next: if index + 1 < bytes.len() -> (Int{bytes[index + 1]}) else -> 0
+        uppercase: code >= 65 && code <= 90
+        boundary: uppercase && index > 0 && ((previous >= 97 && previous <= 122) || (previous >= 65 && previous <= 90 && next >= 97 && next <= 122))
         if boundary -> output.push(U8{95})
         if uppercase -> output.push(U8{code + 32}) else -> output.push(bytes[index])
         index += 1
     }
-    ^snake: String.from_bytes(output) ?? leaf
+    snake: String.from_bytes(output) ?? leaf
     "from_{snake}"
 }
 
@@ -2164,7 +2164,7 @@ sema_expr_unit_exact_proof: fn(concrete: Float, source: SemaRegistrationUnitFact
     if program.registration_graph.mode == .Snapshot -> return None
     scale: sema_expr_unit_ratio_div(source.scale, destination.scale) ?? return Val(false)
     offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? return Val(false)
-    ^proof: sema_numeric_unit_conversion_exact(context.host_hooks, concrete, scale, offset)
+    proof: sema_numeric_unit_conversion_exact(context.host_hooks, concrete, scale, offset)
     if proof == {
         .Exact(_) -> return Val(true)
         .Inexact -> return Val(false)
@@ -2175,7 +2175,7 @@ sema_expr_unit_exact_proof: fn(concrete: Float, source: SemaRegistrationUnitFact
 sema_expr_unit_conversion_gate: fn(value: TExpr, source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
     if source.name == destination.name -> return true
     if sema_expr_unit_is_measured(source) || sema_expr_unit_is_measured(destination) {
-        ^measured: if sema_expr_unit_is_measured(source) -> source else -> destination
+        measured: if sema_expr_unit_is_measured(source) -> source else -> destination
         if measured.scale_provenance == {
             .Measured(central_value, standard_uncertainty, provenance_source) -> {
                 diagnostics.push(sema_error("E0127", span, "`{source.name}` to `{destination.name}` crosses a measured scale", "the pinned central value is {central_value} with standard uncertainty {standard_uncertainty} ({provenance_source})", "write an explicit rounded conversion to `{destination.name}` and audit the pinned source"))
@@ -2190,18 +2190,18 @@ sema_expr_unit_conversion_gate: fn(value: TExpr, source: SemaRegistrationUnitFac
     }
     if !sema_expr_unit_is_symbolic(source) && !sema_expr_unit_is_symbolic(destination) && !sema_expr_unit_conversion_total(source, destination) {
         ^exact: false
-        ^concrete: sema_expr_unit_concrete_value(value, scopes, context)
+        concrete: sema_expr_unit_concrete_value(value, scopes, context)
         if concrete != None {
-            exact = sema_expr_unit_exact_proof(concrete ?? 0.0, source, destination, environment, program, context) ?? return false
+            exact = sema_expr_unit_exact_proof(concrete, source, destination, environment, program, context) ?? return false
         }
         if !exact && !sema_scope_knowledge_gate_allows(scopes, SemaKnowledgePlane.Unit, SemaKnowledgeGate.RoundedConversion) {
-            ^method: sema_expr_unit_conversion_method(source)
+            method: sema_expr_unit_conversion_method(source)
             diagnostics.push(sema_error("E0127", span, "this implicit unit conversion would round", "the exact scale or offset cannot be represented as an integer conversion at this boundary", "write `{destination.name}.{method}_rounded(expr, .NearestEven, digits: 0) ?? fallback` (the rounded conversion returns a Result) or choose another rounding policy"))
             return false
         }
     }
     if sema_scope_unit_explicit_units(scopes) {
-        ^method: sema_expr_unit_conversion_method(source)
+        method: sema_expr_unit_conversion_method(source)
         diagnostics.push(sema_error("E0127", span, "`explicit_units` requires a written conversion", "this scope does not convert `{source.name}` to `{destination.name}` implicitly", "write `{destination.name}.{method}(expr)`"))
         return false
     }
@@ -2268,8 +2268,8 @@ sema_expr_unit_coherent_value: fn(value: TExpr, required: Type, environment: Sem
 }
 
 sema_expr_unit_ratio_is_finite: fn(value: UnitRatio) -> Bool {
-    ^numerator: approx(value.numerator)
-    ^denominator: approx(value.denominator)
+    numerator: approx(value.numerator)
+    denominator: approx(value.denominator)
     math.is_finite(numerator) && math.is_finite(denominator) && denominator != 0.0
 }
 
@@ -2313,7 +2313,7 @@ sema_expr_unit_dimension: fn(ty: Type, environment: SemaScopeEnvironment, progra
         .Quantity(_, dimension) -> return Val(dimension.copy())
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {}
     }
-    ^fact: sema_expr_unit_fact(ty, environment, program) ?? return None
+    fact: sema_expr_unit_fact(ty, environment, program) ?? return None
     fact.dimension
 }
 
@@ -2335,9 +2335,9 @@ sema_expr_unit_measured_relative_uncertainty: fn(fact: SemaRegistrationUnitFact)
     if fact.scale_provenance == {
         .Measured(_, standard_uncertainty, _) -> {
             uncertainty: Float.parse(standard_uncertainty) ?? return None
-            ^numerator: approx(fact.scale.numerator)
-            ^denominator: approx(fact.scale.denominator)
-            ^scale: math.fabs(numerator / denominator)
+            numerator: approx(fact.scale.numerator)
+            denominator: approx(fact.scale.denominator)
+            scale: math.fabs(numerator / denominator)
             if !math.is_finite(scale) || scale <= 0.0 -> return None
             return Val(math.fabs(uncertainty) / scale)
         }
@@ -2346,11 +2346,11 @@ sema_expr_unit_measured_relative_uncertainty: fn(fact: SemaRegistrationUnitFact)
 }
 
 sema_expr_unit_relative_uncertainty: fn(source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact) -> Float? {
-    ^source_value: sema_expr_unit_measured_relative_uncertainty(source)
-    ^destination_value: sema_expr_unit_measured_relative_uncertainty(destination)
+    source_value: sema_expr_unit_measured_relative_uncertainty(source)
+    destination_value: sema_expr_unit_measured_relative_uncertainty(destination)
     if source_value == None && destination_value == None -> return None
-    ^left: source_value ?? 0.0
-    ^right: destination_value ?? 0.0
+    left: source_value ?? 0.0
+    right: destination_value ?? 0.0
     Val(math.hypot(left, right))
 }
 
@@ -2359,8 +2359,8 @@ sema_expr_unit_conversion: fn(value: TExpr, source: SemaRegistrationUnitFact, de
     // caller's checked operand (a read parameter), which the caller keeps.
     if source.name == destination.name -> return value.copy()
     scale: sema_expr_unit_ratio_div(source.scale, destination.scale) ?? UnitRatio{numerator: 1, denominator: 1}
-    ^offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? UnitRatio{numerator: 0, denominator: 1}
-    ^relative_uncertainty: sema_expr_unit_relative_uncertainty(source, destination)
+    offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? UnitRatio{numerator: 0, denominator: 1}
+    relative_uncertainty: sema_expr_unit_relative_uncertainty(source, destination)
     sema_tree_node(Type.Named{name: destination.name}, TExprKind.UnitConvert{argument: value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
 }
 
@@ -2386,9 +2386,9 @@ sema_expr_unit_is_scalable: fn(fact: SemaRegistrationUnitFact) -> Bool Never! {
 }
 
 sema_expr_unit_binary_result: fn(op: BinOp, lhs: TExpr, rhs: TExpr, left_fact: SemaRegistrationUnitFact, right_fact: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr Never! {
-    ^left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_fact, destination, span, line, environment, program), span)
-    ^right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_fact, destination, span, line, environment, program), span)
-    ^raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+    left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_fact, destination, span, line, environment, program), span)
+    right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_fact, destination, span, line, environment, program), span)
+    raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
     if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge {
         return sema_tree_node(Type.Bool, raw.kind.move(), span)
     }
@@ -2399,7 +2399,7 @@ sema_expr_unit_binary_result: fn(op: BinOp, lhs: TExpr, rhs: TExpr, left_fact: S
 }
 
 sema_expr_unit_wrap_raw: fn(value: TExpr, fact: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr Never! {
-    ^relative_uncertainty: sema_expr_unit_measured_relative_uncertainty(fact)
+    relative_uncertainty: sema_expr_unit_measured_relative_uncertainty(fact)
     sema_tree_node(Type.Named{name: fact.name}, TExprKind.UnitConvert{argument: value, scale: "1/1", offset: "0/1", rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
 }
 
@@ -2413,46 +2413,46 @@ sema_expr_unit_dimension_overflow: fn(op: BinOp, span: Span, diagnostics: ^[Diag
 }
 
 sema_expr_unit_mixed_result: fn(op: BinOp, lhs: TExpr, rhs: TExpr, left_source: SemaRegistrationUnitFact, left_destination: SemaRegistrationUnitFact, right_source: SemaRegistrationUnitFact, right_destination: SemaRegistrationUnitFact, result_ty: Type, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr Never! {
-    ^left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_source, left_destination, span, line, environment, program), span)
-    ^right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_source, right_destination, span, line, environment, program), span)
-    ^raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
-    ^result_fact: sema_expr_unit_fact(result_ty, environment, program) ?? left_destination
+    left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_source, left_destination, span, line, environment, program), span)
+    right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_source, right_destination, span, line, environment, program), span)
+    raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+    result_fact: sema_expr_unit_fact(result_ty, environment, program) ?? left_destination
     sema_expr_unit_wrap_raw(raw, result_fact, span, line, environment, program)
 }
 
 sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
-    ^left_fact: sema_expr_unit_fact(lhs.ty, environment, program)
-    ^right_fact: sema_expr_unit_fact(rhs.ty, environment, program)
-    ^left_dimension: sema_expr_unit_dimension(lhs.ty, environment, program)
-    ^right_dimension: sema_expr_unit_dimension(rhs.ty, environment, program)
+    left_fact: sema_expr_unit_fact(lhs.ty, environment, program)
+    right_fact: sema_expr_unit_fact(rhs.ty, environment, program)
+    left_dimension: sema_expr_unit_dimension(lhs.ty, environment, program)
+    right_dimension: sema_expr_unit_dimension(rhs.ty, environment, program)
     if left_fact == None && right_fact == None && left_dimension == None && right_dimension == None {
         return None
     }
 
     if op == BinOp.Mul || op == BinOp.Div {
         if left_fact != None && right_fact == None && sema_expr_is_numeric(rhs.ty) {
-            fact: left_fact ?? return None
+            fact: left_fact
             if !sema_expr_unit_is_scalable(fact) {
                 sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
                 return None
             }
             scalar: sema_expr_numeric_conversion(rhs, Type.Float, span, line) ?? return None
-            ^raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: sema_expr_unit_raw(lhs, span), rhs: scalar}, span)
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: sema_expr_unit_raw(lhs, span), rhs: scalar}, span)
             return Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
         }
         if right_fact != None && left_fact == None && sema_expr_is_numeric(lhs.ty) {
-            fact: right_fact ?? return None
+            fact: right_fact
             if op != BinOp.Mul || !sema_expr_unit_is_scalable(fact) {
                 sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
                 return None
             }
             scalar: sema_expr_numeric_conversion(lhs, Type.Float, span, line) ?? return None
-            ^raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: scalar, rhs: sema_expr_unit_raw(rhs, span)}, span)
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: scalar, rhs: sema_expr_unit_raw(rhs, span)}, span)
             return Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
         }
         if left_fact != None && right_fact != None {
-            left: left_fact ?? return None
-            right: right_fact ?? return None
+            left: left_fact
+            right: right_fact
             if left.kind == QuantityKind.Point || right.kind == QuantityKind.Point || left.dimension == None || right.dimension == None {
                 sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
                 return None
@@ -2461,21 +2461,21 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 sema_expr_unit_dimension_overflow(op, span, ^diagnostics)
                 return None
             }
-            ^raw_lhs: sema_expr_unit_raw(lhs, span)
-            ^raw_rhs: sema_expr_unit_raw(rhs, span)
-            ^raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: raw_lhs, rhs: raw_rhs}, span)
+            raw_lhs: sema_expr_unit_raw(lhs, span)
+            raw_rhs: sema_expr_unit_raw(rhs, span)
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: raw_lhs, rhs: raw_rhs}, span)
             if dimensions.axes.len() == 0 -> return Val(raw)
             return Val(sema_tree_node(Type.Quantity{base: Type.Float, dimension: dimensions}, raw.kind.move(), span))
         }
         if left_dimension != None || right_dimension != None {
             ^left_point: false
             if left_fact != None {
-                left_unit: left_fact ?? return None
+                left_unit: left_fact
                 left_point = left_unit.kind == QuantityKind.Point
             }
             ^right_point: false
             if right_fact != None {
-                right_unit: right_fact ?? return None
+                right_unit: right_fact
                 right_point = right_unit.kind == QuantityKind.Point
             }
             if left_point || right_point {
@@ -2492,18 +2492,18 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 sema_expr_unit_dimension_overflow(op, span, ^diagnostics)
                 return None
             }
-            ^left_value: if sema_expr_unit_fact(lhs.ty, environment, program) != None -> sema_expr_unit_raw(lhs, span) else -> lhs
-            ^right_value: if sema_expr_unit_fact(rhs.ty, environment, program) != None -> sema_expr_unit_raw(rhs, span) else -> rhs
-            ^raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+            left_value: if sema_expr_unit_fact(lhs.ty, environment, program) != None -> sema_expr_unit_raw(lhs, span) else -> lhs
+            right_value: if sema_expr_unit_fact(rhs.ty, environment, program) != None -> sema_expr_unit_raw(rhs, span) else -> rhs
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
             if dimensions.axes.len() == 0 -> return Val(raw)
             return Val(sema_tree_node(Type.Quantity{base: Type.Float, dimension: dimensions}, raw.kind.move(), span))
         }
     }
 
     if left_fact != None && right_fact != None {
-        left: left_fact ?? return None
-        right: right_fact ?? return None
-        ^same_family: left.package == right.package && left.family == right.family
+        left: left_fact
+        right: right_fact
+        same_family: left.package == right.package && left.family == right.family
         if !same_family {
             // Different dimensions are E0359 before the family check (spec
             // "Physical dimensions"); same-dimension nominal families stay E0127.
@@ -2520,10 +2520,10 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
             }
             return None
         }
-        ^comparisons: op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge || op == BinOp.Compare
+        comparisons: op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge || op == BinOp.Compare
         if comparisons && left.kind == right.kind {
-            ^destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
-            if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
+            destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
+            if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, diagnostics) {
                 return None
             }
             return Val(sema_expr_unit_binary_result(op, lhs, rhs, left, right, destination, span, line, environment, program))
@@ -2544,7 +2544,7 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, delta_destination, right, right, Type.Named{name: right.name}, span, line, environment, program))
             }
             if left.kind == QuantityKind.Point && right.kind == QuantityKind.Point && op == BinOp.Sub {
-                ^destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
+                destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
                 delta_destination: sema_expr_unit_counterpart(destination, QuantityKind.Delta, environment, program) ?? return None
                 if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
                     return None
@@ -2552,8 +2552,8 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, destination, right, destination, Type.Named{name: delta_destination.name}, span, line, environment, program))
             }
             if (left.kind == QuantityKind.Linear && right.kind == QuantityKind.Linear) || (left.kind == QuantityKind.Delta && right.kind == QuantityKind.Delta) {
-                ^destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
-                if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
+                destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
+                if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, diagnostics) {
                     return None
                 }
                 return Val(sema_expr_unit_binary_result(op, lhs, rhs, left, right, destination, span, line, environment, program))
@@ -2570,7 +2570,7 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
     if left_dimension != None || right_dimension != None {
         if sema_expr_unit_needs_equal_dimensions(op) {
             if left_dimension != None && right_dimension != None && !sema_expr_unit_dimensions_equal(left_dimension, right_dimension) {
-                sema_expr_unit_dimension_mismatch(op, left_dimension ?? Dimension{axes: [DimensionAxis]{}}, right_dimension ?? Dimension{axes: [DimensionAxis]{}}, span, ^diagnostics)
+                sema_expr_unit_dimension_mismatch(op, left_dimension, right_dimension, span, diagnostics)
                 return None
             }
             // A plain number has the Scalar dimension: `1meter < 1.0` compares
@@ -2581,7 +2581,7 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 return None
             }
             if type_identity_equal(lhs.ty, rhs.ty) {
-                ^result_ty: if op == BinOp.Compare -> Type.Named{name: "Ordering"} else if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge -> Type.Bool else -> lhs.ty
+                result_ty: if op == BinOp.Compare -> Type.Named{name: "Ordering"} else if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge -> Type.Bool else -> lhs.ty
                 return Val(sema_tree_node(result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span))
             }
             sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
@@ -2800,7 +2800,7 @@ sema_expr_negative_integer: fn(value: Int, width: IntegerWidth?, expected: Type?
         }
         else -> {}
     }
-    ^negated: -value
+    negated: -value
     if ty == {
         .IntN(signed, bits) -> {
             if !sema_expr_integer_fits(negated, signed, bits) {
@@ -3286,10 +3286,10 @@ sema_expr_record_call_fact: fn(check: ^SemaBodyCheck, span: Span, checked: SemaC
     // The API spelling only names a wall violation, so a call outside every
     // `#Transact` block never builds it (the wall passes at depth 0).
     api: if check.scopes.transaction_wall_depth > 0 -> sema_effect_call_api(check.program.*, checked.value) else -> ""
-    ^wall: sema_effect_check_transaction_wall(check.environment.*, check.program.*, check.scopes, checked.facts.effect_bound, api, span, ^check.diagnostics)
+    wall: sema_effect_check_transaction_wall(check.environment.*, check.program.*, check.scopes, checked.facts.effect_bound, api, span, check.diagnostics)
     allowed: wall ?? return false
     if !allowed -> return false
-    ^callee: sema_expr_call_callee(check.program.*, checked.value)
+    callee: sema_expr_call_callee(check.program.*, checked.value)
     foreign_effect_root: sema_expr_call_foreign_effect_root(check.program.*, callee)
     // A foreign call is a boundary of an authored `#Transact` block unless its
     // binding declares `#Undo`.
@@ -3500,7 +3500,7 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
     if sema_registration_module_index(graph, caller_module) == .Val(caller_index) {
         caller_package = graph.modules[caller_index].package_identity
     }
-    ^trait_candidates: sema_call_trait_method_candidates(graph, receiver_type, method, type_args, caller_module, caller_package, environment.generic_params, span, ^diagnostics)
+    trait_candidates: sema_call_trait_method_candidates(graph, receiver_type, method, type_args, caller_module, caller_package, environment.generic_params, span, diagnostics)
     if trait_candidates.len() > 0 -> return trait_candidates
     // Fact tags remain on the checked value, not on declaration lookup.
     lookup_type: sema_expr_unwrap_tag(receiver_type)
@@ -3569,7 +3569,7 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
             owner_generics: loop param in nominal.generic_params -> TGenericParam{name: param.name, bounds: [SymbolID]{}}
             owner_declared = sema_type_resolve_declared_with_generics(graph, nominal.ty, graph.modules[owner_index].module_identity, owner_generics)
         }
-        ^owner_type: sema_inference_substitute_type_bindings(owner_declared, owner_inference.substitutions)
+        owner_type: sema_inference_substitute_type_bindings(owner_declared, owner_inference.substitutions)
         written_before: candidates.len()
         loop function in nominal.methods {
             if function.symbol.name != method || function.parameters.len() == 0 || function.parameters[0].name != "self" {
@@ -3588,7 +3588,7 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
             }
             owner_signature: sema_type_resolve_declared_with_generics(graph, function.signature, graph.modules[owner_index].module_identity, generics)
             method_signature: sema_inference_substitute_type_bindings(owner_signature, owner_inference.substitutions)
-            ^method_ref: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
+            method_ref: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
             method_type_args: sema_expr_restated_type_args(function.generic_params, owner_inference.substitutions, type_args)
             ^candidate: sema_call_method_candidate_from_registration(method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(owner_type), function.parameters[0].convention, 1, method_ref, method_type_args, span, ^diagnostics) ?? next
             candidate.receiver_footprint = function.receiver_footprint
@@ -3843,7 +3843,7 @@ sema_expr_check_direct_call: fn(call: Call, expected: Type?, check: ^SemaBodyChe
     // function.
     if call.name == "close" -> return sema_call_check_ambient_close(call, ^check)
     // Teaching forms, `measurement` and `apply` precede name resolution.
-    ^forms: sema_call_try_direct_forms(call, expected, ^check)
+    forms: sema_call_try_direct_forms(call, expected, check)
     if forms.handled -> return forms.value
     // A callable parameter or local wins over a same-named declared, Core or
     // ambient function.
@@ -3862,21 +3862,21 @@ sema_expr_check_direct_call: fn(call: Call, expected: Type?, check: ^SemaBodyChe
     if sema_expression_zip_family_name(call.name) && sema_scope_resolve_index(check.scopes, call.name) == None {
         return sema_expression_zip_free_call(call, expected, ^check)
     }
-    ^no_prelude: sema_marker_rules_no_prelude_call(call, ^check)
+    no_prelude: sema_marker_rules_no_prelude_call(call, check)
     if no_prelude -> return None
-    ^core_direct: sema_call_try_core_direct_call(call, expected, ^check)
+    core_direct: sema_call_try_core_direct_call(call, expected, check)
     if core_direct.handled -> return core_direct.value
     // The `consume` builtin, unless a user `consume` shadows it.
     if call.name == "consume" && sema_call_gate_is_unshadowed(call.name, check.scopes) {
         return sema_single_use_check_consume(call, ^check).value
     }
-    ^special: sema_call_try_knowledge_builtin(call, expected, ^check)
+    special: sema_call_try_knowledge_builtin(call, expected, check)
     if special.handled -> return special.value
-    ^ambient: sema_call_try_ambient_prelude(call, expected, ^check)
+    ambient: sema_call_try_ambient_prelude(call, expected, check)
     if ambient.handled -> return ambient.value
     if sema_call_default_err_candidate(call, expected, check.scopes) {
         check.scopes.ownership_call_depth += 1
-        ^checked_default: sema_call_check_default_err(call, expected, ^check)
+        checked_default: sema_call_check_default_err(call, expected, check)
         check.scopes.ownership_call_depth -= 1
         value: checked_default ?? return None
         return Val(value)
@@ -3913,7 +3913,7 @@ sema_expr_check_declared_direct_call: fn(call: Call, expected: Type?, check: ^Se
         sema_expr_check_mismatched_type_arg_call(call, ^check)
         return None
     }
-    ^checked: sema_call_check_direct_target_owned(^check, target, call, [SemaCallDefaultValue]{}, expected)
+    checked: sema_call_check_direct_target_owned(check, target, call, [SemaCallDefaultValue]{}, expected)
     check.scopes.ownership_call_depth -= 1
     value: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: call.name_span, facts: value.return_view_facts})
@@ -3963,7 +3963,7 @@ sema_expr_check_mismatched_type_arg_call: fn(call: Call, check: ^SemaBodyCheck) 
 
 sema_expr_check_indirect_call: fn(callee: Expr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     check.scopes.ownership_call_depth += 1
-    ^checked: sema_call_check_value_owned(^check, callee, args, span, [SemaCallDefaultValue]{}, expected)
+    checked: sema_call_check_value_owned(check, callee, args, span, [SemaCallDefaultValue]{}, expected)
     check.scopes.ownership_call_depth -= 1
     value: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value.return_view_facts})
@@ -3988,17 +3988,17 @@ sema_expr_unit_rounding_mode: fn(value: Expr) -> TUnitRoundingMode? {
 sema_expr_check_unit_conversion_source: fn(argument: Expr, method: String, rounded: Bool, check: ^SemaBodyCheck, rounded_allowed: ^Bool) -> TExpr? {
     rounded_allowed = !rounded
     if rounded {
-        ^gate: sema_call_method_gate(method) ?? SemaKnowledgeGate.RoundedConversion
-        ^gate_scope: sema_call_enter_gate(^check.scopes, gate)
+        gate: sema_call_method_gate(method) ?? SemaKnowledgeGate.RoundedConversion
+        gate_scope: sema_call_enter_gate(check.scopes, gate)
         rounded_allowed = sema_scope_knowledge_gate_allows(check.scopes, SemaKnowledgePlane.Unit, SemaKnowledgeGate.RoundedConversion)
         check.scopes.ownership_call_depth += 1
-        ^checked: sema_check_expression(argument, None, ^check)
+        checked: sema_check_expression(argument, None, check)
         check.scopes.ownership_call_depth -= 1
         sema_call_leave_gate(^check.scopes, gate_scope)
         return checked
     }
     check.scopes.ownership_call_depth += 1
-    ^checked: sema_check_expression(argument, None, ^check)
+    checked: sema_check_expression(argument, None, check)
     check.scopes.ownership_call_depth -= 1
     checked
 }
@@ -4042,7 +4042,7 @@ sema_expr_try_explicit_unit_method: fn(receiver: Expr, method: String, method_sp
     }
     if !method.starts_with("from_") -> return SemaMethodSpecialCheck{handled: false, value: None}
     destination_fact: sema_expr_unit_fact(Type.Named{name: destination_name}, check.environment.*, check.program.*) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    ^rounded: sema_call_method_gate(method) != None
+    rounded: sema_call_method_gate(method) != None
     if {
         rounded -> {
             if args.len() != 3 -> return SemaMethodSpecialCheck{handled: false, value: None}
@@ -4066,16 +4066,16 @@ sema_expr_try_explicit_unit_method: fn(receiver: Expr, method: String, method_sp
     // The probe shares the enclosing statement-tail store: the liveness
     // frames in `context` index it.
     ^probe_rounded_allowed: false
-    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    ^probe_source: sema_expr_check_unit_conversion_source(args[0].expr, method, rounded, ^check, ^probe_rounded_allowed)
-    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    sema_ownership_fork_rollback(^check.state, probe_fork)
-    sema_ownership_fork_close(^check.state, probe_fork)
-    sema_check_context_rollback(^check.context, probe_context_mark.move())
-    sema_scope_rollback(^check.scopes, probe_scope_mark)
+    sema_body_check_swap_diagnostics(check, probe_diagnostics)
+    probe_source: sema_expr_check_unit_conversion_source(args[0].expr, method, rounded, check, probe_rounded_allowed)
+    sema_body_check_swap_diagnostics(check, probe_diagnostics)
+    sema_ownership_fork_rollback(check.state, probe_fork)
+    sema_ownership_fork_close(check.state, probe_fork)
+    sema_check_context_rollback(check.context, probe_context_mark.move())
+    sema_scope_rollback(check.scopes, probe_scope_mark)
     source_probe: probe_source ?? return SemaMethodSpecialCheck{handled: false, value: None}
     source_fact: sema_expr_unit_fact(source_probe.ty, check.environment.*, check.program.*) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    ^expected_method: sema_expr_unit_conversion_method(source_fact)
+    expected_method: sema_expr_unit_conversion_method(source_fact)
     if !rounded && method != expected_method {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -4083,7 +4083,7 @@ sema_expr_try_explicit_unit_method: fn(receiver: Expr, method: String, method_sp
     if rounded && method != rounded_method {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    ^measured_crossing: sema_expr_unit_is_measured(source_fact) || sema_expr_unit_is_measured(destination_fact)
+    measured_crossing: sema_expr_unit_is_measured(source_fact) || sema_expr_unit_is_measured(destination_fact)
     if rounded && !probe_rounded_allowed {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -4094,10 +4094,10 @@ sema_expr_try_explicit_unit_method: fn(receiver: Expr, method: String, method_sp
 
     ^conversion_end: method_span.end
     if args.len() > 0 -> conversion_end = args[args.len() - 1].span.end
-    ^conversion_span: Span{start: expr_source_start(receiver), end: conversion_end}
+    conversion_span: Span{start: expr_source_start(receiver), end: conversion_end}
 
     ^rounded_allowed: false
-    ^source_value: sema_expr_check_unit_conversion_source(args[0].expr, method, rounded, ^check, ^rounded_allowed) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    source_value: sema_expr_check_unit_conversion_source(args[0].expr, method, rounded, check, rounded_allowed) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if rounded && !rounded_allowed -> return SemaMethodSpecialCheck{handled: true, value: None}
     if !sema_expr_unit_conversion_value_is_finite(source_fact, destination_fact) {
         check.diagnostics.push(sema_error("E0127", conversion_span, "this unit conversion overflows its runtime representation", "the declared exact scale or offset is outside Float's finite range", "choose units with a finite conversion boundary"))
@@ -4105,7 +4105,7 @@ sema_expr_try_explicit_unit_method: fn(receiver: Expr, method: String, method_sp
     }
     ^digits_value: TExpr?{None}
     if rounded {
-        ^checked_digits: sema_check_expression(args[2].expr, Val(Type.Int), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        checked_digits: sema_check_expression(args[2].expr, Val(Type.Int), check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         digits_value = Val(checked_digits)
         if args[2].expr == {
             .Unary(operator, inner, _, _) -> {
@@ -4129,17 +4129,17 @@ sema_expr_try_explicit_unit_method: fn(receiver: Expr, method: String, method_sp
     }
     scale: sema_expr_unit_ratio_div(source_fact.scale, destination_fact.scale) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source_fact.offset, destination_fact.offset), destination_fact.scale) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^converted: if measured_crossing -> Type.Apply{name: "Measurement", args: [Type]{Type.Float}} else -> Type.Named{name: destination_name}
-    ^result_ty: Type.Result{ok: converted, err: Type.String}
-    ^relative_uncertainty: sema_expr_unit_relative_uncertainty(source_fact, destination_fact)
-    ^line: sema_source_line_at(check.environment.source_segments, conversion_span) ?? 0
+    converted: if measured_crossing -> Type.Apply{name: "Measurement", args: [Type]{Type.Float}} else -> Type.Named{name: destination_name}
+    result_ty: Type.Result{ok: converted, err: Type.String}
+    relative_uncertainty: sema_expr_unit_relative_uncertainty(source_fact, destination_fact)
+    line: sema_source_line_at(check.environment.source_segments, conversion_span) ?? 0
     scalar_ty: if measured_crossing -> Type.Result{ok: Type.Float, err: Type.String} else -> result_ty
     ^value: sema_tree_node(scalar_ty, TExprKind.UnitConvert{argument: source_value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: rounding, fallible: true, relative_uncertainty: None, file: check.environment.source_file, line: line}, conversion_span)
     if measured_crossing {
         relative: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: relative_uncertainty ?? 0.0}, conversion_span)
         value = sema_expression_measurement_source_call("MeasurementResult", [TExpr]{value, relative}, result_ty, conversion_span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)
     SemaMethodSpecialCheck{handled: true, value: checked}
 }
 
@@ -4172,18 +4172,18 @@ sema_expr_check_take_pattern_method: fn(receiver: Expr, receiver_value: TExpr, m
     if is_cursor {
         if args[0].expr == {
             .StrMatchLit(parts, lit_span, _) -> {
-                ^validation: sema_pattern_text(Type.String, parts, lit_span, ^check, false, false)
+                validation: sema_pattern_text(Type.String, parts, lit_span, check, false, false)
                 if !validation.complete -> return SemaMethodSpecialCheck{handled: true, value: None}
                 ^canonical: [TCanonicalField]{}
                 tuple_fields: loop binding in validation.bindings -> {
                     canonical.push(TCanonicalField{name: binding.name, ty: binding.ty})
                     TypeTupleField{name: binding.name, ty: binding.ty}
                 }
-                ^ok_ty: if tuple_fields.len() == 0 -> Type.Named{name: "Unit"} else -> Type.Tuple{fields: tuple_fields}
-                ^result_ty: Type.Result{ok: ok_ty, err: Type.String}
-                ^operation: BodyHandleOp.CursorTakePattern{parts: parts, canonical: canonical}
-                ^value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
-                ^checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+                ok_ty: if tuple_fields.len() == 0 -> Type.Named{name: "Unit"} else -> Type.Tuple{fields: tuple_fields}
+                result_ty: Type.Result{ok: ok_ty, err: Type.String}
+                operation: BodyHandleOp.CursorTakePattern{parts: parts, canonical: canonical}
+                value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
+                checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)
                 return SemaMethodSpecialCheck{handled: true, value: checked}
             }
             .Str(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
@@ -4194,19 +4194,19 @@ sema_expr_check_take_pattern_method: fn(receiver: Expr, receiver_value: TExpr, m
     }
     if args[0].expr == {
         .BinMatchLit(parts, lit_span, _) -> {
-            ^byte_type: Type.List{element: Type.IntN{signed: false, bits: 8}}
-            ^validation: sema_pattern_binary(byte_type, parts, lit_span, ^check, false, false)
+            byte_type: Type.List{element: Type.IntN{signed: false, bits: 8}}
+            validation: sema_pattern_binary(byte_type, parts, lit_span, check, false, false)
             if !validation.complete -> return SemaMethodSpecialCheck{handled: true, value: None}
             ^canonical: [TCanonicalField]{}
             tuple_fields: loop binding in validation.bindings -> {
                 canonical.push(TCanonicalField{name: binding.name, ty: binding.ty})
                 TypeTupleField{name: binding.name, ty: binding.ty}
             }
-            ^ok_ty: if tuple_fields.len() == 0 -> Type.Named{name: "Unit"} else -> Type.Tuple{fields: tuple_fields}
-            ^result_ty: Type.Result{ok: ok_ty, err: Type.String}
-            ^operation: BodyHandleOp.ReaderTakePattern{parts: parts, canonical: canonical}
-            ^value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
-            ^checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            ok_ty: if tuple_fields.len() == 0 -> Type.Named{name: "Unit"} else -> Type.Tuple{fields: tuple_fields}
+            result_ty: Type.Result{ok: ok_ty, err: Type.String}
+            operation: BodyHandleOp.ReaderTakePattern{parts: parts, canonical: canonical}
+            value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
+            checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)
             return SemaMethodSpecialCheck{handled: true, value: checked}
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
@@ -4218,7 +4218,7 @@ sema_expr_check_take_pattern_method: fn(receiver: Expr, receiver_value: TExpr, m
 
 sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -> Bool Never! {
     index: sema_scope_resolve_index(scopes, alias) ?? return false
-    ^kind: scopes.bindings[index].symbol.kind
+    kind: scopes.bindings[index].symbol.kind
     kind == SymbolKind.Module || kind == SymbolKind.Import
 }
 
@@ -4279,7 +4279,7 @@ sema_expr_take_place_form: fn(expr: Expr, scopes: SemaScopeTable) -> Expr? Never
 
 sema_expr_canonical_type_binding: fn(name: String, check: SemaBodyCheck) -> Bool Never! {
     index: sema_scope_resolve_index(check.scopes, name) ?? return false
-    ^binding: check.scopes.bindings[index]
+    binding: check.scopes.bindings[index]
     if binding.symbol.kind != SymbolKind.Type -> return false
     owner_text: sema_scope_module_text(check.environment.*, check.program.*, binding.symbol.module_identity)
     if owner_text == "" || owner_text.starts_with("core.") -> return true
@@ -4340,26 +4340,26 @@ sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_
     if sema_call_core_math_exact_crossing(module_name, method, args, ^check) == .Val(crossed) {
         return sema_expr_try_core_module_method(receiver, method, method_span, type_args, crossed, expected, ^check)
     }
-    sema_call_core_unbuilt_note(module_name, method, method_span, check, ^unbuilt)
-    ^guard: sema_call_try_scope_guard(module_name, method, alias, alias_span, args, method_span, expected, ^check)
+    sema_call_core_unbuilt_note(module_name, method, method_span, check, unbuilt)
+    guard: sema_call_try_scope_guard(module_name, method, alias, alias_span, args, method_span, expected, check)
     if guard.handled -> return SemaMethodSpecialCheck{handled: true, value: guard.value}
-    ^ui: sema_call_try_ui_core_call(module_name, method, alias, alias_span, args, type_args, method_span, expected, ^check)
+    ui: sema_call_try_ui_core_call(module_name, method, alias, alias_span, args, type_args, method_span, expected, check)
     if ui.handled -> return SemaMethodSpecialCheck{handled: true, value: ui.value}
-    ^decode: sema_call_try_args_decode(module_name, method, alias, alias_span, args, type_args, method_span, expected, ^check)
+    decode: sema_call_try_args_decode(module_name, method, alias, alias_span, args, type_args, method_span, expected, check)
     if decode.handled -> return SemaMethodSpecialCheck{handled: true, value: decode.value}
-    ^form: sema_call_try_web_form(module_name, method, alias, alias_span, args, type_args, method_span, expected, ^check)
+    form: sema_call_try_web_form(module_name, method, alias, alias_span, args, type_args, method_span, expected, check)
     if form.handled -> return SemaMethodSpecialCheck{handled: true, value: form.value}
-    ^transform: sema_call_try_compute_transform(module_name, method, alias, alias_span, args, type_args, method_span, expected, ^check)
+    transform: sema_call_try_compute_transform(module_name, method, alias, alias_span, args, type_args, method_span, expected, check)
     if transform.handled -> return SemaMethodSpecialCheck{handled: true, value: transform.value}
-    ^fetched: sema_call_try_comptime_fetch(module_name, method, args, method_span, expected, ^check)
+    fetched: sema_call_try_comptime_fetch(module_name, method, args, method_span, expected, check)
     if fetched.handled -> return SemaMethodSpecialCheck{handled: true, value: fetched.value}
     if !nested {
         if sema_app_field_error_refused(module_name, method, args, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        sema_call_app_device(module_name, method, alias, method_span, args, check.environment.*, check.program.*, check.context.function_name, ^check.diagnostics)
-        sema_call_perf_name(module_name, method, args, ^check.diagnostics)
-        ^live: sema_call_try_live(module_name, method, alias, alias_span, args, type_args, method_span, expected, ^check)
+        sema_call_app_device(module_name, method, alias, method_span, args, check.environment.*, check.program.*, check.context.function_name, check.diagnostics)
+        sema_call_perf_name(module_name, method, args, check.diagnostics)
+        live: sema_call_try_live(module_name, method, alias, alias_span, args, type_args, method_span, expected, check)
         if live.handled -> return SemaMethodSpecialCheck{handled: true, value: live.value}
     }
     data_query: sema_call_try_data_query(module_name, method, alias, alias_span, args, type_args, method_span, expected, ^check)
@@ -4367,7 +4367,7 @@ sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_
     // `reactive.signal/derived/computed/autorun` have no Core call record:
     // they check here, not by route.
     if module_name == "core.reactive" && (method == "signal" || method == "derived" || method == "computed" || method == "autorun") {
-        ^reactive: sema_call_try_reactive_core_call(module_name, method, args, type_args, method_span, expected, ^check)
+        reactive: sema_call_try_reactive_core_call(module_name, method, args, type_args, method_span, expected, check)
         return SemaMethodSpecialCheck{handled: reactive.handled, value: reactive.value}
     }
     if sema_call_core_crypto_expert_gate(module_name, method, method_span, ^check) {
@@ -4382,11 +4382,11 @@ sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_
             described: sema_call_check_term_progress_iter(args, method_span, expected, ^check)
             return SemaMethodSpecialCheck{handled: true, value: described.value}
         }
-        ^printed: sema_call_check_ambient_print(Call{name: "{alias}.{method}", name_span: method_span, type_args: type_args, args: args}, ^check)
+        printed: sema_call_check_ambient_print(Call{name: "{alias}.{method}", name_span: method_span, type_args: type_args, args: args}, check)
         return SemaMethodSpecialCheck{handled: true, value: printed.value}
     }
-    ^diagnostics_before: check.diagnostics.len()
-    ^route: if nested -> sema_call_core_resolve_import_path_route(^check, alias, module_name, method, type_args, args.len(), method_span, alias_span) else -> sema_call_core_resolve_import_route(^check, alias, method, type_args, args.len(), method_span, alias_span)
+    diagnostics_before: check.diagnostics.len()
+    route: if nested -> sema_call_core_resolve_import_path_route(check, alias, module_name, method, type_args, args.len(), method_span, alias_span) else -> sema_call_core_resolve_import_route(check, alias, method, type_args, args.len(), method_span, alias_span)
     route_value: route ?? {
         if check.diagnostics.len() != diagnostics_before {
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -4422,7 +4422,7 @@ sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_
             }
             check.scopes.ownership_call_depth += 1
             first_fact: check.context.call_facts.len()
-            ^value: sema_call_core_check_source_owned(target, "{module_name}.{method}", type_args, args, method_span, expected, ^check)
+            value: sema_call_core_check_source_owned(target, "{module_name}.{method}", type_args, args, method_span, expected, check)
             check.scopes.ownership_call_depth -= 1
             if audited_operation {
                 loop index in first_fact..<check.context.call_facts.len() {
@@ -4461,10 +4461,10 @@ sema_expr_try_method_static_routes: fn(receiver: Expr, method: String, method_sp
             }
         }
     }
-    ^task_surface: sema_taskgroup_check_surface_method(receiver, method, args, method_span, expected, ^check)
+    task_surface: sema_taskgroup_check_surface_method(receiver, method, args, method_span, expected, check)
     if task_surface.handled -> return task_surface
 
-    ^module_alias: if receiver == {
+    module_alias: if receiver == {
         .Field(base, _, _, _) -> if base == {
             .Ident(name, _, _) -> Val(name)
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
@@ -4494,25 +4494,25 @@ sema_expr_try_method_static_routes: fn(receiver: Expr, method: String, method_sp
     // owner reaches the reserved constructors too; each route matches only its
     // own owner names.
     if owner != "" && (qualified_owner || sema_scope_resolve_index(check.scopes, owner) == None || sema_expr_canonical_type_binding(owner, check)) {
-        ^stream: sema_call_try_builtin_stream_static(owner, method, args, method_span, expected, ^check)
+        stream: sema_call_try_builtin_stream_static(owner, method, args, method_span, expected, check)
         if stream.handled -> return stream
-        ^time: sema_call_try_clock_static_method(owner, method, args, method_span, expected, ^check)
+        time: sema_call_try_clock_static_method(owner, method, args, method_span, expected, check)
         if time.handled -> return time
         if owner == "Dyn" && !sema_data_check_explicit_type_args("Dyn.{method}", type_args, 0, method_span, ^check.diagnostics) {
             sema_data_check_discarded_arguments(args, ^check)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        ^data: sema_call_try_data_literal(Type.Named{name: owner}, method, args, method_span, expected, ^check)
+        data: sema_call_try_data_literal(Type.Named{name: owner}, method, args, method_span, expected, check)
         if data.handled -> return data
     }
 
-    ^game: sema_call_try_game_static(receiver, method, args, method_span, expected, ^check)
+    game: sema_call_try_game_static(receiver, method, args, method_span, expected, check)
     if game.handled -> return game
 
-    ^static: sema_call_try_static_method(receiver, method, method_span, owner_type_args, type_args, args, method_span, expected, ^check)
+    static: sema_call_try_static_method(receiver, method, method_span, owner_type_args, type_args, args, method_span, expected, check)
     if static.handled -> return static
 
-    ^core: sema_expr_try_core_module_method(receiver, method, method_span, type_args, args, expected, ^check)
+    core: sema_expr_try_core_module_method(receiver, method, method_span, type_args, args, expected, check)
     if core.handled -> return core
     if receiver == .Ident(alias_name, alias_span, _) {
         if sema_expr_core_module_alias_visible(alias_name, check.scopes) {
@@ -4550,7 +4550,7 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method == "debug" && args.len() == 0 && type_args.len() == 0 {
-        ^debug: sema_call_try_debug_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+        debug: sema_call_try_debug_method(receiver, receiver_value, method, args, type_args, span, expected, check)
         if debug.handled -> return debug
     }
 
@@ -4559,32 +4559,32 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
     if receiver_value.ty == {
         .List(_) | .Map(_, _, _) | .FixedList(_, _) -> {
             if method == "encode" || method == "encode_stored" || (method == "query" && receiver_value.ty == .List(_)) {
-                ^data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+                data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, check)
                 if data.handled -> return data
             }
             if method == "swizzle" && receiver_value.ty == .FixedList(_, _) {
-                ^swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+                swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, check)
                 if swizzle.handled -> return swizzle
             }
-            ^collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, ^check)
+            collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, check)
             if collections.handled -> return collections
             if method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
-                ^concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, ^check)
+                concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, check)
                 if concurrency.handled -> return concurrency
             }
-            ^value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+            value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, check)
             if value_method.handled -> return value_method
-            ^builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+            builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, check)
             if builtin.handled -> return builtin
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
         .String | .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Option(_) | .Result(_, _) | .Tuple(_) | .InlineRange(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> {
             if method == "encode" || method == "encode_stored" {
-                ^data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+                data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, check)
                 if data.handled -> return data
             }
             if method == "abs" && receiver_value.ty == Type.Int {
-                ^int_abs: sema_call_try_int_abs_source(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+                int_abs: sema_call_try_int_abs_source(receiver, receiver_value, method, type_args, args, span, expected, check)
                 if int_abs.handled -> return int_abs
             }
             // A child's optional `terminal` names its unwrap (E0311).
@@ -4593,9 +4593,9 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
                 sema_handle_infer_args(args, ^check)
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            ^value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+            value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, check)
             if value_method.handled -> return value_method
-            ^builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+            builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, check)
             if builtin.handled -> return builtin
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
@@ -4603,7 +4603,7 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
             graph: check.program.registration_graph
             if sema_registration_is_ordinary_user_type(graph, name) {
                 if method == "encode" || method == "encode_stored" {
-                    ^data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+                    data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, check)
                     if data.handled -> return data
                 }
                 if method == "as" {
@@ -4611,9 +4611,9 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
                     if err_as.handled -> return err_as
                 }
                 if method != "cast" && method != "swizzle" && method != "wait" && method != "start" && method != "read" && method != "write" && method != "set" && method != "clear" && method != "send" && method != "join" && method != "detach" && method != "para_map" && method != "para_filter" && method != "para_partition" && method != "para_fold" {
-                    ^value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+                    value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, check)
                     if value_method.handled -> return value_method
-                    ^builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+                    builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, check)
                     if builtin.handled -> return builtin
                     return SemaMethodSpecialCheck{handled: false, value: None}
                 }
@@ -4622,36 +4622,36 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
         .Apply(_, _) | .Shared(_) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
 
-    ^data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+    data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, check)
     if data.handled -> return data
 
     if sema_call_http_nominal_leaf(receiver_value.ty) == "HTTPRouter" {
-        ^route: sema_call_try_http_router(receiver, receiver_value, method, args, span, expected, ^check)
+        route: sema_call_try_http_router(receiver, receiver_value, method, args, span, expected, check)
         if route.handled -> return route
     }
-    ^layout: sema_call_try_layout_method(receiver, receiver_value, method, args, span, expected, ^check)
+    layout: sema_call_try_layout_method(receiver, receiver_value, method, args, span, expected, check)
     if layout.handled -> return layout
-    ^channel_value: sema_call_try_channel_handle_method(receiver, receiver_value, method, args, span, expected, check)
+    channel_value: sema_call_try_channel_handle_method(receiver, receiver_value, method, args, span, expected, check)
     if channel_value.handled -> return channel_value
-    ^stream: sema_call_try_builtin_stream_method(receiver, receiver_value, method, args, span, expected, check)
+    stream: sema_call_try_builtin_stream_method(receiver, receiver_value, method, args, span, expected, check)
     if stream.handled -> return stream
     duration: sema_call_try_duration_source(receiver, receiver_value, method, type_args, args, span, expected, ^check)
     if duration.handled -> return duration
-    ^time: sema_call_try_clock_method(receiver, receiver_value, method, args, span, expected, ^check)
+    time: sema_call_try_clock_method(receiver, receiver_value, method, args, span, expected, check)
     if time.handled -> return time
-    ^app: sema_call_try_app_method(receiver, receiver_value, method, args, span, expected, ^check)
+    app: sema_call_try_app_method(receiver, receiver_value, method, args, span, expected, check)
     if app.handled -> return app
-    ^reflection: sema_call_try_reflection_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
+    reflection: sema_call_try_reflection_handle_method(receiver, receiver_value, method, args, span, expected, check)
     if reflection.handled -> return reflection
-    ^compiler_value: sema_call_try_compiler_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+    compiler_value: sema_call_try_compiler_value_method(receiver, receiver_value, method, args, span, expected, check)
     if compiler_value.handled -> return compiler_value
 
-    ^reactive: sema_call_try_reactive_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
+    reactive: sema_call_try_reactive_handle_method(receiver, receiver_value, method, args, span, expected, check)
     if reactive.handled -> return reactive
-    ^event_handle: sema_call_try_event_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
+    event_handle: sema_call_try_event_handle_method(receiver, receiver_value, method, args, span, expected, check)
     if event_handle.handled -> return event_handle
     if method == "cast" {
-        ^pointer_cast: sema_expr_try_pointer_cast(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+        pointer_cast: sema_expr_try_pointer_cast(receiver, receiver_value, method, type_args, args, span, expected, check)
         if pointer_cast.handled -> return pointer_cast
     }
     if method == "as" {
@@ -4661,37 +4661,37 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
     // Complex is not Numeric; its magnitude is its own
     // `abs` method (a Float), lowered to the MathBuiltin route `math.abs` uses.
     if method == "abs" && receiver_value.ty == (Type.Named{name: "Complex"}) && args.len() == 0 {
-        ^magnitude: sema_tree_node(Type.Float, TExprKind.MathBuiltin{type_name: "Complex", function: "abs", args: [TExpr]{receiver_value}}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+        magnitude: sema_tree_node(Type.Float, TExprKind.MathBuiltin{type_name: "Complex", function: "abs", args: [TExpr]{receiver_value}}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, check.environment.*, check.program.*, check.diagnostics)}
     }
-    ^game: sema_call_try_game_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+    game: sema_call_try_game_method(receiver, receiver_value, method, args, type_args, span, expected, check)
     if game == .Val(game_check) {
         if game_check.handled -> return game_check
     }
     if method == "swizzle" {
-        ^swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+        swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, check)
         if swizzle.handled -> return swizzle
     }
-    ^memory: sema_call_try_memory_method(receiver, receiver_value, method, args, span, expected, ^check)
+    memory: sema_call_try_memory_method(receiver, receiver_value, method, args, span, expected, check)
     if memory.handled -> return memory
-    ^collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, ^check)
+    collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, check)
     if collections.handled -> return collections
     if method == "send" || method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
-        ^concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, ^check)
+        concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, check)
         if concurrency.handled -> return concurrency
     }
     if receiver_value.ty == (Type.Named{name: "Group"}) {
-        ^task_group: sema_taskgroup_check_group_method(receiver, receiver_value.ty, method, args, span, ^check)
+        task_group: sema_taskgroup_check_group_method(receiver, receiver_value.ty, method, args, span, check)
         if task_group.handled -> return task_group
     }
     if method == "join" || method == "detach" {
-        ^task_handle: sema_taskgroup_check_task_method(receiver, receiver_value, method, args, span, expected, ^check)
+        task_handle: sema_taskgroup_check_task_method(receiver, receiver_value, method, args, span, expected, check)
         if task_handle.handled -> return task_handle
     }
 
-    ^value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+    value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, check)
     if value_method.handled -> return value_method
-    ^builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+    builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, check)
     if builtin.handled -> return builtin
     SemaMethodSpecialCheck{handled: false, value: None}
 }
@@ -4884,29 +4884,29 @@ sema_expr_check_method_call: fn(receiver: Expr, method: String, method_span: Spa
         }
         return sema_expr_check_method_call(Expr.Ident{name: owner_name, span: receiver_span, id: AST_NODE_GENERATED}, method, method_span, inferred_args, type_args, args, expected, ^check)
     }
-    ^context_get: sema_context_get(receiver, method, method_span, args, expected, ^check)
+    context_get: sema_context_get(receiver, method, method_span, args, expected, check)
     if context_get.handled -> return context_get.value
-    ^checked_text: sema_expression_checked_text_static_method_call(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    checked_text: sema_expression_checked_text_static_method_call(receiver, method, method_span, owner_type_args, type_args, args, expected, check)
     if checked_text.handled -> return checked_text.value
-    ^explicit_unit: sema_expr_try_explicit_unit_method(receiver, method, method_span, args, expected, ^check)
+    explicit_unit: sema_expr_try_explicit_unit_method(receiver, method, method_span, args, expected, check)
     if explicit_unit.handled -> return explicit_unit.value
-    ^enum_variant: sema_expression_enum_variant_call(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    enum_variant: sema_expression_enum_variant_call(receiver, method, method_span, owner_type_args, type_args, args, expected, check)
     if enum_variant.handled -> return enum_variant.value
-    ^receipt_attach: sema_receipt_try_attach(receiver, method, method_span, args, expected, ^check)
+    receipt_attach: sema_receipt_try_attach(receiver, method, method_span, args, expected, check)
     if receipt_attach.handled -> return receipt_attach.value
-    ^pre_receiver: sema_expr_try_method_static_routes(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    pre_receiver: sema_expr_try_method_static_routes(receiver, method, method_span, owner_type_args, type_args, args, expected, check)
     if pre_receiver.handled -> return pre_receiver.value
     memo_stats: sema_function_header_memo_stats(receiver, method, args, method_span, ^check)
     if memo_stats.handled -> return memo_stats.value
-    ^root_call: sema_root_call_try(receiver, method, method_span, type_args, args, expected, ^check)
+    root_call: sema_root_call_try(receiver, method, method_span, type_args, args, expected, check)
     if root_call.handled -> return root_call.value
-    ^ambient_input: sema_call_try_ambient_input_method(receiver, method, method_span, type_args, args, expected, ^check)
+    ambient_input: sema_call_try_ambient_input_method(receiver, method, method_span, type_args, args, expected, check)
     if ambient_input.handled -> return ambient_input.value
-    ^effect_trait_call: sema_call_effect_trait_method(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    effect_trait_call: sema_call_effect_trait_method(receiver, method, method_span, owner_type_args, type_args, args, expected, check)
     if effect_trait_call.handled -> return effect_trait_call.value
-    ^missing: sema_call_static_missing_member(receiver, method, method_span, args, ^check)
+    missing: sema_call_static_missing_member(receiver, method, method_span, args, check)
     if missing.handled -> return missing.value
-    ^outcome_read: sema_value_method_outcome_read(receiver, method, method_span, args, expected, ^check)
+    outcome_read: sema_value_method_outcome_read(receiver, method, method_span, args, expected, check)
     if outcome_read.handled -> return outcome_read.value
     check.scopes.ownership_call_depth += 1
     // Chaining `.trim()`/`.after()`/`.before()` onto a string view reads it as
@@ -4915,7 +4915,7 @@ sema_expr_check_method_call: fn(receiver: Expr, method: String, method_span: Spa
     // allowed. Any other method but the `^str` kernels (`starts_with`,
     // `ends_with`, `contains`) reads the view through a `String` receiver, so
     // it takes the default owning copy.
-    ^previous_string_view_read: check.context.allow_string_view_read
+    previous_string_view_read: check.context.allow_string_view_read
     exempt_view_receiver: sema_string_view_exempt_receiver(receiver, method, args.len(), check.scopes)
     if exempt_view_receiver -> check.context.allow_string_view_read = true
     ^receiver_checked: TExpr?{None}
@@ -5001,7 +5001,7 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
         ^call_end: method_span.end
         if args.len() > 0 -> call_end = expr_span(args[args.len() - 1].expr).end
         check.scopes.ownership_call_depth += 1
-        ^projected: sema_call_value_checked_from_type(^check, receiver, receiver_value, receiver_signature, args, Span{start: expr_span(receiver).start, end: call_end}, [SemaCallDefaultValue]{}, expected)
+        projected: sema_call_value_checked_from_type(check, receiver, receiver_value, receiver_signature, args, Span{start: expr_span(receiver).start, end: call_end}, [SemaCallDefaultValue]{}, expected)
         check.scopes.ownership_call_depth -= 1
         projected_value: projected ?? return None
         check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: projected_value.return_view_facts})
@@ -5017,9 +5017,9 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
         if args.len() > 0 -> call_end = expr_span(args[args.len() - 1].expr).end
         return sema_expr_check_indirect_call(Expr.Field{base: receiver, member: method, span: method_span, id: AST_NODE_GENERATED}, args, Span{start: method_span.start, end: call_end}, expected, ^check)
     }
-    ^take_pattern: sema_expr_check_take_pattern_method(receiver, receiver_value, method, args, method_span, expected, ^check)
+    take_pattern: sema_expr_check_take_pattern_method(receiver, receiver_value, method, args, method_span, expected, check)
     if take_pattern.handled -> return take_pattern.value
-    ^zip: sema_expression_zip_method(receiver, receiver_value, method, args, method_span, expected, ^check)
+    zip: sema_expression_zip_method(receiver, receiver_value, method, args, method_span, expected, check)
     if zip.handled -> return zip.value
     // A `Validate.over(value)` rule binds `at:` to a field of
     // the validated type, then checks as the Core builder method.
@@ -5091,7 +5091,7 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
     // matches a receiver by its leaf name: Core's `web.App` declares a
     // `cache` of its own.
     if sema_app_is_graph(receiver_value.ty, check.environment.*, check.program.*) {
-        ^graph_method: sema_call_app_graph_method(receiver, receiver_value, method, type_args, args, method_span, expected, ^check)
+        graph_method: sema_call_app_graph_method(receiver, receiver_value, method, type_args, args, method_span, expected, check)
         if graph_method.handled -> return graph_method.value
     }
     // core.build's `Build` declares its methods, but the checker shapes a
@@ -5104,7 +5104,7 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
     // routes apply only when no declared method matches.
     declared: sema_expr_declares_nominal_method(check, receiver_value.ty, routed_method, true)
     if !declared {
-        ^special: sema_expr_try_method_special_routes(receiver, receiver_value, method, owner_type_args, type_args, args, method_span, expected, ^check)
+        special: sema_expr_try_method_special_routes(receiver, receiver_value, method, owner_type_args, type_args, args, method_span, expected, check)
         if special.handled -> return special.value
     } else if sema_clock_handle_receiver_name(receiver_value.ty) == "Clock" {
         // Core declares Clock's methods, but reading a Clock that is neither
@@ -5128,7 +5128,7 @@ sema_expr_check_declared_method: fn(receiver: Expr, receiver_value: TExpr, metho
     ^argument_types: [Type?]{}
     ^argument_index: 0
     loop argument_index < args.len() {
-        ^argument: args[argument_index]
+        argument: args[argument_index]
         if {
             // A decimal literal's carrier comes from the parameter it meets.
             sema_call_inference_needs_context(argument.expr) || (operator_trait == None && sema_expr_decimal_literal_operand(argument.expr, true)) -> {
@@ -5136,10 +5136,10 @@ sema_expr_check_declared_method: fn(receiver: Expr, receiver_value: TExpr, metho
             }
             else -> {
                 ^probe_diagnostics: [Diagnostic]{}
-                ^checked_argument: sema_probe_expression(argument.expr, None, ^check, ^probe_diagnostics)
+                checked_argument: sema_probe_expression(argument.expr, None, check, probe_diagnostics)
                 if {
                     checked_argument != None -> {
-                        checked_value: checked_argument ?? return None
+                        checked_value: checked_argument
                         argument_types.push(Val(checked_value.ty))
                     }
                     else -> { argument_types.push(None) }
@@ -5166,7 +5166,7 @@ sema_expr_check_declared_method: fn(receiver: Expr, receiver_value: TExpr, metho
         if !sema_link_check_write_access(receiver, ^check, method_span) -> return None
     }
     check.scopes.ownership_call_depth += 1
-    ^checked: sema_call_check_method_candidate_from_value_owned(^check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, method_span, expected)
+    checked: sema_call_check_method_candidate_from_value_owned(check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, method_span, expected)
     check.scopes.ownership_call_depth -= 1
     value: checked ?? return None
     if sema_call_core_method_unbuilt(receiver_value.ty, routed_method, method_span, before, ^check) {
@@ -5421,7 +5421,7 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
         }
         return None
     }
-    ^expr: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
+    expr: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
     if unresolved_index == .Val(unresolved) {
         kind: check.scopes.bindings[unresolved].symbol.kind
         if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
@@ -5486,9 +5486,9 @@ sema_expr_check_string: fn(parts: [StrPart], span: Span, expected: Type?, check:
                 // keeping `indent_state.indent` intact for later holes on the same line.
                 indent_state.leading_ws = false
                 // Interpolation reads a string view through Display.
-                ^previous_string_view_read: check.context.allow_string_view_read
+                previous_string_view_read: check.context.allow_string_view_read
                 check.context.allow_string_view_read = true
-                ^checked_value: sema_check_expression(value, None, ^check)
+                checked_value: sema_check_expression(value, None, check)
                 check.context.allow_string_view_read = previous_string_view_read
                 // The selector's computed arguments are the parts after the
                 // value; the selector takes them with it.
@@ -5500,7 +5500,7 @@ sema_expr_check_string: fn(parts: [StrPart], span: Span, expected: Type?, check:
                     index += 1 + taken
                     next
                 }
-                checked: checked_value ?? return None
+                checked: checked_value
                 // Formatting a value that holds an observable Clock reads ambient
                 // time (E3403 `Clock formatting` in a pure body).
                 if sema_copy_observable_clock(checked.ty, check, check.context.generic_params) {
@@ -5782,8 +5782,8 @@ sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, 
             check.diagnostics.push(sema_error("E0109", span, "`-` needs a number, but this is {sema_type_show(value.ty)}", "only Int, Float and Decimal values can be negated", "use a number here"))
             return None
         }
-        ^result_ty: sema_expr_numeric_base(value.ty)
-        return sema_expr_expected_owned(sema_tree_node(result_ty, TExprKind.Unary{op: TUnaryOp.Neg, operand: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+        result_ty: sema_expr_numeric_base(value.ty)
+        return sema_expr_expected_owned(sema_tree_node(result_ty, TExprKind.Unary{op: TUnaryOp.Neg, operand: value}, span), expected, check.environment.*, check.program.*, check.diagnostics)
     }
     if op == UnOp.Complement {
         if sema_expression_endian_leaf(value.ty) == .Val(endian_leaf) {
@@ -6470,9 +6470,9 @@ sema_expr_check_binary: fn(op: BinOp, left: Expr, right: Expr, span: Span, expec
     if left == .Binary(_, _, _, _, _) {
         return sema_expr_check_binary_chain(op, left, right, span, expected, ^check)
     }
-    sema_expr_lint_path_prefix(op, left, right, span, ^check)
-    ^checked_lhs: sema_check_expression(left, sema_expr_decimal_lhs_expected(op, sema_expr_decimal_literal_operand(left, true), right, expected, ^check), ^check) ?? return None
-    sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check)
+    sema_expr_lint_path_prefix(op, left, right, span, check)
+    checked_lhs: sema_check_expression(left, sema_expr_decimal_lhs_expected(op, sema_expr_decimal_literal_operand(left, true), right, expected, check), check) ?? return None
+    sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, check)
 }
 
 // One inner operator of a left-leaning chain (`a + b + c …`): its Binary
@@ -6565,7 +6565,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     // (Expressions/NumberNames.jet): `price * rate` with `price: Float` and
     // `rate: 0.5` multiplies two Floats. The left operand is read again only
     // when the right one is no number name, so one operator adapts one side.
-    ^right_number: sema_expr_number_operand_read(right, checked_lhs.ty, false, ^check)
+    right_number: sema_expr_number_operand_read(right, checked_lhs.ty, false, check)
     right_handled: right_number.handled
     ^rhs_checked: right_number.value
     if right_handled && rhs_checked == None -> return None
@@ -6584,7 +6584,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         }
     }
     if !sema_expr_number_name_operand(right, check) {
-        ^left_number: sema_expr_number_operand_read(left, checked_rhs.ty, true, ^check)
+        left_number: sema_expr_number_operand_read(left, checked_rhs.ty, true, check)
         if left_number.handled -> checked_lhs = left_number.value ?? return None
     }
     // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
@@ -6613,7 +6613,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
                 none_right: sema_expression_absent_none(right)
                 none_span: if none_right -> expr_span(right) else -> expr_span(left)
                 subject: if none_right -> checked_lhs else -> checked_rhs
-                ^checked_pattern: sema_check_pattern(subject, Pattern.Absent{span: none_span}, TPatternPosition.Arm, false, false, ^check)
+                checked_pattern: sema_check_pattern(subject, Pattern.Absent{span: none_span}, TPatternPosition.Arm, false, false, check)
                 checked: checked_pattern.checked ?? return None
                 absent: sema_tree_node(Type.Bool, TExprKind.PatternMatches{subject: checked.subject, pattern: checked.pattern}, span)
                 if op == BinOp.Eq {
@@ -6626,9 +6626,9 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     // `x == 5` holds only when the optional `x` holds 5, and
     // `x != 5` is its opposite. The plain side lifts once, so the comparison
     // is the existing optional equality.
-    ^equality: op == BinOp.Eq || op == BinOp.Ne
-    ^lifted_rhs: if equality && sema_expr_unwrap_tag(checked_lhs.ty) == .Option(_) -> sema_expr_optional_lift(checked_rhs, checked_lhs.ty, checked_rhs.ty, check) else -> None
-    ^lifted_lhs: if equality && lifted_rhs == None && sema_expr_unwrap_tag(checked_rhs.ty) == .Option(_) -> sema_expr_optional_lift(checked_lhs, checked_rhs.ty, checked_lhs.ty, check) else -> None
+    equality: op == BinOp.Eq || op == BinOp.Ne
+    lifted_rhs: if equality && sema_expr_unwrap_tag(checked_lhs.ty) == .Option(_) -> sema_expr_optional_lift(checked_rhs, checked_lhs.ty, checked_rhs.ty, check) else -> None
+    lifted_lhs: if equality && lifted_rhs == None && sema_expr_unwrap_tag(checked_rhs.ty) == .Option(_) -> sema_expr_optional_lift(checked_lhs, checked_rhs.ty, checked_lhs.ty, check) else -> None
     lhs: lifted_lhs ?? checked_lhs
     rhs: lifted_rhs ?? checked_rhs
     // `a + b`, `a * 2` on fixed arrays of numbers, and `a & b`, `a << 2` on
@@ -6688,8 +6688,8 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     // `Int / Int` is the exact Fraction quotient; IR stops a zero divisor at
     // the operator (`Fraction.from_parts` names the same parts with no operator).
     if op == BinOp.Div && lhs.ty == Type.Int && rhs.ty == Type.Int {
-        ^value: sema_tree_node(Type.Named{name: "Fraction"}, TExprKind.PreciseBuiltin{type_name: "Fraction", function: "quotient", args: [TExpr]{lhs, rhs}}, span)
-        return sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        value: sema_tree_node(Type.Named{name: "Fraction"}, TExprKind.PreciseBuiltin{type_name: "Fraction", function: "quotient", args: [TExpr]{lhs, rhs}}, span)
+        return sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, check.diagnostics)
     }
     // E2512: `Matrix * Matrix` matches the left column measure against the
     // right row measure, and the product is the Core `matmul`, shaped by the
@@ -6763,37 +6763,37 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs.ty)}` and `{type_name(rhs.ty)}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
         return None
     }
-    ^duration: sema_expr_check_duration_binary(op, lhs, rhs, span)
+    duration: sema_expr_check_duration_binary(op, lhs, rhs, span)
     if duration != None {
-        return sema_expr_expected(duration ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(duration, expected, check.environment.*, check.program.*, check.diagnostics)
     }
-    ^time: sema_expr_check_time_binary(op, lhs, rhs, span, line)
+    time: sema_expr_check_time_binary(op, lhs, rhs, span, line)
     if time != None {
-        return sema_expr_expected(time ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(time, expected, check.environment.*, check.program.*, check.diagnostics)
     }
     if (lhs.ty == Type.Named{name: "Instant"} && rhs.ty == Type.Named{name: "Instant"} && op == BinOp.Add) || (lhs.ty == Type.Named{name: "Duration"} && rhs.ty == Type.Named{name: "Instant"} && op == BinOp.Sub) {
         check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs.ty)}` and `{type_name(rhs.ty)}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
         return None
     }
-    ^unit_present: sema_expr_unit_fact(lhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_fact(rhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_dimension(lhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_dimension(rhs.ty, check.environment.*, check.program.*) != None
-    ^unit: sema_expr_check_unit_binary(op, lhs, rhs, span, line, check.environment.*, check.program.*, ^check.scopes, check.context, ^check.diagnostics)
+    unit_present: sema_expr_unit_fact(lhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_fact(rhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_dimension(lhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_dimension(rhs.ty, check.environment.*, check.program.*) != None
+    unit: sema_expr_check_unit_binary(op, lhs, rhs, span, line, check.environment.*, check.program.*, check.scopes, check.context, check.diagnostics)
     if unit != None {
-        return sema_expr_expected(unit ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(unit, expected, check.environment.*, check.program.*, check.diagnostics)
     }
     if unit_present -> return None
-    ^distinct_lhs: sema_expr_distinct_facts(lhs.ty, ^check)
-    ^distinct_rhs: sema_expr_distinct_facts(rhs.ty, ^check)
+    distinct_lhs: sema_expr_distinct_facts(lhs.ty, check)
+    distinct_rhs: sema_expr_distinct_facts(rhs.ty, check)
     if distinct_lhs != None || distinct_rhs != None {
         before: check.diagnostics.len()
-        ^distinct: sema_expr_check_distinct_binary(op, lhs, rhs, span, line, distinct_lhs, distinct_rhs, ^check)
+        distinct: sema_expr_check_distinct_binary(op, lhs, rhs, span, line, distinct_lhs, distinct_rhs, check)
         if distinct != None {
-            return sema_expr_expected(distinct ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected(distinct, expected, check.environment.*, check.program.*, check.diagnostics)
         }
         if check.diagnostics.len() != before -> return None
         // `<=>`, `<`, `<=`, `>` and `>=` between one distinct type take the
         // comparability rule: a `#Comparable` distinct orders as its base
         // does, and any other one reports E0109.
-        ^comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, ^check)
+        comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, check)
         if comparison.handled {
             compared: comparison.value ?? return None
             return sema_expr_expected(compared, expected, check.environment.*, check.program.*, ^check.diagnostics)
@@ -6843,9 +6843,9 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             }
         }
     }
-    ^geometry: sema_expr_check_geometry_binary(op, lhs, rhs, span, line, ^check.diagnostics)
+    geometry: sema_expr_check_geometry_binary(op, lhs, rhs, span, line, check.diagnostics)
     if geometry != None {
-        return sema_expr_expected(geometry ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(geometry, expected, check.environment.*, check.program.*, check.diagnostics)
     }
     if geometry_present -> return None
     // Operator hooks: a same-typed exact number that implements `Comparable`
@@ -6860,35 +6860,35 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         }
         return sema_expr_expected_owned(sema_expr_operator_ordering_test(op, comparison, span, line), expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
-    ^precise: sema_expr_check_precise_binary(op, lhs, rhs, span, line, ^check)
+    precise: sema_expr_check_precise_binary(op, lhs, rhs, span, line, check)
     if precise != None {
-        return sema_expr_expected(precise ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(precise, expected, check.environment.*, check.program.*, check.diagnostics)
     }
     if sema_expr_precise_name(lhs.ty) != None || sema_expr_precise_name(rhs.ty) != None {
         return None
     }
-    ^math_value: sema_expr_check_math_binary(op, lhs, rhs, span, line, check.diagnostics)
+    math_value: sema_expr_check_math_binary(op, lhs, rhs, span, line, check.diagnostics)
     if math_value != None {
-        return sema_expr_expected(math_value ?? lhs, expected, check.environment.*, check.program.*, check.diagnostics)
+        return sema_expr_expected(math_value, expected, check.environment.*, check.program.*, check.diagnostics)
     }
-    ^math_left: sema_expr_type_base_name(lhs.ty)
-    ^math_right: sema_expr_type_base_name(rhs.ty)
+    math_left: sema_expr_type_base_name(lhs.ty)
+    math_right: sema_expr_type_base_name(rhs.ty)
     if (math_left != None && sema_expr_is_math_type_name(math_left ?? "")) || (math_right != None && sema_expr_is_math_type_name(math_right ?? "")) {
         check.diagnostics.push(sema_expr_math_shape_mismatch(op, lhs.ty, rhs.ty, span))
         return None
     }
-    ^bound_operator: sema_expr_generic_bound_operator(op, lhs, rhs, span, line, check)
+    bound_operator: sema_expr_generic_bound_operator(op, lhs, rhs, span, line, check)
     if bound_operator != None {
-        return sema_expr_expected(bound_operator ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(bound_operator, expected, check.environment.*, check.program.*, check.diagnostics)
     }
     if hooks && (sema_expr_has_numeric_overload(lhs.ty) || sema_expr_has_numeric_overload(rhs.ty)) {
         before: check.diagnostics.len()
-        ^operator_value: sema_expr_check_operator(op, left_expr, right_expr, lhs, rhs, span, expected, ^check, line)
+        operator_value: sema_expr_check_operator(op, left_expr, right_expr, lhs, rhs, span, expected, check, line)
         // A hook that recurses through its own operator (E0361) has no
         // missing hook to report as well.
         if operator_value != None || check.diagnostics.len() != before -> return operator_value
     }
-    ^comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, ^check)
+    comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, check)
     if comparison.handled {
         compared: comparison.value ?? return None
         return sema_expr_expected(compared, expected, check.environment.*, check.program.*, ^check.diagnostics)
@@ -6924,9 +6924,9 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         }
     }
     if target != None {
-        ^target_type: sema_expr_numeric_base(target ?? lhs.ty)
-        effective_lhs = sema_expr_numeric_literal_conversion(lhs, target_type, span, line, ^check.diagnostics) ?? return None
-        effective_rhs = sema_expr_numeric_literal_conversion(rhs, target_type, span, line, ^check.diagnostics) ?? return None
+        target_type: sema_expr_numeric_base(target ?? lhs.ty)
+        effective_lhs = sema_expr_numeric_literal_conversion(lhs, target_type, span, line, check.diagnostics) ?? return None
+        effective_rhs = sema_expr_numeric_literal_conversion(rhs, target_type, span, line, check.diagnostics) ?? return None
     }
     if (op == BinOp.Shl || op == BinOp.Shr) && (!sema_expr_is_integer(effective_lhs.ty) || !sema_expr_is_integer(effective_rhs.ty)) {
         sema_expr_binary_type(op, effective_lhs.ty, effective_rhs.ty, span, ^check.diagnostics) ?? return None
@@ -6986,8 +6986,8 @@ sema_expr_copy_string_view: fn(value: Expr, scopes: ^SemaScopeTable) -> Bool Nev
 // `share`: a share site (sema_expr_check_shared_identifier),
 // whose copy IR records with the Share fact, not the authored `.copy()`.
 sema_expr_check_copy_typed: fn(checked: TExpr, span: Span, expected: Type?, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic], string_view: Bool, share: Bool) -> TExpr? {
-    ^facts: sema_copy_classify(checked.ty, SemaCopyIntent.Explicit, environment, program, context.generic_params, string_view)
-    ^effect_name: sema_copy_effect_name(facts)
+    facts: sema_copy_classify(checked.ty, SemaCopyIntent.Explicit, environment, program, context.generic_params, string_view)
+    effect_name: sema_copy_effect_name(facts)
     if effect_name != None -> context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
     if !facts.accepted {
         // A refused copy reports E0211 and keeps the copy's type, so the
@@ -7017,8 +7017,8 @@ sema_expr_check_copy_typed: fn(checked: TExpr, span: Span, expected: Type?, envi
 
 sema_expr_check_copy: fn(value: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     user_code: !module_is_core(check.environment.module_identity)
-    ^previous_borrow: check.context.borrow_ctx
-    ^previous_string_view_read: check.context.allow_string_view_read
+    previous_borrow: check.context.borrow_ctx
+    previous_string_view_read: check.context.allow_string_view_read
     // Every semantic copy is one rule over the value's type: a value that
     // holds a Clock at any depth is rebuilt from its parts' own semantic
     // copies, so each Clock it holds forks and every other part copies as it
@@ -7040,7 +7040,7 @@ sema_expr_check_copy: fn(value: Expr, span: Span, expected: Type?, check: ^SemaB
     }
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    ^checked_value: sema_check_expression(value, None, ^check)
+    checked_value: sema_check_expression(value, None, check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_value ?? return None
@@ -7049,8 +7049,8 @@ sema_expr_check_copy: fn(value: Expr, span: Span, expected: Type?, check: ^SemaB
     // (Clock.__fork) that ticks on its own, never a second handle on the
     // shared state. Core's Clock declares the fork itself.
     if sema_call_is_clock_type(checked.ty) && user_code {
-        ^fork: Expr.MethodCall{receiver: value.copy(), method: "__fork", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-        return sema_check_expression(fork, expected, ^check)
+        fork: Expr.MethodCall{receiver: value.copy(), method: "__fork", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        return sema_check_expression(fork, expected, check)
     }
     if user_code && sema_expr_copy_forks_holder(checked.ty, check) {
         return sema_expr_copy_fork(value, checked.ty, span, expected, ^check)
@@ -7147,8 +7147,8 @@ sema_expr_copy_fork: fn(value: Expr, ty: Type, span: Span, expected: Type?, chec
     check.context.fork_copy_rebuilding.push(key)
     rebuilt: sema_check_expression(whole, Val(ty), ^check)
     ^_: check.context.fork_copy_rebuilding.pop()
-    ^result: rebuilt ?? return None
-    sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    result: rebuilt ?? return None
+    sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, check.diagnostics)
 }
 
 // Whether the nominal `row` has its generated fork function.
@@ -7230,7 +7230,7 @@ sema_expr_copy_fork_body: fn(subject: Expr, ty: Type, row: SemaRegistrationRowRe
 // tuple or struct keys of those), so keeping the keys forks nothing away.
 sema_expr_copy_fork_map: fn(subject: Expr, depth: Int, span: Span) -> Expr Never! {
     made: "__fork_map{depth}"
-    ^key: "__fork_key{depth}"
+    key: "__fork_key{depth}"
     read: Expr.Index{base: sema_expr_copy_fork_name(made, span), index: sema_expr_copy_fork_name(key, span), span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}
     write: Stmt.Assign{target: LValue.Index{base: sema_expr_copy_fork_name(made, span), index: sema_expr_copy_fork_name(key, span), span: span, kind: IndexKind.Unknown}, op: None, op_span: span, value: sema_expr_copy_fork_part(read, span)}
     keys: Expr.MethodCall{receiver: sema_expr_copy_fork_name(made, span), method: "keys", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
@@ -7321,11 +7321,11 @@ sema_expr_copy_fork_part: fn(part: Expr, span: Span) -> Expr Never! {
 // share. It checks like the authored copy `name.copy()`; IR records it as a Share
 // copy, the clone the checked-tree read paths can elide like any sema-inserted copy.
 sema_expr_check_shared_identifier: fn(name: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    ^previous_borrow: check.context.borrow_ctx
-    ^previous_string_view_read: check.context.allow_string_view_read
+    previous_borrow: check.context.borrow_ctx
+    previous_string_view_read: check.context.allow_string_view_read
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    ^checked_value: sema_expr_check_identifier(name, span, None, ^check)
+    checked_value: sema_expr_check_identifier(name, span, None, check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_value ?? return None
@@ -7344,9 +7344,9 @@ sema_expr_core_import_module: fn(check: SemaBodyCheck, alias: String) -> String?
     graph: check.program.registration_graph
     module_index: sema_scope_caller_index(check.environment.*, graph) ?? return None
     if sema_core_registration_import(graph.modules[module_index], graph.module_table, alias) == .Val(imported) {
-        ^target: sema_registration_module_index_text(graph, imported.module_name)
+        target: sema_registration_module_index_text(graph, imported.module_name)
         if target != None {
-            index: target ?? return None
+            index: target
             return Val(graph.modules[index].module_name)
         }
         return Val(imported.module_name)
@@ -7367,12 +7367,12 @@ sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, elemen
         ^_: sema_check_expression(address, None, ^check)
         return None
     }
-    ^forbidden: check.context.unsafe_depth == 0
+    forbidden: check.context.unsafe_depth == 0
     if forbidden {
         check.diagnostics.push(sema_error("E3101", span, "`from_addr` can only run inside an `#Unsafe` block", "this operation can violate memory safety, so it must sit in an audited region", "wrap it: #Unsafe(\"why this is safe\") {{ … }}"))
     }
-    checked: sema_check_expression(address, None, ^check) ?? return None
-    ^valid_address: if checked.ty == {
+    checked: sema_check_expression(address, None, check) ?? return None
+    valid_address: if checked.ty == {
         .Int | .InlineRange(_, _, _) -> true
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -7381,8 +7381,8 @@ sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, elemen
         return None
     }
     if forbidden -> return None
-    ^pointer: Type.Apply{name: "Ptr", args: [Type]{element}}
-    sema_expr_expected_owned(sema_tree_node(pointer, TExprKind.PtrFromAddr{address: checked, element: element}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+    pointer: Type.Apply{name: "Ptr", args: [Type]{element}}
+    sema_expr_expected_owned(sema_tree_node(pointer, TExprKind.PtrFromAddr{address: checked, element: element}, span), expected, check.environment.*, check.program.*, check.diagnostics)
 }
 
 // `err.as<T>()` on the default Err: the failure value whose conversion built
@@ -7438,7 +7438,7 @@ sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: St
         return rejected
     }
     element: sema_expr_expected_type(type_args[0], check.environment.*, check.program.*)
-    ^pointer: Type.Apply{name: "Ptr", args: [Type]{element.copy()}}
+    pointer: Type.Apply{name: "Ptr", args: [Type]{element.copy()}}
     value: sema_tree_node(pointer, TExprKind.PtrFromAddr{address: receiver_value, element: element}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
@@ -7449,7 +7449,7 @@ sema_expr_check_comptime_name: fn(name: String, span: Span, embedded: CtValue?, 
             literal: sema_expr_int_literal_tree(number, Type.Int, None, span, check.environment.*, check.program.*) ?? return None
             return sema_expr_expected_owned(literal, expected, check.environment.*, check.program.*, ^check.diagnostics)
         }
-        ^ty: sema_expr_expected_type(ast_comptime_value_type(value), check.environment.*, check.program.*)
+        ty: sema_expr_expected_type(ast_comptime_value_type(value), check.environment.*, check.program.*)
         if value == .Bool(flag) {
             return sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.BoolLit{value: flag}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
         }
@@ -7466,7 +7466,7 @@ sema_expr_check_comptime_name: fn(name: String, span: Span, embedded: CtValue?, 
             }
             return sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.FloatLit{value: bits}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
         }
-        ^kind: if value == {
+        kind: if value == {
             .Str(text) -> TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text}}}
             .Enum(type_name, variant, args) -> if args.len() == 0 -> TExprKind.EnumLit{enum_type: type_name, variant: variant, payload: TEnumPayload.Unit} else -> TExprKind.CtLit{value: sema_checked_comptime(value) ?? return None}
             .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> TExprKind.CtLit{value: sema_checked_comptime(value) ?? return None}
@@ -7682,7 +7682,7 @@ sema_check_expression_cold: fn(expr: Expr, expected: Type?, check: ^SemaBodyChec
             sema_expr_check_indirect_call(callee, args, span, expected, ^check)
         }
         .ListLit(elements, span, node) -> {
-            ^expanded: sema_expression_list_member_spreads(elements)
+            expanded: sema_expression_list_member_spreads(elements)
             sema_expression_list(Expr.ListLit{elements: expanded, span: span, id: node}, expanded, span, expected, ^check)
         }
         .MapLit(entries, span, _) -> sema_expression_map(expr, entries, span, expected, ^check)
@@ -7724,14 +7724,14 @@ sema_check_expression_cold: fn(expr: Expr, expected: Type?, check: ^SemaBodyChec
         .Todo(span, _, _) -> sema_expression_todo(expected, span, sema_source_line_at(check.environment.source_segments, span) ?? 0, sema_todo_candidates(expected, check), ^check.context)
         .NoElse(span, _) -> Val(sema_node(^check.context, expected ?? Type.Named{name: "Never"}, NodeKind.Never{reason: "no else arm", line: 0}, span))
         .RawOf(value, span, _) -> {
-            ^forbidden: check.context.unsafe_depth == 0
+            forbidden: check.context.unsafe_depth == 0
             if forbidden {
                 check.diagnostics.push(sema_error("E0208", span, "taking a raw pointer requires `#Unsafe`", "`*x` takes a raw pointer to `x`; that is a raw memory operation, only valid inside a `#Unsafe {{ … }}` region", "wrap this in `#Unsafe(\"why this is safe\") {{ … }}` — to dereference a pointer use postfix `p.*`"))
             }
             checked: sema_check_expression(value, None, ^check) ?? return None
             if forbidden -> return None
-            ^pointer: Type.Apply{name: "Ptr", args: [Type]{checked.ty}}
-            sema_expr_expected_owned(sema_tree_node(pointer, TExprKind.RawOf{value: checked}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+            pointer: Type.Apply{name: "Ptr", args: [Type]{checked.ty}}
+            sema_expr_expected_owned(sema_tree_node(pointer, TExprKind.RawOf{value: checked}, span), expected, check.environment.*, check.program.*, check.diagnostics)
         }
         .PtrFromAddr(alias, alias_span, element, address, span, _) -> sema_expr_check_pointer_from_address(alias, alias_span, element, address, span, expected, ^check)
         .Pipe(head, steps, span, _) -> sema_expr_check_pipe(head, steps, span, expected, ^check)
@@ -7742,8 +7742,8 @@ sema_check_expression_cold: fn(expr: Expr, expected: Type?, check: ^SemaBodyChec
         .Copy(value, span, _) -> sema_expr_check_copy(value, span, expected, ^check)
         .Spread(_, span, _) -> sema_expr_reject_unlowered(span, ^check.diagnostics)
         .MemberSpread(base, members, span, _) -> {
-            ^fields: sema_expression_member_spread_fields(base, members, span)
-            sema_expression_list(Expr.ListLit{elements: fields, span: span, id: AST_NODE_GENERATED}, fields, span, expected, ^check)
+            fields: sema_expression_member_spread_fields(base, members, span)
+            sema_expression_list(Expr.ListLit{elements: fields, span: span, id: AST_NODE_GENERATED}, fields, span, expected, check)
         }
         .Str(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .MethodCall(_, _, _, _, _, _, _) | .PatternTest(_, _, _, _) -> None
     }
@@ -8101,8 +8101,8 @@ sema_expr_shared_place_call_writes: fn(receiver: Expr, method: String, method_sp
 }
 
 sema_expr_check_list_literal: fn(elements: [Expr], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    ^expanded: sema_expression_list_member_spreads(elements)
-    ^checked: sema_expression_list(Expr.ListLit{elements: expanded, span: span, id: AST_NODE_GENERATED}, expanded, span, expected, ^check)
+    expanded: sema_expression_list_member_spreads(elements)
+    checked: sema_expression_list(Expr.ListLit{elements: expanded, span: span, id: AST_NODE_GENERATED}, expanded, span, expected, check)
     if checked != None && sema_expr_repeated_list_head(elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
         lint: sema_lint("L0523", span, "this list repeats `{head}` on every element", "a typed list head states the shared element type once and leaves each record body focused on its fields", "write `[{head}]{{{{…}}, {{…}}}}` and remove the repeated element heads")
         // A fixed-length list keeps its literal: `[T]{…}` builds a growable one.
@@ -8199,7 +8199,7 @@ sema_expr_struct_literal_head: fn(element: Expr) -> String? Never! {
 }
 
 sema_expr_struct_head_text: fn(head_name: String, type_args: [Type], import_ns: String?) -> String Never! {
-    ^text: if import_ns == .Val(namespace) -> "{namespace}.{head_name}" else -> head_name.copy()
+    text: if import_ns == .Val(namespace) -> "{namespace}.{head_name}" else -> head_name.copy()
     if type_args.len() == 0 -> return text
     "{text}<{(loop arg in type_args -> type_name(arg)).join(", ")}>"
 }
@@ -8229,7 +8229,7 @@ sema_expr_check_pattern_test: fn(subject: Expr, pattern: Pattern, span: Span, ex
             return None
         }
     }
-    ^checked_pattern: sema_check_pattern(checked_subject, pattern, TPatternPosition.Arm, false, false, ^check)
+    checked_pattern: sema_check_pattern(checked_subject, pattern, TPatternPosition.Arm, false, false, check)
     checked: checked_pattern.checked ?? return None
     sema_expr_expected_owned(sema_tree_node(Type.Bool, TExprKind.PatternMatches{subject: checked.subject, pattern: checked.pattern}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
@@ -8426,7 +8426,7 @@ sema_check_expression: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) ->
     if expected == .Val(required) {
         if required == .Apply(name, args) {
             if name == "View" && args.len() == 1 {
-                ^ranged: if expr == {
+                ranged: if expr == {
                     .Slice(_, _, _, _, _, _) | .Index(_, _, _, _, _) -> true
                     .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
                 }
@@ -8497,10 +8497,10 @@ sema_check_expression: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) ->
     check.context.failure_mark_callee = previous_mark_callee
     check.context.failure_carrier_outer = previous_carrier_outer
     if propagates && checked != None {
-        ^taken_checked: checked.move()
+        taken_checked: checked.move()
         checked = None
-        ^call_value: taken_checked.move() ?? return None
-        checked = sema_expression_auto_propagate(expr, call_value, expected, ^check)
+        call_value: taken_checked.move() ?? return None
+        checked = sema_expression_auto_propagate(expr, call_value, expected, check)
     }
     // The checked value moves out and back: binding it while `checked` was
     // still returned copied the whole checked tree at every level.
@@ -8568,7 +8568,7 @@ sema_check_expression_recorded: fn(expr: Expr, checked: TExpr?, program: SemaPro
 // call root keeps its Result carrier; nested calls still propagate.
 sema_check_expression_carrier: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     check.context.failure_carrier_root = true
-    ^checked: sema_check_expression(expr, expected, ^check)
+    checked: sema_check_expression(expr, expected, check)
     check.context.failure_carrier_root = false
     checked
 }
@@ -8601,9 +8601,9 @@ sema_expr_probe_type: fn(expr: Expr, carrier: Bool, check: ^SemaBodyCheck) -> Ty
 }
 
 sema_check_expression_with_lambda_escapes: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck, lambda_escapes: Bool?) -> TExpr? {
-    ^previous_lambda_escapes: check.context.lambda_escapes
+    previous_lambda_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = lambda_escapes
-    ^checked: sema_check_expression(expr, expected, ^check)
+    checked: sema_check_expression(expr, expected, check)
     check.context.lambda_escapes = previous_lambda_escapes
     checked
 }

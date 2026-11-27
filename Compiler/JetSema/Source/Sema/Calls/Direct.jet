@@ -595,7 +595,7 @@ sema_call_ambient_source_alias: fn(call: Call, module_name: String, member: Stri
     module_identity: sema_call_core_module_identity(check.environment.*, check.program.*, module_name) ?? return SemaDirectSpecialCheck{handled: false, value: None}
     target: sema_call_core_source_target(check.environment.*, check.program.*, module_identity, member, call.type_args, call.name_span, false, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: false, value: None}
     check.scopes.ownership_call_depth += 1
-    ^value: sema_call_core_check_source_owned(target, call.name, call.type_args, call.args, call.name_span, expected, ^check)
+    value: sema_call_core_check_source_owned(target, call.name, call.type_args, call.args, call.name_span, expected, check)
     check.scopes.ownership_call_depth -= 1
     SemaDirectSpecialCheck{handled: true, value: value}
 }
@@ -683,17 +683,17 @@ sema_call_math_scalar_type: fn(name: String) -> Type Never! {
 // and the call becomes the type's precise or math builtin.
 sema_call_check_value_constructor: fn(call: Call, type_name_value: String, components: [Type], math: Bool, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if call.args.len() != components.len() {
-        ^what: if {
+        what: if {
             type_name_value == "Decimal" -> "`Decimal` takes exactly one argument, got {call.args.len()}"
             type_name_value == "Complex" -> "`Complex` takes exactly two arguments, got {call.args.len()}"
             else -> "`{type_name_value}` takes exactly {components.len()} component{if components.len() == 1 -> "" else -> "s"}, got {call.args.len()}"
         }
-        ^why: if {
+        why: if {
             type_name_value == "Decimal" -> "`Decimal` parses an exact base-10 decimal from a `String`"
             type_name_value == "Complex" -> "`Complex` takes the real part first and the imaginary part second"
             else -> "`{type_name_value}` is a built-in {if type_name_value.starts_with("Vec") || type_name_value.starts_with("Mat") -> "linear-algebra" else -> "SIMD lane"} type — construct it from its {components.len()} components"
         }
-        ^fix: if {
+        fix: if {
             type_name_value == "Decimal" -> "write `Decimal(\"12.34\")`"
             type_name_value == "Complex" -> "write `Complex(real, imaginary)`"
             else -> {
@@ -1005,7 +1005,7 @@ sema_call_try_ambient_input_method: fn(receiver: Expr, method: String, method_sp
     ^call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver.copy(), span: receiver_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}  // copy: the method call keeps its receiver.
     loop argument in args -> call_args.push(argument.copy())  // copy: the method call keeps its arguments.
     check.scopes.ownership_call_depth += 1
-    ^value: sema_call_core_check_source_owned(target, "input.{method}", type_args, call_args, method_span, expected, ^check)
+    value: sema_call_core_check_source_owned(target, "input.{method}", type_args, call_args, method_span, expected, check)
     check.scopes.ownership_call_depth -= 1
     SemaDirectSpecialCheck{handled: true, value: value}
 }
@@ -1133,7 +1133,7 @@ sema_call_check_ambient_panic: fn(call: Call, check: ^SemaBodyCheck) -> SemaDire
     text: message ?? return SemaDirectSpecialCheck{handled: true, value: None}
     ^location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, call.name_span)
     location.locals = sema_expression_panic_locals(check.scopes, call.name_span)
-    ^stop: sema_tree_node(Type.Named{name: "Never"}, TExprKind.RequireStop{kind: TRequireKind.Panic{msg: text}, location: location, always_stops: true}, call.name_span)
+    stop: sema_tree_node(Type.Named{name: "Never"}, TExprKind.RequireStop{kind: TRequireKind.Panic{msg: text}, location: location, always_stops: true}, call.name_span)
     SemaDirectSpecialCheck{handled: true, value: Val(stop)}
 }
 
@@ -1145,7 +1145,7 @@ sema_call_check_ambient_assert: fn(call: Call, check: ^SemaBodyCheck) -> SemaDir
     }
     ^condition: TExpr?{None}
     if call.args.len() > 0 {
-        ^checked: sema_check_expression(call.args[0].expr, None, ^check)
+        checked: sema_check_expression(call.args[0].expr, None, check)
         if checked == .Val(value) {
             if value.ty != Type.Bool {
                 check.diagnostics.push(sema_error("E0110", expr_span(call.args[0].expr), "`assert` needs {sema_type_show(Type.Bool)}, but this is {sema_type_show(value.ty)}", "the condition must be true or false", "compare values first, e.g. `x > 0`"))
@@ -1156,7 +1156,7 @@ sema_call_check_ambient_assert: fn(call: Call, check: ^SemaBodyCheck) -> SemaDir
     }
     ^message: TExpr?{None}
     if call.args.len() > 1 {
-        ^checked: sema_check_expression(call.args[1].expr, None, ^check)
+        checked: sema_check_expression(call.args[1].expr, None, check)
         if checked == .Val(value) {
             if value.ty != Type.String {
                 check.diagnostics.push(sema_error("E0112", expr_span(call.args[1].expr), "`assert` message must be text, but this is {sema_type_show(value.ty)}", "the optional message is shown when the condition is false", "put the message in quotes"))
@@ -1169,7 +1169,7 @@ sema_call_check_ambient_assert: fn(call: Call, check: ^SemaBodyCheck) -> SemaDir
     checked_condition: condition ?? return SemaDirectSpecialCheck{handled: true, value: None}
     ^location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, call.name_span)
     location.locals = sema_expression_panic_locals(check.scopes, call.name_span)
-    ^stop: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.RequireStop{kind: TRequireKind.Require{cond: checked_condition, msg: message}, location: location, always_stops: false}, call.name_span)
+    stop: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.RequireStop{kind: TRequireKind.Require{cond: checked_condition, msg: message}, location: location, always_stops: false}, call.name_span)
     SemaDirectSpecialCheck{handled: true, value: Val(stop)}
 }
 
@@ -1184,10 +1184,10 @@ sema_call_check_ambient_assert_eq: fn(call: Call, check: ^SemaBodyCheck) -> Sema
         }
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    ^left: sema_check_expression(call.args[0].expr, None, ^check)
+    left: sema_check_expression(call.args[0].expr, None, check)
     ^right_expected: Type?{None}
     if left == .Val(value) -> right_expected = Val(value.ty)
-    ^right: sema_check_expression(call.args[1].expr, right_expected, ^check)
+    right: sema_check_expression(call.args[1].expr, right_expected, check)
     left_value: left ?? return SemaDirectSpecialCheck{handled: true, value: None}
     right_value: right ?? return SemaDirectSpecialCheck{handled: true, value: None}
     // Declaration identity, not structure: a map type carries the span its
@@ -1202,8 +1202,8 @@ sema_call_check_ambient_assert_eq: fn(call: Call, check: ^SemaBodyCheck) -> Sema
     }
     ^location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, call.name_span)
     location.locals = sema_expression_panic_locals(check.scopes, call.name_span)
-    hook: sema_call_assert_eq_hook(left_value, right_value, call.name_span, ^check)
-    ^stop: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.RequireStop{kind: TRequireKind.RequireEq{left: left_value, right: right_value, hook: hook}, location: location, always_stops: false}, call.name_span)
+    hook: sema_call_assert_eq_hook(left_value, right_value, call.name_span, check)
+    stop: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.RequireStop{kind: TRequireKind.RequireEq{left: left_value, right: right_value, hook: hook}, location: location, always_stops: false}, call.name_span)
     SemaDirectSpecialCheck{handled: true, value: Val(stop)}
 }
 
@@ -1307,7 +1307,7 @@ sema_call_core_direct_checked: fn(call: Call, expected: Type?, check: ^SemaBodyC
     ^alias: call.name
     ^member: ""
     if call.name.contains(".") {
-        ^parts: call.name.split(".").to_list()
+        parts: call.name.split(".").to_list()
         if parts.len() != 2 -> return SemaDirectSpecialCheck{handled: false, value: None}
         alias = parts[0]
         member = parts[1]
@@ -1326,25 +1326,25 @@ sema_call_core_direct_checked: fn(call: Call, expected: Type?, check: ^SemaBodyC
     if sema_call_core_math_exact_crossing(module_name, member, call.args, ^check) == .Val(crossed) {
         return sema_call_try_core_direct_call(Call{name: call.name, name_span: call.name_span, type_args: call.type_args, args: crossed}, expected, ^check)
     }
-    sema_call_core_unbuilt_note(module_name, member, call.name_span, check, ^unbuilt)
-    ^guard: sema_call_try_scope_guard(module_name, member, alias, call.name_span, call.args, call.name_span, expected, ^check)
+    sema_call_core_unbuilt_note(module_name, member, call.name_span, check, unbuilt)
+    guard: sema_call_try_scope_guard(module_name, member, alias, call.name_span, call.args, call.name_span, expected, check)
     if guard.handled -> return guard
-    ^ui: sema_call_try_ui_core_call(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, ^check)
+    ui: sema_call_try_ui_core_call(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, check)
     if ui.handled -> return ui
-    ^decode: sema_call_try_args_decode(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, ^check)
+    decode: sema_call_try_args_decode(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, check)
     if decode.handled -> return decode
-    ^form: sema_call_try_web_form(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, ^check)
+    form: sema_call_try_web_form(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, check)
     if form.handled -> return form
-    ^transform: sema_call_try_compute_transform(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, ^check)
+    transform: sema_call_try_compute_transform(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, check)
     if transform.handled -> return transform
-    ^fetched: sema_call_try_comptime_fetch(module_name, member, call.args, call.name_span, expected, ^check)
+    fetched: sema_call_try_comptime_fetch(module_name, member, call.args, call.name_span, expected, check)
     if fetched.handled -> return fetched
     if sema_app_field_error_refused(module_name, member, call.args, ^check) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    sema_call_app_device(module_name, member, alias, call.name_span, call.args, check.environment.*, check.program.*, check.context.function_name, ^check.diagnostics)
-    sema_call_perf_name(module_name, member, call.args, ^check.diagnostics)
-    ^live: sema_call_try_live(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, ^check)
+    sema_call_app_device(module_name, member, alias, call.name_span, call.args, check.environment.*, check.program.*, check.context.function_name, check.diagnostics)
+    sema_call_perf_name(module_name, member, call.args, check.diagnostics)
+    live: sema_call_try_live(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, check)
     if live.handled -> return live
     data_query: sema_call_try_data_query(module_name, member, alias, call.name_span, call.args, call.type_args, call.name_span, expected, ^check)
     if data_query.handled -> return data_query
@@ -1365,8 +1365,8 @@ sema_call_core_direct_checked: fn(call: Call, expected: Type?, check: ^SemaBodyC
         }
         return sema_call_check_ambient_print(call, ^check)
     }
-    ^diagnostics_before: check.diagnostics.len()
-    ^route: sema_call_core_resolve_import_route(^check, alias, member, call.type_args, call.args.len(), call.name_span, call.name_span)
+    diagnostics_before: check.diagnostics.len()
+    route: sema_call_core_resolve_import_route(check, alias, member, call.type_args, call.args.len(), call.name_span, call.name_span)
     route_value: route ?? {
         if check.diagnostics.len() != diagnostics_before {
             return SemaDirectSpecialCheck{handled: true, value: None}
@@ -1393,7 +1393,7 @@ sema_call_core_direct_checked: fn(call: Call, expected: Type?, check: ^SemaBodyC
                 return SemaDirectSpecialCheck{handled: true, value: compute_alias.value}
             }
             check.scopes.ownership_call_depth += 1
-            ^value: sema_call_core_check_source_owned(target, call.name, call.type_args, call.args, call.name_span, expected, ^check)
+            value: sema_call_core_check_source_owned(target, call.name, call.type_args, call.args, call.name_span, expected, check)
             check.scopes.ownership_call_depth -= 1
             return SemaDirectSpecialCheck{handled: true, value: value}
         }
@@ -1944,7 +1944,7 @@ sema_call_lambda_failure_facts: fn(facts: ^SemaCallInferenceFacts, generic_param
 
 sema_call_direct_target_abi: fn(target: SemaCallDirectTarget, check: SemaBodyCheck) -> SemaRegistrationCallableABI? {
     graph: check.program.registration_graph
-    ^abi: sema_registration_callable_abi(graph, target.symbol.id)
+    abi: sema_registration_callable_abi(graph, target.symbol.id)
     if abi != None -> return abi
     declaration: sema_scope_resolve_declaration(check.environment.*, check.program.*, target.symbol.id) ?? return None
     if declaration == {
@@ -2014,21 +2014,21 @@ sema_call_direct_checked_from_target: fn(check: ^SemaBodyCheck, target: SemaCall
     if sema_call_service_out_of_phase(target, call.name_span, check) == .Val(refused) {
         check.diagnostics.push(refused)
     }
-    ^params: sema_call_params_from_type(target.signature) ?? {
+    params: sema_call_params_from_type(target.signature) ?? {
         check.diagnostics.push(sema_call_not_callable(call.name, target.signature, call.name_span))
         return None
     }
     ^args: call.args
     root_mark: check.diagnostics.len()
-    ^binding: sema_call_bind_direct(call.name, target.signature, ^args, call.name_span, ^check.diagnostics) ?? {
-        sema_call_note_possible_arg_writes(call.args, ^check)
-        sema_call_direct_rejected_propagation(target, call, root_mark, expected, ^check)
+    binding: sema_call_bind_direct(call.name, target.signature, args, call.name_span, check.diagnostics) ?? {
+        sema_call_note_possible_arg_writes(call.args, check)
+        sema_call_direct_rejected_propagation(target, call, root_mark, expected, check)
         return None
     }
     if target.generic_params.len() > 0 && target.generic_substitutions.len() != target.generic_params.len() {
-        ^source_args: call.args
-        ^inferred_facts: sema_call_collect_inference_facts(params, binding, source_args, ^check)
-        sema_call_lambda_failure_facts(^inferred_facts, target.generic_params, params, binding, source_args, ^check)
+        source_args: call.args
+        ^inferred_facts: sema_call_collect_inference_facts(params, binding, source_args, check)
+        sema_call_lambda_failure_facts(inferred_facts, target.generic_params, params, binding, source_args, check)
         if target.symbol.name == "json" && sema_call_core_module_is(check, "core.http.server", target.symbol.module_identity) {
             loop parameter in target.generic_params {
                 loop bound in parameter.bounds {
@@ -2070,14 +2070,14 @@ sema_call_direct_checked_from_target: fn(check: ^SemaBodyCheck, target: SemaCall
             return None
         }
         loop diagnostic in inference_diagnostics -> check.diagnostics.push(diagnostic)
-        sema_call_lambda_return_conflicts(inferred, inferred_facts.lambda_returns, params, binding, call.name_span, ^check.diagnostics)
-        ^inferred_params: sema_call_params_from_type(inferred.signature) ?? {
+        sema_call_lambda_return_conflicts(inferred, inferred_facts.lambda_returns, params, binding, call.name_span, check.diagnostics)
+        inferred_params: sema_call_params_from_type(inferred.signature) ?? {
             check.diagnostics.push(sema_call_not_callable(call.name, inferred.signature, call.name_span))
             return None
         }
         ^inferred_args: call.args
-        ^inferred_binding: sema_call_bind_direct(call.name, inferred.signature, ^inferred_args, call.name_span, ^check.diagnostics) ?? return None
-        return sema_call_direct_checked_resolved(^check, inferred, inferred_params, ^inferred_args, inferred_binding.move(), call, defaults, expected, root_mark)
+        inferred_binding: sema_call_bind_direct(call.name, inferred.signature, inferred_args, call.name_span, check.diagnostics) ?? return None
+        return sema_call_direct_checked_resolved(check, inferred, inferred_params, inferred_args, inferred_binding.move(), call, defaults, expected, root_mark)
     }
     sema_call_direct_checked_resolved(^check, target, params, ^args, binding.move(), call, defaults, expected, root_mark)
 }
@@ -2344,17 +2344,17 @@ sema_call_check_freeze: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) -
 }
 
 sema_call_check_freeze_expr: fn(source: Expr, freeze_span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    ^previous_borrow: check.context.borrow_ctx
-    ^previous_string_view_read: check.context.allow_string_view_read
+    previous_borrow: check.context.borrow_ctx
+    previous_string_view_read: check.context.allow_string_view_read
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    ^checked_source: sema_check_expression(source, None, ^check)
+    checked_source: sema_check_expression(source, None, check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_source ?? return None
-    ^string_view: sema_expr_copy_string_view(source, ^check.scopes)
-    ^facts: sema_copy_classify(checked.ty, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, string_view)
-    ^problem: sema_ownership_crossing_problem(facts.target, SemaSendCrossing.FrozenSnapshot, true, check.environment.*, check.program.*, check.scopes, check.context)
+    string_view: sema_expr_copy_string_view(source, ^check.scopes)
+    facts: sema_copy_classify(checked.ty, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, string_view)
+    problem: sema_ownership_crossing_problem(facts.target, SemaSendCrossing.FrozenSnapshot, true, check.environment.*, check.program.*, check.scopes, check.context)
     ^reason: String?{None}
     if problem == .Val(found) && found.kind == SemaSendProblemKind.SharedMutation {
         reason = Val(sema_ownership_crossing_describe(found))
@@ -2367,7 +2367,7 @@ sema_call_check_freeze_expr: fn(source: Expr, freeze_span: Span, expected: Type?
     }
     if reason == .Val(explanation) {
         row: sema_diagnostic_row("E1114")
-        ^what: row.what.replace("{{ty}}", type_name(checked.ty)).replace("{{reason}}", explanation)
+        what: row.what.replace("{{ty}}", type_name(checked.ty)).replace("{{reason}}", explanation)
         check.diagnostics.push(sema_error("E1114", expr_span(source), what, row.why, row.fix))
         return None
     }
@@ -2375,13 +2375,13 @@ sema_call_check_freeze_expr: fn(source: Expr, freeze_span: Span, expected: Type?
         check.diagnostics.push(sema_ownership_crossing_diagnostic("this frozen value", facts.target, found, SemaSendCrossing.TaskCapture, expr_span(source)))
         return None
     }
-    ^already_frozen: sema_ownership_frozen_expr_site(check.state, source, check.scopes) != None
+    already_frozen: sema_ownership_frozen_expr_site(check.state, source, check.scopes) != None
     ^result: checked
     if !already_frozen {
         if sema_copy_memory_operation(facts) != None || sema_copy_effect_name(facts) != None {
             check.context.copy_events.push(SemaCopyEvent{span: freeze_span, facts: facts})
         }
-        ^kind: if facts.materializes_view -> TExprKind.MaterializeView{value: checked} else -> TExprKind.Clone{value: checked, fact: CopyFact.Explicit}
+        kind: if facts.materializes_view -> TExprKind.MaterializeView{value: checked} else -> TExprKind.Clone{value: checked, fact: CopyFact.Explicit}
         result = sema_tree_node(facts.target, kind.move(), freeze_span)
     }
     check.state.freeze_sites.push(SemaOwnershipFreezeSite{span: freeze_span, line: sema_source_line_at(check.environment.source_segments, freeze_span) ?? 1, column: sema_source_column_at(check.environment.source_segments, freeze_span) ?? 1})

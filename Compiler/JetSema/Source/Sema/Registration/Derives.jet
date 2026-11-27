@@ -2936,7 +2936,7 @@ sema_derive_foreign_scan_spawn: fn(inputs: [SemaRegistrationModuleInput], part: 
     from: part * inputs.len() /% workers
     to: (part + 1) * inputs.len() /% workers
     if part + 1 >= workers {
-        ^done: sema_derive_foreign_scan_range(inputs, from, to)
+        done: sema_derive_foreign_scan_range(inputs, from, to)
         indexes.extend(done.indexes.move())
         held_names.extend(done.held_names.move())
         return
@@ -2945,8 +2945,8 @@ sema_derive_foreign_scan_spawn: fn(inputs: [SemaRegistrationModuleInput], part: 
         head: task sema_derive_foreign_scan_range(inputs, from, to)
         ^rest_indexes: [SemaDeriveItemIndex]{}
         ^rest_held: [[String]]{}
-        sema_derive_foreign_scan_spawn(inputs, part + 1, workers, ^rest_indexes, ^rest_held)?
-        ^got: compiler_threads_joined(head)
+        sema_derive_foreign_scan_spawn(inputs, part + 1, workers, rest_indexes, rest_held)
+        got: compiler_threads_joined(head)
         indexes.extend(got.indexes.move())
         indexes.extend(rest_indexes.move())
         held_names.extend(got.held_names.move())
@@ -2959,7 +2959,7 @@ sema_derive_foreign_codecs: fn(inputs: [SemaRegistrationModuleInput], threads: C
     ^held_names: [[String]]{}
     workers: compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
     if workers <= 1 {
-        ^done: sema_derive_foreign_scan_range(inputs, 0, inputs.len())
+        done: sema_derive_foreign_scan_range(inputs, 0, inputs.len())
         indexes = done.indexes.move()
         held_names = done.held_names.move()
     } else { sema_derive_foreign_scan_spawn(inputs, 0, workers, ^indexes, ^held_names)? }
@@ -3184,7 +3184,7 @@ sema_derive_memo_expand: fn(memo: ^SemaDeriveMemo, trait_name: String, body: [De
     if memo.capture == None && memo.first.len() == 0 {
         return sema_derive_expand_provider_body(body, type_info, ^diagnostics)
     }
-    ^key: sema_derive_memo_key(trait_name, type_info) ?? return sema_derive_expand_provider_body(body, type_info, ^diagnostics)
+    key: sema_derive_memo_key(trait_name, type_info) ?? return sema_derive_expand_provider_body(body, type_info, diagnostics)
     if memo.capture == None {
         ^found: memo.first.get(sema_derive_memo_hash(key)) ?? -1
         loop found >= 0 {
@@ -3201,7 +3201,7 @@ sema_derive_memo_expand: fn(memo: ^SemaDeriveMemo, trait_name: String, body: [De
         return sema_derive_expand_provider_body(body, type_info, ^diagnostics)
     }
     reported: diagnostics.len()
-    ^expanded: sema_derive_expand_provider_body(body, type_info, ^diagnostics) ?? return None
+    expanded: sema_derive_expand_provider_body(body, type_info, diagnostics) ?? return None
     if diagnostics.len() == reported {
         if memo.capture.in_place() == .Val(out) {
             memo.starts.push(out.bytes.len())
@@ -3255,8 +3255,8 @@ sema_derive_memo_take: fn(memo: ^SemaDeriveMemo, found: Int) -> [Item]? Never! {
 // then the expansions. Nothing when it captured none, or when an expansion
 // names a symbol, declaration or type row, which a record can't hold.
 sema_derive_memo_capture: fn(memo: ^^SemaDeriveMemo, captures: ^[SemaDeriveCapture]) Never! {
-    ^taken: memo.move()
-    ^expansions: taken.capture.move() ?? return
+    taken: memo.move()
+    expansions: taken.capture.move() ?? return
     if taken.keys.len() == 0 || expansions.symbols.len() > 0 || expansions.decls.len() > 0 || expansions.types.len() > 0 {
         return
     }
@@ -3323,7 +3323,7 @@ sema_derive_check_distinct_forwards: fn(environment: SemaScopeEnvironment, progr
     graph: program.registration_graph
     loop item in graph.modules[module_index].program.items {
         if item == .Distinct(definition) {
-            ^base: sema_type_resolve_declared(graph, definition.base, environment.module_identity)
+            base: sema_type_resolve_declared(graph, definition.base, environment.module_identity)
             ^reported: [Span]{}
             loop derived in definition.derives {
                 if reported.contains(derived.span) -> next
@@ -3358,8 +3358,8 @@ sema_derive_numeric_base: fn(ty: Type) -> Bool Never! {
 
 sema_derive_distinct_forward_error: fn(name: String, base: String, trait_name: String, span: Span) -> Diagnostic Never! {
     row: sema_diagnostic_row("E0905")
-    ^why: "`{name}` forwards `{trait_name}` from its base type `{base}`, and `{base}` has no `{trait_name}` to forward"
-    ^fix: "drop the `{trait_name}` request from `{name}`, or base `{name}` on a type that has `{trait_name}`"
+    why: "`{name}` forwards `{trait_name}` from its base type `{base}`, and `{base}` has no `{trait_name}` to forward"
+    fix: "drop the `{trait_name}` request from `{name}`, or base `{name}` on a type that has `{trait_name}`"
     sema_error("E0905", span, row.what.replace("{{type}}", base).replace("{{bound}}", trait_name), row.why.replace("{{why_text}}", why), row.fix.replace("{{fix_text}}", fix))
 }
 
@@ -3759,7 +3759,7 @@ sema_derive_builtin_blocks: fn(item: Item, facts: SemaDeriveItemIndex, auto_equa
                 // forwards none; `==` on it is refused where it is written.
                 if trait_name == "Equatable" && sema_derive_holds_function(definition.base) -> next
                 if sema_derive_has_trait_impl(facts, definition.name, trait_name) -> next
-                ^block: sema_derive_expand_builtin_provider(SEMA_PRELUDE_DERIVE_PROVIDERS, trait_name, definition.name, definition.name_span, owner_type, type_info, ^memo, ^diagnostics) ?? next
+                block: sema_derive_expand_builtin_provider(SEMA_PRELUDE_DERIVE_PROVIDERS, trait_name, definition.name, definition.name_span, owner_type, type_info, memo, diagnostics) ?? next
                 generated.push(Item.Impl{value: ImplDef{span: definition.name_span, type_name: definition.name, type_span: definition.name_span, trait_name: Val(trait_name), trait_span: Val(definition.name_span), operator_rhs: None, operator_marker: None, methods: block.methods.move(), delegation_field: None, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: None}})
             }
         }

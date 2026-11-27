@@ -17,7 +17,6 @@ use jet_foundation.[
     ExprNode,
     LValue,
     Lambda,
-    NodeKind,
     NamedSpan,
     OrFallback,
     Pattern,
@@ -811,7 +810,7 @@ sema_stmt_refutable_block_exits: fn(statements: [Stmt]) -> Bool Never! {
 
 sema_stmt_refutable_switch_exits: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span) -> Bool Never! {
     if arms.len() == 0 -> return false
-    ^fallback_exits: if else_body == {
+    fallback_exits: if else_body == {
         .Val(body) -> sema_stmt_refutable_block_exits(body)
         .None -> !sema_stmt_refutable_is_subjectless_guard(subject, span)
     }
@@ -996,7 +995,7 @@ sema_stmt_refutable_binding_can_break: fn(binding: Binding, nested_labels: [Stri
 
 sema_stmt_refutable_loop_body_can_break_inner: fn(statements: [Stmt], nested_labels: [String], allow_unlabeled: Bool) -> Bool Never! {
     loop statement in statements {
-        ^can_break: if statement == {
+        can_break: if statement == {
             .Break(_) | .BreakValue(_, _) -> allow_unlabeled
             .BreakLabel(name, _) | .BreakLabelValue(name, _, _, _) -> !sema_stmt_refutable_label_is_nested(nested_labels, name)
             .Expr(expr) -> sema_stmt_refutable_expr_can_break(expr, nested_labels, allow_unlabeled)
@@ -1044,7 +1043,7 @@ sema_stmt_refutable_tree_block_has_never_expr: fn(statements: [TStmt]) -> Bool N
 sema_stmt_refutable_contextual_pattern: fn(pattern: Pattern, subject_ty: Type, check: SemaBodyCheck) -> Pattern Never! {
     if pattern == {
         .Or(alternatives, span) -> {
-            ^normalized: (loop item in alternatives -> sema_stmt_refutable_contextual_pattern(item, subject_ty, check))
+            normalized: (loop item in alternatives -> sema_stmt_refutable_contextual_pattern(item, subject_ty, check))
             return Pattern.Or{alternatives: normalized, span: span}
         }
         .Variant(variant, slots, _, span) -> {
@@ -1064,7 +1063,7 @@ sema_stmt_refutable_contextual_pattern: fn(pattern: Pattern, subject_ty: Type, c
 }
 
 sema_stmt_refutable_capture_fact: fn(facts: [TPatternBindingFact], name: BindName) -> TPatternBindingFact? {
-    ^local_name: if name.rename == .Val(rename) -> rename.name else -> name.name
+    local_name: if name.rename == .Val(rename) -> rename.name else -> name.name
     loop fact in facts {
         if fact.name == local_name -> return Val(fact)
     }
@@ -1096,7 +1095,7 @@ sema_stmt_refutable_capture_payload: fn(pattern: TPattern, subject_ty: Type) -> 
 }
 
 sema_stmt_refutable_assign_capture_identity: fn(pattern: ^TPattern, name: BindName, local: TLocal) Never! {
-    ^local_name: if name.rename == .Val(rename) -> rename.name else -> name.name
+    local_name: if name.rename == .Val(rename) -> rename.name else -> name.name
     loop index in 0..<pattern.bindings.len() {
         fact: pattern.bindings[index]
         if fact.name == local_name || fact.name == name.name {
@@ -1113,18 +1112,18 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
     if sema_body_fallback_exit(fallback, ^check) {
         return SemaRefutableFallbackCheck{or_fallback: None, statements: [TStmt]{}, complete: false, ambient_err: None}
     }
-    ^before: check.diagnostics.len()
-    fallback_mark: sema_scope_mark(^check.scopes)
-    fork: sema_ownership_fork(^check.state)
-    sema_scope_enter(^check.scopes, ^check.state, "refutable.fallback@{span.start}")
-    ^carrier: sema_expr_unwrap_tag(subject_ty)
+    before: check.diagnostics.len()
+    fallback_mark: sema_scope_mark(check.scopes)
+    fork: sema_ownership_fork(check.state)
+    sema_scope_enter(check.scopes, check.state, "refutable.fallback@{span.start}")
+    carrier: sema_expr_unwrap_tag(subject_ty)
     ^result: SemaRefutableFallbackCheck{or_fallback: None, statements: [TStmt]{}, complete: false, ambient_err: None}
     if carrier == {
         .Result(_, error_ty) -> {
-            ^owner: sema_scope_local_owner_key(check.scopes)
+            owner: sema_scope_local_owner_key(check.scopes)
             local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
             key: symbol_key_text(SymbolKind.Local, local_module, owner, "err")
-            ^symbol: Symbol{id: sema_symbol_id_of(check.program.*, ^check.context, key), kind: SymbolKind.Local, name: "err", module_identity: check.environment.module_identity, owner: Val(owner), span: span, ty: Val(error_ty), visibility: 0}
+            symbol: Symbol{id: sema_symbol_id_of(check.program.*, check.context, key), kind: SymbolKind.Local, name: "err", module_identity: check.environment.module_identity, owner: Val(owner), span: span, ty: Val(error_ty), visibility: 0}
             frame: check.scopes.current
             sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: frame, symbol: symbol, key: key.copy(), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
             sema_ownership_declare_ambient_binding(^check.state, symbol)
@@ -1139,9 +1138,9 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
     check.context.fallback_err_denial = sema_fallback_err_denial_for(carrier)
     if fallback == {
         .Value(value) -> {
-            ^checked: sema_check_expression(value, None, ^check)
+            checked: sema_check_expression(value, None, check)
             if checked != None {
-                item: checked ?? sema_node(^check.context, Type.Named{name: "Unit"}, NodeKind.Unit, expr_span(value))
+                item: checked
                 result.or_fallback = Val(TOrFallback.Value{value: item})
                 result.statements.push(TStmt.ExprStmt{value: item, span: expr_span(value)})
             }
@@ -1154,17 +1153,17 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
             // overwrites it. Jet has no exchange on a field of the write-borrowed `scopes`.
             block_return_type: check.scopes.return_type.copy()
             block_loop_depth: check.scopes.loop_depth
-            ^checked_block: sema_check_statements(body, block_return_type, ^check, block_loop_depth)
-            if value == .Val(tail) -> ^_: sema_check_expression(tail, None, ^check)
-            sema_single_use_leave_scope(^check)
-            sema_scope_rollback(^check.scopes, block_mark)
-            ^diverges: value == None && (sema_stmt_refutable_block_exits(body) || sema_stmt_refutable_tree_block_has_never_expr(checked_block.value))
-            ^valid: diverges && checked_block.complete
+            checked_block: sema_check_statements(body, block_return_type, check, block_loop_depth)
+            if value == .Val(tail) -> ^_: sema_check_expression(tail, None, check)
+            sema_single_use_leave_scope(check)
+            sema_scope_rollback(check.scopes, block_mark)
+            diverges: value == None && (sema_stmt_refutable_block_exits(body) || sema_stmt_refutable_tree_block_has_never_expr(checked_block.value))
+            valid: diverges && checked_block.complete
             if value != None || !diverges {
                 check.diagnostics.push(sema_error("E0405", block_span, "`??` fallback blocks cannot continue after a refutable binding", "a refutable binding needs one direct diverging miss route", "end the block with `return`, `panic(...)`, `break`, or `next`"))
             }
             if valid {
-                ^block_expr: sema_tree_node(Type.Named{name: "Never"}, TExprKind.InlineBlock{body: checked_block.value}, block_span)
+                block_expr: sema_tree_node(Type.Named{name: "Never"}, TExprKind.InlineBlock{body: checked_block.value}, block_span)
                 result.or_fallback = Val(TOrFallback.Value{value: block_expr})
                 result.statements = checked_block.value
                 result.complete = true
@@ -1176,7 +1175,7 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
             if value == {
                 .None -> {
                     if !sema_stmt_return_allows_empty(check.scopes.return_type) {
-                        ^required: sema_stmt_return_success_type(check.scopes.return_type)
+                        required: sema_stmt_return_success_type(check.scopes.return_type)
                         check.diagnostics.push(sema_error("E0405", return_span, "`?? return` here needs a value", "this function returns {type_name(required)}, so its return route needs a value", "write `?? return <value>`"))
                     }
                 }
@@ -1221,12 +1220,12 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
                     check.diagnostics.push(sema_error("E0103", name_span, "`panic` needs exactly one message", "a panic report needs something to show the user", "write `?? panic(\"message\")`"))
                 }
                 else -> {
-                    ^message: sema_check_expression(args[0].expr, Val(Type.String), ^check)
+                    message: sema_check_expression(args[0].expr, Val(Type.String), check)
                     if message != None {
-                        checked: message ?? sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: ""}}}, name_span)
-                        ^location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, name_span)
+                        checked: message
+                        location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, name_span)
                         result.or_fallback = Val(TOrFallback.Panic{message: checked, location: location})
-                        ^panic_expr: sema_tree_node(Type.Named{name: "Never"}, TExprKind.RequireStop{kind: TRequireKind.Panic{msg: checked}, location: location, always_stops: true}, name_span)
+                        panic_expr: sema_tree_node(Type.Named{name: "Never"}, TExprKind.RequireStop{kind: TRequireKind.Panic{msg: checked}, location: location, always_stops: true}, name_span)
                         result.statements.push(TStmt.ExprStmt{value: panic_expr, span: name_span})
                         result.complete = true
                     }
@@ -1302,20 +1301,20 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
 }
 
 sema_stmt_check_refutable_binding: fn(binding: Binding, pattern: Pattern, fallback: OrFallback, names: [BindName], span: Span, check: ^SemaBodyCheck) -> TStmt? {
-    ^before: check.diagnostics.len()
-    subject_value: sema_check_pattern_subject(binding.init, pattern, binding.ty, ^check)
+    before: check.diagnostics.len()
+    subject_value: sema_check_pattern_subject(binding.init, pattern, binding.ty, check)
     subject: subject_value ?? {
         sema_stmt_destructure_recover(BindPattern.Refutable{pattern: pattern, fallback: fallback, names: names, span: span}, binding.mutable, ^check)
         return None
     }
-    ^checked_pattern: sema_check_pattern(subject, sema_stmt_refutable_contextual_pattern(pattern, subject.ty, check), TPatternPosition.Binding, binding.mutable, false, ^check)
+    checked_pattern: sema_check_pattern(subject, sema_stmt_refutable_contextual_pattern(pattern, subject.ty, check), TPatternPosition.Binding, binding.mutable, false, check)
     ^move_subject: false
     loop fact in checked_pattern.bindings {
         if !sema_ownership_type_is_copy(fact.ty) -> move_subject = true
     }
     // The fallback runs only when the pattern missed, so the subject is
     // still whole there; the success path moves it into the captures after.
-    ^checked_fallback: sema_stmt_check_refutable_fallback(fallback, subject.ty, span, ^check)
+    checked_fallback: sema_stmt_check_refutable_fallback(fallback, subject.ty, span, check)
     ^move_valid: true
     if move_subject && !sema_stmt_move_direct(binding.init, ^check, "the pattern binding") {
         move_valid = false
@@ -1323,18 +1322,18 @@ sema_stmt_check_refutable_binding: fn(binding: Binding, pattern: Pattern, fallba
     ^locals: [TLocal]{}
     ^checked_pattern_tree: checked_pattern.checked
     loop name in names {
-        ^fact: sema_stmt_refutable_capture_fact(checked_pattern.bindings, name)
+        fact: sema_stmt_refutable_capture_fact(checked_pattern.bindings, name)
         // A refused hole has no binding fact; recovery must leave its
         // existing value visible rather than declaring it a second time.
         if fact == None && (if pattern == {
             .StrMatch(_, _) | .BinMatch(_, _) -> true
             .Variant(_, _, _, _) | .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) -> false
         }) && !sema_pattern_hole_name_available(name.name, check.scopes) -> next
-        ^ty: if fact == {
+        ty: if fact == {
             .Val(value) -> value.ty
             .None -> Type.Int
         }
-        ^installed: sema_stmt_destructure_local(name, ty, binding.mutable, ^check) ?? next
+        installed: sema_stmt_destructure_local(name, ty, binding.mutable, check) ?? next
         if checked_pattern_tree != None {
             ^typed: checked_pattern_tree ?? next
             sema_stmt_refutable_assign_capture_identity(^typed.pattern, name, installed)
@@ -1347,10 +1346,10 @@ sema_stmt_check_refutable_binding: fn(binding: Binding, pattern: Pattern, fallba
     }
     typed: checked_pattern_tree ?? return None
     fallback_tree: checked_fallback.or_fallback ?? return None
-    ^payload: sema_stmt_refutable_capture_payload(typed.pattern, typed.subject.ty)
+    payload: sema_stmt_refutable_capture_payload(typed.pattern, typed.subject.ty)
     if payload != None && names.len() == 1 {
-        ^local: locals[0]
-        ^initializer: sema_tree_node(payload ?? Type.Named{name: "Unit"}, TExprKind.OrFallback{value: typed.subject, fallback: fallback_tree, ambient_err: checked_fallback.ambient_err}, span)
+        local: locals[0]
+        initializer: sema_tree_node(payload, TExprKind.OrFallback{value: typed.subject, fallback: fallback_tree, ambient_err: checked_fallback.ambient_err}, span)
         return Val(TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: initializer, gc_promotion: None, gc_transferred: false, span: Span{start: local.span.start, end: expr_span(binding.init).end}})
     }
     Val(TStmt.RefutableBind{pattern: typed.pattern, init: typed.subject, fallback: checked_fallback.statements, span: span})

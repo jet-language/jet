@@ -1601,12 +1601,12 @@ ssl_tls_prf_generic: fn(md: hashes.Md, secret: [#Secret U8], label: [U8], random
     loop i < dlen {
         // HMAC(secret, A(i) || label || random), then A(i + 1) = HMAC(secret, A(i)).
         ^inner: hashes.hash_clone(key.inner)
-        hashes.hash_update(^inner, a)
-        hashes.hash_update(^inner, label)
-        hashes.hash_update(^inner, random)
-        ^h_i: hashes.hmac_finish(key, ^inner)
-        ^next_a: hashes.hmac_mac(key, a)
-        ssldefs.ssl_wipe(^a)
+        hashes.hash_update(inner, a)
+        hashes.hash_update(inner, label)
+        hashes.hash_update(inner, random)
+        ^h_i: hashes.hmac_finish(key, inner)
+        next_a: hashes.hmac_mac(key, a)
+        ssldefs.ssl_wipe(a)
         a = next_a
         k: if i + md_len > dlen -> dlen %% md_len else -> md_len
         loop j in 0..<k -> out.push(h_i[j])
@@ -2238,7 +2238,7 @@ ssl_parse_finished: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLErr
     }
     hdr: sslmsg.ssl_hs_hdr_len(ssl)
     hash_len: 12
-    ^failure: ssl_parse_finished_check(ssl, buf, hdr, hash_len)
+    failure: ssl_parse_finished_check(ssl, buf, hdr, hash_len)
     if failure == {
         .Val(alert) -> {
             ssldefs.ssl_wipe(^buf)
@@ -2577,9 +2577,9 @@ ssl_verify_alert: fn(verify_result: Int) -> Int Never! {
 // None for none.
 ssl_verify_chain: fn(ssl: ^ssldefs.SSLContext, chain: ^[x509crt.X509Crt], cn: [U8]?, vrfy: x509crt.X509VerifyCallback?) -> x509.X509Error? Never! {
     // The CRLs and profile are read before the CA list's write window.
-    ^profile: ssl.conf.cert_profile
-    ^sni_crl: ssl.handshake.sni_ca_crl.copy()
-    ^conf_crl: ssl.conf.ca_crl.copy()
+    profile: ssl.conf.cert_profile
+    sni_crl: ssl.handshake.sni_ca_crl.copy()
+    conf_crl: ssl.conf.ca_crl.copy()
     now: x509.x509_time_gmtime(ssldefs.ssl_time())
     if ssl.handshake.sni_ca_chain.in_place() == {
         .Val(c) -> {
@@ -2952,7 +2952,7 @@ vec_sha256_hex: fn(bytes: [U8]) -> String Never! {
 /// client. The response must be a 200 with a Content-Length.
 vec_https_get: fn(host: String, path: String) -[Net, Time.Wait]> [U8] {
     url: "https://{host}{path}"
-    ^stream: core.net.tls.connect(host, 443) ?? panic("Fetching {url}: {err}")
+    stream: core.net.tls.connect(host, 443) ?? panic("Fetching {url}: {err}")
     _: core.net.tls.write(stream, "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n") ?? panic("Fetching {url}: {err}")
     ^raw: [U8]{}
     ^head: -1
@@ -4564,7 +4564,7 @@ ct_pkcs8_rsa_der: fn(pkcs1: [U8]) -> [U8] Never! {
 /// The bit length of the key pk_parse_key reads from `key`, 0 when it
 /// refuses it.
 ct_parsed_bits: fn(key: [U8], rng: ^drbg.HMACDrbg) -> Int {
-    ^ctx: pkparse.pk_parse_key(key, None, ^rng) ?? return 0
+    ctx: pkparse.pk_parse_key(key, None, rng) ?? return 0
     pk.pk_get_bitlen(ctx)
 }
 
@@ -4839,7 +4839,7 @@ ct_rsa_keys: fn() -[FS, Env, Net, Time.Wait]> [[U8]] {
     ^out: [[U8]]{}
     loop g in vec_items(vec_wycheproof("rsa_pkcs1_2048_sig_gen"), "testGroups") {
         der: vec_wy_hex(g, "privateKeyPkcs8")
-        ^ctx: pkparse.pk_parse_key(der, None, vec_rng()) ?? panic("an RSA-2048 test key parses")
+        ctx: pkparse.pk_parse_key(der, None, vec_rng()) ?? panic("an RSA-2048 test key parses")
         e: rsa.rsa_export(ctx.rsa, .E) ?? panic("E")
         p: rsa.rsa_export(ctx.rsa, .P) ?? panic("P")
         q: rsa.rsa_export(ctx.rsa, .Q) ?? panic("Q")

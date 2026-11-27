@@ -1,0 +1,64 @@
+// Every checked write to a `^` binding counts, so none of these bindings report
+// E0514 — including direct assignment, compound assignment, field/index writes,
+// `^` parameters, `^self` methods, and writes inside lambdas, branches, loops,
+// `??` blocks, dead branches, and comptime `#if` arms.
+MODE: #run "safe"
+
+Box: struct {
+    value: Int,
+
+    bump: fn(^self) { self.value += 1 }
+}
+
+bump_ref: fn(n: ^Int) { n += 1 }
+
+maybe_none: fn() -> Int? { None }
+
+priv check_writes: fn(flag: Bool) -> Int {
+    ^direct: 0
+    direct = 1
+
+    ^compound: 0
+    compound += 2
+
+    ^field_box: Box{value: 0}
+    field_box.value = 3
+
+    ^indexed: [Int]{0, 1}
+    indexed[0] = 4
+
+    ^by_write_param: 0
+    bump_ref(by_write_param)
+
+    ^by_write_method: Box{value: 0}
+    by_write_method.bump()
+
+    ^in_lambda: 0
+    write_it: fn() { in_lambda = 5 }
+    write_it()
+
+    ^in_branch: 0
+    if flag { in_branch = 6 }
+
+    ^in_loop: 0
+    loop step in 0..<2 { in_loop = step }
+
+    ^in_fallback: 0
+    _: maybe_none() ?? {
+        in_fallback = 7
+        0
+    }
+
+    ^in_dead_branch: 0
+    if false { in_dead_branch = 8 }
+
+    ^in_dead_comptime: 0
+    #if false { in_dead_comptime = 9 }
+
+    ^in_staged_comptime: 0
+    #if MODE == "safe" { in_staged_comptime = 10 }
+
+    direct + compound + field_box.value + indexed[0] + by_write_param + by_write_method.value + in_lambda + in_branch + in_loop + in_fallback + in_dead_branch + in_dead_comptime + in_staged_comptime
+}
+
+run: fn() { print(check_writes(true)) }

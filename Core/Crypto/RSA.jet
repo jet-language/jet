@@ -538,7 +538,7 @@ key_gen_failed: fn(e: RSAError) -> RSAError Never! {
 rsa_gen_key: fn<R: RNG>(rng: ^R, nbits: Int, exponent: Int) -> RSAContext RSAError! {
     if exponent < 3 || nbits %% 2 != 0 -> return Err(.BadInput(None))
     if nbits < GEN_KEY_MIN_BITS -> return Err(.BadInput(None))
-    ^ctx: gen_key_core(^rng, nbits, exponent) ?? return Err(key_gen_failed(err))
+    ctx: gen_key_core(rng, nbits, exponent) ?? return Err(key_gen_failed(err))
     Ok(ctx)
 }
 
@@ -588,7 +588,7 @@ gen_key_core: fn<R: RNG>(rng: ^R, nbits: Int, exponent: Int) -> RSAContext RSAEr
 rsa_public: fn(ctx: ^RSAContext, input: [U8]) -> [U8] RSAError! {
     if !rsa_check_context(ctx) -> return Err(.BadInput(None))
     if input.len() < ctx.len -> return Err(.PublicFailed(Val(.BadInput)))
-    ^out: public_core(^ctx, input) ?? return Err(.PublicFailed(Val(err)))
+    out: public_core(ctx, input) ?? return Err(.PublicFailed(Val(err)))
     Ok(out)
 }
 
@@ -740,7 +740,7 @@ private_failed: fn(e: RSAError) -> RSAError Never! {
 rsa_private: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RSAError! {
     if !rsa_check_context(ctx, is_priv: true) -> return Err(.BadInput(None))
     if input.len() < ctx.len -> return Err(.PrivateFailed(Val(.BadInput)))
-    ^out: private_core(^ctx, ^rng, input) ?? return Err(private_failed(err))
+    out: private_core(ctx, rng, input) ?? return Err(private_failed(err))
     Ok(out)
 }
 
@@ -1210,8 +1210,8 @@ pss_sign_core: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8],
     if !rng.fill(^salt) -> return Err(.RNGFailed)
     put_bytes(^sig, p, salt)
     p += slen
-    ^h: hash_mprime(hash, salt, hash_id)
-    put_bytes(^sig, p, h)
+    h: hash_mprime(hash, salt, hash_id)
+    put_bytes(sig, p, h)
     // With msb a multiple of 8 the encoding starts one byte in.
     offset: if msb %% 8 == 0 -> 1 else -> 0
     mgf_mask(^sig, offset, olen - hlen - 1 - offset, h, hash_id)
@@ -1338,8 +1338,8 @@ rsa_rsassa_pss_verify_ext: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], mgf1
     }
     if siglen < hlen + 2 -> return Err(.BadInput(None))
     hash_start: p + siglen - hlen - 1
-    ^h_part: cipher.bytes_of(buf, hash_start, hlen)
-    mgf_mask(^buf, p, siglen - hlen - 1, h_part, mgf)
+    h_part: cipher.bytes_of(buf, hash_start, hlen)
+    mgf_mask(buf, p, siglen - hlen - 1, h_part, mgf)
     buf[0] = buf[0] & U8{0xFF >> (siglen * 8 - msb)}
     loop p < hash_start - 1 && buf[p] == (U8{0}) -> p += 1
     if buf[p] != (U8{0x01}) -> return Err(.InvalidPadding)
@@ -1382,7 +1382,7 @@ rsa_pkcs1_verify: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], sig: [U8]) RS
 /// An INTEGER that must not be zero, the value rsa_complete reads as
 /// absent (asn1_get_nonzero_mpi).
 get_nonzero_mpi: fn(data: [U8], p: ^Int, end: Int) -> bn.Mpi RSAError! {
-    ^x: asn1.get_mpi(data, ^p, end) ?? return Err(.Asn1(err))
+    x: asn1.get_mpi(data, p, end) ?? return Err(.Asn1(err))
     if part_is_zero(x) -> return Err(.BadInput(None))
     Ok(x)
 }
@@ -1451,7 +1451,7 @@ rsa_parse_pubkey: fn(key: [U8]) -> RSAContext RSAError! {
 
 /// One INTEGER written backwards before p.
 write_int_mpi: fn(buf: ^[U8], p: ^Int, start: Int, x: bn.Mpi) -> Int RSAError! {
-    ^n: asn1.write_mpi(^buf, ^p, start, x) ?? return Err(.Asn1(err))
+    n: asn1.write_mpi(buf, p, start, x) ?? return Err(.Asn1(err))
     Ok(n)
 }
 
@@ -1459,25 +1459,25 @@ write_int_mpi: fn(buf: ^[U8], p: ^Int, start: Int, x: bn.Mpi) -> Int RSAError! {
 /// p (mbedtls_rsa_write_key); its length.
 rsa_write_key: fn(ctx: RSAContext, buf: ^[U8], p: ^Int, start: Int) -> Int RSAError! {
     if !has_private_parts(ctx) -> return Err(.BadInput(None))
-    ^len: write_int_mpi(^buf, ^p, start, ctx.qp)?
-    len += write_int_mpi(^buf, ^p, start, ctx.dq)?
-    len += write_int_mpi(^buf, ^p, start, ctx.dp)?
-    len += write_int_mpi(^buf, ^p, start, ctx.q)?
-    len += write_int_mpi(^buf, ^p, start, ctx.p)?
-    len += write_int_mpi(^buf, ^p, start, ctx.d)?
-    len += write_int_mpi(^buf, ^p, start, ctx.e)?
-    len += write_int_mpi(^buf, ^p, start, ctx.n)?
-    len += asn1.write_int(^buf, ^p, start, 0) ?? return Err(.Asn1(err))
-    ^total: asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
+    ^len: write_int_mpi(buf, p, start, ctx.qp)
+    len += write_int_mpi(buf, p, start, ctx.dq)
+    len += write_int_mpi(buf, p, start, ctx.dp)
+    len += write_int_mpi(buf, p, start, ctx.q)
+    len += write_int_mpi(buf, p, start, ctx.p)
+    len += write_int_mpi(buf, p, start, ctx.d)
+    len += write_int_mpi(buf, p, start, ctx.e)
+    len += write_int_mpi(buf, p, start, ctx.n)
+    len += asn1.write_int(buf, p, start, 0) ?? return Err(.Asn1(err))
+    total: asn1.write_len_and_tag(buf, p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
     Ok(total)
 }
 
 /// The DER RSAPublicKey, written backwards so it ends at p
 /// (mbedtls_rsa_write_pubkey); its length.
 rsa_write_pubkey: fn(ctx: RSAContext, buf: ^[U8], p: ^Int, start: Int) -> Int RSAError! {
-    ^len: write_int_mpi(^buf, ^p, start, ctx.e)?
-    len += write_int_mpi(^buf, ^p, start, ctx.n)?
-    ^total: asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
+    ^len: write_int_mpi(buf, p, start, ctx.e)
+    len += write_int_mpi(buf, p, start, ctx.n)
+    total: asn1.write_len_and_tag(buf, p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
     Ok(total)
 }
 

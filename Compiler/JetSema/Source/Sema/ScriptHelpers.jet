@@ -61,9 +61,9 @@ sema_script_helper_writes: fn(stage: ^^SemaComptimeDeclarationStage, candidates:
 
 sema_script_probe_open: fn(stage: ^^SemaComptimeDeclarationStage) -> SemaScriptProbe? {
     ^declarations: stage
-    ^taken: declarations.graph.move()
+    taken: declarations.graph.move()
     declarations.graph = None
-    ^graph: taken.move() ?? return None
+    graph: taken.move() ?? return None
     entry: graph.entry_module_identity
     sema_script_probe_over(graph, ^declarations.modules, entry)
 }
@@ -79,9 +79,9 @@ sema_script_probe_over: fn(graph: ^^SemaRegistrationGraph, modules: ^[SemaGraphM
     }
     fixed_length_write_params: sema_fixed_length_write_params_in_graph(graph)
     ^program: sema_program_tables_init(graph.move(), types)
-    ^environment: sema_check_pass_environment(^program, fixed_length_write_params, SemaComptimeBodyValues{})
-    ^scopes: sema_check_module_summary_scope_init(environment, program, module_index)
-    sema_scope_environment_enter_module(^environment, program, module_index, SemaComptimeBodyValues{})
+    ^environment: sema_check_pass_environment(program, fixed_length_write_params, SemaComptimeBodyValues{})
+    scopes: sema_check_module_summary_scope_init(environment, program, module_index)
+    sema_scope_environment_enter_module(environment, program, module_index, SemaComptimeBodyValues{})
     Val(SemaScriptProbe{module_index: module_index, environment: environment, program: program, scopes: scopes})
 }
 
@@ -107,7 +107,7 @@ sema_script_probe_check: fn(probe: ^SemaScriptProbe, name: String) -> FnBody? {
     ^calls: [SemaCallSiteFact]{}
     ^requests: [SemaComptimeRequest]{}
     ^references: [SemaNameReferenceFact]{}
-    ^checked: sema_script_probe_check_item(probe.program.registration_graph, item_index, probe.module_index, sema_function_memory_plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? return None
+    checked: sema_script_probe_check_item(probe.program.registration_graph, item_index, probe.module_index, sema_function_memory_plan_new(), probe.environment, probe.program, probe.scopes, dropped, calls, requests, references) ?? return None
     ^function: checked.value.move() ?? return None
     sema_script_probe_merge_types(^probe, ^function)
     Val(function.move())
@@ -131,7 +131,7 @@ sema_script_probe_check_item: fn(graph: SemaRegistrationGraph, item_index: Int, 
 // sema_function_check_pass) merged into the held graph's interner, with
 // `function`, that check's body, renumbered to name them there.
 sema_script_probe_merge_types: fn(probe: ^SemaScriptProbe, function: ^FnBody) Never! {
-    ^delta: probe.scopes.type_delta.pop() ?? return
+    delta: probe.scopes.type_delta.pop() ?? return
     graph: probe.program.registration_graph.in_place()
     if delta_has_rows(delta) {
         remap: interner_merge_delta(^graph.interner, delta.move())
@@ -164,17 +164,17 @@ sema_script_probe_check_func: fn(probe: ^SemaScriptProbe, func: Func) -> SemaScr
     ^diagnostics: [Diagnostic]{}
     module_name: sema_scope_environment_module_text(probe.environment, probe.program)
     key: symbol_key_text(SymbolKind.Function, module_name, "", func.name)
-    ^symbol: sema_script_probe_symbol(probe, func, key) ?? return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
-    mark: sema_scope_mark(^probe.scopes)
-    if !sema_scope_add_module_symbol(^probe.scopes, symbol, key) {
-        sema_scope_rollback(^probe.scopes, mark)
+    symbol: sema_script_probe_symbol(probe, func, key) ?? return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
+    mark: sema_scope_mark(probe.scopes)
+    if !sema_scope_add_module_symbol(probe.scopes, symbol, key) {
+        sema_scope_rollback(probe.scopes, mark)
         return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
     }
     ^call_facts: [SemaCallSiteFact]{}
     ^requests: [SemaComptimeRequest]{}
     ^references: [SemaNameReferenceFact]{}
-    ^checked: sema_function_check_shared(func, key, TFuncKind.TopLevel, false, probe.environment, probe.program, ^probe.scopes, None, ^diagnostics, ^call_facts, ^requests, ^references)
-    sema_scope_rollback(^probe.scopes, mark)
+    checked: sema_function_check_shared(func, key, TFuncKind.TopLevel, false, probe.environment, probe.program, probe.scopes, None, diagnostics, call_facts, requests, references)
+    sema_scope_rollback(probe.scopes, mark)
     ^function: checked.value.move() ?? return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
     sema_script_probe_merge_types(^probe, ^function)
     sema_script_probe_call_effects(probe.program, ^function, call_facts)
@@ -197,9 +197,9 @@ sema_script_probe_check_func: fn(probe: ^SemaScriptProbe, func: Func) -> SemaScr
 sema_script_probe_answer: fn(probe: ^SemaScriptProbe, plan: SemaFunctionMemoryPlan, at: Int, expression: ^^Expr) -> SemaEvalProbeAnswer? {
     module_index: probe.module_index
     job: sema_script_probe_job(probe.program.registration_graph, module_index, at) ?? return None
-    ^asked: SemaEvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, expressions: [Expr]{expression.move()}}
+    asked: SemaEvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, expressions: [Expr]{expression.move()}}
     probe.program.registration_graph.eval_probes = Val(sema_eval_probes([SemaEvalProbe]{asked.move()}))
-    ^checked: sema_script_probe_recheck(^probe, plan, job)
+    checked: sema_script_probe_recheck(probe, plan, job)
     probe.program.registration_graph.eval_probes = None
     ^chosen: SemaEvalProbeAnswer?{None}
     loop answer in checked.eval_answers.move() {
@@ -331,7 +331,7 @@ SemaScriptProbeAppended: struct {
 // doesn't check. Otherwise the module is left as it was, and None.
 sema_script_probe_append: fn(probe: ^SemaScriptProbe, item: ^^Item, functions: [FnBody], by_key: SemaEvalHeldRows) -> SemaScriptProbeAppended? {
     module_index: probe.module_index
-    ^taken: item.move()
+    taken: item.move()
     ^candidate: false
     ^name: ""
     ^key: ""
@@ -376,9 +376,9 @@ sema_script_probe_append: fn(probe: ^SemaScriptProbe, item: ^^Item, functions: [
     ^calls: [SemaCallSiteFact]{}
     ^requests: [SemaComptimeRequest]{}
     ^references: [SemaNameReferenceFact]{}
-    ^checked: sema_script_probe_check_item(probe.program.registration_graph, item_index, module_index, sema_function_memory_plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^diagnostics, ^calls, ^requests, ^references) ?? return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
-    ^function: checked.value.move() ?? return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
-    sema_script_probe_merge_types(^probe, ^function)
+    checked: sema_script_probe_check_item(probe.program.registration_graph, item_index, module_index, sema_function_memory_plan_new(), probe.environment, probe.program, probe.scopes, diagnostics, calls, requests, references) ?? return sema_script_probe_unappend(probe, module_index, mark_at, scope_mark, name)
+    ^function: checked.value.move() ?? return sema_script_probe_unappend(probe, module_index, mark_at, scope_mark, name)
+    sema_script_probe_merge_types(probe, function)
     if !checked.complete || requests.len() > 0 || sema_script_probe_failed(diagnostics) {
         return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
     }
@@ -644,7 +644,7 @@ priv sema_script_unbound_variable_for: fn(tables: ASTTables, items: [Item], loca
     what: if in_lines -> "`{helper}` needs `{name}`, which the script hasn't set yet here" else -> "`{helper}` needs the script's `{name}`, which isn't bound here"
     why: if in_lines -> "`{helper}` uses the script's `{name}`{through}, so each call passes it, and this call runs before the line that sets it" else -> "`{helper}` uses `{name}`{through}, and only the script's own lines pass it by themselves"
     fix: if in_lines -> "move this call below the line that sets `{name}`" else -> "pass it by name: `{helper}(…, {name}: …)`"
-    ^diagnostic: sema_error("E0107", call_span, what, why, fix)
+    diagnostic: sema_error("E0107", call_span, what, why, fix)
     bound: sema_script_binding_span(items, name) ?? return diagnostic
     diagnostic_with_label(diagnostic, bound, "`{name}` is set here")
 }

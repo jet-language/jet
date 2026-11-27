@@ -130,8 +130,7 @@ sema_stmt_transaction_collect_roots: fn(statements: [Stmt], roots: ^[String]) Ne
     loop statement in statements {
         if statement == {
             .Assign(target, _, _, _) -> {
-                ^root: sema_stmt_transaction_lvalue_root(target)
-                if root != None -> sema_stmt_transaction_add_root(root.move() ?? "", ^roots)
+                if sema_stmt_transaction_lvalue_root(target) == .Val(root) -> sema_stmt_transaction_add_root(root, roots)
             }
             .While(_, body, _, _, _) | .Loop(body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) -> {
                 sema_stmt_transaction_collect_roots(body, ^roots)
@@ -187,11 +186,11 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, check: SemaBodyCheck) -> Se
             if !trait_matches || !(sema_type_graph_impl_matches_nominal(graph, graph.modules[graph_module_index].impls[implementation_index], nominal) ?? false) {
                 next
             }
-            ^trait_owner: sema_stmt_transaction_rollback_trait_symbol(graph, graph.modules[graph_module_index].impls[implementation_index])
+            trait_owner: sema_stmt_transaction_rollback_trait_symbol(graph, graph.modules[graph_module_index].impls[implementation_index])
             ^snapshot_method: TMethodRef?{None}
             ^restore_method: TMethodRef?{None}
             loop method_index in 0..<graph.modules[graph_module_index].impls[implementation_index].methods.len() {
-                ^method_ref: TMethodRef{symbol: graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.id, name: graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.name, mangled: false, trait_owner: trait_owner.map(fn(value) { value.id }), operator_identity: None}
+                method_ref: TMethodRef{symbol: graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.id, name: graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.name, mangled: false, trait_owner: trait_owner.map(fn(value) { value.id }), operator_identity: None}
                 if graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.name == "snapshot" {
                     snapshot_method = Val(method_ref)
                 }
@@ -211,7 +210,7 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, check: SemaBodyCheck) -> Se
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
             if block.trait_name != "Rollback" -> next
-            ^resolved: sema_registration_lookup_name(graph, nominal.symbol.module_identity, "Rollback")
+            resolved: sema_registration_lookup_name(graph, nominal.symbol.module_identity, "Rollback")
             ^trait_owner: SymbolID?{None}
             if resolved == .Val(found) && sema_resolved_kind(graph, found) == SymbolKind.Trait {
                 trait_owner = Val(sema_resolved_symbol(graph, found).id)
@@ -221,7 +220,7 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, check: SemaBodyCheck) -> Se
             loop method in nominal.methods {
                 loop written in block.methods {
                     if written.span != method.declaration.span -> next
-                    ^method_ref: TMethodRef{symbol: method.symbol.id, name: method.symbol.name, mangled: false, trait_owner: trait_owner, operator_identity: None}
+                    method_ref: TMethodRef{symbol: method.symbol.id, name: method.symbol.name, mangled: false, trait_owner: trait_owner, operator_identity: None}
                     if method.symbol.name == "snapshot" -> snapshot_method = Val(method_ref)
                     if method.symbol.name == "restore" -> restore_method = Val(method_ref)
                 }
@@ -237,9 +236,9 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, check: SemaBodyCheck) -> Se
 sema_stmt_transaction_snapshots: fn(roots: [String], check: SemaBodyCheck) -> [TTransactionSnapshot] Never! {
     ^snapshots: [TTransactionSnapshot]{}
     loop name in roots {
-        ^index: sema_scope_resolve_index(check.scopes, name)
+        index: sema_scope_resolve_index(check.scopes, name)
         if index == None -> next
-        binding: check.scopes.bindings[index ?? 0]
+        binding: check.scopes.bindings[index]
         if binding.symbol.kind != SymbolKind.Local && binding.symbol.kind != SymbolKind.Parameter {
             next
         }
@@ -247,12 +246,12 @@ sema_stmt_transaction_snapshots: fn(roots: [String], check: SemaBodyCheck) -> [T
         ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, local_ty)
         local.mutable = binding.mutable
         local.integer_bounds = binding.integer_bounds
-        ^rollback: sema_stmt_transaction_rollback_methods(binding.symbol.ty ?? Type.Named{name: "Unit"}, check)
+        rollback: sema_stmt_transaction_rollback_methods(binding.symbol.ty ?? Type.Named{name: "Unit"}, check)
         ^rollback_type: Type?{None}
         ^snapshot_method: TMethodRef?{None}
         ^restore_method: TMethodRef?{None}
         if rollback != None {
-            rollback_value: rollback ?? return snapshots
+            rollback_value: rollback
             rollback_type = Val(binding.symbol.ty ?? Type.Named{name: "Unit"})
             snapshot_method = Val(rollback_value.snapshot)
             restore_method = Val(rollback_value.restore)
@@ -695,22 +694,22 @@ sema_stmt_rows_touch_shared: fn(check: SemaBodyCheck, statements: [Int]) -> Bool
 
 sema_stmt_check_transaction: fn(name: String?, name_span: Span?, body: [Stmt], implicit: Bool, span: Span, check: ^SemaBodyCheck) -> TStmt? {
     ^roots: [String]{}
-    sema_stmt_transaction_collect_roots(body, ^roots)
-    ^snapshots: sema_stmt_transaction_snapshots(roots, check)
-    ^return_type: check.scopes.return_type
-    ^loop_depth: check.scopes.loop_depth
-    ^inside_transaction: implicit && check.scopes.transaction_depth > 0
-    sema_scope_enter(^check.scopes, ^check.state, "transact@{span.start}")
+    sema_stmt_transaction_collect_roots(body, roots)
+    snapshots: sema_stmt_transaction_snapshots(roots, check)
+    return_type: check.scopes.return_type
+    loop_depth: check.scopes.loop_depth
+    inside_transaction: implicit && check.scopes.transaction_depth > 0
+    sema_scope_enter(check.scopes, check.state, "transact@{span.start}")
     ^handle: TLocal?{None}
     if name != None {
         handle_name: name
         handle_span: name_span ?? span
-        ^owner: sema_scope_local_owner_key(check.scopes)
+        owner: sema_scope_local_owner_key(check.scopes)
         local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
         key: symbol_key_text(SymbolKind.Local, local_module, owner, handle_name)
-        ^id: sema_symbol_id_of(check.program.*, ^check.context, key)
-        ^symbol: Symbol{id: id, kind: SymbolKind.Local, name: handle_name, module_identity: check.environment.module_identity, owner: Val(owner), span: handle_span, ty: Val(Type.Named{name: "Transaction"}), visibility: 0}
-        if !sema_scope_declare_local(^check.scopes, symbol, key, true, AccessConvention.Read, None, false) {
+        id: sema_symbol_id_of(check.program.*, check.context, key)
+        symbol: Symbol{id: id, kind: SymbolKind.Local, name: handle_name, module_identity: check.environment.module_identity, owner: Val(owner), span: handle_span, ty: Val(Type.Named{name: "Transaction"}), visibility: 0}
+        if !sema_scope_declare_local(check.scopes, symbol, key, true, AccessConvention.Read, None, false) {
             check.diagnostics.push(sema_already_defined(handle_name, handle_span))
             sema_scope_leave(^check.scopes, ^check.state)
             return None
@@ -722,8 +721,8 @@ sema_stmt_check_transaction: fn(name: String?, name_span: Span?, body: [Stmt], i
         local.mutable = true
         handle = Val(local)
     }
-    ^previous_transaction_depth: check.scopes.transaction_depth
-    ^previous_transaction_wall_depth: check.scopes.transaction_wall_depth
+    previous_transaction_depth: check.scopes.transaction_depth
+    previous_transaction_wall_depth: check.scopes.transaction_wall_depth
     check.scopes.transaction_depth += 1
     if !implicit -> check.scopes.transaction_wall_depth += 1
     nested: sema_check_statements(body, return_type, ^check, loop_depth)
@@ -748,7 +747,7 @@ sema_stmt_defer_close_resource: fn(close: Expr, scopes: SemaScopeTable) -> Symbo
     if close == {
         .Call(call, _) -> {
             if call.name != "close" || call.args.len() != 1 -> return None
-            ^argument: call.args[0]
+            argument: call.args[0]
             if argument.convention == AccessConvention.Write -> return None
             root: sema_stmt_for_in_expr_root_ident(argument.expr) ?? return None
             index: sema_scope_resolve_index_at(scopes, root, expr_span(argument.expr)) ?? return None
@@ -771,8 +770,8 @@ sema_stmt_check_defer_close: fn(close: Expr, span: Span, check: ^SemaBodyCheck) 
                 loop argument in call.args -> ^_: sema_check_expression(argument.expr, None, ^check)
                 return None
             }
-            ^argument: call.args[0]
-            ^resource_value: sema_check_expression(argument.expr, None, ^check)
+            argument: call.args[0]
+            resource_value: sema_check_expression(argument.expr, None, check)
             if argument.convention == AccessConvention.Write {
                 check.diagnostics.push(sema_error("E0201", argument.span, "`close` takes ownership of its resource", "`Close.close(^^self)` takes its receiver, so cleanup runs on exactly one owner; `^` would only lend it", "write `defer close(resource)`"))
                 return None
@@ -780,19 +779,19 @@ sema_stmt_check_defer_close: fn(close: Expr, span: Span, check: ^SemaBodyCheck) 
             value: resource_value ?? return None
             resource_id: sema_stmt_defer_close_resource(close, check.scopes) ?? return None
             graph: check.program.registration_graph
-            ^satisfies_close: sema_type_bound_satisfied_at(graph, value.ty, "Close", sema_scope_caller_row(check.environment.*, graph), check.context.generic_params)
+            satisfies_close: sema_type_bound_satisfied_at(graph, value.ty, "Close", sema_scope_caller_row(check.environment.*, graph), check.context.generic_params)
             if satisfies_close == None -> return None
-            ^close_valid: satisfies_close == (Val(true))
+            close_valid: satisfies_close == (Val(true))
             if !close_valid {
-                ^shown: type_name(value.ty)
+                shown: type_name(value.ty)
                 check.diagnostics.push(sema_error("E0905", expr_span(argument.expr), "`{shown}` isn't `Close`", "`{shown}` would need to implement `Close` before it can be used here", "write `impl {shown}.Close {{ … }}` with every required method"))
             }
-            ^moved_before: check.state.moved.len()
-            if !sema_stmt_move_direct(argument.expr, ^check, "the deferred `close`") || !close_valid {
+            moved_before: check.state.moved.len()
+            if !sema_stmt_move_direct(argument.expr, check, "the deferred `close`") || !close_valid {
                 return None
             }
-            sema_ownership_defer_moves(^check.state, moved_before)
-            ^closed: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.Close{value: value}, span)
+            sema_ownership_defer_moves(check.state, moved_before)
+            closed: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.Close{value: value}, span)
             return Val(TStmt.DeferClose{close: closed, resource: resource_id, span: span})
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
@@ -894,13 +893,13 @@ sema_body_propagates: fn(context: SemaCheckContext, scopes: SemaScopeTable, span
 }
 
 sema_stmt_check_reactive: fn(body: [Stmt], span: Span, check: ^SemaBodyCheck) -> TLambda? {
-    ^forbidden: check.scopes.comptime_execution_depth > 0
+    forbidden: check.scopes.comptime_execution_depth > 0
     if forbidden {
         check.diagnostics.push(sema_error("E2914", span, "`#Reactive` can't run at comptime", "reactive effects subscribe to runtime signals and re-run when they change", "move `#Reactive {{ … }}` out of the `#run` block"))
     }
     ^closure_body: body
     closure_body.push(Stmt.Return{value: None, span: Span{start: span.end, end: span.end}})
-    ^lambda: Lambda{
+    lambda: Lambda{
         take_names: [NamedSpan]{},
         params: [LambdaParam]{},
         effects: None,
@@ -908,9 +907,9 @@ sema_stmt_check_reactive: fn(body: [Stmt], span: Span, check: ^SemaBodyCheck) ->
         span: span,
         meta: ast_empty_lambda_meta(),
     }
-    ^previous_escapes: check.context.lambda_escapes
+    previous_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = Val(true)
-    ^checked: sema_expression_lambda(lambda, Val(Type.Fn{params: [Type]{}, ret: Val(Type.Named{name: "Unit"}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}), ^check)
+    checked: sema_expression_lambda(lambda, Val(Type.Fn{params: [Type]{}, ret: Val(Type.Named{name: "Unit"}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}), check)
     check.context.lambda_escapes = previous_escapes
     if forbidden -> return None
     expression: checked ?? return None
@@ -938,7 +937,7 @@ sema_expect_fail_code: fn(argument: Expr) -> String? Never! {
 
 sema_stmt_check_scope_member: fn(name: String, args: [Expr], args_span: Span?, body: [Stmt], dsl: Bool, span: Span, return_type: Type?, check: ^SemaBodyCheck, loop_depth: Int) -> TStmt? {
     if dsl {
-        ^type_header: sema_marker_rules_type_header(check.program.*, name)
+        type_header: sema_marker_rules_type_header(check.program.*, name)
         ^dsl_args_valid: args.len() == 0
         if name != "HTML" && args.len() == 1 {
             if args[0] == {
@@ -947,7 +946,7 @@ sema_stmt_check_scope_member: fn(name: String, args: [Expr], args_span: Span?, b
             }
         }
         if !dsl_args_valid {
-            ^header_span: args_span ?? span
+            header_span: args_span ?? span
             // The marker rules check the header against the block's registered
             // signature first (E0930); a header they already rejected is not
             // reported a second time.
@@ -957,7 +956,7 @@ sema_stmt_check_scope_member: fn(name: String, args: [Expr], args_span: Span?, b
                     registry_reported = true
                 }
             }
-            ^expected: if {
+            expected: if {
                 type_header -> "`#{name} {{ … }}` or `#{name}(Row) {{ … }}`"
                 name == "HTML" -> "`#HTML {{ … }}`"
                 else -> "the declared checked text-block header"
@@ -978,7 +977,7 @@ sema_stmt_check_scope_member: fn(name: String, args: [Expr], args_span: Span?, b
                 dsl_args_valid = false
             }
         }
-        ^nested: sema_stmt_check_block(body, return_type, ^check, "scope-dsl@{span.start}", loop_depth)
+        nested: sema_stmt_check_block(body, return_type, check, "scope-dsl@{span.start}", loop_depth)
         if !dsl_args_valid || !nested.complete -> return None
         return Val(TStmt.Region{body: nested.value, span: span})
     }
@@ -1048,9 +1047,9 @@ sema_stmt_check_scope_member: fn(name: String, args: [Expr], args_span: Span?, b
             // shape is the member's own E0617, not a type mismatch.
             if args.len() == 1 {
                 ^checked: [Diagnostic]{}
-                sema_body_check_swap_diagnostics(^check, ^checked)
-                ^duration: sema_check_expression(args[0], Val(Type.Named{name: "Duration"}), ^check)
-                sema_body_check_swap_diagnostics(^check, ^checked)
+                sema_body_check_swap_diagnostics(check, checked)
+                duration: sema_check_expression(args[0], Val(Type.Named{name: "Duration"}), check)
+                sema_body_check_swap_diagnostics(check, checked)
                 if !sema_has_error_since(checked, 0) {
                     loop diagnostic in checked -> check.diagnostics.push(diagnostic)
                     if duration == .Val(typed) {
@@ -1101,7 +1100,7 @@ sema_stmt_check_scope_member: fn(name: String, args: [Expr], args_span: Span?, b
     repeats: name == "measure"
     moved_before: if repeats -> check.state.moved.copy() else -> [SemaOwnershipMovedPlace]{}
     entry_depth: check.state.scope_depth
-    ^nested: if name == "setup" -> sema_check_statements(body, return_type, ^check, loop_depth) else -> sema_stmt_check_block(body, return_type, ^check, "scope-member@{span.start}", loop_depth)
+    nested: if name == "setup" -> sema_check_statements(body, return_type, check, loop_depth) else -> sema_stmt_check_block(body, return_type, check, "scope-member@{span.start}", loop_depth)
     if repeats && nested.complete && sema_stmt_tree_block_can_fall_through(nested.value) {
         sema_ownership_check_loop_move_backedge(^check.state, SemaLoopValueFrame{label: None, kind: SemaLoopValueKind.Effect, ty: None, moved_before: moved_before, scope_depth: entry_depth}, ^check.diagnostics)
     }
@@ -1118,20 +1117,20 @@ sema_stmt_check_shared_transaction: fn(transaction: Stmt, check: ^SemaBodyCheck)
 }
 
 sema_stmt_check_shared_place_assignment: fn(handle: Expr, target: LValue, op: BinOp?, op_span: Span, expr: Expr, span: Span, payload: String, check: ^SemaBodyCheck) -> TStmt? {
-    ^needs_transaction: sema_shared_access_expr_touches_shared(expr, check.scopes)
+    needs_transaction: sema_shared_access_expr_touches_shared(expr, check.scopes)
     ^value: expr
     ^body: [Stmt]{}
     if needs_transaction {
-        ^binding: ast_binding(SEMA_SHARED_HOISTED_RHS, expr_span(expr), false, expr, None)
+        binding: ast_binding(SEMA_SHARED_HOISTED_RHS, expr_span(expr), false, expr, None)
         body.push(Stmt.Val{binding: binding})
         value = Expr.Ident{name: SEMA_SHARED_HOISTED_RHS, span: expr_span(expr), id: AST_NODE_GENERATED}
     }
     rewritten_expr: sema_shared_access_desugar_place_write(handle, target, op, op_span, value, span, payload)
     if needs_transaction {
         body.push(Stmt.Expr{expr: rewritten_expr})
-        ^transaction_span: Span{start: span.start, end: expr_span(expr).end}
-        ^transaction: Stmt.Transact{name: None, name_span: None, body: body, implicit: true, span: transaction_span}
-        return sema_stmt_check_shared_transaction(transaction, ^check)
+        transaction_span: Span{start: span.start, end: expr_span(expr).end}
+        transaction: Stmt.Transact{name: None, name_span: None, body: body, implicit: true, span: transaction_span}
+        return sema_stmt_check_shared_transaction(transaction, check)
     }
     checked: sema_check_expression(rewritten_expr, Val(Type.Named{name: "Unit"}), ^check) ?? return None
     Val(TStmt.ExprStmt{value: checked, span: expr_span(rewritten_expr)})
@@ -1202,7 +1201,7 @@ sema_stmt_check_projected_assignment: fn(target: LValue, op: BinOp?, op_span: Sp
     exit_diagnostics: check.diagnostics.len()
     exit_reasons: check.context.incomplete_reasons.len()
     // Keep nested fields and indexes below the cell inside its locked edit.
-    ^projected: sema_shared_access_write_place(target, ^check)
+    projected: sema_shared_access_write_place(target, check)
     if projected == .Val(place) {
         return sema_stmt_check_shared_place_assignment(place.handle, place.target, op, op_span, expr, place.span, place.name, ^check)
     }
@@ -1709,7 +1708,7 @@ sema_stmt_assign_exit: fn(check: ^SemaBodyCheck, diagnostics_start: Int, reasons
 sema_stmt_check_assignment: fn(target: LValue, op: BinOp?, op_span: Span, expr: Expr, check: ^SemaBodyCheck) -> TStmt? {
     diagnostics_before: check.diagnostics.len()
     reasons_before: check.context.incomplete_reasons.len()
-    ^checked: sema_stmt_check_assignment_target(target, op, op_span, expr, ^check)
+    checked: sema_stmt_check_assignment_target(target, op, op_span, expr, check)
     if op == None && check.context.rule_tables.heard.len() > 0 && sema_stmt_transaction_lvalue_root(target) == .Val(root) {
         sema_rule_table_assigned(root, op_span, ^check)
     }
@@ -1751,8 +1750,8 @@ sema_stmt_check_assignment_target: fn(target: LValue, op: BinOp?, op_span: Span,
             if op == None && base == .Ident(root, _, _) && sema_scope_resolve_index(check.scopes, root) == .Val(root_index) {
                 taken = sema_ownership_uninit_take(^check.state, check.scopes.bindings[root_index].key)
             }
-            ^projected: sema_stmt_check_projected_assignment(target, op, op_span, expr, ^check)
-            if taken == .Val(fact) -> sema_stmt_uninit_note_slot_write(^check.state, fact, index)
+            projected: sema_stmt_check_projected_assignment(target, op, op_span, expr, check)
+            if taken == .Val(fact) -> sema_stmt_uninit_note_slot_write(check.state, fact, index)
             projected
         }
     }

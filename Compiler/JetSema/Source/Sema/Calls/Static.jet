@@ -362,13 +362,13 @@ sema_call_static_append_registered: fn(output: ^[SemaStaticMethodTarget], graph:
     }
     owner_type: sema_inference_substitute_type_bindings(nominal.ty, owner_result.substitutions)
     target.signature = sema_inference_substitute_type_bindings(target.signature, owner_result.substitutions)
-    ^reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
+    reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
     output.push(SemaStaticMethodTarget{owner_name: owner_name, owner_type: owner_type, method: reference, target: target, function: Val(function.declaration)})
 }
 
 sema_call_static_registered_targets: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, method: String, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck, span: Span) -> [SemaStaticMethodTarget] Never! {
     ^targets: [SemaStaticMethodTarget]{}
-    ^owner_name: nominal.symbol.name
+    owner_name: nominal.symbol.name
     nominal_module: nominal.symbol.module_identity
     ^owner_module: nominal_module
     ^owner_package: ""
@@ -432,8 +432,8 @@ sema_call_static_builtin_conversion_targets: fn(graph: SemaRegistrationGraph, ow
             }
             generics: loop param in function.generic_params -> TGenericParam{name: param.name, bounds: [SymbolID]{}}
             signature: sema_type_resolve_declared_with_generics(graph, function.signature, module_row.module_identity, generics)
-            target: sema_call_static_function_target(function.symbol, signature, sema_inference_registration_params(function.generic_params), [Type]{}, ^check, span) ?? next
-            ^reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
+            target: sema_call_static_function_target(function.symbol, signature, sema_inference_registration_params(function.generic_params), [Type]{}, check, span) ?? next
+            reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
             targets.push(SemaStaticMethodTarget{owner_name: owner_name, owner_type: owner_type.copy(), method: reference, target: target, function: Val(function.declaration)})
         }
     }
@@ -484,12 +484,12 @@ sema_call_static_local_target: fn(owner_symbol: Symbol, owner_name: String, decl
     method_id: sema_symbol_id_of(check.program.*, ^check.context, method_key)
     signature: sema_function_symbol_type(function, false, method_key, check.environment.source_file, check.environment.source_origin, check.environment.source_segments)
     visibility: if function.is_pub -> 2 else if function.is_package_pub -> 1 else -> 0
-    ^method_symbol: Symbol{id: method_id, kind: SymbolKind.Function, name: function.name, module_identity: check.environment.module_identity, owner: Val(sema_symbol_key(check.program.*, check.context, owner_symbol.id)), span: function.name_span, ty: Val(signature), visibility: visibility}
-    ^target: sema_call_static_function_target(method_symbol, signature, sema_inference_type_params(function.type_params), type_args, ^check, span) ?? return None
-    owner_result: sema_call_static_owner_resolution(sema_call_static_unshadowed_params(owner_params.move(), target.generic_params, owner_type_args), owner_type_args, target.signature, args, expected, ^check, span) ?? return None
+    method_symbol: Symbol{id: method_id, kind: SymbolKind.Function, name: function.name, module_identity: check.environment.module_identity, owner: Val(sema_symbol_key(check.program.*, check.context, owner_symbol.id)), span: function.name_span, ty: Val(signature), visibility: visibility}
+    ^target: sema_call_static_function_target(method_symbol, signature, sema_inference_type_params(function.type_params), type_args, check, span) ?? return None
+    owner_result: sema_call_static_owner_resolution(sema_call_static_unshadowed_params(owner_params.move(), target.generic_params, owner_type_args), owner_type_args, target.signature, args, expected, check, span) ?? return None
     owner_type: sema_inference_substitute_type_bindings(declared_owner, owner_result.substitutions)
     target.signature = sema_inference_substitute_type_bindings(target.signature, owner_result.substitutions)
-    ^reference: TMethodRef{symbol: method_symbol.id, name: function.name, mangled: true, trait_owner: None, operator_identity: None}
+    reference: TMethodRef{symbol: method_symbol.id, name: function.name, mangled: true, trait_owner: None, operator_identity: None}
     Val(SemaStaticMethodTarget{owner_name: owner_name, owner_type: owner_type, method: reference, target: target, function: Val(function)})
 }
 
@@ -758,14 +758,14 @@ sema_call_builtin_static_argument: fn(argument: CallArg, declared: Type, row: Bu
                 probe_hint = Val(Type.Fn{params: hinted, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
             }
             ^probe_diagnostics: [Diagnostic]{}
-            ^probed: sema_probe_expression(argument.expr, probe_hint, ^check, ^probe_diagnostics)
+            probed: sema_probe_expression(argument.expr, probe_hint, check, probe_diagnostics)
             if probed == .Val(value) {
                 ^_: sema_call_builtin_static_bind(declared, value.ty, row, ^bindings)
             }
         }
     }
     if !sema_call_builtin_static_open(declared, row, bindings) {
-        ^required: sema_call_resolved_type(sema_inference_substitute_type_bindings(declared, bindings), check.environment.*, check.program.*)
+        required: sema_call_resolved_type(sema_inference_substitute_type_bindings(declared, bindings), check.environment.*, check.program.*)
         // A Union slot hints only a decimal literal, which takes its machine
         // float member instead of exact Decimal.
         ^hint: if required == {
@@ -785,8 +785,8 @@ sema_call_builtin_static_argument: fn(argument: CallArg, declared: Type, row: Bu
         check.diagnostics.push(sema_type_mismatch(sema_call_builtin_static_closed(declared, row, bindings), checked.ty, argument.span, check.program.*))
         return None
     }
-    ^required: sema_call_resolved_type(sema_inference_substitute_type_bindings(declared, bindings), check.environment.*, check.program.*)
-    sema_call_builtin_static_coerce(checked, required, argument.span, ^check)
+    required: sema_call_resolved_type(sema_inference_substitute_type_bindings(declared, bindings), check.environment.*, check.program.*)
+    sema_call_builtin_static_coerce(checked, required, argument.span, check)
 }
 
 sema_call_builtin_static_discard: fn(args: [CallArg], check: ^SemaBodyCheck) Never! {
@@ -806,7 +806,7 @@ sema_call_builtin_static_shape: fn(row: BuiltinStaticRow, callee: String, owner_
         diagnostics.push(sema_error("E0904", span, "cannot infer the owner type arguments for `{callee}`", "`Atomic<T>` construction names its scalar type on the owner", "write `Atomic<Int>.{row.method}(value)`"))
         return false
     }
-    ^count: row.parameters.len()
+    count: row.parameters.len()
     if args.len() != count {
         diagnostics.push(sema_error(row.arity_code, span, "`{callee}` expects {count} argument{if count == 1 -> "" else -> "s"}, got {args.len()}", "a built-in static method has a fixed argument shape", "pass exactly {count} argument{if count == 1 -> "" else -> "s"}"))
         return false
@@ -851,7 +851,7 @@ sema_call_builtin_static_lowered: fn(row: BuiltinStaticRow, values: [TExpr], arg
                 .HostUsize -> TPreludeArg.HostUsize
             }
             call_args: loop index in 0..<values.len() -> sema_call_builtin_static_call_arg(values[index], args[index])
-            ^reference: TMethodRef{symbol: sema_symbol_id(program, ^context, SymbolKind.Function, row.module_name, path, row.method), name: row.method, mangled: false, trait_owner: None, operator_identity: None}
+            reference: TMethodRef{symbol: sema_symbol_id(program, context, SymbolKind.Function, row.module_name, path, row.method), name: row.method, mangled: false, trait_owner: None, operator_identity: None}
             Val(TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: rooted, path: path, generics: owner_args}, owner_type: None, method: reference, type_args: [Type]{}, args: call_args})
         }
         .DurationNew(unit) -> Val(TExprKind.HandleMethod{receiver: values[0], operation: BodyHandleOp.DurationNew{unit: unit, float: values[0].ty == Type.Float || values[0].ty == Type.Float32}, args: [TExpr]{}})
@@ -864,9 +864,9 @@ sema_call_builtin_static_lowered: fn(row: BuiltinStaticRow, values: [TExpr], arg
 
 sema_call_try_builtin_static: fn(owner: String, module_name: String, method: String, owner_type_args: [Type], type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     row: sema_call_builtin_static_row(owner, method, module_name) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    ^callee: "{owner}.{method}"
-    if !sema_call_builtin_static_shape(row, callee, owner_type_args, type_args, args, span, ^check.diagnostics) {
-        sema_call_builtin_static_discard(args, ^check)
+    callee: "{owner}.{method}"
+    if !sema_call_builtin_static_shape(row, callee, owner_type_args, type_args, args, span, check.diagnostics) {
+        sema_call_builtin_static_discard(args, check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^bindings: [SemaInferenceBinding]{}
@@ -936,7 +936,7 @@ sema_call_try_builtin_static: fn(owner: String, module_name: String, method: Str
         }
         params.push(SemaCallParam{label: "arg{index}", name: "arg{index}", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: convention, ty: Val(values[index].ty), variadic: false})
     }
-    ^ownership: sema_ownership_check_call_arguments(^check.state, callee, params, ^ownership_args, check.scopes, ^check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(check.state, callee, params, ownership_args, check.scopes, check.diagnostics)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -964,7 +964,7 @@ sema_call_try_builtin_static: fn(owner: String, module_name: String, method: Str
             bindings.push(SemaInferenceBinding{name: name, ty: Type.Int, source: "builtin static default"})
         }
     }
-    ^result: sema_inference_substitute_type_bindings(row.return_type, bindings)
+    result: sema_inference_substitute_type_bindings(row.return_type, bindings)
     // E0506: `Set.new()` / `Set.from(list)` / `Tally.new()` need a hashable element.
     if (row.owner == "Set" || row.owner == "Tally") && result == .Apply(_, result_args) && result_args.len() == 1 && !sema_type_hashable(check.environment.*, check.program.*, result_args[0]) {
         element_name: type_name(result_args[0])
@@ -1004,8 +1004,8 @@ sema_call_try_builtin_static: fn(owner: String, module_name: String, method: Str
         check.diagnostics.push(sema_error("E0104", span, "static method call `{callee}` could not be lowered", "the built-in static row has no checked-tree construction", "use a registered built-in static method"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^facts: SemaCallFacts{return_type: result, failure_carrier: sema_expression_failure_carrier(result), effect_bound: Val([EffectRowEntry]{}), type_args: [Type]{}, default_refs: [FunctionDefaultRef]{}}
-    if !sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, ^check.context, callee, span, facts, ^check.diagnostics) {
+    facts: SemaCallFacts{return_type: result, failure_carrier: sema_expression_failure_carrier(result), effect_bound: Val([EffectRowEntry]{}), type_args: [Type]{}, default_refs: [FunctionDefaultRef]{}}
+    if !sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, check.context, callee, span, facts, check.diagnostics) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     // A fallible builtin static in a plain slot propagates its failure as a
@@ -1025,7 +1025,7 @@ sema_call_try_builtin_static_field: fn(base: Expr, owner: String, method: String
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     module_name: sema_call_core_import_module(check.environment.*, check.program.*, alias) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    ^builtin: sema_call_try_builtin_static(owner, module_name, method, owner_type_args, type_args, args, span, expected, ^check)
+    builtin: sema_call_try_builtin_static(owner, module_name, method, owner_type_args, type_args, args, span, expected, check)
     if builtin.handled -> return builtin
     // A capitalized `alias.Owner` that no route resolved names no static the
     // Core module provides: report it rather than leaving the call unchecked.
@@ -1479,7 +1479,7 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
         sema_call_ui_shortcut_cmd_key(args[0], check.diagnostics)
     }
 
-    ^diagnostics_before: check.diagnostics.len()
+    diagnostics_before: check.diagnostics.len()
     ^targets: [SemaStaticMethodTarget]{}
     ^generic_owner_method: false
     ^owner_param_names: [String]{}
@@ -1500,7 +1500,7 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
         if check.diagnostics.len() > diagnostics_before {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        ^distinct: sema_call_try_distinct_conversion(owner_symbol, alias_name ?? type_name_value, method, args, span, expected, check)
+        distinct: sema_call_try_distinct_conversion(owner_symbol, alias_name ?? type_name_value, method, args, span, expected, check)
         if distinct.handled -> return distinct
         // `T.reflect()` on a declared type is that type's TypeInfo record,
         // computed while compiling: in compile-time code, in `build: fn` and in
@@ -1524,12 +1524,12 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
         // An alias of a compiler-owned type (`Byte: Unsigned<8>`) has that
         // type's built-in statics: `Byte.parse` is `U8.parse`.
         if !generic_owner_method && static_args.len() == 0 && sema_call_static_aliased_builtin(type_name_value, check) == .Val(aliased) {
-            ^builtin: sema_call_try_builtin_static(aliased, "", method, static_args, type_args, args, span, expected, check)
+            builtin: sema_call_try_builtin_static(aliased, "", method, static_args, type_args, args, span, expected, check)
             if builtin.handled -> return builtin
         }
         // Declared statics win; a canonical Core or compiler owner then falls back to its built-in rows.
         if !generic_owner_method && sema_expr_canonical_type_binding(type_name_value, check) {
-            ^builtin: sema_call_try_builtin_static(type_name_value, sema_scope_module_text(check.environment.*, check.program.*, owner_symbol.module_identity), method, static_args, type_args, args, span, expected, check)
+            builtin: sema_call_try_builtin_static(type_name_value, sema_scope_module_text(check.environment.*, check.program.*, owner_symbol.module_identity), method, static_args, type_args, args, span, expected, check)
             if builtin.handled -> return builtin
         }
         if {
@@ -1614,7 +1614,7 @@ sema_call_static_bound_method: fn(name: String, method: String, type_args: [Type
         resolved: sema_call_materialize_defaults(params, binding, ^checked_args, defaults, span, ^check.diagnostics) ?? return failed
         resolved_binding = resolved
     }
-    {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^check, callee, params, None, true, resolved_binding, ^checked_args, span) ?? {
+    {lowered, pins}: sema_call_check_bound_arguments_owned(check, callee, params, None, true, resolved_binding, checked_args, span) ?? {
         return failed
     }
     result_type: sema_call_resolved_type(sema_call_signature_return(signature) ?? return failed, check.environment.*, check.program.*)
@@ -1672,12 +1672,12 @@ sema_call_static_selected: fn(type_name_value: String, method: String, targets: 
             // stay in order.
             ^all: [SemaCallDirectTarget]{}
             loop direct_targets.len() > 0 {
-                ^candidate: direct_targets.pop() ?? break
+                candidate: direct_targets.pop() ?? break
                 all.push(candidate)
             }
             ^index: 0
             loop all.len() > 0 {
-                ^candidate: all.pop() ?? break
+                candidate: all.pop() ?? break
                 if picked.contains(index) -> direct_targets.push(candidate)
                 index += 1
             }
@@ -1695,7 +1695,7 @@ sema_call_static_selected: fn(type_name_value: String, method: String, targets: 
     binding: sema_call_bind_direct("{type_name_value}.{method}", selected.signature, probe_args, span, check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     // Snapshot: a lone program's defaults are its own declarations'.
     defaults: if check.program.registration_graph.mode == .Snapshot -> sema_call_static_local_defaults(target, binding, check) ?? return SemaMethodSpecialCheck{handled: true, value: None} else -> sema_call_registration_defaults(check.program.registration_graph, binding) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^call: Call{name: "{type_name_value}.{method}", name_span: span, type_args: type_args, args: args}
+    call: Call{name: "{type_name_value}.{method}", name_span: span, type_args: type_args, args: args}
     checked: sema_call_check_direct_target_owned(check, selected, call, defaults, expected) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     method_id: sema_call_callee_decl(check.program.*, target.method.symbol, span, check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     call_value: sema_call_static_call_value(checked.value, method_id) ?? {
@@ -1863,7 +1863,7 @@ sema_call_try_distinct_conversion: fn(owner: Symbol, display_name: String, metho
     }
     params: [SemaCallParam]{SemaCallParam{label: "arg0", name: "arg0", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(argument.ty), variadic: false}}
     ^ownership_args: args
-    ^ownership: sema_ownership_check_call_arguments(^check.state, callee, params, ^ownership_args, check.scopes, ^check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(check.state, callee, params, ownership_args, check.scopes, check.diagnostics)
     if !ownership.accepted || !ownership.complete -> return sema_call_distinct_conversion_failed()
     // The owner as written (`model.ProjectID`) names the type in this module;
     // its value carries the declared type the backend lowers.
@@ -2003,27 +2003,30 @@ sema_call_ui_shortcut_cmd_key: fn(argument: CallArg, diagnostics: ^[Diagnostic])
 // ---- Clock and builtin reader/cursor static constructors ----------------
 
 sema_call_try_clock_static_method: fn(owner: String, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    ^updated_args: args
     if owner == "Clock" {
-        if method == "new" && updated_args.len() == 1 {
-            ^result: Type.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.DeterministicClock}, inner: Type.Named{name: "Clock"}}
-            if !sema_effect_record_clock_intrinsic(result, "", "Clock.new", span, ^check) {
+        if method == "new" && args.len() == 1 {
+            result: Type.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.DeterministicClock}, inner: Type.Named{name: "Clock"}}
+            if !sema_effect_record_clock_intrinsic(result, "", "Clock.new", span, check) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            ^source: sema_call_try_static_method(Expr.Ident{name: "Clock", span: span, id: AST_NODE_GENERATED}, method, span, [Type]{}, [Type]{}, updated_args, span, None, ^check)
-            ^value: source.value ?? return SemaMethodSpecialCheck{handled: true, value: None}
-            return SemaMethodSpecialCheck{handled: true, value: sema_clock_retag(value, result, expected, ^check)}
+            source: sema_call_try_static_method(Expr.Ident{name: "Clock", span: span, id: AST_NODE_GENERATED}, method, span, [Type]{}, [Type]{}, args, span, None, check)
+            if source.value == .Val(value) {
+                return SemaMethodSpecialCheck{handled: true, value: sema_clock_retag(value, result, expected, check)}
+            }
+            return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if method == "system" && updated_args.len() == 0 {
-            ^result: Type.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.SystemClock}, inner: Type.Named{name: "Clock"}}
-            if !sema_effect_record_clock_intrinsic(result, "Time", "Clock.system", span, ^check) {
+        if method == "system" && args.len() == 0 {
+            result: Type.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.SystemClock}, inner: Type.Named{name: "Clock"}}
+            if !sema_effect_record_clock_intrinsic(result, "Time", "Clock.system", span, check) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            ^source: sema_call_try_static_method(Expr.Ident{name: "Clock", span: span, id: AST_NODE_GENERATED}, method, span, [Type]{}, [Type]{}, updated_args, span, None, ^check)
-            ^value: source.value ?? return SemaMethodSpecialCheck{handled: true, value: None}
-            return SemaMethodSpecialCheck{handled: true, value: sema_clock_retag(value, result, expected, ^check)}
+            source: sema_call_try_static_method(Expr.Ident{name: "Clock", span: span, id: AST_NODE_GENERATED}, method, span, [Type]{}, [Type]{}, args, span, None, check)
+            if source.value == .Val(value) {
+                return SemaMethodSpecialCheck{handled: true, value: sema_clock_retag(value, result, expected, check)}
+            }
+            return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if method == "now" && updated_args.len() == 0 {
+        if method == "now" && args.len() == 0 {
             constructor: Expr.MethodCall{receiver: Expr.Ident{name: "Instant", span: span, id: AST_NODE_GENERATED}, method: "__now", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
             return SemaMethodSpecialCheck{handled: true, value: sema_check_expression(constructor, expected, ^check)}
         }
@@ -2035,7 +2038,7 @@ sema_builtin_stream_static_owner_is_canonical: fn(owner: String, check: SemaBody
     index: sema_scope_resolve_index(check.scopes, owner) ?? return true
     symbol: check.scopes.bindings[index].symbol
     if symbol.kind != SymbolKind.Type -> return false
-    ^owner_module: sema_builtin_handle_owner_module(owner)
+    owner_module: sema_builtin_handle_owner_module(owner)
     if owner_module == "" -> return false
     graph: check.program.registration_graph
     return (sema_registration_module_name(graph, symbol.module_identity) ?? "") == owner_module
@@ -2044,7 +2047,7 @@ sema_builtin_stream_static_owner_is_canonical: fn(owner: String, check: SemaBody
 // Static reserved constructors (`Reader.over`, `Cursor.over`). Callers still
 // prefer a shadowing user type.
 sema_call_try_builtin_stream_static: fn(owner: String, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    ^known: (owner == "Reader" && method == "over") || (owner == "Cursor" && method == "over")
+    known: (owner == "Reader" && method == "over") || (owner == "Cursor" && method == "over")
     if !known || !sema_builtin_stream_static_owner_is_canonical(owner, check) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -2095,10 +2098,10 @@ sema_call_try_builtin_stream_static: fn(owner: String, method: String, args: [Ca
             values[0] = sema_tree_node(values[0].ty, TExprKind.Move{value: values[0]}, values[0].span)
         }
     }
-    ^unit_receiver: sema_node(^check.context, Type.Named{name: "Unit"}, NodeKind.Unit, span)
-    ^value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: unit_receiver, operation: operation, args: values}, span)
-    checked: sema_expression_call_expected(value, expected, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_handle_effect_fact(^check, "{owner}.{method}", span, result_type, "") {
+    unit_receiver: sema_node(check.context, Type.Named{name: "Unit"}, NodeKind.Unit, span)
+    value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: unit_receiver, operation: operation, args: values}, span)
+    checked: sema_expression_call_expected(value, expected, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if !sema_handle_effect_fact(check, "{owner}.{method}", span, result_type, "") {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}

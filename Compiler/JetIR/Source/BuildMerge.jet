@@ -147,7 +147,7 @@ ir_merge_serial: fn(built: ^^IRModule) -> IRModule Never! {
     }
     ^prepared: [IRMergePrep]{}
     prepared.push(ir_merge_prepare(m))
-    ^base_interner: m.interner.pop() ?? interner_empty()
+    base_interner: m.interner.pop() ?? interner_empty()
     ^parts: [IRModule]{}
     parts.push(m)
     ir_merge(parts, prepared, roots, entry, base_interner.move(), None)
@@ -203,18 +203,18 @@ ir_merge_with: fn(built: ^^[IRModule], prepared: ^^[IRMergePrep], roots: [IRMerg
         out.zones_stripped = parts[0].zones_stripped
         out.zone_table = parts[0].zone_table
     }
-    ^recursive: if run_recursion && (g.has_entry_check || out.stop_points) -> ir_merge_recursive(g) else -> [Bool]{}
-    ^dead: IRMergeDead{
-        use_starts: compiler_take_rows<[Int]>(^g.use_starts),
-        uses: compiler_take_rows<[Int]>(^g.uses),
-        function_group: compiler_take_rows<[Int]>(^g.function_group),
-        function_job: compiler_take_rows<Int>(^g.function_job),
-        name_group: compiler_take_rows<[Int]>(^g.name_group),
-        data_group: compiler_take_rows<[Int]>(^g.data_group),
-        call_starts: compiler_take_rows<[Int]>(^g.call_starts),
-        calls: compiler_take_rows<[Int]>(^g.calls),
-        addr_starts: compiler_take_rows<[Int]>(^g.addr_starts),
-        addrs: compiler_take_rows<[Int]>(^g.addrs),
+    recursive: if run_recursion && (g.has_entry_check || out.stop_points) -> ir_merge_recursive(g) else -> [Bool]{}
+    dead: IRMergeDead{
+        use_starts: compiler_take_rows<[Int]>(g.use_starts),
+        uses: compiler_take_rows<[Int]>(g.uses),
+        function_group: compiler_take_rows<[Int]>(g.function_group),
+        function_job: compiler_take_rows<Int>(g.function_job),
+        name_group: compiler_take_rows<[Int]>(g.name_group),
+        data_group: compiler_take_rows<[Int]>(g.data_group),
+        call_starts: compiler_take_rows<[Int]>(g.call_starts),
+        calls: compiler_take_rows<[Int]>(g.calls),
+        addr_starts: compiler_take_rows<[Int]>(g.addr_starts),
+        addrs: compiler_take_rows<[Int]>(g.addrs),
     }
     ir_merge_take_functions_and_rows(^out, ^parts, g, roots, entry, recursive, dead, part_remaps)
     if trace_sink == .Val(sink) -> sink.end("ir.merge.functions", out.functions.len())
@@ -473,7 +473,7 @@ ir_merge_new: fn(parts: [IRModule], prepared: ^^[IRMergePrep], roots: [IRMergeRo
     ^has_entry_check: false
     // Popped from the last part down, then put back in part order.
     loop {
-        ^prep: preps.pop() ?? break
+        prep: preps.pop() ?? break
         functions.push(prep.functions.move())
         types.push(prep.types.move())
         names.push(prep.names.move())
@@ -519,9 +519,9 @@ ir_merge_new: fn(parts: [IRModule], prepared: ^^[IRMergePrep], roots: [IRMergeRo
             }
         }
     }
-    ^data_groups: compiler_threads_taken(^grouped)
-    ^name_groups: compiler_threads_taken(^grouped)
-    ^type_groups: compiler_threads_taken(^grouped)
+    data_groups: compiler_threads_taken(grouped)
+    name_groups: compiler_threads_taken(grouped)
+    type_groups: compiler_threads_taken(grouped)
     ^function_job: ir_merge_unset(function_keys.len())
     loop (index, root) in roots {
         group: function_group[root.part][root.local]
@@ -631,8 +631,8 @@ IRMergeGroups: struct {
 }
 
 ir_merge_grouped: fn(runs: ^^[[{key: String, local: Int}]], later: ^^[[{key: String, local: Int}]], counts: ^^[Int]) -> IRMergeGroups Never! {
-    ^leading: runs.move()
-    ^trailing: later.move()
+    leading: runs.move()
+    trailing: later.move()
     ^grouped: [[Int]]{}
     loop count in counts.move() -> grouped.push(ir_merge_unset(count))
     ^keys: [String]{}
@@ -988,10 +988,10 @@ ir_merge_take_functions_and_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMe
     count: g.function_part.len()
     ^merge_parts: ir_merge_function_lists(^parts)
     loop id in 0..<count -> merge_parts[g.function_part[id]].ids[g.function_local[id]] = id
-    ^dead_tables: dead.move()
+    dead_tables: dead.move()
     ^taken: [[IRMergeTaken]]{}
     if merge_parts.len() > 1 {
-        ^work: IRMergeRewriteWork{parts: merge_parts.move()}
+        work: IRMergeRewriteWork{parts: merge_parts.move()}
         task.group ir_merge_take_group {
             dropping: task ^^dead_tables {
                 ir_merge_drop_dead(dead_tables)
@@ -1012,7 +1012,7 @@ ir_merge_take_functions_and_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMe
     loop {
         ^part_taken: taken.pop() ?? break
         loop {
-            ^row: part_taken.pop() ?? break
+            row: part_taken.pop() ?? break
             id: row.id
             out.functions[id] = row.function.move()
         }
@@ -1028,7 +1028,7 @@ ir_merge_function_lists: fn(parts: ^[IRModule]) -> [IRMergePart] Never! {
     ^kept: [IRModule]{}
     loop {
         ^part: parts.pop() ?? break
-        ^functions: part.functions.move()
+        functions: part.functions.move()
         part.functions = [IRFunction]{}
         lists.push(IRMergePart{ids: ir_merge_unset(functions.len()), functions: functions.move()})
         kept.push(part)
@@ -1056,7 +1056,7 @@ IRMergePart: struct {
 // task's capture instead: the thread owns it alone and drops what the merge
 // does not keep there.
 ir_merge_rewrite_parts: fn(parts: ^[IRMergePart], sides: [IRMergeSide], recursive: [Bool], stop_points: Bool) -> [[IRMergeTaken]] Never! {
-    ^part: parts.pop() ?? return [[IRMergeTaken]]{}
+    part: parts.pop() ?? return [[IRMergeTaken]]{}
     at: parts.len()
     if at == 0 {
         return [[IRMergeTaken]]{ir_merge_rewrite_owned_part(part.move(), sides[0], recursive, stop_points)}
@@ -1077,8 +1077,8 @@ ir_merge_rewrite_parts: fn(parts: ^[IRMergePart], sides: [IRMergeSide], recursiv
 // its operand arrays in place with zero copy-on-write cloning.
 ir_merge_rewrite_owned_part: fn(part: ^^IRMergePart, side: IRMergeSide, recursive: [Bool], stop_points: Bool) -> [IRMergeTaken] Never! {
     ^owned: part.move()
-    ^fns: compiler_take_rows<IRFunction>(^owned.functions)
-    ^pids: compiler_take_rows<Int>(^owned.ids)
+    fns: compiler_take_rows<IRFunction>(owned.functions)
+    pids: compiler_take_rows<Int>(owned.ids)
     ir_merge_rewrite_part(fns.move(), side, pids.move(), recursive, stop_points)
 }
 

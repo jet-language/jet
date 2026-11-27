@@ -54,7 +54,7 @@ sema_loop_value_check_result_exit: fn(check: ^SemaBodyCheck, frame_index: Int, v
 
 sema_loop_value_check_collecting_item: fn(value: Expr, span: Span, check: ^SemaBodyCheck) -> TExpr? {
     if check.context.collect_item_types.len() == 0 -> return None
-    ^expected: sema_loop_value_collecting_type(check.context)
+    expected: sema_loop_value_collecting_type(check.context)
     ^checked_expected: expected
     if expected == .Val(expected_type) && sema_expr_is_numeric(expected_type) {
         checked_expected = None
@@ -72,7 +72,7 @@ sema_loop_value_check_collecting_item: fn(value: Expr, span: Span, check: ^SemaB
         sema_loop_value_set_collecting_type(^check.context, checked.ty)
         return Val(checked)
     }
-    required: expected ?? checked.ty
+    required: expected
     if type_identity_equal(required, checked.ty) -> return Val(checked)
     common: sema_expr_numeric_join(required, checked.ty) ?? {
         check.diagnostics.push(sema_error("E0074", span, "this collecting loop produces incompatible item types", "one collecting loop builds one List, but this item is `{type_name(checked.ty)}` instead of `{type_name(required)}`", "convert every item to one type, or split the loops"))
@@ -93,7 +93,7 @@ sema_loop_value_collect_local_expr: fn(local: TLocal, item_type: Type, span: Spa
 
 sema_loop_value_collect_push: fn(local: TLocal, item_type: Type, value: TExpr, span: Span) -> TStmt Never! {
     receiver: sema_loop_value_collect_local_expr(local, item_type, span)
-    ^call: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.BuiltinMethod{receiver: receiver, operation: TBuiltinOp.Push, args: [TExpr]{value}}, span)
+    call: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.BuiltinMethod{receiver: receiver, operation: TBuiltinOp.Push, args: [TExpr]{value}}, span)
     TStmt.ExprStmt{value: call, span: span}
 }
 
@@ -208,15 +208,15 @@ sema_loop_value_rewrite_collecting_statements: fn(statements: ^[TStmt], local: T
 }
 
 sema_loop_value_lower_collecting_body: fn(body: ^[TStmt], item_type: Type, span: Span, check: ^SemaBodyCheck) -> Bool {
-    ^collector_type: Type.List{element: item_type}
+    collector_type: Type.List{element: item_type}
     ^local: checked_generated_local("__jet_collect_{span.start}", span, collector_type)
     local.mutable = true
-    ^empty: sema_tree_node(collector_type, TExprKind.List{values: [TExpr]{}, trait_coercion: None}, span)
+    empty: sema_tree_node(collector_type, TExprKind.List{values: [TExpr]{}, trait_coercion: None}, span)
     body.insert(0, TStmt.Let{local: local, let_ty: TLetTy.Annotated{ty: collector_type, wrapper: TLetWrapper.Plain}, init: empty, gc_promotion: None, gc_transferred: false, span: span})
     if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) {
         return false
     }
-    ^result: sema_loop_value_collect_local_expr(local, item_type, span)
+    result: sema_loop_value_collect_local_expr(local, item_type, span)
     body.push(TStmt.ExprStmt{value: result, span: span})
     true
 }
@@ -404,13 +404,16 @@ sema_loop_value_collecting_body: fn(value: Expr) -> [Stmt]? Never! {
 // `yield` there still feeds this loop. Nested loop values are expressions and
 // keep their own items.
 sema_loop_value_head_items: fn(statements: ^[Stmt], head: Expr, entry_value: Expr?) Never! {
-    loop index in 0..<statements.len() {
-        // An owned copy, so its nested bodies can move into the rebuilt statement.
-        ^statement: statements[index]
-        if statement == {
+    ^pending: [Stmt]{}
+    loop statements.len() > 0 {
+        pending.push(statements.pop() ?? break)
+    }
+    loop pending.len() > 0 {
+        statement: pending.pop() ?? break
+        rebuilt: if statement == {
             .Yield(item, _) -> {
                 item_span: expr_span(item)
-                statements[index] = if entry_value == {
+                if entry_value == {
                     .Val(value) -> Stmt.Assign{target: LValue.Index{base: head.copy(), index: item, span: item_span, kind: IndexKind.Unknown}, op: None, op_span: item_span, value: value.copy()}
                     .None -> {
                         argument: CallArg{convention: AccessConvention.Read, expr: item, span: item_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
@@ -418,80 +421,33 @@ sema_loop_value_head_items: fn(statements: ^[Stmt], head: Expr, entry_value: Exp
                     }
                 }
             }
-            .While(cond, body, span, arrow_body, label) -> {
-                statements[index] = Stmt.While{cond: cond, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
-            }
-            .For(var, var_span, var2, kind, body, span, arrow_body, label, auto_vectorization) -> {
-                statements[index] = Stmt.For{var: var, var_span: var_span, var2: var2, kind: kind, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label, auto_vectorization: auto_vectorization}
-            }
-            .Loop(body, span, arrow_body, label) -> {
-                statements[index] = Stmt.Loop{body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
-            }
-            .CountedLoop(init, cond, step, body, span, arrow_body, label) -> {
-                statements[index] = Stmt.CountedLoop{init: init, cond: cond, step: step, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
-            }
-            .Switch(subject, arms, else_body, span) -> {
-                statements[index] = Stmt.Switch{subject: subject, arms: sema_loop_value_head_items_arms(arms, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span}
-            }
-            .ComptimeSwitch(subject, arms, else_body, span) -> {
-                statements[index] = Stmt.ComptimeSwitch{subject: subject, arms: sema_loop_value_head_items_arms(arms, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span}
-            }
-            .ComptimeIf(cond, cond_span, then_body, else_body, span, selected_then) -> {
-                statements[index] = Stmt.ComptimeIf{cond: cond, cond_span: cond_span, then_body: sema_loop_value_head_items_in(then_body, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span, selected_then: selected_then}
-            }
-            .Unsafe(audit, audit_expr, body, span) -> {
-                statements[index] = Stmt.Unsafe{audit: audit, audit_expr: audit_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Impure(reason, reason_expr, body, span) -> {
-                statements[index] = Stmt.Impure{reason: reason, reason_expr: reason_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Reactive(body, span) -> {
-                statements[index] = Stmt.Reactive{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Shield(body, span) -> {
-                statements[index] = Stmt.Shield{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Defer(body, span) -> {
-                statements[index] = Stmt.Defer{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Switched(marker, body, span) -> {
-                statements[index] = Stmt.Switched{marker: marker, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Region(name, name_span, body, span) -> {
-                statements[index] = Stmt.Region{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Policy(declarations, body, span) -> {
-                statements[index] = Stmt.Policy{declarations: declarations, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .TaskGroup(name, name_span, args, body, span) -> {
-                statements[index] = Stmt.TaskGroup{name: name, name_span: name_span, args: args, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Layout(name, name_span, body, span) -> {
-                statements[index] = Stmt.Layout{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .AuthorityScope(caps, caps_span, binding, body, span) -> {
-                statements[index] = Stmt.AuthorityScope{caps: caps, caps_span: caps_span, binding: binding, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .ComptimeBlock(body, is_template_loop, span) -> {
-                statements[index] = Stmt.ComptimeBlock{body: sema_loop_value_head_items_in(body, head, entry_value), is_template_loop: is_template_loop, span: span}
-            }
-            .ContextBlock(fields, body, span) -> {
-                statements[index] = Stmt.ContextBlock{fields: fields, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Live(body, span) -> {
-                statements[index] = Stmt.Live{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .AssumeDet(reason, reason_expr, body, span) -> {
-                statements[index] = Stmt.AssumeDet{reason: reason, reason_expr: reason_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            }
-            .Transact(name, name_span, body, implicit, span) -> {
-                statements[index] = Stmt.Transact{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), implicit: implicit, span: span}
-            }
-            .ScopeMember(name, name_span, args, args_span, body, dsl, dot_span, span) -> {
-                statements[index] = Stmt.ScopeMember{name: name, name_span: name_span, args: args, args_span: args_span, body: sema_loop_value_head_items_in(body, head, entry_value), dsl: dsl, dot_span: dot_span, span: span}
-            }
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .DeferClose(_, _) -> {}
+            .While(cond, body, span, arrow_body, label) -> Stmt.While{cond: cond, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
+            .For(var, var_span, var2, kind, body, span, arrow_body, label, auto_vectorization) -> Stmt.For{var: var, var_span: var_span, var2: var2, kind: kind, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label, auto_vectorization: auto_vectorization}
+            .Loop(body, span, arrow_body, label) -> Stmt.Loop{body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
+            .CountedLoop(init, cond, step, body, span, arrow_body, label) -> Stmt.CountedLoop{init: init, cond: cond, step: step, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
+            .Switch(subject, arms, else_body, span) -> Stmt.Switch{subject: subject, arms: sema_loop_value_head_items_arms(arms, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span}
+            .ComptimeSwitch(subject, arms, else_body, span) -> Stmt.ComptimeSwitch{subject: subject, arms: sema_loop_value_head_items_arms(arms, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span}
+            .ComptimeIf(cond, cond_span, then_body, else_body, span, selected_then) -> Stmt.ComptimeIf{cond: cond, cond_span: cond_span, then_body: sema_loop_value_head_items_in(then_body, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span, selected_then: selected_then}
+            .Unsafe(audit, audit_expr, body, span) -> Stmt.Unsafe{audit: audit, audit_expr: audit_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Impure(reason, reason_expr, body, span) -> Stmt.Impure{reason: reason, reason_expr: reason_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Reactive(body, span) -> Stmt.Reactive{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Shield(body, span) -> Stmt.Shield{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Defer(body, span) -> Stmt.Defer{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Switched(marker, body, span) -> Stmt.Switched{marker: marker, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Region(name, name_span, body, span) -> Stmt.Region{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Policy(declarations, body, span) -> Stmt.Policy{declarations: declarations, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .TaskGroup(name, name_span, args, body, span) -> Stmt.TaskGroup{name: name, name_span: name_span, args: args, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Layout(name, name_span, body, span) -> Stmt.Layout{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .AuthorityScope(caps, caps_span, binding, body, span) -> Stmt.AuthorityScope{caps: caps, caps_span: caps_span, binding: binding, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .ComptimeBlock(body, is_template_loop, span) -> Stmt.ComptimeBlock{body: sema_loop_value_head_items_in(body, head, entry_value), is_template_loop: is_template_loop, span: span}
+            .ContextBlock(fields, body, span) -> Stmt.ContextBlock{fields: fields, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Live(body, span) -> Stmt.Live{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .AssumeDet(reason, reason_expr, body, span) -> Stmt.AssumeDet{reason: reason, reason_expr: reason_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
+            .Transact(name, name_span, body, implicit, span) -> Stmt.Transact{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), implicit: implicit, span: span}
+            .ScopeMember(name, name_span, args, args_span, body, dsl, dot_span, span) -> Stmt.ScopeMember{name: name, name_span: name_span, args: args, args_span: args_span, body: sema_loop_value_head_items_in(body, head, entry_value), dsl: dsl, dot_span: dot_span, span: span}
+            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .DeferClose(_, _) -> statement
         }
+        statements.push(rebuilt)
     }
 }
 

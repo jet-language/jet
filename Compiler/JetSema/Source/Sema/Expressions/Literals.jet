@@ -308,14 +308,14 @@ sema_expression_list_mark_owned_value: fn(value: Expr, check: ^SemaBodyCheck) ->
     if value == {
         .Ident(name, span, _) -> {
             binding_index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return true
-            ^binding: check.scopes.bindings[binding_index]
+            binding: check.scopes.bindings[binding_index]
             if binding.symbol.kind != SymbolKind.Local -> return true
             // A share site copies; the source stays usable.
             if sema_ownership_is_share_site(check.state, span) -> return true
             if sema_ownership_report_invalidated_view(check.state, value, check.scopes, span, ^check.diagnostics) {
                 return false
             }
-            ^places: sema_ownership_places_from_expr_in_state(value, check.scopes, check.state)
+            places: sema_ownership_places_from_expr_in_state(value, check.scopes, check.state)
             if places.len() == 0 -> return true
             if sema_ownership_report_own_place_moved(^check.state, value, check.scopes, ^check.diagnostics) {
                 return false
@@ -354,15 +354,14 @@ sema_expression_list_mark_owned_value: fn(value: Expr, check: ^SemaBodyCheck) ->
 }
 
 sema_expression_list_check_clone: fn(element: Type, span: Span, check: ^SemaBodyCheck) -> Bool {
-    ^facts: sema_copy_classify(element, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, false)
-    ^effect_name: sema_copy_effect_name(facts)
+    facts: sema_copy_classify(element, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, false)
+    effect_name: sema_copy_effect_name(facts)
     if effect_name != None {
         check.context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
     }
     if !facts.accepted {
-        ^diagnostic: sema_copy_refusal(facts, span, check.environment.*, check.program.*)
-        if diagnostic != None {
-            check.diagnostics.push(diagnostic ?? sema_error("E0211", span, "`{type_name(element)}` can't be copied", "list spread clones each element while building the result", "spread values whose elements support `Clone`"))
+        if sema_copy_refusal(facts, span, check.environment.*, check.program.*) == .Val(diagnostic) {
+            check.diagnostics.push(diagnostic)
         }
         return false
     }
@@ -408,7 +407,7 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, che
     ^deferred: [Int]{}
     ^index: 0
     loop index < elements.len() {
-        ^element: elements[index]
+        element: elements[index]
         if expected_element == None && (sema_expression_list_element_needs_expected_type(element) || sema_expression_list_element_is_empty_list(element)) {
             checked_parts.push(None)
             element_types.push(None)
@@ -422,7 +421,7 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, che
                 if !sema_copy_site_check_guard_owned(checked, ^check, false) -> return None
                 if !sema_expression_list_mark_owned_value(value, ^check) -> return None
                 normalized: sema_expr_expected_type(sema_expr_unwrap_tag(checked.ty), check.environment.*, check.program.*)
-                ^spread_element: if normalized == {
+                spread_element: if normalized == {
                     .List(inner) -> inner
                     .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                         check.diagnostics.push(sema_error("E1311", spread_span, "spread needs a list, not `{type_name(normalized)}`", "list spread `[...xs, y]` expands a list's elements in place", "spread a `[T]` value here"))
@@ -479,7 +478,7 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, che
         }
         if first == None {
             loop deferred_index in deferred {
-                ^element: elements[deferred_index]
+                element: elements[deferred_index]
                 // No sibling names a type, so an inferred struct item has
                 // none; the first record item names the list's record type.
                 record: sema_expression_list_element_is_inferred_struct(element) && sema_expression_list_element_is_record(element, check)
@@ -505,10 +504,10 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, che
         first_type: first ?? return None
         loop deferred_index in deferred {
             if checked_parts[deferred_index] != None -> next
-            ^element: elements[deferred_index]
-            value: sema_check_expression(element, Val(first_type), ^check) ?? return None
-            if !sema_copy_site_check_guard_owned(value, ^check, false) -> return None
-            if !sema_copy_site_refuse_borrowed_copy(element, "the list literal", ^check) {
+            element: elements[deferred_index]
+            value: sema_check_expression(element, Val(first_type), check) ?? return None
+            if !sema_copy_site_check_guard_owned(value, check, false) -> return None
+            if !sema_copy_site_refuse_borrowed_copy(element, "the list literal", check) {
                 return None
             }
             if !sema_expression_list_mark_owned_value(element, ^check) -> return None
@@ -635,8 +634,8 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
                 }
                 expected_element = Val(element)
                 if measure_literal_value(len) == .Val(expected_len) && expected_len != elements.len() {
-                    ^element_suffix: if elements.len() == 1 -> "" else -> "s"
-                    ^expected_suffix: if expected_len == 1 -> "" else -> "s"
+                    element_suffix: if elements.len() == 1 -> "" else -> "s"
+                    expected_suffix: if expected_len == 1 -> "" else -> "s"
                     check.diagnostics.push(sema_error("E0963", span, "this list has {elements.len()} element{element_suffix}, but `[T#{measure_expression(len)}]` expects exactly {expected_len}", "a fixed-size list `[T#N]` requires exactly N elements", "provide exactly {expected_len} element{expected_suffix}"))
                     return None
                 }
@@ -667,7 +666,7 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
             check.state.deferred_view_opens.push(element_span)
         }
     }
-    ^checked_elements: sema_expression_list_elements(elements, expected_element, ^check)
+    checked_elements: sema_expression_list_elements(elements, expected_element, check)
     loop check.state.deferred_view_opens.len() > deferred_before {
         ^_: check.state.deferred_view_opens.pop()
     }

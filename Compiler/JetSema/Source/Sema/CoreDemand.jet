@@ -390,9 +390,9 @@ sema_core_demand_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrai
         if trace_sink == .Val(sink) -> sink.end("sema.core_demand.name", sema_core_wave_size(wave))
         if sema_core_wave_size(wave) == 0 -> break
         graph.core_wave_rows = wave.move()
-        ^checked_graph: sema_core_demand_pass(graph, affected, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, ^tally, ^carried, ^modules)?
-        ^after_codec_graph: sema_codec_waves(checked_graph, ^trail, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, ^carried, ^modules)?
-        graph = sema_derive_waves(after_codec_graph, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, ^carried, ^modules)?
+        checked_graph: sema_core_demand_pass(graph, affected, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, tally, carried, modules)
+        after_codec_graph: sema_codec_waves(checked_graph, trail, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, carried, modules)
+        graph = sema_derive_waves(after_codec_graph, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, carried, modules)
     }
     graph.move()
 }
@@ -536,10 +536,10 @@ sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
 // later one is what the bodies before it name (sema_core_demand_named). The
 // pass ends when a wave names nothing new, with core_wave_rows empty.
 sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int], values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph {
-    ^graph: owned.move()
+    graph: owned.move()
     ^size: sema_core_wave_size(graph.core_wave_rows)
-    shared_state: sema_finalize_pass_open(graph, values, checked_types, threads, trace_sink, ^carried)
-    ^comptime_rows: sema_comptime_checked_function_rows(comptime_functions)
+    shared_state: sema_finalize_pass_open(graph, values, checked_types, threads, trace_sink, carried)
+    comptime_rows: sema_comptime_checked_function_rows(comptime_functions)
     ^affected: first_affected.move()
     loop size > 0 {
         affected.sort()
@@ -551,8 +551,8 @@ sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int
         ^timed: false
         if trace_sink == .Val(sink) -> timed = sink.functions()
         if !timed {
-            ^ahead_program: sema_check_shared_take_program(shared_state)
-            ^ahead_plan: sema_check_shared_take_memory_plan(shared_state)
+            ahead_program: sema_check_shared_take_program(shared_state)
+            ahead_plan: sema_check_shared_take_memory_plan(shared_state)
             ahead_graph: ahead_program.registration_graph
             ^wanted: [SemaCoreBodiesAheadKey]{}
             loop at in 1..<name_count(ahead_graph.core_wave_rows) {
@@ -570,7 +570,7 @@ sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int
         ^wave: name_table_sized(16)
         affected = [Int]{}
         ^program: sema_check_shared_take_program(shared_state)
-        ^memory_plan: sema_check_shared_take_memory_plan(shared_state)
+        memory_plan: sema_check_shared_take_memory_plan(shared_state)
         ^pass_graph: program.registration_graph.move()
         sema_merge_module_type_deltas(^pass_graph, ^modules)
         pass_graph.core_stand_in_wave = false
@@ -589,11 +589,11 @@ sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int
 // functions it appended.
 sema_check_demand_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, module_index: Int, kind: SemaWaveKind, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
     ^environment: sema_check_shared_take_environment(shared_state)
-    ^program: sema_check_shared_take_program(shared_state)
-    ^memory_plan: sema_check_shared_take_memory_plan(shared_state)
+    program: sema_check_shared_take_program(shared_state)
+    memory_plan: sema_check_shared_take_memory_plan(shared_state)
     ^summary_checked: 0
-    ^scopes: sema_check_module_summary_scopes(^environment, program, host_hooks, memory_plan, module_index, comptime_functions, comptime_rows, None, counter_phase, trace_sink, ^summary_checked)
-    checked: sema_check_demand_module_lent(^environment, program, host_hooks, memory_plan, module_index, kind, scopes, sema_check_prepared_none(), comptime_functions, comptime_rows, pending_obligations, trace_sink, ^result)
+    scopes: sema_check_module_summary_scopes(environment, program, host_hooks, memory_plan, module_index, comptime_functions, comptime_rows, None, counter_phase, trace_sink, summary_checked)
+    checked: sema_check_demand_module_lent(environment, program, host_hooks, memory_plan, module_index, kind, scopes, sema_check_prepared_none(), comptime_functions, comptime_rows, pending_obligations, trace_sink, result)
     sema_check_shared_fill(shared_state, environment, program, memory_plan)
     checked
 }
@@ -614,7 +614,7 @@ sema_check_demand_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, ho
 // checked here. Returns how many checked functions it appended.
 sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, kind: SemaWaveKind, owned_scopes: ^^SemaScopeTable, prepared: ^^SemaPreparedBodies, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
     ^scopes: owned_scopes.move()
-    ^bodies: prepared.move()
+    bodies: prepared.move()
     core: kind == SemaWaveKind.Core
     // A per-function trace times each Core body this wave checks
     // (sema_core_bound_charge).
@@ -660,8 +660,8 @@ sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: S
     }
     if core {
         module_identity: sema_check_registered_module_identity(environment, program, module_index)
-        ^injected_from: result.functions.len()
-        if !sema_inject_prelude_error_conversions(sema_check_registered_module_text(program, module_identity), ^environment, program, ^scopes, host_hooks, ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons, keep_going) {
+        injected_from: result.functions.len()
+        if !sema_inject_prelude_error_conversions(sema_check_registered_module_text(program, module_identity), environment, program, scopes, host_hooks, result.functions, prelude_demands, result.type_delta, result.diagnostics, result.call_facts, result.comptime_requests, result.name_references, result.incomplete_reasons, keep_going) {
             result.complete = false
         }
         loop index in injected_from..<result.functions.len() {
@@ -1577,10 +1577,10 @@ sema_core_demand_template_key: fn(key: String) -> String Never! {
 // globals' initializers and declared error conversions, in its parameter
 // defaults and body (sema_core_demand_body_reads).
 sema_core_demand_body_keys: fn(function: FnBody, decls: DeclTable, symbols: SymbolTable, names: ^SemaCoreDemandNames) Never! {
-    sema_core_demand_body_names(function, decls, symbols, ^names)
-    ^values: sema_core_demand_take(^names.values)
+    sema_core_demand_body_names(function, decls, symbols, names)
+    values: sema_core_demand_take(names.values)
     loop key in values.move() -> names.keys.push(key)
-    ^full: sema_core_demand_take(^names.full)
+    full: sema_core_demand_take(names.full)
     loop key in full.move() -> names.keys.push(key)
 }
 

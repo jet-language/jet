@@ -753,8 +753,8 @@ ir_source_index: fn(sources: IRSourceTexts) -> IRSourceIndex Never! {
     count: sources.texts.len()
     ^index: IRSourceIndex{bytes: [[U8]]{}, lines: [[Int]]{}, keys: name_column_table(count), rows: name_column(count)}
     loop id in 1..<count {
-        ^bytes: sources.texts[id].bytes()
-        name_column_set(^index.keys, ^index.rows, sources.keys.texts[id], index.bytes.len())
+        bytes: sources.texts[id].bytes()
+        name_column_set(index.keys, index.rows, sources.keys.texts[id], index.bytes.len())
         index.lines.push(ir_source_line_starts(bytes))
         index.bytes.push(bytes)
     }
@@ -886,7 +886,7 @@ ir_program_new: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTab
     ^total: 0
     loop text in owned_sources.texts -> total += text.count_bytes()
     if total < IR_SOURCE_INDEX_MIN_BYTES {
-        ^index: ir_source_index(owned_sources)
+        index: ir_source_index(owned_sources)
         ^p: ir_program_declared(type_defs, impl_defs, constant_defs, functions, symbols, interner)
         ir_program_bind(^p, functions, decls, threads, skip_signature_unions: true)
         ir_program_take_sources(^p, index.move())
@@ -895,9 +895,9 @@ ir_program_new: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTab
     task.group ir_program_sources {
         indexing: task ir_source_index(owned_sources)
         ^p: ir_program_declared(type_defs, impl_defs, constant_defs, functions, symbols, interner)
-        ir_program_bind(^p, functions, decls, threads, skip_signature_unions: true)
-        ^index: compiler_threads_joined(indexing)
-        ir_program_take_sources(^p, index.move())
+        ir_program_bind(p, functions, decls, threads, skip_signature_unions: true)
+        index: compiler_threads_joined(indexing)
+        ir_program_take_sources(p, index.move())
         programs.push(p)
     }
     compiler_threads_taken(^programs)
@@ -1056,7 +1056,7 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
     loop implementation in impls.move() {
         trait_name: if implementation.trait_ref == .Val(name) -> name else if implementation.trait_name == .Val(name) -> name else -> ""
         if trait_name == "" -> next
-        ^identity: ir_type_identity(type_rows_keys, type_rows, types, implementation.self_type)
+        identity: ir_type_identity(type_rows_keys, type_rows, types, implementation.self_type)
         first: ir_trait_key_hash(identity, 0)
         implementers.push({identity: identity.move(), first: first})
         if implementation.target_os == .Val(os) {
@@ -1230,7 +1230,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
     }
     workers: compiler_threads_admit(threads, owned.len(), owned.len(), 1024, 0, 0)
     if workers > 1 {
-        ^scanned: ir_program_bind_parallel(^p, owned, decls, workers, threads)
+        scanned: ir_program_bind_parallel(p, owned, decls, workers, threads)
         p.functions = owned.move()
         p.quiet_points = ir_quiet_points(p)
         ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print)
@@ -1704,7 +1704,7 @@ ir_body_scan_parts: fn(functions: [FnBody], check_boxed: [Bool], interner: Inter
     ^parts: [IRBodyScanPart]{}
     task.group ir_body_scan_threads {
         head: task ir_body_scan_range(functions, check_boxed, interner, bounds[part], bounds[part + 1])
-        ^rest: ir_body_scan_parts(functions, check_boxed, interner, bounds, part + 1)
+        rest: ir_body_scan_parts(functions, check_boxed, interner, bounds, part + 1)
         first: compiler_threads_joined(head)
         parts.push(first)
         loop row in rest.move() -> parts.push(row)
@@ -1741,7 +1741,7 @@ ir_body_scan_collect: fn(functions: [FnBody], check_boxed: [Bool], interner: Int
         }
     } else {
         bounds: compiler_threads_partition(weights, workers)
-        ^parts: ir_body_scan_parts(functions, check_boxed, interner, bounds, 0)
+        parts: ir_body_scan_parts(functions, check_boxed, interner, bounds, 0)
         loop part in parts.move() {
             loop s in part.spawns -> spawns.push(s)
             loop c in part.boxed.move() -> candidates.push(c)
@@ -1793,8 +1793,8 @@ ir_program_scan_bodies: fn(p: ^IRProgram, threads: CompilerThreads) Never! {
     loop index in 0..<count {
         check_boxed.push(p.functions[index].generic_params.len() == 0 && ir_owner_binders(p, p.functions[index]).len() == 0)
     }
-    ^scanned: ir_body_scan_collect(p.functions, check_boxed, p.interner, threads)
-    ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print)
+    scanned: ir_body_scan_collect(p.functions, check_boxed, p.interner, threads)
+    ir_program_scan_bodies_apply(p, scanned.spawns, scanned.boxed, scanned.print)
 }
 
 // `definition` takes over `p`'s constant rows of its key and its symbol key
@@ -1804,7 +1804,7 @@ ir_program_scan_bodies: fn(p: ^IRProgram, threads: CompilerThreads) Never! {
 // (TConstantDef.item_function) stands only for its build and joins no
 // `taken`: its constant's value takes over once it lands.
 ir_program_put_constant: fn(p: ^IRProgram, definition: ^^TConstantDef, taken_keys: ^NameTable, taken: ^[Int]) Never! {
-    ^owned: definition.move()
+    owned: definition.move()
     computed: owned.item_function != ""
     by_name: owned.symbol_key != "" && name_column_get(taken_keys, taken, owned.symbol_key) == None
     by_key: name_column_get(taken_keys, taken, owned.key) == None
@@ -2188,7 +2188,7 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     ir_foreign_index(^p, foreign, decls)
     row: ir_function_row(p, entry_key) ?? {
         if trace_sink == .Val(sink) -> sink.end("ir.build.program", -1)
-        ^failures: [IRBuildFailure]{IRBuildFailure{key: entry_key, name: entry_key, message: "the entry function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}}}
+        failures: [IRBuildFailure]{IRBuildFailure{key: entry_key, name: entry_key, message: "the entry function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}}}
         return IRBuildResult{program: ir_module_for(p), failures: failures}
     }
     p.entry = row
@@ -2255,7 +2255,7 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
 // ir_program_declared and ir_program_bind) and every function they reach,
 // as ir_build_root_rows does.
 ir_build_roots_in: fn(program: ^^IRProgram, root_keys: [String], threads: CompilerThreads) -> IRBuildKept Never! {
-    ^p: program.move()
+    p: program.move()
     ^rows: [Int]{}
     ^failures: [IRBuildFailure]{}
     loop key in root_keys {
@@ -2266,7 +2266,7 @@ ir_build_roots_in: fn(program: ^^IRProgram, root_keys: [String], threads: Compil
         rows.push(row)
     }
     if failures.len() > 0 {
-        ^empty: ir_module_for(p)
+        empty: ir_module_for(p)
         return IRBuildKept{result: IRBuildResult{program: empty.move(), failures: failures}, program: p.move()}
     }
     ir_build_root_rows(p, rows, threads)

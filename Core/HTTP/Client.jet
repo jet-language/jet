@@ -355,9 +355,9 @@ session_request: fn(s: Session, method: String, url: String, body: String) -[Net
     if s.proxy.bytes().len() > 0 && !valid_url(s.proxy) {
         return Err(.Proxy{stage: "invalid proxy"})
     }
-    ^h: session_headers(s)
-    resp: request_with_retries(s, method, url, body, h)?
-    session_follow(s, method, url, body, h, resp)?
+    h: session_headers(s)
+    resp: request_with_retries(s, method, url, body, h)
+    session_follow(s, method, url, body, h, resp)
 }
 
 session_follow: fn(s: Session, method: String, url: String, body: String, h: [String], first: HTTPResponse) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -368,7 +368,7 @@ session_follow: fn(s: Session, method: String, url: String, body: String, h: [St
     ^current_body: body
     ^headers: h.copy()
     loop {
-        ^code: resp.status()
+        code: resp.status()
         if code < 300 || code >= 400 -> return Ok(resp.copy())
         if code != 301 && code != 302 && code != 303 && code != 307 && code != 308 {
             return Ok(resp.copy())
@@ -377,8 +377,8 @@ session_follow: fn(s: Session, method: String, url: String, body: String, h: [St
         loc: resp.header("Location") ?? return Ok(resp.copy())
         next: resolve_location(current_url, loc) ?? return Err(.InvalidURL)
         if is_https_downgrade(current_url, next) -> return Err(.Redirect{reason: "https downgrade"})
-        ^on_same_origin: same_origin(current_url, next)
-        ^preserve: code == 307 || code == 308
+        on_same_origin: same_origin(current_url, next)
+        preserve: code == 307 || code == 308
         if !preserve {
             current_method = "GET"
             current_body = ""
@@ -455,14 +455,14 @@ session_head: fn(s: Session, url: String) -[Net, Time.Wait]> HTTPResponse HTTPEr
 }
 
 session_json: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    ^h: session_header(s, "Content-Type", "application/json")
-    ^h2: session_header(h, "Accept", "application/json")
-    session_post(h2, url, body)?
+    h: session_header(s, "Content-Type", "application/json")
+    h2: session_header(h, "Accept", "application/json")
+    session_post(h2, url, body)
 }
 
 session_form: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    ^h: session_header(s, "Content-Type", "application/x-www-form-urlencoded")
-    session_post(h, url, body)?
+    h: session_header(s, "Content-Type", "application/x-www-form-urlencoded")
+    session_post(h, url, body)
 }
 
 request_once: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -505,7 +505,7 @@ session_headers: fn(s: Session) -> [String] Never! {
 
 header_name: fn(line: String) -> String? {
     raw: line.bytes()
-    ^col: index_byte(raw, 58)
+    col: index_byte(raw, 58)
     if col <= 0 -> return None
     name: slice_text(line, 0, col)
     if !valid_header_name(name) -> return None
@@ -514,7 +514,7 @@ header_name: fn(line: String) -> String? {
 
 header_value: fn(line: String) -> String? {
     raw: line.bytes()
-    ^col: index_byte(raw, 58)
+    col: index_byte(raw, 58)
     if col <= 0 -> return None
     value: slice_text(line, col + 1, raw.len())
     if has_ctl(value.bytes()) -> return None
@@ -550,15 +550,15 @@ redirect_headers: fn(headers: [String], strip_credentials: Bool) -> [String] Nev
     loop line in headers {
         name: header_name(line) ?? next
         lower: ascii_lower(name)
-        ^credential: lower == "authorization" || lower == "proxy-authorization" || lower == "cookie" || lower == "host"
-        ^body_header: lower == "content-length" || lower == "content-type" || lower == "content-encoding" || lower == "transfer-encoding" || lower == "expect"
+        credential: lower == "authorization" || lower == "proxy-authorization" || lower == "cookie" || lower == "host"
+        body_header: lower == "content-length" || lower == "content-type" || lower == "content-encoding" || lower == "transfer-encoding" || lower == "expect"
         if !body_header && (!strip_credentials || !credential) -> out.push(line.copy())
     }
     out
 }
 
 valid_cookie_pair: fn(cookie: String) -> Bool Never! {
-    ^eq: index_byte(cookie.bytes(), 61)
+    eq: index_byte(cookie.bytes(), 61)
     if eq <= 0 -> return false
     name: slice_text(cookie, 0, eq)
     value: slice_text(cookie, eq + 1, cookie.bytes().len())
@@ -566,7 +566,7 @@ valid_cookie_pair: fn(cookie: String) -> Bool Never! {
 }
 
 cookie_name: fn(cookie: String) -> String? {
-    ^eq: index_byte(cookie.bytes(), 61)
+    eq: index_byte(cookie.bytes(), 61)
     if eq <= 0 -> return None
     Val(slice_text(cookie, 0, eq))
 }
@@ -594,8 +594,8 @@ valid_cookie_value: fn(value: String) -> Bool Never! {
 resolve_location: fn(base: String, location: String) -> String? {
     if location.bytes().len() == 0 -> return None
     joined: http_url.urljoin(base, location) ?? return None
-    ^hash: index_byte(joined.bytes(), 35)
-    ^clean: if hash >= 0 -> slice_text(joined, 0, hash) else -> joined
+    hash: index_byte(joined.bytes(), 35)
+    clean: if hash >= 0 -> slice_text(joined, 0, hash) else -> joined
     if !valid_url(clean) -> return None
     Val(clean)
 }
@@ -700,10 +700,10 @@ valid_url: fn(url: String) -> Bool Never! {
     parsed: http_url.parse(url) ?? return false
     if parsed.scheme() != "http" && parsed.scheme() != "https" -> return false
     if parsed.host() == None || parsed.userinfo().bytes().len() > 0 -> return false
-    ^colon: index_byte(raw, 58)
+    colon: index_byte(raw, 58)
     if colon <= 0 || colon + 2 >= raw.len() -> return false
     if raw[colon + 1] != (U8{47}) || raw[colon + 2] != (U8{47}) -> return false
-    ^start: colon + 3
+    start: colon + 3
     ^end: start
     loop end < raw.len() {
         if raw[end] == (U8{47}) || raw[end] == (U8{63}) || raw[end] == (U8{35}) -> break
@@ -807,16 +807,16 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
     now: rt.clock_mono_ns()
     end_ns: if timeout_ms > (C_BUILD_INT_MAX - now) /% 1000000 -> C_BUILD_INT_MAX else -> now + timeout_ms * 1000000
     ^portable: ""
-    ^tcp: build_connect(addresses, port, end_ns, ^portable) ?? return Err(err)
+    tcp: build_connect(addresses, port, end_ns, portable) ?? return Err(err)
     ^wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: end_ns, idle_ns: 0, prove: 0, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_EXCHANGE, addresses: [[U8]]{}}
     if secure {
         remaining: end_ns - rt.clock_mono_ns()
         if remaining <= 0 -> return Err(build_fail("timed out"))
-        ^stream: build_tls.client_connect(tcp, host, build_tls.ClientConfig{}, Duration{ns: remaining}) ?? return Err(build_fail("{err}"))
+        stream: build_tls.client_connect(tcp, host, build_tls.ClientConfig{}, Duration{ns: remaining}) ?? return Err(build_fail("{err}"))
         wire.tls = Val(stream)
     } else { wire.tcp = Val(tcp) }
     request: "GET {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
-    ^result: build_exchange(^wire, request.bytes(), limit)?
+    result: build_exchange(wire, request.bytes(), limit)
     // A TLS stream owns its socket until closed: close it on every outcome so
     // the peer sees close_notify. The response is already decided; a peer that
     // refuses the alert does not change it.
@@ -1705,7 +1705,7 @@ priv client_follow: fn(original_method: String, original_url: String, original_f
 }
 
 priv client_finish: fn(reply: ^^ClientReply, history: [String]) -> HTTPResponse Never! {
-    ^out: reply
+    out: reply
     body: if out.live.move() == {
         .Val(live) -> http.body_live(live)
         .None -> http.body_bytes(out.body)
@@ -2002,7 +2002,7 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
             wire.ending = "timed_out"
             return Err(.Timeout{phase: "transport"})
         }
-        ^stream: build_tls.client_connect(tcp, url.host, tls, Duration{ns: remaining}) ?? {
+        stream: build_tls.client_connect(tcp, url.host, tls, Duration{ns: remaining}) ?? {
             if rt.clock_mono_ns() >= tls_end {
                 wire.ending = "timed_out"
                 return Err(.Timeout{phase: "transport"})
@@ -2471,7 +2471,7 @@ priv build_slice_text: fn(text: String, start: Int, end: Int) -> String Never! {
 // ends, and answers 200 with an `apns-id` and the body `sent`. Gives the
 // request's header fields as `name: value` lines, then its body.
 priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]> String Never! {
-    ^stream: build_net.tcp_accept(listener) ?? panic("accept: {err}")
+    stream: build_net.tcp_accept(listener) ?? panic("accept: {err}")
     deadline: Duration{ns: 10000000000}
     ^input: [U8]{}
     ^buffer: [U8]{}

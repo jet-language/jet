@@ -209,7 +209,7 @@ DTLSSession: struct {
     // verified client certificate chain on mTLS servers); empty when none.
     peer_identity: fn(self) -> TLSPeerIdentity Never! {
         state: session_state(self) ?? return dtls_empty_identity()
-        ^guard: state.guard_edit()
+        guard: state.guard_edit()
         if guard.value.peer == .Val(peer) -> return peer.copy()
         dtls_empty_identity()
     }
@@ -217,7 +217,7 @@ DTLSSession: struct {
     // The remote UDP peer address, or None on a closed session.
     peer_addr: fn(self) -> SocketAddr? Never! {
         state: session_state(self) ?? return None
-        ^guard: state.guard_edit()
+        guard: state.guard_edit()
         if guard.value.closed -> return None
         Val(guard.value.peer_addr.copy())
     }
@@ -225,7 +225,7 @@ DTLSSession: struct {
     // The negotiated protocol version name ("DTLSv1.2"), or "" when closed.
     protocol_version: fn(self) -> String Never! {
         state: session_state(self) ?? return ""
-        ^guard: state.guard_edit()
+        guard: state.guard_edit()
         if guard.value.closed -> return ""
         guard.value.protocol.copy()
     }
@@ -233,7 +233,7 @@ DTLSSession: struct {
     // The negotiated IANA cipher suite name, or "" when closed.
     cipher_suite: fn(self) -> String Never! {
         state: session_state(self) ?? return ""
-        ^guard: state.guard_edit()
+        guard: state.guard_edit()
         if guard.value.closed -> return ""
         guard.value.suite.copy()
     }
@@ -241,7 +241,7 @@ DTLSSession: struct {
     // The negotiated ALPN protocol, if any.
     alpn_protocol: fn(self) -> String? Never! {
         state: session_state(self) ?? return None
-        ^guard: state.guard_edit()
+        guard: state.guard_edit()
         if guard.value.closed -> return None
         guard.value.alpn.copy()
     }
@@ -250,7 +250,7 @@ DTLSSession: struct {
     // or 0 on a closed session.
     max_payload: fn(self) -> Int Never! {
         state: session_state(self) ?? return 0
-        ^guard: state.guard_edit()
+        guard: state.guard_edit()
         if guard.value.closed -> return 0
         ssltls.ssl_get_max_out_record_payload(guard.value.ssl) ?? 0
     }
@@ -278,7 +278,7 @@ DTLSListener: struct {
 
     local_addr: fn(self) -[Net]> SocketAddr IOError! {
         state: listener_state(self) ?? return Err(dtls_io_error(.Accept, "DTLS listener is closed"))
-        ^guard: state.guard_edit()
+        guard: state.guard_edit()
         if guard.value.closed -> return Err(dtls_io_error(.Accept, "DTLS listener is closed"))
         net.udp_local_addr(guard.value.socket) ?? return Err(dtls_net_to_io(err))
     }
@@ -372,7 +372,7 @@ priv DTLSListenerSnapshot: struct {
 }
 
 priv dtls_listener_snapshot: fn(state: Shared<DTLSListenerState>) -> DTLSListenerSnapshot IOError! {
-    ^guard: state.guard_edit()
+    guard: state.guard_edit()
     if guard.value.closed -> return Err(dtls_io_error(.Accept, "DTLS listener is closed"))
     Ok(DTLSListenerSnapshot{socket: guard.value.socket, config: guard.value.config.copy(), cookie: guard.value.cookie.copy()})
 }
@@ -462,20 +462,20 @@ version_name: fn() -> String Never! { "DTLSv1.2" }
 connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time.Wait]> DTLSSession IOError! {
     end_ns: dtls_deadline_end(deadline, "dtls connect") ?? return Err(dtls_net_to_io(err))
     bind_addr: if net.socket_host(address).contains(":") -> "[::]:0" else -> "0.0.0.0:0"
-    ^socket: net.udp_bind(bind_addr) ?? return Err(dtls_net_to_io(err))
-    dtls_client_handshake(socket, address, server_name, config, true, end_ns)?
+    socket: net.udp_bind(bind_addr) ?? return Err(dtls_net_to_io(err))
+    dtls_client_handshake(socket, address, server_name, config, true, end_ns)
 }
 
 // Consumes a caller-bound UDP socket and performs a DTLS 1.2 client handshake
 // with `peer`, verifying `server_name` against `config.trust`.
 client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time.Wait]> DTLSSession IOError! {
     end_ns: dtls_deadline_end(deadline, "dtls client") ?? {
-        ^owned: socket.move()
+        owned: socket.move()
         dtls_close_udp(owned)
         return Err(dtls_net_to_io(err))
     }
-    ^owned: socket.move()
-    dtls_client_handshake(owned, peer, server_name, config, true, end_ns)?
+    owned: socket.move()
+    dtls_client_handshake(owned, peer, server_name, config, true, end_ns)
 }
 
 // Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
@@ -483,8 +483,8 @@ client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, con
 listen: fn(addr: String, config: DTLSServerConfig) -[Net]> DTLSListener IOError! {
     _: validate_server_config(config) ?? return Err(dtls_config_error("listen", err.message))
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) ?? return Err(dtls_io_error(.Accept, err.message))
-    ^socket: net.udp_bind(addr) ?? {
-        sslcookie.ssl_cookie_free(^cookie)
+    socket: net.udp_bind(addr) ?? {
+        sslcookie.ssl_cookie_free(cookie)
         return Err(dtls_net_to_io(err))
     }
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
@@ -495,8 +495,8 @@ listen: fn(addr: String, config: DTLSServerConfig) -[Net]> DTLSListener IOError!
 listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net]> DTLSListener IOError! {
     _: validate_server_config(config) ?? return Err(dtls_config_error("listen_addr", err.message))
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) ?? return Err(dtls_io_error(.Accept, err.message))
-    ^socket: net.udp_bind_addr(addr) ?? {
-        sslcookie.ssl_cookie_free(^cookie)
+    socket: net.udp_bind_addr(addr) ?? {
+        sslcookie.ssl_cookie_free(cookie)
         return Err(dtls_net_to_io(err))
     }
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
@@ -505,7 +505,7 @@ listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net]> DTLSListener
 // Consumes a caller-bound UDP socket and completes one DTLS 1.2 server
 // handshake on it.
 server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Duration) -[Net, Time.Wait]> DTLSSession IOError! {
-    ^owned: socket.move()
+    owned: socket.move()
     end_ns: dtls_deadline_end(deadline, "dtls server") ?? {
         dtls_close_udp(owned)
         return Err(dtls_net_to_io(err))
@@ -514,7 +514,7 @@ server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Durati
         dtls_close_udp(owned)
         return Err(dtls_config_error("server", err.message))
     }
-    ^cookie: dtls_cookie_new(config.cookie_timeout_sec) ?? {
+    cookie: dtls_cookie_new(config.cookie_timeout_sec) ?? {
         dtls_close_udp(owned)
         return Err(dtls_io_error(.Accept, err.message))
     }
@@ -712,7 +712,7 @@ priv validate_server_config: fn(config: DTLSServerConfig) DTLSFailure! {
     }
     alpn_problem: dtls_alpn_problem(config.alpn)
     if alpn_problem != "" -> return Err(dtls_fail(alpn_problem))
-    ^context: dtls_server_context(config, None) ?? return Err(err)
+    context: dtls_server_context(config, None) ?? return Err(err)
     _: context
     Ok()
 }
@@ -758,7 +758,7 @@ priv dtls_server_context: fn(config: DTLSServerConfig, cookie: Shared<sslcookie.
 }
 
 priv dtls_open: fn(context: ^^DTLSContext, socket: UDPSocket, peer_addr: SocketAddr, owns_socket: Bool, hostname: String, mtu: Int) -> DTLSState ssldefs.SSLError! {
-    ^ctx: context.move()
+    ctx: context.move()
     ^conf: ctx.conf.move()
     if ctx.ca.len() > 0 -> conf.ca_chain = Val(ctx.ca.move())
     ^ssl: ssldefs.SSLContext{}
@@ -794,7 +794,7 @@ priv dtls_own_identity: fn(context: ^DTLSContext, cert: String, key: String) -> 
         }
         .Err(e) -> { return ssldefs.x509_code(e) }
     }
-    ^private: if pkparse.pk_parse_key(key.bytes(), None, ^context.rng) == {
+    private: if pkparse.pk_parse_key(key.bytes(), None, context.rng) == {
         .Ok(parsed) -> parsed
         .Err(e) -> {
             return ssldefs.pk_code(e)
@@ -960,7 +960,7 @@ priv dtls_identity_message: fn(status: Int) -> String Never! {
 // ---- handshake and datagram transport ---------------------------------------
 
 priv dtls_client_handshake: fn(socket: UDPSocket, peer_addr: SocketAddr, server_name: String, config: DTLSClientConfig, owns_socket: Bool, end_ns: Int) -[Net, Time.Wait]> DTLSSession IOError! {
-    ^context: dtls_client_context(server_name, config) ?? {
+    context: dtls_client_context(server_name, config) ?? {
         if owns_socket -> dtls_close_udp(socket)
         return Err(dtls_io_error(.Connect, err.message))
     }
@@ -989,7 +989,7 @@ priv dtls_accept_on: fn(socket: UDPSocket, config: DTLSServerConfig, cookie: Sha
     }
     peer_addr: net.udp_packet_addr(first)
     peer_id: net.socket_to_string(peer_addr).bytes()
-    ^context: dtls_server_context(config, Val(cookie)) ?? {
+    context: dtls_server_context(config, Val(cookie)) ?? {
         if owns_socket -> dtls_close_udp(socket)
         return Err(dtls_io_error(.Accept, err.message))
     }

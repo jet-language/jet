@@ -431,8 +431,8 @@ sema_expression_result_payload: fn(value: Expr, success: Bool, take_field: Bool,
         checked_default: sema_expression_default_err_call(value, span, result_type, ^check) ?? return None
         return Val(checked_default)
     }
-    ^payload_expected: if success -> expected_ok else -> expected_err
-    checked_payload: sema_check_expression(value, payload_expected, ^check) ?? return None
+    payload_expected: if success -> expected_ok else -> expected_err
+    checked_payload: sema_check_expression(value, payload_expected, check) ?? return None
     payload: if take_field -> sema_tree_node(checked_payload.ty, TExprKind.Move{value: checked_payload}, checked_payload.span) else -> checked_payload
     ^ok_ty: expected_ok ?? Type.Named{name: "Unit"}
     ^err_ty: expected_err ?? Type.Named{name: "Err"}
@@ -1553,7 +1553,7 @@ sema_control_value_loop_fallback_stmt: fn(fallback: OrFallback, loop_label: Name
         // copy: `value` is a payload of read parameter `fallback`, which keeps the original; field `value` of the new Stmt.Return owns this one
         .Return(value, span) -> return Val(Stmt.Return{value: value.copy(), span: span})
         .Panic(name_span, args) -> {
-            ^call: Call{name: "panic", name_span: name_span, type_args: [Type]{}, args: args}
+            call: Call{name: "panic", name_span: name_span, type_args: [Type]{}, args: args}
             return Val(Stmt.Expr{expr: Expr.Call{call: call, id: AST_NODE_GENERATED}})
         }
         .BreakLabel(name, span) -> {
@@ -1592,7 +1592,7 @@ sema_control_value_loop_fallback_stmt: fn(fallback: OrFallback, loop_label: Name
 
 sema_control_value_loop_append_route: fn(statements: ^[Stmt], route: ^^Stmt) -> Bool Never! {
     if statements.len() == 0 -> return false
-    ^root: statements[0]
+    root: statements[0]
     if root == {
         .Loop(body, span, arrow_body, label) -> {
             ^updated_body: body.copy()
@@ -1775,7 +1775,7 @@ sema_fallback_unit_call_name: fn(value: Expr, scopes: SemaScopeTable) -> String?
         .Paren(inner, _, _) -> sema_fallback_unit_call_name(inner, scopes)
         .Call(call, _) -> {
             if call.name == "close" -> return Val(call.name)
-            ^valueless: call.name == "print" || call.name == "assert" || call.name == "assert_eq" || call.name == "consume"
+            valueless: call.name == "print" || call.name == "assert" || call.name == "assert_eq" || call.name == "consume"
             if valueless && sema_call_gate_is_unshadowed(call.name, scopes) -> Val(call.name) else -> None
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
@@ -1796,8 +1796,8 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
     // overwrites it. Jet has no exchange on a field of the write-borrowed `scopes`, so the old
     // value is copied out before it is overwritten.
     outer_return_type: check.scopes.return_type.copy()
-    ^outer_loop_depth: check.scopes.loop_depth
-    sema_scope_enter(^check.scopes, ^check.state, "or.fallback@{span.start}")
+    outer_loop_depth: check.scopes.loop_depth
+    sema_scope_enter(check.scopes, check.state, "or.fallback@{span.start}")
     ^ambient_err: TLocal?{None}
     if subject_ty == .Result(_, error_type) {
         // The report is declared in this fallback's own frame with none of
@@ -2403,8 +2403,8 @@ sema_expression_check_pattern_condition: fn(subject: Expr, pattern: Pattern, spa
     }
     source: sema_expression_window_source(subject, check.scopes)
     ^window_names: [String]{}
-    if source != None -> sema_expression_window_names(pattern, ^window_names)
-    ^checked_pattern: sema_check_pattern(checked_subject, pattern, TPatternPosition.Arm, false, false, ^check)
+    if source != None -> sema_expression_window_names(pattern, window_names)
+    checked_pattern: sema_check_pattern(checked_subject, pattern, TPatternPosition.Arm, false, false, check)
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     // A failed pattern (an arm E0305 refused) still declares every name it
@@ -2654,9 +2654,9 @@ sema_expression_check_condition: fn(condition: Expr, check: ^SemaBodyCheck) -> S
     if !sema_expression_condition_binds(condition) {
         return sema_expression_check_condition_inner(condition, ^check)
     }
-    ^_: sema_scope_enter(^check.scopes, ^check.state, "pattern@{expr_span(condition).start}")
-    ^checked: sema_expression_check_condition_inner(condition, ^check)
-    sema_scope_leave(^check.scopes, ^check.state)
+    ^_: sema_scope_enter(check.scopes, check.state, "pattern@{expr_span(condition).start}")
+    checked: sema_expression_check_condition_inner(condition, check)
+    sema_scope_leave(check.scopes, check.state)
     checked
 }
 
@@ -3145,7 +3145,7 @@ priv sema_expression_type_table_check_arm: fn(arm_body: [Stmt], arm_value: Expr,
     if !sema_stmt_block_has_no_fallthrough(arm_body) && checked.ty != never {
         reaching.push(path)
     }
-    ^body_value: body.value.move()
+    body_value: body.value.move()
     body.value = [TStmt]{}
     arm_bodies.push(body_value)
     arm_values.push(checked)
@@ -3277,7 +3277,7 @@ sema_expression_compare_chain: fn(operands: [Expr], ops: [BinOp], hooks: [Bool],
             check.diagnostics.push(sema_error("E0109", expr_span(operands[index + 1]), "this operator cannot join a comparison chain", "a chain combines ordered or equality comparisons", "use a separate boolean expression"))
             return None
         }
-        ^pair: sema_comparability_check_binary(op, checked[index], checked[index + 1], expr_span(operands[index + 1]), line, ^check)
+        pair: sema_comparability_check_binary(op, checked[index], checked[index + 1], expr_span(operands[index + 1]), line, check)
         if {
             pair.handled -> {
                 if pair.value == None -> return None

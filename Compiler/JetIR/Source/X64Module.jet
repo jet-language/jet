@@ -938,7 +938,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     ^variables: [[X64DebugVariable]]{}
     ^errors: [String]{}
     if workers <= 1 {
-        ^fast: if m.fast_o0 -> ir_x64_fast_module_new(m, true) else -> ir_x64_fast_module_empty()
+        fast: if m.fast_o0 -> ir_x64_fast_module_new(m, true) else -> ir_x64_fast_module_empty()
         ^tables: ir_x64_tables_start(m)
         ^patch: ir_patch_emitter_new()
         ^rows: [Int]{}
@@ -976,7 +976,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     ^seats: [IRX64Seat]{}
     loop _ in 0..<workers -> seats.push(IRX64Seat{row: -1})
     order: if m.fast_o0 -> ir_x64_fast_order(weights) else -> compiler_threads_heaviest_first(weights)
-    ^fast: if m.fast_o0 -> ir_x64_fast_module_new(m, true) else -> ir_x64_fast_module_empty()
+    fast: if m.fast_o0 -> ir_x64_fast_module_new(m, true) else -> ir_x64_fast_module_empty()
     inputs: Shared{IRX64Inputs{programs: [IRModule]{m.move()}, fast: fast.move(), names: names, order: order, next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}}
     ^outputs: [IRX64FunctionResult?]{}
     ^stops: [String]{}
@@ -996,8 +996,8 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     if trace_sink == .Val(sink) -> sink.end("ir.x64.select", count)
     if trace_sink == .Val(sink) -> sink.begin("ir.x64.scatter", "", -1, -1)
     ^shells: ir_x64_take_inputs(inputs)
-    ^program_back: compiler_threads_taken(^shells.programs)
-    ^tables: compiler_threads_taken(^tables_box)
+    program_back: compiler_threads_taken(shells.programs)
+    ^tables: compiler_threads_taken(tables_box)
     if shells.fast.use_indexed_rt -> tables.runtime_symbols = shells.fast.runtime_symbols.move()
     has_stops: stops.len() == count
     functions.try_reserve(count) ?? ()
@@ -1009,10 +1009,10 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     if has_stops -> stops.reverse()
     ^rows: [Int]{}
     loop row in 0..<count {
-        ^taken: outputs.pop() ?? break
+        taken: outputs.pop() ?? break
         stop: if has_stops -> (stops.pop() ?? "") else -> ""
         if taken.move() == .Val(compiled) {
-            ^selected: compiled.move()
+            selected: compiled.move()
             if selected.errors.len() > 0 -> errors.extend(selected.errors.move())
             if selected.log.len() > 0 -> log.extend(selected.log.move())
             ^fn_out: selected.function.move()
@@ -1575,7 +1575,7 @@ ir_x64_select_rows: fn(inputs: Shared<IRX64Inputs>, workers: Int, outputs: ^[IRX
                 break
             }
             loop part.len() > 0 {
-                ^selected: part.pop() ?? {
+                selected: part.pop() ?? {
                     break
                 }
                 if outputs[selected.row] == None -> filled += 1
@@ -1658,7 +1658,7 @@ ir_x64_claimed: fn(inputs: Shared<IRX64Inputs>, seat: Int) -> [IRX64Selected] {
         loop rank in first..<end {
             row: reads.value.order[rank]
             reads.value.seats[seat].row.store(row)
-            ^compiled: ir_x64_select_function_in(reads.value.programs[0], reads.value.fast, row, reads.value.names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+            compiled: ir_x64_select_function_in(reads.value.programs[0], reads.value.fast, row, reads.value.names, poll, trap, turn, zone_plot, zone_frame, patch)
             selected.push(IRX64Selected{row: row, compiled: compiled.move()})
         }
     }
@@ -1717,7 +1717,7 @@ ir_x64_reached_pair: fn(functions_in: ^^[X64CompiledFunction], debug_in: ^^[X64F
 }
 
 ir_x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug_value: ^^[X64FunctionDebug], exports: [X64RuntimeExport], data_exports: [X64DataExport], threads: CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool, ways: Int) -> X64ExecutableResult Never! {
-    ^owned: owned_in.move()
+    owned: owned_in.move()
     if ways <= 1 {
         return x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split)
     }
@@ -1738,7 +1738,7 @@ ir_x64_object: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool{false})
     ^owned: compiled.move()
     ^functions: [X64CompiledFunction]{}
     ^debug_value: [X64FunctionDebug]{}
-    ^errors: ir_x64_main_rows_collect(owned, functions, debug_value)
+    errors: ir_x64_main_rows_collect(owned, functions, debug_value)
     if errors.len() > 0 -> return X64ExecutableResult{bytes: [U8]{}, errors: errors.move()}
     has_main: owned.program.entry >= 0
     kept_roots: compiler_take_rows<Int>(^owned.program.kept)
@@ -1758,7 +1758,7 @@ ir_x64_object: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool{false})
         task.group ir_x64_object_prep {
             reached: task ir_x64_reached_pair(functions.move(), debug_value.move(), kept_roots, has_main)
             programs.push(ir_x64_object_module(owned))
-            ^pair: compiler_threads_joined(reached)
+            pair: compiler_threads_joined(reached)
             functions = pair.functions.move()
             debug_value = pair.debug.move()
         }
@@ -1789,7 +1789,7 @@ ir_x64_program: fn(compiled: ^^IRX64Result) -> IRX64Program Never! {
     ^owned: compiled.move()
     ^functions: [X64CompiledFunction]{}
     ^debug_value: [X64FunctionDebug]{}
-    ^errors: ir_x64_main_rows(owned, functions, debug_value)
+    errors: ir_x64_main_rows(owned, functions, debug_value)
     IRX64Program{
         program: X64ObjectModule{data: compiler_take_rows<X64Data>(^owned.tables.data), debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{}, runtime_symbols: compiler_take_rows<String>(^owned.tables.runtime_symbols)},
         functions: functions.move(),
@@ -1808,7 +1808,7 @@ ir_x64_debug_program: fn(compiled: ^^IRX64Result) -> IRX64Program Never! {
     ^owned: compiled.move()
     ^functions: [X64CompiledFunction]{}
     ^debug_value: [X64FunctionDebug]{}
-    ^errors: ir_x64_main_rows(owned, functions, debug_value)
+    errors: ir_x64_main_rows(owned, functions, debug_value)
     IRX64Program{
         program: ir_x64_object_module(^owned),
         functions: functions.move(),
@@ -1826,7 +1826,7 @@ ir_x64_debug_program: fn(compiled: ^^IRX64Result) -> IRX64Program Never! {
 // kept roots reach. Else why there are none: the compile's errors, or an
 // entry `main` can't run.
 ir_x64_main_rows: fn(owned: ^IRX64Result, functions: ^[X64CompiledFunction], debug_value: ^[X64FunctionDebug]) -> [String] Never! {
-    ^errors: ir_x64_main_rows_collect(owned, functions, debug_value)
+    errors: ir_x64_main_rows_collect(owned, functions, debug_value)
     if errors.len() > 0 -> return errors
     ir_x64_reached_only(functions, debug_value, owned.program.kept, owned.program.entry >= 0)
     [String]{}
@@ -1974,10 +1974,10 @@ ir_x64_reached_only: fn(functions: ^[X64CompiledFunction], debug_value: ^[X64Fun
     ^kept: [X64CompiledFunction]{}
     ^kept_debug: [X64FunctionDebug]{}
     loop functions.len() > 0 {
-        ^function: functions.pop() ?? {
+        function: functions.pop() ?? {
             break
         }
-        ^facts: debug_value.pop() ?? panic("the object writer lost a debug row")
+        facts: debug_value.pop() ?? panic("the object writer lost a debug row")
         at: function.id.value + 1
         if at >= 0 && reached[at] {
             kept.push(function)
@@ -2022,7 +2022,7 @@ ir_x64_release_ways: fn(program: IRModule, threads: CompilerThreads) -> Int Neve
 // thread so x64_object_functions_threads starts immediately.
 ir_x64_release_fill: fn(released: Shared<IRX64Released>, compiled: ^^IRX64Result, ways: Int) Never! {
     ^owned: compiled.move()
-    ^all: compiler_take_rows<IRFunction>(^owned.program.functions)
+    all: compiler_take_rows<IRFunction>(owned.program.functions)
     permit: released.guard_edit()
     if all.len() > 0 -> permit.value.runs.push(all.move())
     permit.value.rest.push(owned)
@@ -2041,7 +2041,7 @@ ir_x64_release_runs: fn(released: Shared<IRX64Released>, runs: Int) -> Int Never
             ^run: [IRFunction]{}
             run.try_reserve(share) ?? ()
             loop run.len() < share && all.len() > 0 {
-                ^row: all.pop() ?? break
+                row: all.pop() ?? break
                 run.push(row)
             }
             chunks.push(run)
@@ -2076,7 +2076,7 @@ ir_x64_release_pop_run: fn(released: Shared<IRX64Released>) -> [IRFunction] Neve
 ir_x64_release_push_runs: fn(released: Shared<IRX64Released>, chunks: ^[[IRFunction]]) Never! {
     permit: released.guard_edit()
     loop chunks.len() > 0 {
-        ^chunk: chunks.pop() ?? break
+        chunk: chunks.pop() ?? break
         permit.value.runs.push(chunk)
     }
 }
@@ -2237,7 +2237,7 @@ ir_x64_library_object: fn(compiled: ^^IRX64Result, exports: [IRLibraryExport], d
     if owned.errors.len() > 0 {
         return X64ExecutableResult{bytes: [U8]{}, errors: compiler_take_rows<String>(^owned.errors)}
     }
-    ^program: ir_x64_object_module(owned)
+    program: ir_x64_object_module(owned)
     ^debug_value: compiler_take_rows<X64FunctionDebug>(owned.debug)
     ^functions: compiler_take_rows<X64CompiledFunction>(owned.functions)
     globals: ir_x64_library_globals(owned.program, functions, debug_value, exports)
@@ -2253,7 +2253,7 @@ ir_x64_library_object_into: fn(owned: ^IRX64Result, exports: [IRLibraryExport], 
     if owned.errors.len() > 0 {
         return X64ExecutableResult{bytes: [U8]{}, errors: compiler_take_rows<String>(^owned.errors)}
     }
-    ^program: ir_x64_object_module(owned)
+    program: ir_x64_object_module(owned)
     ^debug_value: compiler_take_rows<X64FunctionDebug>(owned.debug)
     ^functions: compiler_take_rows<X64CompiledFunction>(owned.functions)
     globals: ir_x64_library_globals(owned.program, functions, debug_value, exports)
@@ -2285,7 +2285,7 @@ ir_x64_object_module: fn(owned: ^IRX64Result) -> X64ObjectModule Never! {
             last_file_row = ir_x64_text_rows_get(owned.tables.file_rows, f.source_file)
             last_file_row
         }
-        ^listed: variables.pop() ?? [X64DebugVariable]{}
+        listed: variables.pop() ?? [X64DebugVariable]{}
         ^inlines: [X64InlineSite]{}
         loop site in 1..<(f.inline_sites.len() /% IR_INLINE_SITE_WORDS + 1) {
             word: IR_INLINE_SITE_WORDS * (site - 1)
@@ -2363,8 +2363,8 @@ ir_x64_member_name: fn(name: String) -> String? Never! {
 // describe the same types and their `.debug_info` is the same bytes.
 #Test("a type row's debug name does not depend on which spelling reached it first") {
     members: [Type]{Type.Int, Type.String}
-    ^defs: [TTypeDef]{ir_union_def(module_none(), ir_union_key(Type.Union{members: members}), members)}
-    ^p: ir_program_declared(defs, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
+    defs: [TTypeDef]{ir_union_def(module_none(), ir_union_key(Type.Union{members: members}), members)}
+    p: ir_program_declared(defs, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
     spellings: [[Type]]{
         [Type]{Type.Named{name: "FileReader"}, Type.Named{name: "<corelib>/core.files.FileReader"}},
         [Type]{Type.Union{members: [Type]{Type.Int, Type.String}}, Type.Union{members: [Type]{Type.String, Type.Int}}},
