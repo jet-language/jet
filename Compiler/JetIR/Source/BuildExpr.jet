@@ -1688,17 +1688,37 @@ ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: B
             }
         }
         ^write_backs: [IRWriteBack]{}
-        base: ir_write_base_with(^m, p, ^b, receiver, ^write_backs, span)
-        if ir_failed(b) {
-            ir_write_backs(^m, p, ^b, write_backs, span)
-            return
-        }
         receiver_ty: ir_ty(m, p, b, receiver)
-        if base < 0 || ir_kind_of(m, b, base) != .Aggregate {
-            ir_write_backs(^m, p, ^b, write_backs, span)
-            return ir_fail(^b, span, "assignment to a field of {ir_type_name(receiver_ty)}")
+        ^base: -1
+        ^found_member: IRMember?{None}
+        if ir_value_type(^m, p, receiver_ty) == .Val(receiver_row) {
+            if ir_enum_def(m, p, receiver_row) == .Val(enum_row) && p.types[enum_row].enum_fields.len() > 0 {
+                enum_cell: ir_place_address(^m, p, ^b, receiver, ^write_backs, span)
+                if ir_failed(b) {
+                    ir_write_backs(^m, p, ^b, write_backs, span)
+                    return
+                }
+                boxed: ir_load_at(m, ^b, enum_cell, 0, receiver_row)
+                ir_box_make_unique(^m, p, ^b, boxed)
+                ir_emit(^b.f, IROp.Store, -1, enum_cell, 0, boxed, b.line)
+                base = boxed
+                enum_args: ir_row_args(m, p, receiver_row)
+                found_member = ir_enum_shared_member(^m, p, enum_row, enum_args, field.name)
+            }
         }
-        member: ir_member_of(^m, p, b, base, field.name) ?? {
+        if found_member == None {
+            base = ir_write_base_with(^m, p, ^b, receiver, ^write_backs, span)
+            if ir_failed(b) {
+                ir_write_backs(^m, p, ^b, write_backs, span)
+                return
+            }
+            if base < 0 || ir_kind_of(m, b, base) != .Aggregate {
+                ir_write_backs(^m, p, ^b, write_backs, span)
+                return ir_fail(^b, span, "assignment to a field of {ir_type_name(receiver_ty)}")
+            }
+            found_member = ir_member_of(^m, p, b, base, field.name)
+        }
+        member: found_member ?? {
             ir_write_backs(^m, p, ^b, write_backs, span)
             return ir_fail(^b, span, "assignment to field {field.name}")
         }
@@ -2490,6 +2510,14 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             if ir_failed(b) -> return -1
             if base >= 0 && ir_kind_of(m, b, base) == .Pointer {
                 receiver_ty: ir_ty(m, p, b, receiver)
+                if ir_enum_def(m, p, b.f.slot_type[base]) == .Val(enum_row) {
+                    enum_args: ir_row_args(m, p, b.f.slot_type[base])
+                    if ir_enum_shared_member(^m, p, enum_row, enum_args, field.name) == .Val(member) {
+                        read: ir_member_read(^m, ^b, base, member)
+                        ir_close_note(^m, p, ^b, read, base, IRPartStep{selector: -1, offset: member.offset})
+                        return ir_end_read_base(^m, p, ^b, base, read, span)
+                    }
+                }
                 if ir_process_member(^m, p, receiver_ty, field.name) == .Val(member) {
                     return ir_member_read(^m, ^b, base, member)
                 }
@@ -5039,7 +5067,7 @@ ir_place_needs_address_in: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, node: Bo
     if node.kind == {
         .Borrow(inner, _) -> return ir_place_needs_address(^m, p, b, inner)
         .Move(inner) -> return ir_place_needs_address(^m, p, b, inner)
-        .Field(receiver, field) -> return ir_place_boxed_member(^m, p, b, receiver, field.name) || ir_place_needs_address(^m, p, b, receiver)
+        .Field(receiver, field) -> return ir_place_boxed_member(^m, p, b, receiver, field.name) || ir_place_enum_shared(^m, p, b, receiver) || ir_place_needs_address(^m, p, b, receiver)
         .Index(_, _, kind, _, _, _) -> return kind == .List || kind == .FixedListProof || kind == .Map || kind == .MapOr
         .PoolSlot(_, _, _, _, _, _) -> return true
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return false
@@ -5051,6 +5079,14 @@ ir_place_boxed_member: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: In
     row: ir_node_row(^m, p, b, receiver) ?? return false
     member: ir_member_of_row(^m, p, row, name) ?? return false
     member.boxed
+}
+
+// Whether `receiver` is a boxed enum with shared fields (writes through a
+// shared field must COW-unique the enum box).
+ir_place_enum_shared: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int) -> Bool Never! {
+    row: ir_node_row(^m, p, b, receiver) ?? return false
+    enum_row: ir_enum_def(m, p, row) ?? return false
+    p.types[enum_row].enum_fields.len() > 0
 }
 
 // The address of a write place: an aggregate variable is its storage, a
@@ -5092,6 +5128,26 @@ ir_place_address_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, n
         if ir_failed(b) -> return -1
         receiver_ty: ir_ty(m, p, b, receiver)
         if ir_kind_of(m, b, base) != .Aggregate {
+            if ir_value_type(^m, p, receiver_ty) == .Val(receiver_row) {
+                if ir_enum_def(m, p, receiver_row) == .Val(enum_row) {
+                    enum_args: ir_row_args(m, p, receiver_row)
+                    if ir_enum_shared_member(^m, p, enum_row, enum_args, field.name) == .Val(member) {
+                        boxed: ir_load_at(m, ^b, base, 0, receiver_row)
+                        ir_box_make_unique(^m, p, ^b, boxed)
+                        ir_emit(^b.f, IROp.Store, -1, base, 0, boxed, b.line)
+                        pointer_row: ir_pointer_row(^m)
+                        ^holder: boxed
+                        ^offset: member.offset
+                        if member.boxed {
+                            holder = ir_wrapper_unique(^m, p, ^b, boxed, member)
+                            offset = 0
+                        }
+                        address: if m.types[member.ty].kind == .Aggregate -> ir_temp(m, ^b, member.ty) else -> ir_temp(m, ^b, pointer_row)
+                        ir_emit(^b.f, IROp.Offset, address, holder, offset, -1, b.line)
+                        return address
+                    }
+                }
+            }
             return ir_fail_slot(^b, span, "write of a field of {ir_type_name(receiver_ty)}")
         }
         member: ir_member_of(^m, p, b, base, field.name) ?? return ir_fail_slot(^b, span, "write of field {field.name}")

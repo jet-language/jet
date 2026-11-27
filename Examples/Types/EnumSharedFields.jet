@@ -1,0 +1,67 @@
+// Fields shared by every case of an enum: declared before cases, constructed
+// alongside case fields (with defaults), read directly in one branchless load,
+// mutated with copy-on-write value semantics, matched in patterns, derived,
+// and reflected.
+
+#Comparable
+Event: enum {
+    at: Int,
+    source: String{"ui"},
+
+    Click{x: Int, y: Int},
+    Key{code: Int},
+    Ping,
+}
+
+Envelope: enum<T> {
+    id: Int,
+
+    Data{value: T},
+    Empty,
+}
+
+read_at: fn(event: Event) -> Int { event.at }
+
+bump_time: fn(at: ^Int, delta: Int) { at += delta }
+
+describe: fn(event: Event) -> String {
+    if event == {
+        .Click{at, x, y, ..} -> "click@{at}({x},{y})"
+        .Key{code, ..} -> "key({code})@{event.at}"
+        .Ping -> "ping@{event.at}/{event.source}"
+    }
+}
+
+run: fn() {
+    ^click: Event.Click{at: 10, x: 4, y: 8}
+    key: Event.Key{at: 20, source: "kbd", code: 65}
+    ping: Event.Ping{at: 30}
+
+    // Direct branchless reads on every case.
+    print("read: {read_at(click)},{click.source} {read_at(key)},{key.source} {read_at(ping)},{ping.source}")
+
+    // Pattern matching across shared fields, case fields, `..`, and bare unit cases.
+    print("match: {describe(click)} | {describe(key)} | {describe(ping)}")
+
+    // Copy-on-write mutation and `^e.field` call-site write borrow.
+    snapshot: click.copy()
+    click.at = 15
+    bump_time(^click.at, 5)
+    print("cow: snapshot={snapshot.at} click={click.at}")
+
+    // Generic enum with shared fields.
+    env: Envelope<String>.Data{id: 7, value: "ok"}
+    empty: Envelope<String>.Empty{id: 8}
+    print("generic: {env.id} {empty.id}")
+
+    // Derived equality, ordering, and display.
+    same: Event.Ping{at: 30}
+    later: Event.Ping{at: 31}
+    print("eq: {ping == same} {ping == later}")
+    print("ord: {ping < later} {later < ping}")
+    print("show: {ping}")
+
+    // Comptime reflection sees shared fields on TypeInfo.fields.
+    info: Event.reflect()
+    print("reflect: fields={info.fields.len()} first={info.fields[0].name} cases={info.cases.len()}")
+}

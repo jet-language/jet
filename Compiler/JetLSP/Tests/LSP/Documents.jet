@@ -13,7 +13,7 @@ use jet_lsp.[
 
 lsp_test_change: fn(state: ^LSPDiagnosticState, uri: String, version: Int, changes: String) -> String? Never! {
     params: lsp_test_json("{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":{version}}},\"contentChanges\":{changes}}}")
-    lsp_update_document(state, Val(params), is_open: false)
+    lsp_update_document(^state, Val(params), is_open: false)
 }
 
 lsp_test_doc_text: fn(state: LSPDiagnosticState, uri: String) -> String Never! {
@@ -29,29 +29,29 @@ lsp_test_doc_text: fn(state: LSPDiagnosticState, uri: String) -> String Never! {
     assert_eq(doc.text, LSP_TEST_MAIN)
     assert(!server.diagnostic_state.dirty.has_key(LSP_TEST_MAIN_URI), "opening is not an edit")
     missing: lsp_test_json("{{\"textDocument\":{{\"uri\":\"file:///w/x.jet\",\"version\":1}}}}")
-    assert_eq(lsp_update_document(server.diagnostic_state, Val(missing), is_open: true), None)
+    assert_eq(lsp_update_document(^server.diagnostic_state, Val(missing), is_open: true), None)
 }
 
 #Test("a document opened in another language is not kept or checked") {
     ^state: lsp_diagnostic_state()
     html: lsp_test_json("{{\"textDocument\":{{\"uri\":\"file:///w/panel.html\",\"languageId\":\"html\",\"version\":1,\"text\":\"<p>🙂</p>\"}}}}")
-    assert_eq(lsp_update_document(state, Val(html), is_open: true), None)
+    assert_eq(lsp_update_document(^state, Val(html), is_open: true), None)
     assert(!state.docs.has_key("file:///w/panel.html"), "the html document is not kept")
-    assert_eq(lsp_test_change(state, "file:///w/panel.html", 2, "[{{\"text\":\"<p></p>\"}}]"), None)
+    assert_eq(lsp_test_change(^state, "file:///w/panel.html", 2, "[{{\"text\":\"<p></p>\"}}]"), None)
     jet: lsp_test_json("{{\"textDocument\":{{\"uri\":\"file:///w/a.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"x: 1\"}}}}")
-    assert_eq(lsp_update_document(state, Val(jet), is_open: true), Val("file:///w/a.jet"))
+    assert_eq(lsp_update_document(^state, Val(jet), is_open: true), Val("file:///w/a.jet"))
 }
 
 #Test("didChange applies its edits in order and advances the version") {
     ^state: lsp_diagnostic_state()
     uri: "file:///w/a.jet"
     open: lsp_test_json("{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":1,\"text\":\"hello world\"}}}}")
-    assert_eq(lsp_update_document(state, Val(open), is_open: true), Val(uri))
+    assert_eq(lsp_update_document(^state, Val(open), is_open: true), Val(uri))
     edits: "[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":5}}}},\"rangeLength\":5,\"text\":\"goodbye\"}},{{\"range\":{{\"start\":{{\"line\":0,\"character\":13}},\"end\":{{\"line\":0,\"character\":13}}}},\"text\":\"!\"}}]"
-    assert_eq(lsp_test_change(state, uri, 2, edits), Val(uri))
+    assert_eq(lsp_test_change(^state, uri, 2, edits), Val(uri))
     assert_eq(lsp_test_doc_text(state, uri), "goodbye world!")
     assert(state.dirty.has_key(uri), "an edit marks the document dirty")
-    assert_eq(lsp_test_change(state, uri, 3, "[{{\"text\":\"fresh\"}}]"), Val(uri))
+    assert_eq(lsp_test_change(^state, uri, 3, "[{{\"text\":\"fresh\"}}]"), Val(uri))
     assert_eq(lsp_test_doc_text(state, uri), "fresh")
 }
 
@@ -59,37 +59,37 @@ lsp_test_doc_text: fn(state: LSPDiagnosticState, uri: String) -> String Never! {
     ^state: lsp_diagnostic_state()
     uri: "file:///w/a.jet"
     open: lsp_test_json("{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":4,\"text\":\"abc\"}}}}")
-    ^_: lsp_update_document(state, Val(open), is_open: true)
+    ^_: lsp_update_document(^state, Val(open), is_open: true)
     // A stale version, a wrong rangeLength, a range past the document, and a
     // rangeLength with no range are each refused whole.
-    assert_eq(lsp_test_change(state, uri, 4, "[{{\"text\":\"x\"}}]"), None)
+    assert_eq(lsp_test_change(^state, uri, 4, "[{{\"text\":\"x\"}}]"), None)
     bad_length: "[{{\"text\":\"x\"}},{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"rangeLength\":2,\"text\":\"y\"}}]"
-    assert_eq(lsp_test_change(state, uri, 5, bad_length), None)
+    assert_eq(lsp_test_change(^state, uri, 5, bad_length), None)
     past: "[{{\"range\":{{\"start\":{{\"line\":3,\"character\":0}},\"end\":{{\"line\":3,\"character\":0}}}},\"text\":\"y\"}}]"
-    assert_eq(lsp_test_change(state, uri, 5, past), None)
-    assert_eq(lsp_test_change(state, uri, 5, "[{{\"rangeLength\":1,\"text\":\"y\"}}]"), None)
-    assert_eq(lsp_test_change(state, "file:///w/closed.jet", 9, "[]"), None)
+    assert_eq(lsp_test_change(^state, uri, 5, past), None)
+    assert_eq(lsp_test_change(^state, uri, 5, "[{{\"rangeLength\":1,\"text\":\"y\"}}]"), None)
+    assert_eq(lsp_test_change(^state, "file:///w/closed.jet", 9, "[]"), None)
     assert_eq(lsp_test_doc_text(state, uri), "abc")
     assert_eq((state.docs.get(uri) ?? panic("open")).version, 4)
     assert(!state.dirty.has_key(uri), "a refused edit is not dirty")
     // An empty change list is accepted and still advances the version.
-    assert_eq(lsp_test_change(state, uri, 5, "[]"), Val(uri))
+    assert_eq(lsp_test_change(^state, uri, 5, "[]"), Val(uri))
     assert_eq((state.docs.get(uri) ?? panic("open")).version, 5)
 }
 
 #Test("draining the dirty set adds the open documents that read a dirty one") {
     ^server: lsp_test_server()
-    lsp_test_open(server, "file:///w/main.jet", "use helper: \"./helper\"\n")
-    lsp_test_open(server, "file:///w/helper.jet", "double: fn(x: Int) -> Int {{ x * 2 }}\n")
-    lsp_test_open(server, "file:///w/other.jet", "")
+    lsp_test_open(^server, "file:///w/main.jet", "use helper: \"./helper\"\n")
+    lsp_test_open(^server, "file:///w/helper.jet", "double: fn(x: Int) -> Int {{ x * 2 }}\n")
+    lsp_test_open(^server, "file:///w/other.jet", "")
     server.diagnostic_state.checked_modules["file:///w/main.jet"] = [String]{"/w/main.jet", "./w/helper.jet"}
     server.diagnostic_state.checked_modules["file:///w/other.jet"] = [String]{"/w/other.jet"}
-    ^_: lsp_test_change(server.diagnostic_state, "file:///w/helper.jet", 2, "[{{\"text\":\"double: fn(x: Int) -> Int {{ x + x }}\\n\"}}]")
-    assert_eq(lsp_dirty_documents(server.diagnostic_state), [String]{"file:///w/helper.jet"})
+    ^_: lsp_test_change(^server.diagnostic_state, "file:///w/helper.jet", 2, "[{{\"text\":\"double: fn(x: Int) -> Int {{ x + x }}\\n\"}}]")
+    assert_eq(lsp_dirty_documents(^server.diagnostic_state), [String]{"file:///w/helper.jet"})
     server.diagnostic_state.checked_modules["file:///w/main.jet"] = [String]{"/w/main.jet", "/w/helper.jet"}
-    ^_: lsp_test_change(server.diagnostic_state, "file:///w/helper.jet", 3, "[]")
-    assert_eq(lsp_dirty_documents(server.diagnostic_state), [String]{"file:///w/helper.jet", "file:///w/main.jet"})
-    assert_eq(lsp_dirty_documents(server.diagnostic_state), [String]{})
+    ^_: lsp_test_change(^server.diagnostic_state, "file:///w/helper.jet", 3, "[]")
+    assert_eq(lsp_dirty_documents(^server.diagnostic_state), [String]{"file:///w/helper.jet", "file:///w/main.jet"})
+    assert_eq(lsp_dirty_documents(^server.diagnostic_state), [String]{})
 }
 
 #Test("source paths compare without leading ./") {
@@ -103,12 +103,12 @@ LSP_TEST_BROKEN: "run: fn() {{\n    x: (\n}}\n"
 #Test("a publication carries the document's diagnostics, version and reports") {
     ^server: lsp_test_server()
     uri: "file:///w/broken.jet"
-    lsp_test_open(server, uri, LSP_TEST_BROKEN)
+    lsp_test_open(^server, uri, LSP_TEST_BROKEN)
     doc: server.diagnostic_state.docs.get(uri) ?? panic("open")
     ^checked: server.check(doc)
     assert(checked.diagnostics.len() > 0, "the broken fixture has parse diagnostics")
     ^targets: [String:Bool]{}
-    groups: lsp_diagnostic_groups(server.diagnostic_state, uri, checked, targets)
+    groups: lsp_diagnostic_groups(server.diagnostic_state, uri, checked, ^targets)
     assert_eq(groups.len(), 1)
     indices: groups[uri]
     assert_eq(indices.len(), checked.diagnostics.len())
@@ -142,7 +142,7 @@ LSP_TEST_BROKEN: "run: fn() {{\n    x: (\n}}\n"
     previous["file:///w/gone.jet"] = true
     server.diagnostic_state.diagnostic_targets[LSP_TEST_MAIN_URI] = previous
     ^targets: [String:Bool]{}
-    groups: lsp_diagnostic_groups(server.diagnostic_state, LSP_TEST_MAIN_URI, checked, targets)
+    groups: lsp_diagnostic_groups(server.diagnostic_state, LSP_TEST_MAIN_URI, checked, ^targets)
     assert_eq(groups.len(), 2)
     assert_eq(groups["file:///w/gone.jet"].len(), 0)
     clear: lsp_test_json(lsp_document_group_json(server.diagnostic_state, "file:///w/gone.jet", checked, groups["file:///w/gone.jet"]))
@@ -153,28 +153,28 @@ LSP_TEST_BROKEN: "run: fn() {{\n    x: (\n}}\n"
 
 #Test("a pulled report carries the document's diagnostics, and an unchanged one only its id") {
     ^server: lsp_test_server()
-    ^_: lsp_test_result(server, "initialize", "{{\"capabilities\":{{\"textDocument\":{{\"diagnostic\":{{}}}}}}}}")
+    ^_: lsp_test_result(^server, "initialize", "{{\"capabilities\":{{\"textDocument\":{{\"diagnostic\":{{}}}}}}}}")
     assert(server.pull_diagnostics, "a client that pulls diagnostics is not pushed them")
     uri: "file:///w/broken.jet"
-    lsp_test_open(server, uri, LSP_TEST_BROKEN)
-    full: lsp_test_result(server, "textDocument/diagnostic", "{{{lsp_test_text_document(uri)}}}")
+    lsp_test_open(^server, uri, LSP_TEST_BROKEN)
+    full: lsp_test_result(^server, "textDocument/diagnostic", "{{{lsp_test_text_document(uri)}}}")
     assert_eq(lsp_test_text(full, "kind"), "full")
     assert(lsp_test_rows(lsp_test_field(full, "items")).len() > 0, "the broken fixture's diagnostics are reported")
     result_id: lsp_test_text(full, "resultId")
-    same: lsp_test_result(server, "textDocument/diagnostic", "{{{lsp_test_text_document(uri)},\"previousResultId\":\"{result_id}\"}}")
+    same: lsp_test_result(^server, "textDocument/diagnostic", "{{{lsp_test_text_document(uri)},\"previousResultId\":\"{result_id}\"}}")
     assert_eq(lsp_test_text(same, "kind"), "unchanged")
     assert_eq(lsp_test_text(same, "resultId"), result_id)
     assert(lsp_member(same, "items") == None, "an unchanged report repeats no items")
     // Once fixed, the report is full again, empty, under a new id.
-    assert_eq(lsp_test_change(server.diagnostic_state, uri, 2, "[{{\"text\":\"run: fn() {{}}\\n\"}}]"), Val(uri))
-    fixed: lsp_test_result(server, "textDocument/diagnostic", "{{{lsp_test_text_document(uri)},\"previousResultId\":\"{result_id}\"}}")
+    assert_eq(lsp_test_change(^server.diagnostic_state, uri, 2, "[{{\"text\":\"run: fn() {{}}\\n\"}}]"), Val(uri))
+    fixed: lsp_test_result(^server, "textDocument/diagnostic", "{{{lsp_test_text_document(uri)},\"previousResultId\":\"{result_id}\"}}")
     assert_eq(lsp_test_text(fixed, "kind"), "full")
     assert_eq(lsp_test_rows(lsp_test_field(fixed, "items")).len(), 0)
     fixed_id: lsp_test_text(fixed, "resultId")
     assert(fixed_id != result_id, "a different report has a different id")
     // The workspace report names each open document with its version.
-    lsp_test_open(server, "file:///w/other.jet", LSP_TEST_BROKEN)
+    lsp_test_open(^server, "file:///w/other.jet", LSP_TEST_BROKEN)
     previous: "{{\"previousResultIds\":[{{\"uri\":\"{uri}\",\"value\":\"{fixed_id}\"}}]}}"
-    reports: loop report in lsp_test_rows(lsp_test_field(lsp_test_result(server, "workspace/diagnostic", previous), "items")) -> "{lsp_test_text(report, "uri")} v{lsp_test_int(report, "version")} {lsp_test_text(report, "kind")}"
+    reports: loop report in lsp_test_rows(lsp_test_field(lsp_test_result(^server, "workspace/diagnostic", previous), "items")) -> "{lsp_test_text(report, "uri")} v{lsp_test_int(report, "version")} {lsp_test_text(report, "kind")}"
     assert_eq(reports, [String]{"file:///w/broken.jet v2 unchanged", "file:///w/other.jet v1 full"})
 }

@@ -1010,6 +1010,16 @@ sema_derive_payload_owner_for_subject: fn(expansion: SemaDeriveExpansion, subjec
     sema_derive_side_payload_owner(expansion, side, variant)
 }
 
+sema_derive_enum_shared_field_count: fn(expansion: SemaDeriveExpansion) -> Int Never! {
+    loop entry in expansion.scope {
+        if sema_derive_named_type(entry.value) != "TypeInfo" -> next
+        if sema_derive_struct_field(entry.value, "fields") == .Val(.List(fields)) {
+            return fields.len()
+        }
+    }
+    0
+}
+
 // Only a spliced variant (`.#{left}`) binds the reflected variant's payload: a
 // literal variant in the template (`.Equal` of `Ordering`) names its own enum,
 // even when the deriving type has a variant of the same name.
@@ -1017,9 +1027,12 @@ sema_derive_fill_variant_bindings: fn(expansion: SemaDeriveExpansion, variant: S
     if bindings.len() != 0 || !spliced -> return bindings.copy()
     payload: sema_derive_variant_payload_fields(expansion, variant) ?? return bindings.copy()
     owner: sema_derive_payload_owner_for_subject(expansion, subject, variant)
-    filled: loop field in payload -> {
+    ^filled: [PatSlot]{}
+    shared_count: sema_derive_enum_shared_field_count(expansion)
+    loop _ in 0..<shared_count -> filled.push(PatSlot.Wildcard)
+    loop field in payload {
         field_name: sema_derive_reflected_name(field) ?? "value"
-        PatSlot.Bind{name: "{owner}_{field_name}", span: span}
+        filled.push(PatSlot.Bind{name: "{owner}_{field_name}", span: span})
     }
     filled
 }
@@ -1792,6 +1805,12 @@ sema_derive_expand_item: fn(expansion: ^SemaDeriveExpansion, item: Item) -> Item
         .Enum(definition) -> {
             ^updated: definition
             updated.name = sema_derive_expand_name(^expansion, definition.name, definition.name_span)
+            loop index in 0..<updated.fields.len() {
+                updated.fields[index].name = sema_derive_expand_name(^expansion, updated.fields[index].name, updated.fields[index].name_span)
+                updated.fields[index].ty = sema_derive_expand_type(^expansion, updated.fields[index].ty)
+                updated.fields[index].default = sema_derive_expand_optional_expr(^expansion, updated.fields[index].default)
+                sema_derive_expand_markers(^expansion, ^updated.fields[index].serde_markers)
+            }
             loop index in 0..<updated.variants.len() {
                 updated.variants[index].payload = if updated.variants[index].payload == {
                     .Unit -> VariantPayload.Unit
@@ -2337,6 +2356,12 @@ sema_derive_key_type_info: fn(name: String, kind: String, table: Interner, types
 // comptime TypeInfo does, and has no stored fields. A case's `path` runs
 // through the enum's, so a template spells a grouped case `Fire.Burn`.
 sema_derive_enum_type_info: fn(definition: EnumDef, table: Interner, types: ^[InternerDelta]) -> CtValue {
+    ^shared_fields: [CtValue]{}
+    loop field in definition.fields {
+        ^default_span: Span?{None}
+        if field.default == .Val(expression) -> default_span = Val(expr_source_span(expression))
+        shared_fields.push(sema_derive_field_info(field.name, field.ty, field.is_pub, default_span, table, ^types))
+    }
     ^cases: [CtValue]{}
     loop (index, variant) in definition.variants {
         payload: if variant.payload == {
@@ -2360,7 +2385,7 @@ sema_derive_enum_type_info: fn(definition: EnumDef, table: Interner, types: ^[In
             ),
         )
     }
-    sema_derive_type_info(definition.name, "Enum", [CtValue]{}, cases, [CtValue]{}, None, table, ^types)
+    sema_derive_type_info(definition.name, "Enum", shared_fields, cases, [CtValue]{}, None, table, ^types)
 }
 
 // A distinct type binds its base type as `base`, as its TypeId does.
@@ -2804,6 +2829,11 @@ sema_derive_fields_ready: fn(readiness: ^SemaDeriveReadiness, items: [Item], ite
             true
         }
         .Enum(definition) -> {
+            loop shared in definition.fields {
+                if !sema_derive_type_ready(^readiness, items, shared.ty, definition.type_params) {
+                    return false
+                }
+            }
             loop variant in definition.variants {
                 if variant.payload == {
                     .Unit -> {}

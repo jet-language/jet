@@ -569,6 +569,44 @@ sema_expression_field_checked: fn(base: TExpr, member: String, span: Span, expec
                 } else { diagnostics.push(diagnostic) }
                 return None
             }
+            if sema_scope_declaration_enum_env(environment, program, owner_symbol.id) == .Val(enum_def) {
+                if enum_def.fields.len() > 0 {
+                    if enum_def.type_params.len() != owner_args.len() {
+                        if owner_args.len() == 0 && context.bare_generic_signature -> return None
+                        diagnostics.push(sema_error("E0104", span, "enum `{type_name(base.ty)}` has the wrong number of type arguments", "each declared type parameter needs one concrete argument", "provide one type argument for every generic parameter"))
+                        return None
+                    }
+                    names: loop param in enum_def.type_params -> param.name
+                    loop field in enum_def.fields {
+                        if field.name == member {
+                            if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner_symbol.module_identity, None, span, sema_expr_sees_private_fields(context), environment, program) {
+                                diagnostics.push(sema_expression_private_field_error(member, Span{start: span.end - member.len(), end: span.end}))
+                                return None
+                            }
+                            field_ty: sema_inference_substitute_type(sema_expression_field_owner_type(environment, program, owner_symbol.module_identity, field.ty, names), names, owner_args)
+                            owner_key: sema_program_symbol_key(program, owner_symbol.id)
+                            field_id: sema_symbol_id(program, ^context, SymbolKind.Field, sema_scope_module_text(environment, program, owner_symbol.module_identity), owner_key, field.name)
+                            field_symbol: Symbol{id: field_id, kind: SymbolKind.Field, name: field.name, module_identity: owner_symbol.module_identity, owner: Val(owner_key), span: field.name_span, ty: Val(field_ty), visibility: if field.is_pub -> 2 else if field.is_package_pub -> 1 else -> 0}
+                            context.name_references.push(sema_name_reference(span, field_symbol, Val(SymbolKind.Field)))
+                            ^reference: sema_expression_field_ref(field_symbol, Val(owner_symbol.id), field_ty)
+                            reference.boxed = sema_scope_environment_boxed_edge(environment, program, owner_symbol.id, member)
+                            value: sema_tree_node(field_ty, TExprKind.Field{receiver: base, field: reference}, span)
+                            return sema_expr_expected_owned(value, expected, environment, program, ^diagnostics)
+                        }
+                    }
+                    if sema_expression_method_candidates(base.ty, member, span, environment, program).len() > 0 {
+                        diagnostics.push(sema_expression_method_read_without_call(owner_name, member, span))
+                        return None
+                    }
+                    suggestion: sema_suggest_field(member, loop field in enum_def.fields -> field.name)
+                    fix: if suggestion == .Val(candidate) -> "did you mean `{candidate}`?" else -> "check the shared field names on `{owner_name}`"
+                    diagnostic: sema_error("E0302", span, "`{owner_name}` has no shared field `{member}`", "field access on an enum works only on shared fields declared before its cases", fix)
+                    if suggestion == .Val(candidate) {
+                        diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: candidate}))
+                    } else { diagnostics.push(diagnostic) }
+                    return None
+                }
+            }
         }
     }
     // The compiler-owned `Instant` is a monotonic Time
@@ -1486,9 +1524,16 @@ sema_expression_declares_field: fn(receiver: Type, member: String, check: ^SemaB
         owner = sema_expression_carrier_type_symbol(check.environment.*, check.program.*, owner_name)
     }
     symbol: owner ?? return false
-    struct_def: sema_scope_declaration_struct(check.environment.*, check.program.*, symbol.id) ?? return false
-    loop field in struct_def.fields {
-        if field.name == member -> return true
+    if sema_scope_declaration_struct(check.environment.*, check.program.*, symbol.id) == .Val(struct_def) {
+        loop field in struct_def.fields {
+            if field.name == member -> return true
+        }
+        return false
+    }
+    if sema_scope_declaration_enum_env(check.environment.*, check.program.*, symbol.id) == .Val(enum_def) {
+        loop field in enum_def.fields {
+            if field.name == member -> return true
+        }
     }
     false
 }

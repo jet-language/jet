@@ -2411,21 +2411,67 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
             value.methods.push(parser_parse_type_method(^state))
             next
         }
-        // A case's markers, or a nested impl's, as a struct member's are.
-        markers: if parser_current_kind(^state) == TOKEN_HASH -> parser_parse_variant_markers(^state) else -> [Marker]{}
+        member_start: state.position
+        ^member_modifiers: parser_parse_item_modifiers(^state, false)
+        if parser_take_prep_fn(^state) -> member_modifiers.is_comptime = true
         kind: parser_current_kind(^state)
         if {
+            kind == TOKEN_KW_FN -> {
+                value.methods.push(parser_parse_function(^state, member_modifiers, true).value)
+            }
             kind == TOKEN_KW_IMPL && parser_value_at(^state, 1) == "Effect" && parser_kind_at(^state, 2) == TOKEN_LBRACE -> {
                 parsed: parser_parse_effect_impl(^state, value.name, value.effect_impl != None)
                 if parsed != None -> value.effect_impl = parsed
             }
             kind == TOKEN_KW_IMPL -> {
-                value.trait_impls.push(parser_parse_trait_impl_block(^state, markers))
+                value.trait_impls.push(parser_parse_trait_impl_block(^state, member_modifiers.markers))
+            }
+            parser_enum_shared_field_ahead(^state) -> {
+                field_markers: member_modifiers.markers
+                field_pub: member_modifiers.is_pub
+                field_package_pub: member_modifiers.is_package_pub
+                field_name: parser_field_name(^state, "in an enum shared field")
+                parser_expect(^state, TOKEN_COLON, "`:` after an enum shared field name")
+                field_type: parser_parse_type(^state, 0)
+                ^default: Expr?{None}
+                default_kind: parser_current_kind(^state)
+                if {
+                    default_kind == TOKEN_EQ -> {
+                        parser_bump(^state)
+                        parsed_value: parser_parse_expression(^state, 1, 0)
+                        default = Val(parsed_value.expr)
+                    }
+                    default_kind == TOKEN_LBRACE -> {
+                        default = Val(parser_parse_declared_default(^state, field_type.ty, field_type.span, "`}}` after an enum field default").expr)
+                    }
+                }
+                ^redact: false
+                ^marker_index: 0
+                loop marker_index < field_markers.len() {
+                    if parser_marker_is_hook(state, field_markers[marker_index], MarkerHook.Redact) {
+                        redact = true
+                    }
+                    marker_index += 1
+                }
+                field: Field{is_pub: field_pub, is_package_pub: field_package_pub, name: parser_value(state, field_name), name_span: field_name.span, ty: field_type.ty, ty_span: field_type.span, serde_markers: field_markers, redact: redact, computed: None, default: default.move(), default_ct: None}
+                if value.variants.len() > 0 || value.groups.len() > 0 {
+                    parser_add_error_code(^state, "E0003", field.name_span, "shared field `{field.name}` must appear before enum cases", "fields shared by every case of `{value.name}` are declared at the top of the enum body before the first case", "move `{field.name}` above the first case")
+                } else {
+                    value.fields.push(field)
+                }
+                parser_finish_data_member(^state, "field")
             }
             else -> {
-                parser_parse_variant_entry(^state, "", ^value, markers, ^inside)
+                if !member_modifiers.is_pub {
+                    parser_add_error_code(^state, "E0417", member_modifiers.start_span, "an enum case cannot be marked `priv`", "cases inherit the enum's visibility; only shared fields and methods can be `priv`", "remove `priv` from the case")
+                }
+                parser_parse_variant_entry(^state, "", ^value, member_modifiers.markers, ^inside)
                 parser_finish_data_member(^state, "case")
             }
+        }
+        if state.position == member_start && !parser_aborting(^state) {
+            parser_add_error_here(^state, "expected an enum shared field, case, or method", "enum members are separated by commas or statement terminators", "add a separator or close the enum")
+            parser_recover_statement(^state)
         }
     }
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after enum variants")
@@ -2440,6 +2486,23 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     parser_apply_enum_type_markers(state, ^value, markers)
     value.effect_impl = parser_finish_effect_type(^state, value.name, value.name_span, value.effect_impl, value.variants)
     value
+}
+
+// Whether the current enum-body entry starts a shared field (`name: Type`).
+// Lowercase field names (or contextual keywords allowed as field names)
+// followed by `:` are shared fields; uppercase names are cases or groups.
+parser_enum_shared_field_ahead: fn(state: ^JetParserState) -> Bool Never! {
+    if parser_kind_at(^state, 1) != TOKEN_COLON -> return false
+    kind: parser_current_kind(^state)
+    if kind == TOKEN_IDENT {
+        text: parser_value_at(^state, 0)
+        if text.len() > 0 {
+            first: text.bytes()[0]
+            if first >= (U8{65}) && first <= (U8{90}) -> return false
+        }
+        return true
+    }
+    false
 }
 
 // A method inside a type body: `fn` or `#run fn`.
@@ -2481,6 +2544,16 @@ parser_parse_variant_markers: fn(state: ^JetParserState) -> [Marker] {
     markers
 }
 
+// Whether `{ ... }` immediately after a variant name holds named payload
+// fields (`Click{x: Int, y: Int}`) rather than a nested variant group
+// (`Net { Packet(Bytes), Ping }`).
+parser_variant_brace_payload_ahead: fn(state: ^JetParserState) -> Bool Never! {
+    if parser_current_kind(^state) != TOKEN_LBRACE -> return false
+    ^look: 1
+    loop parser_kind_at(^state, look) == TOKEN_SEMI -> look += 1
+    parser_kind_at(^state, look) == TOKEN_IDENT && parser_kind_at(^state, look + 1) == TOKEN_COLON
+}
+
 // One enum-body entry, a leaf variant or a variant group
 // `Name { … }`. Leaves are recorded flat with their full dotted path and each
 // group path in `groups`; groups nest to any depth. Payloads live on leaves
@@ -2502,6 +2575,29 @@ parser_parse_variant_entry: fn(state: ^JetParserState, prefix: String, value: ^E
             }
             else -> { payload = parsed }
         }
+    } else if parser_variant_brace_payload_ahead(^state) {
+        parser_bump(^state)
+        ^fields: [VariantField]{}
+        loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
+            parser_skip_semicolons(^state)
+            if parser_current_kind(^state) == TOKEN_RBRACE -> break
+            field: parser_expect_name(^state, "for a variant field name")
+            parser_expect(^state, TOKEN_COLON, "`:` after a variant field name")
+            ty: parser_parse_type(^state, 0)
+            fields.push(VariantField{name: parser_value(state, field), name_span: field.span, ty: ty.ty, ty_span: ty.span})
+            if parser_current_kind(^state) == TOKEN_COMMA {
+                parser_bump(^state)
+                parser_skip_semicolons(^state)
+                next
+            }
+            if parser_current_kind(^state) == TOKEN_SEMI {
+                parser_bump(^state)
+                next
+            }
+            break
+        }
+        parser_expect(^state, TOKEN_RBRACE, "`}}` after a variant's named payload")
+        payload = VariantPayload.Named{fields: fields}
     }
     ^discriminant: Int?{None}
     ^discriminant_expr: Expr?{None}

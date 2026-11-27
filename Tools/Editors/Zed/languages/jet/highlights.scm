@@ -123,10 +123,12 @@
   "#[" @attribute
   "]" @attribute)
 
-; The take mark `^^` in a parameter list or function type
-; (`file: ^^GzFile`, `fn(^^Map)`) and right after a control word
-; (`task ^^job`) is an ownership word, colored apart from the write mark `^`.
+; The take mark `^^` in a parameter list, function type, call argument
+; (`file: ^^GzFile`, `fn(^^Map)`, `archive(^^title)`), and right after a
+; control word (`task ^^job`) is an ownership word, colored apart from the
+; write mark `^`.
 (parameters "^^" @keyword)
+(arguments "^^" @keyword)
 ((control_keyword) . "^^" @keyword)
 
 ; `{expr}` inside a string is live Jet: the braces are delimiters and the

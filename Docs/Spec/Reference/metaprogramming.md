@@ -556,8 +556,9 @@ the same answers, as
 [`FieldFacts`](../../../Examples/Metaprogramming/Reflection/FieldFacts/run.jet)
 shows: a marker body, a marker that adds a method to the type it marks, a
 comptime constant, ordinary code through `Rock.reflect()` and fn build each
-print a field's type, default span and offset. An enum has no stored fields,
-so its `fields` is empty; its cases are its `cases` (below). A template
+print a field's type, default span and offset. An enum's `fields` lists the
+shared fields declared before its cases (empty when it declares none); its
+cases are its `cases` (below). A template
 compares a field's type by its `name` (`field.type.name == "Float"`) or,
 across modules, by its `identity`. A TypeInfo's own `identity` is the TypeId
 of the type it describes, the one a field of that type reads as its `type`,

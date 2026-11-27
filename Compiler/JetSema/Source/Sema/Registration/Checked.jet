@@ -2416,6 +2416,54 @@ sema_checked_struct_fields: fn(graph: SemaRegistrationGraph, module_row: SemaReg
     fields
 }
 
+sema_checked_enum_fields: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TField] {
+    if definition.fields.len() == 0 -> return [TField]{}
+    if definition.effect_impl != None {
+        diagnostics.push(sema_error("E0303", definition.fields[0].name_span, "effect enum `{definition.name}` cannot declare shared fields", "an effect enum's cases describe effect operations rather than a shared-field data header", "remove the shared fields from `{definition.name}`"))
+    }
+    ^seen: [String]{}
+    ^fields: [TField]{}
+    loop field in definition.fields {
+        ^duplicate: false
+        loop prior in seen {
+            if prior == field.name {
+                duplicate = true
+                break
+            }
+        }
+        if duplicate {
+            diagnostics.push(sema_error("E0105", field.name_span, "shared field `{field.name}` is declared more than once on enum `{definition.name}`", "each shared field name on an enum must be unique", "rename or remove the duplicate shared field"))
+        } else {
+            seen.push(field.name)
+        }
+        sema_checked_member_type_names(graph, module_row, field.ty, field.ty_span, generic_params, ^diagnostics)
+        ty: sema_checked_qualify_type_with_generics(graph, field.ty, module_row.module_identity, generic_params)
+        if sema_type_has_forbidden_never(field.ty, false) {
+            diagnostics.push(sema_never_as_value(field.ty_span))
+        }
+        fields.push(sema_checked_field(field, ty, sema_checked_shape_names(field.name)))
+    }
+    loop variant in definition.variants {
+        if variant.payload == {
+            .Unit -> {}
+            .Single(ty, span) -> {
+                diagnostics.push(sema_error("E0303", span, "case `{variant.name}` uses a positional payload in enum `{definition.name}`, which declares shared fields", "when an enum declares shared fields, every case carrying data uses named fields so construction and pattern matching stay unambiguous", "name the case payload field, for example `{variant.name}{{value: {type_name(ty)}}}`"))
+            }
+            .Named(case_fields) -> {
+                loop case_field in case_fields {
+                    loop shared_name in seen {
+                        if case_field.name == shared_name {
+                            diagnostics.push(sema_error("E0105", case_field.name_span, "case `{variant.name}` declares field `{case_field.name}`, which collides with shared field `{shared_name}` of `{definition.name}`", "shared fields belong to every case of `{definition.name}` and share one namespace with each case's own fields", "rename `{case_field.name}` on `{variant.name}` or remove the duplicate field"))
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fields
+}
+
 sema_checked_type_contains_name: fn(ty: Type, names: [String]) -> Bool Never! {
     if ty == {
         .Named(name) -> sema_checked_has_name(names, name)
@@ -3221,6 +3269,7 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
     ^layout: StructLayout?{None}
     ^c_layout_tag: CEnumTag?{None}
     ^enum_layout: LayoutFacts?{None}
+    ^enum_fields: [TField]{}
     ^serde: [TSerdeAttribute]{}
     ^cli_bindings: [TCLIBinding]{}
     ^boxed_edges: sema_checked_boxed_edges(graph, boxed, module_row.module_identity, definition)
@@ -3277,10 +3326,14 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
             }
             c_layout_tag = jet_target_layout_enum_c_tag(value)
             if c_layout_tag != None {
+                if value.fields.len() > 0 {
+                    diagnostics.push(sema_error("E1120", value.fields[0].name_span, "`#Layout(c)` enums cannot declare shared fields", "a `#Layout(c)` enum uses a C-compatible tagged union layout without a shared-field header", "remove the shared fields from `{value.name}`, or remove `#Layout(c)`"))
+                }
                 layout = Val(StructLayout.C)
                 engine: layout_engine ?? return None
                 enum_layout = Val(jet_target_layout_enum_facts_in_module(engine, value, module_text(graph.module_table, module_row.module_identity)))
             }
+            enum_fields = sema_checked_enum_fields(graph, module_row, value, generic_params, ^diagnostics)
             variants: sema_checked_variants(graph, module_row, value, generic_params, ^diagnostics)
             kind = Val(TTypeDefKind.Enum{variants: variants, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
         }
@@ -3335,6 +3388,7 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
         boxed_edges: boxed_edges,
         shown: if leaf == name -> "" else -> leaf,
         path: if sema_comptime_reflection_bare_module(module_row) -> "" else -> sema_comptime_reflection_declared_identity(module_row, name),
+        enum_fields: enum_fields,
         kind: type_kind,
     }
 }

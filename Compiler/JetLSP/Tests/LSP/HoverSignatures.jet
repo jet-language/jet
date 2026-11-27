@@ -35,7 +35,7 @@ run: fn(meter: Meter) -> Int {
 }
 
 lsp_test_hover_at: fn(server: ^LSPServer, uri: String, line: Int, character: Int) -> String {
-    lsp_test_text(lsp_test_field(lsp_test_result(server, "textDocument/hover", lsp_test_at(uri, line, character)), "contents"), "value")
+    lsp_test_text(lsp_test_field(lsp_test_result(^server, "textDocument/hover", lsp_test_at(uri, line, character)), "contents"), "value")
 }
 
 // A checker that attaches a NameLedger containing both the user's module and
@@ -91,7 +91,6 @@ LSPHoverLedgerChecker: struct {
             LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-
         sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] Never! {
             LSPFixtureChecker{}.sources(root)
         }
@@ -100,19 +99,19 @@ LSPHoverLedgerChecker: struct {
 
 #Test("hover shows one signature in Jet syntax, its failure written after the return") {
     ^server: lsp_test_server()
-    lsp_test_open(server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
-    assert_eq(lsp_test_hover_at(server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
+    lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
+    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
     // The implicit default `Err!` is not written.
-    assert_eq(lsp_test_hover_at(server, LSP_TEST_SIGNATURES_URI, 18, 1), "```jet\nrun: fn(meter: Meter) -> Int\n```")
-    assert_eq(lsp_test_hover_at(server, LSP_TEST_SIGNATURES_URI, 13, 6), "```jet\nMeter.scale(by: Int) -> Int\n```")
+    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 18, 1), "```jet\nrun: fn(meter: Meter) -> Int\n```")
+    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 13, 6), "```jet\nMeter.scale(by: Int) -> Int\n```")
 }
 
 #Test("hover keeps local signatures unqualified against unimported Core names and resolves copy and method calls") {
     ^server: lsp_server(LSPHoverLedgerChecker{})
-    lsp_test_open(server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
-    assert_eq(lsp_test_hover_at(server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
-    assert_eq(lsp_test_hover_at(server, LSP_TEST_SIGNATURES_URI, 20, 24), "```jet\nMeter.scale(by: Int) -> Int\n```")
-    copy_hover: lsp_test_result(server, "textDocument/hover", lsp_test_at(LSP_TEST_SIGNATURES_URI, 19, 19))
+    lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
+    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
+    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 24), "```jet\nMeter.scale(by: Int) -> Int\n```")
+    copy_hover: lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_TEST_SIGNATURES_URI, 19, 19))
     copy_method: "copy"
     assert(lsp_test_text(lsp_test_field(copy_hover, "contents"), "value").contains("```jet\nMeter.{copy_method}() -> Meter\n```"), "copy hover shows receiver-typed signature")
     assert(lsp_member(copy_hover, "range") != None, "copy hover carries the token range")
@@ -120,14 +119,22 @@ LSPHoverLedgerChecker: struct {
 
 #Test("hover resolves type annotations declared in same-namespace sibling modules") {
     ^server: lsp_server(LSPHoverLedgerChecker{})
-    lsp_test_open(server, "file:///w/span.jet", `Span: struct {
+    lsp_test_open(
+        ^server,
+        "file:///w/span.jet",
+        `Span: struct {
     start: Int,
     end: Int,
 }
-`)
-    lsp_test_open(server, "file:///w/probe.jet", `probe_width: fn(span: Span) -> Int {
+`,
+    )
+    lsp_test_open(
+        ^server,
+        "file:///w/probe.jet",
+        `probe_width: fn(span: Span) -> Int {
     span.end - span.start
 }
-`)
-    assert(lsp_test_hover_at(server, "file:///w/probe.jet", 0, 23).contains("Span: struct"), "same-namespace sibling type hovers with its struct signature")
+`,
+    )
+    assert(lsp_test_hover_at(^server, "file:///w/probe.jet", 0, 23).contains("Span: struct"), "same-namespace sibling type hovers with its struct signature")
 }

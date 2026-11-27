@@ -2829,6 +2829,9 @@ sema_comptime_reflection_specialize_struct: fn(definition: StructDef, bindings: 
 sema_comptime_reflection_specialize_enum: fn(definition: EnumDef, bindings: [SemaInferenceBinding]) -> EnumDef Never! {
     // copy: the specialization rewrites the payload types of its own copy; the declaration keeps its own.
     ^specialized: definition.copy()
+    loop index in 0..<specialized.fields.len() {
+        specialized.fields[index].ty = sema_inference_substitute_type_bindings(definition.fields[index].ty, bindings)
+    }
     loop index in 0..<specialized.variants.len() {
         if definition.variants[index].payload == {
             .Unit -> {}
@@ -3352,11 +3355,19 @@ sema_comptime_reflection_enum_type_info: fn(
     constants: [TComptimeValue],
     bindings: [SemaInferenceBinding],
 ) -> TComptimeValue {
+    ^reflection_fields: [TComptimeValue]{}
     ^cases: [TComptimeValue]{}
     ^dimensions: [TComptimeValue]{}
     ^facts: [TComptimeValue]{}
     style: sema_checked_rename_case(definition.serde_markers)
     type_path: sema_name_type_path(registered_module.module_path, registered_module.program.items, definition.name)
+    loop field in definition.fields {
+        ^default: Span?{None}
+        if field.default == .Val(expression) -> default = Val(expr_source_span(expression))
+        reflection_fields.push(sema_comptime_reflection_field_info(registration, ^types, caller, field.name, field.ty, reflection_fields.len(), field.serde_markers, field.is_pub, field.name_span, "{definition.name}.{field.name}", registry, default, None))
+        dimensions.extend(sema_comptime_reflection_type_dimensions(field.ty))
+        facts.extend(sema_comptime_reflection_type_fact_rows("{definition.name}.{field.name}", field.ty))
+    }
     loop (index, variant) in definition.variants {
         cases.push(sema_comptime_reflection_enum_case_info(registration, ^types, caller, definition, type_path, style, variant, index, registry))
         if variant.payload == {
@@ -3392,8 +3403,7 @@ sema_comptime_reflection_enum_type_info: fn(
         type_id,
         layout,
         definition.name_span,
-        // An enum has no stored fields; its cases list its variants.
-        [TComptimeValue]{},
+        reflection_fields,
         cases,
         methods,
         type_params,

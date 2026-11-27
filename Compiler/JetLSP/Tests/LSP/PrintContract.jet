@@ -42,7 +42,6 @@ LSPPrintChecker: struct {
             LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-
         sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] Never! {
             LSPFixtureChecker{}.sources(root)
         }
@@ -51,19 +50,19 @@ LSPPrintChecker: struct {
 
 lsp_print_server: fn(text: String) -> LSPServer {
     ^server: lsp_server(LSPPrintChecker{})
-    lsp_test_open(server, LSP_PRINT_URI, text)
+    lsp_test_open(^server, LSP_PRINT_URI, text)
     server
 }
 
 lsp_print_hover: fn(server: ^LSPServer, line: Int, character: Int) -> String {
-    hover: lsp_test_result(server, "textDocument/hover", lsp_test_at(LSP_PRINT_URI, line, character))
+    hover: lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_PRINT_URI, line, character))
     lsp_test_text(lsp_test_field(hover, "contents"), "value")
 }
 
 // The signature's label, then each parameter's label, then the active
 // parameter's index.
 lsp_print_signature: fn(server: ^LSPServer, line: Int, character: Int) -> [String] {
-    help: lsp_test_result(server, "textDocument/signatureHelp", lsp_test_at(LSP_PRINT_URI, line, character))
+    help: lsp_test_result(^server, "textDocument/signatureHelp", lsp_test_at(LSP_PRINT_URI, line, character))
     signature: lsp_test_rows(lsp_test_field(help, "signatures"))[0]
     ^shown: [String]{lsp_test_text(signature, "label")}
     loop parameter in lsp_test_rows(lsp_test_field(signature, "parameters")) {
@@ -75,22 +74,22 @@ lsp_print_signature: fn(server: ^LSPServer, line: Int, character: Int) -> [Strin
 
 #Test("hover and signature help on print show the declared contract") {
     ^server: lsp_print_server(LSP_PRINT_SOURCE)
-    ambient: lsp_print_hover(server, 3, 5)
+    ambient: lsp_print_hover(^server, 3, 5)
     assert(ambient.contains("print: fn(values: ...Printable)"), "the ambient print takes Printable values")
     assert(ambient.contains("A call names at least one value."), "and at least one of them")
     assert(ambient.contains("Declared in `prelude` as `print`."), "the ambient print is the prelude's")
-    term: lsp_print_hover(server, 4, 10)
+    term: lsp_print_hover(^server, 4, 10)
     assert(term.contains("print: fn(text: String)"), "`term.print` takes one String")
     assert(term.contains("Declared in `core.term` as `core.term.print`."), "`term.print` is Core's")
     assert(!term.contains("Printable"), "and never the ambient contract")
     // In the second argument of the ambient call, the variadic parameter is
     // still the active one.
-    variadic: lsp_print_signature(server, 3, 14)
+    variadic: lsp_print_signature(^server, 3, 14)
     assert(variadic[0].contains("print: fn(values: ...Printable)"), "the ambient signature")
     assert_eq(variadic.len(), 3)
     assert_eq(variadic[1], "values: ...Printable")
     assert_eq(variadic[2], "0")
-    single: lsp_print_signature(server, 4, 16)
+    single: lsp_print_signature(^server, 4, 16)
     assert(single[0].contains("print: fn(text: String)"), "the Core signature")
     assert_eq(single.len(), 3)
     assert_eq(single[1], "text: String")
@@ -99,14 +98,14 @@ lsp_print_signature: fn(server: ^LSPServer, line: Int, character: Int) -> [Strin
 
 #Test("a print the source declares hovers as that declaration") {
     ^server: lsp_print_server("print: fn(text: String) {{}}\n\nrun: fn() {{\n    print(\"x\")\n}}\n")
-    local: lsp_print_hover(server, 3, 5)
+    local: lsp_print_hover(^server, 3, 5)
     assert(local.contains("print: fn(text: String)"), "the source's own print")
     assert(!local.contains("Declared in"), "never the ambient one")
 }
 
 #Test("a print imported from core.term by name hovers as Core's") {
     ^server: lsp_print_server("use core.term.[print]\n\nrun: fn() {{\n    print(\"x\")\n}}\n")
-    imported: lsp_print_hover(server, 3, 5)
+    imported: lsp_print_hover(^server, 3, 5)
     assert(imported.contains("print: fn(text: String)"), "the Core contract")
     assert(imported.contains("Declared in `core.term` as `core.term.print`."), "Core's declaration")
 }
@@ -134,8 +133,8 @@ lsp_print_call_declaration: fn(calls: [SemCall], start: Int) -> String {
     assert_eq(core, "declared:core.term.print")
     assert_eq(lsp_print_call_declaration(index.calls, 56), core)
     // Hover and signature help show the contract of the same two declarations.
-    assert(lsp_print_hover(server, 3, 5).contains("Declared in `{ambient.def.module_path}` as `{ambient.def.qualified_name}`."), "hover names the ambient print the call record names")
-    assert(lsp_print_signature(server, 3, 14)[0].contains(ambient.symbol.signature), "signature help shows its declared contract")
-    assert(lsp_print_hover(server, 4, 10).contains("Declared in `core.term` as `core.term.print`."), "hover names the Core print the call record names")
-    assert_eq(lsp_print_signature(server, 4, 16)[1], "text: String")
+    assert(lsp_print_hover(^server, 3, 5).contains("Declared in `{ambient.def.module_path}` as `{ambient.def.qualified_name}`."), "hover names the ambient print the call record names")
+    assert(lsp_print_signature(^server, 3, 14)[0].contains(ambient.symbol.signature), "signature help shows its declared contract")
+    assert(lsp_print_hover(^server, 4, 10).contains("Declared in `core.term` as `core.term.print`."), "hover names the Core print the call record names")
+    assert_eq(lsp_print_signature(^server, 4, 16)[1], "text: String")
 }

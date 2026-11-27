@@ -80,6 +80,9 @@ SemaPatternPayload: struct {
     // The declared enum case the arm names, which the arm reads as a
     // reference to it.
     variant: Symbol?{None},
+    // Shared fields declared before cases on the matched enum, in declaration
+    // order, ahead of the case's own payload fields.
+    shared_fields: [VariantField]{[VariantField]{}},
 }
 
 SemaPatternValidation: struct {
@@ -147,11 +150,22 @@ sema_pattern_nominal_row: fn(graph: SemaRegistrationGraph, module_identity: Modu
 sema_pattern_variant_types: fn(graph: SemaRegistrationGraph, payload: VariantPayload, nominal: SemaRegistrationNominal, subject_ty: Type) -> [Type] Never! {
     names: loop parameter in nominal.generic_params -> parameter.name
     actuals: sema_pattern_subject_args(subject_ty)
-    if payload == {
-        .Unit -> [Type]{}
-        .Single(ty, _) -> [sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, ty), names, actuals)]
-        .Named(fields) -> loop field in fields -> sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, field.ty), names, actuals)
+    ^result: [Type]{}
+    if nominal.source == .SourceAST(.Enum(definition)) {
+        loop field in definition.fields {
+            result.push(sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, field.ty), names, actuals))
+        }
     }
+    if payload == {
+        .Unit -> {}
+        .Single(ty, _) -> result.push(sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, ty), names, actuals))
+        .Named(fields) -> {
+            loop field in fields {
+                result.push(sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, field.ty), names, actuals))
+            }
+        }
+    }
+    result
 }
 
 // The tag an arm names for member `ty` of the union `members`
@@ -569,6 +583,9 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
         .SourceAST(item) -> {
             if item == {
                 .Enum(definition) -> {
+                    loop shared in definition.fields {
+                        result.shared_fields.push(VariantField{name: shared.name, name_span: shared.name_span, ty: shared.ty, ty_span: shared.ty_span})
+                    }
                     loop group in definition.groups {
                         if group.path == variant {
                             result.group = true
@@ -967,14 +984,30 @@ sema_pattern_validate_variant: fn(subject_ty: Type, variant: String, written_slo
     if written_slots.len() == 0 && payload.types.len() == 1 && (carrier == .Union(_) || carrier == .TraitObject(_)) {
         slots = [PatSlot]{PatSlot.Wildcard}
     }
+    // A bare unit case pattern (`.Ping`) on an enum with shared fields matches
+    // the case without binding the shared fields, just like `.Ping{..}`.
+    if written_slots.len() == 0 && payload.shared_fields.len() > 0 && payload.payload == .Val(.Unit) {
+        slots = loop _ in 0..<payload.shared_fields.len() -> PatSlot.Wildcard
+    }
     if named && !payload.group {
         if payload.payload == {
             .Val(declared) -> {
                 if declared == {
                     .Named(fields) -> {
-                        slots = sema_pattern_place_named_slots(written_slots, fields, variant, span, ^check.diagnostics)
+                        ^combined: [VariantField]{}
+                        loop shared in payload.shared_fields -> combined.push(shared)
+                        loop field in fields -> combined.push(field)
+                        slots = sema_pattern_place_named_slots(written_slots, combined, variant, span, ^check.diagnostics)
                     }
-                    .Unit | .Single(_, _) -> {
+                    .Unit -> {
+                        if payload.shared_fields.len() > 0 {
+                            slots = sema_pattern_place_named_slots(written_slots, payload.shared_fields, variant, span, ^check.diagnostics)
+                        } else {
+                            check.diagnostics.push(sema_pattern_unnamed_payload_error(variant, written_slots, payload.types.len(), span))
+                            return SemaPatternValidation{shape: TPatternShape.Variant{variant: shape_variant, bindings: tree_bindings, leading_dot: leading_dot, span: span}, enum_type: payload.owner, bindings: facts, complete: false}
+                        }
+                    }
+                    .Single(_, _) -> {
                         check.diagnostics.push(sema_pattern_unnamed_payload_error(variant, written_slots, payload.types.len(), span))
                         return SemaPatternValidation{shape: TPatternShape.Variant{variant: shape_variant, bindings: tree_bindings, leading_dot: leading_dot, span: span}, enum_type: payload.owner, bindings: facts, complete: false}
                     }

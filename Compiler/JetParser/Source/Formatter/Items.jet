@@ -2678,7 +2678,7 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
         return
     }
     derives_decode: jfmt_has_name(e.derives, "Decode")
-    cases_only: !inside_marker && e.trait_impls.len() == 0 && e.methods.len() == 0 && e.effect_impl == None && !has_written_state
+    cases_only: e.fields.len() == 0 && !inside_marker && e.trait_impls.len() == 0 && e.methods.len() == 0 && e.effect_impl == None && !has_written_state
     if cases_only && jfmt_source_body_is_one_line(f, e.name_span.end) {
         jfmt_write(^f, " {{ ")
         jfmt_fmt_enum_entries(^f, e, "", derives_decode, true)
@@ -2688,6 +2688,22 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
+    // Shared fields always come before the first case or group.
+    if e.fields.len() > 0 {
+        loop index in 0..<e.fields.len() {
+            if index > 0 -> jfmt_newline(^f)
+            field: e.fields[index]
+            jfmt_emit_leading_declaration(^f, field.name_span.start)
+            skipped: codable_skips(field.serde_markers) || codable_flattens(field.serde_markers)
+            jfmt_fmt_field(^f, field, derives_decode && !skipped)
+            jfmt_write(^f, ",")
+            jfmt_emit_trailing(^f, jfmt_field_source_end(field))
+        }
+        if e.variants.len() > 0 || e.groups.len() > 0 {
+            jfmt_newline(^f)
+            jfmt_newline(^f)
+        }
+    }
     // Marker lines keep their place among the variants: each prints before
     // the variant that follows it, and those after the last variant are
     // members after the variants. A grouped enum prints the lines written
@@ -2747,7 +2763,7 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
         }
     }
     body: JetFmtTypeBody{state: e.state, fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls, methods: e.methods, validate_body: [Stmt]{}, effect_impl: e.effect_impl, markers: e.type_markers}
-    jfmt_fmt_type_body_members(^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0)
+    jfmt_fmt_type_body_members(^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     jfmt_end_block(^f)
 }
@@ -2854,8 +2870,10 @@ jfmt_fmt_variant_name_and_payload: fn(f: ^JetFmt, v: Variant, name: String, deri
             jfmt_write(^f, ")")
         }
         .Named(fields) -> {
-            jfmt_write(^f, "(")
-            source: jfmt_source_list_span_after(f, v.name_span.end, JFMT_DELIM_PAREN)
+            next_tok: jfmt_first_token_at(f, v.name_span.end)
+            use_braces: next_tok < f.source_toks.len() && jfmt_delimiter_opens(JFMT_DELIM_BRACE, f.source_toks[next_tok].kind)
+            jfmt_write(^f, if use_braces -> "{{" else -> "(")
+            source: jfmt_source_list_span_after(f, v.name_span.end, if use_braces -> JFMT_DELIM_BRACE else -> JFMT_DELIM_PAREN)
             multiline: jfmt_comma_begin(^f, fields.len(), source)
             loop index in 0..<fields.len() {
                 field: fields[index]
@@ -2866,7 +2884,7 @@ jfmt_fmt_variant_name_and_payload: fn(f: ^JetFmt, v: Variant, name: String, deri
                 jfmt_comma_after(^f, multiline, field.ty_span.end)
             }
             jfmt_comma_end(^f, multiline, source)
-            jfmt_write(^f, ")")
+            jfmt_write(^f, if use_braces -> "}}" else -> ")")
         }
     }
     if {

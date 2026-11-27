@@ -1743,6 +1743,49 @@ flags cross unchanged, and a value that is not one bit is E1132.
 no case stands for. Either on a Set that is not stored as bits is E1133.
 Set's other methods are the same on every element type.
 
+### Enum shared fields
+
+An `enum` may declare fields shared by every case at the top of its body, before
+the first case or case group. Shared fields support optional default values
+(`source: String{"ui"}`) and `priv` visibility, using the same syntax as struct
+fields. Cases carrying data in a shared-field enum use named fields (either
+`Click{x: Int, y: Int}` or `Click(x: Int, y: Int)`):
+
+```jet
+Event: enum {
+    at: Int,
+    source: String{"ui"},
+
+    Click{x: Int, y: Int},
+    Key{code: Int},
+    Ping,
+}
+```
+
+- **Declaration order:** Every shared field must appear before the first case or
+  case group (E0003). Shared field names must be unique and must not collide
+  with any case's field names (E0105). Positional single-payload cases are
+  refused on enums with shared fields (E0303). `#Layout(U8)`-style backing,
+  `#Layout(c)`, `#Specified` (E1120), and bitset `Set<E>` (E1133) do not apply
+  to enums with shared fields.
+- **Construction:** Constructing any case supplies all required shared fields
+  and case fields by name (`Event.Click{at: 10, x: 4, y: 8}`,
+  `Event.Ping{at: 20}`). Shared fields with defaults may be omitted; a unit case
+  whose shared fields all have defaults may omit `{}`.
+- **Direct field access & single-load layout:** Shared fields are laid out at
+  fixed offsets immediately after the enum's discriminant word, ahead of every
+  case's payload. Reading `e.at` compiles to a single unconditional load with no
+  variant branch or tag check. Mutating `e.at = next` or passing `^e.at`
+  preserves value semantics (copy-on-write on shared boxes) and writes directly
+  at the fixed offset.
+- **Pattern matching:** Named patterns match across both shared and case fields
+  (`.Click{at, x, y}`, `.Click{x, y, ..}`, `.Ping{at}`). Leaving out a field
+  without `..` is E0326. A bare unit case pattern (`.Ping`) matches without
+  binding shared fields.
+- **Reflection & derives:** `T.reflect().fields` lists the enum's shared fields
+  while `T.reflect().cases` lists its cases. Derived `Equatable`, `Comparable`,
+  `Debug`, and `Display` include shared fields automatically.
+
 ## Fixed-size lists
 
 `[T#N]` refines a list to exactly `N` elements of type `T`. Destructuring must
