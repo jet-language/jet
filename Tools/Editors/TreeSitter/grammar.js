@@ -421,9 +421,9 @@ module.exports = grammar({
         "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64",
       ),
 
-    type_identifier: (_) => /[\p{Lu}][\p{L}\p{N}_]*/,
+    type_identifier: (_) => /[\p{Lu}][\p{XID_Continue}\u2070-\u209F\u00B2\u00B3\u00B9\u2202\u2207\u221E_]*/,
 
-    identifier: (_) => /[_\p{Ll}\p{Lo}][\p{L}\p{N}_]*/,
+    identifier: (_) => /[_\p{XID_Start}\u2202\u2207\u221E][\p{XID_Continue}\u2070-\u209F\u00B2\u00B3\u00B9\u2202\u2207\u221E_]*/,
 
     _operator: (_) => choice(...OPERATORS),
 

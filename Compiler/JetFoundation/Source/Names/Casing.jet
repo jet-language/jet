@@ -32,18 +32,18 @@ sema_casing_is_lower: fn(scalar: String) -> Bool {
     unicode.lower(scalar) == scalar && unicode.upper(scalar) != scalar
 }
 
-sema_casing_is_alphabetic: fn(scalar: String) -> Bool {
-    code: sema_casing_ascii_code(scalar)
-    if code >= 0 -> return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-    unicode.is_alphabetic(scalar)
+sema_casing_is_ident_start: fn(scalar: String) -> Bool Never! {
+    cp: ident_text_first_scalar(scalar)
+    cp != 95 && ident_scalar_start(cp)
 }
 
-sema_casing_is_alphanumeric: fn(scalar: String) -> Bool {
-    code: sema_casing_ascii_code(scalar)
-    if code >= 0 {
-        return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-    }
-    unicode.is_alphabetic(scalar) || unicode.is_numeric(scalar)
+sema_casing_is_ident_continue: fn(scalar: String) -> Bool Never! {
+    cp: ident_text_first_scalar(scalar)
+    cp != 95 && ident_scalar_continue(cp)
+}
+
+sema_casing_is_alphanumeric: fn(scalar: String) -> Bool Never! {
+    sema_casing_is_ident_continue(scalar)
 }
 
 sema_casing_drop_first_byte: fn(text: String) -> String Never! {
@@ -89,7 +89,7 @@ sema_casing_ascii_has_case: fn(name: String, case: SemaNameCase) -> Bool? Never!
             if !upper -> return Val(false)
             loop index in rest..<count {
                 code: Int{bytes[index]}
-                if !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+                if code == 95 || !ident_scalar_continue(code) {
                     return Val(false)
                 }
             }
@@ -98,7 +98,7 @@ sema_casing_ascii_has_case: fn(name: String, case: SemaNameCase) -> Bool? Never!
             if !lower -> return Val(false)
             loop index in rest..<count {
                 code: Int{bytes[index]}
-                if !(code == 95 || (code >= 48 && code <= 57) || (code >= 97 && code <= 122)) {
+                if !ident_scalar_continue(code) || (code >= 65 && code <= 90) {
                     return Val(false)
                 }
             }
@@ -107,7 +107,7 @@ sema_casing_ascii_has_case: fn(name: String, case: SemaNameCase) -> Bool? Never!
             if !upper -> return Val(false)
             loop index in rest..<count {
                 code: Int{bytes[index]}
-                if !(code == 95 || (code >= 48 && code <= 57) || (code >= 65 && code <= 90)) {
+                if !ident_scalar_continue(code) || (code >= 97 && code <= 122) {
                     return Val(false)
                 }
             }
@@ -133,31 +133,31 @@ sema_casing_has_case: fn(name: String, case: SemaNameCase) -> Bool {
     first: scalars[0]
     if case == {
         .Pascal -> {
-            if !(sema_casing_is_upper(first) || (sema_casing_is_alphabetic(first) && !sema_casing_is_lower(first))) {
+            if !(sema_casing_is_upper(first) || (sema_casing_is_ident_start(first) && !sema_casing_is_lower(first))) {
                 return false
             }
             loop index in 1..<scalars.len() {
-                if !sema_casing_is_alphanumeric(scalars[index]) -> return false
+                if !sema_casing_is_ident_continue(scalars[index]) -> return false
             }
         }
         .Snake -> {
-            if !(sema_casing_is_lower(first) || (sema_casing_is_alphabetic(first) && !sema_casing_is_upper(first))) {
+            if !(sema_casing_is_lower(first) || (sema_casing_is_ident_start(first) && !sema_casing_is_upper(first))) {
                 return false
             }
             loop index in 1..<scalars.len() {
                 scalar: scalars[index]
-                if scalar != "_" && !(sema_casing_is_alphanumeric(scalar) && !sema_casing_is_upper(scalar)) {
+                if scalar != "_" && !(sema_casing_is_ident_continue(scalar) && !sema_casing_is_upper(scalar)) {
                     return false
                 }
             }
         }
         .Screaming -> {
-            if !(sema_casing_is_upper(first) || (sema_casing_is_alphabetic(first) && !sema_casing_is_lower(first))) {
+            if !(sema_casing_is_upper(first) || (sema_casing_is_ident_start(first) && !sema_casing_is_lower(first))) {
                 return false
             }
             loop index in 1..<scalars.len() {
                 scalar: scalars[index]
-                if scalar != "_" && !(sema_casing_is_alphanumeric(scalar) && !sema_casing_is_lower(scalar)) {
+                if scalar != "_" && !(sema_casing_is_ident_continue(scalar) && !sema_casing_is_lower(scalar)) {
                     return false
                 }
             }
@@ -440,4 +440,42 @@ sema_casing_acronym_name: fn(name: String) -> String {
 sema_casing_marker_qualifier: fn(path: String) -> String {
     segments: loop segment in path.split(".") -> sema_casing_acronym_name(sema_casing_canonical(segment, SemaNameCase.Pascal))
     segments.join(".")
+}
+
+#Test("Unicode identifier scalar table and casing handle every script, math notation, and default-ignorable exclusions") {
+    // Accepted starts & continues: ASCII, Devanagari + combining marks, NFD combining, math profile.
+    assert(ident_scalar_start(95), "underscore starts")
+    assert(ident_scalar_start(0x0928), "Devanagari letter starts")
+    assert(!ident_scalar_start(0x094D), "Devanagari virama is continue, not start")
+    assert(ident_scalar_continue(0x094D), "Devanagari virama continues")
+    assert(ident_scalar_continue(0x0947), "Devanagari vowel sign continues")
+    assert(!ident_scalar_start(0x0301), "combining acute is continue, not start")
+    assert(ident_scalar_continue(0x0301), "combining acute continues")
+    assert(ident_scalar_start(0x2202), "partial differential starts (ID_Compat_Math_Start)")
+    assert(ident_scalar_start(0x2207), "nabla starts (ID_Compat_Math_Start)")
+    assert(ident_scalar_start(0x221E), "infinity starts (ID_Compat_Math_Start)")
+    assert(!ident_scalar_start(0x2080), "subscript zero is continue, not start")
+    assert(ident_scalar_continue(0x2080), "subscript zero continues (ID_Compat_Math_Continue)")
+    assert(ident_scalar_continue(0x00B2), "superscript two continues (ID_Compat_Math_Continue)")
+
+    // Rejected: Default_Ignorable_Code_Point exclusions & circled letters.
+    assert(!ident_scalar_start(0x3164) && !ident_scalar_continue(0x3164), "U+3164 Hangul filler rejected")
+    assert(!ident_scalar_start(0x034F) && !ident_scalar_continue(0x034F), "U+034F CGJ rejected")
+    assert(!ident_scalar_start(0x200B) && !ident_scalar_continue(0x200B), "U+200B ZWSP rejected")
+    assert(!ident_scalar_start(0x200D) && !ident_scalar_continue(0x200D), "U+200D ZWJ rejected")
+    assert(!ident_scalar_start(0xFE0F) && !ident_scalar_continue(0xFE0F), "U+FE0F VS16 rejected")
+    assert(!ident_scalar_start(0x24D0) && !ident_scalar_continue(0x24D0), "U+24D0 circled a rejected")
+
+    // Casing accepts uncased scripts (Hindi/Devanagari), combining marks, and math identifiers.
+    assert(sema_casing_has_case("प्रकार", SemaNameCase.Pascal), "Devanagari type name passes PascalCase")
+    assert(sema_casing_has_case("नमस्ते", SemaNameCase.Snake), "Devanagari value name passes snake_case")
+    assert(sema_casing_has_case("नमस्ते", SemaNameCase.Screaming), "Devanagari constant name passes ALL_CAPS")
+    assert(sema_casing_has_case("café", SemaNameCase.Snake), "NFC accented lowercase passes snake_case")
+    assert(sema_casing_has_case("cafe\u{0301}", SemaNameCase.Snake), "NFD accented lowercase passes snake_case")
+    assert(sema_casing_has_case("Café", SemaNameCase.Pascal), "accented PascalCase passes")
+    assert(sema_casing_has_case("∂f", SemaNameCase.Snake), "math partial derivative passes snake_case")
+    assert(sema_casing_has_case("v₀", SemaNameCase.Snake), "math subscript passes snake_case")
+    assert(sema_casing_has_case("x²", SemaNameCase.Snake), "math superscript passes snake_case")
+    assert(!sema_casing_has_case("badType", SemaNameCase.Pascal), "ASCII lowercase start fails PascalCase")
+    assert(!sema_casing_has_case("BadVal", SemaNameCase.Snake), "ASCII uppercase start fails snake_case")
 }

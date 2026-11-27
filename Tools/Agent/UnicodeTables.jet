@@ -165,6 +165,10 @@ Ucd: struct {
     uppercase: [Span],
     default_ignorable: [Span],
     white_space: [Span],
+    xid_start: [Span],
+    xid_continue: [Span],
+    compat_math_start: [Span],
+    compat_math_continue: [Span],
 }
 
 new_mapping: fn() -> Mapping { Mapping{cps: [Int]{}, seqs: [Int:[Int]]{}} }
@@ -452,6 +456,10 @@ read_ucd: fn() -[FS]> Ucd TableError! {
         uppercase: [Span]{},
         default_ignorable: [Span]{},
         white_space: [Span]{},
+        xid_start: [Span]{},
+        xid_continue: [Span]{},
+        compat_math_start: [Span]{},
+        compat_math_continue: [Span]{},
     }
     parse_unicode_data(texts.get("UnicodeData.txt") ?? "", ^ucd)?
     parse_special_casing(texts.get("SpecialCasing.txt") ?? "", ^ucd)?
@@ -486,7 +494,12 @@ read_ucd: fn() -[FS]> Ucd TableError! {
     ucd.lowercase = spans_where(core, 0, "Lowercase")
     ucd.uppercase = spans_where(core, 0, "Uppercase")
     ucd.default_ignorable = spans_where(core, 0, "Default_Ignorable_Code_Point")
-    ucd.white_space = spans_where(prop_rows(texts.get("PropList.txt") ?? "")?, 0, "White_Space")
+    ucd.xid_start = spans_where(core, 0, "XID_Start")
+    ucd.xid_continue = spans_where(core, 0, "XID_Continue")
+    props: prop_rows(texts.get("PropList.txt") ?? "")?
+    ucd.white_space = spans_where(props, 0, "White_Space")
+    ucd.compat_math_start = spans_where(props, 0, "ID_Compat_Math_Start")
+    ucd.compat_math_continue = spans_where(props, 0, "ID_Compat_Math_Continue")
     Ok(ucd)
 }
 
@@ -1019,10 +1032,179 @@ string_kernel: fn(assets: [Asset]) -[FS]> String TableError! {
     Ok([String]{opened.head, STRING_BEGIN, "\n", lines.join("\n"), "\n}}\n\n", STRING_END, closed.tail}.join(""))
 }
 
+IDENT_CHARS_FILE: "Compiler/JetFoundation/Source/Names/IdentifierChars.jet"
+
+// Subtract every excluded range from `included`, returning sorted disjoint spans.
+subtract_spans: fn(included: [Span], excluded_list: [Span]) -> [Span] {
+    inc: merge_pairs(included)
+    exc: merge_pairs(excluded_list)
+    ^out: [Span]{}
+    ^ei: 0
+    loop s in inc {
+        ^cur_a: s.a
+        cur_b: s.b
+        loop ei < exc.len() && exc[ei].b < cur_a -> ei += 1
+        ^ej: ei
+        loop ej < exc.len() && exc[ej].a <= cur_b {
+            if exc[ej].a > cur_a {
+                out.push(Span{a: cur_a, b: exc[ej].a - 1, label: 0})
+            }
+            cur_a = exc[ej].b + 1
+            if cur_a > cur_b -> break
+            ej += 1
+        }
+        if cur_a <= cur_b -> out.push(Span{a: cur_a, b: cur_b, label: 0})
+    }
+    out
+}
+
+span_contains: fn(spans: [Span], cp: Int) -> Bool {
+    loop s in spans {
+        if cp >= s.a && cp <= s.b -> return true
+    }
+    false
+}
+
+identifier_chars_source: fn(ucd: Ucd) -> String TableError! {
+    ^start_raw: [Span]{Span{a: 95, b: 95, label: 0}}
+    loop s in ucd.xid_start -> start_raw.push(Span{a: s.a, b: s.b, label: 0})
+    loop s in ucd.compat_math_start -> start_raw.push(Span{a: s.a, b: s.b, label: 0})
+    start_spans: subtract_spans(start_raw, ucd.default_ignorable)
+
+    ^cont_raw: [Span]{Span{a: 95, b: 95, label: 0}}
+    loop s in ucd.xid_continue -> cont_raw.push(Span{a: s.a, b: s.b, label: 0})
+    loop s in ucd.compat_math_start -> cont_raw.push(Span{a: s.a, b: s.b, label: 0})
+    loop s in ucd.compat_math_continue -> cont_raw.push(Span{a: s.a, b: s.b, label: 0})
+    cont_spans: subtract_spans(cont_raw, ucd.default_ignorable)
+
+    ^start_ascii_bytes: [U8]{}
+    ^cont_ascii_bytes: [U8]{}
+    loop cp in 0..<ASCII_SCALARS {
+        start_ascii_bytes.push(U8{if span_contains(start_spans, cp) -> 49 else -> 48})
+        cont_ascii_bytes.push(U8{if span_contains(cont_spans, cp) -> 49 else -> 48})
+    }
+    start_ascii: String.from_bytes_lossy(start_ascii_bytes)
+    cont_ascii: String.from_bytes_lossy(cont_ascii_bytes)
+
+    ^start_leaves: [Leaf]{}
+    loop s in start_spans {
+        if s.b >= ASCII_SCALARS {
+            lo: if s.a < ASCII_SCALARS -> ASCII_SCALARS else -> s.a
+            start_leaves.push(Leaf{lo: lo, hi: s.b, value: 0})
+        }
+    }
+    ^cont_leaves: [Leaf]{}
+    loop s in cont_spans {
+        if s.b >= ASCII_SCALARS {
+            lo: if s.a < ASCII_SCALARS -> ASCII_SCALARS else -> s.a
+            cont_leaves.push(Leaf{lo: lo, hi: s.b, value: 0})
+        }
+    }
+    start_table: table_text(start_leaves, SCALAR_DIGITS, 0)
+    cont_table: table_text(cont_leaves, SCALAR_DIGITS, 0)
+
+    ^lines: [String]{
+        HEADER,
+        "// Jet identifier character classes: UAX #31 (XID_Start / XID_Continue) plus",
+        "// UAX #31 Mathematical Compatibility Notation Profile (ID_Compat_Math_Start /",
+        "// ID_Compat_Math_Continue) and `_`, minus Default_Ignorable_Code_Point.",
+        "// Read by JetLexer (Scan.jet) and JetFoundation/JetSema (Names/Casing.jet).",
+        "",
+        "IDENT_START_ASCII: \"{start_ascii}\"",
+        "",
+        "IDENT_CONTINUE_ASCII: \"{cont_ascii}\"",
+        "",
+        "IDENT_START_RANGES: \"{start_table}\"",
+        "",
+        "IDENT_START_COUNT: {start_leaves.len()}",
+        "",
+        "IDENT_CONTINUE_RANGES: \"{cont_table}\"",
+        "",
+        "IDENT_CONTINUE_COUNT: {cont_leaves.len()}",
+        "",
+        "ident_table_scalar: fn(bytes: [U8], offset: Int) -> Int Never! {{",
+        "    d0: Int{{bytes[offset]}}",
+        "    d1: Int{{bytes[offset + 1]}}",
+        "    d2: Int{{bytes[offset + 2]}}",
+        "    d3: Int{{bytes[offset + 3]}}",
+        "    v0: if d0 < 92 -> d0 - 35 else -> d0 - 36",
+        "    v1: if d1 < 92 -> d1 - 35 else -> d1 - 36",
+        "    v2: if d2 < 92 -> d2 - 35 else -> d2 - 36",
+        "    v3: if d3 < 92 -> d3 - 35 else -> d3 - 36",
+        "    v0 | (v1 << 6) | (v2 << 12) | (v3 << 18)",
+        "}}",
+        "",
+        "ident_table_contains: fn(table: String, count: Int, cp: Int) -> Bool Never! {{",
+        "    bytes: table.bytes()",
+        "    ^lo: 0",
+        "    ^hi: count",
+        "    loop lo < hi {{",
+        "        mid: lo + ((hi - lo) >> 1)",
+        "        at: mid * 8",
+        "        range_lo: ident_table_scalar(bytes, at)",
+        "        range_hi: ident_table_scalar(bytes, at + 4)",
+        "        if {{",
+        "            cp < range_lo -> hi = mid",
+        "            cp > range_hi -> lo = mid + 1",
+        "            else -> return true",
+        "        }}",
+        "    }}",
+        "    false",
+        "}}",
+        "",
+        "ident_scalar_start: fn(cp: Int) -> Bool Never! {{",
+        "    if cp < 0 -> return false",
+        "    if cp < 128 -> return IDENT_START_ASCII.bytes()[cp] == (U8{{49}})",
+        "    ident_table_contains(IDENT_START_RANGES, IDENT_START_COUNT, cp)",
+        "}}",
+        "",
+        "ident_scalar_continue: fn(cp: Int) -> Bool Never! {{",
+        "    if cp < 0 -> return false",
+        "    if cp < 128 -> return IDENT_CONTINUE_ASCII.bytes()[cp] == (U8{{49}})",
+        "    ident_table_contains(IDENT_CONTINUE_RANGES, IDENT_CONTINUE_COUNT, cp)",
+        "}}",
+        "",
+        "// Decode one UTF-8 scalar at `index` in `source`, or -1 at EOF / invalid bytes.",
+        "ident_utf8_scalar: fn(source: [U8], index: Int) -> Int Never! {{",
+        "    n: source.len()",
+        "    if index < 0 || index >= n -> return -1",
+        "    b0: Int{{source[index]}}",
+        "    if b0 < 128 -> return b0",
+        "    if b0 >= 194 && b0 <= 223 && index + 1 < n {{",
+        "        b1: Int{{source[index + 1]}}",
+        "        if (b1 & 192) == 128 -> return ((b0 & 31) << 6) | (b1 & 63)",
+        "    }}",
+        "    if b0 >= 224 && b0 <= 239 && index + 2 < n {{",
+        "        b1: Int{{source[index + 1]}}",
+        "        b2: Int{{source[index + 2]}}",
+        "        if (b1 & 192) == 128 && (b2 & 192) == 128 {{",
+        "            return ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)",
+        "        }}",
+        "    }}",
+        "    if b0 >= 240 && b0 <= 244 && index + 3 < n {{",
+        "        b1: Int{{source[index + 1]}}",
+        "        b2: Int{{source[index + 2]}}",
+        "        b3: Int{{source[index + 3]}}",
+        "        if (b1 & 192) == 128 && (b2 & 192) == 128 && (b3 & 192) == 128 {{",
+        "            return ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)",
+        "        }}",
+        "    }}",
+        "    -1",
+        "}}",
+        "",
+        "ident_text_first_scalar: fn(text: String) -> Int Never! {{",
+        "    ident_utf8_scalar(text.bytes(), 0)",
+        "}}",
+        "",
+    }
+    Ok(lines.join("\n"))
+}
+
 generated: fn() -[FS]> [Output] TableError! {
     sums: files.read(SUMS_PATH) ?? return Err(fail("cannot read {SUMS_PATH}: {err}"))
     ucd: read_ucd()?
     ^outputs: runtime_outputs(ucd, sums)?
+    outputs.push(text_output(IDENT_CHARS_FILE, identifier_chars_source(ucd)))
     assets: core_assets(ucd)?
     ^segmentation: [String]{}
     loop symbol in
@@ -1101,5 +1283,5 @@ run: fn() { print(tables_main(process.args()) ?? process.fail(1, err.message)) }
 }
 
 #Test("the checked-in tables match the vendored inputs") {
-    assert_eq(tables_main([String]{"--check"}) ?? err.message, "unicode-tables: 75 outputs are current")
+    assert_eq(tables_main([String]{"--check"}) ?? err.message, "unicode-tables: 76 outputs are current")
 }

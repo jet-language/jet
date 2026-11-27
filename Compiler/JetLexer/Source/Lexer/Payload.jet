@@ -40,6 +40,25 @@ intern_source: fn(tables: ^TokenTables, source: [U8], start: Int, end: Int) -> N
     name_intern_bytes(^tables.names, source, start, bounded_end)
 }
 
+// The interned NFC spelling of an identifier slice `source[start..<end]`.
+// ASCII-only identifiers skip normalization completely; non-ASCII identifiers
+// normalize to Unicode NFC while token spans keep original source byte offsets.
+intern_identifier_nfc: fn(tables: ^TokenTables, source: [U8], start: Int, end: Int) -> Name Never! {
+    bounded_end: if end > source.len() -> source.len() else -> end
+    if start >= bounded_end -> return name_empty()
+    ^non_ascii: false
+    ^at: start
+    loop at < bounded_end {
+        if (Int{source[at]}) >= 128 {
+            non_ascii = true
+            break
+        }
+        at += 1
+    }
+    if !non_ascii -> return name_intern_bytes(tables.names, source, start, bounded_end)
+    name_intern(tables.names, unicode.nfc(foundation_byte_text(source, start, bounded_end)))
+}
+
 // A keyword or punctuation kind: the scanner gives every token of the kind
 // the same bytes (literals, names, comments, fences and EOF excluded).
 fixed_spelling_kind: fn(kind: Int) -> Bool Never! {
@@ -566,7 +585,7 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
                 tokens.push(Token{kind: kind, span: Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
             kind == TOKEN_IDENT -> {
-                text: intern_source(^tables, source, start, end)
+                text: intern_identifier_nfc(^tables, source, start, end)
                 if !allow_reserved_identifiers && end - start >= 2 && source[start] == (U8{95}) && source[start + 1] == (U8{95}) {
                     ^_: identifier_respelling(source, start, end, allow_reserved_identifiers, ^diagnostics)
                 }
@@ -1161,7 +1180,7 @@ numeric_payload: fn(kind: Int, source: [U8], start: Int, end: Int, tables: ^Toke
     ^bounded_end: numeric_end
     if bounded_end < start || bounded_end > end -> bounded_end = end
     ^suffix: name_empty()
-    if kind == TOKEN_UNIT_NUMBER -> suffix = intern_source(^tables, source, bounded_end, end)
+    if kind == TOKEN_UNIT_NUMBER -> suffix = intern_identifier_nfc(^tables, source, bounded_end, end)
     marker: byte_at(source, start + 1)
     radix: if marker == {
         120 | 88 -> 16
