@@ -33,6 +33,8 @@ use {
         SemaLocalSpliceInto,
         SemaPassFacts,
         SemaRegistrationGraph,
+        SemaRunDefaultAlias,
+        SemaRunDefaultPrimary,
         SemaWindowParam,
         sema_call_rule_batches,
         sema_call_rule_batches_land,
@@ -43,6 +45,8 @@ use {
         sema_comptime_function_diagnostics,
         sema_comptime_local_values_ahead,
         sema_comptime_graph_apply_values,
+        sema_run_default_aliases_land,
+        sema_run_default_dedup_add,
         SemaGraphTrail,
         sema_graph_trail_init,
         sema_graph_trail_undo,
@@ -360,6 +364,7 @@ jet_driver_orchestrate_comptime_bodies: fn(
     request: JetDriverCompileRequest,
     diagnostics: ^[Diagnostic],
 ) -> JetDriverComptimeBodyResult {
+    ^default_cache: [String:SemaRunDefaultPrimary]{}
     jet_driver_comptime_body_pass(
         graph,
         stage,
@@ -371,7 +376,8 @@ jet_driver_orchestrate_comptime_bodies: fn(
         request,
         ^diagnostics,
         0,
-    )?
+        default_cache,
+    )
 }
 
 // Each bounded pass owns its graphs until evaluation succeeds, then moves
@@ -388,6 +394,7 @@ jet_driver_comptime_body_pass: fn(
     request: JetDriverCompileRequest,
     diagnostics: ^[Diagnostic],
     completed_passes: Int,
+    default_cache: ^[String:SemaRunDefaultPrimary],
 ) -> JetDriverComptimeBodyResult {
     ^registration: graph.move()
     ^current_graph: initial_graph.move()
@@ -451,22 +458,70 @@ jet_driver_comptime_body_pass: fn(
         )
     }
     // The calls each rule hears run as one batch item, after the other
-    // sources (sema_call_rule_batches).
+    // sources (sema_call_rule_batches). Identical pure `#run` parameter
+    // defaults evaluate once and fan out their landed value to every alias.
     held: sema_call_rules_held(pending)
     ^body_sources: [SemaComptimeItemSource]{}
+    ^run_sources: [SemaComptimeItemSource]{}
     ^known: SemaComptimeKeySet{}
+    ^batch_primaries: [String:SemaRunDefaultPrimary]{}
+    ^default_aliases: [SemaRunDefaultAlias]{}
     loop source in pending {
         if source.rule != None || rules_only -> next
-        jet_driver_comptime_body_source_add(^body_sources, ^known, source)
+        sema_run_default_dedup_add(registration, source, known, default_cache, batch_primaries, body_sources, run_sources, default_aliases)
     }
-    batches: sema_call_rule_batches(registration, ^pending, pass, ^body_sources, current_graph.modules)
-    jet_driver_trace_body_begin(request.trace_sink, "comptime.body.run", body_sources, pass)
+    before_batches: run_sources.len()
+    ^batches: sema_call_rule_batches(registration, pending, pass, run_sources, current_graph.modules)
+    if run_sources.len() == 0 && default_aliases.len() > 0 {
+        ^trail: sema_graph_trail_init()
+        landed: sema_run_default_aliases_land(default_aliases, values)
+        if landed == 0 {
+            return jet_driver_comptime_body_returning(
+                jet_driver_comptime_body_failure(
+                    current_graph,
+                    values,
+                    functions,
+                    trace,
+                    Val("body comptime rechecking made no staged-value progress"),
+                ),
+                registration,
+            )
+        }
+        rechecked_cached: jet_driver_recheck_comptime_bodies(
+            registration,
+            trail,
+            stage,
+            current_graph,
+            body_sources,
+            values,
+            functions,
+            request,
+            pass,
+        )
+        registration = rechecked_cached.graph.move()
+        sema_graph_trail_undo(registration, trail)
+        return jet_driver_comptime_body_pass(
+            registration,
+            stage,
+            rechecked_cached.result.move(),
+            values,
+            functions,
+            trace,
+            load,
+            request,
+            diagnostics,
+            pass,
+            default_cache,
+        )
+    }
+    loop index in before_batches..<run_sources.len() -> body_sources.push(run_sources[index])
+    jet_driver_trace_body_begin(request.trace_sink, "comptime.body.run", run_sources, pass)
     ^memory_plan: [SemaFunctionMemoryPlan]{}
     ^run_diagnostics: [Diagnostic]{}
-    ^run: jet_driver_run_comptime(registration, [SemaGraphModuleResult]{}, None, body_sources, values, functions, request, ^run_diagnostics, ^memory_plan)?
-    jet_driver_comptime_diagnostics_add(^diagnostics, run_diagnostics)
-    jet_driver_trace_step_end(request.trace_sink, "comptime.body.run", body_sources.len())
-    finished_registration: run.graph.move()
+    ^run: jet_driver_run_comptime(registration, [SemaGraphModuleResult]{}, None, run_sources, values, functions, request, run_diagnostics, memory_plan)
+    jet_driver_comptime_diagnostics_add(diagnostics, run_diagnostics)
+    jet_driver_trace_step_end(request.trace_sink, "comptime.body.run", run_sources.len())
+    ^finished_registration: run.graph.move()
     run.graph = None
     partial_registration: run.partial_graph.move()
     run.partial_graph = None
@@ -493,16 +548,18 @@ jet_driver_comptime_body_pass: fn(
             registration,
         )
     }
+    loop (cache_key, primary) in batch_primaries -> default_cache[cache_key] = primary
     ^earlier_values: values.move()
     ^earlier_functions: functions.move()
     values = run.values.move()
     functions = run.functions.move()
-    rejected: sema_call_rule_batches_land(batches, ^values)
+    ^_: sema_run_default_aliases_land(default_aliases, values)
+    rejected: sema_call_rule_batches_land(batches, values)
     // A pass that ran only rules, none of which rejected a call or kept a
     // call's errors waiting, changes no checked body: the graph stands.
-    if batches.len() > 0 && body_sources.len() == batches.len() && !held && !rejected && current_graph.complete {
-        sema_graph_trail_undo(^registration, ^run.trail)
-        return jet_driver_comptime_body_pass(registration, stage, current_graph, values, functions, trace, load, request, ^diagnostics, pass)?
+    if batches.len() > 0 && run_sources.len() == batches.len() && default_aliases.len() == 0 && !held && !rejected && current_graph.complete {
+        sema_graph_trail_undo(registration, run.trail)
+        return jet_driver_comptime_body_pass(registration, stage, current_graph, values, functions, trace, load, request, diagnostics, pass, default_cache)
     }
     // A pass that landed only local values lands them in the bodies that
     // hold them (JetSema Comptime/LocalSplice.jet); under `recheck_verify`
@@ -545,7 +602,8 @@ jet_driver_comptime_body_pass: fn(
             request,
             ^diagnostics,
             pass,
-        )?
+            default_cache,
+        )
     }
     // The refused splice was the last reader of the values and closures the
     // finalization was checked against.
@@ -577,7 +635,8 @@ jet_driver_comptime_body_pass: fn(
         request,
         ^diagnostics,
         pass,
-    )?
+        default_cache,
+    )
 }
 
 // JET_RECHECK_VERIFY (JetDriverCompileRequest.recheck_verify): the first

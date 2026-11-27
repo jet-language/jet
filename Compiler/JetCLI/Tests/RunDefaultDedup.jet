@@ -1,0 +1,130 @@
+// A `#run` parameter default over an earlier function-typed parameter is
+// computed once per distinct handler across all routes (including forwarded
+// wrappers), and a written non-forwarded value is refused with E0642.
+use {
+    dedup_files: core.files
+    dedup_process: core.process
+    dedup_sys: core.sys
+    jet_cli.[jet_cli_driver_request, jet_cli_native_session_at]
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        JetDriverCompileRequest,
+        JetDriverCoreSource,
+        jet_driver_core_text,
+        jet_driver_has_errors,
+        jet_driver_lowering_inputs,
+        jet_driver_runtime_interface_sources,
+    ]
+    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CompilerTraceSink]
+    jet_sema.[SchemaSnapshot]
+}
+
+priv RunDefaultTrace: struct {
+    path: String,
+
+    impl CompilerTraceSink {
+        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> Never! {
+            dedup_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n").drop("trace begin")
+        }
+
+        begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> Never! {
+            dedup_files.append_all(self.path, "> {name} {item} ({file})\n").drop("trace item")
+        }
+
+        end: fn(self, name: String, items: Int) -[FS, Time]> Never! {
+            dedup_files.append_all(self.path, "< {name} items={items}\n").drop("trace end")
+        }
+
+        progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> Never! {
+            line: if name.starts_with("counters.") -> "{name} = {done}\n" else -> "~ {name} {done}/{total}\n"
+            dedup_files.append_all(self.path, line).drop("trace progress")
+        }
+
+        functions: fn(self) -[]> Bool Never! { false }
+
+        cpu_ns: fn(self) -[Time]> Int Never! { 0 }
+    }
+}
+
+priv run_default_sink: fn(trace: ^^RunDefaultTrace) -> CompilerTraceSink Never! { trace.move() }
+
+priv run_default_runtime_dir: fn() -> String {
+    jet: dedup_sys.get("JET") ?? (dedup_process.which("jet") ?? "")
+    assert(jet != "", "set JET to the compiler under test")
+    ^parts: jet.split("/").to_list()
+    ^_: parts.pop()
+    "{parts.join("/")}/jet-runtime"
+}
+
+priv run_default_request: fn(path: String, source: String) -> JetDriverCompileRequest {
+    snapshot: JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/run-default-dedup",
+                identity: "run-default-dedup-root",
+                allow_hardlinks: false,
+                files: [JetDriverAuthorizedSourceFile]{
+                    JetDriverAuthorizedSourceFile{
+                        path: "/run-default-dedup/main.jet",
+                        relative_path: "main.jet",
+                        identity: "run-default-dedup-file",
+                        source: source,
+                    },
+                },
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "run-default-dedup-root",
+        entry_path: "/run-default-dedup/main.jet",
+    }
+    ^core_rows: [JetDriverCoreSource]{}
+    loop row in CORE_SOURCE_OWNED_ROWS {
+        if row.module_name == "core.db" -> next
+        text: dedup_files.read(row.path) ?? ""
+        if text != "" {
+            core_rows.push(JetDriverCoreSource{module_name: row.module_name, alias: row.alias, path: row.path, owner: row.owner, owned_members: row.owned_members, runtime: row.runtime, text: jet_driver_core_text(text)})
+        }
+    }
+    core_rows.extend(jet_driver_runtime_interface_sources())
+    ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Program)
+    request.schema_snapshots = Val([String:SchemaSnapshot]{})
+    native: jet_cli_native_session_at(run_default_runtime_dir())
+    assert(native != None, "the compiler under test must have a runtime pack")
+    request.eval_config.native = native
+    request.trace_sink = Val(run_default_sink(RunDefaultTrace{path: path}))
+    request
+}
+
+RUN_DEFAULT_DEDUP_SOURCE: "described: fn(info: FunctionInfo) -> String {{\n    params: (loop param in info.signature.params -> \"{{param.name}}: {{param.type.name}}\").join(\", \")\n    \"{{info.name}}({{params}})\"\n}}\n\nroute: fn(path: String, handler: fn(Int) -> String, contract: String{{#run described(handler.reflect())}}) -> String {{\n    \"{{path}} -> {{contract}} -> {{handler(7)}}\"\n}}\n\nwrap_route: fn(path: String, handler: fn(Int) -> String, contract: String{{#run described(handler.reflect())}}) -> String {{\n    route(path, handler, contract)\n}}\n\nshow: fn(id: Int) -> String {{ \"item {{id}}\" }}\nedit: fn(id: Int) -> String {{ \"edit {{id}}\" }}\n\nother_routes: fn() -> String {{\n    unrelated: \"noise\"\n    \"{{wrap_route(\"/c\", show)}} | {{unrelated}}\"\n}}\n\nrun: fn() {{\n    print(route(\"/a\", show))\n    print(route(\"/b\", show))\n    print(other_routes())\n    print(route(\"/d\", edit))\n    print(route(\"/e\", fn(count: Int) -> String {{ \"{{count}} items\" }}))\n}}\n"
+
+RUN_DEFAULT_REFUSED_SOURCE: "described: fn(info: FunctionInfo) -> String {{\n    info.name\n}}\n\nroute: fn(path: String, handler: fn(Int) -> String, contract: String{{#run described(handler.reflect())}}) -> String {{\n    \"{{path}} -> {{contract}} -> {{handler(7)}}\"\n}}\n\nshow: fn(id: Int) -> String {{ \"item {{id}}\" }}\n\nrun: fn() {{\n    print(route(\"/a\", show, \"forged\"))\n}}\n"
+
+#Test("run_default_reused_handler_computed_once_and_non_forwarded_refused") {
+    path: dedup_files.join(dedup_sys.temp_dir(), "jet-run-default-dedup-{dedup_process.current_pid()}.trace")
+    if dedup_files.write(path, "") == .Err(write_err) -> assert(false, "cannot start trace: {write_err}")
+
+    // 1. 5 route calls over 3 distinct handlers (`show` x3 including wrapper forwarding,
+    //    `edit` x1, and an inline lambda x1): pending=5, comptime.body.run evaluates only 3.
+    ^request: run_default_request(path, RUN_DEFAULT_DEDUP_SOURCE)
+    front: jet_driver_lowering_inputs(request, None)
+    trace: dedup_files.read(path) ?? ""
+    problems: loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
+    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "reused-handler program failed: {front.compile.internal_problem:Debug} {problems:Debug}")
+    assert(trace.contains("< comptime.body.pending items=5"), "expected 5 pending `#run` default call sites:\n{trace}")
+    assert(trace.contains("< comptime.body.run items=3"), "expected reused handler `show` to evaluate once (3 total runs, not 5):\n{trace}")
+    assert(trace.contains("< comptime.body.splice items=5"), "expected all 5 call sites to receive landed defaults:\n{trace}")
+
+    // 2. Writing a non-forwarded argument for a `#run` default is refused with E0642.
+    if dedup_files.write(path, "") == .Err(write_err) -> assert(false, "cannot reset trace: {write_err}")
+    ^refused_request: run_default_request(path, RUN_DEFAULT_REFUSED_SOURCE)
+    refused: jet_driver_lowering_inputs(refused_request, None)
+    ^saw_e0642: false
+    loop diagnostic in refused.compile.diagnostics {
+        if diagnostic.code == "E0642" -> saw_e0642 = true
+    }
+    assert(saw_e0642, "expected E0642 when writing a forged `#run` default argument")
+    dedup_files.remove(path).drop("cleanup trace file")
+}
