@@ -10,8 +10,14 @@ use {
         foundation_json_integer,
         foundation_json_quote,
         perf_verify_budget_report,
+        sha256_hex,
     ]
     jet_impact.[ImpactReport]
+    jet_semindex.[
+        SemLocalObligationsReport,
+        semindex_local_obligations_for_editor,
+        semindex_local_obligations_json,
+    ]
 }
 
 // How far a `jet.impact` report follows calls when the request names no
@@ -104,10 +110,10 @@ lsp_impact_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
 }
 
 // `jet.reasoning` with arguments [uri, selection?, expanded?] answers the
-// `jet.reasoning/v1` projection of the open document's checked derivations:
-// every record, or only those whose subject is `selection`, each sorted into
-// one lens. A summary (`expanded` false) shows the first
-// LSP_REASONING_SUMMARY_RECORDS and says when it cut the rest.
+// `jet.reasoning/v1` projection of the open document's checked derivations
+// and bounded local obligations (gated on a clean check so invalid edits
+// return `stale` over the last clean check or `unavailable`, never partial
+// recovered state as fresh).
 lsp_reasoning_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     arguments: if (lsp_param(params, "arguments") ?? return lsp_error_response(id, -32602, LSP_REASONING_USAGE)) == {
         .Array(rows) -> rows
@@ -120,27 +126,35 @@ lsp_reasoning_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     selection: if arguments.len() > 1 -> lsp_text_value(arguments[1]) ?? "" else -> ""
     expanded: arguments.len() > 2 && arguments[2] == Dyn.Bool(true)
     view: lsp_view_of(server, uri) ?? return lsp_error_response(id, -32602, "{uri} is not open")
-    index: view.checked.index ?? return lsp_error_response(id, -32603, "{uri} has no checked index")
     ^records: [String]{}
     ^lens_rows: [String:[String]]{}
     ^selected: 0
-    loop record in index.derivations.records {
-        if selection != "" && record.subject != selection -> next
-        selected += 1
-        if !expanded && records.len() == LSP_REASONING_SUMMARY_RECORDS -> next
-        records.push(derivation_record_json(record))
-        lens: lsp_reasoning_lens(record)
-        ^rows: lens_rows.get(lens) ?? [String]{}
-        rows.push(foundation_json_quote(record.id))
-        lens_rows[lens] = rows
+    ^current_obligations: SemLocalObligationsReport?{None}
+    if view.checked.index == .Val(index) {
+        current_obligations = Val(semindex_local_obligations_for_editor(true, Val(index.local_obligations), None, "", ""))
+        loop record in index.derivations.records {
+            if selection != "" && record.subject != selection -> next
+            selected += 1
+            if !expanded && records.len() == LSP_REASONING_SUMMARY_RECORDS -> next
+            records.push(derivation_record_json(record))
+            lens: lsp_reasoning_lens(record)
+            ^rows: lens_rows.get(lens) ?? [String]{}
+            rows.push(foundation_json_quote(record.id))
+            lens_rows[lens] = rows
+        }
     }
     lenses: loop name in lsp_reasoning_lens_names() -> {
         rows: lens_rows.get(name) ?? [String]{}
         "{{\"name\":{foundation_json_quote(name)},\"records\":[{rows.join(",")}]}}"
     }
+    clean_now: lsp_checked_is_clean(view.checked)
+    last_good: server.clean_local_obligations.get(uri)
+    source_id: view.module_path ?? view.doc.path
+    current_sha256: sha256_hex(view.doc.text)
+    obligations: semindex_local_obligations_for_editor(clean_now, current_obligations, last_good, source_id, current_sha256)
     shown: if selection == "" -> "all" else -> selection
     limits: "{{\"records\":{selected},\"records_truncated\":{records.len() < selected},\"expanded\":{expanded}}}"
-    lsp_response(id, "{{\"kind\":\"jet.reasoning/v1\",\"source\":{foundation_json_quote(uri)},\"selection\":{foundation_json_quote(shown)},\"records\":[{records.join(",")}],\"lenses\":[{lenses.join(",")}],\"limits\":{limits}}}")
+    lsp_response(id, "{{\"kind\":\"jet.reasoning/v1\",\"source\":{foundation_json_quote(uri)},\"selection\":{foundation_json_quote(shown)},\"records\":[{records.join(",")}],\"lenses\":[{lenses.join(",")}],\"limits\":{limits},\"local_obligations\":{semindex_local_obligations_json(obligations)}}}")
 }
 
 // One reasoning lens and the words in a derivation that place it there.

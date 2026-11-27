@@ -1,0 +1,379 @@
+// Read-only local-obligation snapshot projection from the existing
+// `SemaOwnershipState` and `SemaScopeTable` during `sema_check_statements`.
+// Performs no second ownership analysis and exposes no mutable compiler state.
+use jet_foundation.[
+    AccessConvention,
+    Expr,
+    LOCAL_OBLIGATIONS_MAX_PER_FUNCTION,
+    LocalObligationActiveView,
+    LocalObligationPoint,
+    LValue,
+    Span,
+    Stmt,
+    SymbolID,
+    SymbolKind,
+    expr_span,
+    symbol_is_local,
+    type_name,
+]
+
+SemaLocalObligationTarget: struct {
+    name: String,
+    span: Span,
+    access: String,
+}
+
+sema_local_obligation_expr_root: fn(expr: Expr) -> String? Never! {
+    if expr == {
+        .Ident(name, _, _) -> Val("{name}")
+        .Field(base, _, _, _) | .OptField(base, _, _, _, _, _) | .Index(base, _, _, _, _) | .Slice(base, _, _, _, _, _) | .Deref(base, _, _) | .Copy(base, _, _) | .Place(base, _, _, _) | .Paren(base, _, _) | .Present(base, _, _) | .Tainted(base, _, _, _) | .Try(base, _, _, _, _) -> sema_local_obligation_expr_root(base)
+        .MethodCall(receiver, _, _, _, _, _, _) | .OptMethodCall(receiver, _, _, _, _, _, _) -> sema_local_obligation_expr_root(receiver)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .RawOf(_, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> None
+    }
+}
+
+sema_local_obligation_lvalue_root: fn(target: LValue) -> String? Never! {
+    if target == {
+        .Local(name, _) -> Val("{name}")
+        .Field(base, _, _) | .Index(base, _, _, _) -> sema_local_obligation_expr_root(base)
+    }
+}
+
+sema_local_obligation_method_access: fn(method: String, recv_span: Span, state: SemaOwnershipState) -> String Never! {
+    loop frame in state.receiver_frames {
+        if frame.receiver_span == recv_span {
+            if frame.convention == {
+                .Val(.Write) -> return "write"
+                .Val(.Move) -> return "take"
+                .Val(.Read) -> return "read"
+                .None -> {}
+            }
+        }
+    }
+    if method == {
+        "move" | "consume" | "close" | "join" | "detach" -> "take"
+        "push" | "pop" | "clear" | "insert" | "remove" | "discard" | "take" | "sort" | "sort_by" | "reverse" | "extend" | "set" | "swap" | "write" | "append" | "drain" | "retain" | "truncate" | "in_place" | "freeze" -> "write"
+        else -> "read"
+    }
+}
+
+sema_local_obligation_is_local: fn(scopes: SemaScopeTable, name: String, span: Span) -> Bool Never! {
+    index: sema_scope_resolve_index_at(scopes, name, span) ?? return false
+    if index < 0 || index >= scopes.bindings.len() -> return false
+    sym: scopes.bindings[index].symbol
+    symbol_is_local(sym.id) && (sym.kind == SymbolKind.Local || sym.kind == SymbolKind.Parameter)
+}
+
+sema_local_obligation_expr_target: fn(expr: Expr, state: SemaOwnershipState, scopes: SemaScopeTable) -> SemaLocalObligationTarget? Never! {
+    span: expr_span(expr)
+    if expr == {
+        .Ident(name, _, _) -> {
+            if sema_local_obligation_is_local(scopes, name, span) {
+                return Val(SemaLocalObligationTarget{name: "{name}", span: span, access: "read"})
+            }
+            None
+        }
+        .Place(inner, access, _, _) -> {
+            root: sema_local_obligation_expr_root(inner) ?? return None
+            if !sema_local_obligation_is_local(scopes, root, expr_span(inner)) -> return None
+            req: if access == {
+                .Write -> "write"
+                .Take -> "take"
+                .Read -> "read"
+            }
+            Val(SemaLocalObligationTarget{name: root, span: span, access: req})
+        }
+        .MethodCall(receiver, method, _, _, _, args, _) -> {
+            if sema_local_obligation_expr_root(receiver) == .Val(root) {
+                if sema_local_obligation_is_local(scopes, root, expr_span(receiver)) {
+                    req: sema_local_obligation_method_access(method, expr_span(receiver), state)
+                    return Val(SemaLocalObligationTarget{name: root, span: span, access: req})
+                }
+            }
+            loop arg in args {
+                if sema_local_obligation_expr_target(arg.expr, state, scopes) == .Val(found) {
+                    return Val(SemaLocalObligationTarget{name: found.name, span: span, access: found.access})
+                }
+            }
+            None
+        }
+        .OptMethodCall(receiver, method, _, _, _, _, _) -> {
+            if sema_local_obligation_expr_root(receiver) == .Val(root) {
+                if sema_local_obligation_is_local(scopes, root, expr_span(receiver)) {
+                    req: sema_local_obligation_method_access(method, expr_span(receiver), state)
+                    return Val(SemaLocalObligationTarget{name: root, span: span, access: req})
+                }
+            }
+            None
+        }
+        .Call(call, _) -> {
+            loop arg in call.args {
+                if sema_local_obligation_expr_target(arg.expr, state, scopes) == .Val(found) {
+                    return Val(SemaLocalObligationTarget{name: found.name, span: span, access: found.access})
+                }
+            }
+            if sema_local_obligation_is_local(scopes, call.name, span) {
+                return Val(SemaLocalObligationTarget{name: "{call.name}", span: span, access: "read"})
+            }
+            None
+        }
+        .Field(base, _, _, _) | .Index(base, _, _, _, _) | .Slice(base, _, _, _, _, _) | .Copy(base, _, _) | .Paren(base, _, _) -> {
+            root: sema_local_obligation_expr_root(base) ?? return None
+            if !sema_local_obligation_is_local(scopes, root, expr_span(base)) -> return None
+            Val(SemaLocalObligationTarget{name: root, span: span, access: "read"})
+        }
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> None
+    }
+}
+
+sema_local_obligation_view_access_name: fn(access: AccessConvention) -> String Never! {
+    if access == {
+        .Write -> "write"
+        .Move -> "take"
+        .Read -> "read"
+    }
+}
+
+sema_local_obligation_push: fn(check: ^SemaBodyCheck, point: ^^LocalObligationPoint) Never! {
+    if check.context.local_obligations.len() >= LOCAL_OBLIGATIONS_MAX_PER_FUNCTION {
+        check.context.local_obligations_truncated = true
+        return
+    }
+    check.context.local_obligations.push(point.move())
+}
+
+// Captures one immutable snapshot for local binding `name` at `(span, edge)`
+// strictly from the existing `check.scopes` and `check.state`.
+sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, span: Span, edge: String, required_access: String, reachable: Bool) Never! {
+    if check.context.compiler_generated || name == "" || name == "_" -> return
+    if check.context.local_obligations.len() >= LOCAL_OBLIGATIONS_MAX_PER_FUNCTION {
+        check.context.local_obligations_truncated = true
+        return
+    }
+    binding_index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return
+    if binding_index < 0 || binding_index >= check.scopes.bindings.len() -> return
+    binding: check.scopes.bindings[binding_index]
+    sym: binding.symbol
+    if !symbol_is_local(sym.id) -> return
+    if sym.kind != SymbolKind.Local && sym.kind != SymbolKind.Parameter -> return
+    binding_type: if sym.ty == .Val(ty) -> type_name(ty) else -> ""
+
+    // Inspect existing SemaOwnershipBindingFact for frozen & cleanup duties.
+    ^is_parameter: sym.kind == SymbolKind.Parameter
+    ^frozen_state: if binding.mutable -> "mutable" else -> "immutable"
+    ^cleanup_obligations: [String]{}
+    ^cleanup_supported: false
+    loop decl in check.state.declarations {
+        if decl.id == sym.id {
+            is_parameter = decl.parameter
+            if decl.frozen_site != None -> frozen_state = "frozen"
+            if decl.single_use {
+                cleanup_supported = true
+                if decl.duty_methods.len() > 0 {
+                    cleanup_obligations.push("consume via {decl.duty_methods.join("|")}")
+                } else {
+                    cleanup_obligations.push("consume {sym.name}")
+                }
+            }
+            break
+        }
+    }
+
+    // Inspect existing SemaOwnershipMovedPlace rows for this exact binding id.
+    ^ownership_state: "available"
+    ^moved_fields: [String]{}
+    ^moved_span: Span?{None}
+    ^moved_consumer: ""
+    loop entry in check.state.moved {
+        if entry.place.root_id != sym.id -> next
+        if entry.place.projections.len() == 0 {
+            if entry.origin.deferred_depth != None {
+                ownership_state = "deferred_move"
+                cleanup_supported = true
+                cleanup_obligations.push("defer close {sym.name}")
+            } else {
+                ownership_state = "moved"
+            }
+            moved_span = Val(entry.origin.span)
+            moved_consumer = "{entry.origin.consumer}"
+            break
+        }
+        if ownership_state == "available" -> ownership_state = "partly_moved"
+        clean_parts: loop part in entry.place.projections -> if part.starts_with(".") -> part.slice(1, part.len()) else -> "{part}"
+        field_path: clean_parts.join(".")
+        if !moved_fields.contains(field_path) -> moved_fields.push(field_path)
+        if moved_span == None {
+            moved_span = Val(entry.origin.span)
+            moved_consumer = "{entry.origin.consumer}"
+        }
+    }
+    // Discharged single-use obligation once moved.
+    if ownership_state == "moved" {
+        cleanup_obligations = [String]{}
+    }
+
+    // Inspect existing SemaOwnershipViewFact rows referencing or carried by sym.id.
+    ^active_views: [LocalObligationActiveView]{}
+    ^has_active_borrow_on_owner: false
+    ^has_active_write_on_owner: false
+    loop view in check.state.views {
+        borrows_this: view.source.root_id == sym.id
+        carried_by_this: view.carrier_id == sym.id
+        if !borrows_this && !carried_by_this -> next
+        if !view.active && !view.invalidated -> next
+        access_name: sema_local_obligation_view_access_name(view.access)
+        if borrows_this && view.active {
+            has_active_borrow_on_owner = true
+            if view.access == .Write -> has_active_write_on_owner = true
+        }
+        ^is_lexical: view.lexical
+        if !is_lexical {
+            if sema_scope_resolve_index_at(check.scopes, view.carrier, view.carrier_span) == .Val(carrier_idx) {
+                if check.scopes.bindings[carrier_idx].symbol.ty == .Val(carrier_ty) {
+                    carrier_name: type_name(carrier_ty)
+                    if carrier_name == "Fixed" || carrier_name == "<corelib>/core.mem.Fixed" || carrier_name.ends_with(".Fixed") {
+                        is_lexical = true
+                    }
+                }
+            }
+        }
+        active_views.push(
+            LocalObligationActiveView{
+                carrier: "{view.carrier}",
+                carrier_span: view.carrier_span,
+                owner: "{view.source.root}",
+                owner_span: view.source.root_span,
+                access: access_name,
+                lexical: is_lexical,
+                invalidated: view.invalidated,
+                invalidated_span: if view.invalidated -> Val(view.invalidated_span) else -> None,
+                invalidated_verb: "{view.invalidated_verb}",
+            },
+        )
+    }
+    // Also surface live scope-bound write loans (e.g. `Fixed.over(bytes)`
+    // backing borrows) held in `check.state.loans` without a separate view row.
+    loop loan in check.state.loans {
+        if loan.place.root_id != sym.id -> next
+        if loan.carrier_fact_seq >= 0 -> next
+        access_name: sema_local_obligation_view_access_name(loan.access)
+        has_active_borrow_on_owner = true
+        if loan.access == .Write -> has_active_write_on_owner = true
+        active_views.push(
+            LocalObligationActiveView{
+                carrier: "<loan>",
+                carrier_span: loan.span,
+                owner: "{loan.place.root}",
+                owner_span: loan.place.root_span,
+                access: access_name,
+                lexical: true,
+                invalidated: false,
+                invalidated_span: None,
+                invalidated_verb: "",
+            },
+        )
+    }
+
+    // Inspect existing SemaOwnershipUninitFact rows for initialization state.
+    ^initialization_state: "initialized"
+    loop uninit in check.state.uninit {
+        if uninit.key == binding.key || uninit.name == sym.name {
+            initialization_state = if uninit.initialized.len() > 0 -> "partly_initialized" else -> "uninitialized"
+            break
+        }
+    }
+
+    // Mutable binding vs writable access: mutable binding alone does NOT grant
+    // write access when frozen, moved, uninitialized, or borrowed by an active view.
+    writable_binding: binding.mutable || binding.access == .Write
+    access_available: if required_access == {
+        "write" -> writable_binding && ownership_state == "available" && frozen_state != "frozen" && !has_active_borrow_on_owner
+        "take" -> ownership_state == "available" && !has_active_borrow_on_owner
+        "read" -> (ownership_state == "available" || ownership_state == "deferred_move") && initialization_state == "initialized" && !has_active_write_on_owner
+        else -> true
+    }
+
+    reachability_state: if reachable -> "reachable" else -> "unreachable"
+
+    sema_local_obligation_push(
+        check,
+        LocalObligationPoint{
+            span: span,
+            edge: edge,
+            binding_name: "{sym.name}",
+            binding_span: sym.span,
+            binding_mutable: binding.mutable,
+            binding_parameter: is_parameter,
+            binding_type: binding_type,
+            access_required: required_access,
+            access_available: access_available,
+            ownership_state: ownership_state,
+            moved_fields: moved_fields,
+            moved_span: moved_span,
+            moved_consumer: moved_consumer,
+            active_views: active_views,
+            initialization_state: initialization_state,
+            frozen_state: frozen_state,
+            cleanup_obligations: cleanup_obligations,
+            cleanup_supported: cleanup_supported,
+            reachability_state: reachability_state,
+        },
+    )
+}
+
+sema_local_obligation_record_stmt: fn(check: ^SemaBodyCheck, stmt: Stmt, edge: String, reachable: Bool) Never! {
+    if check.context.compiler_generated -> return
+    if check.context.local_obligations.len() >= LOCAL_OBLIGATIONS_MAX_PER_FUNCTION {
+        check.context.local_obligations_truncated = true
+        return
+    }
+    if stmt == {
+        .Val(binding) -> {
+            if edge == "before" {
+                if sema_local_obligation_expr_target(binding.init, check.state, check.scopes) == .Val(src) {
+                    sema_local_obligation_capture_binding(check, src.name, expr_span(binding.init), "before", src.access, reachable)
+                }
+            } else {
+                if binding.name != "_" && binding.pattern == None {
+                    sema_local_obligation_capture_binding(check, binding.name, binding.name_span, "after", "none", reachable)
+                }
+                if sema_local_obligation_expr_target(binding.init, check.state, check.scopes) == .Val(src) {
+                    if src.name != binding.name {
+                        sema_local_obligation_capture_binding(check, src.name, binding.name_span, "after", src.access, reachable)
+                    }
+                }
+            }
+        }
+        .Assign(target, _, _, expr) -> {
+            span: sema_compiler_index_stmt_span(stmt)
+            if sema_local_obligation_lvalue_root(target) == .Val(root) {
+                sema_local_obligation_capture_binding(check, root, span, edge, "write", reachable)
+            }
+            if edge == "after" {
+                if sema_local_obligation_expr_target(expr, check.state, check.scopes) == .Val(src) {
+                    if sema_local_obligation_lvalue_root(target) != Val(src.name) {
+                        sema_local_obligation_capture_binding(check, src.name, span, "after", src.access, reachable)
+                    }
+                }
+            }
+        }
+        .Expr(expr) -> {
+            if sema_local_obligation_expr_target(expr, check.state, check.scopes) == .Val(found) {
+                sema_local_obligation_capture_binding(check, found.name, found.span, edge, found.access, reachable)
+            }
+        }
+        .Return(value, span) -> {
+            if value == .Val(expr) {
+                if sema_local_obligation_expr_target(expr, check.state, check.scopes) == .Val(found) {
+                    sema_local_obligation_capture_binding(check, found.name, span, edge, "take", reachable)
+                }
+            }
+        }
+        .DeferClose(close, span) -> {
+            if sema_local_obligation_expr_root(close) == .Val(root) {
+                sema_local_obligation_capture_binding(check, root, span, edge, "take", reachable)
+            }
+        }
+        .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .AssumeDet(_, _, _, _) | .Defer(_, _) | .TaskGroup(_, _, _, _, _) | .Transact(_, _, _, _, _) | .Live(_, _) | .Reactive(_, _) | .Shield(_, _) | .Switched(_, _, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .Yield(_, _) -> {}
+    }
+}

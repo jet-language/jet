@@ -44,6 +44,7 @@ order:
 | `effects` | Per-definition effects with provenance. |
 | `arithmetic` | Arithmetic operations with their overflow policy and spans. |
 | `members` | Fields, variants, inline, external inherent and trait methods and trait requirements, in stable owner order. |
+| `local_obligations` | Bounded, versioned checked local-obligation snapshots (`jet.local-obligations/v1`) per selected statement edge, with explicit freshness/coverage and the finite 12-plane availability matrix ([local-obligations-matrix.md](local-obligations-matrix.md)). |
 
 `jet inspect semindex` fills `package_facts` and `workspace_overlays` from the
 package model for the entry it indexed. It never writes a partial index: a
@@ -72,6 +73,7 @@ checked index; its record fields are the `core.compiler` declarations (spec.md
 | `state_graphs` | Declared typestate graphs. |
 | `fact_registry` | The registered fact declarations (effects, knowledge planes and their rules). |
 | `derivations` | The derivation records that say how each checked fact was produced. |
+| `local_obligations` | Bounded checked local-obligation snapshots (`CompilerLocalObligation`, `jet.local-obligations/v1`) projected from the same checked bodies. |
 
 ## History
 

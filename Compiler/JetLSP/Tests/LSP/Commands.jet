@@ -6,6 +6,8 @@ use {
     cmd_process: core.process
     cmd_sys: core.sys
     jet_foundation.[foundation_json_quote]
+    jet_lsp.[lsp_checked_is_clean, lsp_update_document]
+    jet_semindex.[semindex_local_obligations_for_editor]
 }
 
 LSP_TEST_LENS_URI: "file:///w/app.jet"
@@ -122,6 +124,79 @@ lsp_test_reasoning_params: fn(arguments: String) -> String Never! {
     }
     assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_reasoning_params("[]")), -32602)
     assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_reasoning_params("[\"file:///w/closed.jet\"]")), -32602)
+    obligations: lsp_test_field(result, "local_obligations")
+    assert_eq(lsp_test_text(obligations, "schema"), "jet.local-obligations/v1")
+    assert_eq(lsp_test_text(obligations, "method"), "static_derivation")
+    assert_eq(lsp_test_text(obligations, "freshness"), "current")
+    assert_eq(lsp_test_text(obligations, "coverage"), "checked")
+    assert_eq(lsp_test_text(obligations, "runtime_execution"), "not_observed")
+    assert_eq(lsp_test_rows(lsp_test_field(obligations, "availability_matrix")).len(), 12)
+}
+
+#Test("jet.reasoning gates local_obligations on clean check: current, stale after edit/error, and unavailable when never clean") {
+    ^server: lsp_test_server()
+    clean_uri: "file:///w/obligations.jet"
+    clean_src: `run: fn() {
+    ^values: [Int]{1, 2}
+    values.push(3)
+    print("{values.len()}")
+}
+`
+    lsp_test_open(server, clean_uri, clean_src)
+    clean_doc: server.diagnostic_state.docs.get(clean_uri) ?? panic("open doc missing")
+    clean_checked: server.check(clean_doc)
+    assert(lsp_checked_is_clean(clean_checked), "initial document must check clean")
+    if clean_checked.index == .Val(idx) {
+        server.clean_local_obligations[clean_uri] = semindex_local_obligations_for_editor(true, Val(idx.local_obligations), None, "", "")
+    }
+    server.published[clean_uri] = clean_checked
+
+    quoted_uri: foundation_json_quote(clean_uri)
+    fresh_res: lsp_test_result(server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
+    fresh_lo: lsp_test_field(fresh_res, "local_obligations")
+    assert_eq(lsp_test_text(fresh_lo, "freshness"), "current")
+    assert_eq(lsp_test_text(fresh_lo, "coverage"), "checked")
+
+    // 1. Edit document text without a fresh check -> digest mismatch makes retained facts `stale`.
+    edited_src: `run: fn() {
+    ^values: [Int]{1, 2, 4}
+    values.push(3)
+    print("{values.len()}")
+}
+`
+    edit_params: lsp_test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":2}},\"contentChanges\":[{{\"text\":{foundation_json_quote(edited_src)}}}]}}")
+    assert_eq(lsp_update_document(server.diagnostic_state, Val(edit_params), is_open: false), Val(clean_uri))
+    edited_res: lsp_test_result(server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
+    edited_lo: lsp_test_field(edited_res, "local_obligations")
+    assert_eq(lsp_test_text(edited_lo, "freshness"), "stale")
+    assert_eq(lsp_test_text(edited_lo, "coverage"), "stale")
+
+    // 2. Edit document into invalid syntax and re-check -> clean-check gate must NOT present
+    // partial recovered state as fresh; it retains last clean check marked `stale`.
+    invalid_src: `run: fn() {
+    ^values: [Int]{1, 2}
+    values.push(
+`
+    bad_params: lsp_test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":3}},\"contentChanges\":[{{\"text\":{foundation_json_quote(invalid_src)}}}]}}")
+    assert_eq(lsp_update_document(server.diagnostic_state, Val(bad_params), is_open: false), Val(clean_uri))
+    bad_doc: server.diagnostic_state.docs.get(clean_uri) ?? panic("open doc missing")
+    bad_checked: server.check(bad_doc)
+    assert(!lsp_checked_is_clean(bad_checked), "invalid syntax must not check clean")
+    server.published[clean_uri] = bad_checked
+    stale_res: lsp_test_result(server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
+    stale_lo: lsp_test_field(stale_res, "local_obligations")
+    assert_eq(lsp_test_text(stale_lo, "freshness"), "stale")
+    assert_eq(lsp_test_text(stale_lo, "coverage"), "stale")
+
+    // 3. A document that has never passed a clean check must report `unavailable`,
+    // never empty checked facts.
+    broken_uri: "file:///w/never_clean.jet"
+    lsp_test_open(server, broken_uri, "run: fn() {{ values.push(\n")
+    broken_res: lsp_test_result(server, "workspace/executeCommand", lsp_test_reasoning_params("[{foundation_json_quote(broken_uri)}]"))
+    broken_lo: lsp_test_field(broken_res, "local_obligations")
+    assert_eq(lsp_test_text(broken_lo, "freshness"), "unavailable")
+    assert_eq(lsp_test_text(broken_lo, "coverage"), "unavailable")
+    assert_eq(lsp_test_rows(lsp_test_field(broken_lo, "points")).len(), 0)
 }
 
 LSPBudgetTestRoot: struct {

@@ -4,6 +4,7 @@
 use {
     lsp_diag_term: core.term
     jet_foundation.[Diagnostic, DiagnosticRecord, DiagnosticRecordOrigin, Span, diagnostic_cause_matches, diagnostic_record, diagnostic_tier_word, foundation_json_quote, sha256_hex]
+    jet_semindex.[semindex_local_obligations_for_editor]
 }
 
 // One framed JSON-RPC message: its header counts bytes, not characters.
@@ -269,7 +270,21 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     }
     server.diagnostic_state.diagnostic_targets[uri] = targets
     server.diagnostic_state.checked_modules[uri] = lsp_checked_module_paths(checked)
+    if lsp_checked_is_clean(checked) {
+        if checked.index == .Val(idx) {
+            server.clean_local_obligations[uri] = semindex_local_obligations_for_editor(true, Val(idx.local_obligations), None, "", "")
+        }
+    }
     server.published[uri] = checked
+}
+
+// Whether a checked result passed with a semantic index and zero error diagnostics.
+lsp_checked_is_clean: fn(checked: LSPChecked) -> Bool Never! {
+    if checked.index == None -> return false
+    loop diagnostic in checked.diagnostics {
+        if !lsp_record_is_warning(lsp_diagnostic_record(diagnostic), diagnostic) -> return false
+    }
+    true
 }
 
 // A group's items and the document version they are bound to. Their ranges
@@ -352,6 +367,7 @@ lsp_workspace_diagnostic_response: fn(server: LSPServer, params: Dyn?, id: Dyn) 
 // publication held. The state changes even when a clear's write fails.
 lsp_close_document: fn(server: ^LSPServer, uri: String, stdout: ^lsp_diag_term.Stdout) -[IO]> IOError! {
     ^_: server.published.remove(uri)
+    ^_: server.clean_local_obligations.remove(uri)
     ^_: server.semantic_results.remove(uri)
     lsp_close_document_state(^server.diagnostic_state, uri, ^stdout) ?? return Err(err)
 }

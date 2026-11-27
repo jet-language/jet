@@ -31,6 +31,9 @@ use jet_foundation.[
     ForKind,
     Func,
     Item,
+    LOCAL_OBLIGATIONS_SCHEMA,
+    LOCAL_OBLIGATIONS_SCHEMA_VERSION,
+    LocalObligationPoint,
     NamedSpan,
     LValue,
     DerivationDisposition,
@@ -2157,6 +2160,60 @@ sema_compiler_index_collect_checked_locals: fn(function: FnBody, module_identity
     }
 }
 
+SemaLineCol: struct {
+    line: Int,
+    column: Int,
+}
+
+sema_compiler_index_line_col: fn(source: String, offset: Int) -> SemaLineCol Never! {
+    bytes: source.bytes()
+    ^line: 1
+    ^col: 1
+    limit: if offset < 0 -> 0 else if offset > bytes.len() -> bytes.len() else -> offset
+    ^i: 0
+    loop i < limit {
+        if bytes[i] == (U8{10}) {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    SemaLineCol{line: line, column: col}
+}
+
+sema_compiler_index_local_obligation: fn(point: LocalObligationPoint, source_id: String, source_sha256: String, source_text: String, function_key: String, truncated: Bool) -> TComptimeValue Never! {
+    pos: sema_compiler_index_line_col(source_text, point.span.start)
+    line: pos.line
+    col: pos.column
+    binding_id: "binding:{function_key}:{point.binding_name}@{point.binding_span.start}"
+    TComptimeValue.Struct{
+        type_name: "CompilerLocalObligation",
+        fields: [TComptimeField]{
+            TComptimeField{name: "schema", value: sema_compiler_index_string(LOCAL_OBLIGATIONS_SCHEMA)},
+            TComptimeField{name: "schema_version", value: sema_compiler_index_int(LOCAL_OBLIGATIONS_SCHEMA_VERSION)},
+            TComptimeField{name: "source_id", value: sema_compiler_index_string(source_id)},
+            TComptimeField{name: "source_sha256", value: sema_compiler_index_string(source_sha256)},
+            TComptimeField{name: "byte", value: sema_compiler_index_int(point.span.start)},
+            TComptimeField{name: "edge", value: sema_compiler_index_string(point.edge)},
+            TComptimeField{name: "line", value: sema_compiler_index_int(line)},
+            TComptimeField{name: "column", value: sema_compiler_index_int(col)},
+            TComptimeField{name: "method", value: sema_compiler_index_string("static_derivation")},
+            TComptimeField{name: "freshness", value: sema_compiler_index_string("current")},
+            TComptimeField{name: "binding_id", value: sema_compiler_index_string(binding_id)},
+            TComptimeField{name: "binding_name", value: sema_compiler_index_string(point.binding_name)},
+            TComptimeField{name: "binding_mutable", value: sema_compiler_index_bool(point.binding_mutable)},
+            TComptimeField{name: "access_required", value: sema_compiler_index_string(point.access_required)},
+            TComptimeField{name: "access_available", value: sema_compiler_index_bool(point.access_available)},
+            TComptimeField{name: "ownership_state", value: sema_compiler_index_string(point.ownership_state)},
+            TComptimeField{name: "reachability_state", value: sema_compiler_index_string(point.reachability_state)},
+            TComptimeField{name: "truncated", value: sema_compiler_index_bool(truncated)},
+            TComptimeField{name: "runtime_execution", value: sema_compiler_index_string("not_observed")},
+        },
+    }
+}
+
 // `source_digest` is the digest of the checked entry text, which the caller
 // takes once for the index and the diagnostics' origins alike.
 sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, source_digest: String, module_sources: [SemaCompilerModuleSource]) -> SemaCompilerSemanticIndexFacts {
@@ -2168,6 +2225,7 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
     ^effects: [TComptimeValue]{}
     ^outputs: [TComptimeValue]{}
     ^state_graphs: [TComptimeValue]{}
+    ^local_obligations: [TComptimeValue]{}
     // Every local the index could not key in its body (sema_compiler_index_body_key).
     ^refused: [String]{}
     loop registered_module_index in 0..<registration.modules.len() {
@@ -2231,6 +2289,8 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
     loop checked_module in graph.modules {
         module_index: sema_registration_module_index(registration, checked_module.module_identity) ?? next
         registered_module: registration.modules[module_index]
+        module_source_text: sema_compiler_index_module_source(module_sources, checked_module.module_identity) ?? ""
+        module_source_sha256: if module_source_text.len() > 0 -> sha256_hex(module_source_text) else -> source_digest
         // A local's key is in the symbols of the body whose check recorded
         // the reference (SemaNameReferenceFact.body), found by that body's
         // key; the first body of a key is the one its references were
@@ -2269,7 +2329,10 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
                 parameter_key: sema_compiler_index_body_key(registration.symbols, function.tree.symbols, parameter_id, parameter.name, parameter.span, function.key, ^refused) ?? next
                 sema_compiler_index_append_definition(registration, module_index, parameter_symbol, Val(parameter_key), function_views, ^definitions, ^definition_keys)
             }
-            sema_compiler_index_collect_checked_locals(function, checked_module.module_identity, function.key, registration, module_index, function_views, ^definitions, ^definition_keys, ^refused)
+            sema_compiler_index_collect_checked_locals(function, checked_module.module_identity, function.key, registration, module_index, function_views, definitions, definition_keys, refused)
+            loop point in function.local_obligations {
+                local_obligations.push(sema_compiler_index_local_obligation(point, registered_module.source_file, module_source_sha256, module_source_text, function.key, function.local_obligations_truncated))
+            }
         }
         loop call in checked_module.call_facts {
             value: sema_compiler_index_call(call, registration, registered_module.module_name, registered_module.source_file) ?? next
@@ -2327,6 +2390,7 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
             TComptimeField{name: "state_graphs", value: TComptimeValue.List{values: state_graphs}},
             TComptimeField{name: "fact_registry", value: sema_compiler_index_fact_registry(registration)},
             TComptimeField{name: "derivations", value: derivations.value},
+            TComptimeField{name: "local_obligations", value: TComptimeValue.List{values: local_obligations}},
         },
     }
     SemaCompilerSemanticIndexFacts{value: index, complete: missing == "", missing: missing}

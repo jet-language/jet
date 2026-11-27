@@ -1,0 +1,67 @@
+// Runnable example exercising checked local obligations exposed by
+// `jet inspect semindex Examples/Tooling/LocalObligations.jet --json`:
+// shadowing, branch joins, moved places, partly moved places, active read
+// views released after last use, Fixed backing borrowed until close, and
+// statement reachability.
+use core.mem
+
+BoxPair: struct {
+    left: [Int],
+    right: [Int],
+}
+
+consume_list: fn(items: ^^[Int]) -> Int {
+    items.len()
+}
+
+shadowing_and_join: fn(flag: Bool) -> Int {
+    ^total: 10
+    if flag {
+        total = 20
+        step: total + 1
+        total = step
+    } else {
+        total = 30
+        step: total + 2
+        total = step
+    }
+    total
+}
+
+moved_and_partly_moved: fn() -> Int {
+    ^values: [Int]{1, 2, 3}
+    values.push(4)
+    moved_len: consume_list(values.move())
+
+    ^pair: BoxPair{left: [Int]{10, 20}, right: [Int]{30, 40}}
+    taken_left: pair.left.move()
+    right_len: pair.right.len()
+    moved_len + taken_left.len() + right_len
+}
+
+views_and_fixed_backing: fn() -> Int {
+    ^text: "alpha:beta"
+    view: text.before(":")
+    first_len: view.len()
+    // After `view`'s last use, `text` is writable again.
+    text = "gamma"
+
+    ^backing: [U8#64]{ uninit }
+    fixed: mem.Fixed.over(backing)
+    slot: fixed.alloc(7)
+    slot_val: slot + 0
+    close(fixed)
+
+    ^boxed: [Int]?{Val([Int]{1, 2})}
+    if boxed.in_place() == .Val(inner) {
+        inner.push(9)
+    }
+    first_len + text.len() + slot_val
+}
+
+run: fn() {
+    a: shadowing_and_join(true)
+    b: moved_and_partly_moved()
+    c: views_and_fixed_backing()
+    print("{a + b + c}")
+}
