@@ -13,12 +13,14 @@ use {
         Binding,
         BLOCK_COMMENT_OPEN,
         COMMENT_PREFIX,
+        CtFloat,
         Diagnostic,
         DIAGNOSTIC_ERROR,
         DIAGNOSTIC_LINT,
         Expr,
         FencedStatement,
         Func,
+        IdentifierClass,
         ImportDecl,
         Item,
         MARKER_HTML,
@@ -34,6 +36,9 @@ use {
         TextEdit,
         Type,
         UnOp,
+        ast_comptime_debug_escape,
+        ast_comptime_float_text,
+        classify_identifier,
         diagnostic_registry_row,
         expr_source_start,
         expr_span,
@@ -67,6 +72,9 @@ use {
         Token,
         lex,
         lex_generated,
+        parse_float_literal,
+        parse_integer_literal,
+        strip_underscores,
     ]
 }
 
@@ -428,7 +436,9 @@ jfmt_source_privacy_before: fn(f: JetFmt, name_start_value: Int) -> String Never
     if jfmt_src_text(f, f.source_toks[code[1]].span.start, f.source_toks[code[1]].span.end) == "package" -> "priv(package) " else -> ""
 }
 
-jfmt_is_generated_label: fn(name: String) -> Bool Never! { name.starts_with("__jet_") }
+jfmt_is_generated_label: fn(name: String) -> Bool Never! {
+    classify_identifier(name) == IdentifierClass.Reserved
+}
 
 // ---- inline eligibility ----
 
@@ -682,44 +692,6 @@ jfmt_item_span_end: fn(item: Item) -> Int Never! {
 
 // ---- literal spellings ----
 
-jfmt_digit_value: fn(byte: U8) -> Int Never! {
-    value: Int{byte}
-    if {
-        value >= 48 && value <= 57 -> value - 48
-        value >= 97 && value <= 122 -> value - 87
-        value >= 65 && value <= 90 -> value - 55
-        else -> 99
-    }
-}
-
-// Radix or decimal i64 parsing of `digits[start..]`.
-jfmt_parse_radix: fn(digits: [U8], start: Int, radix: Int, allow_sign: Bool) -> Int? Never! {
-    ^index: start
-    ^negative: false
-    if allow_sign && index < digits.len() && (digits[index] == 43 || digits[index] == 45) {
-        negative = digits[index] == 45
-        index += 1
-    }
-    if index >= digits.len() -> return None
-    ^value: 0
-    loop index < digits.len() {
-        digit: jfmt_digit_value(digits[index])
-        if digit >= radix -> return None
-        if {
-            negative -> {
-                if value < (-9223372036854775807 - 1 + digit) /% radix -> return None
-                value = value * radix - digit
-            }
-            else -> {
-                if value > (9223372036854775807 - digit) /% radix -> return None
-                value = value * radix + digit
-            }
-        }
-        index += 1
-    }
-    Val(value)
-}
-
 // S34/S67: re-emit an integer literal exactly as the author spelled it
 // (radix prefix, digit separators, hex case). Falls back to plain decimal
 // when the source slice doesn't round-trip to the same value.
@@ -727,58 +699,47 @@ jfmt_int_literal_spelling: fn(f: JetFmt, span: Span, value: Int, raw: String?) -
     if raw == .Val(text) -> return text
     if !jfmt_src_valid(f, span.start, span.end) -> return "{value}"
     slice: jfmt_src_text(f, span.start, span.end)
-    ^cleaned: [U8]{}
-    loop byte in slice.bytes() {
-        if byte != 95 -> cleaned.push(byte)
-    }
-    ^parsed: Int?{None}
-    prefixed: cleaned.len() >= 2 && cleaned[0] == 48
-    if {
-        prefixed && (cleaned[1] == 120 || cleaned[1] == 88) -> {
-            parsed = jfmt_parse_radix(cleaned, 2, 16, false)
+    if slice.starts_with("-") {
+        magnitude: slice.removeprefix("-")
+        if parse_integer_literal(magnitude) == .Val(number) && -number == value -> return slice
+        if value == -9223372036854775807 - 1 && strip_underscores(magnitude) == "9223372036854775808" {
+            return slice
         }
-        prefixed && (cleaned[1] == 111 || cleaned[1] == 79) -> {
-            parsed = jfmt_parse_radix(cleaned, 2, 8, false)
-        }
-        prefixed && (cleaned[1] == 98 || cleaned[1] == 66) -> {
-            parsed = jfmt_parse_radix(cleaned, 2, 2, false)
-        }
-        else -> parsed = jfmt_parse_radix(cleaned, 0, 10, true)
+        return "{value}"
     }
-    if parsed == .Val(number) {
-        if number == value -> return slice
+    if slice.starts_with("+") {
+        magnitude: slice.removeprefix("+")
+        if parse_integer_literal(magnitude) == .Val(number) && number == value -> return slice
+        return "{value}"
     }
+    if parse_integer_literal(slice) == .Val(number) && number == value -> return slice
     "{value}"
 }
 
 // S34/S67: a source float keeps its raw spelling; sema-created floats use the
-// canonical numeric formatter.
-jfmt_float_literal_spelling: fn(value: Float, raw: String?) -> String Never! {
+// foundation float text formatter.
+jfmt_float_literal_spelling: fn(f: JetFmt, span: Span, value: Float, raw: String?) -> String Never! {
     if raw == .Val(text) -> return text
-    jfmt_fmt_float(value)
-}
-
-// `{:.1}` for a finite integral value, else `{}`.
-jfmt_fmt_float: fn(value: Float) -> String Never! {
-    text: "{value}"
-    if value == value && value - value == 0.0 && !text.contains(".") && !text.contains("e") && !text.contains("E") {
+    zero: Float{0.0}
+    one: Float{1.0}
+    if jfmt_src_valid(f, span.start, span.end) {
+        slice: jfmt_src_text(f, span.start, span.end)
+        if parse_float_literal(slice) == .Val(number) && number == value && (number != zero || one / number == one / value) {
+            return slice
+        }
+    }
+    text: ast_comptime_float_text(CtFloat.F64{value: value})
+    if value == value && value - value == zero && !text.contains(".") && !text.contains("e") && !text.contains("E") {
         return "{text}.0"
     }
     text
 }
 
 jfmt_fmt_char: fn(value: String) -> String Never! {
-    if value.bytes().len() == 1 && value.bytes()[0] == 13 -> return "'\\r'"
-    if value == {
-        "'" -> "'\\''"
-        "\\" -> "'\\\\'"
-        "\n" -> "'\\n'"
-        "\t" -> "'\\t'"
-        else -> {
-            control: if value.bytes().len() > 0 -> jfmt_control_at(value.bytes(), 0) else -> -1
-            if control >= 0 -> "'\\u{{{control.to_radix(16)}}}'" else -> "'{value}'"
-        }
-    }
+    escaped: ast_comptime_debug_escape(value, true)
+    if escaped != value -> return "'{escaped}'"
+    control: if value.bytes().len() > 0 -> jfmt_control_at(value.bytes(), 0) else -> -1
+    if control >= 0 -> "'\\u{{{control.to_radix(16)}}}'" else -> "'{value}'"
 }
 
 // The control character a formatted literal spells as `\u{…}` that starts at
@@ -809,17 +770,13 @@ jfmt_escape_str_multiline: fn(text: String) -> String Never! {
         byte: bytes[at]
         control: if byte == 9 || byte == 13 -> -1 else -> jfmt_control_at(bytes, at)
         if {
-            byte == 92 -> {
-                out.push(byte)
-                out.push(byte)
+            byte == 92 || byte == 13 -> {
+                single: String.from_bytes([U8]{byte}) ?? ""
+                loop esc in ast_comptime_debug_escape(single, false).bytes() -> out.push(esc)
             }
             byte == 123 || byte == 125 -> {
                 out.push(byte)
                 out.push(byte)
-            }
-            byte == 13 -> {
-                out.push(U8{92})
-                out.push(U8{114})
             }
             control >= 0 -> {
                 jfmt_push_scalar_escape(^out, control)
@@ -833,33 +790,14 @@ jfmt_escape_str_multiline: fn(text: String) -> String Never! {
 }
 
 jfmt_escape_str_lit: fn(text: String) -> String Never! {
-    bytes: text.bytes()
+    escaped: ast_comptime_debug_escape(text, false)
+    bytes: escaped.bytes()
     ^out: [U8]{}
     ^at: 0
     loop at < bytes.len() {
         byte: bytes[at]
         control: jfmt_control_at(bytes, at)
         if {
-            byte == 92 -> {
-                out.push(U8{92})
-                out.push(U8{92})
-            }
-            byte == 10 -> {
-                out.push(U8{92})
-                out.push(U8{110})
-            }
-            byte == 9 -> {
-                out.push(U8{92})
-                out.push(U8{116})
-            }
-            byte == 13 -> {
-                out.push(U8{92})
-                out.push(U8{114})
-            }
-            byte == 34 -> {
-                out.push(U8{92})
-                out.push(U8{34})
-            }
             byte == 123 || byte == 125 -> {
                 out.push(byte)
                 out.push(byte)

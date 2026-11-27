@@ -1,0 +1,111 @@
+// Tests for lexer/foundation-backed literal & reserved-name formatting and
+// formatter idempotency across empty-lambda and wrapped-branch patterns.
+use {
+    jet_foundation.[Span]
+    jet_lexer.[Token]
+    jet_parser.[
+        jet_format_source,
+        jfmt_escape_str_lit,
+        jfmt_escape_str_multiline,
+        jfmt_float_literal_spelling,
+        jfmt_fmt_char,
+        jfmt_int_literal_spelling,
+        jfmt_is_generated_label,
+        jfmt_member_name_prefix,
+        jfmt_new,
+        parse_source,
+    ]
+}
+
+fmt_wave2_stable: fn(source: String) -> String {
+    first: parser_test_format(source)
+    second: parser_test_format(first)
+    assert_eq(second, first)
+    first
+}
+
+#Test("fmt_foundation_lexer_backed_int_and_float_literal_spellings") {
+    source: `run: fn() {
+    hex: 0xFF_00
+    oct: 0o755
+    bin: 0b1010_0101
+    dec: 1_000_000
+    low: -9223372036854775808
+    flt: 1_000.25
+    sci: 2.5e-3
+    whole: 4.0
+    _ = hex
+    _ = oct
+    _ = bin
+    _ = dec
+    _ = low
+    _ = flt
+    _ = sci
+    _ = whole
+}
+`
+    formatted: fmt_wave2_stable(source)
+    assert(formatted.contains("hex: 0xFF_00"))
+    assert(formatted.contains("oct: 0o755"))
+    assert(formatted.contains("bin: 0b1010_0101"))
+    assert(formatted.contains("dec: 1_000_000"))
+    assert(formatted.contains("low: -9223372036854775808"))
+    assert(formatted.contains("flt: 1000.25"))
+    assert(formatted.contains("sci: 2.5e-3"))
+    assert(formatted.contains("whole: 4.0"))
+
+    // Direct helper checks: round-tripping source slices and synthetic fallbacks.
+    empty: parse_source("".bytes()).program
+    f_int: jfmt_new(empty, "0x1a_2b", [Token]{}, false)
+    assert_eq(jfmt_int_literal_spelling(f_int, Span{start: 0, end: 7}, 6699, None), "0x1a_2b")
+    assert_eq(jfmt_int_literal_spelling(f_int, Span{start: 0, end: 7}, 42, None), "42")
+
+    f_neg: jfmt_new(empty, "-9_223_372_036_854_775_808", [Token]{}, false)
+    assert_eq(jfmt_int_literal_spelling(f_neg, Span{start: 0, end: 26}, -9223372036854775807 - 1, None), "-9_223_372_036_854_775_808")
+
+    f_flt: jfmt_new(empty, "1_000.5", [Token]{}, false)
+    assert_eq(jfmt_float_literal_spelling(f_flt, Span{start: 0, end: 7}, Float{1000.5}, None), "1_000.5")
+    assert_eq(jfmt_float_literal_spelling(f_flt, Span{start: 0, end: 0}, Float{3.0}, None), "3.0")
+    assert_eq(jfmt_float_literal_spelling(f_flt, Span{start: 0, end: 0}, Float{1.25}, None), "1.25")
+}
+
+#Test("fmt_foundation_char_and_string_escaping_matches_canonical_spellings") {
+    assert_eq(jfmt_fmt_char("'"), "'\\''")
+    assert_eq(jfmt_fmt_char("\\"), "'\\\\'")
+    assert_eq(jfmt_fmt_char("\n"), "'\\n'")
+    assert_eq(jfmt_fmt_char("\t"), "'\\t'")
+    assert_eq(jfmt_fmt_char("\r"), "'\\r'")
+    assert_eq(jfmt_fmt_char("\u{0}"), "'\\u{{0}}'")
+    assert_eq(jfmt_fmt_char("a"), "'a'")
+
+    assert_eq(jfmt_escape_str_lit("a\\b\nc\td\re\"f{{g}}\u{7f}"), "a\\\\b\\nc\\td\\re\\\"f{{{{g}}}}\\u{{7f}}")
+    assert_eq(jfmt_escape_str_multiline("a\\b\tc\rd\"e{{f}}\u{1b}"), "a\\\\b\tc\\rd\"e{{{{f}}}}\\u{{1b}}")
+}
+
+#Test("fmt_foundation_reserved_names_and_generated_prefixes") {
+    assert(jfmt_is_generated_label("__jet_value_loop_1"))
+    assert(jfmt_is_generated_label("__internal"))
+    assert(!jfmt_is_generated_label("outer"))
+    assert(!jfmt_is_generated_label("_helper"))
+
+    assert_eq(jfmt_member_name_prefix("pkg.mod"), "__jet_pkg_dmod_d")
+    assert_eq(jfmt_member_name_prefix("__jet_pkg_dmod"), "__jet_pkg_dmod_d")
+}
+
+#Test("fmt_foundation_empty_lambdas_and_wrapped_branches_are_idempotent") {
+    source: `on_event: fn(cb: fn() Never!) {
+    cb()
+}
+
+run: fn(flag: Bool, alpha: Int, beta: Int, gamma: Int) -> Int {
+    on_event(fn() {})
+    if flag && alpha > 0 && beta > 0 && gamma > 0 && alpha + beta + gamma > 100 && alpha * beta > gamma {
+        return alpha + beta
+    }
+    if flag -> alpha else -> beta
+}
+`
+    formatted: fmt_wave2_stable(source)
+    assert(formatted.contains("on_event(fn() {{}})"))
+    assert_eq(jet_format_source(formatted, false).text, formatted)
+}
