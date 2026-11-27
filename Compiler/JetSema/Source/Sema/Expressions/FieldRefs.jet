@@ -1,48 +1,100 @@
-// A field as a value: the prelude's `FieldRef<Model, T>`. Where one is
-// expected (a parameter, field or result), a bare `.name` is one: `.carrier`
-// names `Model`'s stored field `carrier`, visible where the dot is written,
-// and settles `T` as that field's type. A name `Model` doesn't declare is
-// E0302 at the dot, listing the fields it does; a chain (`.carrier.text`), a
-// call (`.carrier()`) or an upper-case selector (`.Carrier`) names no field.
-// A computed field stores nothing, so it is no `FieldRef` either.
+// Fields and key paths as values: the prelude's `FieldRef<Model, T>` and
+// `KeyPath<T, V>`.
 //
-// Inside a loop with no binding a bare `.name` reads the loop's item (`it`)
-// before any expected type does, so there it is no field reference; the
-// error says so and names `it`.
+// Where a `FieldRef<M, T>` is expected, a bare single-segment `.name` names
+// `M`'s stored field `name` and settles `T` as that field's type.
 //
-// The value is the struct literal of `FieldRef`'s one private field, `name`:
-// the field's declared name. Only the compiler writes that literal; no text
-// becomes a `FieldRef`.
+// Where a `KeyPath<T, V>` is expected (a parameter, field, binding, return, or
+// explicit `KeyPath<T, V>{.a.b}` literal), a leading-dot chain (`.title`,
+// `.address.city`) names a stored field chain of `T` (including `#7017` enum
+// shared fields) and settles `V` as the leaf field's type.
+//
+// Both types share one selector resolution, visibility, computed-field refusal,
+// bindingless-loop `it` guard (`E-SUBJECT-CALL`), and edit-distance typo
+// suggestion engine. Only the compiler constructs values of either type: user
+// struct literals naming their private fields fail with `E0605`.
 use jet_foundation.[
+    AST_EMPTY_CALL_ARG_FLAGS,
+    AST_NODE_GENERATED,
+    AccessConvention,
+    BinOp,
+    CallArg,
+    CallMark,
     Diagnostic,
+    EffectRowEntry,
     Expr,
     Field,
+    LValue,
+    Lambda,
+    LambdaBody,
+    LambdaParam,
+    NamedSpan,
+    PlaceAccess,
     Span,
+    Stmt,
+    Symbol,
+    SymbolID,
     SymbolKind,
     TextEdit,
     Type,
+    TypedLitBody,
+    ast_empty_lambda_meta,
     core_identity_in_module,
     diagnostic_with_edit,
     expr_source_start,
     expr_span,
+    type_identity_equal,
     type_name,
 ]
 
-// Whether `wanted` is the prelude's `FieldRef<M, T>` as resolved: a resolved
-// Core nominal is spelled `<module>.<leaf>`.
+SemaFieldChainStep: struct {
+    name: String,
+    span: Span,
+}
+
+SemaFieldChainResolved: struct {
+    segments: [String],
+    steps: [SemaStructFieldFact],
+    spans: [Span],
+    leaf_type: Type,
+}
+
+// Whether `wanted` is the prelude's `FieldRef<M, T>` or `KeyPath<T, V>` as
+// resolved: a resolved Core nominal is spelled `<module>.<leaf>`.
 sema_field_ref_resolved: fn(wanted: Type) -> Bool Never! {
-    if wanted == .Apply(written, args) -> return args.len() == 2 && sema_field_ref_name(written)
+    if wanted == .Apply(written, args) {
+        return args.len() == 2 && (sema_field_ref_name(written) || sema_key_path_name(written))
+    }
     false
 }
 
-// The prelude's `FieldRef<M, T>`, resolved, when `wanted` is one written
-// unresolved; None when it is none, or is one resolved already
-// (sema_field_ref_resolved). Only a name ending in the leaf is resolved,
-// which keeps the test off every other type.
+sema_key_path_resolved: fn(wanted: Type) -> Bool Never! {
+    if wanted == .Apply(written, args) -> return args.len() == 2 && sema_key_path_name(written)
+    false
+}
+
+// The prelude's `FieldRef<M, T>` or `KeyPath<T, V>`, resolved, when `wanted`
+// is written unresolved; None when it is neither or already resolved. Only a
+// name ending in the leaf is resolved, keeping the test off every other type.
 sema_field_ref_resolve: fn(wanted: Type, check: SemaBodyCheck) -> Type? {
-    if wanted == .Apply(written, args) && args.len() == 2 && written.ends_with("FieldRef") && !sema_field_ref_name(written) {
+    if wanted == .Apply(written, args) && args.len() == 2 {
+        if written.ends_with("FieldRef") && !sema_field_ref_name(written) {
+            resolved: sema_expr_expected_type(wanted, check.environment.*, check.program.*)
+            if resolved == .Apply(name, _) && sema_field_ref_name(name) -> return Val(resolved)
+        }
+        if written.ends_with("KeyPath") && !sema_key_path_name(written) {
+            resolved: sema_expr_expected_type(wanted, check.environment.*, check.program.*)
+            if resolved == .Apply(name, _) && sema_key_path_name(name) -> return Val(resolved)
+        }
+    }
+    None
+}
+
+sema_key_path_resolve: fn(wanted: Type, check: SemaBodyCheck) -> Type? {
+    if sema_key_path_resolved(wanted) -> return Val(wanted)
+    if wanted == .Apply(written, args) && args.len() == 2 && written.ends_with("KeyPath") {
         resolved: sema_expr_expected_type(wanted, check.environment.*, check.program.*)
-        if resolved == .Apply(name, _) && sema_field_ref_name(name) -> return Val(resolved)
+        if resolved == .Apply(name, _) && sema_key_path_name(name) -> return Val(resolved)
     }
     None
 }
@@ -51,27 +103,51 @@ sema_field_ref_name: fn(name: String) -> Bool Never! {
     name.ends_with(".FieldRef") && core_identity_in_module(name, "core.prelude")
 }
 
-// Whether `expr` is written as a field selector: a bare member chain or a
-// leading-dot upper-case name. Only these meet the `FieldRef` rule; any other
-// argument is an ordinary value of the parameter's type.
+sema_key_path_name: fn(name: String) -> Bool Never! {
+    name.ends_with(".KeyPath") && core_identity_in_module(name, "core.prelude")
+}
+
+sema_field_ref_is_key_path: fn(ref_type: Type) -> Bool Never! {
+    if ref_type == .Apply(name, _) -> return sema_key_path_name(name)
+    false
+}
+
+// Single-field bracket selector `[.name]` is parsed as an internal identifier
+// `\u{0}jet.layout.selector.<name>` (for `#Layout(columnar)`). Extract `<name>`.
+sema_field_ref_layout_selector_name: fn(expr: Expr) -> String? Never! {
+    if expr == .Ident(name, _, _) {
+        prefix: "\u{0}jet.layout.selector."
+        if name.starts_with(prefix) && name.len() > prefix.len() {
+            return Val(name.slice(prefix.len(), name.len()))
+        }
+    }
+    None
+}
+
+// Whether `expr` is written as a field or key-path selector: a bare member
+// chain, a leading-dot upper-case name, or a single-field bracket selector.
+// Only these meet the selector rule; any other argument is an ordinary value.
 sema_field_ref_selector: fn(expr: Expr) -> Bool Never! {
     if sema_expr_is_bare_member_chain(expr) -> return true
+    if sema_field_ref_layout_selector_name(expr) != None -> return true
     if expr == .EnumLit(type_name, _, _, _, leading_dot, _, _) {
         return leading_dot && type_name == ""
     }
     false
 }
 
-// The type a selector `expr` has where `ref_type` (a resolved `FieldRef<M,
-// T>`) is expected: `FieldRef<M, F>` for `M`'s field of type `F`. None after
-// a diagnostic in `diagnostics` when it names no field of `M`.
+// The type a selector `expr` has where `ref_type` (a resolved `FieldRef<M, T>`
+// or `KeyPath<T, V>`) is expected. None after a diagnostic in `diagnostics`.
 sema_field_ref_probe: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Type? {
+    if sema_field_ref_is_key_path(ref_type) {
+        chain: sema_field_ref_chain(expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
+        return sema_field_ref_value_type(ref_type, chain.leaf_type)
+    }
     fact: sema_field_ref_field(expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
     sema_field_ref_value_type(ref_type, fact.field_ty)
 }
 
-// `FieldRef<M, field_ty>` from a resolved `FieldRef<M, T>`; None for any
-// type that is not applied.
+// `FieldRef<M, field_ty>` or `KeyPath<M, field_ty>` from a resolved type.
 sema_field_ref_value_type: fn(ref_type: Type, field_ty: Type) -> Type? Never! {
     if ref_type == .Apply(name, args) {
         return Val(Type.Apply{name: name, args: [Type]{args[0].copy(), field_ty}})
@@ -79,9 +155,8 @@ sema_field_ref_value_type: fn(ref_type: Type, field_ty: Type) -> Type? Never! {
     None
 }
 
-// A selector where a `FieldRef<M, T>` is expected: the field reference it
-// names, checked against `expected`. Unhandled for any other expression or
-// expectation.
+// A selector where a `FieldRef<M, T>` or `KeyPath<T, V>` is expected: checked
+// against `expected`. Unhandled for any other expression or expectation.
 sema_field_ref_check: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     wanted: expected ?? return SemaDirectSpecialCheck{handled: false, value: None}
     if !sema_field_ref_selector(expr) -> return SemaDirectSpecialCheck{handled: false, value: None}
@@ -92,10 +167,37 @@ sema_field_ref_check: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> 
     sema_field_ref_check_as(expr, ref_type, expected, ^check)
 }
 
-// The selector `expr` checked as the resolved `FieldRef<M, T>` `ref_type`.
+// Explicit `KeyPath<T, V>{.field.sub}` typed literal: checks the selector
+// body where `KeyPath<T, V>` is expected. Any other body (such as
+// `KeyPath<T, V>{path_name: "x", ...}`) falls through to normal struct literal
+// checking, which refuses access to the private fields (`E0605`).
+sema_key_path_literal: fn(head: Type?, body: TypedLitBody, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    written_head: head ?? return SemaDirectSpecialCheck{handled: false, value: None}
+    kp_type: sema_key_path_resolve(written_head, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+    if body == .Value(selector) && sema_field_ref_selector(selector) {
+        built: sema_field_ref_check_as(selector, kp_type, Val(kp_type), ^check)
+        if !built.handled -> return built
+        checked: built.value.move() ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    }
+    SemaDirectSpecialCheck{handled: false, value: None}
+}
+
+// The selector `expr` checked as the resolved `FieldRef<M, T>` or
+// `KeyPath<T, V>` `ref_type`.
 sema_field_ref_check_as: fn(expr: Expr, ref_type: Type, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    fact: sema_field_ref_field(expr, ref_type, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     member_span: expr_span(expr)
+    if sema_field_ref_is_key_path(ref_type) {
+        chain: sema_field_ref_chain(expr, ref_type, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        value_type: sema_field_ref_value_type(ref_type, chain.leaf_type) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        loop index in 0..<chain.steps.len() {
+            check.context.name_references.push(sema_name_reference(chain.spans[index], chain.steps[index].symbol, Val(SymbolKind.Field)))
+        }
+        value: sema_key_path_value(value_type, chain.segments, member_span, ^check)
+        checked: value ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    }
+    fact: sema_field_ref_field(expr, ref_type, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     value_type: sema_field_ref_value_type(ref_type, fact.field_ty) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     value: sema_field_ref_value(value_type, fact.symbol.name, member_span, ^check)
     check.context.name_references.push(sema_name_reference(member_span, fact.symbol, Val(SymbolKind.Field)))
@@ -103,7 +205,55 @@ sema_field_ref_check_as: fn(expr: Expr, ref_type: Type, expected: Type?, check: 
     SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
-// `M`'s stored field the selector `expr` names, `M` being `ref_type`'s
+// Extract `.a.b.c` into ordered steps `[(a, span_a), (b, span_b), (c, span_c)]`.
+// Returns None for calls (`.a()`), uppercase `.Case`, or non-field chains.
+sema_field_ref_extract_chain: fn(expr: Expr) -> [SemaFieldChainStep]? Never! {
+    if sema_field_ref_layout_selector_name(expr) == .Val(member) {
+        return Val([SemaFieldChainStep]{SemaFieldChainStep{name: member, span: expr_span(expr)}})
+    }
+    if expr == .Field(base, member, span, _) {
+        if sema_expr_is_bare_subject(base) {
+            return Val([SemaFieldChainStep]{SemaFieldChainStep{name: member, span: span}})
+        }
+        ^prefix: sema_field_ref_extract_chain(base) ?? return None
+        prefix.push(SemaFieldChainStep{name: member, span: span})
+        return Val(prefix)
+    }
+    None
+}
+
+// Resolve a full stored-field chain for `KeyPath<T, V>`.
+sema_field_ref_chain: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFieldChainResolved? {
+    if ref_type == .Apply(_, ref_args) && ref_args.len() == 2 {
+        model: ref_args[0]
+        span: Span{start: expr_source_start(expr), end: expr_span(expr).end}
+        chain_text: if sema_field_ref_layout_selector_name(expr) == .Val(sel_name) -> ".{sel_name}" else if expr == .EnumLit(_, variant, _, _, _, _, _) -> ".{variant}" else -> sema_expr_bare_member_chain_text(expr)
+        if context.implicit_loop_subject_depth > 0 && sema_expr_is_bare_member_chain(expr) {
+            diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain_text}` reads the loop's item `it` here, not a key path on `{type_name(model)}`", "inside a loop with no binding a bare `.name` is `it{chain_text}`, a value of the item, before any expected type makes it a key path", "name the loop's binding (`loop item in …`) so `{chain_text}` names the key path, or write the item's field as `it{chain_text}`"))
+            return None
+        }
+        parsed: sema_field_ref_extract_chain(expr) ?? {
+            sema_field_ref_reject_non_chain(expr, model, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics)
+            return None
+        }
+        ^current: model
+        ^segments: [String]{}
+        ^steps: [SemaStructFieldFact]{}
+        ^spans: [Span]{}
+        loop step in parsed {
+            fact: sema_field_ref_resolve_step(current, step.name, step.span, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
+            segments.push(fact.symbol.name)
+            next_ty: fact.field_ty
+            steps.push(fact)
+            spans.push(step.span)
+            current = next_ty
+        }
+        return Val(SemaFieldChainResolved{segments: segments, steps: steps, spans: spans, leaf_type: current})
+    }
+    None
+}
+
+// `M`'s single stored field the selector `expr` names, `M` being `ref_type`'s
 // model. None after a diagnostic at the selector.
 sema_field_ref_field: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaStructFieldFact? {
     if ref_type == .Apply(_, ref_args) && ref_args.len() == 2 {
@@ -114,78 +264,169 @@ sema_field_ref_field: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvir
             diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain}` reads the loop's item `it` here, not a field of `{type_name(model)}`", "inside a loop with no binding a bare `.name` is `it{chain}`, a value of the item, before any expected type makes it a field reference", "name the loop's binding (`loop item in …`) so `{chain}` names the field, or write the item's field as `it{chain}`"))
             return None
         }
-        if model == .Named(name) {
-            return sema_field_ref_owner_field(expr, model, name, [Type]{}, chain, span, environment, program, ^scopes, ^context, ^diagnostics)
+        if expr == .Field(base, member, member_span, _) && sema_expr_is_bare_subject(base) {
+            return sema_field_ref_resolve_step(model, member, member_span, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
         }
-        if model == .Apply(name, args) {
-            return sema_field_ref_owner_field(expr, model, name, args, chain, span, environment, program, ^scopes, ^context, ^diagnostics)
-        }
-        diagnostics.push(sema_field_ref_no_struct(chain, model, span))
+        sema_field_ref_reject_non_chain(expr, model, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
     }
     None
 }
 
-// The field the selector `expr` (written `chain` at `span`) names of
-// `model`, the type `owner_name` applied to `owner_args`.
-sema_field_ref_owner_field: fn(
-    expr: Expr,
+// Resolve a single field segment `member` on `model` (struct, or enum with
+// shared fields when `is_key_path` is true).
+sema_field_ref_resolve_step: fn(
     model: Type,
-    owner_name: String,
-    owner_args: [Type],
+    member: String,
+    member_span: Span,
     chain: String,
-    span: Span,
+    full_span: Span,
+    is_key_path: Bool,
     environment: SemaScopeEnvironment,
     program: SemaProgramTables,
     scopes: ^SemaScopeTable,
     context: ^SemaCheckContext,
     diagnostics: ^[Diagnostic],
 ) -> SemaStructFieldFact? {
+    normalized: sema_expr_expected_type(sema_expr_unwrap_tag(model), environment, program)
+    owner_name: if normalized == {
+        .Named(name) -> name
+        .Apply(name, _) -> name
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+    }
+    owner_args: if normalized == {
+        .Apply(_, args) -> args
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
+    }
     if owner_name == "" || sema_type_name_is_generic(environment.generic_params, owner_name) {
-        diagnostics.push(sema_field_ref_no_struct(chain, model, span))
+        diagnostics.push(sema_field_ref_no_struct(chain, model, full_span, is_key_path))
         return None
     }
     owner_symbol: sema_expression_type_symbol(^scopes, environment, program, owner_name) ?? {
-        diagnostics.push(sema_field_ref_no_struct(chain, model, span))
-        return None
-    }
-    struct_def: sema_scope_declaration_struct(environment, program, owner_symbol.id) ?? {
-        diagnostics.push(sema_field_ref_no_struct(chain, model, span))
+        diagnostics.push(sema_field_ref_no_struct(chain, model, full_span, is_key_path))
         return None
     }
     shown: owner_symbol.name
     sees_private: sema_expr_sees_private_fields(context)
-    // The rows of the stored fields visible at the selector.
-    visible: loop (row, field) in struct_def.fields -> {
+    if sema_scope_declaration_struct(environment, program, owner_symbol.id) == .Val(struct_def) {
+        names: loop param in struct_def.type_params -> param.name
+        return sema_field_ref_find_in_fields(struct_def.fields, struct_def.inline_module, owner_symbol, shown, names, owner_args, member, member_span, chain, full_span, is_key_path, sees_private, environment, program, ^context, ^diagnostics)
+    }
+    if is_key_path {
+        if sema_scope_declaration_enum_env(environment, program, owner_symbol.id) == .Val(enum_def) {
+            if enum_def.fields.len() > 0 {
+                names: loop param in enum_def.type_params -> param.name
+                return sema_field_ref_find_in_fields(enum_def.fields, None, owner_symbol, shown, names, owner_args, member, member_span, chain, full_span, true, sees_private, environment, program, ^context, ^diagnostics)
+            }
+        }
+    }
+    diagnostics.push(sema_field_ref_no_struct(chain, model, full_span, is_key_path))
+    None
+}
+
+// Shared stored-field lookup across struct fields and enum shared fields.
+sema_field_ref_find_in_fields: fn(
+    fields: [Field],
+    inline_module: Span?,
+    owner_symbol: Symbol,
+    shown: String,
+    type_param_names: [String],
+    owner_args: [Type],
+    member: String,
+    member_span: Span,
+    chain: String,
+    full_span: Span,
+    is_key_path: Bool,
+    sees_private: Bool,
+    environment: SemaScopeEnvironment,
+    program: SemaProgramTables,
+    context: ^SemaCheckContext,
+    diagnostics: ^[Diagnostic],
+) -> SemaStructFieldFact? {
+    visible: loop (row, field) in fields -> {
         if field.computed != None -> next
-        if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner_symbol.module_identity, struct_def.inline_module, span, sees_private, environment, program) {
+        if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner_symbol.module_identity, inline_module, full_span, sees_private, environment, program) {
             next
         }
         row
     }
-    if expr == .Field(base, member, _, _) && sema_expr_is_bare_subject(base) {
-        names: loop param in struct_def.type_params -> param.name
-        loop field in struct_def.fields {
-            if field.name != member -> next
-            if field.computed != None {
-                diagnostics.push(sema_error("E0302", span, "`{chain}` is a computed field of `{shown}`", "a field reference names a stored field; a computed field stores nothing to name", "name one of `{shown}`'s stored fields: {sema_field_ref_list(struct_def.fields, visible)}"))
-                return None
-            }
-            if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner_symbol.module_identity, struct_def.inline_module, span, sees_private, environment, program) {
-                diagnostics.push(sema_expression_private_field_error(member, expr_span(expr)))
-                return None
-            }
-            return Val(sema_expression_struct_field_fact(field, owner_symbol, names, owner_args, environment, program, ^context))
+    noun: if is_key_path -> "a key path" else -> "a field reference"
+    loop field in fields {
+        if field.name != member -> next
+        if field.computed != None {
+            diagnostics.push(sema_error("E0302", full_span, "`{chain}` is a computed field of `{shown}`", "{noun} names a stored field; a computed field stores nothing to address", "name one of `{shown}`'s stored fields: {sema_field_ref_list(fields, visible)}"))
+            return None
         }
-        nearest: sema_field_ref_nearest(member, struct_def.fields, visible)
-        fix: if nearest == .Val(row) -> "did you mean `.{struct_def.fields[row].name}`?" else -> "name one of `{shown}`'s fields: {sema_field_ref_list(struct_def.fields, visible)}"
-        diagnostic: sema_error("E0302", span, "`{shown}` has no field `{member}`", "a field reference names a field `{shown}` declares; its fields are {sema_field_ref_list(struct_def.fields, visible)}", fix)
-        if nearest == .Val(row) {
-            diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: expr_span(expr), new_text: struct_def.fields[row].name}))
-        } else { diagnostics.push(diagnostic) }
-        return None
+        if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner_symbol.module_identity, inline_module, full_span, sees_private, environment, program) {
+            diagnostics.push(sema_expression_private_field_error(member, member_span))
+            return None
+        }
+        return Val(sema_expression_struct_field_fact(field, owner_symbol, type_param_names, owner_args, environment, program, ^context))
     }
-    sema_field_ref_refused(expr, chain, shown, struct_def.fields, visible, span, ^diagnostics)
+    nearest: sema_field_ref_nearest(member, fields, visible)
+    fix: if nearest == .Val(row) -> "did you mean `.{fields[row].name}`?" else -> "name one of `{shown}`'s fields: {sema_field_ref_list(fields, visible)}"
+    diagnostic: sema_error("E0302", full_span, "`{shown}` has no field `{member}`", "{noun} names a field `{shown}` declares; its fields are {sema_field_ref_list(fields, visible)}", fix)
+    if nearest == .Val(row) {
+        diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: member_span, new_text: fields[row].name}))
+    } else { diagnostics.push(diagnostic) }
     None
+}
+
+// Reject a selector that is not a valid field chain (uppercase `.Case`, call
+// `.field()`, or multi-segment chain on single-field `FieldRef`).
+sema_field_ref_reject_non_chain: fn(
+    expr: Expr,
+    model: Type,
+    chain: String,
+    span: Span,
+    is_key_path: Bool,
+    environment: SemaScopeEnvironment,
+    program: SemaProgramTables,
+    scopes: ^SemaScopeTable,
+    context: ^SemaCheckContext,
+    diagnostics: ^[Diagnostic],
+) {
+    normalized: sema_expr_expected_type(sema_expr_unwrap_tag(model), environment, program)
+    owner_name: if normalized == {
+        .Named(name) -> name
+        .Apply(name, _) -> name
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+    }
+    if owner_name == "" || sema_type_name_is_generic(environment.generic_params, owner_name) {
+        diagnostics.push(sema_field_ref_no_struct(chain, model, span, is_key_path))
+        return
+    }
+    owner_symbol: sema_expression_type_symbol(^scopes, environment, program, owner_name) ?? {
+        diagnostics.push(sema_field_ref_no_struct(chain, model, span, is_key_path))
+        return
+    }
+    sees_private: sema_expr_sees_private_fields(context)
+    if sema_scope_declaration_struct(environment, program, owner_symbol.id) == .Val(struct_def) {
+        visible: loop (row, field) in struct_def.fields -> {
+            if field.computed != None -> next
+            if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner_symbol.module_identity, struct_def.inline_module, span, sees_private, environment, program) {
+                next
+            }
+            row
+        }
+        sema_field_ref_refused(expr, chain, owner_symbol.name, struct_def.fields, visible, span, is_key_path, ^diagnostics)
+        return
+    }
+    if is_key_path {
+        if sema_scope_declaration_enum_env(environment, program, owner_symbol.id) == .Val(enum_def) {
+            if enum_def.fields.len() > 0 {
+                visible: loop (row, field) in enum_def.fields -> {
+                    if field.computed != None -> next
+                    if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner_symbol.module_identity, None, span, sees_private, environment, program) {
+                        next
+                    }
+                    row
+                }
+                sema_field_ref_refused(expr, chain, owner_symbol.name, enum_def.fields, visible, span, true, ^diagnostics)
+                return
+            }
+        }
+    }
+    diagnostics.push(sema_field_ref_no_struct(chain, model, span, is_key_path))
 }
 
 // The row in `visible` of the field of `fields` nearest `name`, as
@@ -212,16 +453,19 @@ sema_field_ref_nearest: fn(name: String, fields: [Field], visible: [Int]) -> Int
     if best < 0 || ambiguous -> None else -> Val(best)
 }
 
-// A selector whose `FieldRef` names a model this check doesn't know as a
-// struct: a type parameter, or a type that declares no fields.
-sema_field_ref_no_struct: fn(chain: String, model: Type, span: Span) -> Diagnostic Never! {
+// A selector whose `FieldRef` or `KeyPath` names a model with no addressable
+// fields: a type parameter, or a type declaring no stored fields.
+sema_field_ref_no_struct: fn(chain: String, model: Type, span: Span, is_key_path: Bool) -> Diagnostic Never! {
+    if is_key_path {
+        return sema_error("E0302", span, "`{chain}` names no field: `{type_name(model)}` has no stored fields this code knows", "a key path names a stored field of a struct (or a shared field of an enum), so the root must be a concrete type with stored fields, not a type parameter", "take the `KeyPath` as a parameter from a caller that names the concrete type")
+    }
     sema_error("E0302", span, "`{chain}` names no field: `{type_name(model)}` is no struct this code knows", "a field reference names a stored field of its `FieldRef`'s model, so the model must be a struct named here, not a type parameter", "take the `FieldRef` as a parameter from a caller that names the struct")
 }
 
-// A selector that names no single field: a chain, a call, or an
-// upper-case or payload-carrying name. `visible` are the rows of the fields
-// of `fields` it may name.
-sema_field_ref_refused: fn(expr: Expr, chain: String, shown: String, fields: [Field], visible: [Int], span: Span, diagnostics: ^[Diagnostic]) {
+// A selector that names no valid field or chain: a call, an upper-case or
+// payload-carrying name, or (for `FieldRef`) a multi-segment chain.
+sema_field_ref_refused: fn(expr: Expr, chain: String, shown: String, fields: [Field], visible: [Int], span: Span, is_key_path: Bool, diagnostics: ^[Diagnostic]) {
+    noun: if is_key_path -> "a key path" else -> "a field reference"
     if expr == .EnumLit(_, variant, _, payload, _, _, _) {
         lower: variant.lower()
         written: if payload.len() > 0 -> "`.{variant}(…)`" else -> "`.{variant}`"
@@ -230,7 +474,11 @@ sema_field_ref_refused: fn(expr: Expr, chain: String, shown: String, fields: [Fi
             if fields[row].name == lower -> named = true
         }
         fix: if named -> "write `.{lower}`" else -> "name one of `{shown}`'s fields: {sema_field_ref_list(fields, visible)}"
-        diagnostics.push(sema_error("E0302", span, "{written} names no field of `{shown}`", "a field reference is the field's own lower-case name, with no payload; an upper-case `.Name` is an enum case", fix))
+        diagnostics.push(sema_error("E0302", span, "{written} names no field of `{shown}`", "{noun} is the field's own lower-case name, with no payload; an upper-case `.Name` is an enum case", fix))
+        return
+    }
+    if is_key_path {
+        diagnostics.push(sema_error("E0302", span, "`{chain}` is not a valid key path on `{shown}`", "a key path is a chain of stored field names (such as `.address.city`), without calls or indexes", "name a stored field or chain starting with one of {sema_field_ref_list(fields, visible)}"))
         return
     }
     diagnostics.push(sema_error("E0302", span, "`{chain}` names no field of `{shown}`", "a field reference is one field's name; a longer chain or a call reads a value", "name the field itself, one of {sema_field_ref_list(fields, visible)}"))
@@ -262,4 +510,352 @@ sema_field_ref_value: fn(value_type: Type, name: String, span: Span, check: ^Sem
     }
     sema_check_unsupported(^check.context, "the field `{name}` (at offset {span.start}) has no `FieldRef` value: the prelude `FieldRef` declares no `name` field")
     None
+}
+
+// Build `root.seg0.seg1...` AST expression on a synthetic root local.
+sema_key_path_chain_expr: fn(root_expr: Expr, segments: [String], span: Span) -> Expr Never! {
+    ^current: root_expr
+    loop segment in segments {
+        current = Expr.Field{base: current, member: segment, span: span, id: AST_NODE_GENERATED}
+    }
+    current
+}
+
+// Build `root.seg0...seg_{n-1}` as an LValue for assignment.
+sema_key_path_lvalue: fn(root_expr: Expr, segments: [String], span: Span) -> LValue Never! {
+    ^base: root_expr
+    last: segments.len() - 1
+    loop index in 0..<last {
+        base = Expr.Field{base: base, member: segments[index], span: span, id: AST_NODE_GENERATED}
+    }
+    LValue.Field{base: base, field: segments[last], span: span}
+}
+
+sema_key_path_tcall_arg: fn(value: TExpr) -> TCallArg Never! {
+    TCallArg{value: value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
+}
+
+// Construct a `KeyPath<T, V>` value for `segments` by typechecking compiler-
+// synthesized `reader`, `writer`, and `modifier` lambdas through standard Sema
+// and wrapping them in `Shared<KeyPathOps<T, V>>`.
+sema_key_path_value: fn(value_type: Type, segments: [String], span: Span, check: ^SemaBodyCheck) -> TExpr? {
+    path_text: segments.join(".")
+    if value_type == .Apply(kp_name, kp_args) && kp_args.len() == 2 {
+        root_ty: kp_args[0]
+        leaf_ty: kp_args[1]
+        owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, kp_name) ?? {
+            sema_check_unsupported(^check.context, "the key path `{path_text}` has no `KeyPath` declaration in scope")
+            return None
+        }
+        shape: sema_scope_declaration_struct(check.environment.*, check.program.*, owner.id) ?? {
+            sema_check_unsupported(^check.context, "the key path `{path_text}` has no `KeyPath` struct shape")
+            return None
+        }
+        kp_param_names: loop param in shape.type_params -> param.name
+        ^name_field_fact: SemaStructFieldFact?{None}
+        ^ops_field_fact: SemaStructFieldFact?{None}
+        loop field in shape.fields {
+            if field.computed != None -> next
+            if field.name == "path_name" {
+                name_field_fact = Val(sema_expression_struct_field_fact(field, owner, kp_param_names, kp_args, check.environment.*, check.program.*, ^check.context))
+            } else if field.name == "ops" {
+                ops_field_fact = Val(sema_expression_struct_field_fact(field, owner, kp_param_names, kp_args, check.environment.*, check.program.*, ^check.context))
+            }
+        }
+        name_fact: name_field_fact ?? {
+            sema_check_unsupported(^check.context, "the prelude `KeyPath` declares no `path_name` field")
+            return None
+        }
+        ops_fact: ops_field_fact ?? {
+            sema_check_unsupported(^check.context, "the prelude `KeyPath` declares no `ops` field")
+            return None
+        }
+        ops_ty: if ops_fact.field_ty == .Shared(inner) -> inner else -> {
+            sema_check_unsupported(^check.context, "the prelude `KeyPath.ops` field is not `Shared<KeyPathOps<T, V>>`")
+            return None
+        }
+        graph: check.program.registration_graph
+        resolved_ops: sema_type_graph_lookup_symbol(graph, owner.module_identity, "KeyPathOps") ?? {
+            sema_check_unsupported(^check.context, "the prelude `KeyPathOps` struct was not found")
+            return None
+        }
+        ops_owner: sema_resolved_symbol(graph, resolved_ops)
+        ops_shape: sema_scope_declaration_struct(check.environment.*, check.program.*, ops_owner.id) ?? {
+            sema_check_unsupported(^check.context, "the prelude `KeyPathOps` has no struct shape")
+            return None
+        }
+        ops_param_names: loop param in ops_shape.type_params -> param.name
+        ^reader_fact_opt: SemaStructFieldFact?{None}
+        ^writer_fact_opt: SemaStructFieldFact?{None}
+        ^modifier_fact_opt: SemaStructFieldFact?{None}
+        loop field in ops_shape.fields {
+            if field.computed != None -> next
+            if field.name == "reader" {
+                reader_fact_opt = Val(sema_expression_struct_field_fact(field, ops_owner, ops_param_names, kp_args, check.environment.*, check.program.*, ^check.context))
+            } else if field.name == "writer" {
+                writer_fact_opt = Val(sema_expression_struct_field_fact(field, ops_owner, ops_param_names, kp_args, check.environment.*, check.program.*, ^check.context))
+            } else if field.name == "modifier" {
+                modifier_fact_opt = Val(sema_expression_struct_field_fact(field, ops_owner, ops_param_names, kp_args, check.environment.*, check.program.*, ^check.context))
+            }
+        }
+        reader_fact: reader_fact_opt ?? return None
+        writer_fact: writer_fact_opt ?? return None
+        modifier_fact: modifier_fact_opt ?? return None
+
+        // 1. Reader: `fn(__kp_root: T) -> V Never! { __kp_root.a.b }` (copied when non-Copy)
+        read_chain: sema_key_path_chain_expr(Expr.Ident{name: "__kp_root", span: span, id: AST_NODE_GENERATED}, segments, span)
+        read_body: if sema_ownership_type_is_copy(leaf_ty) -> read_chain else -> Expr.Copy{value: read_chain, span: span, id: AST_NODE_GENERATED}
+        reader_ast: Expr.Lambda{
+            lambda: Lambda{
+                take_names: [NamedSpan]{},
+                params: [LambdaParam]{LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Read}},
+                effects: None,
+                body: LambdaBody.Expr{value: read_body},
+                span: span,
+                meta: ast_empty_lambda_meta(),
+                result: None,
+            },
+            id: AST_NODE_GENERATED,
+        }
+        reader_val: sema_check_expression(reader_ast, Val(reader_fact.field_ty), ^check) ?? return None
+
+        // 2. Writer: `fn(__kp_root: ^T, __kp_val: ^^V) Never! { __kp_root.a.b = __kp_val.move() }`
+        write_lval: sema_key_path_lvalue(Expr.Ident{name: "__kp_root", span: span, id: AST_NODE_GENERATED}, segments, span)
+        val_moved: Expr.MethodCall{receiver: Expr.Ident{name: "__kp_val", span: span, id: AST_NODE_GENERATED}, method: "move", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        writer_ast: Expr.Lambda{
+            lambda: Lambda{
+                take_names: [NamedSpan]{},
+                params: [LambdaParam]{
+                    LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
+                    LambdaParam{name: "__kp_val", name_span: span, ty: Val(leaf_ty), ty_span: None, convention: AccessConvention.Move},
+                },
+                effects: None,
+                body: LambdaBody.Block{body: [Stmt]{Stmt.Assign{target: write_lval, op: None, op_span: span, value: val_moved}}},
+                span: span,
+                meta: ast_empty_lambda_meta(),
+                result: None,
+            },
+            id: AST_NODE_GENERATED,
+        }
+        writer_val: sema_check_expression(writer_ast, Val(writer_fact.field_ty), ^check) ?? return None
+
+        // 3. Modifier: `fn(__kp_root: ^T, __kp_fn: ^^fn(^V) Never!) Never! { __kp_fn(^__kp_root.a.b) }`
+        mod_chain: sema_key_path_chain_expr(Expr.Ident{name: "__kp_root", span: span, id: AST_NODE_GENERATED}, segments, span)
+        mod_call: Expr.CallValue{
+            callee: Expr.Ident{name: "__kp_fn", span: span, id: AST_NODE_GENERATED},
+            args: [CallArg]{CallArg{convention: AccessConvention.Write, expr: mod_chain, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: span})}},
+            span: span,
+            id: AST_NODE_GENERATED,
+        }
+        modifier_ast: Expr.Lambda{
+            lambda: Lambda{
+                take_names: [NamedSpan]{},
+                params: [LambdaParam]{
+                    LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
+                    LambdaParam{name: "__kp_fn", name_span: span, ty: None, ty_span: None, convention: AccessConvention.Move},
+                },
+                effects: None,
+                body: LambdaBody.Block{body: [Stmt]{Stmt.Expr{expr: mod_call}}},
+                span: span,
+                meta: ast_empty_lambda_meta(),
+                result: None,
+            },
+            id: AST_NODE_GENERATED,
+        }
+        modifier_val: sema_check_expression(modifier_ast, Val(modifier_fact.field_ty), ^check) ?? return None
+
+        ^reader_ref: sema_expression_field_ref(reader_fact.symbol, Val(ops_owner.id), reader_fact.field_ty)
+        reader_ref.boxed = reader_fact.boxed
+        ^writer_ref: sema_expression_field_ref(writer_fact.symbol, Val(ops_owner.id), writer_fact.field_ty)
+        writer_ref.boxed = writer_fact.boxed
+        ^modifier_ref: sema_expression_field_ref(modifier_fact.symbol, Val(ops_owner.id), modifier_fact.field_ty)
+        modifier_ref.boxed = modifier_fact.boxed
+        ops_lit: sema_tree_node(ops_ty, TExprKind.StructLit{fields: [TStructFieldValue]{
+            TStructFieldValue{field: reader_ref, value: reader_val, boxed: reader_fact.boxed},
+            TStructFieldValue{field: writer_ref, value: writer_val, boxed: writer_fact.boxed},
+            TStructFieldValue{field: modifier_ref, value: modifier_val, boxed: modifier_fact.boxed},
+        }}, span)
+        shared_method: TMethodRef{symbol: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Function, "", "jet_std.JetShared", "new"), name: "new", mangled: false, trait_owner: None, operator_identity: None}
+        shared_ops: sema_tree_node(Type.Shared{inner: ops_ty}, TExprKind.StaticCall{
+            owner: TStaticOwner.Prelude{rooted: true, path: "jet_std.JetShared", generics: [TPreludeArg]{TPreludeArg.Jet{ty: ops_ty}}},
+            owner_type: None,
+            method: shared_method,
+            type_args: [Type]{},
+            args: [TCallArg]{sema_key_path_tcall_arg(ops_lit)},
+        }, span)
+        text: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: path_text}}}, span)
+        ^name_ref: sema_expression_field_ref(name_fact.symbol, Val(owner.id), name_fact.field_ty)
+        name_ref.boxed = name_fact.boxed
+        ^ops_ref: sema_expression_field_ref(ops_fact.symbol, Val(owner.id), ops_fact.field_ty)
+        ops_ref.boxed = ops_fact.boxed
+        return Val(sema_tree_node(value_type, TExprKind.StructLit{fields: [TStructFieldValue]{
+            TStructFieldValue{field: name_ref, value: text, boxed: name_fact.boxed},
+            TStructFieldValue{field: ops_ref, value: shared_ops, boxed: ops_fact.boxed},
+        }}, span))
+    }
+    sema_check_unsupported(^check.context, "the key path `{path_text}` has an invalid `KeyPath` type")
+    None
+}
+
+// Whether `base_ty` is a struct or an enum with shared fields (a valid root
+// for direct `u[.field]` key-path indexing).
+sema_key_path_base_has_fields: fn(base_ty: Type, check: ^SemaBodyCheck) -> Bool {
+    normalized: sema_expr_expected_type(sema_expr_unwrap_tag(base_ty), check.environment.*, check.program.*)
+    owner_name: if normalized == {
+        .Named(name) -> name
+        .Apply(name, _) -> name
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+    }
+    if owner_name == "" -> return false
+    owner_symbol: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, owner_name) ?? return false
+    if sema_scope_declaration_struct(check.environment.*, check.program.*, owner_symbol.id) != None -> return true
+    if sema_scope_declaration_enum_env(check.environment.*, check.program.*, owner_symbol.id) == .Val(enum_def) {
+        return enum_def.fields.len() > 0
+    }
+    false
+}
+
+// Handle `u[.address.city]` (literal selector read) directly as `u.address.city`
+// after validating the key-path chain, giving zero-cost reads and full
+// `#EveryField` visibility.
+sema_key_path_index_selector_read: fn(base: Expr, base_ty: Type, index: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    if !sema_field_ref_selector(index) || !sema_key_path_base_has_fields(base_ty, ^check) {
+        return SemaDirectSpecialCheck{handled: false, value: None}
+    }
+    kp_ref: Type.Apply{name: "core.prelude.KeyPath", args: [Type]{base_ty, Type.Int}}
+    chain: sema_field_ref_chain(index, kp_ref, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    loop i in 0..<chain.steps.len() {
+        check.context.name_references.push(sema_name_reference(chain.spans[i], chain.steps[i].symbol, Val(SymbolKind.Field)))
+    }
+    field_expr: sema_key_path_chain_expr(base, chain.segments, span)
+    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(field_expr, expected, ^check)}
+}
+
+// Handle `u[p]` where `p: KeyPath<T, V>` by rewriting to `p.get(u)`.
+sema_key_path_index_read: fn(base: Expr, base_ty: Type, index: Expr, index_ty: Type, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    kp_type: sema_key_path_resolve(index_ty, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+    if kp_type == .Apply(_, kp_args) && kp_args.len() == 2 {
+        kp_root: sema_expr_expected_type(kp_args[0], check.environment.*, check.program.*)
+        actual_root: sema_expr_expected_type(base_ty, check.environment.*, check.program.*)
+        if !type_identity_equal(actual_root, kp_root) {
+            check.diagnostics.push(sema_error("E0505", expr_span(index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "indexing a value with a `KeyPath<T, V>` requires the path's root type `T` to match the value's type", "use a `KeyPath<{type_name(actual_root)}, …>` to index this value"))
+            return SemaDirectSpecialCheck{handled: true, value: None}
+        }
+        get_call: Expr.MethodCall{
+            receiver: index,
+            method: "get",
+            method_span: span,
+            owner_type_args: [Type]{},
+            type_args: [Type]{},
+            args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: base, span: expr_span(base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: None}},
+            id: AST_NODE_GENERATED,
+        }
+        return SemaDirectSpecialCheck{handled: true, value: sema_check_expression(get_call, expected, ^check)}
+    }
+    SemaDirectSpecialCheck{handled: false, value: None}
+}
+
+SemaKeyPathAssignResult: struct {
+    handled: Bool,
+    stmt: TStmt?,
+}
+
+// Check whether `target = expr` (or `target op= expr`) is a key-path index
+// write (`u[.a.b] = v`, `u[p] = v`, or compound `u[p] += d`).
+sema_key_path_try_assign: fn(base: Expr, index: Expr, op: BinOp?, op_span: Span, value: Expr, index_span: Span, check: ^SemaBodyCheck) -> SemaKeyPathAssignResult {
+    // Case 1: literal selector `u[.address.city] = v` / `u[.zip] += 1`
+    if sema_field_ref_selector(index) {
+        base_ty_opt: sema_stmt_return_known_type(base, check.environment.*, check.scopes)
+        if base_ty_opt == .Val(base_ty) && sema_key_path_base_has_fields(base_ty, ^check) {
+            kp_ref: Type.Apply{name: "core.prelude.KeyPath", args: [Type]{base_ty, Type.Int}}
+            chain: sema_field_ref_chain(index, kp_ref, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+            loop i in 0..<chain.steps.len() {
+                check.context.name_references.push(sema_name_reference(chain.spans[i], chain.steps[i].symbol, Val(SymbolKind.Field)))
+            }
+            field_target: sema_key_path_lvalue(base, chain.segments, index_span)
+            return SemaKeyPathAssignResult{handled: true, stmt: sema_stmt_check_projected_assignment(field_target, op, op_span, value, ^check)}
+        }
+        return SemaKeyPathAssignResult{handled: false, stmt: None}
+    }
+    // Case 2: dynamic `KeyPath<T, V>` variable or expression `u[p] = v` / `u[p] += d`
+    ^index_ty_opt: sema_stmt_return_known_type(index, check.environment.*, check.scopes)
+    if index_ty_opt == None {
+        ^probe_diags: [Diagnostic]{}
+        if sema_probe_expression(index, None, ^check, ^probe_diags) == .Val(probed) {
+            index_ty_opt = Val(probed.ty)
+        }
+    }
+    index_ty: index_ty_opt ?? return SemaKeyPathAssignResult{handled: false, stmt: None}
+    kp_type: sema_key_path_resolve(index_ty, check) ?? return SemaKeyPathAssignResult{handled: false, stmt: None}
+    if kp_type == .Apply(_, kp_args) && kp_args.len() == 2 {
+        kp_root: sema_expr_expected_type(kp_args[0], check.environment.*, check.program.*)
+        kp_val: kp_args[1]
+        if sema_stmt_return_known_type(base, check.environment.*, check.scopes) == .Val(base_ty) {
+            actual_root: sema_expr_expected_type(base_ty, check.environment.*, check.program.*)
+            if !type_identity_equal(actual_root, kp_root) {
+                check.diagnostics.push(sema_error("E0505", expr_span(index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "writing through a `KeyPath<T, V>` requires the path's root type `T` to match the target's type", "use a `KeyPath<{type_name(actual_root)}, …>` to write into this value"))
+                return SemaKeyPathAssignResult{handled: true, stmt: None}
+            }
+        }
+        full_span: Span{start: index_span.start, end: expr_span(value).end}
+        write_base_arg: CallArg{convention: AccessConvention.Write, expr: base, span: expr_span(base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: expr_span(base)})}
+        if op == .Val(operator) {
+            mod_stmt: Stmt.Assign{target: LValue.Local{name: "__kp_cur", name_span: op_span}, op: Val(operator), op_span: op_span, value: value}
+            mod_lambda: Expr.Lambda{
+                lambda: Lambda{
+                    take_names: [NamedSpan]{},
+                    params: [LambdaParam]{LambdaParam{name: "__kp_cur", name_span: op_span, ty: Val(kp_val), ty_span: None, convention: AccessConvention.Write}},
+                    effects: None,
+                    body: LambdaBody.Block{body: [Stmt]{mod_stmt}},
+                    span: full_span,
+                    meta: ast_empty_lambda_meta(),
+                    result: None,
+                },
+                id: AST_NODE_GENERATED,
+            }
+            mod_call: Expr.MethodCall{
+                receiver: index,
+                method: "modify",
+                method_span: index_span,
+                owner_type_args: [Type]{},
+                type_args: [Type]{},
+                args: [CallArg]{
+                    write_base_arg,
+                    CallArg{convention: AccessConvention.Move, expr: mod_lambda, span: full_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: None},
+                },
+                id: AST_NODE_GENERATED,
+            }
+            checked: sema_check_expression(mod_call, Val(Type.Named{name: "Unit"}), ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+            return SemaKeyPathAssignResult{handled: true, stmt: Val(TStmt.ExprStmt{value: checked, span: full_span})}
+        }
+        ^set_value: value
+        ^val_mark: CallMark?{None}
+        if set_value == .MethodCall(moved_recv, moved_name, _, _, _, moved_args, _) && moved_name == "move" && moved_args.len() == 0 {
+            val_mark = Val(CallMark{access: PlaceAccess.Take, span: expr_span(moved_recv)})
+            set_value = moved_recv
+        } else {
+            val_is_place: if set_value == {
+                .Ident(_, _, _) | .Field(_, _, _, _) | .Index(_, _, _, _, _) -> true
+                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+            }
+            if val_is_place && !sema_ownership_type_is_copy(kp_val) {
+                val_mark = Val(CallMark{access: PlaceAccess.Take, span: expr_span(set_value)})
+            }
+        }
+        set_call: Expr.MethodCall{
+            receiver: index,
+            method: "set",
+            method_span: index_span,
+            owner_type_args: [Type]{},
+            type_args: [Type]{},
+            args: [CallArg]{
+                write_base_arg,
+                CallArg{convention: AccessConvention.Move, expr: set_value, span: expr_span(set_value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: val_mark},
+            },
+            id: AST_NODE_GENERATED,
+        }
+        checked: sema_check_expression(set_call, Val(Type.Named{name: "Unit"}), ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+        return SemaKeyPathAssignResult{handled: true, stmt: Val(TStmt.ExprStmt{value: checked, span: full_span})}
+    }
+    SemaKeyPathAssignResult{handled: false, stmt: None}
 }

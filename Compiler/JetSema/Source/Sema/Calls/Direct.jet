@@ -40,6 +40,7 @@ use {
         type_identity_equal,
         type_name,
         Func,
+        foundation_named_type,
         module_is_core,
     ]
     jet_parser.[parser_service_import]
@@ -1683,6 +1684,12 @@ sema_call_function_name_value: fn(expr: Expr, check: SemaBodyCheck) -> Type? Nev
     None
 }
 
+SemaCallDeferredSelector: struct {
+    index: Int,
+    required: Type,
+    ref_type: Type,
+}
+
 sema_call_collect_inference_facts: fn(params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], check: ^SemaBodyCheck) -> SemaCallInferenceFacts Never! {
     ^parameter_types: [Type]{}
     ^argument_types: [Type]{}
@@ -1692,25 +1699,39 @@ sema_call_collect_inference_facts: fn(params: [SemaCallParam], binding: SemaCall
     ^lambda_returns: [SemaCallLambdaReturn]{}
     ^lambda_parameters: [Type]{}
     ^lambda_arguments: [Type]{}
+    ^deferred_selectors: [SemaCallDeferredSelector]{}
     loop index in 0..<args.len() {
         slot: if index < binding.slots.len() -> binding.slots[index] else -> -1
         if slot >= 0 && slot < params.len() {
             if sema_call_argument_parameter_type(params[slot], args[index]) == .Val(required) {
-                // A field selector for a `FieldRef<M, T>` settles `T` as the
-                // field's type; one naming no field of `M` is the failed
-                // argument, reported against its parameter. `required` is the
-                // `FieldRef` itself unless written unresolved.
+                // A field selector for a `FieldRef<M, T>` or `KeyPath<T, V>` settles
+                // `T`/`V` from the field chain. If the root type is already concrete,
+                // probe immediately in source order; if the root is a generic parameter,
+                // defer until plain arguments settle it.
                 if sema_field_ref_selector(args[index].expr) {
                     resolved: sema_field_ref_resolve(required, check)
                     if resolved != None || sema_field_ref_resolved(required) {
+                        ref_type: resolved ?? required
+                        ^root_is_generic: false
+                        if ref_type == .Apply(_, ref_args) && ref_args.len() == 2 {
+                            if ref_args[0] == .Named(root_name) {
+                                if sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, root_name) == None && foundation_named_type(root_name) == (Type.Named{name: root_name}) {
+                                    root_is_generic = true
+                                }
+                            }
+                        }
+                        if root_is_generic {
+                            deferred_selectors.push(SemaCallDeferredSelector{index: index, required: required, ref_type: ref_type})
+                            next
+                        }
                         ^probe_diagnostics: [Diagnostic]{}
-                        found: if resolved == .Val(ref_type) -> sema_field_ref_probe(args[index].expr, ref_type, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^probe_diagnostics) else -> sema_field_ref_probe(args[index].expr, required, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^probe_diagnostics)
+                        found: sema_field_ref_probe(args[index].expr, ref_type, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^probe_diagnostics)
                         if found == .Val(field_ref) {
                             parameter_types.push(required)
                             argument_types.push(field_ref)
                         } else if failed == None {
                             failed = Val(index)
-                            failed_expected = Val(resolved ?? required)
+                            failed_expected = Val(ref_type)
                         }
                         next
                     }
@@ -1750,6 +1771,31 @@ sema_call_collect_inference_facts: fn(params: [SemaCallParam], binding: SemaCall
                     fact: sema_call_lambda_return_fact(index, required, checked.ty) ?? next
                     lambda_returns.push(fact)
                 }
+            }
+        }
+    }
+    if deferred_selectors.len() > 0 {
+        ^subst_names: [String]{}
+        ^subst_types: [Type]{}
+        loop pos in 0..<parameter_types.len() {
+            if parameter_types[pos] == .Named(param_name) {
+                subst_names.push("{param_name}")
+                subst_types.push(argument_types[pos])
+            }
+        }
+        loop sel in deferred_selectors {
+            target_ref: if subst_names.len() > 0 -> sema_inference_substitute_type(sel.ref_type, subst_names, subst_types) else -> sel.ref_type
+            ^probe_diagnostics: [Diagnostic]{}
+            found: sema_field_ref_probe(args[sel.index].expr, target_ref, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^probe_diagnostics)
+            if found == .Val(field_ref) {
+                parameter_types.push(sel.required)
+                argument_types.push(field_ref)
+            } else if failed == None {
+                failed = Val(sel.index)
+                failed_expected = Val(target_ref)
+            } else if failed == .Val(prev_failed) && sel.index < prev_failed {
+                failed = Val(sel.index)
+                failed_expected = Val(target_ref)
             }
         }
     }

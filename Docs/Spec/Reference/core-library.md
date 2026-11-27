@@ -80,6 +80,27 @@ contracts, generated collection/module indexes, and non-obvious invariants.
   a shared process-wide working directory or environment outside the task
   context, so parallel tests and tasks setting different directories never
   interfere.
+- **Global-state safety (`^name:` module globals):** Changeable module globals
+  stay owned by the main task and are safe across concurrency, purity, caching,
+  and tests: scoped `task.group` workers may read module globals in parallel or
+  borrow disjoint fields/indices for writing (`E1101` on overlap), while
+  detached/external tasks and `#Export(c)` callbacks are refused (`E3203`,
+  `E3219`, `E1106`) unless coordinated through `Shared{...}` (or raw word cells
+  inside `#Unsafe` runtime code). Pure `-[]>` functions and `#Memo` functions
+  cannot read or write changeable module state (`E3401`, `E0938`), and
+  `jet test` resets mutable module globals between tests so tests never leak
+  state across runs. See
+  [`Examples/Concurrency/GlobalStateSafety.jet`](../../../Examples/Concurrency/GlobalStateSafety.jet).
+- **Typed key paths (`KeyPath<T, V>`):** The prelude's `KeyPath<T, V>` is a
+  compiler-checked, copyable path to a stored field or nested stored-field
+  chain on struct `T` (or shared field on an enum). Leading-dot selectors
+  (`.title`, `.address.city`) construct a `KeyPath<T, V>` wherever expected,
+  and `KeyPath<T, V>{.address.city}` constructs one explicitly. Key paths
+  support `root[path]`, `root[path] = v`, `root[path] += delta`, `.get(root)`,
+  `.set(^root, v)`, `.modify(^root, f)`, `.then(next)`, `.name()`,
+  `.segments()`, `Equatable`, and `Display`, and power
+  `#EveryField(of: T, except: [.cache])`. See
+  [`Examples/Types/KeyPaths.jet`](../../../Examples/Types/KeyPaths.jet).
 
 ## Collection operations
 

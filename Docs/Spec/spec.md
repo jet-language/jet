@@ -1381,7 +1381,11 @@ another function (including `print(x)` and `x.copy()`) do not count. `of:`
 resolves through type aliases and supports generic struct heads (`Box`) or
 instantiations (`Box<Int>`, matching concrete type arguments). Naming a
 non-struct type, a struct with private stored fields inaccessible in the
-function's module, or repeating the same struct on one function is E0974. See
+function's module, or repeating the same struct on one function is E0974.
+Optional `except: [.cache, ...]` accepts a list of leading-dot key-path
+selectors naming direct stored fields of `T` to skip deliberately; naming a
+nonexistent, deleted, computed, nested, non-selector, or duplicate entry in
+`except:` is E0976. Direct key-path reads (`x[.f]`) count as reads of `f`. See
 [`EveryField.jet`](../../Examples/Types/EveryField.jet).
 
 A value tag is a field-less struct whose `impl Marker` block names
@@ -4512,6 +4516,23 @@ bare `.name` reads the loop's item first (`it.name`), so there a selector
 where a `FieldRef` is expected reports **E-SUBJECT-CALL**; name the loop's
 binding (`loop ship in ships`). Only the compiler builds a `FieldRef`: no
 text becomes one.
+
+The prelude's `KeyPath<T, V>` extends this selector mechanism to full typed,
+composable, readable-and-writable field paths. Where a `KeyPath<T, V>` is
+expected (a parameter, binding, struct field, return type, or explicit
+`KeyPath<T, V>{.address.city}` literal), a leading-dot chain of stored struct
+fields or enum shared fields (`.title`, `.address.city`, `.at`) is checked at
+compile time against `T`, preserving visibility and settling `V` as the leaf
+field's type; unknown fields (with typo suggestions), computed fields, calls,
+upper-case `.Case` selectors, and types with no stored fields report **E0302**,
+private fields outside their module report **E0605**, and bindingless-loop `it`
+collisions report **E-SUBJECT-CALL**. A `KeyPath<T, V>` supports `.name()`,
+`.segments()`, `.get(root)`, `.set(^root, value)`, `.modify(^root, f)`,
+composition via `.then(next)`, `Equatable`, `Display`, and direct bracket
+indexing (`root[path]`, `root[.address.city]`, `root[path] = value`, and
+compound `root[path] += delta` on mutable bindings). Only the compiler builds a
+`KeyPath`: direct struct literals naming its private fields report **E0605**.
+See [`KeyPaths.jet`](../../Examples/Types/KeyPaths.jet).
 
 An `impl` head that names a declaration through a module alias binds the alias
 to the segment after it: `impl types.Span { ... }` extends `types.Span`, and
