@@ -1,0 +1,140 @@
+// Task-group expansion inside concurrency services: multiple sequential and
+// nested bounded `task.group` blocks, `task.all` list and named-tuple
+// combinators, and generic service workers (plain, stateful, and batched) must
+// each receive a unique JetIR function identity and reach the exact expected
+// output across O0, O1, and O2.
+use {
+    service: core.service
+    tasks: core.tasks
+}
+
+WorkItem: struct {
+    id: Int,
+    values: [Int],
+}
+
+BatchItem: struct {
+    value: Int,
+    out: Shared<[Int]>,
+    done: tasks.Semaphore,
+}
+
+compute_chunk: fn(x: Int) -> Int {
+    x * x + 1
+}
+
+compute_pair: fn(v: Int) -> Int {
+    ^inner_sum: 0
+    task.group inner(limit: 2) {
+        pair: task.all {compute_chunk(v), compute_chunk(v + 1)} ?? panic("inner all")
+        inner_sum = pair[0] + pair[1]
+    }
+    inner_sum
+}
+
+// Reuses the same `group` name across two sequential bounded `task.group`
+// blocks and spawns children that open nested `task.group` blocks.
+process_item: fn(item: WorkItem) -> Int {
+    ^first_sum: 0
+    task.group group(limit: 2) {
+        ^handles: [Task<Int>]{}
+        loop v in item.values {
+            handles.push(task compute_pair(v))
+        }
+        loop h in handles {
+            first_sum += h.join() ?? panic("join group 1")
+        }
+    }
+    ^second_sum: 0
+    task.group group(limit: 2) {
+        parts: task.all {compute_chunk(item.id), compute_chunk(item.id + 10)} ?? panic("group 2 all")
+        second_sum = parts[0] + parts[1]
+    }
+    first_sum + second_sum
+}
+
+// Second worker with the same `WorkItem -> Int` signature, exercising named
+// `task.all` plus sequential bounded `task.group` expansions.
+process_named: fn(item: WorkItem) -> Int {
+    ^named_sum: 0
+    task.group group(limit: 2) {
+        pair: task.all {left: compute_chunk(item.id), right: compute_chunk(item.id + 1)} ?? panic("named all")
+        named_sum = pair.left + pair.right
+    }
+    ^extra_sum: 0
+    task.group group(limit: 2) {
+        ^handles: [Task<Int>]{}
+        loop v in item.values {
+            handles.push(task compute_chunk(v))
+        }
+        loop h in handles {
+            extra_sum += h.join() ?? panic("join named extra")
+        }
+    }
+    named_sum + extra_sum
+}
+
+// Stateful worker whose handler expands its own bounded `task.group` inside
+// `core.service`'s supervised `task.group`.
+tally_stateful: fn(acc: ^Int, n: Int) -> Int Err! {
+    ^delta: 0
+    task.group group(limit: 2) {
+        vals: task.all {n * 2, n * 3} ?? panic("state all")
+        delta = vals[0] + vals[1]
+    }
+    acc += delta
+    acc
+}
+
+// Batched worker whose handler expands a bounded `task.group` inside
+// `core.service`'s batched `hand_over` `task.group`.
+flush_batch: fn(items: [BatchItem]) {
+    if items.len() == 0 -> return
+    ^sum: 0
+    task.group group(limit: 2) {
+        ^handles: [Task<Int>]{}
+        loop it in items {
+            v: it.value
+            handles.push(task compute_chunk(v))
+        }
+        loop h in handles {
+            sum += h.join() ?? panic("join batch")
+        }
+    }
+    ^out: items[0].out.guard_edit()
+    out.value.push(sum)
+    items[0].done.release()
+}
+
+run: fn() {
+    ^tree: service.tree("bounded-groups")
+    processor: tree.worker("processor", process_item, capacity: 8) ?? panic("processor")
+    named: tree.worker("named", process_named, capacity: 8) ?? panic("named")
+    counter: tree.stateful_worker("counter", tally_stateful, state: 10, capacity: 8) ?? panic("counter")
+    batcher: tree.batched_worker("batcher", flush_batch, batch: 2, wait: 20ms, capacity: 8) ?? panic("batcher")
+    tree.start() ?? panic("start")
+
+    r1: processor.call(WorkItem{id: 1, values: [Int]{1, 2, 3}}) ?? panic("r1")
+    r2: processor.call(WorkItem{id: 2, values: [Int]{4, 5}}) ?? panic("r2")
+    print("process: {r1}, {r2}")
+
+    n1: named.call(WorkItem{id: 3, values: [Int]{1, 2}}) ?? panic("n1")
+    print("named: {n1}")
+
+    s1: counter.call(3) ?? panic("s1")
+    s2: counter.call(4) ?? panic("s2")
+    print("stateful: {s1}, {s2}")
+
+    batch_out: Shared<[Int]>{[Int]{}}
+    batch_done: tasks.Semaphore.new(0)
+    batcher.send(BatchItem{value: 2, out: batch_out, done: batch_done}) ?? panic("b1")
+    batcher.send(BatchItem{value: 3, out: batch_out, done: batch_done}) ?? panic("b2")
+    _: batch_done.acquire()
+    batcher.send(BatchItem{value: 4, out: batch_out, done: batch_done}) ?? panic("b3")
+    batcher.send(BatchItem{value: 5, out: batch_out, done: batch_done}) ?? panic("b4")
+    _: batch_done.acquire()
+    seen: batch_out.guard_read()
+    print("batches: {seen.value}")
+
+    tree.stop() ?? panic("stop")
+}

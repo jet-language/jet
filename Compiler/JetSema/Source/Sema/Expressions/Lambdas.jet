@@ -2173,10 +2173,12 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     // The loop-borrow check (E0507) stays active in a lambda body: a body that
     // changes the collection an enclosing loop reads is refused there too.
     lambda_context.iter_borrowed = check.context.iter_borrowed.copy()
-    // This lambda is a `task` body when the spawn named it and no callable is
-    // expected of it. The fact and the propagation it harvests belong to this
-    // body alone, never a nested one.
-    task_body: !inline_loop && expected == None && check.context.taskgroups.spawn_body
+    // This lambda is a `task` body when the spawn named it and either no
+    // callable is expected or the expected callable carries the task's own
+    // Result outcome (`Task<T E!>`). The fact and the propagation it harvests
+    // belong to this body alone, never a nested one.
+    task_result_carrier: !inline_loop && check.context.taskgroups.spawn_body && expected_ret == .Val(.Result(_, _))
+    task_body: !inline_loop && (expected == None || task_result_carrier) && check.context.taskgroups.spawn_body
     // A scoped child's captures it has no copy of are left to the spawn
     // check, which borrows them until the join (TCaptureFacts.lent).
     scoped_task: task_body && check.context.taskgroups.spawn_scoped
@@ -2301,11 +2303,11 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             // carrier like a function does, so `return Ok(v)`, `return
             // Err(e)` and a match whose arms are `Ok`/`Err` fit it; a plain
             // returned value is lifted through `Ok`.
-            check.scopes.return_type = if expected_ret == .Val(.Result(_, _)) && !task_body -> expected_ret.copy() else -> body_expected.copy()
-            if task_body {
+            check.scopes.return_type = if expected_ret == .Val(.Result(_, _)) && (!task_body || task_result_carrier) -> expected_ret.copy() else -> body_expected.copy()
+            if task_body && !task_result_carrier {
                 // A callback carrier is inferred only for an expected
-                // callable; a `task` body has none. A failure it propagates
-                // leaves through the enclosing callable's carrier
+                // callable; a plain `task` body has none. A failure it
+                // propagates leaves through the enclosing callable's carrier
                 // (`task_body_propagates`), and its Task element stays the
                 // body's success type.
                 check.scopes.failure_carrier = outer_failure_carrier
@@ -2389,7 +2391,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             // A callback that returns through an expected Result checks its
             // last line as a function body's value line, so a value table or a
             // block-armed `if` whose arms end in `Ok`/`Err` builds that carrier.
-            result_tail: !inline_loop && !task_body && expected_ret == .Val(.Result(_, _)) && sema_function_returns_value(statement_return ?? Type.Named{name: "Unit"})
+            result_tail: !inline_loop && (!task_body || task_result_carrier) && expected_ret == .Val(.Result(_, _)) && sema_function_returns_value(statement_return ?? Type.Named{name: "Unit"})
             ^statement_body: [Stmt]{}
             ^tail_source: Expr?{None}
             ^statement_index: 0
@@ -2825,10 +2827,10 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
         }
     }
 
-    // A `task` body that propagated into the enclosing carrier is not a total
-    // lambda, so it keeps its plain success type rather than taking the Never
-    // rail below.
-    if task_body && lambda_context.task_body_propagates {
+    // A plain `task` body that propagated into the enclosing carrier is not a
+    // total lambda, so it keeps its plain success type rather than taking the
+    // Never rail below. A `Task<T E!>` body keeps its failures inside `T E!`.
+    if task_body && !task_result_carrier && lambda_context.task_body_propagates {
         lambda_work.meta.fallible_propagation = true
     }
     success_ty: body_result_ty
@@ -3064,8 +3066,10 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     // failure source. Statement direct sources stay in the lambda body, inline
     // loops included: a collecting loop's item `Yield` or a `return` inside it
     // never makes the owner fallible.
-    loop edge_index in failure_edge_start..<lambda_context.failure_edges.len() {
-        check.context.failure_edges.push(lambda_context.failure_edges[edge_index])
+    if !task_result_carrier {
+        loop edge_index in failure_edge_start..<lambda_context.failure_edges.len() {
+            check.context.failure_edges.push(lambda_context.failure_edges[edge_index])
+        }
     }
     if lambda_work.meta.fallible_propagation {
         check.context.failure_edges.push("")

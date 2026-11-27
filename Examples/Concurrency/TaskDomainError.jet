@@ -1,0 +1,89 @@
+// A task whose body returns a domain Result (`Task<Int DomainError!>`) delivers
+// `Err(e)` to the joiner as the typed `DomainError`, not `TaskFailure.Panicked`.
+// Unhandled task panics still arrive on the outer `TaskFailure` rail.
+package: {
+    name: "task_domain_error"
+    authority: { allow: [IO, Time.Wait] }
+}
+
+#Error
+DomainError: enum {
+    EmptyInput,
+    Negative(Int),
+    OutOfRange(Int),
+}
+
+validate_positive: fn(n: Int) -> Int DomainError! {
+    if n == 0 -> return Err(DomainError.EmptyInput)
+    if n < 0 -> return Err(DomainError.Negative(n))
+    if n > 100 -> return Err(DomainError.OutOfRange(n))
+    Ok(n * 10)
+}
+
+spawn_validate: fn(n: Int) -> Task<Int DomainError!> Never! {
+    task { validate_positive(n) }
+}
+
+spawn_direct: fn(n: Int) -> Task<Int DomainError!> Never! {
+    task validate_positive(n)
+}
+
+spawn_explicit: fn(n: Int) -> Task<Int DomainError!> Never! {
+    task {
+        if n < 0 -> return Err(DomainError.Negative(n))
+        Ok(n + 1)
+    }
+}
+
+priv boom: fn(mode: Int) -> Int {
+    if mode != 0 -> panic("worker crash")
+    0
+}
+
+join_domain: fn(label: String, handle: ^^Task<Int DomainError!>) -> String {
+    if handle.join() == {
+        .Ok(domain) -> {
+            if domain == {
+                .Ok(v) -> "{label}: ok={v}"
+                .Err(.EmptyInput) -> "{label}: domain=EmptyInput"
+                .Err(.Negative(n)) -> "{label}: domain=Negative({n})"
+                .Err(.OutOfRange(n)) -> "{label}: domain=OutOfRange({n})"
+            }
+        }
+        .Err(.Panicked(reason)) -> "{label}: panicked={reason}"
+        .Err(.DeadlineBlown) -> "{label}: deadline"
+        .Err(.Canceled) -> "{label}: canceled"
+    }
+}
+
+join_plain: fn(label: String, handle: ^^Task<Int>) -> String {
+    if handle.join() == {
+        .Ok(v) -> "{label}: ok={v}"
+        .Err(.Panicked(reason)) -> "{label}: panicked={reason}"
+        .Err(.DeadlineBlown) -> "{label}: deadline"
+        .Err(.Canceled) -> "{label}: canceled"
+    }
+}
+
+run: fn() {
+    standalone: spawn_validate(-11)
+    print(join_domain("standalone", standalone.move()))
+
+    task.group workers {
+        ok_task: spawn_validate(7)
+        neg_task: spawn_validate(-4)
+        zero_task: spawn_validate(0)
+        range_task: spawn_validate(250)
+        explicit_err: spawn_explicit(-9)
+        direct_err: spawn_direct(-2)
+        panicked: task boom(1)
+
+        print(join_domain("ok", ok_task.move()))
+        print(join_domain("neg", neg_task.move()))
+        print(join_domain("zero", zero_task.move()))
+        print(join_domain("range", range_task.move()))
+        print(join_domain("explicit", explicit_err.move()))
+        print(join_domain("direct", direct_err.move()))
+        print(join_plain("panic", panicked.move()))
+    }
+}
