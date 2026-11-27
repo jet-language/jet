@@ -1,0 +1,158 @@
+// Unit tests for the GrammarSink-backed JSON parser (Core/Encoding/Syntax/JSON.jet
+// + Core/Encoding/JSON.jet): verifies max_depth, duplicate-key rejection/allowance
+// across scan and map widths, UTF-16 surrogate handling, and RFC 8259 diagnostics.
+use {
+    encoding: core.encoding
+    json: core.encoding.json
+}
+
+TinyRecord: struct {
+    a: Int,
+}
+
+#Test("JSON grammar sink enforces exact max_depth boundary for arrays and objects") {
+    ^limits: encoding.EncodingLimits.safe()
+    limits.max_depth = 3
+
+    // Exact boundary depth 3 passes for arrays, objects, and mixed containers.
+    _: json.parse_with_limits("[[[1]]]", limits) ?? panic("depth 3 array must pass")
+    _: json.parse_with_limits("{{\"a\":{{\"b\":{{\"c\":1}}}}}}", limits) ?? panic("depth 3 object must pass")
+    _: json.parse_with_limits("[{{\"a\":[1]}}]", limits) ?? panic("depth 3 mixed must pass")
+
+    // Depth 4 exceeds max_depth=3 and fails with exact reason and path.
+    if json.parse_with_limits("[[[[1]]]]", limits) == {
+        .Ok(_) -> { panic("depth 4 array must fail") }
+        .Err(err) -> {
+            assert(err.kind == .Syntax)
+            assert_eq(err.reason, "nesting exceeds max_depth (3)")
+            assert_eq(err.path, "/0/0/0")
+        }
+    }
+    if json.parse_with_limits("{{\"a\":{{\"b\":{{\"c\":{{\"d\":1}}}}}}}}", limits) == {
+        .Ok(_) -> { panic("depth 4 object must fail") }
+        .Err(err) -> {
+            assert(err.kind == .Syntax)
+            assert_eq(err.reason, "nesting exceeds max_depth (3)")
+            assert_eq(err.path, "/a/b/c")
+        }
+    }
+
+    // Hostile deep nesting beyond default max_depth (256) fails cleanly.
+    open: "[".repeat(300)
+    close: "]".repeat(300)
+    deep: "{open}1{close}"
+    if json.parse(deep) == {
+        .Ok(_) -> { panic("depth 300 must fail under default max_depth=256") }
+        .Err(err) -> {
+            assert(err.kind == .Syntax)
+            assert_eq(err.reason, "nesting exceeds max_depth (256)")
+        }
+    }
+}
+
+#Test("JSON grammar sink rejects duplicate keys with exact path/position and allows replacement when opted in") {
+    // Escaped duplicate key (`"a"` vs `"\u0061"`) is rejected by strict parse.
+    if json.parse("{{\"a\": 1, \"\\u0061\": 2}}") == {
+        .Ok(_) -> { panic("escaped duplicate key must fail") }
+        .Err(err) -> {
+            assert(err.kind == .Syntax)
+            assert_eq(err.path, "/a")
+            assert_eq(err.reason, "duplicate object key `a` (first at line 1, column 2)")
+        }
+    }
+    allowed_esc: json.parse_allow_duplicates("{{\"a\": 1, \"b\": 2, \"\\u0061\": 3}}") ?? panic("allow_duplicates escaped")
+    assert_eq(json.to_string(allowed_esc) ?? panic("render"), "{{\"a\":3,\"b\":2}}")
+
+    // Duplicate detection across the 16-member scan/map transition boundary.
+    ^parts: [String]{}
+    loop i in 0..<20 -> parts.push("\"k{i}\":{i}")
+    parts.push("\"k5\":99")
+    wide: "{{{parts.join(",")}}}"
+    if json.parse(wide) == {
+        .Ok(_) -> { panic("wide duplicate key must fail") }
+        .Err(err) -> {
+            assert(err.kind == .Syntax)
+            assert_eq(err.path, "/k5")
+            assert(err.reason.starts_with("duplicate object key `k5` (first at line 1, column "))
+        }
+    }
+    wide_allowed: json.parse_allow_duplicates(wide) ?? panic("wide allow_duplicates")
+    rendered: json.to_string(wide_allowed) ?? panic("render wide")
+    assert(rendered.contains("\"k4\":4,\"k5\":99,\"k6\":6"))
+    assert(!rendered.contains("\"k5\":5"))
+}
+
+#Test("JSON grammar sink validates UTF-16 surrogates and reports RFC 8259 diagnostics on both rails") {
+    pair: json.parse("\"\\uD83D\\uDE00\"") ?? panic("valid surrogate pair")
+    assert_eq(pair, Dyn.Text("😀"))
+
+    if json.parse("\"\\uD800\"") == {
+        .Ok(_) -> { panic("lone high surrogate must fail") }
+        .Err(err) -> assert_eq(err.reason, "high surrogate must be followed by a low surrogate")
+    }
+    if json.parse("\"\\uDC00\"") == {
+        .Ok(_) -> { panic("lone low surrogate must fail") }
+        .Err(err) -> assert_eq(err.reason, "lone low surrogate in JSON string")
+    }
+
+    // Truncated vs syntax diagnostics on untyped parse.
+    if json.parse("") == {
+        .Ok(_) -> { panic("empty input must fail") }
+        .Err(err) -> {
+            assert(err.kind == .Truncated)
+            assert_eq(err.reason, "input ended before the value was complete")
+        }
+    }
+    if json.parse("[1,]") == {
+        .Ok(_) -> { panic("trailing array comma must fail") }
+        .Err(err) -> assert_eq(err.reason, "trailing commas are not allowed in JSON")
+    }
+    if json.parse("01") == {
+        .Ok(_) -> { panic("leading zero must fail") }
+        .Err(err) -> assert_eq(err.reason, "leading zeros are not allowed in JSON numbers")
+    }
+    if json.parse("-01") == {
+        .Ok(_) -> { panic("negative leading zero must fail") }
+        .Err(err) -> assert_eq(err.reason, "leading zeros are not allowed in JSON numbers")
+    }
+    if json.parse("1.") == {
+        .Ok(_) -> { panic("trailing dot must fail") }
+        .Err(err) -> assert_eq(err.reason, "decimal point must be followed by a digit")
+    }
+    if json.parse("1e+") == {
+        .Ok(_) -> { panic("empty exponent must fail") }
+        .Err(err) -> assert_eq(err.reason, "exponent must contain a digit")
+    }
+    if json.parse("trux") == {
+        .Ok(_) -> { panic("bad literal must fail") }
+        .Err(err) -> assert_eq(err.reason, "expected `true`")
+    }
+    if json.parse("\"a\\qb\"") == {
+        .Ok(_) -> { panic("bad escape must fail") }
+        .Err(err) -> assert(err.reason.contains("unknown string escape"))
+    }
+    if json.parse("\"a\tb\"") == {
+        .Ok(_) -> { panic("unescaped control char must fail") }
+        .Err(err) -> {
+            assert_eq(err.reason, "unescaped control character in string; use a JSON escape")
+        }
+    }
+
+    // Typed decode<T> routes through the same grammar sink with typed rail messages.
+    ok: json.decode<TinyRecord>("{{\"a\":42}}") ?? panic("typed decode")
+    assert_eq(ok.a, 42)
+    if json.decode<TinyRecord>("{{\"a\":1}} extra") == {
+        .Ok(_) -> { panic("trailing text in typed decode must fail") }
+        .Err(errs) -> {
+            assert_eq(errs.len(), 1)
+            assert_eq(errs[0].reason, "invalid JSON (line 1): extra text after JSON value")
+        }
+    }
+    if json.decode<TinyRecord>("{{\"a\":01}}") == {
+        .Ok(_) -> { panic("leading zero in typed decode must fail") }
+        .Err(errs) -> {
+            assert_eq(errs.len(), 1)
+            assert_eq(errs[0].reason, "invalid JSON (line 1): leading zeros are not allowed in JSON numbers")
+        }
+    }
+}
