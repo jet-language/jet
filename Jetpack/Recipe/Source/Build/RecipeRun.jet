@@ -7,7 +7,11 @@
 // against a private stage beside the output root, and publishes that stage
 // atomically only when every step succeeded. A refused or failed run leaves
 // the previous output untouched.
-use files: core.files
+use {
+    files: core.files
+    sys: core.sys
+    recipe_paths: core.files.path
+}
 
 // A private stage directory beside the output root. It is removed unless it
 // was published.
@@ -206,7 +210,8 @@ recipe_run_tool: fn(exe: String, args: [String], ctx: RecipeBuildContext) -[FS, 
             return Err(RecipeDiagnostic.sandbox_copy(failure.what, failure.error))
         }
     }
-    result: if foundation_run_native_sandboxed(exe, args, source, Val(output), recipe_build_env(), false) == {
+    mounts: recipe_tool_sandbox_mounts(exe)
+    result: if foundation_run_native_sandboxed_with_mounts(exe, args, source, Val(output), recipe_build_env(), false, mounts) == {
         .Ok(ran) -> ran
         .Err(error) -> {
             parent.remove_name(sandbox.name).drop("the private recipe sandbox is scratch")
@@ -224,6 +229,25 @@ recipe_run_tool: fn(exe: String, args: [String], ctx: RecipeBuildContext) -[FS, 
     }
     parent.remove_name(sandbox.name).drop("the private recipe sandbox is scratch")
     Ok(result)
+}
+
+// Read-only Linux bwrap mounts for a verified recipe executable outside
+// `/nix/store`. A sealed Hangar object member (`.../objects/sha256-.../bin/<tool>`)
+// mounts only its immutable object root read-only at `/jet-recipe-tool`; any
+// other standalone executable mounts only that single regular file read-only.
+recipe_tool_sandbox_mounts: fn(exe: String) -[FS, Env]> [NativeSandboxMount] Never! {
+    if !sys.is_linux() -> return [NativeSandboxMount]{}
+    real_exe: files.canonicalize(exe) ?? exe
+    if recipe_paths.is_relative_to(recipe_paths.of(real_exe), recipe_paths.of("/nix/store")) {
+        return [NativeSandboxMount]{}
+    }
+    bin_dir: files.dirname(real_exe)
+    pkg_dir: files.dirname(bin_dir)
+    objects_dir: files.dirname(pkg_dir)
+    if files.basename(bin_dir) == "bin" && files.basename(pkg_dir).starts_with("sha256-") && files.basename(objects_dir) == "objects" && files.is_dir(pkg_dir) {
+        return [NativeSandboxMount]{NativeSandboxMount{source: pkg_dir, destination: "/jet-recipe-tool"}}
+    }
+    [NativeSandboxMount]{NativeSandboxMount{source: real_exe.copy(), destination: "/jet-recipe-tool/{files.basename(real_exe)}", is_file: true}}
 }
 
 // Which sandbox preparation step failed, and why.

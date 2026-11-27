@@ -327,3 +327,48 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
         }
     }
 }
+
+#Test("native Linux recipe runs Hangar-stored tool read-only inside bwrap and records backend receipt") {
+    if !sys.is_linux() {
+        return
+    }
+    _: kit_require_tool("bwrap") ?? return
+    host_sh: recipe_sandbox_test_tool("sh")
+    base: recipe_test_scratch("hangar-tool-bwrap")
+    hangar_obj: files.join(base, "hangar/objects/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    hangar_bin: files.join(hangar_obj, "bin")
+    hangar_share: files.join(hangar_obj, "share")
+    outside_secret: files.join(base, "hangar/objects/sibling-secret")
+    files.create_dir_all(hangar_bin) ?? panic("hangar bin dir")
+    files.create_dir_all(hangar_share) ?? panic("hangar share dir")
+    files.write(files.join(hangar_share, "payload"), "hangar-data\n") ?? panic("hangar share payload")
+    files.write(outside_secret, "do-not-expose") ?? panic("outside secret")
+    copied_tool: files.join(hangar_bin, "tool-sh")
+    files.copy(host_sh, copied_tool) ?? panic("copy host sh")
+    files.set_mode(copied_tool, 0o755) ?? panic("chmod tool")
+    ctx: recipe_sandbox_test_ctx(base, "tool-sh", copied_tool)
+    // Tool runs from `/jet-recipe-tool/bin/tool-sh`, can read its own Hangar
+    // object's share payload read-only, cannot write into `/jet-recipe-tool`,
+    // and cannot see sibling entries outside its sealed Hangar object dir.
+    command: "test -r /jet-recipe-tool/share/payload && ! test -e '{outside_secret}' && if printf hostile > /jet-recipe-tool/escape 2>/dev/null; then exit 41; fi && read -r val < /jet-recipe-tool/share/payload && printf '%s' \"$val\" > \"$JET_BUILD_OUTPUT/ok\""
+    report: recipe_run(recipe_sandbox_test_exec("tool-sh", [String]{"-c", command}), ctx, None) ?? panic("Hangar-stored recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
+    assert_eq(report.sandbox_class, "linux-bwrap")
+    assert_eq(files.read(files.join(ctx.output_root, "ok")) ?? panic("ok output"), "hangar-data")
+    assert(!files.exists(files.join(hangar_obj, "escape")))
+
+    // Standalone executable outside Hangar objects mounts only the single file
+    // read-only without exposing sibling files in its parent directory.
+    standalone_dir: files.join(base, "standalone")
+    files.create_dir_all(standalone_dir) ?? panic("standalone dir")
+    standalone_tool: files.join(standalone_dir, "plain-sh")
+    standalone_sibling: files.join(standalone_dir, "sibling-secret")
+    files.copy(host_sh, standalone_tool) ?? panic("copy standalone sh")
+    files.set_mode(standalone_tool, 0o755) ?? panic("chmod standalone")
+    files.write(standalone_sibling, "hidden") ?? panic("standalone sibling")
+    ctx2: recipe_sandbox_test_ctx(files.join(base, "run2"), "plain-sh", standalone_tool)
+    command2: "! test -e /jet-recipe-tool/sibling-secret && ! test -e '{standalone_sibling}' && printf standalone-ok > \"$JET_BUILD_OUTPUT/ok\""
+    report2: recipe_run(recipe_sandbox_test_exec("plain-sh", [String]{"-c", command2}), ctx2, None) ?? panic("standalone recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
+    assert_eq(report2.sandbox_class, "linux-bwrap")
+    assert_eq(files.read(files.join(ctx2.output_root, "ok")) ?? panic("standalone ok"), "standalone-ok")
+    files.remove_all(base).drop("test cleanup")
+}

@@ -73,7 +73,9 @@ VerifiedRealization: struct {
     original_reference: fn(self) -> String Never! { self.lease.original_reference() }
 
     into_parts: fn(^^self) -> {entry: StoreEntry, source_state: SourceState, lease: CacheLease} Never! {
-        {entry: self.entry, source_state: self.source_state_value, lease: self.lease.move()}
+        entry: self.entry,
+        source_state: self.source_state_value,
+        lease: self.lease.move(),
     }
 }
 
@@ -610,6 +612,10 @@ store_authorize_and_project_realization: fn(ctx: ProviderCtx, entry: StoreEntry)
     store_project_receipt_under_lock(ctx, project, producer, entry) ?? return Err(RealizeError.Store(err))
 }
 
+store_producer_requires_locked_package: fn(producer: ProducerRecord) -> Bool Never! {
+    producer.provider == "nix" && (producer.facts.has_key("nix.index.revision") || producer.facts.has_key("nix.fallback.provenance"))
+}
+
 store_project_receipt_under_lock: fn(ctx: ProviderCtx, project: String, producer: ProducerRecord, entry: StoreEntry) StoreError! {
     _project_lock: env_runtime_project_lock(project, "receipt-projection")
     if producer.provider == "nix" {
@@ -623,10 +629,15 @@ store_project_receipt_under_lock: fn(ctx: ProviderCtx, project: String, producer
             .None -> {}
         }
     }
-    _: store_record_receipt_projection(project, entry.name, entry.version, entry.reference, entry.envelope.output_hash, entry.receipt)
+    require_entry: store_producer_requires_locked_package(producer)
+    _: store_record_receipt_projection_checked(project, entry.name, entry.version, entry.reference, entry.envelope.output_hash, entry.receipt, require_entry)
 }
 
 store_record_receipt_projection: fn(project_root: String, package_name: String, package_version: String, reference: String, output_hash: String, receipt: String) -> Bool StoreError! {
+    store_record_receipt_projection_checked(project_root, package_name, package_version, reference, output_hash, receipt, true)
+}
+
+store_record_receipt_projection_checked: fn(project_root: String, package_name: String, package_version: String, reference: String, output_hash: String, receipt: String, require_entry: Bool) -> Bool StoreError! {
     if !store_valid_receipt_digest(receipt) {
         return Err(StoreError.InvalidData("invalid Hangar receipt digest `{receipt}`"))
     }
@@ -638,15 +649,22 @@ store_record_receipt_projection: fn(project_root: String, package_name: String, 
     raw: files.read(lock_path)
     ^lock: pkg_lock_parse(raw) ?? return Err(StoreError.InvalidData("could not parse project lock `{lock_path}`: {err.message()}"))
     ^package_index: -1
+    ^has_subject: false
     loop index in 0..<lock.packages.len() {
         package: lock.packages[index]
+        if package.name == package_name || store_receipt_source_matches(package, reference) {
+            has_subject = true
+        }
         if package.name == package_name && package.version == package_version && store_receipt_source_matches(package, reference) && store_receipt_projection_envelope_matches(package, output_hash) {
             package_index = index
             break
         }
     }
     if package_index < 0 {
-        return Err(StoreError.InvalidData("Hangar receipt `{receipt}` has no matching package in project lock `{lock_path}`"))
+        if require_entry || has_subject {
+            return Err(StoreError.InvalidData("Hangar receipt `{receipt}` has no matching package in project lock `{lock_path}`"))
+        }
+        return Ok(false)
     }
     if lock.packages[package_index].receipt == Val((receipt)) -> return Ok(false)
     lock.packages[package_index].receipt = Val(receipt)

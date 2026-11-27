@@ -475,10 +475,25 @@ foundation_native_sandbox_finish: fn(command: NativeSandboxCommand, receipt: Pro
 
 // `bwrap` is the Bubblewrap foundation_linux_bwrap resolved for the action.
 foundation_linux_sandbox_spec: fn(bwrap: String, source: String, output: String?, env: [String:String], share_network: Bool, source_writable: Bool, mounts: [NativeSandboxMount], program: String, args: [String]) -[FS, Env, Exec]> ProcessSpec NativeSandboxError! {
-    ^argv: foundation_linux_sandbox_argv(bwrap, Val(source), output, env, share_network, true, source_writable, mounts, Val(files.basename(program)))
-    argv.push(foundation_mounted_executable_path(program, mounts))
+    effective_mounts: foundation_linux_executable_mounts(program, mounts)
+    ^argv: foundation_linux_sandbox_argv(bwrap, Val(source), output, env, share_network, true, source_writable, effective_mounts, Val(files.basename(program)))
+    argv.push(foundation_mounted_executable_path(program, effective_mounts))
     loop arg in args -> argv.push(arg.copy())
     Ok(process.cmd(argv).env_clear())
+}
+
+// Mount an executable outside `/nix/store` strictly read-only as a single file
+// when no caller mount already covers it, so bwrap can exec the tool without
+// exposing its host parent directory.
+foundation_linux_executable_mounts: fn(program: String, mounts: [NativeSandboxMount]) -> [NativeSandboxMount] Never! {
+    if foundation_mounted_executable_path(program, mounts) != program -> return mounts.copy()
+    if foundation_paths.is_relative_to(foundation_paths.of(program), foundation_paths.of("/nix/store")) {
+        return mounts.copy()
+    }
+    ^combined: [NativeSandboxMount]{}
+    loop mount in mounts -> combined.push(mount.copy())
+    combined.push(NativeSandboxMount{source: program.copy(), destination: "/jet-sandbox-exec/{files.basename(program)}", is_file: true})
+    combined
 }
 
 foundation_macos_sandbox_spec: fn(source: String, output: String?, env: [String:String], share_network: Bool, source_writable: Bool, mounts: [NativeSandboxMount], program: String, programs: [String], args: [String]) -[Exec]> ProcessSpec NativeSandboxError! {

@@ -222,6 +222,48 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
     store_test_drop_roots(roots)
 }
 
+#Test("channel-only project lock skips unpinned receipt projection without weakening mismatch checks") {
+    ^verification: StoreVerification.new()
+    roots: store_test_temp_roots()
+    entry: store_test_ingest_fixture(verification, roots, "channel-only-fixture", [String:String]{"out": "bytes"}, [String]{})
+    project: files.join(roots.root, "channel-only-project")
+    channel_lock: "version = 1\n\n[[source_channel]]\nname = \"default\"\nchannel = \"latest\"\nexact = \"github:acme/tools#v1.2.0\"\n\n[root]\ndependencies = []\n"
+    store_test_write_lock(project, channel_lock)
+    ctx: ProviderCtx{
+        fixtures: None,
+        store_dir: roots.hangar_dir(),
+        offline: true,
+        project_dir: Val(project),
+        nix_index: None,
+        nix_roots: None,
+        allow_local_nix_catalog: false,
+        progress: None,
+    }
+    base_producer: ProducerRecord.decode(entry.entry.producer_record) ?? panic("decode producer")
+    // Fixture realization has no catalog pin, so channel-only `.jet/lock` succeeds
+    // and remains unchanged with its `[[source_channel]]` entry intact.
+    fixture_producer: ProducerRecord.new("nix", base_producer.immutable_source, base_producer.source_digest, base_producer.plan, base_producer.toolchain_facts, base_producer.policy_facts, [String:String]{}) ?? panic("fixture producer")
+    store_project_receipt_under_lock(ctx, project, fixture_producer, entry.entry) ?? panic("channel-only lock should allow fixture realization: {err}")
+    assert_eq(files.read(files.join(project, UNIFIED_LOCK_FILE)) ?? panic("read lock"), channel_lock)
+
+    // Catalog-backed Nix realization still requires a matching `[[package]]` entry
+    // in `.jet/lock` and fails closed when it is missing.
+    catalog_producer: ProducerRecord.new("nix", base_producer.immutable_source, base_producer.source_digest, base_producer.plan, base_producer.toolchain_facts, base_producer.policy_facts, [String:String]{"nix.index.revision": "0123456789abcdef"}) ?? panic("catalog producer")
+    if store_project_receipt_under_lock(ctx, project, catalog_producer, entry.entry) == {
+        .Ok(_) -> { panic("catalog-backed Nix realization missing from lock must fail closed") }
+        .Err(error) -> assert(error.message().contains("no matching package"))
+    }
+
+    // Even for a fixture producer, if `.jet/lock` already names the package with
+    // a mismatched envelope or version, projection still fails closed.
+    store_test_write_lock(project, "version = 1\n\n[[source_channel]]\nname = \"default\"\nchannel = \"latest\"\nexact = \"github:acme/tools#v1.2.0\"\n\n[[package]]\nname = \"{entry.entry.name}\"\nversion = \"{entry.entry.version}\"\nsource = {{ path = \"{entry.entry.reference}\" }}\nfingerprint = \"\"\ndependencies = []\noutput-hash = \"sha256-0000000000000000000000000000000000000000000000000000000000000000\"\nplatform = \"fixture\"\nprovenance = \"fixture\"\n")
+    if store_project_receipt_under_lock(ctx, project, fixture_producer, entry.entry) == {
+        .Ok(_) -> { panic("mismatched lock envelope must still fail closed") }
+        .Err(error) -> assert(error.message().contains("no matching package"))
+    }
+    store_test_drop_roots(roots)
+}
+
 #Test("store clean sweeps unreachable receipt objects") {
     ^verification: StoreVerification.new()
     roots: store_test_temp_roots()
