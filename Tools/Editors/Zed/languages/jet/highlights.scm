@@ -154,6 +154,9 @@
 (method_call_expr method: (identifier) @function.method)
 (member_expr field: (identifier) @property)
 (constructor type: (type_identifier) @constructor)
+(constructor
+  type: (type_identifier) @constructor
+  body: (record_body (multiline_string) @embedded))
 (variant name: (type_identifier) @variant)
 
 ; Fields, record keys, named arguments, parameters

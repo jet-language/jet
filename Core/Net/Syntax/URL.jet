@@ -1,4 +1,5 @@
-// RFC 3986 / WHATWG URL template grammar for checked `URL{"..."}` literals.
+// RFC 3986 / WHATWG URL grammar and AST lowering for `core.net.url.parse` and
+// checked `URL{"..."}` literals.
 use core.grammar.[Grammar]
 
 URL_SLOT_AUTHORITY: 0
@@ -7,9 +8,36 @@ URL_SLOT_OPAQUE: 2
 URL_SLOT_QUERY: 3
 URL_SLOT_FRAGMENT: 4
 
+URL_ERR_SYNTAX: 0
+URL_ERR_PERCENT: 1
+
 #Error
 URLSyntaxError: struct {
+    kind: Int,
     reason: String,
+}
+
+URLPartToken: struct {
+    text: String,
+    hole: Bool,
+}
+
+URLParsed: struct {
+    scheme: String,
+    has_authority: Bool,
+    has_userinfo: Bool,
+    has_password: Bool,
+    user_parts: [URLPartToken],
+    password_parts: [URLPartToken],
+    host_parts: [URLPartToken],
+    port_value: Int,
+    port_explicit: Bool,
+    path_parts: [URLPartToken],
+    has_query: Bool,
+    query_parts: [URLPartToken],
+    has_fragment: Bool,
+    fragment_parts: [URLPartToken],
+    hole_count: Int,
 }
 
 #Allow(Jet.RawMultilineHtml, "URL grammar uses `HOLE<slot=...>` markers")
@@ -52,6 +80,30 @@ priv Address: Grammar{"""
     FRAG_TEXT        : [^\u{{0}}]+ ;
 """}
 
+priv URLAuthPiece: struct {
+    text: String,
+    hole: Bool,
+    ipv6: Bool,
+}
+
+priv url_syntax_err: fn(reason: String) -> URLSyntaxError Never! {
+    URLSyntaxError{kind: URL_ERR_SYNTAX, reason: reason}
+}
+
+priv url_percent_err: fn() -> URLSyntaxError Never! {
+    URLSyntaxError{kind: URL_ERR_PERCENT, reason: "the text is not a valid URL (Percent)"}
+}
+
+priv url_byte_at: fn(bytes: [U8], i: Int) -> Int Never! { Int{bytes[i]} }
+
+priv url_slice_str: fn(bytes: [U8], start: Int, end: Int) -> String Never! {
+    if start >= end || start < 0 || start >= bytes.len() -> return ""
+    limit: if end < bytes.len() -> end else -> bytes.len()
+    ^out: [U8]{}
+    loop i in start..<limit -> out.push(bytes[i])
+    String.from_bytes(out) ?? ""
+}
+
 priv url_has_colon: fn(text: String) -> Bool Never! {
     text.bytes().contains(U8{58})
 }
@@ -66,77 +118,103 @@ priv url_ascii_lower: fn(text: String) -> String Never! {
     String.from_bytes(out) ?? text
 }
 
-priv url_last_at_byte: fn(text: String) -> Int Never! {
-    bytes: text.bytes()
-    ^found: -1
-    loop i in 0..<bytes.len() {
-        if bytes[i] == (U8{64}) -> found = i
+priv url_scheme_default_port: fn(scheme: String) -> Int Never! {
+    if scheme == {
+        "http" | "ws" -> 80
+        "https" | "wss" -> 443
+        "ftp" -> 21
+        "ssh" -> 22
+        "smtp" -> 25
+        "pop3" -> 110
+        "imap" -> 143
+        else -> -1
     }
-    found
 }
 
-priv url_has_colon_after: fn(text: String, start: Int) -> Bool Never! {
-    bytes: text.bytes()
-    loop i in start..<bytes.len() {
-        if bytes[i] == (U8{58}) -> return true
-    }
-    false
+priv url_hex_val: fn(b: U8) -> Int? Never! {
+    n: Int{b}
+    if n >= 48 && n <= 57 -> return Val(n - 48)
+    if n >= 65 && n <= 70 -> return Val(n - 55)
+    if n >= 97 && n <= 102 -> return Val(n - 87)
+    None
 }
 
-priv url_authority_has_port_hole: fn(auth: HostPart) -> Bool Never! {
-    // Track the latest `@` (separating userinfo from host:port).
-    // Segment -1 is auth.lead; segments 0..tail.len()-1 are auth.tail[i].
-    ^last_at_seg: -2
-    ^last_at_byte: -1
-    if auth.lead == .Val(text) {
-        pos: url_last_at_byte(text)
-        if pos >= 0 {
-            last_at_seg = -1
-            last_at_byte = pos
-        }
-    }
-    loop (idx, item) in auth.tail {
-        text_opt: if item == {
-            .IPv6(_, t) -> t
-            .Hole(t) -> t
-        }
-        if text_opt == .Val(text) {
-            pos: url_last_at_byte(text)
-            if pos >= 0 {
-                last_at_seg = idx
-                last_at_byte = pos
+priv url_valid_percent: fn(text: String) -> Bool Never! {
+    raw: text.bytes()
+    ^i: 0
+    loop i < raw.len() {
+        if raw[i] == (U8{37}) {
+            if i + 2 >= raw.len() || url_hex_val(raw[i + 1]) == None || url_hex_val(raw[i + 2]) == None {
+                return false
             }
+            i += 3
+        } else {
+            i += 1
         }
     }
-    // Scan from right after the last `@` (or start if none): once a `:` appears
-    // outside an IPv6 literal, any subsequent hole sits in the port slot.
-    ^in_port: false
-    if last_at_seg <= -1 {
-        if auth.lead == .Val(text) {
-            start: if last_at_seg == -1 -> last_at_byte + 1 else -> 0
-            if url_has_colon_after(text, start) -> in_port = true
+    true
+}
+
+priv url_percent_decode: fn(text: String) -> String URLSyntaxError! {
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^i: 0
+    loop i < raw.len() {
+        if raw[i] == (U8{37}) {
+            if i + 2 >= raw.len() -> return Err(url_percent_err())
+            hi: url_hex_val(raw[i + 1]) ?? return Err(url_percent_err())
+            lo: url_hex_val(raw[i + 2]) ?? return Err(url_percent_err())
+            out.push(U8{hi * 16 + lo})
+            i += 3
+        } else {
+            out.push(raw[i])
+            i += 1
         }
     }
-    loop (idx, item) in auth.tail {
-        if idx < last_at_seg -> next
-        if item == {
-            .IPv6(_, text_opt) -> {
-                if idx > last_at_seg -> in_port = false
-                if text_opt == .Val(text) {
-                    start: if idx == last_at_seg -> last_at_byte + 1 else -> 0
-                    if url_has_colon_after(text, start) -> in_port = true
-                }
-            }
-            .Hole(text_opt) -> {
-                if idx > last_at_seg && in_port -> return true
-                if text_opt == .Val(text) {
-                    start: if idx == last_at_seg -> last_at_byte + 1 else -> 0
-                    if url_has_colon_after(text, start) -> in_port = true
-                }
-            }
+    String.from_bytes(out) ?? return Err(url_percent_err())
+}
+
+priv url_parse_port: fn(text: String) -> Int? Never! {
+    raw: text.bytes()
+    if raw.len() == 0 -> return None
+    ^n: 0
+    loop b in raw {
+        d: Int{b}
+        if d < 48 || d > 57 -> return None
+        n = n * 10 + (d - 48)
+        if n > 65535 -> return None
+    }
+    Val(n)
+}
+
+priv url_push_literal: fn(parts: ^[URLPartToken], text: String) Never! {
+    if text.bytes().len() == 0 -> return
+    if parts.len() > 0 && !parts[parts.len() - 1].hole {
+        prev: parts[parts.len() - 1].text
+        parts[parts.len() - 1] = URLPartToken{text: "{prev}{text}", hole: false}
+        return
+    }
+    parts.push(URLPartToken{text: text, hole: false})
+}
+
+priv url_decode_parts: fn(parts: [URLPartToken]) -> [URLPartToken] URLSyntaxError! {
+    ^out: [URLPartToken]{}
+    loop p in parts {
+        if p.hole {
+            out.push(URLPartToken{text: "", hole: true})
+        } else {
+            decoded: url_percent_decode(p.text) ?? return Err(err)
+            out.push(URLPartToken{text: decoded, hole: false})
         }
     }
-    false
+    Ok(out)
+}
+
+priv url_validate_parts_percent: fn(parts: [URLPartToken]) -> Bool Never! {
+    loop p in parts {
+        if !p.hole && !url_valid_percent(p.text) -> return false
+    }
+    true
 }
 
 priv url_data_check_opaque: fn(body: OpaqueBody) -> String? Never! {
@@ -177,33 +255,391 @@ priv url_data_check_opaque: fn(body: OpaqueBody) -> String? Never! {
     None
 }
 
-url_check_parts: fn(trimmed_parts: [String]) -> [Int] URLSyntaxError! {
-    if trimmed_parts.len() == 0 {
-        return Err(URLSyntaxError{reason: "the text is not a valid URL (Syntax)"})
+priv url_collect_path_after: fn(tail: [PathAfter], out: ^[URLPartToken], holes: ^Int) Never! {
+    loop item in tail {
+        if item == {
+            .Slash(text_opt) -> {
+                url_push_literal(out, "/")
+                if text_opt == .Val(text) -> url_push_literal(out, text)
+            }
+            .Hole(text_opt) -> {
+                out.push(URLPartToken{text: "", hole: true})
+                holes += 1
+                if text_opt == .Val(text) -> url_push_literal(out, text)
+            }
+        }
     }
-    if trimmed_parts.len() > 1 && !url_has_colon(trimmed_parts[0]) {
-        return Err(URLSyntaxError{reason: "URL scheme cannot contain interpolation"})
+}
+
+priv url_collect_opaque_after: fn(tail: [OpaqueAfter], out: ^[URLPartToken], holes: ^Int) Never! {
+    loop item in tail {
+        if item == {
+            .Slash(text_opt) -> {
+                url_push_literal(out, "/")
+                if text_opt == .Val(text) -> url_push_literal(out, text)
+            }
+            .Hole(text_opt) -> {
+                out.push(URLPartToken{text: "", hole: true})
+                holes += 1
+                if text_opt == .Val(text) -> url_push_literal(out, text)
+            }
+        }
     }
-    parsed: Address.parse_parts(trimmed_parts) ?? return Err(URLSyntaxError{reason: "the text is not a valid URL (Syntax)"})
+}
+
+priv url_collect_query: fn(query_opt: QueryPart?, out: ^[URLPartToken], holes: ^Int) -> Bool Never! {
+    q: query_opt ?? return false
+    if q.lead == .Val(text) -> url_push_literal(out, text)
+    loop item in q.tail {
+        out.push(URLPartToken{text: "", hole: true})
+        holes += 1
+        if item.text == .Val(text) -> url_push_literal(out, text)
+    }
+    true
+}
+
+priv url_collect_frag: fn(frag_opt: FragPart?, out: ^[URLPartToken], holes: ^Int) -> Bool Never! {
+    f: frag_opt ?? return false
+    if f.lead == .Val(text) -> url_push_literal(out, text)
+    loop item in f.tail {
+        out.push(URLPartToken{text: "", hole: true})
+        holes += 1
+        if item.text == .Val(text) -> url_push_literal(out, text)
+    }
+    true
+}
+
+priv url_lower_address: fn(parsed: Address, normalize: Bool) -> URLParsed URLSyntaxError! {
+    scheme: url_ascii_lower(parsed.scheme)
+    ^has_authority: false
+    ^has_userinfo: false
+    ^has_password: false
+    ^user_parts: [URLPartToken]{}
+    ^password_parts: [URLPartToken]{}
+    ^host_parts: [URLPartToken]{}
+    ^port_value: url_scheme_default_port(scheme)
+    ^port_explicit: false
+    ^path_parts: [URLPartToken]{}
+    ^query_parts: [URLPartToken]{}
+    ^fragment_parts: [URLPartToken]{}
+    ^has_query: false
+    ^has_fragment: false
+    ^hole_count: 0
+
     if parsed.rest == {
         .Slash(slash) -> {
-            if slash == .Hier(auth, _, _, _) {
-                if url_authority_has_port_hole(auth) {
-                    return Err(URLSyntaxError{reason: "URL port cannot contain interpolation"})
+            if slash == {
+                .Hier(auth, hier_path_opt, query_opt, frag_opt) -> {
+                    has_authority = true
+                    ^raw_auth: [URLAuthPiece]{}
+                    if auth.lead == .Val(text) {
+                        raw_auth.push(URLAuthPiece{text: text, hole: false, ipv6: false})
+                    }
+                    loop item in auth.tail {
+                        if item == {
+                            .IPv6(ip, text_opt) -> {
+                                raw_auth.push(URLAuthPiece{text: ip, hole: false, ipv6: true})
+                                if text_opt == .Val(text) {
+                                    raw_auth.push(URLAuthPiece{text: text, hole: false, ipv6: false})
+                                }
+                            }
+                            .Hole(text_opt) -> {
+                                raw_auth.push(URLAuthPiece{text: "", hole: true, ipv6: false})
+                                hole_count += 1
+                                if text_opt == .Val(text) {
+                                    raw_auth.push(URLAuthPiece{text: text, hole: false, ipv6: false})
+                                }
+                            }
+                        }
+                    }
+                    if raw_auth.len() == 0 {
+                        return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                    }
+                    // Locate the latest `@` separating userinfo from host:port.
+                    ^last_at_idx: -1
+                    ^last_at_byte: -1
+                    loop (idx, piece) in raw_auth {
+                        if !piece.hole && !piece.ipv6 {
+                            bytes: piece.text.bytes()
+                            loop j in 0..<bytes.len() {
+                                if url_byte_at(bytes, j) == 64 {
+                                    last_at_idx = idx
+                                    last_at_byte = j
+                                }
+                            }
+                        }
+                    }
+                    ^hostport: [URLAuthPiece]{}
+                    if last_at_idx >= 0 {
+                        has_userinfo = true
+                        ^userinfo: [URLPartToken]{}
+                        loop idx in 0..<last_at_idx {
+                            if raw_auth[idx].hole {
+                                userinfo.push(URLPartToken{text: "", hole: true})
+                            } else {
+                                url_push_literal(userinfo, raw_auth[idx].text)
+                            }
+                        }
+                        at_bytes: raw_auth[last_at_idx].text.bytes()
+                        if last_at_byte > 0 {
+                            url_push_literal(userinfo, url_slice_str(at_bytes, 0, last_at_byte))
+                        }
+                        if last_at_byte + 1 < at_bytes.len() {
+                            hostport.push(URLAuthPiece{text: url_slice_str(at_bytes, last_at_byte + 1, at_bytes.len()), hole: false, ipv6: false})
+                        }
+                        loop idx in (last_at_idx + 1)..<raw_auth.len() {
+                            hostport.push(raw_auth[idx])
+                        }
+                        // Split userinfo at first `:`.
+                        ^colon_idx: -1
+                        ^colon_byte: -1
+                        loop (idx, tok) in userinfo {
+                            if !tok.hole {
+                                bytes: tok.text.bytes()
+                                loop j in 0..<bytes.len() {
+                                    if url_byte_at(bytes, j) == 58 {
+                                        colon_idx = idx
+                                        colon_byte = j
+                                        break
+                                    }
+                                }
+                                if colon_idx >= 0 -> break
+                            }
+                        }
+                        if colon_idx >= 0 {
+                            has_password = true
+                            ^u_raw: [URLPartToken]{}
+                            ^p_raw: [URLPartToken]{}
+                            loop idx in 0..<colon_idx -> u_raw.push(userinfo[idx])
+                            c_bytes: userinfo[colon_idx].text.bytes()
+                            if colon_byte > 0 -> url_push_literal(u_raw, url_slice_str(c_bytes, 0, colon_byte))
+                            if colon_byte + 1 < c_bytes.len() -> url_push_literal(p_raw, url_slice_str(c_bytes, colon_byte + 1, c_bytes.len()))
+                            loop idx in (colon_idx + 1)..<userinfo.len() -> p_raw.push(userinfo[idx])
+                            user_parts = url_decode_parts(u_raw) ?? return Err(err)
+                            password_parts = url_decode_parts(p_raw) ?? return Err(err)
+                        } else {
+                            user_parts = url_decode_parts(userinfo) ?? return Err(err)
+                        }
+                    } else {
+                        hostport = raw_auth
+                    }
+                    if hostport.len() == 0 {
+                        return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                    }
+                    if hostport[0].ipv6 {
+                        ip_text: hostport[0].text
+                        ip_bytes: ip_text.bytes()
+                        host_str: url_ascii_lower(if normalize -> url_slice_str(ip_bytes, 1, ip_bytes.len() - 1) else -> ip_text)
+                        if hostport.len() == 1 {
+                            host_parts.push(URLPartToken{text: host_str, hole: false})
+                        } else {
+                            second: hostport[1]
+                            if !second.hole && !second.ipv6 && second.text.bytes().len() > 0 && url_byte_at(second.text.bytes(), 0) == 58 {
+                                if hostport.len() > 2 {
+                                    loop k in 2..<hostport.len() {
+                                        if hostport[k].hole {
+                                            return Err(url_syntax_err("URL port cannot contain interpolation"))
+                                        }
+                                    }
+                                    return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                                }
+                                p_text: url_slice_str(second.text.bytes(), 1, second.text.bytes().len())
+                                port_value = url_parse_port(p_text) ?? return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                                port_explicit = true
+                                host_parts.push(URLPartToken{text: host_str, hole: false})
+                            } else if !normalize {
+                                host_parts.push(URLPartToken{text: url_ascii_lower(ip_text), hole: false})
+                                loop k in 1..<hostport.len() {
+                                    if hostport[k].hole {
+                                        host_parts.push(URLPartToken{text: "", hole: true})
+                                    } else {
+                                        url_push_literal(host_parts, url_ascii_lower(hostport[k].text))
+                                    }
+                                }
+                            } else {
+                                return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                            }
+                        }
+                    } else {
+                        ^colon_count: 0
+                        ^colon_idx: -1
+                        ^colon_byte: -1
+                        loop (idx, piece) in hostport {
+                            if piece.ipv6 -> return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                            if !piece.hole {
+                                bytes: piece.text.bytes()
+                                loop j in 0..<bytes.len() {
+                                    if url_byte_at(bytes, j) == 58 {
+                                        colon_count += 1
+                                        colon_idx = idx
+                                        colon_byte = j
+                                    }
+                                }
+                            }
+                        }
+                        if colon_count > 1 {
+                            return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                        }
+                        if colon_count == 1 {
+                            loop k in (colon_idx + 1)..<hostport.len() {
+                                if hostport[k].hole {
+                                    return Err(url_syntax_err("URL port cannot contain interpolation"))
+                                }
+                            }
+                            loop k in 0..<colon_idx {
+                                if hostport[k].hole {
+                                    host_parts.push(URLPartToken{text: "", hole: true})
+                                } else {
+                                    url_push_literal(host_parts, url_ascii_lower(hostport[k].text))
+                                }
+                            }
+                            c_bytes: hostport[colon_idx].text.bytes()
+                            if colon_byte > 0 {
+                                url_push_literal(host_parts, url_ascii_lower(url_slice_str(c_bytes, 0, colon_byte)))
+                            }
+                            if host_parts.len() == 0 {
+                                return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                            }
+                            ^p_text: url_slice_str(c_bytes, colon_byte + 1, c_bytes.len())
+                            loop k in (colon_idx + 1)..<hostport.len() {
+                                p_text = "{p_text}{hostport[k].text}"
+                            }
+                            port_value = url_parse_port(p_text) ?? return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                            port_explicit = true
+                        } else {
+                            loop piece in hostport {
+                                if piece.hole {
+                                    host_parts.push(URLPartToken{text: "", hole: true})
+                                } else {
+                                    url_push_literal(host_parts, url_ascii_lower(piece.text))
+                                }
+                            }
+                        }
+                    }
+                    if host_parts.len() == 0 {
+                        return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                    }
+                    if hier_path_opt == .Val(hp) {
+                        url_push_literal(path_parts, "/")
+                        if hp.lead == .Val(text) -> url_push_literal(path_parts, text)
+                        url_collect_path_after(hp.tail, path_parts, hole_count)
+                    } else {
+                        url_push_literal(path_parts, "/")
+                    }
+                    has_query = url_collect_query(query_opt, query_parts, hole_count)
+                    has_fragment = url_collect_frag(frag_opt, fragment_parts, hole_count)
+                }
+                .AbsPath(body_opt, query_opt, frag_opt) -> {
+                    if scheme == "http" || scheme == "https" || (normalize && (scheme == "ws" || scheme == "wss")) {
+                        return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                    }
+                    url_push_literal(path_parts, "/")
+                    if body_opt == .Val(body) {
+                        if body == {
+                            .Text(lead, tail) -> {
+                                url_push_literal(path_parts, lead)
+                                url_collect_path_after(tail, path_parts, hole_count)
+                            }
+                            .Hole(first, tail) -> {
+                                path_parts.push(URLPartToken{text: "", hole: true})
+                                hole_count += 1
+                                if first.text == .Val(text) -> url_push_literal(path_parts, text)
+                                url_collect_path_after(tail, path_parts, hole_count)
+                            }
+                        }
+                    }
+                    has_query = url_collect_query(query_opt, query_parts, hole_count)
+                    has_fragment = url_collect_frag(frag_opt, fragment_parts, hole_count)
                 }
             }
         }
-        .Opaque(body_opt, _, _) -> {
-            if url_ascii_lower(parsed.scheme) == "data" {
+        .Opaque(body_opt, query_opt, frag_opt) -> {
+            if scheme == "http" || scheme == "https" || (normalize && (scheme == "ws" || scheme == "wss")) {
+                return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+            }
+            if !normalize && scheme == "data" {
                 if body_opt == .Val(body) {
                     if url_data_check_opaque(body) == .Val(reason) {
-                        return Err(URLSyntaxError{reason: reason})
+                        return Err(url_syntax_err(reason))
                     }
                 }
             }
+            if body_opt == .Val(body) {
+                if body == {
+                    .Text(lead, tail) -> {
+                        url_push_literal(path_parts, lead)
+                        url_collect_opaque_after(tail, path_parts, hole_count)
+                    }
+                    .Hole(first, tail) -> {
+                        path_parts.push(URLPartToken{text: "", hole: true})
+                        hole_count += 1
+                        if first.text == .Val(text) -> url_push_literal(path_parts, text)
+                        url_collect_opaque_after(tail, path_parts, hole_count)
+                    }
+                }
+            }
+            has_query = url_collect_query(query_opt, query_parts, hole_count)
+            has_fragment = url_collect_frag(frag_opt, fragment_parts, hole_count)
         }
     }
-    checked: Address.check_parts(trimmed_parts) ?? return Err(URLSyntaxError{reason: "the text is not a valid URL (Syntax)"})
+
+    if !url_validate_parts_percent(path_parts) {
+        return Err(url_percent_err())
+    }
+    if scheme != "data" {
+        path_parts = url_decode_parts(path_parts) ?? return Err(err)
+    }
+    if has_fragment {
+        fragment_parts = url_decode_parts(fragment_parts) ?? return Err(err)
+    }
+
+    Ok(URLParsed{
+        scheme: scheme,
+        has_authority: has_authority,
+        has_userinfo: has_userinfo,
+        has_password: has_password,
+        user_parts: user_parts,
+        password_parts: password_parts,
+        host_parts: host_parts,
+        port_value: port_value,
+        port_explicit: port_explicit,
+        path_parts: path_parts,
+        has_query: has_query,
+        query_parts: query_parts,
+        has_fragment: has_fragment,
+        fragment_parts: fragment_parts,
+        hole_count: hole_count,
+    })
+}
+
+/// Parses a runtime URL string through the `Address` grammar and lowers it
+/// into structured RFC 3986 components.
+url_parse_text: fn(text: String) -> URLParsed URLSyntaxError! {
+    if text.bytes().len() == 0 {
+        return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+    }
+    parsed: Address.parse(text) ?? return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+    url_lower_address(parsed, true)
+}
+
+/// Parses trimmed `URL{"..."}` template parts through the `Address` grammar
+/// and lowers them with hole tokens preserved in place.
+url_parse_parts: fn(trimmed_parts: [String]) -> URLParsed URLSyntaxError! {
+    if trimmed_parts.len() == 0 {
+        return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+    }
+    if trimmed_parts.len() > 1 && !url_has_colon(trimmed_parts[0]) {
+        return Err(url_syntax_err("URL scheme cannot contain interpolation"))
+    }
+    parsed: Address.parse_parts(trimmed_parts) ?? return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+    url_lower_address(parsed, false)
+}
+
+/// Compile-time check for `URL{"..."}` literals: the `Address` grammar and its
+/// structural/percent lowering ARE the check.
+url_check_parts: fn(trimmed_parts: [String]) -> [Int] URLSyntaxError! {
+    _: url_parse_parts(trimmed_parts) ?? return Err(err)
+    checked: Address.check_parts(trimmed_parts) ?? return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
     ^slots: [Int]{}
     loop slot in checked.slots {
         if slot == {

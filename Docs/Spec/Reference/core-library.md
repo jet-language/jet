@@ -520,7 +520,7 @@ storage, and mutating a sketch uses its `^self` receiver with an explicit `^` ca
 - `core.grammar.sink` exports the `GrammarSink` trait consumed by `parse_into`.
 - `core.grammar.runtime` supplies the generated parser, scanner, cursor, and printer runtime helpers.
 
-Core's built-in checked-text heads (`SQL`, `HTML`, `Sh`, `URL`, `DateTime`, `Path`, `Regex`) and format parsers keep their grammars in private `Syntax/` parts under their owning packages so the grammars are checked during builds and deferred unless the owning surface is used. See [`Examples/Text/Grammar/`](../../../Examples/Text/Grammar/) (`Ini.jet`, `Calc.jet`, `LogLine.jet`, `Heads.jet`).
+Core's built-in checked-text heads (`SQL`, `HTML`, `Sh`, `URL`, `DateTime`, `Path`, `Regex`) and format parsers keep their grammars in private `Syntax/` parts under their owning packages so the grammars are checked during builds and deferred unless the owning surface is used. `core.net.url` (`Core/Net/Syntax/URL.jet`) and `core.regex` (`Core/Regex/Syntax/Regex.jet`) run directly on those grammars for both runtime parsing and checked-head validation without hand-written parser fallbacks. See [`Examples/Text/Grammar/`](../../../Examples/Text/Grammar/) (`Ini.jet`, `Calc.jet`, `LogLine.jet`, `Heads.jet`).
 
 ### Two-audience error boundaries (`Describe`)
 

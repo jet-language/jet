@@ -319,7 +319,7 @@ module.exports = grammar({
     arguments: ($) => seq(IMM("("), repeat($._element), ")"),
 
     // `Point(1, 2)`, `Val(x)`, `Point{x: 1}`, `[Int]{}` heads, typed literals
-    // `Regex{"\d+"}`.
+    // `Regex{"\d+"}`, and grammar literals `Name: Grammar{"""…"""}`.
     constructor: ($) =>
       prec(
         PREC.call,

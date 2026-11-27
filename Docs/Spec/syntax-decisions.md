@@ -122,6 +122,21 @@ unbalanced carrier, or a carrier beside `package.jet` is rejected with E1360,
 E1361, E1362, or E1363. The word `package` remains contextual rather than a
 lexer keyword, so `priv(package)` keeps its module-visibility meaning.
 
+### Grammar literals
+
+A module-level binding `Name: Grammar{"""…"""}` declares a grammar whenever its
+head resolves through the module's `use` table to `core.grammar.Grammar` (never
+by spelling alone). `Name` is the PascalCase name of the grammar's start rule,
+not an ALL_CAPS constant. Lowercase rules define parser rules (`# Case`
+alternatives, `name=…` fields, `name+=…` list fields, `<assoc=right>` for
+right-associative operators); uppercase rules define lexer tokens (`fragment`
+helpers, `-> skip` trivia, `'…'i` ASCII case-insensitive literals); and
+`HOLE<slot=SlotName>` declares typed interpolation positions for `CheckedText`
+heads (`parse_parts` and `check_parts`). Core surfaces that define a grammar
+under `Syntax/` (such as `Core/Net/Syntax/URL.jet` and
+`Core/Regex/Syntax/Regex.jet`) use that grammar directly as both parser and
+checked-head validator without hand-written parser fallbacks.
+
 ### Superseded IDs (tombstones)
 
 **S6 — semicolons**: superseded by S6-R (see Formatting).

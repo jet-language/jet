@@ -1,0 +1,56 @@
+// The hand arm of the csv grammar pair (Tools/Perf/GrammarPair.jet): Core's
+// hand-written CSV parser (`core.encoding.csv.parse`) run N times over the
+// corpus. Grammar/main.jet reads the same corpus through a `Grammar` literal
+// into the same table shape and prints the same digest.
+use {
+    csv: core.encoding.csv
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+mix: fn(hash: Int, text: String) -> Int Never! {
+    ^h: hash
+    loop b in text.bytes() -> h = (h * 31 + Int{b}) %% 4294967296
+    (h * 31 + 256) %% 4294967296
+}
+
+row_count: fn(doc: Dyn) -> Int Never! {
+    if doc == .Array(rows) -> return rows.len()
+    0
+}
+
+digest: fn(doc: Dyn) -> String Never! {
+    ^cells: 0
+    ^hash: 7
+    if doc == .Array(rows) {
+        loop row in rows {
+            if row == .Array(cols) {
+                loop col in cols {
+                    cells += 1
+                    text: if col == .Text(s) -> s else -> ""
+                    hash = mix(hash, text)
+                }
+            }
+        }
+        return "rows {rows.len()} cells {cells} hash {hash}"
+    }
+    "rows 0 cells 0 hash 7"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) ?? panic("{args.corpus}: {err}")
+    first: csv.parse(text) ?? panic("csv parse failed: {err}")
+    first_rows: row_count(first)
+    ^total: first_rows
+    loop _ in 1..<args.n {
+        doc: csv.parse(text) ?? panic("csv parse failed: {err}")
+        total += row_count(doc)
+    }
+    if total != first_rows * args.n -> panic("csv row count changed")
+    print(digest(first))
+}

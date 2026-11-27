@@ -178,6 +178,9 @@ vocabulary](vocabulary.md).
   mismatches, non-operator left recursion, ambiguity within three tokens,
   empty repeats, token clashes, invalid field shapes, and unprintable token
   pairs while building (`Examples/Text/Grammar/{Ini,Calc,LogLine,Heads}.jet`).
+  Core's `URL` (`Core/Net/Syntax/URL.jet`) and `Regex`
+  (`Core/Regex/Syntax/Regex.jet`) surfaces parse and validate directly through
+  their `Grammar{"""…"""}` definitions without hand-written parser fallbacks.
 - A marker is a struct whose fields are its arguments, with one
   `impl Marker { … }` block in its body. `Marker` is a Core trait
   (core.prelude) whose constants are the settings: `sites: [Site]`,

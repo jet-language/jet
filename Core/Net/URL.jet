@@ -237,23 +237,6 @@ impl URLLiteralError.Diagnostic {
     fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
 }
 
-// A marker that occurs in none of `literals`, standing for each hole while the
-// skeleton parses.
-priv url_hole_marker: fn(literals: [String]) -> String Never! {
-    ^nonce: 0
-    ^marker: ""
-    loop {
-        marker = "jet-hole-opaque-{nonce}-"
-        ^collision: false
-        loop text in literals {
-            if find_text(text, marker, 0) >= 0 -> collision = true
-        }
-        if !collision -> break
-        nonce += 1
-    }
-    marker
-}
-
 priv url_trim_parts: fn(literals: [String]) -> [String] Never! {
     if literals.len() == 0 -> return [String]{}
     if literals.len() == 1 -> return [String]{unicode.trim(literals[0])}
@@ -271,133 +254,138 @@ priv url_trim_parts: fn(literals: [String]) -> [String] Never! {
 }
 
 // Why the checked literal pieces `literals` (a hole between each two) are no
-// URL, or None. Scheme, port, data-URL MIME and structural syntax are judged
-// by the URLTemplate grammar; semantic host/port/percent rules follow via
-// `parse_recipe`.
+// URL, or None. The `Address` grammar in `Core/Net/Syntax/URL.jet` IS the
+// check: scheme, authority, port, percent-encoding, and data-URL MIME rules
+// are all validated directly from its parse tree.
 priv url_literal_reason: fn(literals: [String]) -> String? {
     trimmed: url_trim_parts(literals)
     if url_syntax.url_check_parts(trimmed) == .Err(err) {
         return Val(err.reason.copy())
     }
-    marker: url_hole_marker(literals)
-    skeleton: unicode.trim(literals.join(marker))
-    _: parse_recipe(skeleton, false) ?? return Val("the text is not a valid URL ({err})")
     None
+}
+
+priv next_hole: fn(holes: [String], cursor: ^Int) -> String Never! {
+    if cursor >= holes.len() -> panic("typed URL holes do not match its literal skeleton")
+    value: holes[cursor].copy()
+    cursor += 1
+    value
+}
+
+priv fill_text_parts: fn(parts: [url_syntax.URLPartToken], holes: [String], cursor: ^Int) -> String Never! {
+    ^out: ""
+    loop part in parts {
+        if part.hole -> out = "{out}{next_hole(holes, cursor)}" else -> out = "{out}{part.text}"
+    }
+    out
+}
+
+priv fill_recipe_parts: fn(parts: [url_syntax.URLPartToken], holes: [String], cursor: ^Int) -> [URLPart] Never! {
+    ^out: [URLPart]{}
+    loop part in parts {
+        if part.hole {
+            out.push(URLPart{text: next_hole(holes, cursor), hole: true})
+        } else if part.text.bytes().len() > 0 {
+            out.push(URLPart{text: part.text.copy(), hole: false})
+        }
+    }
+    if out.len() == 0 -> out.push(URLPart{text: "", hole: false})
+    out
+}
+
+priv fill_query_rows: fn(parts: [url_syntax.URLPartToken], holes: [String], cursor: ^Int) -> [[String]] Never! {
+    ^rows: [[String]]{}
+    ^key: ""
+    ^val: ""
+    ^in_val: false
+    ^active: false
+    loop part in parts {
+        if part.hole {
+            h: next_hole(holes, cursor)
+            if in_val -> val = "{val}{h}" else -> key = "{key}{h}"
+            active = true
+        } else {
+            raw: part.text.bytes()
+            ^seg_start: 0
+            loop i in 0..<(raw.len() + 1) {
+                is_end: i == raw.len()
+                is_amp: !is_end && raw[i] == (U8{38})
+                is_eq: !is_end && !in_val && raw[i] == (U8{61})
+                if is_end || is_amp || is_eq {
+                    if i > seg_start {
+                        piece: form_percent_decode(slice(raw, seg_start, i)) ?? slice(raw, seg_start, i)
+                        if in_val -> val = "{val}{piece}" else -> key = "{key}{piece}"
+                        active = true
+                    }
+                    if is_eq {
+                        in_val = true
+                        active = true
+                    } else if is_amp {
+                        if active -> rows.push([String]{key, val})
+                        key = ""
+                        val = ""
+                        in_val = false
+                        active = false
+                    }
+                    seg_start = i + 1
+                }
+            }
+        }
+    }
+    if active -> rows.push([String]{key, val})
+    rows
 }
 
 literal: fn(literals: [String], holes: [String]) -> URL Never! {
     if literals.len() != holes.len() + 1 -> panic("typed URL literal and hole counts do not match")
-    marker: url_hole_marker(literals)
-    ^skeleton: literals[0]
-    loop i in 0..<holes.len() -> skeleton = "{skeleton}{marker}{literals[i + 1]}"
-    // Match the validator's Unicode-whitespace skeleton boundary, without
-    // trimming any substituted hole value.
-    skeleton = unicode.trim(skeleton)
-    ^url: parse_recipe(skeleton, false) ?? panic("validated URL skeleton is invalid")
-    ^cursor: URLHoleCursor{index: 0}
-    url.scheme_text = ascii_lower(replace_holes(url.scheme_text, marker, holes, ^cursor))
-    url.user_text = replace_holes(url.user_text, marker, holes, ^cursor)
-    url.password_text = replace_holes(url.password_text, marker, holes, ^cursor)
-    url.host_recipe = apply_holes(url.host_text, marker, holes, ^cursor)
-    url.host_text = recipe_text(url.host_recipe)
-    url.path_recipe = apply_holes(url.path_text, marker, holes, ^cursor)
-    if url.scheme_text != "data" -> url.path_recipe = normalize_recipe(url.path_recipe)
-    url.path_text = recipe_text(url.path_recipe)
-    ^rows: [[String]]{}
-    loop row in parse_qsl(url.query_text) ?? panic("validated URL query is invalid") {
-        key: replace_holes(row[0], marker, holes, ^cursor)
-        value: replace_holes(row[1], marker, holes, ^cursor)
-        rows.push([String]{key, value})
+    trimmed: url_trim_parts(literals)
+    parsed: url_syntax.url_parse_parts(trimmed) ?? panic("validated URL skeleton is invalid")
+    ^cursor: 0
+    user: fill_text_parts(parsed.user_parts, holes, cursor)
+    password: fill_text_parts(parsed.password_parts, holes, cursor)
+    host_recipe: if parsed.has_authority -> fill_recipe_parts(parsed.host_parts, holes, cursor) else -> [URLPart]{}
+    host_text: if parsed.has_authority -> recipe_text(host_recipe) else -> ""
+    ^path_recipe: fill_recipe_parts(parsed.path_parts, holes, cursor)
+    if parsed.scheme != "data" -> path_recipe = normalize_recipe(path_recipe)
+    path_text: recipe_text(path_recipe)
+    query_text: if parsed.has_query -> encode_query(fill_query_rows(parsed.query_parts, holes, cursor)) else -> ""
+    fragment_text: if parsed.has_fragment -> fill_text_parts(parsed.fragment_parts, holes, cursor) else -> ""
+    if cursor != holes.len() -> panic("typed URL holes do not match its literal skeleton")
+    ^url: URL{
+        scheme_text: parsed.scheme,
+        user_text: user,
+        password_text: password,
+        host_text: host_text,
+        port_value: parsed.port_value,
+        port_explicit: parsed.port_explicit,
+        path_text: path_text,
+        query_text: query_text,
+        fragment_text: fragment_text,
+        raw: "",
+        host_recipe: host_recipe,
+        path_recipe: path_recipe,
     }
-    url.query_text = encode_query(rows)
-    url.fragment_text = replace_holes(url.fragment_text, marker, holes, ^cursor)
-    if cursor.index != holes.len() -> panic("typed URL holes do not match its literal skeleton")
-    url.raw = literal_raw(url, skeleton)
+    url.raw = literal_raw(url, parsed.has_authority, parsed.has_userinfo, parsed.has_password, parsed.has_fragment)
     url
-}
-
-URLHoleCursor: struct {
-    index: Int,
 }
 
 // `raw` keeps the constructor's canonical rendering, including explicitly
 // empty user/password/fragment components which accessor storage omits.
-literal_raw: fn(url: URL, skeleton: String) -> String Never! {
-    raw: trim_ascii(skeleton).bytes()
-    colon: index_of(raw, 58)
-    authority: colon + 2 < raw.len() && raw[colon + 1] == (U8{47}) && raw[colon + 2] == (U8{47})
+priv literal_raw: fn(url: URL, has_authority: Bool, has_userinfo: Bool, has_password: Bool, has_fragment: Bool) -> String Never! {
     ^out: "{url.scheme_text}:"
-    if authority {
-        ^end: colon + 3
-        loop end < raw.len() {
-            n: Int{raw[end]}
-            if n == 47 || n == 63 || n == 35 -> break
-            end += 1
-        }
-        auth: slice(raw, colon + 3, end)
-        at: last_index(auth.bytes(), 64)
+    if has_authority {
         out = "{out}//"
-        if at >= 0 {
+        if has_userinfo {
             out = "{out}{percent_encode(url.user_text)}"
-            info: slice(auth.bytes(), 0, at)
-            if index_of(info.bytes(), 58) >= 0 -> out = "{out}:{percent_encode(url.password_text)}"
+            if has_password -> out = "{out}:{percent_encode(url.password_text)}"
             out = "{out}@"
         }
         out = "{out}{render_recipe(url.host_recipe, false, false)}"
         if url.port_explicit -> out = "{out}:{url.port_value}"
     }
-    out = "{out}{render_recipe(url.path_recipe, true, url.scheme_text == "data" && !authority)}"
+    out = "{out}{render_recipe(url.path_recipe, true, url.scheme_text == "data" && !has_authority)}"
     if url.query_text != "" -> out = "{out}?{url.query_text}"
-    if index_of(raw, 35) >= 0 -> out = "{out}#{percent_encode(url.fragment_text)}"
-    out
-}
-
-find_text: fn(text: String, needle: String, start: Int) -> Int Never! {
-    raw: text.bytes()
-    wanted: needle.bytes()
-    loop i in start..<raw.len() {
-        if i + wanted.len() > raw.len() -> break
-        ^same: true
-        loop j in 0..<wanted.len() {
-            if raw[i + j] != wanted[j] -> same = false
-        }
-        if same -> return i
-    }
-    -1
-}
-
-replace_holes: fn(text: String, marker: String, holes: [String], cursor: ^URLHoleCursor) -> String Never! {
-    ^next_marker: find_text(text, marker, 0)
-    if next_marker < 0 -> return text.copy()
-    ^out: ""
-    ^start: 0
-    loop next_marker >= 0 {
-        if cursor.index >= holes.len() -> panic("typed URL holes do not match its literal skeleton")
-        out = "{out}{slice(text.bytes(), start, next_marker)}{holes[cursor.index]}"
-        cursor.index += 1
-        start = next_marker + marker.bytes().len()
-        next_marker = find_text(text, marker, start)
-    }
-    "{out}{slice(text.bytes(), start, text.bytes().len())}"
-}
-
-apply_holes: fn(text: String, marker: String, holes: [String], cursor: ^URLHoleCursor) -> [URLPart] Never! {
-    ^out: [URLPart]{}
-    ^start: 0
-    loop {
-        next_marker: find_text(text, marker, start)
-        if next_marker < 0 -> break
-        if next_marker > start || out.len() == 0 {
-            out.push(URLPart{text: slice(text.bytes(), start, next_marker), hole: false})
-        }
-        if cursor.index >= holes.len() -> panic("typed URL holes do not match its literal skeleton")
-        out.push(URLPart{text: holes[cursor.index], hole: true})
-        cursor.index += 1
-        start = next_marker + marker.bytes().len()
-    }
-    if start < text.bytes().len() || out.len() == 0 {
-        out.push(URLPart{text: slice(text.bytes(), start, text.bytes().len()), hole: false})
-    }
+    if has_fragment -> out = "{out}#{percent_encode(url.fragment_text)}"
     out
 }
 
@@ -534,100 +522,44 @@ render_data_mime: fn(text: String) -> String Never! {
     out
 }
 
-parse: fn(text: String) -> URL URLError! { parse_recipe(text, true)? }
+priv parts_plain_text: fn(parts: [url_syntax.URLPartToken]) -> String Never! {
+    if parts.len() == 0 -> return ""
+    if parts.len() == 1 -> return parts[0].text.copy()
+    ^out: ""
+    loop p in parts -> out = "{out}{p.text}"
+    out
+}
 
-parse_recipe: fn(text: String, normalize: Bool) -> URL URLError! {
+parse: fn(text: String) -> URL URLError! {
     input: trim_ascii(text)
-    raw: input.bytes()
-    if raw.len() == 0 -> return Err(URLError.Syntax)
-    colon: scheme_colon(raw)
-    if colon <= 0 -> return Err(URLError.Syntax)
-    scheme: ascii_lower(slice(raw, 0, colon))
-    if !valid_scheme(scheme) -> return Err(URLError.Syntax)
-
-    ^rest_i: colon + 1
-    ^user: ""
-    ^password: ""
+    parsed: url_syntax.url_parse_text(input) ?? return Err(if err.kind == url_syntax.URL_ERR_PERCENT -> URLError.Percent else -> URLError.Syntax)
+    user: parts_plain_text(parsed.user_parts)
+    password: parts_plain_text(parsed.password_parts)
     ^host: ""
-    ^port: scheme_default_port(scheme)
-    ^port_explicit: false
-
-    if rest_i + 1 < raw.len() && raw[rest_i] == (U8{47}) && raw[rest_i + 1] == (U8{47}) {
-        rest_i += 2
-        ^auth_end: rest_i
-        loop auth_end < raw.len() {
-            n: Int{raw[auth_end]}
-            if n == 47 || n == 63 || n == 35 -> break
-            auth_end += 1
-        }
-        authority: slice(raw, rest_i, auth_end)
-        if authority.bytes().len() == 0 -> return Err(URLError.Syntax)
-        at: last_index(authority.bytes(), 64)
-        ^hostport: authority.copy()
-        if at >= 0 {
-            info: slice(authority.bytes(), 0, at)
-            sep: index_of(info.bytes(), 58)
-            if sep >= 0 {
-                user = percent_decode(slice(info.bytes(), 0, sep)) ?? return Err(URLError.Percent)
-                password = percent_decode(slice(info.bytes(), sep + 1, info.bytes().len())) ?? return Err(URLError.Percent)
-            } else { user = percent_decode(info) ?? return Err(URLError.Percent) }
-            hostport = slice(authority.bytes(), at + 1, authority.bytes().len())
-        }
-        if hostport.bytes().len() == 0 -> return Err(URLError.Syntax)
-        hp: hostport.bytes()
-        if hp[0] == (U8{91}) {
-            rb: index_of(hp, 93)
-            if rb < 0 -> return Err(URLError.Syntax)
-            host = ascii_lower(if normalize -> slice(hp, 1, rb) else -> slice(hp, 0, rb + 1))
-            if rb + 1 < hp.len() {
-                if hp[rb + 1] == (U8{58}) {
-                    port = parse_port(slice(hp, rb + 2, hp.len())) ?? return Err(URLError.Syntax)
-                    port_explicit = true
-                } else if !normalize { host = ascii_lower(hostport) } else {
-                    return Err(URLError.Syntax)
-                }
-            }
-        } else {
-            col: last_index(hp, 58)
-            if col >= 0 {
-                if index_of(hp, 58) != col -> return Err(URLError.Syntax)
-                host = host_to_ascii(ascii_lower(slice(hp, 0, col)))
-                port = parse_port(slice(hp, col + 1, hp.len())) ?? return Err(URLError.Syntax)
-                port_explicit = true
-            } else { host = host_to_ascii(ascii_lower(hostport)) }
-        }
-        if normalize && !valid_url_host(host) -> return Err(URLError.Syntax)
-        rest_i = auth_end
-    } else if scheme == "http" || scheme == "https" || (normalize && (scheme == "ws" || scheme == "wss")) {
-        return Err(URLError.Syntax)
+    if parsed.has_authority {
+        raw_host: parts_plain_text(parsed.host_parts)
+        host = if contains_byte(raw_host, 58) -> raw_host else -> host_to_ascii(raw_host)
+        if !valid_url_host(host) -> return Err(URLError.Syntax)
     }
-
-    ^hash: raw.len()
-    loop i in rest_i..<raw.len() {
-        if raw[i] == (U8{35}) {
-            hash = i
-            break
-        }
-    }
-    ^qpos: hash
-    loop i in rest_i..<hash {
-        if raw[i] == (U8{63}) {
-            qpos = i
-            break
-        }
-    }
-    path_raw: slice(raw, rest_i, qpos)
-    if !valid_percent(path_raw) -> return Err(URLError.Percent)
-    ^path: if scheme == "data" -> path_raw else -> percent_decode(path_raw) ?? return Err(URLError.Percent)
-    if normalize && scheme != "data" -> path = normalize_path(path, host.bytes().len() > 0)
+    ^path: parts_plain_text(parsed.path_parts)
+    if parsed.scheme != "data" -> path = normalize_path(path, host.bytes().len() > 0)
     if path.bytes().len() == 0 && host.bytes().len() > 0 -> path = "/"
-    ^query: ""
-    if qpos < hash -> query = escape_query(slice(raw, qpos + 1, hash))
-    ^fragment: ""
-    if hash < raw.len() {
-        fragment = percent_decode(slice(raw, hash + 1, raw.len())) ?? return Err(URLError.Percent)
-    }
-    Ok(URL{scheme_text: scheme, user_text: user, password_text: password, host_text: host, port_value: port, port_explicit: port_explicit, path_text: path, query_text: query, fragment_text: fragment, raw: input, host_recipe: [URLPart]{}, path_recipe: [URLPart]{}})
+    query: if parsed.has_query -> escape_query(parts_plain_text(parsed.query_parts)) else -> ""
+    fragment: if parsed.has_fragment -> parts_plain_text(parsed.fragment_parts) else -> ""
+    Ok(URL{
+        scheme_text: parsed.scheme,
+        user_text: user,
+        password_text: password,
+        host_text: host,
+        port_value: parsed.port_value,
+        port_explicit: parsed.port_explicit,
+        path_text: path,
+        query_text: query,
+        fragment_text: fragment,
+        raw: input,
+        host_recipe: [URLPart]{},
+        path_recipe: [URLPart]{},
+    })
 }
 
 from_parts: fn(scheme: String, host: String, path: String, query: [[String]], fragment: String) -> URL URLError! {

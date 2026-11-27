@@ -261,68 +261,29 @@ compile_with: fn(pattern: String, flags: RegexFlags) -> Regex RegexError! {
 /// `with_dfa` is false for a pattern used once, where building the DFA would
 /// cost more than the one scan it could speed up.
 compile_program: fn(pattern: String, flags: RegexFlags, with_dfa: Bool) -> Regex RegexError! {
+    ast: regex_syntax.regex_parse_ast(pattern) ?? return Err(RegexError{offset: err.offset, reason: err.reason})
     ^nodes: [Node]{}
-    ^kids: [Int]{}
-    ^kinds: [Int]{}
-    ^los: [Int]{}
-    ^his: [Int]{}
-    ^groups: 0
-    ^names: [String]{}
-    ^looks: [Int]{}
-    ^look_behind: [Bool]{}
-    ^look_neg: [Bool]{}
-    ^root: 0
-    if regex_syntax.regex_parse_ast(pattern) == .Val(ast) {
-        loop i in 0..<ast.node_kinds.len() {
-            nodes.push(Node{
-                kind: ast.node_kinds[i],
-                a: ast.node_a[i],
-                b: ast.node_b[i],
-                left: ast.node_left[i],
-                neg: ast.node_neg[i],
-                lo: ast.node_lo[i],
-                hi: ast.node_hi[i],
-            })
-        }
-        kids = ast.kids
-        kinds = ast.cls_kinds
-        los = ast.cls_los
-        his = ast.cls_his
-        groups = ast.groups
-        names = ast.names
-        looks = ast.looks
-        look_behind = ast.look_behind
-        look_neg = ast.look_neg
-        root = ast.root
-    } else {
-        ^p: PatternParser{
-            cps: decode_all(pattern.bytes()),
-            i: 0,
-            depth: 0,
-            nodes: [Node]{},
-            kids: [Int]{},
-            kinds: [Int]{},
-            los: [Int]{},
-            his: [Int]{},
-            groups: 0,
-            names: [String]{},
-            looks: [Int]{},
-            look_behind: [Bool]{},
-            look_neg: [Bool]{},
-        }
-        root = p.parse_alt(-1)?
-        if p.i != p.cps.len() -> return Err(fail(p.i, "this `)` has no matching `(`"))
-        nodes = p.nodes
-        kids = p.kids
-        kinds = p.kinds
-        los = p.los
-        his = p.his
-        groups = p.groups
-        names = p.names
-        looks = p.looks
-        look_behind = p.look_behind
-        look_neg = p.look_neg
+    loop i in 0..<ast.node_kinds.len() {
+        nodes.push(Node{
+            kind: ast.node_kinds[i],
+            a: ast.node_a[i],
+            b: ast.node_b[i],
+            left: ast.node_left[i],
+            neg: ast.node_neg[i],
+            lo: ast.node_lo[i],
+            hi: ast.node_hi[i],
+        })
     }
+    kids: ast.kids
+    kinds: ast.cls_kinds
+    los: ast.cls_los
+    his: ast.cls_his
+    groups: ast.groups
+    names: ast.names
+    looks: ast.looks
+    look_behind: ast.look_behind
+    look_neg: ast.look_neg
+    root: ast.root
     // Case folding lets other scalars stand for a literal, so the literal
     // pre-checks only run on case-sensitive patterns.
     facts: if flags.ignore_case -> no_facts() else -> literal_facts(nodes, kids, root)
@@ -737,471 +698,9 @@ Node: struct {
     hi: Int,
 }
 
-PatternParser: struct {
-    cps: [Int],
-    i: Int,
-    depth: Int,
-    nodes: [Node],
-    kids: [Int],
-    kinds: [Int],
-    los: [Int],
-    his: [Int],
-    groups: Int,
-    names: [String],
-    // Each lookaround's body node, in the order they close (a nested one
-    // before the one around it), whether it looks behind, and whether it is
-    // negated.
-    looks: [Int],
-    look_behind: [Bool],
-    look_neg: [Bool],
-
-    /// Arms in priority order. `open` is the position of the group's `(`,
-    /// or -1 for the whole pattern, whose stray `)` the caller reports.
-    parse_alt: fn(^self, open: Int) -> Int RegexError! {
-        ^arms: [Int]{}
-        first: self.parse_seq()?
-        arms.push(first)
-        loop self.peek() == 124 {
-            self.i += 1
-            arm: self.parse_seq()?
-            arms.push(arm)
-        }
-        if open >= 0 {
-            if self.peek() != 41 -> return Err(fail(open, "this `(` is never closed by a `)`"))
-            self.i += 1
-        }
-        if arms.len() == 1 -> return Ok(arms[0])
-        Ok(self.list(N_ALT, arms))
-    }
-
-    parse_seq: fn(^self) -> Int RegexError! {
-        ^parts: [Int]{}
-        loop {
-            c: self.peek()
-            if c < 0 || c == 124 || c == 41 -> break
-            atom: self.parse_atom()?
-            piece: self.parse_quant(atom)?
-            parts.push(piece)
-        }
-        if parts.len() == 0 -> return Ok(self.emit(N_EMPTY, 0, 0, -1, false))
-        if parts.len() == 1 -> return Ok(parts[0])
-        Ok(self.list(N_SEQ, parts))
-    }
-
-    parse_atom: fn(^self) -> Int RegexError! {
-        at: self.i
-        c: self.bump()
-        if c == 46 -> return Ok(self.emit(N_ANY, 0, 0, -1, false))
-        if c == 94 -> return Ok(self.emit(N_ASSERT, A_LINE_START, 0, -1, false))
-        if c == 36 -> return Ok(self.emit(N_ASSERT, A_TEXT_END, 0, -1, false))
-        if c == 40 -> return self.parse_group(at)?
-        if c == 91 -> return self.parse_class(at)?
-        if c == 92 -> return self.parse_escape_atom(at)?
-        if c == 42 || c == 43 || c == 63 {
-            return Err(fail(at, "`{scalar_text(c)}` has nothing to repeat"))
-        }
-        if c == 123 {
-            return Err(fail(at, "`{{` has nothing to repeat; write `\\{{` for a literal brace"))
-        }
-        Ok(self.emit(N_LIT, c, 0, -1, false))
-    }
-
-    // Capture numbers follow the opening `(`.
-    parse_group: fn(^self, open: Int) -> Int RegexError! {
-        if self.depth >= MAX_NEST {
-            return Err(fail(open, "groups may nest at most {MAX_NEST} deep"))
-        }
-        ^capture: true
-        ^name: ""
-        if self.peek() == 63 {
-            self.i += 1
-            kind: self.peek()
-            after: self.peek_at(1)
-            if kind == 58 {
-                self.i += 1
-                capture = false
-            } else if kind == 60 && after != 61 && after != 33 {
-                self.i += 1
-                name = self.parse_group_name(open)?
-            } else if kind == 80 && after == 60 {
-                self.i += 2
-                name = self.parse_group_name(open)?
-            } else if kind == 61 || kind == 33 || kind == 60 {
-                return self.parse_look(open, kind, after)?
-            } else if kind == 105 || kind == 109 || kind == 115 || kind == 120 || kind == 85 || kind == 45 {
-                return Err(fail(open, "inline flags are not supported; pass the flags to `compile_with`"))
-            } else if kind < 0 {
-                return Err(fail(open, "`(?` needs a group kind, as in `(?:…)` or `(?<name>…)`"))
-            } else {
-                return Err(fail(open, "`(?{scalar_text(kind)}` is not a group kind; use `(?:…)` or `(?<name>…)`"))
-            }
-        }
-        ^index: 0
-        if capture {
-            self.groups += 1
-            index = self.groups
-            self.names.push(name)
-        }
-        self.depth += 1
-        inner: self.parse_alt(open)?
-        self.depth -= 1
-        if !capture -> return Ok(inner)
-        Ok(self.emit(N_GROUP, index, 0, inner, false))
-    }
-
-    /// A lookaround after its `(?`: `=` and `!` look ahead, `<=` and `<!`
-    /// behind. Its body holds no capture group, so every group of a match
-    /// comes from the text the match consumes.
-    ///
-    /// ```jet
-    /// ^p: PatternParser{cps: decode_all("(?<!x)y".bytes()), i: 2, depth: 0, nodes: [Node]{}, kids: [Int]{}, kinds: [Int]{}, los: [Int]{}, his: [Int]{}, groups: 0, names: [String]{}, looks: [Int]{}, look_behind: [Bool]{}, look_neg: [Bool]{}}
-    /// node: p.parse_look(0, 60, 33) ?? panic("{err.reason}")
-    /// ^q: PatternParser{cps: decode_all("(?=(a))".bytes()), i: 2, depth: 0, nodes: [Node]{}, kids: [Int]{}, kinds: [Int]{}, los: [Int]{}, his: [Int]{}, groups: 0, names: [String]{}, looks: [Int]{}, look_behind: [Bool]{}, look_neg: [Bool]{}}
-    /// ^refused: "parsed"
-    /// if q.parse_look(0, 61, 40) == .Err(e) -> refused = "{e.offset}: {e.reason}"
-    /// want: "0: a lookaround holds no capture group; write `(?:…)` inside it"
-    /// p.i // => 6
-    /// p.nodes[node].kind == N_LOOK && p.nodes[node].a == 0 && p.nodes[node].left == p.looks[0] // => true
-    /// p.look_behind[0] && p.look_neg[0] // => true
-    /// refused == want // => true
-    /// ```
-    parse_look: fn(^self, open: Int, kind: Int, after: Int) -> Int RegexError! {
-        behind: kind == 60
-        test: if behind -> after else -> kind
-        self.i = if behind -> self.i + 2 else -> self.i + 1
-        groups: self.groups
-        self.depth += 1
-        inner: self.parse_alt(open)?
-        self.depth -= 1
-        if self.groups != groups {
-            return Err(fail(open, "a lookaround holds no capture group; write `(?:…)` inside it"))
-        }
-        self.looks.push(inner)
-        self.look_behind.push(behind)
-        self.look_neg.push(test == 33)
-        look: self.looks.len() - 1
-        Ok(self.emit(N_LOOK, look, 0, inner, false))
-    }
-
-    parse_group_name: fn(^self, open: Int) -> String RegexError! {
-        start: self.i
-        ^raw: [U8]{}
-        loop {
-            c: self.peek()
-            if c < 0 -> return Err(fail(open, "the group name is never closed by a `>`"))
-            if c == 62 -> break
-            if !is_group_name_char(c) {
-                return Err(fail(self.i, "a group name holds only ASCII letters, digits and `_`"))
-            }
-            raw.push(U8{c})
-            self.i += 1
-        }
-        self.i += 1
-        if raw.len() == 0 -> return Err(fail(start, "a named group needs a name"))
-        if raw[0] >= 48 && raw[0] <= 57 {
-            return Err(fail(start, "a group name cannot start with a digit"))
-        }
-        name: String.from_bytes(raw) ?? ""
-        loop other in self.names {
-            if other == name -> return Err(fail(start, "the group name `{name}` is already taken"))
-        }
-        Ok(name)
-    }
-
-    parse_quant: fn(^self, atom: Int) -> Int RegexError! {
-        at: self.i
-        c: self.peek()
-        ^kind: N_STAR
-        if c == 43 -> kind = N_PLUS else if c == 63 -> kind = N_OPT else if c == 123 {
-            kind = N_RANGE
-        } else if c != 42 { return Ok(atom) }
-        self.i += 1
-        ^lo: 0
-        ^hi: -1
-        if kind == N_RANGE {
-            lo = self.parse_count(at)?
-            hi = lo
-            if self.peek() == 44 {
-                self.i += 1
-                hi = -1
-                if self.peek() != 125 -> hi = self.parse_count(at)?
-            }
-            if self.peek() != 125 {
-                return Err(fail(at, "the counted repetition is never closed by a `}}`"))
-            }
-            self.i += 1
-            if lo > MAX_REPEAT || hi > MAX_REPEAT {
-                return Err(fail(at, "a counted repetition may repeat at most {MAX_REPEAT} times"))
-            }
-            if hi >= 0 && hi < lo {
-                return Err(fail(at, "the repetition maximum {hi} is below its minimum {lo}"))
-            }
-        }
-        ^lazy: false
-        if self.peek() == 63 {
-            self.i += 1
-            lazy = true
-        }
-        after: self.peek()
-        if after == 42 || after == 43 || after == 63 || after == 123 {
-            return Err(fail(self.i, "a repetition cannot directly follow another; wrap the first in `(?:…)`"))
-        }
-        Ok(self.emit(kind, lo, hi, atom, lazy))
-    }
-
-    /// A repetition count. Counts past MAX_REPEAT saturate, so the caller
-    /// reports the cap and never an overflow.
-    parse_count: fn(^self, at: Int) -> Int RegexError! {
-        ^n: 0
-        ^got: false
-        loop {
-            d: self.peek()
-            if d < 48 || d > 57 -> break
-            self.i += 1
-            n = n * 10 + (d - 48)
-            if n > MAX_REPEAT -> n = MAX_REPEAT + 1
-            got = true
-        }
-        if !got {
-            return Err(fail(at, "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`"))
-        }
-        Ok(n)
-    }
-
-    // `]` first (after an optional `^`) is a member, so `[]a]` and `[^]]`
-    // are classes.
-    parse_class: fn(^self, open: Int) -> Int RegexError! {
-        ^neg: false
-        if self.peek() == 94 {
-            self.i += 1
-            neg = true
-        }
-        lo: self.kinds.len()
-        loop {
-            c: self.peek()
-            if c < 0 -> return Err(fail(open, "this `[` is never closed by a `]`"))
-            if c == 93 && self.kinds.len() > lo {
-                self.i += 1
-                break
-            }
-            at: self.i
-            first: self.parse_class_item(self.kinds.len() == lo)?
-            if self.peek() == 45 && self.peek_at(1) != 93 && self.peek_at(1) >= 0 {
-                self.i += 1
-                last: self.parse_class_item(false)?
-                if first < 0 || last < 0 {
-                    return Err(fail(at, "a class range needs one character at each end"))
-                }
-                if last < first {
-                    return Err(fail(at, "the class range `{scalar_text(first)}-{scalar_text(last)}` runs backwards"))
-                }
-                self.item(K_RANGE, first, last)
-            } else if first >= 0 { self.item(K_CHAR, first, first) } else {
-                self.item(-first - 1, 0, 0)
-            }
-        }
-        Ok(self.class_node(lo, neg))
-    }
-
-    /// One class member: a scalar (>= 0), or `-(kind + 1)` for a class
-    /// escape such as `\d` or `\P{L}`. `leading` admits a literal `]`.
-    parse_class_item: fn(^self, leading: Bool) -> Int RegexError! {
-        at: self.i
-        c: self.bump()
-        if c == 93 && leading -> return Ok(c)
-        if c == 91 -> return Err(fail(at, "write `\\[` for a literal `[` inside a class"))
-        if c != 92 -> return Ok(c)
-        self.parse_escape(at, true)?
-    }
-
-    parse_escape_atom: fn(^self, at: Int) -> Int RegexError! {
-        c: self.peek()
-        ^kind: -1
-        if c == 98 -> kind = A_WORD
-        if c == 66 -> kind = A_NOT_WORD
-        if c == 65 -> kind = A_TEXT_START
-        if c == 122 -> kind = A_TEXT_END
-        if kind >= 0 {
-            self.i += 1
-            return Ok(self.emit(N_ASSERT, kind, 0, -1, false))
-        }
-        code: self.parse_escape(at, false)?
-        if code >= 0 -> return Ok(self.emit(N_LIT, code, 0, -1, false))
-        member: -code - 1
-        lo: self.kinds.len()
-        if member >= K_NEGATED {
-            self.item(member - K_NEGATED, 0, 0)
-            return Ok(self.class_node(lo, true))
-        }
-        self.item(member, 0, 0)
-        Ok(self.class_node(lo, false))
-    }
-
-    /// The escape after the `\` at `at`: a scalar (>= 0), or `-(kind + 1)`
-    /// for a class escape.
-    parse_escape: fn(^self, at: Int, in_class: Bool) -> Int RegexError! {
-        c: self.bump()
-        if c < 0 -> return Err(fail(at, "a `\\` at the end of the pattern escapes nothing"))
-        if c >= 48 && c <= 57 {
-            return Err(fail(at, "backreferences are not supported; the engine stays linear in the text"))
-        }
-        if c == 100 -> return Ok(-(K_DIGIT + 1))
-        if c == 68 -> return Ok(-(K_DIGIT + K_NEGATED + 1))
-        if c == 119 -> return Ok(-(K_WORD + 1))
-        if c == 87 -> return Ok(-(K_WORD + K_NEGATED + 1))
-        if c == 115 -> return Ok(-(K_SPACE + 1))
-        if c == 83 -> return Ok(-(K_SPACE + K_NEGATED + 1))
-        if c == 112 {
-            kind: self.parse_unicode_class(at)?
-            return Ok(-(kind + 1))
-        }
-        if c == 80 {
-            kind: self.parse_unicode_class(at)?
-            return Ok(-(kind + K_NEGATED + 1))
-        }
-        if c == 110 -> return Ok(10)
-        if c == 114 -> return Ok(13)
-        if c == 116 -> return Ok(9)
-        if c == 102 -> return Ok(12)
-        if c == 118 -> return Ok(11)
-        if c == 97 -> return Ok(7)
-        if c == 120 || c == 117 -> return self.parse_code_point(at, c)?
-        if in_class && (c == 98 || c == 66 || c == 65 || c == 122) {
-            return Err(fail(at, "`\\{scalar_text(c)}` is an assertion, so it cannot appear inside `[]`"))
-        }
-        if is_escapable(c) -> return Ok(c)
-        Err(fail(at, "`\\{scalar_text(c)}` is not an escape the regex engine knows; write `\\\\` for a literal backslash"))
-    }
-
-    /// `\xHH`, `\uHHHH`, or a braced `\x{…}`/`\u{…}` code point; `letter` is
-    /// the `x` or `u`.
-    parse_code_point: fn(^self, at: Int, letter: Int) -> Int RegexError! {
-        escape: "\\{scalar_text(letter)}"
-        ^value: 0
-        if self.peek() == 123 {
-            self.i += 1
-            ^digits: 0
-            loop self.peek() != 125 {
-                h: hex_value(self.peek())
-                if h < 0 {
-                    return Err(fail(at, "`{escape}{{…}}` needs hexadecimal digits closed by a `}}`"))
-                }
-                self.i += 1
-                digits += 1
-                if digits > 8 {
-                    return Err(fail(at, "`{escape}{{…}}` names no Unicode scalar value"))
-                }
-                value = value * 16 + h
-            }
-            self.i += 1
-            if digits == 0 {
-                return Err(fail(at, "`{escape}{{}}` needs at least one hexadecimal digit"))
-            }
-        } else {
-            width: if letter == 120 -> 2 else -> 4
-            ^k: 0
-            loop k < width {
-                h: hex_value(self.peek())
-                if h < 0 {
-                    return Err(fail(at, "`{escape}` needs exactly {width} hexadecimal digits, or braces as in `{escape}{{41}}`"))
-                }
-                self.i += 1
-                value = value * 16 + h
-                k += 1
-            }
-        }
-        if value > 1114111 || (value >= 55296 && value <= 57343) {
-            return Err(fail(at, "`{escape}` names no Unicode scalar value"))
-        }
-        Ok(value)
-    }
-
-    /// The class after `\p`/`\P`: a braced name or a one-letter name.
-    parse_unicode_class: fn(^self, at: Int) -> Int RegexError! {
-        ^raw: [U8]{}
-        if self.peek() == 123 {
-            self.i += 1
-            loop {
-                c: self.bump()
-                if c < 0 -> return Err(fail(at, "the Unicode class name is never closed by a `}}`"))
-                if c == 125 -> break
-                if c > 127 {
-                    return Err(fail(at, "a Unicode class name is ASCII, as in `\\p{{L}}`"))
-                }
-                raw.push(U8{c})
-            }
-        } else {
-            c: self.bump()
-            if !is_ascii_letter(c) {
-                return Err(fail(at, "`\\p` needs a class name, as in `\\p{{L}}` or `\\pL`"))
-            }
-            raw.push(U8{c})
-        }
-        name: String.from_bytes(raw) ?? ""
-        if name == "L" || name == "Letter" || name == "Alphabetic" -> return Ok(K_ALPHA)
-        if name == "N" || name == "Number" -> return Ok(K_NUMBER)
-        if name == "White_Space" || name == "Whitespace" -> return Ok(K_SPACE)
-        Err(fail(at, "the Unicode class `{name}` is not supported; use L, Letter, Alphabetic, N, Number or White_Space"))
-    }
-
-    item: fn(^self, kind: Int, lo: Int, hi: Int) Never! {
-        self.kinds.push(kind)
-        self.los.push(lo)
-        self.his.push(hi)
-    }
-
-    class_node: fn(^self, lo: Int, neg: Bool) -> Int Never! {
-        self.nodes.push(Node{kind: N_CLASS, a: 0, b: 0, left: -1, neg: neg, lo: lo, hi: self.kinds.len()})
-        self.nodes.len() - 1
-    }
-
-    emit: fn(^self, kind: Int, a: Int, b: Int, left: Int, neg: Bool) -> Int Never! {
-        self.nodes.push(Node{kind: kind, a: a, b: b, left: left, neg: neg, lo: 0, hi: 0})
-        self.nodes.len() - 1
-    }
-
-    list: fn(^self, kind: Int, parts: [Int]) -> Int Never! {
-        lo: self.kids.len()
-        loop part in parts -> self.kids.push(part)
-        self.nodes.push(Node{kind: kind, a: 0, b: 0, left: -1, neg: false, lo: lo, hi: self.kids.len()})
-        self.nodes.len() - 1
-    }
-
-    peek: fn(self) -> Int Never! {
-        if self.i >= self.cps.len() -> return -1
-        self.cps[self.i]
-    }
-
-    peek_at: fn(self, offset: Int) -> Int Never! {
-        if self.i + offset >= self.cps.len() -> return -1
-        self.cps[self.i + offset]
-    }
-
-    bump: fn(^self) -> Int Never! {
-        if self.i >= self.cps.len() -> return -1
-        c: self.cps[self.i]
-        self.i += 1
-        c
-    }
-}
-
 /// A syntax error at character `at` of the pattern.
 fail: fn(at: Int, reason: String) -> RegexError Never! { RegexError{offset: at, reason: reason} }
 
-hex_value: fn(c: Int) -> Int Never! {
-    if c >= 48 && c <= 57 -> return c - 48
-    if c >= 97 && c <= 102 -> return c - 87
-    if c >= 65 && c <= 70 -> return c - 55
-    return -1
-}
-
-is_ascii_letter: fn(c: Int) -> Bool Never! { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
-
-// ASCII punctuation and space escape to themselves; `\<` and `\>` stay
-// errors because other engines read them as word boundaries.
-is_escapable: fn(c: Int) -> Bool Never! {
-    c >= 32 && c < 127 && c != 60 && c != 62 && !is_ascii_letter(c) && (c < 48 || c > 57)
-}
 
 // Program instructions. `args` holds a literal scalar, a Save slot (-1 =
 // no-op), an assertion kind, or a class's first member row (`ends` its end).
@@ -3107,7 +2606,7 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
         "café}}123",
     }
     loop pat in valid {
-        if regex_syntax.regex_parse_ast(pat) == None {
+        if regex_syntax.regex_parse_ast(pat) == .Err(_) {
             panic("expected regex grammar to parse valid pattern `{pat}`")
         }
         _: compile(pat) ?? panic("compile failed for `{pat}`: {err}")
@@ -3150,7 +2649,7 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
         "\\>",
     }
     loop pat in invalid {
-        if regex_syntax.regex_parse_ast(pat) != None {
+        if regex_syntax.regex_parse_ast(pat) == .Ok(_) {
             panic("expected regex grammar to reject invalid pattern `{pat}`")
         }
         if compile(pat) == .Ok(_) {
@@ -3158,4 +2657,3 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
         }
     }
 }
-
