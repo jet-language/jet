@@ -1,6 +1,7 @@
-// json.parse_with_limits: the caller chooses the input-size and nesting bounds
-// instead of EncodingLimits.safe() (16 MiB, depth 256). A larger budget
-// accepts what `json.parse` refuses; a smaller one refuses what it accepts.
+// json.parse and json.decode with limits:: the caller chooses the input-size
+// and nesting bounds instead of EncodingLimits.safe() (16 MiB, depth 256). A
+// larger budget accepts what bare `json.parse` refuses; a smaller one refuses
+// what it accepts.
 use {
     encoding: core.encoding
     core.encoding.json
@@ -24,7 +25,7 @@ limits: fn(depth: Int, bytes: Int) -> encoding.EncodingLimits {
 }
 
 show: fn(label: String, text: String, chosen: encoding.EncodingLimits) {
-    value: json.parse_with_limits(text, chosen) ?? {
+    value: json.parse(text, limits: chosen) ?? {
         print("{label}: {kind_name(err.kind)}: {err.reason}")
         return
     }
@@ -37,12 +38,18 @@ run: fn() {
         .Ok(_) -> { print("parse depth 300: accepted") }
         .Err(err) -> print("parse depth 300: {kind_name(err.kind)}: {err.reason}")
     }
-    if json.parse_with_limits(deep, limits(512, 1048576)) == {
+    if json.parse(deep, limits: limits(512, 1048576)) == {
         .Ok(_) -> { print("limits depth 512: accepted depth 300") }
         .Err(err) -> print("limits depth 512: {err.reason}")
     }
     show("limits depth 16", nested(20), limits(16, 1048576))
     show("limits depth 16 shallow", "[[1,2],{{\"a\":[3]}}]", limits(16, 1048576))
     show("limits 8 bytes", "[1,2,3,4,5]", limits(16, 8))
+    ^total_cap: encoding.EncodingLimits.safe()
+    total_cap.max_total_bytes = Val(8)
+    if json.decode("[1,2,3,4,5]", limits: total_cap) == {
+        .Ok(_) -> { print("decode total 8: accepted") }
+        .Err(err) -> print("decode total 8: {kind_name(err.kind)}: {err.reason}")
+    }
     show("limits zero depth", "[]", limits(0, 8))
 }

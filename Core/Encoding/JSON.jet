@@ -41,82 +41,116 @@ use {
 }
 
 syntax_error: fn(format: EncodingFormat, offset: Int, line: Int, column: Int, path: String, reason: String) -> EncodingError Never! {
-    {
-        format: format,
-        kind: EncodingErrorKind.Syntax,
-        byte_offset: offset,
-        line: Val(line),
-        column: Val(column),
-        path: path,
-        reason: reason,
-        cause: None,
-    }
+    format: format,
+    kind: EncodingErrorKind.Syntax,
+    byte_offset: offset,
+    line: Val(line),
+    column: Val(column),
+    path: path,
+    reason: reason,
+    cause: None,
 }
 
 truncated_error: fn(format: EncodingFormat, offset: Int, line: Int, column: Int, path: String) -> EncodingError Never! {
-    {
-        format: format,
-        kind: EncodingErrorKind.Truncated,
-        byte_offset: offset,
-        line: Val(line),
-        column: Val(column),
-        path: path,
-        reason: "input ended before the value was complete",
-        cause: None,
-    }
+    format: format,
+    kind: EncodingErrorKind.Truncated,
+    byte_offset: offset,
+    line: Val(line),
+    column: Val(column),
+    path: path,
+    reason: "input ended before the value was complete",
+    cause: None,
 }
 
 limit_error: fn(format: EncodingFormat, offset: Int, reason: String) -> EncodingError Never! {
-    {
-        format: format,
-        kind: EncodingErrorKind.Limit,
-        byte_offset: offset,
-        line: None,
-        column: None,
-        path: "",
-        reason: reason,
-        cause: None,
-    }
+    format: format,
+    kind: EncodingErrorKind.Limit,
+    byte_offset: offset,
+    line: None,
+    column: None,
+    path: "",
+    reason: reason,
+    cause: None,
 }
 
 safe_limits: fn() -> EncodingLimits Never! {
-    {
-        buffer_bytes: 65536,
-        max_depth: 256,
-        max_item_bytes: 16777216,
-        max_total_bytes: None,
-        max_expansion_depth: 32,
-        max_expansion_bytes: 8388608,
-    }
+    buffer_bytes: 65536,
+    max_depth: 256,
+    max_item_bytes: 16777216,
+    max_total_bytes: None,
+    max_expansion_depth: 32,
+    max_expansion_bytes: 8388608,
 }
 
 /// Strict JSON → `Dyn`. Every number keeps its exact lexeme as `Dyn.Number`
-/// until a typed read range-checks it (#4602).
-parse: fn(text: String) -> Dyn EncodingError! { parse_json(text, false, safe_limits())? }
-
-/// Strict JSON → `Dyn` under caller limits: `max_item_bytes` bounds the input
-/// size and `max_depth` the nesting of arrays and objects.
-parse_with_limits: fn(text: String, limits: EncodingLimits) -> Dyn EncodingError! {
-    if limits.max_depth < 1 || limits.max_item_bytes < 1 {
-        return Err(value_error(EncodingErrorKind.Limit, "", "EncodingLimits.max_depth and max_item_bytes must be positive"))
-    }
-    parse_json(text, false, limits)?
+/// until a typed read range-checks it (#4602). Caller `limits` default to
+/// `EncodingLimits.safe()`.
+parse: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
+    parse_json(text, false, limits)
 }
 
 /// Strict JSON → `Dyn`, except that a repeated object name keeps the later
-/// value at the first name's position.
-parse_allow_duplicates: fn(text: String) -> Dyn EncodingError! {
-    parse_json(text, true, safe_limits())?
+/// value at the first name's position. Caller `limits` default to
+/// `EncodingLimits.safe()`.
+parse_allow_duplicates: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
+    parse_json(text, true, limits)
 }
 
 /// Strict JSON → `Dyn`, as `parse`: a string stays `Dyn.Text` even when its
-/// text spells a number or a boolean.
-decode: fn(text: String) -> Dyn EncodingError! { parse(text)? }
+/// text spells a number or a boolean. Pure (`-[]>`): neither reads the wall
+/// clock nor writes stderr.
+decode: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
+    parse_json(text, false, limits)
+}
 
 #Test("untyped decode keeps every scalar as it was written") {
     text: "{{\"port\":\"8080\",\"enabled\":\"true\",\"x\":[\"false\",\"Infinity\",\"2\",2,true]}}"
     value: decode(text) ?? panic("JSON")
     assert_eq(to_string(value) ?? panic("encode decoded tree"), text)
+}
+
+#Test("parse_allow_duplicates enforces caller EncodingLimits matching reader_allow_duplicates") {
+    ^tight: EncodingLimits.safe()
+    tight.max_total_bytes = Val(16)
+    tight.max_depth = 2
+    tight.max_item_bytes = 4
+    accepted: parse_allow_duplicates("{{\"a\":1,\"a\":2}}", limits: tight) ?? panic("within limits")
+    assert_eq(to_string(accepted) ?? panic("render"), "{{\"a\":2}}")
+    if parse_allow_duplicates("{{\"a\":1,\"a\":2,\"b\":3}}", limits: tight) == {
+        .Ok(_) -> { panic("oversized input accepted") }
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Limit)
+            assert_eq(error.byte_offset, 0)
+            assert(error.reason.contains("max_total_bytes"))
+            assert(error.reason.contains("16"))
+        }
+    }
+    if parse_allow_duplicates("[[[1]]]", limits: tight) == {
+        .Ok(_) -> { panic("too-deep input accepted") }
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Limit)
+            assert_eq(error.byte_offset, 2)
+            assert(error.reason.contains("max_depth"))
+        }
+    }
+    if parse_allow_duplicates("{{\"abcde\":1}}", limits: tight) == {
+        .Ok(_) -> { panic("oversized key accepted") }
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Limit)
+            assert(error.reason.contains("max_item_bytes"))
+        }
+    }
+    ^invalid: EncodingLimits.safe()
+    invalid.max_depth = 0
+    if parse_allow_duplicates("{{}}", limits: invalid) == {
+        .Ok(_) -> { panic("invalid limits accepted") }
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Limit)
+            assert_eq(error.byte_offset, 0)
+            assert_eq(error.path, "")
+            assert_eq(error.reason, "max_depth 0 is outside 1..4096")
+        }
+    }
 }
 
 /// Python-compatible spelling for JSON parsing.
@@ -371,6 +405,7 @@ Parser: struct {
     column: Int,
     depth: Int,
     max_depth: Int,
+    max_item_bytes: Int,
     path: [String],
     allow_duplicates: Bool,
     typed_numbers: Bool,
@@ -400,6 +435,7 @@ Parser: struct {
             column: 1,
             depth: 0,
             max_depth: safe_limits().max_depth,
+            max_item_bytes: 0,
             path: [String]{},
             allow_duplicates: allow_duplicates,
             typed_numbers: false,
@@ -442,6 +478,17 @@ Parser: struct {
             "/{self.path.join("/")}",
             reason,
         )
+    }
+
+    limit_at: fn(self, offset: Int, line: Int, column: Int, reason: String) -> EncodingError Never! {
+        format: EncodingFormat.JSON,
+        kind: EncodingErrorKind.Limit,
+        byte_offset: offset,
+        line: Val(line),
+        column: Val(column),
+        path: "/{self.path.join("/")}",
+        reason: reason,
+        cause: None,
     }
 
     // A repeated object name's error: at the repeat, naming the key and where
@@ -567,7 +614,15 @@ Parser: struct {
     }
 
     parse_string: fn(^self) -> String EncodingError! {
-        if self.__plain_string() == .Val(plain) -> return Ok(plain)
+        quote_at: self.index
+        quote_line: self.line
+        quote_column: self.column
+        if self.__plain_string() == .Val(plain) {
+            if self.max_item_bytes > 0 && plain.count_bytes() > self.max_item_bytes {
+                return Err(self.limit_at(quote_at, quote_line, quote_column, "JSON string exceeds max_item_bytes ({self.max_item_bytes})"))
+            }
+            return Ok(plain)
+        }
         if !self.expect(U8{34}) -> return Err(self.err("expected a string opening quote"))
         ^out: [U8]{}
         loop {
@@ -580,12 +635,18 @@ Parser: struct {
                 self.index += 1
             }
             if self.index > run {
+                if self.max_item_bytes > 0 && out.len() + (self.index - run) > self.max_item_bytes {
+                    return Err(self.limit_at(quote_at, quote_line, quote_column, "JSON string exceeds max_item_bytes ({self.max_item_bytes})"))
+                }
                 loop at in run..<self.index -> out.push(self.bytes[at])
                 self.column += self.index - run
             }
             b: self.bump() ?? return Err(self.err("unterminated string"))
             n: b
             if n == 34 {
+                if self.max_item_bytes > 0 && out.len() > self.max_item_bytes {
+                    return Err(self.limit_at(quote_at, quote_line, quote_column, "JSON string exceeds max_item_bytes ({self.max_item_bytes})"))
+                }
                 s: stream.text_from_bytes(out) ?? return Err(self.err("invalid UTF-8 in string"))
                 return Ok(s)
             }
@@ -719,8 +780,13 @@ Parser: struct {
     }
 
     parse_array: fn(^self) -> Dyn EncodingError! {
+        bracket_at: self.index
+        bracket_line: self.line
+        bracket_column: self.column
         if !self.expect(U8{91}) -> return Err(self.err("expected '['"))
-        if !self.enter() -> return Err(self.err("nesting exceeds max_depth ({self.max_depth})"))
+        if !self.enter() {
+            return Err(self.limit_at(bracket_at, bracket_line, bracket_column, "nesting exceeds max_depth ({self.max_depth})"))
+        }
         ^items: [Dyn]{}
         self.skip_ws() ?? return Err(self.err("failed while scanning JSON whitespace"))
         if (self.peek() ?? (U8{0})) == (U8{93}) {
@@ -753,8 +819,12 @@ Parser: struct {
 
     parse_object: fn(^self) -> Dyn EncodingError! {
         object_at: self.index
+        object_line: self.line
+        object_column: self.column
         if !self.expect(U8{123}) -> return Err(self.err("expected '{{'"))
-        if !self.enter() -> return Err(self.err("nesting exceeds max_depth ({self.max_depth})"))
+        if !self.enter() {
+            return Err(self.limit_at(object_at, object_line, object_column, "nesting exceeds max_depth ({self.max_depth})"))
+        }
         ^entries: [{key: String, value: Dyn}]{}
         // A repeated key is found by scanning the members up to
         // JSON_SEEN_SCAN of them; past it, in a map of their positions.
@@ -1240,18 +1310,45 @@ priv json_place: fn(bytes: [U8], at: Int) -> String Never! {
     "line {line}, column {column}"
 }
 
-parse_json: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
+priv validate_parse_limits: fn(limits: EncodingLimits) EncodingError! {
+    if limits.buffer_bytes < 4096 || limits.buffer_bytes > 16777216 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "buffer_bytes {limits.buffer_bytes} is outside 4096..16777216"))
+    }
+    if limits.max_depth < 1 || limits.max_depth > 4096 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_depth {limits.max_depth} is outside 1..4096"))
+    }
+    if limits.max_item_bytes < 1 || limits.max_item_bytes > 1073741824 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_item_bytes {limits.max_item_bytes} is outside 1..1073741824"))
+    }
+    if limits.max_total_bytes == .Val(total) && total < 0 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_total_bytes {total} is outside 0..Int.max"))
+    }
+    if limits.max_expansion_depth < 0 || limits.max_expansion_depth > 256 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_expansion_depth {limits.max_expansion_depth} is outside 0..256"))
+    }
+    if limits.max_expansion_bytes < 0 || limits.max_expansion_bytes > 1073741824 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_expansion_bytes {limits.max_expansion_bytes} is outside 0..1073741824"))
+    }
+}
+
+parse_json: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits) -[]> Dyn EncodingError! {
+    validate_parse_limits(limits) ?? return Err(err)
     raw: text.bytes()
-    if raw.len() > limits.max_item_bytes {
+    if limits.max_total_bytes == .Val(total) {
+        if raw.len() > total {
+            return Err(limit_error(EncodingFormat.JSON, 0, "input exceeds max_total_bytes {total}"))
+        }
+    } else if raw.len() > limits.max_item_bytes {
         return Err(limit_error(EncodingFormat.JSON, 0, "JSON input exceeds max_item_bytes ({limits.max_item_bytes})"))
     }
-    if json_syntax.json_parse_dyn(text, allow_duplicates, limits.max_depth) == .Val(value) {
+    if json_syntax.json_parse_dyn(text, allow_duplicates, limits.max_depth, limits.max_item_bytes) == .Val(value) {
         return Ok(value)
     }
     ^p: Parser.new(raw, allow_duplicates)
     p.exact_numbers = true
     p.max_depth = limits.max_depth
-    value: p.parse_value()?
+    p.max_item_bytes = limits.max_item_bytes
+    value: p.parse_value()
     p.skip_ws() ?? return Err(p.err("failed while scanning JSON whitespace"))
     if !p.eof() -> return Err(p.err("unexpected trailing data after the JSON value"))
     Ok(value)
@@ -1439,16 +1536,14 @@ render_json: fn(value: Dyn, pretty: Bool) -> String EncodingError! {
 }
 
 value_error: fn(kind: EncodingErrorKind, path: String, reason: String) -> EncodingError Never! {
-    {
-        format: EncodingFormat.JSON,
-        kind: kind,
-        byte_offset: 0,
-        line: None,
-        column: None,
-        path: path,
-        reason: reason,
-        cause: None,
-    }
+    format: EncodingFormat.JSON,
+    kind: kind,
+    byte_offset: 0,
+    line: None,
+    column: None,
+    path: path,
+    reason: reason,
+    cause: None,
 }
 
 write_canonical: fn(out: ^[U8], value: Dyn, path: ^[String], depth: Int) -> Bool EncodingError! {
@@ -2432,4 +2527,3 @@ patch_step: fn(doc: Dyn, op: PatchOp) -> Dyn EncodingError! {
         if parse(text) == .Ok(_) -> panic("expected parse to reject `{text}`")
     }
 }
-

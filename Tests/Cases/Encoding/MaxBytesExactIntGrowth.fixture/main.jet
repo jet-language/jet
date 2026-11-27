@@ -1,0 +1,62 @@
+use cbor: core.encoding.cbor
+
+check_int: fn(label: String, payload: [U8], exact: Int) {
+    ok_opts: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: exact, require_canonical: false}
+    if cbor.parse(payload, ok_opts) == {
+        .Ok(val) -> {
+            if val == .Int(n) -> print("{label} at {exact}: ok {n}") else {
+                print("{label} at {exact}: wrong variant")
+            }
+        }
+        .Err(error) -> print("{label} at {exact}: unexpected {error.kind_name()}: {error.reason}")
+    }
+    if exact > payload.len() {
+        tight_opts: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: exact - 1, require_canonical: false}
+        if cbor.parse(payload, tight_opts) == {
+            .Ok(_) -> { print("{label} at {exact - 1}: unexpectedly accepted") }
+            .Err(error) -> print("{label} at {exact - 1}: {error.kind_name()}: {error.reason}")
+        }
+    }
+}
+
+run: fn() {
+    // 1. Inline 63-bit maximum (2^62 - 1 = 4611686018427387903): 0 heap bytes, fits in max_bytes == input len (9).
+    inline_max: [U8]{27, 63, 255, 255, 255, 255, 255, 255, 255}
+    check_int("inline_max", inline_max, 9)
+
+    // 2. First boxed 64-bit unsigned (2^62 = 4611686018427387904): 60 boxed bytes.
+    boxed_min: [U8]{27, 64, 0, 0, 0, 0, 0, 0, 0}
+    check_int("boxed_u64_min", boxed_min, 60)
+
+    // 3. 2^64 - 1 (major type 0, 8 bytes): 60 boxed bytes.
+    boxed_u64_max: [U8]{27, 255, 255, 255, 255, 255, 255, 255, 255}
+    check_int("boxed_u64_max", boxed_u64_max, 60)
+
+    // 4. -2^64 (major type 1, 8 bytes): 60 boxed bytes.
+    boxed_neg_min: [U8]{59, 255, 255, 255, 255, 255, 255, 255, 255}
+    check_int("boxed_neg_min", boxed_neg_min, 60)
+
+    // 5. Tag 2 bignum 2^64 (9 payload bytes): peak = 9(bytes) + 60(boxed Int) = 69 bytes.
+    bignum_pos: [U8]{194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}
+    check_int("bignum_tag2_9b", bignum_pos, 69)
+
+    // 6. Tag 3 bignum -2^64 - 1 (9 payload bytes): peak = 9(bytes) + 60(boxed Int) = 69 bytes.
+    bignum_neg: [U8]{195, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}
+    check_int("bignum_tag3_9b", bignum_neg, 69)
+
+    // 7. Array of two Tag 2 bignums (2^64 each):
+    //    items(64) + bignum0(live 60 after bytes drop) + "$[1]"(4) + bytes(9) + bignum1(60) = 197 peak.
+    two_bignums: [U8]{130, 194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0, 194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}
+    ok_two: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 197, require_canonical: false}
+    if cbor.parse(two_bignums, ok_two) == {
+        .Ok(val) -> { print("two_bignums at 197: ok {val}") }
+        .Err(error) -> print("two_bignums at 197: unexpected {error.kind_name()}: {error.reason}")
+    }
+    tight_two: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 196, require_canonical: false}
+    if cbor.parse(two_bignums, tight_two) == {
+        .Ok(_) -> { print("two_bignums at 196: unexpectedly accepted") }
+        .Err(error) -> {
+            print("two_bignums at 196: {error.kind_name()} path={error.path}: {error.reason}")
+        }
+    }
+}

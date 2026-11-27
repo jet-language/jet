@@ -92,7 +92,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [JSONDuplicateKeys](JSON/JSONDuplicateKeys.jet)
 - [JSONIntegerFidelity](JSON/JSONIntegerFidelity.jet) — JSON keeps full integer values through dynamic and typed Codable paths, rejects trailing commas, and decodes unit enum wires.
 - [JSONLRecords](JSON/JSONLRecords.jet) — JSONL record boundaries over text you already hold (`jsonl.parse`, `jsonl.first`): one complete JSON value per line, `\r\n` accepted, blank lines skipped.
-- [JSONParseLimits](JSON/JSONParseLimits.jet) — json.parse_with_limits: the caller chooses the input-size and nesting bounds instead of EncodingLimits.safe() (16 MiB, depth 256).
+- [JSONParseLimits](JSON/JSONParseLimits.jet) — json.parse and json.decode with limits:: the caller chooses input-size and nesting bounds instead of EncodingLimits.safe() (16 MiB, depth 256).
 - [JSONPatch](JSON/JSONPatch.jet) — json.patch: RFC 6902 JSON Patch applied atomically.
 - [JSONPointer](JSON/JSONPointer.jet) — json.pointer: RFC 6901 selection over a parsed Dyn.
 - [JSONSelective](JSON/JSONSelective.jet)
