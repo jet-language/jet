@@ -1,0 +1,51 @@
+Holder: struct {
+    cell: Cell<Int>?,
+}
+
+#Persist ^pinned: 0
+^non_sendable: Holder{cell: None}
+
+bump_pinned: fn() Never! {
+    pinned += 1
+}
+
+read_pinned: fn() -> Int Never! { pinned }
+
+bump_ref: fn(p: ^Int) Never! {
+    p += 1
+}
+
+apply: fn(f: fn() Never!) Never! {
+    f()
+}
+
+read_non_sendable: fn() -> Bool Never! { non_sendable.cell == None }
+
+run: fn() {
+    bg: task { apply(bump_pinned) }
+    _: bg.join() ?? ()
+    task.group fn_race {
+        a: task { apply(bump_pinned) }
+        b: task { read_pinned() }
+        _: a.join() ?? ()
+        _: b.join() ?? 0
+    }
+    task.group opener_race {
+        a: task { read_pinned() }
+        bump_ref(^pinned)
+        _: a.join() ?? 0
+    }
+    xs: [Int]{1, 2}
+    _: xs.para_map(fn(x: Int) {
+        apply(bump_pinned)
+        x
+    })
+    task.group non_send_group {
+        a: task { read_non_sendable() }
+        _: a.join() ?? false
+    }
+    _: (task.all { read_non_sendable(), true }) ?? [Bool]{}
+    _: xs.para_map(fn(x: Int) {
+        if read_non_sendable() -> x else -> x + 1
+    })
+}

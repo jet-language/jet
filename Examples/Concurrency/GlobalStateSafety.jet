@@ -29,7 +29,13 @@ HITS: Shared{Counter{value: 0}}
 
 read_difficulty: fn() -> Int Never! { difficulty }
 
+bump_ref: fn(p: ^Int) Never! { p += 1 }
+
 #Memo weighted: fn(x: Int, mult: Int) -[]> Int { x * mult }
+
+read_deadline: fn() -[]> Int { context.deadline ?? -1 }
+
+#Memo memo_deadline: fn(x: Int) -> Int { x + (context.deadline ?? 0) }
 
 set_raw_tag: fn(tag: I64) Never! {
     #Unsafe("single-threaded setup of a raw word") { raw_tag = tag }
@@ -37,13 +43,15 @@ set_raw_tag: fn(tag: I64) Never! {
 
 run: fn() {
     // 1. `task.group` workers borrow globals for reading and disjointly write
-    // separate globals; every write is visible after the group joins.
+    // separate globals (including via lent `^` borrows); every write is
+    // visible after the group joins.
     ^group_sum: 0
     task.group workers {
         r1: task { difficulty * 2 }
         r2: task { read_difficulty() * 3 }
         w1: task {
-            score += 10
+            score += 9
+            bump_ref(^score)
         }
         w2: task {
             bonus += 5
@@ -65,11 +73,13 @@ run: fn() {
     print("para_map {scaled[0]} {scaled[1]} {scaled[2]} {scaled[3]}")
 
     // 4. Pure (`-[]>`) and `#Memo` functions receive global values as parameters
-    // so changing a global never produces a stale cached answer.
+    // so changing a global never produces a stale cached answer, while task
+    // context reads (`context.deadline`) stay allowed in both.
     first_memo: weighted(4, score)
     score += 5
     second_memo: weighted(4, score)
     print("memo {first_memo} {second_memo}")
+    print("context_reads {read_deadline()} {memo_deadline(7)}")
 
     // 5. Outliving handle tasks share mutable state safely through `Shared`.
     t: task {

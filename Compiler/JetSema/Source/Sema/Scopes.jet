@@ -1879,7 +1879,7 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext Ne
         lambda_statement_tails: source.lambda_statement_tails.copy(),
         call_facts: source.call_facts.copy(),
         module_writes: source.module_writes.copy(),
-        module_reads: (loop item in source.module_reads -> TEffectSpan{name: item.name, span: item.span, held: item.held, storage: item.storage}),
+        module_reads: (loop item in source.module_reads -> TEffectSpan{name: item.name, span: item.span, held: item.held, storage: item.storage, non_sendable: item.non_sendable}),
         rule_tables: if source.rule_tables.calls_at.len() == 0 -> SemaRuleTables{} else -> source.rule_tables.copy(),
         call_return_views: source.call_return_views.copy(),
         local_view_provenance: source.local_view_provenance.copy(),
@@ -3420,20 +3420,37 @@ sema_scope_binding_row: fn(environment: SemaScopeEnvironment, table: SemaScopeTa
 // roots are the body's to write: a `:` local bound to a new cell
 // (SemaScopeBinding.own_cell), and a `^` parameter, whose caller lends the
 // place for writing and sees the write in the signature.
+sema_scope_storage_non_sendable: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
+    sema_ownership_crossing_problem(ty, SemaSendCrossing.TaskCapture, true, environment, program, scopes, context) != None
+}
+
+sema_scope_record_module_storage_write: fn(symbol: Symbol, name: String, span: Span, check: ^SemaBodyCheck) -> Bool {
+    if sema_scope_module_storage_binding(check.environment.*, check.program.*, symbol) == None {
+        return false
+    }
+    ^_: sema_taskgroup_check_global_opener_write(^check, symbol.id, name, span)
+    non_sendable: if symbol.ty == .Val(ty) -> sema_scope_storage_non_sendable(ty, check.environment.*, check.program.*, check.scopes, check.context) else -> false
+    check.context.module_writes.push(TEffectSpan{name: name, span: span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
+    sema_taskgroup_note_global_access(^check.context, symbol, name, span, AccessConvention.Write)
+    true
+}
+
 sema_scope_record_module_write: fn(place: Expr, span: Span, check: ^SemaBodyCheck) {
     name: sema_scope_place_root(place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
-    kind: check.scopes.bindings[index].symbol.kind
+    binding: check.scopes.bindings[index]
+    kind: binding.symbol.kind
     if kind != SymbolKind.Parameter && kind != SymbolKind.Local {
+        if sema_scope_record_module_storage_write(binding.symbol, name, span, ^check) -> return
         check.context.module_writes.push(TEffectSpan{name: name, span: span})
         return
     }
-    if check.scopes.bindings[index].own_cell {
+    if binding.own_cell {
         return
     }
-    if kind == SymbolKind.Parameter && check.scopes.bindings[index].access == AccessConvention.Write {
+    if kind == SymbolKind.Parameter && binding.access == AccessConvention.Write {
         // The `^` mark is what lends this write, so the write uses it (E0518).
-        sema_ownership_note_binding_write(^check.state, check.scopes.bindings[index])
+        sema_ownership_note_binding_write(^check.state, binding)
         return
     }
     check.context.module_writes.push(TEffectSpan{name: name, span: span, held: true})
@@ -3445,10 +3462,12 @@ sema_scope_record_module_write: fn(place: Expr, span: Span, check: ^SemaBodyChec
 sema_scope_record_lent_write: fn(place: Expr, span: Span, check: ^SemaBodyCheck) {
     name: sema_scope_place_root(place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
-    kind: check.scopes.bindings[index].symbol.kind
+    binding: check.scopes.bindings[index]
+    kind: binding.symbol.kind
     if kind == SymbolKind.Parameter || kind == SymbolKind.Local {
         return
     }
+    if sema_scope_record_module_storage_write(binding.symbol, name, span, ^check) -> return
     check.context.module_writes.push(TEffectSpan{name: name, span: span})
 }
 
@@ -3492,10 +3511,11 @@ sema_scope_type_is_changeable_holder: fn(ty: Type) -> Bool Never! {
 // `context.module_reads` when the constant is changeable module state: a
 // `^name: ...` / `#Persist ^name: ...` storage binding or a module-level
 // `Shared` / `Cell` / `Atom` / `Mutex` holder.
-sema_scope_record_module_constant_read: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, symbol: Symbol, name: String, ty: Type, span: Span) Never! {
+sema_scope_record_module_constant_read: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: ^SemaCheckContext, symbol: Symbol, name: String, ty: Type, span: Span) {
     if environment.function_name == "" -> return
     if sema_scope_module_storage_binding(environment, program, symbol) != None {
-        context.module_reads.push(TEffectSpan{name: name, span: span, storage: true})
+        non_sendable: sema_scope_storage_non_sendable(ty, environment, program, scopes, context)
+        context.module_reads.push(TEffectSpan{name: name, span: span, storage: true, non_sendable: non_sendable})
         sema_taskgroup_note_global_access(^context, symbol, name, span, AccessConvention.Read)
         return
     }

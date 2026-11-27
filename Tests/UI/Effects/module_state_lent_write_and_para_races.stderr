@@ -1,0 +1,50 @@
+Error: Jet.ConcurrentCaptureNotOwned: `lent_group_race` and `lent_disjoint_ok` disagree about `pinned`: `pinned` is already lent to another task
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:1:11
+    |
+  1 | #Persist ^pinned: 0
+    |           ^^^^^^
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:16:29
+    |
+ 16 |         b: task { bump_ref(^pinned) }
+    |                             ^^^^^^ `lent_group_race` reads `pinned` here
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:24:29
+    |
+ 24 |         a: task { bump_ref(^pinned) }
+    |                             ^^^^^^ `lent_disjoint_ok` reads it here as Int (a whole number)
+ Why: Children of a task group run concurrently, so overlapping places cannot include a write borrow
+ Fix: Give the task owned data, freeze it, use `Shared{…}`, or borrow provably separate fields
+More: jet-lang.dev/e/Jet.ConcurrentCaptureNotOwned
+
+Error: Jet.ConcurrentCaptureNotOwned: `lent_combinator_write` and `lent_group_race` disagree about `pinned`: `pinned` cannot be written inside a concurrent task combinator
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:1:11
+    |
+  1 | #Persist ^pinned: 0
+    |           ^^^^^^
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:32:34
+    |
+ 32 |     _: (task.all { bump_ref_int(^pinned), 2 }) ?? [Int]{}
+    |                                  ^^^^^^ `lent_combinator_write` reads `pinned` here
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:15:29
+    |
+ 15 |         a: task { bump_ref(^pinned) }
+    |                             ^^^^^^ `lent_group_race` reads it here as Int (a whole number)
+ Why: Branches of `task.all`, `task.race`, and `task.any` run concurrently, so writing changeable module state `pinned` would race sibling branches
+ Fix: Read `pinned` only, move the write after the combinator, or share it with `Shared{…}`
+More: jet-lang.dev/e/Jet.ConcurrentCaptureNotOwned
+
+Error: Jet.ConcurrentCaptureNotOwned: `lent_para_write` and `lent_group_race` disagree about `pinned`: `pinned` cannot cross the `parallel worker` boundary: the value writes shared state
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:1:11
+    |
+  1 | #Persist ^pinned: 0
+    |           ^^^^^^
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:38:19
+    |
+ 38 |         bump_ref(^pinned)
+    |                   ^^^^^^ `lent_para_write` reads `pinned` here
+  --> Tests/UI/Effects/module_state_lent_write_and_para_races.jet:15:29
+    |
+ 15 |         a: task { bump_ref(^pinned) }
+    |                             ^^^^^^ `lent_group_race` reads it here as Int (a whole number)
+ Why: The `parallel worker` boundary can run concurrently with its owner; the write would race with the owner or require a hidden merge rule
+ Fix: Give it away with `.move()`, freeze it with `freeze`, or share it with `Shared{…}`
+More: jet-lang.dev/e/Jet.ConcurrentCaptureNotOwned

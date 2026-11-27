@@ -593,9 +593,9 @@ E1101; detaching a child that borrows a global reports E1106); `task.all`,
 `task.race`, `task.any`, and `para_*` workers borrow sendable globals for
 reading and refuse writes (E1101). Outliving tasks outside a lexical
 `task.group` (or spawned through a `Group` parameter) cannot touch a mutable
-module global (E1102), `#Export(c)` functions and C callbacks cannot touch an
-ordinary mutable global (E3203), and pure (`-[]>`) or `#Memo` functions cannot
-read or write changeable module state (E3401 / E0938). Use `Shared{…}` for
+module global (E1102), `#Export(c)` functions (E3219) and foreign C callbacks
+(E3203) cannot touch an ordinary mutable global, and pure (`-[]>`) or `#Memo`
+functions cannot read or write changeable module state (E3401 / E0938). Use `Shared{…}` for
 shared concurrent mutation, or a raw word whose every write sits inside
 `#Unsafe` for low-level synchronization. Under `jet test`, every mutable module
 global, `Shared{…}` holder, event point, and `#Memo` cache resets between tests
@@ -8177,10 +8177,10 @@ pair), `I8`–`I64` and `U8`–`U64` (`int8_t`–`uint64_t`), or `F32` (`float`)
 unit result is `void`. A sandbox export uses the Component shapes above. Both
 boundaries publish the success value of a function's failure contract.
 Because foreign C callers may enter from any thread without Jet's structured
-task ownership, an `#Export(c)` function or C callback lambda cannot directly
-or transitively read or write an ordinary mutable module global (**E3203**).
-Share cross-thread state across the C boundary through a `Shared{…}` holder,
-or use a raw word whose every write sits inside `#Unsafe`.
+task ownership, an `#Export(c)` function (**E3219**) or foreign C callback
+lambda (**E3203**) cannot directly or transitively read or write an ordinary
+mutable module global. Share cross-thread state across the C boundary through a
+`Shared{…}` holder, or use a raw word whose every write sits inside `#Unsafe`.
 
 `jet build --lib` emits a linkable native static or shared library and a C
 header. It needs no Component runtime, but the native artifact is trusted code:

@@ -1949,6 +1949,39 @@ sema_effect_tracked_storage_write_path: fn(nodes: [SemaEffectNode], index: Int, 
     [Int]{}
 }
 
+// First tracked (non-raw-word) non-sendable changeable module storage binding
+// this node reads or writes directly.
+sema_effect_node_tracked_non_sendable_touch: fn(node: SemaEffectNode, raw_words: NameTable) -> TEffectSpan? Never! {
+    rare: node.rare ?? return None
+    loop write in rare.module_writes {
+        if write.storage && write.non_sendable && name_find(raw_words, write.name) == None -> return Val(write)
+    }
+    loop read in rare.module_reads {
+        if read.storage && read.non_sendable && name_find(raw_words, read.name) == None -> return Val(read)
+    }
+    None
+}
+
+// The call path from `index` to the first function reached depth-first that
+// touches a tracked (non-raw-word) non-sendable module storage binding.
+sema_effect_tracked_non_sendable_path: fn(nodes: [SemaEffectNode], index: Int, raw_words: NameTable, seen: ^[Bool], visited: ^[Int]) -> [Int] Never! {
+    if seen[index] -> return [Int]{}
+    seen[index] = true
+    visited.push(index)
+    if sema_effect_node_tracked_non_sendable_touch(nodes[index], raw_words) != None -> return [Int]{index}
+    calls: nodes[index].call_targets.len()
+    loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
+        target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
+        if target < 0 -> next
+        tail: sema_effect_tracked_non_sendable_path(nodes, target, raw_words, ^seen, ^visited)
+        if tail.len() == 0 -> next
+        ^path: [Int]{index}
+        loop step in tail -> path.push(step)
+        return path
+    }
+    [Int]{}
+}
+
 // Collects every tracked (non-raw-word) storage global read and written
 // transitively from `index`.
 sema_effect_collect_tracked_storage_touches: fn(nodes: [SemaEffectNode], index: Int, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], reads: ^[String], writes: ^[String]) Never! {
@@ -2008,6 +2041,15 @@ sema_effect_unscoped_task_storage_diagnostic: fn(nodes: [SemaEffectNode], path: 
     diagnostic_with_rights(diagnostic, "task", chain, [String]{}, None)
 }
 
+sema_effect_non_sendable_storage_diagnostic: fn(nodes: [SemaEffectNode], path: [Int], raw_words: NameTable, span: Span, boundary: String) -> Diagnostic {
+    leaf: nodes[path[path.len() - 1]]
+    touch: sema_effect_node_tracked_non_sendable_touch(leaf, raw_words) ?? TEffectSpan{name: leaf.name, span: span, storage: true, non_sendable: true}
+    chain: loop step in path -> nodes[step].chain_name
+    why: "{chain.join(" → ")} accesses module state `{touch.name}`, whose type isn't sendable and cannot safely cross a {boundary} boundary"
+    diagnostic: sema_error("E1102", span, "`{touch.name}` can't cross into a {boundary} through `{nodes[path[0]].chain_name}` because its type isn't sendable", why, "create thread-local state inside each {boundary}, or keep shared state in `Shared{{…}}`")
+    diagnostic_with_rights(diagnostic, boundary, chain, [String]{}, None)
+}
+
 sema_effect_combinator_write_diagnostic: fn(nodes: [SemaEffectNode], path: [Int], raw_words: NameTable, span: Span) -> Diagnostic {
     leaf: nodes[path[path.len() - 1]]
     write: sema_effect_node_tracked_storage_write(leaf, raw_words) ?? TEffectSpan{name: leaf.name, span: span, storage: true}
@@ -2049,6 +2091,49 @@ sema_effect_collect_combinator_spawns: fn(tree: BodyTree, node_id: Int, out: ^[I
     body_each_node_kind_child(tree, node.kind, fn(child: Int) { sema_effect_collect_combinator_spawns(tree, child, ^out) })
 }
 
+// Returns the tracked module storage leaf name rooted at `node_id` (handling
+// both `ConstRef` and `Local` with `persist_key`, plus field/index/borrow
+// projections).
+sema_effect_storage_root_leaf: fn(tree: BodyTree, node_id: Int, tracked: NameTable, calls: SemaEffectCallIndex) -> String? Never! {
+    node: body_node(tree, node_id)
+    if node.kind == .Field(base, _) -> return sema_effect_storage_root_leaf(tree, base, tracked, calls)
+    if node.kind == .Index(base, _, _, _, _, _) -> return sema_effect_storage_root_leaf(tree, base, tracked, calls)
+    if node.kind == .Borrow(base, _) -> return sema_effect_storage_root_leaf(tree, base, tracked, calls)
+    if node.kind == .Local(local) {
+        if local.persist_key != None && name_find(tracked, local.name) != None -> return Val(local.name)
+        return None
+    }
+    if node.kind == .ConstRef(symbol_id) {
+        if sema_effect_run_key(calls.symbols, symbol_id) == .Val(key) {
+            leaf: symbol_key_leaf(key)
+            if name_find(tracked, leaf) != None -> return Val(leaf)
+        }
+        return None
+    }
+    None
+}
+
+sema_effect_call_mut_borrow_leaves: fn(tree: BodyTree, args: [BodyCallArg], tracked: NameTable, calls: SemaEffectCallIndex, out: ^[String]) Never! {
+    loop arg in args {
+        if !arg.mut_borrow -> next
+        if sema_effect_storage_root_leaf(tree, arg.value, tracked, calls) == .Val(leaf) {
+            if !out.contains(leaf) -> out.push(leaf)
+        }
+    }
+}
+
+sema_effect_node_call_mut_borrow_leaves: fn(tree: BodyTree, kind: NodeKind, tracked: NameTable, calls: SemaEffectCallIndex, out: ^[String]) Never! {
+    if kind == .Call(_, _, args) {
+        sema_effect_call_mut_borrow_leaves(tree, args, tracked, calls, ^out)
+    } else if kind == .IndirectCall(_, _, args, _) {
+        sema_effect_call_mut_borrow_leaves(tree, args, tracked, calls, ^out)
+    } else if kind == .MethodCall(_, _, _, args) {
+        sema_effect_call_mut_borrow_leaves(tree, args, tracked, calls, ^out)
+    } else if kind == .StaticCall(_, _, _, _, args) {
+        sema_effect_call_mut_borrow_leaves(tree, args, tracked, calls, ^out)
+    }
+}
+
 // Collects direct tracked storage reads and writes inside a BodyTree expression
 // or statement block (for matching against transitive writes in `task.group`).
 sema_effect_collect_direct_storage_in_expr: fn(tree: BodyTree, node_id: Int, tracked: NameTable, calls: SemaEffectCallIndex, reads: ^[String], writes: ^[String], skip_spawns: Bool) Never! {
@@ -2056,6 +2141,13 @@ sema_effect_collect_direct_storage_in_expr: fn(tree: BodyTree, node_id: Int, tra
     if node.kind == .CoreClosureCall(closure_kind) {
         if skip_spawns && closure_kind == .Spawn(_, _, _, _) -> return
     }
+    if node.kind == .Borrow(inner, access) && access == AccessConvention.Write {
+        if sema_effect_storage_root_leaf(tree, inner, tracked, calls) == .Val(leaf) {
+            if !writes.contains(leaf) -> writes.push(leaf)
+            return
+        }
+    }
+    sema_effect_node_call_mut_borrow_leaves(tree, node.kind, tracked, calls, ^writes)
     if node.kind == .ConstRef(symbol_id) {
         if sema_effect_run_key(calls.symbols, symbol_id) == .Val(key) {
             leaf: symbol_key_leaf(key)
@@ -2099,18 +2191,80 @@ sema_effect_collect_direct_storage_in_stmt: fn(tree: BodyTree, stmt_id: Int, tra
     body_each_stmt_child(tree, statement, fn(child: Int) { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, false) })
 }
 
+// Collects every callee/function-value node reachable from `lambda` (direct
+// calls, `value_edges`, `FnValue`/`ConstRef` function references, and nested
+// lambdas) so concurrency checks cannot be bypassed through function values.
+sema_effect_push_target_once: fn(targets: ^[Int], target: Int) Never! {
+    if target < 0 -> return
+    if !targets.contains(target) -> targets.push(target)
+}
+
+sema_effect_collect_targets_in_expr: fn(tree: BodyTree, node_id: Int, calls: SemaEffectCallIndex, targets: ^[Int]) Never! {
+    node: body_node(tree, node_id)
+    if node.kind == .FnValue(fn_val) {
+        if fn_val == .NamedFn(decl_opt, _) {
+            if decl_opt == .Val(decl_id) -> sema_effect_push_target_once(^targets, sema_effect_decl_node(calls, decl_id))
+        }
+        return
+    }
+    if node.kind == .ConstRef(symbol_id) {
+        if sema_effect_run_key(calls.symbols, symbol_id) == .Val(key) {
+            if sema_effect_node_index(calls.node_by_key, key) == .Val(target) {
+                sema_effect_push_target_once(^targets, target)
+            }
+        }
+        return
+    }
+    if node.kind == .Lambda(inner) {
+        sema_effect_collect_lambda_targets(tree, inner, calls, ^targets)
+        return
+    }
+    body_each_node_kind_child(tree, node.kind, fn(child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
+}
+
+sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls: SemaEffectCallIndex, targets: ^[Int]) Never! {
+    loop edge in lambda.effects.call_edges {
+        sema_effect_push_target_once(^targets, sema_effect_node_index(calls.node_by_key, edge) ?? -1)
+    }
+    loop edge in lambda.effects.value_edges {
+        sema_effect_push_target_once(^targets, sema_effect_node_index(calls.node_by_key, edge) ?? -1)
+    }
+    if lambda.executable == {
+        .Expr(value) -> sema_effect_collect_targets_in_expr(tree, value, calls, ^targets)
+        .Block(body) -> {
+            loop stmt_id in body {
+                offset: stmt_id - tree.stmt_base
+                if offset < 0 || offset >= tree.stmts.len() -> next
+                body_each_stmt_child(tree, tree.stmts[offset], fn(child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
+            }
+        }
+    }
+}
+
 // Checks a single `task.group` body for data races involving at least one
 // transitive storage global touch through a called function (direct-vs-direct
-// races are already reported at expression spans in TaskGroups.jet), and for
-// `.detach()` on a handle whose child transitively touches a storage global.
+// races are already reported at expression spans in TaskGroups.jet), for
+// transitive non-sendable storage globals (`E1102`), and for `.detach()` on a
+// handle whose child transitively touches a storage global.
 sema_effect_group_record_child: fn(tree: BodyTree, group_name: String, binding: String?, executable: BodyLambda, spawn_span: Span, in_loop: Bool, tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], out: ^[Diagnostic]) Never! {
     ^direct_reads: [String]{}
     ^direct_writes: [String]{}
     ^trans_reads: [String]{}
     ^trans_writes: [String]{}
     sema_effect_collect_direct_storage_in_lambda(tree, executable, tracked, calls, ^direct_reads, ^direct_writes)
-    loop edge in executable.effects.call_edges {
-        target: sema_effect_node_index(calls.node_by_key, edge) ?? next
+    ^targets: [Int]{}
+    sema_effect_collect_lambda_targets(tree, executable, calls, ^targets)
+    ^non_sendable_reported: false
+    loop target in targets {
+        if !non_sendable_reported {
+            ns_path: sema_effect_tracked_non_sendable_path(nodes, target, raw_words, ^seen, ^visited)
+            loop row in visited -> seen[row] = false
+            visited.clear()
+            if ns_path.len() > 0 {
+                out.push(sema_effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, spawn_span, "task"))
+                non_sendable_reported = true
+            }
+        }
         sema_effect_collect_tracked_storage_touches(nodes, target, raw_words, ^seen, ^visited, ^trans_reads, ^trans_writes)
         loop row in visited -> seen[row] = false
         visited.clear()
@@ -2173,6 +2327,27 @@ sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node
         }
     }
     if children.len() > 0 {
+        if node.kind == .Borrow(inner, access) && access == AccessConvention.Write {
+            if sema_effect_storage_root_leaf(tree, inner, tracked, calls) == .Val(leaf) {
+                loop child in children {
+                    if child.trans_reads.contains(leaf) || child.trans_writes.contains(leaf) {
+                        out.push(sema_error("E1101", node.span, "`{leaf}` cannot be written while a child of `{group_name}` uses it", "a running child of `{group_name}` accesses `{leaf}` through a call, so writing `{leaf}` here would race that child", "write `{leaf}` after the `{group_name}` block ends, or share it with `Shared{{…}}`"))
+                        break
+                    }
+                }
+                return
+            }
+        }
+        ^lent_writes: [String]{}
+        sema_effect_node_call_mut_borrow_leaves(tree, node.kind, tracked, calls, ^lent_writes)
+        loop leaf in lent_writes {
+            loop child in children {
+                if child.trans_reads.contains(leaf) || child.trans_writes.contains(leaf) {
+                    out.push(sema_error("E1101", node.span, "`{leaf}` cannot be written while a child of `{group_name}` uses it", "a running child of `{group_name}` accesses `{leaf}` through a call, so writing `{leaf}` here would race that child", "write `{leaf}` after the `{group_name}` block ends, or share it with `Shared{{…}}`"))
+                    break
+                }
+            }
+        }
         if node.kind == .ConstRef(symbol_id) {
             if sema_effect_run_key(calls.symbols, symbol_id) == .Val(key) {
                 leaf: symbol_key_leaf(key)
@@ -2193,6 +2368,10 @@ sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node
         } else if node.kind == .MethodCall(_, method, _, _) {
             if sema_effect_run_key(calls.symbols, method.symbol) == .Val(key) {
                 callee_node = sema_effect_node_index(calls.node_by_key, key) ?? -1
+            }
+        } else if node.kind == .FnValue(fn_val) {
+            if fn_val == .NamedFn(decl_opt, _) {
+                if decl_opt == .Val(decl_id) -> callee_node = sema_effect_decl_node(calls, decl_id)
             }
         }
         if callee_node >= 0 {
@@ -2340,20 +2519,37 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
                 if item_node.kind == .CoreClosureCall(closure_kind) {
                     if closure_kind == .Spawn(group, _, _, executable) {
                         if combinator_spawns.get(node_offset) != None {
-                            loop edge in executable.effects.call_edges {
-                                target: sema_effect_node_index(calls.node_by_key, edge) ?? next
-                                write_path: sema_effect_tracked_storage_write_path(nodes, target, raw_words, ^state_seen, ^state_visited)
-                                loop row in state_visited -> state_seen[row] = false
-                                state_visited.clear()
-                                if write_path.len() == 0 -> next
-                                module_diags.push(sema_effect_combinator_write_diagnostic(nodes, write_path, raw_words, item_node.span))
-                                break
+                            ^targets: [Int]{}
+                            sema_effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
+                            ^reported_write: false
+                            ^reported_non_sendable: false
+                            loop target in targets {
+                                if !reported_write {
+                                    write_path: sema_effect_tracked_storage_write_path(nodes, target, raw_words, ^state_seen, ^state_visited)
+                                    loop row in state_visited -> state_seen[row] = false
+                                    state_visited.clear()
+                                    if write_path.len() > 0 {
+                                        module_diags.push(sema_effect_combinator_write_diagnostic(nodes, write_path, raw_words, item_node.span))
+                                        reported_write = true
+                                    }
+                                }
+                                if !reported_write && !reported_non_sendable {
+                                    ns_path: sema_effect_tracked_non_sendable_path(nodes, target, raw_words, ^state_seen, ^state_visited)
+                                    loop row in state_visited -> state_seen[row] = false
+                                    state_visited.clear()
+                                    if ns_path.len() > 0 {
+                                        module_diags.push(sema_effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, item_node.span, "task"))
+                                        reported_non_sendable = true
+                                    }
+                                }
+                                if reported_write || reported_non_sendable -> break
                             }
                             next
                         }
                         if !sema_effect_spawn_is_unscoped(function, group) -> next
-                        loop edge in executable.effects.call_edges {
-                            target: sema_effect_node_index(calls.node_by_key, edge) ?? next
+                        ^targets: [Int]{}
+                        sema_effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
+                        loop target in targets {
                             touch_path: sema_effect_tracked_storage_touch_path(nodes, target, raw_words, ^state_seen, ^state_visited)
                             loop row in state_visited -> state_seen[row] = false
                             state_visited.clear()
@@ -2367,41 +2563,34 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
                     if !is_para -> next
                     loop arg_id in args {
                         arg_node: body_node(function.tree, arg_id)
+                        ^targets: [Int]{}
                         if arg_node.kind == .Lambda(cb_lambda) {
-                            loop edge in cb_lambda.effects.call_edges {
-                                target: sema_effect_node_index(calls.node_by_key, edge) ?? next
+                            sema_effect_collect_lambda_targets(function.tree, cb_lambda, calls, ^targets)
+                        } else {
+                            sema_effect_collect_targets_in_expr(function.tree, arg_id, calls, ^targets)
+                        }
+                        ^reported_write: false
+                        ^reported_non_sendable: false
+                        loop target in targets {
+                            if !reported_write {
                                 write_path: sema_effect_tracked_storage_write_path(nodes, target, raw_words, ^state_seen, ^state_visited)
                                 loop row in state_visited -> state_seen[row] = false
                                 state_visited.clear()
-                                if write_path.len() == 0 -> next
-                                module_diags.push(sema_effect_para_write_diagnostic(nodes, write_path, raw_words, arg_node.span))
-                                break
-                            }
-                        } else if arg_node.kind == .FnValue(fn_val) {
-                            if fn_val == .NamedFn(decl_opt, _) {
-                                if decl_opt == .Val(decl_id) {
-                                    target: sema_effect_decl_node(calls, decl_id)
-                                    if target >= 0 {
-                                        write_path: sema_effect_tracked_storage_write_path(nodes, target, raw_words, ^state_seen, ^state_visited)
-                                        loop row in state_visited -> state_seen[row] = false
-                                        state_visited.clear()
-                                        if write_path.len() > 0 {
-                                            module_diags.push(sema_effect_para_write_diagnostic(nodes, write_path, raw_words, arg_node.span))
-                                        }
-                                    }
+                                if write_path.len() > 0 {
+                                    module_diags.push(sema_effect_para_write_diagnostic(nodes, write_path, raw_words, arg_node.span))
+                                    reported_write = true
                                 }
                             }
-                        } else if arg_node.kind == .ConstRef(symbol_id) {
-                            if sema_effect_run_key(calls.symbols, symbol_id) == .Val(key) {
-                                if sema_effect_node_index(calls.node_by_key, key) == .Val(target) {
-                                    write_path: sema_effect_tracked_storage_write_path(nodes, target, raw_words, ^state_seen, ^state_visited)
-                                    loop row in state_visited -> state_seen[row] = false
-                                    state_visited.clear()
-                                    if write_path.len() > 0 {
-                                        module_diags.push(sema_effect_para_write_diagnostic(nodes, write_path, raw_words, arg_node.span))
-                                    }
+                            if !reported_write && !reported_non_sendable {
+                                ns_path: sema_effect_tracked_non_sendable_path(nodes, target, raw_words, ^state_seen, ^state_visited)
+                                loop row in state_visited -> state_seen[row] = false
+                                state_visited.clear()
+                                if ns_path.len() > 0 {
+                                    module_diags.push(sema_effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, arg_node.span, "parallel worker"))
+                                    reported_non_sendable = true
                                 }
                             }
+                            if reported_write || reported_non_sendable -> break
                         }
                     }
                 }
@@ -3636,7 +3825,7 @@ sema_effect_node_from_source: fn(function: FnBody, sources: [SemaEffectFunctionS
         loop edge in function.effects.value_edges -> sema_effect_set_add(^rare.value_edges, edge)
         // copy: the node keeps the writes; the function keeps its effect facts.
         rare.module_writes = function.effects.module_writes.copy()
-        rare.module_reads = (loop item in function.effects.module_reads -> TEffectSpan{name: item.name, span: item.span, held: item.held, storage: item.storage})
+        rare.module_reads = (loop item in function.effects.module_reads -> TEffectSpan{name: item.name, span: item.span, held: item.held, storage: item.storage, non_sendable: item.non_sendable})
         node.rare = Val(rare)
     }
     if function.effects.maximal {
@@ -5967,6 +6156,7 @@ sema_effect_core_seal_rows: fn(nodes: ^^[SemaEffectNode], solved: [[String]], ta
         ^direct: [String]{}
         ^panic_value: false
         ^writes: false
+        ^reads: false
         ^cursor: 0
         loop cursor < reach.len() {
             at: reach[cursor]
@@ -5977,6 +6167,7 @@ sema_effect_core_seal_rows: fn(nodes: ^^[SemaEffectNode], solved: [[String]], ta
             }
             loop name in nodes[at].direct -> sema_effect_set_add(^direct, name)
             if nodes[at].rare == .Val(rare) && rare.module_writes.len() > 0 -> writes = true
+            if nodes[at].rare == .Val(rare) && rare.module_reads.len() > 0 -> reads = true
             loop (position, edge) in nodes[at].call_edges {
                 if edge == "__jet_panic__" {
                     panic_value = true
@@ -6008,7 +6199,7 @@ sema_effect_core_seal_rows: fn(nodes: ^^[SemaEffectNode], solved: [[String]], ta
             if !(panic_value && name == "Panic") -> sealed = false
         }
         if !sealed || matched != direct.len() || (panic_value && !solved[root].contains("Panic")) -> next
-        rows.push(SemaCoreSealEffects{key: "", effects: direct.move(), panic: panic_value, writes: writes})
+        rows.push(SemaCoreSealEffects{key: "", effects: direct.move(), panic: panic_value, writes: writes, reads: reads})
         roots.push(root)
     }
     ^at: 0

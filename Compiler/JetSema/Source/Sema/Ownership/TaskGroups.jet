@@ -929,21 +929,28 @@ sema_taskgroup_global_type: fn(program: SemaProgramTables, symbol_id: SymbolID, 
 sema_taskgroup_check_global_accesses: fn(check: ^SemaBodyCheck, start: Int, keep_for_outer: Bool) {
     end: check.context.taskgroups.global_accesses.len()
     if end <= start -> return
-    ^seen_places: [SemaOwnershipPlace]{}
-    ^seen_writes: [Bool]{}
+    ^chosen_indices: [Int]{}
     loop index in start..<end {
         item: check.context.taskgroups.global_accesses[index]
         is_write: item.access == AccessConvention.Write
-        ^duplicate: false
-        loop seen_index in 0..<seen_places.len() {
-            if seen_writes[seen_index] == is_write && sema_ownership_place_exact(seen_places[seen_index], item.place) {
-                duplicate = true
+        ^matched: -1
+        loop chosen_pos in 0..<chosen_indices.len() {
+            prior: check.context.taskgroups.global_accesses[chosen_indices[chosen_pos]]
+            if sema_ownership_place_exact(prior.place, item.place) {
+                matched = chosen_pos
                 break
             }
         }
-        if duplicate -> next
-        seen_places.push(sema_ownership_place_snapshot(item.place))
-        seen_writes.push(is_write)
+        if matched >= 0 {
+            if is_write && check.context.taskgroups.global_accesses[chosen_indices[matched]].access != AccessConvention.Write {
+                chosen_indices[matched] = index
+            }
+            next
+        }
+        chosen_indices.push(index)
+    }
+    loop index in chosen_indices {
+        item: check.context.taskgroups.global_accesses[index]
         if sema_taskgroup_global_type(check.program.*, item.symbol_id, item.module_identity) == .Val(global_ty) {
             if sema_ownership_crossing_problem(global_ty, SemaSendCrossing.TaskCapture, true, check.environment.*, check.program.*, check.scopes, check.context) == .Val(problem) {
                 sema_taskgroup_note_detach_problem(^check.context, problem.kind == SemaSendProblemKind.ViewBorrow)
@@ -973,21 +980,29 @@ sema_taskgroup_check_para_global_accesses: fn(check: ^SemaBodyCheck, start: Int)
     end: check.context.taskgroups.global_accesses.len()
     if end <= start -> return true
     ^valid: true
-    ^seen_ids: [SymbolID]{}
-    ^seen_writes: [Bool]{}
+    ^chosen_indices: [Int]{}
     loop index in start..<end {
         item: check.context.taskgroups.global_accesses[index]
         is_write: item.access == AccessConvention.Write
-        ^duplicate: false
-        loop seen_index in 0..<seen_ids.len() {
-            if seen_ids[seen_index] == item.symbol_id && seen_writes[seen_index] == is_write {
-                duplicate = true
+        ^matched: -1
+        loop chosen_pos in 0..<chosen_indices.len() {
+            prior: check.context.taskgroups.global_accesses[chosen_indices[chosen_pos]]
+            if prior.symbol_id == item.symbol_id {
+                matched = chosen_pos
                 break
             }
         }
-        if duplicate -> next
-        seen_ids.push(item.symbol_id)
-        seen_writes.push(is_write)
+        if matched >= 0 {
+            if is_write && check.context.taskgroups.global_accesses[chosen_indices[matched]].access != AccessConvention.Write {
+                chosen_indices[matched] = index
+            }
+            next
+        }
+        chosen_indices.push(index)
+    }
+    loop index in chosen_indices {
+        item: check.context.taskgroups.global_accesses[index]
+        is_write: item.access == AccessConvention.Write
         if is_write {
             check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(item.name, "parallel worker", item.span))
             valid = false
