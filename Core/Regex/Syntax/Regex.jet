@@ -407,7 +407,7 @@ priv lower_char_class: fn(st: ^LowerState, raw: String) -> Int Never! {
         ^first: 0
         if cps[cur.pos] == 92 {
             cur.pos += 1
-            first = decode_class_escape_at(cps, cur) ?? return fail_lower(st, item_at, "invalid escape in character class")
+            first = decode_class_escape_at(cps, ^cur) ?? return fail_lower(^st, item_at, "invalid escape in character class")
         } else {
             first = cps[cur.pos]
             cur.pos += 1
@@ -418,16 +418,16 @@ priv lower_char_class: fn(st: ^LowerState, raw: String) -> Int Never! {
             if cps[cur.pos] == 92 {
                 esc_at: class_start + cur.pos
                 cur.pos += 1
-                last = decode_class_escape_at(cps, cur) ?? return fail_lower(st, esc_at, "invalid escape in character class")
+                last = decode_class_escape_at(cps, ^cur) ?? return fail_lower(^st, esc_at, "invalid escape in character class")
             } else {
                 last = cps[cur.pos]
                 cur.pos += 1
             }
             if first < 0 || last < 0 {
-                return fail_lower(st, item_at, "a class range needs one character at each end")
+                return fail_lower(^st, item_at, "a class range needs one character at each end")
             }
             if last < first {
-                return fail_lower(st, item_at, "the class range `{scalar_text(first)}-{scalar_text(last)}` runs backwards")
+                return fail_lower(^st, item_at, "the class range `{scalar_text(first)}-{scalar_text(last)}` runs backwards")
             }
             push_class_item(^st, K_RANGE, first, last)
         } else if first >= 0 {
@@ -452,7 +452,7 @@ priv parse_quant_range: fn(st: ^LowerState, at: Int, raw: String) -> [Int]? Neve
         i += 1
     }
     if !got_lo {
-        _: fail_lower(st, at, "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`")
+        _: fail_lower(^st, at, "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`")
         return None
     }
     ^hi: lo
@@ -469,22 +469,22 @@ priv parse_quant_range: fn(st: ^LowerState, at: Int, raw: String) -> [Int]? Neve
                 i += 1
             }
             if !got_hi {
-                _: fail_lower(st, at, "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`")
+                _: fail_lower(^st, at, "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`")
                 return None
             }
             hi = v
         }
     }
     if i != end {
-        _: fail_lower(st, at, "the counted repetition is never closed by a `}}`")
+        _: fail_lower(^st, at, "the counted repetition is never closed by a `}}`")
         return None
     }
     if lo > MAX_REPEAT || hi > MAX_REPEAT {
-        _: fail_lower(st, at, "a counted repetition may repeat at most {MAX_REPEAT} times")
+        _: fail_lower(^st, at, "a counted repetition may repeat at most {MAX_REPEAT} times")
         return None
     }
     if hi >= 0 && hi < lo {
-        _: fail_lower(st, at, "the repetition maximum {hi} is below its minimum {lo}")
+        _: fail_lower(^st, at, "the repetition maximum {hi} is below its minimum {lo}")
         return None
     }
     Val([Int]{lo, hi})
@@ -505,7 +505,7 @@ priv lower_alt: fn(st: ^LowerState, node: Alt) -> Int Never! {
     ^arms: [Int]{first}
     loop arm in node.rest {
         st.pos += 1
-        id: lower_seq(st, arm.branch)
+        id: lower_seq(^st, arm.branch)
         if st.failed -> return 0
         arms.push(id)
     }
@@ -533,20 +533,20 @@ priv lower_piece: fn(st: ^LowerState, piece: Piece) -> Int Never! {
     node_id: if quant.op == {
         .Star -> {
             st.pos += 1
-            emit_node(st, N_STAR, 0, -1, base, lazy)
+            emit_node(^st, N_STAR, 0, -1, base, lazy)
         }
         .Plus -> {
             st.pos += 1
-            emit_node(st, N_PLUS, 0, -1, base, lazy)
+            emit_node(^st, N_PLUS, 0, -1, base, lazy)
         }
         .Opt -> {
             st.pos += 1
-            emit_node(st, N_OPT, 0, -1, base, lazy)
+            emit_node(^st, N_OPT, 0, -1, base, lazy)
         }
         .Range(raw) -> {
             st.pos += raw.bytes().len()
-            bounds: parse_quant_range(st, at, raw) ?? return 0
-            emit_node(st, N_RANGE, bounds[0], bounds[1], base, lazy)
+            bounds: parse_quant_range(^st, at, raw) ?? return 0
+            emit_node(^st, N_RANGE, bounds[0], bounds[1], base, lazy)
         }
     }
     if lazy -> st.pos += 1
@@ -555,12 +555,12 @@ priv lower_piece: fn(st: ^LowerState, piece: Piece) -> Int Never! {
 
 priv lower_group: fn(st: ^LowerState, open: Int, name_at: Int, capture: Bool, name: ^^String, body: Alt) -> Int Never! {
     if st.depth >= MAX_NEST {
-        return fail_lower(st, open, "groups may nest at most {MAX_NEST} deep")
+        return fail_lower(^st, open, "groups may nest at most {MAX_NEST} deep")
     }
     if name != "" {
         loop other in st.names {
             if other == name {
-                return fail_lower(st, name_at, "the group name `{name}` is already taken")
+                return fail_lower(^st, name_at, "the group name `{name}` is already taken")
             }
         }
     }
@@ -581,7 +581,7 @@ priv lower_group: fn(st: ^LowerState, open: Int, name_at: Int, capture: Bool, na
 
 priv lower_look: fn(st: ^LowerState, open: Int, behind: Bool, neg: Bool, body: Alt) -> Int Never! {
     if st.depth >= MAX_NEST {
-        return fail_lower(st, open, "groups may nest at most {MAX_NEST} deep")
+        return fail_lower(^st, open, "groups may nest at most {MAX_NEST} deep")
     }
     groups_before: st.groups
     st.depth += 1
@@ -590,7 +590,7 @@ priv lower_look: fn(st: ^LowerState, open: Int, behind: Bool, neg: Bool, body: A
     st.pos += 1
     if st.failed -> return 0
     if st.groups != groups_before {
-        return fail_lower(st, open, "a lookaround holds no capture group; write `(?:…)` inside it")
+        return fail_lower(^st, open, "a lookaround holds no capture group; write `(?:…)` inside it")
     }
     st.looks.push(inner)
     st.look_behind.push(behind)
@@ -614,46 +614,46 @@ priv lower_atom: fn(st: ^LowerState, atom: Atom) -> Int Never! {
     if atom == {
         .Any -> {
             st.pos += 1
-            emit_node(st, N_ANY, 0, 0, -1, false)
+            emit_node(^st, N_ANY, 0, 0, -1, false)
         }
         .LineStart -> {
             st.pos += 1
-            emit_node(st, N_ASSERT, A_LINE_START, 0, -1, false)
+            emit_node(^st, N_ASSERT, A_LINE_START, 0, -1, false)
         }
         .TextEnd -> {
             st.pos += 1
-            emit_node(st, N_ASSERT, A_TEXT_END, 0, -1, false)
+            emit_node(^st, N_ASSERT, A_TEXT_END, 0, -1, false)
         }
         .Capture(body) -> {
             st.pos += 1
-            lower_group(st, at, at + 1, true, "", body)
+            lower_group(^st, at, at + 1, true, "", body)
         }
         .NonCapture(body) -> {
             st.pos += 3
-            lower_group(st, at, at + 3, false, "", body)
+            lower_group(^st, at, at + 3, false, "", body)
         }
         .Named(head, body) -> {
             name_start: at + (if (Int{head.bytes()[2]}) == 80 -> 4 else -> 3)
             st.pos += head.bytes().len()
-            lower_group(st, at, name_start, true, extract_group_name(head), body)
+            lower_group(^st, at, name_start, true, extract_group_name(head), body)
         }
         .LookaheadPos(body) -> {
             st.pos += 3
-            lower_look(st, at, false, false, body)
+            lower_look(^st, at, false, false, body)
         }
         .LookaheadNeg(body) -> {
             st.pos += 3
-            lower_look(st, at, false, true, body)
+            lower_look(^st, at, false, true, body)
         }
         .LookbehindPos(body) -> {
             st.pos += 4
-            lower_look(st, at, true, false, body)
+            lower_look(^st, at, true, false, body)
         }
         .LookbehindNeg(body) -> {
             st.pos += 4
-            lower_look(st, at, true, true, body)
+            lower_look(^st, at, true, true, body)
         }
-        .CharClass(raw) -> lower_char_class(st, raw)
+        .CharClass(raw) -> lower_char_class(^st, raw)
         .EscAssert(raw) -> {
             st.pos += 2
             c: Int{raw.bytes()[1]}
@@ -668,31 +668,31 @@ priv lower_atom: fn(st: ^LowerState, atom: Atom) -> Int Never! {
         }
         .EscUnicode(raw) -> {
             st.pos += raw.bytes().len()
-            emit_single_class(st, decode_unicode_class_kind(raw))
+            emit_single_class(^st, decode_unicode_class_kind(raw))
         }
         .EscHex(raw) -> {
             st.pos += raw.bytes().len()
-            cp: parse_hex_escape(raw) ?? return fail_lower(st, at, "`\\x` names no Unicode scalar value")
-            emit_node(st, N_LIT, cp, 0, -1, false)
+            cp: parse_hex_escape(raw) ?? return fail_lower(^st, at, "`\\x` names no Unicode scalar value")
+            emit_node(^st, N_LIT, cp, 0, -1, false)
         }
         .EscUni(raw) -> {
             st.pos += raw.bytes().len()
-            cp: parse_hex_escape(raw) ?? return fail_lower(st, at, "`\\u` names no Unicode scalar value")
-            emit_node(st, N_LIT, cp, 0, -1, false)
+            cp: parse_hex_escape(raw) ?? return fail_lower(^st, at, "`\\u` names no Unicode scalar value")
+            emit_node(^st, N_LIT, cp, 0, -1, false)
         }
         .EscCtrl(raw) -> {
             st.pos += 2
-            emit_node(st, N_LIT, decode_ctrl_scalar(Int{raw.bytes()[1]}), 0, -1, false)
+            emit_node(^st, N_LIT, decode_ctrl_scalar(Int{raw.bytes()[1]}), 0, -1, false)
         }
         .EscPunct(raw) -> {
             st.pos += 2
-            emit_node(st, N_LIT, Int{raw.bytes()[1]}, 0, -1, false)
+            emit_node(^st, N_LIT, Int{raw.bytes()[1]}, 0, -1, false)
         }
         .Lit(raw) -> {
             cps: decode_scalars(raw.bytes())
             st.pos += cps.len()
-            if cps.len() != 1 -> return fail_lower(st, at, "unexpected literal token")
-            emit_node(st, N_LIT, cps[0], 0, -1, false)
+            if cps.len() != 1 -> return fail_lower(^st, at, "unexpected literal token")
+            emit_node(^st, N_LIT, cps[0], 0, -1, false)
         }
     }
 }
@@ -793,7 +793,7 @@ priv diagnose_class_at: fn(cps: [Int], open: Int) -> RegexSyntaxError Never! {
             }
             if esc == 120 || esc == 117 || esc == 112 || esc == 80 {
                 ^cur: ClassCursor{pos: j + 1}
-                if decode_class_escape_at(cps, cur) == None -> return diagnose_escape_at(cps, j, true)
+                if decode_class_escape_at(cps, ^cur) == None -> return diagnose_escape_at(cps, j, true)
                 j = cur.pos
                 first_slot = false
                 next
@@ -969,7 +969,7 @@ regex_parse_ast: fn(pattern: String) -> RegexParsed RegexSyntaxError! {
         err_offset: 0,
         err_reason: "",
     }
-    root: lower_alt(st, parsed.body)
+    root: lower_alt(^st, parsed.body)
     if st.failed -> return Err(RegexSyntaxError{offset: st.err_offset, reason: st.err_reason})
     Ok(RegexParsed{
         root: root,
