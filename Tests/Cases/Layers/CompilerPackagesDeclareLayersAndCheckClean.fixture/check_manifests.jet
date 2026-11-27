@@ -1,15 +1,17 @@
-// Verifies that `Compiler/package.jet` and every compiler package manifest
-// directly under `Compiler/` declares a `layers:` table.
+// Verifies that `Compiler/package.jet` is the single workspace source of truth
+// for compiler package layers and member manifests under `Compiler/` do not
+// carry duplicate `layers:` copies (except temporary untouched `JetDevServer`
+// pending Wave 2 cleanup).
 // Usage: jet run check_manifests.jet -- <repository root>
 use {
     files: core.files
     process: core.process
 }
 
-has_layers_block: fn(source: String) -> Bool {
+has_layers_field: fn(source: String) -> Bool {
     loop line in source.lines() {
         trimmed: line.trim()
-        if trimmed == `layers: {` || trimmed.starts_with(`layers: {`) -> return true
+        if trimmed.starts_with("layers:") -> return true
     }
     false
 }
@@ -21,12 +23,14 @@ run: fn() {
     compiler_dir: "{root}/Compiler"
 
     ^checked: 0
-    ^missing: [String]{}
+    ^duplicates: [String]{}
 
     workspace_manifest: "{compiler_dir}/package.jet"
     workspace_source: files.read(workspace_manifest) ?? panic("cannot read {workspace_manifest}: {err}")
     checked += 1
-    if !has_layers_block(workspace_source) -> missing.push("Compiler/package.jet")
+    if !has_layers_field(workspace_source) {
+        panic("Compiler/package.jet must declare workspace `layers:`")
+    }
 
     loop entry in files.list_dir(compiler_dir) ?? panic("cannot list {compiler_dir}: {err}") {
         if !entry.is_dir || entry.name.starts_with(".") -> next
@@ -34,11 +38,12 @@ run: fn() {
         if !files.exists(manifest) -> next
         source: files.read(manifest) ?? panic("cannot read {manifest}: {err}")
         checked += 1
-        if !has_layers_block(source) -> missing.push("Compiler/{entry.name}/package.jet")
+        if entry.name == "JetDevServer" -> next
+        if has_layers_field(source) -> duplicates.push("Compiler/{entry.name}/package.jet")
     }
 
-    loop path in missing -> print("missing layers: {path}")
+    loop path in duplicates -> print("duplicate layers: {path}")
     print("compiler manifests checked: {checked}")
-    print("missing layers count: {missing.len()}")
-    if missing.len() > 0 -> panic("compiler package manifests missing `layers:`")
+    print("duplicate layers count: {duplicates.len()}")
+    if duplicates.len() > 0 -> panic("compiler member manifests duplicate workspace `layers:`")
 }

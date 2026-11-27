@@ -7922,55 +7922,69 @@ lowering (D-STRUCT-EDGE1).
 ### Package layers
 
 Any `package.jet` may order its modules (and, for a multi-package workspace or
-entry package, its loaded dependency packages) into named layers, lowest layer
+entry package, its loaded dependency packages) into named layers, top layer
 first:
 
 ```text
-layers: {
-    storage: ["storage"]
-    domain: ["domain"]
-    ui: ["ui"]
-}
+layers: [ui, app, domain, storage]
 ```
 
-Each key names a layer and lists quoted module or package names. A listed name
-covers the modules under it (`storage` covers `storage.repo`; `core.net` covers
-`core.net.tls`). The longest listed name decides a module's layer, and each
-module is listed in at most one layer. Unlisted modules (such as an application
-entry point or an external dependency) are unconstrained.
+Each list entry is either a single module/package name (bare identifier or
+quoted string, defining a layer with the same name) or a grouped entry mapping
+a layer name to a list of module or package prefixes:
+
+```text
+layers: [
+    services: ["core.http", "core.web"],
+    system: ["core.files", "core.net"],
+    data: ["core.text", "core.collections"],
+    prelude: ["core.prelude", "core.mem", "core.sync"],
+]
+```
+
+A listed name covers the modules under it (`storage` covers `storage.repo`;
+`core.net` covers `core.net.tls`). The longest listed name decides a module's
+layer; each layer name and each module name appears at most once. Unlisted
+modules (such as an application entry point or an external dependency) are
+unconstrained. In a multi-package workspace, the workspace root's `package.jet`
+is the single source of truth: member packages listed in `members:` inherit the
+workspace's `layers:` table automatically when they declare no `layers:` of
+their own.
 
 An import from a module in layer `L` may only target a module in layer `L` or a
-lower layer. An import pointing to a higher layer is refused with E0646
-(`Jet.ImportPointsUpALayer`) at the `use`, naming both modules and both layers.
-`jet check` reports every layer violation in a package in one pass. Dedicated
-test files (under `Tests/` or `tests/`, named `test.jet` / `*_test.jet` /
-`*Test.jet`, or containing only `#Test` items) are exempt so tests can exercise
-code across layers; production modules with inline `#Test` blocks remain
-subject to layer rules. Lower layers invoke higher-layer behavior by defining a
-trait or function type in the lower layer and receiving an implementation from
-above (dependency inversion). Checked layer edges enter `Structure.ImportEdge`
-facts and have no runtime representation. See
+lower (later) layer. An import pointing to a higher (earlier) layer is refused
+with E0646 (`Jet.ImportPointsUpALayer`) at the `use`, naming both modules and
+both layers. `jet check` reports every layer violation in a package in one pass.
+Dedicated test files (under `Tests/` or `tests/`, named `test.jet` /
+`*_test.jet` / `*Test.jet`, or containing only `#Test` items) are exempt so
+tests can exercise code across layers; production modules with inline `#Test`
+blocks remain subject to layer rules. Lower layers invoke higher-layer
+behavior by defining a trait or function type in the lower layer and receiving
+an implementation from above (dependency inversion). Checked layer edges enter
+`Structure.ImportEdge` facts and have no runtime representation. See
 `Examples/Modules/Packages/LayerRules/package.jet` and
 `Examples/Modules/Packages/LayerRules.out`.
 
 ### Core layers
 
-`Core/package.jet` uses the same `layers:` table, lowest first, to order Core's
-own modules:
+`Core/package.jet` uses the same top-first `layers:` list and the same driver
+layer checker (`PackageLayers.jet`) to order Core's own modules:
 
 ```text
-layers: {
-    prelude: ["core.prelude", "core.mem", "core.sync"]
-    data: ["core.text", "core.collections"]
-    system: ["core.files", "core.net"]
-}
+layers: [
+    services: ["core.http", "core.web"],
+    system: ["core.files", "core.net"],
+    data: ["core.text", "core.collections"],
+    prelude: ["core.prelude", "core.mem", "core.sync"],
+]
 ```
 
-In addition to import edges, `jet check Core` scans every `core.<area>` path
-written in Core sources — in a `use`, in code, or in a private part of a higher
-area's module — and reports each upward reference where it is written (E1012).
-Comments and quoted text name nothing. Such a name still binds, so the check
-goes on and reports Core's body errors as well.
+In addition to import edges, `jet check Core` loads `Core/package.jet` through
+the standard manifest loader and scans every `core.<area>` path written in Core
+sources — in a `use`, in code, or in a private part of a higher area's module —
+reporting each upward reference where it is written (E1012). Comments and
+quoted text name nothing. Such a name still binds, so the check goes on and
+reports Core's body errors as well.
 
 ### Permission purposes
 

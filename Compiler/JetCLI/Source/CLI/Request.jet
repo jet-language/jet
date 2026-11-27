@@ -44,7 +44,6 @@ use {
         compiler_threads_leave,
         foundation_byte_text,
         foundation_json_quote,
-        ModuleLayer,
         Program,
         RuntimeInterfaceRow,
         build_option_int,
@@ -2703,8 +2702,7 @@ jet_cli_prepared_file_count: fn(prepared: JetCLIPrepared) -> Int Never! {
 // `embed_bytes`, `find`); `settings` are the `--set` writers; a non-empty
 // `profile` is the selected `--profile`; `prelude` checks the entry as a
 // Compiler/Prelude source (`jet check --prelude`); `every_core_body` checks
-// every Core body, called or not, and `core_layers` is Core's layer table
-// whose upward names it reports (`jet check Core`); a non-empty
+// every Core body, called or not (`jet check Core`); a non-empty
 // `target_machine` is the declared machine the program is checked for.
 // `hold_check_state`: the caller ends the process with the result still held
 // (Host.jet jet_cli_finish), so a check's compile state moves into the
@@ -2714,7 +2712,7 @@ jet_cli_prepared_file_count: fn(prepared: JetCLIPrepared) -> Int Never! {
 // entry package's `build: fn` generates load beside its sources
 // (jet_cli_generated_request), as under `jet run` and `jet build`; a library
 // check of `jet build` passes false, as it carries what its build generated.
-jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, input_log: Shared<JetDriverComptimeInputLog>?, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, prelude: Bool{false}, every_core_body: Bool{false}, core_layers: [ModuleLayer]{[ModuleLayer]{}}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, load_generated: Bool{true}) -> JetCLICompiled {
+jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, input_log: Shared<JetDriverComptimeInputLog>?, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, prelude: Bool{false}, every_core_body: Bool{false}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, load_generated: Bool{true}) -> JetCLICompiled {
     if prepared.move() == {
         .Refused(output) -> JetCLICompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
@@ -2727,7 +2725,6 @@ jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, input_log: Shared<JetDr
             selected.target_machine = target_machine
             selected.prelude_entry = prelude
             selected.every_core_body = every_core_body
-            selected.core_layers = core_layers
             selected.hold_check_state = hold_check_state
             selected.release_state_aside = release_state_aside
             selected.capture_cost_report = capture_cost_report
@@ -3238,14 +3235,39 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
             return jet_cli_snapshot_refused("`{overlay.path}` is not a checked source file of `{root}`", "check a `.jet` file that is not inside a skipped or nested project directory", color)
         }
     }
+    workspace_manifest: jet_cli_enclosing_workspace_manifest(root)
     JetCLISnapshotted.Held{
         snapshot: JetDriverAuthorizedSourceSnapshot{
             roots: roots,
             entry_root_identity: root_identity,
             entry_path: entry_path,
             script_dependencies: script_dependencies,
+            workspace_manifest: workspace_manifest,
         },
     }
+}
+
+// If an ancestor `package.jet` declares `root` in its `members:` list, return
+// that workspace manifest so member checks inherit its `layers:` table without
+// duplicating layer tables in every member manifest.
+jet_cli_enclosing_workspace_manifest: fn(root: String) -[FS.Read]> JetDriverSourceDocument? {
+    ^directory: cli_files.dirname(root)
+    loop directory != "" && directory != root {
+        manifest_path: jet_cli_entry_join(directory, JET_CLI_PACKAGE_FILE)
+        if cli_files.read(manifest_path) == .Ok(source) {
+            manifest: jet_cli_manifest_facts(source, manifest_path)
+            loop member in manifest.members {
+                member_dir: cli_files.canonicalize(jet_cli_entry_join(directory, member.path)) ?? next
+                if member_dir == root {
+                    return Val(JetDriverSourceDocument{path: manifest_path, source: source})
+                }
+            }
+        }
+        next_dir: cli_files.dirname(directory)
+        if next_dir == directory -> break
+        directory = next_dir
+    }
+    None
 }
 
 // The snapshot path of `path` when one of `overlays` holds it.

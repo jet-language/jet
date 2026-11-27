@@ -464,3 +464,50 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
     tight: "// The package.\n#Traced\n// Before the fields.\nname: \"demo\"\n"
     assert_eq(pkg_format_source(tight, "package.jet") ?? panic("formats: {err}"), tight)
 }
+
+#Test("parses top-first layers list, grouped layers, and bootstrap records") {
+    list_facts: PackageFacts.parse("name: \"demo\"\nlayers: [ui, app, domain, storage]\n", "package.jet") ?? panic("list layers parse: {err}")
+    assert_eq(list_facts.layers.len(), 4)
+    assert_eq(list_facts.layers[0].name, "ui")
+    assert_eq(list_facts.layers[0].modules, [String]{"ui"})
+    assert_eq(list_facts.layers[3].name, "storage")
+    assert_eq(list_facts.layers[3].modules, [String]{"storage"})
+
+    grouped: `name: "core"
+layers: [
+    services: ["core.http", "core.web"],
+    prelude: ["core.prelude", "core.mem"],
+]
+`
+    grouped_facts: PackageFacts.parse(grouped, "package.jet") ?? panic("grouped layers parse: {err}")
+    assert_eq(grouped_facts.layers.len(), 2)
+    assert_eq(grouped_facts.layers[0].name, "services")
+    assert_eq(grouped_facts.layers[0].modules, [String]{"core.http", "core.web"})
+    assert_eq(grouped_facts.layers[1].name, "prelude")
+    assert_eq(grouped_facts.layers[1].modules, [String]{"core.prelude", "core.mem"})
+
+    legacy: `name: "legacy"
+layers: {
+    storage: ["storage"]
+    ui: ["ui"]
+}
+`
+    legacy_facts: PackageFacts.parse(legacy, "package.jet") ?? panic("legacy layers parse: {err}")
+    assert_eq(legacy_facts.layers.len(), 2)
+    assert_eq(legacy_facts.layers[0].name, "ui")
+    assert_eq(legacy_facts.layers[1].name, "storage")
+
+    if PackageFacts.parse("name: \"dup\"\nlayers: [ui, ui]\n", "package.jet") == {
+        .Err(error) -> { assert(error.message().contains("declared more than once")) }
+        .Ok(_) -> panic("duplicate layer name must be rejected")
+    }
+    if PackageFacts.parse("name: \"dup\"\nlayers: [top: [\"x\"], low: [\"x\"]]\n", "package.jet") == {
+        .Err(error) -> { assert(error.message().contains("listed in more than one layer")) }
+        .Ok(_) -> panic("duplicate module across layers must be rejected")
+    }
+
+    with_build: "name: \"demo\"\nlayers: [ui, domain, storage]\nbuild: fn(b: Build) {{}}\n"
+    entry: pkg_build_entry_source(with_build) ?? panic("build entry stays with list-form layers")
+    assert(!entry.contains("layers:"))
+    assert(entry.contains("build: fn"))
+}

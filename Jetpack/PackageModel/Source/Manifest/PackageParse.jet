@@ -625,26 +625,88 @@ pkg_purpose_key: fn(key: String) -> Bool {
     false
 }
 
-// `layers: { base: ["core.mem"], values: ["core.text"] }`: the module layer
-// table, lowest layer first, each layer a list of module names. A module is
-// listed in one layer only.
+// `layers: [ui, app, domain, storage]` (or grouped entries such as
+// `layers: [services: ["core.http", "core.web"], prelude: ["core.mem"]]`):
+// the module layer table, top layer first, where imports may only point to the
+// same layer or a later (lower) layer. Each layer name and each module name
+// appears at most once.
+//
+// Temporary bootstrap compatibility: legacy lowest-first `layers: { ... }`
+// records (still carried by `Compiler/package.jet` for stage-1 bootstrap and
+// untouched member manifests) are accepted and reversed into top-first order.
 pkg_parse_layers: fn(value: String) -> [ModuleLayer] PackageParseError! {
-    ^layers: [ModuleLayer]{}
-    ^listed: [String]{}
-    loop entry in pkg_record_entries(value, "layers")? {
-        modules: pkg_parse_string_list(entry.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
-        loop module_name in modules {
-            if module_name == "" {
-                return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+    trimmed: value.trim()
+    if pkg_strip_wrapped(trimmed, "[", "]") == .Val(inner) {
+        ^layers: [ModuleLayer]{}
+        ^seen_layers: [String]{}
+        ^listed: [String]{}
+        loop raw_entry in pkg_top_level_entries(inner) {
+            entry: raw_entry.trim()
+            if entry == "" -> next
+            ^layer_name: ""
+            ^modules: [String]{}
+            if pkg_split_field(entry) == {
+                .Val(field) -> {
+                    layer_name = pkg_unquote(field.key.trim())
+                    if layer_name == "" || !pkg_is_identifier(layer_name) {
+                        return Err(PackageParseError.InvalidValue{field: "layers", value: entry})
+                    }
+                    parsed: pkg_parse_string_list(field.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value})
+                    if parsed.len() == 0 {
+                        return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value})
+                    }
+                    modules = parsed
+                }
+                .None -> {
+                    name: pkg_unquote(entry)
+                    if name == "" || !pkg_is_identifier(name) {
+                        return Err(PackageParseError.InvalidValue{field: "layers", value: entry})
+                    }
+                    layer_name = name
+                    modules.push("{layer_name}")
+                }
             }
-            if listed.contains(module_name) {
-                return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+            if seen_layers.contains(layer_name) {
+                return Err(PackageParseError.Composition("layer `{layer_name}` is declared more than once"))
             }
-            listed.push(module_name.copy())
+            seen_layers.push("{layer_name}")
+            loop module_name in modules {
+                if module_name == "" {
+                    return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: entry})
+                }
+                if listed.contains(module_name) {
+                    return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+                }
+                listed.push("{module_name}")
+            }
+            layers.push(ModuleLayer{name: layer_name, modules: modules})
         }
-        layers.push(ModuleLayer{name: entry.key.copy(), modules: modules})
+        return Ok(layers)
     }
-    Ok(layers)
+    if trimmed.starts_with("{{") {
+        ^legacy: [ModuleLayer]{}
+        ^listed: [String]{}
+        loop entry in pkg_record_entries(trimmed, "layers") {
+            modules: pkg_parse_string_list(entry.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+            loop module_name in modules {
+                if module_name == "" {
+                    return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+                }
+                if listed.contains(module_name) {
+                    return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+                }
+                listed.push("{module_name}")
+            }
+            legacy.push(ModuleLayer{name: "{entry.key}", modules: modules})
+        }
+        ^layers: [ModuleLayer]{}
+        loop {
+            item: legacy.pop() ?? break
+            layers.push(item)
+        }
+        return Ok(layers)
+    }
+    Err(PackageParseError.MalformedField("layers: expected `[top, ..., bottom]`"))
 }
 
 // The user settings file (`settings.jet` in the user's Jet configuration

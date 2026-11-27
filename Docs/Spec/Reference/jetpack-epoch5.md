@@ -96,25 +96,35 @@ resolution.
 ### Layer rules
 
 A Package may also order its modules (or workspace dependency packages) into
-named layers, lowest layer first, using `layers`:
+named layers, top layer first, using `layers`:
 
 ```jet
-layers: {
-    storage: ["storage"]
-    domain: ["domain"]
-    ui: ["ui"]
-}
+layers: [ui, app, domain, storage]
 ```
 
-Each entry maps a layer name to a list of module or package prefixes; the
-longest listed prefix assigns a module's layer, and listing the same module in
-more than one layer is a manifest error. Imports may only point to the same
-layer or a lower one. Every import edge pointing to a higher layer is refused
-with E0646 (`Jet.ImportPointsUpALayer`) in one pass, naming both modules and
-both layers, and is recorded as a denied `Structure.ImportEdge` fact. Dedicated
-test files are exempt so tests can exercise across layers, while production
-modules containing inline `#Test` blocks remain checked. Layer rules are
-erased before lowering and carry no runtime representation. See
+Multi-module or workspace layers group prefixes inside the same top-first list:
+
+```jet
+layers: [
+    services: ["core.http", "core.web"],
+    system: ["core.files", "core.net"],
+    data: ["core.text", "core.collections"],
+    prelude: ["core.prelude", "core.mem"],
+]
+```
+
+Each entry names either a single module/package prefix or a layer mapped to a
+list of module or package prefixes; the longest listed prefix assigns a
+module's layer, and listing the same layer or module more than once is a
+manifest error. Member packages listed in a workspace `package.jet`'s `members:`
+inherit the workspace's `layers:` table automatically when they declare none of
+their own. Imports may only point to the same layer or a lower (later) one.
+Every import edge pointing to a higher (earlier) layer is refused with E0646
+(`Jet.ImportPointsUpALayer`) in one pass, naming both modules and both layers,
+and is recorded as a denied `Structure.ImportEdge` fact. Dedicated test files
+are exempt so tests can exercise across layers, while production modules
+containing inline `#Test` blocks remain checked. Layer rules are erased before
+lowering and carry no runtime representation. See
 `Examples/Modules/Packages/LayerRules/package.jet`.
 
 `jet fmt` uses the typed Package and Config model for package files and declared
