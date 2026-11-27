@@ -1,10 +1,12 @@
 use jet_foundation.[
+    CallArg,
     Span,
     TField,
     TTypeDef,
     Type,
     ModuleID,
     core_identity_in_module,
+    expr_source_span,
     module_is_none,
     sema_reserved_type_name,
     symbol_key_leaf,
@@ -378,4 +380,30 @@ sema_serde_shape_fix: fn(ty: Type, codec: String) -> String? Never! {
         .Int | .Float | .Bool | .String | .Char | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
+}
+
+// `json`/`toml`/`yaml` `to_string<T: Encode>(value)`: the `Encode` bound
+// answers for a generic codec's head, so `Wrap<Plain>` passes it even when
+// `Plain` has no wire form. The applied value is E2411 at the argument
+// (a non-codable type argument fails at the use site).
+sema_data_encode_check_value: fn(target: SemaCallDirectTarget, args: [CallArg], checked: TExpr, check: ^SemaBodyCheck) -> Bool Never! {
+    if target.symbol.name != "to_string" || args.len() != 1 -> return true
+    ^encoder: false
+    loop module_name in ["core.encoding.json", "core.encoding.toml", "core.encoding.yaml"] {
+        if sema_call_core_module_is(check, module_name, target.symbol.module_identity) {
+            encoder = true
+        }
+    }
+    if !encoder -> return true
+    ^value: Type.Named{name: "Unit"}
+    if checked.kind == .Call(_, inferred, _) {
+        if inferred.len() != 1 -> return true
+        value = inferred[0]
+    } else { return true }
+    applied: value == .Apply(_, _)
+    if !applied || sema_serde_type_is_admissible(check.environment.*, check.program.*, value, SemaSerdeDirection.Encode) {
+        return true
+    }
+    sema_serde_check_admissible(SemaSerdeDirection.Encode, value, expr_source_span(args[0].expr), check)
+    false
 }
