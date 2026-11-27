@@ -227,7 +227,7 @@ pg_load_failure: fn(kind: I64, detail: I64) -> I64 {
     pg_failure(kind, I64{0}, rt_static_text("load"), false, detail, pg_no_frames())
 }
 
-pg_text: fn(data: I64, length: I64) -> I64 { rt_text_copy(data, length) }
+pg_text: fn(data_value: I64, length: I64) -> I64 { rt_text_copy(data_value, length) }
 
 pg_desc_text: fn(desc: I64, index: I64) -> I64 {
     pg_text(wrapping(desc + pg_desc(desc, index)), pg_desc(desc, index + I64{1}))
@@ -420,10 +420,10 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
         jet_plugin_frame(instance, fid, offset)
         return I64{-1}
     }
-    data: pg_word(table)
+    data_value: pg_word(table)
     ^at: size
     loop at < wanted {
-        pg_store(wrapping(data + at * I64{8}), value)
+        pg_store(wrapping(data_value + at * I64{8}), value)
         at += I64{1}
     }
     pg_store(wrapping(table + I64{8}), wanted)
@@ -653,21 +653,21 @@ pg_round_magnitude: fn(magnitude: I64, digits: I64) -> Float {
 
 // ---- authority and artifact reads -----------------------------------------
 
-pg_starts: fn(text: I64, data: I64, length: I64) -> Bool {
-    rt_text_len(text) >= length && rt_text_equal_bytes(rt_text_data(text), data, length)
+pg_starts: fn(text: I64, data_value: I64, length: I64) -> Bool {
+    rt_text_len(text) >= length && rt_text_equal_bytes(rt_text_data(text), data_value, length)
 }
 
 // Whether some held right covers the right family `family` (or names a
 // resource scope below it).
 pg_holds_family: fn(wire: I64, family: I64) -> Bool {
-    data: rt_text_data(wire)
+    data_value: rt_text_data(wire)
     length: rt_text_len(wire)
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || rt_text_byte(wrapping(data + at)) == I64{10}) {
+        if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{10}) {
             if (at > start) {
-                right: rt_text_copy(wrapping(data + start), at - start)
+                right: rt_text_copy(wrapping(data_value + start), at - start)
                 covered: authority_covers(right, family) || authority_covers(family, right)
                 jet_rt_string_drop(right)
                 if covered -> return true
@@ -684,8 +684,8 @@ pg_holds_family: fn(wire: I64, family: I64) -> Bool {
 // `repo` and `.` admit any relative path. `error` receives a policy refusal.
 pg_relative: fn(path: I64, root: I64, error: I64) -> I64 {
     length: rt_text_len(path)
-    data: rt_text_data(path)
-    if (length > I64{0} && rt_text_byte(data) == I64{47}) {
+    data_value: rt_text_data(path)
+    if (length > I64{0} && rt_text_byte(data_value) == I64{47}) {
         if (rt_text_len(root) == I64{0} || rt_text_byte(rt_text_data(root)) != I64{47}) {
             pg_store(error, jet_rt_string_clone(rt_static_text("an absolute plugin path requires an absolute explicit FS.Read root")))
             return I64{0}
@@ -695,8 +695,8 @@ pg_relative: fn(path: I64, root: I64, error: I64) -> I64 {
         ^at: I64{0}
         ^start: I64{0}
         loop at <= length {
-            if (at == length || rt_text_byte(wrapping(data + at)) == I64{47}) {
-                if (at - start == I64{2} && rt_text_byte(wrapping(data + start)) == I64{46} && rt_text_byte(wrapping(wrapping(data + start) + I64{1})) == I64{46}) {
+            if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{47}) {
+                if (at - start == I64{2} && rt_text_byte(wrapping(data_value + start)) == I64{46} && rt_text_byte(wrapping(wrapping(data_value + start) + I64{1})) == I64{46}) {
                     pg_store(error, jet_rt_string_clone(rt_static_text("plugin path must be relative and must not contain `..`")))
                     return I64{0}
                 }
@@ -708,21 +708,21 @@ pg_relative: fn(path: I64, root: I64, error: I64) -> I64 {
     root_len: rt_text_len(root)
     root_data: rt_text_data(root)
     any: (root_len == I64{4} && rt_text_equal_bytes(root_data, rt_text_data(rt_static_text("repo")), I64{4})) || (root_len == I64{1} && rt_text_byte(root_data) == I64{46})
-    if any -> return rt_text_copy(data, length)
+    if any -> return rt_text_copy(data_value, length)
     ^trimmed: root_len
     loop trimmed > (I64{1}) && rt_text_byte(wrapping(wrapping(root_data + trimmed) - I64{1})) == (I64{47}) {
         trimmed -= I64{1}
     }
-    if (length <= trimmed || !rt_text_equal_bytes(data, root_data, trimmed) || rt_text_byte(wrapping(data + trimmed)) != I64{47}) {
+    if (length <= trimmed || !rt_text_equal_bytes(data_value, root_data, trimmed) || rt_text_byte(wrapping(data_value + trimmed)) != I64{47}) {
         return I64{0}
     }
     ^rest: trimmed + I64{1}
-    loop rest < length && rt_text_byte(wrapping(data + rest)) == (I64{47}) -> rest += I64{1}
+    loop rest < length && rt_text_byte(wrapping(data_value + rest)) == (I64{47}) -> rest += I64{1}
     if (rest == length) {
         pg_store(error, jet_rt_string_clone(rt_static_text("plugin path names the FS.Read root, not a file")))
         return I64{0}
     }
-    rt_text_copy(wrapping(data + rest), length - rest)
+    rt_text_copy(wrapping(data_value + rest), length - rest)
 }
 
 pg_root_text: fn(root: I64) -> I64 {
@@ -783,14 +783,14 @@ PG_RESOLVE_BENEATH_NO_SYMLINKS: I64{12}
 // text holds a NUL byte.
 pg_cpath: fn(path: I64) -> I64 {
     length: rt_text_len(path)
-    data: rt_text_data(path)
+    data_value: rt_text_data(path)
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(data + at)) == I64{0}) { return I64{0} }
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) { return I64{0} }
         at += I64{1}
     }
     result: jet_rt_alloc(length + I64{1}, I64{1})
-    rt_text_bytes_copy(result, data, length)
+    rt_text_bytes_copy(result, data_value, length)
     rt_text_put(wrapping(result + length), I64{0})
     result
 }
@@ -857,7 +857,7 @@ pg_read_below: fn(root: I64, relative: I64, error: I64) -> I64 {
 // Returns the bytes, or 0 with an owned message in `error` and the failure
 // kind in `error + 8` (Denied for policy, Guest for the read itself).
 pg_scoped_read: fn(path: I64, wire: I64, family: I64, error: I64) -> I64 {
-    data: rt_text_data(wire)
+    data_value: rt_text_data(wire)
     length: rt_text_len(wire)
     prefix: jet_rt_string_builder_new()
     jet_rt_string_builder_push(prefix, family)
@@ -867,8 +867,8 @@ pg_scoped_read: fn(path: I64, wire: I64, family: I64, error: I64) -> I64 {
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || rt_text_byte(wrapping(data + at)) == I64{10}) {
-            right: rt_text_copy(wrapping(data + start), at - start)
+        if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{10}) {
+            right: rt_text_copy(wrapping(data_value + start), at - start)
             start = at + I64{1}
             if (pg_starts(right, rt_text_data(prefix), rt_text_len(prefix)) && authority_scope_open(right) == rt_text_len(family)) {
                 saw = true
@@ -947,16 +947,16 @@ pg_scoped_read: fn(path: I64, wire: I64, family: I64, error: I64) -> I64 {
 // ---- load and instantiation --------------------------------------------------
 
 pg_leaf_right: fn(name: I64) -> I64 {
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     ^end: rt_text_len(name)
-    loop end > (I64{0}) && pg_separator(rt_text_byte(wrapping(wrapping(data + end) - I64{1}))) {
+    loop end > (I64{0}) && pg_separator(rt_text_byte(wrapping(wrapping(data_value + end) - I64{1}))) {
         end -= I64{1}
     }
     ^start: end
-    loop start > (I64{0}) && !pg_separator(rt_text_byte(wrapping(wrapping(data + start) - I64{1}))) {
+    loop start > (I64{0}) && !pg_separator(rt_text_byte(wrapping(wrapping(data_value + start) - I64{1}))) {
         start -= I64{1}
     }
-    raw_leaf: rt_text_copy(wrapping(data + start), end - start)
+    raw_leaf: rt_text_copy(wrapping(data_value + start), end - start)
     leaf: rt_text_ascii(raw_leaf, false)
     jet_rt_string_drop(raw_leaf)
     ^right: I64{0}
@@ -1090,12 +1090,12 @@ pg_instantiate: fn(plugin: I64, desc: I64, path: I64) -> I64 {
         if (size > pg_max_table(plugin)) {
             return pg_instantiate_failure(PLUGIN_ERROR_BUDGET, PG_LIMIT_TABLE, path, rt_static_text("table budget exhausted"))
         }
-        data: pg_mmap(pg_table_reserve(plugin))
-        if (data == I64{0}) {
+        data_value: pg_mmap(pg_table_reserve(plugin))
+        if (data_value == I64{0}) {
             return pg_instantiate_failure(PLUGIN_ERROR_DEFECT, I64{0}, path, rt_static_text("couldn't reserve a plugin table"))
         }
         table: pg_table(instance, at)
-        pg_store(table, data)
+        pg_store(table, data_value)
         pg_store(wrapping(table + I64{8}), size)
         pg_store(wrapping(table + I64{16}), pg_word(wrapping(record + I64{8})))
         at += I64{1}
@@ -1336,10 +1336,10 @@ pg_push_arg: fn(plugin: I64, kind: I64, value: I64) {
 
 pg_clear_args: fn(plugin: I64) {
     count: pg_word(wrapping(plugin + PG_PLUGIN_ARGS))
-    data: pg_word(wrapping(plugin + PG_PLUGIN_ARG_DATA))
+    data_value: pg_word(wrapping(plugin + PG_PLUGIN_ARG_DATA))
     ^at: I64{0}
     loop at < count {
-        entry: wrapping(data + at * PG_ARG_BYTES)
+        entry: wrapping(data_value + at * PG_ARG_BYTES)
         if (pg_word(entry) == I64{3}) { jet_rt_string_drop(pg_word(wrapping(entry + I64{8}))) }
         at += I64{1}
     }
@@ -1412,7 +1412,7 @@ pg_find_export: fn(desc: I64, name: I64) -> I64 {
     count: pg_desc(desc, I64{7})
     records: wrapping(desc + pg_desc(desc, I64{8}))
     length: rt_text_len(name)
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     ^at: I64{0}
     loop at < count {
         record: wrapping(records + at * PG_EXPORT_BYTES)
@@ -1423,7 +1423,7 @@ pg_find_export: fn(desc: I64, name: I64) -> I64 {
             loop same && index < length {
                 byte: rt_text_byte(wrapping(text + index))
                 folded: if (byte == I64{45}) -> I64{95} else -> byte
-                if (folded != rt_text_byte(wrapping(data + index))) { same = false }
+                if (folded != rt_text_byte(wrapping(data_value + index))) { same = false }
                 index += I64{1}
             }
             if same -> return record

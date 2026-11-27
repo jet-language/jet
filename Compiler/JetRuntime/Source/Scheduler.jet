@@ -357,10 +357,10 @@ scheduler_joined_site_take: fn(control: I64, message: I64, length: I64) -> I64 {
     if (control == I64{0}) { return I64{0} }
     reason: sync_load(wrapping(control + I64{136}))
     if (reason == I64{0} || rt_text_len(reason) != length) { return I64{0} }
-    data: rt_text_data(reason)
+    data_value: rt_text_data(reason)
     ^at: I64{0}
     loop at < length {
-        if (trap_byte(wrapping(data + at)) != trap_byte(wrapping(message + at))) { return I64{0} }
+        if (trap_byte(wrapping(data_value + at)) != trap_byte(wrapping(message + at))) { return I64{0} }
         at += I64{1}
     }
     jet_rt_string_drop(sync_swap(wrapping(control + I64{136}), I64{0}))
@@ -1423,13 +1423,13 @@ scheduler_parse_threads: fn(text: I64, out: I64) -> Bool {
     if (text == I64{0}) { return false }
     length: sync_load(wrapping(text + I64{8}))
     if (length == I64{0}) { return false }
-    data: sync_load(text)
+    data_value: sync_load(text)
     ^at: I64{0}
-    if (trap_byte(data) == I64{43}) { at = I64{1} }
+    if (trap_byte(data_value) == I64{43}) { at = I64{1} }
     if at == length -> return false
     ^number: I64{0}
     loop at < length {
-        byte: trap_byte(wrapping(data + at))
+        byte: trap_byte(wrapping(data_value + at))
         if (byte < I64{48} || byte > I64{57}) { return false }
         digit: byte - I64{48}
         // (u64.MAX / 10) fits signed; any larger accumulator overflows next.
@@ -1482,15 +1482,15 @@ scheduler_carrier_list: fn(root: I64) -> I64 {
 scheduler_carrier_list_join: fn(list: I64) -> I64 {
     if (list == I64{0}) { return I64{0} }
     length: sync_load(list)
-    data: sync_load(wrapping(list + I64{16}))
+    data_value: sync_load(wrapping(list + I64{16}))
     ^at: I64{0}
     loop at < length {
-        ^_: thread_join_gone(sync_load(wrapping(sync_load(wrapping(data + at * I64{8})) + I64{8})))
+        ^_: thread_join_gone(sync_load(wrapping(sync_load(wrapping(data_value + at * I64{8})) + I64{8})))
         at += I64{1}
     }
     at = I64{0}
     loop at < length {
-        scheduler_carrier_free(sync_load(wrapping(data + at * I64{8})))
+        scheduler_carrier_free(sync_load(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
     scheduler_words_drop(list)
@@ -1517,11 +1517,11 @@ scheduler_carrier_spare: fn(root: I64, record: I64) {
 // takes the index it left. Callers hold the root lock.
 scheduler_carrier_free_index: fn(list: I64) -> I64 {
     length: sync_load(list)
-    data: sync_load(wrapping(list + I64{16}))
+    data_value: sync_load(wrapping(list + I64{16}))
     ^index: I64{1}
     ^at: I64{0}
     loop at < length {
-        if (sync_load(wrapping(sync_load(wrapping(data + at * I64{8})) + SCHEDULER_CARRIER_INDEX)) == index) {
+        if (sync_load(wrapping(sync_load(wrapping(data_value + at * I64{8})) + SCHEDULER_CARRIER_INDEX)) == index) {
             index += I64{1}
             at = I64{0}
         } else { at += I64{1} }
@@ -1865,11 +1865,11 @@ scheduler_monitor_scan: fn(root: I64, buffer: I64, turns: Bool) -> I64 {
     list: sync_load(wrapping(root + I64{128}))
     if (list == I64{0}) { return I64{0} }
     length: sync_load(list)
-    data: sync_load(wrapping(list + I64{16}))
+    data_value: sync_load(wrapping(list + I64{16}))
     ^blocked: I64{0}
     ^at: I64{0}
     loop at < length {
-        record: sync_load(wrapping(data + at * I64{8}))
+        record: sync_load(wrapping(data_value + at * I64{8}))
         runs: sync_load(wrapping(record + I64{40}))
         tid: sync_load(wrapping(record + I64{32}))
         ^cpu: I64{-1}
@@ -1903,8 +1903,8 @@ scheduler_monitor_starts: fn(root: I64) -> I64 {
     if (pool <= I64{0} || room <= I64{0}) { return I64{0} }
     spare: sync_load(wrapping(root + I64{120})) - sync_load(wrapping(root + I64{160}))
     limit: room + (if (spare > I64{0}) -> spare else -> I64{0})
-    tasks: sync_load(wrapping(root + I64{256}))
-    ^queued: if (tasks < limit) -> tasks else -> limit
+    tasks_value: sync_load(wrapping(root + I64{256}))
+    ^queued: if (tasks_value < limit) -> tasks_value else -> limit
     ^fiber: sync_load(wrapping(root + I64{168}))
     loop fiber != (I64{0}) && queued < limit {
         queued += I64{1}
@@ -2133,11 +2133,11 @@ scheduler_ring_steal: fn(root: I64, record: I64) -> I64 {
     list: sync_load(wrapping(root + I64{128}))
     if (list == I64{0}) { return I64{0} }
     length: sync_load(list)
-    data: sync_load(wrapping(list + I64{16}))
+    data_value: sync_load(wrapping(list + I64{16}))
     start: if (length == I64{0}) -> I64{0} else -> (sync_load(wrapping(record + I64{40})) & I64{1048575}) % length
     ^at: I64{0}
     loop at < length {
-        other: sync_load(wrapping(data + ((start + at) % length) * I64{8}))
+        other: sync_load(wrapping(data_value + ((start + at) % length) * I64{8}))
         if (other != record) {
             task: scheduler_ring_take(other)
             if (task != I64{0}) {
@@ -2155,10 +2155,10 @@ scheduler_rings_waiting: fn(root: I64) -> Bool {
     list: sync_load(wrapping(root + I64{128}))
     if (list == I64{0}) { return false }
     length: sync_load(list)
-    data: sync_load(wrapping(list + I64{16}))
+    data_value: sync_load(wrapping(list + I64{16}))
     ^at: I64{0}
     loop at < length {
-        record: sync_load(wrapping(data + at * I64{8}))
+        record: sync_load(wrapping(data_value + at * I64{8}))
         if (sync_load(wrapping(record + SCHEDULER_CARRIER_TOP)) < sync_load(wrapping(record + SCHEDULER_CARRIER_BOTTOM))) {
             return true
         }
@@ -2408,12 +2408,12 @@ scheduler_idle_unlink: fn(root: I64, record: I64) {
 scheduler_carrier_retire: fn(root: I64, record: I64) {
     list: sync_load(wrapping(root + I64{128}))
     length: sync_load(list)
-    data: sync_load(wrapping(list + I64{16}))
+    data_value: sync_load(wrapping(list + I64{16}))
     ^at: I64{0}
     loop at < length {
-        if (sync_load(wrapping(data + at * I64{8})) == record) {
+        if (sync_load(wrapping(data_value + at * I64{8})) == record) {
             last: wrapping(length - I64{1})
-            sync_store(wrapping(data + at * I64{8}), sync_load(wrapping(data + last * I64{8})))
+            sync_store(wrapping(data_value + at * I64{8}), sync_load(wrapping(data_value + last * I64{8})))
             sync_store(list, last)
             at = length
         } else { at += I64{1} }

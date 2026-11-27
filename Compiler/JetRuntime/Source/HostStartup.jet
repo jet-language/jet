@@ -228,9 +228,9 @@ host_startup_byte_length: fn(bytes: I64) -> I64 {
 // and the sole owner releases length bytes at the native list alignment 8.
 host_startup_bytes: fn(bytes: I64, length: I64) -> I64 {
     if (length == I64{0}) { return I64{0} }
-    data: jet_rt_alloc(length, I64{8})
+    data_value: jet_rt_alloc(length, I64{8})
     ^source: bytes
-    ^destination: data
+    ^destination: data_value
     ^remaining: length
     // Startup lends `length` bytes; `data` exclusively owns `length`
     // initialized packed bytes.
@@ -240,16 +240,16 @@ host_startup_bytes: fn(bytes: I64, length: I64) -> I64 {
         destination = wrapping(destination + I64{1})
         remaining = wrapping(remaining - I64{1})
     }
-    data
+    data_value
 }
 
 host_startup_list: fn(bytes: I64, length: I64, output: I64) {
-    data: host_startup_bytes(bytes, length)
+    data_value: host_startup_bytes(bytes, length)
     // `output` lends a 24-byte native [U8] header and receives ownership of
     // `data`.
     rt_text_store(output, length)
     rt_text_store(wrapping(output + I64{8}), length)
-    rt_text_store(wrapping(output + I64{16}), data)
+    rt_text_store(wrapping(output + I64{16}), data_value)
 }
 
 #Export(c) jet_rt_env_count: fn() -> I64 {
@@ -307,7 +307,7 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
 // 1 when the program's first word (argv[1]) is the
 // `length` bytes at `data`, the name of a job the entry function runs in
 // place of `run: fn` (JetIR ir_entry_function); 0 otherwise.
-#Export(c) jet_rt_entry_job_selected: fn(data: I64, length: I64) -> I64 {
+#Export(c) jet_rt_entry_job_selected: fn(data_value: I64, length: I64) -> I64 {
     host_arguments_require()
     if (host_argc < I64{2}) { return I64{0} }
     bytes: host_argument_bytes(I64{1})
@@ -316,7 +316,7 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
     // the job name's static bytes.
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(bytes + at)) != rt_text_byte(wrapping(data + at))) {
+        if (rt_text_byte(wrapping(bytes + at)) != rt_text_byte(wrapping(data_value + at))) {
             return I64{0}
         }
         at = wrapping(at + I64{1})
@@ -375,14 +375,14 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
         index = wrapping(index + I64{1})
     }
     listed: replay_word(REPLAY_ARGUMENTS, count)
-    data: if (listed <= I64{0}) -> I64{0} else -> jet_rt_alloc(listed * I64{8}, I64{8})
+    data_value: if (listed <= I64{0}) -> I64{0} else -> jet_rt_alloc(listed * I64{8}, I64{8})
     index = I64{0}
     loop index < listed {
         given: if (index < count) -> rt_text_copy(host_argument_bytes(index), host_startup_byte_length(host_argument_bytes(index))) else -> I64{0}
-        rt_text_store(wrapping(data + index * I64{8}), replay_text(REPLAY_ARGUMENT, given))
+        rt_text_store(wrapping(data_value + index * I64{8}), replay_text(REPLAY_ARGUMENT, given))
         index = wrapping(index + I64{1})
     }
-    rt_text_store(output, data)
+    rt_text_store(output, data_value)
     if (listed < I64{0}) -> I64{0} else -> listed
 }
 

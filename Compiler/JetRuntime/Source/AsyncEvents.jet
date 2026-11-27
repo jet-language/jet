@@ -273,7 +273,7 @@ async_failures_push: fn(failures: I64, kind: I64, value: I64) -> I64 {
     e_meta: sync_load(wrapping(report + I64{56}))
     count: if (failures == I64{0}) -> I64{0} else -> event_word(failures) / I64{2}
     bytes: event_word(wrapping(layout + FAILURE_BYTES))
-    data: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * I64{8}, I64{8})
+    data_value: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * I64{8}, I64{8})
     ^at: I64{0}
     loop at < count {
         kind: event_words_get(failures, at * I64{2})
@@ -287,12 +287,12 @@ async_failures_push: fn(failures: I64, kind: I64, value: I64) -> I64 {
             event_store(boxed, event_word(wrapping(layout + FAILURE_PANIC_INDEX)))
             event_store(wrapping(boxed + event_word(wrapping(layout + FAILURE_PANIC_AT))), jet_rt_string_clone(value))
         }
-        event_store(wrapping(data + at * I64{8}), boxed)
+        event_store(wrapping(data_value + at * I64{8}), boxed)
         at += I64{1}
     }
     event_store(out, count)
     event_store(wrapping(out + I64{8}), count)
-    event_store(wrapping(out + I64{16}), data)
+    event_store(wrapping(out + I64{16}), data_value)
 }
 
 // ---- AsyncEvent ------------------------------------------------------------
@@ -324,13 +324,13 @@ async_core_release: fn(core: I64) {
     }
     base: wrapping(core + I64{24})
     length: event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     ^at: I64{0}
     loop at < length {
-        event_listener_release(event_word(wrapping(data + at * I64{8})))
+        event_listener_release(event_word(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    event_words_free(data, event_word(wrapping(base + I64{8})))
+    event_words_free(data_value, event_word(wrapping(base + I64{8})))
     event_words_free(event_word(wrapping(core + I64{64})), event_word(wrapping(core + I64{56})))
     event_words_free(event_word(wrapping(core + I64{88})), event_word(wrapping(core + I64{80})))
     coll_meta_drop(sync_load(wrapping(core + I64{160})))
@@ -452,10 +452,10 @@ async_hard_cancel: fn(core: I64) {
 // Completes and unlists every entry of the list at `base`, lock held.
 async_drain: fn(base: I64, accepted: Bool, state: I64) {
     length: event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     ^at: I64{0}
     loop at < length {
-        entry: event_word(wrapping(data + at * I64{8}))
+        entry: event_word(wrapping(data_value + at * I64{8}))
         async_complete(entry, accepted, state)
         ^_: sync_add(entry, I64{-1})
         at += I64{1}
@@ -470,13 +470,13 @@ async_drain: fn(base: I64, accepted: Bool, state: I64) {
 // closure's release under the lock.
 async_prune_listeners: fn(core: I64) {
     base: wrapping(core + I64{24})
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     ^kept: I64{0}
     ^at: I64{0}
     loop at < event_word(base) {
-        listener: event_word(wrapping(data + at * I64{8}))
+        listener: event_word(wrapping(data_value + at * I64{8}))
         if event_sub_active(event_word(wrapping(listener + I64{32}))) {
-            event_store(wrapping(data + kept * I64{8}), listener)
+            event_store(wrapping(data_value + kept * I64{8}), listener)
             kept += I64{1}
         } else { event_listener_release(listener) }
         at += I64{1}

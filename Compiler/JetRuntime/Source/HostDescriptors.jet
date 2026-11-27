@@ -415,7 +415,7 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
 // limit): a pipe takes that much whole once it polls writable, so the
 // write never blocks. The result is the count written; a wait that runs
 // out fails with ETIMEDOUT, and a reader gone fails with EPIPE.
-#Export(c) jet_sys_fd_write_raw: fn(token: I64, data: I64, length: I64, timeout: I64, output: I64, error: I64) -> I64 {
+#Export(c) jet_sys_fd_write_raw: fn(token: I64, data_value: I64, length: I64, timeout: I64, output: I64, error: I64) -> I64 {
     native: host_native_int(token)
     wait: host_native_int(timeout)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
@@ -429,8 +429,8 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
     if (ready < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, -ready, error) }
     if (ready == I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, I64{110}, error) }
     count: if (length < I64{4096}) -> length else -> I64{4096}
-    packed: if (RT_HOST_U8_STRIDE == I64{1}) -> data else -> jet_rt_alloc(count, I64{8})
-    if (RT_HOST_U8_STRIDE != I64{1}) { net_copy_packed(data, count, packed) }
+    packed: if (RT_HOST_U8_STRIDE == I64{1}) -> data_value else -> jet_rt_alloc(count, I64{8})
+    if (RT_HOST_U8_STRIDE != I64{1}) { net_copy_packed(data_value, count, packed) }
     ^wrote: I64{-4}
     loop wrote == (I64{-4}) {
         #Unsafe("packed lends count bytes; write retains no pointer and the caller's Fd keeps the descriptor open") {
@@ -509,15 +509,15 @@ host_shared_span: fn(token: I64, offset: I64, count: I64) -> I64 {
     base
 }
 
-#Export(c) jet_sys_shared_write_raw: fn(token: I64, offset: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_sys_shared_write_raw: fn(token: I64, offset: I64, data_value: I64, length: I64, error: I64) -> I64 {
     native: host_native_int(token)
     at: host_native_int(offset)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     base: host_shared_span(native, at, length)
     if (base == I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
     if (length > I64{0}) {
-        if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_bytes_copy(base, data, length) } else {
-            net_copy_packed(data, length, base)
+        if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_bytes_copy(base, data_value, length) } else {
+            net_copy_packed(data_value, length, base)
         }
     }
     I64{1}
@@ -529,7 +529,7 @@ host_shared_span: fn(token: I64, offset: I64, count: I64) -> I64 {
 // XRGB8888 (B, G, R, X in memory), 1 is XBGR8888 (R, G, B, X). Only the
 // rectangle's rows are touched, two pixels per 8-byte load and store,
 // straight into the mapping, so a frame costs no allocation.
-#Export(c) jet_sys_shared_write_pixels_raw: fn(token: I64, offset: I64, data: I64, length: I64, stride: I64, left: I64, top: I64, columns: I64, rows: I64, order: I64, error: I64) -> I64 {
+#Export(c) jet_sys_shared_write_pixels_raw: fn(token: I64, offset: I64, data_value: I64, length: I64, stride: I64, left: I64, top: I64, columns: I64, rows: I64, order: I64, error: I64) -> I64 {
     native: host_native_int(token)
     at: host_native_int(offset)
     row_bytes: host_native_int(stride)
@@ -558,11 +558,11 @@ host_shared_span: fn(token: I64, offset: I64, count: I64) -> I64 {
         // host_shared_span proved `end` bytes from `base` lie inside the live
         // mapping and end <= length bounds data's packed bytes; start + span <= end.
         loop wrapping(index + I64{8}) <= span {
-            rt_text_store(wrapping(base + start + index), host_pixels_padded(rt_text_word(wrapping(data + start + index)), layout))
+            rt_text_store(wrapping(base + start + index), host_pixels_padded(rt_text_word(wrapping(data_value + start + index)), layout))
             index += I64{8}
         }
         if (index < span) {
-            net_store_uint(wrapping(base + start + index), I64{4}, host_pixels_padded(net_load_uint(wrapping(data + start + index), I64{4}), layout) & I64{4294967295})
+            net_store_uint(wrapping(base + start + index), I64{4}, host_pixels_padded(net_load_uint(wrapping(data_value + start + index), I64{4}), layout) & I64{4294967295})
         }
         row += I64{1}
     }

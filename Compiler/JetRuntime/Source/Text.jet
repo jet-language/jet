@@ -90,12 +90,12 @@ rt_text_builder_from: fn(cap: I64, carrier: I64) -> I64 {
     rt_text_store(wrapping(header + I64{16}), RT_TEXT_INLINE)
     rt_text_store(wrapping(header + I64{24}), I64{0})
     if (cap <= RT_TEXT_INLINE) { return header }
-    data: if (carrier == I64{0}) -> alloc_bytes(cap) else -> alloc_user_need(carrier, cap, I64{1})
-    if (data == I64{0} && scheduler_stop_pending() != I64{0}) {
+    data_value: if (carrier == I64{0}) -> alloc_bytes(cap) else -> alloc_user_need(carrier, cap, I64{1})
+    if (data_value == I64{0} && scheduler_stop_pending() != I64{0}) {
         rt_text_header_free(header)
         return I64{0}
     }
-    rt_text_store(header, data)
+    rt_text_store(header, data_value)
     rt_text_store(wrapping(header + I64{16}), cap)
     header
 }
@@ -104,7 +104,7 @@ rt_text_header_free: fn(header: I64) { jet_rt_free_8(wrapping(header - I64{8}), 
 
 // Whether `data` is heap text `value`'s inline buffer, which goes with the
 // block rather than by free_bytes.
-rt_text_inline: fn(value: I64, data: I64) -> Bool { data == wrapping(value + I64{32}) }
+rt_text_inline: fn(value: I64, data_value: I64) -> Bool { data_value == wrapping(value + I64{32}) }
 
 // The cache word at +24 of a heap text of `len` bytes (0 < len < 2^31) holds
 // facts about its bytes, which never change once published: the low 32 bits
@@ -163,10 +163,10 @@ rt_text_copy: fn(ptr: I64, len: I64) -> I64 {
 // returns the buffer by free_bytes. The bytes are UTF-8 the caller checked.
 // 0 only after a propagated allocation failure, the buffer still the
 // caller's.
-rt_text_take: fn(data: I64, len: I64, cap: I64) -> I64 {
+rt_text_take: fn(data_value: I64, len: I64, cap: I64) -> I64 {
     header: rt_text_builder_with_capacity(I64{0})
     if (header == I64{0}) { return I64{0} }
-    rt_text_store(header, data)
+    rt_text_store(header, data_value)
     rt_text_store(wrapping(header + I64{8}), len)
     rt_text_store(wrapping(header + I64{16}), cap)
     header
@@ -314,18 +314,18 @@ rt_text_reserve_extra: fn(target: I64, old: I64, used: I64, extra: I64) -> I64 {
     }
     // A buffer a `#Context(allocator:)` block served grows from its
     // allocator (Alloc.jet alloc_grow_try).
-    data: alloc_grow_bytes(old, capacity)
-    if (data == I64{0} && scheduler_stop_pending() != I64{0}) { return I64{0} }
-    rt_text_bytes_copy(data, old, used)
+    data_value: alloc_grow_bytes(old, capacity)
+    if (data_value == I64{0} && scheduler_stop_pending() != I64{0}) { return I64{0} }
+    rt_text_bytes_copy(data_value, old, used)
     before: jet_rt_session_status()
     if separate -> free_bytes(old, cap)
     if (jet_rt_session_status() != before && scheduler_stop_pending() != I64{0}) {
-        jet_rt_free(data, capacity, I64{1})
+        jet_rt_free(data_value, capacity, I64{1})
         return I64{0}
     }
-    rt_text_store(target, data)
+    rt_text_store(target, data_value)
     rt_text_store(wrapping(target + I64{16}), capacity)
-    data
+    data_value
 }
 
 rt_text_append: fn(target: I64, ptr: I64, len: I64) {
@@ -335,13 +335,13 @@ rt_text_append: fn(target: I64, ptr: I64, len: I64) {
     old: rt_text_data(target)
     used: rt_text_len(target)
     aliases: ptr >= old && ptr < old + used
-    data: rt_text_reserve_extra(target, old, used, len)
-    if (data == I64{0}) {
+    data_value: rt_text_reserve_extra(target, old, used, len)
+    if (data_value == I64{0}) {
         return
     }
     // Borrowed self windows survive relocation; empty headers have no window.
-    source: if aliases -> wrapping(data + (ptr - old)) else -> ptr
-    rt_text_bytes_copy(wrapping(data + used), source, len)
+    source: if aliases -> wrapping(data_value + (ptr - old)) else -> ptr
+    rt_text_bytes_copy(wrapping(data_value + used), source, len)
     rt_text_store(wrapping(target + I64{8}), used + len)
 }
 
@@ -350,15 +350,15 @@ rt_text_append_raw_word: fn(target: I64, word: I64, count: I64) {
         return
     }
     used: rt_text_len(target)
-    data: rt_text_reserve_extra(target, rt_text_data(target), used, count)
-    if (data == I64{0}) {
+    data_value: rt_text_reserve_extra(target, rt_text_data(target), used, count)
+    if (data_value == I64{0}) {
         return
     }
     // The bytes of `word`, low first: a constant shift per byte.
     ^rest: word
     ^at: I64{0}
     loop at < count {
-        rt_text_put(wrapping(data + used + at), rest & I64{255})
+        rt_text_put(wrapping(data_value + used + at), rest & I64{255})
         rest = rest >> I64{8}
         at += I64{1}
     }
@@ -380,9 +380,9 @@ rt_text_push_scalar: fn(target: I64, scalar: I64) {
     if (buffer == I64{0}) {
         return
     }
-    data: wrapping(buffer + used)
+    data_value: wrapping(buffer + used)
     if {
-        (width == I64{1}) -> rt_text_put(data, value)
+        (width == I64{1}) -> rt_text_put(data_value, value)
         else -> {
             prefix: if {
                 (width == I64{2}) -> I64{192}
@@ -392,11 +392,11 @@ rt_text_push_scalar: fn(target: I64, scalar: I64) {
             // The scalar's bits, six to a byte from the top: the count stays
             // a multiple of 6 inside 0..18.
             ^shift: (width - I64{1}) * I64{6}
-            rt_text_put(data, prefix | (value >> shift))
+            rt_text_put(data_value, prefix | (value >> shift))
             ^at: I64{1}
             loop shift >= (I64{6}) {
                 shift = wrapping(shift - I64{6})
-                rt_text_put(wrapping(data + at), I64{128} | ((value >> shift) & I64{63}))
+                rt_text_put(wrapping(data_value + at), I64{128} | ((value >> shift) & I64{63}))
                 at += I64{1}
             }
         }
@@ -514,9 +514,9 @@ rt_text_concat: fn(left: I64, right: I64, carrier: I64) -> I64 {
     len: left_len + right_len
     header: rt_text_builder_from(len, carrier)
     if (header == I64{0}) { return I64{0} }
-    data: rt_text_data(header)
-    rt_text_bytes_copy(data, rt_text_data(left), left_len)
-    rt_text_bytes_copy(wrapping(data + left_len), rt_text_data(right), right_len)
+    data_value: rt_text_data(header)
+    rt_text_bytes_copy(data_value, rt_text_data(left), left_len)
+    rt_text_bytes_copy(wrapping(data_value + left_len), rt_text_data(right), right_len)
     rt_text_store(wrapping(header + I64{8}), len)
     header
 }
@@ -628,7 +628,7 @@ rt_text_edit_outside: fn(message: I64, value: I64, file: I64, file_len: I64, lin
 // A fresh owner of `value`'s bytes [0, keep) then `extra` bytes from
 // `source` then `value`'s bytes [resume, len), or 0 on a stop.
 rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume: I64) -> I64 {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     tail: rt_text_len(value) - resume
     if (extra > I64{9223372036854775807} - keep_value - tail) {
         rt_seq_capacity_overflow_stop()
@@ -638,9 +638,9 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
     header: rt_text_builder_with_capacity(len)
     if (header == I64{0}) { return I64{0} }
     target: rt_text_data(header)
-    rt_text_bytes_copy(target, data, keep_value)
+    rt_text_bytes_copy(target, data_value, keep_value)
     rt_text_bytes_copy(wrapping(target + keep_value), source, extra)
-    rt_text_bytes_copy(wrapping(target + keep_value + extra), wrapping(data + resume), tail)
+    rt_text_bytes_copy(wrapping(target + keep_value + extra), wrapping(data_value + resume), tail)
     rt_text_store(wrapping(header + I64{8}), len)
     header
 }
@@ -784,10 +784,10 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
     if !jet_rt_rc_release(wrapping(value - I64{8})) {
         return
     }
-    data: rt_text_data(value)
-    if !rt_text_inline(value, data) {
+    data_value: rt_text_data(value)
+    if !rt_text_inline(value, data_value) {
         before: jet_rt_session_status()
-        free_bytes(data, rt_text_word(wrapping(value + I64{16})))
+        free_bytes(data_value, rt_text_word(wrapping(value + I64{16})))
         if (jet_rt_session_status() != before && scheduler_stop_pending() != I64{0}) {
             return
         }
@@ -953,14 +953,14 @@ rt_text_equal_bytes: fn(left: I64, right: I64, len: I64) -> Bool {
 
 // The end of the ASCII run of the bytes at `data` from offset `from`, looking
 // no further than offset `stop`.
-rt_text_ascii_end: fn(data: I64, from: I64, stop: I64) -> I64 {
+rt_text_ascii_end: fn(data_value: I64, from: I64, stop: I64) -> I64 {
     ^at: from
     loop {
-        if (stop - at >= I64{8} && rt_text_word(wrapping(data + at)) & I64{-9187201950435737472} == I64{0}) {
+        if (stop - at >= I64{8} && rt_text_word(wrapping(data_value + at)) & I64{-9187201950435737472} == I64{0}) {
             at += I64{8}
             next
         }
-        if (at >= stop || rt_text_byte(wrapping(data + at)) >= I64{128}) { break }
+        if (at >= stop || rt_text_byte(wrapping(data_value + at)) >= I64{128}) { break }
         at += I64{1}
     }
     at
@@ -973,12 +973,12 @@ rt_text_ascii_end: fn(data: I64, from: I64, stop: I64) -> I64 {
 // before it, the word ending at `stop` with its already counted bytes
 // shifted out; otherwise, when the word at `data` stays inside the page
 // holding the bytes (so it is mapped), that word masked to the `len` bytes.
-rt_text_scalars: fn(data: I64, len: I64) -> I64 {
+rt_text_scalars: fn(data_value: I64, len: I64) -> I64 {
     ^continuations: I64{0}
-    ^at: data
-    blocks: data + (len & I64{-32})
-    words: data + (len & I64{-8})
-    stop: data + len
+    ^at: data_value
+    blocks: data_value + (len & I64{-32})
+    words: data_value + (len & I64{-8})
+    stop: data_value + len
     loop {
         if (at >= blocks) { break }
         if ((rt_text_word(at) | rt_text_word(wrapping(at + I64{8})) | rt_text_word(wrapping(at + I64{16})) | rt_text_word(wrapping(at + I64{24}))) & I64{-9187201950435737472} != I64{0}) {
@@ -998,8 +998,8 @@ rt_text_scalars: fn(data: I64, len: I64) -> I64 {
             last: rt_text_word(wrapping(stop - I64{8})) >> ((I64{8} - tail) * I64{8})
             return len - continuations - rt_text_continuation_count(last)
         }
-        if (data & I64{4095} <= I64{4088}) {
-            return len - continuations - rt_text_continuation_count(rt_text_word(data) & (I64{1} << (len * I64{8})) - I64{1})
+        if (data_value & I64{4095} <= I64{4088}) {
+            return len - continuations - rt_text_continuation_count(rt_text_word(data_value) & (I64{1} << (len * I64{8})) - I64{1})
         }
     }
     loop {
@@ -1026,9 +1026,9 @@ rt_text_continuation_count: fn(word: I64) -> I64 {
 // The byte offset `scalars` Unicode scalars past byte offset `from` of the
 // `len` UTF-8 bytes at `data`, or -1 when the text ends first. ASCII blocks
 // of four words, then ASCII words, are skipped whole.
-rt_text_skip: fn(data: I64, len: I64, from: I64, scalars: I64) -> I64 {
-    ^at: data + from
-    stop: data + len
+rt_text_skip: fn(data_value: I64, len: I64, from: I64, scalars: I64) -> I64 {
+    ^at: data_value + from
+    stop: data_value + len
     ^left: scalars
     loop {
         if (left <= I64{0}) { break }
@@ -1046,7 +1046,7 @@ rt_text_skip: fn(data: I64, len: I64, from: I64, scalars: I64) -> I64 {
         at += rt_text_width(at)
         left -= I64{1}
     }
-    at - data
+    at - data_value
 }
 
 // A one-byte needle goes straight to the byte scan, as rt_text_find_bytes
@@ -1061,8 +1061,8 @@ rt_text_find: fn(value: I64, needle: I64, start: I64, last: Bool) -> I64 {
 
 // Reused d696178e1 Core/Text/Runtime/KernelUnicodeString.jet's constant-
 // storage two-way search. Reversed accessors share one linear-time algorithm.
-rt_text_search_byte: fn(data: I64, len: I64, at: I64, reverse: Bool) -> I64 {
-    rt_text_byte(wrapping(data + (if reverse -> len - I64{1} - at else -> at)))
+rt_text_search_byte: fn(data_value: I64, len: I64, at: I64, reverse: Bool) -> I64 {
+    rt_text_byte(wrapping(data_value + (if reverse -> len - I64{1} - at else -> at)))
 }
 
 rt_text_maximal_suffix: fn(pattern: I64, len: I64, reverse: Bool, order: Bool) -> {period: I64, split: I64} {
@@ -1107,12 +1107,12 @@ rt_text_maximal_suffix: fn(pattern: I64, len: I64, reverse: Bool, order: Bool) -
 // `at` shifted out; its zero lanes come from the exact per-lane test, which
 // has no borrow, since bytes before `at` may hold the byte when `at` is
 // `start`.
-rt_text_find_byte: fn(data: I64, len: I64, target: I64, start: I64, last: Bool) -> I64 {
+rt_text_find_byte: fn(data_value: I64, len: I64, target: I64, start: I64, last: Bool) -> I64 {
     if last {
         ^at: len
         loop at > start {
             at -= I64{1}
-            if (rt_text_byte(wrapping(data + at)) == target) { return at }
+            if (rt_text_byte(wrapping(data_value + at)) == target) { return at }
         }
         return I64{-1}
     }
@@ -1120,13 +1120,13 @@ rt_text_find_byte: fn(data: I64, len: I64, target: I64, start: I64, last: Bool) 
     ^at: start
     limit: wrapping(len - I64{8})
     loop at <= limit {
-        word: rt_text_word(wrapping(data + at)) ~ spread
+        word: rt_text_word(wrapping(data_value + at)) ~ spread
         found: wrapping(word - I64{72340172838076673}) &~ word & I64{-9187201950435737472}
         if (found != I64{0}) { return wrapping(at + rt_text_low_byte(found)) }
         at += I64{8}
     }
     if (at < len && len >= I64{8}) {
-        word: rt_text_word(wrapping(data + limit)) ~ spread
+        word: rt_text_word(wrapping(data_value + limit)) ~ spread
         low: I64{9187201950435737471}
         zero: ~(wrapping((word & low) + low) | word | low)
         found: (zero >> ((at - limit) * I64{8})) & wrapping((I64{1} << ((len - at) * I64{8})) - I64{1})
@@ -1134,7 +1134,7 @@ rt_text_find_byte: fn(data: I64, len: I64, target: I64, start: I64, last: Bool) 
         return wrapping(at + rt_text_low_byte(found))
     }
     loop at < len {
-        if (rt_text_byte(wrapping(data + at)) == target) { return at }
+        if (rt_text_byte(wrapping(data_value + at)) == target) { return at }
         at += I64{1}
     }
     I64{-1}
@@ -1150,7 +1150,7 @@ rt_text_find_byte: fn(data: I64, len: I64, target: I64, start: I64, last: Bool) 
 // -1 for none, or `-2 - at` once the compares outrun twice the bytes the
 // filter has passed plus 256: no window before `at` matches, and the
 // two-way search takes over from there, so the whole stays linear.
-rt_text_find_paired: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64) -> I64 {
+rt_text_find_paired: fn(data_value: I64, len: I64, pattern: I64, n: I64, start: I64) -> I64 {
     ones: I64{72340172838076673}
     back: wrapping(n - I64{1})
     first: rt_text_byte(pattern)
@@ -1161,7 +1161,7 @@ rt_text_find_paired: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64) -
     ^spent: I64{0}
     ^at: start
     loop wrapping(at + I64{7}) <= limit {
-        window: wrapping(data + at)
+        window: wrapping(data_value + at)
         x: rt_text_word(window) ~ head | rt_text_word(wrapping(window + back)) ~ tail
         hits: wrapping(x - ones) &~ x & I64{-9187201950435737472}
         if (hits == I64{0}) {
@@ -1173,7 +1173,7 @@ rt_text_find_paired: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64) -
         low: ((hits & wrapping(I64{0} - hits)) >> I64{7}) & ones
         candidate: wrapping(at + (wrapping(low * I64{283686952306183}) >> I64{56}))
         ^k: I64{1}
-        loop k < back && rt_text_byte(wrapping(data + candidate + k)) == rt_text_byte(wrapping(pattern + k)) {
+        loop k < back && rt_text_byte(wrapping(data_value + candidate + k)) == rt_text_byte(wrapping(pattern + k)) {
             k = wrapping(k + I64{1})
         }
         if (k >= back) { return candidate }
@@ -1184,9 +1184,9 @@ rt_text_find_paired: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64) -
         at = wrapping(candidate + I64{1})
     }
     loop at <= limit {
-        if (rt_text_byte(wrapping(data + at)) == first && rt_text_byte(wrapping(data + at + back)) == final) {
+        if (rt_text_byte(wrapping(data_value + at)) == first && rt_text_byte(wrapping(data_value + at + back)) == final) {
             ^k: I64{1}
-            loop k < back && rt_text_byte(wrapping(data + at + k)) == rt_text_byte(wrapping(pattern + k)) {
+            loop k < back && rt_text_byte(wrapping(data_value + at + k)) == rt_text_byte(wrapping(pattern + k)) {
                 k = wrapping(k + I64{1})
             }
             if (k >= back) { return at }
@@ -1196,13 +1196,13 @@ rt_text_find_paired: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64) -
     I64{-1}
 }
 
-rt_text_find_bytes: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64, last: Bool) -> I64 {
+rt_text_find_bytes: fn(data_value: I64, len: I64, pattern: I64, n: I64, start: I64, last: Bool) -> I64 {
     if start > len || n > len - start -> return I64{-1}
     if (n == I64{0}) { return if last -> len else -> start }
-    if (n == I64{1}) { return rt_text_find_byte(data, len, rt_text_byte(pattern), start, last) }
+    if (n == I64{1}) { return rt_text_find_byte(data_value, len, rt_text_byte(pattern), start, last) }
     ^from: start
     if !last {
-        found: rt_text_find_paired(data, len, pattern, n, start)
+        found: rt_text_find_paired(data_value, len, pattern, n, start)
         if (found >= I64{-1}) { return found }
         from = wrapping(I64{-2} - found)
     }
@@ -1229,7 +1229,7 @@ rt_text_find_bytes: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64, la
         period = if split > n - split -> split else -> n - split
         period += I64{1}
     }
-    hay: wrapping(data + from)
+    hay: wrapping(data_value + from)
     available: len - from
     ^position: I64{0}
     ^memory: I64{0}
@@ -1361,9 +1361,9 @@ rt_sink_reserve: fn(sink: I64, count: I64) -> I64 {
     if (sink == HOST_STDOUT_SINK) { return host_stdout_reserve_locked(count) }
     if (sink == I64{0}) { return I64{0} }
     used: rt_text_len(sink)
-    data: rt_text_reserve_extra(sink, rt_text_data(sink), used, count)
-    if (data == I64{0}) { return I64{0} }
-    wrapping(data + used)
+    data_value: rt_text_reserve_extra(sink, rt_text_data(sink), used, count)
+    if (data_value == I64{0}) { return I64{0} }
+    wrapping(data_value + used)
 }
 
 rt_sink_commit: fn(sink: I64, count: I64) {
@@ -1400,26 +1400,26 @@ rt_text_before: fn(value: I64, needle: I64) -> I64 {
 
 // Where `value.trim()` starts: past the leading white space.
 rt_text_trim_start: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     len: rt_text_len(value)
     ^start: I64{0}
     loop start < len {
-        if !unicode_is_white_space(rt_text_decode(wrapping(data + start))) -> break
-        start += rt_text_width(wrapping(data + start))
+        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + start))) -> break
+        start += rt_text_width(wrapping(data_value + start))
     }
     start
 }
 
 // Where `value.trim()` ends: before the trailing white space after `start`.
 rt_text_trim_end: fn(value: I64, start: I64) -> I64 {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     ^end: rt_text_len(value)
     loop end > start {
         ^at: end - I64{1}
-        loop at > start && (rt_text_byte(wrapping(data + at)) & I64{192}) == (I64{128}) {
+        loop at > start && (rt_text_byte(wrapping(data_value + at)) & I64{192}) == (I64{128}) {
             at -= I64{1}
         }
-        if !unicode_is_white_space(rt_text_decode(wrapping(data + at))) -> break
+        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + at))) -> break
         end = at
     }
     end
@@ -1584,7 +1584,7 @@ rt_text_push_number: fn(target: I64, value: I64) {
 // Within a heap text's known ASCII prefix (rt_text_cache) scalar indices are
 // byte offsets; a slice extends that prefix only over the bytes it reaches.
 rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64, builtin: Bool) -> I64 {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     len: rt_text_len(value)
     // The byte offsets of scalars `start` and past `end`; -1: out of range.
     ^first: I64{-1}
@@ -1603,7 +1603,7 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
             prefix = cache & I64{4294967295}
             want: if past < len -> past else -> len
             if (prefix < want) {
-                prefix = rt_text_ascii_end(data, prefix, want)
+                prefix = rt_text_ascii_end(data_value, prefix, want)
                 rt_text_cache_store(value, prefix, cache >> I64{32})
             }
         }
@@ -1615,10 +1615,10 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
             }
             return part
         }
-        first = if (start <= prefix) -> start else -> rt_text_skip(data, len, prefix, start - prefix)
-        if (first >= I64{0}) { at = rt_text_skip(data, len, first, end - start) }
+        first = if (start <= prefix) -> start else -> rt_text_skip(data_value, len, prefix, start - prefix)
+        if (first >= I64{0}) { at = rt_text_skip(data_value, len, first, end - start) }
         if (at >= I64{0} && exclusive == U8{0}) {
-            at = if at < len -> at + rt_text_width(wrapping(data + at)) else -> I64{-1}
+            at = if at < len -> at + rt_text_width(wrapping(data_value + at)) else -> I64{-1}
         }
     }
     if (at < I64{0}) {
@@ -1731,12 +1731,12 @@ text_iter_pull: fn(state: I64, output: I64) -> Bool {
     start: rt_text_word(cell)
     length: rt_text_len(text)
     if (start >= length) { return I64{0} }
-    data: rt_text_data(text)
-    found: rt_text_find_byte(data, length, I64{10}, start, false)
+    data_value: rt_text_data(text)
+    found: rt_text_find_byte(data_value, length, I64{10}, start, false)
     ^end: length
     ^next: length
     if (found >= I64{0}) {
-        end = if (found > start && rt_text_byte(wrapping(wrapping(data + found) - I64{1})) == I64{13}) -> found - I64{1} else -> found
+        end = if (found > start && rt_text_byte(wrapping(wrapping(data_value + found) - I64{1})) == I64{13}) -> found - I64{1} else -> found
         next = found + I64{1}
     }
     rt_text_store(cell, next)
@@ -1775,12 +1775,12 @@ text_iter_drop: fn(state: I64) {
         end = found
     }
     jet_rt_free(slot, I64{8}, I64{8})
-    data: rt_text_word(wrapping(list + I64{16}))
+    data_value: rt_text_word(wrapping(list + I64{16}))
     ^left: I64{0}
     ^right: rt_text_word(list) - I64{1}
     loop left < right {
-        a: wrapping(data + left * I64{8})
-        b: wrapping(data + right * I64{8})
+        a: wrapping(data_value + left * I64{8})
+        b: wrapping(data_value + right * I64{8})
         word: rt_text_word(a)
         rt_text_store(a, rt_text_word(b))
         rt_text_store(b, word)
@@ -1834,11 +1834,11 @@ rt_c_string_stop: fn(kind: I64) {
         }
         at += I64{1}
     }
-    data: jet_rt_alloc(len + I64{1}, I64{1})
-    if (data == I64{0} && scheduler_stop_pending() != I64{0}) { return I64{0} }
-    rt_text_bytes_copy(data, source, len)
-    rt_text_put(wrapping(data + len), I64{0})
-    data
+    data_value: jet_rt_alloc(len + I64{1}, I64{1})
+    if (data_value == I64{0} && scheduler_stop_pending() != I64{0}) { return I64{0} }
+    rt_text_bytes_copy(data_value, source, len)
+    rt_text_put(wrapping(data_value + len), I64{0})
+    data_value
 }
 
 #Export(c) jet_rt_c_string_unpack: fn(ptr: I64) -> I64 {

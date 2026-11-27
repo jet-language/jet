@@ -534,14 +534,14 @@ process_execution_stream_bytes: fn(child: I64, stream: I64, maximum: I64, line: 
         sync_mutex_unlock(native)
         sync_mutex_lock(child)
         text: fd_word(child, capture)
-        data: rt_text_data(text)
+        data_value: rt_text_data(text)
         filled: rt_text_len(text)
         at: fd_word(child, consumed)
         ^end: at
         ^found: false
         loop end < filled && end - at < maximum {
             // The child mutex holds the capture builder's initialized bytes.
-            byte: rt_text_byte(wrapping(data + end))
+            byte: rt_text_byte(wrapping(data_value + end))
             end = wrapping(end + I64{1})
             if (line && byte == I64{10}) {
                 found = true
@@ -552,13 +552,13 @@ process_execution_stream_bytes: fn(child: I64, stream: I64, maximum: I64, line: 
             count: end - at
             if (count > I64{0} && line) {
                 bytes: jet_rt_alloc_8(count)
-                rt_text_bytes_copy(bytes, wrapping(data + at), count)
+                rt_text_bytes_copy(bytes, wrapping(data_value + at), count)
                 fd_put(data_out, I64{0}, bytes)
                 fd_put(len_out, I64{0}, count)
             }
             if (count > I64{0} && !line) {
                 bytes: jet_rt_alloc(count, I64{8})
-                rt_text_bytes_copy(bytes, wrapping(data + at), count)
+                rt_text_bytes_copy(bytes, wrapping(data_value + at), count)
                 compiler_fs_bytes_take(bytes, count, count, data_out, len_out)
             }
             fd_put(child, consumed, end)
@@ -583,7 +583,7 @@ process_execution_stream_bytes: fn(child: I64, stream: I64, maximum: I64, line: 
 
 // Writes every byte on a private dup so a concurrent close cannot recycle the
 // descriptor mid-write; Ok(0) is the closed writer, EINTR retries.
-process_stdin_write_bytes: fn(stdin: I64, data: I64, length: I64, error_value: I64) -> I64 {
+process_stdin_write_bytes: fn(stdin: I64, data_value: I64, length: I64, error_value: I64) -> I64 {
     packed: spawn_stream_dup(stdin, I64{0})
     if (packed == I64{-9}) { return process_stdin_closed(error_value) }
     if (packed < I64{0}) { return process_stdin_failure(-packed, error_value) }
@@ -591,7 +591,7 @@ process_stdin_write_bytes: fn(stdin: I64, data: I64, length: I64, error_value: I
     ^offset: I64{0}
     ^failure: I64{0}
     loop offset < length {
-        written: host_call(I64{1}, native, wrapping(data + offset), length - offset)
+        written: host_call(I64{1}, native, wrapping(data_value + offset), length - offset)
         if (written == I64{-4}) { next }
         if (written == I64{0}) {
             failure = I64{32}
@@ -610,13 +610,13 @@ process_stdin_write_bytes: fn(stdin: I64, data: I64, length: I64, error_value: I
 
 // ProcessStdin.write(bytes): one ChildStdin.write of a native U8 list on a
 // private dup; Ok is the count the pipe took, EINTR retries.
-#Export(c) jet_process_stdin_write: fn(stdin: I64, data: I64, length: I64, ok: I64, failure: I64) -> I64 {
+#Export(c) jet_process_stdin_write: fn(stdin: I64, data_value: I64, length: I64, ok: I64, failure: I64) -> I64 {
     packed: spawn_stream_dup(stdin, I64{0})
     if (packed == I64{-9}) { return process_stdin_closed(failure) }
     if (packed < I64{0}) { return process_stdin_failure(-packed, failure) }
     native: packed & I64{4294967295}
-    ^written: host_call(I64{1}, native, data, length)
-    loop written == (I64{-4}) -> written = host_call(I64{1}, native, data, length)
+    ^written: host_call(I64{1}, native, data_value, length)
+    loop written == (I64{-4}) -> written = host_call(I64{1}, native, data_value, length)
     spawn_close(native)
     if (written < I64{0}) { return process_stdin_failure(-written, failure) }
     rt_text_store(ok, jet_int_owned_from_i64(written))
@@ -629,8 +629,8 @@ process_stdin_write_bytes: fn(stdin: I64, data: I64, length: I64, error_value: I
 
 // ProcessStdin.write_bytes(bytes): ChildStdin.write_all of a native U8 list
 // (RT_HOST_U8_STRIDE is 1: the list data is the bytes).
-#Export(c) jet_process_stdin_write_all: fn(stdin: I64, data: I64, length: I64, failure: I64) -> I64 {
-    process_stdin_write_bytes(stdin, data, length, failure)
+#Export(c) jet_process_stdin_write_all: fn(stdin: I64, data_value: I64, length: I64, failure: I64) -> I64 {
+    process_stdin_write_bytes(stdin, data_value, length, failure)
 }
 
 // Option.take: closing sends EOF once; repeated close is harmless. A terminal

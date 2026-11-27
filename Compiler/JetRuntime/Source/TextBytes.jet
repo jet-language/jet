@@ -6,7 +6,7 @@
 
 // Append count native [U8] elements starting at start. Reserve once,
 // then initialize every byte before publishing the new length.
-text_bytes_push: fn(target: I64, data: I64, start: I64, count: I64) {
+text_bytes_push: fn(target: I64, data_value: I64, start: I64, count: I64) {
     if (count <= I64{0}) {
         return
     }
@@ -16,11 +16,11 @@ text_bytes_push: fn(target: I64, data: I64, start: I64, count: I64) {
         return
     }
     if (RT_HOST_U8_STRIDE == I64{1}) {
-        rt_text_bytes_copy(wrapping(buffer + used), wrapping(data + start), count)
+        rt_text_bytes_copy(wrapping(buffer + used), wrapping(data_value + start), count)
     } else {
         ^at: I64{0}
         loop at < count {
-            rt_text_put(wrapping(wrapping(buffer + used) + at), host_u8_get(data, start + at))
+            rt_text_put(wrapping(wrapping(buffer + used) + at), host_u8_get(data_value, start + at))
             at += I64{1}
         }
     }
@@ -29,7 +29,7 @@ text_bytes_push: fn(target: I64, data: I64, start: I64, count: I64) {
 
 // The end of the valid UTF-8 run of a native [U8] from `start`: the
 // index of the first invalid sequence, or length when the rest is valid.
-text_bytes_valid_end: fn(data: I64, start: I64, length: I64) -> I64 {
+text_bytes_valid_end: fn(data_value: I64, start: I64, length: I64) -> I64 {
     ^at: start
     loop at < length {
         // Packed ASCII words (no byte with the high bit) are valid as a whole,
@@ -41,21 +41,21 @@ text_bytes_valid_end: fn(data: I64, start: I64, length: I64) -> I64 {
         rest: wrapping(length - at)
         if (RT_HOST_U8_STRIDE == I64{1}) {
             if (rest >= I64{8}) {
-                if (rt_text_word(wrapping(data + at)) & I64{-9187201950435737472} == I64{0}) {
+                if (rt_text_word(wrapping(data_value + at)) & I64{-9187201950435737472} == I64{0}) {
                     at = wrapping(at + I64{8})
                     next
                 }
-            } else if (wrapping(data + at) & I64{4095} <= I64{4088}) {
+            } else if (wrapping(data_value + at) & I64{4095} <= I64{4088}) {
                 // rest is 1..7 here, so its low bits are rest.
-                tail: rt_text_word(wrapping(data + at)) & wrapping((I64{1} << ((rest & I64{7}) * I64{8})) - I64{1})
+                tail: rt_text_word(wrapping(data_value + at)) & wrapping((I64{1} << ((rest & I64{7}) * I64{8})) - I64{1})
                 if (tail & I64{-9187201950435737472} == I64{0}) { return length }
             }
         }
-        if (host_u8_get(data, at) < I64{128}) {
+        if (host_u8_get(data_value, at) < I64{128}) {
             at = wrapping(at + I64{1})
             next
         }
-        width: rt_text_valid_width(wrapping(data + at * RT_HOST_U8_STRIDE), length - at, RT_HOST_U8_STRIDE)
+        width: rt_text_valid_width(wrapping(data_value + at * RT_HOST_U8_STRIDE), length - at, RT_HOST_U8_STRIDE)
         if (width < I64{0}) { return at }
         at += width
     }
@@ -65,12 +65,12 @@ text_bytes_valid_end: fn(data: I64, start: I64, length: I64) -> I64 {
 // The UTF-8 error display of the first invalid sequence, or 0 when the native
 // [U8] is valid UTF-8. A truncated final sequence is the "incomplete" form;
 // otherwise the invalid subpart length is reported.
-text_bytes_utf8_error: fn(data: I64, length: I64) -> I64 {
-    at: text_bytes_valid_end(data, I64{0}, length)
+text_bytes_utf8_error: fn(data_value: I64, length: I64) -> I64 {
+    at: text_bytes_valid_end(data_value, I64{0}, length)
     if (at == length) { return I64{0} }
-    width: rt_text_valid_width(wrapping(data + at * RT_HOST_U8_STRIDE), length - at, RT_HOST_U8_STRIDE)
+    width: rt_text_valid_width(wrapping(data_value + at * RT_HOST_U8_STRIDE), length - at, RT_HOST_U8_STRIDE)
     message: jet_rt_string_builder_new()
-    lead: host_u8_get(data, at)
+    lead: host_u8_get(data_value, at)
     expected: if (lead >= I64{194} && lead <= I64{223}) -> I64{2} else if (lead >= I64{224} && lead <= I64{239}) -> I64{3} else if (lead >= I64{240} && lead <= I64{244}) -> I64{4} else -> I64{1}
     if (expected > I64{1} && at - width == length) {
         jet_rt_string_builder_push(message, rt_static_text("incomplete utf-8 byte sequence from index "))
@@ -86,16 +86,16 @@ text_bytes_utf8_error: fn(data: I64, length: I64) -> I64 {
 
 // Exact copy of length native [U8] elements into a fresh owned text:
 // packed elements are the text's bytes, copied whole (rt_text_copy).
-text_bytes_owned: fn(data: I64, length: I64) -> I64 {
-    if (RT_HOST_U8_STRIDE == I64{1}) { return rt_text_copy(data, length) }
+text_bytes_owned: fn(data_value: I64, length: I64) -> I64 {
+    if (RT_HOST_U8_STRIDE == I64{1}) { return rt_text_copy(data_value, length) }
     result: rt_text_builder_with_capacity(length)
-    text_bytes_push(result, data, I64{0}, length)
+    text_bytes_push(result, data_value, I64{0}, length)
     result
 }
 
 // jet_string_validate_utf8: Ok() or the Utf8Error text.
-#Export(c) jet_string_validate_utf8: fn(data: I64, length: I64, failure: I64) -> I64 {
-    message: text_bytes_utf8_error(data, length)
+#Export(c) jet_string_validate_utf8: fn(data_value: I64, length: I64, failure: I64) -> I64 {
+    message: text_bytes_utf8_error(data_value, length)
     if (message == I64{0}) { return I64{1} }
     rt_text_store(failure, message)
     I64{0}
@@ -105,36 +105,36 @@ text_bytes_owned: fn(data: I64, length: I64) -> I64 {
 // message (the record owns its own message copy). Bytes under 8 are read
 // once, one at a time (rt_text_short_word, which a [U8] just built by push
 // serves without a stall): all ASCII, that word is the text.
-#Export(c) jet_string_from_bytes: fn(data: I64, length: I64, ok: I64, failure: I64) -> I64 {
+#Export(c) jet_string_from_bytes: fn(data_value: I64, length: I64, ok: I64, failure: I64) -> I64 {
     if (RT_HOST_U8_STRIDE == I64{1} && length < I64{8}) {
-        word: rt_text_short_word(data, length)
+        word: rt_text_short_word(data_value, length)
         if (word & I64{-9187201950435737472} == I64{0}) {
             rt_text_store(ok, rt_text_from_word(word, length))
             return I64{1}
         }
     }
-    message: text_bytes_utf8_error(data, length)
+    message: text_bytes_utf8_error(data_value, length)
     if (message != I64{0}) {
         rt_text_store(failure, jet_rt_record_new_utf8_error(message))
         jet_rt_string_drop(message)
         return I64{0}
     }
-    rt_text_store(ok, text_bytes_owned(data, length))
+    rt_text_store(ok, text_bytes_owned(data_value, length))
     I64{1}
 }
 
 // String.from_utf8_lossy: one U+FFFD per maximal invalid subpart; a
 // truncated final sequence is replaced once. Each valid run is checked a
 // word at a time (text_bytes_valid_end) and copied in one push.
-#Export(c) jet_string_from_bytes_lossy: fn(data: I64, length: I64) -> I64 {
+#Export(c) jet_string_from_bytes_lossy: fn(data_value: I64, length: I64) -> I64 {
     result: rt_text_builder_with_capacity(length)
     ^at: I64{0}
     loop at < length {
-        end: text_bytes_valid_end(data, at, length)
-        text_bytes_push(result, data, at, end - at)
+        end: text_bytes_valid_end(data_value, at, length)
+        text_bytes_push(result, data_value, at, end - at)
         if (end < length) {
             rt_text_push_scalar(result, I64{65533})
-            at = end - rt_text_valid_width(wrapping(data + end * RT_HOST_U8_STRIDE), length - end, RT_HOST_U8_STRIDE)
+            at = end - rt_text_valid_width(wrapping(data_value + end * RT_HOST_U8_STRIDE), length - end, RT_HOST_U8_STRIDE)
         } else { at = end }
     }
     result
@@ -142,8 +142,8 @@ text_bytes_owned: fn(data: I64, length: I64) -> I64 {
 
 // jet_raw_bytes_into_text: Jet validated these bytes first; the borrowed list
 // is copied, never adopted.
-#Export(c) jet_raw_bytes_into_text: fn(data: I64, length: I64) -> I64 {
-    text_bytes_owned(data, length)
+#Export(c) jet_raw_bytes_into_text: fn(data_value: I64, length: I64) -> I64 {
+    text_bytes_owned(data_value, length)
 }
 
 // jet_string_bytes: the UTF-8 bytes as a fresh [U8], one block move into
@@ -159,11 +159,11 @@ text_bytes_owned: fn(data: I64, length: I64) -> I64 {
         return I64{0}
     }
     bytes: jet_rt_alloc_8(length * RT_HOST_U8_STRIDE)
-    data: rt_text_data(value)
-    if (RT_HOST_U8_STRIDE == I64{1}) { jet_rt_mem_move(bytes, data, length) } else {
+    data_value: rt_text_data(value)
+    if (RT_HOST_U8_STRIDE == I64{1}) { jet_rt_mem_move(bytes, data_value, length) } else {
         ^at: I64{0}
         loop at < length {
-            host_u8_put(bytes, at, rt_text_byte(wrapping(data + at)))
+            host_u8_put(bytes, at, rt_text_byte(wrapping(data_value + at)))
             at += I64{1}
         }
     }

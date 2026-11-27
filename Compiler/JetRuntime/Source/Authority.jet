@@ -1,31 +1,31 @@
 // Native Authority is one owning List24 of byte-sorted unique E4 Text handles.
 // Producers and glue share this layout.
-authority_sift: fn(data: I64, start: I64, count: I64) {
+authority_sift: fn(data_value: I64, start: I64, count: I64) {
     ^root: start
     loop root < (count /% I64{2}) {
         ^child: root * I64{2} + I64{1}
-        if (child + I64{1} < count && jet_rt_string_compare(rt_text_word(wrapping(data + child * I64{8})), rt_text_word(wrapping(data + (child + I64{1}) * I64{8}))) < I64{0}) {
+        if (child + I64{1} < count && jet_rt_string_compare(rt_text_word(wrapping(data_value + child * I64{8})), rt_text_word(wrapping(data_value + (child + I64{1}) * I64{8}))) < I64{0}) {
             child += I64{1}
         }
-        if (jet_rt_string_compare(rt_text_word(wrapping(data + root * I64{8})), rt_text_word(wrapping(data + child * I64{8}))) >= I64{0}) {
+        if (jet_rt_string_compare(rt_text_word(wrapping(data_value + root * I64{8})), rt_text_word(wrapping(data_value + child * I64{8}))) >= I64{0}) {
             return
         }
-        coll_i64_swap(data, root, child)
+        coll_i64_swap(data_value, root, child)
         root = child
     }
 }
 
-authority_sort: fn(data: I64, count: I64) {
+authority_sort: fn(data_value: I64, count: I64) {
     ^root: count /% I64{2}
     loop root > (I64{0}) {
         root -= I64{1}
-        authority_sift(data, root, count)
+        authority_sift(data_value, root, count)
     }
     ^end: count
     loop end > (I64{1}) {
         end -= I64{1}
-        coll_i64_swap(data, I64{0}, end)
-        authority_sift(data, I64{0}, end)
+        coll_i64_swap(data_value, I64{0}, end)
+        authority_sift(data_value, I64{0}, end)
     }
 }
 
@@ -33,18 +33,18 @@ authority_sort: fn(data: I64, count: I64) {
     // Match list_in: a null pointer or nonpositive length denotes an empty list.
     length: if (slots == I64{0} || count <= I64{0}) -> I64{0} else -> count
     result: data_sequence_new(length, I64{8})
-    data: rt_text_word(wrapping(result + DATA_SEQUENCE_DATA))
-    coll_copy(slots, data, length * I64{8})
-    authority_sort(data, length)
+    data_value: rt_text_word(wrapping(result + DATA_SEQUENCE_DATA))
+    coll_copy(slots, data_value, length * I64{8})
+    authority_sort(data_value, length)
     // Sort borrowed pointers in the final buffer, then clone only unique rights.
     // Tail slots remain nonowners and are never read/dropped beyond final len.
     ^at: I64{0}
     ^unique: I64{0}
     ^previous: I64{0}
     loop at < length {
-        right: rt_text_word(wrapping(data + at * I64{8}))
+        right: rt_text_word(wrapping(data_value + at * I64{8}))
         if (at == I64{0} || !jet_rt_string_eq(previous, right)) {
-            rt_text_store(wrapping(data + unique * I64{8}), jet_rt_string_clone(right))
+            rt_text_store(wrapping(data_value + unique * I64{8}), jet_rt_string_clone(right))
             unique += I64{1}
         }
         previous = right
@@ -97,13 +97,13 @@ authority_scope_open: fn(right: I64) -> I64 {
     authority_scope_open_bytes(rt_text_data(right), rt_text_len(right))
 }
 
-authority_scope_open_bytes: fn(data: I64, length: I64) -> I64 {
-    if (length < I64{4} || rt_text_byte(wrapping(wrapping(data + length) - I64{1})) != I64{41} || rt_text_byte(wrapping(wrapping(data + length) - I64{2})) != I64{34}) {
+authority_scope_open_bytes: fn(data_value: I64, length: I64) -> I64 {
+    if (length < I64{4} || rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) != I64{41} || rt_text_byte(wrapping(wrapping(data_value + length) - I64{2})) != I64{34}) {
         return I64{-1}
     }
     ^at: I64{0}
     loop at + (I64{4}) <= length {
-        if (rt_text_byte(wrapping(data + at)) == I64{40} && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) == I64{34}) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{40} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{34}) {
             return at
         }
         at += I64{1}
@@ -270,10 +270,10 @@ authority_narrow_failure: fn(requested: I64) -> I64 {
 
 #Export(c) jet_authority_with: fn(value: I64, requested: I64) -> I64 {
     length: rt_text_word(wrapping(value + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        if (authority_covers(rt_text_word(wrapping(data + at * I64{8})), requested)) {
+        if (authority_covers(rt_text_word(wrapping(data_value + at * I64{8})), requested)) {
             result: data_sequence_new(I64{1}, I64{8})
             rt_text_store(rt_text_word(wrapping(result + DATA_SEQUENCE_DATA)), jet_rt_string_clone(requested))
             rt_text_store(wrapping(result + DATA_SEQUENCE_LENGTH), I64{1})
@@ -286,11 +286,11 @@ authority_narrow_failure: fn(requested: I64) -> I64 {
 
 #Export(c) jet_authority_without: fn(value: I64, requested: I64) -> I64 {
     length: rt_text_word(wrapping(value + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     ^kept: I64{0}
     loop at < length {
-        if (!authority_covers(requested, rt_text_word(wrapping(data + at * I64{8})))) {
+        if (!authority_covers(requested, rt_text_word(wrapping(data_value + at * I64{8})))) {
             kept += I64{1}
         }
         at += I64{1}
@@ -300,7 +300,7 @@ authority_narrow_failure: fn(requested: I64) -> I64 {
     at = I64{0}
     kept = I64{0}
     loop at < length {
-        right: rt_text_word(wrapping(data + at * I64{8}))
+        right: rt_text_word(wrapping(data_value + at * I64{8}))
         if (!authority_covers(requested, right)) {
             rt_text_store(wrapping(target + kept * I64{8}), jet_rt_string_clone(right))
             kept += I64{1}
@@ -317,11 +317,11 @@ authority_narrow_failure: fn(requested: I64) -> I64 {
 #Export(c) jet_authority_to_wire: fn(value: I64) -> I64 {
     result: jet_rt_string_builder_new()
     length: rt_text_word(wrapping(value + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
         if at != (I64{0}) -> rt_text_push_word(result, I64{10}, I64{1})
-        right: rt_text_word(wrapping(data + at * I64{8}))
+        right: rt_text_word(wrapping(data_value + at * I64{8}))
         rt_text_append(result, rt_text_data(right), rt_text_len(right))
         at += I64{1}
     }
@@ -339,10 +339,10 @@ authority_workspace_right: fn(index: I64) -> I64 {
 
 #Export(c) jet_authority_workspace: fn() -> I64 {
     result: data_sequence_new(PROCESS_GRANT_WORKSPACE_COUNT, I64{8})
-    data: rt_text_word(wrapping(result + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(result + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < PROCESS_GRANT_WORKSPACE_COUNT {
-        rt_text_store(wrapping(data + at * I64{8}), authority_workspace_right(at))
+        rt_text_store(wrapping(data_value + at * I64{8}), authority_workspace_right(at))
         at += I64{1}
     }
     rt_text_store(wrapping(result + DATA_SEQUENCE_LENGTH), PROCESS_GRANT_WORKSPACE_COUNT)
@@ -459,17 +459,17 @@ effect_scope_node: fn(parent: I64, descriptor: I64, length: I64) -> I64 {
 effect_scope_publisher: fn(kind: I64) -> I64 {
     node: sync_load(effect_scope_slot())
     if (node == I64{0}) { return I64{0} }
-    data: sync_load(wrapping(node + I64{8}))
+    data_value: sync_load(wrapping(node + I64{8}))
     size: sync_load(wrapping(node + I64{16}))
-    if (!effect_scope_marker(data, size) || authority_scope_kind(wrapping(data + I64{1}), size - I64{1}) != kind) {
+    if (!effect_scope_marker(data_value, size) || authority_scope_kind(wrapping(data_value + I64{1}), size - I64{1}) != kind) {
         return I64{0}
     }
     node
 }
 
-effect_scope_line_end: fn(data: I64, size: I64, at: I64) -> I64 {
+effect_scope_line_end: fn(data_value: I64, size: I64, at: I64) -> I64 {
     ^end: at
-    loop end < size && rt_text_byte(wrapping(data + end)) != (I64{10}) -> end += I64{1}
+    loop end < size && rt_text_byte(wrapping(data_value + end)) != (I64{10}) -> end += I64{1}
     end
 }
 
@@ -575,15 +575,15 @@ effect_scope_scope_covers: fn(kind: I64, scope: I64, scope_len: I64, resource: I
 // over `resource[0..length]`: 0 admits, 1 when its row allows some effect of
 // that root but none covering this one, 2 when a denial in it covers it.
 effect_scope_verdict: fn(node: I64, base: I64, base_len: I64, kind: I64, resource: I64, length: I64, work: I64) -> I64 {
-    data: sync_load(wrapping(node + I64{8}))
+    data_value: sync_load(wrapping(node + I64{8}))
     size: sync_load(wrapping(node + I64{16}))
-    ^at: effect_scope_line_end(data, size, I64{0}) + I64{1}
+    ^at: effect_scope_line_end(data_value, size, I64{0}) + I64{1}
     ^speaks: false
     ^allowed: false
     loop at < size {
-        end: effect_scope_line_end(data, size, at)
-        deny: rt_text_byte(wrapping(data + at)) == I64{33}
-        entry: if deny -> wrapping(wrapping(data + at) + I64{1}) else -> wrapping(data + at)
+        end: effect_scope_line_end(data_value, size, at)
+        deny: rt_text_byte(wrapping(data_value + at)) == I64{33}
+        entry: if deny -> wrapping(wrapping(data_value + at) + I64{1}) else -> wrapping(data_value + at)
         entry_len: if deny -> end - at - I64{1} else -> end - at
         open: authority_scope_open_bytes(entry, entry_len)
         entry_base: if (open < I64{0}) -> entry_len else -> open
@@ -625,12 +625,12 @@ effect_scope_refusing: fn(marker: I64, resource: I64, length: I64, work: I64, ve
 // `resource[0..length]`: E0749 when a denial in its row covers it, else
 // E0740 (the row's scopes do not reach it).
 effect_scope_cause: fn(node: I64, verdict: I64, marker: I64, resource: I64, length: I64) -> I64 {
-    data: sync_load(wrapping(node + I64{8}))
+    data_value: sync_load(wrapping(node + I64{8}))
     size: sync_load(wrapping(node + I64{16}))
-    name_end: effect_scope_line_end(data, size, I64{0})
+    name_end: effect_scope_line_end(data_value, size, I64{0})
     text: jet_rt_string_builder_new()
     jet_rt_string_builder_push(text, if (verdict == I64{2}) -> rt_static_text("Jet.ProhibitedEffectReached: `") else -> rt_static_text("Jet.EffectBoundExceeded: `"))
-    rt_text_append(text, data, name_end)
+    rt_text_append(text, data_value, name_end)
     jet_rt_string_builder_push(text, rt_static_text("` reached "))
     rt_text_append(text, wrapping(sync_load(wrapping(marker + I64{8})) + I64{1}), sync_load(wrapping(marker + I64{16})) - I64{1})
     jet_rt_string_builder_push(text, rt_static_text("(\""))
@@ -638,9 +638,9 @@ effect_scope_cause: fn(node: I64, verdict: I64, marker: I64, resource: I64, leng
     jet_rt_string_builder_push(text, if (verdict == I64{2}) -> rt_static_text("\"), which its row denies: -[") else -> rt_static_text("\"), outside its row's scopes -["))
     ^at: name_end + I64{1}
     loop at < size {
-        end: effect_scope_line_end(data, size, at)
+        end: effect_scope_line_end(data_value, size, at)
         if (at != name_end + I64{1}) { jet_rt_string_builder_push(text, rt_static_text(", ")) }
-        rt_text_append(text, wrapping(data + at), end - at)
+        rt_text_append(text, wrapping(data_value + at), end - at)
         at = end + I64{1}
     }
     jet_rt_string_builder_push(text, rt_static_text("]>"))

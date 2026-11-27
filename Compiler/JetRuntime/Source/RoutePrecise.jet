@@ -357,8 +357,8 @@ decimal_render: fn(value: I64) -> I64 {
     digits: jet_rt_int_to_string(precise_top(value))
     scale: precise_bottom(value)
     if (scale == I64{0}) { return digits }
-    data: rt_text_data(digits)
-    sign: if (rt_text_byte(data) == I64{45}) -> I64{1} else -> I64{0}
+    data_value: rt_text_data(digits)
+    sign: if (rt_text_byte(data_value) == I64{45}) -> I64{1} else -> I64{0}
     count: rt_text_len(digits) - sign
     result: jet_rt_string_builder_new()
     if (sign == I64{1}) { rt_text_push_scalar(result, I64{45}) }
@@ -370,21 +370,21 @@ decimal_render: fn(value: I64) -> I64 {
             rt_text_push_scalar(result, I64{48})
             pad -= I64{1}
         }
-        rt_text_append(result, data + sign, count)
+        rt_text_append(result, data_value + sign, count)
     } else {
         whole: count - scale
-        rt_text_append(result, data + sign, whole)
+        rt_text_append(result, data_value + sign, whole)
         rt_text_push_scalar(result, I64{46})
-        rt_text_append(result, data + sign + whole, scale)
+        rt_text_append(result, data_value + sign + whole, scale)
     }
     jet_rt_string_drop(digits)
     result
 }
 
-decimal_digits_valid: fn(data: I64, from: I64, to: I64) -> Bool {
+decimal_digits_valid: fn(data_value: I64, from: I64, to: I64) -> Bool {
     ^at: from
     loop at < to {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte < I64{48} || byte > I64{57}) { return false }
         at += I64{1}
     }
@@ -399,29 +399,29 @@ decimal_parse: fn(text: I64) -> I64 {
     start: numeric_trim_start(text)
     end: numeric_trim_end(text, start)
     if (start >= end) { return I64{0} }
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     ^at: start
     ^negative: false
-    first: rt_text_byte(wrapping(data + at))
+    first: rt_text_byte(wrapping(data_value + at))
     if (first == I64{45} || first == I64{43}) {
         negative = first == I64{45}
         at += I64{1}
     }
     ^stop: at
-    loop stop < end && rt_text_byte(wrapping(data + stop)) != (I64{101}) && rt_text_byte(wrapping(data + stop)) != (I64{69}) {
+    loop stop < end && rt_text_byte(wrapping(data_value + stop)) != (I64{101}) && rt_text_byte(wrapping(data_value + stop)) != (I64{69}) {
         stop += I64{1}
     }
     ^exponent: I64{0}
     if (stop < end) {
         ^cursor: stop + I64{1}
         ^exponent_negative: false
-        if (cursor < end && (rt_text_byte(wrapping(data + cursor)) == I64{45} || rt_text_byte(wrapping(data + cursor)) == I64{43})) {
-            exponent_negative = rt_text_byte(wrapping(data + cursor)) == I64{45}
+        if (cursor < end && (rt_text_byte(wrapping(data_value + cursor)) == I64{45} || rt_text_byte(wrapping(data_value + cursor)) == I64{43})) {
+            exponent_negative = rt_text_byte(wrapping(data_value + cursor)) == I64{45}
             cursor += I64{1}
         }
-        if (cursor >= end || !decimal_digits_valid(data, cursor, end)) { return I64{0} }
+        if (cursor >= end || !decimal_digits_valid(data_value, cursor, end)) { return I64{0} }
         loop cursor < end {
-            exponent = exponent * I64{10} + rt_text_byte(wrapping(data + cursor)) - I64{48}
+            exponent = exponent * I64{10} + rt_text_byte(wrapping(data_value + cursor)) - I64{48}
             // Past the limit the reference fails either way (range or i64 parse).
             if (exponent > DECIMAL_MAX_DIGITS) { return I64{0} }
             cursor += I64{1}
@@ -429,19 +429,19 @@ decimal_parse: fn(text: I64) -> I64 {
         if exponent_negative -> exponent = -exponent
     }
     ^dot: at
-    loop dot < stop && rt_text_byte(wrapping(data + dot)) != (I64{46}) -> dot += I64{1}
+    loop dot < stop && rt_text_byte(wrapping(data_value + dot)) != (I64{46}) -> dot += I64{1}
     fraction_start: if (dot < stop) -> dot + I64{1} else -> stop
     whole_len: dot - at
     fraction_len: stop - fraction_start
     if (whole_len == I64{0} && fraction_len == I64{0}) { return I64{0} }
-    if (!decimal_digits_valid(data, at, dot) || !decimal_digits_valid(data, fraction_start, stop)) {
+    if (!decimal_digits_valid(data_value, at, dot) || !decimal_digits_valid(data_value, fraction_start, stop)) {
         return I64{0}
     }
     if (whole_len + fraction_len > DECIMAL_MAX_DIGITS) { return I64{0} }
     scale: fraction_len - exponent
     if (scale < I64{0} && whole_len + fraction_len - scale > DECIMAL_MAX_DIGITS) { return I64{0} }
-    whole: jet_rt_int_from_static(wrapping(data + at), whole_len)
-    part: jet_rt_int_from_static(wrapping(data + fraction_start), fraction_len)
+    whole: jet_rt_int_from_static(wrapping(data_value + at), whole_len)
+    part: jet_rt_int_from_static(wrapping(data_value + fraction_start), fraction_len)
     shifted: precise_scale_up(whole, fraction_len)
     coefficient: jet_int_add(shifted, part)
     jet_rt_int_drop(whole)

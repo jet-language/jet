@@ -194,23 +194,23 @@ replay_start: fn() {
     if (replay != I64{0}) { jet_rt_string_drop(replay) }
 }
 
-replay_root_new: fn(events: I64, data: I64) -> I64 {
+replay_root_new: fn(events: I64, data_value: I64) -> I64 {
     root: jet_rt_alloc(I64{64}, I64{8})
     thread_zero(root, I64{64})
     sync_store(wrapping(root + I64{8}), events)
-    sync_store(wrapping(root + I64{24}), data)
+    sync_store(wrapping(root + I64{24}), data_value)
     root
 }
 
 replay_record_start: fn(path: I64) {
     events: alloc_map_try(REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES)
-    data: if (events == I64{0}) -> I64{0} else -> alloc_map_try(REPLAY_DATA_MAX)
-    if (data == I64{0}) {
+    data_value: if (events == I64{0}) -> I64{0} else -> alloc_map_try(REPLAY_DATA_MAX)
+    if (data_value == I64{0}) {
         if (events != I64{0}) { alloc_unmap(events, REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES) }
         replay_refuse(rt_static_text("record: no memory for the recording's log of "), path)
         return
     }
-    root: replay_root_new(events, data)
+    root: replay_root_new(events, data_value)
     sync_store(wrapping(root + I64{40}), path)
     #Unsafe("the observation start runs on the main thread before any task") {
         replay_root = root
@@ -343,10 +343,10 @@ replay_spawned: fn(control: I64) {
             replay_diverge(turn, kind, object, id)
             break
         }
-        event: replay_event(turn)
-        if (sync_load(event) == id) {
-            recorded: sync_load(wrapping(event + I64{8}))
-            if ((recorded >> I64{4}) != (kind >> I64{4}) || (kind < REPLAY_SELECT && sync_load(wrapping(event + I64{16})) != object)) {
+        event_value: replay_event(turn)
+        if (sync_load(event_value) == id) {
+            recorded: sync_load(wrapping(event_value + I64{8}))
+            if ((recorded >> I64{4}) != (kind >> I64{4}) || (kind < REPLAY_SELECT && sync_load(wrapping(event_value + I64{16})) != object)) {
                 replay_diverge(turn, kind, object, id)
                 break
             }
@@ -468,11 +468,11 @@ replay_append: fn(task: I64, kind: I64, object: I64, extra: I64) {
     if (turn >= REPLAY_EVENTS_MAX) {
         return
     }
-    event: replay_event(turn)
-    sync_store(event, task)
-    sync_store(wrapping(event + I64{8}), kind)
-    sync_store(wrapping(event + I64{16}), object)
-    sync_store(wrapping(event + I64{24}), extra)
+    event_value: replay_event(turn)
+    sync_store(event_value, task)
+    sync_store(wrapping(event_value + I64{8}), kind)
+    sync_store(wrapping(event_value + I64{16}), object)
+    sync_store(wrapping(event_value + I64{24}), extra)
 }
 
 // An input of `length` bytes at `bytes`: copied into the recording's data,
@@ -723,17 +723,17 @@ replay_head: fn(turn: I64) -> I64 {
         replay_push(message, rt_static_text("the recording's end"))
         return message
     }
-    event: replay_event(turn)
-    kind: sync_load(wrapping(event + I64{8}))
-    replay_push_event(message, kind, sync_load(wrapping(event + I64{16})))
+    event_value: replay_event(turn)
+    kind: sync_load(wrapping(event_value + I64{8}))
+    replay_push_event(message, kind, sync_load(wrapping(event_value + I64{16})))
     if (kind == REPLAY_PRINT || kind == REPLAY_EPRINT) {
         replay_push(message, rt_static_text(" of "))
-        rt_text_push_number(message, sync_load(wrapping(event + I64{24})))
+        rt_text_push_number(message, sync_load(wrapping(event_value + I64{24})))
         replay_push(message, rt_static_text(" bytes"))
     }
     if (kind != REPLAY_END) {
         replay_push(message, rt_static_text(" by "))
-        replay_push_task(message, sync_load(event))
+        replay_push_task(message, sync_load(event_value))
     }
     message
 }
@@ -822,10 +822,10 @@ replay_push_task: fn(text: I64, task: I64) {
     ^at: I64{0}
     count: replay_count()
     loop number == (I64{0}) && at < count {
-        event: replay_event(at)
-        if (sync_load(wrapping(event + I64{8})) == REPLAY_SPAWN) {
+        event_value: replay_event(at)
+        if (sync_load(wrapping(event_value + I64{8})) == REPLAY_SPAWN) {
             spawns += I64{1}
-            if (sync_load(wrapping(event + I64{16})) == task) { number = spawns }
+            if (sync_load(wrapping(event_value + I64{16})) == task) { number = spawns }
         }
         at += I64{1}
     }
@@ -852,9 +852,9 @@ replay_push_object: fn(text: I64, object: I64, low: I64, noun: I64) {
     ^at: I64{0}
     count: replay_count()
     loop number == (I64{0}) && at < count && known < capacity {
-        event: replay_event(at)
-        kind: sync_load(wrapping(event + I64{8}))
-        named: sync_load(wrapping(event + I64{16}))
+        event_value: replay_event(at)
+        kind: sync_load(wrapping(event_value + I64{8}))
+        named: sync_load(wrapping(event_value + I64{16}))
         if (kind >= low && kind < high && named != I64{0}) {
             ^index: I64{0}
             loop index < known && sync_load(wrapping(seen + index * I64{8})) != named {

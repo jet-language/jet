@@ -12,12 +12,12 @@ bh_bytes_reserve: fn(bytes: I64, extra: I64) {
     }
     ^grown: if (capacity < I64{16}) -> I64{16} else -> capacity * I64{2}
     if (grown < length + extra) { grown = length + extra }
-    data: jet_rt_alloc(grown * RT_HOST_U8_STRIDE, I64{8})
+    data_value: jet_rt_alloc(grown * RT_HOST_U8_STRIDE, I64{8})
     old: rt_text_word(wrapping(bytes + I64{16}))
-    if (length != I64{0}) { rt_text_bytes_copy(data, old, length * RT_HOST_U8_STRIDE) }
+    if (length != I64{0}) { rt_text_bytes_copy(data_value, old, length * RT_HOST_U8_STRIDE) }
     if (capacity != I64{0}) { jet_rt_free(old, capacity * RT_HOST_U8_STRIDE, I64{8}) }
     rt_text_store(wrapping(bytes + I64{8}), grown)
-    rt_text_store(wrapping(bytes + I64{16}), data)
+    rt_text_store(wrapping(bytes + I64{16}), data_value)
 }
 
 // Appends count raw bytes.
@@ -27,10 +27,10 @@ bh_bytes_append: fn(bytes: I64, source: I64, count: I64) {
     }
     bh_bytes_reserve(bytes, count)
     length: rt_text_word(bytes)
-    data: rt_text_word(wrapping(bytes + I64{16}))
+    data_value: rt_text_word(wrapping(bytes + I64{16}))
     ^at: I64{0}
     loop at < count {
-        host_u8_put(data, length + at, rt_text_byte(wrapping(source + at)))
+        host_u8_put(data_value, length + at, rt_text_byte(wrapping(source + at)))
         at += I64{1}
     }
     rt_text_store(bytes, length + count)
@@ -56,11 +56,11 @@ bh_bytes_seal: fn(bytes: I64) {
         return
     }
     old: rt_text_word(wrapping(bytes + I64{16}))
-    data: jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
-    rt_text_bytes_copy(data, old, length * RT_HOST_U8_STRIDE)
+    data_value: jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
+    rt_text_bytes_copy(data_value, old, length * RT_HOST_U8_STRIDE)
     jet_rt_free(old, capacity * RT_HOST_U8_STRIDE, I64{8})
     rt_text_store(wrapping(bytes + I64{8}), length)
-    rt_text_store(wrapping(bytes + I64{16}), data)
+    rt_text_store(wrapping(bytes + I64{16}), data_value)
 }
 
 // Rows24 is a growable [len, cap, data] buffer of Bytes24 headers.
@@ -86,18 +86,18 @@ bh_rows_push: fn(rows: I64, bytes: I64) {
 bh_rows_publish: fn(rows: I64, ok: I64, ok_len: I64) -> I64 {
     length: rt_text_word(rows)
     capacity: rt_text_word(wrapping(rows + I64{8}))
-    ^data: rt_text_word(wrapping(rows + I64{16}))
+    ^data_value: rt_text_word(wrapping(rows + I64{16}))
     if (length == I64{0}) {
-        if (capacity != I64{0}) { jet_rt_free(data, capacity * I64{24}, I64{8}) }
-        data = I64{0}
+        if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{24}, I64{8}) }
+        data_value = I64{0}
     } else if (length != capacity) {
         exact: jet_rt_alloc(length * I64{24}, I64{8})
-        rt_text_bytes_copy(exact, data, length * I64{24})
-        jet_rt_free(data, capacity * I64{24}, I64{8})
-        data = exact
+        rt_text_bytes_copy(exact, data_value, length * I64{24})
+        jet_rt_free(data_value, capacity * I64{24}, I64{8})
+        data_value = exact
     }
     thread_zero(rows, I64{24})
-    rt_text_store(ok, data)
+    rt_text_store(ok, data_value)
     rt_text_store(ok_len, length)
     I64{1}
 }
@@ -123,9 +123,9 @@ bh_range_error: fn(error: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (native_port < I64{0} || native_port > I64{65535}) { return bh_range_error(error) }
     length: rt_text_len(host)
-    data: rt_text_data(host)
-    bracketed: length >= I64{2} && rt_text_byte(data) == I64{91} && rt_text_byte(wrapping(wrapping(data + length) - I64{1})) == I64{93}
-    name: if bracketed -> rt_text_copy(wrapping(data + I64{1}), length - I64{2}) else -> host
+    data_value: rt_text_data(host)
+    bracketed: length >= I64{2} && rt_text_byte(data_value) == I64{91} && rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) == I64{93}
+    name: if bracketed -> rt_text_copy(wrapping(data_value + I64{1}), length - I64{2}) else -> host
     // Every hop's host (a redirect's too): the effect scopes in force admit
     // it first (Authority.jet).
     if !effect_scope_admit_host(name, error) {

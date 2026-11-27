@@ -66,11 +66,11 @@ fs_held_shown: fn(key: I64) -> I64 {
 // DirectoryEntry.name does. 0 when `name` is UTF-8 and shows as it is; else
 // a fresh text the caller drops.
 fs_name_display: fn(name: I64) -> I64 {
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     length: rt_text_len(name)
     ^at: I64{0}
     loop at < length {
-        width: rt_text_valid_width(wrapping(data + at), length - at, I64{1})
+        width: rt_text_valid_width(wrapping(data_value + at), length - at, I64{1})
         if (width < I64{0}) { break }
         at += width
     }
@@ -78,7 +78,7 @@ fs_name_display: fn(name: I64) -> I64 {
     shown: jet_rt_string_builder_new()
     at = I64{0}
     loop at < length {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte < I64{128}) { rt_text_push_word(shown, byte, I64{1}) } else {
             rt_text_push_scalar(shown, I64{65533})
         }
@@ -157,17 +157,17 @@ fs_held_release: fn(fd: I64) {
 // jet_fs_cstring for name[start..end]: a terminated copy, or 0 after writing
 // InvalidInput when the part contains NUL. Free with fs_held_cpart_drop.
 fs_held_cpart: fn(name: I64, start: I64, end: I64, operation: I64, shown: I64, error: I64) -> I64 {
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     ^at: start
     loop at < end {
-        if (rt_text_byte(wrapping(data + at)) == I64{0}) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) {
             ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{0}, jet_rt_string_clone(rt_static_text("the name contains a NUL byte")), error)
             return I64{0}
         }
         at += I64{1}
     }
     part: jet_rt_alloc(end - start + I64{1}, I64{1})
-    rt_text_bytes_copy(part, wrapping(data + start), end - start)
+    rt_text_bytes_copy(part, wrapping(data_value + start), end - start)
     rt_text_put(wrapping(wrapping(part + end) - start), I64{0})
     part
 }
@@ -199,12 +199,12 @@ fs_held_parent: fn(key: I64, name: I64, operation: I64, shown: I64, out: I64, er
         ^_: compiler_fs_errno(operation, shown, -current, error)
         return false
     }
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     length: rt_text_len(name)
     ^start: I64{0}
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(data + at)) == I64{47}) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{47}) {
             part: fs_held_cpart(name, start, at, operation, shown, error)
             if (part == I64{0}) {
                 fs_held_release(current)
@@ -221,7 +221,7 @@ fs_held_parent: fn(key: I64, name: I64, operation: I64, shown: I64, out: I64, er
                 if (next == I64{-40}) {
                     cause: jet_rt_string_builder_new()
                     jet_rt_string_builder_push(cause, rt_static_text("the part `"))
-                    rt_text_append(cause, data + start, at - start)
+                    rt_text_append(cause, data_value + start, at - start)
                     jet_rt_string_builder_push(cause, rt_static_text("` is a symbolic link, and a held directory never follows links; name a real directory"))
                     ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{40}, jet_rt_string_builder_finish(cause), error)
                 } else { ^_: compiler_fs_errno(operation, shown, -next, error) }
@@ -614,8 +614,8 @@ fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64
 
 // jet_fs_remove_at_raw (Core's Directory.remove_raw): unlinkat of the entry
 // whose name is the exact bytes at `data`, shown as fs_name_display shows it.
-#Export(c) jet_fs_remove_at_raw: fn(handle: I64, data: I64, length: I64, error: I64) -> I64 {
-    name: jet_raw_bytes_into_text(data, length)
+#Export(c) jet_fs_remove_at_raw: fn(handle: I64, data_value: I64, length: I64, error: I64) -> I64 {
+    name: jet_raw_bytes_into_text(data_value, length)
     result: jet_fs_remove_at(handle, name, false, error)
     jet_rt_string_drop(name)
     result

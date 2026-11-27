@@ -22,12 +22,12 @@ byte_buffer_set_position: fn(buffer: I64, position: I64) {
 }
 
 // A fresh buffer holding a copy of `length` bytes at `data`, cursor at 0.
-byte_buffer_of: fn(data: I64, length: I64, capacity: I64) -> I64 {
+byte_buffer_of: fn(data_value: I64, length: I64, capacity: I64) -> I64 {
     sequence: data_sequence_new(if capacity < length -> length else -> capacity, RT_HOST_U8_STRIDE)
     target: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        host_u8_put(target, at, host_u8_get(data, at))
+        host_u8_put(target, at, host_u8_get(data_value, at))
         at += I64{1}
     }
     dyn_store(wrapping(sequence + DATA_SEQUENCE_LENGTH), length)
@@ -65,12 +65,12 @@ byte_buffer_reserve: fn(buffer: I64, extra: I64) -> I64 {
     needed: length + extra
     ^grown: if (capacity < I64{8}) -> I64{8} else -> capacity
     loop grown < needed -> grown = if (grown > limit /% I64{2}) -> limit else -> grown * I64{2}
-    data: jet_rt_alloc(grown * RT_HOST_U8_STRIDE, I64{8})
-    coll_copy(old, data, length * RT_HOST_U8_STRIDE)
+    data_value: jet_rt_alloc(grown * RT_HOST_U8_STRIDE, I64{8})
+    coll_copy(old, data_value, length * RT_HOST_U8_STRIDE)
     if (capacity != I64{0}) { jet_rt_free(old, capacity * RT_HOST_U8_STRIDE, I64{8}) }
     dyn_store(wrapping(sequence + DATA_SEQUENCE_CAPACITY), grown)
-    dyn_store(wrapping(sequence + DATA_SEQUENCE_DATA), data)
-    data + length * RT_HOST_U8_STRIDE
+    dyn_store(wrapping(sequence + DATA_SEQUENCE_DATA), data_value)
+    data_value + length * RT_HOST_U8_STRIDE
 }
 
 byte_buffer_commit: fn(buffer: I64, extra: I64) {
@@ -94,7 +94,7 @@ byte_buffer_put_word: fn(buffer: I64, bits: I64, width: I64, little: Bool) {
     byte_buffer_commit(buffer, width)
 }
 
-byte_buffer_put_bytes: fn(buffer: I64, data: I64, length: I64) {
+byte_buffer_put_bytes: fn(buffer: I64, data_value: I64, length: I64) {
     if (length <= I64{0}) {
         return
     }
@@ -104,7 +104,7 @@ byte_buffer_put_bytes: fn(buffer: I64, data: I64, length: I64) {
     }
     ^at: I64{0}
     loop at < length {
-        host_u8_put(target, at, host_u8_get(data, at))
+        host_u8_put(target, at, host_u8_get(data_value, at))
         at += I64{1}
     }
     byte_buffer_commit(buffer, length)
@@ -151,7 +151,7 @@ byte_buffer_option_byte: fn(buffer: I64, at: I64, some: I64) -> I64 {
 
 // A fresh [U8] of `length` bytes at `data`: its buffer stored at
 // `output` (0 when empty), the length returned.
-byte_buffer_list: fn(data: I64, length: I64, output: I64) -> I64 {
+byte_buffer_list: fn(data_value: I64, length: I64, output: I64) -> I64 {
     if (length == I64{0}) {
         dyn_store(output, I64{0})
         return I64{0}
@@ -159,7 +159,7 @@ byte_buffer_list: fn(data: I64, length: I64, output: I64) -> I64 {
     bytes: jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
     ^at: I64{0}
     loop at < length {
-        host_u8_put(bytes, at, host_u8_get(data, at))
+        host_u8_put(bytes, at, host_u8_get(data_value, at))
         at += I64{1}
     }
     dyn_store(output, bytes)
@@ -194,16 +194,16 @@ byte_buffer_mapped: fn(buffer: I64, kind: I64) -> I64 {
 // Title case as the buffer defines it: whitespace starts a word; a word's
 // first scalar takes its uppercase mapping and the rest their lowercase ones.
 byte_buffer_title: fn(text: I64) -> I64 {
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     result: rt_text_builder_with_capacity(length)
     ^start: true
     ^at: I64{0}
     loop at < length {
-        step: rt_text_width(wrapping(data + at))
-        cp: rt_text_decode(wrapping(data + at))
+        step: rt_text_width(wrapping(data_value + at))
+        cp: rt_text_decode(wrapping(data_value + at))
         if unicode_is_white_space(cp) {
-            rt_text_append(result, data + at, step)
+            rt_text_append(result, data_value + at, step)
             start = true
         } else {
             unicode_append_mapping(result, if start -> unicode_upper_mapping(cp) else -> unicode_lower_mapping(cp))
@@ -279,8 +279,8 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     byte_buffer_of(I64{0}, I64{0}, if (wanted < I64{0}) -> I64{0} else -> wanted)
 }
 
-#Export(c) jet_byte_buffer_from: fn(data: I64, length: I64) -> I64 {
-    byte_buffer_of(data, length, I64{0})
+#Export(c) jet_byte_buffer_from: fn(data_value: I64, length: I64) -> I64 {
+    byte_buffer_of(data_value, length, I64{0})
 }
 
 #Export(c) jet_byte_buffer_clone: fn(buffer: I64) -> I64 {
@@ -318,11 +318,11 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 }
 
 #Export(c) jet_byte_buffer_is_ascii: fn(buffer: I64) -> Bool {
-    data: byte_buffer_data(buffer)
+    data_value: byte_buffer_data(buffer)
     length: byte_buffer_len(buffer)
     ^at: I64{0}
     loop at < length {
-        if (host_u8_get(data, at) >= I64{128}) { return false }
+        if (host_u8_get(data_value, at) >= I64{128}) { return false }
         at += I64{1}
     }
     true
@@ -440,7 +440,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 // str.split; an empty separator yields "", each scalar, then "".
 #Export(c) jet_byte_buffer_split: fn(buffer: I64, separator: I64, output: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     width: rt_text_len(separator)
     ^count: I64{0}
@@ -455,7 +455,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         ^index: I64{1}
         ^at: I64{0}
         loop at < length {
-            step: rt_text_width(wrapping(data + at))
+            step: rt_text_width(wrapping(data_value + at))
             dyn_store(wrapping(words + index * I64{8}), rt_text_slice(text, at, at + step))
             index += I64{1}
             at += step
@@ -515,7 +515,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         dyn_store(failure, rt_static_text("byte partition separator must not be empty"))
         return I64{0}
     }
-    data: byte_buffer_data(buffer)
+    data_value: byte_buffer_data(buffer)
     length: byte_buffer_len(buffer)
     needle: byte_buffer_data(separator)
     ^found: I64{-1}
@@ -524,7 +524,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         ^matched: true
         ^offset: I64{0}
         loop matched && offset < width {
-            if (host_u8_get(data, at + offset) != host_u8_get(needle, offset)) { matched = false }
+            if (host_u8_get(data_value, at + offset) != host_u8_get(needle, offset)) { matched = false }
             offset += I64{1}
         }
         if matched -> found = at
@@ -536,9 +536,9 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         dyn_store(wrapping(parts + I64{8}), jet_byte_buffer_new())
         dyn_store(wrapping(parts + I64{16}), jet_byte_buffer_new())
     } else {
-        dyn_store(parts, byte_buffer_of(data, found, I64{0}))
+        dyn_store(parts, byte_buffer_of(data_value, found, I64{0}))
         dyn_store(wrapping(parts + I64{8}), jet_rt_handle_clone_jet_byte_buffer(separator))
-        dyn_store(wrapping(parts + I64{16}), byte_buffer_of(wrapping(data + (found + width) * RT_HOST_U8_STRIDE), length - found - width, I64{0}))
+        dyn_store(wrapping(parts + I64{16}), byte_buffer_of(wrapping(data_value + (found + width) * RT_HOST_U8_STRIDE), length - found - width, I64{0}))
     }
     dyn_store(data_out, parts)
     dyn_store(len_out, I64{3})
@@ -566,14 +566,14 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     shown: byte_buffer_text(buffer)
     text: rt_text_trim(shown)
     jet_rt_string_drop(shown)
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     if (length == I64{0}) {
         jet_rt_string_drop(text)
         dyn_store(failure, rt_static_text("cannot parse integer from empty string"))
         return I64{0}
     }
-    first: rt_text_byte(data)
+    first: rt_text_byte(data_value)
     negative: first == I64{45}
     ^at: if (first == I64{43} || negative) -> I64{1} else -> I64{0}
     if (at == length) {
@@ -585,7 +585,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     ^value: I64{0}
     ^overflow: false
     loop at < length {
-        digit: rt_text_byte(wrapping(data + at)) - I64{48}
+        digit: rt_text_byte(wrapping(data_value + at)) - I64{48}
         if (digit < I64{0} || digit > I64{9}) {
             jet_rt_string_drop(text)
             dyn_store(failure, rt_static_text("invalid digit found in string"))
@@ -608,12 +608,12 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     I64{1}
 }
 
-#Export(c) jet_byte_buffer_write_bytes: fn(buffer: I64, data: I64, length: I64) {
-    byte_buffer_put_bytes(buffer, data, length)
+#Export(c) jet_byte_buffer_write_bytes: fn(buffer: I64, data_value: I64, length: I64) {
+    byte_buffer_put_bytes(buffer, data_value, length)
 }
 
-#Export(c) jet_byte_buffer_write: fn(buffer: I64, data: I64, length: I64) {
-    byte_buffer_put_bytes(buffer, data, length)
+#Export(c) jet_byte_buffer_write: fn(buffer: I64, data_value: I64, length: I64) {
+    byte_buffer_put_bytes(buffer, data_value, length)
 }
 
 #Export(c) jet_byte_buffer_write_u8: fn(buffer: I64, value: I64) {

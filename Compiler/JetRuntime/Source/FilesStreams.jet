@@ -78,15 +78,15 @@ files_open_reader_shown: fn(handle: I64, name: I64, shown: I64, links: I64, outp
 // arrives as its exact bytes, which need not be UTF-8, is a runtime text only
 // for the call, and shows as fs_name_display shows it. A final link is
 // refused (links 1), never followed.
-#Export(c) jet_std_files_open_reader_raw: fn(handle: I64, data: I64, length: I64, output: I64, error: I64) -> I64 {
-    name: jet_raw_bytes_into_text(data, length)
+#Export(c) jet_std_files_open_reader_raw: fn(handle: I64, data_value: I64, length: I64, output: I64, error: I64) -> I64 {
+    name: jet_raw_bytes_into_text(data_value, length)
     result: jet_std_files_open_reader(handle, name, I64{1}, output, error)
     jet_rt_string_drop(name)
     result
 }
 
-#Export(c) jet_std_files_open_writer_raw: fn(handle: I64, data: I64, length: I64, if_exists: I64, mode: I64, output: I64, error: I64) -> I64 {
-    name: jet_raw_bytes_into_text(data, length)
+#Export(c) jet_std_files_open_writer_raw: fn(handle: I64, data_value: I64, length: I64, if_exists: I64, mode: I64, output: I64, error: I64) -> I64 {
+    name: jet_raw_bytes_into_text(data_value, length)
     result: jet_std_files_open_writer(handle, name, false, if_exists, mode, I64{1}, output, error)
     jet_rt_string_drop(name)
     result
@@ -153,10 +153,10 @@ files_writer_failure: fn(operation: I64, path: I64, failure: I64, error: I64) ->
 }
 
 // Native U8 lists use RT_HOST_U8_STRIDE; pack once when it is not 1.
-files_writer_write_list: fn(writer: I64, data: I64, length: I64) -> I64 {
+files_writer_write_list: fn(writer: I64, data_value: I64, length: I64) -> I64 {
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
-    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data
-    if temporary -> net_copy_packed(data, length, packed)
+    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data_value
+    if temporary -> net_copy_packed(data_value, length, packed)
     failure: files_writer_write(writer, packed, length)
     if temporary -> jet_rt_free(packed, length, I64{8})
     failure
@@ -165,24 +165,24 @@ files_writer_write_list: fn(writer: I64, data: I64, length: I64) -> I64 {
 // Under JET_ENC_HOSTILE_IO the write follows the hostile write plan
 // (RouteAEncoding.jet) straight to the descriptor, after the buffered bytes,
 // so the codecs' generic writers meet it here.
-#Export(c) jet_std_file_writer_write_all: fn(writer: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_std_file_writer_write_all: fn(writer: I64, data_value: I64, length: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
     if files_write_fault(path, HOST_IO_OP_WRITE, error) -> return I64{0}
     hostile: encoding_hostile_state()
     if (hostile != I64{0}) {
-        return files_writer_hostile_write(hostile, writer, path, data, length, error)
+        return files_writer_hostile_write(hostile, writer, path, data_value, length, error)
     }
-    failure: files_writer_write_list(writer, data, length)
+    failure: files_writer_write_list(writer, data_value, length)
     if (failure != I64{0}) { return files_writer_failure(HOST_IO_OP_WRITE, path, failure, error) }
     I64{1}
 }
 
-files_writer_hostile_write: fn(hostile: I64, writer: I64, path: I64, data: I64, length: I64, error: I64) -> I64 {
+files_writer_hostile_write: fn(hostile: I64, writer: I64, path: I64, data_value: I64, length: I64, error: I64) -> I64 {
     buffered: files_writer_flush(writer)
     if (buffered != I64{0}) { return files_writer_failure(HOST_IO_OP_FLUSH, path, buffered, error) }
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
-    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data
-    if temporary -> net_copy_packed(data, length, packed)
+    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data_value
+    if temporary -> net_copy_packed(data_value, length, packed)
     outcome: encoding_hostile_write(hostile, writer, packed, length)
     if temporary -> jet_rt_free(packed, length, I64{8})
     if (outcome == I64{0}) { return I64{1} }

@@ -5,13 +5,13 @@
 // Clones own independent bytes; drop releases (cap,1) only when nonempty, then
 // the (32,8) carrier. Packed input (stride 1) is copied with one bulk move;
 // word-stride input narrows one element per byte.
-stream_new: fn(data: I64, len: I64, stride: I64, position: I64) -> I64 {
+stream_new: fn(data_value: I64, len: I64, stride: I64, position: I64) -> I64 {
     handle: jet_rt_alloc(I64{32}, I64{8})
     target: if (len == I64{0}) -> I64{1} else -> jet_rt_alloc(len, I64{1})
-    if (stride == I64{1}) { jet_rt_mem_move(target, data, len) } else {
+    if (stride == I64{1}) { jet_rt_mem_move(target, data_value, len) } else {
         ^at: I64{0}
         loop at < len {
-            rt_text_put(wrapping(target + at), scan_byte(data, stride, at))
+            rt_text_put(wrapping(target + at), scan_byte(data_value, stride, at))
             at += I64{1}
         }
     }
@@ -58,14 +58,14 @@ stream_clone: fn(handle: I64) -> I64 {
 // The route lends every Word (stride, position, count) as its exact-Int
 // carrier, read saturated (Int.jet int_saturated): one beyond I64 is refused
 // as I64.MIN or I64.MAX would be, and its message shows that bound.
-#Export(c) jet_reader_over: fn(data: I64, len: I64, stride: I64) -> I64 {
-    stream_new(data, len, int_saturated(stride), I64{0})
+#Export(c) jet_reader_over: fn(data_value: I64, len: I64, stride: I64) -> I64 {
+    stream_new(data_value, len, int_saturated(stride), I64{0})
 }
 
-#Export(c) jet_reader_over_owned: fn(data: I64, len: I64, stride: I64) -> I64 {
+#Export(c) jet_reader_over_owned: fn(data_value: I64, len: I64, stride: I64) -> I64 {
     // The C route lends its source buffer even for the lowering-only owned
     // constructor; the reference list_in adapter also copies before transfer.
-    stream_new(data, len, int_saturated(stride), I64{0})
+    stream_new(data_value, len, int_saturated(stride), I64{0})
 }
 
 #Export(c) jet_cursor_skip_ws: fn(handle: I64) {
@@ -149,17 +149,17 @@ stream_read: fn(handle: I64, width: I64, little: Bool, signed: Bool, floating: B
         rt_text_store(error, stream_bounds_error(handle, need, method, width, little))
         return I64{0}
     }
-    data: wrapping(rt_text_data(handle) + position)
+    data_value: wrapping(rt_text_data(handle) + position)
     ^value: I64{0}
     if (little && left >= I64{8}) {
         // Eight owned bytes start at the field, so one unaligned word load
         // reads them; little-endian, the field is its low `need` bytes.
-        word: rt_text_word(data)
+        word: rt_text_word(data_value)
         value = if (need == I64{8}) -> word else -> word & wrapping((I64{1} << width) - I64{1})
     } else {
         ^at: I64{0}
         loop at < need {
-            byte: rt_text_byte(wrapping(data + at))
+            byte: rt_text_byte(wrapping(data_value + at))
             if little -> value = value | byte << (at << I64{3}) else {
                 value = (value << I64{8}) | byte
             }

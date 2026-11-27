@@ -135,12 +135,12 @@ storage_reset_entries: fn(handle: I64) {
     drops: wrapping(handle + I64{32})
     ^count: storage_word(drops)
     allocations: count
-    data: storage_word(wrapping(drops + I64{16}))
+    data_value: storage_word(wrapping(drops + I64{16}))
     // The length is zero before any user destructor runs.
     storage_put(drops, I64{0})
     loop count > (I64{0}) {
         count -= I64{1}
-        entry: wrapping(data + count * I64{24})
+        entry: wrapping(data_value + count * I64{24})
         pointer: storage_word(entry)
         code: storage_word(wrapping(entry + I64{8}))
         if (code != I64{0}) { storage_drop_at(code, pointer) }
@@ -208,11 +208,11 @@ storage_block_reserve: fn(block: I64, offset: I64, bytes: I64) -> I64 {
     storage_arena_open()
     handle: jet_rt_alloc(ARENA_BYTES, I64{8})
     storage_zero(wrapping(handle + I64{24}), wrapping(ARENA_BYTES - I64{24}))
-    data: jet_rt_alloc(I64{32}, I64{8})
-    ^_: storage_block_init(data, first, I64{4096}, false)
+    data_value: jet_rt_alloc(I64{32}, I64{8})
+    ^_: storage_block_init(data_value, first, I64{4096}, false)
     storage_put(handle, I64{1})
     storage_put(wrapping(handle + I64{8}), I64{1})
-    storage_put(wrapping(handle + I64{16}), data)
+    storage_put(wrapping(handle + I64{16}), data_value)
     storage_put(wrapping(handle + I64{72}), storage_saturating_twice(first))
     handle
 }
@@ -221,9 +221,9 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     if fallible && jet_fault_should_fail_allocation() -> return I64{0}
     ^current: storage_word(wrapping(handle + I64{24}))
     count: storage_word(handle)
-    ^data: storage_word(wrapping(handle + I64{16}))
+    ^data_value: storage_word(wrapping(handle + I64{16}))
     loop current < count {
-        block: data + current * I64{32}
+        block: data_value + current * I64{32}
         offset: storage_block_offset(block, bytes, alignment)
         if (offset >= I64{0}) {
             storage_put(wrapping(handle + I64{24}), current)
@@ -241,8 +241,8 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     if (pointer == I64{0}) { return I64{0} }
     storage_arena_retain(next)
     storage_grow(handle, I64{32})
-    data = storage_word(wrapping(handle + I64{16}))
-    block: data + count * I64{32}
+    data_value = storage_word(wrapping(handle + I64{16}))
+    block: data_value + count * I64{32}
     storage_put(block, pointer)
     storage_put(wrapping(block + I64{8}), next)
     storage_put(wrapping(block + I64{16}), block_align)
@@ -267,10 +267,10 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
 #Export(c) jet_rt_mem_arena_storage_reset: fn(handle: I64) {
     storage_reset_entries(handle)
     count: storage_word(handle)
-    data: storage_word(wrapping(handle + I64{16}))
+    data_value: storage_word(wrapping(handle + I64{16}))
     ^index: I64{0}
     loop index < count {
-        storage_put(wrapping(wrapping(data + index * I64{32}) + I64{24}), I64{0})
+        storage_put(wrapping(wrapping(data_value + index * I64{32}) + I64{24}), I64{0})
         index += I64{1}
     }
     storage_put(wrapping(handle + I64{24}), I64{0})
@@ -283,10 +283,10 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     jet_rt_mem_arena_storage_reset(handle)
     storage_arena_close()
     count: storage_word(handle)
-    data: storage_word(wrapping(handle + I64{16}))
+    data_value: storage_word(wrapping(handle + I64{16}))
     ^index: I64{0}
     loop index < count {
-        storage_block_drop(wrapping(data + index * I64{32}))
+        storage_block_drop(wrapping(data_value + index * I64{32}))
         index += I64{1}
     }
     storage_list_free(handle, I64{32})
@@ -351,11 +351,11 @@ storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     storage_arena_open()
     handle: jet_rt_alloc(I64{72}, I64{8})
     storage_zero(wrapping(handle + I64{32}), I64{40})
-    data: if (slots == I64{0}) -> I64{0} else -> jet_rt_alloc(slots * I64{40}, I64{8})
-    storage_zero(data, slots * I64{40})
+    data_value: if (slots == I64{0}) -> I64{0} else -> jet_rt_alloc(slots * I64{40}, I64{8})
+    storage_zero(data_value, slots * I64{40})
     storage_put(handle, slots)
     storage_put(wrapping(handle + I64{8}), slots)
-    storage_put(wrapping(handle + I64{16}), data)
+    storage_put(wrapping(handle + I64{16}), data_value)
     storage_put(wrapping(handle + I64{24}), I64{1})
     handle
 }
@@ -364,13 +364,13 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     if fallible && jet_fault_should_fail_allocation() -> return I64{0}
     required: if (bytes == I64{0}) -> I64{1} else -> bytes
     count: storage_word(handle)
-    data: storage_word(wrapping(handle + I64{16}))
+    data_value: storage_word(wrapping(handle + I64{16}))
     ^compatible: I64{-1}
     ^empty: I64{-1}
     ^vacant: I64{-1}
     ^index: I64{0}
     loop index < count {
-        slot: data + index * I64{40}
+        slot: data_value + index * I64{40}
         if (storage_word(wrapping(slot + I64{32})) == I64{0}) {
             if (vacant < I64{0}) { vacant = index }
             if (storage_word(slot) == I64{0}) {
@@ -389,7 +389,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
         if fallible -> return I64{0}
         panic("Pool allocator exhausted its slab slots")
     }
-    slot: data + selected * I64{40}
+    slot: data_value + selected * I64{40}
     if (storage_word(slot) == I64{0} || storage_word(wrapping(slot + I64{8})) < required || storage_word(wrapping(slot + I64{16})) < alignment) {
         pointer: storage_heap(required, alignment, fallible)
         if (pointer == I64{0}) { return I64{0} }
@@ -419,10 +419,10 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
 #Export(c) jet_rt_mem_pool_storage_reset: fn(handle: I64) {
     storage_reset_entries(handle)
     count: storage_word(handle)
-    data: storage_word(wrapping(handle + I64{16}))
+    data_value: storage_word(wrapping(handle + I64{16}))
     ^index: I64{0}
     loop index < count {
-        slot: wrapping(data + index * I64{40})
+        slot: wrapping(data_value + index * I64{40})
         storage_put(wrapping(slot + I64{24}), I64{0})
         storage_put(wrapping(slot + I64{32}), I64{0})
         index += I64{1}
@@ -438,10 +438,10 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     jet_rt_mem_pool_storage_reset(handle)
     storage_arena_close()
     count: storage_word(handle)
-    data: storage_word(wrapping(handle + I64{16}))
+    data_value: storage_word(wrapping(handle + I64{16}))
     ^index: I64{0}
     loop index < count {
-        storage_block_drop(wrapping(data + index * I64{40}))
+        storage_block_drop(wrapping(data_value + index * I64{40}))
         index += I64{1}
     }
     storage_list_free(handle, I64{40})
@@ -449,10 +449,10 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     jet_rt_free(handle, I64{72}, I64{8})
 }
 
-#Export(c) jet_rt_mem_fixed_storage_over: fn(data: I64, length: I64) -> I64 {
+#Export(c) jet_rt_mem_fixed_storage_over: fn(data_value: I64, length: I64) -> I64 {
     if (length <= I64{0}) { panic("Fixed allocator needs a non-empty backing buffer") }
-    if (data == I64{0}) { panic("non-empty Fixed backing buffer was null") }
-    if storage_u_less(wrapping(data + length), data) -> panic("Fixed backing range overflow")
+    if (data_value == I64{0}) { panic("non-empty Fixed backing buffer was null") }
+    if storage_u_less(wrapping(data_value + length), data_value) -> panic("Fixed backing range overflow")
     storage_arena_open()
     storage_arena_retain(length)
     handle: jet_rt_alloc(I64{64}, I64{8})
@@ -460,7 +460,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     storage_put(wrapping(handle + I64{40}), I64{0})
     storage_put(wrapping(handle + I64{48}), I64{0})
     storage_put(wrapping(handle + I64{56}), I64{0})
-    storage_put(handle, data)
+    storage_put(handle, data_value)
     storage_put(wrapping(handle + I64{8}), length)
     storage_put(wrapping(handle + I64{24}), length)
     storage_put(wrapping(handle + I64{32}), I64{-1})

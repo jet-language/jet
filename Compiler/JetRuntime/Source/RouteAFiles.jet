@@ -256,11 +256,11 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     if (slot == I64{0}) {
         return
     }
-    data: rt_text_word(wrapping(slot + I64{8}))
+    data_value: rt_text_word(wrapping(slot + I64{8}))
     data_len: rt_text_word(wrapping(slot + I64{16}))
     ^failure: ENTRIES_NUL
-    if !walk_has_nul(data, data_len) {
-        resolved: fd_c_fs_path_bytes(data, data_len)
+    if !walk_has_nul(data_value, data_len) {
+        resolved: fd_c_fs_path_bytes(data_value, data_len)
         ^fd: I64{-4}
         loop fd == (I64{-4}) -> fd = host_call(I64{2}, resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0})
         fd_c_fs_path_drop(resolved)
@@ -556,10 +556,10 @@ host_call5: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64, a5: I64) -> I64 
 
 // jet_fs_cstring's refusal: "the name contains a NUL byte" naming `shown`.
 files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool {
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     ^at: I64{0}
     loop at < rt_text_len(text) {
-        if (rt_text_byte(wrapping(data + at)) == I64{0}) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) {
             ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{0}, jet_rt_string_clone(rt_static_text("the name contains a NUL byte")), error)
             return false
         }
@@ -648,7 +648,7 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
 // Lgetxattr on the path itself, sized first (ERANGE sizes again). Option<[U8]>
 // through some, data, length: None when the attribute is absent (ENODATA), or,
 // at sizing, when the file system has no attributes (ENOTSUP).
-#Export(c) jet_fs_xattr_get: fn(path: I64, attribute: I64, some: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_fs_xattr_get: fn(path: I64, attribute: I64, some: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if !files_name_valid(path, HOST_IO_OP_READ, path, error) || !effect_scope_admit_path(path, false, HOST_IO_OP_READ, error) {
         return I64{0}
     }
@@ -694,39 +694,39 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
     }
     rt_text_store(some, I64{1})
     if (allocated == I64{0}) {
-        rt_text_store(data, I64{0})
+        rt_text_store(data_value, I64{0})
         rt_text_store(length, I64{0})
         return I64{1}
     }
-    compiler_fs_bytes_take(buffer, allocated, size, data, length)
+    compiler_fs_bytes_take(buffer, allocated, size, data_value, length)
     I64{1}
 }
 
 // std's UTF-8 acceptance (String.from_utf8 / OsString.into_string).
-files_utf8_valid: fn(data: I64, length: I64) -> Bool {
-    message: text_bytes_utf8_error(data, length)
+files_utf8_valid: fn(data_value: I64, length: I64) -> Bool {
+    message: text_bytes_utf8_error(data_value, length)
     if (message == I64{0}) { return true }
     jet_rt_string_drop(message)
     false
 }
 
 // Vec<String>.sort: byte order (insertion sort keeps equal names stable).
-files_texts_sort: fn(data: I64, count: I64) {
+files_texts_sort: fn(data_value: I64, count: I64) {
     ^at: I64{1}
     loop at < count {
-        value: rt_text_word(wrapping(data + at * I64{8}))
+        value: rt_text_word(wrapping(data_value + at * I64{8}))
         ^cursor: at
-        loop cursor > (I64{0}) && jet_rt_string_compare(rt_text_word(wrapping(data + (cursor - I64{1}) * I64{8})), value) > (I64{0}) {
-            rt_text_store(wrapping(data + cursor * I64{8}), rt_text_word(wrapping(data + (cursor - I64{1}) * I64{8})))
+        loop cursor > (I64{0}) && jet_rt_string_compare(rt_text_word(wrapping(data_value + (cursor - I64{1}) * I64{8})), value) > (I64{0}) {
+            rt_text_store(wrapping(data_value + cursor * I64{8}), rt_text_word(wrapping(data_value + (cursor - I64{1}) * I64{8})))
             cursor -= I64{1}
         }
-        rt_text_store(wrapping(data + cursor * I64{8}), value)
+        rt_text_store(wrapping(data_value + cursor * I64{8}), value)
         at += I64{1}
     }
 }
 
 // lsetxattr(path, name, value, flags 0).
-#Export(c) jet_fs_xattr_set: fn(path: I64, name: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_fs_xattr_set: fn(path: I64, name: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if !files_name_valid(path, HOST_IO_OP_WRITE, path, error) || !effect_scope_admit_path(path, false, HOST_IO_OP_WRITE, error) {
         return I64{0}
     }
@@ -734,8 +734,8 @@ files_texts_sort: fn(data: I64, count: I64) {
     c_path: fd_c_fs_path(path)
     c_name: fd_c_path(name)
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
-    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data
-    if temporary -> net_copy_packed(data, length, packed)
+    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data_value
+    if temporary -> net_copy_packed(data_value, length, packed)
     result: host_call5(I64{189}, c_path, c_name, packed, length, I64{0})
     if temporary -> jet_rt_free(packed, length, I64{8})
     fd_c_path_drop(c_name, name)
@@ -843,7 +843,7 @@ files_texts_sort: fn(data: I64, count: I64) {
 // OpenOptions create(true).write(true) (O_WRONLY|O_CREAT|
 // O_CLOEXEC, 0666), seek(Start(offset as u64)), write_all; every failure is
 // io_error_at(Write, path).
-#Export(c) jet_files_write_at_os: fn(path: I64, offset: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_files_write_at_os: fn(path: I64, offset: I64, data_value: I64, length: I64, error: I64) -> I64 {
     position: jet_int_owned_to_i64(offset)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) -> return I64{0}
@@ -858,8 +858,8 @@ files_texts_sort: fn(data: I64, count: I64) {
         return compiler_fs_errno(HOST_IO_OP_WRITE, path, -sought, error)
     }
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
-    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data
-    if temporary -> net_copy_packed(data, length, packed)
+    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data_value
+    if temporary -> net_copy_packed(data_value, length, packed)
     failure: host_write_all(fd, packed, length)
     if temporary -> jet_rt_free(packed, length, I64{8})
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})

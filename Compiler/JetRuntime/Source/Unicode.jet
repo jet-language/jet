@@ -54,7 +54,7 @@ unicode_table_code: fn(key: I64) -> I64 Never! {
 // reads a record's lo and hi.
 unicode_table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: I64) -> I64 Never! {
     if (key < I64{0}) { return I64{-1} }
-    data: rt_text_data(table)
+    data_value: rt_text_data(table)
     stride: wrapping(wrapping(key_digits * I64{2}) + value_digits)
     ^low: I64{0}
     ^high: count
@@ -63,7 +63,7 @@ unicode_table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I6
         code: unicode_table_code(key)
         loop low < high {
             middle: wrapping(low + high) >> I64{1}
-            word: rt_text_word(wrapping(data + wrapping(middle * stride)))
+            word: rt_text_word(wrapping(data_value + wrapping(middle * stride)))
             if (code < word & I64{4294967295}) { high = middle } else {
                 if (code <= (word >> I64{32})) { return middle }
                 low = wrapping(middle + I64{1})
@@ -73,7 +73,7 @@ unicode_table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I6
     }
     loop low < high {
         middle: wrapping(low + high) >> I64{1}
-        record: wrapping(data + wrapping(middle * stride))
+        record: wrapping(data_value + wrapping(middle * stride))
         if (key < unicode_table_field(record, key_digits)) { high = middle } else {
             if (key <= unicode_table_field(wrapping(record + key_digits), key_digits)) {
                 return middle
@@ -117,10 +117,10 @@ unicode_append_mapping: fn(builder: I64, mapping: I64) {
 // Nearest non-Case_Ignorable successor, exactly. The predecessor's cased status
 // is maintained by the streaming caller. No scalar vector, suffix copy, or
 // per-scalar allocation is necessary.
-unicode_final_sigma_after: fn(data: I64, length: I64, start: I64) -> Bool {
+unicode_final_sigma_after: fn(data_value: I64, length: I64, start: I64) -> Bool {
     ^at: start
     loop at < length {
-        address: wrapping(data + at)
+        address: wrapping(data_value + at)
         cp: rt_text_decode(address)
         if !unicode_is_case_ignorable(cp) -> return !unicode_is_cased(cp)
         at = wrapping(at + rt_text_width(address))
@@ -131,14 +131,14 @@ unicode_final_sigma_after: fn(data: I64, length: I64, start: I64) -> Bool {
 // Lowercase scalars [start, length) into builder. Final_Sigma's predecessor
 // state starts uncased at start, exactly like lowering that suffix alone; the
 // successor search still reads to length (the suffix's own end).
-unicode_lower_append: fn(builder: I64, data: I64, start: I64, length: I64) {
+unicode_lower_append: fn(builder: I64, data_value: I64, start: I64, length: I64) {
     ^at: start
     ^before_cased: false
     loop at < length {
-        address: wrapping(data + at)
+        address: wrapping(data_value + at)
         cp: rt_text_decode(address)
         next_at: wrapping(at + rt_text_width(address))
-        if (cp == I64{931} && before_cased && unicode_final_sigma_after(data, length, next_at)) {
+        if (cp == I64{931} && before_cased && unicode_final_sigma_after(data_value, length, next_at)) {
             rt_text_push_scalar(builder, I64{962})
         } else { unicode_append_mapping(builder, unicode_lower_mapping(cp)) }
         // Cased and Case_Ignorable overlap: ignorable takes priority in the
@@ -160,18 +160,18 @@ unicode_ascii_upper: fn(byte: I64) -> Bool { byte >= I64{65} && byte <= I64{90} 
 // The lowercase of an ASCII text: A-Z gain 32, every other byte stays (the
 // Unicode mapping of an ASCII scalar is exactly that). A text without A-Z is
 // its own lowercase and is shared, not copied. -1 when a byte is not ASCII.
-unicode_ascii_lower: fn(value: I64, data: I64, length: I64) -> I64 {
+unicode_ascii_lower: fn(value: I64, data_value: I64, length: I64) -> I64 {
     words: wrapping(length - (length & I64{7}))
     ^upper: false
     ^at: I64{0}
     loop at < words {
-        word: rt_text_word(wrapping(data + at))
+        word: rt_text_word(wrapping(data_value + at))
         if (word & I64{-9187201950435737472} != I64{0}) { return I64{-1} }
         if (unicode_ascii_upper_bits(word) != I64{0}) { upper = true }
         at = wrapping(at + I64{8})
     }
     loop at < length {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte >= I64{128}) { return I64{-1} }
         if unicode_ascii_upper(byte) -> upper = true
         at = wrapping(at + I64{1})
@@ -182,12 +182,12 @@ unicode_ascii_lower: fn(value: I64, data: I64, length: I64) -> I64 {
     target: rt_text_data(lowered)
     at = I64{0}
     loop at < words {
-        word: rt_text_word(wrapping(data + at))
+        word: rt_text_word(wrapping(data_value + at))
         rt_text_store(wrapping(target + at), word | (unicode_ascii_upper_bits(word) >> I64{2}) & I64{2314885530818453536})
         at = wrapping(at + I64{8})
     }
     loop at < length {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         rt_text_put(wrapping(target + at), if unicode_ascii_upper(byte) -> byte + I64{32} else -> byte)
         at = wrapping(at + I64{1})
     }
@@ -196,21 +196,21 @@ unicode_ascii_lower: fn(value: I64, data: I64, length: I64) -> I64 {
 
 #Export(c) jet_unicode_lower: fn(value: I64) -> I64 {
     length: rt_text_len(value)
-    data: rt_text_data(value)
-    ascii: unicode_ascii_lower(value, data, length)
+    data_value: rt_text_data(value)
+    ascii: unicode_ascii_lower(value, data_value, length)
     if (ascii != I64{-1}) { return ascii }
     builder: rt_text_builder_with_capacity(length)
-    unicode_lower_append(builder, data, I64{0}, length)
+    unicode_lower_append(builder, data_value, I64{0}, length)
     jet_rt_string_builder_finish(builder)
 }
 
 #Export(c) jet_unicode_upper: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     builder: rt_text_builder_with_capacity(length)
     ^at: I64{0}
     loop at < length {
-        address: wrapping(data + at)
+        address: wrapping(data_value + at)
         unicode_append_mapping(builder, unicode_upper_mapping(rt_text_decode(address)))
         at = wrapping(at + rt_text_width(address))
     }
@@ -223,11 +223,11 @@ unicode_ascii_lower: fn(value: I64, data: I64, length: I64) -> I64 {
 }
 
 unicode_scalar_offset: fn(value: I64, byte: I64) -> I64 {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     ^at: I64{0}
     ^count: I64{0}
     loop at < byte {
-        at = wrapping(at + rt_text_width(wrapping(data + at)))
+        at = wrapping(at + rt_text_width(wrapping(data_value + at)))
         count = wrapping(count + I64{1})
     }
     count

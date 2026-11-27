@@ -75,17 +75,17 @@ codec_under_path: fn(segment: I64, path: I64) -> I64 {
 }
 
 #Export(c) jet_rt_codec_under: fn(segment: I64, errors: I64, length: I64, output: I64) -> I64 {
-    data: if (length == I64{0}) -> I64{0} else -> jet_rt_alloc(length * I64{8}, I64{8})
+    data_value: if (length == I64{0}) -> I64{0} else -> jet_rt_alloc(length * I64{8}, I64{8})
     ^at: I64{0}
     loop at < length {
         source: text_glue_word(wrapping(errors + at * I64{8}))
         value: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
         text_glue_store(wrapping(value + TEXT_FIELD_PATH), codec_under_path(segment, text_glue_word(wrapping(source + TEXT_FIELD_PATH))))
         text_glue_store(wrapping(value + TEXT_FIELD_REASON), jet_rt_string_clone(text_glue_word(wrapping(source + TEXT_FIELD_REASON))))
-        text_glue_store(wrapping(data + at * I64{8}), value)
+        text_glue_store(wrapping(data_value + at * I64{8}), value)
         at += I64{1}
     }
-    text_glue_store(output, data)
+    text_glue_store(output, data_value)
     length
 }
 
@@ -190,13 +190,13 @@ codec_etf_string: fn(tree: I64, mode: I64, ok: I64, failure: I64, err_len: I64) 
     if !bytes && !(mode == I64{2} && kind == DYN_ARRAY) -> return I64{-1}
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^text: I64{0}
-    if bytes -> text = rt_text_copy(data, length) else {
+    if bytes -> text = rt_text_copy(data_value, length) else {
         target: jet_rt_string_builder_new()
         ^at: I64{0}
         loop at < length {
-            item: dyn_word(wrapping(data + at * DYN_ELEMENT_BYTES))
+            item: dyn_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))
             if (dyn_word(wrapping(item + DYN_TAG)) != DYN_INT || !codec_fixed_fits(dyn_word(wrapping(item + DYN_PAYLOAD)), I64{4})) {
                 jet_rt_string_drop(jet_rt_string_builder_finish(target))
                 return codec_fail(jet_rt_string_clone(rt_static_text("expected Text, found a list that is not bytes")), failure, err_len)
@@ -222,11 +222,11 @@ codec_trimmed_is: fn(text: I64, literal: I64) -> Bool {
     end: numeric_trim_end(text, start)
     length: rt_text_len(literal)
     if (end - start != length) { return false }
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     expected: rt_text_data(literal)
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(wrapping(data + start) + at)) != rt_text_byte(wrapping(expected + at))) {
+        if (rt_text_byte(wrapping(wrapping(data_value + start) + at)) != rt_text_byte(wrapping(expected + at))) {
             return false
         }
         at += I64{1}
@@ -268,9 +268,9 @@ codec_reason: fn(out: I64, reason: I64) -> I64 {
 
 // One mantissa digit of a decimal lexeme, counting the integer part's digits
 // first and then the fraction's (the '.' is skipped).
-codec_lexeme_digit: fn(data: I64, start: I64, int_end: I64, frac_start: I64, index: I64) -> I64 {
+codec_lexeme_digit: fn(data_value: I64, start: I64, int_end: I64, frac_start: I64, index: I64) -> I64 {
     whole: int_end - start
-    address: if (index < whole) -> data + start + index else -> data + frac_start + index - whole
+    address: if (index < whole) -> data_value + start + index else -> data_value + frac_start + index - whole
     rt_text_byte(address) - I64{48}
 }
 
@@ -278,20 +278,20 @@ codec_lexeme_digit: fn(data: I64, start: I64, int_end: I64, frac_start: I64, ind
 // a mathematically integral number lexeme. Status 1 writes the owned integer
 // text into `out`; status 0 writes the owned reason, checks in a fixed order.
 codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
-    data: rt_text_data(lexeme)
+    data_value: rt_text_data(lexeme)
     ^start: numeric_trim_start(lexeme)
     end: numeric_trim_end(lexeme, start)
     if (start == end) {
         return codec_reason(out, jet_rt_string_clone(rt_static_text("empty decimal number")))
     }
     ^negative: false
-    sign: rt_text_byte(wrapping(data + start))
+    sign: rt_text_byte(wrapping(data_value + start))
     if (sign == I64{45} || sign == I64{43}) {
         negative = sign == I64{45}
         start += I64{1}
     }
     ^mark: start
-    loop mark < end && rt_text_byte(wrapping(data + mark)) != (I64{101}) && rt_text_byte(wrapping(data + mark)) != (I64{69}) {
+    loop mark < end && rt_text_byte(wrapping(data_value + mark)) != (I64{101}) && rt_text_byte(wrapping(data_value + mark)) != (I64{69}) {
         mark += I64{1}
     }
     // The exponent is an i64: one optional sign, then at least one digit,
@@ -301,8 +301,8 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
     if (mark < end) {
         ^at: mark + I64{1}
         ^exponent_negative: false
-        if (at < end && (rt_text_byte(wrapping(data + at)) == I64{43} || rt_text_byte(wrapping(data + at)) == I64{45})) {
-            exponent_negative = rt_text_byte(wrapping(data + at)) == I64{45}
+        if (at < end && (rt_text_byte(wrapping(data_value + at)) == I64{43} || rt_text_byte(wrapping(data_value + at)) == I64{45})) {
+            exponent_negative = rt_text_byte(wrapping(data_value + at)) == I64{45}
             at += I64{1}
         }
         if (at == end) {
@@ -311,7 +311,7 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
         limit: if exponent_negative -> U64{9223372036854775808} else -> U64{9223372036854775807}
         ^magnitude: U64{0}
         loop at < end {
-            digit: rt_text_byte(wrapping(data + at)) - I64{48}
+            digit: rt_text_byte(wrapping(data_value + at)) - I64{48}
             if (digit < I64{0} || digit > I64{9} || magnitude > (limit - wrapping(U64{digit})) /% U64{10}) {
                 return codec_reason(out, jet_rt_string_clone(rt_static_text("decimal exponent is out of range")))
             }
@@ -325,12 +325,12 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
         if exponent_negative -> exponent = -exponent
     }
     ^dot: start
-    loop dot < mark && rt_text_byte(wrapping(data + dot)) != (I64{46}) -> dot += I64{1}
+    loop dot < mark && rt_text_byte(wrapping(data_value + dot)) != (I64{46}) -> dot += I64{1}
     frac_start: if (dot < mark) -> dot + I64{1} else -> mark
     ^valid: !(dot == start && frac_start == mark)
     ^at: start
     loop at < mark {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (at != dot && (byte < I64{48} || byte > I64{57})) { valid = false }
         at += I64{1}
     }
@@ -349,7 +349,7 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
         return codec_reason(out, jet_rt_string_clone(rt_static_text("decimal number exceeds the 1000000-digit limit")))
     }
     ^first: I64{0}
-    loop first < raw && codec_lexeme_digit(data, start, dot, frac_start, first) == (I64{0}) {
+    loop first < raw && codec_lexeme_digit(data_value, start, dot, frac_start, first) == (I64{0}) {
         first += I64{1}
     }
     if (first == raw) { return codec_integral(out, jet_rt_string_clone(rt_static_text("0"))) }
@@ -357,7 +357,7 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
     if (scale > I64{0}) {
         ^check: if (raw - first < scale) -> first else -> raw - scale
         loop check < raw {
-            if (codec_lexeme_digit(data, start, dot, frac_start, check) != I64{0}) {
+            if (codec_lexeme_digit(data_value, start, dot, frac_start, check) != I64{0}) {
                 return codec_reason(out, codec_framed(rt_static_text("JSON number `"), lexeme, rt_static_text("` is not an exact integer")))
             }
             check += I64{1}
@@ -370,7 +370,7 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
     if negative -> rt_text_push_word(target, I64{45}, I64{1})
     ^index: first
     loop index < keep_value {
-        rt_text_push_word(target, codec_lexeme_digit(data, start, dot, frac_start, index) + I64{48}, I64{1})
+        rt_text_push_word(target, codec_lexeme_digit(data_value, start, dot, frac_start, index) + I64{48}, I64{1})
         index += I64{1}
     }
     loop index < keep_value + zeros {
@@ -627,10 +627,10 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
         return codec_fail(codec_found(rt_static_text("expected Text, found "), tree, true), failure, err_len)
     }
     text: dyn_word(wrapping(tree + DYN_PAYLOAD))
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
-    if (length > I64{0} && rt_text_width(data) == length) {
-        dyn_store(ok, rt_text_decode(data))
+    if (length > I64{0} && rt_text_width(data_value) == length) {
+        dyn_store(ok, rt_text_decode(data_value))
         return I64{1}
     }
     target: jet_rt_string_builder_new()

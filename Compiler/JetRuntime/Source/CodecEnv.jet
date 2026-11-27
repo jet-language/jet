@@ -28,11 +28,11 @@ env_fold_text: fn(left: I64, right: I64) -> Bool {
 
 // An owned copy of `length` bytes at `data`, ASCII-folded by `mode`
 // (0 unchanged, 1 upper, 2 lower).
-env_copy: fn(data: I64, length: I64, mode: I64) -> I64 {
+env_copy: fn(data_value: I64, length: I64, mode: I64) -> I64 {
     target: rt_text_builder_with_capacity(length + I64{1})
     ^at: I64{0}
     loop at < length {
-        ^byte: rt_text_byte(wrapping(data + at))
+        ^byte: rt_text_byte(wrapping(data_value + at))
         if (mode == I64{1} && byte >= I64{97} && byte <= I64{122}) { byte -= I64{32} }
         if (mode == I64{2}) { byte = env_lower(byte) }
         rt_text_push_word(target, byte, I64{1})
@@ -42,8 +42,8 @@ env_copy: fn(data: I64, length: I64, mode: I64) -> I64 {
 }
 
 // str.trim of a byte range: an owned String.
-env_trimmed: fn(data: I64, length: I64) -> I64 {
-    raw: rt_text_copy(data, length)
+env_trimmed: fn(data_value: I64, length: I64) -> I64 {
+    raw: rt_text_copy(data_value, length)
     start: numeric_trim_start(raw)
     end: numeric_trim_end(raw, start)
     result: rt_text_slice(raw, start, end)
@@ -51,10 +51,10 @@ env_trimmed: fn(data: I64, length: I64) -> I64 {
     result
 }
 
-env_utf8: fn(data: I64, length: I64) -> Bool {
+env_utf8: fn(data_value: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
-        width: rt_text_valid_width(wrapping(data + at), length - at, I64{1})
+        width: rt_text_valid_width(wrapping(data_value + at), length - at, I64{1})
         if (width < I64{0}) { return false }
         at += width
     }
@@ -62,10 +62,10 @@ env_utf8: fn(data: I64, length: I64) -> Bool {
 }
 
 env_contains: fn(text: I64, byte: I64) -> I64 {
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     ^at: I64{0}
     loop at < rt_text_len(text) {
-        if (rt_text_byte(wrapping(data + at)) == byte) { return at }
+        if (rt_text_byte(wrapping(data_value + at)) == byte) { return at }
         at += I64{1}
     }
     I64{-1}
@@ -92,25 +92,25 @@ env_allowed: fn(allow: I64, name: I64) -> Bool {
 // Quotes are stripped; otherwise ` #` starts a comment. Consumes `value`;
 // owned.
 env_dotenv_value: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     if (length >= I64{2}) {
-        first: rt_text_byte(data)
-        last: rt_text_byte(wrapping(wrapping(data + length) - I64{1}))
+        first: rt_text_byte(data_value)
+        last: rt_text_byte(wrapping(wrapping(data_value + length) - I64{1}))
         if ((first == I64{34} && last == I64{34}) || (first == I64{39} && last == I64{39})) {
-            result: rt_text_copy(wrapping(data + I64{1}), length - I64{2})
+            result: rt_text_copy(wrapping(data_value + I64{1}), length - I64{2})
             jet_rt_string_drop(value)
             return result
         }
     }
     ^at: I64{0}
     loop at + (I64{1}) < length {
-        if (rt_text_byte(wrapping(data + at)) == I64{32} && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) == I64{35}) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{32} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{35}) {
             ^end: at
-            loop end > (I64{0}) && numeric_is_trailing_space(data, end) {
-                end -= rt_text_width_before(data, end)
+            loop end > (I64{0}) && numeric_is_trailing_space(data_value, end) {
+                end -= rt_text_width_before(data_value, end)
             }
-            result: rt_text_copy(data, end)
+            result: rt_text_copy(data_value, end)
             jet_rt_string_drop(value)
             return result
         }
@@ -120,17 +120,17 @@ env_dotenv_value: fn(value: I64) -> I64 {
 }
 
 // Whether the scalar ending at byte `end` is White_Space (str.trim_end).
-numeric_is_trailing_space: fn(data: I64, end: I64) -> Bool {
+numeric_is_trailing_space: fn(data_value: I64, end: I64) -> Bool {
     ^start: end - I64{1}
-    loop start > (I64{0}) && (rt_text_byte(wrapping(data + start)) & I64{192}) == (I64{128}) {
+    loop start > (I64{0}) && (rt_text_byte(wrapping(data_value + start)) & I64{192}) == (I64{128}) {
         start -= I64{1}
     }
-    unicode_is_white_space(rt_text_decode(wrapping(data + start)))
+    unicode_is_white_space(rt_text_decode(wrapping(data_value + start)))
 }
 
-rt_text_width_before: fn(data: I64, end: I64) -> I64 {
+rt_text_width_before: fn(data_value: I64, end: I64) -> I64 {
     ^start: end - I64{1}
-    loop start > (I64{0}) && (rt_text_byte(wrapping(data + start)) & I64{192}) == (I64{128}) {
+    loop start > (I64{0}) && (rt_text_byte(wrapping(data_value + start)) & I64{192}) == (I64{128}) {
         start -= I64{1}
     }
     end - start
@@ -163,19 +163,19 @@ env_values_put: fn(values: I64, name: I64, value: I64) {
 // The dotenv lines (str.lines: LF-terminated, a trailing CR removed).
 // 0 on success, otherwise the owned "invalid .env line N" reason.
 env_dotenv_load: fn(text: I64, allow: I64, values: I64) -> I64 {
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     ^start: I64{0}
     ^index: I64{0}
     loop start < length {
         ^end: start
-        loop end < length && rt_text_byte(wrapping(data + end)) != (I64{10}) -> end += I64{1}
+        loop end < length && rt_text_byte(wrapping(data_value + end)) != (I64{10}) -> end += I64{1}
         next_start: end + I64{1}
-        if (end > start && rt_text_byte(wrapping(wrapping(data + end) - I64{1})) == I64{13}) {
+        if (end > start && rt_text_byte(wrapping(wrapping(data_value + end) - I64{1})) == I64{13}) {
             end -= I64{1}
         }
         index += I64{1}
-        line: env_trimmed(wrapping(data + start), end - start)
+        line: env_trimmed(wrapping(data_value + start), end - start)
         start = next_start
         ^line_data: rt_text_data(line)
         ^line_length: rt_text_len(line)
@@ -247,16 +247,16 @@ env_process_load: fn(allow: I64, values: I64) {
 
 // Rows in ascending key order (the BTreeMap iteration).
 env_values_sort: fn(values: I64) {
-    data: trap_word(wrapping(values + I64{16}))
+    data_value: trap_word(wrapping(values + I64{16}))
     ^at: I64{1}
     loop at < trap_word(values) {
-        row: trap_word(wrapping(data + at * I64{8}))
+        row: trap_word(wrapping(data_value + at * I64{8}))
         ^hole: at
-        loop hole > (I64{0}) && jet_rt_string_compare(trap_word(trap_word(wrapping(data + (hole - I64{1}) * I64{8}))), trap_word(row)) > (I64{0}) {
-            trap_store(wrapping(data + hole * I64{8}), trap_word(wrapping(data + (hole - I64{1}) * I64{8})))
+        loop hole > (I64{0}) && jet_rt_string_compare(trap_word(trap_word(wrapping(data_value + (hole - I64{1}) * I64{8}))), trap_word(row)) > (I64{0}) {
+            trap_store(wrapping(data_value + hole * I64{8}), trap_word(wrapping(data_value + (hole - I64{1}) * I64{8})))
             hole -= I64{1}
         }
-        trap_store(wrapping(data + hole * I64{8}), row)
+        trap_store(wrapping(data_value + hole * I64{8}), row)
         at += I64{1}
     }
 }
@@ -275,15 +275,15 @@ env_values_free: fn(values: I64) {
 }
 
 // The `__`-separated, ASCII-lowercased, non-empty segments of `rest`.
-env_segments: fn(data: I64, length: I64) -> I64 {
+env_segments: fn(data_value: I64, length: I64) -> I64 {
     segments: csv_words_new()
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        boundary: at == length || (at + I64{1} < length && rt_text_byte(wrapping(data + at)) == I64{95} && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) == I64{95})
+        boundary: at == length || (at + I64{1} < length && rt_text_byte(wrapping(data_value + at)) == I64{95} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{95})
         if boundary {
             if (at > start) {
-                csv_words_push(segments, env_copy(wrapping(data + start), at - start, I64{2}))
+                csv_words_push(segments, env_copy(wrapping(data_value + start), at - start, I64{2}))
             }
             if (at == length) { break }
             at += I64{2}
@@ -298,16 +298,16 @@ env_segments: fn(data: I64, length: I64) -> I64 {
 // The names map is `env=key` lines (the checked shape names of T's fields).
 // Whether `name` (or its unprefixed rest) is a field's env name: its key.
 env_renamed: fn(names: I64, name: I64, rest: I64, rest_length: I64) -> I64 {
-    data: rt_text_data(names)
+    data_value: rt_text_data(names)
     length: rt_text_len(names)
     ^start: I64{0}
     loop start < length {
         ^end: start
-        loop end < length && rt_text_byte(wrapping(data + end)) != (I64{10}) -> end += I64{1}
+        loop end < length && rt_text_byte(wrapping(data_value + end)) != (I64{10}) -> end += I64{1}
         ^split: start
-        loop split < end && rt_text_byte(wrapping(data + split)) != (I64{61}) -> split += I64{1}
-        if (env_fold_equal(rt_text_data(name), rt_text_len(name), wrapping(data + start), split - start) || env_fold_equal(rest, rest_length, wrapping(data + start), split - start)) {
-            return rt_text_copy(wrapping(wrapping(data + split) + I64{1}), end - split - I64{1})
+        loop split < end && rt_text_byte(wrapping(data_value + split)) != (I64{61}) -> split += I64{1}
+        if (env_fold_equal(rt_text_data(name), rt_text_len(name), wrapping(data_value + start), split - start) || env_fold_equal(rest, rest_length, wrapping(data_value + start), split - start)) {
+            return rt_text_copy(wrapping(wrapping(data_value + split) + I64{1}), end - split - I64{1})
         }
         start = end + I64{1}
     }
@@ -321,10 +321,10 @@ env_tree_insert: fn(tree: I64, segments: I64, from: I64, value: I64) {
     segment: csv_words_get(segments, from)
     last: from + I64{1} == trap_word(segments)
     length: dyn_word(wrapping(entries + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(entries + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(entries + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        slot: wrapping(data + at * DYN_ENTRY_BYTES)
+        slot: wrapping(data_value + at * DYN_ENTRY_BYTES)
         if env_fold_text(dyn_word(wrapping(slot + DYN_ENTRY_KEY)), segment) {
             child: dyn_word(wrapping(slot + DYN_ENTRY_VALUE))
             if last {
@@ -352,15 +352,15 @@ env_tree_insert: fn(tree: I64, segments: I64, from: I64, value: I64) {
 
 // Any `.`/`[`/`]` segment naming a secret.
 env_secret_path: fn(path: I64) -> Bool {
-    data: rt_text_data(path)
+    data_value: rt_text_data(path)
     length: rt_text_len(path)
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        separator: at == length || rt_text_byte(wrapping(data + at)) == I64{46} || rt_text_byte(wrapping(data + at)) == I64{91} || rt_text_byte(wrapping(data + at)) == I64{93}
+        separator: at == length || rt_text_byte(wrapping(data_value + at)) == I64{46} || rt_text_byte(wrapping(data_value + at)) == I64{91} || rt_text_byte(wrapping(data_value + at)) == I64{93}
         if separator {
             size: at - start
-            if (env_fold_equal(wrapping(data + start), size, rt_text_data(rt_static_text("secret")), I64{6}) || env_fold_equal(wrapping(data + start), size, rt_text_data(rt_static_text("password")), I64{8}) || env_fold_equal(wrapping(data + start), size, rt_text_data(rt_static_text("token")), I64{5}) || env_fold_equal(wrapping(data + start), size, rt_text_data(rt_static_text("key")), I64{3})) {
+            if (env_fold_equal(wrapping(data_value + start), size, rt_text_data(rt_static_text("secret")), I64{6}) || env_fold_equal(wrapping(data_value + start), size, rt_text_data(rt_static_text("password")), I64{8}) || env_fold_equal(wrapping(data_value + start), size, rt_text_data(rt_static_text("token")), I64{5}) || env_fold_equal(wrapping(data_value + start), size, rt_text_data(rt_static_text("key")), I64{3})) {
                 return true
             }
             start = at + I64{1}
@@ -397,14 +397,14 @@ env_frame_error: fn(error: I64, origins: I64) {
 
 // Neither absolute nor containing a `..` component.
 env_file_relative: fn(file: I64) -> Bool {
-    data: rt_text_data(file)
+    data_value: rt_text_data(file)
     length: rt_text_len(file)
-    if (length > I64{0} && rt_text_byte(data) == I64{47}) { return false }
+    if (length > I64{0} && rt_text_byte(data_value) == I64{47}) { return false }
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || rt_text_byte(wrapping(data + at)) == I64{47}) {
-            if (at - start == I64{2} && rt_text_byte(wrapping(data + start)) == I64{46} && rt_text_byte(wrapping(wrapping(data + start) + I64{1})) == I64{46}) {
+        if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{47}) {
+            if (at - start == I64{2} && rt_text_byte(wrapping(data_value + start)) == I64{46} && rt_text_byte(wrapping(wrapping(data_value + start) + I64{1})) == I64{46}) {
                 return false
             }
             start = at + I64{1}
@@ -508,20 +508,20 @@ env_fail: fn(prefix: I64, middle: I64, suffix: I64, errors: I64, errors_len: I64
         row: csv_words_get(values, at)
         at += I64{1}
         name: trap_word(wrapping(row + I64{8}))
-        data: rt_text_data(name)
+        data_value: rt_text_data(name)
         length: rt_text_len(name)
         // name.get(prefix.len()..): a char boundary, folded prefix, non-empty rest.
-        if (plen > length || (plen < length && (rt_text_byte(wrapping(data + plen)) & I64{192}) == I64{128})) {
+        if (plen > length || (plen < length && (rt_text_byte(wrapping(data_value + plen)) & I64{192}) == I64{128})) {
             next
         }
-        if !env_fold_equal(data, plen, rt_text_data(prefix), plen) -> next
+        if !env_fold_equal(data_value, plen, rt_text_data(prefix), plen) -> next
         if (plen == length) { next }
-        ^segments: env_segments(wrapping(data + plen), length - plen)
+        ^segments: env_segments(wrapping(data_value + plen), length - plen)
         if (trap_word(segments) == I64{0}) {
             csv_words_free(segments)
             next
         }
-        key: env_renamed(names, name, wrapping(data + plen), length - plen)
+        key: env_renamed(names, name, wrapping(data_value + plen), length - plen)
         if (key != I64{0}) {
             csv_record_free(segments)
             segments = csv_words_new()

@@ -180,9 +180,9 @@ priv fault_stack_end: fn(stack: I64) {
 fault_raise: fn(signal: I64) {
     #Unsafe("rt_sigaction borrows the four-word SIG_DFL action on the stack; tgkill signals this thread") {
         ^_: os_syscall_stack4_i64(I64{13}, signal, I64{0}, I64{0}, I64{0}, I64{0}, I64{8})
-        process: os_getpid_i64()
+        process_value: os_getpid_i64()
         thread: os_gettid_i64()
-        ^_: os_tgkill_i64(process, thread, signal)
+        ^_: os_tgkill_i64(process_value, thread, signal)
     }
     trap_defect_exit(wrapping(I64{128} + signal))
 }
@@ -357,12 +357,12 @@ trace_lines_new: fn() -> I64 {
 // The lines as a new text, and the record and its mapping released. 0 when
 // no text could be made.
 trace_lines_text: fn(lines: I64) -> I64 {
-    data: trap_word(lines)
+    data_value: trap_word(lines)
     used: trap_word(wrapping(lines + I64{8}))
     size: trap_word(wrapping(lines + I64{16}))
     text: rt_text_builder_with_capacity(used)
-    if (text != I64{0} && used > I64{0}) { rt_text_append(text, data, used) }
-    if (size > I64{0}) { trace_unmap(data, size) }
+    if (text != I64{0} && used > I64{0}) { rt_text_append(text, data_value, used) }
+    if (size > I64{0}) { trace_unmap(data_value, size) }
     jet_rt_free(lines, I64{24}, I64{8})
     text
 }
@@ -371,17 +371,17 @@ trace_lines_text: fn(lines: I64) -> I64 {
 // trace_lines_commit then counts, or 0 when no bigger mapping could be made.
 // A full mapping moves to one twice its size.
 trace_lines_reserve: fn(lines: I64, length: I64) -> I64 {
-    data: trap_word(lines)
+    data_value: trap_word(lines)
     used: trap_word(wrapping(lines + I64{8}))
     size: trap_word(wrapping(lines + I64{16}))
-    if (length <= wrapping(size - used)) { return wrapping(data + used) }
+    if (length <= wrapping(size - used)) { return wrapping(data_value + used) }
     ^grown: if (size == I64{0}) -> I64{4096} else -> size
     loop grown > (I64{0}) && wrapping(grown - used) < length -> grown = wrapping(grown * I64{2})
     if (grown <= I64{0}) { return I64{0} }
     bigger: alloc_map_try(grown)
     if (bigger == I64{0}) { return I64{0} }
-    coll_copy(data, bigger, used)
-    if (size > I64{0}) { trace_unmap(data, size) }
+    coll_copy(data_value, bigger, used)
+    if (size > I64{0}) { trace_unmap(data_value, size) }
     trap_store(lines, bigger)
     trap_store(wrapping(lines + I64{16}), grown)
     wrapping(bigger + used)

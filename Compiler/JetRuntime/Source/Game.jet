@@ -29,17 +29,17 @@ game_store: fn(address: I64, value: I64) { trap_store(address, value) }
 game_list_push: fn(header: I64, value: I64) {
     length: game_word(header)
     capacity: game_word(wrapping(header + I64{8}))
-    ^data: game_word(wrapping(header + I64{16}))
+    ^data_value: game_word(wrapping(header + I64{16}))
     if (length == capacity) {
         grown: if (capacity == I64{0}) -> I64{4} else -> capacity * I64{2}
         buffer: jet_rt_alloc(grown * I64{8}, I64{8})
-        if (length != I64{0}) { coll_copy(data, buffer, length * I64{8}) }
-        if (capacity != I64{0}) { jet_rt_free(data, capacity * I64{8}, I64{8}) }
+        if (length != I64{0}) { coll_copy(data_value, buffer, length * I64{8}) }
+        if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
         game_store(wrapping(header + I64{8}), grown)
         game_store(wrapping(header + I64{16}), buffer)
-        data = buffer
+        data_value = buffer
     }
-    game_store(wrapping(data + length * I64{8}), value)
+    game_store(wrapping(data_value + length * I64{8}), value)
     game_store(header, length + I64{1})
 }
 
@@ -139,10 +139,10 @@ game_state_release: fn(state: I64) {
         return
     }
     callbacks: wrapping(scene + I64{32})
-    data: game_word(wrapping(callbacks + I64{16}))
+    data_value: game_word(wrapping(callbacks + I64{16}))
     ^at: I64{0}
     loop at < game_word(callbacks) {
-        event_release_closure(game_word(wrapping(data + at * I64{8})), game_word(wrapping(data + (at + I64{2}) * I64{8})))
+        event_release_closure(game_word(wrapping(data_value + at * I64{8})), game_word(wrapping(data_value + (at + I64{2}) * I64{8})))
         at += I64{3}
     }
     coll_text_list_drop(callbacks, false)
@@ -184,15 +184,15 @@ game_state_release: fn(state: I64) {
 #Export(c) jet_game_scene_query: fn(scene: I64, names: I64, out_data: I64) -> I64 {
     components: wrapping(game_word(scene) + I64{104})
     row: jet_rt_string_builder_new()
-    data: rt_text_data(names)
+    data_value: rt_text_data(names)
     length: rt_text_len(names)
     ^wanted: I64{0}
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || rt_text_byte(wrapping(data + at)) == I64{44}) {
+        if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{44}) {
             if (at > start) {
-                name: rt_text_copy(wrapping(data + start), at - start)
+                name: rt_text_copy(wrapping(data_value + start), at - start)
                 registered: game_list_has_text(components, name)
                 if registered {
                     if (wanted != I64{0}) { rt_text_push_scalar(row, I64{44}) }
@@ -241,12 +241,12 @@ game_asset_fixed_error: fn(message: I64, failure: I64) -> I64 {
 // (jet_game_asset_normalize_path then jet_game_asset_relative_path): 1 with the
 // owned path in `out`, else 0 with the owned error message in `err`.
 game_asset_resolve: fn(path: I64, out: I64, failure: I64) -> I64 {
-    data: rt_text_data(path)
+    data_value: rt_text_data(path)
     length: rt_text_len(path)
     ^first: I64{0}
     ^last: length
-    loop first < last && game_asset_space(rt_text_byte(wrapping(data + first))) -> first += I64{1}
-    loop last > first && game_asset_space(rt_text_byte(wrapping(wrapping(data + last) - I64{1}))) {
+    loop first < last && game_asset_space(rt_text_byte(wrapping(data_value + first))) -> first += I64{1}
+    loop last > first && game_asset_space(rt_text_byte(wrapping(wrapping(data_value + last) - I64{1}))) {
         last -= I64{1}
     }
     if (first == last) {
@@ -257,8 +257,8 @@ game_asset_resolve: fn(path: I64, out: I64, failure: I64) -> I64 {
     }
     ^at: first
     loop at < last {
-        byte: rt_text_byte(wrapping(data + at))
-        c1: byte == I64{194} && at + I64{1} < last && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) >= I64{128} && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) <= I64{159}
+        byte: rt_text_byte(wrapping(data_value + at))
+        c1: byte == I64{194} && at + I64{1} < last && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) >= I64{128} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) <= I64{159}
         if (byte < I64{32} || byte == I64{127} || c1) {
             return game_asset_fixed_error(rt_static_text("game asset path contains a control character"), failure)
         }
@@ -266,17 +266,17 @@ game_asset_resolve: fn(path: I64, out: I64, failure: I64) -> I64 {
     }
     // Component bounds as (start, end) pairs over the trimmed bytes, where a
     // backslash separates like a slash.
-    absolute: rt_text_byte(wrapping(data + first)) == I64{47} || rt_text_byte(wrapping(data + first)) == I64{92} || (last - first >= I64{3} && rt_text_byte(wrapping(wrapping(data + first) + I64{1})) == I64{58} && (rt_text_byte(wrapping(wrapping(data + first) + I64{2})) == I64{47} || rt_text_byte(wrapping(wrapping(data + first) + I64{2})) == I64{92}))
+    absolute: rt_text_byte(wrapping(data_value + first)) == I64{47} || rt_text_byte(wrapping(data_value + first)) == I64{92} || (last - first >= I64{3} && rt_text_byte(wrapping(wrapping(data_value + first) + I64{1})) == I64{58} && (rt_text_byte(wrapping(wrapping(data_value + first) + I64{2})) == I64{47} || rt_text_byte(wrapping(wrapping(data_value + first) + I64{2})) == I64{92}))
     bounds: jet_rt_alloc(I64{24}, I64{8})
     coll_zero(bounds, I64{24})
     ^start: first
     at = first
     loop at <= last {
-        if (at == last || rt_text_byte(wrapping(data + at)) == I64{47} || rt_text_byte(wrapping(data + at)) == I64{92}) {
+        if (at == last || rt_text_byte(wrapping(data_value + at)) == I64{47} || rt_text_byte(wrapping(data_value + at)) == I64{92}) {
             size: at - start
-            dot: size == I64{1} && rt_text_byte(wrapping(data + start)) == I64{46}
-            parent: size == I64{2} && rt_text_byte(wrapping(data + start)) == I64{46} && rt_text_byte(wrapping(wrapping(data + start) + I64{1})) == I64{46}
-            drive: absolute && start == first && size == I64{2} && rt_text_byte(wrapping(wrapping(data + start) + I64{1})) == I64{58}
+            dot: size == I64{1} && rt_text_byte(wrapping(data_value + start)) == I64{46}
+            parent: size == I64{2} && rt_text_byte(wrapping(data_value + start)) == I64{46} && rt_text_byte(wrapping(wrapping(data_value + start) + I64{1})) == I64{46}
+            drive: absolute && start == first && size == I64{2} && rt_text_byte(wrapping(wrapping(data_value + start) + I64{1})) == I64{58}
             if parent {
                 if (game_word(bounds) == I64{0}) {
                     coll_text_list_drop(bounds, false)
@@ -304,7 +304,7 @@ game_asset_resolve: fn(path: I64, out: I64, failure: I64) -> I64 {
     loop at < count {
         if (at != I64{0}) { rt_text_push_scalar(logical, I64{47}) }
         piece: game_word(wrapping(pairs + at * I64{8}))
-        rt_text_append(logical, data + piece, game_word(wrapping(pairs + (at + I64{1}) * I64{8})) - piece)
+        rt_text_append(logical, data_value + piece, game_word(wrapping(pairs + (at + I64{1}) * I64{8})) - piece)
         at += I64{2}
     }
     coll_text_list_drop(bounds, false)
@@ -576,10 +576,10 @@ game_hash_u64: fn(state: I64, value: I64) -> I64 {
 
 game_hash_text: fn(state: I64, text: I64) -> I64 {
     ^hash: state
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     ^at: I64{0}
     loop at < rt_text_len(text) {
-        hash = game_hash_byte(hash, rt_text_byte(wrapping(data + at)))
+        hash = game_hash_byte(hash, rt_text_byte(wrapping(data_value + at)))
         at += I64{1}
     }
     hash
@@ -718,15 +718,15 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
         // The callbacks run one after another in registration order. That is
         // the reference order: a callback's checked frame schedule orders the
         // work inside it, and no schedule reorders one callback against another.
-        data: game_word(wrapping(callbacks + I64{16}))
+        data_value: game_word(wrapping(callbacks + I64{16}))
         ^at: I64{0}
         loop at < game_word(callbacks) {
             coll_zero(scratch, I64{16})
-            env: game_word(wrapping(data + at * I64{8}))
+            env: game_word(wrapping(data_value + at * I64{8}))
             started: if observed -> sync_now_ns() else -> I64{0}
-            ^_: coll_call3(game_word(wrapping(data + (at + I64{1}) * I64{8})), env, slot, scratch)
+            ^_: coll_call3(game_word(wrapping(data_value + (at + I64{1}) * I64{8})), env, slot, scratch)
             if observed {
-                invoke: game_word(wrapping(data + (at + I64{1}) * I64{8}))
+                invoke: game_word(wrapping(data_value + (at + I64{1}) * I64{8}))
                 code: if (env == I64{0}) -> invoke else -> game_word(wrapping(env + I64{8}))
                 observe_game_record(I64{1}, index, started, sync_now_ns() - started, code, at /% I64{3}, game_callback_name(names, named, at /% I64{3}, code))
             }

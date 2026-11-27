@@ -95,19 +95,19 @@ sentry_current_frame: fn() -> I64 {
 
 sentry_words_remove: fn(header: I64, at: I64, width: I64) {
     count: sync_load(header) - width
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     if at < count {
-        coll_copy(wrapping(data + count * I64{8}), wrapping(data + at * I64{8}), width * I64{8})
+        coll_copy(wrapping(data_value + count * I64{8}), wrapping(data_value + at * I64{8}), width * I64{8})
     }
     sync_store(header, count)
 }
 
 sentry_expire: fn(start: I64, length: I64, sequence: I64) {
     header: wrapping(sentry_root + I64{64})
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < sync_load(header) {
-        row: wrapping(data + at * I64{8})
+        row: wrapping(data_value + at * I64{8})
         if (sync_load(row) == start && sync_load(wrapping(row + I64{8})) == length) {
             if world_unsigned_before(sync_load(wrapping(row + I64{16})), sequence) {
                 sync_store(wrapping(row + I64{16}), sequence)
@@ -127,14 +127,14 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
     }
     stack: sync_load(wrapping(thread_base() + I64{184}))
     count: sync_load(stack)
-    data: sync_load(wrapping(stack + I64{16}))
+    data_value: sync_load(wrapping(stack + I64{16}))
     ^at: I64{0}
     // Stable removal also supports an explicit out-of-order guard drop.
     loop at < count {
-        if (sync_load(wrapping(data + at * I64{8})) == frame) {
+        if (sync_load(wrapping(data_value + at * I64{8})) == frame) {
             ^index: at
             loop index + (I64{1}) < count {
-                sync_store(wrapping(data + index * I64{8}), sync_load(wrapping(data + (index + I64{1}) * I64{8})))
+                sync_store(wrapping(data_value + index * I64{8}), sync_load(wrapping(data_value + (index + I64{1}) * I64{8})))
                 index += I64{1}
             }
             sync_store(stack, count - I64{1})
@@ -235,10 +235,10 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     }
     sync_mutex_lock(sentry_root)
     header: wrapping(sentry_root + I64{40})
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < sync_load(header) {
-        row: wrapping(data + at * I64{8})
+        row: wrapping(data_value + at * I64{8})
         if (sync_load(wrapping(row + I64{24})) == owner) {
             sync_store(wrapping(row + I64{16}), I64{0})
         }
@@ -253,11 +253,11 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     }
     sync_mutex_lock(sentry_root)
     heap: wrapping(sentry_root + I64{40})
-    data: sync_load(wrapping(heap + I64{16}))
+    data_value: sync_load(wrapping(heap + I64{16}))
     ^poisoned: false
     ^at: I64{0}
     loop at < sync_load(heap) {
-        row: data + at * I64{8}
+        row: data_value + at * I64{8}
         if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) != I64{0}) {
             sync_store(wrapping(row + I64{16}), I64{0})
             poisoned = true
@@ -365,10 +365,10 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
     ^live_newest: I64{0}
     sync_mutex_lock(sentry_root)
     header: wrapping(sentry_root + I64{40})
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < sync_load(header) {
-        row: data + at * I64{8}
+        row: data_value + at * I64{8}
         begin: sync_load(row)
         limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))
         inside: !world_unsigned_before(start, begin)
@@ -520,12 +520,12 @@ sentry_hex: fn(text: I64, value: I64) {
 // Debug quoting for source gate names; JSON quoting for ledger strings.
 sentry_quote: fn(text: I64, value: I64, json: Bool) {
     rt_text_push_scalar(text, I64{34})
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     end: rt_text_len(value)
     ^at: I64{0}
     loop at < end {
-        scalar: rt_text_decode(wrapping(data + at))
-        at += rt_text_width(wrapping(data + at))
+        scalar: rt_text_decode(wrapping(data_value + at))
+        at += rt_text_width(wrapping(data_value + at))
         if {
             (scalar == I64{34} || scalar == I64{92}) -> {
                 rt_text_push_scalar(text, I64{92})
@@ -576,13 +576,13 @@ sentry_gate_name: fn() -> I64 {
 // `{gate}`, `{operation}`, `{detail}` and `{obligation}` fill a registry
 // template; R0801 and R0803 name `{detail}` (sentry_detail).
 sentry_template: fn(text: I64, template: I64, operation: I64, gate: I64, obligation: I64, detail: I64) {
-    data: rt_text_data(template)
+    data_value: rt_text_data(template)
     end: rt_text_len(template)
     ^at: I64{0}
     loop at < end {
-        if (trap_byte(wrapping(data + at)) == I64{123}) {
+        if (trap_byte(wrapping(data_value + at)) == I64{123}) {
             ^finish: at + I64{1}
-            loop finish < end && trap_byte(wrapping(data + finish)) != (I64{125}) {
+            loop finish < end && trap_byte(wrapping(data_value + finish)) != (I64{125}) {
                 finish += I64{1}
             }
             if finish < end {
@@ -593,7 +593,7 @@ sentry_template: fn(text: I64, template: I64, operation: I64, gate: I64, obligat
                 next
             }
         }
-        rt_text_append(text, data + at, I64{1})
+        rt_text_append(text, data_value + at, I64{1})
         at += I64{1}
     }
     jet_rt_string_drop(template)
@@ -613,10 +613,10 @@ sentry_range_detail: fn(fault: I64, start: I64) -> I64 {
     ^best_length: I64{0}
     sync_mutex_lock(sentry_root)
     header: wrapping(sentry_root + I64{40})
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < sync_load(header) {
-        row: data + at * I64{8}
+        row: data_value + at * I64{8}
         begin: sync_load(row)
         if (sync_load(wrapping(row + I64{16})) != I64{0} && !world_unsigned_before(start, begin) && (!found || world_unsigned_before(best, begin))) {
             found = true

@@ -193,10 +193,10 @@ ws_fill: fn(conn: I64, need: I64, error: I64) -> I64 {
     I64{1}
 }
 
-ws_write: fn(conn: I64, data: I64, length: I64, operation: I64, error: I64) -> I64 {
+ws_write: fn(conn: I64, data_value: I64, length: I64, operation: I64, error: I64) -> I64 {
     scratch: jet_rt_alloc(I64{8}, I64{8})
     net_put(scratch, I64{0}, I64{0})
-    ok: net_tcp_write_deadline(net_word(conn, WS_CONN_STREAM), data, length, net_word(conn, WS_CONN_TIMEOUT_MS), true, I64{0}, scratch)
+    ok: net_tcp_write_deadline(net_word(conn, WS_CONN_STREAM), data_value, length, net_word(conn, WS_CONN_TIMEOUT_MS), true, I64{0}, scratch)
     failure: net_word(scratch, I64{0})
     jet_rt_free(scratch, I64{8}, I64{8})
     if (ok == I64{0}) { return ws_net_failure(failure, false, operation, error) }
@@ -210,7 +210,7 @@ ws_write_text: fn(conn: I64, text: I64, operation: I64, error: I64) -> I64 {
 }
 
 // One final frame; the client masks it with fresh entropy.
-ws_write_frame: fn(conn: I64, opcode: I64, data: I64, length: I64, error: I64) -> I64 {
+ws_write_frame: fn(conn: I64, opcode: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if (length > WS_MAX_MESSAGE) { return ws_fail(WS_ERROR_MESSAGE_TOO_LARGE, error) }
     if (opcode >= I64{8} && length > WS_MAX_CONTROL) { return ws_fail(WS_ERROR_PROTOCOL, error) }
     client: net_word(conn, WS_CONN_CLIENT) != I64{0}
@@ -240,7 +240,7 @@ ws_write_frame: fn(conn: I64, opcode: I64, data: I64, length: I64, error: I64) -
     body: wrapping(wrapping(frame + header) + mask_bytes)
     ^at: I64{0}
     loop at < length {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         rt_text_put(wrapping(body + at), if client -> byte ~ rt_text_byte(wrapping(mask + at % I64{4})) else -> byte)
         at += I64{1}
     }
@@ -253,10 +253,10 @@ ws_write_frame: fn(conn: I64, opcode: I64, data: I64, length: I64, error: I64) -
     result
 }
 
-ws_send: fn(conn: I64, opcode: I64, data: I64, length: I64, error: I64) -> I64 {
+ws_send: fn(conn: I64, opcode: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if (net_word(conn, WS_CONN_CLOSED) != I64{0}) { return ws_fail(WS_ERROR_CLOSED, error) }
     if ws_deadline_passed() -> return ws_fail_deadline(error)
-    ws_write_frame(conn, opcode, data, length, error)
+    ws_write_frame(conn, opcode, data_value, length, error)
 }
 
 // After a close frame either way: no further frames, both directions shut.
@@ -276,13 +276,13 @@ ws_shut: fn(conn: I64) {
 
 // A binary message of the `length` bytes `data` lends at the host's U8
 // stride; the frame codec reads compact bytes, so a wider stride packs them.
-#Export(c) jet_ws_send_binary: fn(conn: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_ws_send_binary: fn(conn: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (RT_HOST_U8_STRIDE == I64{1} || length == I64{0}) {
-        return ws_send(conn, I64{2}, data, length, error)
+        return ws_send(conn, I64{2}, data_value, length, error)
     }
     packed: jet_rt_alloc(length, I64{1})
-    net_copy_packed(data, length, packed)
+    net_copy_packed(data_value, length, packed)
     result: ws_send(conn, I64{2}, packed, length, error)
     jet_rt_free(packed, length, I64{1})
     result
@@ -314,10 +314,10 @@ ws_shut: fn(conn: I64) {
     I64{1}
 }
 
-ws_utf8_valid: fn(data: I64, length: I64) -> Bool {
+ws_utf8_valid: fn(data_value: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
-        width: rt_text_valid_width(wrapping(data + at), length - at, I64{1})
+        width: rt_text_valid_width(wrapping(data_value + at), length - at, I64{1})
         if (width < I64{0}) { return false }
         at += width
     }
@@ -333,15 +333,15 @@ ws_message_new: fn(kind: I64, payload: I64, reason: I64) -> I64 {
 }
 
 // A complete text (1) or binary (2) message, or 0 after a Protocol error.
-ws_finish_data: fn(opcode: I64, data: I64, length: I64, error: I64) -> I64 {
+ws_finish_data: fn(opcode: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if (opcode == I64{1}) {
-        if !ws_utf8_valid(data, length) -> return ws_fail(WS_ERROR_PROTOCOL, error)
-        return ws_message_new(I64{0}, rt_text_copy(data, length), I64{0})
+        if !ws_utf8_valid(data_value, length) -> return ws_fail(WS_ERROR_PROTOCOL, error)
+        return ws_message_new(I64{0}, rt_text_copy(data_value, length), I64{0})
     }
     bytes: data_sequence_new(length, RT_HOST_U8_STRIDE)
     ^at: I64{0}
     loop at < length {
-        host_u8_put(dyn_word(wrapping(bytes + DATA_SEQUENCE_DATA)), at, rt_text_byte(wrapping(data + at)))
+        host_u8_put(dyn_word(wrapping(bytes + DATA_SEQUENCE_DATA)), at, rt_text_byte(wrapping(data_value + at)))
         at += I64{1}
     }
     dyn_store(wrapping(bytes + DATA_SEQUENCE_LENGTH), length)
@@ -349,7 +349,7 @@ ws_finish_data: fn(opcode: I64, data: I64, length: I64, error: I64) -> I64 {
 }
 
 // The fragments of one data message: buffer0, length8, capacity16.
-ws_assembly_push: fn(assembly: I64, data: I64, length: I64) {
+ws_assembly_push: fn(assembly: I64, data_value: I64, length: I64) {
     held: net_word(assembly, I64{8})
     capacity: net_word(assembly, I64{16})
     if (held + length > capacity) {
@@ -361,7 +361,7 @@ ws_assembly_push: fn(assembly: I64, data: I64, length: I64) {
         net_put(assembly, I64{16}, grown_capacity)
     }
     if (length != I64{0}) {
-        rt_text_bytes_copy(wrapping(net_word(assembly, I64{0}) + held), data, length)
+        rt_text_bytes_copy(wrapping(net_word(assembly, I64{0}) + held), data_value, length)
     }
     net_put(assembly, I64{8}, held + length)
 }
@@ -526,7 +526,7 @@ ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
 }
 
 // RFC 4648 base64 with padding.
-ws_base64: fn(data: I64, length: I64) -> I64 {
+ws_base64: fn(data_value: I64, length: I64) -> I64 {
     table: rt_text_data(rt_static_text("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"))
     size: (length + I64{2}) / I64{3} * I64{4}
     out: jet_rt_alloc(size, I64{1})
@@ -534,9 +534,9 @@ ws_base64: fn(data: I64, length: I64) -> I64 {
     ^written: I64{0}
     loop at < length {
         rest: length - at
-        b0: rt_text_byte(wrapping(data + at))
-        b1: if (rest > I64{1}) -> rt_text_byte(wrapping(wrapping(data + at) + I64{1})) else -> I64{0}
-        b2: if (rest > I64{2}) -> rt_text_byte(wrapping(wrapping(data + at) + I64{2})) else -> I64{0}
+        b0: rt_text_byte(wrapping(data_value + at))
+        b1: if (rest > I64{1}) -> rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) else -> I64{0}
+        b2: if (rest > I64{2}) -> rt_text_byte(wrapping(wrapping(data_value + at) + I64{2})) else -> I64{0}
         group: (b0 << I64{16}) | b1 << I64{8} | b2
         rt_text_put(wrapping(out + written), rt_text_byte(wrapping(table + ((group >> I64{18}) & I64{63}))))
         rt_text_put(wrapping(wrapping(out + written) + I64{1}), rt_text_byte(wrapping(table + ((group >> I64{12}) & I64{63}))))
@@ -649,13 +649,13 @@ WS_HUB_MAX_WATCHES: I64{8192}
 }
 
 // One text frame of `event` to a joined connection, unless it is closed.
-ws_hub_send: fn(conn: I64, event: I64) {
+ws_hub_send: fn(conn: I64, event_value: I64) {
     if (net_word(conn, WS_CONN_CLOSED) != I64{0}) {
         return
     }
     error: jet_rt_alloc(I64{8}, I64{8})
     net_put(error, I64{0}, I64{0})
-    ^_: ws_write_frame(conn, I64{1}, rt_text_data(event), rt_text_len(event), error)
+    ^_: ws_write_frame(conn, I64{1}, rt_text_data(event_value), rt_text_len(event_value), error)
     jet_rt_handle_drop_jet_ws_error(net_word(error, I64{0}))
     jet_rt_free(error, I64{8}, I64{8})
 }
@@ -842,7 +842,7 @@ ws_hub_topic_remove: fn(topics: I64, at: I64, count: I64) {
 // jet.runtime.web.live_publish: `event` becomes `topic`'s latest and goes to
 // every connection watching `topic`. An empty or oversized topic or event is
 // dropped.
-#Export(c) jet_web_live_publish: fn(topic: I64, event: I64) {
+#Export(c) jet_web_live_publish: fn(topic: I64, event_value: I64) {
     root: ws_hub_root
     if (root == I64{0}) {
         return
@@ -850,7 +850,7 @@ ws_hub_topic_remove: fn(topics: I64, at: I64, count: I64) {
     if (rt_text_len(topic) == I64{0} || rt_text_len(topic) > WS_HUB_MAX_TOPIC) {
         return
     }
-    if (rt_text_len(event) == I64{0} || rt_text_len(event) > WS_MAX_MESSAGE) {
+    if (rt_text_len(event_value) == I64{0} || rt_text_len(event_value) > WS_MAX_MESSAGE) {
         return
     }
     sync_mutex_lock(root)
@@ -869,14 +869,14 @@ ws_hub_topic_remove: fn(topics: I64, at: I64, count: I64) {
         count -= I64{1}
     }
     net_put(topics, count * I64{16}, jet_rt_string_clone(topic))
-    net_put(topics, count * I64{16} + I64{8}, jet_rt_string_clone(event))
+    net_put(topics, count * I64{16} + I64{8}, jet_rt_string_clone(event_value))
     net_put(root, WS_HUB_TOPIC_COUNT, count + I64{1})
     watches: net_word(root, WS_HUB_WATCHES)
     watched: net_word(root, WS_HUB_WATCH_COUNT)
     ^index: I64{0}
     loop index < watched {
         if jet_rt_string_eq(net_word(watches, index * I64{16} + I64{8}), topic) {
-            ws_hub_send(net_word(watches, index * I64{16}), event)
+            ws_hub_send(net_word(watches, index * I64{16}), event_value)
         }
         index += I64{1}
     }
@@ -891,11 +891,11 @@ ws_space: fn(byte: I64) -> Bool {
     byte == I64{32} || byte == I64{9} || byte == I64{10} || byte == I64{11} || byte == I64{12} || byte == I64{13}
 }
 
-ws_bytes_equal: fn(data: I64, length: I64, text: I64, fold: Bool) -> Bool {
+ws_bytes_equal: fn(data_value: I64, length: I64, text: I64, fold: Bool) -> Bool {
     if (length != rt_text_len(text)) { return false }
     ^at: I64{0}
     loop at < length {
-        a: rt_text_byte(wrapping(data + at))
+        a: rt_text_byte(wrapping(data_value + at))
         b: rt_text_byte(wrapping(rt_text_data(text) + at))
         if (if fold -> ws_ascii_lower(a) != ws_ascii_lower(b) else -> a != b) { return false }
         at += I64{1}
@@ -904,24 +904,24 @@ ws_bytes_equal: fn(data: I64, length: I64, text: I64, fold: Bool) -> Bool {
 }
 
 // The trimmed span [start, end) of data, written as start0/end8 into span.
-ws_trim: fn(data: I64, start: I64, end: I64, span: I64) {
+ws_trim: fn(data_value: I64, start: I64, end: I64, span: I64) {
     ^first: start
     ^last: end
-    loop first < last && ws_space(rt_text_byte(wrapping(data + first))) -> first += I64{1}
-    loop last > first && ws_space(rt_text_byte(wrapping(wrapping(data + last) - I64{1}))) {
+    loop first < last && ws_space(rt_text_byte(wrapping(data_value + first))) -> first += I64{1}
+    loop last > first && ws_space(rt_text_byte(wrapping(wrapping(data_value + last) - I64{1}))) {
         last -= I64{1}
     }
     net_put(span, I64{0}, first)
     net_put(span, I64{8}, last)
 }
 
-ws_has_token: fn(data: I64, start: I64, end: I64, token: I64, span: I64) -> Bool {
+ws_has_token: fn(data_value: I64, start: I64, end: I64, token: I64, span: I64) -> Bool {
     ^piece: start
     ^at: start
     loop at <= end {
-        if (at == end || rt_text_byte(wrapping(data + at)) == I64{44}) {
-            ws_trim(data, piece, at, span)
-            if ws_bytes_equal(wrapping(data + net_word(span, I64{0})), net_word(span, I64{8}) - net_word(span, I64{0}), token, true) {
+        if (at == end || rt_text_byte(wrapping(data_value + at)) == I64{44}) {
+            ws_trim(data_value, piece, at, span)
+            if ws_bytes_equal(wrapping(data_value + net_word(span, I64{0})), net_word(span, I64{8}) - net_word(span, I64{0}), token, true) {
                 return true
             }
             piece = at + I64{1}
@@ -932,17 +932,17 @@ ws_has_token: fn(data: I64, start: I64, end: I64, token: I64, span: I64) -> Bool
 }
 
 // Whether a CRLF starts at `at` within [data, data+length).
-ws_line_end: fn(data: I64, at: I64, length: I64) -> Bool {
-    rt_text_byte(wrapping(data + at)) == I64{13} && at + I64{1} < length && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) == I64{10}
+ws_line_end: fn(data_value: I64, at: I64, length: I64) -> Bool {
+    rt_text_byte(wrapping(data_value + at)) == I64{13} && at + I64{1} < length && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{10}
 }
 
 // Whether the response head [data, data+length) (no final CRLFCRLF) accepts
 // the upgrade: a 101 status, `Upgrade: websocket`, a `Connection` naming
 // upgrade, and the expected accept key.
-ws_handshake_accepted: fn(data: I64, length: I64, expected: I64) -> Bool {
-    if !ws_utf8_valid(data, length) -> return false
+ws_handshake_accepted: fn(data_value: I64, length: I64, expected: I64) -> Bool {
+    if !ws_utf8_valid(data_value, length) -> return false
     if (length < I64{12}) { return false }
-    if !ws_bytes_equal(data, I64{12}, rt_static_text("HTTP/1.1 101"), false) && !ws_bytes_equal(data, I64{12}, rt_static_text("HTTP/1.0 101"), false) {
+    if !ws_bytes_equal(data_value, I64{12}, rt_static_text("HTTP/1.1 101"), false) && !ws_bytes_equal(data_value, I64{12}, rt_static_text("HTTP/1.0 101"), false) {
         return false
     }
     ^upgrade: false
@@ -952,20 +952,20 @@ ws_handshake_accepted: fn(data: I64, length: I64, expected: I64) -> Bool {
     ^line: I64{0}
     loop line < length {
         ^end: line
-        loop end < length && !ws_line_end(data, end, length) -> end += I64{1}
+        loop end < length && !ws_line_end(data_value, end, length) -> end += I64{1}
         if (line != I64{0}) {
             ^colon: line
-            loop colon < end && rt_text_byte(wrapping(data + colon)) != (I64{58}) -> colon += I64{1}
+            loop colon < end && rt_text_byte(wrapping(data_value + colon)) != (I64{58}) -> colon += I64{1}
             if (colon < end) {
-                ws_trim(data, colon + I64{1}, end, span)
+                ws_trim(data_value, colon + I64{1}, end, span)
                 value_start: net_word(span, I64{0})
                 value_length: net_word(span, I64{8}) - value_start
                 name_length: colon - line
-                if (ws_bytes_equal(wrapping(data + line), name_length, rt_static_text("upgrade"), true) && ws_bytes_equal(wrapping(data + value_start), value_length, rt_static_text("websocket"), true)) {
+                if (ws_bytes_equal(wrapping(data_value + line), name_length, rt_static_text("upgrade"), true) && ws_bytes_equal(wrapping(data_value + value_start), value_length, rt_static_text("websocket"), true)) {
                     upgrade = true
-                } else if (ws_bytes_equal(wrapping(data + line), name_length, rt_static_text("connection"), true) && ws_has_token(data, value_start, value_start + value_length, rt_static_text("upgrade"), span)) {
+                } else if (ws_bytes_equal(wrapping(data_value + line), name_length, rt_static_text("connection"), true) && ws_has_token(data_value, value_start, value_start + value_length, rt_static_text("upgrade"), span)) {
                     connection = true
-                } else if (ws_bytes_equal(wrapping(data + line), name_length, rt_static_text("sec-websocket-accept"), true) && ws_bytes_equal(wrapping(data + value_start), value_length, expected, false)) {
+                } else if (ws_bytes_equal(wrapping(data_value + line), name_length, rt_static_text("sec-websocket-accept"), true) && ws_bytes_equal(wrapping(data_value + value_start), value_length, expected, false)) {
                     accept = true
                 }
             }
@@ -978,10 +978,10 @@ ws_handshake_accepted: fn(data: I64, length: I64, expected: I64) -> Bool {
 
 // The offset of the first CRLFCRLF among the buffered bytes, or -1.
 ws_head_end: fn(conn: I64) -> I64 {
-    data: ws_unread(conn)
+    data_value: ws_unread(conn)
     ^at: I64{0}
     loop at + (I64{4}) <= ws_buffered(conn) {
-        if (rt_text_byte(wrapping(data + at)) == I64{13} && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) == I64{10} && rt_text_byte(wrapping(wrapping(data + at) + I64{2})) == I64{13} && rt_text_byte(wrapping(wrapping(data + at) + I64{3})) == I64{10}) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{13} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{10} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{2})) == I64{13} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{3})) == I64{10}) {
             return at
         }
         at += I64{1}
@@ -991,12 +991,12 @@ ws_head_end: fn(conn: I64) -> I64 {
 
 ws_url_byte_bad: fn(byte: I64) -> Bool { byte <= I64{32} || byte == I64{127} }
 
-ws_port: fn(data: I64, start: I64, end: I64) -> I64 {
+ws_port: fn(data_value: I64, start: I64, end: I64) -> I64 {
     if (start >= end || end - start > I64{5}) { return I64{-1} }
     ^port: I64{0}
     ^at: start
     loop at < end {
-        digit: rt_text_byte(wrapping(data + at)) - I64{48}
+        digit: rt_text_byte(wrapping(data_value + at)) - I64{48}
         if (digit < I64{0} || digit > I64{9}) { return I64{-1} }
         port = port * I64{10} + digit
         at += I64{1}
@@ -1007,60 +1007,60 @@ ws_port: fn(data: I64, start: I64, end: I64) -> I64 {
 // `ws://authority[/path]` split into host (span start0/end8), port16 and the
 // path start24 (the URL's length when the path is `/`). False when invalid.
 ws_parse_url: fn(url: I64, parts: I64) -> Bool {
-    data: rt_text_data(url)
+    data_value: rt_text_data(url)
     length: rt_text_len(url)
-    if (length < I64{5} || !ws_bytes_equal(data, I64{5}, rt_static_text("ws://"), false)) {
+    if (length < I64{5} || !ws_bytes_equal(data_value, I64{5}, rt_static_text("ws://"), false)) {
         return false
     }
     ^authority_end: I64{5}
-    loop authority_end < length && rt_text_byte(wrapping(data + authority_end)) != (I64{47}) {
+    loop authority_end < length && rt_text_byte(wrapping(data_value + authority_end)) != (I64{47}) {
         authority_end += I64{1}
     }
     if (authority_end == I64{5}) { return false }
     ^at: I64{5}
     loop at < authority_end {
-        if (rt_text_byte(wrapping(data + at)) == I64{64}) { return false }
+        if (rt_text_byte(wrapping(data_value + at)) == I64{64}) { return false }
         at += I64{1}
     }
     ^host_start: I64{5}
     ^host_end: authority_end
     ^port: I64{80}
-    if (rt_text_byte(wrapping(data + I64{5})) == I64{91}) {
+    if (rt_text_byte(wrapping(data_value + I64{5})) == I64{91}) {
         ^close: I64{6}
-        loop close < authority_end && rt_text_byte(wrapping(data + close)) != (I64{93}) {
+        loop close < authority_end && rt_text_byte(wrapping(data_value + close)) != (I64{93}) {
             close += I64{1}
         }
         if (close == authority_end) { return false }
         host_start = I64{6}
         host_end = close
         if (close + I64{1} != authority_end) {
-            if (rt_text_byte(wrapping(wrapping(data + close) + I64{1})) != I64{58}) { return false }
-            port = ws_port(data, close + I64{2}, authority_end)
+            if (rt_text_byte(wrapping(wrapping(data_value + close) + I64{1})) != I64{58}) { return false }
+            port = ws_port(data_value, close + I64{2}, authority_end)
         }
     } else {
         ^colon: authority_end
-        loop colon > (I64{5}) && rt_text_byte(wrapping(wrapping(data + colon) - I64{1})) != (I64{58}) {
+        loop colon > (I64{5}) && rt_text_byte(wrapping(wrapping(data_value + colon) - I64{1})) != (I64{58}) {
             colon -= I64{1}
         }
         if (colon > I64{5}) {
             host_end = colon - I64{1}
             at = I64{5}
             loop at < host_end {
-                if (rt_text_byte(wrapping(data + at)) == I64{58}) { return false }
+                if (rt_text_byte(wrapping(data_value + at)) == I64{58}) { return false }
                 at += I64{1}
             }
-            port = ws_port(data, colon, authority_end)
+            port = ws_port(data_value, colon, authority_end)
         }
     }
     if (port < I64{0} || host_start == host_end) { return false }
     at = host_start
     loop at < host_end {
-        if ws_url_byte_bad(rt_text_byte(wrapping(data + at))) -> return false
+        if ws_url_byte_bad(rt_text_byte(wrapping(data_value + at))) -> return false
         at += I64{1}
     }
     at = authority_end
     loop at < length {
-        if ws_url_byte_bad(rt_text_byte(wrapping(data + at))) -> return false
+        if ws_url_byte_bad(rt_text_byte(wrapping(data_value + at))) -> return false
         at += I64{1}
     }
     net_put(parts, I64{0}, host_start)
@@ -1072,16 +1072,16 @@ ws_parse_url: fn(url: I64, parts: I64) -> Bool {
 
 // `host:port` (an IPv6 host bracketed), the port left off when `default` and
 // it is 80.
-ws_host_port: fn(data: I64, start: I64, end: I64, port: I64, always: Bool) -> I64 {
+ws_host_port: fn(data_value: I64, start: I64, end: I64, port: I64, always: Bool) -> I64 {
     text: jet_rt_string_builder_new()
     ^v6: false
     ^at: start
     loop at < end {
-        if (rt_text_byte(wrapping(data + at)) == I64{58}) { v6 = true }
+        if (rt_text_byte(wrapping(data_value + at)) == I64{58}) { v6 = true }
         at += I64{1}
     }
     if v6 -> jet_rt_string_builder_push(text, rt_static_text("["))
-    rt_text_append(text, data + start, end - start)
+    rt_text_append(text, data_value + start, end - start)
     if v6 -> jet_rt_string_builder_push(text, rt_static_text("]"))
     if (always || port != I64{80}) {
         jet_rt_string_builder_push(text, rt_static_text(":"))
@@ -1119,13 +1119,13 @@ ws_client_handshake: fn(conn: I64, key: I64, error: I64) -> I64 {
         jet_rt_free(parts, I64{32}, I64{8})
         return ws_fail(WS_ERROR_INVALID_URL, error)
     }
-    data: rt_text_data(url)
+    data_value: rt_text_data(url)
     host_start: net_word(parts, I64{0})
     host_end: net_word(parts, I64{8})
     port: net_word(parts, I64{16})
     path_start: net_word(parts, I64{24})
     jet_rt_free(parts, I64{32}, I64{8})
-    address: ws_host_port(data, host_start, host_end, port, true)
+    address: ws_host_port(data_value, host_start, host_end, port, true)
     scratch: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(scratch, I64{16})
     connected: jet_net_tcp_connect(address, scratch, wrapping(scratch + I64{8}))
@@ -1148,10 +1148,10 @@ ws_client_handshake: fn(conn: I64, key: I64, error: I64) -> I64 {
     request: jet_rt_string_builder_new()
     jet_rt_string_builder_push(request, rt_static_text("GET "))
     if (path_start == rt_text_len(url)) { jet_rt_string_builder_push(request, rt_static_text("/")) } else {
-        rt_text_append(request, data + path_start, rt_text_len(url) - path_start)
+        rt_text_append(request, data_value + path_start, rt_text_len(url) - path_start)
     }
     jet_rt_string_builder_push(request, rt_static_text(" HTTP/1.1\r\nHost: "))
-    host: ws_host_port(data, host_start, host_end, port, false)
+    host: ws_host_port(data_value, host_start, host_end, port, false)
     jet_rt_string_builder_push(request, host)
     jet_rt_string_drop(host)
     jet_rt_string_builder_push(request, rt_static_text("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: "))

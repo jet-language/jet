@@ -111,7 +111,7 @@ world_unsigned_before: fn(a: I64, b: I64) -> Bool {
     ((a < I64{0}) != (b < I64{0}) && a >= I64{0}) || ((a < I64{0}) == (b < I64{0}) && a < b)
 }
 
-world_decimal: fn(data: I64, value: I64) -> I64 {
+world_decimal: fn(data_value: I64, value: I64) -> I64 {
     // Divide unsigned bits by ten without exact-Int allocation.
     ^number: value
     ^count: I64{0}
@@ -119,7 +119,7 @@ world_decimal: fn(data: I64, value: I64) -> I64 {
         half: (number >> I64{1}) & I64{9223372036854775807}
         quotient: half /% I64{5}
         digit: wrapping(number - wrapping(quotient * I64{10}))
-        trap_put(wrapping(data + count), I64{48} + digit)
+        trap_put(wrapping(data_value + count), I64{48} + digit)
         count += I64{1}
         number = quotient
         if (number == I64{0}) { break }
@@ -127,9 +127,9 @@ world_decimal: fn(data: I64, value: I64) -> I64 {
     ^left: I64{0}
     ^right: count - I64{1}
     loop left < right {
-        byte: trap_byte(wrapping(data + left))
-        trap_put(wrapping(data + left), trap_byte(wrapping(data + right)))
-        trap_put(wrapping(data + right), byte)
+        byte: trap_byte(wrapping(data_value + left))
+        trap_put(wrapping(data_value + left), trap_byte(wrapping(data_value + right)))
+        trap_put(wrapping(data_value + right), byte)
         left += I64{1}
         right -= I64{1}
     }
@@ -140,14 +140,14 @@ world_decimal: fn(data: I64, value: I64) -> I64 {
 world_event: fn(world: I64, prefix: I64, first: I64, second: I64, numbers: I64) {
     length: sync_load(wrapping(prefix + I64{8}))
     text: scheduler_text_new(length + I64{41})
-    data: sync_load(text)
-    coll_copy(sync_load(prefix), data, length)
+    data_value: sync_load(text)
+    coll_copy(sync_load(prefix), data_value, length)
     ^used: length
-    if (numbers > I64{0}) { used += world_decimal(wrapping(data + used), first) }
+    if (numbers > I64{0}) { used += world_decimal(wrapping(data_value + used), first) }
     if (numbers > I64{1}) {
-        trap_put(wrapping(data + used), I64{58})
+        trap_put(wrapping(data_value + used), I64{58})
         used += I64{1}
-        used += world_decimal(wrapping(data + used), second)
+        used += world_decimal(wrapping(data_value + used), second)
     }
     sync_store(wrapping(text + I64{8}), used)
     jet_rt_string_drop(prefix)
@@ -174,14 +174,14 @@ world_increment: fn(address: I64) {
         return
     }
     timers: wrapping(world + I64{80})
-    data: sync_load(wrapping(timers + I64{16}))
+    data_value: sync_load(wrapping(timers + I64{16}))
     ^at: I64{0}
     loop at < sync_load(timers) {
-        sync_park_drop(sync_load(wrapping(data + (at + I64{2}) * I64{8})))
+        sync_park_drop(sync_load(wrapping(data_value + (at + I64{2}) * I64{8})))
         at += I64{3}
     }
     if (sync_load(wrapping(timers + I64{8})) != I64{0}) {
-        jet_rt_free(data, sync_load(wrapping(timers + I64{8})) * I64{8}, I64{8})
+        jet_rt_free(data_value, sync_load(wrapping(timers + I64{8})) * I64{8}, I64{8})
     }
     history: wrapping(world + I64{104})
     rows: sync_load(wrapping(history + I64{16}))
@@ -245,11 +245,11 @@ world_task_spawned: fn(world: I64) {
 // Swap-remove one timer, transferring its OWNED ParkSlot to the caller.
 world_timer_remove: fn(world: I64, index: I64) -> I64 {
     header: wrapping(world + I64{80})
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     count: sync_load(header) - I64{3}
-    slot: sync_load(wrapping(data + (index + I64{2}) * I64{8}))
+    slot: sync_load(wrapping(data_value + (index + I64{2}) * I64{8}))
     if index != count {
-        coll_copy(wrapping(data + count * I64{8}), wrapping(data + index * I64{8}), I64{24})
+        coll_copy(wrapping(data_value + count * I64{8}), wrapping(data_value + index * I64{8}), I64{24})
     }
     sync_store(header, count)
     slot
@@ -257,10 +257,10 @@ world_timer_remove: fn(world: I64, index: I64) -> I64 {
 
 world_timer_find: fn(world: I64, slot: I64) -> I64 {
     header: wrapping(world + I64{80})
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < sync_load(header) {
-        if (sync_load(wrapping(data + (at + I64{2}) * I64{8})) == slot) { return at }
+        if (sync_load(wrapping(data_value + (at + I64{2}) * I64{8})) == slot) { return at }
         at += I64{3}
     }
     I64{-1}
@@ -388,15 +388,15 @@ world_wait: fn(world: I64, accept_timer: Bool) {
     loop {
         sync_mutex_lock(wrapping(world + I64{8}))
         header: wrapping(world + I64{80})
-        data: sync_load(wrapping(header + I64{16}))
+        data_value: sync_load(wrapping(header + I64{16}))
         ^best: I64{-1}
         ^at: I64{0}
         loop at < sync_load(header) {
-            deadline: sync_load(wrapping(data + at * I64{8}))
+            deadline: sync_load(wrapping(data_value + at * I64{8}))
             if (deadline <= target) {
                 if (best < I64{0}) { best = at } else {
-                    old: sync_load(wrapping(data + best * I64{8}))
-                    if (deadline < old || (deadline == old && world_unsigned_before(sync_load(wrapping(data + (at + I64{1}) * I64{8})), sync_load(wrapping(data + (best + I64{1}) * I64{8}))))) {
+                    old: sync_load(wrapping(data_value + best * I64{8}))
+                    if (deadline < old || (deadline == old && world_unsigned_before(sync_load(wrapping(data_value + (at + I64{1}) * I64{8})), sync_load(wrapping(data_value + (best + I64{1}) * I64{8}))))) {
                         best = at
                     }
                 }
@@ -410,8 +410,8 @@ world_wait: fn(world: I64, accept_timer: Bool) {
             sync_mutex_unlock(wrapping(world + I64{8}))
             return jet_int_owned_from_i64(value)
         }
-        deadline: sync_load(wrapping(data + best * I64{8}))
-        sequence: sync_load(wrapping(data + (best + I64{1}) * I64{8}))
+        deadline: sync_load(wrapping(data_value + best * I64{8}))
+        sequence: sync_load(wrapping(data_value + (best + I64{1}) * I64{8}))
         slot: world_timer_remove(world, best)
         sync_store(wrapping(world + I64{24}), deadline)
         world_increment(wrapping(world + I64{64}))
@@ -429,12 +429,12 @@ world_wait: fn(world: I64, accept_timer: Bool) {
     world_require(world)
     sync_mutex_lock(wrapping(world + I64{8}))
     header: wrapping(world + I64{104})
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     count: sync_load(header)
     ^length: if (count == I64{0}) -> I64{0} else -> count - I64{1}
     ^at: I64{0}
     loop at < count {
-        length += sync_load(wrapping(sync_load(wrapping(data + at * I64{8})) + I64{8}))
+        length += sync_load(wrapping(sync_load(wrapping(data_value + at * I64{8})) + I64{8}))
         at += I64{1}
     }
     text: scheduler_text_new(length)
@@ -446,7 +446,7 @@ world_wait: fn(world: I64, accept_timer: Bool) {
             trap_put(wrapping(target + used), I64{10})
             used += I64{1}
         }
-        row: sync_load(wrapping(data + at * I64{8}))
+        row: sync_load(wrapping(data_value + at * I64{8}))
         size: sync_load(wrapping(row + I64{8}))
         coll_copy(sync_load(row), wrapping(target + used), size)
         used += size
@@ -603,12 +603,12 @@ world_stores_drop: fn(first: I64) {
 store_entry_swap: fn(entry: I64, expected: I64, expected_length: I64, next: I64, next_length: I64) -> Bool {
     old_length: if (expected_length < I64{0} || expected == I64{0}) -> I64{0} else -> expected_length
     new_length: if (next_length < I64{0} || next == I64{0}) -> I64{0} else -> next_length
-    data: sync_load(wrapping(entry + I64{16}))
+    data_value: sync_load(wrapping(entry + I64{16}))
     length: sync_load(wrapping(entry + I64{24}))
     ^same: length == old_length
     ^at: I64{0}
     loop same && at < length {
-        same = rt_text_byte(wrapping(data + at)) == host_u8_get(expected, at)
+        same = rt_text_byte(wrapping(data_value + at)) == host_u8_get(expected, at)
         at += I64{1}
     }
     if !same -> return false
@@ -618,7 +618,7 @@ store_entry_swap: fn(entry: I64, expected: I64, expected_length: I64, next: I64,
         rt_text_put(wrapping(replacement + at), host_u8_get(next, at))
         at += I64{1}
     }
-    if (length != I64{0}) { jet_rt_free(data, length, I64{1}) }
+    if (length != I64{0}) { jet_rt_free(data_value, length, I64{1}) }
     sync_store(wrapping(entry + I64{16}), replacement)
     sync_store(wrapping(entry + I64{24}), new_length)
     true
@@ -664,12 +664,12 @@ store_entry_swap: fn(entry: I64, expected: I64, expected_length: I64, next: I64,
 device_directory_of: fn(package: I64) -> I64 {
     if (rt_text_len(package) == I64{0}) { return I64{0} }
     path: jet_rt_string_builder_new()
-    data: rt_env_get(rt_static_text("XDG_DATA_HOME"))
-    if (data != I64{0} && rt_text_len(data) != I64{0}) { jet_rt_string_builder_push(path, data) } else {
+    data_value: rt_env_get(rt_static_text("XDG_DATA_HOME"))
+    if (data_value != I64{0} && rt_text_len(data_value) != I64{0}) { jet_rt_string_builder_push(path, data_value) } else {
         home: rt_env_get(rt_static_text("HOME"))
         if (home == I64{0} || rt_text_len(home) == I64{0}) {
             jet_rt_string_drop(home)
-            jet_rt_string_drop(data)
+            jet_rt_string_drop(data_value)
             jet_rt_string_drop(path)
             return I64{0}
         }
@@ -677,7 +677,7 @@ device_directory_of: fn(package: I64) -> I64 {
         jet_rt_string_builder_push(path, rt_static_text("/.local/share"))
         jet_rt_string_drop(home)
     }
-    jet_rt_string_drop(data)
+    jet_rt_string_drop(data_value)
     jet_rt_string_builder_push(path, rt_static_text("/"))
     jet_rt_string_builder_push(path, package)
     jet_rt_string_builder_finish(path)
@@ -732,13 +732,13 @@ device_store_entry: fn(store: I64) -> I64 {
 // Writes the [U8] `data` as `store`'s file: a temporary file beside it,
 // fsync, rename over the file, then fsync of the directory, so the file holds
 // either its old bytes or all of the new ones. The caller holds device_mutex.
-device_store_write: fn(store: I64, data: I64, length: I64) {
+device_store_write: fn(store: I64, data_value: I64, length: I64) {
     target: device_store_path(store, false)
     temporary: device_store_path(store, true)
     error: jet_rt_alloc(I64{8}, I64{8})
     sync_store(error, I64{0})
     ^written: jet_files_create_dirs_os(device_directory, error) == I64{1}
-    written = written && jet_files_write_bytes_os(temporary, data, length, error) == I64{1}
+    written = written && jet_files_write_bytes_os(temporary, data_value, length, error) == I64{1}
     written = written && jet_std_fs_fsync_raw(temporary, error) == I64{1}
     written = written && jet_files_atomic_rename_raw(temporary, target, error) == I64{1}
     if written -> ^_: jet_std_fs_fsync_raw(device_directory, error)

@@ -70,11 +70,11 @@ event_words_get: fn(base: I64, index: I64) -> I64 {
 // Order-preserving removal: registration order is dispatch order.
 event_words_remove: fn(base: I64, index: I64) {
     length: event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     last: length - I64{1}
     ^at: index
     loop at < last {
-        event_store(wrapping(data + at * I64{8}), event_word(wrapping(data + (at + I64{1}) * I64{8})))
+        event_store(wrapping(data_value + at * I64{8}), event_word(wrapping(data_value + (at + I64{1}) * I64{8})))
         at += I64{1}
     }
     event_store(base, length - I64{1})
@@ -87,8 +87,8 @@ event_words_take: fn(base: I64) {
     event_store(wrapping(base + I64{16}), I64{0})
 }
 
-event_words_free: fn(data: I64, capacity: I64) {
-    if (capacity != I64{0}) { jet_rt_free(data, capacity * I64{8}, I64{8}) }
+event_words_free: fn(data_value: I64, capacity: I64) {
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
 }
 
 event_release_closure: fn(env: I64, release: I64) {
@@ -169,11 +169,11 @@ event_sub_unsubscribe: fn(sub: I64) {
 // Gives the registered `sub` its observation note (EventNote64) while the
 // run publishes live snapshots: a fresh subscription identity under the
 // owner identity of `scope`. Returns the note, else 0.
-event_note_new: fn(sub: I64, source: I64, event: I64, scope: I64, priority: I64, counts: I64, capacity: I64, overflow: I64) -> I64 {
+event_note_new: fn(sub: I64, source: I64, event_value: I64, scope: I64, priority: I64, counts: I64, capacity: I64, overflow: I64) -> I64 {
     if !observe_live() -> return I64{0}
     note: jet_rt_alloc(I64{64}, I64{8})
     event_store(note, source)
-    event_store(wrapping(note + I64{8}), event)
+    event_store(wrapping(note + I64{8}), event_value)
     event_store(wrapping(note + I64{16}), event_word(wrapping(scope + I64{64})))
     event_store(wrapping(note + I64{24}), observe_event_id())
     event_store(wrapping(note + I64{32}), priority)
@@ -256,13 +256,13 @@ event_listener_release: fn(listener: I64) {
 event_scope_prune: fn(scope: I64) {
     base: wrapping(scope + I64{16})
     length: event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     ^kept: I64{0}
     ^at: I64{0}
     loop at < length {
-        sub: event_word(wrapping(data + at * I64{8}))
+        sub: event_word(wrapping(data_value + at * I64{8}))
         if event_sub_active(sub) {
-            event_store(wrapping(data + kept * I64{8}), sub)
+            event_store(wrapping(data_value + kept * I64{8}), sub)
             kept += I64{1}
         } else { event_sub_release(sub) }
         at += I64{1}
@@ -304,16 +304,16 @@ event_scope_release_hard: fn(scope: I64, cancel: Bool) {
     base: wrapping(scope + I64{40})
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_words_take(base)
     ^at: I64{0}
     loop at < length {
-        core: event_word(wrapping(data + at * I64{8}))
+        core: event_word(wrapping(data_value + at * I64{8}))
         if cancel -> async_hard_cancel(core)
         async_core_release(core)
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
 }
 
 // JetEventScope.cancel :635-647: once; every tracked subscription is
@@ -327,16 +327,16 @@ event_scope_release_hard: fn(scope: I64, cancel: Bool) {
     base: wrapping(scope + I64{16})
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_words_take(base)
     ^at: I64{0}
     loop at < length {
-        sub: event_word(wrapping(data + at * I64{8}))
+        sub: event_word(wrapping(data_value + at * I64{8}))
         event_sub_unsubscribe(sub)
         event_sub_release(sub)
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
     event_scope_release_hard(scope, true)
 }
 
@@ -365,15 +365,15 @@ event_scope_release_hard: fn(scope: I64, cancel: Bool) {
     base: wrapping(scope + I64{16})
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_scope_release_hard(scope, false)
     jet_rt_free(scope, I64{72}, I64{8})
     ^at: I64{0}
     loop at < length {
-        event_sub_release(event_word(wrapping(data + at * I64{8})))
+        event_sub_release(event_word(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
 }
 
 // ---- EventPolicy / EventTrace ----------------------------------------------
@@ -494,15 +494,15 @@ event_core_weak_release: fn(core: I64) {
     event_core_lock(core)
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_words_take(base)
     event_core_unlock(core)
     ^at: I64{0}
     loop at < length {
-        event_listener_release(event_word(wrapping(data + at * I64{8})))
+        event_listener_release(event_word(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
     event_core_weak_release(core)
 }
 
@@ -676,15 +676,15 @@ event_prune_listeners: fn(core: I64) {
     event_core_lock(core)
     // The last Event handle took the list once the strong count reached 0.
     length: if (sync_load(core) == I64{0}) -> I64{0} else -> event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     ^dropped: I64{0}
     ^removed: I64{0}
     ^kept: I64{0}
     ^at: I64{0}
     loop at < length {
-        listener: event_word(wrapping(data + at * I64{8}))
+        listener: event_word(wrapping(data_value + at * I64{8}))
         if event_sub_active(event_word(wrapping(listener + I64{32}))) {
-            event_store(wrapping(data + kept * I64{8}), listener)
+            event_store(wrapping(data_value + kept * I64{8}), listener)
             kept += I64{1}
         } else {
             if (dropped == I64{0}) { dropped = jet_rt_alloc(length * I64{8}, I64{8}) }

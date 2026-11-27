@@ -159,9 +159,9 @@ thread_register_tcb: fn(tid: I64, tcb: I64) {
     live: wrapping(thread_tls_registry + I64{64})
     count: sync_load(live)
     thread_words_grow(live, count + I64{2})
-    data: sync_load(wrapping(live + I64{16}))
-    sync_store(wrapping(data + count * I64{8}), tid)
-    sync_store(wrapping(data + (count + I64{1}) * I64{8}), tcb)
+    data_value: sync_load(wrapping(live + I64{16}))
+    sync_store(wrapping(data_value + count * I64{8}), tid)
+    sync_store(wrapping(data_value + (count + I64{1}) * I64{8}), tcb)
     sync_store(wrapping(tcb + THREAD_TCB_ROW), count)
     sync_store(live, count + I64{2})
 }
@@ -205,11 +205,11 @@ thread_sole_check: fn(tid: I64) {
     sync_mutex_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     count: sync_load(live)
-    data: sync_load(wrapping(live + I64{16}))
+    data_value: sync_load(wrapping(live + I64{16}))
     ^at: I64{0}
     loop at < count {
-        if (sync_load(wrapping(data + at * I64{8})) == tid) {
-            tcb: sync_load(wrapping(data + (at + I64{1}) * I64{8}))
+        if (sync_load(wrapping(data_value + at * I64{8})) == tid) {
+            tcb: sync_load(wrapping(data_value + (at + I64{1}) * I64{8}))
             sync_mutex_unlock(thread_tls_registry)
             thread_set_base(tcb)
             return
@@ -226,13 +226,13 @@ thread_sole_check: fn(tid: I64) {
 thread_unregister_tcb: fn(tcb: I64) {
     sync_mutex_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
-    data: sync_load(wrapping(live + I64{16}))
+    data_value: sync_load(wrapping(live + I64{16}))
     at: sync_load(wrapping(tcb + THREAD_TCB_ROW))
     last: sync_load(live) - I64{2}
     if at < last {
-        moved: sync_load(wrapping(data + (last + I64{1}) * I64{8}))
-        sync_store(wrapping(data + at * I64{8}), sync_load(wrapping(data + last * I64{8})))
-        sync_store(wrapping(data + (at + I64{1}) * I64{8}), moved)
+        moved: sync_load(wrapping(data_value + (last + I64{1}) * I64{8}))
+        sync_store(wrapping(data_value + at * I64{8}), sync_load(wrapping(data_value + last * I64{8})))
+        sync_store(wrapping(data_value + (at + I64{1}) * I64{8}), moved)
         sync_store(wrapping(moved + THREAD_TCB_ROW), at)
     }
     sync_store(live, last)
@@ -273,16 +273,16 @@ thread_words_grow: fn(header: I64, needed: I64) {
     }
     ^next: if (capacity == I64{0}) -> I64{8} else -> capacity
     loop next < needed -> next *= I64{2}
-    data: jet_rt_alloc(next * I64{8}, I64{8})
-    thread_zero(data, next * I64{8})
+    data_value: jet_rt_alloc(next * I64{8}, I64{8})
+    thread_zero(data_value, next * I64{8})
     old: sync_load(wrapping(header + I64{16}))
     count: sync_load(header)
     ^at: I64{0}
     loop at < count {
-        sync_store(wrapping(data + at * I64{8}), sync_load(wrapping(old + at * I64{8})))
+        sync_store(wrapping(data_value + at * I64{8}), sync_load(wrapping(old + at * I64{8})))
         at += I64{1}
     }
-    sync_store(wrapping(header + I64{16}), data)
+    sync_store(wrapping(header + I64{16}), data_value)
     sync_store(wrapping(header + I64{8}), next)
     if (capacity != I64{0}) { jet_rt_free(old, capacity * I64{8}, I64{8}) }
 }
@@ -797,8 +797,8 @@ thread_gone: fn(tid: I64) {
     if (tid <= I64{0}) {
         return
     }
-    process: host_call(I64{39}, I64{0}, I64{0}, I64{0})
-    loop host_call(I64{234}, process, tid, I64{0}) != (I64{-3}) { fiber_spin_yield() }
+    process_value: host_call(I64{39}, I64{0}, I64{0}, I64{0})
+    loop host_call(I64{234}, process_value, tid, I64{0}) != (I64{-3}) { fiber_spin_yield() }
 }
 
 // Gives up the handle: a finished thread's stack is released by the next
@@ -1015,19 +1015,19 @@ thread_synccall_until: fn(word: I64, value: I64) {
 thread_synccall_capture: fn(record: I64, captured: I64) -> I64 {
     sync_store(captured, I64{0})
     caller: thread_tid()
-    ^process: I64{0}
+    ^process_value: I64{0}
     #Unsafe("getpid retains no memory") {
-        process = host_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        process_value = host_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
     }
     ^installed: false
     target: wrapping(record + I64{32})
     live: wrapping(thread_tls_registry + I64{64})
-    data: sync_load(wrapping(live + I64{16}))
+    data_value: sync_load(wrapping(live + I64{16}))
     count: sync_load(live)
     ^at: I64{0}
     loop at < count {
-        tid: sync_load(wrapping(data + at * I64{8}))
-        tcb: sync_load(wrapping(data + (at + I64{1}) * I64{8}))
+        tid: sync_load(wrapping(data_value + at * I64{8}))
+        tcb: sync_load(wrapping(data_value + (at + I64{1}) * I64{8}))
         at += I64{2}
         if (tid == tcb || tid == caller) { next }
         // Installed again by every synccall, so a C library's handler for
@@ -1042,7 +1042,7 @@ thread_synccall_capture: fn(record: I64, captured: I64) -> I64 {
         ^sent: I64{-11}
         loop sent == (I64{-11}) {
             #Unsafe("tgkill names a live registered thread of this process") {
-                sent = host_syscall(I64{234}, process, tid, THREAD_SYNCCALL_SIGNAL, I64{0}, I64{0}, I64{0})
+                sent = host_syscall(I64{234}, process_value, tid, THREAD_SYNCCALL_SIGNAL, I64{0}, I64{0}, I64{0})
             }
         }
         // ESRCH: a thread that ended without detaching has nothing to change.

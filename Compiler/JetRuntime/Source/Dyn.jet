@@ -102,16 +102,16 @@ data_sequence_drop: fn(sequence: I64, kind: I64) {
     stride: if kind == DYN_OBJECT -> DYN_ENTRY_BYTES else if kind == DYN_BYTE_LIST -> RT_HOST_U8_STRIDE else -> DYN_ELEMENT_BYTES
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     capacity: dyn_word(wrapping(sequence + DATA_SEQUENCE_CAPACITY))
-    data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop kind != DYN_BYTE_LIST && at < length {
         if kind == DYN_OBJECT {
-            jet_rt_string_drop(dyn_word(wrapping(wrapping(data + at * stride) + DYN_ENTRY_KEY)))
-            jet_rt_handle_drop_dyn(dyn_word(wrapping(wrapping(data + at * stride) + DYN_ENTRY_VALUE)))
-        } else { jet_rt_handle_drop_dyn(dyn_word(wrapping(data + at * stride))) }
+            jet_rt_string_drop(dyn_word(wrapping(wrapping(data_value + at * stride) + DYN_ENTRY_KEY)))
+            jet_rt_handle_drop_dyn(dyn_word(wrapping(wrapping(data_value + at * stride) + DYN_ENTRY_VALUE)))
+        } else { jet_rt_handle_drop_dyn(dyn_word(wrapping(data_value + at * stride))) }
         at += I64{1}
     }
-    if (capacity != I64{0}) { jet_rt_free(data, capacity * stride, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * stride, I64{8}) }
     jet_rt_free(sequence, DATA_SEQUENCE_BYTES, I64{8})
 }
 
@@ -180,11 +180,11 @@ data_sequence_drop: fn(sequence: I64, kind: I64) {
 // Stream into one builder; avoid allocating one String for every delimiter.
 dyn_quote: fn(target: I64, text: I64) {
     rt_text_push_word(target, I64{34}, I64{1})
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     ^at: I64{0}
     loop at < length {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte == I64{34} || byte == I64{92}) {
             rt_text_push_word(target, I64{92}, I64{1})
             rt_text_push_word(target, byte, I64{1})
@@ -249,15 +249,15 @@ dyn_render: fn(target: I64, tree: I64) {
     object: kind == DYN_OBJECT
     rt_text_push_word(target, if object -> I64{123} else -> I64{91}, I64{1})
     length: dyn_word(wrapping(value + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(value + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(value + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
         if (at != I64{0}) { rt_text_push_word(target, I64{44}, I64{1}) }
         if object {
-            dyn_quote(target, dyn_word(wrapping(wrapping(data + at * DYN_ENTRY_BYTES) + DYN_ENTRY_KEY)))
+            dyn_quote(target, dyn_word(wrapping(wrapping(data_value + at * DYN_ENTRY_BYTES) + DYN_ENTRY_KEY)))
             rt_text_push_word(target, I64{58}, I64{1})
-            dyn_render(target, dyn_word(wrapping(wrapping(data + at * DYN_ENTRY_BYTES) + DYN_ENTRY_VALUE)))
-        } else { dyn_render(target, dyn_word(wrapping(data + at * DYN_ELEMENT_BYTES))) }
+            dyn_render(target, dyn_word(wrapping(wrapping(data_value + at * DYN_ENTRY_BYTES) + DYN_ENTRY_VALUE)))
+        } else { dyn_render(target, dyn_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))) }
         at += I64{1}
     }
     rt_text_push_word(target, if object -> I64{125} else -> I64{93}, I64{1})
@@ -467,10 +467,10 @@ DynNumberParts: struct {
     exponent_len: I64,
 }
 
-dyn_number_parts: fn(data: I64, len: I64) -> DynNumberParts {
+dyn_number_parts: fn(data_value: I64, len: I64) -> DynNumberParts {
     ^parts: DynNumberParts{negative: false, first: I64{0}, last: I64{0}, digits: I64{0}, adjust: I64{0}, exponent_at: len, exponent_len: I64{0}}
     ^at: I64{0}
-    if (len > I64{0} && rt_text_byte(data) == I64{45}) {
+    if (len > I64{0} && rt_text_byte(data_value) == I64{45}) {
         parts.negative = true
         at = I64{1}
     }
@@ -478,7 +478,7 @@ dyn_number_parts: fn(data: I64, len: I64) -> DynNumberParts {
     ^leading: true
     ^trailing: I64{0}
     loop at < len {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte == I64{101} || byte == I64{69}) {
             parts.exponent_at = at + I64{1}
             parts.exponent_len = len - at - I64{1}
@@ -609,10 +609,10 @@ dyn_object_find: fn(tree: I64, key: I64) -> I64 {
     if dyn_word(wrapping(tree + DYN_TAG)) != DYN_OBJECT -> return I64{0}
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        entry: wrapping(data + at * DYN_ENTRY_BYTES)
+        entry: wrapping(data_value + at * DYN_ENTRY_BYTES)
         if jet_rt_string_eq(dyn_word(wrapping(entry + DYN_ENTRY_KEY)), key) {
             return dyn_word(wrapping(entry + DYN_ENTRY_VALUE))
         }
@@ -688,11 +688,11 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
     }
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     words: if (length == I64{0}) -> I64{0} else -> jet_rt_alloc(length * I64{8}, I64{8})
     ^at: I64{0}
     loop at < length {
-        dyn_store(wrapping(words + at * I64{8}), jet_rt_string_clone(dyn_word(wrapping(wrapping(data + at * DYN_ENTRY_BYTES) + DYN_ENTRY_KEY))))
+        dyn_store(wrapping(words + at * I64{8}), jet_rt_string_clone(dyn_word(wrapping(wrapping(data_value + at * DYN_ENTRY_BYTES) + DYN_ENTRY_KEY))))
         at += I64{1}
     }
     dyn_store(output, words)
@@ -955,16 +955,16 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
     if (dyn_word(wrapping(tree + DYN_TAG)) != DYN_OBJECT) { return I64{0} }
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        entry: wrapping(data + at * DYN_ENTRY_BYTES)
+        entry: wrapping(data_value + at * DYN_ENTRY_BYTES)
         if (jet_rt_string_eq(dyn_word(wrapping(entry + DYN_ENTRY_KEY)), key)) {
             dyn_store(some, dyn_word(wrapping(entry + DYN_ENTRY_VALUE)))
             jet_rt_string_drop(dyn_word(wrapping(entry + DYN_ENTRY_KEY)))
             ^later: at + I64{1}
             loop later < length {
-                from: wrapping(data + later * DYN_ENTRY_BYTES)
+                from: wrapping(data_value + later * DYN_ENTRY_BYTES)
                 dyn_store(wrapping(wrapping(from - DYN_ENTRY_BYTES) + DYN_ENTRY_KEY), dyn_word(wrapping(from + DYN_ENTRY_KEY)))
                 dyn_store(wrapping(wrapping(from - DYN_ENTRY_BYTES) + DYN_ENTRY_VALUE), dyn_word(wrapping(from + DYN_ENTRY_VALUE)))
                 later += I64{1}
@@ -992,11 +992,11 @@ dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
 #Export(c) jet_dyn_set_path: fn(tree: I64, steps: I64, value: I64, site: I64, failure: I64) -> I64 {
     sequence: dyn_word(wrapping(steps + DYN_PAYLOAD))
     count: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^node: tree
     ^at: I64{0}
     loop at < count {
-        step: dyn_word(wrapping(data + at * DYN_ELEMENT_BYTES))
+        step: dyn_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))
         kind: dyn_word(wrapping(node + DYN_TAG))
         if (dyn_word(wrapping(step + DYN_TAG)) == DYN_TEXT) {
             key: dyn_word(wrapping(step + DYN_PAYLOAD))
@@ -1171,14 +1171,14 @@ dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
 // RFC4648 standard alphabet with padding.
 data_dyn_bytes_text: fn(sequence: I64) -> I64 {
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     alphabet: rt_static_text("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
     target: jet_rt_string_builder_new()
     ^at: I64{0}
     loop at < length {
-        a: host_u8_get(data, at)
-        b: if (at + I64{1} < length) -> host_u8_get(data, at + I64{1}) else -> I64{0}
-        c: if (at + I64{2} < length) -> host_u8_get(data, at + I64{2}) else -> I64{0}
+        a: host_u8_get(data_value, at)
+        b: if (at + I64{1} < length) -> host_u8_get(data_value, at + I64{1}) else -> I64{0}
+        c: if (at + I64{2} < length) -> host_u8_get(data_value, at + I64{2}) else -> I64{0}
         rt_text_push_scalar(target, rt_text_byte(wrapping(rt_text_data(alphabet) + (a >> I64{2}))))
         rt_text_push_scalar(target, rt_text_byte(wrapping(wrapping(rt_text_data(alphabet) + ((a & I64{3}) << I64{4})) + (b >> I64{4}))))
         rt_text_push_scalar(target, if (at + I64{1} < length) -> rt_text_byte(wrapping(wrapping(rt_text_data(alphabet) + ((b & I64{15}) << I64{2})) + (c >> I64{6}))) else -> I64{61})

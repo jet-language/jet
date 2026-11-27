@@ -121,7 +121,7 @@ dns_caseless_equal: fn(left: I64, left_length: I64, right: I64, right_length: I6
 // jet_net_dns_encode_name into the request (`out` already holds the header).
 dns_encode_name: fn(out: I64, name: I64, error: I64) -> Bool {
     length: dns_trim_dots_length(name)
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     zero: jet_rt_alloc(I64{8}, I64{8})
     trap_store(zero, I64{0})
     if (length == I64{0}) {
@@ -132,12 +132,12 @@ dns_encode_name: fn(out: I64, name: I64, error: I64) -> Bool {
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || rt_text_byte(wrapping(data + at)) == I64{46}) {
+        if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{46}) {
             label: at - start
             ^ascii: true
             ^scan: start
             loop scan < at {
-                if (rt_text_byte(wrapping(data + scan)) >= I64{128}) { ascii = false }
+                if (rt_text_byte(wrapping(data_value + scan)) >= I64{128}) { ascii = false }
                 scan += I64{1}
             }
             if (label == I64{0} || label > I64{63} || !ascii) {
@@ -147,7 +147,7 @@ dns_encode_name: fn(out: I64, name: I64, error: I64) -> Bool {
             }
             trap_store(zero, label)
             rt_text_append(out, zero, I64{1})
-            rt_text_append(out, data + start, label)
+            rt_text_append(out, data_value + start, label)
             start = at + I64{1}
         }
         at += I64{1}
@@ -400,12 +400,12 @@ dns_parse_response: fn(packet: I64, txid: I64, name: I64, qtype: I64, records_ou
 // sign, no scope, decimal u16) as a Socket56, or 0.
 dns_parse_socket: fn(text: I64) -> I64 {
     size: rt_text_len(text)
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     ^split: size
     ^at: size
     loop at > (I64{0}) {
         at -= I64{1}
-        if (rt_text_byte(wrapping(data + at)) == I64{58}) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{58}) {
             split = at
             break
         }
@@ -416,14 +416,14 @@ dns_parse_socket: fn(text: I64) -> I64 {
     ^port: I64{0}
     at = split + I64{1}
     loop at < size {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte < I64{48} || byte > I64{57}) { return I64{0} }
         port = port * I64{10} + byte - I64{48}
         if (port > I64{65535}) { return I64{0} }
         at += I64{1}
     }
-    bracketed: split >= I64{2} && rt_text_byte(data) == I64{91} && rt_text_byte(wrapping(wrapping(data + split) - I64{1})) == I64{93}
-    host: if bracketed -> rt_text_copy(wrapping(data + I64{1}), split - I64{2}) else -> rt_text_copy(data, split)
+    bracketed: split >= I64{2} && rt_text_byte(data_value) == I64{91} && rt_text_byte(wrapping(wrapping(data_value + split) - I64{1})) == I64{93}
+    host: if bracketed -> rt_text_copy(wrapping(data_value + I64{1}), split - I64{2}) else -> rt_text_copy(data_value, split)
     family: if bracketed -> I64{10} else -> I64{2}
     name: fd_c_path(host)
     address: jet_rt_alloc(I64{56}, I64{8})
@@ -847,8 +847,8 @@ dns_row: fn(answer: DNSAnswer, at: I64) -> I64 {
 
 // The Result<List, Text> carrier: ok writes (data, length), error writes the
 // message into the shared payload slot.
-dns_ok_list: fn(data_out: I64, length_out: I64, data: I64, length: I64) -> I64 {
-    trap_store(data_out, data)
+dns_ok_list: fn(data_out: I64, length_out: I64, data_value: I64, length: I64) -> I64 {
+    trap_store(data_out, data_value)
     trap_store(length_out, length)
     I64{1}
 }
@@ -1093,7 +1093,7 @@ dns_system_servers: fn(servers_out: I64) -> I64 {
         if (status < I64{0}) { jet_rt_string_drop(text) }
         return I64{0}
     }
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     size: rt_text_len(text)
     ^capacity: I64{8}
     ^servers: jet_rt_alloc(capacity * I64{8}, I64{8})
@@ -1101,9 +1101,9 @@ dns_system_servers: fn(servers_out: I64) -> I64 {
     ^start: I64{0}
     loop start < size {
         ^end: start
-        loop end < size && rt_text_byte(wrapping(data + end)) != (I64{10}) -> end += I64{1}
+        loop end < size && rt_text_byte(wrapping(data_value + end)) != (I64{10}) -> end += I64{1}
         ^line_end: start
-        loop line_end < end && rt_text_byte(wrapping(data + line_end)) != (I64{35}) {
+        loop line_end < end && rt_text_byte(wrapping(data_value + line_end)) != (I64{35}) {
             line_end += I64{1}
         }
         // Up to two whitespace-separated fields.
@@ -1114,13 +1114,13 @@ dns_system_servers: fn(servers_out: I64) -> I64 {
         ^second_end: I64{0}
         ^at: start
         loop at < line_end && fields < (I64{2}) {
-            loop at < line_end && dns_space_width(wrapping(data + at)) > (I64{0}) {
-                at += dns_space_width(wrapping(data + at))
+            loop at < line_end && dns_space_width(wrapping(data_value + at)) > (I64{0}) {
+                at += dns_space_width(wrapping(data_value + at))
             }
             if (at == line_end) { break }
             field: at
-            loop at < line_end && dns_space_width(wrapping(data + at)) == (I64{0}) {
-                at += rt_text_width(wrapping(data + at))
+            loop at < line_end && dns_space_width(wrapping(data_value + at)) == (I64{0}) {
+                at += rt_text_width(wrapping(data_value + at))
             }
             if (fields == I64{0}) {
                 first_start = field
@@ -1131,16 +1131,16 @@ dns_system_servers: fn(servers_out: I64) -> I64 {
             }
             fields += I64{1}
         }
-        if (fields == I64{2} && first_end - first_start == I64{10} && rt_text_equal_bytes(wrapping(data + first_start), rt_text_data(rt_static_text("nameserver")), I64{10})) {
+        if (fields == I64{2} && first_end - first_start == I64{10} && rt_text_equal_bytes(wrapping(data_value + first_start), rt_text_data(rt_static_text("nameserver")), I64{10})) {
             ^host_start: second_start
             ^host_end: second_end
-            loop host_start < host_end && (rt_text_byte(wrapping(data + host_start)) == I64{91} || rt_text_byte(wrapping(data + host_start)) == I64{93}) {
+            loop host_start < host_end && (rt_text_byte(wrapping(data_value + host_start)) == I64{91} || rt_text_byte(wrapping(data_value + host_start)) == I64{93}) {
                 host_start += I64{1}
             }
-            loop host_end > host_start && (rt_text_byte(wrapping(wrapping(data + host_end) - I64{1})) == I64{91} || rt_text_byte(wrapping(wrapping(data + host_end) - I64{1})) == I64{93}) {
+            loop host_end > host_start && (rt_text_byte(wrapping(wrapping(data_value + host_end) - I64{1})) == I64{91} || rt_text_byte(wrapping(wrapping(data_value + host_end) - I64{1})) == I64{93}) {
                 host_end -= I64{1}
             }
-            host: rt_text_copy(wrapping(data + host_start), host_end - host_start)
+            host: rt_text_copy(wrapping(data_value + host_start), host_end - host_start)
             shown: dns_server_text(host)
             jet_rt_string_drop(host)
             if (shown != I64{0}) {

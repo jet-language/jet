@@ -104,10 +104,10 @@ task_group_cancel_children: fn(group: I64) {
     sync_mutex_lock(wrapping(group + I64{8}))
     header: wrapping(group + I64{48})
     count: sync_load(header)
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < count {
-        child: sync_load(wrapping(data + at * I64{8}))
+        child: sync_load(wrapping(data_value + at * I64{8}))
         if (sync_load(wrapping(child + I64{152})) == I64{0}) {
             task_retain(child)
             scheduler_words_push(children, child)
@@ -259,15 +259,15 @@ task_group_close: fn(group: I64) {
     }
     count: sync_load(header)
     capacity: sync_load(wrapping(header + I64{8}))
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     thread_zero(header, I64{24})
     sync_mutex_unlock(wrapping(group + I64{8}))
     at = I64{0}
     loop at < count {
-        task_drop(sync_load(wrapping(data + at * I64{8})))
+        task_drop(sync_load(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    if (capacity != I64{0}) { jet_rt_free(data, capacity * I64{8}, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
     task_group_unlist(group)
     // A closer canceled and not shielded unwinds as `Canceled` once every
     // child has ended.
@@ -420,16 +420,16 @@ task_group_handles: fn(list: I64, spawn: Bool, meta: I64, invoke: I64, release: 
 #Export(c) jet_rt_native_task_group: fn(kind: I64, flatten: I64, list: I64, spawn: I64, body_meta: I64, invoke: I64, release: I64, ok_meta: I64, out: I64) -> I64 {
     handles: task_group_handles(list, (spawn & I64{255}) != I64{0}, body_meta, invoke, release)
     count: sync_load(handles)
-    data: sync_load(wrapping(handles + I64{16}))
-    winner: task_selection(data, count, kind, (flatten & I64{255}) != I64{0})
+    data_value: sync_load(wrapping(handles + I64{16}))
+    winner: task_selection(data_value, count, kind, (flatten & I64{255}) != I64{0})
     ^success: I64{0}
     if (winner >= I64{0}) {
-        chosen: sync_load(wrapping(data + winner * I64{8}))
+        chosen: sync_load(wrapping(data_value + winner * I64{8}))
         if {
             (kind != I64{0} || task_result_failed(chosen, (flatten & I64{255}) != I64{0})) -> {
                 success = task_take_outcome(chosen, (flatten & I64{255}) != I64{0}, out)
-                sync_store(wrapping(data + winner * I64{8}), I64{0})
-                task_selection_drain(data, count, true)
+                sync_store(wrapping(data_value + winner * I64{8}), I64{0})
+                task_selection_drain(data_value, count, true)
             }
             else -> {
                 element_meta: sync_load(wrapping(ok_meta + I64{56}))
@@ -438,9 +438,9 @@ task_group_handles: fn(list: I64, spawn: Bool, meta: I64, invoke: I64, release: 
                 ^at: I64{0}
                 success = I64{1}
                 loop at < count {
-                    child: sync_load(wrapping(data + at * I64{8}))
+                    child: sync_load(wrapping(data_value + at * I64{8}))
                     got: task_take_outcome(child, (flatten & I64{255}) != I64{0}, slot)
-                    sync_store(wrapping(data + at * I64{8}), I64{0})
+                    sync_store(wrapping(data_value + at * I64{8}), I64{0})
                     if (got == I64{0}) {
                         sync_store(out, sync_load(slot))
                         success = I64{0}
@@ -454,7 +454,7 @@ task_group_handles: fn(list: I64, spawn: Bool, meta: I64, invoke: I64, release: 
                     coll_list_drop(values, element_meta, I64{0})
                 }
                 jet_rt_free(values, I64{24}, I64{8})
-                task_selection_drain(data, count, success == I64{0})
+                task_selection_drain(data_value, count, success == I64{0})
             }
         }
     }

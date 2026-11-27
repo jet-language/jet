@@ -579,16 +579,16 @@ lk_mkquery: fn(name: I64, kind: I64, query: I64) -> I64 {
     // Go's id: random (the kernel's getrandom), so an off-path sender cannot
     // guess it; musl's realtime-clock nanoseconds only when that fails.
     ^id: I64{0}
-    random: jet_rt_alloc(I64{8}, I64{8})
-    thread_zero(random, I64{8})
-    if (rt_crypto_entropy_fill(random, I64{2}) == I64{0}) { id = net_load_uint(random, I64{2}) } else {
+    random_value: jet_rt_alloc(I64{8}, I64{8})
+    thread_zero(random_value, I64{8})
+    if (rt_crypto_entropy_fill(random_value, I64{2}) == I64{0}) { id = net_load_uint(random_value, I64{2}) } else {
         clock: jet_rt_alloc(I64{16}, I64{8})
         sync_clock_read(I64{0}, clock)
         nanoseconds: net_word(clock, I64{8})
         jet_rt_free(clock, I64{16}, I64{8})
         id = (nanoseconds + nanoseconds /% I64{65536}) & I64{65535}
     }
-    jet_rt_free(random, I64{8}, I64{8})
+    jet_rt_free(random_value, I64{8}, I64{8})
     rt_text_put(query, id >> I64{8})
     rt_text_put(wrapping(query + I64{1}), id & I64{255})
     size
@@ -644,21 +644,21 @@ lk_wait: fn(look: I64, state: I64, interest: I64, milliseconds: I64) -> I64 {
     result
 }
 
-lk_send_to: fn(state: I64, data: I64, length: I64, address: I64, flags: I64) -> I64 {
+lk_send_to: fn(state: I64, data_value: I64, length: I64, address: I64, flags: I64) -> I64 {
     scratch: jet_rt_alloc(I64{32}, I64{8})
     size: jet_socket_address_encode_raw(address, scratch)
-    result: net_socket_call(state, I64{44}, data, length, flags, scratch, size)
+    result: net_socket_call(state, I64{44}, data_value, length, flags, scratch, size)
     jet_rt_free(scratch, I64{32}, I64{8})
     result
 }
 
 // recvfrom with MSG_TRUNC: the datagram's full length (at most `length`
 // bytes stored) and its sender in Socket56 `from`, or -errno.
-lk_receive: fn(state: I64, data: I64, length: I64, from: I64) -> I64 {
+lk_receive: fn(state: I64, data_value: I64, length: I64, from: I64) -> I64 {
     scratch: jet_rt_alloc(I64{64}, I64{8})
     size: wrapping(scratch + I64{32})
     net_store_uint(size, I64{4}, I64{32})
-    ^result: net_socket_call(state, I64{45}, data, length, I64{32}, scratch, size)
+    ^result: net_socket_call(state, I64{45}, data_value, length, I64{32}, scratch, size)
     if (result >= I64{0} && !net_socket_decode(scratch, net_load_uint(size, I64{4}), from)) {
         result = I64{-22}
     }
@@ -1037,7 +1037,7 @@ lk_msend: fn(look: I64, queries: I64, count: I64) -> I64 {
 // dns_parse_callback: an A or AAAA record of the queried kind becomes the
 // next address; CNAME records only rename (unused here); -1 for a record of
 // the wrong size, which ends the parse.
-lk_record: fn(look: I64, kind: I64, data: I64, size: I64, wanted: I64) -> I64 {
+lk_record: fn(look: I64, kind: I64, data_value: I64, size: I64, wanted: I64) -> I64 {
     if (kind == I64{5}) { return I64{0} }
     count: net_word(look, LK_COUNT)
     if (count >= LK_ADDRESSES) { return I64{0} }
@@ -1048,7 +1048,7 @@ lk_record: fn(look: I64, kind: I64, data: I64, size: I64, wanted: I64) -> I64 {
     row: wrapping(net_word(look, LK_ROWS) + count * LK_ROW)
     thread_zero(row, LK_ROW)
     net_put(row, I64{0}, if (kind == I64{1}) -> I64{4} else -> I64{6})
-    rt_text_bytes_copy(wrapping(row + I64{8}), data, size)
+    rt_text_bytes_copy(wrapping(row + I64{8}), data_value, size)
     net_put(look, LK_COUNT, count + I64{1})
     I64{0}
 }

@@ -46,14 +46,14 @@ journey_color_end: fn(out: I64, color: Bool) {
 // Whole path segments shed first; basename is always the floor.
 journey_path_start: fn(file: I64, budget: I64) -> {offset: I64, ellipsis: Bool} {
     if jet_char_len(file) <= budget -> return {offset: I64{0}, ellipsis: false}
-    data: rt_text_data(file)
+    data_value: rt_text_data(file)
     length: rt_text_len(file)
     ^start: I64{0}
     ^at: I64{0}
     ^remaining: jet_char_len(file)
     loop at < length {
-        scalar: rt_text_decode(wrapping(data + at))
-        at += rt_text_width(wrapping(data + at))
+        scalar: rt_text_decode(wrapping(data_value + at))
+        at += rt_text_width(wrapping(data_value + at))
         remaining -= I64{1}
         if (scalar == I64{47}) {
             start = at
@@ -75,10 +75,10 @@ journey_push_spaces: fn(out: I64, count: I64) {
 // Wrap one single line (`data[0..<length]`, no embedded newlines) cleanly at
 // `width` Unicode scalar columns onto continuation lines indented by
 // `cont_indent` spaces, with zero truncation. `width == 0` disables wrapping.
-journey_wrap_line: fn(out: I64, data: I64, length: I64, width: I64, cont_indent: I64, color: Bool) {
+journey_wrap_line: fn(out: I64, data_value: I64, length: I64, width: I64, cont_indent: I64, color: Bool) {
     if (width <= I64{0}) {
         journey_color_start(out, color)
-        rt_text_append(out, data, length)
+        rt_text_append(out, data_value, length)
         journey_color_end(out, color)
         return
     }
@@ -89,7 +89,8 @@ journey_wrap_line: fn(out: I64, data: I64, length: I64, width: I64, cont_indent:
         budget: if width > indent -> width - indent else -> I64{1}
         // Skip leading spaces on wrapped continuation lines.
         if !first {
-            loop (start < length && rt_text_byte(wrapping(data + start)) == I64{32}) {
+            space: I64{32}
+            loop start < length && rt_text_byte(wrapping(data_value + start)) == space {
                 start += I64{1}
             }
             if (start >= length) { break }
@@ -99,8 +100,8 @@ journey_wrap_line: fn(out: I64, data: I64, length: I64, width: I64, cont_indent:
         ^last_space_at: I64{-1}
         ^last_space_cols: I64{0}
         loop at < length && cols < budget {
-            scalar: rt_text_decode(wrapping(data + at))
-            step: rt_text_width(wrapping(data + at))
+            scalar: rt_text_decode(wrapping(data_value + at))
+            step: rt_text_width(wrapping(data_value + at))
             if (scalar == I64{32} && cols > I64{0}) {
                 last_space_at = at
                 last_space_cols = cols
@@ -111,13 +112,13 @@ journey_wrap_line: fn(out: I64, data: I64, length: I64, width: I64, cont_indent:
         ^cut: at
         if (at < length && last_space_at > start && last_space_cols > I64{0}) {
             // Break cleanly at word boundary if next char isn't already a space.
-            if (rt_text_byte(wrapping(data + at)) != I64{32}) {
+            if (rt_text_byte(wrapping(data_value + at)) != I64{32}) {
                 cut = last_space_at
             }
         }
         journey_color_start(out, color)
         if (indent > I64{0}) -> journey_push_spaces(out, indent)
-        rt_text_append(out, wrapping(data + start), cut - start)
+        rt_text_append(out, wrapping(data_value + start), cut - start)
         journey_color_end(out, color)
         start = cut
         first = false
@@ -129,19 +130,19 @@ journey_wrap_line: fn(out: I64, data: I64, length: I64, width: I64, cont_indent:
 journey_wrap_text: fn(text: I64, width: I64) -> I64 {
     if (width <= I64{0}) { return jet_rt_string_clone(text) }
     out: jet_rt_string_builder_new()
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     ^line_start: I64{0}
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(data + at)) == I64{10}) {
-            journey_wrap_line(out, wrapping(data + line_start), at - line_start, width, I64{4}, false)
+        if (rt_text_byte(wrapping(data_value + at)) == I64{10}) {
+            journey_wrap_line(out, wrapping(data_value + line_start), at - line_start, width, I64{4}, false)
             line_start = at + I64{1}
         }
         at += I64{1}
     }
     if (line_start < length) {
-        journey_wrap_line(out, wrapping(data + line_start), length - line_start, width, I64{4}, false)
+        journey_wrap_line(out, wrapping(data_value + line_start), length - line_start, width, I64{4}, false)
     }
     out
 }
@@ -206,12 +207,12 @@ journey_source_line: fn(out: I64, hop: I64, width: I64, color: Bool) {
     if (journey == I64{0}) { return out }
     origin: rt_text_word(wrapping(journey + JOURNEY_ORIGIN))
     count: rt_text_word(wrapping(journey + JOURNEY_HOPS))
-    data: rt_text_word(wrapping(wrapping(journey + JOURNEY_HOPS) + I64{16}))
+    data_value: rt_text_word(wrapping(wrapping(journey + JOURNEY_HOPS) + I64{16}))
     ^widest: if (origin == I64{0}) -> I64{0} else -> journey_fixed_columns(origin, I64{0}, true)
     ^total: I64{0}
     ^row: I64{0}
     loop row < count {
-        hop: rt_text_word(wrapping(data + row * I64{8}))
+        hop: rt_text_word(wrapping(data_value + row * I64{8}))
         fixed: journey_fixed_columns(hop, row + I64{1}, true)
         if fixed > widest -> widest = fixed
         total = wrapping(total + rt_text_word(wrapping(hop + HOP_COUNT))) & I64{4294967295}
@@ -235,7 +236,7 @@ journey_source_line: fn(out: I64, hop: I64, width: I64, color: Bool) {
     }
     row = I64{0}
     loop row < count {
-        journey_hop_line(out, rt_text_word(wrapping(data + row * I64{8})), row + I64{1}, width, budget, color)
+        journey_hop_line(out, rt_text_word(wrapping(data_value + row * I64{8})), row + I64{1}, width, budget, color)
         row += I64{1}
     }
     out

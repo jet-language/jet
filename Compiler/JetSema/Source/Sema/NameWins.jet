@@ -130,8 +130,7 @@ sema_name_wins_with_edits: fn(base: ^^Diagnostic, primary_span: Span, extra_span
 
 // Whether the byte immediately preceding `span` (ignoring spaces/tabs) is `.`,
 // meaning `span` is a member/field access rather than a local identifier.
-sema_name_wins_after_dot: fn(source: String, span: Span) -> Bool Never! {
-    bytes: source.bytes()
+sema_name_wins_after_dot: fn(bytes: [U8], span: Span) -> Bool Never! {
     if span.start <= 0 || span.start > bytes.len() -> return false
     ^back: span.start - 1
     loop back >= 0 && (bytes[back] == 32 || bytes[back] == 9) {
@@ -140,12 +139,11 @@ sema_name_wins_after_dot: fn(source: String, span: Span) -> Bool Never! {
     back >= 0 && bytes[back] == 46
 }
 
-// Whether `span` in `source` spells `name` exactly and is not preceded by `.`.
-sema_name_wins_span_matches: fn(source: String, span: Span, name: String) -> Bool Never! {
-    bytes: source.bytes()
+// Whether `span` in `bytes` spells `name` exactly and is not preceded by `.`.
+sema_name_wins_span_matches: fn(bytes: [U8], span: Span, name: String) -> Bool Never! {
     needle: name.bytes()
     if span.start < 0 || span.end > bytes.len() || span.end - span.start != needle.len() -> return false
-    if sema_name_wins_after_dot(source, span) -> return false
+    if sema_name_wins_after_dot(bytes, span) -> return false
     ^i: 0
     loop i < needle.len() {
         if bytes[span.start + i] != needle[i] -> return false
@@ -157,15 +155,16 @@ sema_name_wins_span_matches: fn(source: String, span: Span, name: String) -> Boo
 // Collects every reference span to local/param `symbol` in the current function.
 sema_name_wins_local_ref_spans: fn(symbol: Symbol, source: String, check: SemaBodyCheck) -> [Span] Never! {
     ^spans: [Span]{}
+    bytes: source.bytes()
     loop reference in check.context.name_references {
         if reference.symbol.id == symbol.id && (reference.kind == Val(SymbolKind.Local) || reference.kind == Val(SymbolKind.Parameter)) {
-            if sema_name_wins_span_matches(source, reference.span, symbol.name) {
+            if sema_name_wins_span_matches(bytes, reference.span, symbol.name) {
                 spans.push(reference.span)
             }
         }
     }
     loop reference in check.state.references {
-        if reference.def_id == symbol.id && sema_name_wins_span_matches(source, reference.use_span, symbol.name) {
+        if reference.def_id == symbol.id && sema_name_wins_span_matches(bytes, reference.use_span, symbol.name) {
             spans.push(reference.use_span)
         }
     }
