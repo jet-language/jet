@@ -113,6 +113,16 @@ jet_cli_format_run: fn(request: JetCLIFmtRequest, json: Bool) -> JetDriverVerbOu
         return JetDriverVerbOutput{stdout: "", stderr: stderr, exit_code: if request.check -> JET_DRIVER_EXIT_USER_ERROR else -> JET_DRIVER_EXIT_USAGE}
     }
     display_root: jet_cli_manifest_root(cwd) ?? cwd
+    // `--stdout` prints each formatted source and writes none; several files
+    // each follow a `==> path <==` header.
+    if request.stdout && !request.check {
+        ^printed: ""
+        loop result in results {
+            if results.len() > 1 -> printed = "{printed}==> {jet_cli_fmt_relative(result.path, display_root)} <==\n"
+            printed = "{printed}{if result.changed -> result.formatted else -> result.original}"
+        }
+        return JetDriverVerbOutput{stdout: printed, stderr: skipped, exit_code: if refused -> JET_DRIVER_EXIT_USAGE else -> JET_DRIVER_EXIT_OK}
+    }
     if request.check {
         ^dirty: [JetCLIFmtFile]{}
         loop result in results {
@@ -155,7 +165,12 @@ jet_cli_format_run: fn(request: JetCLIFmtRequest, json: Bool) -> JetDriverVerbOu
                 }
                 else -> {
                     // JSON names the original path without --diff.
-                    stdout = "{stdout}{relative[index]}\n"
+                    if {
+                        request.check_lines -> {
+                            stdout = "{stdout}{jet_cli_fmt_changed_lines(relative[index], jet_format_unified_diff(relative[index], dirty[index].original, dirty[index].formatted))}"
+                        }
+                        else -> stdout = "{stdout}{relative[index]}\n"
+                    }
                     if request.diff {
                         stdout = "{stdout}{jet_format_unified_diff(relative[index], dirty[index].original, dirty[index].formatted)}"
                     }
@@ -173,4 +188,21 @@ jet_cli_format_run: fn(request: JetCLIFmtRequest, json: Bool) -> JetDriverVerbOu
     // Write mode emits no success status, including --json. A refused
     // package.jet still fails the run.
     JetDriverVerbOutput{stdout: "", stderr: stderr, exit_code: if refused -> JET_DRIVER_EXIT_USAGE else -> JET_DRIVER_EXIT_OK}
+}
+
+// `jet fmt --check-lines`: one `path:first-last` line (`path:first` for one
+// line) per hunk of the unified `diff`, numbered in the source as written. A
+// hunk that only adds lines names the line it follows.
+jet_cli_fmt_changed_lines: fn(path: String, diff: String) -> String Never! {
+    ^out: ""
+    loop line in diff.split("\n") {
+        if !line.starts_with("@@ -") -> next
+        parts: line.slice(4..<line.len()).before(" ").split(",").to_list()
+        if parts.len() != 2 -> next
+        first: Int.parse(parts[0]) ?? 0
+        count: Int.parse(parts[1]) ?? 0
+        span: if count <= 1 -> "{first}" else -> "{first}-{first + count - 1}"
+        out = "{out}{path}:{span}\n"
+    }
+    out
 }

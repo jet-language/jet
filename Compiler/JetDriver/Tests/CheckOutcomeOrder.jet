@@ -1,0 +1,48 @@
+// `jet check` human output (jet_driver_check_outcome): a failing check shows
+// its warnings first and its errors last, so the errors end the output;
+// `--errors` keeps only the errors and `--warnings` only the warnings, and
+// the exit status is the check's either way.
+use {
+    jet_foundation.[Diagnostic, Span, diagnostic_from_registry]
+    jet_driver.[jet_driver_check_outcome]
+}
+
+priv check_order_source: fn() -> String Never! { "helper: fn() {{}}\nrun: fn() {{ pirnt(1) }}\n" }
+
+priv check_order_reports: fn() -> [Diagnostic] Never! {
+    error: diagnostic_from_registry("E0102", Val(Span{start: 28, end: 33}), "Nothing named `pirnt` exists here", "why e", "fix e")
+    warning: diagnostic_from_registry("L0104", Val(Span{start: 0, end: 6}), "Private function `helper` is never called or used as a value.", "why w", "fix w")
+    // The error comes first, as sema reports it; the outcome reorders.
+    [Diagnostic]{error, warning}
+}
+
+#Test("check_outcome_prints_warnings_then_errors_last") {
+    out: jet_driver_check_outcome("demo.jet", check_order_source(), check_order_reports(), false, false)
+    assert_eq(out.exit_code, 1)
+    warning_at: out.stderr.find("Private function `helper`") ?? -1
+    error_at: out.stderr.find("Nothing named `pirnt`") ?? -1
+    assert(warning_at >= 0 && error_at > warning_at, "the warning prints before the error:\n{out.stderr}")
+    assert(out.stderr.contains("1 problem found\nRun `jet explain Jet.UnknownFunction`"), "the error summary ends the output:\n{out.stderr}")
+}
+
+#Test("check_outcome_errors_flag_shows_errors_only") {
+    out: jet_driver_check_outcome("demo.jet", check_order_source(), check_order_reports(), false, false, "errors")
+    assert_eq(out.exit_code, 1)
+    assert(!out.stderr.contains("Private function `helper`"), "no warning under --errors:\n{out.stderr}")
+    assert(out.stderr.contains("Nothing named `pirnt`"), "the error shows:\n{out.stderr}")
+}
+
+#Test("check_outcome_warnings_flag_shows_warnings_only_and_still_fails") {
+    out: jet_driver_check_outcome("demo.jet", check_order_source(), check_order_reports(), false, false, "warnings")
+    assert_eq(out.exit_code, 1)
+    assert(out.stderr.contains("Private function `helper`"), "the warning shows:\n{out.stderr}")
+    assert(!out.stderr.contains("Nothing named `pirnt`"), "no error under --warnings:\n{out.stderr}")
+    assert(out.stderr.contains("1 warning found; 1 error hidden by `--warnings`"), "the hidden errors are counted:\n{out.stderr}")
+}
+
+#Test("check_outcome_errors_flag_on_a_warning_only_check_passes") {
+    warning: diagnostic_from_registry("L0104", Val(Span{start: 0, end: 6}), "Private function `helper` is never called or used as a value.", "why w", "fix w")
+    out: jet_driver_check_outcome("demo.jet", "helper: fn() {{}}\n", [Diagnostic]{warning}, false, false, "errors")
+    assert_eq(out.exit_code, 0)
+    assert_eq(out.stderr, "OK: `demo.jet` has no errors (1 warning hidden by `--errors`)\n")
+}
