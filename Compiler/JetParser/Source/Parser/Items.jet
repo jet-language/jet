@@ -97,6 +97,7 @@ use {
     ]
     jet_lexer.[
         TOKEN_BANG,
+        TOKEN_BLOCK_COMMENT,
         TOKEN_COLON,
         TOKEN_COMMA,
         TOKEN_DOT,
@@ -627,6 +628,67 @@ parser_parse_marker: fn(state: ^JetParserState) -> Marker {
     Marker{name: parser_value(state, name), negated: negated, name_span: name.span, args: args.args, arg_labels: args.labels, span: parser_cover(hash.span, end), ct: None, required: args.required}
 }
 
+// A marker list `#[A, B(x), !C]` at a site that reads its markers one at a
+// time (a parameter, an arm, a statement or block, a type use) is the same
+// markers written `#A #B(x) #!C`, in order. The list is rewritten in place:
+// its `[` and `]` become trivia and each top-level `,` the next marker's `#`,
+// so no token index the parse already holds moves. A trailing comma names no
+// marker and becomes trivia too. Declaration sites read the list as one group
+// (parser_parse_marker_group_list) instead.
+parser_flatten_marker_list: fn(state: ^JetParserState) {
+    if parser_current_kind(^state) != TOKEN_HASH || parser_kind_at(^state, 1) != TOKEN_LBRACKET -> return
+    ^open: state.position + 1
+    loop open < state.tokens.len() && parser_is_trivia(state.tokens[open].kind) -> open += 1
+    ^index: open + 1
+    ^depth: 0
+    ^close: -1
+    ^commas: [Int]{}
+    loop index < state.tokens.len() {
+        kind: state.tokens[index].kind
+        if kind == TOKEN_EOF -> break
+        if depth == 0 && kind == TOKEN_RBRACKET {
+            close = index
+            break
+        }
+        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE -> depth += 1
+        if (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE) && depth > 0 -> depth -= 1
+        if depth == 0 && kind == TOKEN_COMMA -> commas.push(index)
+        index += 1
+    }
+    if close < 0 -> return
+    state.tokens[open].kind = TOKEN_BLOCK_COMMENT
+    state.tokens[close].kind = TOKEN_BLOCK_COMMENT
+    ^separators: 0
+    loop comma in commas {
+        ^after: comma + 1
+        loop after < close && parser_is_trivia(state.tokens[after].kind) -> after += 1
+        if after == close {
+            state.tokens[comma].kind = TOKEN_BLOCK_COMMENT
+            next
+        }
+        // The next marker's `#` reaches its name, as a written `#Name` does.
+        state.tokens[comma].kind = TOKEN_HASH
+        state.tokens[comma].span = Span{start: state.tokens[comma].span.start, end: state.tokens[after].span.start}
+        separators += 1
+    }
+    // Brackets group two or more markers at every slot; one stays bare (E0999).
+    if separators == 0 && !parser_aborting(^state) {
+        span: Span{start: state.tokens[state.position].span.start, end: state.tokens[close].span.end}
+        ^first: open + 1
+        loop first < close && parser_is_trivia(state.tokens[first].kind) -> first += 1
+        ^last: close - 1
+        loop last > first && parser_is_trivia(state.tokens[last].kind) -> last -= 1
+        inner_start: state.tokens[first].span.start
+        inner_end: state.tokens[last].span.end
+        if first >= close || inner_start < state.source_offset || inner_end > parser_source_end_offset(state) || inner_end <= inner_start {
+            state.diagnostics.push(diagnostic_from_registry("E0999", Val(span), "one marker is written without brackets", "brackets group two or more markers; one marker stays bare", "write the marker bare, without `[` and `]`"))
+            return
+        }
+        written: parser_source_slice(state, inner_start, inner_end)
+        state.diagnostics.push(diagnostic_with_structured_edit(diagnostic_from_registry("E0999", Val(span), "one marker is written without brackets", "brackets group two or more markers; one marker stays bare", "replace `#[{written}]` with `#{written}`"), TextEdit{span: span, new_text: "#{written}"}))
+    }
+}
+
 // A marker writes parentheses exactly when it passes arguments,
 // so `#Name()` of a rule that takes arguments is a leftover pair. It is E0999
 // at `(`…`)` with the delete edit, and parsing goes on so `jet fmt` can apply
@@ -996,15 +1058,18 @@ parser_validate_variadic_params: fn(state: ^JetParserState, params: [Param]) {
 
 parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
     ^root: false
-    if parser_current_kind(^state) == TOKEN_HASH {
+    // A parameter takes any number of markers, bare or as one `#[…]` list.
+    parser_flatten_marker_list(^state)
+    loop parser_current_kind(^state) == TOKEN_HASH {
         marker: parser_parse_marker(^state)
-        root = parser_marker_is_hook(state, marker, MarkerHook.Root)
+        if parser_marker_is_hook(state, marker, MarkerHook.Root) -> root = true
         // An unregistered name applies to the parameter site, where sema
         // reports it from the shared applied-rule vocabulary (E0927).
         if !marker_registered(marker.name) {
             span: marker.span
             state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(span), site: Val(RuleSite.Parameter)})
         }
+        parser_flatten_marker_list(^state)
     }
     ^convention: AccessConvention.Read
     access_kind: parser_current_kind(^state)

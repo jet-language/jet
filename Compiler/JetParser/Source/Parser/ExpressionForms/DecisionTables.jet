@@ -102,8 +102,16 @@ parser_if_table_has_statement_arm: fn(state: JetParserState) -> Bool Never! {
         }
         // A `#Through` arm runs on into the next arm's body, a statement
         // table's form; sema refuses it when the table gives a value (E1128).
+        // It may stand in an arm's `#[…]` marker list.
         if braces == 1 && parens == 0 && brackets == 0 && kind == TOKEN_HASH && index + 1 < state.tokens.len() {
             if state.tokens[index + 1].kind == TOKEN_IDENT && parser_value(state, state.tokens[index + 1]) == "Through" -> return true
+            if state.tokens[index + 1].kind == TOKEN_LBRACKET {
+                ^at: index + 2
+                loop at < state.tokens.len() && state.tokens[at].kind != TOKEN_RBRACKET && state.tokens[at].kind != TOKEN_EOF {
+                    if state.tokens[at].kind == TOKEN_IDENT && parser_value(state, state.tokens[at]) == "Through" -> return true
+                    at += 1
+                }
+            }
         }
         if kind == TOKEN_LBRACE -> braces += 1
         if kind == TOKEN_RBRACE {
@@ -604,6 +612,11 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
         parser_skip_semicolons(^state)
         ^prefix_catch_all: Span?{None}
         ^arm_before_end: parser_previous_end(state)
+        ^more_markers: true
+        loop more_markers {
+            arm_at: parser_current(^state).span.start
+            more_markers = parser_parse_arm_marker(^state, arm_at)
+        }
         if parser_at_arm_catch_all(^state) {
             catch_start: parser_current(^state).span.start
             catch_span: parser_parse_arm_catch_all(^state, catch_start)
@@ -612,6 +625,11 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
             } else if catch_span == .Val(bad_catch) {
                 parser_add_error_code(^state, "E0641", bad_catch, "`#CatchAll` is only valid before an `else` arm", "`#CatchAll` marks a closed-set `else` arm as an intentional catch-all for unlisted cases", "write `#CatchAll else -> ...`")
             }
+        }
+        more_markers = true
+        loop more_markers {
+            arm_at: parser_current(^state).span.start
+            more_markers = parser_parse_arm_marker(^state, arm_at)
         }
         kind: parser_current_kind(^state)
         if kind == TOKEN_KW_ELSE {

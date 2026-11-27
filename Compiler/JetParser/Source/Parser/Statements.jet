@@ -1222,8 +1222,11 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: Expr, start: Span, op:
                 prefix_catch_all = parser_parse_arm_catch_all(^state, token.span.start)
                 next
             }
-            if !parser_at_arm_through(^state) -> break
-            prefix_through = parser_parse_arm_through(^state, token.span.start)
+            if parser_at_arm_through(^state) {
+                prefix_through = parser_parse_arm_through(^state, token.span.start)
+                next
+            }
+            if !parser_parse_arm_marker(^state, token.span.start) -> break
         }
         if prefix_catch_all != None || prefix_through != None {
             token = parser_current(^state)
@@ -1280,7 +1283,21 @@ parser_parse_arm_through: fn(state: ^JetParserState, arm_start: Int) -> Span? {
 }
 
 parser_at_arm_through: fn(state: ^JetParserState) -> Bool {
+    parser_flatten_marker_list(^state)
     parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value(state, parser_lookahead(^state, 1)) == "Through"
+}
+
+// Any other marker before an arm (`#[Through, Audited] .Error -> …`) is an
+// Arm-site application, so the marker registry checks it like any other rule.
+// False when no such marker stands at the cursor.
+parser_parse_arm_marker: fn(state: ^JetParserState, arm_start: Int) -> Bool {
+    parser_flatten_marker_list(^state)
+    if parser_current_kind(^state) != TOKEN_HASH || parser_kind_at(^state, 1) != TOKEN_IDENT -> return false
+    if !parser_pascal_name(parser_value_at(^state, 1)) -> return false
+    if parser_at_arm_through(^state) || parser_at_arm_catch_all(^state) -> return false
+    marker: parser_parse_marker(^state)
+    state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: arm_start, end: marker.span.end}), site: Val(RuleSite.Arm)})
+    true
 }
 
 // A marker written after an arm's body, on the body's own line
@@ -1314,6 +1331,7 @@ parser_parse_arm_catch_all: fn(state: ^JetParserState, arm_start: Int) -> Span? 
 }
 
 parser_at_arm_catch_all: fn(state: ^JetParserState) -> Bool {
+    parser_flatten_marker_list(^state)
     parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value(state, parser_lookahead(^state, 1)) == "CatchAll"
 }
 
@@ -2501,6 +2519,9 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> Stmt {
         }
         return Stmt.Expr{expr: Expr.Unit{span: start, id: parser_node_id(^state)}}
     }
+    // `#[A, B] stmt` is `#A #B stmt`: each marker governs the marked
+    // statement after it.
+    parser_flatten_marker_list(^state)
     hash: parser_bump(^state)
     ^negated: false
     if parser_current_kind(^state) == TOKEN_BANG {
@@ -2617,7 +2638,17 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> Stmt {
     saved_tail_depth: state.callable_tail_depth
     value_tail: marker.name == MARKER_UNSAFE && state.callable_tail_value && state.callable_tail_depth == state.block_depth
     if value_tail -> state.callable_tail_depth = state.block_depth + 1
-    body: parser_parse_body_block(^state, value_tail)
+    // A block marker followed by another marker governs that marked
+    // statement as its one-line body: `#A #B { … }` is `#A { #B { … } }`.
+    ^body: ParsedBlock{span: hash.span, statements: [Stmt]{}, tail: None}
+    if {
+        parser_current_kind(^state) == TOKEN_HASH -> {
+            inner_start: parser_current(^state).span
+            inner: parser_parse_statement(^state)
+            body = ParsedBlock{span: Span{start: inner_start.start, end: parser_previous_end(state)}, statements: [Stmt]{inner}, tail: None}
+        }
+        else -> body = parser_parse_body_block(^state, value_tail)
+    }
     state.callable_tail_depth = saved_tail_depth
     span: parser_cover(hash.span, body.span)
     // A marked block is a Block-site application, so the vocabulary, site,
