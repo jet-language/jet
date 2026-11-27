@@ -2852,9 +2852,9 @@ ir_closure_list_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
         // scan(seed, f): the Iter of the accumulator after each step, in order
         // (the seed itself is not an item), over the List of their copies.
         .Scan -> {
-            if operands.len() != 2 -> return ir_fail_slot(b, span, "scan without an initial value")
-            state_ty: ir_iter_element(ty) ?? return ir_fail_slot(b, span, "scan producing {ir_type_name(ty)}")
-            state_row: ir_value_type(m, p, state_ty) ?? return ir_type_fail(b, span, state_ty)
+            if operands.len() != 2 -> return ir_fail_slot(^b, span, "scan without an initial value")
+            state_ty: ir_iter_element(ty) ?? return ir_fail_slot(^b, span, "scan producing {ir_type_name(ty)}")
+            state_row: ir_value_type(^m, p, state_ty) ?? return ir_type_fail(^b, span, state_ty)
             steps_ty: Type.List{element: state_ty.move()}
             steps_row: ir_value_type(^m, p, steps_ty) ?? return ir_type_fail(^b, span, steps_ty)
             accumulator: ir_temp(m, ^b, state_row)
@@ -3899,23 +3899,23 @@ ir_closure_try_filter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, l
     ir_open_if(^b.f, failed, b.line)
     error: ir_load_at(m, ^b, called, 8, err_row)
     if error >= 0 -> b.fresh[error] = true
-    failure: ir_result_box(m, p, b, ty, false, error)
-    ir_emit(b.f, IROp.Copy, result, failure, -1, -1, b.line)
-    ir_free(m, b, called, shell)
-    if ir_has_drop(m, b, kept) -> ir_emit(b.f, IROp.Drop, -1, kept, -1, -1, b.line)
-    ir_emit(b.f, IROp.Br, -1, 2, -1, -1, b.line)
-    ir_end(b.f, b.line)
-    keep_value: ir_load_at(m, b, called, 8, bool_row)
-    ir_free(m, b, called, shell)
-    ir_open_if(b.f, keep_value, b.line)
-    ir_list_push(m, p, b, kept, element, walk.item)
-    ir_end(b.f, b.line)
-    ir_walk_close(m, b, walk)
-    clean: ir_is_null(m, b, result)
-    ir_open_if(b.f, clean, b.line)
-    success: ir_result_box(m, p, b, ty, true, kept)
-    ir_emit(b.f, IROp.Copy, result, success, -1, -1, b.line)
-    ir_end(b.f, b.line)
+    failure: ir_result_box(^m, p, ^b, ty, false, error)
+    ir_emit(^b.f, IROp.Copy, result, failure, -1, -1, b.line)
+    ir_free(^m, ^b, called, shell)
+    if ir_has_drop(m, b, kept) -> ir_emit(^b.f, IROp.Drop, -1, kept, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Br, -1, 2, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    keep_value: ir_load_at(m, ^b, called, 8, bool_row)
+    ir_free(^m, ^b, called, shell)
+    ir_open_if(^b.f, keep_value, b.line)
+    ir_list_push(^m, p, ^b, kept, element, walk.item)
+    ir_end(^b.f, b.line)
+    ir_walk_close(^m, ^b, walk)
+    clean: ir_is_null(^m, ^b, result)
+    ir_open_if(^b.f, clean, b.line)
+    success: ir_result_box(^m, p, ^b, ty, true, kept)
+    ir_emit(^b.f, IROp.Copy, result, success, -1, -1, b.line)
+    ir_end(^b.f, b.line)
     result
 }
 
@@ -5987,7 +5987,7 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     b.split_armed = false
     if !ir_is_result(result) {
         if export != "jet_int_to_radix" || ir_untag(result) != Type.String || ok != .Text || failure != .Text {
-            return ir_fail_slot(b, span, "runtime route {export} Result result as {result}")
+            return ir_fail_slot(^b, span, "runtime route {export} Result result as {result}")
         }
         // Int.to_radix is checked String over the kernel's Text/Text Result:
         // the selected text on success, a numeric stop with the error text on
@@ -6017,7 +6017,7 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     // List its data then length, an Option its tag then payload words.
     ok_words: if ok == .Unit -> 0 else -> ir_route_carrier_slots(ok)
     err_words: if failure == .Unit -> 0 else -> ir_route_carrier_slots(failure)
-    out: ir_out_slot(m, b, if ok_words > err_words -> ok_words else if err_words > 0 -> err_words else -> 1)
+    out: ir_out_slot(^m, ^b, if ok_words > err_words -> ok_words else if err_words > 0 -> err_words else -> 1)
     ^call_args: args
     loop index in 0..<ok_words {
         call_args.push(if index == 0 -> out else -> ir_address_at(^m, ^b, out, 8 * index))
@@ -6036,7 +6036,7 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
             ir_reader_read_inline(^m, ^b, read, args[0], export, call_args, out, selector, value)
         }
     }
-    if selector < 0 -> selector = ir_runtime(m, b, export, call_args, word_row)
+    if selector < 0 -> selector = ir_runtime(^m, ^b, export, call_args, word_row)
     split: IRRouteSplit{selector: selector, out: out, value: value, ok: ok.move(), err: failure.move()}
     if unboxed {
         b.split.push(split)

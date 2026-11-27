@@ -409,7 +409,7 @@ sema_call_try_source_module_call: fn(alias: String, alias_span: Span, member: St
         return place
     }
     check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(target, "{alias}.{shown}", type_args, args, span, expected, check)
+    value: sema_call_core_check_source_owned(target, "{alias}.{shown}", type_args, args, span, expected, ^check)
     check.scopes.ownership_call_depth -= 1
     sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics)
     return SemaMethodSpecialCheck{handled: true, value: value}
@@ -629,7 +629,7 @@ sema_call_core_no_os_refused: fn(check: ^SemaBodyCheck, module_name: String, mem
 // Resolve a Core call against source exports.
 sema_call_core_resolve_route: fn(check: ^SemaBodyCheck, module_name: String, member: String, type_args: [Type], actual_arity: Int, span: Span) -> SemaCoreCallRoute? {
     diagnostic_count: check.diagnostics.len()
-    if sema_call_core_no_os_refused(check, module_name, member, span) -> return None
+    if sema_call_core_no_os_refused(^check, module_name, member, span) -> return None
     if sema_call_core_typed_decode_call(module_name, member, type_args) == .Val(role) {
         return sema_call_core_typed_decode_route(^check, module_name, role, type_args, span)
     }
@@ -770,7 +770,7 @@ sema_call_try_core_math_abs: fn(module_name: String, member: String, type_args: 
         return unhandled
     }
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(args[0].expr, None, check, probe_diagnostics) ?? return unhandled
+    probed: sema_probe_expression(args[0].expr, None, ^check, ^probe_diagnostics) ?? return unhandled
     ^type_name_value: ""
     ^result_ty: Type.Float
     if probed.ty == Type.Float -> type_name_value = "Float"
@@ -784,9 +784,9 @@ sema_call_try_core_math_abs: fn(module_name: String, member: String, type_args: 
     }
     if probed.ty == (Type.Named{name: "Complex"}) -> type_name_value = "Complex"
     if type_name_value == "" -> return unhandled
-    value: sema_check_expression(args[0].expr, None, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    value: sema_check_expression(args[0].expr, None, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     magnitude: sema_tree_node(result_ty, TExprKind.MathBuiltin{type_name: type_name_value, function: "abs", args: [TExpr]{value}}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // `("core.math", "is_nan" | "is_inf" | "is_finite")`:
@@ -862,7 +862,7 @@ sema_call_try_core_math_f32: fn(module_name: String, member: String, type_args: 
     failed: SemaDirectSpecialCheck{handled: true, value: None}
     ^values: [TExpr]{}
     loop (index, argument) in args {
-        value: sema_check_expression(argument.expr, None, check) ?? return failed
+        value: sema_check_expression(argument.expr, None, ^check) ?? return failed
         keep_value: kept != None || sema_call_core_math_f32_whole(member, index)
         values.push(if keep_value -> value else -> sema_expr_numeric_conversion(value, Type.Float, span, 0) ?? return failed)
     }
@@ -1427,8 +1427,8 @@ sema_call_core_check_source_owned: fn(target: SemaCallDirectTarget, qualified_na
         call_args = sema_call_histories_args(args, type_args, span, check)
     }
     call: Call{name: qualified_name, name_span: span, type_args: type_args, args: call_args}
-    checked: sema_call_check_direct_target_owned(check, target, call, [SemaCallDefaultValue]{}, expected) ?? return None
-    if !sema_data_encode_check_value(target, args, checked.value, check) -> return None
+    checked: sema_call_check_direct_target_owned(^check, target, call, [SemaCallDefaultValue]{}, expected) ?? return None
+    if !sema_data_encode_check_value(target, args, checked.value, ^check) -> return None
     // Every call's returned views compose with its arguments; a source-module
     // call (`stream.object_entries(v)`) publishes them like a direct call, so a
     // binding keeps the view's owner.
@@ -1647,8 +1647,8 @@ sema_handle_checked_args: fn(callee: String, params: [SemaCallParam], args: [Cal
 
 sema_handle_finish: fn(receiver: TExpr, operation: BodyHandleOp, args: [TExpr], result_type: Type, effect_name: String, api: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck Never! {
     value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver, operation: operation, args: args}, span)
-    checked: sema_expression_call_expected(value, expected, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_handle_effect_fact(check, api, span, result_type, effect_name) {
+    checked: sema_expression_call_expected(value, expected, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if !sema_handle_effect_fact(^check, api, span, result_type, effect_name) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}

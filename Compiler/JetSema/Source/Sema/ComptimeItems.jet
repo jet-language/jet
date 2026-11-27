@@ -1059,7 +1059,7 @@ sema_comptime_add_module_item_sources: fn(sources: ^SemaComptimeSourceList, grap
                 return
             }
             owner_key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, source_module.module_identity), "", function.name)
-            sema_comptime_add_function_sources(sources, graph, source_module, function, owner_key)
+            sema_comptime_add_function_sources(^sources, graph, source_module, function, owner_key)
         }
         .Struct(definition) -> {
             position: sema_comptime_nominal_position(source_module, definition.name) ?? return
@@ -1164,7 +1164,7 @@ sema_comptime_add_module_item_sources: fn(sources: ^SemaComptimeSourceList, grap
         }
         .Const(definition) -> {
             owner_key: symbol_key_text(SymbolKind.Constant, module_text(graph.module_table, source_module.module_identity), "", definition.name)
-            sema_comptime_add_meta_sources(sources, graph, source_module.module_identity, owner_key, definition.meta)
+            sema_comptime_add_meta_sources(^sources, graph, source_module.module_identity, owner_key, definition.meta)
         }
         .Distinct(definition) -> {
             owner_key: symbol_key_text(SymbolKind.Type, module_text(graph.module_table, source_module.module_identity), "", definition.name)
@@ -1257,7 +1257,7 @@ sema_comptime_collect_module_sources_parts: fn(program: SemaProgramTables, modul
     }
     task.group sema_comptime_sources_group {
         head: task sema_comptime_collect_module_sources_range(program, lo, hi)
-        rest: sema_comptime_collect_module_sources_parts(program, module_count, from + 1, workers)
+        rest: sema_comptime_collect_module_sources_parts(program, module_count, from + 1, workers)?
         done.push(compiler_threads_joined(head))
         loop part in rest.move() -> done.push(part)
     }
@@ -1293,14 +1293,14 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
     ^modules: [SemaGraphModuleResult]{}
     body_values: sema_comptime_body_values_freeze([SemaComptimeBodyValue]{}, sema_comptime_body_work_new(trace_sink), false)
     ^facts: sema_pass_facts_new()
-    owned: sema_pass_facts(graph, threads, SEMA_PASS_FACT_TABLES, facts)
+    owned: sema_pass_facts(graph, threads, SEMA_PASS_FACT_TABLES, ^facts)
     ^initial_program: sema_program_tables_with(owned, [TTypeDef]{}, facts.boxed_edges.move(), facts.copy_facts.move())
     initial_environment: sema_check_pass_environment(^initial_program, facts.fixed_length_write_params.move(), body_values)
     module_state: Shared{SemaCheckShared{environments: [SemaScopeEnvironment]{}, programs: [SemaProgramTables]{}, memory_plans: [SemaFunctionMemoryPlan]{}}}
     // A declaration check reads no memory plan.
     sema_check_shared_fill(module_state, initial_environment, initial_program, sema_function_memory_plan_new())
     every_module: loop module_index in 0..<module_count -> module_index
-    ^checks: sema_check_declaration_modules(module_state, every_module, [SemaComptimeItemValue]{}, true, threads)
+    ^checks: sema_check_declaration_modules(module_state, every_module, [SemaComptimeItemValue]{}, true, threads)?
     pass_environment: sema_check_shared_take_environment(module_state)
     pass_program: sema_check_shared_take_program(module_state)
     checks.reverse()
@@ -1342,7 +1342,7 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
             loop request in checked_module.comptime_requests {
                 evaluation: request.checked_text ?? next
                 source: sema_comptime_checked_text_source(evaluation)
-                if !sema_comptime_key_set_add(source_keys, source.module_identity, source.key) {
+                if !sema_comptime_key_set_add(^source_keys, source.module_identity, source.key) {
                     next
                 }
                 sources.push(source)
@@ -1399,7 +1399,7 @@ sema_comptime_modules_with_values: fn(programs: ^[SemaProgramTables], values: [S
     module_count: programs[0].registration_graph.modules.len()
     ^environment: sema_scope_environment_init(module_none(), "", "", "", SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{})
     environment.comptime_body_publication = sema_comptime_body_values_freeze(sema_comptime_body_values_from_items(values), None, false)
-    program: compiler_threads_taken(programs)
+    program: compiler_threads_taken(^programs)
     module_state: Shared{SemaCheckShared{environments: [SemaScopeEnvironment]{}, programs: [SemaProgramTables]{}, memory_plans: [SemaFunctionMemoryPlan]{}}}
     // A declaration check reads no memory plan.
     sema_check_shared_fill(module_state, environment, program, sema_function_memory_plan_new())
@@ -1439,11 +1439,11 @@ SemaDeclarationCheck: struct {
 // summary scopes need not search for them on the calling thread.
 sema_check_declaration_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, position: Int, values: [SemaComptimeItemValue], foreign: Bool) -> SemaDeclarationCheck {
     ^scopes: sema_scope_init(sema_check_registered_module_identity(environment, program, module_index_value))
-    ^module_result: sema_check_registration_module_start(environment, program, module_index_value, values, scopes)
+    ^module_result: sema_check_registration_module_start(environment, program, module_index_value, values, ^scopes)
     ^items_scanned: 0
-    sema_check_registration_module_program(environment, program, module_index_value, module_result, true, items_scanned)
+    sema_check_registration_module_program(environment, program, module_index_value, ^module_result, true, ^items_scanned)
     if foreign {
-        sema_check_registration_module_foreign(environment, program, module_index_value, module_result)
+        sema_check_registration_module_foreign(environment, program, module_index_value, ^module_result)
     }
     ^view_summary_jobs: [Int]?{None}
     if !foreign {
@@ -1608,7 +1608,7 @@ sema_comptime_environment: fn(program: ^SemaProgramTables, values: [SemaComptime
 sema_comptime_environment_tables: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], graph_facts: ^^SemaComptimeGraphFacts?) -> SemaProgramTables Never! {
     ^resolved: graph.move()
     ^trail: sema_graph_trail_init()
-    sema_comptime_graph_apply_values(resolved, values, trail)
+    sema_comptime_graph_apply_values(^resolved, values, ^trail)
     facts: graph_facts.move() ?? return sema_program_tables_init(resolved.move(), [TTypeDef]{})
     sema_program_tables_with(resolved.move(), [TTypeDef]{}, facts.boxed_edges.move(), facts.copy_facts.move())
 }
@@ -1663,7 +1663,7 @@ sema_check_comptime_item: fn(environment: ^SemaScopeEnvironment, program: SemaPr
         return SemaComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: [Diagnostic]{}, complete: true}
     }
     empty: sema_comptime_body_values_prefix(environment.comptime_body_publication, 0)
-    entered: sema_scope_environment_enter_comptime_module(environment, program, source.module_identity, empty)
+    entered: sema_scope_environment_enter_comptime_module(^environment, program, source.module_identity, empty)
     if !entered {
         return SemaComptimeItemCheck{request: None, dependencies: source.dependencies, waiting_dependencies: source.dependencies, diagnostics: [Diagnostic]{}, complete: false}
     }
@@ -1679,9 +1679,9 @@ sema_comptime_declare_prepared_locals: fn(source: SemaComptimeItemSource, module
     owner: sema_scope_local_owner_key(table)
     loop local in source.prepared {
         key: symbol_key_text(SymbolKind.Local, module_name, owner, local.name)
-        id: sema_symbol_id_of(program, context, key)
+        id: sema_symbol_id_of(program, ^context, key)
         symbol: Symbol{id: id, kind: SymbolKind.Local, name: local.name, module_identity: module_identity, owner: Val(owner.copy()), span: local.span, ty: Val(local.ty), visibility: 0}
-        if !sema_scope_declare_local(table, symbol, key, false, AccessConvention.Read, None, false) {
+        if !sema_scope_declare_local(^table, symbol, key, false, AccessConvention.Read, None, false) {
             next
         }
         last: table.bindings.len() - 1
@@ -1743,11 +1743,11 @@ sema_check_comptime_item_in: fn(environment: SemaScopeEnvironment, program: Sema
     comptime_scopes.slots[at].table.position_free = source.prepared.len() > 0
     comptime_scopes.slots[at].table.comptime_runtime_locals = source.runtime_locals.copy()
     first_finding: diagnostics.len()
-    sema_body_check_swap_diagnostics(check, diagnostics)
-    sema_body_check_swap_scopes(check, comptime_scopes.slots[at].table)
-    checked: if source.kind == SemaComptimeItemKind.TypeLevel -> sema_comptime_check_discriminant(source, check) else -> sema_check_expression(source.expression, source.expected_type, check)
-    sema_body_check_swap_scopes(check, comptime_scopes.slots[at].table)
-    sema_body_check_swap_diagnostics(check, diagnostics)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    sema_body_check_swap_scopes(^check, ^comptime_scopes.slots[at].table)
+    checked: if source.kind == SemaComptimeItemKind.TypeLevel -> sema_comptime_check_discriminant(source, ^check) else -> sema_check_expression(source.expression, source.expected_type, ^check)
+    sema_body_check_swap_scopes(^check, ^comptime_scopes.slots[at].table)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
     // A rule batch's loop is parsed text (sema_call_rule_batch_expression),
     // whose offsets name no place in the rule's file, so a finding in it
     // is placed at the batch's span, the rule's.
@@ -1806,7 +1806,7 @@ sema_check_comptime_item_in: fn(environment: SemaScopeEnvironment, program: Sema
     }
     published: sema_publish_expression(expression, program, ^check.context)
     ^reachable: sema_comptime_reachable_function_keys(resolved_graph, check.context.call_facts)
-    sema_comptime_drop_close_keys(resolved_graph, check.context.type_delta, published.tree, source.module_identity, reachable)
+    sema_comptime_drop_close_keys(resolved_graph, check.context.type_delta, published.tree, source.module_identity, ^reachable)
     request: SemaComptimeItemRequest{
         module_identity: source.module_identity,
         key: source.key,

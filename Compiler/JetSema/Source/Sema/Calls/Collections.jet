@@ -91,8 +91,8 @@ sema_call_collections_check_argument: fn(argument: CallArg, method: String, inde
     self_typed: !callback && sema_stmt_numeric_slot_self_typed(argument.expr, required, check)
     view_str_arg: borrows_string_view && sema_stmt_string_view_type(sema_stmt_return_known_type(argument.expr, check.environment.*, check.scopes) ?? Type.Int)
     checked: if {
-        open_slot || self_typed || view_str_arg -> sema_check_expression(argument.expr, None, check)
-        callback -> sema_expression_lambda_collection_callback(argument.expr, Val(required), check)
+        open_slot || self_typed || view_str_arg -> sema_check_expression(argument.expr, None, ^check)
+        callback -> sema_expression_lambda_collection_callback(argument.expr, Val(required), ^check)
         // An open callback result is adopted here and checked below.
         else -> sema_check_expression(argument.expr, Val(required), ^check)
     }
@@ -249,14 +249,14 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
             callee_name: if is_len -> "collection.len" else -> "collection.is_empty"
             consumer_name: if is_len -> "`.len()`" else -> "`.is_empty()`"
             ^empty_args: [CallArg]{}
-            ownership: sema_ownership_check_two_phase_method_call(check, callee_name, consumer_name, receiver, AccessConvention.Read, false, [SemaCallParam]{}, empty_args, span, expr_span(receiver))
+            ownership: sema_ownership_check_two_phase_method_call(^check, callee_name, consumer_name, receiver, AccessConvention.Read, false, [SemaCallParam]{}, ^empty_args, span, expr_span(receiver))
             if !ownership.accepted || !ownership.complete {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             result_type: if is_len -> Type.Int else -> Type.Bool
             builtin_op: if is_len -> TBuiltinOp.LenList else -> TBuiltinOp.IsEmpty
             value: sema_tree_node(result_type, TExprKind.BuiltinMethod{receiver: receiver_value, operation: builtin_op, args: [TExpr]{}}, span)
-            checked: sema_expression_call_expected(value, expected, check)
+            checked: sema_expression_call_expected(value, expected, ^check)
             return SemaMethodSpecialCheck{handled: true, value: checked}
         }
     }
@@ -279,7 +279,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
     if contract.receiver_access == AccessConvention.Write && sema_expr_place_root_ident(receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
         check.diagnostics.push(sema_collection_changed_in_loop(root, "`{root}.{method}()`", expr_span(receiver)))
     }
-    labels_valid: sema_value_method_check_labels(method, updated_args, check.diagnostics)
+    labels_valid: sema_value_method_check_labels(method, updated_args, ^check.diagnostics)
     if updated_args.len() < contract.minimum_arity || updated_args.len() > contract.maximum_arity {
         loop argument in updated_args -> ^_: sema_check_expression(argument.expr, None, ^check)
         check.diagnostics.push(sema_call_builtin_method_arity(receiver_value.ty, method, updated_args.len(), span) ?? sema_call_collections_arity_error(method, contract, updated_args.len(), span))
@@ -294,7 +294,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        copied: sema_expr_check_copy_typed(receiver_value, span, expected, check.environment.*, check.program.*, check.context, check.diagnostics, false, false)
+        copied: sema_expr_check_copy_typed(receiver_value, span, expected, check.environment.*, check.program.*, ^check.context, ^check.diagnostics, false, false)
         return SemaMethodSpecialCheck{handled: true, value: copied}
     }
 
@@ -429,7 +429,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
     line: if contract.row.op == CollectionOp.ListRemove || contract.row.op == CollectionOp.PriorityQueueRemove -> sema_source_line_at(check.environment.source_segments, span) ?? 0 else -> 0
     operation: sema_collection_method_operation(contract, updated_args.len(), literal_remove_mode, line, callback_return, callback_mutable, comparator)
     result_type: sema_call_collections_fixed_join(operation, receiver_value.ty, typed) ?? listed_type
-    ownership: if sema_call_collections_receiver_two_phase(receiver_value.ty, method) -> sema_ownership_check_two_phase_method_call(check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, sema_call_collections_ownership_params(contract, required_types), updated_args, span, expr_span(receiver)) else -> sema_ownership_check_method_call_as(check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, sema_call_collections_ownership_params(contract, required_types), updated_args, span, expr_span(receiver))
+    ownership: if sema_call_collections_receiver_two_phase(receiver_value.ty, method) -> sema_ownership_check_two_phase_method_call(^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, expr_span(receiver)) else -> sema_ownership_check_method_call_as(^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, expr_span(receiver))
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -530,12 +530,12 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             path: "std.collections.HashSet"
-            reference: TMethodRef{symbol: sema_symbol_id(check.program.*, check.context, SymbolKind.Function, "", path, "bits"), name: "bits", mangled: false, trait_owner: None, operator_identity: None}
+            reference: TMethodRef{symbol: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Function, "", path, "bits"), name: "bits", mangled: false, trait_owner: None, operator_identity: None}
             argument: TCallArg{value: receiver_value, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
             sema_tree_node(result_type, TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: false, path: path, generics: [TPreludeArg]{TPreludeArg.Jet{ty: element}}}, owner_type: None, method: reference, type_args: [Type]{}, args: [TCallArg]{argument}}, span)
         }
     }
-    checked: sema_expression_call_expected(value, expected, check)
+    checked: sema_expression_call_expected(value, expected, ^check)
     return SemaMethodSpecialCheck{handled: true, value: checked}
 }
 

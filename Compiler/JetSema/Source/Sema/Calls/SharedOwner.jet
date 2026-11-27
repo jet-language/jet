@@ -49,7 +49,7 @@ sema_call_shared_owner_host_value: fn(receiver_value: TExpr, method: String, arg
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     value: sema_tree_node(result, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: args}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_shared_owner_cloneable: fn(ty: Type, check: SemaBodyCheck) -> Bool Never! {
@@ -122,7 +122,7 @@ sema_call_shared_owner_try_replace: fn(receiver: Expr, receiver_value: TExpr, in
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^updated_args: args
-    snapshot: sema_check_expression(updated_args[0].expr, None, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    snapshot: sema_check_expression(updated_args[0].expr, None, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     valid_source: if snapshot.ty == {
         .Apply(name, type_args) -> name == SEMA_SHARED_SNAPSHOT_TYPE && type_args.len() == 2 && type_identity_equal(type_args[0], inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -135,7 +135,7 @@ sema_call_shared_owner_try_replace: fn(receiver: Expr, receiver_value: TExpr, in
     sema_shared_cycle_check_replace(inner, updated_args[1].expr, expr_span(updated_args[1].expr), ^check)
     replacement: sema_expr_expected(replacement_checked, Val(inner), check.environment.*, check.program.*, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     params: [SemaCallParam]{sema_call_shared_owner_param("snapshot", AccessConvention.Move, snapshot.ty), sema_call_shared_owner_param("value", AccessConvention.Move, inner)}
-    ownership: sema_ownership_check_method_call(check, "Shared.try_replace", receiver, AccessConvention.Read, params, updated_args, span)
+    ownership: sema_ownership_check_method_call(^check, "Shared.try_replace", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -159,7 +159,7 @@ sema_call_shared_owner_same: fn(receiver: Expr, receiver_value: TExpr, inner: Ty
     other_checked: sema_check_expression(updated_args[0].expr, Val(shared_type), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     other: sema_expr_expected(other_checked, Val(shared_type), check.environment.*, check.program.*, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     params: [SemaCallParam]{sema_call_shared_owner_param("other", AccessConvention.Read, shared_type)}
-    ownership: sema_ownership_check_method_call(check, "Shared.same", receiver, AccessConvention.Read, params, updated_args, span)
+    ownership: sema_ownership_check_method_call(^check, "Shared.same", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -200,7 +200,7 @@ sema_call_shared_owner_guard: fn(receiver: Expr, receiver_value: TExpr, inner: T
         checked: sema_check_expression(updated_args[0].expr, Val(duration), ^check) ?? return failed
         limit: sema_expr_expected(checked, Val(duration), check.environment.*, check.program.*, ^check.diagnostics) ?? return failed
         params: [SemaCallParam]{sema_call_shared_owner_param("limit", AccessConvention.Read, duration)}
-        ownership: sema_ownership_check_method_call(check, "Shared.{method}", receiver, AccessConvention.Read, params, updated_args, span)
+        ownership: sema_ownership_check_method_call(^check, "Shared.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
         if !ownership.accepted || !ownership.complete -> return failed
         values.push(limit)
     } else if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
@@ -243,7 +243,7 @@ sema_call_cell_write: fn(receiver: Expr, receiver_value: TExpr, owner: String, i
     checked: sema_check_expression(updated_args[0].expr, Val(inner), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     value: sema_expr_expected(checked, Val(inner), check.environment.*, check.program.*, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     params: [SemaCallParam]{sema_call_shared_owner_param("value", AccessConvention.Move, inner)}
-    ownership: sema_ownership_check_method_call(check, "{owner}.{method}", receiver, AccessConvention.Read, params, updated_args, span)
+    ownership: sema_ownership_check_method_call(^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -275,7 +275,7 @@ sema_call_cell_get_or_set: fn(receiver: Expr, receiver_value: TExpr, inner: Type
         check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`get_or_set` needs a zero-parameter lambda", "the initializer runs only when the cell is empty", "write `.get_or_set(fn() {{ value }})`"))
     }
     initializer_type: Type.Fn{params: [Type]{}, ret: Val(stored), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    initializer: sema_check_expression_with_lambda_escapes(args[0].expr, Val(initializer_type), check, Val(false))
+    initializer: sema_check_expression_with_lambda_escapes(args[0].expr, Val(initializer_type), ^check, Val(false))
     if !sema_call_shared_owner_cloneable(stored, check) {
         check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(stored)}?>.get_or_set()` cannot copy its value", "`get_or_set` returns an independent owned value, so `T` must support copying", "use `.edit(fn(value) {{ ... }})` when the cached value cannot be copied"))
     }
@@ -367,7 +367,7 @@ sema_call_cell_guard_map: fn(receiver: Expr, receiver_value: TExpr, editable: Bo
     projected: sema_call_signature_return(callback.ty) ?? Type.Named{name: "Unit"}
     result: sema_call_cell_guard_type(editable, projected)
     value: sema_tree_node(result, TExprKind.HostCall{call: THostCall.CellGuardProject{receiver: receiver_value, paths: [[String]]{path}, result_type: result, editable: editable, edit_paths_disjoint: false}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 // An edit guard splits only into disjoint fields; read guards may overlap.
@@ -402,7 +402,7 @@ sema_call_cell_guard_split: fn(receiver: Expr, receiver_value: TExpr, editable: 
     second_guard: sema_call_cell_guard_type(editable, sema_call_signature_return(second_callback.ty) ?? Type.Named{name: "Unit"})
     result: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "first", ty: first_guard}, TypeTupleField{name: "second", ty: second_guard}}}
     value: sema_tree_node(result, TExprKind.HostCall{call: THostCall.CellGuardProject{receiver: receiver_value, paths: paths, result_type: result, editable: editable, edit_paths_disjoint: editable}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_try_cell_method: fn(receiver: Expr, receiver_value: TExpr, name: String, type_args: [Type], method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
@@ -484,7 +484,7 @@ sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, 
     value: sema_expr_expected(checked, Val(slot), check.environment.*, check.program.*, ^check.diagnostics) ?? return failed
     convention: if method == "add" -> AccessConvention.Move else -> AccessConvention.Read
     params: [SemaCallParam]{sema_call_shared_owner_param(if method == "add" -> "value" else -> "id", convention, slot)}
-    ownership: sema_ownership_check_method_call(check, "Slots.{method}", receiver, AccessConvention.Read, params, updated_args, span)
+    ownership: sema_ownership_check_method_call(^check, "Slots.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete -> return failed
     if !sema_ownership_check_receiver_write(^check, receiver, method, params, expr_span(receiver)) {
         return failed

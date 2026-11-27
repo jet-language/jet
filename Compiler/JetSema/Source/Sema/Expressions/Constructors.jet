@@ -146,7 +146,7 @@ sema_expression_names_enum: fn(name: String, check: ^SemaBodyCheck) -> Bool {
     if sema_fact_enum_menu(Type.Named{name: name}, check.environment.*, check.program.*) != None {
         return true
     }
-    owner: sema_expression_type_symbol(check.scopes, check.environment.*, check.program.*, name)
+    owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name)
     if owner == .Val(symbol) {
         if sema_scope_declaration_is(check, symbol.id, SemaScopeDeclarationKind.Enum) -> return true
         user_declared: !module_is_core(symbol.module_identity)
@@ -344,7 +344,7 @@ sema_expression_struct_type: fn(type_name_value: String, type_args: [Type], expe
             }
         }
     }
-    owner: sema_expression_type_symbol(scopes, environment, program, type_name_value) ?? {
+    owner: sema_expression_type_symbol(^scopes, environment, program, type_name_value) ?? {
         unknown: sema_expression_unknown_type(type_name_value, span, environment, program)
         // A struct literal head that names no struct is E0119.
         diagnostics.push(if unknown.code == "E0107" -> sema_error("E0119", span, "there's no type called `{type_name_value}`", "struct literals need a struct type name", "define the struct first, or check the spelling") else -> unknown)
@@ -441,8 +441,8 @@ sema_expression_struct_field_checked: fn(fact: SemaStructFieldFact, field_value:
     field_ty: fact.field_ty
     expected_ty: if atomic_payload -> sema_atomic_field_inner(field_ty) ?? field_ty else -> field_ty
     string_view: fact.string_view
-    if !string_view -> sema_copy_site_check_field(field_value, check)
-    checked_value: if string_view -> sema_string_view_check_field(field_value, field_ty, check) else -> sema_check_expression_with_lambda_escapes(field_value, Val(expected_ty), check, Val(true))
+    if !string_view -> sema_copy_site_check_field(field_value, ^check)
+    checked_value: if string_view -> sema_string_view_check_field(field_value, field_ty, ^check) else -> sema_check_expression_with_lambda_escapes(field_value, Val(expected_ty), ^check, Val(true))
     checked: checked_value ?? return None
     sema_expression_struct_field_finish(fact, checked, field_value, field_reference_span, atomic_payload, owner, ^check)
 }
@@ -698,7 +698,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
             return sema_expression_core_record_literal(core_name, fields, span, expected, ^check)
         }
     }
-    resolved: sema_expression_struct_type(struct_name, type_args, expected, span, check.environment.*, check.program.*, check.scopes, check.diagnostics) ?? return None
+    resolved: sema_expression_struct_type(struct_name, type_args, expected, span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics) ?? return None
     owner: resolved.owner
     check.context.name_references.push(sema_name_reference(span, owner, Val(SymbolKind.Type)))
     ^result_ty: resolved.ty
@@ -906,7 +906,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
         }
     }
     if type_name_value == "" && contextual_allowed && variant == "None" && args.len() == 0 {
-        return sema_expression_absent(span, expected, check.context, check.diagnostics)
+        return sema_expression_absent(span, expected, ^check.context, ^check.diagnostics)
     }
     // Leading-dot Result cases are contextual only when the expected type
     // is a Result; a declared enum's `.Ok` / `.Err` remains its own case.
@@ -1004,7 +1004,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
         }
     }
     if type_name_value == "" {
-        inferred_owner: sema_expression_type_symbol(check.scopes, check.environment.*, check.program.*, resolved_name)
+        inferred_owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, resolved_name)
         ^inferred_is_enum: false
         if inferred_owner == .Val(inferred_symbol) {
             inferred_is_enum = sema_scope_declaration_is(check, inferred_symbol.id, SemaScopeDeclarationKind.Enum)
@@ -1864,7 +1864,7 @@ sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name:
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
     }
-    target: sema_expression_checked_text_target(Type.Named{name: type_name_value}, check.environment.*, check.program.*, check.scopes) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    target: sema_expression_checked_text_target(Type.Named{name: type_name_value}, check.environment.*, check.program.*, ^check.scopes) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     // A type that assembles itself through `build` is no String wrapper:
     // its other statics (`SQL.raw`) are its own ordinary methods. `build`
     // and `accepts` go straight to the impl, which a runtime handle has no
@@ -1873,7 +1873,7 @@ sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name:
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if method_name == "raw" {
-        return sema_expression_checked_text_raw(target, type_name_value, method_span, args, expected, check)
+        return sema_expression_checked_text_raw(target, type_name_value, method_span, args, expected, ^check)
     }
     function: if {
         method_name == "check" || method_name == "from" -> target.check
@@ -1904,7 +1904,7 @@ sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name:
     if method_name == "from" {
         if args.len() != 1 {
             check.diagnostics.push(sema_error("E0103", method_span, "`{type_name_value}.from` takes exactly one String", "a checked text boundary receives one complete text value", "write `{type_name_value}.from(text)`"))
-            loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+            loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         // `from(text)` is `check([text])`: the whole text is the one part.
@@ -1936,8 +1936,8 @@ sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name:
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method_name == "from" {
-        value: sema_expression_checked_text_from(type_name_value, checked.value, method_span, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+        value: sema_expression_checked_text_from(type_name_value, checked.value, method_span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
     }
     SemaMethodSpecialCheck{handled: true, value: Val(checked.value)}
 }
@@ -1956,7 +1956,7 @@ sema_expression_checked_text_from: fn(type_name_value: String, checked: TExpr, s
     source_local: checked_generated_local("__checked_text_source_{span.start}", span, Type.String)
     error_local: checked_generated_local("__checked_text_error_{span.start}", span, error_type)
     source_value: sema_tree_node(Type.String, TExprKind.Local{local: source_local}, span)
-    split: sema_expression_checked_text_split(checked, source_value, span, check) ?? return None
+    split: sema_expression_checked_text_split(checked, source_value, span, ^check) ?? return None
     nominal: Type.Named{name: type_name_value}
     result_type: Type.Result{ok: nominal, err: error_type}
     wrapped: sema_tree_node(nominal, TExprKind.DistinctCtor{argument: sema_tree_node(Type.String, TExprKind.Move{value: source_value}, span)}, span)
@@ -2014,12 +2014,12 @@ sema_expression_checked_text_raw: fn(target: SemaExpressionCheckedTextTarget, ty
     }
     params: [SemaCallParam]{SemaCallParam{label: "arg0", name: "arg0", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
     ^ownership_args: args
-    ownership: sema_ownership_check_call_arguments(check.state, callee, params, ownership_args, check.scopes, check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(^check.state, callee, params, ^ownership_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     constructed: sema_tree_node(Type.Named{name: type_name_value}, TExprKind.DistinctCtor{argument: argument}, method_span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(constructed, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(constructed, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: TypedLitBody, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaExpressionCheckedTextLiteral {
@@ -2111,7 +2111,7 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
     // In run-time code `accepts` judges each hole while building; a text
     // kind's holes all sit in `.Text`, so its answers need no landed check.
     if !building && runtime_owner == .Val(accepts_owner) {
-        if sema_expression_checked_text_refused(type_name_value, target, holes, [TComptimeValue]{}, None, accepts_owner, span, check) {
+        if sema_expression_checked_text_refused(type_name_value, target, holes, [TComptimeValue]{}, None, accepts_owner, span, ^check) {
             return SemaExpressionCheckedTextLiteral{handled: true, value: None}
         }
     }
@@ -2128,19 +2128,19 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
     if runtime_owner == .Val(owner_key) {
         if sema_stmt_comptime_site_refused(^check, fact_start) -> return SemaExpressionCheckedTextLiteral{handled: true, value: None}
         landed: sema_comptime_body_value_find(check.context, check.environment.module_identity, owner_key, span, span) ?? {
-            _: sema_comptime_body_capture(check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} checked text literal", check_call, checked.ty, span, span)
+            _: sema_comptime_body_capture(^check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} checked text literal", check_call, checked.ty, span, span)
             // The literal stands in until the shape lands; nothing lowers it.
-            if !building -> return sema_expression_checked_text_distinct(head, checked, span, expected, check)
-            return SemaExpressionCheckedTextLiteral{handled: true, value: sema_expression_checked_text_inline(type_name_value, check_call, holes, span, expected, check)}
+            if !building -> return sema_expression_checked_text_distinct(head, checked, span, expected, ^check)
+            return SemaExpressionCheckedTextLiteral{handled: true, value: sema_expression_checked_text_inline(type_name_value, check_call, holes, span, expected, ^check)}
         }
         types: sema_expression_checked_text_result_types(checked.ty) ?? return SemaExpressionCheckedTextLiteral{handled: true, value: None}
         hole_count: if building -> holes.len() else -> 0
-        shape: sema_expression_checked_text_landed(type_name_value, landed.value.move(), checked.ty, hole_count, body_value, span, check) ?? return SemaExpressionCheckedTextLiteral{handled: true, value: None}
-        if !building -> return sema_expression_checked_text_distinct(head, checked, span, expected, check)
-        if sema_expression_checked_text_refused(type_name_value, target, holes, shape.slots, Val(types[1]), owner_key, span, check) {
+        shape: sema_expression_checked_text_landed(type_name_value, landed.value.move(), checked.ty, hole_count, body_value, span, ^check) ?? return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+        if !building -> return sema_expression_checked_text_distinct(head, checked, span, expected, ^check)
+        if sema_expression_checked_text_refused(type_name_value, target, holes, shape.slots, Val(types[1]), owner_key, span, ^check) {
             return SemaExpressionCheckedTextLiteral{handled: true, value: None}
         }
-        return SemaExpressionCheckedTextLiteral{handled: true, value: sema_expression_checked_text_prepared(type_name_value, shape, types, holes, owner_key, span, expected, check)}
+        return SemaExpressionCheckedTextLiteral{handled: true, value: sema_expression_checked_text_prepared(type_name_value, shape, types, holes, owner_key, span, expected, ^check)}
     }
     // Code that runs while building calls the check as it runs; the staged
     // request reports a rejection as E2712 at the literal.
@@ -2202,8 +2202,8 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
             },
         )
     }
-    if !building -> return sema_expression_checked_text_distinct(head, checked, span, expected, check)
-    SemaExpressionCheckedTextLiteral{handled: true, value: sema_expression_checked_text_inline(type_name_value, check_call, holes, span, expected, check)}
+    if !building -> return sema_expression_checked_text_distinct(head, checked, span, expected, ^check)
+    SemaExpressionCheckedTextLiteral{handled: true, value: sema_expression_checked_text_inline(type_name_value, check_call, holes, span, expected, ^check)}
 }
 
 // What a refused checked text literal reports (E2712) for an error that
@@ -2582,7 +2582,7 @@ sema_expression_checked_text_refused: fn(type_name_value: String, target: SemaEx
                 args: [CallArg]{sema_expression_checked_text_arg(slot, hole_span), sema_expression_checked_text_arg(Expr.Ident{name: SEMA_CHECKED_TEXT_ACCEPTS_HOLE_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span)},
                 id: AST_NODE_GENERATED,
             }
-            _: sema_comptime_body_capture(check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} hole accepts", call, Type.Option{inner: Type.String}, hole_span, span)
+            _: sema_comptime_body_capture(^check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} hole accepts", call, Type.Option{inner: Type.String}, hole_span, span)
         }
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, mark)
@@ -2657,8 +2657,8 @@ sema_expression_checked_text_prepared: fn(type_name_value: String, landed: SemaE
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    value: sema_expression_checked_text_build(type_name_value, Expr.Ident{name: SEMA_CHECKED_TEXT_SHAPE_LOCAL, span: span, id: AST_NODE_GENERATED}, slots, holes, span, expected, check) ?? {
-        sema_scope_leave(check.scopes, check.state)
+    value: sema_expression_checked_text_build(type_name_value, Expr.Ident{name: SEMA_CHECKED_TEXT_SHAPE_LOCAL, span: span, id: AST_NODE_GENERATED}, slots, holes, span, expected, ^check) ?? {
+        sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
     sema_single_use_leave_scope(^check)
@@ -2697,8 +2697,8 @@ sema_expression_checked_text_inline: fn(type_name_value: String, check_call: Exp
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    value: sema_expression_checked_text_build(type_name_value, shape, slots, holes, span, expected, check) ?? {
-        sema_scope_leave(check.scopes, check.state)
+    value: sema_expression_checked_text_build(type_name_value, shape, slots, holes, span, expected, ^check) ?? {
+        sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
     sema_single_use_leave_scope(^check)
@@ -2786,7 +2786,7 @@ sema_expression_checked_text_build: fn(type_name_value: String, shape: Expr, slo
         id: AST_NODE_GENERATED,
     }
     built: sema_expression_checked_text_stops(build_call, "{type_name_value}.build failed on this {type_name_value} literal", span)
-    sema_check_expression(built, expected, check)
+    sema_check_expression(built, expected, ^check)
 }
 
 // Whether every hole of a checked text body is known before the program
@@ -3189,7 +3189,7 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
             }
         }
     }
-    type_value: sema_type_value_literal(head, body, expected, check)
+    type_value: sema_type_value_literal(head, body, expected, ^check)
     if type_value.handled -> return type_value.value
     // A head that names no type is that unknown type (E0119), not a body
     // that fails to match it, and so is a list or map head over one
@@ -3219,7 +3219,7 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
         checked_loop: sema_check_expression(value_loop, Val(result_head), ^check) ?? return None
         return sema_expr_expected_owned(checked_loop, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
-    checked_text: sema_expression_checked_text_literal(result_head, head, body, span, expected, check)
+    checked_text: sema_expression_checked_text_literal(result_head, head, body, span, expected, ^check)
     if checked_text.handled -> return checked_text.value
 
     if result_head == {
@@ -3252,8 +3252,8 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
                         return sema_expression_typed_literal_whole(result_head, value, expected, ^check)
                     }
                     elements: [Expr]{value}
-                    checked: sema_expression_list(Expr.ListLit{elements: elements, span: span, id: AST_NODE_GENERATED}, elements, span, Val(result_head), check) ?? return None
-                    return sema_expr_expected_owned(checked, expected, check.environment.*, check.program.*, check.diagnostics)
+                    checked: sema_expression_list(Expr.ListLit{elements: elements, span: span, id: AST_NODE_GENERATED}, elements, span, Val(result_head), ^check) ?? return None
+                    return sema_expr_expected_owned(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)
                 }
                 // A list alias's items that are all bare names (`Grid<Int>{top, bottom}`)
                 // parse as record shorthand before types are known; they are its elements.
@@ -3308,7 +3308,7 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
                     .Empty | .Entries(_) | .ByteText(_) -> None
                 }
                 if carrier_arg == .Val(arg) {
-                    return sema_expression_numeric_carrier_construct(carrier_leaf, result_head, arg, word, span, expected, check)
+                    return sema_expression_numeric_carrier_construct(carrier_leaf, result_head, arg, word, span, expected, ^check)
                 }
             }
             if body == {
@@ -3432,7 +3432,7 @@ sema_expression_typed_literal_single_value: fn(written_head: Type, result_head: 
             return None
         }
     }
-    distinct_literal: sema_expression_typed_literal_distinct_literal(result_head, value, span, expected, check)
+    distinct_literal: sema_expression_typed_literal_distinct_literal(result_head, value, span, expected, ^check)
     if distinct_literal.handled -> return distinct_literal.value
     ^checked: sema_check_expression(value, sema_expression_typed_literal_body_expected(value, result_head), ^check) ?? return None
     if sema_expr_is_numeric(result_head) {
@@ -3527,14 +3527,14 @@ sema_expression_endian_leaf: fn(ty: Type) -> String? Never! {
 sema_expression_numeric_carrier_construct: fn(leaf: String, result_head: Type, arg: Expr, word: String?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     native_ty: sema_expression_numeric_carrier_scalar(leaf) ?? return None
     if leaf == "F16" {
-        native_val: sema_expression_typed_literal_single_value(native_ty, native_ty, arg, word, false, span, Val(native_ty), check) ?? return None
+        native_val: sema_expression_typed_literal_single_value(native_ty, native_ty, arg, word, false, span, Val(native_ty), ^check) ?? return None
         encoded: sema_tree_node(result_head, TExprKind.PreciseBuiltin{type_name: "F16", function: "from_float", args: [TExpr]{native_val}}, span)
-        return sema_expr_expected_owned(encoded, expected, check.environment.*, check.program.*, check.diagnostics)
+        return sema_expr_expected_owned(encoded, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
     typed_arg: Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: arg}, span: span, id: AST_NODE_GENERATED}
     call_arg: CallArg{convention: AccessConvention.Read, expr: typed_arg, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     call: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-    sema_check_expression(call, expected, check)
+    sema_check_expression(call, expected, ^check)
 }
 
 // A quoted body under a type head is a checked text literal (`SQL{"…"}`,

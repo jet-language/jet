@@ -620,7 +620,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
     )
     value_name: "__jet_http_mount_value_{span.start}"
     binding: ast_binding(value_name, span, false, value_arg.expr, None)
-    checked_binding: sema_stmt_check_binding(binding, None, check)
+    checked_binding: sema_stmt_check_binding(binding, None, ^check)
     if checked_binding == .Val(statement) {
         body.push(statement)
         binding_index: sema_scope_resolve_index(check.scopes, value_name) ?? {
@@ -1476,7 +1476,7 @@ sema_call_http_middleware: fn(receiver: Expr, receiver_value: TExpr, args: [Call
     }
     handler_ty: sema_call_resolved_type(Type.Named{name: "HTTPHandler"}, check.environment.*, check.program.*)
     callback_type: Type.Fn{params: [Type]{handler_ty}, ret: Val(handler_ty), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    callback: sema_check_expression_with_lambda_escapes(updated_args[0].expr, Val(callback_type), check, Val(true)) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    callback: sema_check_expression_with_lambda_escapes(updated_args[0].expr, Val(callback_type), ^check, Val(true)) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     compatible: sema_call_type_assignable(callback_type, callback.ty, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if !compatible {
         check.diagnostics.push(sema_type_mismatch(callback_type, callback.ty, updated_args[0].span, check.program.*))
@@ -1487,7 +1487,7 @@ sema_call_http_middleware: fn(receiver: Expr, receiver_value: TExpr, args: [Call
     }
     updated_args[0].convention = AccessConvention.Move
     parameter: SemaCallParam{label: "middleware", name: "middleware", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(callback_type), variadic: false}
-    ownership: sema_ownership_check_method_call(check, "middleware", receiver, AccessConvention.Read, [SemaCallParam]{parameter}, updated_args, span)
+    ownership: sema_ownership_check_method_call(^check, "middleware", receiver, AccessConvention.Read, [SemaCallParam]{parameter}, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -1500,9 +1500,9 @@ sema_call_http_mux_source_call: fn(receiver_value: TExpr, method: String, args: 
         return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` has no registration graph to resolve it in")
     }
     graph: check.program.registration_graph
-    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, receiver_value.ty, method, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, check.diagnostics)
-    candidate: candidates.pop() ?? return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` is not registered")
-    params: sema_call_params_from_type_after(candidate.signature, candidate.receiver_offset) ?? return sema_call_http_mux_unavailable(check.context, "`{owner}.{method}` has no parameter list")
+    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, receiver_value.ty, method, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, ^check.diagnostics)
+    candidate: candidates.pop() ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` is not registered")
+    params: sema_call_params_from_type_after(candidate.signature, candidate.receiver_offset) ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` has no parameter list")
     ^filled: args.move()
     if filled.len() > params.len() {
         return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` takes {params.len()} arguments, and its registration passed {filled.len()}")
@@ -1523,8 +1523,8 @@ sema_call_http_mux_source_call: fn(receiver_value: TExpr, method: String, args: 
         if receiver_value.ty == .Named(name) -> result_type = Type.Named{name: "{name}"}
     }
     built: sema_tree_node(result_type, TExprKind.MethodCall{receiver: receiver_value, method: candidate.method.move(), type_args: [Type]{}, args: filled.move()}, span)
-    if !app -> sema_call_http_record_effect("Net", "{owner}.{method}", built.ty, span, check)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)}
+    if !app -> sema_call_http_record_effect("Net", "{owner}.{method}", built.ty, span, ^check)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_http_mux_unavailable: fn(context: ^SemaCheckContext, reason: String) -> SemaMethodSpecialCheck {
@@ -2152,7 +2152,7 @@ sema_http_route_response_adapter_returns_response: fn(method: String, args: [Cal
     response_nominal: graph.modules[response_row.module_index].nominals[response_row.row]
     routed: core_source_receiver_method("{module_text(graph.module_table, response_nominal.symbol.module_identity)}.{response_nominal.symbol.name}", method, updated_args.len())
     ^probe_diagnostics: [Diagnostic]{}
-    candidates: sema_expr_registration_method_candidates(graph, module_identity, response_nominal.ty, routed, [Type]{}, type_args, span, check.environment.*, check.program.*, probe_diagnostics)
+    candidates: sema_expr_registration_method_candidates(graph, module_identity, response_nominal.ty, routed, [Type]{}, type_args, span, check.environment.*, check.program.*, ^probe_diagnostics)
     if candidates.len() == 0 -> return false
     ^matched: false
     ^all_return_response: true
@@ -2571,7 +2571,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
     }
     updated_args[1].convention = AccessConvention.Move
     params: [SemaCallParam]{SemaCallParam{label: "path", name: "path", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}, SemaCallParam{label: "handler", name: "handler", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(handler_type), variadic: false}}
-    ownership: sema_ownership_check_method_call(check, "{receiver_name}.{method}", receiver, AccessConvention.Read, params, updated_args, span)
+    ownership: sema_ownership_check_method_call(^check, "{receiver_name}.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }

@@ -3720,7 +3720,7 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value:
             headers.push(LinkSectionHeader{name: ".got", kind: if side -> LINK_SHT_NOBITS else -> LINK_SHT_PROGBITS, flags: 3, addr: c.got_start, offset: link_file_offset(c, l, LINK_RELRO, c.got_start), size: 8 * c.got_keys.len(), link: 0, info: 0, align: 8, entry_size: 8})
         }
     }
-    sections: link_debug_bytes(c, debug_value, pieces, l.text_start, l.text_end)
+    sections: link_debug_bytes(^c, debug_value, ^pieces, l.text_start, l.text_end)
     loop (group, name) in debug_value.names {
         start: out.len()
         out.extend(sections[group])
@@ -4021,7 +4021,7 @@ link_trace_lines: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: LinkPieces
         if name != ".debug_jetline" -> next
         ^bytes: [U8]{}
         loop row in debug_value.rows[group] {
-            link_pad_to(bytes, c.live_addr[row], 0)
+            link_pad_to(^bytes, c.live_addr[row], 0)
             if {
                 pieces.bytes.len() == 0 -> {
                     ^errors: [String]{}
@@ -4034,8 +4034,8 @@ link_trace_lines: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: LinkPieces
                 else -> { bytes.extend(pieces.bytes[row][0..<pieces.bytes[row].len()]) }
             }
         }
-        link_pad_to(bytes, debug_value.sizes[group], 0)
-        if !link_jetline_link(bytes, l.text_start, l.text_end) -> return [U8]{}
+        link_pad_to(^bytes, debug_value.sizes[group], 0)
+        if !link_jetline_link(^bytes, l.text_start, l.text_end) -> return [U8]{}
         return bytes
     }
     [U8]{}
@@ -4059,7 +4059,7 @@ link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug_value: Li
     link_put64(^out, 32, 0)
     loop at in 54..<58 -> out[at] = U8{0}
     out.extend(image[note..<note + LINK_BUILD_ID_NOTE_SIZE])
-    link_write_sections(c, out, l, debug_value, pieces, true, threads)
+    link_write_sections(^c, ^out, l, debug_value, ^pieces, true, threads)
     out
 }
 
@@ -4827,7 +4827,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     // section headers) follows the loaded data, so profilers and debuggers
     // name the code; under `split` it is the side debug file, which the
     // image's build id names. A packed layout's code comes last.
-    debug_value: link_debug_sections(c, debug_info)
+    debug_value: link_debug_sections(^c, debug_info)
     // The sections' bytes, relocated on the threads, then written in order.
     ^emitted: link_emit_pieces(c, link_emitted_rows(layout, debug_value), threads)
     c = emitted.context.move()
@@ -4836,12 +4836,12 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     ^build_id: [U8]{}
     if {
         debug_link == .Val(name) -> {
-            lines: link_trace_lines(c, debug_value, emitted.pieces, layout)
-            debug_file = link_debug_file(c, image, layout, debug_value, emitted.pieces, threads)
-            crc: link_image_note_section(image, layout, c.base, lines.move(), name)
-            link_write_code(c, image, layout, emitted.pieces)
-            build_id = link_build_id(image, debug_file, layout.note_at - c.base)
-            link_debug_link_crc(image, crc, debug_file, threads)
+            lines: link_trace_lines(^c, debug_value, emitted.pieces, layout)
+            debug_file = link_debug_file(^c, image, layout, debug_value, ^emitted.pieces, threads)
+            crc: link_image_note_section(^image, layout, c.base, lines.move(), name)
+            link_write_code(^c, ^image, layout, ^emitted.pieces)
+            build_id = link_build_id(^image, ^debug_file, layout.note_at - c.base)
+            link_debug_link_crc(^image, crc, debug_file, threads)
         }
         else -> {
             if c.live_secs.len() > 256 {
@@ -4853,8 +4853,8 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
                 full_est: image.len() + debug_total + sym_est * 64 + text_est + 65536
                 if full_est > image.len() -> image.try_reserve(full_est) ?? ()
             }
-            link_write_sections(c, image, layout, debug_value, emitted.pieces, false, threads)
-            link_write_code(c, image, layout, emitted.pieces)
+            link_write_sections(^c, ^image, layout, debug_value, ^emitted.pieces, false, threads)
+            link_write_code(^c, ^image, layout, ^emitted.pieces)
         }
     }
     if c.errors.len() > 0 -> return link_resident_failure(c.errors.move())

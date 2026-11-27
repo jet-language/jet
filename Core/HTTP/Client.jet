@@ -356,8 +356,8 @@ session_request: fn(s: Session, method: String, url: String, body: String) -[Net
         return Err(.Proxy{stage: "invalid proxy"})
     }
     h: session_headers(s)
-    resp: request_with_retries(s, method, url, body, h)
-    session_follow(s, method, url, body, h, resp)
+    resp: request_with_retries(s, method, url, body, h)?
+    session_follow(s, method, url, body, h, resp)?
 }
 
 session_follow: fn(s: Session, method: String, url: String, body: String, h: [String], first: HTTPResponse) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -457,12 +457,12 @@ session_head: fn(s: Session, url: String) -[Net, Time.Wait]> HTTPResponse HTTPEr
 session_json: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     h: session_header(s, "Content-Type", "application/json")
     h2: session_header(h, "Accept", "application/json")
-    session_post(h2, url, body)
+    session_post(h2, url, body)?
 }
 
 session_form: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     h: session_header(s, "Content-Type", "application/x-www-form-urlencoded")
-    session_post(h, url, body)
+    session_post(h, url, body)?
 }
 
 request_once: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -807,7 +807,7 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
     now: rt.clock_mono_ns()
     end_ns: if timeout_ms > (C_BUILD_INT_MAX - now) /% 1000000 -> C_BUILD_INT_MAX else -> now + timeout_ms * 1000000
     ^portable: ""
-    tcp: build_connect(addresses, port, end_ns, portable) ?? return Err(err)
+    tcp: build_connect(addresses, port, end_ns, ^portable) ?? return Err(err)
     ^wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: end_ns, idle_ns: 0, prove: 0, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_EXCHANGE, addresses: [[U8]]{}}
     if secure {
         remaining: end_ns - rt.clock_mono_ns()
@@ -816,7 +816,7 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
         wire.tls = Val(stream)
     } else { wire.tcp = Val(tcp) }
     request: "GET {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
-    result: build_exchange(wire, request.bytes(), limit)
+    result: build_exchange(^wire, request.bytes(), limit)?
     // A TLS stream owns its socket until closed: close it on every outcome so
     // the peer sees close_notify. The response is already decided; a peer that
     // refuses the alert does not change it.

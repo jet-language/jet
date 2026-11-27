@@ -275,11 +275,11 @@ dwarf_eh_chunk: fn(debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int]
         patches.push(cie_pointer)
         elf64_u32(^eh, 0)
         relas.push(X64ObjectRela{at: eh.len(), symbol: dwarf_function_symbol(symbols, index), kind: ELF64_R_X86_64_PC32, addend: offsets[index]})
-        elf64_u32(eh, 0)
-        elf64_u32(eh, sizes[index])
-        dwarf_uleb(eh, 0)
+        elf64_u32(^eh, 0)
+        elf64_u32(^eh, sizes[index])
+        dwarf_uleb(^eh, 0)
         eh.extend(debug_value[index].cfi)
-        dwarf_eh_finish(eh, f_start)
+        dwarf_eh_finish(^eh, f_start)
     }
     DwarfEhChunk{bytes: eh.move(), relas: relas.move(), patches: patches.move()}
 }
@@ -330,11 +330,11 @@ dwarf_eh_frame_threads: fn(debug_value: [X64FunctionDebug], offsets: [Int], size
             cie_pointer: eh.len()
             elf64_u32(^eh, cie_pointer)
             relas.push(X64ObjectRela{at: eh.len(), symbol: dwarf_function_symbol(symbols, index), kind: ELF64_R_X86_64_PC32, addend: offsets[index]})
-            elf64_u32(eh, 0)
-            elf64_u32(eh, size)
-            dwarf_uleb(eh, 0)
+            elf64_u32(^eh, 0)
+            elf64_u32(^eh, size)
+            dwarf_uleb(^eh, 0)
             eh.extend(debug_value[index].cfi)
-            dwarf_eh_finish(eh, start)
+            dwarf_eh_finish(^eh, start)
         }
         return DwarfSectionRows{bytes: eh.move(), relas: relas.move()}
     }
@@ -1300,7 +1300,7 @@ dwarf_info_rows: fn(program: X64ObjectModule, functions: [X64CompiledFunction], 
     ^lists: DwarfLists{bytes: [U8]{}, offsets: [Int]{}, refs: [Int]{}}
     ^ranges: DwarfLists{bytes: [U8]{}, offsets: [Int]{}, refs: [Int]{}}
     loop index in start..<end {
-        dwarf_info_function(info, relas, refs, lists, ranges, program, functions[index], debug_value[index], index, offsets[index], sizes[index], dwarf_function_symbol(symbols, index), type_offsets, widths)
+        dwarf_info_function(^info, ^relas, ^refs, ^lists, ^ranges, program, functions[index], debug_value[index], index, offsets[index], sizes[index], dwarf_function_symbol(symbols, index), type_offsets, widths)
     }
     DwarfInfoRows{info: info.move(), relas: relas.move(), refs: refs.move(), lists: lists.move(), ranges: ranges.move()}
 }
@@ -1330,16 +1330,16 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
     facts: dwarf_function_debug(program, function)
     if facts.file < 0 {
         sited: debug_value.allocs.len() > 0
-        dwarf_uleb(info, if sited -> DWARF_ABBREV_GENERATED_SITES else -> DWARF_ABBREV_GENERATED)
-        dwarf_string(info, function.name)
-        dwarf_uleb(info, slot)
-        dwarf_uleb(info, size)
+        dwarf_uleb(^info, if sited -> DWARF_ABBREV_GENERATED_SITES else -> DWARF_ABBREV_GENERATED)
+        dwarf_string(^info, function.name)
+        dwarf_uleb(^info, slot)
+        dwarf_uleb(^info, size)
         // Frame base: DW_OP_reg6 (rbp).
         dwarf_uleb(^info, 1)
         dwarf_u8(^info, 0x56)
         if sited {
-            dwarf_info_alloc_sites(info, relas, debug_value.allocs, offset, symbol, type_offsets)
-            dwarf_uleb(info, 0)
+            dwarf_info_alloc_sites(^info, ^relas, debug_value.allocs, offset, symbol, type_offsets)
+            dwarf_uleb(^info, 0)
         }
         return
     }
@@ -1436,10 +1436,10 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
         }
         ends.push(run.end)
     }
-    loop _ in ends -> dwarf_uleb(info, 0)
-    dwarf_info_alloc_sites(info, relas, debug_value.allocs, offset, symbol, type_offsets)
-    dwarf_info_call_sites(info, relas, debug_value.calls, offset, symbol)
-    dwarf_uleb(info, 0)
+    loop _ in ends -> dwarf_uleb(^info, 0)
+    dwarf_info_alloc_sites(^info, ^relas, debug_value.allocs, offset, symbol, type_offsets)
+    dwarf_info_call_sites(^info, ^relas, debug_value.calls, offset, symbol)
+    dwarf_uleb(^info, 0)
 }
 
 // A call site DIE per allocating call `sites` (X64AllocSite) of the
@@ -1579,8 +1579,8 @@ dwarf_line_range: fn(program: X64ObjectModule, functions: [X64CompiledFunction],
                 dwarf_uleb(^line, row.at - current_at)
                 current_at = row.at
             }
-            if row.at == debug_value[index].body -> dwarf_u8(line, 0x0a)
-            dwarf_u8(line, 0x01)
+            if row.at == debug_value[index].body -> dwarf_u8(^line, 0x0a)
+            dwarf_u8(^line, 0x01)
         }
         if sizes[index] > current_at {
             dwarf_u8(^line, 0x02)
@@ -1719,7 +1719,7 @@ dwarf_jet_line_chunk: fn(kept: [Int], debug_value: [X64FunctionDebug], start: In
     lens.try_reserve(end - start) ?? ()
     loop pos in start..<end {
         from: rows.len()
-        x64_jetline_rows(rows, debug_value[kept[pos]].lines)
+        x64_jetline_rows(^rows, debug_value[kept[pos]].lines)
         lens.push(rows.len() - from)
     }
     DwarfJetLineChunk{rows: rows.move(), lens: lens.move()}
@@ -1789,8 +1789,8 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
                 elf64_u32(^table, facts.line)
                 elf64_u32(^table, rows.len())
                 from: rows.len()
-                x64_jetline_rows(rows, debug_value[index].lines)
-                elf64_u32(table, rows.len() - from)
+                x64_jetline_rows(^rows, debug_value[index].lines)
+                elf64_u32(^table, rows.len() - from)
             }
         }
         else -> {
@@ -1881,7 +1881,7 @@ x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction
         !debug_info -> frame = dwarf_eh_frame_threads(debug_value, offsets, sizes, symbols, threads)
         compiler_threads_admit(threads, functions.len(), rows, DWARF_LINE_MIN_ROWS_PER_THREAD, 0, 0) <= 1 -> {
             frame = dwarf_eh_frame_threads(debug_value, offsets, sizes, symbols, threads)
-            dwarf_info(sections, program, functions, debug_value, offsets, sizes, text_size, symbols, threads)
+            dwarf_info(^sections, program, functions, debug_value, offsets, sizes, text_size, symbols, threads)
             line = dwarf_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
             jet_line = dwarf_jet_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
         }
@@ -1890,7 +1890,7 @@ x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction
                 framing: task dwarf_eh_frame_threads(debug_value, offsets, sizes, symbols, threads)
                 lining: task dwarf_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
                 jet_lining: task dwarf_jet_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
-                dwarf_info(sections, program, functions, debug_value, offsets, sizes, text_size, symbols, threads)
+                dwarf_info(^sections, program, functions, debug_value, offsets, sizes, text_size, symbols, threads)
                 frame = compiler_threads_joined(framing)
                 line = compiler_threads_joined(lining)
                 jet_line = compiler_threads_joined(jet_lining)

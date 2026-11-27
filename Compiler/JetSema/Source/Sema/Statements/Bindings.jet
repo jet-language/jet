@@ -91,9 +91,9 @@ sema_stmt_destructure_local: fn(name: BindName, ty: Type, binding_mutable: Bool,
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, local_name)
-    id: sema_symbol_id_of(check.program.*, check.context, key)
+    id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: local_name, module_identity: check.environment.module_identity, owner: Val(owner), span: local_span, ty: Val(ty), visibility: 0}
-    if !sema_scope_declare_local(check.scopes, symbol, key, mutable, AccessConvention.Read, None, false) {
+    if !sema_scope_declare_local(^check.scopes, symbol, key, mutable, AccessConvention.Read, None, false) {
         check.diagnostics.push(sema_already_defined(local_name, local_span))
         sema_stmt_shadow_refused_binding(symbol, key, mutable, ^check)
         return None
@@ -215,7 +215,7 @@ sema_stmt_type_contains_shared_guard: fn(ty: Type, graph: SemaRegistrationGraph,
     owner_module: graph.modules[nominal_row.module_index].module_identity
     loop field in nominal.fields {
         field_type: sema_inference_substitute_type(field.ty, generic_names, arguments)
-        if sema_stmt_type_contains_shared_guard(field_type, graph, owner_module, generic_params, seen) {
+        if sema_stmt_type_contains_shared_guard(field_type, graph, owner_module, generic_params, ^seen) {
             return true
         }
     }
@@ -286,8 +286,8 @@ sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, check: ^
         .Struct(_, _, _, _, _) | .List(_, _) | .Tuple(_, _) -> {}
     }
     before: check.diagnostics.len()
-    init: sema_check_expression(binding.init, None, check) ?? {
-        sema_stmt_destructure_recover(pattern, binding.mutable, check)
+    init: sema_check_expression(binding.init, None, ^check) ?? {
+        sema_stmt_destructure_recover(pattern, binding.mutable, ^check)
         return None
     }
     ty: sema_stmt_destructure_alias(init.ty, check) ?? init.ty
@@ -447,7 +447,7 @@ sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, check: ^
     loop (index, name) in names {
         if index >= fields.len() -> break
         field: fields[index]
-        local: sema_stmt_destructure_local(name, field.ty, binding.mutable, check) ?? next
+        local: sema_stmt_destructure_local(name, field.ty, binding.mutable, ^check) ?? next
         locals.push(local.copy())
         binds.push(TDestructureBinding{local: local, field: field.name})
         ^projected_binding: binding
@@ -593,9 +593,9 @@ sema_stmt_declare_unchecked_binding: fn(binding: Binding, check: ^SemaBodyCheck)
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, binding.name)
-    id: sema_symbol_id_of(check.program.*, check.context, key)
+    id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: binding.name, module_identity: check.environment.module_identity, owner: Val(owner), span: binding.name_span, ty: binding.ty, visibility: 0}
-    ^_: sema_scope_declare_local(check.scopes, symbol, key, binding.mutable, AccessConvention.Read, None, binding.string_view)
+    ^_: sema_scope_declare_local(^check.scopes, symbol, key, binding.mutable, AccessConvention.Read, None, binding.string_view)
 }
 
 sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^SemaBodyCheck) -> TStmt? {
@@ -604,7 +604,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
             sema_marker_rules_check_local_meta(marker, ^check.diagnostics)
         }
     }
-    if sema_ownership_report_lending_view_escape(binding.init, "be stored in a binding", check) {
+    if sema_ownership_report_lending_view_escape(binding.init, "be stored in a binding", ^check) {
         return None
     }
     // `y: x` would move an arena view to a new, possibly longer-lived
@@ -622,7 +622,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
         return sema_stmt_check_prepared_binding(binding, ^check)
     }
     if binding.pattern == .Val(pattern) {
-        statement: sema_stmt_check_destructure(binding, pattern, check)
+        statement: sema_stmt_check_destructure(binding, pattern, ^check)
         if statement != None {
             loop name in sema_stmt_destructure_names(pattern) {
                 local_name: if name.rename == .Val(rename) -> rename.name else -> name.name
@@ -668,7 +668,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
     // (Expressions/NumberNames.jet).
     declared: if binding.ty == .Val(written) -> Val(sema_expr_expected_type(written, check.environment.*, check.program.*)) else if binding.mutable -> sema_expr_number_retype(binding.name_span, check.context.number_retypes_known) else -> None
     init_diagnostic_start: check.diagnostics.len()
-    checked_init: if range_head == .Val(head) -> sema_stmt_check_range_conversion(binding.init, head, declared, check) else -> sema_check_expression_with_lambda_escapes(binding_expr, declared, check, lambda_escapes)
+    checked_init: if range_head == .Val(head) -> sema_stmt_check_range_conversion(binding.init, head, declared, ^check) else -> sema_check_expression_with_lambda_escapes(binding_expr, declared, ^check, lambda_escapes)
     loop check.state.deferred_view_opens.len() > deferred_before {
         ^_: check.state.deferred_view_opens.pop()
     }
@@ -715,15 +715,15 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
     view_sources: if binding.mutable || sema_string_view_is_slice_call(binding.init) -> [SemaOwnershipPlace]{} else -> sema_string_view_call_sources(binding.init, check.scopes, check.state)
     view_init: if view_sources.len() > 0 -> sema_string_view_lower_init(init) else -> None
     string_view: view_init != None
-    if !string_view && !sema_stmt_move_direct(binding_expr, check, "the binding `{binding.name}`") {
-        sema_stmt_declare_unchecked_binding(binding, check)
+    if !string_view && !sema_stmt_move_direct(binding_expr, ^check, "the binding `{binding.name}`") {
+        sema_stmt_declare_unchecked_binding(binding, ^check)
         return None
     }
     kind: SymbolKind.Local
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     key: symbol_key_text(kind, local_module, owner, binding.name)
-    id: sema_symbol_id_of(check.program.*, check.context, key)
+    id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: kind, name: binding.name, module_identity: check.environment.module_identity, owner: Val(owner), span: binding.name_span, ty: Val(init.ty), visibility: 0}
     // An immutable binding of foldable Int arithmetic holds its value from
     // the build on, at every tier (tree_expr_fold_int).
@@ -832,7 +832,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
         stored = sema_tree_node(init.ty, TExprKind.IntLit{value: number, width: None}, init.span)
     } else if !binding.mutable && !string_view && binding.name != "_" {
         // Computed while compiling when it can be (Comptime/LocalValues.jet).
-        computed: sema_comptime_local_value(binding.name, binding.name_span, binding.init, stored, fact_start, reference_start, node_start, check)
+        computed: sema_comptime_local_value(binding.name, binding.name_span, binding.init, stored, fact_start, reference_start, node_start, ^check)
         if computed.value == .Val(value) {
             stored = value
             // A call spans only its name, so the statement of a landed
@@ -951,9 +951,9 @@ sema_stmt_check_uninit_binding: fn(binding: Binding, check: ^SemaBodyCheck) -> T
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, binding.name)
-    id: sema_symbol_id_of(check.program.*, check.context, key)
+    id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: binding.name, module_identity: check.environment.module_identity, owner: Val(owner), span: binding.name_span, ty: Val(ty), visibility: 0}
-    if !sema_scope_declare_local(check.scopes, symbol, key, true, AccessConvention.Read, None, false) {
+    if !sema_scope_declare_local(^check.scopes, symbol, key, true, AccessConvention.Read, None, false) {
         check.diagnostics.push(sema_already_defined(binding.name, binding.name_span))
         return None
     }
@@ -1281,9 +1281,9 @@ sema_stmt_declare_site_local: fn(binding: Binding, ty: Type, check: ^SemaBodyChe
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, binding.name)
-    id: sema_symbol_id_of(check.program.*, check.context, key)
+    id: sema_symbol_id_of(check.program.*, ^check.context, key)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: binding.name, module_identity: check.environment.module_identity, owner: Val(owner), span: binding.name_span, ty: Val(ty), visibility: 0}
-    if !sema_scope_declare_local(check.scopes, symbol, key, false, AccessConvention.Read, None, false) {
+    if !sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) {
         check.diagnostics.push(sema_already_defined(binding.name, binding.name_span))
         return None
     }
@@ -1339,7 +1339,7 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
     if binding.symbol.kind == SymbolKind.Local || binding.symbol.kind == SymbolKind.Parameter {
         check.context.name_references.push(sema_name_reference(name_span, binding.symbol, Val(binding.symbol.kind)))
     }
-    if sema_ownership_deep_check_change(Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, "be assigned", check.scopes, check.diagnostics) {
+    if sema_ownership_deep_check_change(Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, "be assigned", check.scopes, ^check.diagnostics) {
         // The refused value is still checked, so the names it reads count as
         // used.
         ^_: sema_check_expression(expr, binding.symbol.ty, ^check)

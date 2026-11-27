@@ -3492,7 +3492,7 @@ ir_plugin_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiv
 // result does.
 ir_plugin_invoke_words: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, ok: Type, plugin: Int, name: Int, export_name: String, fields: [ComponentTypeField], span: Span) -> Int Never! {
     failure: if ir_untag(ty) == .Result(_, failure) -> failure else -> {
-        return ir_fail_slot(b, span, "plugin export {export_name} as {ir_type_name(ty)}")
+        return ir_fail_slot(^b, span, "plugin export {export_name} as {ir_type_name(ty)}")
     }
     ^items: [IRRouteCarrier]{}
     ^labels: [String]{}
@@ -3510,19 +3510,19 @@ ir_plugin_invoke_words: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
         labels.push(field.name)
     }
     words: if items.len() > 0 -> items.len() else -> 1
-    out: ir_out_slot(m, b, words)
-    count: ir_word_const(m, b, items.len())
-    word_row: ir_word_row(m)
-    selector: ir_runtime(m, b, "jet_plugin_call_words", [Int]{plugin, name, out, count}, word_row)
-    boxed: ir_result_box(m, p, b, ty, true, -1)
-    ir_emit(b.f, IROp.Store, -1, boxed, 0, selector, b.line)
-    zero: ir_word_const(m, b, 0)
-    ok_flag: ir_bool_op(m, b, IROp.Ne, selector, zero)
-    ir_open_if(b.f, ok_flag, b.line)
-    ir_route_store_tuple(m, p, b, boxed, 8, ok, items, labels, out, span)
-    ir_else(b.f, b.line)
-    ir_route_store_payload(m, p, b, boxed, 8, failure, IRRouteCarrier.Handle{name: "PluginError"}, out, span)
-    ir_end(b.f, b.line)
+    out: ir_out_slot(^m, ^b, words)
+    count: ir_word_const(^m, ^b, items.len())
+    word_row: ir_word_row(^m)
+    selector: ir_runtime(^m, ^b, "jet_plugin_call_words", [Int]{plugin, name, out, count}, word_row)
+    boxed: ir_result_box(^m, p, ^b, ty, true, -1)
+    ir_emit(^b.f, IROp.Store, -1, boxed, 0, selector, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    ok_flag: ir_bool_op(^m, ^b, IROp.Ne, selector, zero)
+    ir_open_if(^b.f, ok_flag, b.line)
+    ir_route_store_tuple(^m, p, ^b, boxed, 8, ok, items, labels, out, span)
+    ir_else(^b.f, b.line)
+    ir_route_store_payload(^m, p, ^b, boxed, 8, failure, IRRouteCarrier.Handle{name: "PluginError"}, out, span)
+    ir_end(^b.f, b.line)
     b.fresh[boxed] = true
     boxed
 }
@@ -8717,7 +8717,7 @@ ir_window_subject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, pla
 // among the closures that function's body creates (ir_closure_key).
 
 ir_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lambda: BodyLambda, span: Span) -> Int Never! {
-    ir_lambda_box(m, p, b, ty, lambda, false, span, once_body: type_is_once_fn(ty))
+    ir_lambda_box(^m, p, ^b, ty, lambda, false, span, once_body: type_is_once_fn(ty))
 }
 
 // The key of the next closure of kind `kind` (`lambda`, `fn_widen`, a zip
@@ -8743,7 +8743,7 @@ ir_closure_key: fn(b: ^IRBuilder, kind: String) -> String Never! {
 // the box's captures). The box of a repeatable lambda that writes its captures
 // starts with its invocation lock free (IR_CLOSURE_LOCK, ir_lambda_locked).
 ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lambda: BodyLambda, task_body: Bool, span: Span, once_body: Bool{false}) -> Int Never! {
-    row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     ^captures: [IRCaptureSlot]{}
     ^takes: [Bool]{}
     runs_once: task_body || once_body
@@ -8830,12 +8830,12 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lambda: B
             if lambda.capture_facts.escapes -> ir_move_stored(^m, p, ^b, slot.row, boxed, slot.offset)
         }
     }
-    if runs_once || lambda.capture_facts.escapes -> ir_hand_senders(m, p, b, boxed, captures)
-    id: ir_lambda_function(m, b, lambda, captures, task_body, once_body: once_body)
-    pointer_row: ir_pointer_row(m)
-    code: ir_temp(m, b, pointer_row)
-    ir_emit(b.f, IROp.FunctionAddress, code, id, -1, -1, b.line)
-    ir_emit(b.f, IROp.Store, -1, boxed, 8, code, b.line)
+    if runs_once || lambda.capture_facts.escapes -> ir_hand_senders(^m, p, ^b, boxed, captures)
+    id: ir_lambda_function(^m, ^b, lambda, captures, task_body, once_body: once_body)
+    pointer_row: ir_pointer_row(^m)
+    code: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.FunctionAddress, code, id, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, boxed, 8, code, b.line)
     boxed
 }
 
@@ -8851,7 +8851,7 @@ ir_lambda_locked: fn(lambda: BodyLambda, task_body: Bool) -> Bool Never! {
 // box first, then the lambda's parameters, and reads `captures` from the box.
 ir_lambda_function: fn(m: ^IRModule, b: ^IRBuilder, lambda: BodyLambda, captures: [IRCaptureSlot], task_body: Bool, once_body: Bool{false}) -> Int Never! {
     id: m.functions.len()
-    m.functions.push(ir_hashed_function("{b.f.name}.lambda@{lambda.source_span.start}", ir_closure_key(b, "lambda"), "{b.f.symbol}__lambda_", b.f.source_file, b.line))
+    m.functions.push(ir_hashed_function("{b.f.name}.lambda@{lambda.source_span.start}", ir_closure_key(^b, "lambda"), "{b.f.symbol}__lambda_", b.f.source_file, b.line))
     m.lambdas.push(IRLambdaJob{lambda: lambda, captures: captures, source_file: b.f.source_file, line: b.line, instance: b.instance, row: b.row, made: b.made, next_node: b.next_node, task_body: task_body, once_body: once_body})
     m.queue.push(IRQueued{row: -1, id: id, args: [Type]{}, lambda: m.lambdas.len() - 1})
     id
@@ -8938,8 +8938,8 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
         }
     }
     if job.task_body || job.once_body {
-        started: ir_word_const(m, b, 1)
-        ir_emit(b.f, IROp.Store, -1, env, IR_TASK_STARTED, started, b.line)
+        started: ir_word_const(^m, ^b, 1)
+        ir_emit(^b.f, IROp.Store, -1, env, IR_TASK_STARTED, started, b.line)
     }
     loop capture in job.captures {
         aggregate: m.types[capture.row].kind == .Aggregate
@@ -9001,10 +9001,10 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
     // The lock is taken before the body and left by every return and stop
     // edge (ir_tx_leave_scopes).
     if ir_lambda_locked(lambda, job.task_body || job.once_body) {
-        pointer_row: ir_pointer_row(m)
-        lock: ir_temp(m, b, pointer_row)
-        ir_emit(b.f, IROp.Offset, lock, env, IR_CLOSURE_LOCK, -1, b.line)
-        _: ir_runtime(m, b, "jet_rt_memo_lock", [Int]{lock}, -1)
+        pointer_row: ir_pointer_row(^m)
+        lock: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.Offset, lock, env, IR_CLOSURE_LOCK, -1, b.line)
+        _: ir_runtime(^m, ^b, "jet_rt_memo_lock", [Int]{lock}, -1)
         b.transactions.push(IRTxFrame{handle: -1, stm: -1, snapshots: [IRTxSnapshot]{}, loops: 0, shield: false, deadline: -1, closure_lock: lock})
     }
     ir_effect_scope_frame(^m, ^b, lambda.effect_scope)

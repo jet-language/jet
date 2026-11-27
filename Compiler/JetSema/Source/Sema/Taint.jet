@@ -714,8 +714,8 @@ sema_taint_add_known_source: fn(catalog: ^SemaTaintCatalog, source: String) Neve
 
 sema_taint_add_source_path: fn(catalog: ^SemaTaintCatalog, module_alias: String, owner: String, name: String) Never! {
     local: if owner == "" -> name else -> "{owner}.{name}"
-    sema_taint_add_known_source(catalog, local)
-    sema_taint_add_known_source(catalog, "{module_alias}.{local}")
+    sema_taint_add_known_source(^catalog, local)
+    sema_taint_add_known_source(^catalog, "{module_alias}.{local}")
 }
 
 // Whether a tag of the graph names a source (`from`): only those read the
@@ -785,7 +785,7 @@ sema_taint_add_callable: fn(catalog: ^SemaTaintCatalog, module_identity: ModuleI
         .None -> {}
     }
     ffi_origin: function.inline_foreign != None
-    if ffi_origin -> sema_taint_add(return_tags, SEMA_TAINT_ORIGIN_FFI)
+    if ffi_origin -> sema_taint_add(^return_tags, SEMA_TAINT_ORIGIN_FFI)
     ^effects: [String]{}
     if function.declared_effects == .Val(row) {
         loop entry in row -> effects.push(entry.name)
@@ -1087,8 +1087,8 @@ sema_taint_bound: fn(state: SemaTaintFlowState, name: String) -> Bool Never! {
 }
 
 sema_taint_bind: fn(state: ^SemaTaintFlowState, name: String, tags: [String], type_name_value: String?) Never! {
-    id: name_index(name_intern(state.locals, name))
-    sema_flow_put(state.frames[state.top].flow.current, id, SemaFlowFact{held: true, one: type_name_value ?? "", many: tags.copy()})
+    id: name_index(name_intern(^state.locals, name))
+    sema_flow_put(^state.frames[state.top].flow.current, id, SemaFlowFact{held: true, one: type_name_value ?? "", many: tags.copy()})
 }
 
 // The tags of the binding `name`; none when no binding has that name.
@@ -1295,9 +1295,9 @@ sema_taint_apply_callable: fn(tags: ^[String], fact: SemaTaintCallableFact?) Nev
 sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String] {
     if expression == {
         .Tainted(inner, tag_value, _, _) -> {
-            ^tags: sema_taint_tags_of(state, inner)
+            ^tags: sema_taint_tags_of(^state, inner)
             actual: tag_value ?? "Input"
-            sema_taint_add(tags, actual)
+            sema_taint_add(^tags, actual)
             return tags
         }
         .Ident(name, _, _) -> return sema_taint_binding_tags(state, name)
@@ -1719,7 +1719,7 @@ sema_taint_mask_arms: fn(state: ^SemaTaintFlowState, subject: Expr, arms: [Switc
     ^tests: [String]{}
     ^first: -1
     loop index in 0..<arms.len() {
-        test: sema_taint_fixed_in(state, arms[index].cond) ?? ""
+        test: sema_taint_fixed_in(^state, arms[index].cond) ?? ""
         if test != "" && first < 0 -> first = index
         tests.push(test.move())
     }
@@ -2143,7 +2143,7 @@ sema_taint_check_binary_chain: fn(state: ^SemaTaintFlowState, expression: Expr) 
     ^index: nodes.len() - 1
     loop index >= 0 {
         if nodes[index] == .Binary(op, left, right, span, _) {
-            fixed: sema_taint_fixed_in(state, right)
+            fixed: sema_taint_fixed_in(^state, right)
             text = text || sema_taint_is_str(right)
             sema_taint_check_operator(^state, op, prefix, fixed, text, span)
             sema_taint_check_struct_compare(^state, op, left, right, span)
@@ -2367,7 +2367,7 @@ sema_taint_crossing_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     state.cross_calls.push(SemaTaintCrossCall{module_identity: module_identity, owner: owner, name: callee.name, index: index, tag_value: tag_value})
     state.cross_lows.push(position)
     state.cross_walks.push(position)
-    path: sema_taint_crossing_walk(graph, state, module_identity, owner, callee, index, tag_value)
+    path: sema_taint_crossing_walk(graph, ^state, module_identity, owner, callee, index, tag_value)
     ^_: state.cross_walks.pop()
     low: state.cross_lows[position]
     if low < position {
@@ -2480,10 +2480,10 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     state.top += 1
     loop (parameter_index, parameter) in callee.params {
         ^tags: sema_taint_type_tags(parameter.ty)
-        if parameter_index == index -> sema_taint_add(tags, tag_value)
+        if parameter_index == index -> sema_taint_add(^tags, tag_value)
         ^type_name_value: sema_taint_type_name(parameter.ty)
         if parameter.name == "self" && owner != "" -> type_name_value = Val(owner)
-        sema_taint_bind(state, parameter.name, tags, type_name_value)
+        sema_taint_bind(^state, parameter.name, tags, type_name_value)
     }
     sema_taint_check_block(graph, ^state, callee.body)
     marker: "`{tag_value}`"
@@ -2684,7 +2684,7 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             destinations: sema_taint_method_destinations(state, receiver, method)
             if sema_taint_destinations_can_deny(state.catalog, destinations) {
                 loop argument in args {
-                    tags: sema_taint_tags_of(state, argument.expr)
+                    tags: sema_taint_tags_of(^state, argument.expr)
                     denied: sema_taint_denied_tag(graph, state, tags, destinations)
                     if denied != None {
                         tag_value: denied
@@ -2715,7 +2715,7 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             if sema_taint_destinations_can_deny(state.catalog, destinations) {
                 credential_sink: sema_taint_has(destinations, "Log")
                 loop argument in call.args {
-                    tags: sema_taint_tags_of(state, argument.expr)
+                    tags: sema_taint_tags_of(^state, argument.expr)
                     denied: sema_taint_denied_tag(graph, state, tags, destinations)
                     if denied != None {
                         tag_value: denied
@@ -2952,10 +2952,10 @@ sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             ^type_name: String?{None}
             if binding.ty == {
                 .Val(ty) -> {
-                    sema_taint_union(tags, sema_taint_type_tags(ty))
+                    sema_taint_union(^tags, sema_taint_type_tags(ty))
                     module_identity: state.frames[state.top].module_identity
-                    sema_taint_validate_type_tags(graph, ty, module_identity, state, binding.ty_span ?? expr_span(binding.init))
-                    sema_taint_check_wide_type(state, ty, binding.ty_span ?? expr_span(binding.init))
+                    sema_taint_validate_type_tags(graph, ty, module_identity, ^state, binding.ty_span ?? expr_span(binding.init))
+                    sema_taint_check_wide_type(^state, ty, binding.ty_span ?? expr_span(binding.init))
                     type_name = sema_taint_type_name(ty)
                 }
                 .None -> type_name = sema_taint_type_of_expr(state, binding.init)
@@ -3166,7 +3166,7 @@ sema_taint_join: fn(one: ^^SemaFlowFact, other: ^^SemaFlowFact) -> SemaFlowFact 
     if !one.held -> return other.move()
     if !other.held -> return one.move()
     ^tags: one.many.move()
-    sema_taint_union(tags, other.many)
+    sema_taint_union(^tags, other.many)
     ^type_name_value: one.one
     if type_name_value == "" -> type_name_value = other.one
     if other.one != "" && type_name_value != other.one -> type_name_value = ""
@@ -3270,8 +3270,8 @@ sema_taint_initial_parameter_bindings: fn(graph: SemaRegistrationGraph, state: ^
     loop parameter_index in 0..<function.params.len() {
         tags: sema_taint_type_tags(function.params[parameter_index].ty)
         module_identity: state.frames[state.top].module_identity
-        sema_taint_validate_type_tags(graph, function.params[parameter_index].ty, module_identity, state, function.params[parameter_index].ty_span)
-        sema_taint_check_wide_type(state, function.params[parameter_index].ty, function.params[parameter_index].ty_span)
+        sema_taint_validate_type_tags(graph, function.params[parameter_index].ty, module_identity, ^state, function.params[parameter_index].ty_span)
+        sema_taint_check_wide_type(^state, function.params[parameter_index].ty, function.params[parameter_index].ty_span)
         ^type_name_value: sema_taint_type_name(function.params[parameter_index].ty)
         if function.params[parameter_index].name == "self" {
             if function.params[parameter_index].ty == {
@@ -3281,7 +3281,7 @@ sema_taint_initial_parameter_bindings: fn(graph: SemaRegistrationGraph, state: ^
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
         }
-        sema_taint_bind(state, function.params[parameter_index].name, tags, type_name_value)
+        sema_taint_bind(^state, function.params[parameter_index].name, tags, type_name_value)
     }
 }
 

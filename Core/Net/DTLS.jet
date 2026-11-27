@@ -463,7 +463,7 @@ connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientCo
     end_ns: dtls_deadline_end(deadline, "dtls connect") ?? return Err(dtls_net_to_io(err))
     bind_addr: if net.socket_host(address).contains(":") -> "[::]:0" else -> "0.0.0.0:0"
     socket: net.udp_bind(bind_addr) ?? return Err(dtls_net_to_io(err))
-    dtls_client_handshake(socket, address, server_name, config, true, end_ns)
+    dtls_client_handshake(socket, address, server_name, config, true, end_ns)?
 }
 
 // Consumes a caller-bound UDP socket and performs a DTLS 1.2 client handshake
@@ -475,7 +475,7 @@ client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, con
         return Err(dtls_net_to_io(err))
     }
     owned: socket.move()
-    dtls_client_handshake(owned, peer, server_name, config, true, end_ns)
+    dtls_client_handshake(owned, peer, server_name, config, true, end_ns)?
 }
 
 // Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
@@ -484,7 +484,7 @@ listen: fn(addr: String, config: DTLSServerConfig) -[Net]> DTLSListener IOError!
     _: validate_server_config(config) ?? return Err(dtls_config_error("listen", err.message))
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) ?? return Err(dtls_io_error(.Accept, err.message))
     socket: net.udp_bind(addr) ?? {
-        sslcookie.ssl_cookie_free(cookie)
+        sslcookie.ssl_cookie_free(^cookie)
         return Err(dtls_net_to_io(err))
     }
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
@@ -496,7 +496,7 @@ listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net]> DTLSListener
     _: validate_server_config(config) ?? return Err(dtls_config_error("listen_addr", err.message))
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) ?? return Err(dtls_io_error(.Accept, err.message))
     socket: net.udp_bind_addr(addr) ?? {
-        sslcookie.ssl_cookie_free(cookie)
+        sslcookie.ssl_cookie_free(^cookie)
         return Err(dtls_net_to_io(err))
     }
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
@@ -794,7 +794,7 @@ priv dtls_own_identity: fn(context: ^DTLSContext, cert: String, key: String) -> 
         }
         .Err(e) -> { return ssldefs.x509_code(e) }
     }
-    private: if pkparse.pk_parse_key(key.bytes(), None, context.rng) == {
+    private: if pkparse.pk_parse_key(key.bytes(), None, ^context.rng) == {
         .Ok(parsed) -> parsed
         .Err(e) -> {
             return ssldefs.pk_code(e)

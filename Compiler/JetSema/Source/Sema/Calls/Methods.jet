@@ -464,7 +464,7 @@ sema_call_try_int_abs_source: fn(receiver: Expr, receiver_value: TExpr, method: 
     }
     source_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: expr_span(receiver), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(target, "Int.abs", type_args, source_args, span, expected, check)
+    value: sema_call_core_check_source_owned(target, "Int.abs", type_args, source_args, span, expected, ^check)
     check.scopes.ownership_call_depth -= 1
     SemaMethodSpecialCheck{handled: true, value: value}
 }
@@ -1066,10 +1066,10 @@ sema_call_method_checked_visible: fn(check: ^SemaBodyCheck, receiver: Expr, rece
     ^checked_args: args
     ^binding: sema_call_bind_method(resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics) ?? return None
     if resolved_candidate.generic_params.len() > 0 && resolved_candidate.generic_substitutions.len() != resolved_candidate.generic_params.len() {
-        inferred_facts: sema_call_collect_method_inference_facts(resolved_candidate, receiver_value, params, binding, args, check)
+        inferred_facts: sema_call_collect_method_inference_facts(resolved_candidate, receiver_value, params, binding, args, ^check)
         ^inference_diagnostics: [Diagnostic]{}
-        inferred: sema_call_infer_method_candidate_from_types(resolved_candidate, inferred_facts.parameter_types, inferred_facts.argument_types, expected, check.environment.*, check.program.*, check.scopes, span, inference_diagnostics) ?? {
-            if sema_call_inference_failed_argument(inferred_facts, args, check) {
+        inferred: sema_call_infer_method_candidate_from_types(resolved_candidate, inferred_facts.parameter_types, inferred_facts.argument_types, expected, check.environment.*, check.program.*, check.scopes, span, ^inference_diagnostics) ?? {
+            if sema_call_inference_failed_argument(inferred_facts, args, ^check) {
                 return None
             }
             loop diagnostic in inference_diagnostics -> check.diagnostics.push(diagnostic)
@@ -2715,17 +2715,17 @@ sema_builtin_stream_spec: fn(owner: String, method: String) -> SemaBuiltinHandle
 
 sema_builtin_stream_method_ref: fn(owner: String, method: String, check: ^SemaBodyCheck) -> TMethodRef Never! {
     owner_module: sema_builtin_handle_owner_module(owner)
-    TMethodRef{symbol: sema_symbol_id(check.program.*, check.context, SymbolKind.Function, owner_module, owner, method), name: method, mangled: false, trait_owner: None, operator_identity: None}
+    TMethodRef{symbol: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Function, owner_module, owner, method), name: method, mangled: false, trait_owner: None, operator_identity: None}
 }
 
 sema_builtin_stream_lines_value: fn(receiver: TExpr, owner: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck Never! {
     result_type: if owner == "FileReader" -> Type.Named{name: "FileLines"} else -> Type.Named{name: "StdinLines"}
-    method: sema_builtin_stream_method_ref(owner, "lines", check)
+    method: sema_builtin_stream_method_ref(owner, "lines", ^check)
     value: sema_tree_node(result_type, TExprKind.MethodCall{receiver: receiver, method: method, type_args: [Type]{}, args: [TCallArg]{}}, span)
-    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     // `FileReader.lines` waits; `StdinHandle` records no handle effect.
     effect_name: if owner == "FileReader" -> "Time.Wait" else -> ""
-    if !sema_handle_effect_fact(check, "{owner}.lines", span, result_type, effect_name) {
+    if !sema_handle_effect_fact(^check, "{owner}.lines", span, result_type, effect_name) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}
@@ -2751,7 +2751,7 @@ sema_call_try_builtin_stream_method: fn(receiver: Expr, receiver_value: TExpr, m
         }
         api: "{leaf}.lines"
         ^updated_args: args
-        ownership: sema_ownership_check_method_call(check, api, receiver, AccessConvention.Read, [SemaCallParam]{}, updated_args, span)
+        ownership: sema_ownership_check_method_call(^check, api, receiver, AccessConvention.Read, [SemaCallParam]{}, ^updated_args, span)
         if !ownership.accepted || !ownership.complete {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
@@ -2784,7 +2784,7 @@ sema_call_try_builtin_stream_method: fn(receiver: Expr, receiver_value: TExpr, m
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     shift_argument: if owner == "Reader" && (method == "seek" || method == "skip" || method == "take") -> 0 else -> -1
-    checked_args: sema_handle_checked_args("{owner}.{method}", spec.params, args, Val(receiver), receiver_value, spec.receiver_convention, shift_argument, span, check)
+    checked_args: sema_handle_checked_args("{owner}.{method}", spec.params, args, Val(receiver), receiver_value, spec.receiver_convention, shift_argument, span, ^check)
     if sema_builtin_handle_reports_no_receiver_convention(owner) {
         sema_receiver_mark_forget(^check.state, receiver)
     }

@@ -490,7 +490,7 @@ ssl_cli12_parse_server_ecdh_params: fn(ssl: ^ssldefs.SSLContext, p: ^Int, end: I
     ssltls.ssl_ecdh_ready(^ssl)
     data: ssldefs.ssl_bytes_of(ssl.in_buf, p, end - p)
     used: if ssl.handshake.ecdh_ctx.in_place() == {
-        .Val(ctx) -> ecdh.ecdh_read_params(ctx, data) ?? return Err(.ECP(err))
+        .Val(ctx) -> ecdh.ecdh_read_params(^ctx, data) ?? return Err(.ECP(err))
         None -> {
             return Err(.InternalError)
         }
@@ -526,7 +526,7 @@ ssl_cli12_write_encrypted_pms: fn<R: RNG>(ssl: ^ssldefs.SSLContext, offset: Int,
     ^plain: ssldefs.ssl_bytes_of(ssl.handshake.premaster, pms_offset, 48)
     sn: ssl.session_negotiate
     enc: if ssl.spool[sn].peer_cert.in_place() == {
-        .Val(chain) -> if pk.pk_encrypt(chain[0].pk, plain, ssldefs.SSL_OUT_CONTENT_LEN - offset - 2, rng) == {
+        .Val(chain) -> if pk.pk_encrypt(^chain[0].pk, plain, ssldefs.SSL_OUT_CONTENT_LEN - offset - 2, ^rng) == {
             .Ok(e) -> e
             .Err(e) -> {
                 ssldefs.ssl_wipe(^plain)
@@ -664,7 +664,7 @@ ssl_cli12_parse_server_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^
         // The digitally-signed structure: the algorithm, then the signature.
         ssltls.ssl_chk_buf_read(^ssl, p, end, 2) ?? return Err(err)
         sig_alg: ssldefs.ssl_get_u16(ssl.in_buf, p)
-        parts: ssl_cli12_parse_signature_algorithm(ssl, sig_alg) ?? return Err(ssl_cli12_fail(ssl, ssldefs.SSL_ALERT_MSG_ILLEGAL_PARAMETER, .IllegalParameter, rng))
+        parts: ssl_cli12_parse_signature_algorithm(ssl, sig_alg) ?? return Err(ssl_cli12_fail(^ssl, ssldefs.SSL_ALERT_MSG_ILLEGAL_PARAMETER, .IllegalParameter, ^rng))
         p += 2
         if !ssltls.ssl_peer_pk_can_do(ssl, parts.pk_type) {
             return Err(ssl_cli12_fail(^ssl, ssldefs.SSL_ALERT_MSG_ILLEGAL_PARAMETER, .IllegalParameter, ^rng))
@@ -684,7 +684,7 @@ ssl_cli12_parse_server_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^
         sig: ssldefs.ssl_bytes_of(ssl.in_buf, p, sig_len)
         sn: ssl.session_negotiate
         failure: if ssl.spool[sn].peer_cert.in_place() == {
-            .Val(chain) -> ssl_cli12_verify_signature(chain[0].pk, parts, hash, sig)
+            .Val(chain) -> ssl_cli12_verify_signature(^chain[0].pk, parts, hash, sig)
             None -> {
                 return Err(.InternalError)
             }
@@ -706,7 +706,7 @@ ssl_cli12_parse_server_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^
 // Whether in_buf[start..<end] starts with a well-formed DER Name.
 ssl_cli12_dn_hint_is_name: fn(data: [U8], start: Int, end: Int) -> Bool Never! {
     ^p: start
-    asn1_len: if asn1.get_tag(data, p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) == {
+    asn1_len: if asn1.get_tag(data, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) == {
         .Ok(len) -> len
         .Err(_) -> {
             return false
@@ -801,7 +801,7 @@ ssl_cli12_write_client_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^
     ^content_len: 0
     if kx == {
         .DHERSA -> {
-            ssltls.ssl_dhm_ready(ssl)
+            ssltls.ssl_dhm_ready(^ssl)
             public: if ssl.handshake.dhm_ctx.in_place() == {
                 .Val(ctx) -> {
                     size: dhm.dhm_get_len(ctx)
@@ -831,9 +831,9 @@ ssl_cli12_write_client_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^
         }
         .ECDHERSA | .ECDHEECDSA | .ECDHRSA | .ECDHECDSA -> {
             header_len = 4
-            ssltls.ssl_ecdh_ready(ssl)
+            ssltls.ssl_ecdh_ready(^ssl)
             public: if ssl.handshake.ecdh_ctx.in_place() == {
-                .Val(ctx) -> ecdh.ecdh_make_public(ctx, 1000, rng) ?? return Err(.ECP(err))
+                .Val(ctx) -> ecdh.ecdh_make_public(^ctx, 1000, ^rng) ?? return Err(.ECP(err))
                 None -> {
                     return Err(.InternalError)
                 }
@@ -885,7 +885,7 @@ ssl_cli12_write_client_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^
                     ssldefs.ssl_put_u16(^ssl.out_buf, out + header_len, content_len)
                     header_len += 2
                     public: if ssl.handshake.dhm_ctx.in_place() == {
-                        .Val(ctx) -> dhm.dhm_make_public(ctx, size, size, rng) ?? return Err(.DHM(err))
+                        .Val(ctx) -> dhm.dhm_make_public(^ctx, size, size, ^rng) ?? return Err(.DHM(err))
                         None -> {
                             return Err(.InternalError)
                         }
@@ -893,9 +893,9 @@ ssl_cli12_write_client_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^
                     ssldefs.ssl_copy_into(^ssl.out_buf, out + header_len, public, 0, public.len())
                 }
                 .NoExchange | .RSA | .DHERSA | .ECDHERSA | .ECDHEECDSA | .ECDHEPSK | .ECDHRSA | .ECDHECDSA -> {
-                    ssltls.ssl_ecdh_ready(ssl)
+                    ssltls.ssl_ecdh_ready(^ssl)
                     public: if ssl.handshake.ecdh_ctx.in_place() == {
-                        .Val(ctx) -> ecdh.ecdh_make_public(ctx, ssldefs.SSL_OUT_CONTENT_LEN - header_len, rng) ?? return Err(.ECP(err))
+                        .Val(ctx) -> ecdh.ecdh_make_public(^ctx, ssldefs.SSL_OUT_CONTENT_LEN - header_len, ^rng) ?? return Err(.ECP(err))
                         None -> {
                             return Err(.InternalError)
                         }
@@ -937,9 +937,9 @@ ssl_cli12_write_certificate_verify: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R
     ssl.out_buf[out + 5] = ssldefs.ssl_byte(ssltls.ssl_sig_from_pk_alg(ssltls.ssl_own_key_type(ssl)))
     // The hash and signature bytes come first.
     offset: 2
-    sig: ssltls.ssl_own_key_sign(ssl, Val(md), hash, ssldefs.SSL_OUT_BUFFER_LEN - out - 6 - offset, rng) ?? return Err(.PK(err))
-    ssldefs.ssl_copy_into(ssl.out_buf, out + 6 + offset, sig, 0, sig.len())
-    ssldefs.ssl_put_u16(ssl.out_buf, out + offset + 4, sig.len())
+    sig: ssltls.ssl_own_key_sign(^ssl, Val(md), hash, ssldefs.SSL_OUT_BUFFER_LEN - out - 6 - offset, ^rng) ?? return Err(.PK(err))
+    ssldefs.ssl_copy_into(^ssl.out_buf, out + 6 + offset, sig, 0, sig.len())
+    ssldefs.ssl_put_u16(^ssl.out_buf, out + offset + 4, sig.len())
     ssl.out_msglen = 6 + sig.len() + offset
     ssl.out_msgtype = ssldefs.SSL_MSG_HANDSHAKE
     ssl.out_buf[out] = ssldefs.ssl_byte(ssldefs.SSL_HS_CERTIFICATE_VERIFY)

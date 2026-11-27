@@ -117,7 +117,7 @@ sema_reactive_check_retained_lambda: fn(kind: String, argument: CallArg, expecte
     ^expected_callback_return: expected_return
     if expected_element != None -> expected_callback_return = expected_element
     callback_type: sema_reactive_callback_type(expected_callback_return)
-    checked: sema_expression_lambda_host_callback_stored(argument.expr, Val(callback_type), false, check) ?? return None
+    checked: sema_expression_lambda_host_callback_stored(argument.expr, Val(callback_type), false, ^check) ?? return None
     if checked.kind == {
         .Lambda(lambda) -> Val(lambda)
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {
@@ -130,8 +130,8 @@ sema_reactive_check_retained_lambda: fn(kind: String, argument: CallArg, expecte
 sema_reactive_direct_closure: fn(kind: String, lambda: TLambda, result_type: Type, span: Span, expected: Type?, check: ^SemaBodyCheck, type_args: [Type]) -> TExpr? {
     closure_kind: if kind == "autorun" -> TCoreClosureKind.ReactiveEffect{executable: lambda} else -> TCoreClosureKind.ReactiveDerived{executable: lambda}
     value: sema_tree_node(result_type, TExprKind.CoreClosureCall{kind: closure_kind}, span)
-    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics) ?? return None
-    if !sema_reactive_call_fact(check, "core.reactive.{kind}", span, result_type, type_args, "") {
+    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics) ?? return None
+    if !sema_reactive_call_fact(^check, "core.reactive.{kind}", span, result_type, type_args, "") {
         return None
     }
     Val(checked)
@@ -147,9 +147,9 @@ sema_reactive_autorun_value: fn(type_args: [Type], span: Span, expected: Type?, 
         ^_: sema_reactive_infer_args(args, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    lambda: sema_reactive_check_retained_lambda("autorun", args[0], Val(sema_reactive_unit_type()), None, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    lambda: sema_reactive_check_retained_lambda("autorun", args[0], Val(sema_reactive_unit_type()), None, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     result_type: Type.Named{name: "Effect"}
-    value: sema_reactive_direct_closure("autorun", lambda, result_type, span, expected, check, type_args)
+    value: sema_reactive_direct_closure("autorun", lambda, result_type, span, expected, ^check, type_args)
     SemaDirectSpecialCheck{handled: true, value: value}
 }
 
@@ -178,7 +178,7 @@ sema_reactive_derived_value: fn(member: String, type_args: [Type], span: Span, e
     }
     owner: if member == "computed" -> "Computed" else -> "Derived"
     reactive_type: Type.Apply{name: owner, args: [Type]{result_type}}
-    value: sema_reactive_direct_closure(member, lambda, reactive_type, span, expected, check, [Type]{result_type})
+    value: sema_reactive_direct_closure(member, lambda, reactive_type, span, expected, ^check, [Type]{result_type})
     SemaDirectSpecialCheck{handled: true, value: value}
 }
 
@@ -195,18 +195,18 @@ sema_reactive_signal_value: fn(type_args: [Type], span: Span, expected: Type?, c
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     expected_element: if type_args.len() == 1 -> Val(sema_call_resolved_type(type_args[0], check.environment.*, check.program.*)) else -> sema_reactive_context_element(expected, "Signal", check)
-    value: sema_reactive_typed_single_argument("signal", args[0], expected_element, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    if !sema_reactive_value_ok(value.ty, "signal", args[0].span, check.diagnostics) {
+    value: sema_reactive_typed_single_argument("signal", args[0], expected_element, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if !sema_reactive_value_ok(value.ty, "signal", args[0].span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     element: if expected_element == .Val(required) -> required else -> sema_call_resolved_type(value.ty, check.environment.*, check.program.*)
     result_type: Type.Apply{name: "Signal", args: [Type]{element}}
     identity: sema_call_core_module_identity(check.environment.*, check.program.*, "core.reactive") ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, "signal", [Type]{element}, span, false, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, "signal", [Type]{element}, span, false, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     argument: TCallArg{value: value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
     call: sema_tree_node(result_type, TExprKind.Call{callee: callee, type_args: target.type_args, args: [TCallArg]{argument}}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_reactive_loadable_value: fn(member: String, _type_args: [Type], span: Span, _expected: Type?, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck Never! {
@@ -272,8 +272,8 @@ sema_reactive_checked_handle_args: fn(owner: String, method: String, args: [Call
     // A bare name passed to `set` is an ordinary
     // owning argument. A copy value passes; any other moves at its last use,
     // and the ownership check below rejects it (E0209) when it is used again.
-    typed: sema_call_typecheck_bound_arguments("{owner}.{method}", params, None, false, binding, checked_args, check, span, false) ?? return None
-    ownership: sema_ownership_check_method_call(check, "{owner}.{method}", receiver, AccessConvention.Read, params, checked_args, span)
+    typed: sema_call_typecheck_bound_arguments("{owner}.{method}", params, None, false, binding, ^checked_args, ^check, span, false) ?? return None
+    ownership: sema_ownership_check_method_call(^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete -> return None
     Val(typed.values)
 }
@@ -290,14 +290,14 @@ sema_call_try_reactive_handle_method: fn(receiver: Expr, receiver_value: TExpr, 
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     result_type: sema_reactive_handle_result(owner, method, receiver_value.ty)
-    checked_args: sema_reactive_checked_handle_args(owner, method, args, receiver, receiver_value.ty, span, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    checked_args: sema_reactive_checked_handle_args(owner, method, args, receiver, receiver_value.ty, span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     operation: if {
         owner == "Effect" -> BodyHandleOp.ReactiveEffectMethod
         method == "set" -> BodyHandleOp.ReactiveSet
         else -> BodyHandleOp.ReactiveGet
     }
     value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: checked_args}, span)
-    checked: sema_expression_call_expected(value, expected, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    checked: sema_expression_call_expected(value, expected, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}
 }
 
@@ -449,10 +449,10 @@ sema_ui_handle_button: fn(args: [CallArg], span: Span, expected: Type?, check: ^
         ^_: sema_reactive_infer_args(args, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    label: sema_ui_handle_typed_arg(bound[0], Type.String, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    shortcut: sema_ui_handle_optional_arg(bound[1], Type.Named{name: "UIShortcut"}, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    accessible_label: sema_ui_handle_optional_arg(bound[2], Type.String, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    callback: sema_ui_handle_stored_callback("button on_click", bound[3], [Type]{}, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    label: sema_ui_handle_typed_arg(bound[0], Type.String, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    shortcut: sema_ui_handle_optional_arg(bound[1], Type.Named{name: "UIShortcut"}, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    accessible_label: sema_ui_handle_optional_arg(bound[2], Type.String, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    callback: sema_ui_handle_stored_callback("button on_click", bound[3], [Type]{}, span, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     result_type: Type.Named{name: "UINode"}
     click: sema_tree_node(Type.Int, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIClickSlot{executable: callback}}, span)
     if sema_call_core_module_identity(check.environment.*, check.program.*, "core.ui") == None {
@@ -524,10 +524,10 @@ sema_ui_handle_reactive_render: fn(args: [CallArg], type_args: [Type], span: Spa
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     result_type: sema_reactive_unit_type()
-    callback: sema_reactive_check_retained_lambda("reactive_render", args[0], Val(result_type), None, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    callback: sema_reactive_check_retained_lambda("reactive_render", args[0], Val(result_type), None, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     value: sema_tree_node(result_type, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIReactiveRender{executable: callback}}, span)
-    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    if !sema_reactive_call_fact(check, "core.ui.reactive_render", span, result_type, [Type]{}, "Browser") {
+    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if !sema_reactive_call_fact(^check, "core.ui.reactive_render", span, result_type, [Type]{}, "Browser") {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     SemaDirectSpecialCheck{handled: true, value: Val(checked)}

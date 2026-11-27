@@ -181,7 +181,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
         break
     }
     tail_frame_depth: check.context.lambda_statement_tails.len()
-    tail_body_id: sema_statement_tail_store_add_body(check.tail_store, statements)
+    tail_body_id: sema_statement_tail_store_add_body(^check.tail_store, statements)
     check.context.lambda_statement_tails.push(SemaStatementTailFrame{body_id: tail_body_id, start_index: 0})
     previous_return_type: check.scopes.return_type
     previous_failure_carrier: check.scopes.failure_carrier
@@ -266,7 +266,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             .DeferClose(close, span) -> {
-                checked: sema_stmt_check_defer_close(close, span, check)
+                checked: sema_stmt_check_defer_close(close, span, ^check)
                 if checked == {
                     .Val(checked_statement) -> { output.push(checked_statement) }
                     .None -> complete = false
@@ -399,8 +399,8 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             .For(var, var_span, var2, kind, body, span, arrow_body, label, _) -> {
                 if kind == {
                     .Range(start_expr, end_expr, step_expr, exclusive) -> {
-                        start_value: sema_stmt_check_range_endpoint(start_expr, "start", check)
-                        end_value: sema_stmt_check_range_endpoint(end_expr, "end", check)
+                        start_value: sema_stmt_check_range_endpoint(start_expr, "start", ^check)
+                        end_value: sema_stmt_check_range_endpoint(end_expr, "end", ^check)
                         ^step_value: TExpr?{None}
                         if step_expr != None {
                             step_value = sema_stmt_check_range_stride(step_expr, ^check)
@@ -435,7 +435,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         owner: sema_scope_local_owner_key(check.scopes)
                         key: symbol_key_text(SymbolKind.Local, module_name, owner, var)
                         symbol: Symbol{
-                            id: sema_symbol_id_of(check.program.*, check.context, key),
+                            id: sema_symbol_id_of(check.program.*, ^check.context, key),
                             kind: SymbolKind.Local,
                             name: var,
                             module_identity: check.environment.module_identity,
@@ -455,7 +455,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                             }
                         }
                         loop_frame_index: check.context.loop_value_frames.len()
-                        sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                        sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                         previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
                         ^nested: sema_check_statements(body, return_type, ^check, loop_depth + 1)
@@ -494,8 +494,8 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         // `loop x in xs.move()` takes the source: every shape
                         // check below reads it as the exact take.
                         collection_expr: sema_expr_take_place_form(written_collection, check.scopes) ?? written_collection
-                        collection_value: sema_check_expression(collection_expr, None, check)
-                        collection: collection_value ?? sema_node(check.context, Type.Named{name: "Unit"}, NodeKind.Unit, expr_span(collection_expr))
+                        collection_value: sema_check_expression(collection_expr, None, ^check)
+                        collection: collection_value ?? sema_node(^check.context, Type.Named{name: "Unit"}, NodeKind.Unit, expr_span(collection_expr))
                         if collection_value != None && var2 == None {
                             sema_stmt_lint_walk_filter(var, collection_expr, body, ^check)
                         }
@@ -579,7 +579,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         // A list whose elements owe a `#SingleUse` duty hands each one over.
                         consumes_collection: sema_stmt_for_in_consumes_collection(collection.ty, item_type) || (sema_stmt_for_in_is_list(collection.ty) && sema_single_use_type(item_type, check.environment.*, check.program.*))
                         task_list_consume: consumes_collection && sema_stmt_for_in_is_list(collection.ty)
-                        owns_collection: !consumes_collection || (sema_stmt_for_in_can_consume_collection(collection_expr) && (!task_list_consume || sema_stmt_for_in_frame_owns(collection_expr, check)))
+                        owns_collection: !consumes_collection || (sema_stmt_for_in_can_consume_collection(collection_expr) && (!task_list_consume || sema_stmt_for_in_frame_owns(collection_expr, ^check)))
                         if !owns_collection {
                             if task_list_consume {
                                 check.diagnostics.push(sema_stmt_for_in_borrowed_task_list(collection_expr, collection.ty, ^check))
@@ -654,10 +654,10 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                             }
                         }
                         lending_depth: check.context.lending_view_parameter_keys.len()
-                        sema_stmt_for_in_lend_view_item(first_local, first_type, collection_expr, check)
-                        sema_stmt_for_in_lend_view_item(variable_two, second_type ?? item_type, collection_expr, check)
+                        sema_stmt_for_in_lend_view_item(first_local, first_type, collection_expr, ^check)
+                        sema_stmt_for_in_lend_view_item(variable_two, second_type ?? item_type, collection_expr, ^check)
                         loop_frame_index: check.context.loop_value_frames.len()
-                        sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                        sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                         previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
                         iter_borrowed_depth: check.context.iter_borrowed.len()
@@ -736,9 +736,9 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         loop_scope_valid = false
                     }
                 }
-                init_tree: sema_stmt_check_binding(init, init_lambda_escapes, check)
-                sema_shared_access_lint_busy_wait(check.environment.tables, cond, body, check.scopes, check.diagnostics)
-                cond_tree: sema_check_expression(cond, None, check)
+                init_tree: sema_stmt_check_binding(init, init_lambda_escapes, ^check)
+                sema_shared_access_lint_busy_wait(check.environment.tables, cond, body, check.scopes, ^check.diagnostics)
+                cond_tree: sema_check_expression(cond, None, ^check)
                 ^cond_valid: cond_tree != None
                 if cond_tree != None && sema_stmt_condition_type(cond_tree) != Type.Bool {
                     cond_ty: sema_stmt_condition_type(cond_tree)
@@ -747,9 +747,9 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
                 // Each iteration starts from this mark; the join base is the
                 // counted loop's own scope left (`outer`).
-                loop_fork: sema_ownership_mark(check.state)
+                loop_fork: sema_ownership_mark(^check.state)
                 loop_frame_index: check.context.loop_value_frames.len()
-                sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                 previous_arrow_loop_body: check.context.arrow_loop_body
                 check.context.arrow_loop_body = arrow_body
                 ^nested: sema_stmt_check_block(body, return_type, ^check, "counted.body@{span.start}", loop_depth + 1)
@@ -821,7 +821,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                             }
                         }
                         loop_frame_index: check.context.loop_value_frames.len()
-                        sema_loop_value_push_frame(check.context, label_name, loop_fork)
+                        sema_loop_value_push_frame(^check.context, label_name, loop_fork)
                         previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
                         ^nested: sema_stmt_check_block(body, return_type, ^check, "while.body@{span.start}", loop_depth + 1)
@@ -1275,7 +1275,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
         }
         .Reactive(body, span) -> {
             check.state.reactive_bodies.push(span.copy())
-            checked: sema_stmt_check_reactive(body, span, check)
+            checked: sema_stmt_check_reactive(body, span, ^check)
             if checked == {
                 .Val(value) -> { output.push(TStmt.Reactive{executable: value, span: span}) }
                 .None -> complete = false
@@ -1295,8 +1295,8 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             outer_frame: check.context.defer_frame
             check.context.defer_frame = Val(SemaDeferFrame{loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
             moved_before: check.state.moved.len()
-            nested: sema_stmt_check_block(body, return_type, check, "defer@{span.start}", loop_depth)
-            sema_ownership_defer_moves(check.state, moved_before)
+            nested: sema_stmt_check_block(body, return_type, ^check, "defer@{span.start}", loop_depth)
+            sema_ownership_defer_moves(^check.state, moved_before)
             check.context.defer_frame = outer_frame
             if {
                 !nested.complete -> { complete = false }
@@ -1332,7 +1332,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             }
         }
         .ScopeMember(name, _, args, args_span, body, dsl, _, span) -> {
-            checked: sema_stmt_check_scope_member(name, args, args_span, body, dsl, span, return_type, check, loop_depth)
+            checked: sema_stmt_check_scope_member(name, args, args_span, body, dsl, span, return_type, ^check, loop_depth)
             // A checked text block's
             // name, site and header were validated by the scope-member pass
             // (ScopeMembers.jet, E0927/E0355/E0617); its body is ordinary
@@ -1414,8 +1414,8 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             }
         }
         .Policy(declarations, body, span) -> {
-            previous_unit_policy: sema_scope_push_unit_policy(check.scopes, declarations)
-            previous_copies_policy: sema_string_view_push_copies_policy(check.scopes, declarations)
+            previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
+            previous_copies_policy: sema_string_view_push_copies_policy(^check.scopes, declarations)
             // `#Overflow(mode) { … }` is one lexical
             // fixed-width arithmetic mode over the block, read by the
             // operator checks as `context.arithmetic_policy`.
@@ -1464,7 +1464,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                 owner: sema_scope_local_owner_key(check.scopes)
                 local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
                 key: symbol_key_text(SymbolKind.Local, local_module, owner, handle.name)
-                id: sema_symbol_id_of(check.program.*, check.context, key)
+                id: sema_symbol_id_of(check.program.*, ^check.context, key)
                 symbol: Symbol{id: id, kind: SymbolKind.Local, name: handle.name, module_identity: check.environment.module_identity, owner: Val(owner), span: handle.span, ty: Val(Type.Named{name: "Authority"}), visibility: 0}
                 if {
                     sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) -> {
@@ -1504,7 +1504,7 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
             }
         }
         .TaskGroup(name, name_span, args, body, span) -> {
-            checked: sema_taskgroup_check_statement(name, name_span, args, body, span, return_type, check, loop_depth)
+            checked: sema_taskgroup_check_statement(name, name_span, args, body, span, return_type, ^check, loop_depth)
             if checked == {
                 .Val(value) -> { output.push(value) }
                 .None -> complete = false

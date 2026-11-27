@@ -177,7 +177,7 @@ sema_value_method_core_source: fn(owner: String, role: String, receiver_value: T
 // open, so it is checked like a collection callback and validated below.
 sema_value_method_option_map: fn(receiver: Expr, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     required: Type.Fn{params: [Type]{inner}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    callback: sema_expression_lambda_collection_callback(args[0].expr, Val(required), check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    callback: sema_expression_lambda_collection_callback(args[0].expr, Val(required), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if sema_call_host_callback_assignable(required, callback.ty, check) != (Val(true)) {
         check.diagnostics.push(sema_error("E0108", expr_span(args[0].expr), "argument 1 to `.map()` should be {sema_type_show(required)}, not {sema_type_show(callback.ty)}", "built-in methods need arguments of the right type", sema_type_fix_hint(required, callback.ty)))
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -189,7 +189,7 @@ sema_value_method_option_map: fn(receiver: Expr, receiver_value: TExpr, inner: T
     }
     ^updated_args: args
     params: [SemaCallParam]{SemaCallParam{label: "arg0", name: "arg0", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(required), variadic: false}}
-    ownership: sema_ownership_check_method_call(check, "Option.map", receiver, AccessConvention.Read, params, updated_args, span)
+    ownership: sema_ownership_check_method_call(^check, "Option.map", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -199,7 +199,7 @@ sema_value_method_option_map: fn(receiver: Expr, receiver_value: TExpr, inner: T
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     value: sema_tree_node(Type.Option{inner: success}, TExprKind.ClosureMethod{receiver: receiver_value, operation: TClosureOp.OptionMap, args: [TExpr]{callback}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_value_method_source_arg: fn(value: TExpr) -> TCallArg Never! {
@@ -215,7 +215,7 @@ sema_value_method_option_or_err: fn(receiver: Expr, receiver_value: TExpr, inner
     why: sema_value_method_argument(args[0], "or_err", 0, Type.String, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     ^updated_args: args
     params: [SemaCallParam]{SemaCallParam{label: "arg0", name: "arg0", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
-    ownership: sema_ownership_check_snapshot_receiver_call(check, "Option.or_err", receiver, params, updated_args, span)
+    ownership: sema_ownership_check_snapshot_receiver_call(^check, "Option.or_err", receiver, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -230,7 +230,7 @@ sema_value_method_option_or_err: fn(receiver: Expr, receiver_value: TExpr, inner
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
-    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     kind: TExprKind.Call{callee: callee, type_args: target.type_args, args: [TCallArg]{sema_value_method_source_arg(receiver_value), sema_value_method_source_arg(why)}}
     value: sema_tree_node(Type.Result{ok: inner, err: Type.Named{name: "Err"}}, kind.move(), span)
     // A success slot (`return opt.or_err("why")` in a `T Err!` body) meets the
@@ -323,7 +323,7 @@ sema_value_method_precise: fn(receiver: Expr, receiver_value: TExpr, method: Str
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     value: sema_tree_node(result, TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.PreciseMethod{type_name: owner, method: method}, args: typed}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
 sema_call_try_value_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
@@ -335,7 +335,7 @@ sema_call_try_value_method: fn(receiver: Expr, receiver_value: TExpr, method: St
             return sema_value_method_option_or_err(receiver, receiver_value, inner, args, span, expected, ^check)
         }
     }
-    precise: sema_value_method_precise(receiver, receiver_value, method, args, span, expected, check)
+    precise: sema_value_method_precise(receiver, receiver_value, method, args, span, expected, ^check)
     if precise.handled -> return precise
     row: builtin_method_row(receiver_value.ty, method, args.len()) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     owner: sema_value_method_owner(receiver_value.ty)
@@ -344,7 +344,7 @@ sema_call_try_value_method: fn(receiver: Expr, receiver_value: TExpr, method: St
         check.diagnostics.push(sema_error("E0752", span, "`Atomic` cannot be used inside `#Transact`", "`Shared<T>` is the lock-guarded family for multi-value transactions; `Atomic<T>` is one lock-free scalar and has no transaction commit semantics", "move the atomic operation outside `#Transact`, or use `Shared<T>` when several values must commit together"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    labels_valid: sema_value_method_check_labels(method, args, check.diagnostics)
+    labels_valid: sema_value_method_check_labels(method, args, ^check.diagnostics)
     // `a.pow(b)` across float widths is the same E0109 as the operator, over
     // both operands, not a parameter mismatch on `b`.
     if method == "pow" && args.len() == 1 && (receiver_value.ty == Type.Float || receiver_value.ty == Type.Float32) {
@@ -359,7 +359,7 @@ sema_call_try_value_method: fn(receiver: Expr, receiver_value: TExpr, method: St
     ^typed: [TExpr]{}
     params: loop (index, argument) in args -> {
         required: builtin_method_bind(row.parameters[index], receiver_value.ty)
-        value: sema_value_method_argument(argument, method, index, required, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        value: sema_value_method_argument(argument, method, index, required, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         typed.push(value)
         SemaCallParam{label: "arg{index}", name: "arg{index}", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(required), variadic: false}
     }
@@ -371,7 +371,7 @@ sema_call_try_value_method: fn(receiver: Expr, receiver_value: TExpr, method: St
     // loan.
     callee: "{owner}.{method}"
     two_phase: row.access == AccessConvention.Write && row.receiver == BuiltinMethodReceiver.String
-    ownership: if two_phase -> sema_ownership_check_two_phase_method_call(check, callee, sema_ownership_receiver_consumer(callee), receiver, row.access, false, params, updated_args, span, expr_span(receiver)) else -> sema_ownership_check_method_call(check, callee, receiver, row.access, params, updated_args, span)
+    ownership: if two_phase -> sema_ownership_check_two_phase_method_call(^check, callee, sema_ownership_receiver_consumer(callee), receiver, row.access, false, params, ^updated_args, span, expr_span(receiver)) else -> sema_ownership_check_method_call(^check, callee, receiver, row.access, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -412,5 +412,5 @@ sema_call_try_value_method: fn(receiver: Expr, receiver_value: TExpr, method: St
         }
     }
     value: sema_tree_node(result, sema_value_method_kind(row, method, receiver_value, typed, result, line, span, check), span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }

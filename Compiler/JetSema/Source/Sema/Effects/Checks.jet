@@ -1015,7 +1015,7 @@ sema_call_try_clock_method: fn(receiver: Expr, receiver_value: TExpr, method: St
     }
     recorded: sema_clock_record_read(receiver_value, method, args, span, ^check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if !recorded -> return SemaMethodSpecialCheck{handled: true, value: None}
-    value: sema_call_check_method(check, receiver, method, span, [Type]{}, [Type]{}, args, span, expected)
+    value: sema_call_check_method(^check, receiver, method, span, [Type]{}, [Type]{}, args, span, expected)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -2306,7 +2306,7 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
         state_visited.clear()
         if touch_path.len() == 0 -> next
         export_diagnostics: [Diagnostic]{sema_effect_guest_export_storage_diagnostic(nodes, touch_path, raw_words)}
-        sema_effect_publish_diagnostics(diagnostics, inputs[nodes[node_index].module_index].source_segments, export_diagnostics)
+        sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, export_diagnostics)
     }
     // Collect all tracked storage global names referenced in the program for
     // matching direct reads/writes inside `task.group` bodies.
@@ -2658,7 +2658,7 @@ sema_effect_check_compiler_hooks: fn(table: ModuleTable, modules: [SemaGraphModu
             path: sema_effect_launch_path(nodes, solved, node_index, ^seen)
             chain: loop step in path -> sema_effect_launch_step_name(table, nodes[step])
             hook_diagnostics: [Diagnostic]{sema_effect_compiler_hook_diagnostic("`{nodes[node_index].name}`", hook_param, chain, nodes[node_index].name_span)}
-            sema_effect_publish_diagnostics(diagnostics, inputs[nodes[node_index].module_index].source_segments, hook_diagnostics)
+            sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, hook_diagnostics)
         }
     }
     loop node_index in 0..<nodes.len() {
@@ -2686,7 +2686,7 @@ sema_effect_check_compiler_hooks: fn(table: ModuleTable, modules: [SemaGraphModu
             }
             subject: if hook.taken == "CompilerEvent" -> "The `meta.events` handler" else -> "The lambda"
             hook_diagnostics: [Diagnostic]{sema_effect_compiler_hook_diagnostic(subject, hook.taken, chain, hook.span)}
-            sema_effect_publish_diagnostics(diagnostics, inputs[nodes[node_index].module_index].source_segments, hook_diagnostics)
+            sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, hook_diagnostics)
         }
     }
 }
@@ -3763,7 +3763,7 @@ sema_effect_node_from_source: fn(function: FnBody, sources: [SemaEffectFunctionS
 // row is authoritative producer input: an empty present row means known-pure,
 // while an absent row remains unknown and is conservatively maximal downstream.
 sema_effect_record_intrinsic_fact: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: ^SemaCheckContext, api: String, span: Span, facts: SemaCallFacts, diagnostics: ^[Diagnostic]) -> Bool Never! {
-    wall: sema_effect_check_transaction_wall(environment, program, scopes, facts.effect_bound, api, span, diagnostics)
+    wall: sema_effect_check_transaction_wall(environment, program, scopes, facts.effect_bound, api, span, ^diagnostics)
     allowed: wall ?? return false
     if !allowed -> return false
     caller_key: sema_scope_function_owner_key(scopes)
@@ -3788,7 +3788,7 @@ sema_effect_record_intrinsic_fact: fn(environment: SemaScopeEnvironment, program
 // is their canonical effect row. Use an empty row to record a known-pure site.
 sema_effect_record_intrinsic_effects: fn(check: ^SemaBodyCheck, api: String, span: Span, effect_row: [EffectRowEntry]) -> Bool Never! {
     if effect_row.len() > 0 && check.scopes.transaction_wall_depth > 0 {
-        wall: sema_effect_check_transaction_wall(check.environment.*, check.program.*, check.scopes, Val(effect_row), api, span, check.diagnostics)
+        wall: sema_effect_check_transaction_wall(check.environment.*, check.program.*, check.scopes, Val(effect_row), api, span, ^check.diagnostics)
         allowed: wall ?? return false
         if !allowed -> return false
     }
@@ -3813,7 +3813,7 @@ sema_effect_record_intrinsic_effects: fn(check: ^SemaBodyCheck, api: String, spa
 sema_effect_record_mem_intrinsic: fn(check: ^SemaBodyCheck, api: String, span: Span) -> Bool Never! {
     effect_row: [EffectRowEntry]{EffectRowEntry{name: "Mem", span: span}}
     if check.scopes.transaction_wall_depth > 0 {
-        wall: sema_effect_check_transaction_wall(check.environment.*, check.program.*, check.scopes, Val(effect_row), api, span, check.diagnostics)
+        wall: sema_effect_check_transaction_wall(check.environment.*, check.program.*, check.scopes, Val(effect_row), api, span, ^check.diagnostics)
         allowed: wall ?? return false
         if !allowed -> return false
     }
@@ -4936,7 +4936,7 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
                 if d > arg_nesting -> arg_nesting = d
             }
             if arg_nesting > polymorph_depth {
-                key: sema_key_pair(depth_reported, cur, site_row)
+                key: sema_key_pair(^depth_reported, cur, site_row)
                 if !depth_reported.seen.has_key(key) {
                     depth_reported.seen[key] = true
                     function: symbol_key_leaf(site.callee)
@@ -4948,7 +4948,7 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
             if on_stack[callee] -> next
             next_depth: cur_depth + 1
             if next_depth > polymorph_depth {
-                key: sema_key_pair(depth_reported, cur, site_row)
+                key: sema_key_pair(^depth_reported, cur, site_row)
                 if !depth_reported.seen.has_key(key) {
                     depth_reported.seen[key] = true
                     function: symbol_key_leaf(site.callee)
@@ -8162,9 +8162,9 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     function_nodes: sema_effect_function_nodes(modules, inputs, calls, threads)
     sema_effect_collect_threads(modules, inputs, function_nodes, ^nodes, calls, module_has_unsafe, ^diagnostics, threads)?
     sema_effect_trace_step(trace_sink, "sema.effects.collect", "sema.effects.resolve")
-    sema_effect_resolve_type_params(nodes, calls)
-    sema_effect_resolve_edges(nodes, calls, threads)
-    sema_effect_check_expanding_instances(nodes, inputs, diagnostics, polymorph_depth)
+    sema_effect_resolve_type_params(^nodes, calls)
+    sema_effect_resolve_edges(^nodes, calls, threads)
+    sema_effect_check_expanding_instances(nodes, inputs, ^diagnostics, polymorph_depth)
     type_reflections: sema_effect_type_reflections(nodes)
     sema_effect_trace_step(trace_sink, "sema.effects.resolve", "sema.effects.solve")
     callers: sema_effect_callers(nodes, table)
@@ -8284,7 +8284,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
                     state_visited.clear()
                     if write_path.len() > 0 {
                         memo_diagnostics: [Diagnostic]{sema_effect_memo_state_diagnostic(nodes, write_path, at_memo, true)}
-                        sema_effect_publish_diagnostics(diagnostics, inputs[nodes[node_index].module_index].source_segments, memo_diagnostics)
+                        sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, memo_diagnostics)
                         next
                     }
                 }
@@ -8294,7 +8294,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
                     state_visited.clear()
                     if read_path.len() > 0 {
                         memo_diagnostics: [Diagnostic]{sema_effect_memo_state_diagnostic(nodes, read_path, at_memo, false)}
-                        sema_effect_publish_diagnostics(diagnostics, inputs[nodes[node_index].module_index].source_segments, memo_diagnostics)
+                        sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, memo_diagnostics)
                     }
                 }
             }
@@ -8313,7 +8313,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
             maker: path[path.len() - 1]
             made: nodes[maker].rare ?? SEMA_EFFECT_NODE_NO_RARE
             input_diagnostics: loop input in made.comptime_inputs -> sema_effect_runtime_input_diagnostic(nodes, path, input)
-            sema_effect_publish_diagnostics(diagnostics, inputs[nodes[maker].module_index].source_segments, input_diagnostics)
+            sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[maker].module_index].source_segments, input_diagnostics)
         }
     }
     sema_effect_check_trait_bounds_parallel(modules, inputs, source_indices, nodes, calls, solved, threads, ^diagnostics)?
@@ -8604,7 +8604,7 @@ sema_effect_check_nodes_spawn: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMo
         ^rest_diags: [Diagnostic]{}
         ^rest_pure_nodes: [Int]{}
         ^rest_pure_rows: [[String]]{}
-        sema_effect_check_nodes_spawn(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, part + 1, workers, rest_diags, rest_pure_nodes, rest_pure_rows)
+        sema_effect_check_nodes_spawn(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, part + 1, workers, ^rest_diags, ^rest_pure_nodes, ^rest_pure_rows)?
         done: compiler_threads_joined(head)
         diagnostics.extend(done.diagnostics.move())
         pure_nodes.extend(done.pure_nodes.move())
@@ -8720,7 +8720,7 @@ sema_effect_check_module_passes_spawn: fn(modules: [SemaGraphModuleResult], inpu
         head: task sema_effect_check_module_passes_range(modules, inputs, source_indices, solved, calls, nodes, from, to)
         ^rest_regions: [Diagnostic]{}
         ^rest_calls: [Diagnostic]{}
-        sema_effect_check_module_passes_spawn(modules, inputs, source_indices, solved, calls, nodes, part + 1, workers, rest_regions, rest_calls)
+        sema_effect_check_module_passes_spawn(modules, inputs, source_indices, solved, calls, nodes, part + 1, workers, ^rest_regions, ^rest_calls)?
         got: compiler_threads_joined(head)
         region_diags.extend(got.region_diags.move())
         region_diags.extend(rest_regions.move())
@@ -8781,7 +8781,7 @@ sema_effect_build_tfacts_parts: fn(modules: [SemaGraphModuleResult], inputs: [Se
     }
     task.group sema_effect_tfacts_group {
         head: task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, from, to)
-        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, bounds, at + 1)
+        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, bounds, at + 1)?
         done.push(compiler_threads_joined(head))
         loop part in rest.move() -> done.push(part)
     }
@@ -8839,7 +8839,7 @@ sema_effect_prepare_modules: fn(modules: [SemaGraphModuleResult], inputs: [SemaE
 // Appends the rows of the input module at `input_position`.
 sema_effect_prepare_module: fn(prepared: ^SemaEffectPrepared, functions: [FnBody], call_facts: [SemaCallSiteFact], module_row: SemaEffectModuleInput, input_position: Int, decls: DeclTable, symbols: SymbolTable) {
     source_index: sema_effect_source_index(module_row.sources)
-    sema_effect_add_module_nodes(functions, module_row, input_position, source_index, symbols, prepared.nodes, prepared.node_keys, prepared.diagnostics)
+    sema_effect_add_module_nodes(functions, module_row, input_position, source_index, symbols, ^prepared.nodes, ^prepared.node_keys, ^prepared.diagnostics)
     loop function in functions {
         row: if decl_table_find(decls, symbols, function.key) == .Val(id) -> id.row.index() else -> -1
         prepared.node_decls.push(row)
@@ -9000,7 +9000,7 @@ sema_effect_collect_one: fn(nodes: ^[SemaEffectNode], node_index: Int, function:
     if has_unsafe {
         caller: sema_effect_caller_slot(calls, module_index, function.key)
         audited: function.is_unsafe && (function.unsafe_gate.map(fn(gate) { gate.enabled }) ?? false)
-        sema_effect_check_unsafe_statements_tree(nodes, calls, module_facts, caller, function.tree, function.body, audited, diagnostics)
+        sema_effect_check_unsafe_statements_tree(^nodes, calls, module_facts, caller, function.tree, function.body, audited, ^diagnostics)
     }
 }
 
