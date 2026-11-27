@@ -1716,7 +1716,7 @@ sema_registration_extern_signature: fn(function: ExternFn, owner: SemaRegistrati
         conventions: conventions,
         policies: CallablePolicyChain{policies: [CallablePolicy]{}},
     }
-    ret: if owner == SemaRegistrationForeignOwner.CModule && !function.generated -> Type.Result{ok: function.return_type ?? Type.Named{name: "Unit"}, err: Type.Named{name: "Never"}} else -> sema_effective_return_type(function.return_type)
+    ret: if owner == SemaRegistrationForeignOwner.CModule -> (if function.return_type == .Val(.Result(_, _)) -> sema_effective_return_type(function.return_type) else -> Type.Result{ok: function.return_type ?? Type.Named{name: "Unit"}, err: Type.Named{name: "Never"}}) else -> sema_effective_return_type(function.return_type)
     Type.Fn{params: params, ret: Val(ret), effect_bound: None, param_contract: sema_registration_extern_contract(function.params), call_metadata: Val(metadata), return_view_provenance: None}
 }
 
@@ -6227,7 +6227,11 @@ sema_registration_add_import: fn(graph: ^SemaRegistrationGraph, registered: ^Sem
     // registers one library-module import per C library it names.
     skey: sema_registration_span_key(declaration.span)
     if registered.span_aliases[source_index].get(skey) == .Val(span_aliases) && span_aliases.contains(declaration.alias) {
-        sema_registration_push_graph_diagnostic(^graph, source_index, sema_defined_twice(declaration.alias, "an import declaration must be registered once", declaration.span))
+        if scope != "" {
+            sema_registration_push_graph_diagnostic(graph, source_index, sema_error("E0105", declaration.alias_span, "the import name `{declaration.alias}` is used twice", "each import needs a unique namespace name in this file", "rename one with an `alias: path` row"))
+        } else {
+            sema_registration_push_graph_diagnostic(graph, source_index, sema_defined_twice(declaration.alias, "an import declaration must be registered once", declaration.span))
+        }
         return
     }
     qualified: !sema_registration_import_is_unqualified(declaration)
@@ -6236,11 +6240,15 @@ sema_registration_add_import: fn(graph: ^SemaRegistrationGraph, registered: ^Sem
     if qualified {
         alias_dup: if scope == "" -> name_find(registered.aliases[source_index], declaration.alias) != None else -> registered.scoped_aliases[source_index].get(name_pair_slot(^registered.scope_names, scope, declaration.alias)) != None
         if alias_dup {
-            sema_registration_push_graph_diagnostic(^graph, source_index, sema_defined_twice(declaration.alias, "module imports share one namespace alias", declaration.alias_span))
+            if scope != "" {
+                sema_registration_push_graph_diagnostic(graph, source_index, sema_error("E0105", declaration.alias_span, "the import name `{declaration.alias}` is used twice", "each import needs a unique namespace name in this file", "rename one with an `alias: path` row"))
+            } else {
+                sema_registration_push_graph_diagnostic(graph, source_index, sema_defined_twice(declaration.alias, "module imports share one namespace alias", declaration.alias_span))
+            }
             return
         }
-        if sema_registration_module_has_name(graph.modules[source_index], declaration.alias) {
-            sema_registration_push_graph_diagnostic(^graph, source_index, sema_defined_twice(declaration.alias, "an import alias shares the module namespace", declaration.alias_span))
+        if scope == "" && sema_registration_module_has_name(graph.modules[source_index], declaration.alias) {
+            sema_registration_push_graph_diagnostic(graph, source_index, sema_defined_twice(declaration.alias, "an import alias shares the module namespace", declaration.alias_span))
             return
         }
     }
@@ -6985,6 +6993,10 @@ sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edg
                 if bound -> break
                 if edge.declaration.span.start != declaration.span.start || edge.declaration.span.end != declaration.span.end {
                     next
+                }
+                if edge.foreign_binding == .Val(binding) && edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) {
+                    expected_module: "{module_alias}.{binding.alias}"
+                    if declaration.kind == .Module(lifted_name, _) && lifted_name != expected_module -> next
                 }
                 target_index: sema_registration_module_index(graph, edge.target_module_identity) ?? next
                 ^target_package: edge.target_package_identity

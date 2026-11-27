@@ -2964,8 +2964,11 @@ jet_driver_import_is_module_edge: fn(kind: ImportKind) -> Bool Never! {
 jet_driver_is_foreign_provider_import: fn(declaration: ImportDecl) -> Bool Never! {
     if declaration.kind == {
         .File(path, _) -> return path.ends_with(".h") || path.ends_with(".hpp") || path.ends_with(".hxx")
-        .Module(name, _) -> return name.starts_with("c.") || name.starts_with("cpp.")
-        .Unqualified(module_alias, _, _, _, _) -> return module_alias == "c" || module_alias == "cpp"
+        .Module(name, _) -> {
+            parts: name.split(".").to_list()
+            return parts.len() >= 2 && jet_driver_active_foreign_language(parts[0])
+        }
+        .Unqualified(module_alias, _, _, _, _) -> return jet_driver_active_foreign_language(module_alias)
     }
 }
 
@@ -7564,7 +7567,12 @@ jet_driver_load_walk: fn(
                     }
                     selected_index: target_index ?? {
                         if core_module == None {
-                            diagnostics.push(sema_unknown_module_alias(module_alias, module_alias_span))
+                            root: module_alias.split(".").to_list()[0]
+                            if JET_DRIVER_RESERVED_ROOTS.contains(root) {
+                                diagnostics.push(jet_driver_diagnostic("E1002", module_alias_span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
+                            } else {
+                                diagnostics.push(sema_unknown_module_alias(module_alias, module_alias_span))
+                            }
                         }
                         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
                         next

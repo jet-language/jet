@@ -37,6 +37,7 @@ use {
         AST_NODE_GENERATED,
         BindPattern,
         Binding,
+        CORE_LANGUAGE_ROOTS,
         Call,
         CallArg,
         CodeModule,
@@ -147,6 +148,9 @@ SemaInlineModuleSurface: struct {
     private_members: SemaInlinePrivateNames{SemaInlinePrivateNames{}},
     // A re-export inside the module: re-exported local name -> its owner.
     reexports: SemaInlineTargets{SemaInlineTargets{}},
+    // A public module/namespace re-export inside the module (`plots: js.plotly`):
+    // local name -> its lifted file-level module alias.
+    module_reexports: SemaInlineAliases{SemaInlineAliases{}},
     // The re-exports whose chain reaches no function: each is reported once,
     // where it breaks (sema_inline_resolve_reexports), so a read is not.
     broken: NameTable{name_table_sized(2)},
@@ -530,22 +534,62 @@ sema_inline_module_alias_import: fn(declaration: ImportDecl) -> Bool Never! {
 }
 
 // The aliases the lifted bodies of `definition` (module `path`) read: its own
-// aliased imports, and the Core alias of each Core module its member lists
-// bind, over the `inherited` ones of its enclosing modules.
+// aliased imports, its foreign member-list imports (`use js.[d3]`), and the
+// Core alias of each Core module its member lists bind, over the `inherited`
+// ones of its enclosing modules.
 sema_inline_module_aliases: fn(definition: CodeModule, path: String, file_imports: [ImportDecl], inherited: SemaInlineAliases) -> SemaInlineAliases Never! {
     ^aliases: inherited.copy()
     loop declaration in definition.imports {
         if sema_inline_module_aliased(declaration, file_imports) {
             sema_inline_alias_put(^aliases, declaration.alias, sema_inline_module_alias(path, declaration.alias))
         }
-        if declaration.kind == .Unqualified(_, _, items, _, _) {
+        if declaration.kind == .Unqualified(module_alias, _, items, _, _) {
+            is_foreign: CORE_LANGUAGE_ROOTS.contains(module_alias)
             loop item in items {
-                module_path: sema_inline_core_module_item(declaration, item) ?? next
-                sema_inline_alias_put(^aliases, sema_registration_import_local(item), sema_inline_core_alias(module_path))
+                if sema_inline_core_module_item(declaration, item) == .Val(module_path) {
+                    sema_inline_alias_put(aliases, sema_registration_import_local(item), sema_inline_core_alias(module_path))
+                    next
+                }
+                if is_foreign {
+                    local: sema_registration_import_local(item)
+                    sema_inline_alias_put(aliases, local, sema_inline_module_alias(path, local))
+                }
             }
         }
     }
     aliases
+}
+
+// Public module/namespace re-exports declared in `definition` (`plots:
+// js.plotly`, `plotly: js.plotly`, `bank: "bank.jet"`): local name -> the
+// file-level module alias callers read through `module.local.member(...)`.
+sema_inline_pub_module_reexports: fn(definition: CodeModule, path: String, file_imports: [ImportDecl]) -> SemaInlineAliases Never! {
+    ^reexports: SemaInlineAliases{}
+    loop declaration in definition.imports {
+        if !declaration.is_pub && !declaration.is_package_pub -> next
+        if sema_inline_module_aliased(declaration, file_imports) {
+            sema_inline_alias_put(reexports, declaration.alias, sema_inline_module_alias(path, declaration.alias))
+            next
+        }
+        if declaration.kind == .Module(name, _) && sema_inline_core_member(name) == None && (name == "core" || name.starts_with("core.")) && sema_inline_file_binds_module(file_imports, declaration.alias, name) {
+            sema_inline_alias_put(reexports, declaration.alias, declaration.alias.copy())
+            next
+        }
+        if declaration.kind == .Unqualified(module_alias, _, items, _, _) {
+            is_foreign: CORE_LANGUAGE_ROOTS.contains(module_alias)
+            loop item in items {
+                if sema_inline_core_module_item(declaration, item) == .Val(module_path) {
+                    sema_inline_alias_put(reexports, sema_registration_import_local(item), sema_inline_core_alias(module_path))
+                    next
+                }
+                if is_foreign {
+                    local: sema_registration_import_local(item)
+                    sema_inline_alias_put(reexports, local, sema_inline_module_alias(path, local))
+                }
+            }
+        }
+    }
+    reexports
 }
 
 // `alias.Name` over a module's own import alias, as its generated alias reads it.
@@ -637,6 +681,13 @@ sema_inline_file_binds_module: fn(file_imports: [ImportDecl], alias: String, nam
     false
 }
 
+sema_inline_imports_have_alias: fn(imports: [ImportDecl], alias: String) -> Bool Never! {
+    loop existing in imports {
+        if existing.alias == alias -> return true
+    }
+    false
+}
+
 // The file-level aliases the lowered modules of `items` (nested ones
 // included; `parent` is the enclosing module's path, "" at file level) read
 // their own module and file imports through: each a copy of the import under
@@ -648,12 +699,25 @@ sema_inline_alias_imports: fn(items: [Item], parent: String, file_imports: [Impo
             body: definition.body ?? next
             path: if parent == "" -> definition.name.copy() else -> "{parent}.{definition.name}"
             loop declaration in definition.imports {
-                if !sema_inline_module_aliased(declaration, file_imports) -> next
-                ^lifted: declaration.copy()
-                lifted.alias = sema_inline_module_alias(path, declaration.alias)
-                lifted.is_pub = false
-                lifted.is_package_pub = false
-                imports.push(lifted)
+                if sema_inline_module_aliased(declaration, file_imports) {
+                    generated: sema_inline_module_alias(path, declaration.alias)
+                    if !sema_inline_imports_have_alias(imports, generated) {
+                        ^lifted: declaration.copy()
+                        lifted.alias = generated
+                        lifted.is_pub = false
+                        lifted.is_package_pub = false
+                        imports.push(lifted)
+                    }
+                    next
+                }
+                if declaration.kind == .Unqualified(module_alias, _, members, _, _) && CORE_LANGUAGE_ROOTS.contains(module_alias) {
+                    loop member in members {
+                        local: sema_registration_import_local(member)
+                        generated: sema_inline_module_alias(path, local)
+                        if sema_inline_imports_have_alias(imports, generated) -> next
+                        imports.push(ImportDecl{kind: ImportKind.Module{name: "{module_alias}.{local}", span: declaration.span}, alias: generated, alias_span: declaration.alias_span, span: declaration.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
+                    }
+                }
             }
             sema_inline_alias_imports(body, path, file_imports, ^imports)
         }
@@ -976,6 +1040,9 @@ sema_inline_rewrite_member_value: fn(rewrite: ^SemaInlineRewrite, base: Expr, me
     }
     if sema_inline_private_step(rewrite, segments) == .Val(diagnostic) {
         rewrite.diagnostics.push(diagnostic)
+    }
+    if sema_inline_alias_of(surface.module_reexports, member) == .Val(generated) {
+        return Val(Expr.Ident{name: generated, span: span, id: node})
     }
     if sema_inline_target_of(surface.reexports, member) == .Val(target) {
         if target.qualified {
@@ -2169,6 +2236,7 @@ sema_inline_bind_module_imports: fn(definition: CodeModule, surfaces: [SemaInlin
                     bound_targets.push(SemaInlineTarget{module_alias: module_alias, member: item.original, qualified: true})
                     next
                 }
+                if CORE_LANGUAGE_ROOTS.contains(module_alias) -> next
                 rewrite.diagnostics.push(sema_unknown_module_alias(module_alias, module_alias_span))
             }
             if rewrite.diagnostics.len() != group_start -> next
@@ -2417,7 +2485,8 @@ sema_inline_collect_nested: fn(body: [Item], parent: String, file_imports: [Impo
             binding.sibling_module = path.copy()
             binding.siblings = surface.functions
             binding.aliases = aliases.copy()
-            surface.reexports = sema_inline_bind_module_imports(child, surfaces, file_aliases, ^binding)
+            surface.reexports = sema_inline_bind_module_imports(child, surfaces, file_aliases, binding)
+            surface.module_reexports = sema_inline_pub_module_reexports(child, path, file_imports)
             nested.push(surface)
             bindings.push(binding)
             sema_inline_collect_nested(child_body, path, file_imports, surfaces, file_aliases, aliases, ^nested, ^bindings)
@@ -2688,7 +2757,8 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
                 if surface_index >= 0 {
                     siblings.siblings = surfaces[surface_index].functions
                     ^updated_surface: surfaces[surface_index]
-                    updated_surface.reexports = sema_inline_bind_module_imports(definition, surfaces, file_aliases, ^siblings)
+                    updated_surface.reexports = sema_inline_bind_module_imports(definition, surfaces, file_aliases, siblings)
+                    updated_surface.module_reexports = sema_inline_pub_module_reexports(definition, definition.name, program.imports)
                     surfaces[surface_index] = updated_surface
                 }
                 ^lifted: [Item]{}
