@@ -21,6 +21,7 @@ use {
     jet_foundation.[
         AccessConvention,
         Expr,
+        Func,
         Item,
         Marker,
         Param,
@@ -169,13 +170,25 @@ sema_cli_entry_expand: fn(program: ^Program) {
     }
     loop declaration in parsed.program.imports -> program.imports.push(declaration)
     loop item in parsed.program.items {
-        // `T.__jet_cli_decode` and `T.merge` are the compiler's: their spans
-        // index this fragment, not the user's file, so they are no journey
-        // site (JetIR ir_generated_fragment_function).
+        // `impl T.__jet_cli_args.CLIDecode` and `T.merge` are the compiler's:
+        // their spans index this fragment, not the user's file, so they are no
+        // journey site (JetIR ir_generated_fragment_function).
         if item == .Func(function) && function.external_type != None {
             ^projection: function.copy()
             projection.compiler_generated = true
             program.items.push(Item.Func{value: projection})
+            next
+        }
+        if item == .Impl(implementation) {
+            ^generated_impl: implementation
+            ^generated_methods: [Func]{}
+            loop method in generated_impl.methods {
+                ^generated_method: method
+                generated_method.compiler_generated = true
+                generated_methods.push(generated_method)
+            }
+            generated_impl.methods = generated_methods
+            program.items.push(Item.Impl{value: generated_impl})
             next
         }
         program.items.push(item)
@@ -994,7 +1007,7 @@ sema_cli_entry_projections: fn(items: [Item]) -> [String] {
             sema_cli_entry_parse(^decode, spec, "__jet_cli_process.exit(0)", true, false, false)
             sema_cli_entry_bind(^decode, spec, name)
             decode.push("    Val(__args)")
-            sources.push(sema_cli_entry_refusing(name, SEMA_CLI_DECODE_METHOD, "", "{SEMA_CLI_DECODE_METHOD}_raw(__refusal)"))
+            sources.push(sema_cli_entry_decode_impl(name))
             parsers.push("{name}.{SEMA_CLI_DECODE_METHOD}_raw: fn(__refusal: ^String) -> {name}? {{\n{decode.join("\n")}\n}}\n")
             if sema_cli_entry_member_declared(items, definition, "merge") -> next
             ^merge: [String]{}
@@ -1009,6 +1022,12 @@ sema_cli_entry_projections: fn(items: [Item]) -> [String] {
     sources
 }
 
+// `impl T.__jet_cli_args.CLIDecode`: implements `core.args.CLIDecode` so
+// `args.decode<T>()` dispatches through the trait instead of a special route.
+sema_cli_entry_decode_impl: fn(name: String) -> String Never! {
+    "impl {name}.__jet_cli_args.CLIDecode {{\n    {SEMA_CLI_DECODE_METHOD}: fn() -> {name} [FieldError]! {{\n        ^__refusal: \"\"\n        __value: {name}.{SEMA_CLI_DECODE_METHOD}_raw(__refusal) ?? return Err([FieldError]{{FieldError{{path: \"\", reason: __refusal}}}})\n        Ok(__value)\n    }}\n}}\n"
+}
+
 // `T.{method}({params})`: runs the parser call `parse` and returns its value,
 // or its refusal as the one `FieldError`.
 sema_cli_entry_refusing: fn(name: String, method: String, params: String, parse: String) -> String Never! {
@@ -1016,7 +1035,7 @@ sema_cli_entry_refusing: fn(name: String, method: String, params: String, parse:
 }
 
 // Whether `definition` already has the member `name`: a method, a command
-// binding, or an external method among `items`.
+// binding, an external method, or a trait impl method among `items`.
 sema_cli_entry_member_declared: fn(items: [Item], definition: StructDef, name: String) -> Bool {
     loop function in definition.methods {
         if function.name == name -> return true
@@ -1027,6 +1046,11 @@ sema_cli_entry_member_declared: fn(items: [Item], definition: StructDef, name: S
     loop item in items {
         if item == .Func(function) && function.name == name && function.external_type == .Val(target) {
             if target.name == definition.name -> return true
+        }
+        if item == .Impl(implementation) && implementation.type_name == definition.name {
+            loop method in implementation.methods {
+                if method.name == name -> return true
+            }
         }
     }
     false

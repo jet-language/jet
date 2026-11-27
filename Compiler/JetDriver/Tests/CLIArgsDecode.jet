@@ -1,0 +1,88 @@
+// Assemble with the Compiler source unit. `args.decode<T>()` dispatches
+// through the Core trait `core.args.CLIDecode` implemented by `#CLI`
+// expansion (`CLIEntry.jet`) with no compiler special route.
+use {
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        JetDriverLoweringInputsResult,
+        jet_driver_has_errors,
+        jet_driver_lowering_inputs,
+        jet_driver_runtime_interface_sources,
+    ]
+    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
+    jet_sema.[SchemaSnapshot]
+}
+
+CLI_ARGS_DECODE_SOURCE: `use args: core.args
+
+#CLI
+Tool: struct {
+    #[Doc("how many"), Arg(short: "c")] count: Int{1},
+
+    #Doc("say hello") hello: fn(self) { print("hello {self.count}") }
+}
+
+decode_generic: fn<T: args.CLIDecode>() -> T [FieldError]! {
+    args.decode<T>()
+}
+
+run: fn() [FieldError]! {
+    flags: args.decode<Tool>()
+    also: decode_generic<Tool>()
+    merged: Tool.merge(flags, also)
+    print("count={merged.count}")
+}
+`
+
+CLI_ARGS_DECODE_PLAIN_SOURCE: `use args: core.args
+
+Plain: struct {
+    count: Int{1},
+}
+
+run: fn() [FieldError]! {
+    flags: args.decode<Plain>()
+    print("count={flags.count}")
+}
+`
+
+cli_args_decode_front: fn(source: String) -> JetDriverLoweringInputsResult {
+    snapshot: JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/cli-args-decode",
+                identity: "cli-args-decode-root",
+                allow_hardlinks: false,
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/cli-args-decode/main.jet", relative_path: "main.jet", identity: "cli-args-decode-file", source: source}},
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "cli-args-decode-root",
+        entry_path: "/cli-args-decode/main.jet",
+    }
+    ^core_rows: jet_cli_builtin_core_rows()
+    core_rows.extend(jet_driver_runtime_interface_sources())
+    ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Program)
+    request.schema_snapshots = Val([String:SchemaSnapshot]{})
+    jet_driver_lowering_inputs(request, None)
+}
+
+cli_args_decode_findings: fn(front: JetDriverLoweringInputsResult) -> [String] {
+    loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
+}
+
+#Test("args.decode dispatches through core.args.CLIDecode directly and generically") {
+    front: cli_args_decode_front(CLI_ARGS_DECODE_SOURCE)
+    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {cli_args_decode_findings(front)}")
+    assert(front.inputs != None, "the checked program reaches lowering")
+}
+
+#Test("args.decode refuses a non-CLI struct through the CLIDecode trait bound") {
+    front: cli_args_decode_front(CLI_ARGS_DECODE_PLAIN_SOURCE)
+    assert(!front.compile.complete || jet_driver_has_errors(front.compile.diagnostics), "Plain must not satisfy CLIDecode")
+    findings: cli_args_decode_findings(front)
+    assert(findings.any(fn(row) { row.contains("CLIDecode") }), "{findings}")
+}
