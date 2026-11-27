@@ -1577,37 +1577,48 @@ render_stencil_source: fn() -> String Never! {
         ^i: 0
         loop i < n {
             hi: hole_idx[i]
-            if hi < 0 {
-                pos_expr: if i == 0 -> "p" else -> "p + {i}"
-                out.push("    c[{pos_expr}] = U8{{{hex_byte(sp.bytes[i])}}}")
-                i += 1
-            } else {
-                h: sp.holes[hi]
-                pos_expr: if i == 0 -> "p" else -> "p + {i}"
-                if h.kind == HOLE_I8 {
-                    out.push("    c[{pos_expr}] = U8{{{h.param} & 255}}")
+            if {
+                hi < 0 -> {
+                    pos_expr: if i == 0 -> "p" else -> "p + {i}"
+                    out.push("    c[{pos_expr}] = U8{{{hex_byte(sp.bytes[i])}}}")
                     i += 1
-                } else if h.kind == HOLE_I32 {
-                    out.push("    o0_patch_i32(c, {pos_expr}, {h.param})")
-                    i += 4
-                } else if h.kind == HOLE_ZERO32 {
-                    out.push("    c[{pos_expr}] = U8{{0}}")
-                    out.push("    c[p + {i + 1}] = U8{{0}}")
-                    out.push("    c[p + {i + 2}] = U8{{0}}")
-                    out.push("    c[p + {i + 3}] = U8{{0}}")
-                    i += 4
-                } else if h.kind == HOLE_I64 {
-                    out.push("    o0_patch_i64(c, {pos_expr}, {h.param})")
-                    i += 8
-                } else if h.kind == HOLE_CC_SET {
-                    out.push("    c[{pos_expr}] = U8{{0x90 + {h.param}}}")
-                    i += 1
-                } else if h.kind == HOLE_CC_JCC {
-                    out.push("    c[{pos_expr}] = U8{{0x80 + {h.param}}}")
-                    i += 1
-                } else {
-                    out.push("    c[{pos_expr}] = U8{{0x40 + {h.param}}}")
-                    i += 1
+                }
+                else -> {
+                    h: sp.holes[hi]
+                    pos_expr: if i == 0 -> "p" else -> "p + {i}"
+                    if {
+                        h.kind == HOLE_I8 -> {
+                            out.push("    c[{pos_expr}] = U8{{{h.param} & 255}}")
+                            i += 1
+                        }
+                        h.kind == HOLE_I32 -> {
+                            out.push("    o0_patch_i32(c, {pos_expr}, {h.param})")
+                            i += 4
+                        }
+                        h.kind == HOLE_ZERO32 -> {
+                            out.push("    c[{pos_expr}] = U8{{0}}")
+                            out.push("    c[p + {i + 1}] = U8{{0}}")
+                            out.push("    c[p + {i + 2}] = U8{{0}}")
+                            out.push("    c[p + {i + 3}] = U8{{0}}")
+                            i += 4
+                        }
+                        h.kind == HOLE_I64 -> {
+                            out.push("    o0_patch_i64(c, {pos_expr}, {h.param})")
+                            i += 8
+                        }
+                        h.kind == HOLE_CC_SET -> {
+                            out.push("    c[{pos_expr}] = U8{{0x90 + {h.param}}}")
+                            i += 1
+                        }
+                        h.kind == HOLE_CC_JCC -> {
+                            out.push("    c[{pos_expr}] = U8{{0x80 + {h.param}}}")
+                            i += 1
+                        }
+                        else -> {
+                            out.push("    c[{pos_expr}] = U8{{0x40 + {h.param}}}")
+                            i += 1
+                        }
+                    }
                 }
             }
         }
@@ -1624,12 +1635,18 @@ run: fn() -[Exec.Args, Exec.Exit, FS, IO]> {
     ^out_path: DEFAULT_OUT
     ^stamp_path: ""
     loop arg in args {
-        if arg == "--write" || arg == "--check" -> mode = arg else if arg.starts_with("--out=") {
-            out_path = arg.removeprefix("--out=")
-        } else if arg.starts_with("--stamp=") { stamp_path = arg.removeprefix("--stamp=") } else if arg.starts_with("--mount=") {
-            // Hermetic build step folder mount from Compiler/build.jet.
-        } else {
-            process.fail(64, "usage: x64-stencils --write|--check [--out=PATH] [--stamp=PATH]")
+        if {
+            arg == "--write" || arg == "--check" -> mode = arg
+            arg.starts_with("--out=") -> {
+                out_path = arg.removeprefix("--out=")
+            }
+            arg.starts_with("--stamp=") -> { stamp_path = arg.removeprefix("--stamp=") }
+            arg.starts_with("--mount=") -> {
+                // Hermetic build step folder mount from Compiler/build.jet.
+            }
+            else -> {
+                process.fail(64, "usage: x64-stencils --write|--check [--out=PATH] [--stamp=PATH]")
+            }
         }
     }
     if mode == "" {
@@ -1667,23 +1684,27 @@ run: fn() -[Exec.Args, Exec.Exit, FS, IO]> {
     ^found_str_drop_mt: false
     ^found_unique: false
     loop sp in specs {
-        if sp.name == "o0_st_prologue" {
-            found_pro = true
-            assert_eq(sp.bytes.len(), 11)
-            assert_eq(Int{sp.bytes[0]}, 0x55)
-            assert_eq(Int{sp.bytes[4]}, 0x48)
-            assert_eq(Int{sp.bytes[5]}, 0x81)
-            assert_eq(Int{sp.bytes[6]}, 0xec)
-        } else if sp.name == "o0_st_str_drop_mt" {
-            found_str_drop_mt = true
-            assert_eq(sp.bytes.len(), 45)
-            assert_eq(sp.holes[0].at, 24)
-            assert_eq(sp.holes[1].at, 41)
-        } else if sp.name == "o0_st_unique_body" {
-            found_unique = true
-            assert_eq(sp.bytes.len(), 30)
-            assert_eq(sp.holes[0].at, 9)
-            assert_eq(sp.holes[1].at, 24)
+        if {
+            sp.name == "o0_st_prologue" -> {
+                found_pro = true
+                assert_eq(sp.bytes.len(), 11)
+                assert_eq(Int{sp.bytes[0]}, 0x55)
+                assert_eq(Int{sp.bytes[4]}, 0x48)
+                assert_eq(Int{sp.bytes[5]}, 0x81)
+                assert_eq(Int{sp.bytes[6]}, 0xec)
+            }
+            sp.name == "o0_st_str_drop_mt" -> {
+                found_str_drop_mt = true
+                assert_eq(sp.bytes.len(), 45)
+                assert_eq(sp.holes[0].at, 24)
+                assert_eq(sp.holes[1].at, 41)
+            }
+            sp.name == "o0_st_unique_body" -> {
+                found_unique = true
+                assert_eq(sp.bytes.len(), 30)
+                assert_eq(sp.holes[0].at, 9)
+                assert_eq(sp.holes[1].at, 24)
+            }
         }
     }
     assert(found_pro && found_str_drop_mt && found_unique, "missing key stencils")

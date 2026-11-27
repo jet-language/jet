@@ -150,11 +150,11 @@ inventory: fn(paths: [String], where: fn(String) -> String) -> Inventory {
 }
 
 // Every file under `directory` that `keep` accepts, relative to it, sorted.
-tree_files: fn(directory: String, keep: fn(String) -> Bool) -> [String] {
+tree_files: fn(directory: String, keep_value: fn(String) -> Bool) -> [String] {
     ^found: [String]{}
     entries: files.walk_files(directory).list() ?? fail("cannot list `{directory}`: {err}")
     loop entry in entries {
-        if keep(files.basename(entry.relative))? -> found.push(entry.relative.copy())
+        if keep_value(files.basename(entry.relative))? -> found.push(entry.relative.copy())
     }
     found.sort()
     found
@@ -162,18 +162,18 @@ tree_files: fn(directory: String, keep: fn(String) -> Bool) -> [String] {
 
 // The `width`-byte little-endian unsigned value at `at` in `b`, -1 when it
 // runs past the end.
-le: fn(b: [U8], at: Int, width: Int) -> Int {
-    if at < 0 || at + width > b.len() -> return -1
+le: fn(b: [U8], at_value: Int, width: Int) -> Int {
+    if at_value < 0 || at_value + width > b.len() -> return -1
     ^value: 0
-    loop k in 0..<width -> value = value * 256 + (Int{b[at + width - 1 - k]})
+    loop k in 0..<width -> value = value * 256 + (Int{b[at_value + width - 1 - k]})
     value
 }
 
 // The NUL-terminated name at `at`, ending at `end` at the latest.
-c_string: fn(b: [U8], at: Int, end: Int) -> String {
-    ^stop: at
+c_string: fn(b: [U8], at_value: Int, end: Int) -> String {
+    ^stop: at_value
     loop stop < end && (Int{b[stop]}) != 0 -> stop += 1
-    String.from_bytes_lossy(b.slice(at, stop))
+    String.from_bytes_lossy(b.slice(at_value, stop))
 }
 
 // Appends every name in the symbol tables (SHT_SYMTAB and SHT_DYNSYM) of the
@@ -212,13 +212,13 @@ elf_symbol_names: fn(b: [U8], base: Int, end: Int, what: String, names: ^[String
         if strings < 0 || strings_size < 0 || strings + strings_size > size {
             return "{what} has a malformed string table"
         }
-        ^at: base + table
-        loop at + entry <= base + table + table_size {
-            name: le(b, at, 4)
+        ^at_value: base + table
+        loop at_value + entry <= base + table + table_size {
+            name: le(b, at_value, 4)
             if name >= strings_size -> return "{what} has a symbol name outside its string table"
             text: c_string(b, base + strings + name, base + strings + strings_size)
             if text != "" -> names.push(text)
-            at += entry
+            at_value += entry
         }
     }
     ""
@@ -232,19 +232,19 @@ symbol_names: fn(b: [U8], what: String, names: ^[String]) -> String {
 
 // Whether the NUL-terminated symbol name starting at `at` (before `end`)
 // matches `^(?:_R[A-Z]|_ZN[0-9]|__rust_|__rdl_)`.
-is_rust_symbol_bytes: fn(b: [U8], at: Int, end: Int) -> Bool {
-    if at >= end || b[at] != 95 -> return false
-    if at + 2 < end && b[at + 1] == 82 {
-        c: b[at + 2]
+is_rust_symbol_bytes: fn(b: [U8], at_value: Int, end: Int) -> Bool {
+    if at_value >= end || b[at_value] != 95 -> return false
+    if at_value + 2 < end && b[at_value + 1] == 82 {
+        c: b[at_value + 2]
         return c >= 65 && c <= 90
     }
-    if at + 3 < end && b[at + 1] == 90 && b[at + 2] == 78 {
-        c: b[at + 3]
+    if at_value + 3 < end && b[at_value + 1] == 90 && b[at_value + 2] == 78 {
+        c: b[at_value + 3]
         return c >= 48 && c <= 57
     }
-    if at + 5 < end && b[at + 1] == 95 && b[at + 2] == 114 {
-        if b[at + 3] == 100 && b[at + 4] == 108 && b[at + 5] == 95 -> return true
-        if at + 6 < end && b[at + 3] == 117 && b[at + 4] == 115 && b[at + 5] == 116 && b[at + 6] == 95 {
+    if at_value + 5 < end && b[at_value + 1] == 95 && b[at_value + 2] == 114 {
+        if b[at_value + 3] == 100 && b[at_value + 4] == 108 && b[at_value + 5] == 95 -> return true
+        if at_value + 6 < end && b[at_value + 3] == 117 && b[at_value + 4] == 115 && b[at_value + 5] == 116 && b[at_value + 6] == 95 {
             return true
         }
     }
@@ -288,15 +288,15 @@ rust_symbols: fn(bytes: [U8], what: String) -> String {
         }
         strings_end: strings + strings_size
         table_end: table + table_size
-        ^at: table
-        loop at + entry <= table_end {
-            name: Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
+        ^at_value: table
+        loop at_value + entry <= table_end {
+            name: Int{bytes[at_value]} + (Int{bytes[at_value + 1]} << 8) + (Int{bytes[at_value + 2]} << 16) + (Int{bytes[at_value + 3]} << 24)
             if name >= strings_size -> return "{what} has a symbol name outside its string table"
             if is_rust_symbol_bytes(bytes, strings + name, strings_end) {
                 text: c_string(bytes, strings + name, strings_end)
                 if text != "" -> forbidden.push(text.copy())
             }
-            at += entry
+            at_value += entry
         }
     }
     if forbidden.len() > 0 -> return "Rust symbols in {what}:\n{forbidden.join("\n")}"
@@ -603,7 +603,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     // The Core code library (JetCLI CoreLibrary.jet): every non-generic Core
     // function as a global symbol, which the image links beside the runtime.
     core: files.join(work, "jet_core")
-    pack: files.join(work, "jet_runtime.pack.o")
+    pack_value: files.join(work, "jet_runtime.pack.o")
     // The runtime object and the Core object, prelinked at the run base,
     // which `jet run` binds programs to; the pack stays the runtime's alone.
     image: files.join(work, "jet_runtime.image")
@@ -627,7 +627,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         .env("XDG_CACHE_HOME", files.join(home, ".cache"))
         .env("JET_FRONT_LIBRARY_OBJECT_OUTPUT", prefix)
         .env("JET_FRONT_LIBRARY_LIFECYCLE", at(tool.root, RUNTIME_LIFECYCLE))
-        .env("JET_FRONT_RUNTIME_PACK_OUTPUT", pack)
+        .env("JET_FRONT_RUNTIME_PACK_OUTPUT", pack_value)
         .env("JET_FRONT_RUNTIME_IMAGE_OUTPUT", image)
         .env("JET_FRONT_RUNTIME_WEB_OUTPUT", web)
         .env("JET_FRONT_CORE_OBJECT_OUTPUT", core)
@@ -659,7 +659,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     ^threads_sha256: ""
     ^stops_sha256: ""
     task.group verify_and_hash {
-        t_hash: task digests([String]{"{prefix}.o", pack, image, "{core}.o"}, [String]{"{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies", "{web}.wasm"})?
+        t_hash: task digests([String]{"{prefix}.o", pack_value, image, "{core}.o"}, [String]{"{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies", "{web}.wasm"})?
         abi_text: files.read("{prefix}.abi.json") ?? fail("cannot read the runtime ABI inventory: {err}")
         symbols: abi_symbols(abi_text)
         if symbols.len() == 0 -> fail("runtime ABI inventory is empty")
@@ -734,7 +734,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     move_into("{core}.threads", files.join(out, "core.threads"))
     move_into("{core}.interface", files.join(out, "core.interface"))
     move_into("{core}.bodies", files.join(out, "core.bodies"))
-    move_into(pack, files.join(out, "jet_runtime.pack.o"))
+    move_into(pack_value, files.join(out, "jet_runtime.pack.o"))
     move_into(image, files.join(out, "jet_runtime.image"))
     move_into("{web}.wasm", files.join(out, "jet_runtime.wasm"))
     move_into("{web}.wasm.tsv", files.join(out, "jet_runtime.wasm.tsv"))
@@ -905,8 +905,8 @@ unit_kernel: fn(root: String, paths: [String]) -> [String] {
     ^kernel: [String]{}
     loop directory in unit_packages(root, paths) {
         manifest: files.read(at(root, "{directory}/package.jet")) ?? fail("`{directory}/package.jet` cannot be read: {err}")
-        field: MEMORY_KERNEL_FIELD.match(manifest) ?? next
-        loop found in QUOTED_PATH.matches(field.groups[0]) {
+        field_value: MEMORY_KERNEL_FIELD.match(manifest) ?? next
+        loop found in QUOTED_PATH.matches(field_value.groups[0]) {
             entry: found.groups[0].removeprefix("./").removesuffix("/")
             kernel.push("{directory}/{entry}")
         }
@@ -921,10 +921,10 @@ unit_manifest: fn(manifest: String, kernel: [String]) -> String {
     memory: "memory: .Kernel([{quoted.join(", ")}])"
     ^lines: manifest.split("\n").to_list()
     ^replaced: false
-    loop at in 0..<lines.len() {
-        field: lines[at].partition("memory:")
-        if field.sep == "" || !field.tail.contains(".Kernel(") -> next
-        lines[at] = "{field.head}{memory}{field.tail.partition("])").tail}"
+    loop at_value in 0..<lines.len() {
+        field_value: lines[at_value].partition("memory:")
+        if field_value.sep == "" || !field_value.tail.contains(".Kernel(") -> next
+        lines[at_value] = "{field_value.head}{memory}{field_value.tail.partition("])").tail}"
         replaced = true
     }
     if replaced -> return lines.join("\n")
@@ -977,13 +977,13 @@ is_type_name: fn(text: String) -> Bool { re.full_match(Regex{"[A-Z][A-Za-z0-9]*"
 unit_tests: fn(args: [String]) -> [String]? {
     if args.len() % 2 != 1 -> return None
     ^tests: [String]{}
-    ^at: 1
-    loop at < args.len() {
-        if args[at] != "--test" || !is_type_name(args[at + 1]) || tests.contains(args[at + 1]) {
+    ^at_value: 1
+    loop at_value < args.len() {
+        if args[at_value] != "--test" || !is_type_name(args[at_value + 1]) || tests.contains(args[at_value + 1]) {
             return None
         }
-        tests.push(args[at + 1].copy())
-        at += 2
+        tests.push(args[at_value + 1].copy())
+        at_value += 2
     }
     Val(tests)
 }
@@ -1110,10 +1110,10 @@ run: fn() {
 }
 
 // Test input: `value` as `width` little-endian bytes at `at` of `b`.
-put: fn(b: ^[U8], at: Int, width: Int, value: Int) {
+put: fn(b: ^[U8], at_value: Int, width: Int, value: Int) {
     ^rest: value
     loop k in 0..<width {
-        b[at + k] = checked(U8{rest % 256}) ?? U8{0}
+        b[at_value + k] = checked(U8{rest % 256}) ?? U8{0}
         rest /%= 256
     }
 }

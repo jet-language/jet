@@ -115,7 +115,7 @@ RowsConstant: struct {
 
 // The struct and enum declarations of every file under SHAPES_ROOT.
 read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
-    ^entries: files.walk_files(SHAPES_ROOT).list() ?? return Err(rows_fail("cannot list {SHAPES_ROOT}: {err}"))
+    entries: files.walk_files(SHAPES_ROOT).list() ?? return Err(rows_fail("cannot list {SHAPES_ROOT}: {err}"))
     ^paths: [String]{}
     loop entry in entries.move() {
         if entry.relative.ends_with(".jet") -> paths.push(entry.relative.move())
@@ -124,7 +124,7 @@ read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
     loop relative in paths {
         path: files.join(SHAPES_ROOT, relative)
         text: files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
-        ^parsed: parse_source(text.bytes())
+        parsed: parse_source(text.bytes())
         loop diagnostic in parsed.diagnostics {
             if diagnostic.severity == DIAGNOSTIC_ERROR {
                 return Err(rows_fail("{path} does not parse: {diagnostic.what}"))
@@ -219,14 +219,18 @@ literal: fn(out: ^RowsOut, ty: Type, value: Dyn, top: Bool, at: String, prefix: 
     if ty == .List(element) {
         ^parts: [String]{}
         ^height: 0
-        if value == .Array(items) {
-            loop (index, item) in items {
-                parts.push(literal(^out, element, item, false, "{at}[{index}]", prefix) ?? return Err(err))
-                if out.height > height -> height = out.height
+        if {
+            value == .Array(items) -> {
+                loop (index, item) in items {
+                    parts.push(literal(^out, element, item, false, "{at}[{index}]", prefix) ?? return Err(err))
+                    if out.height > height -> height = out.height
+                }
             }
-        } else if value == .Bytes(bytes) {
-            loop byte in bytes -> parts.push("U8{{{byte}}}")
-        } else { return Err(mismatch(at, "a list")) }
+            value == .Bytes(bytes) -> {
+                loop byte in bytes -> parts.push("U8{{{byte}}}")
+            }
+            else -> { return Err(mismatch(at, "a list")) }
+        }
         out.height = height + 1
         return Ok("{type_text(^out, ty, at) ?? return Err(err)}{{{joined(parts, top)}}}")
     }
@@ -287,11 +291,14 @@ named_literal: fn(out: ^RowsOut, name: String, value: Dyn, top: Bool, at: String
             }
             // A variant with one named field may encode as that field's value.
             ^fields: ""
-            if !is_object(payload) && variant.fields.len() == 1 {
-                field: variant.fields[0]
-                fields = "{field.name}: {literal(^out, field.ty, payload, false, "{where}.{field.name}", prefix) ?? return Err(err)}"
-            } else {
-                fields = fields_literal(^out, name, variant.fields, payload, top, where, prefix) ?? return Err(err)
+            if {
+                !is_object(payload) && variant.fields.len() == 1 -> {
+                    field: variant.fields[0]
+                    fields = "{field.name}: {literal(^out, field.ty, payload, false, "{where}.{field.name}", prefix) ?? return Err(err)}"
+                }
+                else -> {
+                    fields = fields_literal(^out, name, variant.fields, payload, top, where, prefix) ?? return Err(err)
+                }
             }
             return Ok(node(^out, "{name}.{variant.name}{{{fields}}}", top, prefix))
         }
