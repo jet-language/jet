@@ -11,6 +11,7 @@ use jet_foundation.[
     BinOp,
     NodeKind,
     Span,
+    StrPart,
     TBuiltinOp,
     TLetTy,
     TLocal,
@@ -24,6 +25,59 @@ use jet_foundation.[
 SemaStringIndentState: struct {
     indent: String,
     leading_ws: Bool,
+}
+
+// Fast-path guard: triple-quoted interpolation indentation can only fire when a
+// string literal contains at least one interpolation hole preceded by leading
+// horizontal whitespace (at the start of the string or after a newline).
+// Checking `parts` first avoids copying the entire module source bytes for the
+// overwhelming majority of plain or non-indented string literals.
+sema_expr_parts_may_indent: fn(parts: [StrPart]) -> Bool Never! {
+    ^has_indent: false
+    ^leading_ws: true
+    loop part in parts {
+        if part == {
+            .Lit(text) -> {
+                bytes: text.bytes()
+                ^i: 0
+                loop i < bytes.len() {
+                    b: bytes[i]
+                    if {
+                        b == (U8{10}) -> {
+                            has_indent = false
+                            leading_ws = true
+                        }
+                        leading_ws -> {
+                            if b == (U8{32}) || b == (U8{9}) {
+                                has_indent = true
+                            } else {
+                                leading_ws = false
+                            }
+                        }
+                        else -> {}
+                    }
+                    i += 1
+                }
+            }
+            .Byte(value) -> {
+                if value == 10 {
+                    has_indent = false
+                    leading_ws = true
+                } else if leading_ws {
+                    if value == 32 || value == 9 {
+                        has_indent = true
+                    } else {
+                        leading_ws = false
+                    }
+                }
+            }
+            .Interp(_, _) -> {
+                if has_indent -> return true
+                leading_ws = false
+            }
+        }
+    }
+    false
 }
 
 // Whether the string literal at `span` opens with `"""` in its module's source.
