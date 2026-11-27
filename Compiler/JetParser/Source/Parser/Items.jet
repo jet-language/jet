@@ -292,6 +292,10 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
             parser_report_error_decl(^state)
             return ParsedItemOrImport{item: None, handled: true}
         }
+        parser_misplaced_generics_decl_ahead(^state) -> {
+            parser_report_misplaced_generics_decl(^state)
+            return ParsedItemOrImport{item: None, handled: true}
+        }
         // `NAME: value` in an inline module body is a module constant, and so
         // is `Name: path` until sema reads what the path names; casing checks
         // the name like any module binding. File scope routes both as module
@@ -423,6 +427,72 @@ parser_report_error_decl: fn(state: ^JetParserState) Never! {
             kind: parser_current_kind(^state)
             if kind == TOKEN_LBRACE -> depth += 1
             if kind == TOKEN_RBRACE -> depth -= 1
+            parser_bump(^state)
+        }
+    }
+}
+
+// Detects `Name<T>: struct|enum|trait|fn` where type parameters were written on
+// the declaration name instead of after the kind keyword (`Name: struct<T>`,
+// `name: fn<T>(...)`).
+parser_misplaced_generics_decl_ahead: fn(state: ^JetParserState) -> Bool Never! {
+    if parser_current_kind(^state) != TOKEN_IDENT -> return false
+    if parser_kind_at(^state, 1) != TOKEN_LT -> return false
+    ^offset: 2
+    ^depth: 1
+    loop depth > 0 {
+        kind: parser_kind_at(^state, offset)
+        if kind == TOKEN_EOF || kind == TOKEN_SEMI || kind == TOKEN_LBRACE || kind == TOKEN_RBRACE -> return false
+        if kind == TOKEN_LT -> depth += 1
+        if kind == TOKEN_GT -> depth -= 1
+        offset += 1
+    }
+    if parser_kind_at(^state, offset) != TOKEN_COLON -> return false
+    kw: parser_kind_at(^state, offset + 1)
+    kw == TOKEN_KW_STRUCT || kw == TOKEN_KW_ENUM || kw == TOKEN_KW_TRAIT || kw == TOKEN_KW_FN
+}
+
+parser_report_misplaced_generics_decl: fn(state: ^JetParserState) Never! {
+    name_token: parser_bump(^state)
+    name: parser_value(state, name_token)
+    lt_token: parser_bump(^state)
+    ^gt_end: lt_token.span.end
+    ^depth: 1
+    loop depth > 0 && parser_current_kind(^state) != TOKEN_EOF {
+        tok: parser_bump(^state)
+        if tok.kind == TOKEN_LT -> depth += 1
+        if tok.kind == TOKEN_GT {
+            depth -= 1
+            if depth == 0 -> gt_end = tok.span.end
+        }
+    }
+    generics: parser_source_slice(state, lt_token.span.start, gt_end)
+    if parser_current_kind(^state) == TOKEN_COLON -> parser_bump(^state)
+    kw_token: parser_bump(^state)
+    kw: parser_value(state, kw_token)
+    span: Span{start: name_token.span.start, end: kw_token.span.end}
+    replacement: "{name}: {kw}{generics}"
+    parser_add_error_code_edit(
+        ^state,
+        "E0003",
+        span,
+        "type parameters go after `{kw}`, not on `{name}`",
+        "in Jet, generic parameters belong to the declaration kind (`{replacement}`), not the name before `:`",
+        "write `{replacement}`",
+        TextEdit{span: span, new_text: replacement},
+    )
+    // Skip any signature tokens up to the opening `{` (e.g., `fn(x: T) -> T`),
+    // then skip the balanced `{ ... }` body so recovery produces no cascade.
+    loop parser_current_kind(^state) != TOKEN_EOF && parser_current_kind(^state) != TOKEN_LBRACE && parser_current_kind(^state) != TOKEN_SEMI {
+        parser_bump(^state)
+    }
+    if parser_current_kind(^state) == TOKEN_LBRACE {
+        ^body_depth: 1
+        parser_bump(^state)
+        loop body_depth > 0 && parser_current_kind(^state) != TOKEN_EOF {
+            kind: parser_current_kind(^state)
+            if kind == TOKEN_LBRACE -> body_depth += 1
+            if kind == TOKEN_RBRACE -> body_depth -= 1
             parser_bump(^state)
         }
     }

@@ -449,6 +449,10 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
             parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
         }
 
+        if parser_inclusive_range_eq_ahead(^state, operator_token) {
+            eq_token: parser_bump(^state)
+            parser_report_inclusive_range_eq_habit(^state, operator_token, eq_token)
+        }
         right: parser_parse_expression_restricted(^state, precedence + 1, depth + 1, allow_struct_lit, stop_before_comparison)
         if power {
             parser_report_power_habit(^state, left.expr, left.span, Span{start: power_start, end: operator_token.span.end}, right.span)
@@ -1150,7 +1154,7 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
     if kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT {
         return parser_parse_marker_value(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     }
-    if kind == TOKEN_LPAREN -> return parser_parse_parenthesized(^state, depth + 1)
+    if kind == TOKEN_LPAREN -> return parser_parse_parenthesized(^state, depth + 1, allow_struct_lit)
     if kind == TOKEN_KW_FN && parser_kind_at(^state, 1) == TOKEN_LPAREN {
         return parser_parse_fn_lambda(^state, depth + 1)
     }
@@ -1536,12 +1540,24 @@ parser_parse_selector_fill: fn(state: ^JetParserState, head: String) -> String {
     fill
 }
 
-parser_parse_parenthesized: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
+parser_parse_parenthesized: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool) -> ParsedExpr {
     open: parser_bump(^state)
     if parser_current_kind(^state) == TOKEN_RPAREN {
         close: parser_bump(^state)
         span: parser_cover(open.span, close.span)
         return ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(^state)}, span: span}
+    }
+    if allow_struct_lit {
+        saved_position: state.position
+        saved_diagnostics: state.diagnostics.len()
+        saved_blocks: state.block_spans.len()
+        saved_else_arms: state.else_arms.len()
+        parsed_ty: parser_parse_type(^state, depth + 1)
+        if !parser_error_since(state, saved_diagnostics) && parser_current_kind(^state) == TOKEN_RPAREN && parser_kind_at(^state, 1) == TOKEN_LBRACE {
+            close: parser_bump(^state)
+            return parser_parse_typed_literal_body(^state, Val(parsed_ty.ty), parser_cover(open.span, close.span), depth + 1)
+        }
+        parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     }
 
     value: parser_parse_expression(^state, 1, depth + 1)
@@ -1854,7 +1870,7 @@ parser_parse_task_surface: fn(state: ^JetParserState, depth: Int) -> ParsedExpr 
                 ^spawn: Expr.Unit{span: style_span, id: parser_node_id(^state)}
                 if {
                     parser_current_kind(^state) == TOKEN_LBRACE -> {
-                        block: parser_parse_block(^state)
+                        block: parser_parse_callable_body(^state, true, false)
                         spawn = parser_task_spawn(^state, head, [NamedSpan]{}, LambdaBody.Block{body: block.statements}, block.span)
                     }
                     else -> {
@@ -1913,7 +1929,7 @@ parser_parse_task_surface: fn(state: ^JetParserState, depth: Int) -> ParsedExpr 
         return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Expr{value: tail.expr}, body_span), span: parser_cover(head, close.span)}
     }
     parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
-    block: parser_parse_block(^state)
+    block: parser_parse_callable_body(^state, true, false)
     ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: block.statements}, block.span), span: parser_cover(head, block.span)}
 }
 

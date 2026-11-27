@@ -298,7 +298,12 @@ sema_call_static_owner_resolution: fn(owner_params: ^^[SemaInferenceTypeParam], 
     ^probe_args: args
     ^probe_diagnostics: [Diagnostic]{}
     binding: sema_call_bind_direct("static method", signature, ^probe_args, span, ^probe_diagnostics) ?? return None
-    facts: sema_call_collect_inference_facts(params, binding, args, ^check)
+    ^facts: sema_call_collect_inference_facts(params, binding, args, ^check)
+    open_returns: sema_call_lambda_open_returns(named, None, None, facts.parameter_types, facts.argument_types, params, binding, args, ^check)
+    loop row in open_returns {
+        facts.parameter_types.push(row.required)
+        facts.argument_types.push(row.value)
+    }
     return_type: sema_call_signature_return(signature)
     ^result: sema_infer_callable(check.program.registration_graph, ^inference_context, facts.parameter_types, return_type, facts.argument_types, [Type]{}, span, ^probe_diagnostics) ?? {
         // An argument that settles an owner parameter but misses its bound
@@ -1778,7 +1783,55 @@ sema_call_static_by_argument_types: fn(targets: [SemaStaticMethodTarget], args: 
         if accepts && same -> exact.push(target_index)
         if accepts && !same -> assignable.push(target_index)
     }
-    if exact.len() > 0 -> exact else -> assignable
+    if exact.len() > 0 -> return exact
+    if assignable.len() > 1 {
+        preferred: sema_call_static_prefer_canonical_numeric(targets, assignable, args, check)
+        if preferred.len() > 0 -> return preferred
+    }
+    assignable
+}
+
+// Rank a parameter type for an untyped numeric literal argument:
+// Float (3) > F32 (2) > F16 (1) for float literals;
+// Int (3) > I64 (2) > I32 (1) for integer literals.
+sema_call_static_numeric_rank: fn(arg: Expr, param_ty: Type) -> Int Never! {
+    unwrapped: sema_expr_unwrap_tag(param_ty)
+    if sema_expression_typed_literal_written_float(arg) != None {
+        if unwrapped == Type.Float -> return 3
+        if unwrapped == Type.Float32 -> return 2
+        if sema_expression_numeric_carrier_leaf(unwrapped) == (Val("F16")) -> return 1
+        return 0
+    }
+    if sema_expression_typed_literal_written_integer(arg) != None {
+        if unwrapped == Type.Int -> return 3
+        if unwrapped == (Type.IntN{signed: true, bits: 64}) -> return 2
+        if unwrapped == (Type.IntN{signed: true, bits: 32}) -> return 1
+        return 0
+    }
+    0
+}
+
+sema_call_static_prefer_canonical_numeric: fn(targets: [SemaStaticMethodTarget], candidates: [Int], args: [CallArg], check: SemaBodyCheck) -> [Int] Never! {
+    ^best_rank: 0
+    ^best: [Int]{}
+    loop target_index in candidates {
+        params: sema_call_params_from_type(targets[target_index].target.signature) ?? next
+        if params.len() != args.len() -> next
+        ^rank: 0
+        loop index in 0..<params.len() {
+            declared: params[index].ty ?? next
+            resolved: sema_call_resolved_type(declared, check.environment.*, check.program.*)
+            rank += sema_call_static_numeric_rank(args[index].expr, resolved)
+        }
+        if {
+            rank > best_rank -> {
+                best_rank = rank
+                best = [Int]{target_index}
+            }
+            rank == best_rank && rank > 0 -> best.push(target_index)
+        }
+    }
+    if best_rank > 0 -> best else -> [Int]{}
 }
 
 // Whether `value` checks under `expected`, its parameter's type, with no

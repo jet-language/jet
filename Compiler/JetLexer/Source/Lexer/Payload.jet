@@ -1002,6 +1002,64 @@ decode_raw_string: fn(text: String, source_start: Int, tables: ^TokenTables) -> 
     if fence == 0 || raw.len() < fence * 2 -> return {decoded: "", parts: [StringPart]{}}
     ^begin: fence
     ^finish: raw.len() - fence
+    // A fence of three or more backticks followed immediately by a newline
+    // (with optional trailing spaces/tabs on the opening line) is a multi-line
+    // raw string dedented to the closing fence's column, matching `"""…"""`.
+    if fence >= 3 {
+        ^open_line_end: begin
+        ^only_open_ws: true
+        loop open_line_end < finish && (Int{raw[open_line_end]}) != 10 {
+            b: Int{raw[open_line_end]}
+            if b != 32 && b != 9 && b != 13 {
+                only_open_ws = false
+                break
+            }
+            open_line_end += 1
+        }
+        if only_open_ws && open_line_end < finish && (Int{raw[open_line_end]}) == 10 {
+            content_start: open_line_end + 1
+            ^close_line_start: finish
+            loop close_line_start > content_start && (Int{raw[close_line_start - 1]}) != 10 {
+                close_line_start -= 1
+            }
+            ^only_close_indent: true
+            loop cursor in close_line_start..<finish {
+                b: Int{raw[cursor]}
+                if b != 32 && b != 9 -> only_close_indent = false
+            }
+            indent: if only_close_indent -> finish - close_line_start else -> 0
+            ^content_end: close_line_start
+            if content_end > content_start && (Int{raw[content_end - 1]}) == 10 {
+                content_end -= 1
+                if content_end > content_start && (Int{raw[content_end - 1]}) == 13 {
+                    content_end -= 1
+                }
+            }
+            if content_end < content_start -> content_end = content_start
+            ^out: [U8]{}
+            ^cursor: content_start
+            ^at_line_start: true
+            loop cursor < content_end {
+                if at_line_start {
+                    ^stripped: 0
+                    loop stripped < indent && cursor < content_end && ((Int{raw[cursor]}) == 32 || (Int{raw[cursor]}) == 9) {
+                        cursor += 1
+                        stripped += 1
+                    }
+                    at_line_start = false
+                    if cursor >= content_end -> break
+                }
+                byte: raw[cursor]
+                out.push(byte)
+                cursor += 1
+                if (Int{byte}) == 10 -> at_line_start = true
+            }
+            decoded: text_from_bytes(out)
+            ^parts: [StringPart]{}
+            append_text_part(^parts, source_start + content_start, source_start + content_end, name_intern(^tables.names, decoded))
+            return {decoded: decoded, parts: parts}
+        }
+    }
     ^padded: false
     if finish > begin + 1 && (Int{raw[begin]}) == 32 && (Int{raw[finish - 1]}) == 32 {
         ^cursor: begin
@@ -1101,6 +1159,29 @@ decode_char: fn(text: String, source_start: Int, diagnostics: ^[Diagnostic]) -> 
             escape_end = escape.end
             scalar = escape.scalar
         }
+        escape_width > 0 && (Int{raw[2]}) == 120 -> {
+            high: hex_value(byte_at(raw, 3))
+            low: hex_value(byte_at(raw, 4))
+            if {
+                high >= 0 && low >= 0 && 4 < raw.len() -> {
+                    code: high * 16 + low
+                    escape_end = 5
+                    if {
+                        code <= 127 -> scalar = code
+                        else -> {
+                            add_diagnostic(^diagnostics, "E0001", source_start + 1, source_start + 5, "`\\x` in a character literal must be ASCII (`00`..`7F`)", "a character literal holds one Unicode scalar; `\\xNN` writes an ASCII character `0x00`..`0x7F`", "use `\\u{{NN}}` for Unicode scalars above `0x7F`")
+                        }
+                    }
+                }
+                else -> {
+                    ^bad_end: 3
+                    if hex_value(byte_at(raw, bad_end)) >= 0 -> bad_end += 1
+                    if hex_value(byte_at(raw, bad_end)) >= 0 -> bad_end += 1
+                    escape_end = bad_end
+                    add_diagnostic(^diagnostics, "E0001", source_start + 1, source_start + escape_end, "`\\x` needs two hexadecimal digits", "a hex character escape writes one ASCII character as `\\xNN`, where both digits are hexadecimal", "write two hexadecimal digits after `\\x`, for example `\\x1b`")
+                }
+            }
+        }
         else -> {
             if escape_width > 0 {
                 scalar = if (Int{raw[2]}) == 39 -> 39 else -> escape_value(Int{raw[2]})
@@ -1108,7 +1189,7 @@ decode_char: fn(text: String, source_start: Int, diagnostics: ^[Diagnostic]) -> 
             if scalar < 0 {
                 escape_text: foundation_byte_text(raw, 2, escape_end)
                 what: "`\\{escape_text}` isn't an escape Jet knows"
-                why: "inside a character literal, `\\` starts an escape: `\\n`, `\\r`, `\\t`, `\\\"`, `\\'`, `\\\\`, `\\u{{H}}`"
+                why: "inside a character literal, `\\` starts an escape: `\\n`, `\\r`, `\\t`, `\\\"`, `\\'`, `\\\\`, `\\xNN`, `\\u{{H}}`"
                 add_diagnostic(^diagnostics, "E0001", source_start + 1, source_start + escape_end, what, why, "use a supported escape or a plain character")
             }
         }

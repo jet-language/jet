@@ -831,7 +831,7 @@ sema_call_collect_method_inference_facts: fn(candidate: SemaCallMethodCandidate,
     // for a direct call.
     ^facts: sema_call_collect_inference_facts(params, binding, args, ^check)
     sema_call_lambda_failure_facts(^facts, candidate.generic_params, params, binding, args, ^check)
-    returns: sema_call_lambda_open_returns(candidate.generic_params, receiver_type, receiver_value.ty, params, binding, args, ^check)
+    returns: sema_call_lambda_open_returns(candidate.generic_params, receiver_type, Val(receiver_value.ty), facts.parameter_types, facts.argument_types, params, binding, args, ^check)
     ^parameter_types: [Type]{}
     ^argument_types: [Type]{}
     if receiver_type == .Val(receiver_ty) {
@@ -848,24 +848,27 @@ sema_call_collect_method_inference_facts: fn(candidate: SemaCallMethodCandidate,
 }
 
 // A lambda whose parameters are not written still fills the type parameters
-// of its `fn` parameter's return once the receiver settles that parameter's
-// own types: `query.group_by(fn(row) { row.team })` on a `Query<Ticket>` types
-// `row` as a Ticket, and the lambda's return fills `K`. A lambda whose
-// parameter types wait on another argument gives no fact here; it is checked
-// once inference settles them.
-sema_call_lambda_open_returns: fn(generic_params: [SemaInferenceTypeParam], receiver_type: Type?, receiver_value: Type, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], check: ^SemaBodyCheck) -> [SemaCallLambdaReturn] Never! {
+// of its `fn` parameter's return once the receiver or earlier arguments settle
+// that parameter's own types: `query.group_by(fn(row) { row.team })` or
+// `apply_list(xs, fn(item) { item.n })` types the closure parameter from the
+// container's element/value type, and the lambda's return fills the output
+// type parameter.
+sema_call_lambda_open_returns: fn(generic_params: [SemaInferenceTypeParam], receiver_type: Type?, receiver_value: Type?, fact_parameters: [Type], fact_arguments: [Type], params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], check: ^SemaBodyCheck) -> [SemaCallLambdaReturn] Never! {
     ^returns: [SemaCallLambdaReturn]{}
+    if generic_params.len() == 0 -> return returns
+    caller_module: check.scopes.module_identity
+    caller_package: check.program.registration_graph.package_identity
+    context: sema_inference_context(caller_module, caller_package, generic_params, check.environment.generic_params, None)
     ^bindings: [SemaInferenceBinding]{}
-    if receiver_type == .Val(.Apply(_, patterns)) {
-        if sema_call_resolved_type(receiver_value, check.environment.*, check.program.*) == .Apply(_, actuals) && actuals.len() == patterns.len() {
-            ^position: 0
-            loop actual in actuals {
-                if patterns[position] == .Named(name) && sema_call_method_generic_param(generic_params, name) {
-                    bindings.push(SemaInferenceBinding{name: name, ty: actual, source: "the receiver"})
-                }
-                position += 1
-            }
-        }
+    ^conflict: SemaInferenceConflict?{None}
+    if receiver_type == .Val(pattern) && receiver_value == .Val(actual) {
+        resolved_actual: sema_call_resolved_type(actual, check.environment.*, check.program.*)
+        _: sema_inference_unify_inner(context, pattern, resolved_actual, ^bindings, "the receiver", ^conflict)
+    }
+    loop index in 0..<fact_parameters.len() {
+        if index >= fact_arguments.len() -> break
+        resolved_arg: sema_call_resolved_type(fact_arguments[index], check.environment.*, check.program.*)
+        _: sema_inference_unify_inner(context, fact_parameters[index], resolved_arg, ^bindings, "argument {index + 1}", ^conflict)
     }
     loop index in 0..<args.len() {
         slot: if index < binding.slots.len() -> binding.slots[index] else -> -1
@@ -887,6 +890,8 @@ sema_call_lambda_open_returns: fn(generic_params: [SemaInferenceTypeParam], rece
             ^probe_diagnostics: [Diagnostic]{}
             probed: sema_probe_callback(args[index].expr, hint, ^check, ^probe_diagnostics) ?? next
             fact: sema_call_lambda_return_fact(index, required, probed.ty) ?? next
+            resolved_val: sema_call_resolved_type(fact.value, check.environment.*, check.program.*)
+            _: sema_inference_unify_inner(context, fact.required, resolved_val, ^bindings, "argument {index + 1}", ^conflict)
             returns.push(fact)
         }
     }

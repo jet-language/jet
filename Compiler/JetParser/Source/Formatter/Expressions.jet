@@ -1287,7 +1287,13 @@ jfmt_fmt_typed_lit: fn(f: ^JetFmt, head: Type?, body: TypedLitBody, span: Span) 
     // head and its `{` stays there.
     braces: Span{start: jfmt_literal_brace(f, span), end: span.end}
     if head == .Val(head_type) {
+        needs_parens: if head_type == {
+            .Result(_, _) | .Fn(_, _, _, _, _, _) | .Union(_) | .TraitObject(_) -> true
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Named(_) | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        }
+        if needs_parens -> jfmt_write(^f, "(")
         jfmt_fmt_type_at(^f, head_type, Val(span))
+        if needs_parens -> jfmt_write(^f, ")")
         if f.comment_i < f.comments.len() {
             pending: f.comments[f.comment_i].span.start
             if pending < braces.start && jfmt_line_of(f, pending) == jfmt_line_of(f, braces.start) {
@@ -3037,12 +3043,27 @@ jfmt_fmt_str_raw: fn(f: ^JetFmt, parts: [StrPart], span: Span) {
         }
         text = "{text}{literal}"
     }
-    if text.len() == 0 {
+    ^written: 0
+    loop span.start + written < span.end && f.src_bytes[span.start + written] == 96 -> written += 1
+    ^multiline: false
+    if written >= 3 {
+        ^cursor: span.start + written
+        ^only_ws: true
+        finish: span.end - written
+        loop cursor < finish && f.src_bytes[cursor] != 10 {
+            b: f.src_bytes[cursor]
+            if b != 32 && b != 9 && b != 13 {
+                only_ws = false
+                break
+            }
+            cursor += 1
+        }
+        if only_ws && cursor < finish && f.src_bytes[cursor] == 10 -> multiline = true
+    }
+    if !multiline && text.len() == 0 {
         jfmt_fmt_str(^f, parts)
         return
     }
-    ^written: 0
-    loop span.start + written < span.end && f.src_bytes[span.start + written] == 96 -> written += 1
     ^max_run: 0
     ^run: 0
     ^written_inside: false
@@ -3061,9 +3082,23 @@ jfmt_fmt_str_raw: fn(f: ^JetFmt, parts: [StrPart], span: Span) {
         if byte != 32 -> any_other = true
     }
     if run == written -> written_inside = true
-    width: if written > 0 && !written_inside -> written else -> max_run + 1
+    ^width: if written > 0 && !written_inside -> written else -> max_run + 1
+    if multiline && width < 3 -> width = 3
     ^fence: ""
     loop _ in 0..<width -> fence = "{fence}`"
+    if multiline {
+        jfmt_write(^f, fence)
+        jfmt_newline(^f)
+        if text.len() > 0 {
+            loop (line_index, line) in text.split("\n").to_list() {
+                if line_index > 0 -> jfmt_newline(^f)
+                if line.len() > 0 -> jfmt_write(^f, line)
+            }
+            jfmt_newline(^f)
+        }
+        jfmt_write(^f, fence)
+        return
+    }
     padded: text.starts_with(" ") && text.ends_with(" ") && any_other
     jfmt_write(^f, fence)
     if padded -> jfmt_write(^f, " ")

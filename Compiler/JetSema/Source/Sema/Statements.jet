@@ -3,14 +3,17 @@
 use jet_foundation.[
     AST_NODE_GENERATED,
     AccessConvention,
+    BinOp,
     Diagnostic,
     EffectRowEntry,
     Expr,
+    ForKind,
     INTERNAL_LOOP_ITEM,
     Lambda,
     MARKER_OFF,
     MARKER_ON,
     Marker,
+    NamedSpan,
     NodeKind,
     OrFallback,
     Span,
@@ -29,6 +32,7 @@ use jet_foundation.[
     TStaticOwner,
     TUnsafeGate,
     Type,
+    UnOp,
     expr_source_span,
     expr_span,
     symbol_key_text,
@@ -44,6 +48,31 @@ SemaStatementResult: struct {
 SemaStatementRollbackMethods: struct {
     snapshot: TMethodRef,
     restore: TMethodRef,
+}
+
+sema_stmt_for_rev_range_from_expr: fn(receiver: Expr, step_expr: Expr?) -> ForKind? Never! {
+    if receiver == .Paren(inner, _, _) -> return sema_stmt_for_rev_range_from_expr(inner, step_expr)
+    if receiver == .Range(rstart, rend, rexclusive, rspan, _) {
+        rev_start: if rexclusive -> Expr.Binary{left: rend, op: BinOp.Sub, right: Expr.Int{value: 1, span: rspan, width: None, raw: Val("1"), id: AST_NODE_GENERATED}, span: rspan, id: AST_NODE_GENERATED} else -> rend
+        rev_step: if step_expr == .Val(s) -> Val(Expr.Unary{op: UnOp.Neg, operand: s, span: expr_span(s), id: AST_NODE_GENERATED}) else -> Val(Expr.Unary{op: UnOp.Neg, operand: Expr.Int{value: 1, span: rspan, width: None, raw: Val("1"), id: AST_NODE_GENERATED}, span: rspan, id: AST_NODE_GENERATED})
+        return Val(ForKind.Range{start: rev_start, end: rstart, step: rev_step, exclusive: false})
+    }
+    None
+}
+
+// `loop i in (a..<b).rev()` / `loop i in (a..b).rev()` lowers straight to a
+// descending `ForKind.Range` with zero allocation.
+sema_stmt_for_rev_range: fn(var: String, kind: ForKind, var2: NamedSpan?) -> ForKind? Never! {
+    if var == INTERNAL_LOOP_ITEM || var2 != None -> return None
+    if kind == .In(collection, step_expr, failure_mark) {
+        if failure_mark != None -> return None
+        if collection == .MethodCall(receiver, method, _, owner_type_args, type_args, args, _) {
+            if method == "rev" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 0 {
+                return sema_stmt_for_rev_range_from_expr(receiver, step_expr)
+            }
+        }
+    }
+    None
 }
 
 sema_stmt_check_block: fn(body: [Stmt], return_type: Type?, check: ^SemaBodyCheck, owner: String, loop_depth: Int) -> SemaStatementResult {
@@ -411,7 +440,10 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 sema_single_use_check_exit(^check.state, check.context.duty_scope_depth, "return", Span{start: span.start, end: span.start + "return".len()}, ^check.diagnostics)
             }
             .For(var, var_span, var2, kind, body, span, arrow_body, label, _) -> {
-                if kind == {
+                rev_range: sema_stmt_for_rev_range(var, kind, var2)
+                from_rev_range: rev_range != None
+                effective_kind: rev_range ?? kind
+                if effective_kind == {
                     .Range(start_expr, end_expr, step_expr, exclusive) -> {
                         start_value: sema_stmt_check_range_endpoint(start_expr, "start", ^check)
                         end_value: sema_stmt_check_range_endpoint(end_expr, "end", ^check)
@@ -421,8 +453,10 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                         // Written ends that count the wrong
                         // way are a check error; computed ends stay empty.
-                        if sema_range_backward_diagnostic(start_expr, end_expr, step_expr, exclusive, true) == .Val(backward) {
-                            check.diagnostics.push(backward)
+                        if !from_rev_range {
+                            if sema_range_backward_diagnostic(start_expr, end_expr, step_expr, exclusive, true) == .Val(backward) {
+                                check.diagnostics.push(backward)
+                            }
                         }
                         // An arrow body is only the body's spelling, and a
                         // second loop name is not declared for a range.

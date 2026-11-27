@@ -2316,7 +2316,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 check.scopes.failure_carrier = outer_failure_carrier
                 lambda_context.failure_inference = false
                 lambda_context.inferred_failure_carrier = None
-                lambda_context.callback_return_open = false
+                lambda_context.callback_return_open = expected_ret == None
                 lambda_context.callback_return_closed = false
                 lambda_context.callback_return_row = None
             } else {
@@ -2424,7 +2424,8 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 }
                 return None
             }
-            if !inline_loop && body_expected != None && body_expected != (Type.Named{name: "Unit"}) && tail_source == None && sema_stmt_tree_block_can_fall_through(checked_block.value) && !sema_stmt_block_definitely_returns(statements) {
+            inferred_return_row: Type?{if body_expected != None -> body_expected else if task_body && !task_result_carrier -> lambda_context.callback_return_row else -> None}
+            if !inline_loop && inferred_return_row != None && inferred_return_row != (Type.Named{name: "Unit"}) && tail_source == None && sema_stmt_tree_block_can_fall_through(checked_block.value) && !sema_stmt_block_definitely_returns(statements) {
                 check.diagnostics.push(sema_error("E0113", lambda.span, "this block closure can fall through without returning its value", "a non-Unit closure needs a return on every reachable path", "return a value from every path or make the closure return Unit"))
                 return None
             }
@@ -2459,7 +2460,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                     checked_body.push(TStmt.Return{value: Val(checked_tail), span: expr_span(tail)})
                 }
                 else -> {
-                    body_result_ty = sema_expression_lambda_block_value_type(checked_body, body_expected ?? Type.Named{name: "Unit"})
+                    body_result_ty = sema_expression_lambda_block_value_type(checked_body, inferred_return_row ?? Type.Named{name: "Unit"})
                 }
             }
             // The duty check closes the body after its tail line, which may
@@ -2506,11 +2507,8 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             lambda_work.meta.loop_result_type = Val(result_type)
             body_result_ty = result_type
             if lambda_work.meta.requires_exhaustion_route && !lambda_work.meta.exhaustion_route_attached {
-                // The route is written after the loop's closing `}`, so the
-                // report points there: the body's span ends just past it.
-                body_span: lambda_work.meta.exhaustion_span ?? lambda.span
-                closing: Span{start: if body_span.end > body_span.start -> body_span.end - 1 else -> body_span.start, end: body_span.end}
-                check.diagnostics.push(sema_error("E0078", closing, "this finite value loop needs a written exhaustion route", "the source can end without a matching break, so the expression must state what exhaustion means", "add `?? fallback` after the closing `}}`, or use the labeled loop form for `next` or `break`"))
+                loop_kw: Span{start: lambda.span.start, end: if lambda.span.start + 4 <= lambda.span.end -> lambda.span.start + 4 else -> lambda.span.end}
+                check.diagnostics.push(sema_error("E0078", loop_kw, "this finite value loop needs a written exhaustion route", "the source can end without a matching break, so the expression must state what exhaustion means", "add `?? default_value` after the loop's closing `}}`"))
                 return None
             }
         }

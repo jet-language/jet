@@ -17,8 +17,10 @@ use jet_foundation.[
     FunctionDefaultRef,
     ParamZone,
     Span,
+    TextEdit,
     Type,
     AST_EMPTY_CALL_ARG_FLAGS,
+    diagnostic_with_edit,
 ]
 
 SemaCallParam: struct {
@@ -202,8 +204,45 @@ sema_call_diag_ambiguous_positional: fn(callee: String, span: Span) -> Diagnosti
     sema_error("E0768", span, "this argument to `{callee}` follows a labeled one without a label", "labels bind by name, so a bare argument after one has no parameter to fill", "label this argument, or move it before the labeled ones")
 }
 
-sema_call_diag_required_label: fn(callee: String, label: String, span: Span) -> Diagnostic {
-    sema_error("E0769", span, "`{label}` is a label-only parameter of `{callee}`", "the `*` in the declaration requires the label, so the call says what the value means", "write `{label}: …` for this argument")
+sema_call_arg_preview: fn(expr: Expr) -> String Never! {
+    if expr == {
+        .Ident(name, _, _) -> name
+        .Int(value, _, _, raw, _) -> raw ?? "{value}"
+        .Float(value, _, _, raw, _) -> raw ?? "{value}"
+        .Bool(value, _, _) -> if value -> "true" else -> "false"
+        .Char(value, _, _) -> "'{value}'"
+        .Str(parts, _, _) -> {
+            if parts.len() == 1 {
+                if parts[0] == .Lit(text) -> return "\"{text}\""
+            }
+            "…"
+        }
+        .Field(base, member, _, _) -> {
+            head: sema_call_arg_preview(base)
+            if head != "…" -> "{head}.{member}" else -> "…"
+        }
+        .Unary(op, operand, _, _) -> {
+            inner: sema_call_arg_preview(operand)
+            if inner == "…" -> return "…"
+            if op == {
+                .Neg -> "-{inner}"
+                .Not -> "!{inner}"
+                .Complement -> "~{inner}"
+            }
+        }
+        .Paren(inner, _, _) -> sema_call_arg_preview(inner)
+        .EnumLit(enum_name, _, variant, args, _, _, _) -> {
+            if args.len() == 0 -> if enum_name == "" -> ".{variant}" else -> "{enum_name}.{variant}" else -> "…"
+        }
+        .Absent(_, _) -> "None"
+        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> "…"
+    }
+}
+
+sema_call_diag_required_label: fn(callee: String, label: String, arg: CallArg) -> Diagnostic {
+    preview: sema_call_arg_preview(arg.expr)
+    diagnostic: sema_error("E0769", arg.span, "`{label}` is a label-only parameter of `{callee}`", "the `*` in the declaration requires the label, so the call says what the value means", "write `{label}: {preview}` for this argument")
+    diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: arg.span.start, end: arg.span.start}, new_text: "{label}: "})
 }
 
 sema_call_arity_diagnostic: fn(callee: String, expected: Int, actual: Int, variadic: Bool, span: Span) -> Diagnostic {
@@ -411,7 +450,7 @@ sema_call_bind_args: fn(callee: String, params: [SemaCallParam], args: ^[CallArg
                             probe += 1
                         }
                         if skipped >= 0 {
-                            diagnostics.push(sema_call_diag_required_label(callee, params[skipped].label, arg.span))
+                            diagnostics.push(sema_call_diag_required_label(callee, params[skipped].label, arg))
                             failed = true
                             if !params[skipped].variadic && next_positional < skipped + 1 {
                                 next_positional = skipped + 1
