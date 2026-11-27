@@ -147,3 +147,42 @@ run: fn() {
 
     cli_files.remove_all(dir) ?? ()
 }
+
+#Test("footprint_inspect_reports_block_scoped_effects_without_bleed") {
+    dir: footprint_test_dir("effects")
+    file: "{dir}/effects.jet"
+    source: `log_line: fn(msg: String) -[IO]> {
+    print("{msg}")
+}
+
+run_steps: fn(x: ^Int, msg: String) -[IO]> {
+    if x > 0 {
+        x += 1
+    }
+    if x > 1 {
+        log_line(msg)
+    }
+}
+`
+    cli_files.write(file, source) ?? panic("write {file}: {err}")
+    ^discovery: WorkspaceDeclarationCache.new()
+
+    // Lines 6-8: pure `if` block inside an `-[IO]>` function must report zero effects!
+    pure_json: jet_cli_execute(jet_cli_front([String]{"inspect", "footprint", "--json", "{file}:6-8"}, discovery))
+    assert_eq(pure_json.exit_code, 0)
+    assert(pure_json.stdout.contains("\"effects\":[]"), "pure block must not bleed IO from sibling lines:\n{pure_json.stdout}")
+    assert(!pure_json.stdout.contains("effects IO"), "pure block summary must not mention IO:\n{pure_json.stdout}")
+
+    // Lines 9-11: `if` block calling `log_line(msg)` reports transitive `IO` in both human and JSON output!
+    io_human: jet_cli_execute(jet_cli_front([String]{"inspect", "footprint", "{file}:9-11"}, discovery))
+    assert_eq(io_human.exit_code, 0)
+    assert(io_human.stdout.contains("effects IO"), "expected `effects IO` in summary:\n{io_human.stdout}")
+    assert(io_human.stdout.contains("effects: IO"), "expected `effects: IO` line:\n{io_human.stdout}")
+
+    io_json: jet_cli_execute(jet_cli_front([String]{"inspect", "footprint", "--json", "{file}:9-11"}, discovery))
+    assert_eq(io_json.exit_code, 0)
+    assert(io_json.stdout.contains("\"effects\":[\"IO\"]"), "expected JSON effects [\"IO\"]:\n{io_json.stdout}")
+
+    cli_files.remove_all(dir) ?? ()
+}
+

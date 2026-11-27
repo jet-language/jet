@@ -101,12 +101,13 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   tests. Shipped `jet run` and `jet build` binaries emit zero test-reset
   overhead.
 - **Block footprint inspection:** `jet inspect footprint FILE:LINE[-LINE] [--json]`
-  prints the names and fields a checked block or line range reads, writes, and
-  takes (expanding solved `^self.[a, b]` receiver footprints on method calls),
-  along with the root parameter conventions (`T`, `^T`, `^^T`) shared with
-  JetLSP's hover, code lenses, and `Extract function` refactoring. It fails
-  closed with diagnostics on non-checking files and exits `2` on malformed or
-  out-of-range line specifiers.
+  prints the names, fields, and block-scoped capability effects a checked block
+  or line range reads, writes, takes, and performs (expanding solved
+  `^self.[a, b]` receiver footprints on method calls), along with the root
+  parameter conventions (`T`, `^T`, `^^T`) shared with JetLSP's hover, code
+  lenses, and `Extract function` refactoring. It fails closed with diagnostics
+  on non-checking files and exits `2` on malformed or out-of-range line
+  specifiers.
 - **Checked formatting (`jet fmt`):** `jet fmt` (and `jet fmt --check`) runs
   layout plus a shared per-package checked-insertion pass that inserts every
   required `^` call mark from E0228 Safe edits (leaving method receivers plain

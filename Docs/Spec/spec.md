@@ -2686,9 +2686,10 @@ statements.
 ### Block footprints
 
 Without introducing new syntax, Jet infers what any checked block or line range
-reads, writes, and takes directly from the checked function body and solved
-receiver field footprints (`JetSemIndex` single-source analyzer). Accesses merge
-under the lattice `read < write < take`:
+reads, writes, takes, and performs as capability effects directly from the
+checked function body, solved receiver field footprints, and checked effect
+facts (canonical `JetSema` analyzer projected through `JetSemIndex`). Accesses
+merge under the lattice `read < write < take`:
 
 - Direct field reads and writes report dotted field paths (`state.limit`,
   `state.hits`); calling a method with a bounded receiver footprint
@@ -2696,9 +2697,12 @@ under the lattice `read < write < take`:
 - Bindings declared inside the selected block or range are excluded as internal
   locals; explicit copies and compiler-materialized copies stay `read`, while
   moves, `drop`, and `close` report `take`.
+- Capability effects (`IO`, `FS`, `Net`, `Unsafe`, etc.) are scoped to the
+  selected statements from direct effect spans and transitive solved callee
+  effects, so pure blocks inside an impure function report no effects.
 - `jet inspect footprint FILE:LINE[-LINE] [--json]` prints the inferred reads,
-  writes, and takes (and aggregated root parameter signatures) for any checked
-  line or range, failing closed on non-checking files.
+  writes, takes, capability effects, and aggregated root parameter signatures
+  for any checked line or range, failing closed on non-checking files.
 - JetLSP displays the exact same inferred footprint in hover (on compound block
   headers and selected ranges) and in code lenses on compound blocks, and offers
   the `Extract function` (`refactor.extract`) code action whose generated
