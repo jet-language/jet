@@ -726,7 +726,7 @@ parser_dispatch_underscore_holes: fn(expr: Expr, underscores: ^[Span]) {
         return
     }
     if expr == .Ident(name, span, _) {
-        if name == PARSER_DISPATCH_UNDERSCORE -> underscores.push(span.copy())
+        if name == PARSER_DISPATCH_UNDERSCORE -> underscores.push(Span{start: span.start, end: span.end})
         return
     }
     if expr == .Binary(_, left, right, _, _) {
@@ -754,8 +754,8 @@ parser_dispatch_underscore_holes: fn(expr: Expr, underscores: ^[Span]) {
 
 // `header` with `candidate` in its hole. Every rebuilt node gets a fresh id,
 // since each arm's copy of the header is checked on its own.
-parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ^^Expr, candidate: ^^Expr) -> Expr {
-    if parser_dispatch_hole_count(header) == 0 -> return header
+parser_dispatch_hole_fill: fn(state: ^JetParserState, header: Expr, candidate: ^^Expr) -> Expr {
+    if parser_dispatch_hole_count(header) == 0 -> return header.copy()
     if header == {
         .Ident(_, _, _) -> candidate
         .Binary(op, left, right, span, _) -> {
@@ -802,7 +802,7 @@ parser_dispatch_hole_fill_args: fn(state: ^JetParserState, args: [CallArg], cand
     loop at < filled.len() && parser_dispatch_hole_count(filled[at].expr) == 0 -> at += 1
     if at == filled.len() -> return filled
     ^arg: filled[at]
-    arg.expr = parser_dispatch_hole_fill(^state, arg.expr.move(), candidate)
+    arg.expr = parser_dispatch_hole_fill(^state, arg.expr, candidate)
     filled[at] = arg
     filled
 }
@@ -832,8 +832,8 @@ parser_dispatch_hole_header: fn(state: ^JetParserState, header: ^^Expr, cond: Sp
 // so sema knows the pair as a hole table header, which runs once for each
 // arm tried (sema_expr_hole_header).
 parser_dispatch_hole_filled: fn(state: ^JetParserState, candidate: ^^Expr) -> Expr {
-    ^header: state.dispatch_hole_headers[state.dispatch_hole_headers.len() - 1]
-    filled: parser_dispatch_hole_fill(^state, header.move(), candidate)
+    header: state.dispatch_hole_headers[state.dispatch_hole_headers.len() - 1]
+    filled: parser_dispatch_hole_fill(^state, header, candidate)
     span: expr_span(filled)
     Expr.Paren{value: filled, span: span, id: parser_node_id(^state)}
 }
