@@ -568,3 +568,125 @@ main: fn() {
 `
     assert_eq(fmt_core_stable(source), formatted)
 }
+
+#Test("retired_print_family_migrates_core_term_aliases_to_canonical_forms") {
+    source: `use io: core.term
+
+run: fn() {
+    io.println("line")
+    value: "value"
+    io.sprint(value)
+    io.repr(value)
+}
+`
+    expected: `use io: core.term
+
+run: fn() {
+    io.print("line")
+    value: "value"
+    print("{value}")
+    print("{value:Debug}")
+}
+`
+    assert_eq(fmt_core_stable(source), expected)
+
+    // Implicit `use core.term` alias (`term`) migrates identically.
+    implicit_src: `use core.term
+
+run: fn() {
+    term.println("hi")
+    n: 42
+    term.sprint(n)
+    term.repr(n)
+}
+`
+    implicit_expected: `use core.term
+
+run: fn() {
+    term.print("hi")
+    n: 42
+    print("{n}")
+    print("{n:Debug}")
+}
+`
+    assert_eq(fmt_core_stable(implicit_src), implicit_expected)
+}
+
+#Test("retired_print_family_ignores_unrelated_imports_and_shadowed_locals") {
+    unrelated: `use io: helper
+
+run: fn() {
+    io.sprint(value)
+    io.repr(value)
+    io.println("keep")
+}
+`
+    formatted_unrelated: fmt_core_stable(unrelated)
+    assert(formatted_unrelated.contains("io.sprint(value)"))
+    assert(formatted_unrelated.contains("io.repr(value)"))
+    assert(formatted_unrelated.contains("io.println(\"keep\")"))
+    assert(!formatted_unrelated.contains("print(\"{{value}}\")"))
+
+    shadowed: `use io: core.term
+
+custom: fn(io: Writer, value: String) {
+    io.println("keep")
+    io.sprint(value)
+}
+`
+    formatted_shadowed: fmt_core_stable(shadowed)
+    assert(formatted_shadowed.contains("io.println(\"keep\")"))
+    assert(formatted_shadowed.contains("io.sprint(value)"))
+}
+
+#Test("shebang_standalone_comments_and_text_block_call_args_stay_stable") {
+    source: `#!/usr/bin/env jet
+// file banner line 1
+// file banner line 2
+
+// standalone section comment
+
+foo: fn() -> Int { 1 }
+
+run: fn() {
+    render(
+        """
+        hello
+        world
+        """,
+    )
+}
+`
+    assert_eq(fmt_core_stable(source), source)
+}
+
+#Test("marker_expand_template_keeps_comptime_loops_and_blank_lines") {
+    source: `Entity: struct {
+    impl Marker {
+        sites: [.Type],
+
+        expand: fn(self, target: Target) -[Meta.Generate]> {
+            tname: target.name
+            impl #{tname} {
+                names: fn(self) -> [String] {
+                    ^out: [String]{}
+                    #loop f in target.fields {
+                        out.push(f.name)
+                    }
+                    out
+                }
+
+                count: fn(self) -> Int { 0 }
+            }
+        }
+    }
+}
+`
+    assert_eq(fmt_core_stable(source), source)
+}
+
+#Test("triple_backtick_raw_text_preserves_fence_and_body") {
+    source: "DOC: ```\nkeep {{braces}} and `single` backticks\n```\n\nrun: fn() {{ print(DOC) }}\n"
+    assert_eq(fmt_core_stable(source), source)
+}
+
