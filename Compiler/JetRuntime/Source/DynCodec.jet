@@ -109,13 +109,13 @@ codec_under_path: fn(segment: I64, path: I64) -> I64 {
 // FieldError.one(reason): one owned FieldError at the empty path, as the owned
 // List payload `err` with its length in `err_len`. Consumes `reason`; returns
 // the failure status 0.
-codec_fail: fn(reason: I64, err: I64, err_len: I64) -> I64 {
+codec_fail: fn(reason: I64, failure: I64, err_len: I64) -> I64 {
     field: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
     text_glue_store(wrapping(field + TEXT_FIELD_PATH), jet_rt_string_clone(rt_static_text("")))
     text_glue_store(wrapping(field + TEXT_FIELD_REASON), reason)
     slot: jet_rt_alloc(I64{8}, I64{8})
     text_glue_store(slot, field)
-    text_glue_store(err, slot)
+    text_glue_store(failure, slot)
     text_glue_store(err_len, I64{1})
     I64{0}
 }
@@ -184,7 +184,7 @@ codec_text_cells: fn() -> Bool { jet_rt_tls_get(codec_text_cells_key) != I64{0} 
 
 // The ETF scope's String from a Bytes leaf (mode 1) or a list of byte Ints
 // (mode 2): -1 when `tree` is not that leaf, else the codec status.
-codec_etf_string: fn(tree: I64, mode: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+codec_etf_string: fn(tree: I64, mode: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     bytes: mode == I64{1} && kind == DYN_BYTE_LIST
     if !bytes && !(mode == I64{2} && kind == DYN_ARRAY) -> return I64{-1}
@@ -199,7 +199,7 @@ codec_etf_string: fn(tree: I64, mode: I64, ok: I64, err: I64, err_len: I64) -> I
             item: dyn_word(wrapping(data + at * DYN_ELEMENT_BYTES))
             if (dyn_word(wrapping(item + DYN_TAG)) != DYN_INT || !codec_fixed_fits(dyn_word(wrapping(item + DYN_PAYLOAD)), I64{4})) {
                 jet_rt_string_drop(jet_rt_string_builder_finish(target))
-                return codec_fail(jet_rt_string_clone(rt_static_text("expected Text, found a list that is not bytes")), err, err_len)
+                return codec_fail(jet_rt_string_clone(rt_static_text("expected Text, found a list that is not bytes")), failure, err_len)
             }
             rt_text_push_word(target, int_word(dyn_word(wrapping(item + DYN_PAYLOAD))), I64{1})
             at += I64{1}
@@ -210,7 +210,7 @@ codec_etf_string: fn(tree: I64, mode: I64, ok: I64, err: I64, err_len: I64) -> I
     if (message != I64{0}) {
         jet_rt_string_drop(message)
         jet_rt_string_drop(text)
-        return codec_fail(jet_rt_string_clone(rt_static_text("expected Text, found bytes that are not UTF-8")), err, err_len)
+        return codec_fail(jet_rt_string_clone(rt_static_text("expected Text, found bytes that are not UTF-8")), failure, err_len)
     }
     dyn_store(ok, text)
     I64{1}
@@ -353,7 +353,7 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
         first += I64{1}
     }
     if (first == raw) { return codec_integral(out, jet_rt_string_clone(rt_static_text("0"))) }
-    ^keep: raw
+    ^keep_value: raw
     if (scale > I64{0}) {
         ^check: if (raw - first < scale) -> first else -> raw - scale
         loop check < raw {
@@ -362,18 +362,18 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
             }
             check += I64{1}
         }
-        keep = raw - scale
-        if (keep <= first) { return codec_integral(out, jet_rt_string_clone(rt_static_text("0"))) }
+        keep_value = raw - scale
+        if (keep_value <= first) { return codec_integral(out, jet_rt_string_clone(rt_static_text("0"))) }
     }
     zeros: if (scale < I64{0}) -> -scale else -> I64{0}
-    target: rt_text_builder_with_capacity(keep - first + zeros + I64{1})
+    target: rt_text_builder_with_capacity(keep_value - first + zeros + I64{1})
     if negative -> rt_text_push_word(target, I64{45}, I64{1})
     ^index: first
-    loop index < keep {
+    loop index < keep_value {
         rt_text_push_word(target, codec_lexeme_digit(data, start, dot, frac_start, index) + I64{48}, I64{1})
         index += I64{1}
     }
-    loop index < keep + zeros {
+    loop index < keep_value + zeros {
         rt_text_push_word(target, I64{48}, I64{1})
         index += I64{1}
     }
@@ -450,51 +450,51 @@ codec_float_whole: fn(bits: I64) -> CodecWhole {
 // decode_int_with, then for a fixed `kind` (0-7) the i128 projection and
 // jet_dyn_decode_fixed_integer's range check with its `range` reason; kind -1
 // is the exact Int.
-codec_decode_integer: fn(tree: I64, kind: I64, range: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+codec_decode_integer: fn(tree: I64, kind: I64, range: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind_tag: dyn_word(wrapping(tree + DYN_TAG))
     payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
     ^value: I64{0}
     if (kind_tag == DYN_INT) {
         if (kind >= I64{0} && !codec_i128(payload)) {
-            return codec_fail(jet_rt_string_clone(rt_static_text("exact Int is outside i128")), err, err_len)
+            return codec_fail(jet_rt_string_clone(rt_static_text("exact Int is outside i128")), failure, err_len)
         }
         value = jet_rt_int_clone(payload)
     } else if (kind_tag == DYN_FLOAT) {
         whole: codec_float_whole(payload)
         if !whole.integral {
-            return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), err, err_len)
+            return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), failure, err_len)
         }
         value = jet_int_owned_from_i64(whole.value)
     } else if (kind_tag == DYN_NUMBER) {
         if (codec_integer_text(payload, ok) == I64{0}) {
-            return codec_fail(dyn_word(ok), err, err_len)
+            return codec_fail(dyn_word(ok), failure, err_len)
         }
         text: dyn_word(ok)
-        parsed: jet_int_parse(text, ok, err)
+        parsed: jet_int_parse(text, ok, failure)
         jet_rt_string_drop(text)
         if (parsed == I64{0}) {
-            jet_rt_string_drop(dyn_word(err))
-            return codec_fail(codec_framed(rt_static_text("expected Int, found number "), payload, rt_static_text("")), err, err_len)
+            jet_rt_string_drop(dyn_word(failure))
+            return codec_fail(codec_framed(rt_static_text("expected Int, found number "), payload, rt_static_text("")), failure, err_len)
         }
         value = dyn_word(ok)
         if (kind >= I64{0} && !codec_i128(value)) {
             jet_rt_int_drop(value)
-            return codec_fail(codec_framed(rt_static_text("expected Int, found number "), payload, rt_static_text("")), err, err_len)
+            return codec_fail(codec_framed(rt_static_text("expected Int, found number "), payload, rt_static_text("")), failure, err_len)
         }
     } else if (kind_tag == DYN_TEXT && codec_text_cells()) {
         // A text cell is the exact Int (CtBigInt.from_str) or i128 FromStr
         // of the trimmed text; any failure names the original text.
-        if (jet_int_parse(payload, ok, err) == I64{0}) {
-            jet_rt_string_drop(dyn_word(err))
-            return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), err, err_len)
+        if (jet_int_parse(payload, ok, failure) == I64{0}) {
+            jet_rt_string_drop(dyn_word(failure))
+            return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), failure, err_len)
         }
         value = dyn_word(ok)
         if (kind >= I64{0} && !codec_i128(value)) {
             jet_rt_int_drop(value)
-            return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), err, err_len)
+            return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), failure, err_len)
         }
     } else {
-        return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), err, err_len)
+        return codec_fail(codec_found(rt_static_text("expected Int, found "), tree, false), failure, err_len)
     }
     if (kind < I64{0}) {
         dyn_store(ok, value)
@@ -503,52 +503,52 @@ codec_decode_integer: fn(tree: I64, kind: I64, range: I64, ok: I64, err: I64, er
     fits: codec_fixed_fits(value, kind)
     word: int_word(value)
     jet_rt_int_drop(value)
-    if !fits -> return codec_fail(jet_rt_string_clone(range), err, err_len)
+    if !fits -> return codec_fail(jet_rt_string_clone(range), failure, err_len)
     dyn_store(ok, word)
     I64{1}
 }
 
-#Export(c) jet_rt_codec_decode_int: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{-1}, rt_static_text(""), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_int: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{-1}, rt_static_text(""), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_i8: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{0}, rt_static_text("expected I8, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_i8: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{0}, rt_static_text("expected I8, found out-of-range Int"), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_i16: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{1}, rt_static_text("expected I16, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_i16: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{1}, rt_static_text("expected I16, found out-of-range Int"), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_i32: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{2}, rt_static_text("expected I32, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_i32: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{2}, rt_static_text("expected I32, found out-of-range Int"), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_i64: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{3}, rt_static_text("expected I64, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_i64: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{3}, rt_static_text("expected I64, found out-of-range Int"), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_u8: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{4}, rt_static_text("expected U8, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_u8: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{4}, rt_static_text("expected U8, found out-of-range Int"), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_u16: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{5}, rt_static_text("expected U16, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_u16: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{5}, rt_static_text("expected U16, found out-of-range Int"), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_u32: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{6}, rt_static_text("expected U32, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_u32: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{6}, rt_static_text("expected U32, found out-of-range Int"), ok, failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_u64: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
-    codec_decode_integer(tree, I64{7}, rt_static_text("expected U64, found out-of-range Int"), ok, err, err_len)
+#Export(c) jet_rt_codec_decode_u64: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
+    codec_decode_integer(tree, I64{7}, rt_static_text("expected U64, found out-of-range Int"), ok, failure, err_len)
 }
 
 codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{2047} }
 
 // A Number lexeme is :570-580 decode_finite_lexeme. Lexemes carry no
 // whitespace, so jet_float_parse's trim changes nothing here.
-#Export(c) jet_rt_codec_decode_float: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_rt_codec_decode_float: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind_tag: dyn_word(wrapping(tree + DYN_TAG))
     payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
     if (kind_tag == DYN_FLOAT) {
@@ -558,37 +558,37 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
     if (kind_tag == DYN_INT) {
         bits: rt_f64_bits(jet_int_owned_to_f64(payload))
         if !codec_finite(bits) {
-            return codec_fail(jet_rt_string_clone(rt_static_text("expected float, got out-of-range Int")), err, err_len)
+            return codec_fail(jet_rt_string_clone(rt_static_text("expected float, got out-of-range Int")), failure, err_len)
         }
         dyn_store(ok, bits)
         return I64{1}
     }
     if (kind_tag == DYN_NUMBER) {
-        if (jet_float_parse(payload, ok, err) == I64{0}) {
-            jet_rt_string_drop(dyn_word(err))
-            return codec_fail(codec_framed(rt_static_text("expected Float, found number "), payload, rt_static_text("")), err, err_len)
+        if (jet_float_parse(payload, ok, failure) == I64{0}) {
+            jet_rt_string_drop(dyn_word(failure))
+            return codec_fail(codec_framed(rt_static_text("expected Float, found number "), payload, rt_static_text("")), failure, err_len)
         }
         if !codec_finite(dyn_word(ok)) {
-            return codec_fail(codec_framed(rt_static_text("expected Float, found out-of-range number "), payload, rt_static_text("")), err, err_len)
+            return codec_fail(codec_framed(rt_static_text("expected Float, found out-of-range number "), payload, rt_static_text("")), failure, err_len)
         }
         return I64{1}
     }
     if (kind_tag == DYN_TEXT && codec_text_cells()) {
         // The trimmed text's f64, kept only when finite.
-        if (jet_float_parse(payload, ok, err) == I64{0}) {
-            jet_rt_string_drop(dyn_word(err))
-            return codec_fail(codec_found(rt_static_text("expected Float, found "), tree, false), err, err_len)
+        if (jet_float_parse(payload, ok, failure) == I64{0}) {
+            jet_rt_string_drop(dyn_word(failure))
+            return codec_fail(codec_found(rt_static_text("expected Float, found "), tree, false), failure, err_len)
         }
         if !codec_finite(dyn_word(ok)) {
-            return codec_fail(codec_found(rt_static_text("expected Float, found "), tree, false), err, err_len)
+            return codec_fail(codec_found(rt_static_text("expected Float, found "), tree, false), failure, err_len)
         }
         return I64{1}
     }
-    codec_fail(codec_found(rt_static_text("expected Float, found "), tree, false), err, err_len)
+    codec_fail(codec_found(rt_static_text("expected Float, found "), tree, false), failure, err_len)
 }
 
 // A text cell is exactly `true` or `false` once trimmed.
-#Export(c) jet_rt_codec_decode_bool: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_rt_codec_decode_bool: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind_tag: dyn_word(wrapping(tree + DYN_TAG))
     payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
     if (kind_tag == DYN_BOOL) {
@@ -605,26 +605,26 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
             return I64{1}
         }
     }
-    codec_fail(codec_found(rt_static_text("expected Bool, found "), tree, false), err, err_len)
+    codec_fail(codec_found(rt_static_text("expected Bool, found "), tree, false), failure, err_len)
 }
 
-#Export(c) jet_rt_codec_decode_string: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_rt_codec_decode_string: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     if (dyn_word(wrapping(tree + DYN_TAG)) != DYN_TEXT) {
         mode: jet_rt_tls_get(codec_etf_strings_key)
         if (mode != I64{0}) {
-            status: codec_etf_string(tree, mode, ok, err, err_len)
+            status: codec_etf_string(tree, mode, ok, failure, err_len)
             if (status >= I64{0}) { return status }
         }
-        return codec_fail(codec_found(rt_static_text("expected Text, found "), tree, true), err, err_len)
+        return codec_fail(codec_found(rt_static_text("expected Text, found "), tree, true), failure, err_len)
     }
     dyn_store(ok, jet_rt_string_clone(dyn_word(wrapping(tree + DYN_PAYLOAD))))
     I64{1}
 }
 
 // decode_string, then exactly one scalar.
-#Export(c) jet_rt_codec_decode_char: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_rt_codec_decode_char: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     if (dyn_word(wrapping(tree + DYN_TAG)) != DYN_TEXT) {
-        return codec_fail(codec_found(rt_static_text("expected Text, found "), tree, true), err, err_len)
+        return codec_fail(codec_found(rt_static_text("expected Text, found "), tree, true), failure, err_len)
     }
     text: dyn_word(wrapping(tree + DYN_PAYLOAD))
     data: rt_text_data(text)
@@ -636,5 +636,5 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
     target: jet_rt_string_builder_new()
     jet_rt_string_builder_push(target, rt_static_text("expected a single Char, found "))
     rt_text_push_rust_debug_str(target, text)
-    codec_fail(jet_rt_string_builder_finish(target), err, err_len)
+    codec_fail(jet_rt_string_builder_finish(target), failure, err_len)
 }

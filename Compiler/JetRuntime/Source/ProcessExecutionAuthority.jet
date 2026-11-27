@@ -119,14 +119,14 @@ process_authority_network: fn(spec: I64) -> Bool {
     shared
 }
 
-process_authority_refuse: fn(spec: I64, cause: I64, err: I64) -> I64 {
-    process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_clone(cause), err)
+process_authority_refuse: fn(spec: I64, cause: I64, failure: I64) -> I64 {
+    process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_clone(cause), failure)
 }
 
 // A grant the boundary would only record, never enforce (one outside
 // AUTHORITY_PROCESS_GRANTS), is refused, and so is any live or inherited
 // output that would bypass receipt redaction.
-process_authority_check: fn(spec: I64, err: I64) -> Bool {
+process_authority_check: fn(spec: I64, failure: I64) -> Bool {
     rights: process_authority_rights(spec)
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
@@ -142,7 +142,7 @@ process_authority_check: fn(spec: I64, err: I64) -> Bool {
             rt_text_append(cause, rt_text_data(right), name)
             jet_rt_string_builder_push(cause, rt_static_text("` cannot be enforced by the native process boundary; refusing before spawn"))
             process_text_list_drop(rights, false)
-            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), failure)
             return false
         }
         at += I64{1}
@@ -151,7 +151,7 @@ process_authority_check: fn(spec: I64, err: I64) -> Bool {
     stderr: fd_word(spec, PROCESS_SPEC_STDERR)
     live: fd_word(spec, PROCESS_SPEC_STDOUT) != PROCESS_STREAM_CAPTURE || (stderr != PROCESS_STREAM_CAPTURE && stderr != PROCESS_STREAM_STDOUT)
     if (fd_word(spec, PROCESS_SPEC_TERMINAL) != I64{0} || (!process_authority_detached(spec) && live)) {
-        ^_: process_authority_refuse(spec, rt_static_text("authority-bound process receipts require captured stdout and stderr without a terminal; live terminal, streaming, or inherited output would bypass redaction, refusing before spawn"), err)
+        ^_: process_authority_refuse(spec, rt_static_text("authority-bound process receipts require captured stdout and stderr without a terminal; live terminal, streaming, or inherited output would bypass redaction, refusing before spawn"), failure)
         return false
     }
     true
@@ -160,7 +160,7 @@ process_authority_check: fn(spec: I64, err: I64) -> Bool {
 // The working directory the sandbox exposes: an explicit absolute cwd, or `/`
 // (a private sandbox root) for an effect-only authority. Path grants need the
 // explicit cwd. Returns a borrowed text, or 0 with `err` set.
-process_authority_cwd: fn(spec: I64, err: I64) -> I64 {
+process_authority_cwd: fn(spec: I64, failure: I64) -> I64 {
     cwd: fd_word(spec, PROCESS_SPEC_CWD)
     rights: process_authority_rights(spec)
     ^paths: false
@@ -173,7 +173,7 @@ process_authority_cwd: fn(spec: I64, err: I64) -> I64 {
     }
     process_text_list_drop(rights, false)
     if ((cwd == I64{0} && paths) || (cwd != I64{0} && (rt_text_len(cwd) == I64{0} || rt_text_byte(rt_text_data(cwd)) != I64{47}))) {
-        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_RESOLVE, rt_static_text("cwd"), I64{0}, jet_rt_string_clone(rt_static_text("authority-bound process execution requires an explicit absolute cwd/PathAuthority")), err)
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_RESOLVE, rt_static_text("cwd"), I64{0}, jet_rt_string_clone(rt_static_text("authority-bound process execution requires an explicit absolute cwd/PathAuthority")), failure)
         return I64{0}
     }
     if (cwd == I64{0}) -> rt_static_text("/") else -> cwd
@@ -189,10 +189,10 @@ process_authority_on_path: fn(command: I64, path: I64) -> I64 {
 
 // The executable the plan names: a pathed command canonicalized, else the
 // first regular file on this process's PATH. Owned, or 0 with `err` set.
-process_authority_executable: fn(spec: I64, err: I64) -> I64 {
+process_authority_executable: fn(spec: I64, failure: I64) -> I64 {
     command: process_execution_first(spec)
     if (command == I64{0}) {
-        ^_: process_execution_invalid(spec, rt_static_text("process command needs at least one word"), err)
+        ^_: process_execution_invalid(spec, rt_static_text("process command needs at least one word"), failure)
         return I64{0}
     }
     if (process_execution_has(command, I64{47}) || process_execution_has(command, I64{92})) {
@@ -202,7 +202,7 @@ process_authority_executable: fn(spec: I64, err: I64) -> I64 {
         fd_c_fs_path_drop(name)
         ^found: I64{0}
         if (bytes == I64{0}) {
-            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(fd_word(scratch, I64{24})), err)
+            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(fd_word(scratch, I64{24})), failure)
         } else {
             found = rt_text_lossy(bytes, fd_word(scratch, I64{0}))
             jet_rt_free(bytes, fd_word(scratch, I64{8}), I64{1})
@@ -212,18 +212,18 @@ process_authority_executable: fn(spec: I64, err: I64) -> I64 {
     }
     path: jet_rt_logical_env_get(rt_static_text("PATH"))
     if (path == I64{0}) {
-        return process_authority_refuse(spec, rt_static_text("cannot resolve executable without a PATH snapshot"), err)
+        return process_authority_refuse(spec, rt_static_text("cannot resolve executable without a PATH snapshot"), failure)
     }
     found: process_authority_on_path(command, path)
     jet_rt_string_drop(path)
     if (found == I64{0}) {
-        return process_authority_refuse(spec, rt_static_text("executable was not found in the captured PATH"), err)
+        return process_authority_refuse(spec, rt_static_text("executable was not found in the captured PATH"), failure)
     }
     found
 }
 
 // `Exec("<path>")` grants, when present, must name the resolved executable.
-process_authority_check_executable: fn(spec: I64, identity: I64, err: I64) -> Bool {
+process_authority_check_executable: fn(spec: I64, identity: I64, failure: I64) -> Bool {
     rights: process_authority_rights(spec)
     ^named: false
     ^granted: false
@@ -240,7 +240,7 @@ process_authority_check_executable: fn(spec: I64, identity: I64, err: I64) -> Bo
     }
     process_text_list_drop(rights, false)
     if (named && !granted) {
-        ^_: process_authority_refuse(spec, rt_static_text("authority policy does not grant the resolved executable"), err)
+        ^_: process_authority_refuse(spec, rt_static_text("authority policy does not grant the resolved executable"), failure)
         return false
     }
     true
@@ -385,18 +385,18 @@ process_authority_outputs: fn(spec: I64) -> I64 {
 // spawn. `bwrap_out` (8 bytes, may be 0) receives the owned bubblewrap path.
 // The plan holds its digests' materials and hashes nothing, so a program
 // that never reads a digest links no SHA-256 through its launch.
-process_authority_plan: fn(spec: I64, bwrap_out: I64, err: I64) -> I64 {
-    if (process_authority_cwd(spec, err) == I64{0}) { return I64{0} }
-    identity: process_authority_executable(spec, err)
+process_authority_plan: fn(spec: I64, bwrap_out: I64, failure: I64) -> I64 {
+    if (process_authority_cwd(spec, failure) == I64{0}) { return I64{0} }
+    identity: process_authority_executable(spec, failure)
     if (identity == I64{0}) { return I64{0} }
-    if (!process_authority_check(spec, err) || !process_authority_check_executable(spec, identity, err)) {
+    if (!process_authority_check(spec, failure) || !process_authority_check_executable(spec, identity, failure)) {
         jet_rt_string_drop(identity)
         return I64{0}
     }
     bwrap: process_authority_backend()
     if (bwrap == I64{0}) {
         jet_rt_string_drop(identity)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_clone(rt_static_text("authority-bound process plan refused before spawn: isolation backend unavailable")), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_clone(rt_static_text("authority-bound process plan refused before spawn: isolation backend unavailable")), failure)
     }
     if (bwrap_out != I64{0}) { fd_put(bwrap_out, I64{0}, bwrap) } else { jet_rt_string_drop(bwrap) }
     secrets: process_execution_secrets(spec)
@@ -425,7 +425,7 @@ process_authority_plan: fn(spec: I64, bwrap_out: I64, err: I64) -> I64 {
 }
 
 // A real directory's canonical path (owned), or 0 with a Resolve error.
-process_authority_real_directory: fn(spec: I64, path: I64, err: I64) -> I64 {
+process_authority_real_directory: fn(spec: I64, path: I64, failure: I64) -> I64 {
     scratch: jet_rt_alloc(I64{176}, I64{8})
     name: fd_c_fs_path(path)
     bytes: jet_process_path_canonicalize_raw(name, wrapping(scratch + I64{160}), wrapping(scratch + I64{168}), wrapping(scratch + I64{128}))
@@ -437,7 +437,7 @@ process_authority_real_directory: fn(spec: I64, path: I64, err: I64) -> I64 {
         jet_rt_string_builder_push(cause, rt_static_text("`: "))
         host_errno_cause_append(cause, fd_word(scratch, I64{136}))
         jet_rt_free(scratch, I64{176}, I64{8})
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), failure)
     }
     real: rt_text_lossy(bytes, fd_word(scratch, I64{160}))
     jet_rt_free(bytes, fd_word(scratch, I64{168}), I64{1})
@@ -450,12 +450,12 @@ process_authority_real_directory: fn(spec: I64, path: I64, err: I64) -> I64 {
     jet_rt_string_builder_push(cause, rt_static_text("sandbox path `"))
     jet_rt_string_builder_push(cause, path)
     jet_rt_string_builder_push(cause, rt_static_text("` is not a directory"))
-    process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+    process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), failure)
 }
 
 // `parent/name` as a real directory, created when missing; a symlink or a
 // non-directory there is refused. Owned canonical path, or 0 with `err` set.
-process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, err: I64) -> I64 {
+process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, failure: I64) -> I64 {
     joined: jet_rt_string_builder_new()
     jet_rt_string_builder_push(joined, parent)
     if (rt_text_len(parent) == I64{0} || rt_text_byte(wrapping(wrapping(rt_text_data(parent) + rt_text_len(parent)) - I64{1})) != I64{47}) {
@@ -487,32 +487,32 @@ process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, err: I6
         jet_rt_string_builder_push(cause, path)
         jet_rt_string_builder_push(cause, refusal)
         jet_rt_string_drop(path)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), failure)
     }
     if (errno != I64{0}) {
         jet_rt_string_drop(path)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(errno), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(errno), failure)
     }
-    real: process_authority_real_directory(spec, path, err)
+    real: process_authority_real_directory(spec, path, failure)
     jet_rt_string_drop(path)
     real
 }
 
 // `FS.Write(".jet/build")` exposes `<cwd>/.jet/build` as the writable output.
-process_authority_output_directory: fn(spec: I64, source: I64, err: I64) -> I64 {
-    jet: process_authority_child_directory(spec, source, rt_static_text(".jet"), err)
+process_authority_output_directory: fn(spec: I64, source: I64, failure: I64) -> I64 {
+    jet: process_authority_child_directory(spec, source, rt_static_text(".jet"), failure)
     if (jet == I64{0}) { return I64{0} }
-    output: process_authority_child_directory(spec, jet, rt_static_text("build"), err)
+    output: process_authority_child_directory(spec, jet, rt_static_text("build"), failure)
     jet_rt_string_drop(jet)
     if (output == I64{0}) { return I64{0} }
     if jet_string_starts_with(output, source) -> return output
     jet_rt_string_drop(output)
-    process_authority_refuse(spec, rt_static_text("authority-bound process output escaped its workspace"), err)
+    process_authority_refuse(spec, rt_static_text("authority-bound process output escaped its workspace"), failure)
 }
 
 // The explicit child environment (env set minus env remove), sorted by name.
-process_authority_environment: fn(spec: I64, err: I64) -> I64 {
-    env: process_execution_environment(spec, err)
+process_authority_environment: fn(spec: I64, failure: I64) -> I64 {
+    env: process_execution_environment(spec, failure)
     if (env == I64{0}) { return I64{0} }
     data: fd_word(env, I64{16})
     ^i: I64{1}
@@ -536,10 +536,10 @@ process_authority_environment: fn(spec: I64, err: I64) -> I64 {
 // limits and inherited descriptors; the command becomes the bubblewrap argv
 // around the planned executable, and the bound cwd, environment and policy
 // move inside the sandbox. Owned, or 0 with `err` set.
-process_authority_sandbox: fn(spec: I64, err: I64) -> I64 {
+process_authority_sandbox: fn(spec: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     fd_put(slot, I64{0}, I64{0})
-    plan: process_authority_plan(spec, slot, err)
+    plan: process_authority_plan(spec, slot, failure)
     bwrap: fd_word(slot, I64{0})
     jet_rt_free(slot, I64{8}, I64{8})
     if (plan == I64{0}) { return I64{0} }
@@ -548,14 +548,14 @@ process_authority_sandbox: fn(spec: I64, err: I64) -> I64 {
     writable: process_authority_has(rights, process_grant_workspace_write())
     shared: process_authority_has(rights, process_grant_net())
     process_text_list_drop(rights, false)
-    source: process_authority_real_directory(spec, process_authority_cwd(spec, err), err)
+    source: process_authority_real_directory(spec, process_authority_cwd(spec, failure), failure)
     ^output: I64{0}
     if (source != I64{0} && writable) {
-        output = process_authority_output_directory(spec, source, err)
+        output = process_authority_output_directory(spec, source, failure)
     }
     ^env: I64{0}
     if (source != I64{0} && (!writable || output != I64{0})) {
-        env = process_authority_environment(spec, err)
+        env = process_authority_environment(spec, failure)
     }
     if (env == I64{0}) {
         jet_rt_string_drop(source)

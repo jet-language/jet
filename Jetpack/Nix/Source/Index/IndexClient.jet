@@ -195,8 +195,8 @@ NixIndexClient: struct {
 
     // A cached manifest while it is unexpired; otherwise a fresh signed one.
     // Offline, a missing or expired manifest is an offline refusal.
-    current_manifest: fn(self, channel: String, now: Int) -[FS, Env, Net, Time.Wait]> NixIndexCachedManifest NixIndexError! {
-        if self.load_manifest(channel) == {
+    current_manifest: fn(self, channel_value: String, now: Int) -[FS, Env, Net, Time.Wait]> NixIndexCachedManifest NixIndexError! {
+        if self.load_manifest(channel_value) == {
             .Ok(found) -> {
                 if found == {
                     .Val(cached) -> {
@@ -216,29 +216,29 @@ NixIndexClient: struct {
                 if self.offline -> return Err(error)
             }
         }
-        self.fetch_manifest(channel)
+        self.fetch_manifest(channel_value)
     }
 
     // Resolve a local channel's revision from its explicit manifest, or from
     // its single immutable index target. More than one matching revision
     // requires a manifest.
-    local_channel_revision: fn(self, channel: String, system: String) -[FS]> String NixIndexError! {
+    local_channel_revision: fn(self, channel_value: String, system: String) -[FS]> String NixIndexError! {
         if !self.local_catalog {
             return Err(NixIndexError.Invalid("channel revision lookup requires a local nixpkgs catalog"))
         }
-        nix_index_validate_channel(channel)
+        nix_index_validate_channel(channel_value)
         nix_index_validate_system(system)
-        path: files.join(files.join(files.join(self.root, "v1"), channel), "manifest.json")
+        path: files.join(files.join(files.join(self.root, "v1"), channel_value), "manifest.json")
         if nix_index_path_exists(path) {
             bytes: nix_index_read_regular(path, NIX_INDEX_MAX_MANIFEST_BYTES)
             manifest: NixIndexChannelManifest.parse(bytes)
-            if manifest.channel != channel {
+            if manifest.channel != channel_value {
                 return Err(NixIndexError.Invalid("local nixpkgs channel manifest disagrees with its requested channel"))
             }
             loop target in manifest.targets {
                 if target.system == system -> return Ok(target.revision)
             }
-            return Err(NixIndexError.Invalid("local nixpkgs channel manifest has no target for {channel} on {system}"))
+            return Err(NixIndexError.Invalid("local nixpkgs channel manifest has no target for {channel_value} on {system}"))
         }
         index_root: files.join(self.root, NIX_INDEX_LOCAL_INDEX_ROOT)
         nix_index_ensure_real_directory(index_root)
@@ -252,13 +252,13 @@ NixIndexClient: struct {
             nix_index_validate_revision(candidate)
             nix_index_ensure_real_directory(entries[index].path)
             if !nix_index_path_exists(files.join(entries[index].path, system)) -> next
-            _: self.load_local_index(NixIndexKey{channel: channel, revision: candidate, system: system, attrpath: [String]{}})
+            _: self.load_local_index(NixIndexKey{channel: channel_value, revision: candidate, system: system, attrpath: [String]{}})
             if revision != None {
                 return Err(NixIndexError.Invalid("local catalog has multiple revisions; provide an explicit channel manifest"))
             }
             revision = Val(candidate)
         }
-        found: revision ?? return Err(NixIndexError.Invalid("local catalog has no index for {channel} on {system}"))
+        found: revision ?? return Err(NixIndexError.Invalid("local catalog has no index for {channel_value} on {system}"))
         Ok(found)
     }
 
@@ -364,8 +364,8 @@ NixIndexClient: struct {
         Ok(NixVerifiedIndexRecord{record: record, proof: proof, trust: NixIndexTrustTier.LocalUnofficial})
     }
 
-    load_manifest: fn(self, channel: String) -[FS]> NixIndexCachedManifest? NixIndexError! {
-        directory: self.manifest_dir(channel)
+    load_manifest: fn(self, channel_value: String) -[FS]> NixIndexCachedManifest? NixIndexError! {
+        directory: self.manifest_dir(channel_value)
         bytes_path: files.join(directory, "current.json")
         signature_path: files.join(directory, "current.sig.json")
         bytes_exists: nix_index_path_exists(bytes_path)
@@ -378,34 +378,34 @@ NixIndexClient: struct {
         signature_bytes: nix_index_read_regular(signature_path, NIX_INDEX_MAX_SIGNATURE_BYTES)
         manifest: NixIndexChannelManifest.parse(bytes)
         manifest.validate()
-        if manifest.channel != channel {
+        if manifest.channel != channel_value {
             return Err(NixIndexError.Invalid("cached nixpkgs channel manifest disagrees with requested channel"))
         }
         public_key: self.public_key ?? return Err(NixIndexError.Invalid("signed index has no verifier"))
         nix_index_verify_manifest_signature(public_key, self.key_id, signature_bytes, bytes)
-        self.check_generation(channel, manifest, bytes)
+        self.check_generation(channel_value, manifest, bytes)
         Ok(Val(NixIndexCachedManifest{manifest: manifest, bytes: bytes, signature_bytes: signature_bytes}))
     }
 
-    fetch_manifest: fn(self, channel: String) -[FS, Net, Time.Wait]> NixIndexCachedManifest NixIndexError! {
-        base: "{self.endpoint}/v1/{channel}/manifest.json"
+    fetch_manifest: fn(self, channel_value: String) -[FS, Net, Time.Wait]> NixIndexCachedManifest NixIndexError! {
+        base: "{self.endpoint}/v1/{channel_value}/manifest.json"
         bytes: self.transport.get_bounded(base, NIX_INDEX_MAX_MANIFEST_BYTES)
         signature_bytes: self.transport.get_bounded("{base}.sig.json", NIX_INDEX_MAX_SIGNATURE_BYTES)
         manifest: NixIndexChannelManifest.parse(bytes)
         manifest.validate()
-        if manifest.channel != channel {
+        if manifest.channel != channel_value {
             return Err(NixIndexError.Invalid("signed nixpkgs channel manifest disagrees with requested channel"))
         }
         public_key: self.public_key ?? return Err(NixIndexError.Invalid("signed index has no verifier"))
         nix_index_verify_manifest_signature(public_key, self.key_id, signature_bytes, bytes)
-        self.check_generation(channel, manifest, bytes)
+        self.check_generation(channel_value, manifest, bytes)
         Ok(NixIndexCachedManifest{manifest: manifest, bytes: bytes, signature_bytes: signature_bytes})
     }
 
     // Refuse a manifest older than the recorded highest generation, or a
     // different manifest at that same generation.
-    check_generation: fn(self, channel: String, manifest: NixIndexChannelManifest, bytes: [U8]) -[FS]> NixIndexError! {
-        found: self.load_highest_generation(channel)
+    check_generation: fn(self, channel_value: String, manifest: NixIndexChannelManifest, bytes: [U8]) -[FS]> NixIndexError! {
+        found: self.load_highest_generation(channel_value)
         highest: found ?? return
         if manifest.generation < highest.generation || (manifest.generation == highest.generation && pkg_sha256_hex(bytes) != highest.digest) {
             return Err(NixIndexError.Invalid("signed nixpkgs channel manifest rolled back or forked"))
@@ -430,8 +430,8 @@ NixIndexClient: struct {
         Ok(Val({compressed: bytes, signature: signature}))
     }
 
-    cache_manifest_atomically: fn(self, channel: String, manifest: NixIndexCachedManifest) -[FS, Env]> NixIndexError! {
-        directory: self.manifest_dir(channel)
+    cache_manifest_atomically: fn(self, channel_value: String, manifest: NixIndexCachedManifest) -[FS, Env]> NixIndexError! {
+        directory: self.manifest_dir(channel_value)
         nix_index_ensure_real_directory(directory)
         generation: manifest.manifest.generation
         nix_index_write_atomic(files.join(directory, "{generation}.json"), manifest.bytes, false)
@@ -439,7 +439,7 @@ NixIndexClient: struct {
         // Advance the monotonic replay floor before exposing the new current
         // pair: a crash can leave an old current pair, never make it
         // authoritative again.
-        self.record_highest_generation_atomically(channel, manifest.manifest, manifest.bytes)
+        self.record_highest_generation_atomically(channel_value, manifest.manifest, manifest.bytes)
         nix_index_write_atomic(files.join(directory, "current.json"), manifest.bytes, true)
         nix_index_write_atomic(files.join(directory, "current.sig.json"), manifest.signature_bytes, true)
     }
@@ -451,15 +451,15 @@ NixIndexClient: struct {
         nix_index_write_atomic("{path}.sig.json", signature, false)
     }
 
-    record_highest_generation_atomically: fn(self, channel: String, manifest: NixIndexChannelManifest, bytes: [U8]) -[FS, Env]> NixIndexError! {
-        directory: self.generation_dir(channel)
+    record_highest_generation_atomically: fn(self, channel_value: String, manifest: NixIndexChannelManifest, bytes: [U8]) -[FS, Env]> NixIndexError! {
+        directory: self.generation_dir(channel_value)
         nix_index_ensure_real_directory(directory)
         state: "{manifest.generation}\n{pkg_sha256_hex(bytes)}\n"
         nix_index_write_atomic(files.join(directory, "highest"), state.bytes(), true)
     }
 
-    load_highest_generation: fn(self, channel: String) -[FS]> {generation: Int, digest: String}? NixIndexError! {
-        path: files.join(self.generation_dir(channel), "highest")
+    load_highest_generation: fn(self, channel_value: String) -[FS]> {generation: Int, digest: String}? NixIndexError! {
+        path: files.join(self.generation_dir(channel_value), "highest")
         if !nix_index_path_exists(path) -> return Ok(None)
         bytes: nix_index_read_regular(path, 256)
         text: String.from_bytes(bytes) ?? return Err(NixIndexError.Invalid("nix index rollback state is not UTF-8"))
@@ -477,14 +477,14 @@ NixIndexClient: struct {
         Ok(Val({generation: generation, digest: lines[1]}))
     }
 
-    manifest_dir: fn(self, channel: String) -> String NixIndexError! {
-        nix_index_validate_channel(channel)
-        Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "manifests"), channel))
+    manifest_dir: fn(self, channel_value: String) -> String NixIndexError! {
+        nix_index_validate_channel(channel_value)
+        Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "manifests"), channel_value))
     }
 
-    generation_dir: fn(self, channel: String) -> String NixIndexError! {
-        nix_index_validate_channel(channel)
-        Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "generations"), channel))
+    generation_dir: fn(self, channel_value: String) -> String NixIndexError! {
+        nix_index_validate_channel(channel_value)
+        Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "generations"), channel_value))
     }
 
     target_path: fn(self, key: NixIndexKey, digest: String) -> String NixIndexError! {

@@ -1458,7 +1458,7 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
     }
     owner_symbol: static_owner.symbol
     static_args: static_owner.owner_type_args
-    type_name: owner_symbol.name
+    type_name_value: owner_symbol.name
     // The distinct conversion names its owner as written: `pkg.ID` resolves
     // from this module where the bare declared name does not.
     ^alias_name: String?{None}
@@ -1468,15 +1468,15 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
     }
     fixed: sema_call_try_memory_fixed(owner_symbol, method, args, span, expected, ^check)
     if fixed.handled -> return fixed
-    if method == "new" && args.len() == 3 && type_name == "ExpiringSecret" && module_is_core(owner_symbol.module_identity) {
-        if !sema_call_expiring_secret_new_accepts(args, ^check) {
+    if method == "new" && args.len() == 3 && type_name_value == "ExpiringSecret" && module_is_core(owner_symbol.module_identity) {
+        if !sema_call_expiring_secret_new_accepts(args, check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
     // E2938 (`UIShortcut.cmd`): the command-key
     // constructor fixes its key before code generation.
-    if method == "cmd" && args.len() == 1 && type_name == "UIShortcut" && module_is_core(owner_symbol.module_identity) {
-        sema_call_ui_shortcut_cmd_key(args[0], ^check.diagnostics)
+    if method == "cmd" && args.len() == 1 && type_name_value == "UIShortcut" && module_is_core(owner_symbol.module_identity) {
+        sema_call_ui_shortcut_cmd_key(args[0], check.diagnostics)
     }
 
     ^diagnostics_before: check.diagnostics.len()
@@ -1500,7 +1500,7 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
         if check.diagnostics.len() > diagnostics_before {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        ^distinct: sema_call_try_distinct_conversion(owner_symbol, alias_name ?? type_name, method, args, span, expected, ^check)
+        ^distinct: sema_call_try_distinct_conversion(owner_symbol, alias_name ?? type_name_value, method, args, span, expected, check)
         if distinct.handled -> return distinct
         // `T.reflect()` on a declared type is that type's TypeInfo record,
         // computed while compiling: in compile-time code, in `build: fn` and in
@@ -1509,40 +1509,40 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
         // record holds its case catalog, which every reached detail must
         // allow (sema_call_reflection_cases_refusal).
         if method == "reflect" && args.len() == 0 && type_args.len() == 0 {
-            if sema_call_reflection_cases_refusal(owner_symbol, type_name, static_args, method_span, check) == .Val(refusal) {
+            if sema_call_reflection_cases_refusal(owner_symbol, type_name_value, static_args, method_span, check) == .Val(refusal) {
                 check.diagnostics.push(refusal)
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            if sema_fact_type_info(Val(owner_symbol), type_name, static_args, ^check) == .Val(info) {
+            if sema_fact_type_info(Val(owner_symbol), type_name_value, static_args, check) == .Val(info) {
                 folded: sema_tree_node(sema_fact_named("TypeInfo"), TExprKind.CtLit{value: sema_fact_declared_value(info)}, span)
                 return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
-            if static_args.len() == 0 && sema_call_static_reflect_builtin(type_name, span, expected, ^check) == .Val(reflected) {
+            if static_args.len() == 0 && sema_call_static_reflect_builtin(type_name_value, span, expected, check) == .Val(reflected) {
                 return reflected
             }
         }
         // An alias of a compiler-owned type (`Byte: Unsigned<8>`) has that
         // type's built-in statics: `Byte.parse` is `U8.parse`.
-        if !generic_owner_method && static_args.len() == 0 && sema_call_static_aliased_builtin(type_name, check) == .Val(aliased) {
-            ^builtin: sema_call_try_builtin_static(aliased, "", method, static_args, type_args, args, span, expected, ^check)
+        if !generic_owner_method && static_args.len() == 0 && sema_call_static_aliased_builtin(type_name_value, check) == .Val(aliased) {
+            ^builtin: sema_call_try_builtin_static(aliased, "", method, static_args, type_args, args, span, expected, check)
             if builtin.handled -> return builtin
         }
         // Declared statics win; a canonical Core or compiler owner then falls back to its built-in rows.
-        if !generic_owner_method && sema_expr_canonical_type_binding(type_name, check) {
-            ^builtin: sema_call_try_builtin_static(type_name, sema_scope_module_text(check.environment.*, check.program.*, owner_symbol.module_identity), method, static_args, type_args, args, span, expected, ^check)
+        if !generic_owner_method && sema_expr_canonical_type_binding(type_name_value, check) {
+            ^builtin: sema_call_try_builtin_static(type_name_value, sema_scope_module_text(check.environment.*, check.program.*, owner_symbol.module_identity), method, static_args, type_args, args, span, expected, check)
             if builtin.handled -> return builtin
         }
         if {
             generic_owner_method -> {
-                written: if owner_param_names.len() > 0 -> "{type_name}<{owner_param_names.join(", ")}>" else -> "{type_name}<…>"
-                check.diagnostics.push(sema_error("E0904", method_span, "`{type_name}.{method}` needs its generic receiver type here", "constructor inputs and the surrounding expected type must determine one concrete receiver type", "write the full receiver, such as `{written}.{method}(...)`"))
+                written: if owner_param_names.len() > 0 -> "{type_name_value}<{owner_param_names.join(", ")}>" else -> "{type_name_value}<…>"
+                check.diagnostics.push(sema_error("E0904", method_span, "`{type_name_value}.{method}` needs its generic receiver type here", "constructor inputs and the surrounding expected type must determine one concrete receiver type", "write the full receiver, such as `{written}.{method}(...)`"))
             }
             else -> {
                 // A declared method with a `self` receiver named through its
                 // type needs a value. A static of that name failed on its
                 // arguments instead.
                 ^instance: false
-                loop name in sema_call_declared_method_names(owner_symbol.ty ?? Type.Named{name: type_name}, check.environment.*, check.program.*) {
+                loop name in sema_call_declared_method_names(owner_symbol.ty ?? Type.Named{name: type_name_value}, check.environment.*, check.program.*) {
                     if name == method {
                         instance = true
                         break
@@ -1554,22 +1554,22 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
                     }
                 }
                 if instance {
-                    check.diagnostics.push(sema_error("E0311", method_span, "`{method}` is an instance method on `{type_name}`", "instance methods need a value before the dot", "call it on a `{type_name}` value: `x.{method}(...)`"))
+                    check.diagnostics.push(sema_error("E0311", method_span, "`{method}` is an instance method on `{type_name_value}`", "instance methods need a value before the dot", "call it on a `{type_name_value}` value: `x.{method}(...)`"))
                 } else {
                     ^fix: "use a declared static method on this type"
                     if sema_type_graph_nominal_row(graph, owner_symbol.id) == .Val(row) {
-                        if sema_call_static_free_twin(graph, row.module_index, type_name, method, check.environment.*) == .Val(twin) {
-                            fix = "call the free function `{twin}(...)` that `{type_name}`'s module declares"
+                        if sema_call_static_free_twin(graph, row.module_index, type_name_value, method, check.environment.*) == .Val(twin) {
+                            fix = "call the free function `{twin}(...)` that `{type_name_value}`'s module declares"
                         }
                     }
-                    check.diagnostics.push(sema_error("E0311", method_span, "`{type_name}` has no matching static method `{method}`", "static lookup requires a visible associated method with no `self` receiver and a valid owner type", fix))
+                    check.diagnostics.push(sema_error("E0311", method_span, "`{type_name_value}` has no matching static method `{method}`", "static lookup requires a visible associated method with no `self` receiver and a valid owner type", fix))
                 }
             }
         }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
 
-    sema_call_static_selected(type_name, method, targets, type_args, args, span, expected, ^check)
+    sema_call_static_selected(type_name_value, method, targets, type_args, args, span, expected, check)
 }
 
 // The spelling of the compiler-owned type the declared type `name` is an
@@ -1660,7 +1660,7 @@ sema_call_static_bound_declaration: fn(graph: SemaRegistrationGraph, name: Strin
 
 // The checked call of the one target among `targets` the arguments select,
 // rewritten to its registered method.
-sema_call_static_selected: fn(type_name: String, method: String, targets: [SemaStaticMethodTarget], type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_static_selected: fn(type_name_value: String, method: String, targets: [SemaStaticMethodTarget], type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^direct_targets: loop target in targets -> target.target
     // One owner's statics of one name that share a shape (each
     // `impl AppErr.From(Source)` declares one `AppErr.from`, one per source)
@@ -1683,7 +1683,7 @@ sema_call_static_selected: fn(type_name: String, method: String, targets: [SemaS
             }
         }
     }
-    selected: sema_call_resolve_direct_candidates("{type_name}.{method}", args, direct_targets, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    selected: sema_call_resolve_direct_candidates("{type_name_value}.{method}", args, direct_targets, span, check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     ^target: targets[0]
     loop candidate in targets {
         if candidate.target.symbol.id == selected.symbol.id {
@@ -1692,14 +1692,14 @@ sema_call_static_selected: fn(type_name: String, method: String, targets: [SemaS
         }
     }
     ^probe_args: args
-    binding: sema_call_bind_direct("{type_name}.{method}", selected.signature, ^probe_args, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    binding: sema_call_bind_direct("{type_name_value}.{method}", selected.signature, probe_args, span, check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     // Snapshot: a lone program's defaults are its own declarations'.
     defaults: if check.program.registration_graph.mode == .Snapshot -> sema_call_static_local_defaults(target, binding, check) ?? return SemaMethodSpecialCheck{handled: true, value: None} else -> sema_call_registration_defaults(check.program.registration_graph, binding) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^call: Call{name: "{type_name}.{method}", name_span: span, type_args: type_args, args: args}
-    checked: sema_call_check_direct_target_owned(^check, selected, call, defaults, expected) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    method_id: sema_call_callee_decl(check.program.*, target.method.symbol, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ^call: Call{name: "{type_name_value}.{method}", name_span: span, type_args: type_args, args: args}
+    checked: sema_call_check_direct_target_owned(check, selected, call, defaults, expected) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    method_id: sema_call_callee_decl(check.program.*, target.method.symbol, span, check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     call_value: sema_call_static_call_value(checked.value, method_id) ?? {
-        check.diagnostics.push(sema_error("E0104", span, "static method call `{type_name}.{method}` could not be lowered", "the checked callable did not preserve its registered SymbolId", "use the registered static method declaration"))
+        check.diagnostics.push(sema_error("E0104", span, "static method call `{type_name_value}.{method}` could not be lowered", "the checked callable did not preserve its registered SymbolId", "use the registered static method declaration"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^call_checked: checked
@@ -1709,8 +1709,8 @@ sema_call_static_selected: fn(type_name: String, method: String, targets: [SemaS
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^value: checked.value
-    if !sema_call_static_rewrite_value(^value, target, method_id) {
-        check.diagnostics.push(sema_error("E0104", span, "static method call `{type_name}.{method}` could not be lowered", "the checked callable did not preserve its registered SymbolId", "use the registered static method declaration"))
+    if !sema_call_static_rewrite_value(value, target, method_id) {
+        check.diagnostics.push(sema_error("E0104", span, "static method call `{type_name_value}.{method}` could not be lowered", "the checked callable did not preserve its registered SymbolId", "use the registered static method declaration"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     SemaMethodSpecialCheck{handled: true, value: Val(value)}

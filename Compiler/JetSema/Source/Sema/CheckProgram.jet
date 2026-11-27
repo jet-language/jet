@@ -275,9 +275,9 @@ sema_pass_facts_claimed: fn(graph: SemaRegistrationGraph, queue: SemaFinalizeCor
     claimed
 }
 
-sema_check_registered_module_item_count: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int) -> Int {
+sema_check_registered_module_item_count: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int) -> Int {
     graph: program.registration_graph
-    graph.modules[module_index].program.items.len()
+    graph.modules[module_index_value].program.items.len()
 }
 
 sema_host_hook_unwant: fn(wanted: Shared<SemaHostHookWanted>) {
@@ -302,13 +302,13 @@ sema_host_hook_was_wanted: fn(wanted: Shared<SemaHostHookWanted>) -> Bool {
 // stand in for checking the same functions here while they still apply
 // (sema_check_module_function).
 // Read-only declaration/body thunks close before either owner is moved.
-sema_check_registration_module: fn(owned_environment: ^^SemaScopeEnvironment, owned_program: ^^SemaProgramTables, host_hooks: SemaHostHookAccess?, owned_memory_plan: ^^SemaFunctionMemoryPlan, module_index: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, scheduling: SemaMethodScheduling?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaOwnedModuleCheck {
+sema_check_registration_module: fn(owned_environment: ^^SemaScopeEnvironment, owned_program: ^^SemaProgramTables, host_hooks: SemaHostHookAccess?, owned_memory_plan: ^^SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, scheduling: SemaMethodScheduling?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaOwnedModuleCheck {
     ^environment: owned_environment.move()
     ^program: owned_program.move()
     ^memory_plan: owned_memory_plan.move()
     ^threads: CompilerThreads?{None}
     if scheduling == .Val(schedule) -> threads = Val(schedule.threads)
-    ^run: sema_check_registration_module_head(^environment, program, host_hooks, memory_plan, module_index, values, comptime_functions, comptime_rows, check_bodies, pending_obligations, prepared, threads, counter_phase, trace_sink)
+    ^run: sema_check_registration_module_head(environment, program, host_hooks, memory_plan, module_index_value, values, comptime_functions, comptime_rows, check_bodies, pending_obligations, prepared, threads, counter_phase, trace_sink)
     if run.wave_workers > 1 {
         if scheduling == .Val(schedule) {
             // All metadata read windows have ended before either owner
@@ -316,14 +316,14 @@ sema_check_registration_module: fn(owned_environment: ^^SemaScopeEnvironment, ow
             ^lent: run.scopes.move()
             run.scopes = sema_scope_init(module_none())
             sema_check_shared_fill(schedule.shared_state, environment, program, memory_plan)
-            run.method_ready = sema_check_bodies_parallel(schedule.shared_state, module_index, lent, run.wave_jobs, run.wave_weights, run.wave_workers, trace_sink)?
+            run.method_ready = sema_check_bodies_parallel(schedule.shared_state, module_index_value, lent, run.wave_jobs, run.wave_weights, run.wave_workers, trace_sink)
             environment = sema_check_shared_take_environment(schedule.shared_state)
             program = sema_check_shared_take_program(schedule.shared_state)
             memory_plan = sema_check_shared_take_memory_plan(schedule.shared_state)
             run.scopes = compiler_threads_taken(^run.method_ready.scopes)
         }
     }
-    ^module_result: sema_check_registration_module_tail(run, ^environment, program, host_hooks, memory_plan, module_index, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
+    ^module_result: sema_check_registration_module_tail(run, environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
     SemaOwnedModuleCheck{module_result: module_result.move(), environment: environment.move(), program: program.move(), memory_plan: memory_plan.move()}
 }
 
@@ -331,9 +331,9 @@ sema_check_registration_module: fn(owned_environment: ^^SemaScopeEnvironment, ow
 // (sema_check_body_stream_lead): the program tables and memory plan stay with
 // the stream's threads and are read in place, so the module starts no method
 // wave of its own; a method body the stream did not check is checked here.
-sema_check_registration_module_lent: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
-    ^run: sema_check_registration_module_head(^environment, program, host_hooks, memory_plan, module_index, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, None, counter_phase, trace_sink)
-    sema_check_registration_module_tail(run, ^environment, program, host_hooks, memory_plan, module_index, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
+sema_check_registration_module_lent: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
+    ^run: sema_check_registration_module_head(environment, program, host_hooks, memory_plan, module_index_value, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, None, counter_phase, trace_sink)
+    sema_check_registration_module_tail(run, environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
 }
 
 // A module check between its top-level bodies and its method bodies: what
@@ -361,11 +361,11 @@ SemaModuleCheckRun: struct {
 // The module check's declarations and top-level bodies, and the method
 // jobs of its method half. With `threads` it admits a method wave for the
 // parallel method jobs the body stream did not check.
-sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaModuleCheckRun {
+sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaModuleCheckRun {
     ^ready: prepared.move()
-    module_identity: sema_check_registered_module_identity(environment, program, module_index)
+    module_identity: sema_check_registered_module_identity(environment, program, module_index_value)
     keep_going: sema_check_registered_keep_going(environment, program)
-    item_count: sema_check_registered_module_item_count(environment, program, module_index)
+    item_count: sema_check_registered_module_item_count(environment, program, module_index_value)
     ^scopes: sema_scope_init(module_identity)
     count_work: if trace_sink == .Val(_) -> true else -> false
     ^items_scanned: 0
@@ -381,13 +381,13 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
         taken_check.view_summary_jobs = None
         rebuilt_started = Val(taken_check)
     }
-    ^module_result: sema_check_registration_module_started(environment, program, module_index, values, rebuilt_started, ^scopes, count_work, ^items_scanned)
+    ^module_result: sema_check_registration_module_started(environment, program, module_index_value, values, rebuilt_started, scopes, count_work, items_scanned)
     // The original declaration/header boundary: do not substitute the comptime
     // module entry, which deliberately clears real else-arm source facts.
     // copy: a handle copy (Shared facts plus length and frontier ints): the module's context reads
     // a frozen prefix while environment.comptime_body_publication keeps advancing.
     ^body_values: environment.comptime_body_publication.copy()
-    sema_scope_environment_enter_module(^environment, program, module_index, body_values)
+    sema_scope_environment_enter_module(environment, program, module_index_value, body_values)
     ^functions_checked: 0
     if count_work -> functions_checked = ready.bodies.len()
     ^impl_rows_scanned: 0
@@ -401,13 +401,13 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
     ^wave_workers: 1
     if check_bodies {
         if ready.scopes.len() > 0 -> scopes = ready.scopes.pop() ?? sema_scope_init(module_identity) else {
-            if precomputed -> sema_check_registration_module_scopes(program, module_index, ^scopes)
-            ^_: sema_check_view_summaries(^environment, program, ^scopes, module_index, host_hooks, memory_plan, comptime_functions, comptime_rows, view_jobs, counter_phase, trace_sink)
+            if precomputed -> sema_check_registration_module_scopes(program, module_index_value, scopes)
+            ^_: sema_check_view_summaries(environment, program, scopes, module_index_value, host_hooks, memory_plan, comptime_functions, comptime_rows, view_jobs, counter_phase, trace_sink)
         }
         // The static-product markers bind their signatures in module scope.
-        sema_marker_rules_check_static_sites(environment, program, module_index, ^scopes, ^module_result.diagnostics)
+        sema_marker_rules_check_static_sites(environment, program, module_index_value, scopes, module_result.diagnostics)
         // A distinct type's forwarded traits must exist on its base.
-        sema_derive_check_distinct_forwards(environment, program, module_index, ^module_result.diagnostics)
+        sema_derive_check_distinct_forwards(environment, program, module_index_value, module_result.diagnostics)
         ^scopes_changed: false
         ^return_view_rows: [U32:Int]{}
         ^trace_functions: false
@@ -420,16 +420,16 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
             if item_index %% SEMA_CHECK_PROGRESS_STRIDE == 0 || item_index + 1 == item_count {
                 if trace_sink == .Val(sink) -> sink.progress("sema.bodies", item_index, item_count)
             }
-            if sema_check_registered_item_is_jet_function(environment, program, module_index, item_index) {
-                if !sema_check_registered_item_deferred(environment, program, module_index, item_index) {
-                    sema_check_registration_top_level(program.registration_graph, module_index, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready.bodies, ^ready.body_deltas, host_hooks, comptime_functions, comptime_rows, ^module_result, ^prelude_demands, ^scopes_changed, keep_going, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
+            if sema_check_registered_item_is_jet_function(environment, program, module_index_value, item_index) {
+                if !sema_check_registered_item_deferred(environment, program, module_index_value, item_index) {
+                    sema_check_registration_top_level(program.registration_graph, module_index_value, item_index, memory_plan, environment, program, scopes, return_view_rows, ready.bodies, ready.body_deltas, host_hooks, comptime_functions, comptime_rows, module_result, prelude_demands, scopes_changed, keep_going, pending_obligations, trace_functions, trace_sink, item_count, count_work, functions_checked)
                 }
             } else {
-                sema_check_registration_module_test(environment, program, module_index, item_index, scopes, host_hooks, ^module_result)
+                sema_check_registration_module_test(environment, program, module_index_value, item_index, scopes, host_hooks, module_result)
             }
             item_index += 1
         }
-        all_method_jobs = sema_check_registered_method_jobs(environment, program, module_index, ^impl_rows_scanned, count_work)
+        all_method_jobs = sema_check_registered_method_jobs(environment, program, module_index_value, impl_rows_scanned, count_work)
         if ready.methods_prepared && !scopes_changed {
             // The body stream checked the module's parallel method jobs against
             // the post-summary scope, which the top-level checks left as it was.
@@ -439,7 +439,7 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
             ready.method_deltas = [InternerDelta?]{}
         } else if threads == .Val(pool) {
             ^weights: [Int]{}
-            ^jobs: sema_check_registered_parallel_method_jobs(environment, program, module_index, memory_plan, all_method_jobs, comptime_rows, ^weights)
+            ^jobs: sema_check_registered_parallel_method_jobs(environment, program, module_index_value, memory_plan, all_method_jobs, comptime_rows, weights)
             ^work: 0
             loop weight in weights -> work += weight
             ^workers: 1
@@ -474,7 +474,7 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
 
 // The module check's method bodies, its prelude error conversions and its
 // foreign items, after sema_check_registration_module_head.
-sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
+sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
     ^run: owned_run.move()
     ^module_result: run.module_result.move()
     ^scopes: run.scopes.move()
@@ -490,10 +490,10 @@ sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environ
     if run.check_bodies {
         loop job in all_method_jobs {
             if run.count_work -> method_jobs += 1
-            generated: sema_check_generated_method_author_span(job, module_index, environment, program) != None || sema_check_generated_codec_method(job, module_index, program)
+            generated: sema_check_generated_method_author_span(job, module_index_value, environment, program) != None || sema_check_generated_codec_method(job, module_index_value, program)
             references_from: module_result.name_references.len()
             calls_from: module_result.call_facts.len()
-            if !sema_check_apply_method_job(module_index, memory_plan, job, ^method_ready.bodies, ^method_ready.body_deltas, ^scopes, ^environment, program, host_hooks, comptime_functions, comptime_rows, ^module_result.diagnostics, ^module_result.functions, ^prelude_demands, ^module_result.type_delta, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.comptime_body_sources, ^module_result.compute_facts, ^module_result.failure_facts, ^module_result.exact_int_reachable, ^module_result.copy_events, ^module_result.eval_answers, ^module_result.core_bodies, ^module_result.incomplete_reasons, run.keep_going, pending_obligations) {
+            if !sema_check_apply_method_job(module_index_value, memory_plan, job, method_ready.bodies, method_ready.body_deltas, scopes, environment, program, host_hooks, comptime_functions, comptime_rows, module_result.diagnostics, module_result.functions, prelude_demands, module_result.type_delta, module_result.call_facts, module_result.comptime_requests, module_result.name_references, module_result.comptime_body_sources, module_result.compute_facts, module_result.failure_facts, module_result.exact_int_reachable, module_result.copy_events, module_result.eval_answers, module_result.core_bodies, module_result.incomplete_reasons, run.keep_going, pending_obligations) {
                 module_result.complete = false
             }
             if generated {
@@ -512,11 +512,12 @@ sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environ
         loop index in injected_from..<module_result.functions.len() {
             module_result.injected_function_keys.push(module_result.functions[index].key)
         }
-        sema_check_record_unusable_bodies(program, module_index, ^module_result)
+        sema_check_record_unusable_bodies(program, module_index_value, module_result)
     }
-    sema_check_registration_module_foreign(environment, program, module_index, ^module_result)
-    sema_check_soft_public_uses(program, module_index, generated_references, generated_calls, ^module_result)
-    sema_check_module_value_consumers(program, module_index, generated_references, ^module_result)
+    sema_check_registration_module_foreign(environment, program, module_index_value, module_result)
+    sema_check_soft_public_uses(program, module_index_value, generated_references, generated_calls, module_result)
+    sema_check_module_value_consumers(program, module_index_value, generated_references, module_result)
+    sema_name_wins_check_module(environment, program, module_index_value, module_result)
     if trace_sink == .Val(sink) {
         sink.progress("counters.{counter_phase}.items_scanned", run.items_scanned, -1)
         sink.progress("counters.{counter_phase}.functions_checked", run.functions_checked, -1)

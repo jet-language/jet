@@ -380,7 +380,7 @@ link_bind_header: fn(c: ^LinkContext, exe: ^X64Executable, out: ^[U8], view: Lin
 // debug sections, then one `.symtab` holding the program's symbols (locals
 // first), and the section headers, which `elf` names. The image's symbols
 // are left out (link_bind_named_tail).
-link_bind_sections: fn(c: ^LinkContext, out: ^[U8], origin: Int, view: LinkImageView, l: LinkLayout, debug: LinkDebug, elf: ^[U8]) Never! {
+link_bind_sections: fn(c: ^LinkContext, out: ^[U8], origin: Int, view: LinkImageView, l: LinkLayout, debug_value: LinkDebug, elf: ^[U8]) Never! {
     ^headers: link_bind_image_headers(c, view)
     ^extents: [[Int]]{}
     loop class in 0..<LINK_CLASSES {
@@ -393,8 +393,8 @@ link_bind_sections: fn(c: ^LinkContext, out: ^[U8], origin: Int, view: LinkImage
     }
     class_headers: link_bind_class_headers(^headers, extents, c.got_start, c.got_keys.len(), c.base)
     ^in_place: link_no_pieces()
-    sections: link_debug_bytes(^c, debug, ^in_place, l.text_start, l.text_end)
-    loop (group, name) in debug.names {
+    sections: link_debug_bytes(c, debug_value, in_place, l.text_start, l.text_end)
+    loop (group, name) in debug_value.names {
         start: out.len()
         out.extend(sections[group])
         headers.push(LinkSectionHeader{name: name, kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: origin + start, size: sections[group].len(), link: 0, info: 0, align: 1, entry_size: 0})
@@ -894,7 +894,7 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
         c.g_kind[eh_g] = LINK_G_LINKER
         c.g_addr[eh_g] = c.eh_start
     }
-    debug: link_debug_sections(^c, debug_info)
+    debug_value: link_debug_sections(c, debug_info)
     target: link_global_addr(c, start_g)
     origin: view.program_base - c.base
     ^exe: x64_executable_whole([U8]{})
@@ -902,8 +902,8 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
     exe.image_gap_at = gap_at
     exe.image_gap = gap
     exe.tail_at = origin
-    ^elf: link_bind_write(^c, ^exe, view, layout, target)
-    link_bind_sections(^c, ^exe.tail, origin, view, layout, debug, ^elf)
+    ^elf: link_bind_write(c, exe, view, layout, target)
+    link_bind_sections(c, exe.tail, origin, view, layout, debug_value, elf)
     exe.image_symbols_left = program_base == None
     if c.errors.len() > 0 -> return link_bind_failure(^c)
     exe.patch_at.push(0)

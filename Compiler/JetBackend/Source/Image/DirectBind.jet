@@ -20,16 +20,16 @@ use jet_foundation.[CompilerThreads, NameTable, name_index, name_intern, name_ta
 // x64_bind_runtime_image_at binds their object. With `unwritten` the errors
 // are the object writer's. The image is the executable's image part, bound
 // or not.
-x64_bind_functions_at: fn(name: String, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug: ^^[X64FunctionDebug], threads: CompilerThreads, image: ^^[U8], program_base: Int, gap_at: Int, gap: Int) -> X64BindResult Never! {
+x64_bind_functions_at: fn(name: String, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug_value: ^^[X64FunctionDebug], threads: CompilerThreads, image: ^^[U8], program_base: Int, gap_at: Int, gap: Int) -> X64BindResult Never! {
     ^c: link_context([[U8]]{[U8]{}, image.move()}, LINK_RUN_BASE)
     ^exe: x64_executable_whole([U8]{})
-    if link_direct_bind(^c, ^exe, program, functions, debug, program_base, gap_at, gap) {
+    if link_direct_bind(c, exe, program, functions, debug_value, program_base, gap_at, gap) {
         exe.image = c.bufs.remove(1, .Slot) ?? [U8]{}
         return X64BindResult{executable: exe, errors: [String]{}}
     }
     taken: c.bufs.remove(1, .Slot) ?? [U8]{}
     exports: [X64RuntimeExport]{X64RuntimeExport{function: X64FunctionID{value: -1}, symbol: "main"}}
-    object: x64_object_functions_threads(program.move(), functions.move(), debug.move(), exports, [X64DataExport]{}, threads, false, false)
+    object: x64_object_functions_threads(program.move(), functions.move(), debug_value.move(), exports, [X64DataExport]{}, threads, false, false)
     if object.errors.len() > 0 {
         ^failed: x64_executable_whole([U8]{})
         failed.image = taken.move()
@@ -45,9 +45,9 @@ x64_bind_functions_at: fn(name: String, program: ^^X64ObjectModule, functions: ^
 // bytes, none of which a load maps. The loaded bytes are the ones the plain
 // bind gives (x64_comptime_code), so the code a debugger stops in is the
 // code that runs without one; x64_comptime_facts reads the facts out.
-x64_bind_functions_debug_at: fn(name: String, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug: ^^[X64FunctionDebug], threads: CompilerThreads, image: ^^[U8], program_base: Int, gap_at: Int, gap: Int) -> X64BindResult Never! {
+x64_bind_functions_debug_at: fn(name: String, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug_value: ^^[X64FunctionDebug], threads: CompilerThreads, image: ^^[U8], program_base: Int, gap_at: Int, gap: Int) -> X64BindResult Never! {
     exports: [X64RuntimeExport]{X64RuntimeExport{function: X64FunctionID{value: -1}, symbol: "main"}}
-    object: x64_object_functions_threads(program.move(), functions.move(), debug.move(), exports, [X64DataExport]{}, threads, true, false)
+    object: x64_object_functions_threads(program.move(), functions.move(), debug_value.move(), exports, [X64DataExport]{}, threads, true, false)
     if object.errors.len() > 0 {
         ^failed: x64_executable_whole([U8]{})
         failed.image = image.move()
@@ -59,13 +59,13 @@ x64_bind_functions_debug_at: fn(name: String, program: ^^X64ObjectModule, functi
 // The executable x64_bind_runtime_image_at makes of the object of
 // `functions`, written into `exe` but for its image part (input 1 of `c`);
 // false, with `exe` unfinished, when the object route must make it.
-link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], program_base: Int, gap_at: Int, gap: Int) -> Bool Never! {
-    ^view: link_image_view(^c, 1, gap_at, gap)
+link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], program_base: Int, gap_at: Int, gap: Int) -> Bool Never! {
+    ^view: link_image_view(c, 1, gap_at, gap)
     if c.errors.len() > 0 || view.exports_slots == 0 -> return false
     if program_base & LINK_PAGE - 1 != 0 || program_base < view.program_base -> return false
     view.program_base = program_base
     c.base = view.base
-    if functions.len() == 0 || debug.len() != functions.len() -> return false
+    if functions.len() == 0 || debug_value.len() != functions.len() -> return false
     // Per function id + 1 its first row, as the object writer finds a
     // call's target; `main` is id -1.
     ^max_id: -1
@@ -157,7 +157,7 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     // A loaded section of no bytes still moves what follows to its
     // alignment; the object route lays it out.
     if (data_live && data.len() == 0) || (rodata_live && rodata.len() == 0) -> return false
-    eh: dwarf_eh_frame(debug, offsets, sizes, X64DwarfSymbols{text: ELF64_OBJECT_SYMBOL_TEXT, abbrev: ELF64_OBJECT_SYMBOL_ABBREV, line: ELF64_OBJECT_SYMBOL_LINE, loclists: ELF64_OBJECT_SYMBOL_LOCLISTS, addr: ELF64_OBJECT_SYMBOL_ADDR, rnglists: ELF64_OBJECT_SYMBOL_RNGLISTS, functions: [Int]{}})
+    eh: dwarf_eh_frame(debug_value, offsets, sizes, X64DwarfSymbols{text: ELF64_OBJECT_SYMBOL_TEXT, abbrev: ELF64_OBJECT_SYMBOL_ABBREV, line: ELF64_OBJECT_SYMBOL_LINE, loclists: ELF64_OBJECT_SYMBOL_LOCLISTS, addr: ELF64_OBJECT_SYMBOL_ADDR, rnglists: ELF64_OBJECT_SYMBOL_RNGLISTS, functions: [Int]{}})
     frames: link_image_defines(c, view, "__register_frame_info")
     startup: link_bind_startup(frames)
     // link_bind_layout's layout: the program header table, `.rodata` and

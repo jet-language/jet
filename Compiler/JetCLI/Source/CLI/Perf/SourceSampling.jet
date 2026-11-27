@@ -2296,19 +2296,19 @@ JetCLIPerfFold: struct {
 jet_cli_perf_profile_fold: fn(rows: [TraceProfileRow], limit: Int{TRACE_PROFILE_ROW_LIMIT}) -> JetCLIPerfFold Never! {
     if rows.len() <= limit -> return JetCLIPerfFold{rows: rows, note: "", dropped: U64{0}}
     ^by_function: true
-    ^keep: jet_cli_perf_profile_kept(rows, true, limit)
-    if keep < 0 {
+    ^kept_count: jet_cli_perf_profile_kept(rows, true, limit)
+    if kept_count < 0 {
         by_function = false
-        keep = jet_cli_perf_profile_kept(rows, false, limit)
+        kept_count = jet_cli_perf_profile_kept(rows, false, limit)
     }
-    if keep < 0 -> keep = 0
+    if kept_count < 0 -> kept_count = 0
     ^folded: [TraceProfileRow]{}
     // Each folded row's place in `folded` by its key, and the functions of
     // each, by "path\nname", when they fold by source.
     ^places: [String:Int]{}
     ^functions: [Int]{}
     ^seen: [String:Bool]{}
-    loop at in keep..<rows.len() {
+    loop at in kept_count..<rows.len() {
         row: rows[at]
         key: jet_cli_perf_profile_fold_key(row, by_function)
         named: "{row.source.path}\n{row.symbol.name}"
@@ -2344,7 +2344,7 @@ jet_cli_perf_profile_fold: fn(rows: [TraceProfileRow], limit: Int{TRACE_PROFILE_
         folded[index] = into
     }
     ^out: [TraceProfileRow]{}
-    loop at in 0..<keep -> out.push(rows[at])
+    loop at in 0..<kept_count -> out.push(rows[at])
     ^dropped: U64{0}
     loop (index, row) in folded {
         if out.len() >= limit {
@@ -2357,7 +2357,7 @@ jet_cli_perf_profile_fold: fn(rows: [TraceProfileRow], limit: Int{TRACE_PROFILE_
     }
     by: if by_function -> "function" else -> "source, named by how many functions it holds"
     past: if dropped > (U64{0}) -> ", and the {dropped} samples of the coldest sources past the limit are outside them" else -> ""
-    JetCLIPerfFold{rows: out, note: "; past the {TRACE_PROFILE_ROW_LIMIT}-row limit its {rows.len() - keep} coldest lines fold into {folded.len()} rows, one per {by}, each from its first folded line to its last{past}", dropped: dropped}
+    JetCLIPerfFold{rows: out, note: "; past the {TRACE_PROFILE_ROW_LIMIT}-row limit its {rows.len() - kept_count} coldest lines fold into {folded.len()} rows, one per {by}, each from its first folded line to its last{past}", dropped: dropped}
 }
 
 // How many of the profile rows `rows`, hottest first, stay as they are
@@ -2365,16 +2365,16 @@ jet_cli_perf_profile_fold: fn(rows: [TraceProfileRow], limit: Int{TRACE_PROFILE_
 // rows; -1 when the folded rows alone pass it.
 jet_cli_perf_profile_kept: fn(rows: [TraceProfileRow], by_function: Bool, limit: Int) -> Int Never! {
     ^groups: [String:Bool]{}
-    ^keep: limit
-    loop at in keep..<rows.len() {
+    ^kept_count: limit
+    loop at in kept_count..<rows.len() {
         groups[jet_cli_perf_profile_fold_key(rows[at], by_function)] = true
     }
-    loop keep + groups.len() > limit {
-        if keep == 0 -> return -1
-        keep -= 1
-        groups[jet_cli_perf_profile_fold_key(rows[keep], by_function)] = true
+    loop kept_count + groups.len() > limit {
+        if kept_count == 0 -> return -1
+        kept_count -= 1
+        groups[jet_cli_perf_profile_fold_key(rows[kept_count], by_function)] = true
     }
-    keep
+    kept_count
 }
 
 // The fold a profile row joins (jet_cli_perf_profile_fold): its source and

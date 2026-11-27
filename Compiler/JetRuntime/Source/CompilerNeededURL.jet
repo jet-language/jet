@@ -28,17 +28,17 @@ compiler_url_lower: fn(value: I64, start: I64, end: I64) -> I64 {
     out
 }
 
-compiler_url_error: fn(err: I64, text: I64) -> I64 {
-    rt_text_store(err, jet_rt_string_clone(text))
+compiler_url_error: fn(failure: I64, text: I64) -> I64 {
+    rt_text_store(failure, jet_rt_string_clone(text))
     I64{0}
 }
 
-compiler_url_error_part: fn(err: I64, prefix: I64, value: I64, start: I64, end: I64, suffix: I64) -> I64 {
+compiler_url_error_part: fn(failure: I64, prefix: I64, value: I64, start: I64, end: I64, suffix: I64) -> I64 {
     out: jet_rt_string_builder_new()
     jet_rt_string_builder_push(out, prefix)
     rt_text_append(out, rt_text_data(value) + start, end - start)
     jet_rt_string_builder_push(out, suffix)
-    rt_text_store(err, out)
+    rt_text_store(failure, out)
     I64{0}
 }
 
@@ -49,7 +49,7 @@ compiler_url_hex: fn(byte: I64) -> I64 {
     I64{-1}
 }
 
-compiler_url_decode: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
+compiler_url_decode: fn(value: I64, start: I64, end: I64, failure: I64) -> I64 {
     out: jet_rt_string_builder_new()
     ^at: start
     loop at < end {
@@ -57,13 +57,13 @@ compiler_url_decode: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
         if (byte == I64{37}) {
             if (at + I64{2} >= end) {
                 jet_rt_string_drop(out)
-                return compiler_url_error(err, rt_static_text("truncated percent escape"))
+                return compiler_url_error(failure, rt_static_text("truncated percent escape"))
             }
             hi: compiler_url_hex(rt_text_byte(wrapping(wrapping(rt_text_data(value) + at) + I64{1})))
             lo: compiler_url_hex(rt_text_byte(wrapping(wrapping(rt_text_data(value) + at) + I64{2})))
             if (hi < I64{0} || lo < I64{0}) {
                 jet_rt_string_drop(out)
-                return compiler_url_error_part(err, rt_static_text("invalid percent escape `%"), value, at + I64{1}, at + I64{3}, rt_static_text("`"))
+                return compiler_url_error_part(failure, rt_static_text("invalid percent escape `%"), value, at + I64{1}, at + I64{3}, rt_static_text("`"))
             }
             byte = hi * I64{16} + lo
             at += I64{2}
@@ -76,7 +76,7 @@ compiler_url_decode: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
         width: rt_text_valid_width(wrapping(rt_text_data(out) + at), rt_text_len(out) - at, I64{1})
         if (width <= I64{0}) {
             jet_rt_string_drop(out)
-            return compiler_url_error(err, rt_static_text("percent escape is not valid UTF-8"))
+            return compiler_url_error(failure, rt_static_text("percent escape is not valid UTF-8"))
         }
         at += width
     }
@@ -87,9 +87,9 @@ compiler_url_encode: fn(out: I64, value: I64, path: Bool) {
     ^at: I64{0}
     loop at < rt_text_len(value) {
         byte: rt_text_byte(wrapping(rt_text_data(value) + at))
-        keep: (byte >= I64{65} && byte <= I64{90}) || (byte >= I64{97} && byte <= I64{122}) || (byte >= I64{48} && byte <= I64{57}) || byte == I64{45} || byte == I64{46} || byte == I64{95} || byte == I64{126} || (path && byte == I64{47})
+        keep_value: (byte >= I64{65} && byte <= I64{90}) || (byte >= I64{97} && byte <= I64{122}) || (byte >= I64{48} && byte <= I64{57}) || byte == I64{45} || byte == I64{46} || byte == I64{95} || byte == I64{126} || (path && byte == I64{47})
         if {
-            keep -> rt_text_append_raw_word(out, byte, I64{1})
+            keep_value -> rt_text_append_raw_word(out, byte, I64{1})
             else -> {
                 rt_text_push_scalar(out, I64{37})
                 hi: byte /% I64{16}
@@ -102,20 +102,20 @@ compiler_url_encode: fn(out: I64, value: I64, path: Bool) {
     }
 }
 
-compiler_url_query: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
+compiler_url_query: fn(value: I64, start: I64, end: I64, failure: I64) -> I64 {
     out: jet_rt_string_builder_new()
     if start == end -> return out
     ^at: start
     loop {
         next: compiler_url_find(value, at, end, I64{38})
         eq: compiler_url_find(value, at, next, I64{61})
-        key: compiler_url_decode(value, at, eq, err)
+        key: compiler_url_decode(value, at, eq, failure)
         if (key == I64{0}) {
             jet_rt_string_drop(out)
             return I64{0}
         }
         val_start: if eq < next -> eq + I64{1} else -> next
-        val: compiler_url_decode(value, val_start, next, err)
+        val: compiler_url_decode(value, val_start, next, failure)
         if (val == I64{0}) {
             jet_rt_string_drop(key)
             jet_rt_string_drop(out)
@@ -148,7 +148,7 @@ compiler_url_puny_digit: fn(out: I64, digit: I64) {
     rt_text_push_scalar(out, if (digit < I64{26}) -> I64{97} + digit else -> I64{48} + digit - I64{26})
 }
 
-compiler_url_puny: fn(out: I64, value: I64, start: I64, end: I64, err: I64) -> Bool {
+compiler_url_puny: fn(out: I64, value: I64, start: I64, end: I64, failure: I64) -> Bool {
     ^at: start
     ^basic: I64{0}
     ^points: I64{0}
@@ -178,7 +178,7 @@ compiler_url_puny: fn(out: I64, value: I64, start: I64, end: I64, err: I64) -> B
         ^extra: (m - n) * (handled + I64{1})
         if (extra > I64{4294967295}) { extra = I64{4294967295} }
         if (delta > I64{4294967295} - extra) {
-            ^_: compiler_url_error(err, rt_static_text("punycode overflow"))
+            ^_: compiler_url_error(failure, rt_static_text("punycode overflow"))
             return false
         }
         delta += extra
@@ -188,7 +188,7 @@ compiler_url_puny: fn(out: I64, value: I64, start: I64, end: I64, err: I64) -> B
             cp: rt_text_decode(wrapping(rt_text_data(value) + at))
             if cp < n {
                 if (delta == I64{4294967295}) {
-                    ^_: compiler_url_error(err, rt_static_text("punycode overflow"))
+                    ^_: compiler_url_error(failure, rt_static_text("punycode overflow"))
                     return false
                 }
                 delta += I64{1}
@@ -214,7 +214,7 @@ compiler_url_puny: fn(out: I64, value: I64, start: I64, end: I64, err: I64) -> B
             at += rt_text_width(wrapping(rt_text_data(value) + at))
         }
         if (delta == I64{4294967295} || n == I64{4294967295}) {
-            ^_: compiler_url_error(err, rt_static_text("punycode overflow"))
+            ^_: compiler_url_error(failure, rt_static_text("punycode overflow"))
             return false
         }
         delta += I64{1}
@@ -223,7 +223,7 @@ compiler_url_puny: fn(out: I64, value: I64, start: I64, end: I64, err: I64) -> B
     true
 }
 
-compiler_url_host: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
+compiler_url_host: fn(value: I64, start: I64, end: I64, failure: I64) -> I64 {
     lower: compiler_url_lower(value, start, end)
     ^stop: rt_text_len(lower)
     loop stop > (I64{0}) && rt_text_byte(wrapping(wrapping(rt_text_data(lower) + stop) - I64{1})) == (I64{46}) {
@@ -236,7 +236,7 @@ compiler_url_host: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
         if at == next {
             jet_rt_string_drop(lower)
             jet_rt_string_drop(out)
-            return compiler_url_error(err, rt_static_text("URL host has an empty label"))
+            return compiler_url_error(failure, rt_static_text("URL host has an empty label"))
         }
         ^ascii: true
         ^i: at
@@ -249,7 +249,7 @@ compiler_url_host: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
             ascii -> rt_text_append(out, rt_text_data(lower) + at, next - at)
             else -> {
                 jet_rt_string_builder_push(out, rt_static_text("xn--"))
-                if !compiler_url_puny(out, lower, at, next, err) {
+                if !compiler_url_puny(out, lower, at, next, failure) {
                     jet_rt_string_drop(lower)
                     jet_rt_string_drop(out)
                     return I64{0}
@@ -263,7 +263,7 @@ compiler_url_host: fn(value: I64, start: I64, end: I64, err: I64) -> I64 {
     out
 }
 
-compiler_url_port: fn(value: I64, start: I64, end: I64, output: I64, err: I64) -> Bool {
+compiler_url_port: fn(value: I64, start: I64, end: I64, output: I64, failure: I64) -> Bool {
     ^at: start
     ^negative: false
     if at < end {
@@ -293,11 +293,11 @@ compiler_url_port: fn(value: I64, start: I64, end: I64, output: I64, err: I64) -
         at += I64{1}
     }
     if !valid {
-        ^_: compiler_url_error_part(err, rt_static_text("invalid URL port `"), value, start, end, rt_static_text("`"))
+        ^_: compiler_url_error_part(failure, rt_static_text("invalid URL port `"), value, start, end, rt_static_text("`"))
         return false
     }
     if ((negative && n < I64{0}) || n < I64{-65535}) {
-        ^_: compiler_url_error_part(err, rt_static_text("URL port out of range `"), value, start, end, rt_static_text("`"))
+        ^_: compiler_url_error_part(failure, rt_static_text("URL port out of range `"), value, start, end, rt_static_text("`"))
         return false
     }
     rt_text_store(output, -n)
@@ -415,11 +415,11 @@ compiler_url_render: fn(value: I64, user: Bool, pass: Bool, fragment: Bool) -> I
     out
 }
 
-compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
+compiler_url_parse_body: fn(input: I64, value: I64, failure: I64) -> Bool {
     len: rt_text_len(input)
     colon: compiler_url_find(input, I64{0}, len, I64{58})
     if colon == len {
-        ^_: compiler_url_error(err, rt_static_text("URL needs a scheme"))
+        ^_: compiler_url_error(failure, rt_static_text("URL needs a scheme"))
         return false
     }
     ^valid: colon > I64{0}
@@ -433,7 +433,7 @@ compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
         at += I64{1}
     }
     if !valid {
-        ^_: compiler_url_error_part(err, rt_static_text("invalid URL scheme `"), input, I64{0}, colon, rt_static_text("`"))
+        ^_: compiler_url_error_part(failure, rt_static_text("invalid URL scheme `"), input, I64{0}, colon, rt_static_text("`"))
         return false
     }
     scheme: compiler_url_lower(input, I64{0}, colon)
@@ -444,14 +444,14 @@ compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
     hash: compiler_url_find(input, start, end, I64{35})
     fragment: hash < end
     if fragment {
-        text: compiler_url_decode(input, hash + I64{1}, end, err)
+        text: compiler_url_decode(input, hash + I64{1}, end, failure)
         if (text == I64{0}) { return false }
         compiler_url_replace(value, I64{64}, text)
         end = hash
     }
     question: compiler_url_find(input, start, end, I64{63})
     if question < end {
-        text: compiler_url_query(input, question + I64{1}, end, err)
+        text: compiler_url_query(input, question + I64{1}, end, failure)
         if (text == I64{0}) { return false }
         compiler_url_replace(value, I64{56}, text)
         end = question
@@ -476,18 +476,18 @@ compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
             user = true
             ui_end: host_start - I64{1}
             split: compiler_url_find(input, auth_start, ui_end, I64{58})
-            text: compiler_url_decode(input, auth_start, split, err)
+            text: compiler_url_decode(input, auth_start, split, failure)
             if (text == I64{0}) { return false }
             compiler_url_replace(value, I64{8}, text)
             if split < ui_end {
                 pass = true
-                password: compiler_url_decode(input, split + I64{1}, ui_end, err)
+                password: compiler_url_decode(input, split + I64{1}, ui_end, failure)
                 if (password == I64{0}) { return false }
                 compiler_url_replace(value, I64{16}, password)
             }
         }
         if host_start == auth_end {
-            ^_: compiler_url_error(err, rt_static_text("URL host is empty"))
+            ^_: compiler_url_error(failure, rt_static_text("URL host is empty"))
             return false
         }
         ^host_end: auth_end
@@ -496,17 +496,17 @@ compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
         if bracket {
             close: compiler_url_find(input, host_start, auth_end, I64{93})
             if close == auth_end {
-                ^_: compiler_url_error(err, rt_static_text("IPv6 host is missing `]`"))
+                ^_: compiler_url_error(failure, rt_static_text("IPv6 host is missing `]`"))
                 return false
             }
             host_end = close + I64{1}
             if host_end < auth_end {
                 if (rt_text_byte(wrapping(rt_text_data(input) + host_end)) != I64{58}) {
-                    ^_: compiler_url_error(err, rt_static_text("invalid text after IPv6 host"))
+                    ^_: compiler_url_error(failure, rt_static_text("invalid text after IPv6 host"))
                     return false
                 }
                 port_start = host_end + I64{1}
-                if (!compiler_url_port(input, port_start, auth_end, wrapping(value + I64{32}), err)) {
+                if (!compiler_url_port(input, port_start, auth_end, wrapping(value + I64{32}), failure)) {
                     return false
                 }
                 rt_text_store(wrapping(value + I64{40}), I64{1})
@@ -529,7 +529,7 @@ compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
             if digits {
                 host_end = split
                 port_start = split + I64{1}
-                if (!compiler_url_port(input, port_start, auth_end, wrapping(value + I64{32}), err)) {
+                if (!compiler_url_port(input, port_start, auth_end, wrapping(value + I64{32}), failure)) {
                     return false
                 }
                 rt_text_store(wrapping(value + I64{40}), I64{1})
@@ -538,7 +538,7 @@ compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
         // Bracket parse itself only lowercases. normalize keeps that original
         // on host_to_ascii failure; its ignored error must not touch caller err.
         ignored: if bracket -> jet_rt_alloc(I64{8}, I64{8}) else -> I64{0}
-        ^host: compiler_url_host(input, host_start, host_end, if bracket -> ignored else -> err)
+        ^host: compiler_url_host(input, host_start, host_end, if bracket -> ignored else -> failure)
         if bracket {
             if (host == I64{0}) {
                 jet_rt_string_drop(rt_text_word(ignored))
@@ -550,11 +550,11 @@ compiler_url_parse_body: fn(input: I64, value: I64, err: I64) -> Bool {
         compiler_url_replace(value, I64{24}, host)
     } else if jet_rt_string_eq(scheme, rt_static_text("http")) || jet_rt_string_eq(scheme, rt_static_text("https")) {
         suffix: rt_static_text(" URL needs `//host`")
-        ^_: compiler_url_error_part(err, scheme, suffix, I64{0}, rt_text_len(suffix), rt_static_text(""))
+        ^_: compiler_url_error_part(failure, scheme, suffix, I64{0}, rt_text_len(suffix), rt_static_text(""))
         return false
     }
     data: jet_rt_string_eq(scheme, rt_static_text("data"))
-    path: if authority && path_start == end -> jet_rt_string_clone(rt_static_text("/")) else if data && !authority -> rt_text_slice(input, path_start, end) else -> compiler_url_decode(input, path_start, end, err)
+    path: if authority && path_start == end -> jet_rt_string_clone(rt_static_text("/")) else if data && !authority -> rt_text_slice(input, path_start, end) else -> compiler_url_decode(input, path_start, end, failure)
     if (path == I64{0}) { return false }
     if {
         data -> compiler_url_replace(value, I64{48}, path)
@@ -598,10 +598,10 @@ compiler_url_trim_view: fn(value: I64) -> I64 {
     rt_text_copy(wrapping(data + start), end - start)
 }
 
-#Export(c) jet_url_parse: fn(a0: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_url_parse: fn(a0: I64, ok: I64, failure: I64) -> I64 {
     input: compiler_url_trim_view(a0)
     value: compiler_url_new()
-    success: compiler_url_parse_body(input, value, err)
+    success: compiler_url_parse_body(input, value, failure)
     if input != a0 -> jet_rt_string_drop(input)
     if !success {
         jet_rt_handle_drop_jet_url(value)

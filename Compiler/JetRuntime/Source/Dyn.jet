@@ -289,7 +289,7 @@ dyn_render: fn(target: I64, tree: I64) {
 // key or non-object tree is ONE FieldError at path `name`. The C adapter lends
 // tree and name; err receives an owned List payload of one owned FieldError
 // (CAbiRoutes list_out, length via err_len).
-#Export(c) jet_dyn_field: fn(tree: I64, name: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_dyn_field: fn(tree: I64, name: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     object: dyn_word(wrapping(tree + DYN_TAG)) == DYN_OBJECT
     if object {
         sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
@@ -319,7 +319,7 @@ dyn_render: fn(target: I64, tree: I64) {
     text_glue_store(wrapping(error + TEXT_FIELD_REASON), jet_rt_string_builder_finish(target))
     slot: jet_rt_alloc(I64{8}, I64{8})
     dyn_store(slot, error)
-    dyn_store(err, slot)
+    dyn_store(failure, slot)
     dyn_store(err_len, I64{1})
     I64{0}
 }
@@ -343,20 +343,20 @@ dyn_got: fn(prefix: I64, tree: I64) -> I64 {
 
 // One FieldError at `path` (consumed) with `reason` (consumed) in the
 // CAbiRoutes list_out shape jet_dyn_field writes.
-dyn_field_error: fn(path: I64, reason: I64, err: I64, err_len: I64) -> I64 {
+dyn_field_error: fn(path: I64, reason: I64, failure: I64, err_len: I64) -> I64 {
     error: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
     text_glue_store(wrapping(error + TEXT_FIELD_PATH), path)
     text_glue_store(wrapping(error + TEXT_FIELD_REASON), reason)
     slot: jet_rt_alloc(I64{8}, I64{8})
     dyn_store(slot, error)
-    dyn_store(err, slot)
+    dyn_store(failure, slot)
     dyn_store(err_len, I64{1})
     I64{0}
 }
 
 // JetDynAccess.at: Array item `index`, counted from the end when negative;
 // every failure is one FieldError at path `[index]`.
-#Export(c) jet_dyn_at: fn(tree: I64, index: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_dyn_at: fn(tree: I64, index: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     position: jet_int_owned_to_i64(index)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     path_text: jet_rt_string_builder_new()
@@ -365,7 +365,7 @@ dyn_field_error: fn(path: I64, reason: I64, err: I64, err_len: I64) -> I64 {
     rt_text_push_word(path_text, I64{93}, I64{1})
     path: jet_rt_string_builder_finish(path_text)
     if dyn_word(wrapping(tree + DYN_TAG)) != DYN_ARRAY {
-        return dyn_field_error(path, dyn_got(rt_static_text("expected array, got "), tree), err, err_len)
+        return dyn_field_error(path, dyn_got(rt_static_text("expected array, got "), tree), failure, err_len)
     }
     length: dyn_word(wrapping(dyn_word(wrapping(tree + DYN_PAYLOAD)) + DATA_SEQUENCE_LENGTH))
     found: dyn_array_item(tree, if (position < I64{0}) -> length + position else -> position)
@@ -376,20 +376,20 @@ dyn_field_error: fn(path: I64, reason: I64, err: I64, err_len: I64) -> I64 {
         jet_rt_string_builder_push(reason, rt_static_text(" out of bounds (len "))
         dyn_push_count(reason, length)
         rt_text_push_word(reason, I64{41}, I64{1})
-        return dyn_field_error(path, jet_rt_string_builder_finish(reason), err, err_len)
+        return dyn_field_error(path, jet_rt_string_builder_finish(reason), failure, err_len)
     }
     jet_rt_string_drop(path)
     dyn_store(ok, jet_rt_handle_clone_dyn(found))
     I64{1}
 }
 
-dyn_scalar_error: fn(prefix: I64, tree: I64, err: I64, err_len: I64) -> I64 {
-    dyn_field_error(jet_rt_string_clone(rt_static_text("")), dyn_got(prefix, tree), err, err_len)
+dyn_scalar_error: fn(prefix: I64, tree: I64, failure: I64, err_len: I64) -> I64 {
+    dyn_field_error(jet_rt_string_clone(rt_static_text("")), dyn_got(prefix, tree), failure, err_len)
 }
 
 // JetDynAccess.int: an Int, or a Number lexeme that is an exact integer
 // (json_exact_integer_text then the exact parse).
-#Export(c) jet_dyn_int: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_dyn_int: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
     if kind == DYN_INT {
@@ -399,30 +399,30 @@ dyn_scalar_error: fn(prefix: I64, tree: I64, err: I64, err_len: I64) -> I64 {
     if kind == DYN_NUMBER {
         if (codec_integer_text(payload, ok) == I64{0}) {
             jet_rt_string_drop(dyn_word(ok))
-            return dyn_scalar_error(rt_static_text("expected int, got "), tree, err, err_len)
+            return dyn_scalar_error(rt_static_text("expected int, got "), tree, failure, err_len)
         }
         text: dyn_word(ok)
-        parsed: jet_int_parse(text, ok, err)
+        parsed: jet_int_parse(text, ok, failure)
         jet_rt_string_drop(text)
         if (parsed != I64{0}) { return I64{1} }
-        jet_rt_string_drop(dyn_word(err))
+        jet_rt_string_drop(dyn_word(failure))
     }
-    dyn_scalar_error(rt_static_text("expected int, got "), tree, err, err_len)
+    dyn_scalar_error(rt_static_text("expected int, got "), tree, failure, err_len)
 }
 
 // JetDynAccess.text: only a Text leaf.
-#Export(c) jet_dyn_text: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_dyn_text: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     if dyn_word(wrapping(tree + DYN_TAG)) != DYN_TEXT {
-        return dyn_scalar_error(rt_static_text("expected text, got "), tree, err, err_len)
+        return dyn_scalar_error(rt_static_text("expected text, got "), tree, failure, err_len)
     }
     dyn_store(ok, jet_rt_string_clone(dyn_word(wrapping(tree + DYN_PAYLOAD))))
     I64{1}
 }
 
 // JetDynAccess.bool: only a Bool leaf.
-#Export(c) jet_dyn_bool: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_dyn_bool: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     if dyn_word(wrapping(tree + DYN_TAG)) != DYN_BOOL {
-        return dyn_scalar_error(rt_static_text("expected bool, got "), tree, err, err_len)
+        return dyn_scalar_error(rt_static_text("expected bool, got "), tree, failure, err_len)
     }
     rt_text_put(ok, if (dyn_word(wrapping(tree + DYN_PAYLOAD)) != I64{0}) -> I64{1} else -> I64{0})
     I64{1}
@@ -430,7 +430,7 @@ dyn_scalar_error: fn(prefix: I64, tree: I64, err: I64, err_len: I64) -> I64 {
 
 // JetDynAccess.float: a Float, a finite Int, or a finite trimmed Number
 // lexeme.
-#Export(c) jet_dyn_float: fn(tree: I64, ok: I64, err: I64, err_len: I64) -> I64 {
+#Export(c) jet_dyn_float: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
     if kind == DYN_FLOAT {
@@ -440,17 +440,17 @@ dyn_scalar_error: fn(prefix: I64, tree: I64, err: I64, err_len: I64) -> I64 {
     if kind == DYN_INT {
         bits: rt_f64_bits(jet_int_owned_to_f64(payload))
         if !codec_finite(bits) {
-            return dyn_field_error(jet_rt_string_clone(rt_static_text("")), jet_rt_string_clone(rt_static_text("expected float, got out-of-range Int")), err, err_len)
+            return dyn_field_error(jet_rt_string_clone(rt_static_text("")), jet_rt_string_clone(rt_static_text("expected float, got out-of-range Int")), failure, err_len)
         }
         dyn_store(ok, bits)
         return I64{1}
     }
     if kind == DYN_NUMBER {
-        if (jet_float_parse(payload, ok, err) != I64{0}) {
+        if (jet_float_parse(payload, ok, failure) != I64{0}) {
             if codec_finite(dyn_word(ok)) -> return I64{1}
-        } else { jet_rt_string_drop(dyn_word(err)) }
+        } else { jet_rt_string_drop(dyn_word(failure)) }
     }
-    dyn_scalar_error(rt_static_text("expected float, got "), tree, err, err_len)
+    dyn_scalar_error(rt_static_text("expected float, got "), tree, failure, err_len)
 }
 
 // A validated Number lexeme as sign, significant digits and decimal scale: its
@@ -701,7 +701,7 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
 
 // jet_dyn_index_key: Ok(clone) of the first entry named `key`, else the
 // "{site}..." stop text. ok and err share the caller's slot.
-#Export(c) jet_dyn_index_key: fn(tree: I64, key: I64, site: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_dyn_index_key: fn(tree: I64, key: I64, site: I64, ok: I64, failure: I64) -> I64 {
     found: dyn_object_find(tree, key)
     if (found != I64{0}) {
         dyn_store(ok, jet_rt_handle_clone_dyn(found))
@@ -716,13 +716,13 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
         jet_rt_string_builder_push(target, rt_static_text("expected an object, found "))
         jet_rt_string_builder_push(target, dyn_kind_name(kind))
     }
-    dyn_store(err, jet_rt_string_builder_finish(target))
+    dyn_store(failure, jet_rt_string_builder_finish(target))
     I64{0}
 }
 
 // jet_dyn_index_at: Ok(clone) of the Array item at `index`, else the
 // "{site}..." stop text. ok and err share the caller's slot.
-#Export(c) jet_dyn_index_at: fn(tree: I64, index: I64, site: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_dyn_index_at: fn(tree: I64, index: I64, site: I64, ok: I64, failure: I64) -> I64 {
     position: jet_int_owned_to_i64(index)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     found: dyn_array_item(tree, position)
@@ -736,35 +736,35 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
         jet_rt_string_builder_push(target, rt_static_text("expected an array, found "))
         jet_rt_string_builder_push(target, dyn_kind_name(kind))
     }
-    dyn_store(err, jet_rt_string_builder_finish(target))
+    dyn_store(failure, jet_rt_string_builder_finish(target))
     I64{0}
 }
 
 // Stores the "{site}: {detail}" stop text into err.
-dyn_operator_stop: fn(site: I64, detail: I64, err: I64) -> I64 {
+dyn_operator_stop: fn(site: I64, detail: I64, failure: I64) -> I64 {
     target: dyn_stop_begin(site)
     jet_rt_string_builder_push(target, detail)
-    dyn_store(err, jet_rt_string_builder_finish(target))
+    dyn_store(failure, jet_rt_string_builder_finish(target))
     I64{0}
 }
 
 // Stores the "{site}: {verb} {left kind}{joint}{right kind}" stop text into err.
-dyn_kinds_stop: fn(site: I64, verb: I64, left: I64, joint: I64, right: I64, err: I64) -> I64 {
+dyn_kinds_stop: fn(site: I64, verb: I64, left: I64, joint: I64, right: I64, failure: I64) -> I64 {
     target: dyn_stop_begin(site)
     jet_rt_string_builder_push(target, verb)
     jet_rt_string_builder_push(target, dyn_kind_name(dyn_word(wrapping(left + DYN_TAG))))
     jet_rt_string_builder_push(target, joint)
     jet_rt_string_builder_push(target, dyn_kind_name(dyn_word(wrapping(right + DYN_TAG))))
-    dyn_store(err, jet_rt_string_builder_finish(target))
+    dyn_store(failure, jet_rt_string_builder_finish(target))
     I64{0}
 }
 
 // Stores the "{site}: {detail}{op}" stop text into err.
-dyn_unknown_operator: fn(site: I64, detail: I64, op: I64, err: I64) -> I64 {
+dyn_unknown_operator: fn(site: I64, detail: I64, op: I64, failure: I64) -> I64 {
     target: dyn_stop_begin(site)
     jet_rt_string_builder_push(target, detail)
     jet_rt_string_builder_push(target, op)
-    dyn_store(err, jet_rt_string_builder_finish(target))
+    dyn_store(failure, jet_rt_string_builder_finish(target))
     I64{0}
 }
 
@@ -779,7 +779,7 @@ dyn_f64: fn(kind: I64, payload: I64) -> Float {
 // correctly rounded Float of their ratio; an Int with a Float, or two Floats,
 // give the Float result. Any other pair stops with "{site}: cannot {verb} {left
 // kind} by {right kind}". ok and err share the caller's slot.
-#Export(c) jet_dyn_binary: fn(left: I64, right: I64, op: I64, site: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_dyn_binary: fn(left: I64, right: I64, op: I64, site: I64, ok: I64, failure: I64) -> I64 {
     left_kind: dyn_word(wrapping(left + DYN_TAG))
     right_kind: dyn_word(wrapping(right + DYN_TAG))
     a: dyn_word(wrapping(left + DYN_PAYLOAD))
@@ -791,13 +791,13 @@ dyn_f64: fn(kind: I64, payload: I64) -> Float {
     if left_kind == DYN_INT && right_kind == DYN_INT {
         if quotient {
             if (b == I64{0}) {
-                return dyn_operator_stop(site, rt_static_text("division by zero"), err)
+                return dyn_operator_stop(site, rt_static_text("division by zero"), failure)
             }
             dyn_store(ok, dyn_new(DYN_FLOAT, rt_f64_bits(int_ratio_to_f64(a, b))))
             return I64{1}
         }
         if !sum && !difference && !product {
-            return dyn_unknown_operator(site, rt_static_text("unknown Dyn operator "), op, err)
+            return dyn_unknown_operator(site, rt_static_text("unknown Dyn operator "), op, failure)
         }
         value: if {
             sum -> jet_int_add(a, b)
@@ -811,10 +811,10 @@ dyn_f64: fn(kind: I64, payload: I64) -> Float {
         x: dyn_f64(left_kind, a)
         y: dyn_f64(right_kind, b)
         if !sum && !difference && !product && !quotient {
-            return dyn_unknown_operator(site, rt_static_text("unknown Dyn operator "), op, err)
+            return dyn_unknown_operator(site, rt_static_text("unknown Dyn operator "), op, failure)
         }
         if (quotient && y == Float{0.0}) {
-            return dyn_operator_stop(site, rt_static_text("division by zero"), err)
+            return dyn_operator_stop(site, rt_static_text("division by zero"), failure)
         }
         value: if {
             sum -> x + y
@@ -832,7 +832,7 @@ dyn_f64: fn(kind: I64, payload: I64) -> Float {
         quotient -> rt_static_text("cannot divide ")
         else -> rt_static_text("cannot combine ")
     }
-    dyn_kinds_stop(site, verb, left, rt_static_text(" by "), right, err)
+    dyn_kinds_stop(site, verb, left, rt_static_text(" by "), right, failure)
 }
 
 // The exact order of an Int and a finite or infinite Float: -1, 0 or 1, or 2
@@ -926,7 +926,7 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
 // leaves by exact value, where a NaN orders with nothing (every test is false).
 // Any other pair stops with "{site}: cannot compare {left kind} with {right
 // kind}". ok and err share the caller's slot.
-#Export(c) jet_dyn_compare: fn(left: I64, right: I64, op: I64, site: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_dyn_compare: fn(left: I64, right: I64, op: I64, site: I64, ok: I64, failure: I64) -> I64 {
     if jet_rt_string_eq(op, rt_static_text("==")) || jet_rt_string_eq(op, rt_static_text("!=")) {
         equal: jet_rt_handle_eq_dyn(left, right) == jet_rt_string_eq(op, rt_static_text("=="))
         rt_text_put(ok, if equal -> I64{1} else -> I64{0})
@@ -934,7 +934,7 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
     }
     order: dyn_order(left, right)
     if (order == I64{3}) {
-        return dyn_kinds_stop(site, rt_static_text("cannot compare "), left, rt_static_text(" with "), right, err)
+        return dyn_kinds_stop(site, rt_static_text("cannot compare "), left, rt_static_text(" with "), right, failure)
     }
     holds: if {
         jet_rt_string_eq(op, rt_static_text("<")) -> order == I64{-1}
@@ -942,7 +942,7 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
         jet_rt_string_eq(op, rt_static_text(">")) -> order == I64{1}
         jet_rt_string_eq(op, rt_static_text(">=")) -> order == I64{1} || order == I64{0}
         else -> {
-            return dyn_unknown_operator(site, rt_static_text("unknown Dyn comparison "), op, err)
+            return dyn_unknown_operator(site, rt_static_text("unknown Dyn comparison "), op, failure)
         }
     }
     rt_text_put(ok, if holds -> I64{1} else -> I64{0})
@@ -979,9 +979,9 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
 
 // A refused set_path step: the owned `value` is dropped and err takes the
 // "{site}: ..." stop text; the builder already holds the step detail.
-dyn_set_refused: fn(target: I64, value: I64, err: I64) -> I64 {
+dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
     jet_rt_handle_drop_dyn(value)
-    dyn_store(err, jet_rt_string_builder_finish(target))
+    dyn_store(failure, jet_rt_string_builder_finish(target))
     I64{0}
 }
 
@@ -989,7 +989,7 @@ dyn_set_refused: fn(target: I64, value: I64, err: I64) -> I64 {
 // trees. A key missing at the last step is appended; the reached node takes the
 // owned `value` (their contents swap, and the value's shell drops the replaced
 // contents). Every refusal names its step.
-#Export(c) jet_dyn_set_path: fn(tree: I64, steps: I64, value: I64, site: I64, err: I64) -> I64 {
+#Export(c) jet_dyn_set_path: fn(tree: I64, steps: I64, value: I64, site: I64, failure: I64) -> I64 {
     sequence: dyn_word(wrapping(steps + DYN_PAYLOAD))
     count: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     data: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
@@ -1004,7 +1004,7 @@ dyn_set_refused: fn(target: I64, value: I64, err: I64) -> I64 {
                 target: dyn_stop_begin(site)
                 jet_rt_string_builder_push(target, rt_static_text("expected an object, found "))
                 jet_rt_string_builder_push(target, dyn_kind_name(kind))
-                return dyn_set_refused(target, value, err)
+                return dyn_set_refused(target, value, failure)
             }
             found: dyn_object_find(node, key)
             if (found == I64{0}) {
@@ -1015,7 +1015,7 @@ dyn_set_refused: fn(target: I64, value: I64, err: I64) -> I64 {
                 target: dyn_stop_begin(site)
                 jet_rt_string_builder_push(target, rt_static_text("no key "))
                 rt_text_push_rust_debug_str(target, key)
-                return dyn_set_refused(target, value, err)
+                return dyn_set_refused(target, value, failure)
             }
             node = found
         } else {
@@ -1028,13 +1028,13 @@ dyn_set_refused: fn(target: I64, value: I64, err: I64) -> I64 {
                 target: dyn_stop_begin(site)
                 jet_rt_string_builder_push(target, rt_static_text("expected an array, found "))
                 jet_rt_string_builder_push(target, dyn_kind_name(kind))
-                return dyn_set_refused(target, value, err)
+                return dyn_set_refused(target, value, failure)
             }
             found: dyn_array_item(node, position)
             if (found == I64{0}) {
                 target: dyn_stop_begin(site)
                 dyn_push_position_out_of_range(target, position, node)
-                return dyn_set_refused(target, value, err)
+                return dyn_set_refused(target, value, failure)
             }
             node = found
         }

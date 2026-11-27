@@ -250,8 +250,8 @@ dwarf_eh_finish: fn(eh: ^[U8], start: Int) Never! {
     dwarf_patch_length(^eh, start)
 }
 
-dwarf_eh_frame: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
-    dwarf_eh_frame_threads(debug, offsets, sizes, symbols, compiler_threads_single())
+dwarf_eh_frame: fn(debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
+    dwarf_eh_frame_threads(debug_value, offsets, sizes, symbols, compiler_threads_single())
 }
 
 DwarfEhChunk: struct {
@@ -260,7 +260,7 @@ DwarfEhChunk: struct {
     patches: [Int],
 }
 
-dwarf_eh_chunk: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, start: Int, end: Int) -> DwarfEhChunk Never! {
+dwarf_eh_chunk: fn(debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, start: Int, end: Int) -> DwarfEhChunk Never! {
     count: end - start
     ^eh: [U8]{}
     ^relas: [X64ObjectRela]{}
@@ -275,32 +275,32 @@ dwarf_eh_chunk: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symb
         patches.push(cie_pointer)
         elf64_u32(^eh, 0)
         relas.push(X64ObjectRela{at: eh.len(), symbol: dwarf_function_symbol(symbols, index), kind: ELF64_R_X86_64_PC32, addend: offsets[index]})
-        elf64_u32(^eh, 0)
-        elf64_u32(^eh, sizes[index])
-        dwarf_uleb(^eh, 0)
-        eh.extend(debug[index].cfi)
-        dwarf_eh_finish(^eh, f_start)
+        elf64_u32(eh, 0)
+        elf64_u32(eh, sizes[index])
+        dwarf_uleb(eh, 0)
+        eh.extend(debug_value[index].cfi)
+        dwarf_eh_finish(eh, f_start)
     }
     DwarfEhChunk{bytes: eh.move(), relas: relas.move(), patches: patches.move()}
 }
 
-dwarf_eh_chunks: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, bounds: [Int], at: Int) -> [DwarfEhChunk] Never! {
+dwarf_eh_chunks: fn(debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, bounds: [Int], at: Int) -> [DwarfEhChunk] Never! {
     last: bounds.len() - 2
     if at > last -> return [DwarfEhChunk]{}
     if at == last {
-        return [DwarfEhChunk]{dwarf_eh_chunk(debug, offsets, sizes, symbols, bounds[at], bounds[at + 1])}
+        return [DwarfEhChunk]{dwarf_eh_chunk(debug_value, offsets, sizes, symbols, bounds[at], bounds[at + 1])}
     }
     ^done: [DwarfEhChunk]{}
     task.group dwarf_eh_threads {
-        head: task dwarf_eh_chunk(debug, offsets, sizes, symbols, bounds[at], bounds[at + 1])
-        rest: dwarf_eh_chunks(debug, offsets, sizes, symbols, bounds, at + 1)
+        head: task dwarf_eh_chunk(debug_value, offsets, sizes, symbols, bounds[at], bounds[at + 1])
+        rest: dwarf_eh_chunks(debug_value, offsets, sizes, symbols, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() -> done.push(item)
     }
     done
 }
 
-dwarf_eh_frame_threads: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, threads: CompilerThreads) -> DwarfSectionRows Never! {
+dwarf_eh_frame_threads: fn(debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, threads: CompilerThreads) -> DwarfSectionRows Never! {
     ^eh: [U8]{}
     // CIE: version 1, augmentation "zR" (FDE addresses pcrel sdata4), code
     // alignment 1, data alignment -8, return address column 16 (rip).
@@ -330,18 +330,18 @@ dwarf_eh_frame_threads: fn(debug: [X64FunctionDebug], offsets: [Int], sizes: [In
             cie_pointer: eh.len()
             elf64_u32(^eh, cie_pointer)
             relas.push(X64ObjectRela{at: eh.len(), symbol: dwarf_function_symbol(symbols, index), kind: ELF64_R_X86_64_PC32, addend: offsets[index]})
-            elf64_u32(^eh, 0)
-            elf64_u32(^eh, size)
-            dwarf_uleb(^eh, 0)
-            eh.extend(debug[index].cfi)
-            dwarf_eh_finish(^eh, start)
+            elf64_u32(eh, 0)
+            elf64_u32(eh, size)
+            dwarf_uleb(eh, 0)
+            eh.extend(debug_value[index].cfi)
+            dwarf_eh_finish(eh, start)
         }
         return DwarfSectionRows{bytes: eh.move(), relas: relas.move()}
     }
     ^bounds: [Int]{}
     loop p in 0..<workers -> bounds.push((count * p) /% workers)
     bounds.push(count)
-    chunks: dwarf_eh_chunks(debug, offsets, sizes, symbols, bounds, 0)
+    chunks: dwarf_eh_chunks(debug_value, offsets, sizes, symbols, bounds, 0)
     ^total_bytes: eh.len()
     ^total_relas: 0
     loop c in chunks {
@@ -977,7 +977,7 @@ dwarf_function_debug: fn(program: X64ObjectModule, function: X64CompiledFunction
 // place and value) shift by the info bytes before its part, and each list
 // index by the lists before it, so the sections are the same for any
 // thread count.
-dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], text_size: Int, symbols: X64DwarfSymbols, threads: CompilerThreads) Never! {
+dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], text_size: Int, symbols: X64DwarfSymbols, threads: CompilerThreads) Never! {
     ^info: [U8]{}
     ^relas: [X64ObjectRela]{}
     elf64_u32(^info, 0)
@@ -1032,11 +1032,11 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
     ^runs: 0
     loop (index, function) in functions {
         named: dwarf_function_debug(program, function).variables.len()
-        weight: 1 + named + debug[index].ranges.len() + debug[index].inlines.len() + debug[index].allocs.len() + debug[index].calls.len()
+        weight: 1 + named + debug_value[index].ranges.len() + debug_value[index].inlines.len() + debug_value[index].allocs.len() + debug_value[index].calls.len()
         weights.push(weight)
         total += weight
         variables += named
-        runs += debug[index].inlines.len()
+        runs += debug_value[index].inlines.len()
     }
     // A variable has at most one location list and an inline run one range
     // list, so indexes this wide hold every list's.
@@ -1045,11 +1045,11 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
     workers: compiler_threads_admit(threads, functions.len(), total, DWARF_INFO_MIN_WEIGHT_PER_THREAD, 0, 0)
     if {
         workers <= 1 -> {
-            taken.push(dwarf_info_rows(program, functions, debug, offsets, sizes, type_offsets, symbols, widths, 0, functions.len()))
+            taken.push(dwarf_info_rows(program, functions, debug_value, offsets, sizes, type_offsets, symbols, widths, 0, functions.len()))
         }
         else -> {
             bounds: compiler_threads_partition(weights, workers)
-            inputs: Shared{DwarfInfoShared{program: program, functions: functions, debug: debug, offsets: offsets, sizes: sizes, type_offsets: type_offsets, symbols: symbols, widths: widths}}
+            inputs: Shared{DwarfInfoShared{program: program, functions: functions, debug: debug_value, offsets: offsets, sizes: sizes, type_offsets: type_offsets, symbols: symbols, widths: widths}}
             parts: loop part in 0..<(bounds.len() - 1) -> Shared{DwarfInfoPart{start: bounds[part], end: bounds[part + 1], outputs: [DwarfInfoRows]{}}}
             ^_: dwarf_info_parts(inputs, parts, 0)
             loop part in parts -> taken.push(dwarf_info_part_take(part))
@@ -1293,14 +1293,14 @@ dwarf_info_part: fn(inputs: Shared<DwarfInfoShared>, part: Shared<DwarfInfoPart>
 }
 
 // The subprograms of functions [start, end), in function order.
-dwarf_info_rows: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], type_offsets: [Int], symbols: X64DwarfSymbols, widths: DwarfListWidths, start: Int, end: Int) -> DwarfInfoRows Never! {
+dwarf_info_rows: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], type_offsets: [Int], symbols: X64DwarfSymbols, widths: DwarfListWidths, start: Int, end: Int) -> DwarfInfoRows Never! {
     ^info: [U8]{}
     ^relas: [X64ObjectRela]{}
     ^refs: [Int]{}
     ^lists: DwarfLists{bytes: [U8]{}, offsets: [Int]{}, refs: [Int]{}}
     ^ranges: DwarfLists{bytes: [U8]{}, offsets: [Int]{}, refs: [Int]{}}
     loop index in start..<end {
-        dwarf_info_function(^info, ^relas, ^refs, ^lists, ^ranges, program, functions[index], debug[index], index, offsets[index], sizes[index], dwarf_function_symbol(symbols, index), type_offsets, widths)
+        dwarf_info_function(info, relas, refs, lists, ranges, program, functions[index], debug_value[index], index, offsets[index], sizes[index], dwarf_function_symbol(symbols, index), type_offsets, widths)
     }
     DwarfInfoRows{info: info.move(), relas: relas.move(), refs: refs.move(), lists: lists.move(), ranges: ranges.move()}
 }
@@ -1326,20 +1326,20 @@ dwarf_info_part_take: fn(part: Shared<DwarfInfoPart>) -> DwarfInfoRows {
 // with code. Each reference to an abstract subprogram is a pair in `refs`:
 // the place of its ref4 in `info` and the DIE's offset, both from `info`'s
 // start. Only the call sites' return addresses take relocations.
-dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], lists: ^DwarfLists, ranges: ^DwarfLists, program: X64ObjectModule, function: X64CompiledFunction, debug: X64FunctionDebug, slot: Int, offset: Int, size: Int, symbol: Int, type_offsets: [Int], widths: DwarfListWidths) Never! {
+dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], lists: ^DwarfLists, ranges: ^DwarfLists, program: X64ObjectModule, function: X64CompiledFunction, debug_value: X64FunctionDebug, slot: Int, offset: Int, size: Int, symbol: Int, type_offsets: [Int], widths: DwarfListWidths) Never! {
     facts: dwarf_function_debug(program, function)
     if facts.file < 0 {
-        sited: debug.allocs.len() > 0
-        dwarf_uleb(^info, if sited -> DWARF_ABBREV_GENERATED_SITES else -> DWARF_ABBREV_GENERATED)
-        dwarf_string(^info, function.name)
-        dwarf_uleb(^info, slot)
-        dwarf_uleb(^info, size)
+        sited: debug_value.allocs.len() > 0
+        dwarf_uleb(info, if sited -> DWARF_ABBREV_GENERATED_SITES else -> DWARF_ABBREV_GENERATED)
+        dwarf_string(info, function.name)
+        dwarf_uleb(info, slot)
+        dwarf_uleb(info, size)
         // Frame base: DW_OP_reg6 (rbp).
         dwarf_uleb(^info, 1)
         dwarf_u8(^info, 0x56)
         if sited {
-            dwarf_info_alloc_sites(^info, ^relas, debug.allocs, offset, symbol, type_offsets)
-            dwarf_uleb(^info, 0)
+            dwarf_info_alloc_sites(info, relas, debug_value.allocs, offset, symbol, type_offsets)
+            dwarf_uleb(info, 0)
         }
         return
     }
@@ -1354,7 +1354,7 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
     dwarf_u8(^info, 0x56)
     // The location lists first, in variable order: a variable of a site
     // with several runs is in each run's DIE, all naming its one list.
-    buckets: dwarf_variable_buckets(debug.ranges, facts.variables.len())
+    buckets: dwarf_variable_buckets(debug_value.ranges, facts.variables.len())
     ^places: [Int]{}
     loop (variable, row) in facts.variables {
         covered: dwarf_variable_ranges(buckets[variable])
@@ -1383,7 +1383,7 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
     count: facts.inlines.len()
     ^coded: [Bool]{false}
     loop _ in 0..<count -> coded.push(false)
-    loop run in debug.inlines {
+    loop run in debug_value.inlines {
         if run.site > 0 && run.site <= count -> coded[run.site] = true
     }
     ^homes: [Int]{0}
@@ -1407,7 +1407,7 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
     }
     // The runs, each inside the open run that contains it.
     ^ends: [Int]{}
-    loop run in debug.inlines {
+    loop run in debug_value.inlines {
         if run.site <= 0 || run.site > count -> next
         loop ends.len() > 0 && run.start >= ends[ends.len() - 1] {
             ^_: ends.pop()
@@ -1436,10 +1436,10 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
         }
         ends.push(run.end)
     }
-    loop _ in ends -> dwarf_uleb(^info, 0)
-    dwarf_info_alloc_sites(^info, ^relas, debug.allocs, offset, symbol, type_offsets)
-    dwarf_info_call_sites(^info, ^relas, debug.calls, offset, symbol)
-    dwarf_uleb(^info, 0)
+    loop _ in ends -> dwarf_uleb(info, 0)
+    dwarf_info_alloc_sites(info, relas, debug_value.allocs, offset, symbol, type_offsets)
+    dwarf_info_call_sites(info, relas, debug_value.calls, offset, symbol)
+    dwarf_uleb(info, 0)
 }
 
 // A call site DIE per allocating call `sites` (X64AllocSite) of the
@@ -1544,17 +1544,17 @@ dwarf_list_ref: fn(info: ^[U8], lists: ^DwarfLists, number: Int, width: Int) Nev
     dwarf_patch_uleb(^info, at, number, width)
 }
 
-dwarf_line: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
-    dwarf_line_threads(program, functions, debug, offsets, sizes, symbols, compiler_threads_single())
+dwarf_line: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
+    dwarf_line_threads(program, functions, debug_value, offsets, sizes, symbols, compiler_threads_single())
 }
 
-dwarf_line_range: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, start: Int, end: Int) -> DwarfSectionRows Never! {
+dwarf_line_range: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, start: Int, end: Int) -> DwarfSectionRows Never! {
     ^line: [U8]{}
     ^relas: [X64ObjectRela]{}
     relas.try_reserve(end - start) ?? ()
     loop index in start..<end {
         facts: dwarf_function_debug(program, functions[index])
-        rows: debug[index].lines
+        rows: debug_value[index].lines
         if facts.file < 0 || rows.len() == 0 -> next
         // DW_LNE_set_address.
         dwarf_u8(^line, 0)
@@ -1579,8 +1579,8 @@ dwarf_line_range: fn(program: X64ObjectModule, functions: [X64CompiledFunction],
                 dwarf_uleb(^line, row.at - current_at)
                 current_at = row.at
             }
-            if row.at == debug[index].body -> dwarf_u8(^line, 0x0a)
-            dwarf_u8(^line, 0x01)
+            if row.at == debug_value[index].body -> dwarf_u8(line, 0x0a)
+            dwarf_u8(line, 0x01)
         }
         if sizes[index] > current_at {
             dwarf_u8(^line, 0x02)
@@ -1594,23 +1594,23 @@ dwarf_line_range: fn(program: X64ObjectModule, functions: [X64CompiledFunction],
     DwarfSectionRows{bytes: line.move(), relas: relas.move()}
 }
 
-dwarf_line_chunks: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, bounds: [Int], at: Int) -> [DwarfSectionRows] Never! {
+dwarf_line_chunks: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, bounds: [Int], at: Int) -> [DwarfSectionRows] Never! {
     last: bounds.len() - 2
     if at > last -> return [DwarfSectionRows]{}
     if at == last {
-        return [DwarfSectionRows]{dwarf_line_range(program, functions, debug, offsets, sizes, symbols, bounds[at], bounds[at + 1])}
+        return [DwarfSectionRows]{dwarf_line_range(program, functions, debug_value, offsets, sizes, symbols, bounds[at], bounds[at + 1])}
     }
     ^done: [DwarfSectionRows]{}
     task.group dwarf_line_parts {
-        head: task dwarf_line_range(program, functions, debug, offsets, sizes, symbols, bounds[at], bounds[at + 1])
-        rest: dwarf_line_chunks(program, functions, debug, offsets, sizes, symbols, bounds, at + 1)
+        head: task dwarf_line_range(program, functions, debug_value, offsets, sizes, symbols, bounds[at], bounds[at + 1])
+        rest: dwarf_line_chunks(program, functions, debug_value, offsets, sizes, symbols, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() -> done.push(item)
     }
     done
 }
 
-dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, threads: CompilerThreads) -> DwarfSectionRows Never! {
+dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, threads: CompilerThreads) -> DwarfSectionRows Never! {
     ^line: [U8]{}
     ^relas: [X64ObjectRela]{}
     elf64_u32(^line, 0)
@@ -1650,7 +1650,7 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
     ^weights: [Int]{}
     weights.try_reserve(count) ?? ()
     ^total_rows: 0
-    loop row in debug {
+    loop row in debug_value {
         w: 1 + row.lines.len()
         weights.push(w)
         total_rows += w
@@ -1658,7 +1658,7 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
     admitted: compiler_threads_admit(threads, count, total_rows, DWARF_LINE_MIN_ROWS_PER_THREAD, 0, 0)
     workers: if admitted > 8 -> 8 else -> admitted
     if workers <= 1 {
-        body: dwarf_line_range(program, functions, debug, offsets, sizes, symbols, 0, count)
+        body: dwarf_line_range(program, functions, debug_value, offsets, sizes, symbols, 0, count)
         base: line.len()
         line.extend(body.bytes)
         loop r in body.relas {
@@ -1668,7 +1668,7 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
         return DwarfSectionRows{bytes: line.move(), relas: relas.move()}
     }
     bounds: compiler_threads_partition(weights, workers)
-    chunks: dwarf_line_chunks(program, functions, debug, offsets, sizes, symbols, bounds, 0)
+    chunks: dwarf_line_chunks(program, functions, debug_value, offsets, sizes, symbols, bounds, 0)
     ^total_bytes: line.len()
     ^total_relas: 0
     loop c in chunks {
@@ -1704,8 +1704,8 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
 // This is the object form: the linker (Image/DebugPrune.jet) drops the
 // records of the functions it dropped and writes the linked form the fault
 // report reads, varint records in address order.
-dwarf_jet_line: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
-    dwarf_jet_line_threads(program, functions, debug, offsets, sizes, symbols, compiler_threads_single())
+dwarf_jet_line: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols) -> DwarfSectionRows Never! {
+    dwarf_jet_line_threads(program, functions, debug_value, offsets, sizes, symbols, compiler_threads_single())
 }
 
 DwarfJetLineChunk: struct {
@@ -1713,35 +1713,35 @@ DwarfJetLineChunk: struct {
     lens: [Int],
 }
 
-dwarf_jet_line_chunk: fn(kept: [Int], debug: [X64FunctionDebug], start: Int, end: Int) -> DwarfJetLineChunk Never! {
+dwarf_jet_line_chunk: fn(kept: [Int], debug_value: [X64FunctionDebug], start: Int, end: Int) -> DwarfJetLineChunk Never! {
     ^rows: [U8]{}
     ^lens: [Int]{}
     lens.try_reserve(end - start) ?? ()
     loop pos in start..<end {
         from: rows.len()
-        x64_jetline_rows(^rows, debug[kept[pos]].lines)
+        x64_jetline_rows(rows, debug_value[kept[pos]].lines)
         lens.push(rows.len() - from)
     }
     DwarfJetLineChunk{rows: rows.move(), lens: lens.move()}
 }
 
-dwarf_jet_line_chunks: fn(kept: [Int], debug: [X64FunctionDebug], bounds: [Int], at: Int) -> [DwarfJetLineChunk] Never! {
+dwarf_jet_line_chunks: fn(kept: [Int], debug_value: [X64FunctionDebug], bounds: [Int], at: Int) -> [DwarfJetLineChunk] Never! {
     last: bounds.len() - 2
     if at > last -> return [DwarfJetLineChunk]{}
     if at == last {
-        return [DwarfJetLineChunk]{dwarf_jet_line_chunk(kept, debug, bounds[at], bounds[at + 1])}
+        return [DwarfJetLineChunk]{dwarf_jet_line_chunk(kept, debug_value, bounds[at], bounds[at + 1])}
     }
     ^done: [DwarfJetLineChunk]{}
     task.group dwarf_jet_line_parts {
-        head: task dwarf_jet_line_chunk(kept, debug, bounds[at], bounds[at + 1])
-        rest: dwarf_jet_line_chunks(kept, debug, bounds, at + 1)
+        head: task dwarf_jet_line_chunk(kept, debug_value, bounds[at], bounds[at + 1])
+        rest: dwarf_jet_line_chunks(kept, debug_value, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() -> done.push(item)
     }
     done
 }
 
-dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, threads: CompilerThreads) -> DwarfSectionRows Never! {
+dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: X64DwarfSymbols, threads: CompilerThreads) -> DwarfSectionRows Never! {
     ^table: [U8]{}
     ^relas: [X64ObjectRela]{}
     ^strings: [U8]{}
@@ -1757,7 +1757,7 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
         facts: dwarf_function_debug(program, function)
         if facts.file >= 0 && facts.line > 0 {
             kept.push(index)
-            w: 1 + debug[index].lines.len()
+            w: 1 + debug_value[index].lines.len()
             weights.push(w)
             total_rows += w
         }
@@ -1789,13 +1789,13 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
                 elf64_u32(^table, facts.line)
                 elf64_u32(^table, rows.len())
                 from: rows.len()
-                x64_jetline_rows(^rows, debug[index].lines)
-                elf64_u32(^table, rows.len() - from)
+                x64_jetline_rows(rows, debug_value[index].lines)
+                elf64_u32(table, rows.len() - from)
             }
         }
         else -> {
             bounds: compiler_threads_partition(weights, workers)
-            chunks: dwarf_jet_line_chunks(kept, debug, bounds, 0)
+            chunks: dwarf_jet_line_chunks(kept, debug_value, bounds, 0)
             ^row_lens: [Int]{}
             row_lens.try_reserve(kept.len()) ?? ()
             ^total_row_bytes: 0
@@ -1848,7 +1848,7 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
 // `.debug_line` and `.debug_jetline` are each built on a thread of their
 // own while this thread builds `.debug_info`: the bytes are the same for
 // any thread count.
-x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug: [X64FunctionDebug], offsets: [Int], sizes: [Int], text_size: Int, symbols: X64DwarfSymbols, threads: CompilerThreads, debug_info: Bool) -> X64DwarfSections Never! {
+x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], text_size: Int, symbols: X64DwarfSymbols, threads: CompilerThreads, debug_info: Bool) -> X64DwarfSections Never! {
     ^sections: X64DwarfSections{
         eh_frame: [U8]{},
         eh_relas: [X64ObjectRela]{},
@@ -1865,12 +1865,12 @@ x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction
         rnglists: [X64ObjectPiece]{},
     }
     ^rows: 0
-    loop row in debug -> rows += 1 + row.lines.len()
+    loop row in debug_value -> rows += 1 + row.lines.len()
     ^frame: DwarfSectionRows{bytes: [U8]{}, relas: [X64ObjectRela]{}}
     ^line: DwarfSectionRows{bytes: [U8]{}, relas: [X64ObjectRela]{}}
     ^jet_line: DwarfSectionRows{bytes: [U8]{}, relas: [X64ObjectRela]{}}
     ^sites: false
-    loop row in debug {
+    loop row in debug_value {
         if row.allocs.len() > 0 -> sites = true
     }
     if debug_info {
@@ -1878,19 +1878,19 @@ x64_dwarf_sections: fn(program: X64ObjectModule, functions: [X64CompiledFunction
         sections.sources = dwarf_sources(program.debug.sources)
     }
     if {
-        !debug_info -> frame = dwarf_eh_frame_threads(debug, offsets, sizes, symbols, threads)
+        !debug_info -> frame = dwarf_eh_frame_threads(debug_value, offsets, sizes, symbols, threads)
         compiler_threads_admit(threads, functions.len(), rows, DWARF_LINE_MIN_ROWS_PER_THREAD, 0, 0) <= 1 -> {
-            frame = dwarf_eh_frame_threads(debug, offsets, sizes, symbols, threads)
-            dwarf_info(^sections, program, functions, debug, offsets, sizes, text_size, symbols, threads)
-            line = dwarf_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
-            jet_line = dwarf_jet_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
+            frame = dwarf_eh_frame_threads(debug_value, offsets, sizes, symbols, threads)
+            dwarf_info(sections, program, functions, debug_value, offsets, sizes, text_size, symbols, threads)
+            line = dwarf_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
+            jet_line = dwarf_jet_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
         }
         else -> {
             task.group dwarf_section_threads {
-                framing: task dwarf_eh_frame_threads(debug, offsets, sizes, symbols, threads)
-                lining: task dwarf_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
-                jet_lining: task dwarf_jet_line_threads(program, functions, debug, offsets, sizes, symbols, threads)
-                dwarf_info(^sections, program, functions, debug, offsets, sizes, text_size, symbols, threads)
+                framing: task dwarf_eh_frame_threads(debug_value, offsets, sizes, symbols, threads)
+                lining: task dwarf_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
+                jet_lining: task dwarf_jet_line_threads(program, functions, debug_value, offsets, sizes, symbols, threads)
+                dwarf_info(sections, program, functions, debug_value, offsets, sizes, text_size, symbols, threads)
                 frame = compiler_threads_joined(framing)
                 line = compiler_threads_joined(lining)
                 jet_line = compiler_threads_joined(jet_lining)

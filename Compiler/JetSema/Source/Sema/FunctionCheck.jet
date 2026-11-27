@@ -378,6 +378,7 @@ sema_function_check_unregistered: fn(func: Func, owner_key: String, function_kin
 SemaFunctionCheckGenerics: struct {
     own: [TGenericParam],
     merged: [TGenericParam],
+    enclosing_names: [String],
     diagnostics: [Diagnostic],
     complete: Bool,
 }
@@ -385,9 +386,10 @@ SemaFunctionCheckGenerics: struct {
 sema_function_check_generics: fn(func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
     ^diagnostics: [Diagnostic]{}
     ^complete: true
-    ^own: sema_function_generic_params(func, program.registration_graph, environment.module_identity, ^diagnostics, ^complete)
+    enclosing_names: loop param in environment.generic_params -> param.name
+    ^own: sema_function_generic_params(func, program.registration_graph, environment.module_identity, diagnostics, complete)
     ^merged: sema_function_merge_generic_params(environment.generic_params, own)
-    SemaFunctionCheckGenerics{own: own, merged: merged, diagnostics: diagnostics, complete: complete}
+    SemaFunctionCheckGenerics{own: own, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: complete}
 }
 
 // The checks of one function (sema_function_check): again while share sites
@@ -557,9 +559,9 @@ sema_function_param_scope_symbol: fn(symbol: Symbol, written: Type, generic_name
 // too.
 sema_function_is_consuming_close_body: fn(func: Func, module_identity: ModuleID, program: SemaProgramTables) -> Bool Never! {
     graph: program.registration_graph
-    module_index: sema_registration_module_index(graph, module_identity) ?? return false
-    loop item_index in 0..<graph.modules[module_index].program.items.len() {
-        if graph.modules[module_index].program.items[item_index] == {
+    module_index_value: sema_registration_module_index(graph, module_identity) ?? return false
+    loop item_index in 0..<graph.modules[module_index_value].program.items.len() {
+        if graph.modules[module_index_value].program.items[item_index] == {
             .Impl(definition) -> {
                 if sema_function_close_trait_leaf(definition.trait_name ?? "") && sema_function_declares_span(definition.methods, func.span) {
                     return true
@@ -606,7 +608,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     diagnostics_start: diagnostics.len()
     ^module_identity: updated.module_identity
     // The module's identity text: the symbol keys and the checked function name it.
-    module_text: sema_scope_environment_module_text(updated, program)
+    module_text_value: sema_scope_environment_module_text(updated, program)
     ^module_name: updated.module_name
     ^fallback_source_file: updated.source_file
     ^complete: generics.complete
@@ -622,7 +624,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // A function a marker template of another module generated reads the
     // names that template wrote in the template's module; the caller's mark
     // drops those bindings after the pass.
-    if func.definition_module != "" && func.definition_module != module_text {
+    if func.definition_module != "" && func.definition_module != module_text_value {
         graph: program.registration_graph
         sema_scope_bind_definition_site(^scopes, graph, func)
     }
@@ -720,7 +722,6 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     sema_check_devtools_panel(func, updated, program, ^check.diagnostics)
     forward_defaults: sema_function_header_check_default_forward_refs(func, ^check.diagnostics)
     if forward_defaults.len() > 0 -> complete = false
-    sema_function_header_lint_err_params(func, ^check.diagnostics)
     if function_kind == .TopLevel && !module_is_core(module_identity) && !sema_module_no_prelude(updated, program) {
         sema_function_header_lint_prelude_shadow(func, ^check.diagnostics)
     }
@@ -849,9 +850,9 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         // A sized-integer parameter starts with its type's interval, which a
         // later exit guard narrows.
         param_bounds: sema_expression_type_interval(parameter_ty)
-        param_key: symbol_key_text(SymbolKind.Parameter, module_text, owner_key, func.params[param_index].name)
+        param_key: symbol_key_text(SymbolKind.Parameter, module_text_value, owner_key, func.params[param_index].name)
         ^param_symbol: Symbol{
-            id: sema_symbol_id(program, ^check.context, SymbolKind.Parameter, module_text, owner_key, func.params[param_index].name),
+            id: sema_symbol_id(program, check.context, SymbolKind.Parameter, module_text_value, owner_key, func.params[param_index].name),
             kind: SymbolKind.Parameter,
             name: func.params[param_index].name,
             module_identity: updated.module_identity,
@@ -1021,6 +1022,9 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         if func.body.len() > 0 && (function_kind == .TopLevel || function_kind == .Method(_, _)) && !sema_has_error_since(check.diagnostics, diagnostics_start) && !sema_function_trait_block_method(program, owner_key) {
             sema_ownership_report_unwritten_marks(^check, func.params)
         }
+    }
+    if !check.context.compiler_generated && stand_in == None {
+        sema_name_wins_check_function(func, generics.enclosing_names, updated, program, check)
     }
     // The context's facts move to the caller's lists; each emptied field is
     // set again so the spent context still moves whole into the result.

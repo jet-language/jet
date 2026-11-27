@@ -803,11 +803,11 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
 
 // Whether `callee` is a trait's method declaration rather than a body.
 sema_comptime_trait_method_callee: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> Bool Never! {
-    loop module_index in 0..<graph.modules.len() {
-        loop nominal_index in 0..<graph.modules[module_index].nominals.len() {
-            if graph.modules[module_index].nominals[nominal_index].kind != .Trait -> next
-            loop method_index in 0..<graph.modules[module_index].nominals[nominal_index].trait_methods.len() {
-                if graph.modules[module_index].nominals[nominal_index].trait_methods[method_index].symbol.id == callee {
+    loop module_index_value in 0..<graph.modules.len() {
+        loop nominal_index in 0..<graph.modules[module_index_value].nominals.len() {
+            if graph.modules[module_index_value].nominals[nominal_index].kind != .Trait -> next
+            loop method_index in 0..<graph.modules[module_index_value].nominals[nominal_index].trait_methods.len() {
+                if graph.modules[module_index_value].nominals[nominal_index].trait_methods[method_index].symbol.id == callee {
                     return true
                 }
             }
@@ -971,8 +971,8 @@ sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegist
     if sema_comptime_key_set_has(sources.keys, module_identity, key) {
         return
     }
-    module_index: sema_registration_module_index(graph, module_identity) ?? return
-    source_module: graph.modules[module_index]
+    module_index_value: sema_registration_module_index(graph, module_identity) ?? return
+    source_module: graph.modules[module_index_value]
     source: SemaComptimeItemSource{
         module_identity: module_identity,
         key: key,
@@ -1304,12 +1304,12 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
     ^pass_environment: sema_check_shared_take_environment(module_state)
     ^pass_program: sema_check_shared_take_program(module_state)
     checks.reverse()
-    ^module_index: 0
+    ^module_index_value: 0
     loop checks.len() > 0 {
         ^check: checks.pop() ?? break
         ^checked: check.module_result.move()
         if trace_sink == .Val(sink) {
-            sema_comptime_trace_module_begin(sink, pass_program, module_index, module_count)
+            sema_comptime_trace_module_begin(sink, pass_program, module_index_value, module_count)
             sink.progress("counters.sema.check.items_scanned", check.items_scanned, -1)
             sink.progress("counters.sema.check.functions_checked", 0, -1)
             sink.progress("counters.sema.check.method_jobs", 0, -1)
@@ -1319,7 +1319,7 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
         loop diagnostic in checked.diagnostics -> diagnostics.push(diagnostic)
         if !checked.complete -> complete = false
         modules.push(checked)
-        module_index += 1
+        module_index_value += 1
     }
     ^sources: sema_comptime_collect_all_module_sources(pass_program, module_count, threads)?
     ^has_checked_text: false
@@ -1379,9 +1379,9 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
 // through these read parameters: a pattern binding of a read parameter's
 // payload borrows it, whereas binding it from the owned local would copy the
 // whole graph (every module's AST) natively, once per call.
-sema_comptime_trace_module_begin: fn(sink: CompilerTraceSink, program: SemaProgramTables, module_index: Int, module_count: Int) {
+sema_comptime_trace_module_begin: fn(sink: CompilerTraceSink, program: SemaProgramTables, module_index_value: Int, module_count: Int) {
     registered: program.registration_graph
-    sink.begin("sema.module", registered.modules[module_index].module_path, module_index, module_count)
+    sink.begin("sema.module", registered.modules[module_index_value].module_path, module_index_value, module_count)
 }
 
 sema_comptime_stage_imports: fn(program: SemaProgramTables) -> [SemaRegistrationImport] {
@@ -1437,17 +1437,17 @@ SemaDeclarationCheck: struct {
 // their order. A body pass's check also finds the module's view summary jobs
 // (sema_check_sorted_view_summary_jobs), which read only the graph, so its
 // summary scopes need not search for them on the calling thread.
-sema_check_declaration_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int, position: Int, values: [SemaComptimeItemValue], foreign: Bool) -> SemaDeclarationCheck {
-    ^scopes: sema_scope_init(sema_check_registered_module_identity(environment, program, module_index))
-    ^module_result: sema_check_registration_module_start(environment, program, module_index, values, ^scopes)
+sema_check_declaration_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, position: Int, values: [SemaComptimeItemValue], foreign: Bool) -> SemaDeclarationCheck {
+    ^scopes: sema_scope_init(sema_check_registered_module_identity(environment, program, module_index_value))
+    ^module_result: sema_check_registration_module_start(environment, program, module_index_value, values, scopes)
     ^items_scanned: 0
-    sema_check_registration_module_program(environment, program, module_index, ^module_result, true, ^items_scanned)
+    sema_check_registration_module_program(environment, program, module_index_value, module_result, true, items_scanned)
     if foreign {
-        sema_check_registration_module_foreign(environment, program, module_index, ^module_result)
+        sema_check_registration_module_foreign(environment, program, module_index_value, module_result)
     }
     ^view_summary_jobs: [Int]?{None}
     if !foreign {
-        view_summary_jobs = Val(sema_check_sorted_view_summary_jobs(environment, program, module_index))
+        view_summary_jobs = Val(sema_check_sorted_view_summary_jobs(environment, program, module_index_value))
     }
     SemaDeclarationCheck{position: position, module_result: module_result.move(), items_scanned: items_scanned, view_summary_jobs: view_summary_jobs.move()}
 }
@@ -1499,23 +1499,23 @@ sema_check_declaration_weights_in_shared: fn(shared_state: Shared<SemaCheckShare
 sema_check_declaration_weights: fn(program: SemaProgramTables, modules: [Int], weights: ^[Int], scope_rows: ^Int) -> Int {
     graph: program.registration_graph
     ^work: 0
-    loop module_index in modules {
+    loop module_index_value in modules {
         ^weight: 0
-        loop item_index in 0..<graph.modules[module_index].program.items.len() {
-            span: sema_compiler_index_item_span(graph.modules[module_index].program.items[item_index])
+        loop item_index in 0..<graph.modules[module_index_value].program.items.len() {
+            span: sema_compiler_index_item_span(graph.modules[module_index_value].program.items[item_index])
             weight += span.end - span.start
         }
         weights.push(weight)
         work += weight
-        rows: sema_check_module_scope_rows(graph, module_index)
+        rows: sema_check_module_scope_rows(graph, module_index_value)
         if rows > scope_rows -> scope_rows = rows
     }
     work
 }
 
-sema_check_declaration_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, module_index: Int, position: Int, values: [SemaComptimeItemValue], foreign: Bool) -> SemaDeclarationCheck {
+sema_check_declaration_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, module_index_value: Int, position: Int, values: [SemaComptimeItemValue], foreign: Bool) -> SemaDeclarationCheck {
     inputs: shared_state.guard_read()
-    sema_check_declaration_module(inputs.value.environments[0], inputs.value.programs[0], module_index, position, values, foreign)
+    sema_check_declaration_module(inputs.value.environments[0], inputs.value.programs[0], module_index_value, position, values, foreign)
 }
 
 // Sets whether the graph in `shared_state`'s program tables counts its
@@ -1943,10 +1943,10 @@ sema_effect_impl_trait: fn(graph: SemaRegistrationGraph, module_identity: Module
 
 // One checked module's effect inputs, read in place from its registration
 // row `graph.modules[source_index]`.
-sema_effect_module_input: fn(graph: SemaRegistrationGraph, source_index: Int, module_index: Int, type_caps: [U32:SemaEffectTypeCap], library: [SemaLibraryEffect]) -> SemaEffectModuleInput Never! {
+sema_effect_module_input: fn(graph: SemaRegistrationGraph, source_index: Int, module_index_value: Int, type_caps: [U32:SemaEffectTypeCap], library: [SemaLibraryEffect]) -> SemaEffectModuleInput Never! {
     source: graph.modules[source_index]
     SemaEffectModuleInput{
-        module_index: module_index,
+        module_index: module_index_value,
         sources: sema_comptime_effect_sources(graph, source, type_caps),
         // copy: the effect inputs locate their diagnostics; the graph keeps its segments.
         source_segments: source.source_segments.copy(),

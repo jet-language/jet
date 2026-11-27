@@ -68,13 +68,13 @@ numeric_radix_text_error: fn(text: I64, start: I64, end: I64, radix: I64) -> I64
 
 // Exact radix -> native i64 is fallible BEFORE validating 2..36. Never take
 // jet_int_owned_to_i64's trap path: the owned adapter returns this error.
-numeric_radix: fn(radix: I64, err: I64) -> I64 {
+numeric_radix: fn(radix: I64, failure: I64) -> I64 {
     negative: int_negative(radix)
     bound: if negative -> U64{9223372036854775808} else -> U64{9223372036854775807}
     if !int_fits(radix, bound) {
         result: rt_text_builder_with_capacity(I64{41})
         jet_rt_string_builder_push(result, rt_static_text("exact Int does not fit the native i64 ABI"))
-        sync_store(err, result)
+        sync_store(failure, result)
         return I64{0}
     }
     value: int_word(radix)
@@ -82,7 +82,7 @@ numeric_radix: fn(radix: I64, err: I64) -> I64 {
         result: rt_text_builder_with_capacity(I64{64})
         jet_rt_string_builder_push(result, rt_static_text("integer radix must be between 2 and 36, got "))
         rt_text_push_number(result, value)
-        sync_store(err, result)
+        sync_store(failure, result)
         return I64{0}
     }
     value
@@ -95,7 +95,7 @@ numeric_digit: fn(byte: I64) -> I64 {
     I64{-1}
 }
 
-numeric_int_parse: fn(text: I64, radix: I64, decimal: Bool, ok: I64, err: I64) -> I64 {
+numeric_int_parse: fn(text: I64, radix: I64, decimal: Bool, ok: I64, failure: I64) -> I64 {
     if decimal {
         len: rt_text_len(text)
         if (len > I64{0} && len <= I64{19}) {
@@ -141,14 +141,14 @@ numeric_int_parse: fn(text: I64, radix: I64, decimal: Bool, ok: I64, err: I64) -
     }
     digits: at
     if (at == end) {
-        sync_store(err, if decimal -> numeric_parse_error(text, true) else -> numeric_radix_empty())
+        sync_store(failure, if decimal -> numeric_parse_error(text, true) else -> numeric_radix_empty())
         return I64{0}
     }
     // Validate first: invalid text never allocates an arithmetic workspace.
     loop at < end {
         digit: numeric_digit(rt_text_byte(wrapping(data + at)))
         if (digit < I64{0} || digit >= radix) {
-            sync_store(err, if decimal -> numeric_parse_error(text, true) else -> numeric_radix_text_error(text, start, end, radix))
+            sync_store(failure, if decimal -> numeric_parse_error(text, true) else -> numeric_radix_text_error(text, start, end, radix))
             return I64{0}
         }
         at += I64{1}
@@ -183,18 +183,18 @@ numeric_int_parse: fn(text: I64, radix: I64, decimal: Bool, ok: I64, err: I64) -
     I64{1}
 }
 
-#Export(c) jet_int_parse: fn(text: I64, ok: I64, err: I64) -> I64 {
-    numeric_int_parse(text, I64{10}, true, ok, err)
+#Export(c) jet_int_parse: fn(text: I64, ok: I64, failure: I64) -> I64 {
+    numeric_int_parse(text, I64{10}, true, ok, failure)
 }
 
-#Export(c) jet_int_from_radix: fn(text: I64, radix: I64, ok: I64, err: I64) -> I64 {
-    base: numeric_radix(radix, err)
+#Export(c) jet_int_from_radix: fn(text: I64, radix: I64, ok: I64, failure: I64) -> I64 {
+    base: numeric_radix(radix, failure)
     if (base == I64{0}) { return I64{0} }
-    numeric_int_parse(text, base, false, ok, err)
+    numeric_int_parse(text, base, false, ok, failure)
 }
 
-#Export(c) jet_int_to_radix: fn(value: I64, radix: I64, ok: I64, err: I64) -> I64 {
-    base: numeric_radix(radix, err)
+#Export(c) jet_int_to_radix: fn(value: I64, radix: I64, ok: I64, failure: I64) -> I64 {
+    base: numeric_radix(radix, failure)
     if (base == I64{0}) { return I64{0} }
     // One scratch allocation stores least-significant-first ASCII digits;
     // int_copy owns only a private magnitude, no clone/hazard-domain owner.

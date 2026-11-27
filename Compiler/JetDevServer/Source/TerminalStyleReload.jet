@@ -268,42 +268,42 @@ TerminalStyleEdit: struct {
     }
 
     with_capabilities: fn(self, capabilities: TerminalCapabilityFacts) -> TerminalStyleEdit Never! {
-        ^edit: self
-        edit.capabilities = capabilities
-        edit
+        ^edit_value: self
+        edit_value.capabilities = capabilities
+        edit_value
     }
 
     with_dependencies: fn(self, dependencies: [TerminalStyleDependency]) -> TerminalStyleEdit Never! {
-        ^edit: self
-        edit.dependencies = dependencies
-        edit
+        ^edit_value: self
+        edit_value.dependencies = dependencies
+        edit_value
     }
 
     with_layout_fingerprint: fn(self, fingerprint: String) -> TerminalStyleEdit Never! {
-        ^edit: self
-        edit.layout_fingerprint = fingerprint
-        edit
+        ^edit_value: self
+        edit_value.layout_fingerprint = fingerprint
+        edit_value
     }
 
     with_type_fingerprint: fn(self, fingerprint: String) -> TerminalStyleEdit Never! {
-        ^edit: self
-        edit.type_fingerprint = fingerprint
-        edit
+        ^edit_value: self
+        edit_value.type_fingerprint = fingerprint
+        edit_value
     }
 
     // The source cut to the byte budget at a character boundary.
     bound_source: fn(self) -> TerminalStyleEdit {
-        ^edit: self
-        bytes: edit.source.bytes()
-        if bytes.len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES -> return edit
+        ^edit_value: self
+        bytes: edit_value.source.bytes()
+        if bytes.len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES -> return edit_value
         ^end: 0
         loop end < bytes.len() {
             next_end: end + terminal_style_char_len(bytes[end])
             if next_end > MAX_TERMINAL_STYLE_SOURCE_BYTES -> break
             end = next_end
         }
-        edit.source = String.from_bytes(bytes.slice(0, end)) ?? ""
-        edit
+        edit_value.source = String.from_bytes(bytes.slice(0, end)) ?? ""
+        edit_value
     }
 }
 
@@ -592,16 +592,16 @@ TerminalStyleReload: struct {
         TerminalStyleReload{current: None, pending: None, last_error: None, next_subscriber: 1, subscribers: [Int:[TerminalStyleReloadNotification]]{}}
     }
 
-    reload: fn(^self, edit: TerminalStyleEdit) -> TerminalStyleReloadReceipt {
-        self.apply(edit.bound_source())
+    reload: fn(^self, edit_value: TerminalStyleEdit) -> TerminalStyleReloadReceipt {
+        self.apply(edit_value.bound_source())
     }
 
-    enqueue: fn(^self, edit: TerminalStyleEdit) { self.pending = Val(edit.bound_source()) }
+    enqueue: fn(^self, edit_value: TerminalStyleEdit) { self.pending = Val(edit_value.bound_source()) }
 
     flush: fn(^self) -> TerminalStyleReloadReceipt? {
-        edit: self.pending ?? return None
+        edit_value: self.pending ?? return None
         self.pending = None
-        Val(self.apply(edit))
+        Val(self.apply(edit_value))
     }
 
     revision: fn(self) -> Int {
@@ -667,16 +667,16 @@ TerminalStyleReload: struct {
     }
 
     // A failed candidate never replaces the last valid snapshot.
-    apply: fn(^self, edit: TerminalStyleEdit) -> TerminalStyleReloadReceipt {
+    apply: fn(^self, edit_value: TerminalStyleEdit) -> TerminalStyleReloadReceipt {
         revision: self.revision()
         ^attempted_fingerprint: String?{None}
-        if edit.source.bytes().len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES {
-            attempted_fingerprint = Val(sha256_hex(edit.source))
+        if edit_value.source.bytes().len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES {
+            attempted_fingerprint = Val(sha256_hex(edit_value.source))
         }
-        ^candidate: terminal_style_build_snapshot(edit) ?? return self.reject(
+        ^candidate: terminal_style_build_snapshot(edit_value) ?? return self.reject(
             TerminalStyleErrorFact{
                 code: err.code(),
-                source_id: terminal_style_bounded_text(edit.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
+                source_id: terminal_style_bounded_text(edit_value.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
                 attempted_fingerprint: attempted_fingerprint,
                 revision: revision,
                 message: terminal_style_bounded_text(err.message(), MAX_TERMINAL_STYLE_ERROR_BYTES),
@@ -699,7 +699,7 @@ TerminalStyleReload: struct {
                     return self.reject(
                         TerminalStyleErrorFact{
                             code: .RevisionOverflow,
-                            source_id: terminal_style_bounded_text(edit.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
+                            source_id: terminal_style_bounded_text(edit_value.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
                             attempted_fingerprint: attempted_fingerprint,
                             revision: revision,
                             message: "style revision counter exhausted",
@@ -739,10 +739,10 @@ TerminalStyleBuildError: enum {
     }
 }
 
-terminal_style_build_snapshot: fn(edit: TerminalStyleEdit) -> TerminalStyleSnapshot TerminalStyleBuildError! {
-    document: TerminalStyleDocument.parse(edit.source) ?? return Err(TerminalStyleBuildError.Parse{error: err})
-    facts: TerminalStyleFingerprintFacts.new(edit.source_id, edit.source, edit.dependencies, edit.capabilities, edit.layout_fingerprint, edit.type_fingerprint) ?? return Err(TerminalStyleBuildError.Facts{error: err})
-    TerminalStyleSnapshot{revision: 0, source_id: edit.source_id, roles: document.roles, facts: facts}
+terminal_style_build_snapshot: fn(edit_value: TerminalStyleEdit) -> TerminalStyleSnapshot TerminalStyleBuildError! {
+    document: TerminalStyleDocument.parse(edit_value.source) ?? return Err(TerminalStyleBuildError.Parse{error: err})
+    facts: TerminalStyleFingerprintFacts.new(edit_value.source_id, edit_value.source, edit_value.dependencies, edit_value.capabilities, edit_value.layout_fingerprint, edit_value.type_fingerprint) ?? return Err(TerminalStyleBuildError.Facts{error: err})
+    TerminalStyleSnapshot{revision: 0, source_id: edit_value.source_id, roles: document.roles, facts: facts}
 }
 
 terminal_style_identity_problem: fn(value: String) -> String? {
@@ -867,8 +867,8 @@ TerminalStyleHostAdapter: struct {
 
     apply_json: fn(^self, body: String) -> TerminalStyleHostResponse {
         source: self.source ?? return terminal_style_response(.Unavailable{reason: .SourceNotInjected}, None)
-        edit: terminal_style_parse_request(body, source, self.reload.revision()) ?? return terminal_style_response(err, None)
-        receipt: self.reload.reload(edit)
+        edit_value: terminal_style_parse_request(body, source, self.reload.revision()) ?? return terminal_style_response(err, None)
+        receipt: self.reload.reload(edit_value)
         terminal_style_response(terminal_style_host_outcome(receipt), receipt.snapshot)
     }
 
@@ -888,14 +888,14 @@ terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, 
     fields: recording_object_fields(value) ?? return Err(malformed)
     source_value: recording_lookup(fields, "source") ?? return Err(TerminalStyleHostOutcome.Unavailable{reason: .MissingSource})
     style_source: recording_text(source_value) ?? return Err(TerminalStyleHostOutcome.Unavailable{reason: .MissingSource})
-    ^edit: TerminalStyleEdit.new(source.source_id, style_source).with_capabilities(source.capabilities)
+    ^edit_value: TerminalStyleEdit.new(source.source_id, style_source).with_capabilities(source.capabilities)
     if recording_lookup(fields, "layout_fingerprint") == .Val(layout) {
-        if recording_text(layout) == .Val(text) -> edit = edit.with_layout_fingerprint(text)
+        if recording_text(layout) == .Val(text) -> edit_value = edit_value.with_layout_fingerprint(text)
     }
     if recording_lookup(fields, "type_fingerprint") == .Val(value_type) {
-        if recording_text(value_type) == .Val(text) -> edit = edit.with_type_fingerprint(text)
+        if recording_text(value_type) == .Val(text) -> edit_value = edit_value.with_type_fingerprint(text)
     }
-    entries_value: recording_lookup(fields, "dependencies") ?? return edit
+    entries_value: recording_lookup(fields, "dependencies") ?? return edit_value
     entries: if entries_value == {
         .Array(items) -> items
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
@@ -927,7 +927,7 @@ terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, 
         )
         dependencies.push(dependency)
     }
-    edit.with_dependencies(dependencies)
+    edit_value.with_dependencies(dependencies)
 }
 
 terminal_style_host_outcome: fn(receipt: TerminalStyleReloadReceipt) -> TerminalStyleHostOutcome {

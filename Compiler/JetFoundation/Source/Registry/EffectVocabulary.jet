@@ -168,8 +168,8 @@ effect_vocabulary_names: fn(rows: [EffectVocabularyRow], leaf: Bool) -> [String]
 // declaration, or those of a block's lines up to its first blank line (where
 // the enum's methods start) or its closing brace. None when `text` declares
 // no such enum.
-effect_vocabulary_enum_cases: fn(text: String, type_name: String) -> [String]? {
-    head: "{type_name}: enum {{"
+effect_vocabulary_enum_cases: fn(text: String, type_name_value: String) -> [String]? {
+    head: "{type_name_value}: enum {{"
     ^cases: [String]{}
     ^inside: false
     loop line in text.split("\n") {
@@ -197,8 +197,8 @@ effect_vocabulary_strays: fn(found: [String], known: [String]) -> [String] Never
 // line, with or without a payload: each line's name up to its payload's `(`
 // or `{` or its comma, up to the first blank line or the closing brace.
 // None when `text` declares no such enum.
-effect_vocabulary_enum_case_heads: fn(text: String, type_name: String) -> [String]? {
-    head: "{type_name}: enum {{"
+effect_vocabulary_enum_case_heads: fn(text: String, type_name_value: String) -> [String]? {
+    head: "{type_name_value}: enum {{"
     ^cases: [String]{}
     ^inside: false
     loop line in text.split("\n") {
@@ -313,7 +313,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
     ^rows: [EffectVocabularyRow]{}
     ^decls: [EffectDecl]{}
     lines: source.split("\n").to_list()
-    ^type_name: ""
+    ^type_name_value: ""
     ^type_span: Span{start: 0, end: 0}
     ^family: false
     ^cases: [String]{}
@@ -348,7 +348,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         if line == "" -> next
         fields: effect_vocabulary_words(line)
         place: "{path}:{index + 1}"
-        if type_name == "" {
+        if type_name_value == "" {
             if machine == .Val(known) {
                 if line == "#FX" && !listed {
                     kernel = [String]{}
@@ -379,7 +379,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                 }
             }
             type_span = Span{start: start, end: start + name.bytes().len()}
-            type_name = name
+            type_name_value = name
             family = fields[1] == "enum"
             cases = [String]{}
             case_spans = [Span]{}
@@ -454,16 +454,16 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         }
         if line == "impl Effect {{}}" || line == "impl Effect {{" {
             if impl_seen {
-                build_time_refused("{place}: `{type_name}` has a second `impl Effect` block")
+                build_time_refused("{place}: `{type_name_value}` has a second `impl Effect` block")
             }
             impl_seen = true
             in_impl = line == "impl Effect {{"
             next
         }
         if line == "}}" {
-            if !impl_seen -> build_time_refused("{place}: `{type_name}` has no `impl Effect` block")
+            if !impl_seen -> build_time_refused("{place}: `{type_name_value}` has no `impl Effect` block")
             if family && cases.len() == 0 {
-                build_time_refused("{place}: the effect family `{type_name}` has no cases")
+                build_time_refused("{place}: the effect family `{type_name_value}` has no cases")
             }
             ^parent_access: EffectAccess.Reads
             if parent == .Val(parent_name) {
@@ -474,10 +474,10 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             ^any: false
             ^root_access: EffectAccess.Reads
             loop member in cases {
-                irreversible: effect_vocabulary_fact(body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those")
-                expert: effect_vocabulary_fact(expert_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name}`'s `expert` body is not `true`, `false`, `self == .Case` or an `||` of those")
-                access: if access_body == None && parent != None -> parent_access else -> (effect_vocabulary_access_fact(access_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name}`'s `access` body is not `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case -> …` chain"))
-                action: effect_vocabulary_action_fact(action_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name}`'s `action` body is not a string literal or `if self == .Case -> \"…\" else -> \"…\"`")
+                irreversible: effect_vocabulary_fact(body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those")
+                expert: effect_vocabulary_fact(expert_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `expert` body is not `true`, `false`, `self == .Case` or an `||` of those")
+                access: if access_body == None && parent != None -> parent_access else -> (effect_vocabulary_access_fact(access_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `access` body is not `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case -> …` chain"))
+                action: effect_vocabulary_action_fact(action_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `action` body is not a string literal or `if self == .Case -> \"…\" else -> \"…\"`")
                 if irreversible -> any = true
                 root_access = effect_access_max(root_access, access)
                 case_facts.push({irreversible: irreversible, expert: expert, access: access, action: action})
@@ -487,23 +487,23 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             fallback_action: if case_facts.len() > 0 -> case_facts[0].action else -> ""
             ^root_action: root_action_text ?? fallback_action
             if !family {
-                root = effect_vocabulary_fact(body, cases, None) ?? build_time_refused("{place}: `{type_name}`'s `irreversible` body is not `true` or `false`")
-                root_expert = effect_vocabulary_fact(expert_body, cases, None) ?? build_time_refused("{place}: `{type_name}`'s `expert` body is not `true` or `false`")
-                root_access = effect_vocabulary_access_fact(access_body, cases, None) ?? build_time_refused("{place}: `{type_name}`'s `access` body is not `.Reads`, `.Adds`, or `.Replaces`")
-                root_action = root_action_text ?? (effect_vocabulary_action_fact(action_body, cases, None) ?? build_time_refused("{place}: `{type_name}`'s `action` body is not a string literal"))
+                root = effect_vocabulary_fact(body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `irreversible` body is not `true` or `false`")
+                root_expert = effect_vocabulary_fact(expert_body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `expert` body is not `true` or `false`")
+                root_access = effect_vocabulary_access_fact(access_body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `access` body is not `.Reads`, `.Adds`, or `.Replaces`")
+                root_action = root_action_text ?? (effect_vocabulary_action_fact(action_body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `action` body is not a string literal"))
             }
             // A family under a parent case names its cases below that case.
-            prefix: parent ?? type_name
+            prefix: parent ?? type_name_value
             if parent == None {
-                decls.push(EffectDecl{name: "{type_name}", name_span: type_span, irreversible: root, span: type_span, access: root_access})
-                rows.push(EffectVocabularyRow{name: type_name.copy(), irreversible: root, kernel: kernel.copy(), expert: root_expert, access: root_access, action: root_action})
+                decls.push(EffectDecl{name: "{type_name_value}", name_span: type_span, irreversible: root, span: type_span, access: root_access})
+                rows.push(EffectVocabularyRow{name: type_name_value.copy(), irreversible: root, kernel: kernel.copy(), expert: root_expert, access: root_access, action: root_action})
             }
             loop (at, member) in cases {
                 full: "{prefix}.{member}"
                 decls.push(EffectDecl{name: "{full}", name_span: case_spans[at], irreversible: case_facts[at].irreversible, span: case_spans[at], access: case_facts[at].access})
                 rows.push(EffectVocabularyRow{name: full, irreversible: case_facts[at].irreversible, kernel: kernel.copy(), expert: case_facts[at].expert, access: case_facts[at].access, action: case_facts[at].action})
             }
-            type_name = ""
+            type_name_value = ""
             kernel = [String]{}
             listed = false
             next
@@ -514,12 +514,12 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         // A case ends at its comma.
         member: line.removesuffix(",")
         if cases.contains(member) {
-            build_time_refused("{place}: duplicate effect {type_name}.{member}")
+            build_time_refused("{place}: duplicate effect {type_name_value}.{member}")
         }
         case_spans.push(Span{start: start, end: start + member.bytes().len()})
         cases.push(member)
     }
-    if type_name != "" -> build_time_refused("{path}: `{type_name}` is not closed")
+    if type_name_value != "" -> build_time_refused("{path}: `{type_name_value}` is not closed")
     if rows.len() == 0 -> build_time_refused("{path} declares no effects")
     EffectVocabularyScan{rows: rows, decls: decls}
 }

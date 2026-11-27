@@ -266,12 +266,12 @@ sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [Sem
     if constants.len() == 0 {
         return
     }
-    loop module_index in 0..<graph.modules.len() {
-        module_name: module_text(graph.module_table, graph.modules[module_index].module_identity)
-        if !sema_comptime_module_takes_values(graph.modules[module_index], module_name, constants, graph.symbols) {
+    loop module_index_value in 0..<graph.modules.len() {
+        module_name: module_text(graph.module_table, graph.modules[module_index_value].module_identity)
+        if !sema_comptime_module_takes_values(graph.modules[module_index_value], module_name, constants, graph.symbols) {
             next
         }
-        sema_comptime_module_apply_values(^graph.modules[module_index], module_index, module_name, constants, graph.symbols, ^trail)
+        sema_comptime_module_apply_values(graph.modules[module_index_value], module_index_value, module_name, constants, graph.symbols, trail)
     }
     loop import_index in 0..<graph.imports.len() {
         loop binding_index in 0..<graph.imports[import_index].bindings.len() {
@@ -314,32 +314,32 @@ sema_comptime_value_site_add: fn(sites: ^[Int:[SemaComptimeValueSite]], slot: In
 
 sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValueSites Never! {
     ^sites: [Int:[SemaComptimeValueSite]]{}
-    loop module_index in 0..<graph.modules.len() {
-        module_identity: graph.modules[module_index].module_identity
+    loop module_index_value in 0..<graph.modules.len() {
+        module_identity: graph.modules[module_index_value].module_identity
         module_name: module_text(graph.module_table, module_identity)
-        loop position in 0..<graph.modules[module_index].symbols.len() {
-            if sema_comptime_symbol_waits(graph.modules[module_index].symbols[position]) {
-                sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, graph.modules[module_index].symbols[position].id), SemaComptimeValueSite.Symbol{module_index: module_index, position: position})
+        loop position in 0..<graph.modules[module_index_value].symbols.len() {
+            if sema_comptime_symbol_waits(graph.modules[module_index_value].symbols[position]) {
+                sema_comptime_value_site_add(sites, sema_comptime_value_slot(module_identity, graph.modules[module_index_value].symbols[position].id), SemaComptimeValueSite.Symbol{module_index: module_index_value, position: position})
             }
         }
-        loop position in 0..<graph.modules[module_index].constants.len() {
-            constant: graph.modules[module_index].constants[position]
+        loop position in 0..<graph.modules[module_index_value].constants.len() {
+            constant: graph.modules[module_index_value].constants[position]
             if constant.ty != None && constant.symbol.ty != None && constant.declaration.ty != None {
                 next
             }
-            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite.Constant{module_index: module_index, position: position})
+            sema_comptime_value_site_add(sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite.Constant{module_index: module_index_value, position: position})
         }
-        loop import_index in 0..<graph.modules[module_index].imports.len() {
-            loop binding in 0..<graph.modules[module_index].imports[import_index].bindings.len() {
-                row: graph.modules[module_index].imports[import_index].bindings[binding]
+        loop import_index in 0..<graph.modules[module_index_value].imports.len() {
+            loop binding in 0..<graph.modules[module_index_value].imports[import_index].bindings.len() {
+                row: graph.modules[module_index_value].imports[import_index].bindings[binding]
                 if sema_comptime_symbol_waits(row.symbol) {
-                    sema_comptime_value_site_add(^sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.ModuleImport{module_index: module_index, import_index: import_index, binding: binding})
+                    sema_comptime_value_site_add(sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.ModuleImport{module_index: module_index_value, import_index: import_index, binding: binding})
                 }
             }
         }
-        loop position in 0..<graph.modules[module_index].program.items.len() {
-            symbol: sema_comptime_constant_item_symbol(module_name, graph.modules[module_index].program.items[position], graph.symbols) ?? next
-            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite.Item{module_index: module_index, position: position})
+        loop position in 0..<graph.modules[module_index_value].program.items.len() {
+            symbol: sema_comptime_constant_item_symbol(module_name, graph.modules[module_index_value].program.items[position], graph.symbols) ?? next
+            sema_comptime_value_site_add(sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite.Item{module_index: module_index_value, position: position})
         }
     }
     loop import_index in 0..<graph.imports.len() {
@@ -409,18 +409,18 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
 
 // Types the untyped parts of constant row `position` of `module_row` (graph
 // module `module_index`) with `value`, recording each on `trail`.
-sema_comptime_constant_apply_value: fn(module_row: ^SemaRegistrationModule, module_index: Int, position: Int, value: SemaComptimeItemValue, trail: ^SemaGraphTrail) Never! {
+sema_comptime_constant_apply_value: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, position: Int, value: SemaComptimeItemValue, trail: ^SemaGraphTrail) Never! {
     if module_row.constants[position].ty == None {
         module_row.constants[position].ty = Val(value.ty)
-        trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index, position: position})
+        trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index_value, position: position})
     }
     if module_row.constants[position].symbol.ty == None {
         module_row.constants[position].symbol.ty = Val(value.ty)
-        trail.entries.push(SemaGraphUndo.ConstantSymbolType{module_index: module_index, position: position})
+        trail.entries.push(SemaGraphUndo.ConstantSymbolType{module_index: module_index_value, position: position})
     }
     if module_row.constants[position].declaration.ty == None {
         module_row.constants[position].declaration.ty = Val(value.ty)
-        trail.entries.push(SemaGraphUndo.ConstantDeclarationType{module_index: module_index, position: position})
+        trail.entries.push(SemaGraphUndo.ConstantDeclarationType{module_index: module_index_value, position: position})
     }
 }
 
@@ -473,7 +473,7 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
 // rewritten, and no row's rewrite changes another row's test. `module_row`
 // is graph module `module_index`, named `module_name`; every row typed is
 // recorded on `trail`.
-sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, module_index: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) Never! {
+sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) Never! {
     module_identity: module_row.module_identity
     loop symbol_index in 0..<module_row.symbols.len() {
         if !sema_comptime_symbol_takes_value(module_row.symbols[symbol_index], module_identity, constants) {
@@ -481,21 +481,21 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
         }
         ^symbol: module_row.symbols[symbol_index]
         module_row.symbols[symbol_index] = sema_comptime_symbol_with_values(symbol, module_identity, constants)
-        trail.entries.push(SemaGraphUndo.SymbolType{module_index: module_index, position: symbol_index})
+        trail.entries.push(SemaGraphUndo.SymbolType{module_index: module_index_value, position: symbol_index})
     }
     loop constant_index in 0..<module_row.constants.len() {
         value: sema_comptime_value_for_symbol(constants, module_identity, module_row.constants[constant_index].symbol.id) ?? next
         if module_row.constants[constant_index].ty == None {
             module_row.constants[constant_index].ty = Val(value.ty)
-            trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index, position: constant_index})
+            trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index_value, position: constant_index})
         }
         if module_row.constants[constant_index].symbol.ty == None {
             module_row.constants[constant_index].symbol.ty = Val(value.ty)
-            trail.entries.push(SemaGraphUndo.ConstantSymbolType{module_index: module_index, position: constant_index})
+            trail.entries.push(SemaGraphUndo.ConstantSymbolType{module_index: module_index_value, position: constant_index})
         }
         if module_row.constants[constant_index].declaration.ty == None {
             module_row.constants[constant_index].declaration.ty = Val(value.ty)
-            trail.entries.push(SemaGraphUndo.ConstantDeclarationType{module_index: module_index, position: constant_index})
+            trail.entries.push(SemaGraphUndo.ConstantDeclarationType{module_index: module_index_value, position: constant_index})
         }
     }
     loop import_index in 0..<module_row.imports.len() {
@@ -505,7 +505,7 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
             }
             ^symbol: module_row.imports[import_index].bindings[binding_index].symbol
             module_row.imports[import_index].bindings[binding_index].symbol = sema_comptime_symbol_with_values(symbol, module_row.imports[import_index].bindings[binding_index].target_module_identity, constants)
-            trail.entries.push(SemaGraphUndo.ModuleImportType{module_index: module_index, import_index: import_index, binding: binding_index})
+            trail.entries.push(SemaGraphUndo.ModuleImportType{module_index: module_index_value, import_index: import_index, binding: binding_index})
         }
     }
     loop item_index in 0..<module_row.program.items.len() {
@@ -515,16 +515,16 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
             ^updated_definition: definition
             updated_definition.ty = Val(value.ty)
             module_row.program.items[item_index] = Item.Const{value: updated_definition}
-            trail.entries.push(SemaGraphUndo.ItemType{module_index: module_index, position: item_index})
+            trail.entries.push(SemaGraphUndo.ItemType{module_index: module_index_value, position: item_index})
         }
     }
 }
 
 sema_comptime_constant_has_ast_value: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, key: String) -> Bool Never! {
-    module_index: sema_registration_module_index(graph, module_identity) ?? return false
-    loop constant_index in 0..<graph.modules[module_index].constants.len() {
-        if symbol_table_key(graph.symbols, graph.modules[module_index].constants[constant_index].symbol.id) == key {
-            return graph.modules[module_index].constants[constant_index].declaration.ct != None
+    module_index_value: sema_registration_module_index(graph, module_identity) ?? return false
+    loop constant_index in 0..<graph.modules[module_index_value].constants.len() {
+        if symbol_table_key(graph.symbols, graph.modules[module_index_value].constants[constant_index].symbol.id) == key {
+            return graph.modules[module_index_value].constants[constant_index].declaration.ct != None
         }
     }
     true
@@ -613,7 +613,7 @@ sema_comptime_scopes_prepare: fn(comptime_scopes: ^SemaComptimeScopes, environme
 // Copies each waiting constant that a staged value has typed since the last
 // check from its graph row into its binding: exactly the rows a rebuilt table
 // would differ in. Typed constants never change again, so they leave the list.
-sema_comptime_scope_refresh: fn(slot: ^SemaComptimeModuleScope, graph: SemaRegistrationGraph, module_index: Int) Never! {
+sema_comptime_scope_refresh: fn(slot: ^SemaComptimeModuleScope, graph: SemaRegistrationGraph, module_index_value: Int) Never! {
     if slot.constants.len() == 0 {
         return
     }
@@ -621,17 +621,17 @@ sema_comptime_scope_refresh: fn(slot: ^SemaComptimeModuleScope, graph: SemaRegis
     loop index in 0..<slot.constants.len() {
         if slot.constants[index].source == {
             .Symbol(position) -> {
-                if sema_comptime_symbol_waits(graph.modules[module_index].symbols[position]) {
+                if sema_comptime_symbol_waits(graph.modules[module_index_value].symbols[position]) {
                     waiting.push(slot.constants[index])
                 } else {
-                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index].symbols[position]
+                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index_value].symbols[position]
                 }
             }
             .Import(import_index, binding) -> {
-                if sema_comptime_symbol_waits(graph.modules[module_index].imports[import_index].bindings[binding].symbol) {
+                if sema_comptime_symbol_waits(graph.modules[module_index_value].imports[import_index].bindings[binding].symbol) {
                     waiting.push(slot.constants[index])
                 } else {
-                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index].imports[import_index].bindings[binding].symbol
+                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index_value].imports[import_index].bindings[binding].symbol
                 }
             }
             .Namespace(owner, position) -> {
@@ -657,10 +657,10 @@ SEMA_PRECHECK_MIN_BYTES_PER_THREAD: 16384
 // (sema_check_comptime_item_in, sema_comptime_dependencies_from_references);
 // no earlier check walks the expression, so each comptime expression is
 // checked once.
-sema_comptime_module_sources: fn(program: SemaProgramTables, module_index: Int) -> [SemaComptimeItemSource] {
+sema_comptime_module_sources: fn(program: SemaProgramTables, module_index_value: Int) -> [SemaComptimeItemSource] {
     graph: program.registration_graph
-    ^sources: sema_comptime_collect_module_sources(graph, graph.modules[module_index])
-    sources.extend(sema_comptime_local_value_ahead_sources(graph, graph.modules[module_index]))
+    ^sources: sema_comptime_collect_module_sources(graph, graph.modules[module_index_value])
+    sources.extend(sema_comptime_local_value_ahead_sources(graph, graph.modules[module_index_value]))
     sources
 }
 
@@ -942,8 +942,8 @@ sema_comptime_precheck_wave_end: fn(shared_state: Shared<SemaPrecheckShared>, mo
 // 0 for a module the graph lacks.
 sema_comptime_precheck_scope_rows: fn(program: SemaProgramTables, module_identity: ModuleID) -> Int {
     graph: program.registration_graph
-    module_index: sema_registration_module_index(graph, module_identity) ?? return 0
-    sema_check_module_scope_rows(graph, module_index)
+    module_index_value: sema_registration_module_index(graph, module_identity) ?? return 0
+    sema_check_module_scope_rows(graph, module_index_value)
 }
 
 // What every precheck thread reads: the run's environment and program
@@ -1607,7 +1607,7 @@ sema_comptime_walk_push: fn(walk: ^SemaComptimeWalk, environment: SemaScopeEnvir
     ^missing_modules: [ModuleID]{}
     ^missing_at: [Int]{}
     ^missing_rows: [Int]{}
-    ^keep: [Int]{}
+    ^keep_value: [Int]{}
     loop job_row in 0..<jobs.len() {
         job: jobs[job_row]
         if sema_comptime_function_loads(walk, program, job.module_identity) -> next
@@ -1619,18 +1619,18 @@ sema_comptime_walk_push: fn(walk: ^SemaComptimeWalk, environment: SemaScopeEnvir
             missing_modules.push(job.module_identity)
             missing_at.push(at)
             missing_rows.push(sema_comptime_precheck_scope_rows(program, job.module_identity))
-        } else if existing >= 0 && !keep.contains(existing) { keep.push(existing) }
+        } else if existing >= 0 && !keep_value.contains(existing) { keep_value.push(existing) }
     }
     new_slots: loop index in 0..<missing_modules.len() -> {
         at: missing_at[index]
         rows: missing_rows[index]
-        sema_comptime_walk_evict(^walk, rows, keep)
+        sema_comptime_walk_evict(walk, rows, keep_value)
         new_slot: walk.slot_modules.len()
         walk.module_slots[at] = new_slot
         walk.slot_modules.push(at)
         walk.slot_rows.push(rows)
         walk.held_rows += rows
-        keep.push(new_slot)
+        keep_value.push(new_slot)
         new_slot
     }
     // Module k of this push has scope row `slots[k]`, its jobs at
@@ -1715,14 +1715,14 @@ sema_comptime_function_loads: fn(walk: SemaComptimeWalk, program: SemaProgramTab
 // checking a job of a dropped scope holds its cell until it moves on, and a
 // module whose scope was dropped is entered again when the driver next
 // queues one of its functions.
-sema_comptime_walk_evict: fn(walk: ^SemaComptimeWalk, rows: Int, keep: [Int]) {
+sema_comptime_walk_evict: fn(walk: ^SemaComptimeWalk, rows: Int, keep_value: [Int]) {
     if walk.held_rows + rows <= SEMA_BODY_STREAM_SCOPE_ROWS {
         return
     }
     permit: walk.queue.guard_edit()
     ^slot: 0
     loop slot < walk.slot_modules.len() && walk.held_rows > 0 && walk.held_rows + rows > SEMA_BODY_STREAM_SCOPE_ROWS {
-        if permit.value.slot_state[slot] == 2 && permit.value.slots[slot] != None && permit.value.pending[slot] == 0 && !keep.contains(slot) {
+        if permit.value.slot_state[slot] == 2 && permit.value.slots[slot] != None && permit.value.pending[slot] == 0 && !keep_value.contains(slot) {
             permit.value.slots[slot] = None
             walk.held_rows -= walk.slot_rows[slot]
             walk.module_slots[walk.slot_modules[slot]] = -1

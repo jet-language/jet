@@ -224,23 +224,23 @@ game_state_release: fn(state: I64) {
 
 game_asset_space: fn(byte: I64) -> Bool { byte == I64{32} || (byte >= I64{9} && byte <= I64{13}) }
 
-game_asset_error: fn(target: I64, prefix: I64, path: I64, err: I64) -> I64 {
+game_asset_error: fn(target: I64, prefix: I64, path: I64, failure: I64) -> I64 {
     jet_rt_string_builder_push(target, prefix)
     jet_rt_string_builder_push(target, path)
     rt_text_push_scalar(target, I64{96})
-    game_store(err, jet_rt_string_builder_finish(target))
+    game_store(failure, jet_rt_string_builder_finish(target))
     I64{0}
 }
 
-game_asset_fixed_error: fn(message: I64, err: I64) -> I64 {
-    game_store(err, game_text(message))
+game_asset_fixed_error: fn(message: I64, failure: I64) -> I64 {
+    game_store(failure, game_text(message))
     I64{0}
 }
 
 // The logical path of `path` under the built-in game root `.`
 // (jet_game_asset_normalize_path then jet_game_asset_relative_path): 1 with the
 // owned path in `out`, else 0 with the owned error message in `err`.
-game_asset_resolve: fn(path: I64, out: I64, err: I64) -> I64 {
+game_asset_resolve: fn(path: I64, out: I64, failure: I64) -> I64 {
     data: rt_text_data(path)
     length: rt_text_len(path)
     ^first: I64{0}
@@ -250,17 +250,17 @@ game_asset_resolve: fn(path: I64, out: I64, err: I64) -> I64 {
         last -= I64{1}
     }
     if (first == last) {
-        return game_asset_error(jet_rt_string_builder_new(), rt_static_text("invalid game asset path `"), path, err)
+        return game_asset_error(jet_rt_string_builder_new(), rt_static_text("invalid game asset path `"), path, failure)
     }
     if (last - first > GAME_ASSET_MAX_PATH_BYTES) {
-        return game_asset_fixed_error(rt_static_text("game asset path exceeds the Prelude identity limit"), err)
+        return game_asset_fixed_error(rt_static_text("game asset path exceeds the Prelude identity limit"), failure)
     }
     ^at: first
     loop at < last {
         byte: rt_text_byte(wrapping(data + at))
         c1: byte == I64{194} && at + I64{1} < last && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) >= I64{128} && rt_text_byte(wrapping(wrapping(data + at) + I64{1})) <= I64{159}
         if (byte < I64{32} || byte == I64{127} || c1) {
-            return game_asset_fixed_error(rt_static_text("game asset path contains a control character"), err)
+            return game_asset_fixed_error(rt_static_text("game asset path contains a control character"), failure)
         }
         at += I64{1}
     }
@@ -281,7 +281,7 @@ game_asset_resolve: fn(path: I64, out: I64, err: I64) -> I64 {
                 if (game_word(bounds) == I64{0}) {
                     coll_text_list_drop(bounds, false)
                     jet_rt_free(bounds, I64{24}, I64{8})
-                    return game_asset_error(jet_rt_string_builder_new(), rt_static_text("game asset path escapes its declared root: `"), path, err)
+                    return game_asset_error(jet_rt_string_builder_new(), rt_static_text("game asset path escapes its declared root: `"), path, failure)
                 }
                 game_store(bounds, game_word(bounds) - I64{2})
             } else if (size != I64{0} && !dot && !drive) {
@@ -296,7 +296,7 @@ game_asset_resolve: fn(path: I64, out: I64, err: I64) -> I64 {
     if (absolute || count == I64{0}) {
         coll_text_list_drop(bounds, false)
         jet_rt_free(bounds, I64{24}, I64{8})
-        return game_asset_error(jet_rt_string_builder_new(), rt_static_text("game asset path is not under a declared root: `"), path, err)
+        return game_asset_error(jet_rt_string_builder_new(), rt_static_text("game asset path is not under a declared root: `"), path, failure)
     }
     logical: jet_rt_string_builder_new()
     pairs: game_word(wrapping(bounds + I64{16}))
@@ -313,9 +313,9 @@ game_asset_resolve: fn(path: I64, out: I64, err: I64) -> I64 {
     I64{1}
 }
 
-game_asset_load: fn(assets: I64, kind: I64, path: I64, ok: I64, err: I64) -> I64 {
+game_asset_load: fn(assets: I64, kind: I64, path: I64, ok: I64, failure: I64) -> I64 {
     scratch: jet_rt_alloc(I64{8}, I64{8})
-    if (game_asset_resolve(path, scratch, err) == I64{0}) {
+    if (game_asset_resolve(path, scratch, failure) == I64{0}) {
         jet_rt_free(scratch, I64{8}, I64{8})
         return I64{0}
     }
@@ -330,12 +330,12 @@ game_asset_load: fn(assets: I64, kind: I64, path: I64, ok: I64, err: I64) -> I64
     I64{1}
 }
 
-#Export(c) jet_game_assets_image: fn(assets: I64, path: I64, ok: I64, err: I64) -> I64 {
-    game_asset_load(assets, rt_static_text("image"), path, ok, err)
+#Export(c) jet_game_assets_image: fn(assets: I64, path: I64, ok: I64, failure: I64) -> I64 {
+    game_asset_load(assets, rt_static_text("image"), path, ok, failure)
 }
 
-#Export(c) jet_game_assets_sound: fn(assets: I64, path: I64, ok: I64, err: I64) -> I64 {
-    game_asset_load(assets, rt_static_text("sound"), path, ok, err)
+#Export(c) jet_game_assets_sound: fn(assets: I64, path: I64, ok: I64, failure: I64) -> I64 {
+    game_asset_load(assets, rt_static_text("sound"), path, ok, failure)
 }
 
 // ---- Path-carrying handles: GameImage, GameSound, GameReplay -------------------

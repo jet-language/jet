@@ -31,18 +31,18 @@ process_execution_now: fn() -> I64 { sync_now_ns() }
 // A refused `.keep_open(handle, at:)` is reported before any child exists.
 // So is a kept handle on an authority-bound spec: its sandbox plan and
 // receipt would not name the descriptor the child received.
-process_execution_keep_refused: fn(spec: I64, err: I64) -> Bool {
+process_execution_keep_refused: fn(spec: I64, failure: I64) -> Bool {
     refusal: fd_word(spec, PROCESS_SPEC_KEEP_REFUSAL)
     if (refusal == PROCESS_KEEP_REFUSED_SLOT) {
-        ^_: process_execution_invalid(spec, rt_static_text("keep_open needs a descriptor slot from 3 to 2147483646; 0 to 2 are the standard streams"), err)
+        ^_: process_execution_invalid(spec, rt_static_text("keep_open needs a descriptor slot from 3 to 2147483646; 0 to 2 are the standard streams"), failure)
         return true
     }
     if (refusal == PROCESS_KEEP_REFUSED_TAKEN) {
-        ^_: process_execution_invalid(spec, rt_static_text("keep_open's descriptor slot is already kept for this process"), err)
+        ^_: process_execution_invalid(spec, rt_static_text("keep_open's descriptor slot is already kept for this process"), failure)
         return true
     }
     if (refusal > I64{0}) {
-        ^_: compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_RESOLVE, process_execution_resource(spec), refusal, host_errno_cause(refusal), err)
+        ^_: compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_RESOLVE, process_execution_resource(spec), refusal, host_errno_cause(refusal), failure)
         return true
     }
     if !process_authority_bound(spec) -> return false
@@ -51,7 +51,7 @@ process_execution_keep_refused: fn(spec: I64, err: I64) -> Bool {
     ^at: I64{0}
     loop at < fd_word(dirs, I64{0}) {
         if (fd_word(fd_word(dirs, I64{16}), at * I64{24} + I64{8}) >= I64{3}) {
-            ^_: process_authority_refuse(spec, rt_static_text("authority-bound process execution cannot keep a parent handle open; refusing before spawn"), err)
+            ^_: process_authority_refuse(spec, rt_static_text("authority-bound process execution cannot keep a parent handle open; refusing before spawn"), failure)
             return true
         }
         at += I64{1}
@@ -59,17 +59,17 @@ process_execution_keep_refused: fn(spec: I64, err: I64) -> Bool {
     false
 }
 
-process_execution_launch: fn(spec: I64, collect: Bool, err: I64) -> I64 {
+process_execution_launch: fn(spec: I64, collect: Bool, failure: I64) -> I64 {
     comptime_serve_refuse(COMPTIME_REFUSED_PROCESS)
     jet_rt_world_reject_uncontrolled(I64{0})
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if process_execution_keep_refused(spec, err) -> return I64{0}
+    if process_execution_keep_refused(spec, failure) -> return I64{0}
     ^sandboxed: I64{0}
     if process_authority_bound(spec) {
-        sandboxed = process_authority_sandbox(spec, err)
+        sandboxed = process_authority_sandbox(spec, failure)
         if (sandboxed == I64{0}) { return I64{0} }
     }
-    native: process_execution_launch_native(if (sandboxed == I64{0}) -> spec else -> sandboxed, err)
+    native: process_execution_launch_native(if (sandboxed == I64{0}) -> spec else -> sandboxed, failure)
     jet_rt_handle_drop_process_spec(sandboxed)
     if (native == I64{0}) { return I64{0} }
     child: jet_rt_alloc(PROCESS_EXECUTION_BYTES, I64{8})
@@ -80,42 +80,42 @@ process_execution_launch: fn(spec: I64, collect: Bool, err: I64) -> I64 {
     fd_put(child, I64{72}, process_execution_now())
     fd_put(child, I64{80}, jet_rt_string_builder_new())
     fd_put(child, I64{88}, jet_rt_string_builder_new())
-    if (collect && !process_execution_collect_start(child, err)) {
+    if (collect && !process_execution_collect_start(child, failure)) {
         jet_rt_handle_drop_process_child(child)
         return I64{0}
     }
     child
 }
 
-#Export(c) jet_process_spec_plan: fn(spec: I64, ok: I64, err: I64) -> I64 {
-    if process_execution_keep_refused(spec, err) -> return I64{0}
+#Export(c) jet_process_spec_plan: fn(spec: I64, ok: I64, failure: I64) -> I64 {
+    if process_execution_keep_refused(spec, failure) -> return I64{0}
     if !process_authority_bound(spec) {
-        return process_execution_invalid(spec, rt_static_text("ProcessSpec.plan() requires an authority policy from .under(...)"), err)
+        return process_execution_invalid(spec, rt_static_text("ProcessSpec.plan() requires an authority policy from .under(...)"), failure)
     }
-    plan: process_authority_plan(spec, I64{0}, err)
+    plan: process_authority_plan(spec, I64{0}, failure)
     if (plan == I64{0}) { return I64{0} }
     fd_put(ok, I64{0}, plan)
     I64{1}
 }
 
-#Export(c) jet_process_spec_spawn: fn(spec: I64, ok: I64, err: I64) -> I64 {
-    child: process_execution_launch(spec, true, err)
+#Export(c) jet_process_spec_spawn: fn(spec: I64, ok: I64, failure: I64) -> I64 {
+    child: process_execution_launch(spec, true, failure)
     if (child == I64{0}) { return I64{0} }
     fd_put(ok, I64{0}, child)
     I64{1}
 }
 
-#Export(c) jet_process_spec_run: fn(spec: I64, ok: I64, err: I64) -> I64 {
-    child: process_execution_launch(spec, true, err)
+#Export(c) jet_process_spec_run: fn(spec: I64, ok: I64, failure: I64) -> I64 {
+    child: process_execution_launch(spec, true, failure)
     if (child == I64{0}) { return I64{0} }
-    result: process_execution_wait(child, ok, err)
+    result: process_execution_wait(child, ok, failure)
     jet_rt_handle_drop_process_child(child)
     result
 }
 
-#Export(c) jet_process_spec_run_checked: fn(spec: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_process_spec_run_checked: fn(spec: I64, ok: I64, failure: I64) -> I64 {
     scratch: jet_rt_alloc(I64{8}, I64{8})
-    result: jet_process_spec_run(spec, scratch, err)
+    result: jet_process_spec_run(spec, scratch, failure)
     if (result == I64{0}) {
         jet_rt_free(scratch, I64{8}, I64{8})
         return I64{0}
@@ -142,11 +142,11 @@ process_execution_launch: fn(spec: I64, collect: Bool, err: I64) -> I64 {
     }
     rt_text_append(cause, rt_text_data(errors), end)
     jet_rt_handle_drop_process_receipt(receipt)
-    process_execution_error(spec, HOST_IO_OP_CLOSE, jet_rt_string_builder_finish(cause), err)
+    process_execution_error(spec, HOST_IO_OP_CLOSE, jet_rt_string_builder_finish(cause), failure)
 }
 
-#Export(c) jet_process_child_wait: fn(child: I64, ok: I64, err: I64) -> I64 {
-    process_execution_wait(child, ok, err)
+#Export(c) jet_process_child_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
+    process_execution_wait(child, ok, failure)
 }
 
 #Export(c) jet_process_child_id: fn(child: I64) -> I64 {

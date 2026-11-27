@@ -3245,8 +3245,8 @@ jet_cli_run_settled: fn(step: ^^JetCLIRunStep, finish: Bool{true}) -> JetCLIRunS
 jet_cli_compile_kept: fn(file: String, source: String, color: Bool, json: Bool, options: BuildOptions, threads: Int?, program_args: [String], invocation: JetCLIInvocationAuthority?) -> JetCLIRunStep {
     ^step: JetCLIRunStep.Output{output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}}
     held: jet_cli_prepare_snapshot(file, file, [JetDriverSourceDocument]{}, color)
-    keep: if held == .Held(snapshot) -> jet_cli_script_keeper(file, options, snapshot) else -> None
-    if keep == .Val(kept) {
+    keeper: if held == .Held(snapshot) -> jet_cli_script_keeper(file, options, snapshot) else -> None
+    if keeper == .Val(kept) {
         if held == .Held(snapshot) {
             binary: "{jet_cli_build_dir_path(snapshot)}/{jet_cli_stem(file)}"
             if jet_cli_script_kept_run(kept, file, source, binary, color, json, options, program_args, invocation) == .Val(ran) {
@@ -3258,8 +3258,8 @@ jet_cli_compile_kept: fn(file: String, source: String, color: Bool, json: Bool, 
         .Held(snapshot) -> jet_cli_prepare_request(snapshot, color, threads, JetDriverCompileMode.Program)
         .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
     }
-    kept_core: jet_cli_script_with_core(keep, prepared)
-    compiled: jet_cli_compile_executable(prepared, None, options, jet_cli_script_input_log(kept_core), None, color)?
+    kept_core: jet_cli_script_with_core(keeper, prepared)
+    compiled: jet_cli_compile_executable(prepared, None, options, jet_cli_script_input_log(kept_core), None, color)
     if compiled.move() == {
         .Refused(refusal) -> { step = JetCLIRunStep.Output{output: refusal} }
         .Checked(result, inputs, snapshot) -> {
@@ -3271,18 +3271,18 @@ jet_cli_compile_kept: fn(file: String, source: String, color: Bool, json: Bool, 
 
 // Build a compiled `jet run` file, keep the program under `keep`
 // (ScriptCache.jet), then hand it to the main thread.
-jet_cli_script_build_and_run: fn(file: String, source: String, color: Bool, json: Bool, options: BuildOptions, program_args: [String], invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, keep: JetCLIScriptKeep?) -> JetCLIRunStep {
+jet_cli_script_build_and_run: fn(file: String, source: String, color: Bool, json: Bool, options: BuildOptions, program_args: [String], invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, keep keeper: JetCLIScriptKeep?) -> JetCLIRunStep {
     // The kept program's authority is the compile's own.
     authority: jet_cli_application_authority(result, None)
     built: jet_cli_run_build(file, source, color, options, false, json, invocation, result, inputs, snapshot)
     if built.move() == {
         .Failed(failure) -> JetCLIRunStep.Output{output: failure}
-        .Image(executable, path) -> jet_cli_script_launch(keep, authority, executable, file, path, program_args, options, invocation, color, json)
+        .Image(executable, path) -> jet_cli_script_launch(keeper, authority, executable, file, path, program_args, options, invocation, color, json)
     }
 }
 
-jet_cli_script_launch: fn(keep: JetCLIScriptKeep?, authority: JetCLIAuthority, executable: ^^X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, color: Bool, json: Bool) -> JetCLIRunStep {
-    if keep == .Val(kept) {
+jet_cli_script_launch: fn(keep keeper: JetCLIScriptKeep?, authority: JetCLIAuthority, executable: ^^X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, color: Bool, json: Bool) -> JetCLIRunStep {
+    if keeper == .Val(kept) {
         _: jet_cli_script_keep(kept, executable, authority, build_options_value(options, "optimize"))
     }
     JetCLIRunStep.Launch{executable: executable.move(), file: file, binary: binary, program_args: program_args, options: options, invocation: invocation, read_scope: jet_cli_run_read_scope(authority, invocation), verbose: false, color: color, json: json}
@@ -3882,7 +3882,7 @@ jet_cli_git_output: fn(root: String, args: [String]) -> String? {
 jet_cli_new_lock: fn(root: String) -> String {
     version: JET_VERSION
     parts: version.split(".").to_list()
-    channel: if parts.len() >= 2 -> "{parts[0]}.{parts[1]}" else -> version
+    release_channel: if parts.len() >= 2 -> "{parts[0]}.{parts[1]}" else -> version
     platform: "{cli_sys.arch()}-{cli_sys.name()}"
     id: "jet-{version}-{sha256_hex("{version}:{platform}").slice(0..<8)}"
     ^stamp: "\n[build.stamp]\n"
@@ -3897,7 +3897,7 @@ jet_cli_new_lock: fn(root: String) -> String {
         else -> { stamp = "{stamp}dirty = false\n" }
     }
     stamp = "{stamp}toolchain = \"{version}\"\nat = \"{jet_cli_rfc3339(cli_time.unix_ns())}\"\n"
-    "version = 1\n{stamp}\n[[toolchain]]\nid = \"{id}\"\nchannel = \"{channel}\"\nversion = \"{version}\"\noutput-hash = \"\"\nplatform = \"{platform}\"\nprovenance = \"jet-{version} via toolchain\"\n\n[root]\ndependencies = []\n"
+    "version = 1\n{stamp}\n[[toolchain]]\nid = \"{id}\"\nchannel = \"{release_channel}\"\nversion = \"{version}\"\noutput-hash = \"\"\nplatform = \"{platform}\"\nprovenance = \"jet-{version} via toolchain\"\n\n[root]\ndependencies = []\n"
 }
 
 jet_cli_new_failed: fn(code: String, what: String, fix: String, color: Bool) -> JetDriverVerbOutput Never! {

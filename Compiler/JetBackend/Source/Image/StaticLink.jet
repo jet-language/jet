@@ -1704,9 +1704,9 @@ x64_fault_report_object: fn() -> [U8] Never! {
 //   finds nothing.
 link_eh_shims: fn(c: LinkContext, s: ^LinkSynth) Never! {
     startup: link_shim_wanted(c, "__jet_eh_startup")
-    find: link_shim_wanted(c, "_dl_find_object")
+    find_value: link_shim_wanted(c, "_dl_find_object")
     unwinder: link_defined_name(c, "_Unwind_Find_FDE")
-    lazy: startup && find && unwinder
+    lazy: startup && find_value && unwinder
     if startup {
         link_synth_function(^s, "__jet_eh_startup")
         if {
@@ -1721,7 +1721,7 @@ link_eh_shims: fn(c: LinkContext, s: ^LinkSynth) Never! {
             }
         }
     }
-    if !find {
+    if !find_value {
         return
     }
     link_synth_function(^s, "_dl_find_object")
@@ -3245,12 +3245,12 @@ link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) N
 // The live rows the image writer emits from file bytes, in emit order: the
 // loaded classes' rows (link_write_contents), then the debug groups' rows
 // (link_write_sections).
-link_emitted_rows: fn(l: LinkLayout, debug: LinkDebug) -> [Int] Never! {
+link_emitted_rows: fn(l: LinkLayout, debug_value: LinkDebug) -> [Int] Never! {
     ^rows: [Int]{}
     loop class in link_file_classes() {
         if class != LINK_EH -> rows.extend(l.order[class])
     }
-    loop group in 0..<debug.rows.len() -> rows.extend(debug.rows[group])
+    loop group in 0..<debug_value.rows.len() -> rows.extend(debug_value.rows[group])
     rows
 }
 
@@ -3549,8 +3549,8 @@ LinkSectionHeader: struct {
 // the image has no `.debug_*` section whatever the directly linked objects
 // carry: the program object's, the Jet runtime object's and C objects' alike.
 link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug Never! {
-    ^debug: LinkDebug{names: [String]{}, rows: [[Int]]{}, sizes: [Int]{}}
-    if !debug_info -> return debug
+    ^debug_value: LinkDebug{names: [String]{}, rows: [[Int]]{}, sizes: [Int]{}}
+    if !debug_info -> return debug_value
     // Each section name's group (-1: none yet) by its id in `group_names`.
     ^group_names: name_table_sized(64)
     ^group_of: [Int]{-1}
@@ -3570,13 +3570,13 @@ link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug Never! {
             loop group_of.len() <= name_id -> group_of.push(-1)
             ^group: group_of[name_id]
             if group < 0 {
-                group = debug.names.len()
+                group = debug_value.names.len()
                 group_of[name_id] = group
-                debug.names.push(name)
-                debug.rows.push([Int]{})
-                debug.sizes.push(0)
+                debug_value.names.push(name)
+                debug_value.rows.push([Int]{})
+                debug_value.sizes.push(0)
             }
-            offset: link_align(debug.sizes[group], link_sec_align(c, obj, s))
+            offset: link_align(debug_value.sizes[group], link_sec_align(c, obj, s))
             row: c.live_secs.len()
             c.live[s] = row
             c.live_secs.push(s)
@@ -3584,11 +3584,11 @@ link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug Never! {
             c.live_addr.push(offset)
             c.rel_base.push(c.rel_slot.len())
             loop _ in 0..<link_rel_count(c, obj, s) -> c.rel_slot.push(-1)
-            debug.rows[group].push(row)
-            debug.sizes[group] = offset + link_sec_size(c, obj, s)
+            debug_value.rows[group].push(row)
+            debug_value.sizes[group] = offset + link_sec_size(c, obj, s)
         }
     }
-    debug
+    debug_value
 }
 
 // The address range of a layout class's rows (empty when it has none).
@@ -3693,7 +3693,7 @@ link_local_syms_parts: fn(c: LinkContext, class_headers: [Int], obj: Int, bounds
     done
 }
 
-link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug: LinkDebug, pieces: ^LinkPieces, side: Bool, threads: CompilerThreads{compiler_threads_single()}) Never! {
+link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, side: Bool, threads: CompilerThreads{compiler_threads_single()}) Never! {
     ^headers: [LinkSectionHeader]{}
     ^class_headers: [Int]{}
     loop _ in 0..<LINK_CLASSES -> class_headers.push(-1)
@@ -3720,8 +3720,8 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug: LinkD
             headers.push(LinkSectionHeader{name: ".got", kind: if side -> LINK_SHT_NOBITS else -> LINK_SHT_PROGBITS, flags: 3, addr: c.got_start, offset: link_file_offset(c, l, LINK_RELRO, c.got_start), size: 8 * c.got_keys.len(), link: 0, info: 0, align: 8, entry_size: 8})
         }
     }
-    sections: link_debug_bytes(^c, debug, ^pieces, l.text_start, l.text_end)
-    loop (group, name) in debug.names {
+    sections: link_debug_bytes(c, debug_value, pieces, l.text_start, l.text_end)
+    loop (group, name) in debug_value.names {
         start: out.len()
         out.extend(sections[group])
         headers.push(LinkSectionHeader{name: name, kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: sections[group].len(), link: 0, info: 0, align: 1, entry_size: 0})
@@ -4010,18 +4010,18 @@ link_crc32_multiply: fn(a: Int, b: Int) -> Int Never! {
 // release trace has the same text as a dev one. Empty when the link holds
 // no live jet_rt_context_trace or no table. The side debug file gets its
 // own copy: the rows' bytes are copied, not taken.
-link_trace_lines: fn(c: ^LinkContext, debug: LinkDebug, pieces: LinkPieces, l: LinkLayout) -> [U8] Never! {
+link_trace_lines: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: LinkPieces, l: LinkLayout) -> [U8] Never! {
     global: link_global_named(c, "jet_rt_context_trace")
     if global < 0 -> return [U8]{}
     final: link_final(c, global)
     if c.g_kind[final] != LINK_G_FILE || c.g_section[final] < 0 || link_live_row(c, c.g_section[final]) < 0 {
         return [U8]{}
     }
-    loop (group, name) in debug.names {
+    loop (group, name) in debug_value.names {
         if name != ".debug_jetline" -> next
         ^bytes: [U8]{}
-        loop row in debug.rows[group] {
-            link_pad_to(^bytes, c.live_addr[row], 0)
+        loop row in debug_value.rows[group] {
+            link_pad_to(bytes, c.live_addr[row], 0)
             if {
                 pieces.bytes.len() == 0 -> {
                     ^errors: [String]{}
@@ -4034,8 +4034,8 @@ link_trace_lines: fn(c: ^LinkContext, debug: LinkDebug, pieces: LinkPieces, l: L
                 else -> { bytes.extend(pieces.bytes[row][0..<pieces.bytes[row].len()]) }
             }
         }
-        link_pad_to(^bytes, debug.sizes[group], 0)
-        if !link_jetline_link(^bytes, l.text_start, l.text_end) -> return [U8]{}
+        link_pad_to(bytes, debug_value.sizes[group], 0)
+        if !link_jetline_link(bytes, l.text_start, l.text_end) -> return [U8]{}
         return bytes
     }
     [U8]{}
@@ -4044,12 +4044,12 @@ link_trace_lines: fn(c: ^LinkContext, debug: LinkDebug, pieces: LinkPieces, l: L
 // The side debug file of the image `image`, laid out as `l` (whose build-id
 // note holds a zero id): its ELF header with no program headers, the note,
 // the debug sections, symbol table and section headers (link_write_sections).
-link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug: LinkDebug, pieces: ^LinkPieces, threads: CompilerThreads{compiler_threads_single()}) -> [U8] Never! {
+link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, threads: CompilerThreads{compiler_threads_single()}) -> [U8] Never! {
     note: l.note_at - c.base
     ^out: [U8]{}
     if c.live_secs.len() > 256 {
         ^debug_total: 0
-        loop sz in debug.sizes -> debug_total += sz
+        loop sz in debug_value.sizes -> debug_total += sz
         ^sym_est: 1 + c.g_name.len()
         loop obj in 0..<c.obj_name.len() -> sym_est += c.obj_first_global[obj]
         eh_est: if c.eh_debug -> c.eh_size else -> 0
@@ -4059,7 +4059,7 @@ link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug: LinkDebu
     link_put64(^out, 32, 0)
     loop at in 54..<58 -> out[at] = U8{0}
     out.extend(image[note..<note + LINK_BUILD_ID_NOTE_SIZE])
-    link_write_sections(^c, ^out, l, debug, ^pieces, true, threads)
+    link_write_sections(c, out, l, debug_value, pieces, true, threads)
     out
 }
 
@@ -4827,34 +4827,34 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     // section headers) follows the loaded data, so profilers and debuggers
     // name the code; under `split` it is the side debug file, which the
     // image's build id names. A packed layout's code comes last.
-    debug: link_debug_sections(^c, debug_info)
+    debug_value: link_debug_sections(c, debug_info)
     // The sections' bytes, relocated on the threads, then written in order.
-    ^emitted: link_emit_pieces(c, link_emitted_rows(layout, debug), threads)
+    ^emitted: link_emit_pieces(c, link_emitted_rows(layout, debug_value), threads)
     c = emitted.context.move()
     ^image: link_write(^c, layout, entry, ^emitted.pieces)
     ^debug_file: [U8]{}
     ^build_id: [U8]{}
     if {
         debug_link == .Val(name) -> {
-            lines: link_trace_lines(^c, debug, emitted.pieces, layout)
-            debug_file = link_debug_file(^c, image, layout, debug, ^emitted.pieces, threads)
-            crc: link_image_note_section(^image, layout, c.base, lines.move(), name)
-            link_write_code(^c, ^image, layout, ^emitted.pieces)
-            build_id = link_build_id(^image, ^debug_file, layout.note_at - c.base)
-            link_debug_link_crc(^image, crc, debug_file, threads)
+            lines: link_trace_lines(c, debug_value, emitted.pieces, layout)
+            debug_file = link_debug_file(c, image, layout, debug_value, emitted.pieces, threads)
+            crc: link_image_note_section(image, layout, c.base, lines.move(), name)
+            link_write_code(c, image, layout, emitted.pieces)
+            build_id = link_build_id(image, debug_file, layout.note_at - c.base)
+            link_debug_link_crc(image, crc, debug_file, threads)
         }
         else -> {
             if c.live_secs.len() > 256 {
                 ^debug_total: 0
-                loop sz in debug.sizes -> debug_total += sz
+                loop sz in debug_value.sizes -> debug_total += sz
                 ^sym_est: 1 + c.g_name.len()
                 loop obj in 0..<c.obj_name.len() -> sym_est += c.obj_first_global[obj]
                 text_est: if layout.packed && layout.text_end > layout.text_start -> layout.text_end - layout.text_start + LINK_PAGE else -> 0
                 full_est: image.len() + debug_total + sym_est * 64 + text_est + 65536
                 if full_est > image.len() -> image.try_reserve(full_est) ?? ()
             }
-            link_write_sections(^c, ^image, layout, debug, ^emitted.pieces, false, threads)
-            link_write_code(^c, ^image, layout, ^emitted.pieces)
+            link_write_sections(c, image, layout, debug_value, emitted.pieces, false, threads)
+            link_write_code(c, image, layout, emitted.pieces)
         }
     }
     if c.errors.len() > 0 -> return link_resident_failure(c.errors.move())

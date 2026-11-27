@@ -178,9 +178,9 @@ jfmt_type_text: fn(f: JetFmt, ty: Type) -> String {
 
 // R3: a direct returned struct literal already has its
 // type from the function contract, so its `Type.` head is redundant.
-jfmt_struct_lit_head_is_redundant: fn(f: JetFmt, type_name: String, type_args: [Type], import_ns: String?) -> Bool {
+jfmt_struct_lit_head_is_redundant: fn(f: JetFmt, struct_type_name: String, type_args: [Type], import_ns: String?) -> Bool {
     expected: f.expected_return_type ?? return false
-    name: if import_ns == .Val(ns) -> "{ns}.{type_name}" else -> type_name
+    name: if import_ns == .Val(ns) -> "{ns}.{struct_type_name}" else -> struct_type_name
     if expected == {
         .Named(expected_name) -> type_args.len() == 0 && expected_name == name
         .Apply(expected_name, args) -> {
@@ -1027,8 +1027,8 @@ jfmt_fmt_marked_type: fn(f: ^JetFmt, ty: Type) {
 }
 
 // The error contract `E!` / `(E1 | E2)!`.
-jfmt_fmt_error_contract: fn(f: ^JetFmt, err: Type) {
-    jfmt_fmt_marked_type(^f, err)
+jfmt_fmt_error_contract: fn(f: ^JetFmt, err_type: Type) {
+    jfmt_fmt_marked_type(^f, err_type)
     jfmt_write(^f, "!")
 }
 
@@ -1043,22 +1043,22 @@ jfmt_fmt_return_type: fn(f: ^JetFmt, ty: Type) { jfmt_fmt_type(^f, ty) }
 // `Owner<Args>.Name{ … }` head (an enum variant, or a module's type) on the
 // owner, so they print there: `Tree.Node<Int>{ … }` would read back as a
 // typed literal.
-jfmt_fmt_named_struct_head: fn(f: ^JetFmt, type_name: String, type_args: [Type], import_ns: String?, source_span: Span?) {
+jfmt_fmt_named_struct_head: fn(f: ^JetFmt, struct_type_name: String, type_args: [Type], import_ns: String?, source_span: Span?) {
     if import_ns == .Val(ns) {
         jfmt_write(^f, ns)
         jfmt_fmt_struct_head_type_args(^f, type_args, source_span)
         jfmt_write(^f, ".")
-        jfmt_write(^f, type_name)
+        jfmt_write(^f, struct_type_name)
         return
     }
-    dot: type_name.find(".")
+    dot: struct_type_name.find(".")
     if dot <= 0 {
-        jfmt_write(^f, type_name)
+        jfmt_write(^f, struct_type_name)
         jfmt_fmt_struct_head_type_args(^f, type_args, source_span)
         return
     }
     // `find` counts bytes, so the head is cut from the bytes.
-    bytes: type_name.bytes()
+    bytes: struct_type_name.bytes()
     jfmt_write(^f, foundation_byte_text(bytes, 0, dot))
     jfmt_fmt_struct_head_type_args(^f, type_args, source_span)
     jfmt_write(^f, foundation_byte_text(bytes, dot, bytes.len()))
@@ -1143,8 +1143,8 @@ jfmt_fmt_record_fields: fn(f: ^JetFmt, fields: [ExprField], span: Span, multilin
 // record, and a record with a comment between its braces and the body's keep
 // their inner braces.
 jfmt_is_record_body: fn(f: JetFmt, value: Expr, one_field: Bool) -> Bool Never! {
-    value == .StructLit(type_name, _, _, _, fields, inferred, _, _) ?? return false
-    if !inferred || type_name != "" -> return false
+    value == .StructLit(struct_type_name, _, _, _, fields, inferred, _, _) ?? return false
+    if !inferred || struct_type_name != "" -> return false
     if !jfmt_value_was_braced(f, value) -> return true
     if jfmt_braced_value_has_outer_comment(f, value) -> return false
     if fields.len() >= 2 -> return true
@@ -1373,14 +1373,14 @@ jfmt_enum_lit_arg_span: fn(arg: EnumLitArg) -> Span Never! {
     }
 }
 
-jfmt_fmt_enum_lit: fn(f: ^JetFmt, type_name: String, variant: String, variant_span: Span?, args: [EnumLitArg], leading_dot: Bool, span: Span) {
+jfmt_fmt_enum_lit: fn(f: ^JetFmt, enum_type_name: String, variant: String, variant_span: Span?, args: [EnumLitArg], leading_dot: Bool, span: Span) {
     head_at: jfmt_write_at(f)
     if {
-        type_name.len() == 0 -> {
+        enum_type_name.len() == 0 -> {
             if leading_dot -> jfmt_write(^f, ".")
         }
         else -> {
-            jfmt_write(^f, type_name)
+            jfmt_write(^f, enum_type_name)
             jfmt_write(^f, ".")
         }
     }
@@ -1390,7 +1390,7 @@ jfmt_fmt_enum_lit: fn(f: ^JetFmt, type_name: String, variant: String, variant_sp
     }
     // `Val(value)` holds exactly one value and its parser takes no trailing
     // comma, so it prints inline like the Present form.
-    if type_name.len() == 0 && !leading_dot && variant == "Val" && args.len() == 1 && args[0] == .Positional(value) {
+    if enum_type_name.len() == 0 && !leading_dot && variant == "Val" && args.len() == 1 && args[0] == .Positional(value) {
         jfmt_write(^f, "(")
         jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, ")")
@@ -1404,7 +1404,7 @@ jfmt_fmt_enum_lit: fn(f: ^JetFmt, type_name: String, variant: String, variant_sp
         .Named(_, _) -> true
         .Positional(_) -> false
     }
-    statement_head: type_name.len() == 0 && leading_dot && f.stmt_head_at == head_at
+    statement_head: enum_type_name.len() == 0 && leading_dot && f.stmt_head_at == head_at
     braces: named && !f.in_condition && !statement_head
     jfmt_write(^f, if braces -> "{{" else -> "(")
     source_start: if variant_span == .Val(source) -> source.end else -> span.start

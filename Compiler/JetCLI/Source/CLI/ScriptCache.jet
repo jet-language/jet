@@ -130,17 +130,17 @@ jet_cli_script_toolchain: fn(identity: String, options: BuildOptions, entry: Str
 // keeps nothing (None). A source jet supplied as text (no file) is named by
 // its text's hash instead (jet_cli_script_text_identity). Core built into jet
 // has no rows: the executable's row names it.
-jet_cli_script_core_rows: fn(keep: JetCLIScriptKeep) -> [String]? {
+jet_cli_script_core_rows: fn(keeper: JetCLIScriptKeep) -> [String]? {
     ^rows: [String]{}
-    if keep.core_root == "" -> return Val(rows)
-    loop row in keep.core {
+    if keeper.core_root == "" -> return Val(rows)
+    loop row in keeper.core {
         permit: row.text.guard_read()
         compiled: permit.value.text ?? next
         if permit.value.file == "" {
             rows.push("{row.path} {jet_cli_script_text_identity(compiled)}")
             next
         }
-        file: jet_cli_authority_path(keep.core_root, row.path)
+        file: jet_cli_authority_path(keeper.core_root, row.path)
         stat: cli_files.stat(file) ?? return None
         if (cli_files.read(file) ?? return None) != compiled -> return None
         rows.push("{row.path} {jet_cli_script_file_identity(stat)}")
@@ -428,8 +428,8 @@ jet_cli_kept_entry: fn(file: String, kind: String) -> Bool Never! {
 // then the toolchain rows and the rows of the Core files the compile read
 // (jet_cli_script_core_rows). The read paths are tab-separated: a scope
 // argument can hold a comma but never a tab (effect_scope_argument_valid).
-jet_cli_script_record_encode: fn(program: String, keep: JetCLIScriptKeep, level: String, authority: JetCLIAuthority, core_rows: [String]) -> String Never! {
-    head: "{JET_CLI_SCRIPT_RECORD}\n{program}\n{keep.sources}\n{level}\n{authority.required.join(",")}\n{authority.granted.join(",")}\n{authority.denied.join(",")}\n{authority.authority}\n{authority.read_scope.join("\t")}\n{keep.toolchain}"
+jet_cli_script_record_encode: fn(program: String, keeper: JetCLIScriptKeep, level: String, authority: JetCLIAuthority, core_rows: [String]) -> String Never! {
+    head: "{JET_CLI_SCRIPT_RECORD}\n{program}\n{keeper.sources}\n{level}\n{authority.required.join(",")}\n{authority.granted.join(",")}\n{authority.denied.join(",")}\n{authority.authority}\n{authority.read_scope.join("\t")}\n{keeper.toolchain}"
     if core_rows.len() == 0 -> return head
     "{head}\n{core_rows.join("\n")}"
 }
@@ -453,13 +453,13 @@ jet_cli_script_record_program: fn(rows: [String]) -> String? Never! {
 // from memory as a compiled one does, or from the file `binary` (Host.jet
 // jet_cli_run_step). A program a concurrent keep removed before it was read
 // is a miss too.
-jet_cli_script_kept_run: fn(keep: JetCLIScriptKeep, file: String, source: String, binary: String, color: Bool, json: Bool, options: BuildOptions, program_args: [String], invocation: JetCLIInvocationAuthority?) -> JetCLIRunStep? {
+jet_cli_script_kept_run: fn(keeper: JetCLIScriptKeep, file: String, source: String, binary: String, color: Bool, json: Bool, options: BuildOptions, program_args: [String], invocation: JetCLIInvocationAuthority?) -> JetCLIRunStep? {
     directory: jet_cli_script_cache_dir() ?? return None
-    record: "{directory}/{keep.slot}.run"
+    record: "{directory}/{keeper.slot}.run"
     text: cli_files.read(record) ?? return None
     rows: text.split("\n").to_list()
     program: jet_cli_script_record_program(rows) ?? return None
-    if !jet_cli_script_record_matches(rows, keep) || rows[3] != build_options_value(options, "optimize") {
+    if !jet_cli_script_record_matches(rows, keeper) || rows[3] != build_options_value(options, "optimize") {
         return None
     }
     executable: x64_executable_kept("{directory}/{program}") ?? return None
@@ -477,9 +477,9 @@ jet_cli_script_kept_run: fn(keep: JetCLIScriptKeep, file: String, source: String
 // Whether the complete slot record `rows` names exactly `keep`'s sources and
 // toolchain, each Core file it names still has the identity it records, and
 // each Core source jet supplies as text still hashes as recorded.
-jet_cli_script_record_matches: fn(rows: [String], keep: JetCLIScriptKeep) -> Bool {
+jet_cli_script_record_matches: fn(rows: [String], keeper: JetCLIScriptKeep) -> Bool {
     end: JET_CLI_SCRIPT_RECORD_HEAD + JET_CLI_SCRIPT_TOOLCHAIN_ROWS
-    if rows[2] != keep.sources || rows.len() < end || rows[JET_CLI_SCRIPT_RECORD_HEAD..<end].join("\n") != keep.toolchain {
+    if rows[2] != keeper.sources || rows.len() < end || rows[JET_CLI_SCRIPT_RECORD_HEAD..<end].join("\n") != keeper.toolchain {
         return false
     }
     loop row in rows[end..<rows.len()] {
@@ -489,7 +489,7 @@ jet_cli_script_record_matches: fn(rows: [String], keep: JetCLIScriptKeep) -> Boo
             if supplied != named.tail -> return false
             next
         }
-        stat: cli_files.stat(jet_cli_authority_path(keep.core_root, named.head)) ?? return false
+        stat: cli_files.stat(jet_cli_authority_path(keeper.core_root, named.head)) ?? return false
         if jet_cli_script_file_identity(stat) != named.tail -> return false
     }
     true
@@ -581,15 +581,15 @@ jet_cli_script_keeper: fn(entered: String, options: BuildOptions, snapshot: JetD
 // `keep` with the Core rows `prepared` compiles against. A copied row shares
 // its text cell, so once the compile ends the rows show which Core files it
 // read (jet_cli_script_core_rows).
-jet_cli_script_with_core: fn(keep: JetCLIScriptKeep?, prepared: JetCLIPrepared) -> JetCLIScriptKeep? {
-    ^kept: (keep ?? return None).copy()
+jet_cli_script_with_core: fn(keeper: JetCLIScriptKeep?, prepared: JetCLIPrepared) -> JetCLIScriptKeep? {
+    ^kept: (keeper ?? return None).copy()
     if prepared == .Prepared(request, _) -> kept.core = request.core_sources.copy()
     Val(kept.move())
 }
 
 // The comptime input log a kept compile records into.
-jet_cli_script_input_log: fn(keep: JetCLIScriptKeep?) -> Shared<JetDriverComptimeInputLog>? Never! {
-    kept: keep ?? return None
+jet_cli_script_input_log: fn(keeper: JetCLIScriptKeep?) -> Shared<JetDriverComptimeInputLog>? Never! {
+    kept: keeper ?? return None
     // copy: the compile and the keeper share the one log.
     Val(kept.input_log.copy())
 }
@@ -613,25 +613,25 @@ jet_cli_script_inputs_read: fn(log: Shared<JetDriverComptimeInputLog>) -> Int Ne
 // (jet_cli_script_record_put), so a concurrent run never sees a partial one.
 // A cache that can't be written leaves the next run to compile again.
 // Returns whether the program was kept.
-jet_cli_script_keep: fn(keep: JetCLIScriptKeep, executable: X64Executable, authority: JetCLIAuthority, level: String) -> Bool {
-    if jet_cli_script_inputs_read(keep.input_log) > 0 -> return false
-    core_rows: jet_cli_script_core_rows(keep) ?? return false
+jet_cli_script_keep: fn(keeper: JetCLIScriptKeep, executable: X64Executable, authority: JetCLIAuthority, level: String) -> Bool {
+    if jet_cli_script_inputs_read(keeper.input_log) > 0 -> return false
+    core_rows: jet_cli_script_core_rows(keeper) ?? return false
     directory: jet_cli_script_cache_dir() ?? return false
     cli_files.create_dir_all(directory) ?? return false
-    record: "{directory}/{keep.slot}.run"
+    record: "{directory}/{keeper.slot}.run"
     previous: if cli_files.read(record) == {
         .Ok(text) -> jet_cli_script_record_program(text.split("\n").to_list())
         .Err(_) -> None
     }
     pid: cli_sys.pid()
-    program: "{keep.slot}-{pid}-{keep.sources}"
+    program: "{keeper.slot}-{pid}-{keeper.sources}"
     staged: "{directory}/{program}.tmp"
     if x64_executable_keep(executable, staged) != "" {
         cli_files.remove(staged).drop("a partial program is never named by a record")
         return false
     }
     cli_files.rename(staged, "{directory}/{program}") ?? return false
-    if !jet_cli_script_record_put(record, jet_cli_script_record_encode(program, keep, level, authority, core_rows)) {
+    if !jet_cli_script_record_put(record, jet_cli_script_record_encode(program, keeper, level, authority, core_rows)) {
         return false
     }
     if previous == .Val(old) {

@@ -366,9 +366,9 @@ mod_granted_path: fn(path: I64, roots: I64, count: I64, error: I64) -> I64 {
 #Export(c) jet_mod_os_raw: fn() -> I64 { jet_rt_string_clone(rt_static_text("linux")) }
 
 // Grant the path, then read the whole artifact into a new loader context.
-#Export(c) jet_mod_read_context_raw: fn(path: I64, roots: I64, count: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_mod_read_context_raw: fn(path: I64, roots: I64, count: I64, ok: I64, failure: I64) -> I64 {
     granted: if (roots == I64{0} || count <= I64{0}) -> I64{0} else -> count
-    source: mod_granted_path(path, roots, granted, err)
+    source: mod_granted_path(path, roots, granted, failure)
     if (source == I64{0}) { return I64{0} }
     name: fd_c_path(source)
     output: jet_rt_alloc(I64{24}, I64{8})
@@ -382,7 +382,7 @@ mod_granted_path: fn(path: I64, roots: I64, count: I64, error: I64) -> I64 {
         jet_rt_string_builder_push(reason, rt_static_text("`: "))
         host_errno_cause_append(reason, -code)
         jet_rt_string_drop(source)
-        rt_text_store(err, reason)
+        rt_text_store(failure, reason)
         return I64{0}
     }
     jet_rt_string_drop(source)
@@ -606,10 +606,10 @@ mod_parse: fn(context: I64) -> I64 {
     I64{0}
 }
 
-#Export(c) jet_mod_parse_context_raw: fn(id: I64, err: I64) -> I64 {
+#Export(c) jet_mod_parse_context_raw: fn(id: I64, error_value: I64) -> I64 {
     failure: mod_parse(jet_int_owned_to_i64(id))
     if (failure != I64{0}) {
-        rt_text_store(err, failure)
+        rt_text_store(error_value, failure)
         return I64{0}
     }
     I64{1}
@@ -793,10 +793,10 @@ mod_check: fn(context: I64) -> I64 {
     I64{0}
 }
 
-#Export(c) jet_mod_check_context_raw: fn(id: I64, err: I64) -> I64 {
+#Export(c) jet_mod_check_context_raw: fn(id: I64, error_value: I64) -> I64 {
     failure: mod_check(jet_int_owned_to_i64(id))
     if (failure != I64{0}) {
-        rt_text_store(err, failure)
+        rt_text_store(error_value, failure)
         return I64{0}
     }
     I64{1}
@@ -839,7 +839,7 @@ mod_stage_error: fn(errno: I64) -> I64 {
 
 // Write the payload to a new `$TMPDIR/jet-mod-<pid>-<serial>.so` (created
 // exclusively; the first free serial). Close removes it unless finish kept it.
-#Export(c) jet_mod_stage_context_raw: fn(id: I64, err: I64) -> I64 {
+#Export(c) jet_mod_stage_context_raw: fn(id: I64, error_value: I64) -> I64 {
     context: jet_int_owned_to_i64(id)
     directory: jet_fs_temp_directory_raw()
     pid: host_call(I64{39}, I64{0}, I64{0}, I64{0})
@@ -868,7 +868,7 @@ mod_stage_error: fn(errno: I64) -> I64 {
     jet_rt_string_drop(directory)
     if (fd < I64{0}) {
         jet_rt_string_drop(staged)
-        rt_text_store(err, mod_stage_error(-fd))
+        rt_text_store(error_value, mod_stage_error(-fd))
         return I64{0}
     }
     data: wrapping(mod_word(context, MOD_BYTES) + mod_word(context, MOD_PAYLOAD))
@@ -894,8 +894,8 @@ mod_stage_error: fn(errno: I64) -> I64 {
         mod_unlink(staged)
         jet_rt_string_drop(staged)
         if (failure < I64{0}) {
-            rt_text_store(err, jet_rt_string_clone(rt_static_text("cannot stage library payload: failed to write whole buffer")))
-        } else { rt_text_store(err, mod_stage_error(failure)) }
+            rt_text_store(error_value, jet_rt_string_clone(rt_static_text("cannot stage library payload: failed to write whole buffer")))
+        } else { rt_text_store(error_value, mod_stage_error(failure)) }
         return I64{0}
     }
     mod_put(context, MOD_STAGED, staged)
@@ -903,12 +903,12 @@ mod_stage_error: fn(errno: I64) -> I64 {
 }
 
 // Mapping needs the OS loader, which the static runtime does not have.
-#Export(c) jet_mod_open_context_raw: fn(id: I64, err: I64) -> I64 {
+#Export(c) jet_mod_open_context_raw: fn(id: I64, failure: I64) -> I64 {
     context: jet_int_owned_to_i64(id)
     reason: mod_reason(rt_static_text("Unsupported: "), rt_static_text("cannot map library `"))
     mod_push_span(reason, context, MOD_LIBRARY_NAME)
     jet_rt_string_builder_push(reason, rt_static_text("`: the statically linked Jet runtime has no native library loader"))
-    rt_text_store(err, reason)
+    rt_text_store(failure, reason)
     I64{0}
 }
 
@@ -925,17 +925,17 @@ mod_stage_error: fn(errno: I64) -> I64 {
 }
 
 // Symbol lookup needs a mapped payload; no context holds one.
-mod_unmapped: fn(err: I64) -> I64 {
-    rt_text_store(err, jet_rt_string_clone(rt_static_text("native loader is unavailable on this target")))
+mod_unmapped: fn(failure: I64) -> I64 {
+    rt_text_store(failure, jet_rt_string_clone(rt_static_text("native loader is unavailable on this target")))
     I64{0}
 }
 
-#Export(c) jet_mod_resolve_export_raw: fn(_id: I64, _index: I64, err: I64) -> I64 {
-    mod_unmapped(err)
+#Export(c) jet_mod_resolve_export_raw: fn(_id: I64, _index: I64, failure: I64) -> I64 {
+    mod_unmapped(failure)
 }
 
-#Export(c) jet_mod_resolve_symbol_raw: fn(_id: I64, _symbol: I64, err: I64) -> I64 {
-    mod_unmapped(err)
+#Export(c) jet_mod_resolve_symbol_raw: fn(_id: I64, _symbol: I64, failure: I64) -> I64 {
+    mod_unmapped(failure)
 }
 
 // Release the context; a payload still staged here is removed.

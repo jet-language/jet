@@ -934,7 +934,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     }
     workers: ir_x64_admit(threads, count, total, IR_X64_SELECT_NS_PER_INSTRUCTION)
     ^functions: [X64CompiledFunction]{}
-    ^debug: [X64FunctionDebug]{}
+    ^debug_value: [X64FunctionDebug]{}
     ^variables: [[X64DebugVariable]]{}
     ^errors: [String]{}
     if workers <= 1 {
@@ -963,7 +963,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
             }
             if compiled.log.len() > 0 -> log.extend(compiler_take_rows<String>(^compiled.log))
             functions.push(compiled.function.move())
-            debug.push(compiled.debug.move())
+            debug_value.push(compiled.debug.move())
             variables.push(compiled.variables.move())
         }
         if fast.use_indexed_rt -> tables.runtime_symbols = fast.runtime_symbols.move()
@@ -971,7 +971,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
         if trace_sink == .Val(sink) -> sink.begin("ir.x64.tables_finish", "", -1, -1)
         ir_x64_tables_finish(m, ^tables)
         if trace_sink == .Val(sink) -> sink.end("ir.x64.tables_finish", m.types.len())
-        return IRX64Result{program: m.move(), functions: functions.move(), debug: debug.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: threads, log: log.move()}
+        return IRX64Result{program: m.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: threads, log: log.move()}
     }
     ^seats: [IRX64Seat]{}
     loop _ in 0..<workers -> seats.push(IRX64Seat{row: -1})
@@ -1001,7 +1001,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     if shells.fast.use_indexed_rt -> tables.runtime_symbols = shells.fast.runtime_symbols.move()
     has_stops: stops.len() == count
     functions.try_reserve(count) ?? ()
-    debug.try_reserve(count) ?? ()
+    debug_value.try_reserve(count) ?? ()
     variables.try_reserve(count) ?? ()
     // Reverse once so popping yields rows 0..<count in forward order, avoiding
     // temporary 60k-row staging arrays and extra reversals.
@@ -1031,14 +1031,14 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
                 }
             }
             functions.push(fn_out.move())
-            debug.push(selected.debug.move())
+            debug_value.push(selected.debug.move())
             variables.push(selected.variables.move())
         } else {
             errors.push("{program_back.functions[row].name}: selection stopped: {stop}")
             ir_x64_tables_add_into(^tables, program_back.functions[row], IRX64Uses{}, ^rows)
             ir_x64_tables_heat(^tables, rows, [Int]{}, [Int]{})
             functions.push(X64CompiledFunction{id: X64FunctionID{value: row}, name: program_back.functions[row].name, code: [U8]{}, relocs: [X64Reloc]{}, align: X64_FUNCTION_ALIGN})
-            debug.push(X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [X64VariableRange]{}})
+            debug_value.push(X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [X64VariableRange]{}})
             variables.push([X64DebugVariable]{})
         }
     }
@@ -1046,7 +1046,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     if trace_sink == .Val(sink) -> sink.begin("ir.x64.tables_finish", "", -1, -1)
     ir_x64_tables_finish(program_back, ^tables)
     if trace_sink == .Val(sink) -> sink.end("ir.x64.tables_finish", program_back.types.len())
-    IRX64Result{program: program_back.move(), functions: functions.move(), debug: debug.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: threads, log: log.move()}
+    IRX64Result{program: program_back.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: threads, log: log.move()}
 }
 
 // O(N) 3-bucket claim order for fast_o0: heavy functions (>= 512 ops, sorted
@@ -1711,15 +1711,15 @@ IRX64ReachedPair: struct {
 
 ir_x64_reached_pair: fn(functions_in: ^^[X64CompiledFunction], debug_in: ^^[X64FunctionDebug], roots: [Int], main: Bool) -> IRX64ReachedPair Never! {
     ^functions: functions_in.move()
-    ^debug: debug_in.move()
-    ir_x64_reached_only(^functions, ^debug, roots, main)
-    IRX64ReachedPair{functions: functions.move(), debug: debug.move()}
+    ^debug_value: debug_in.move()
+    ir_x64_reached_only(functions, debug_value, roots, main)
+    IRX64ReachedPair{functions: functions.move(), debug: debug_value.move()}
 }
 
-ir_x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug: ^^[X64FunctionDebug], exports: [X64RuntimeExport], data_exports: [X64DataExport], threads: CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool, ways: Int) -> X64ExecutableResult Never! {
+ir_x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug_value: ^^[X64FunctionDebug], exports: [X64RuntimeExport], data_exports: [X64DataExport], threads: CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool, ways: Int) -> X64ExecutableResult Never! {
     ^owned: owned_in.move()
     if ways <= 1 {
-        return x64_object_functions_threads(program, functions, debug, exports, data_exports, threads, debug_info, own_sections, split)
+        return x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split)
     }
     released: Shared{IRX64Released{runs: [[IRFunction]]{}, rest: [IRX64Result]{}}}
     ir_x64_release_fill(released, owned, ways)
@@ -1727,7 +1727,7 @@ ir_x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^X64ObjectModul
     task.group ir_x64_object_release {
         rest: task ir_x64_release_rest(released)
         dropped: task ir_x64_release_runs(released, -1)
-        objects.push(x64_object_functions_threads(program, functions, debug, exports, data_exports, threads, debug_info, own_sections, split))
+        objects.push(x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split))
         _: compiler_threads_joined(rest)
         _: compiler_threads_joined(dropped)
     }
@@ -1737,8 +1737,8 @@ ir_x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^X64ObjectModul
 ir_x64_object: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool{false}) -> X64ExecutableResult Never! {
     ^owned: compiled.move()
     ^functions: [X64CompiledFunction]{}
-    ^debug: [X64FunctionDebug]{}
-    ^errors: ir_x64_main_rows_collect(^owned, ^functions, ^debug)
+    ^debug_value: [X64FunctionDebug]{}
+    ^errors: ir_x64_main_rows_collect(owned, functions, debug_value)
     if errors.len() > 0 -> return X64ExecutableResult{bytes: [U8]{}, errors: errors.move()}
     has_main: owned.program.entry >= 0
     kept_roots: compiler_take_rows<Int>(^owned.program.kept)
@@ -1756,18 +1756,18 @@ ir_x64_object: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool{false})
     ^programs: [X64ObjectModule]{}
     if ways > 1 {
         task.group ir_x64_object_prep {
-            reached: task ir_x64_reached_pair(functions.move(), debug.move(), kept_roots, has_main)
-            programs.push(ir_x64_object_module(^owned))
+            reached: task ir_x64_reached_pair(functions.move(), debug_value.move(), kept_roots, has_main)
+            programs.push(ir_x64_object_module(owned))
             ^pair: compiler_threads_joined(reached)
             functions = pair.functions.move()
-            debug = pair.debug.move()
+            debug_value = pair.debug.move()
         }
     } else {
-        ir_x64_reached_only(^functions, ^debug, kept_roots, has_main)
-        programs.push(ir_x64_object_module(^owned))
+        ir_x64_reached_only(functions, debug_value, kept_roots, has_main)
+        programs.push(ir_x64_object_module(owned))
     }
-    program: compiler_threads_taken(^programs)
-    ir_x64_write_with_release(owned, program, functions, debug, exports, cells, threads, debug_info, false, split, ways)
+    program: compiler_threads_taken(programs)
+    ir_x64_write_with_release(owned, program, functions, debug_value, exports, cells, threads, debug_info, false, split, ways)
 }
 
 // What ir_x64_object writes without debug info, unwritten: the data of the
@@ -1788,12 +1788,12 @@ IRX64Program: struct {
 ir_x64_program: fn(compiled: ^^IRX64Result) -> IRX64Program Never! {
     ^owned: compiled.move()
     ^functions: [X64CompiledFunction]{}
-    ^debug: [X64FunctionDebug]{}
-    ^errors: ir_x64_main_rows(^owned, ^functions, ^debug)
+    ^debug_value: [X64FunctionDebug]{}
+    ^errors: ir_x64_main_rows(owned, functions, debug_value)
     IRX64Program{
         program: X64ObjectModule{data: compiler_take_rows<X64Data>(^owned.tables.data), debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{}, runtime_symbols: compiler_take_rows<String>(^owned.tables.runtime_symbols)},
         functions: functions.move(),
-        debug: debug.move(),
+        debug: debug_value.move(),
         threads: CompilerThreads{cap: owned.threads.cap, cores: owned.threads.cores, memory_available: owned.threads.memory_available},
         errors: errors.move(),
     }
@@ -1807,12 +1807,12 @@ ir_x64_program: fn(compiled: ^^IRX64Result) -> IRX64Program Never! {
 ir_x64_debug_program: fn(compiled: ^^IRX64Result) -> IRX64Program Never! {
     ^owned: compiled.move()
     ^functions: [X64CompiledFunction]{}
-    ^debug: [X64FunctionDebug]{}
-    ^errors: ir_x64_main_rows(^owned, ^functions, ^debug)
+    ^debug_value: [X64FunctionDebug]{}
+    ^errors: ir_x64_main_rows(owned, functions, debug_value)
     IRX64Program{
         program: ir_x64_object_module(^owned),
         functions: functions.move(),
-        debug: debug.move(),
+        debug: debug_value.move(),
         threads: CompilerThreads{cap: owned.threads.cap, cores: owned.threads.cores, memory_available: owned.threads.memory_available},
         errors: errors.move(),
     }
@@ -1825,19 +1825,19 @@ ir_x64_debug_program: fn(compiled: ^^IRX64Result) -> IRX64Program Never! {
 // Build.jet ir_build_held_root), has no `main`: its functions are those its
 // kept roots reach. Else why there are none: the compile's errors, or an
 // entry `main` can't run.
-ir_x64_main_rows: fn(owned: ^IRX64Result, functions: ^[X64CompiledFunction], debug: ^[X64FunctionDebug]) -> [String] Never! {
-    ^errors: ir_x64_main_rows_collect(^owned, ^functions, ^debug)
+ir_x64_main_rows: fn(owned: ^IRX64Result, functions: ^[X64CompiledFunction], debug_value: ^[X64FunctionDebug]) -> [String] Never! {
+    ^errors: ir_x64_main_rows_collect(owned, functions, debug_value)
     if errors.len() > 0 -> return errors
-    ir_x64_reached_only(^functions, ^debug, owned.program.kept, owned.program.entry >= 0)
+    ir_x64_reached_only(functions, debug_value, owned.program.kept, owned.program.entry >= 0)
     [String]{}
 }
 
-ir_x64_main_rows_collect: fn(owned: ^IRX64Result, functions: ^[X64CompiledFunction], debug: ^[X64FunctionDebug]) -> [String] Never! {
-    if owned.errors.len() > 0 -> return compiler_take_rows<String>(^owned.errors)
+ir_x64_main_rows_collect: fn(owned: ^IRX64Result, functions: ^[X64CompiledFunction], debug_value: ^[X64FunctionDebug]) -> [String] Never! {
+    if owned.errors.len() > 0 -> return compiler_take_rows<String>(owned.errors)
     entry: owned.program.entry
     if entry < 0 && owned.program.kept.len() > 0 {
-        debug.extend(compiler_take_rows<X64FunctionDebug>(^owned.debug))
-        functions.extend(compiler_take_rows<X64CompiledFunction>(^owned.functions))
+        debug_value.extend(compiler_take_rows<X64FunctionDebug>(owned.debug))
+        functions.extend(compiler_take_rows<X64CompiledFunction>(owned.functions))
         return [String]{}
     }
     if entry < 0 || entry >= owned.program.functions.len() {
@@ -1848,10 +1848,10 @@ ir_x64_main_rows_collect: fn(owned: ^IRX64Result, functions: ^[X64CompiledFuncti
     }
     main: x64_object_main(X64FunctionID{value: entry}, owned.program.owned_main, owned.program.owned_attach, owned.program.owned_observe)
     need: owned.functions.len() + 1
-    debug.try_reserve(need) ?? ()
+    debug_value.try_reserve(need) ?? ()
     functions.try_reserve(need) ?? ()
-    debug.push(x64_object_main_debug(main))
-    debug.extend(compiler_take_rows<X64FunctionDebug>(^owned.debug))
+    debug_value.push(x64_object_main_debug(main))
+    debug_value.extend(compiler_take_rows<X64FunctionDebug>(owned.debug))
     functions.push(main.move())
     functions.extend(compiler_take_rows<X64CompiledFunction>(^owned.functions))
     [String]{}
@@ -1885,7 +1885,7 @@ ir_x64_zone_sites_id: fn(functions: [X64CompiledFunction]) -> X64FunctionID? Nev
 // x64_object_zone_sites), which turns them on when zones are (JetRuntime
 // PerfSamples.jet perf_zones_set). The table names each site by its
 // function, so the sites are where the link put their functions.
-ir_x64_zone_sites: fn(functions: ^[X64CompiledFunction], debug: ^[X64FunctionDebug], id: X64FunctionID, name: String) Never! {
+ir_x64_zone_sites: fn(functions: ^[X64CompiledFunction], debug_value: ^[X64FunctionDebug], id: X64FunctionID, name: String) Never! {
     ^sites: [Int]{}
     loop function in functions {
         loop at in function.zones {
@@ -1894,7 +1894,7 @@ ir_x64_zone_sites: fn(functions: ^[X64CompiledFunction], debug: ^[X64FunctionDeb
         }
     }
     functions.push(x64_object_zone_sites(id, name, sites))
-    debug.push(X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [X64VariableRange]{}})
+    debug_value.push(X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [X64VariableRange]{}})
 }
 
 // Keeps the rows of `functions` (with their `debug` rows) whose function the
@@ -1903,9 +1903,9 @@ ir_x64_zone_sites: fn(functions: ^[X64CompiledFunction], debug: ^[X64FunctionDeb
 // every body it inlined (ir_optimize_module), so a function whose calls were
 // all inlined has none left; a program object is one `.text`, which the
 // static link keeps whole, so its dead functions go here.
-ir_x64_reached_only: fn(functions: ^[X64CompiledFunction], debug: ^[X64FunctionDebug], roots: [Int], main: Bool) Never! {
-    if functions.len() != debug.len() {
-        panic("the object writer has {functions.len()} functions and {debug.len()} debug rows")
+ir_x64_reached_only: fn(functions: ^[X64CompiledFunction], debug_value: ^[X64FunctionDebug], roots: [Int], main: Bool) Never! {
+    if functions.len() != debug_value.len() {
+        panic("the object writer has {functions.len()} functions and {debug_value.len()} debug rows")
     }
     ^max_id: -1
     loop function in functions {
@@ -1977,7 +1977,7 @@ ir_x64_reached_only: fn(functions: ^[X64CompiledFunction], debug: ^[X64FunctionD
         ^function: functions.pop() ?? {
             break
         }
-        ^facts: debug.pop() ?? panic("the object writer lost a debug row")
+        ^facts: debug_value.pop() ?? panic("the object writer lost a debug row")
         at: function.id.value + 1
         if at >= 0 && reached[at] {
             kept.push(function)
@@ -1986,8 +1986,8 @@ ir_x64_reached_only: fn(functions: ^[X64CompiledFunction], debug: ^[X64FunctionD
     }
     kept.reverse()
     kept_debug.reverse()
-    compiler_transfer_rows<X64CompiledFunction>(^functions, ^kept)
-    compiler_transfer_rows<X64FunctionDebug>(^debug, ^kept_debug)
+    compiler_transfer_rows<X64CompiledFunction>(functions, kept)
+    compiler_transfer_rows<X64FunctionDebug>(debug_value, kept_debug)
 }
 
 // What ir_x64_object releases: the compile's IR functions in runs, each
@@ -2219,14 +2219,14 @@ ir_x64_hash_start: fn(symbol: String) -> Int Never! {
 // own, so a link keeps only what it reaches; past the section indices
 // ELF's headers hold (the Core library) the object numbers them through
 // section 0 and `.symtab_shndx`.
-ir_x64_library_globals: fn(program: IRModule, functions: ^[X64CompiledFunction], debug: ^[X64FunctionDebug], exports: [IRLibraryExport]) -> [X64RuntimeExport] Never! {
+ir_x64_library_globals: fn(program: IRModule, functions: ^[X64CompiledFunction], debug_value: ^[X64FunctionDebug], exports: [IRLibraryExport]) -> [X64RuntimeExport] Never! {
     ^globals: [X64RuntimeExport]{}
     globals.try_reserve(exports.len() + 1) ?? ()
     loop row in exports {
         globals.push(X64RuntimeExport{function: X64FunctionID{value: row.function}, symbol: row.symbol, init_priority: row.init_priority, fini_priority: row.fini_priority, guards: row.guards.copy()})
     }
     if ir_x64_zone_sites_id(functions) == .Val(id) {
-        ir_x64_zone_sites(^functions, ^debug, id, IR_X64_ZONE_SITES_NAME)
+        ir_x64_zone_sites(functions, debug_value, id, IR_X64_ZONE_SITES_NAME)
         globals.push(X64RuntimeExport{function: id, symbol: ir_x64_zone_sites_symbol(program), init_priority: IR_X64_ZONE_SITES_PRIORITY})
     }
     globals
@@ -2237,13 +2237,13 @@ ir_x64_library_object: fn(compiled: ^^IRX64Result, exports: [IRLibraryExport], d
     if owned.errors.len() > 0 {
         return X64ExecutableResult{bytes: [U8]{}, errors: compiler_take_rows<String>(^owned.errors)}
     }
-    ^program: ir_x64_object_module(^owned)
-    ^debug: compiler_take_rows<X64FunctionDebug>(^owned.debug)
-    ^functions: compiler_take_rows<X64CompiledFunction>(^owned.functions)
-    globals: ir_x64_library_globals(owned.program, ^functions, ^debug, exports)
+    ^program: ir_x64_object_module(owned)
+    ^debug_value: compiler_take_rows<X64FunctionDebug>(owned.debug)
+    ^functions: compiler_take_rows<X64CompiledFunction>(owned.functions)
+    globals: ir_x64_library_globals(owned.program, functions, debug_value, exports)
     threads: CompilerThreads{cap: owned.threads.cap, cores: owned.threads.cores, memory_available: owned.threads.memory_available}
     ways: ir_x64_release_ways(owned.program, threads)
-    ir_x64_write_with_release(owned, program, functions, debug, globals, data_exports, threads, debug_info, own_sections, false, ways)
+    ir_x64_write_with_release(owned, program, functions, debug_value, globals, data_exports, threads, debug_info, own_sections, false, ways)
 }
 
 // Same as ir_x64_library_object, borrowing `owned` so `owned.program` stays
@@ -2253,11 +2253,11 @@ ir_x64_library_object_into: fn(owned: ^IRX64Result, exports: [IRLibraryExport], 
     if owned.errors.len() > 0 {
         return X64ExecutableResult{bytes: [U8]{}, errors: compiler_take_rows<String>(^owned.errors)}
     }
-    ^program: ir_x64_object_module(^owned)
-    ^debug: compiler_take_rows<X64FunctionDebug>(^owned.debug)
-    ^functions: compiler_take_rows<X64CompiledFunction>(^owned.functions)
-    globals: ir_x64_library_globals(owned.program, ^functions, ^debug, exports)
-    x64_object_functions_threads(program, functions, debug, globals, data_exports, owned.threads, debug_info, own_sections)
+    ^program: ir_x64_object_module(owned)
+    ^debug_value: compiler_take_rows<X64FunctionDebug>(owned.debug)
+    ^functions: compiler_take_rows<X64CompiledFunction>(owned.functions)
+    globals: ir_x64_library_globals(owned.program, functions, debug_value, exports)
+    x64_object_functions_threads(program, functions, debug_value, globals, data_exports, owned.threads, debug_info, own_sections)
 }
 
 // The global symbol of a library's site registration: the init array names

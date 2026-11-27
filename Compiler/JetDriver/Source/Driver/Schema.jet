@@ -37,31 +37,31 @@ schema_cache_dir: fn(root: String) -[Env]> String {
     schema_sys.get(ENV_JET_SCHEMA_CACHE_DIR) ?? schema_files.join(root, ".jet/cache/schema")
 }
 
-jet_driver_read_schema_dependency: fn(root: String, type_name: String) -[Env, FS]> JetDriverSchemaRead {
+jet_driver_read_schema_dependency: fn(root: String, type_name_value: String) -[Env, FS]> JetDriverSchemaRead {
     cache: schema_cache_dir(root)
-    path: schema_files.join(cache, "{type_name}.snapshot")
+    path: schema_files.join(cache, "{type_name_value}.snapshot")
     bytes: if schema_files.read_bytes(path) == {
         .Ok(bytes) -> bytes
         .Err(error) -> {
             outcome: if error == .NotFound(_) -> JetDriverSchemaReadOutcome.Missing{error: error} else -> JetDriverSchemaReadOutcome.IO{error: error, bytes: None}
-            return JetDriverSchemaRead{name: type_name, cache_dir: cache, path: path, outcome: outcome}
+            return JetDriverSchemaRead{name: type_name_value, cache_dir: cache, path: path, outcome: outcome}
         }
     }
     // Match core.files.read's UTF-8 refusal, while retaining the bytes of that
     // same read. Neither decoding nor a parse failure reopens the path.
     raw: String.from_bytes(bytes) ?? {
         error: IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("stream did not contain valid UTF-8")})
-        return JetDriverSchemaRead{name: type_name, cache_dir: cache, path: path, outcome: .IO{error: error, bytes: Val(bytes)}}
+        return JetDriverSchemaRead{name: type_name_value, cache_dir: cache, path: path, outcome: .IO{error: error, bytes: Val(bytes)}}
     }
     outcome: if SchemaSnapshot.parse(raw) == {
         .Ok(snapshot) -> JetDriverSchemaReadOutcome.Parsed{raw: raw, snapshot: snapshot}
         .Err(error) -> JetDriverSchemaReadOutcome.Invalid{raw: raw, error: error}
     }
-    JetDriverSchemaRead{name: type_name, cache_dir: cache, path: path, outcome: outcome}
+    JetDriverSchemaRead{name: type_name_value, cache_dir: cache, path: path, outcome: outcome}
 }
 
-load_snapshot: fn(root: String, type_name: String) -[Env, FS]> SchemaSnapshot? {
-    read: jet_driver_read_schema_dependency(root, type_name)
+load_snapshot: fn(root: String, type_name_value: String) -[Env, FS]> SchemaSnapshot? {
+    read: jet_driver_read_schema_dependency(root, type_name_value)
     if read.outcome == .Parsed(_, snapshot) -> return Val(snapshot)
     None
 }

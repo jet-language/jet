@@ -135,9 +135,9 @@ SemaComptimeReflectionStateView: struct {
     transitions: TComptimeValue,
 }
 
-sema_comptime_reflection_struct: fn(type_name: String, fields: [SemaComptimeReflectionField]) -> TComptimeValue Never! {
+sema_comptime_reflection_struct: fn(type_name_value: String, fields: [SemaComptimeReflectionField]) -> TComptimeValue Never! {
     values: loop field in fields -> TComptimeField{name: field.name, value: field.value}
-    TComptimeValue.Struct{type_name: type_name, fields: values}
+    TComptimeValue.Struct{type_name: type_name_value, fields: values}
 }
 
 // `span` as a SourceSpan of the text of `file`, the module whose text its
@@ -2843,13 +2843,13 @@ sema_comptime_reflection_specialized_identity: fn(identity: String, bindings: [S
 // any, made as every TypeId is (sema_comptime_reflection_type_id), so a
 // field whose type it is reads the same TypeId and a specialization's
 // `generic_bindings` pair each type parameter with its argument.
-sema_comptime_reflection_declared_type_id: fn(graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, type_name: String, bindings: [SemaInferenceBinding]) -> TComptimeValue {
+sema_comptime_reflection_declared_type_id: fn(graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, type_name_value: String, bindings: [SemaInferenceBinding]) -> TComptimeValue {
     if bindings.len() == 0 {
-        return sema_comptime_reflection_type_id(graph, ^types, caller, Type.Named{name: type_name})
+        return sema_comptime_reflection_type_id(graph, types, caller, Type.Named{name: type_name_value})
     }
     // The declaration applied to its parameters, each replaced by its argument.
-    parameters: Type.Apply{name: type_name, args: loop binding in bindings -> Type.Named{name: binding.name}}
-    sema_comptime_reflection_type_id(graph, ^types, caller, sema_inference_substitute_type_bindings(parameters, bindings))
+    parameters: Type.Apply{name: type_name_value, args: loop binding in bindings -> Type.Named{name: binding.name}}
+    sema_comptime_reflection_type_id(graph, types, caller, sema_inference_substitute_type_bindings(parameters, bindings))
 }
 
 // The GenericBindingInfo records of a specialization, in parameter order;
@@ -2957,8 +2957,8 @@ sema_comptime_reflection_distinct_facts: fn(definition: DistinctDef) -> [TCompti
 
 // A distinct type reports its base's bytes on this target, with guarantee
 // `none`.
-sema_comptime_reflection_distinct_layout: fn(engine: TargetLayoutEngine, definition: DistinctDef, module_text: String) -[Mem.Alloc]> TComptimeValue Never! {
-    facts: jet_target_layout_distinct_facts_in_module(engine, definition, module_text)
+sema_comptime_reflection_distinct_layout: fn(engine: TargetLayoutEngine, definition: DistinctDef, module_text_value: String) -[Mem.Alloc]> TComptimeValue Never! {
+    facts: jet_target_layout_distinct_facts_in_module(engine, definition, module_text_value)
     guarantee: if facts.bytes != None -> "none" else -> "physical layout unspecified"
     sema_comptime_reflection_layout_info("default", guarantee, "distinct declaration", jet_target_layout_engine_target(engine), facts, None, None, [TComptimeValue]{})
 }
@@ -3153,9 +3153,9 @@ sema_comptime_reflection_trait_contracts: fn(
 // and its name, its scope the type's.
 sema_comptime_reflection_constants: fn(graph: SemaRegistrationGraph, types: ^[InternerDelta], row: SemaRegistrationRowRef) -> [TComptimeValue] {
     owner_module: graph.modules[row.module_index]
-    type_name: owner_module.nominals[row.row].symbol.name
-    owner: sema_trait_constant_head(sema_checked_qualify_type(graph, Type.Named{name: type_name.copy()}, owner_module.module_identity)) ?? return [TComptimeValue]{}
-    scope: sema_comptime_reflection_declared_identity(owner_module, type_name)
+    type_name_value: owner_module.nominals[row.row].symbol.name
+    owner: sema_trait_constant_head(sema_checked_qualify_type(graph, Type.Named{name: type_name_value.copy()}, owner_module.module_identity)) ?? return [TComptimeValue]{}
+    scope: sema_comptime_reflection_declared_identity(owner_module, type_name_value)
     (loop found in sema_trait_constants_of_type(graph, row, owner) -> sema_comptime_reflection_constant_info(
         found.name,
         found.trait_name,
@@ -3444,7 +3444,7 @@ sema_comptime_reflection_type_info: fn(
     graph: SemaRegistrationGraph,
     types: ^[InternerDelta],
     module_identity: ModuleID,
-    type_name: String,
+    type_name_value: String,
     catalog: TAppliedRuleCatalog,
     args: [Type],
 ) -> TComptimeValue? {
@@ -3459,13 +3459,13 @@ sema_comptime_reflection_type_info: fn(
     index: module_index ?? return None
     registered_module: graph.modules[index]
     nominal_row: loop (row, nominal) in registered_module.nominals {
-        if nominal.symbol.name == type_name {
+        if nominal.symbol.name == type_name_value {
             break row
         }
     } ?? return None
     ^item: Item?{None}
     loop declaration in registered_module.declarations {
-        if sema_comptime_reflection_layout_item_name(declaration) == (Val(type_name)) {
+        if sema_comptime_reflection_layout_item_name(declaration) == (Val(type_name_value)) {
             if item != None -> return None
             item = Val(declaration)
         }
@@ -3476,13 +3476,13 @@ sema_comptime_reflection_type_info: fn(
         row: sema_type_resolve_nominal_row_at(graph, definition.target, index) ?? return None
         target_module: graph.modules[row.module_index]
         target_name: target_module.nominals[row.row].symbol.name
-        if row.module_index == index && target_name == type_name -> return None
-        return sema_comptime_reflection_type_info(graph, ^types, target_module.module_identity, target_name, catalog, args)
+        if row.module_index == index && target_name == type_name_value -> return None
+        return sema_comptime_reflection_type_info(graph, types, target_module.module_identity, target_name, catalog, args)
     }
     registry: sema_scope_members_build_marker_registry(graph, module_identity, registered_module.program, catalog) ?? return None
     engine: sema_comptime_reflection_layout_engine(graph)
     // The public identity qualifies by module name, as FunctionInfo does; the internal module key is not user surface.
-    ^identity: sema_comptime_reflection_declared_identity(registered_module, type_name)
+    ^identity: sema_comptime_reflection_declared_identity(registered_module, type_name_value)
     // A specialization is its own instance: its identity names its arguments,
     // its fields, payloads and methods read them in place of the type
     // parameters, and its identity's `generic_bindings` pair each parameter

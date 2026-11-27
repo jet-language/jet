@@ -1086,9 +1086,9 @@ sema_taint_bound: fn(state: SemaTaintFlowState, name: String) -> Bool Never! {
     sema_flow_fact(state.frames[state.top].flow.current, name_index(id)).held
 }
 
-sema_taint_bind: fn(state: ^SemaTaintFlowState, name: String, tags: [String], type_name: String?) Never! {
-    id: name_index(name_intern(^state.locals, name))
-    sema_flow_put(^state.frames[state.top].flow.current, id, SemaFlowFact{held: true, one: type_name ?? "", many: tags.copy()})
+sema_taint_bind: fn(state: ^SemaTaintFlowState, name: String, tags: [String], type_name_value: String?) Never! {
+    id: name_index(name_intern(state.locals, name))
+    sema_flow_put(state.frames[state.top].flow.current, id, SemaFlowFact{held: true, one: type_name_value ?? "", many: tags.copy()})
 }
 
 // The tags of the binding `name`; none when no binding has that name.
@@ -2480,10 +2480,10 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     state.top += 1
     loop (parameter_index, parameter) in callee.params {
         ^tags: sema_taint_type_tags(parameter.ty)
-        if parameter_index == index -> sema_taint_add(^tags, tag_value)
-        ^type_name: sema_taint_type_name(parameter.ty)
-        if parameter.name == "self" && owner != "" -> type_name = Val(owner)
-        sema_taint_bind(^state, parameter.name, tags, type_name)
+        if parameter_index == index -> sema_taint_add(tags, tag_value)
+        ^type_name_value: sema_taint_type_name(parameter.ty)
+        if parameter.name == "self" && owner != "" -> type_name_value = Val(owner)
+        sema_taint_bind(state, parameter.name, tags, type_name_value)
     }
     sema_taint_check_block(graph, ^state, callee.body)
     marker: "`{tag_value}`"
@@ -3166,11 +3166,11 @@ sema_taint_join: fn(one: ^^SemaFlowFact, other: ^^SemaFlowFact) -> SemaFlowFact 
     if !one.held -> return other.move()
     if !other.held -> return one.move()
     ^tags: one.many.move()
-    sema_taint_union(^tags, other.many)
-    ^type_name: one.one
-    if type_name == "" -> type_name = other.one
-    if other.one != "" && type_name != other.one -> type_name = ""
-    SemaFlowFact{held: true, one: type_name, many: tags}
+    sema_taint_union(tags, other.many)
+    ^type_name_value: one.one
+    if type_name_value == "" -> type_name_value = other.one
+    if other.one != "" && type_name_value != other.one -> type_name_value = ""
+    SemaFlowFact{held: true, one: type_name_value, many: tags}
 }
 
 // The paths that fall through meet (sema_flow_meet); the taint join loses
@@ -3270,18 +3270,18 @@ sema_taint_initial_parameter_bindings: fn(graph: SemaRegistrationGraph, state: ^
     loop parameter_index in 0..<function.params.len() {
         ^tags: sema_taint_type_tags(function.params[parameter_index].ty)
         ^module_identity: state.frames[state.top].module_identity
-        sema_taint_validate_type_tags(graph, function.params[parameter_index].ty, module_identity, ^state, function.params[parameter_index].ty_span)
-        sema_taint_check_wide_type(^state, function.params[parameter_index].ty, function.params[parameter_index].ty_span)
-        ^type_name: sema_taint_type_name(function.params[parameter_index].ty)
+        sema_taint_validate_type_tags(graph, function.params[parameter_index].ty, module_identity, state, function.params[parameter_index].ty_span)
+        sema_taint_check_wide_type(state, function.params[parameter_index].ty, function.params[parameter_index].ty_span)
+        ^type_name_value: sema_taint_type_name(function.params[parameter_index].ty)
         if function.params[parameter_index].name == "self" {
             if function.params[parameter_index].ty == {
                 .Named(name) -> {
-                    if name == "Self" -> type_name = Val(owner)
+                    if name == "Self" -> type_name_value = Val(owner)
                 }
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
         }
-        sema_taint_bind(^state, function.params[parameter_index].name, tags, type_name)
+        sema_taint_bind(state, function.params[parameter_index].name, tags, type_name_value)
     }
 }
 

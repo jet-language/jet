@@ -1446,8 +1446,8 @@ pg_trap_failure: fn(instance: I64, kind: I64, name: I64, call: Bool) -> I64 {
     }
     jet_rt_string_builder_push(detail, message)
     jet_rt_string_drop(message)
-    keep: kind == PG_TRAP_GUEST || kind == PG_TRAP_FUEL || kind == PG_TRAP_TIME || kind == PG_TRAP_MEMORY || kind == PG_TRAP_TABLE
-    count: if keep -> pg_word(wrapping(instance + PG_INST_FRAME_COUNT)) else -> I64{0}
+    keep_value: kind == PG_TRAP_GUEST || kind == PG_TRAP_FUEL || kind == PG_TRAP_TIME || kind == PG_TRAP_MEMORY || kind == PG_TRAP_TABLE
+    count: if keep_value -> pg_word(wrapping(instance + PG_INST_FRAME_COUNT)) else -> I64{0}
     frames: jet_rt_record_seq_list_rec_plugin_frame_new(count)
     desc: pg_word(wrapping(instance + PG_INST_DESC))
     ^at: I64{0}
@@ -1802,9 +1802,9 @@ pg_drop_fields: fn(record: I64, desc: I64, buffer: I64, lifted: I64) {
     jet_rt_free(buffer, count * I64{8}, I64{8})
 }
 
-pg_finish: fn(status: I64, slot: I64, ok: I64, err: I64) -> I64 {
+pg_finish: fn(status: I64, slot: I64, ok: I64, failure: I64) -> I64 {
     if (status == I64{0}) {
-        pg_store(err, pg_word(slot))
+        pg_store(failure, pg_word(slot))
         jet_rt_free(slot, I64{8}, I64{8})
         return I64{0}
     }
@@ -1812,28 +1812,28 @@ pg_finish: fn(status: I64, slot: I64, ok: I64, err: I64) -> I64 {
     I64{1}
 }
 
-#Export(c) jet_plugin_call: fn(plugin: I64, name: I64, err: I64) -> I64 {
+#Export(c) jet_plugin_call: fn(plugin: I64, name: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     status: pg_invoke(plugin, name, I64{-1}, slot)
-    pg_finish(status, slot, I64{0}, err)
+    pg_finish(status, slot, I64{0}, failure)
 }
 
-#Export(c) jet_plugin_call_bool: fn(plugin: I64, name: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_plugin_call_bool: fn(plugin: I64, name: I64, ok: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     status: pg_invoke(plugin, name, I64{0}, slot)
     if (status != I64{0}) { rt_text_put(ok, pg_word(slot)) }
-    pg_finish(status, slot, ok, err)
+    pg_finish(status, slot, ok, failure)
 }
 
-#Export(c) jet_plugin_call_float: fn(plugin: I64, name: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_plugin_call_float: fn(plugin: I64, name: I64, ok: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     status: pg_invoke(plugin, name, I64{1}, slot)
     // A float32 result crosses the thunk already widened to binary64.
     if (status != I64{0}) { pg_store(ok, pg_word(slot)) }
-    pg_finish(status, slot, ok, err)
+    pg_finish(status, slot, ok, failure)
 }
 
-#Export(c) jet_plugin_call_int: fn(plugin: I64, name: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_plugin_call_int: fn(plugin: I64, name: I64, ok: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     status: pg_invoke(plugin, name, I64{2}, slot)
     if (status != I64{0}) {
@@ -1843,7 +1843,7 @@ pg_finish: fn(status: I64, slot: I64, ok: I64, err: I64) -> I64 {
         unsigned: record != I64{0} && pg_word(wrapping(record + I64{40})) == I64{8} && raw < I64{0}
         pg_store(ok, if unsigned -> pg_int_u64(raw) else -> jet_int_owned_from_i64(raw))
     }
-    pg_finish(status, slot, ok, err)
+    pg_finish(status, slot, ok, failure)
 }
 
 pg_int_u64: fn(raw: I64) -> I64 {
@@ -1853,11 +1853,11 @@ pg_int_u64: fn(raw: I64) -> I64 {
     jet_int_add(low, high)
 }
 
-#Export(c) jet_plugin_call_text: fn(plugin: I64, name: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_plugin_call_text: fn(plugin: I64, name: I64, ok: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     status: pg_invoke(plugin, name, I64{3}, slot)
     if (status != I64{0}) { pg_store(ok, pg_word(slot)) }
-    pg_finish(status, slot, ok, err)
+    pg_finish(status, slot, ok, failure)
 }
 
 // A tuple result: one word per field at `out` (an integer as its owned exact

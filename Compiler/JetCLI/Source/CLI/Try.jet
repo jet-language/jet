@@ -427,7 +427,7 @@ jet_cli_try_receipt: fn(name: String, changes: [JetCLISourceChange]) -> String N
     "try-{sha256_hex_bytes(sha256_bytes(bytes[0..<bytes.len()])).slice(0..<12)}"
 }
 
-jet_cli_try_output: fn(plan: JetCLITryPlan, verdict: JetCLITryVerdict, receipt: String, keep: Bool, json: Bool, entry_source: String) -> JetDriverVerbOutput {
+jet_cli_try_output: fn(plan: JetCLITryPlan, verdict: JetCLITryVerdict, receipt: String, retain: Bool, json: Bool, entry_source: String) -> JetDriverVerbOutput {
     failed: jet_cli_errors(verdict.diagnostics).len() > 0
     if failed {
         if json {
@@ -438,14 +438,14 @@ jet_cli_try_output: fn(plan: JetCLITryPlan, verdict: JetCLITryVerdict, receipt: 
         return JetDriverVerbOutput{stdout: "", stderr: "Try `{plan.name}`: verdict failed; rolled back\n{diagnostic_render_all(plan.entry, entry_source, verdict.diagnostics, false)}", exit_code: JET_DRIVER_EXIT_USER_ERROR}
     }
     if json {
-        fields: [JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(plan.name)), jet_cli_status_field("kept", jet_cli_status_bool(keep)), jet_cli_status_field("receipt_id", jet_cli_status_text(receipt))}
+        fields: [JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(plan.name)), jet_cli_status_field("kept", jet_cli_status_bool(retain)), jet_cli_status_field("receipt_id", jet_cli_status_text(receipt))}
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("try", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    kept: if keep -> "  Kept: working tree now contains the staged bytes\n" else -> "  Rolled back (default): working tree is byte-identical\n"
+    kept: if retain -> "  Kept: working tree now contains the staged bytes\n" else -> "  Rolled back (default): working tree is byte-identical\n"
     JetDriverVerbOutput{stdout: "Try `{plan.name}`: verdict clean\n  Receipt: {receipt}\n{kept}", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-jet_cli_try_run: fn(raw: String, keep: Bool, json: Bool) -> JetDriverVerbOutput {
+jet_cli_try_run: fn(raw: String, retain: Bool, json: Bool) -> JetDriverVerbOutput {
     path: jet_cli_try_absolute(raw) ?? return jet_cli_try_fail(err.message)
     plan: jet_cli_try_read_plan(path) ?? return jet_cli_try_fail(err.message)
     ^queries: jet_driver_compiler_queries_new()
@@ -473,7 +473,7 @@ jet_cli_try_run: fn(raw: String, keep: Bool, json: Bool) -> JetDriverVerbOutput 
     if jet_cli_errors(verdict.diagnostics).len() > 0 {
         return jet_cli_try_output(plan, verdict, receipt, false, json, source)
     }
-    if keep {
+    if retain {
         // Revalidate ALL originals before the first publication, as CmdTry does.
         loop change in changes {
             current: cli_files.read_bytes(change.path) ?? return jet_cli_try_fail("could not re-read `{change.path}`: {jet_cli_io_error_text(err)}")
@@ -489,5 +489,5 @@ jet_cli_try_run: fn(raw: String, keep: Bool, json: Bool) -> JetDriverVerbOutput 
         log_name: "{receipt}.log.json"
         _: jet_cli_commit_source_changes(root, changes, log_name, jet_cli_fix_log(root, receipt, changes, operations, [JetCLIFixSkip]{})) ?? return jet_cli_try_fail(err.message)
     }
-    jet_cli_try_output(plan, verdict, receipt, keep, json, source)
+    jet_cli_try_output(plan, verdict, receipt, retain, json, source)
 }

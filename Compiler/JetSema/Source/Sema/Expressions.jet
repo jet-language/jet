@@ -2852,8 +2852,8 @@ sema_expr_check_debug_selector: fn(checked: ^^TExpr, selector: StrSelector, chec
         return Val([TStrPart]{TStrPart.Interpolation{value: checked.move(), debug: true}})
     }
     span: checked.span
-    debug: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Interpolation{value: checked.move(), debug: true}}}, span)
-    call: sema_expression_core_source_call("core.text.fmt", "pretty", [TExpr]{debug}, Type.String, [Type]{}, span, check) ?? return None
+    debug_value: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Interpolation{value: checked.move(), debug: true}}}, span)
+    call: sema_expression_core_source_call("core.text.fmt", "pretty", [TExpr]{debug_value}, Type.String, [Type]{}, span, check) ?? return None
     Val([TStrPart]{TStrPart.Interpolation{value: call, debug: false}})
 }
 
@@ -3158,11 +3158,11 @@ sema_expr_comptime_method_target: fn(methods: [Func], owner_name: String, module
 sema_expr_comptime_local_method_target: fn(check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
     if symbol_is_local(symbol) -> return None
     symbol_key: sema_program_symbol_key(check.program.*, symbol)
-    module_text: sema_scope_environment_module_text(check.environment.*, check.program.*)
+    module_text_value: sema_scope_environment_module_text(check.environment.*, check.program.*)
     loop row_index in 0..<check.environment.declarations.len() {
         target: if check.environment.declarations[row_index].item == {
-            .Struct(value) -> sema_expr_comptime_method_target(value.methods, value.name, check.environment.module_identity, module_text, symbol_key)
-            .Enum(value) -> sema_expr_comptime_method_target(value.methods, value.name, check.environment.module_identity, module_text, symbol_key)
+            .Struct(value) -> sema_expr_comptime_method_target(value.methods, value.name, check.environment.module_identity, module_text_value, symbol_key)
+            .Enum(value) -> sema_expr_comptime_method_target(value.methods, value.name, check.environment.module_identity, module_text_value, symbol_key)
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
         }
         if target != None -> return target
@@ -4631,9 +4631,9 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
     }
     ^layout: sema_call_try_layout_method(receiver, receiver_value, method, args, span, expected, ^check)
     if layout.handled -> return layout
-    ^channel: sema_call_try_channel_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
-    if channel.handled -> return channel
-    ^stream: sema_call_try_builtin_stream_method(receiver, receiver_value, method, args, span, expected, ^check)
+    ^channel_value: sema_call_try_channel_handle_method(receiver, receiver_value, method, args, span, expected, check)
+    if channel_value.handled -> return channel_value
+    ^stream: sema_call_try_builtin_stream_method(receiver, receiver_value, method, args, span, expected, check)
     if stream.handled -> return stream
     duration: sema_call_try_duration_source(receiver, receiver_value, method, type_args, args, span, expected, ^check)
     if duration.handled -> return duration
@@ -4795,8 +4795,8 @@ sema_expr_function_field: fn(receiver: Type, name: String, method_name: String, 
 
 // Whether `receiver`'s struct declares a field `name` of function type.
 sema_expr_struct_field_callable: fn(receiver: Type, name: String, check: SemaBodyCheck) -> Bool {
-    type_name: sema_type_graph_base_name(sema_expr_unwrap_tag(receiver)) ?? return false
-    definition: sema_serde_type_definition(check.environment.*, check.program.*, type_name) ?? return false
+    type_name_value: sema_type_graph_base_name(sema_expr_unwrap_tag(receiver)) ?? return false
+    definition: sema_serde_type_definition(check.environment.*, check.program.*, type_name_value) ?? return false
     if definition.kind == .Struct(fields, _) {
         loop field in fields {
             if field.name == name {
@@ -6867,9 +6867,9 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     if sema_expr_precise_name(lhs.ty) != None || sema_expr_precise_name(rhs.ty) != None {
         return None
     }
-    ^math: sema_expr_check_math_binary(op, lhs, rhs, span, line, ^check.diagnostics)
-    if math != None {
-        return sema_expr_expected(math ?? lhs, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    ^math_value: sema_expr_check_math_binary(op, lhs, rhs, span, line, check.diagnostics)
+    if math_value != None {
+        return sema_expr_expected(math_value ?? lhs, expected, check.environment.*, check.program.*, check.diagnostics)
     }
     ^math_left: sema_expr_type_base_name(lhs.ty)
     ^math_right: sema_expr_type_base_name(rhs.ty)
@@ -7487,12 +7487,12 @@ sema_expr_check_comptime_name: fn(name: String, span: Span, embedded: CtValue?, 
 // the Int itself, or a Float's written digits as text so no rounding happens.
 sema_expr_contextual_literal: fn(expr: Expr, expected: Type?, check: SemaBodyCheck) -> Expr? {
     target: expected ?? return None
-    ^type_name: ""
+    ^type_name_value: ""
     ^owner_type_args: [Type]{}
     if target == {
-        .Named(name) -> type_name = name
+        .Named(name) -> type_name_value = name
         .Apply(name, args) -> {
-            type_name = name
+            type_name_value = name
             owner_type_args = args
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
@@ -7511,7 +7511,7 @@ sema_expr_contextual_literal: fn(expr: Expr, expected: Type?, check: SemaBodyChe
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
     }
-    receiver: Expr.Ident{name: type_name, span: span, id: AST_NODE_GENERATED}
+    receiver: Expr.Ident{name: type_name_value, span: span, id: AST_NODE_GENERATED}
     call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: argument, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     Val(Expr.MethodCall{receiver: receiver, method: "from_literal", method_span: span, owner_type_args: owner_type_args, type_args: [Type]{}, args: call_args, id: AST_NODE_GENERATED})
 }

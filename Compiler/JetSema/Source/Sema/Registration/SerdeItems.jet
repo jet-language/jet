@@ -308,8 +308,8 @@ sema_serde_items_param_flags: fn(params: [TypeParam], wire: [Type]) -> [Bool]? N
 // The written codec (written) and the already-generated codec set (generated)
 // for `type_name`'s `trait_name`: an impl item, or an inline trait block of the
 // declaration itself (sema_derive_impl_flags bits).
-sema_serde_items_impl_flags: fn(facts: SemaDeriveItemIndex, type_name: String, trait_name: String) -> Int Never! {
-    slot: name_pair_find_slot(facts.keys, type_name, trait_name) ?? return 0
+sema_serde_items_impl_flags: fn(facts: SemaDeriveItemIndex, type_name_value: String, trait_name: String) -> Int Never! {
+    slot: name_pair_find_slot(facts.keys, type_name_value, trait_name) ?? return 0
     facts.impl_flags.get(slot) ?? 0
 }
 
@@ -662,13 +662,13 @@ sema_serde_items_method_body: fn(generated: SemaSerdeCodecBody, method: String) 
 // A generated codec impl of `type_name`. Its methods are as visible as the
 // type: another module's codec calls them on a field of the type, as the
 // parser makes an authored method public unless it is marked `priv`.
-sema_serde_items_impl: fn(type_name: String, trait_name: String, methods: ^^[Func], is_pub: Bool, is_package_pub: Bool, span: Span) -> Item Never! {
+sema_serde_items_impl: fn(type_name_value: String, trait_name: String, methods: ^^[Func], is_pub: Bool, is_package_pub: Bool, span: Span) -> Item Never! {
     ^visible: methods.move()
     loop index in 0..<visible.len() {
         visible[index].is_pub = is_pub
         visible[index].is_package_pub = is_package_pub
     }
-    Item.Impl{value: ImplDef{span: span, type_name: type_name, type_span: span, trait_name: Val(trait_name), trait_span: Val(span), operator_rhs: None, operator_marker: None, methods: visible, delegation_field: None, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: true, os_target: None}}
+    Item.Impl{value: ImplDef{span: span, type_name: type_name_value, type_span: span, trait_name: Val(trait_name), trait_span: Val(span), operator_rhs: None, operator_marker: None, methods: visible, delegation_field: None, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: true, os_target: None}}
 }
 
 sema_serde_items_method: fn(name: String, type_params: [TypeParam], params: [Param], return_type: Type, span: Span) -> Func Never! {
@@ -1408,14 +1408,14 @@ sema_serde_items_migration_unmatched: fn(span: Span) -> Stmt Never! {
 // the `key` entry renamed to `to` or dropped.
 sema_serde_items_migration_rekey: fn(entries: String, key: String, to: String?, span: Span) -> Stmt Never! {
     next_entries: "jet_serde_next"
-    keep: sema_serde_items_push_row(next_entries, sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "key", span), span), sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "value", span), span), sema_data_object_pair_type(), span)
+    keep_value: sema_serde_items_push_row(next_entries, sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "key", span), span), sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "value", span), span), sema_data_object_pair_type(), span)
     is_key: Expr.Binary{op: BinOp.Eq, left: sema_serde_items_field_read("jet_serde_pair", "key", span), right: sema_serde_items_string(key, span), span: span, id: AST_NODE_GENERATED}
     visit: if to == {
         .Val(renamed) -> {
             row: sema_serde_items_push_pair(next_entries, renamed, sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "value", span), span), sema_data_object_pair_type(), span)
-            Stmt.Switch{subject: Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}, arms: [SwitchArm]{SwitchArm{cond: is_key, body: [Stmt]{row}, span: span}}, else_body: Val([Stmt]{keep}), span: span}
+            Stmt.Switch{subject: Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}, arms: [SwitchArm]{SwitchArm{cond: is_key, body: [Stmt]{row}, span: span}}, else_body: Val([Stmt]{keep_value}), span: span}
         }
-        .None -> sema_serde_items_if(sema_serde_items_not(is_key, span), [Stmt]{keep}, span)
+        .None -> sema_serde_items_if(sema_serde_items_not(is_key, span), [Stmt]{keep_value}, span)
     }
     sema_serde_items_migration_rebuild(entries, next_entries, visit, span)
 }
@@ -1426,7 +1426,7 @@ sema_serde_items_migration_rekey: fn(entries: String, key: String, to: String?, 
 // fails the walk with its errors under `key`.
 sema_serde_items_migration_change: fn(entries: String, key: String, from_ty: Type, converter: String, stored: Bool, span: Span) -> Stmt Never! {
     changed: "jet_serde_changed"
-    keep: sema_serde_items_push_row(changed, sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "key", span), span), sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "value", span), span), sema_data_object_pair_type(), span)
+    keep_value: sema_serde_items_push_row(changed, sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "key", span), span), sema_serde_items_copy(sema_serde_items_field_read("jet_serde_pair", "value", span), span), sema_data_object_pair_type(), span)
     encode: if stored -> "encode_stored" else -> "encode"
     decode: if stored -> "decode_stored" else -> "decode"
     converted: sema_serde_items_method_call(sema_serde_items_free_call(converter, [Expr]{sema_serde_items_copy(sema_serde_items_ident("jet_serde_old_value", span), span)}, span), encode, [Expr]{}, span)
@@ -1435,7 +1435,7 @@ sema_serde_items_migration_change: fn(entries: String, key: String, from_ty: Typ
         sema_serde_items_result_switch(sema_serde_items_ident("jet_serde_old", span), "jet_serde_old_value", [Stmt]{sema_serde_items_push_pair(changed, key, converted, sema_data_object_pair_type(), span)}, "jet_serde_change_errors", [Stmt]{sema_serde_items_return(Expr.Err{value: sema_serde_items_ident("jet_serde_change_errors", span), span: span, id: AST_NODE_GENERATED}, span)}, span),
     }
     is_key: Expr.Binary{op: BinOp.Eq, left: sema_serde_items_field_read("jet_serde_pair", "key", span), right: sema_serde_items_string(key, span), span: span, id: AST_NODE_GENERATED}
-    visit: Stmt.Switch{subject: Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}, arms: [SwitchArm]{SwitchArm{cond: is_key, body: convert, span: span}}, else_body: Val([Stmt]{keep}), span: span}
+    visit: Stmt.Switch{subject: Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}, arms: [SwitchArm]{SwitchArm{cond: is_key, body: convert, span: span}}, else_body: Val([Stmt]{keep_value}), span: span}
     sema_serde_items_migration_rebuild(entries, changed, visit, span)
 }
 
@@ -1676,7 +1676,7 @@ sema_serde_items_enum_decode_body: fn(definition: EnumDef, span: Span) -> [Stmt]
 // A named-payload variant decodes every field under `prefix` and its name,
 // accumulates the failures, and builds the variant when none failed, else
 // returns them all.
-sema_serde_items_enum_decode_value: fn(variant: Variant, source: Expr, prefix: String, type_name: String, span: Span) -> [Stmt] Never! {
+sema_serde_items_enum_decode_value: fn(variant: Variant, source: Expr, prefix: String, type_name_value: String, span: Span) -> [Stmt] Never! {
     if variant.payload == .Named(fields) {
         stem: sema_serde_items_stem(variant)
         errors_name: "jet_serde_enum_{stem}_errors"
@@ -1693,7 +1693,7 @@ sema_serde_items_enum_decode_value: fn(variant: Variant, source: Expr, prefix: S
             body.push(sema_serde_items_pattern_switch(sema_serde_items_copy(sema_serde_items_ident(result, span), span), "Err", [String]{error_name}, push_errors, Val([Stmt]{}), span))
         }
         args: loop field in fields -> EnumLitArg.Named{label: field.name, expr: sema_serde_items_ident("jet_serde_enum_{stem}_value_{field.name}", span)}
-        ^success: [Stmt]{sema_serde_items_return(Expr.Ok{value: Expr.EnumLit{type_name: type_name, variant: variant.name, variant_span: None, args: args, leading_dot: false, span: span, id: AST_NODE_GENERATED}, span: span, id: AST_NODE_GENERATED}, span)}
+        ^success: [Stmt]{sema_serde_items_return(Expr.Ok{value: Expr.EnumLit{type_name: type_name_value, variant: variant.name, variant_span: None, args: args, leading_dot: false, span: span, id: AST_NODE_GENERATED}, span: span, id: AST_NODE_GENERATED}, span)}
         ^position: results.len() - 1
         loop position >= 0 {
             value_name: "jet_serde_enum_{stem}_value_{fields[position].name}"
@@ -1707,15 +1707,15 @@ sema_serde_items_enum_decode_value: fn(variant: Variant, source: Expr, prefix: S
     [Stmt]{}
 }
 
-sema_serde_items_enum_unit: fn(type_name: String, variant: Variant, span: Span) -> Expr Never! {
-    Expr.EnumLit{type_name: type_name, variant: variant.name, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
+sema_serde_items_enum_unit: fn(type_name_value: String, variant: Variant, span: Span) -> Expr Never! {
+    Expr.EnumLit{type_name: type_name_value, variant: variant.name, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_serde_items_enum_from_binding: fn(variant: Variant, binding: String, type_name: String, span: Span) -> Expr Never! {
+sema_serde_items_enum_from_binding: fn(variant: Variant, binding: String, type_name_value: String, span: Span) -> Expr Never! {
     if variant.payload == .Single(_, _) {
-        return Expr.EnumLit{type_name: type_name, variant: variant.name, variant_span: None, args: [EnumLitArg]{EnumLitArg.Positional{value: sema_serde_items_ident(binding, span)}}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
+        return Expr.EnumLit{type_name: type_name_value, variant: variant.name, variant_span: None, args: [EnumLitArg]{EnumLitArg.Positional{value: sema_serde_items_ident(binding, span)}}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
     }
-    sema_serde_items_enum_unit(type_name, variant, span)
+    sema_serde_items_enum_unit(type_name_value, variant, span)
 }
 
 // A streaming enum's `__read` (sema_serde_items_enum_streams): the result
@@ -1775,14 +1775,14 @@ sema_serde_items_reader_skip: fn(span: Span) -> Stmt Never! {
 // The `__read` of `variant`'s payload at the cursor, the Object member `key`:
 // its value, built into `found` when the payload reads, else its errors under
 // `key` pushed onto `errors`.
-sema_serde_items_enum_read_variant: fn(variant: Variant, key: String, found: String, errors: String, type_name: String, span: Span) -> [Stmt] Never! {
+sema_serde_items_enum_read_variant: fn(variant: Variant, key: String, found: String, errors: String, type_name_value: String, span: Span) -> [Stmt] Never! {
     stem: sema_serde_items_stem(variant)
     value: "jet_serde_enum_{stem}_value"
     if variant.payload == .Named(fields) {
-        return sema_serde_items_enum_read_named(variant.name, key, stem, fields, found, errors, type_name, span)
+        return sema_serde_items_enum_read_named(variant.name, key, stem, fields, found, errors, type_name_value, span)
     }
     if variant.payload == .Single(ty, _) {
-        built: Expr.EnumLit{type_name: type_name, variant: variant.name, variant_span: None, args: [EnumLitArg]{EnumLitArg.Positional{value: sema_serde_items_take(value, span)}}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
+        built: Expr.EnumLit{type_name: type_name_value, variant: variant.name, variant_span: None, args: [EnumLitArg]{EnumLitArg.Positional{value: sema_serde_items_take(value, span)}}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
         failures: "jet_serde_enum_{stem}_errors"
         read: sema_serde_items_under(key, sema_serde_items_reader_read(ty, span), span)
         return [Stmt]{sema_serde_items_result_switch(read, value, [Stmt]{sema_serde_items_assign_local(found, Expr.Present{value: built, span: span, id: AST_NODE_GENERATED}, span)}, failures, [Stmt]{sema_serde_items_push_all(errors, failures, span)}, span)}
@@ -1796,7 +1796,7 @@ sema_serde_items_enum_read_variant: fn(variant: Variant, key: String, found: Str
 // after the members, each field's errors, under `key` and its name, are
 // pushed onto `errors` in declaration order, as the tree decode reports
 // them, and the variant is built into `found` when there are none.
-sema_serde_items_enum_read_named: fn(variant: String, key: String, stem: String, fields: [VariantField], found: String, errors: String, type_name: String, span: Span) -> [Stmt] Never! {
+sema_serde_items_enum_read_named: fn(variant: String, key: String, stem: String, fields: [VariantField], found: String, errors: String, type_name_value: String, span: Span) -> [Stmt] Never! {
     ^body: [Stmt]{}
     ^members: [SwitchArm]{}
     ^after: [Stmt]{}
@@ -1839,7 +1839,7 @@ sema_serde_items_enum_read_named: fn(variant: String, key: String, stem: String,
     }
     body.push(sema_serde_items_if_else(sema_serde_items_reader_call("begin_object", [Expr]{}, span), [Stmt]{sema_serde_items_read_members(members, span)}, [Stmt]{sema_serde_items_reader_skip(span)}, span))
     loop statement in after -> body.push(statement)
-    built: Expr.EnumLit{type_name: type_name, variant: variant, variant_span: None, args: args, leading_dot: false, span: span, id: AST_NODE_GENERATED}
+    built: Expr.EnumLit{type_name: type_name_value, variant: variant, variant_span: None, args: args, leading_dot: false, span: span, id: AST_NODE_GENERATED}
     ^success: [Stmt]{sema_serde_items_assign_local(found, Expr.Present{value: built, span: span, id: AST_NODE_GENERATED}, span)}
     ^position: slots.len() - 1
     loop position >= 0 {
@@ -2090,21 +2090,21 @@ sema_serde_graph_codecs: fn(graph: SemaRegistrationGraph, items: [Item]) -> Sema
 // `type_names`.
 sema_codec_demand_add: fn(demand: Shared<SemaCodecDemand>, trait_name: String, type_names: [String]) {
     permit: demand.guard_edit()
-    loop type_name in type_names -> sema_codec_demand_record(^permit.value, trait_name, type_name)
+    loop type_name_value in type_names -> sema_codec_demand_record(permit.value, trait_name, type_name_value)
 }
 
 // Records that `trait_name` is met at `type_name`: captured while
 // `capturing`, and queued for the next codec wave unless it stands already.
-sema_codec_demand_record: fn(demand: ^SemaCodecDemand, trait_name: String, type_name: String) Never! {
+sema_codec_demand_record: fn(demand: ^SemaCodecDemand, trait_name: String, type_name_value: String) Never! {
     if demand.capturing {
-        demand.captured.push(SemaCodecWant{trait_name: trait_name, type_name: type_name})
+        demand.captured.push(SemaCodecWant{trait_name: trait_name, type_name: type_name_value})
     }
-    slot: name_pair_slot(^demand.names, trait_name, type_name)
+    slot: name_pair_slot(demand.names, trait_name, type_name_value)
     if demand.present.get(slot) ?? false {
         return
     }
     demand.present[slot] = true
-    demand.order.push(SemaCodecWant{trait_name: trait_name, type_name: type_name})
+    demand.order.push(SemaCodecWant{trait_name: trait_name, type_name: type_name_value})
 }
 
 sema_codec_demand_take: fn(demand: Shared<SemaCodecDemand>) -> [SemaCodecWant] {
@@ -2171,8 +2171,8 @@ sema_codec_generated_body: fn(graph: SemaRegistrationGraph, module_index: Int, r
 // the empty declaration it was registered with: a codec wave fills only the
 // impl row (sema_codec_set_body), so a compile-time check after the wave
 // still reads the body from here.
-sema_codec_method_body: fn(graph: SemaRegistrationGraph, type_name: String, id: SymbolID) -> [Stmt]? Never! {
-    loop reference in sema_registration_impl_rows_named(graph, type_name) {
+sema_codec_method_body: fn(graph: SemaRegistrationGraph, type_name_value: String, id: SymbolID) -> [Stmt]? Never! {
+    loop reference in sema_registration_impl_rows_named(graph, type_name_value) {
         loop method in graph.modules[reference.module_index].impls[reference.row].methods {
             if method.symbol.id == id {
                 return sema_codec_generated_body(graph, reference.module_index, reference.row, method.declaration.name)
@@ -2209,10 +2209,10 @@ sema_codec_fill_demanded: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
                     sema_codec_index_module(graph.modules[module_index].program.items, module_index, ^position_names, ^positions)
                     indexed[module_index] = true
                 }
-                type_name: graph.modules[module_index].impls[row].target_type_name
-                declaration: sema_codec_position(position_names, positions, module_index, type_name, "") ?? next
+                type_name_value: graph.modules[module_index].impls[row].target_type_name
+                declaration: sema_codec_position(position_names, positions, module_index, type_name_value, "") ?? next
                 generated: sema_serde_items_codec_body(graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? next
-                sema_codec_set_body(^graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name, trait_name))
+                sema_codec_set_body(graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name_value, trait_name))
                 trail.entries.push(SemaGraphUndo.CodecBody{module_index: module_index, row: row})
                 if !modules.contains(module_index) -> modules.push(module_index)
                 wave[sema_codec_wave_slot(module_index, row)] = true
@@ -2240,8 +2240,8 @@ SemaCodecItemKey: struct {
 // The item position the codec fill indexed for `type_name` and
 // `trait_name` (empty for the type's declaration) in module
 // `module_index`, if any.
-sema_codec_position: fn(names: NameTable, positions: [SemaCodecItemKey:Int], module_index: Int, type_name: String, trait_name: String) -> Int? Never! {
-    pair: name_pair_find_slot(names, type_name, trait_name) ?? return None
+sema_codec_position: fn(names: NameTable, positions: [SemaCodecItemKey:Int], module_index: Int, type_name_value: String, trait_name: String) -> Int? Never! {
+    pair: name_pair_find_slot(names, type_name_value, trait_name) ?? return None
     positions.get(SemaCodecItemKey{module_index: module_index, pair: pair})
 }
 
@@ -2271,10 +2271,10 @@ sema_codec_index_module: fn(items: [Item], module_index: Int, names: ^NameTable,
 }
 
 // The first generated codec impl item for `type_name`'s `trait_name`.
-sema_codec_impl_position: fn(items: [Item], type_name: String, trait_name: String?) -> Int? Never! {
+sema_codec_impl_position: fn(items: [Item], type_name_value: String, trait_name: String?) -> Int? Never! {
     loop index in 0..<items.len() {
         if items[index] == .Impl(implementation) {
-            if implementation.is_generated_serde && implementation.type_name == type_name && implementation.trait_name == trait_name {
+            if implementation.is_generated_serde && implementation.type_name == type_name_value && implementation.trait_name == trait_name {
                 return Val(index)
             }
         }

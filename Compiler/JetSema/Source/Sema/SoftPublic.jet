@@ -26,13 +26,13 @@ use jet_foundation.[
 // Only module `module_index`'s own text is read: the rows in
 // `generated_references` and `generated_calls` (sorted, disjoint row ranges)
 // carry spans into other text and are skipped.
-sema_check_soft_public_uses: fn(program: SemaProgramTables, module_index: Int, generated_references: [Span], generated_calls: [Span], module_result: ^SemaGraphModuleResult) {
+sema_check_soft_public_uses: fn(program: SemaProgramTables, module_index_value: Int, generated_references: [Span], generated_calls: [Span], module_result: ^SemaGraphModuleResult) {
     graph: program.registration_graph
-    module_identity: module_text(graph.module_table, graph.modules[module_index].module_identity)
-    if module_is_core(graph.modules[module_index].module_identity) {
+    module_identity: module_text(graph.module_table, graph.modules[module_index_value].module_identity)
+    if module_is_core(graph.modules[module_index_value].module_identity) {
         return
     }
-    raw: graph.modules[module_index].source.bytes()
+    raw: graph.modules[module_index_value].source.bytes()
     ^seen: [Int:Bool]{}
     ^skipped: 0
     loop (index, reference) in module_result.name_references {
@@ -43,7 +43,7 @@ sema_check_soft_public_uses: fn(program: SemaProgramTables, module_index: Int, g
             next
         }
         owner: reference.symbol.module_identity
-        if module_is_none(owner) || owner == graph.modules[module_index].module_identity -> next
+        if module_is_none(owner) || owner == graph.modules[module_index_value].module_identity -> next
         leaf: sema_soft_public_written_leaf(raw, reference.span) ?? next
         sema_soft_public_warn(leaf, ^seen, ^module_result.diagnostics)
     }
@@ -67,7 +67,7 @@ sema_check_soft_public_uses: fn(program: SemaProgramTables, module_index: Int, g
         }
         sema_soft_public_warn(leaf, ^seen, ^module_result.diagnostics)
     }
-    sema_check_soft_public_signatures(graph.modules[module_index], raw, ^seen, ^module_result.diagnostics)
+    sema_check_soft_public_signatures(graph.modules[module_index_value], raw, seen, module_result.diagnostics)
 }
 
 // One consumer's read of a module value, from a body of this module.
@@ -84,7 +84,7 @@ SemaModuleValueRead: struct {
 // disagreement belongs to the value: the consumer's error moves to the
 // value's name, and its labels name both consumers. A value whose consumers
 // all fail, or that one consumer alone reads, keeps the error at the read.
-sema_check_module_value_consumers: fn(program: SemaProgramTables, module_index: Int, generated_references: [Span], module_result: ^SemaGraphModuleResult) {
+sema_check_module_value_consumers: fn(program: SemaProgramTables, module_index_value: Int, generated_references: [Span], module_result: ^SemaGraphModuleResult) {
     graph: program.registration_graph
     has_error: loop diagnostic in module_result.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
@@ -94,9 +94,9 @@ sema_check_module_value_consumers: fn(program: SemaProgramTables, module_index: 
     if !has_error {
         return
     }
-    module_identity: graph.modules[module_index].module_identity
-    raw: graph.modules[module_index].source.bytes()
-    segments: graph.modules[module_index].source_segments
+    module_identity: graph.modules[module_index_value].module_identity
+    raw: graph.modules[module_index_value].source.bytes()
+    segments: graph.modules[module_index_value].source_segments
     ^candidates: [SemaModuleValueRead]{}
     ^skipped: 0
     loop (index, reference) in module_result.name_references {
@@ -116,7 +116,7 @@ sema_check_module_value_consumers: fn(program: SemaProgramTables, module_index: 
         return
     }
     reads: loop candidate in candidates -> {
-        consumer: sema_module_value_consumer(graph.modules[module_index].declarations, candidate.span) ?? next
+        consumer: sema_module_value_consumer(graph.modules[module_index_value].declarations, candidate.span) ?? next
         SemaModuleValueRead{key: candidate.key, name: candidate.name, consumer: consumer, span: candidate.span}
     }
     if reads.len() < 2 {
@@ -127,8 +127,8 @@ sema_check_module_value_consumers: fn(program: SemaProgramTables, module_index: 
         failed: sema_module_value_failed_read(reads, raw, segments, diagnostic) ?? next
         read: reads[failed]
         agreeing: reads[sema_module_value_agreeing_read(reads, module_result.diagnostics, raw, segments, read) ?? next]
-        constant_index: sema_module_value_constant(graph.modules[module_index].constants, read.key) ?? next
-        constant: graph.modules[module_index].constants[constant_index]
+        constant_index: sema_module_value_constant(graph.modules[module_index_value].constants, read.key) ?? next
+        constant: graph.modules[module_index_value].constants[constant_index]
         shown: if constant.ty == .Val(ty) -> " as {sema_module_value_type_show(ty)}" else -> ""
         ^updated: diagnostic.copy()
         // The value's name is located afresh: it may sit in another file of

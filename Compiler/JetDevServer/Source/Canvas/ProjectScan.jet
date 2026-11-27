@@ -162,11 +162,11 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
             .Err(error) -> ecosystem_diagnostic = Val(error.diagnostic)
         }
     }
-    ^project_root: entry_dir
-    if ecosystem_root == .Val(root) -> project_root = root
-    if manifest_root == .Val(root) -> project_root = root
-    if workspace_root == .Val(root) -> project_root = root
-    collected: collect_project_files(cache, project_root, entry_path, manifest_root, ecosystem_root, workspace_root)
+    ^project_root_value: entry_dir
+    if ecosystem_root == .Val(root) -> project_root_value = root
+    if manifest_root == .Val(root) -> project_root_value = root
+    if workspace_root == .Val(root) -> project_root_value = root
+    collected: collect_project_files(cache, project_root_value, entry_path, manifest_root, ecosystem_root, workspace_root)
     ^authority_diagnostic: boundary_diagnostic
     if ecosystem_diagnostic != None -> authority_diagnostic = ecosystem_diagnostic
     if manifest_diagnostic != None -> authority_diagnostic = manifest_diagnostic
@@ -176,7 +176,7 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
     }
     ProjectContext{
         entry_path: entry_path,
-        project_root: project_root,
+        project_root: project_root_value,
         manifest_root: manifest_root,
         ecosystem_root: ecosystem_root,
         workspace_root: workspace_root,
@@ -329,11 +329,11 @@ workspace_view: fn(cache: ^WorkspaceDeclarationCache, root: String) -> Workspace
 // The project's own files, each read through the project's authority root:
 // the entry, env.jet, the package and workspace manifests, the lock and the
 // discovered sources. The first refusal is the project's diagnostic.
-collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> ProjectFiles {
+collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> ProjectFiles {
     ^paths: [String:Bool]{}
     ^diagnostic: Diagnostic?{None}
     push_existing(paths, entry_path)
-    push_existing(paths, scan_files.join(project_root, ENV_FILE))
+    push_existing(paths, scan_files.join(project_root_value, ENV_FILE))
     if manifest_root == .Val(root) -> push_existing(paths, scan_files.join(root, PACKAGE_FILE))
     if ecosystem_root == .Val(root) -> push_existing(paths, scan_files.join(root, PACKAGE_FILE))
     ^workspace_source: ""
@@ -354,7 +354,7 @@ collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root: Strin
         if view.source_failed -> fallback_workspace = scan_files.join(root, WORKSPACE_FILE)
         if view.diagnostic != None -> diagnostic = view.diagnostic
     }
-    resolver: AuthorityResolver.open(project_root) ?? return ProjectFiles{records: [ProjectFileRec]{}, diagnostic: Val(err.diagnostic())}
+    resolver: AuthorityResolver.open(project_root_value) ?? return ProjectFiles{records: [ProjectFileRec]{}, diagnostic: Val(err.diagnostic())}
     discovered: resolver.discover_source_files() ?? {
         keep_first(diagnostic, err.diagnostic())
         [CheckedFile]{}
@@ -428,14 +428,14 @@ diagnostic_json: fn(diagnostic: Diagnostic) -> String Never! {
     diagnostics_json(diagnostic.source_path ?? "", "", [Diagnostic]{diagnostic})
 }
 
-workspace_project_json: fn(project_root: String, workspace_root: String?) -> String {
+workspace_project_json: fn(project_root_value: String, workspace_root: String?) -> String {
     root: workspace_root ?? return "null"
     ^cache: WorkspaceDeclarationCache.new()
     view: workspace_view(cache, root)
     ^source_path: ""
-    if view.source_path == .Val(path) -> source_path = rel_path(project_root, path) else if view.source_failed {
+    if view.source_path == .Val(path) -> source_path = rel_path(project_root_value, path) else if view.source_failed {
         fallback: scan_files.join(root, WORKSPACE_FILE)
-        if scan_files.stat(fallback) == .Ok(_) -> source_path = rel_path(project_root, fallback)
+        if scan_files.stat(fallback) == .Ok(_) -> source_path = rel_path(project_root_value, fallback)
     }
     members: loop member in view.members -> "{{\"name\":{json_str(member.name)},\"path\":{json_str(member.path)}}}"
     diagnostics: if view.diagnostic == .Val(diagnostic) -> diagnostic_json(diagnostic) else -> ""
@@ -459,17 +459,17 @@ project_package_dirs: fn(cache: ^WorkspaceDeclarationCache, entry_path: String, 
     [String]{inline}
 }
 
-packages_project_json: fn(project_root: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> String {
+packages_project_json: fn(project_root_value: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> String {
     ^cache: WorkspaceDeclarationCache.new()
-    rows: loop dir in project_package_dirs(cache, entry_path, manifest_root, ecosystem_root, workspace_root) -> package_project_json(cache, project_root, entry_path, dir)
+    rows: loop dir in project_package_dirs(cache, entry_path, manifest_root, ecosystem_root, workspace_root) -> package_project_json(cache, project_root_value, entry_path, dir)
     rows.join(",")
 }
 
-targets_project_json: fn(project_root: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> String {
+targets_project_json: fn(project_root_value: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> String {
     ^cache: WorkspaceDeclarationCache.new()
     ^rows: [String]{}
     loop dir in project_package_dirs(cache, entry_path, manifest_root, ecosystem_root, workspace_root) {
-        loop row in package_targets_json(cache, project_root, entry_path, dir) -> rows.push(row)
+        loop row in package_targets_json(cache, project_root_value, entry_path, dir) -> rows.push(row)
     }
     rows.join(",")
 }
@@ -494,10 +494,10 @@ canonical_package_facts: fn(cache: ^WorkspaceDeclarationCache, dir: String, entr
     Ok(facts)
 }
 
-canonical_package_error: fn(project_root: String, dir: String, diagnostic: Diagnostic) -> String {
+canonical_package_error: fn(project_root_value: String, dir: String, diagnostic: Diagnostic) -> String {
     base: scan_files.basename(dir)
     name: if base == "" -> "package" else -> base
-    "{{\"path\":{json_str(rel_path(project_root, dir))},\"manifest\":{json_str(rel_path(project_root, scan_files.join(dir, PACKAGE_FILE)))},\"name\":{json_str(name)},\"version\":\"\",\"target\":\"native\",\"deps\":[],\"targets\":[],\"outputs\":[],\"environments\":[],\"effects_enabled\":false,\"diagnostics\":[{diagnostic_json(diagnostic)}]}}"
+    "{{\"path\":{json_str(rel_path(project_root_value, dir))},\"manifest\":{json_str(rel_path(project_root_value, scan_files.join(dir, PACKAGE_FILE)))},\"name\":{json_str(name)},\"version\":\"\",\"target\":\"native\",\"deps\":[],\"targets\":[],\"outputs\":[],\"environments\":[],\"effects_enabled\":false,\"diagnostics\":[{diagnostic_json(diagnostic)}]}}"
 }
 
 output_payload_json: fn(payload: OutputPayload) -> String Never! {
@@ -532,9 +532,9 @@ sorted_output_names: fn(facts: PackageFacts) -> [String] Never! {
     names
 }
 
-package_targets_json: fn(cache: ^WorkspaceDeclarationCache, project_root: String, entry_path: String, dir: String) -> [String] {
-    facts: canonical_package_facts(cache, dir, entry_path) ?? return [String]{canonical_package_error(project_root, dir, err.diagnostic)}
-    head: "\"package\":{json_str(facts.name)},\"package_path\":{json_str(rel_path(project_root, dir))},\"manifest\":{json_str(rel_path(project_root, scan_files.join(dir, PACKAGE_FILE)))}"
+package_targets_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, dir: String) -> [String] {
+    facts: canonical_package_facts(cache, dir, entry_path) ?? return [String]{canonical_package_error(project_root_value, dir, err.diagnostic)}
+    head: "\"package\":{json_str(facts.name)},\"package_path\":{json_str(rel_path(project_root_value, dir))},\"manifest\":{json_str(rel_path(project_root_value, scan_files.join(dir, PACKAGE_FILE)))}"
     ^rows: [String]{}
     loop name in sorted_output_names(facts) {
         rows.push("{{{head},\"target\":{json_str(facts.outputs[name].name)},{output_fields_json(facts, name)}}}")
@@ -547,8 +547,8 @@ package_targets_json: fn(cache: ^WorkspaceDeclarationCache, project_root: String
     rows
 }
 
-package_project_json: fn(cache: ^WorkspaceDeclarationCache, project_root: String, entry_path: String, dir: String) -> String {
-    facts: canonical_package_facts(cache, dir, entry_path) ?? return canonical_package_error(project_root, dir, err.diagnostic)
+package_project_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, dir: String) -> String {
+    facts: canonical_package_facts(cache, dir, entry_path) ?? return canonical_package_error(project_root_value, dir, err.diagnostic)
     deps: loop view in pkg_dependency_views(facts.deps) -> "{{\"name\":{json_str(view.name)},\"source\":{json_str(view.source)}}}"
     profiles: loop view in pkg_target_profile_views(facts.targets) -> "{{\"name\":{json_str(view.name)},\"profile\":{json_str(view.profile)}}}"
     ^package_targets: [String]{}
@@ -566,7 +566,7 @@ package_project_json: fn(cache: ^WorkspaceDeclarationCache, project_root: String
     environment_names.sort()
     environments: loop key in environment_names -> environment_fact_json(facts.environments[key])
     members: loop member in facts.members -> member.path()
-    "{{\"path\":{json_str(rel_path(project_root, dir))},\"manifest\":{json_str(rel_path(project_root, scan_files.join(dir, PACKAGE_FILE)))},\"name\":{json_str(facts.name)},\"version\":{json_optional_str(facts.version)},\"targets\":[{profiles.join(",")}],\"package_targets\":[{package_targets.join(",")}],\"deps\":[{deps.join(",")}],\"outputs\":[{outputs.join(",")}],\"environments\":[{environments.join(",")}],\"configs\":[{json_strs(facts.configs)}],\"members\":[{json_strs(members)}],\"package_facts\":null,\"workspace_overlays\":null,\"effects_enabled\":false,\"diagnostics\":[]}}"
+    "{{\"path\":{json_str(rel_path(project_root_value, dir))},\"manifest\":{json_str(rel_path(project_root_value, scan_files.join(dir, PACKAGE_FILE)))},\"name\":{json_str(facts.name)},\"version\":{json_optional_str(facts.version)},\"targets\":[{profiles.join(",")}],\"package_targets\":[{package_targets.join(",")}],\"deps\":[{deps.join(",")}],\"outputs\":[{outputs.join(",")}],\"environments\":[{environments.join(",")}],\"configs\":[{json_strs(facts.configs)}],\"members\":[{json_strs(members)}],\"package_facts\":null,\"workspace_overlays\":null,\"effects_enabled\":false,\"diagnostics\":[]}}"
 }
 
 environment_fact_json: fn(environment: EnvironmentFact) -> String Never! {
@@ -589,12 +589,12 @@ ints_json: fn(values: [Int]) -> String Never! {
 
 // The project's env.jet plan as the env and service panels read it. A missing
 // env.jet is no plan; any other refusal is the panel's diagnostic.
-env_project_json: fn(project_root: String) -> EnvProjectJSON {
-    resolver: AuthorityResolver.open(project_root) ?? return env_refusal(err)
+env_project_json: fn(project_root_value: String) -> EnvProjectJSON {
+    resolver: AuthorityResolver.open(project_root_value) ?? return env_refusal(err)
     checked: resolver.checked_file(ENV_FILE) ?? return env_refusal(err)
     src: checked.text() ?? return env_refusal(err)
     resolver.revalidate_file(checked) ?? return env_refusal(err)
-    plan: envmodel_evaluate_env(src, project_root) ?? return env_failure(err.diagnostic)
+    plan: envmodel_evaluate_env(src, project_root_value) ?? return env_failure(err.diagnostic)
     resolver.revalidate_file(checked) ?? return env_refusal(err)
     reload: if plan.lifecycle.reload == {
         .Never -> "never"
@@ -630,10 +630,10 @@ dev_service_json: fn(service: DevServicePlan) -> String Never! {
     "{{\"name\":{json_str(service.name)},\"enable\":{json_bool(service.enable)},\"ports\":[{ints_json(service.ports)}],\"run\":{run},\"shutdown\":{shutdown},\"data_dir\":{json_optional_str(service.data_dir)},\"ready\":{json_optional_str(service.ready)},\"after\":[{json_strs(service.after)}],\"before_start\":[{json_strs(service.before_start)}],\"extra\":[{extra.join(",")}],\"source\":{json_str(ENV_FILE)}}}"
 }
 
-lock_project_json: fn(project_root: String) -> String {
-    resolver: AuthorityResolver.open(project_root) ?? return ""
+lock_project_json: fn(project_root_value: String) -> String {
+    resolver: AuthorityResolver.open(project_root_value) ?? return ""
     lock: resolver.checked_file(UNIFIED_LOCK_FILE) ?? return ""
     revision: "sha256-{sha256_hex_bytes(lock.bytes)}"
     resolver.revalidate_file(lock) ?? return ""
-    "{{\"path\":{json_str(rel_path(project_root, lock.path))},\"revision\":{json_str(revision)},\"kind\":\"unified\"}}"
+    "{{\"path\":{json_str(rel_path(project_root_value, lock.path))},\"revision\":{json_str(revision)},\"kind\":\"unified\"}}"
 }

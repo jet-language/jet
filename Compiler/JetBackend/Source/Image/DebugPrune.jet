@@ -37,11 +37,11 @@ use jet_foundation.[compiler_take_rows]
 
 // The bytes of each debug group in `debug.names` order, relocated, with
 // the dropped functions' records removed.
-link_debug_bytes: fn(c: ^LinkContext, debug: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int) -> [[U8]] Never! {
+link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int) -> [[U8]] Never! {
     ^groups: [[U8]]{}
-    loop group in 0..<debug.names.len() {
+    loop group in 0..<debug_value.names.len() {
         ^bytes: [U8]{}
-        rows: debug.rows[group]
+        rows: debug_value.rows[group]
         if {
             rows.len() == 1 && c.live_addr[rows[0]] == 0 && pieces.bytes.len() > 0 && pieces.chunks[rows[0]].len() == 0 -> {
                 row: rows[0]
@@ -49,14 +49,14 @@ link_debug_bytes: fn(c: ^LinkContext, debug: LinkDebug, pieces: ^LinkPieces, tex
                 c.errors.extend(pieces.errors[row])
             }
             else -> {
-                if debug.sizes[group] > 0 -> bytes.try_reserve(debug.sizes[group]) ?? ()
+                if debug_value.sizes[group] > 0 -> bytes.try_reserve(debug_value.sizes[group]) ?? ()
                 loop row in rows {
                     link_pad_to(^bytes, c.live_addr[row], 0)
                     link_place_row(^c, ^bytes, ^pieces, row)
                 }
             }
         }
-        link_pad_to(^bytes, debug.sizes[group], 0)
+        link_pad_to(bytes, debug_value.sizes[group], 0)
         groups.push(bytes.move())
     }
     ^info: -1
@@ -65,7 +65,7 @@ link_debug_bytes: fn(c: ^LinkContext, debug: LinkDebug, pieces: ^LinkPieces, tex
     ^lists: -1
     ^ranges: -1
     ^addr: -1
-    loop (group, name) in debug.names {
+    loop (group, name) in debug_value.names {
         if name == ".debug_info" -> info = group
         if name == ".debug_abbrev" -> abbrev = group
         if name == ".debug_line" -> line = group
@@ -77,7 +77,7 @@ link_debug_bytes: fn(c: ^LinkContext, debug: LinkDebug, pieces: ^LinkPieces, tex
         }
     }
     if info < 0 || abbrev < 0 -> return groups
-    if link_debug_all_live(c, debug, info, line, addr, groups, text_start, text_end) {
+    if link_debug_all_live(c, debug_value, info, line, addr, groups, text_start, text_end) {
         return groups
     }
     planned: if addr >= 0 -> link_info_plan(groups[info], groups[abbrev], groups[addr], text_start, text_end) else -> link_info_plan(groups[info], groups[abbrev], [U8]{}, text_start, text_end)
@@ -96,18 +96,18 @@ link_debug_bytes: fn(c: ^LinkContext, debug: LinkDebug, pieces: ^LinkPieces, tex
 // sections are all live and every `.debug_addr` slot falls within
 // `[text_start, text_end)`. In that case no subprogram, line sequence, or
 // location/range list is dropped, so pruning is an exact identity no-op.
-link_debug_all_live: fn(c: LinkContext, debug: LinkDebug, info: Int, line: Int, addr: Int, groups: [[U8]], text_start: Int, text_end: Int) -> Bool Never! {
+link_debug_all_live: fn(c: LinkContext, debug_value: LinkDebug, info: Int, line: Int, addr: Int, groups: [[U8]], text_start: Int, text_end: Int) -> Bool Never! {
     if addr < 0 || groups[addr].len() == 0 -> return false
-    info_rows: debug.rows[info]
-    addr_rows: debug.rows[addr]
+    info_rows: debug_value.rows[info]
+    addr_rows: debug_value.rows[addr]
     if info_rows.len() == 0 || info_rows.len() != addr_rows.len() -> return false
-    if line >= 0 && debug.rows[line].len() != info_rows.len() -> return false
+    if line >= 0 && debug_value.rows[line].len() != info_rows.len() -> return false
     // Every contributing object must match across info/addr/line and have zero
     // dropped executable sections.
     loop k in 0..<info_rows.len() {
         obj: link_obj_of(c, c.live_secs[info_rows[k]])
         if link_obj_of(c, c.live_secs[addr_rows[k]]) != obj -> return false
-        if line >= 0 && link_obj_of(c, c.live_secs[debug.rows[line][k]]) != obj -> return false
+        if line >= 0 && link_obj_of(c, c.live_secs[debug_value.rows[line][k]]) != obj -> return false
         first: c.obj_first_section[obj]
         loop sec_idx in 1..<c.obj_count[obj] {
             s: first + sec_idx

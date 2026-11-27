@@ -878,7 +878,7 @@ x64_object_test_field: fn(bytes: [U8], at: Int, width: Int) -> Int Never! {
 // always written. With `own_sections` (a library object) every function and
 // data object is in a section of its own (see the file comment). Each of
 // `data_exports` is a global symbol of its data object.
-x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64CompiledFunction], debug: ^^[X64FunctionDebug], exports: [X64RuntimeExport], data_exports: [X64DataExport], threads: CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool{false}) -> X64ExecutableResult Never! {
+x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64CompiledFunction], debug_value: ^^[X64FunctionDebug], exports: [X64RuntimeExport], data_exports: [X64DataExport], threads: CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool{false}) -> X64ExecutableResult Never! {
     // Owned here: their code leaves them below (x64_object_take_codes).
     ^functions: compiled.move()
     // Per function id + 1 its first function row (-1: none); the entry stub
@@ -1015,21 +1015,21 @@ x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64Com
     if {
         compiler_threads_admit(threads, functions.len(), weight, X64_OBJECT_MIN_WEIGHT_PER_THREAD, 0, 0) <= 1 -> {
             if !own_sections -> zone_spans = x64_object_zone_spans(functions, offsets, false)
-            dwarf_rows.push(x64_dwarf_sections(program, functions, debug, offsets, sizes, text_size, dwarf_symbols, threads, debug_info))
-            laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
+            dwarf_rows.push(x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info))
+            laid_rows.push(x64_object_lay(program, functions, codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
         }
         own_sections -> {
             task.group x64_object_dwarf_thread {
-                dwarfing: task x64_dwarf_sections(program, functions, debug, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
-                laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
+                dwarfing: task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
+                laid_rows.push(x64_object_lay(program, functions, codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
                 dwarf_rows.push(compiler_threads_joined(dwarfing))
             }
         }
         else -> {
             task.group x64_object_dwarf_thread {
                 zoning: task x64_object_zone_spans(functions, offsets, false)
-                dwarfing: task x64_dwarf_sections(program, functions, debug, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
-                laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
+                dwarfing: task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
+                laid_rows.push(x64_object_lay(program, functions, codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
                 dwarf_rows.push(compiler_threads_joined(dwarfing))
                 zone_spans = compiler_threads_joined(zoning)
             }
@@ -1050,7 +1050,7 @@ x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64Com
         return assembled
     }
     released: Shared{X64ObjectReleased{functions: [X64CompiledFunction]{}, debug: [X64FunctionDebug]{}, programs: [X64ObjectModule]{}}}
-    x64_object_release_fill(released, program, functions, debug)
+    x64_object_release_fill(released, program, functions, debug_value)
     ^files: [X64ExecutableResult]{}
     task.group x64_object_release_group {
         drop_fns: task x64_object_drop(released, 0)
@@ -1436,10 +1436,10 @@ x64_object_text_release: fn(inputs: Shared<X64ObjectTextShared>) {
     permit.value.functions = [X64CompiledFunction]{}
 }
 
-x64_object_release_fill: fn(released: Shared<X64ObjectReleased>, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug: ^^[X64FunctionDebug]) {
+x64_object_release_fill: fn(released: Shared<X64ObjectReleased>, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug_value: ^^[X64FunctionDebug]) {
     permit: released.guard_edit()
     permit.value.functions = functions.move()
-    permit.value.debug = debug.move()
+    permit.value.debug = debug_value.move()
     permit.value.programs.push(program)
 }
 
