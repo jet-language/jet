@@ -3300,6 +3300,17 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
             }
         }
         .Named(name) -> {
+            if sema_expression_numeric_carrier_leaf(result_head) == .Val(carrier_leaf) {
+                carrier_arg: if body == {
+                    .Value(value) -> Val(value)
+                    .Elements(elements) -> if elements.len() == 1 -> Val(elements[0]) else -> None
+                    .Fields(fields) -> if fields.len() == 1 && sema_expression_field_is_shorthand(fields[0]) && fields[0].name != "bits" && fields[0].name != "raw" -> Val(fields[0].value) else -> None
+                    .Empty | .Entries(_) | .ByteText(_) -> None
+                }
+                if carrier_arg == .Val(arg) {
+                    return sema_expression_numeric_carrier_construct(carrier_leaf, result_head, arg, word, span, expected, check)
+                }
+            }
             if body == {
                 .Fields(fields) -> {
                     // (#4764): a distinct head is not a record, so `CustomerID{n}`
@@ -3423,7 +3434,17 @@ sema_expression_typed_literal_single_value: fn(written_head: Type, result_head: 
     }
     ^distinct_literal: sema_expression_typed_literal_distinct_literal(result_head, value, span, expected, ^check)
     if distinct_literal.handled -> return distinct_literal.value
-    checked: sema_check_expression(value, sema_expression_typed_literal_body_expected(value, result_head), ^check) ?? return None
+    ^checked: sema_check_expression(value, sema_expression_typed_literal_body_expected(value, result_head), ^check) ?? return None
+    if sema_expr_is_numeric(result_head) {
+        if sema_expression_numeric_carrier_leaf(checked.ty) == .Val(src_leaf) {
+            if src_leaf == "F16" {
+                checked = sema_tree_node(Type.Float, TExprKind.PreciseBuiltin{type_name: "F16", function: "to_float", args: [TExpr]{checked}}, checked.span)
+            } else {
+                getter: Expr.MethodCall{receiver: value, method: "get", method_span: expr_span(value), owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+                checked = sema_check_expression(getter, None, ^check) ?? return None
+            }
+        }
+    }
     if sema_expression_typed_literal_float_exact_applies(result_head, checked.ty) {
         exact_line: sema_source_line_at(check.environment.source_segments, expr_span(value)) ?? 0
         exact: sema_expression_typed_literal_float_exact(result_head, checked, value, word, exact_line, ^check.diagnostics) ?? return None
@@ -3463,6 +3484,57 @@ sema_expression_typed_literal_single_value: fn(written_head: Type, result_head: 
         return None
     }
     sema_expr_expected_owned(typed, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
+// Leaf name of a core.math scalar carrier struct (`F16` or fixed-endian
+// `U16be`..`F64le`), or None for any other type.
+sema_expression_numeric_carrier_leaf: fn(ty: Type) -> String? Never! {
+    unwrapped: sema_expr_unwrap_tag(ty)
+    if unwrapped == .Named(name) {
+        ^leaf: name
+        if name.cut_last(".") == .Val(parts) -> leaf = parts.after
+        if leaf == "F16" || leaf == "U16be" || leaf == "U16le" || leaf == "U32be" || leaf == "U32le" || leaf == "U64be" || leaf == "U64le" || leaf == "I16be" || leaf == "I16le" || leaf == "I32be" || leaf == "I32le" || leaf == "I64be" || leaf == "I64le" || leaf == "F32be" || leaf == "F32le" || leaf == "F64be" || leaf == "F64le" {
+            return Val(leaf)
+        }
+    }
+    None
+}
+
+// Native host scalar type corresponding to `F16` or a fixed-endian carrier.
+sema_expression_numeric_carrier_scalar: fn(leaf: String) -> Type? Never! {
+    if leaf == {
+        "F16" | "F64be" | "F64le" -> Val(Type.Float)
+        "F32be" | "F32le" -> Val(Type.Float32)
+        "U16be" | "U16le" -> Val(Type.IntN{signed: false, bits: 16})
+        "U32be" | "U32le" -> Val(Type.IntN{signed: false, bits: 32})
+        "U64be" | "U64le" -> Val(Type.IntN{signed: false, bits: 64})
+        "I16be" | "I16le" -> Val(Type.IntN{signed: true, bits: 16})
+        "I32be" | "I32le" -> Val(Type.IntN{signed: true, bits: 32})
+        "I64be" | "I64le" -> Val(Type.IntN{signed: true, bits: 64})
+        else -> None
+    }
+}
+
+// Whether `leaf` is one of the 16 fixed-endian numeric carrier types.
+sema_expression_endian_leaf: fn(ty: Type) -> String? Never! {
+    leaf: sema_expression_numeric_carrier_leaf(ty) ?? return None
+    if leaf == "F16" -> return None
+    Val(leaf)
+}
+
+// Construct `F16{arg}` or `U16be{arg}`..`F64le{arg}` by converting `arg` to
+// the carrier's native scalar type and encoding it into the carrier struct.
+sema_expression_numeric_carrier_construct: fn(leaf: String, result_head: Type, arg: Expr, word: String?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    native_ty: sema_expression_numeric_carrier_scalar(leaf) ?? return None
+    if leaf == "F16" {
+        native_val: sema_expression_typed_literal_single_value(native_ty, native_ty, arg, word, false, span, Val(native_ty), check) ?? return None
+        encoded: sema_tree_node(result_head, TExprKind.PreciseBuiltin{type_name: "F16", function: "from_float", args: [TExpr]{native_val}}, span)
+        return sema_expr_expected_owned(encoded, expected, check.environment.*, check.program.*, check.diagnostics)
+    }
+    typed_arg: Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: arg}, span: span, id: AST_NODE_GENERATED}
+    call_arg: CallArg{convention: AccessConvention.Read, expr: typed_arg, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    call: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
+    sema_check_expression(call, expected, check)
 }
 
 // A quoted body under a type head is a checked text literal (`SQL{"…"}`,

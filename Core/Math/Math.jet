@@ -45666,6 +45666,10 @@ priv complex_core_atan: fn<T: ComplexScalar>(z: ComplexCore<T>) -> ComplexCore<T
     complex_from_core(complex_core_div(complex_to_core(left), complex_to_core(right)))
 }
 
+#Builtin.Role(.ComplexNeg) priv __complex_neg: fn(value: Complex) -> Complex Never! {
+    Complex{real: -value.real, imaginary: -value.imaginary}
+}
+
 #Builtin.Role(.ComplexToString) priv __complex_to_string: fn(value: Complex) -> String Never! {
     complex_core_to_string(complex_to_core(value))
 }
@@ -46215,3 +46219,723 @@ priv complex_atan: fn(z: Complex) -> Complex Never! {
     assert_eq(verified.len(), c23_census.len())
 }
 
+// =============================================================================
+// Quaternion (Hamilton hypercomplex number with Float components)
+// =============================================================================
+
+Quaternion: struct {
+    w: Float,
+    x: Float,
+    y: Float,
+    z: Float,
+
+    new: fn(w: Float, x: Float, y: Float, z: Float) -> Quaternion Never! {
+        Quaternion{w: w, x: x, y: y, z: z}
+    }
+
+    identity: fn() -> Quaternion Never! {
+        Quaternion{w: 1.0, x: 0.0, y: 0.0, z: 0.0}
+    }
+
+    /// Unit quaternion for a right-handed rotation of `angle` radians about `axis`.
+    from_axis_angle: fn(axis: Vec3, angle: Float) -> Quaternion Never! {
+        len: axis.length()
+        if len == 0.0 -> return Quaternion.identity()
+        inv_len: Float{1.0} / len
+        half: angle * 0.5
+        s: sin(half) * inv_len
+        Quaternion{w: cos(half), x: axis.lanes[0] * s, y: axis.lanes[1] * s, z: axis.lanes[2] * s}
+    }
+
+    /// Rotates `v` by this quaternion (`q * (0, v) * q⁻¹`).
+    rotate: fn(self, v: Vec3) -> Vec3 Never! {
+        q: self.normalize()
+        tx: Float{2.0} * (q.y * v.lanes[2] - q.z * v.lanes[1])
+        ty: Float{2.0} * (q.z * v.lanes[0] - q.x * v.lanes[2])
+        tz: Float{2.0} * (q.x * v.lanes[1] - q.y * v.lanes[0])
+        cx: q.y * tz - q.z * ty
+        cy: q.z * tx - q.x * tz
+        cz: q.x * ty - q.y * tx
+        Vec3.new(v.lanes[0] + q.w * tx + cx, v.lanes[1] + q.w * ty + cy, v.lanes[2] + q.w * tz + cz)
+    }
+
+    conj: fn(self) -> Quaternion Never! {
+        Quaternion{w: self.w, x: -self.x, y: -self.y, z: -self.z}
+    }
+
+    norm_sq: fn(self) -> Float Never! {
+        self.w * self.w + self.x * self.x + self.y * self.y + self.z * self.z
+    }
+
+    norm: fn(self) -> Float Never! { sqrt(self.norm_sq()) }
+
+    length: fn(self) -> Float Never! { sqrt(self.norm_sq()) }
+
+    abs: fn(self) -> Float Never! { sqrt(self.norm_sq()) }
+
+    normalize: fn(self) -> Quaternion Never! {
+        n: self.norm()
+        if n == 0.0 -> return Quaternion.identity()
+        inv_n: Float{1.0} / n
+        Quaternion{w: self.w * inv_n, x: self.x * inv_n, y: self.y * inv_n, z: self.z * inv_n}
+    }
+
+    inverse: fn(self) -> Quaternion Never! {
+        n2: self.norm_sq()
+        if n2 == 0.0 -> return Quaternion{w: 0.0, x: 0.0, y: 0.0, z: 0.0}
+        inv_n2: Float{1.0} / n2
+        Quaternion{w: self.w * inv_n2, x: -self.x * inv_n2, y: -self.y * inv_n2, z: -self.z * inv_n2}
+    }
+
+    dot: fn(self, rhs: Quaternion) -> Float Never! {
+        self.w * rhs.w + self.x * rhs.x + self.y * rhs.y + self.z * rhs.z
+    }
+
+    slerp: fn(self, other: Quaternion, t: Float) -> Quaternion Never! {
+        a: self.normalize()
+        ^b: other.normalize()
+        ^d: a.dot(b)
+        if d < 0.0 {
+            d = -d
+            b = __quaternion_neg(b)
+        }
+        if d > 0.999999999999 {
+            return Quaternion{
+                w: a.w + t * (b.w - a.w),
+                x: a.x + t * (b.x - a.x),
+                y: a.y + t * (b.y - a.y),
+                z: a.z + t * (b.z - a.z),
+            }.normalize()
+        }
+        theta: acos(d)
+        sin_theta: sin(theta)
+        wa: sin((Float{1.0} - t) * theta) / sin_theta
+        wb: sin(t * theta) / sin_theta
+        Quaternion{
+            w: wa * a.w + wb * b.w,
+            x: wa * a.x + wb * b.x,
+            y: wa * a.y + wb * b.y,
+            z: wa * a.z + wb * b.z,
+        }
+    }
+
+    impl Display {
+        display: fn(self) -> String { __quaternion_to_string(self) }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { __quaternion_to_string(self) }
+    }
+
+    impl Add {
+        add: fn(self, rhs: Quaternion) -> Quaternion Never! { __quaternion_add(self, rhs) }
+    }
+
+    impl Sub {
+        sub: fn(self, rhs: Quaternion) -> Quaternion Never! { __quaternion_sub(self, rhs) }
+    }
+
+    impl Mul {
+        mul: fn(self, rhs: Quaternion) -> Quaternion Never! { __quaternion_mul(self, rhs) }
+    }
+
+    impl Div {
+        div: fn(self, rhs: Quaternion) -> Quaternion Never! { __quaternion_div(self, rhs) }
+    }
+
+    impl Equatable {
+        equal: fn(self, rhs: Quaternion) -> Bool Never! { __quaternion_equal(self, rhs) }
+    }
+}
+
+#Builtin.Role(.QuaternionFromParts) priv __quaternion_from_parts: fn(w: Float, x: Float, y: Float, z: Float) -> Quaternion Never! {
+    Quaternion{w: w, x: x, y: y, z: z}
+}
+
+#Builtin.Role(.QuaternionFromComplex) priv __quaternion_from_complex: fn(value: Complex) -> Quaternion Never! {
+    Quaternion{w: value.real, x: value.imaginary, y: 0.0, z: 0.0}
+}
+
+#Builtin.Role(.QuaternionAdd) priv __quaternion_add: fn(left: Quaternion, right: Quaternion) -> Quaternion Never! {
+    Quaternion{w: left.w + right.w, x: left.x + right.x, y: left.y + right.y, z: left.z + right.z}
+}
+
+#Builtin.Role(.QuaternionSub) priv __quaternion_sub: fn(left: Quaternion, right: Quaternion) -> Quaternion Never! {
+    Quaternion{w: left.w - right.w, x: left.x - right.x, y: left.y - right.y, z: left.z - right.z}
+}
+
+#Builtin.Role(.QuaternionMul) priv __quaternion_mul: fn(a: Quaternion, b: Quaternion) -> Quaternion Never! {
+    Quaternion{
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    }
+}
+
+#Builtin.Role(.QuaternionDiv) priv __quaternion_div: fn(left: Quaternion, right: Quaternion) -> Quaternion Never! {
+    __quaternion_mul(left, right.inverse())
+}
+
+#Builtin.Role(.QuaternionNeg) priv __quaternion_neg: fn(value: Quaternion) -> Quaternion Never! {
+    Quaternion{w: -value.w, x: -value.x, y: -value.y, z: -value.z}
+}
+
+#Builtin.Role(.QuaternionEqual) priv __quaternion_equal: fn(left: Quaternion, right: Quaternion) -> Bool Never! {
+    left.w == right.w && left.x == right.x && left.y == right.y && left.z == right.z
+}
+
+#Builtin.Role(.QuaternionToString) priv __quaternion_to_string: fn(value: Quaternion) -> String Never! {
+    sx: if value.x.cx_sign_bit() -> "-" else -> "+"
+    sy: if value.y.cx_sign_bit() -> "-" else -> "+"
+    sz: if value.z.cx_sign_bit() -> "-" else -> "+"
+    "{value.w.cx_part_text()} {sx} {value.x.cx_fabs().cx_part_text()}i {sy} {value.y.cx_fabs().cx_part_text()}j {sz} {value.z.cx_fabs().cx_part_text()}k"
+}
+
+// =============================================================================
+// F16 (IEEE 754 binary16 half-precision floating-point)
+// =============================================================================
+
+F16: struct {
+    bits: U16,
+
+    from_bits: fn(bits: U16) -> F16 Never! { F16{bits: bits} }
+
+    to_bits: fn(self) -> U16 Never! { self.bits }
+
+    from_float: fn(value: Float) -> F16 Never! { __f16_from_float(value) }
+
+    from_f32: fn(value: F32) -> F16 Never! { __f16_from_float(Float.from_f32(value)) }
+
+    to_float: fn(self) -> Float Never! { __f16_to_float(self) }
+
+    to_f32: fn(self) -> F32 Never! { F32{__f16_to_float(self)} }
+
+    impl Display {
+        display: fn(self) -> String { "{__f16_to_float(self)}" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "{__f16_to_float(self)}" }
+    }
+
+    impl Add {
+        add: fn(self, rhs: F16) -> F16 Never! { __f16_from_float(__f16_to_float(self) + __f16_to_float(rhs)) }
+    }
+
+    impl Sub {
+        sub: fn(self, rhs: F16) -> F16 Never! { __f16_from_float(__f16_to_float(self) - __f16_to_float(rhs)) }
+    }
+
+    impl Mul {
+        mul: fn(self, rhs: F16) -> F16 Never! { __f16_from_float(__f16_to_float(self) * __f16_to_float(rhs)) }
+    }
+
+    impl Div {
+        div: fn(self, rhs: F16) -> F16 Never! { __f16_from_float(__f16_to_float(self) / __f16_to_float(rhs)) }
+    }
+
+    impl Equatable {
+        equal: fn(self, rhs: F16) -> Bool Never! { __f16_to_float(self) == __f16_to_float(rhs) }
+    }
+
+    impl Comparable {
+        compare: fn(self, rhs: F16) -> Ordering Never! { __f16_to_float(self) <=> __f16_to_float(rhs) }
+    }
+}
+
+#Builtin.Role(.F16FromFloat) priv __f16_from_float: fn(value: Float) -> F16 Never! {
+    u: wrapping(U64{__to_bits_i64(value)})
+    sign: (u >> U64{63}) & U64{1}
+    exp: Int{(u >> U64{52}) & U64{0x7FF}}
+    frac: u & U64{0xFFFFFFFFFFFFF}
+    sign_bits: sign << U64{15}
+    if exp == 0x7FF {
+        if frac != 0 {
+            payload: (frac >> U64{42}) & U64{0x1FF}
+            return F16{bits: wrapping(U16{sign_bits | U64{0x7E00} | payload})}
+        }
+        return F16{bits: wrapping(U16{sign_bits | U64{0x7C00}})}
+    }
+    if exp == 0 {
+        return F16{bits: wrapping(U16{sign_bits})}
+    }
+    unbiased: exp - 1023
+    if unbiased > 15 {
+        return F16{bits: wrapping(U16{sign_bits | U64{0x7C00}})}
+    }
+    if unbiased >= -14 {
+        ^h_exp: U64{unbiased + 15}
+        ^mant: frac >> U64{42}
+        round_bit: (frac >> U64{41}) & U64{1}
+        sticky: (frac & ((U64{1} << U64{41}) - U64{1})) != 0
+        if round_bit == 1 && (sticky || (mant & U64{1}) == 1) {
+            mant += U64{1}
+            if mant == 1024 {
+                mant = U64{0}
+                h_exp += U64{1}
+                if h_exp >= 31 {
+                    return F16{bits: wrapping(U16{sign_bits | U64{0x7C00}})}
+                }
+            }
+        }
+        return F16{bits: wrapping(U16{sign_bits | (h_exp << U64{10}) | mant})}
+    }
+    if unbiased >= -25 {
+        sig: (U64{1} << U64{52}) | frac
+        shift: U64{28 - unbiased}
+        ^mant: sig >> shift
+        round_shift: shift - U64{1}
+        round_bit: (sig >> round_shift) & U64{1}
+        sticky: (sig & ((U64{1} << round_shift) - U64{1})) != 0
+        if round_bit == 1 && (sticky || (mant & U64{1}) == 1) {
+            mant += U64{1}
+        }
+        return F16{bits: wrapping(U16{sign_bits | mant})}
+    }
+    F16{bits: wrapping(U16{sign_bits})}
+}
+
+#Builtin.Role(.F16ToFloat) priv __f16_to_float: fn(value: F16) -> Float Never! {
+    bits: U64{value.bits}
+    sign: (bits >> U64{15}) & U64{1}
+    exp: (bits >> U64{10}) & U64{0x1F}
+    frac: bits & U64{0x3FF}
+    sign64: sign << U64{63}
+    if exp == 0 {
+        if frac == 0 {
+            return __from_bits_i64(wrapping(I64{sign64}))
+        }
+        ^m: frac
+        ^e: -14
+        norm_bit: U64{0x400}
+        loop m < norm_bit {
+            m = m << U64{1}
+            e -= 1
+        }
+        m = m & U64{0x3FF}
+        out_bits: sign64 | (U64{e + 1023} << U64{52}) | (m << U64{42})
+        return __from_bits_i64(wrapping(I64{out_bits}))
+    }
+    if exp == 31 {
+        if frac == 0 {
+            return __from_bits_i64(wrapping(I64{sign64 | (U64{0x7FF} << U64{52})}))
+        }
+        return __from_bits_i64(wrapping(I64{sign64 | (U64{0x7FF} << U64{52}) | (frac << U64{42})}))
+    }
+    out_bits: sign64 | ((exp + U64{1008}) << U64{52}) | (frac << U64{42})
+    __from_bits_i64(wrapping(I64{out_bits}))
+}
+
+// =============================================================================
+// Fixed-endian numeric types (U16be..F64le)
+// Each type stores one fixed-width word in exact wire byte order (big-endian or
+// little-endian) on little-endian targets, preserving natural scalar size and
+// alignment inside structs while computing as ordinary numbers.
+// =============================================================================
+
+priv bswap16: fn(x: U16) -> U16 Never! {
+    ((x & U16{0x00FF}) << U16{8}) | ((x >> U16{8}) & U16{0x00FF})
+}
+
+priv bswap32: fn(x: U32) -> U32 Never! {
+    ((x & U32{0x000000FF}) << U32{24}) | ((x & U32{0x0000FF00}) << U32{8}) | ((x >> U32{8}) & U32{0x0000FF00}) | ((x >> U32{24}) & U32{0x000000FF})
+}
+
+priv bswap64: fn(x: U64) -> U64 Never! {
+    b0: (x & U64{0xFF}) << U64{56}
+    b1: ((x >> U64{8}) & U64{0xFF}) << U64{48}
+    b2: ((x >> U64{16}) & U64{0xFF}) << U64{40}
+    b3: ((x >> U64{24}) & U64{0xFF}) << U64{32}
+    b4: ((x >> U64{32}) & U64{0xFF}) << U64{24}
+    b5: ((x >> U64{40}) & U64{0xFF}) << U64{16}
+    b6: ((x >> U64{48}) & U64{0xFF}) << U64{8}
+    b7: (x >> U64{56}) & U64{0xFF}
+    b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7
+}
+
+priv bytes_from_u16_raw: fn(raw: U16) -> [U8#2] Never! {
+    [U8#2]{wrapping(U8{raw}), wrapping(U8{raw >> U16{8}})}
+}
+
+priv u16_raw_from_bytes: fn(bytes: [U8#2]) -> U16 Never! {
+    U16{bytes[0]} | (U16{bytes[1]} << U16{8})
+}
+
+priv bytes_from_u32_raw: fn(raw: U32) -> [U8#4] Never! {
+    [U8#4]{wrapping(U8{raw}), wrapping(U8{raw >> U32{8}}), wrapping(U8{raw >> U32{16}}), wrapping(U8{raw >> U32{24}})}
+}
+
+priv u32_raw_from_bytes: fn(bytes: [U8#4]) -> U32 Never! {
+    U32{bytes[0]} | (U32{bytes[1]} << U32{8}) | (U32{bytes[2]} << U32{16}) | (U32{bytes[3]} << U32{24})
+}
+
+priv bytes_from_u64_raw: fn(raw: U64) -> [U8#8] Never! {
+    [U8#8]{
+        wrapping(U8{raw}),
+        wrapping(U8{raw >> U64{8}}),
+        wrapping(U8{raw >> U64{16}}),
+        wrapping(U8{raw >> U64{24}}),
+        wrapping(U8{raw >> U64{32}}),
+        wrapping(U8{raw >> U64{40}}),
+        wrapping(U8{raw >> U64{48}}),
+        wrapping(U8{raw >> U64{56}}),
+    }
+}
+
+priv u64_raw_from_bytes: fn(bytes: [U8#8]) -> U64 Never! {
+    U64{bytes[0]} | (U64{bytes[1]} << U64{8}) | (U64{bytes[2]} << U64{16}) | (U64{bytes[3]} << U64{24}) | (U64{bytes[4]} << U64{32}) | (U64{bytes[5]} << U64{40}) | (U64{bytes[6]} << U64{48}) | (U64{bytes[7]} << U64{56})
+}
+
+U16be: struct {
+    raw: U16,
+
+    new: fn(value: U16) -> U16be Never! { U16be{raw: bswap16(value)} }
+    get: fn(self) -> U16 Never! { bswap16(self.raw) }
+    raw_bits: fn(self) -> U16 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#2] Never! { bytes_from_u16_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#2]) -> U16be Never! { U16be{raw: u16_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: U16be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: U16be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() / rhs.get()) } }
+}
+
+U16le: struct {
+    raw: U16,
+
+    new: fn(value: U16) -> U16le Never! { U16le{raw: value} }
+    get: fn(self) -> U16 Never! { self.raw }
+    raw_bits: fn(self) -> U16 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#2] Never! { bytes_from_u16_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#2]) -> U16le Never! { U16le{raw: u16_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: U16le) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: U16le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: U16le) -> U16le Never! { U16le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: U16le) -> U16le Never! { U16le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: U16le) -> U16le Never! { U16le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: U16le) -> U16le Never! { U16le.new(self.get() / rhs.get()) } }
+}
+
+U32be: struct {
+    raw: U32,
+
+    new: fn(value: U32) -> U32be Never! { U32be{raw: bswap32(value)} }
+    get: fn(self) -> U32 Never! { bswap32(self.raw) }
+    raw_bits: fn(self) -> U32 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#4] Never! { bytes_from_u32_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#4]) -> U32be Never! { U32be{raw: u32_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: U32be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: U32be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: U32be) -> U32be Never! { U32be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: U32be) -> U32be Never! { U32be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: U32be) -> U32be Never! { U32be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: U32be) -> U32be Never! { U32be.new(self.get() / rhs.get()) } }
+}
+
+U32le: struct {
+    raw: U32,
+
+    new: fn(value: U32) -> U32le Never! { U32le{raw: value} }
+    get: fn(self) -> U32 Never! { self.raw }
+    raw_bits: fn(self) -> U32 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#4] Never! { bytes_from_u32_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#4]) -> U32le Never! { U32le{raw: u32_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: U32le) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: U32le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: U32le) -> U32le Never! { U32le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: U32le) -> U32le Never! { U32le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: U32le) -> U32le Never! { U32le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: U32le) -> U32le Never! { U32le.new(self.get() / rhs.get()) } }
+}
+
+U64be: struct {
+    raw: U64,
+
+    new: fn(value: U64) -> U64be Never! { U64be{raw: bswap64(value)} }
+    get: fn(self) -> U64 Never! { bswap64(self.raw) }
+    raw_bits: fn(self) -> U64 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#8] Never! { bytes_from_u64_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#8]) -> U64be Never! { U64be{raw: u64_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: U64be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: U64be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: U64be) -> U64be Never! { U64be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: U64be) -> U64be Never! { U64be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: U64be) -> U64be Never! { U64be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: U64be) -> U64be Never! { U64be.new(self.get() / rhs.get()) } }
+}
+
+U64le: struct {
+    raw: U64,
+
+    new: fn(value: U64) -> U64le Never! { U64le{raw: value} }
+    get: fn(self) -> U64 Never! { self.raw }
+    raw_bits: fn(self) -> U64 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#8] Never! { bytes_from_u64_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#8]) -> U64le Never! { U64le{raw: u64_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: U64le) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: U64le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: U64le) -> U64le Never! { U64le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: U64le) -> U64le Never! { U64le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: U64le) -> U64le Never! { U64le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: U64le) -> U64le Never! { U64le.new(self.get() / rhs.get()) } }
+}
+
+I16be: struct {
+    raw: U16,
+
+    new: fn(value: I16) -> I16be Never! { I16be{raw: bswap16(wrapping(U16{value}))} }
+    get: fn(self) -> I16 Never! { wrapping(I16{bswap16(self.raw)}) }
+    raw_bits: fn(self) -> U16 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#2] Never! { bytes_from_u16_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#2]) -> I16be Never! { I16be{raw: u16_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: I16be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: I16be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: I16be) -> I16be Never! { I16be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: I16be) -> I16be Never! { I16be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: I16be) -> I16be Never! { I16be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: I16be) -> I16be Never! { I16be.new(self.get() / rhs.get()) } }
+}
+
+I16le: struct {
+    raw: U16,
+
+    new: fn(value: I16) -> I16le Never! { I16le{raw: wrapping(U16{value})} }
+    get: fn(self) -> I16 Never! { wrapping(I16{self.raw}) }
+    raw_bits: fn(self) -> U16 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#2] Never! { bytes_from_u16_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#2]) -> I16le Never! { I16le{raw: u16_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: I16le) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: I16le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: I16le) -> I16le Never! { I16le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: I16le) -> I16le Never! { I16le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: I16le) -> I16le Never! { I16le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: I16le) -> I16le Never! { I16le.new(self.get() / rhs.get()) } }
+}
+
+I32be: struct {
+    raw: U32,
+
+    new: fn(value: I32) -> I32be Never! { I32be{raw: bswap32(wrapping(U32{value}))} }
+    get: fn(self) -> I32 Never! { wrapping(I32{bswap32(self.raw)}) }
+    raw_bits: fn(self) -> U32 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#4] Never! { bytes_from_u32_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#4]) -> I32be Never! { I32be{raw: u32_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: I32be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: I32be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: I32be) -> I32be Never! { I32be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: I32be) -> I32be Never! { I32be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: I32be) -> I32be Never! { I32be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: I32be) -> I32be Never! { I32be.new(self.get() / rhs.get()) } }
+}
+
+I32le: struct {
+    raw: U32,
+
+    new: fn(value: I32) -> I32le Never! { I32le{raw: wrapping(U32{value})} }
+    get: fn(self) -> I32 Never! { wrapping(I32{self.raw}) }
+    raw_bits: fn(self) -> U32 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#4] Never! { bytes_from_u32_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#4]) -> I32le Never! { I32le{raw: u32_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: I32le) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: I32le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: I32le) -> I32le Never! { I32le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: I32le) -> I32le Never! { I32le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: I32le) -> I32le Never! { I32le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: I32le) -> I32le Never! { I32le.new(self.get() / rhs.get()) } }
+}
+
+I64be: struct {
+    raw: U64,
+
+    new: fn(value: I64) -> I64be Never! { I64be{raw: bswap64(wrapping(U64{value}))} }
+    get: fn(self) -> I64 Never! { wrapping(I64{bswap64(self.raw)}) }
+    raw_bits: fn(self) -> U64 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#8] Never! { bytes_from_u64_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#8]) -> I64be Never! { I64be{raw: u64_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: I64be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: I64be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: I64be) -> I64be Never! { I64be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: I64be) -> I64be Never! { I64be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: I64be) -> I64be Never! { I64be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: I64be) -> I64be Never! { I64be.new(self.get() / rhs.get()) } }
+}
+
+I64le: struct {
+    raw: U64,
+
+    new: fn(value: I64) -> I64le Never! { I64le{raw: wrapping(U64{value})} }
+    get: fn(self) -> I64 Never! { wrapping(I64{self.raw}) }
+    raw_bits: fn(self) -> U64 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#8] Never! { bytes_from_u64_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#8]) -> I64le Never! { I64le{raw: u64_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: I64le) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: I64le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: I64le) -> I64le Never! { I64le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: I64le) -> I64le Never! { I64le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: I64le) -> I64le Never! { I64le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: I64le) -> I64le Never! { I64le.new(self.get() / rhs.get()) } }
+}
+
+F32be: struct {
+    raw: U32,
+
+    new: fn(value: F32) -> F32be Never! { F32be{raw: bswap32(f32_to_bits(value))} }
+    get: fn(self) -> F32 Never! { f32_from_bits(bswap32(self.raw)) }
+    raw_bits: fn(self) -> U32 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#4] Never! { bytes_from_u32_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#4]) -> F32be Never! { F32be{raw: u32_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: F32be) -> Bool Never! { self.get() == rhs.get() } }
+    impl Comparable { compare: fn(self, rhs: F32be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: F32be) -> F32be Never! { F32be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: F32be) -> F32be Never! { F32be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: F32be) -> F32be Never! { F32be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: F32be) -> F32be Never! { F32be.new(self.get() / rhs.get()) } }
+}
+
+F32le: struct {
+    raw: U32,
+
+    new: fn(value: F32) -> F32le Never! { F32le{raw: f32_to_bits(value)} }
+    get: fn(self) -> F32 Never! { f32_from_bits(self.raw) }
+    raw_bits: fn(self) -> U32 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#4] Never! { bytes_from_u32_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#4]) -> F32le Never! { F32le{raw: u32_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: F32le) -> Bool Never! { self.get() == rhs.get() } }
+    impl Comparable { compare: fn(self, rhs: F32le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: F32le) -> F32le Never! { F32le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: F32le) -> F32le Never! { F32le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: F32le) -> F32le Never! { F32le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: F32le) -> F32le Never! { F32le.new(self.get() / rhs.get()) } }
+}
+
+F64be: struct {
+    raw: U64,
+
+    new: fn(value: Float) -> F64be Never! { F64be{raw: bswap64(wrapping(U64{__to_bits_i64(value)}))} }
+    get: fn(self) -> Float Never! { __from_bits_i64(wrapping(I64{bswap64(self.raw)})) }
+    raw_bits: fn(self) -> U64 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#8] Never! { bytes_from_u64_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#8]) -> F64be Never! { F64be{raw: u64_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: F64be) -> Bool Never! { self.get() == rhs.get() } }
+    impl Comparable { compare: fn(self, rhs: F64be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: F64be) -> F64be Never! { F64be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: F64be) -> F64be Never! { F64be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: F64be) -> F64be Never! { F64be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: F64be) -> F64be Never! { F64be.new(self.get() / rhs.get()) } }
+}
+
+F64le: struct {
+    raw: U64,
+
+    new: fn(value: Float) -> F64le Never! { F64le{raw: wrapping(U64{__to_bits_i64(value)})} }
+    get: fn(self) -> Float Never! { __from_bits_i64(wrapping(I64{self.raw})) }
+    raw_bits: fn(self) -> U64 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#8] Never! { bytes_from_u64_raw(self.raw) }
+    from_bytes: fn(bytes: [U8#8]) -> F64le Never! { F64le{raw: u64_raw_from_bytes(bytes)} }
+
+    impl Display { display: fn(self) -> String { "{self.get()}" } }
+    impl Debug { debug: fn(self) -> String { "{self.get()}" } }
+    impl Equatable { equal: fn(self, rhs: F64le) -> Bool Never! { self.get() == rhs.get() } }
+    impl Comparable { compare: fn(self, rhs: F64le) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: F64le) -> F64le Never! { F64le.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: F64le) -> F64le Never! { F64le.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: F64le) -> F64le Never! { F64le.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: F64le) -> F64le Never! { F64le.new(self.get() / rhs.get()) } }
+}
+
+#Test("Quaternion Hamilton product, axis-angle rotation, F16 binary16, and fixed-endian numeric types") {
+    q: Quaternion.new(1.0, 2.0, 3.0, 4.0)
+    q2: __quaternion_mul(q, q)
+    assert_eq(__quaternion_to_string(q2), "-28 + 4i + 6j + 8k")
+
+    // 90 degrees about Z maps (1, 0, 0) -> (0, 1, 0) within 1e-12.
+    rot: Quaternion.from_axis_angle(Vec3.new(0.0, 0.0, 1.0), PI / 2.0)
+    out: rot.rotate(Vec3.new(1.0, 0.0, 0.0))
+    assert(abs_float(out.lanes[0] - 0.0) < 1e-12)
+    assert(abs_float(out.lanes[1] - 1.0) < 1e-12)
+    assert(abs_float(out.lanes[2] - 0.0) < 1e-12)
+
+    // F16 exact binary16 representation of 1.5 (0x3E00), -2.25, subnormal, inf.
+    h: F16.from_float(1.5)
+    assert_eq(h.to_bits(), U16{0x3E00})
+    assert_eq(h.to_float(), 1.5)
+    assert_eq("{h}", "1.5")
+    assert_eq(F16.from_float(-2.25).to_float(), -2.25)
+    assert_eq(F16.from_bits(U16{0x0001}).to_float(), 5.960464477539063e-8)
+
+    // Fixed-endian wire bytes & arithmetic.
+    be16: U16be.new(U16{0x1234})
+    le16: U16le.new(U16{0x1234})
+    assert_eq(be16.to_bytes()[0], U8{0x12})
+    assert_eq(be16.to_bytes()[1], U8{0x34})
+    assert_eq(le16.to_bytes()[0], U8{0x34})
+    assert_eq(le16.to_bytes()[1], U8{0x12})
+    assert_eq(U16be.from_bytes(be16.to_bytes()).get(), U16{0x1234})
+    assert_eq((be16 + U16be.new(U16{0x0010})).get(), U16{0x1244})
+
+    be32: U32be.new(U32{0x12345678})
+    assert_eq(be32.to_bytes()[0], U8{0x12})
+    assert_eq(be32.to_bytes()[3], U8{0x78})
+    assert_eq(I32be.new(I32{-42}).get(), I32{-42})
+    assert_eq(I64le.new(I64{-123456789}).get(), I64{-123456789})
+
+    f32b: F32be.new(F32{1.0})
+    assert_eq(f32b.to_bytes()[0], U8{0x3F})
+    assert_eq(f32b.to_bytes()[1], U8{0x80})
+    assert_eq(f32b.to_bytes()[2], U8{0x00})
+    assert_eq(f32b.to_bytes()[3], U8{0x00})
+    assert_eq((F32be.new(F32{1.5}) + F32be.new(F32{2.25})).get(), F32{3.75})
+
+    f64b: F64be.new(1.0)
+    assert_eq(f64b.to_bytes()[0], U8{0x3F})
+    assert_eq(f64b.to_bytes()[1], U8{0xF0})
+    assert_eq((F64le.new(3.25) * F64le.new(2.0)).get(), 6.5)
+}

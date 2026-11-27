@@ -346,6 +346,21 @@ vocabulary](vocabulary.md).
   otherwise it remains `Int`. Ordinary numeric widening then applies. A typed
   or destination-owned literal is checked against that destination's range
   (D-INTLIT-WIDTH1, D-NUMLIT-PEER1).
+- Suffix `f` marks an explicit 64-bit `Float` literal (`2.5f`, `3f`) beside bare
+  decimal literals (`2.5`), which default to exact `Decimal`. A bare decimal
+  literal next to a `Complex` or `Quaternion` adopts `Float` (`2.0 + 3.0i`,
+  `2.0 + 3.0i + 4.0j + 5.0k`), while a `Decimal` binding does not implicitly
+  coerce. Suffix `i` builds a `Complex` imaginary part and suffixes `j` and `k`
+  build `Quaternion` parts, so `1 + 2i + 3j + 4k` is a `core.math` `Quaternion`
+  whose `*` operator computes the Hamilton product and whose
+  `Quaternion.from_axis_angle` and `.rotate(Vec3)` perform 3D rotations.
+- `F16` represents IEEE 754 binary16 half-precision floats (`F16{1.5}` constructs
+  and displays `1.5`, with exact round-to-nearest-even conversion to and from
+  `Float` and `F32`). Fixed-endian numeric types (`U16be`/`U16le`,
+  `U32be`/`U32le`, `U64be`/`U64le`, `I16be`/`I16le`, `I32be`/`I32le`,
+  `I64be`/`I64le`, `F32be`/`F32le`, `F64be`/`F64le`) store their value in the
+  declared wire byte order with natural scalar size and alignment in structs
+  while computing as ordinary numbers.
 - A local name for a number reads as its number would (D-LIT-ADAPT1=A). A
   `:` binding of a number literal with no width or type suffix, a negated
   one, or arithmetic on such literals and names keeps that literal; a use

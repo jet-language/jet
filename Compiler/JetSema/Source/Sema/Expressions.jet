@@ -561,7 +561,7 @@ sema_expr_precise_name: fn(ty: Type) -> String? {
             if name.cut_last(".") == .Val(parts) && core_source_owns_type(name) {
                 leaf = parts.after
             }
-            if leaf == "Decimal" || leaf == "Fraction" || leaf == "Complex" -> return Val(leaf)
+            if leaf == "Decimal" || leaf == "Fraction" || leaf == "Complex" || leaf == "Quaternion" -> return Val(leaf)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -591,6 +591,18 @@ sema_expr_precise_complex: fn(value: TExpr, span: Span, line: Int, check: ^SemaB
     real: sema_expr_numeric_literal_conversion(value, Type.Float, span, line, ^check.diagnostics) ?? return None
     ^imaginary: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
     Val(sema_tree_node(Type.Named{name: "Complex"}, TExprKind.PreciseBuiltin{type_name: "Complex", function: "from_parts", args: [TExpr]{real, imaginary}}, span))
+}
+
+sema_expr_precise_quaternion: fn(value: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expr_precise_name(value.ty) == (Val("Complex")) {
+        return Val(sema_tree_node(Type.Named{name: "Quaternion"}, TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "from_complex", args: [TExpr]{value}}, span))
+    }
+    if !sema_expr_is_numeric(value.ty) -> return None
+    real: sema_expr_numeric_literal_conversion(value, Type.Float, span, line, check.diagnostics) ?? return None
+    zero_x: sema_node(check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
+    zero_y: sema_node(check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
+    zero_z: sema_node(check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
+    Val(sema_tree_node(Type.Named{name: "Quaternion"}, TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "from_parts", args: [TExpr]{real, zero_x, zero_y, zero_z}}, span))
 }
 
 // The owned operator trait a binary operator calls (`Equatable` for `!=`):
@@ -1493,6 +1505,14 @@ sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span
     ^lname: left_name
     ^rname: right_name
     if {
+        lname == (Val("Quaternion")) && (rname == (Val("Complex")) || (rname == None && sema_expr_is_numeric(rhs.ty))) -> {
+            right = sema_expr_precise_quaternion(rhs, span, line, check) ?? return None
+            rname = Val("Quaternion")
+        }
+        rname == (Val("Quaternion")) && (lname == (Val("Complex")) || (lname == None && sema_expr_is_numeric(lhs.ty))) -> {
+            left = sema_expr_precise_quaternion(lhs, span, line, check) ?? return None
+            lname = Val("Quaternion")
+        }
         lname == (Val("Complex")) && rname == None && sema_expr_is_numeric(rhs.ty) -> {
             right = sema_expr_precise_complex(rhs, span, line, ^check) ?? return None
             rname = Val("Complex")
@@ -1501,7 +1521,7 @@ sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span
             left = sema_expr_precise_complex(lhs, span, line, ^check) ?? return None
             lname = Val("Complex")
         }
-        lname != None && rname == None && lname != (Val("Complex")) -> {
+        lname != None && rname == None && lname != (Val("Complex")) && lname != (Val("Quaternion")) -> {
             if sema_expr_integer_literal_value(rhs) != None {
                 right = sema_expr_precise_integer(rhs, lname ?? "", span) ?? {
                     sema_expr_precise_error(op, lhs.ty, rhs.ty, span, ^check.diagnostics)
@@ -1510,7 +1530,7 @@ sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span
                 rname = lname
             }
         }
-        rname != None && lname == None && rname != (Val("Complex")) -> {
+        rname != None && lname == None && rname != (Val("Complex")) && rname != (Val("Quaternion")) -> {
             if sema_expr_integer_literal_value(lhs) != None {
                 left = sema_expr_precise_integer(lhs, rname ?? "", span) ?? {
                     sema_expr_precise_error(op, lhs.ty, rhs.ty, span, ^check.diagnostics)
@@ -1567,6 +1587,91 @@ sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span
         return Val(sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span))
     }
     Val(value)
+}
+
+SemaEndianBinaryResult: struct {
+    handled: Bool,
+    value: TExpr?,
+}
+
+// Fixed-endian numeric types (`U16be`..`F64le`) compute as ordinary numbers:
+// same-type `+`/`-`/`*`/`/` and comparisons run their trait impls; integer
+// bitwise/shift/remainder/floor-div ops and mixed endian-with-literal ops
+// unwrap via `.get()`, evaluate on the native scalar, and re-encode via `.new()`.
+sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaEndianBinaryResult {
+    left_endian: sema_expression_endian_leaf(lhs.ty)
+    right_endian: sema_expression_endian_leaf(rhs.ty)
+    if left_endian == None && right_endian == None {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    is_comparison: op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Le || op == BinOp.Gt || op == BinOp.Ge || op == BinOp.Compare
+    is_int_only_op: op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
+    is_arith_op: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div
+    if !is_comparison && !is_int_only_op && !is_arith_op {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    // Same endian type on both sides: trait impls handle +, -, *, / and comparisons.
+    if left_endian == right_endian {
+        leaf: left_endian ?? return SemaEndianBinaryResult{handled: false, value: None}
+        if !is_int_only_op || leaf.starts_with("F") {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+        left_get: Expr.MethodCall{receiver: left, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        right_get: Expr.MethodCall{receiver: right, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        combined: Expr.Binary{op: op, left: left_get, right: right_get, span: span, id: AST_NODE_GENERATED}
+        call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+        wrapped: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, check)}
+    }
+    // One side is an endian type and the other is a compatible literal (or shift count).
+    if left_endian != None && right_endian != None {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    ^leaf: ""
+    ^left_native: left
+    ^right_native: right
+    if left_endian == .Val(left_leaf) {
+        leaf = left_leaf
+        native_ty: sema_expression_numeric_carrier_scalar(leaf) ?? return SemaEndianBinaryResult{handled: false, value: None}
+        is_float: leaf.starts_with("F")
+        if is_float && is_int_only_op {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+        left_native = Expr.MethodCall{receiver: left, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        if !is_float && (op == BinOp.Shl || op == BinOp.Shr) && sema_expr_is_integer(rhs.ty) {
+            right_native = right
+        } else if !is_float && sema_expr_integer_literal_value(rhs) != None {
+            right_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: right}, span: span, id: AST_NODE_GENERATED}
+        } else if is_float && (sema_dyn_float_literal_value(right) != None || rhs.ty == native_ty) {
+            right_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: right}, span: span, id: AST_NODE_GENERATED}
+        } else {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+    } else if right_endian == .Val(right_leaf) {
+        leaf = right_leaf
+        native_ty: sema_expression_numeric_carrier_scalar(leaf) ?? return SemaEndianBinaryResult{handled: false, value: None}
+        is_float: leaf.starts_with("F")
+        if is_float && is_int_only_op {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+        right_native = Expr.MethodCall{receiver: right, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        if !is_float && sema_expr_integer_literal_value(lhs) != None {
+            left_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: left}, span: span, id: AST_NODE_GENERATED}
+        } else if is_float && (sema_dyn_float_literal_value(left) != None || lhs.ty == native_ty) {
+            left_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: left}, span: span, id: AST_NODE_GENERATED}
+        } else {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+    } else {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    combined: Expr.Binary{op: op, left: left_native, right: right_native, span: span, id: AST_NODE_GENERATED}
+    if is_comparison {
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(combined, expected, check)}
+    }
+    call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    wrapped: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
+    SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, check)}
 }
 
 sema_expr_is_math_type_name: fn(name: String) -> Bool Never! {
@@ -5645,6 +5750,31 @@ sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, 
             negated: sema_tree_node(Type.Named{name: "Decimal"}, TExprKind.PreciseBuiltin{type_name: "Decimal", function: "sub", args: [TExpr]{sema_expr_decimal_literal("0", span), value}}, span)
             return sema_expr_expected_owned(negated, expected, check.environment.*, check.program.*, ^check.diagnostics)
         }
+        if sema_expr_precise_name(value.ty) == (Val("Complex")) {
+            negated: sema_tree_node(value.ty, TExprKind.PreciseBuiltin{type_name: "Complex", function: "neg", args: [TExpr]{value}}, span)
+            return sema_expr_expected_owned(negated, expected, check.environment.*, check.program.*, check.diagnostics)
+        }
+        if sema_expr_precise_name(value.ty) == (Val("Quaternion")) {
+            negated: sema_tree_node(value.ty, TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "neg", args: [TExpr]{value}}, span)
+            return sema_expr_expected_owned(negated, expected, check.environment.*, check.program.*, check.diagnostics)
+        }
+        if sema_expression_numeric_carrier_leaf(value.ty) == .Val(carrier_leaf) {
+            if carrier_leaf == "F16" {
+                as_float: sema_tree_node(Type.Float, TExprKind.PreciseBuiltin{type_name: "F16", function: "to_float", args: [TExpr]{value}}, span)
+                neg_float: sema_tree_node(Type.Float, TExprKind.Unary{op: TUnaryOp.Neg, operand: as_float}, span)
+                encoded: sema_tree_node(value.ty, TExprKind.PreciseBuiltin{type_name: "F16", function: "from_float", args: [TExpr]{neg_float}}, span)
+                return sema_expr_expected_owned(encoded, expected, check.environment.*, check.program.*, check.diagnostics)
+            }
+            if carrier_leaf.starts_with("U") {
+                check.diagnostics.push(sema_error("E0109", span, "`-` can't negate {type_name(value.ty)}, which is unsigned", "unsigned numbers have no negative values", "use a signed integer type if this value needs a negative result"))
+                return None
+            }
+            getter: Expr.MethodCall{receiver: operand, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+            neg_expr: Expr.Unary{op: UnOp.Neg, operand: getter, span: span, id: AST_NODE_GENERATED}
+            call_arg: CallArg{convention: AccessConvention.Read, expr: neg_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+            wrapped: Expr.MethodCall{receiver: Expr.Ident{name: carrier_leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
+            return sema_check_expression(wrapped, expected, check)
+        }
         if !sema_expr_is_numeric(value.ty) {
             // UnOp.Neg: no user or Core type has a negation hook (Duration has
             // `.negated()`), so every other operand is this report, never an
@@ -5656,6 +5786,15 @@ sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, 
         return sema_expr_expected_owned(sema_tree_node(result_ty, TExprKind.Unary{op: TUnaryOp.Neg, operand: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
     if op == UnOp.Complement {
+        if sema_expression_endian_leaf(value.ty) == .Val(endian_leaf) {
+            if endian_leaf.starts_with("U") || endian_leaf.starts_with("I") {
+                getter: Expr.MethodCall{receiver: operand, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+                flip_expr: Expr.Unary{op: UnOp.Complement, operand: getter, span: span, id: AST_NODE_GENERATED}
+                call_arg: CallArg{convention: AccessConvention.Read, expr: flip_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+                wrapped: Expr.MethodCall{receiver: Expr.Ident{name: endian_leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
+                return sema_check_expression(wrapped, expected, check)
+            }
+        }
         if sema_expr_is_integer(value.ty) {
             flipped: sema_tree_node(sema_expr_numeric_base(value.ty), TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span)
             return sema_expr_expected_owned(flipped, expected, check.environment.*, check.program.*, ^check.diagnostics)
@@ -5834,6 +5973,9 @@ sema_expr_decimal_rhs_expected: fn(op: BinOp, lhs: Type, environment: SemaScopeE
             return Val(sema_call_math_scalar_type(math))
         }
     }
+    // A decimal literal beside Complex or Quaternion adopts Float.
+    precise_lhs: sema_expr_precise_name(lhs)
+    if precise_lhs == (Val("Complex")) || precise_lhs == (Val("Quaternion")) -> return Val(Type.Float)
     // Any other left type is no Float carrier, so the literal stays Decimal
     // and the operator check reports the pairing.
     if lhs == Type.Float || lhs == Type.Float32 -> return Val(lhs)
@@ -6445,8 +6587,9 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         ^left_number: sema_expr_number_operand_read(left, checked_rhs.ty, true, ^check)
         if left_number.handled -> checked_lhs = left_number.value ?? return None
     }
-    // A fractional literal before a Dyn operand is a Float, not a Decimal.
-    if sema_dyn_float_literal_value(left) == .Val(number) && sema_dyn_is_type(sema_expr_expected_type(checked_rhs.ty, check.environment.*, check.program.*)) {
+    // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
+    rhs_precise: sema_expr_precise_name(checked_rhs.ty)
+    if sema_dyn_float_literal_value(left) == .Val(number) && (sema_dyn_is_type(sema_expr_expected_type(checked_rhs.ty, check.environment.*, check.program.*)) || rhs_precise == (Val("Complex")) || rhs_precise == (Val("Quaternion"))) {
         checked_lhs = sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: number}, checked_lhs.span)
     }
     // A value whose type is not optional is never None, so `x == None` /
@@ -6658,14 +6801,15 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         check.diagnostics.push(sema_expr_op_mismatch(op, lhs.ty, rhs.ty, span))
         return None
     }
-    // An exact number (`Decimal`, `Fraction`, `Complex`) mixed with a plain
-    // operand (`0 - span / 2`) takes the precise route below, which lifts an
-    // integer literal; the exact type's own `Sub(Self)` hook does not name the
-    // plain operand's type.
+    endian_binary: sema_expr_endian_binary(op, left, right, lhs, rhs, span, expected, check)
+    if endian_binary.handled -> return endian_binary.value
+    // An exact number (`Decimal`, `Fraction`, `Complex`, `Quaternion`) mixed
+    // with a plain operand or a different precise type takes the precise route
+    // below, which lifts integers/Complex into the wider exact carrier.
     ^source_operator: false
     ^core_math_operand: false
     graph: check.program.registration_graph
-    if (sema_expr_precise_name(lhs.ty) == None) == (sema_expr_precise_name(rhs.ty) == None) {
+    if sema_expr_precise_name(lhs.ty) == sema_expr_precise_name(rhs.ty) {
         left_name: sema_expr_type_base_name(lhs.ty) ?? ""
         right_name: sema_expr_type_base_name(rhs.ty) ?? ""
         caller: sema_scope_caller_row(check.environment.*, graph)

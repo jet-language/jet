@@ -1,0 +1,287 @@
+// Sema checks for #4730: Quaternion (`1 + 2i + 3j + 4k`), `F16{1.5}`,
+// `Decimal` literal adoption beside `Complex`/`Quaternion` (`2.0 + 3.0i`),
+// `2.5f` Float suffix, and fixed-endian numeric types (`U16be`..`F64le`).
+use {
+    jet_foundation.[
+        Diagnostic,
+        Span,
+        Type,
+        compiler_threads_single,
+        effect_vocabulary_module,
+        jet_target_machine_hosted,
+        module_intern,
+        module_table,
+    ]
+    jet_parser.[parse_generated_source]
+    jet_driver.[jet_driver_canonical_effect_module]
+    jet_sema.[
+        SemaBuildFacts,
+        SemaComptimeFunctionResult,
+        SemaComptimeItemValue,
+        SemaForeignProviderInput,
+        SemaRegistrationForeignHandleFacts,
+        SemaRegistrationHostHooks,
+        SemaRegistrationImportEdge,
+        SemaRegistrationModuleInput,
+        SemaRegistrationPackagePolicy,
+        SemaSourceOrigin,
+        SemaSourceSegment,
+        sema_collect_comptime_declarations,
+        sema_finalize_registration_graph,
+        sema_registration_prepare_graph,
+    ]
+}
+
+numeric_fixture_errors: fn(source: String) -> [String] {
+    codes: loop diagnostic in core_failure_record_diagnostics(source, "user/numeric_fixture") if diagnostic.code.starts_with("E") -> "{diagnostic.code}: {diagnostic.what}"
+    codes
+}
+
+// Check `source` with minimal core.math declarations for Quaternion, F16, and
+// fixed-endian carriers registered so method resolution, traits, typed
+// literals, and layout checks run through the full Sema pipeline.
+numeric_fixture_with_math_errors: fn(source: String) -> [String] {
+    math_stub: `
+Vec3: struct {
+    lanes: [Float#3],
+    new: fn(x: Float, y: Float, z: Float) -> Vec3 Never! { Vec3{lanes: [Float#3]{x, y, z}} }
+}
+
+Complex: struct {
+    real: Float,
+    imaginary: Float,
+}
+
+Quaternion: struct {
+    w: Float,
+    x: Float,
+    y: Float,
+    z: Float,
+    from_axis_angle: fn(axis: Vec3, angle: Float) -> Quaternion Never! { Quaternion{w: 1.0, x: 0.0, y: 0.0, z: 0.0} }
+    rotate: fn(self, v: Vec3) -> Vec3 Never! { Vec3.new(v.lanes[0], v.lanes[1], v.lanes[2]) }
+    impl Add { add: fn(self, rhs: Quaternion) -> Quaternion Never! { Quaternion{w: self.w + rhs.w, x: self.x + rhs.x, y: self.y + rhs.y, z: self.z + rhs.z} } }
+    impl Mul { mul: fn(self, rhs: Quaternion) -> Quaternion Never! { Quaternion{w: self.w, x: self.x, y: self.y, z: self.z} } }
+    impl Display { display: fn(self) -> String { "" } }
+}
+
+F16: struct {
+    bits: U16,
+    from_float: fn(value: Float) -> F16 Never! { F16{bits: U16{0}} }
+    to_float: fn(self) -> Float Never! { 0.0 }
+    impl Add { add: fn(self, rhs: F16) -> F16 Never! { F16{bits: self.bits} } }
+    impl Display { display: fn(self) -> String { "" } }
+}
+
+U16be: struct {
+    raw: U16,
+    new: fn(value: U16) -> U16be Never! { U16be{raw: value} }
+    get: fn(self) -> U16 Never! { self.raw }
+    to_bytes: fn(self) -> [U8#2] Never! { [U8#2]{U8{0}, U8{0}} }
+    impl Display { display: fn(self) -> String { "" } }
+    impl Equatable { equal: fn(self, rhs: U16be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: U16be) -> Ordering Never! { self.raw <=> rhs.raw } }
+    impl Add { add: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() + rhs.get()) } }
+    impl Sub { sub: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() - rhs.get()) } }
+    impl Mul { mul: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() * rhs.get()) } }
+    impl Div { div: fn(self, rhs: U16be) -> U16be Never! { U16be.new(self.get() / rhs.get()) } }
+}
+
+I32be: struct {
+    raw: U32,
+    new: fn(value: I32) -> I32be Never! { I32be{raw: wrapping(U32{value})} }
+    get: fn(self) -> I32 Never! { wrapping(I32{self.raw}) }
+    impl Display { display: fn(self) -> String { "" } }
+    impl Equatable { equal: fn(self, rhs: I32be) -> Bool Never! { self.raw == rhs.raw } }
+    impl Comparable { compare: fn(self, rhs: I32be) -> Ordering Never! { self.get() <=> rhs.get() } }
+    impl Add { add: fn(self, rhs: I32be) -> I32be Never! { I32be.new(self.get() + rhs.get()) } }
+}
+
+F32be: struct {
+    raw: U32,
+    new: fn(value: F32) -> F32be Never! { F32be{raw: U32{0}} }
+    get: fn(self) -> F32 Never! { F32{0.0} }
+    impl Display { display: fn(self) -> String { "" } }
+    impl Add { add: fn(self, rhs: F32be) -> F32be Never! { F32be.new(self.get() + rhs.get()) } }
+}
+
+F64be: struct {
+    raw: U64,
+    new: fn(value: Float) -> F64be Never! { F64be{raw: U64{0}} }
+    get: fn(self) -> Float Never! { 0.0 }
+    impl Display { display: fn(self) -> String { "" } }
+    impl Add { add: fn(self, rhs: F64be) -> F64be Never! { F64be.new(self.get() + rhs.get()) } }
+}
+`
+    parsed_math: parse_generated_source(math_stub.bytes())
+    assert_eq(parsed_math.diagnostics.len(), 0)
+    parsed_user: parse_generated_source(source.bytes())
+    assert_eq(parsed_user.diagnostics.len(), 0)
+
+    ^table: module_table()
+    math_id: module_intern(table, "<corelib>/core.math")
+    user_id: module_intern(table, "user/numeric_fixture")
+    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), table) ?? panic("canonical effects")
+    effects_id: effects.module_identity
+
+    facts: SemaBuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    math_seg: SemaSourceSegment{generated: Span{start: 0, end: math_stub.len()}, source_file: "Core/Math/Math.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
+    user_seg: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "numeric_fixture.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
+    inputs: [SemaRegistrationModuleInput]{
+        SemaRegistrationModuleInput{
+            package_identity: "user",
+            module_identity: user_id,
+            module_name: "numeric_fixture",
+            core_source_alias: "",
+            module_path: "numeric_fixture.jet",
+            source_file: "numeric_fixture.jet",
+            source_segments: [SemaSourceSegment]{user_seg},
+            source_origin: SemaSourceOrigin.Snapshot,
+            program: parsed_user.program.move(),
+            foreign_handles: [SemaRegistrationForeignHandleFacts]{},
+            source: "{source}",
+        },
+        SemaRegistrationModuleInput{
+            package_identity: "core",
+            module_identity: math_id,
+            module_name: "core.math",
+            core_source_alias: "core_math",
+            module_path: "Core/Math/Math.jet",
+            source_file: "Core/Math/Math.jet",
+            source_segments: [SemaSourceSegment]{math_seg},
+            source_origin: SemaSourceOrigin.Snapshot,
+            program: parsed_math.program.move(),
+            foreign_handles: [SemaRegistrationForeignHandleFacts]{},
+            source: "{math_stub}",
+        },
+        effects,
+    }
+    ^graph: sema_registration_prepare_graph(
+        inputs,
+        [SemaRegistrationImportEdge]{},
+        "user",
+        user_id,
+        effects_id,
+        table,
+        [SemaForeignProviderInput]{},
+        jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"),
+        facts,
+        false,
+        compiler_threads_single(),
+    ) ?? panic("registration failed: {err}")
+    hooks: Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}}
+    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) ?? panic("comptime collect failed: {err}")
+    ^declared: stage.graph.move()
+    stage.graph = None
+    ^registration: declared.move() ?? panic("lost registration graph")
+    ^checked: sema_finalize_registration_graph(
+        registration,
+        None,
+        stage,
+        [SemaComptimeItemValue]{},
+        [SemaComptimeFunctionResult]{},
+        hooks,
+        compiler_threads_single(),
+        None,
+    ) ?? panic("finalization failed: {err}")
+    ^errors: [String]{}
+    loop d in checked.diagnostics {
+        if d.code.starts_with("E") -> errors.push("{d.code}: {d.what}")
+    }
+    errors
+}
+
+#Test("numeric literals: float suffix 2.5f and bare Decimal 2.5 check cleanly side by side") {
+    source: `
+takes_float: fn(x: Float) -> Float { x * 2.0 }
+takes_decimal: fn(x: Decimal) -> Decimal { x + 1 }
+
+run: fn() {
+    a: 2.5f
+    b: 2.5
+    c: -2.5f
+    d: 3f
+    print(takes_float(a) + takes_float(c) + takes_float(d))
+    print(takes_decimal(b))
+}
+`
+    assert_eq(numeric_fixture_errors(source).join("; "), "")
+}
+
+#Test("numeric literals: decimal literal next to Complex adopts Float while Decimal variable still fails") {
+    accepted: `
+run: fn() {
+    z1: 2.0 + 3.0i
+    z2: 3.0i + 2.0
+    z3: -2.0 + 3.0i
+    z4: 2.0 * 3.0i
+    z5: 3.0i / 2.0
+    print(z1 + z2 + z3 + z4 + z5)
+}
+`
+    assert_eq(numeric_fixture_errors(accepted).join("; "), "")
+
+    rejected: `
+run: fn() {
+    d: 2.0
+    z: d + 3.0i
+    print(z)
+}
+`
+    errs: numeric_fixture_errors(rejected)
+    assert(errs.len() > 0, "Decimal variable + Complex must still be rejected")
+}
+
+#Test("numeric literals: quaternion literals, Hamilton product, F16 typed literal, and fixed-endian types check cleanly") {
+    source: `
+#Layout(c)
+Header: struct {
+    version: U8,
+    flags: U8,
+    port: U16be,
+    delta: I32be,
+    temp: F32be,
+    scale: F64be,
+}
+
+run: fn() {
+    q: 1 + 2i + 3j + 4k
+    q2: q * q
+    q3: 2.0 + 3.0i + 4.0j + 5.0k
+    q4: -q
+    rot: Quaternion.from_axis_angle(Vec3.new(0.0, 0.0, 1.0), 1.5f)
+    v: rot.rotate(Vec3.new(1.0, 0.0, 0.0))
+    print("{q} {q2} {q3} {q4} {v.lanes[0]}")
+
+    h: F16{1.5}
+    h2: F16{2.25f}
+    h_sum: h + h2
+    h_neg: -h
+    hf: Float{h_sum}
+    print("{h} {h_neg} {hf}")
+
+    p: U16be{0x1234}
+    p2: p + U16be{0x0010}
+    p3: p + 16
+    p4: p & 0x00FF
+    p5: p >> 8
+    p_u16: U16{p}
+    p_int: Int{p}
+    eq_p: p == 0x1234
+
+    s: I32be{-42}
+    s2: -s
+    s3: s + 10
+
+    f32: F32be{1.5}
+    f32_2: f32 + 2.25
+    f32_f: Float{f32_2}
+
+    f64: F64be{3.25}
+    f64_2: 2.0 * f64
+
+    hdr: Header{version: U8{1}, flags: U8{0}, port: p, delta: s, temp: f32, scale: f64}
+    print("{p2} {p3} {p4} {p5} {p_u16} {p_int} {eq_p} {s2} {s3} {f32_f} {f64_2} {hdr.port}")
+}
+`
+    assert_eq(numeric_fixture_with_math_errors(source).join("; "), "")
+}
