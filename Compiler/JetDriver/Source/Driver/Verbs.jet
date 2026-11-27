@@ -280,6 +280,25 @@ jet_driver_problems_exit: fn(problems: [Diagnostic]) -> Int Never! {
 // The `severity` of `jet check --deny-warnings`.
 JET_DRIVER_CHECK_DENY_WARNINGS: "deny-warnings"
 
+// The warnings a check shows: every diagnostic jet_driver_check_shown keeps
+// that is no error. `jet check --deny-warnings`, `jet build --deny-warnings`
+// and every `jet build --release` fail on them.
+jet_driver_check_warnings: fn(diagnostics: [Diagnostic]) -> [Diagnostic] Never! {
+    ^warnings: [Diagnostic]{}
+    loop diagnostic in jet_driver_check_shown(diagnostics) {
+        if diagnostic.severity != DIAGNOSTIC_ERROR -> warnings.push(diagnostic.copy())
+    }
+    warnings
+}
+
+// The failure of a check or build with no errors whose `warnings` the gate
+// `gate` (`--deny-warnings`, `--release`) denies.
+jet_driver_denied_warnings: fn(file: String, source: String, warnings: [Diagnostic], gate: String, color: Bool) -> JetDriverVerbOutput Never! {
+    count: warnings.len()
+    denied: jet_driver_problem_report(file, source, warnings, "{count} warning{jet_driver_plural(count)} denied by `{gate}`", color)
+    JetDriverVerbOutput{stdout: "", stderr: denied, exit_code: JET_DRIVER_EXIT_USER_ERROR}
+}
+
 // `jet check` human output for presented diagnostics, the accessibility lints
 // left out: errors fail with the problem count, the warnings printed first and
 // the errors last, so the errors end the output; with none, a tidy error fails
@@ -293,10 +312,7 @@ JET_DRIVER_CHECK_DENY_WARNINGS: "deny-warnings"
 // check's either way.
 jet_driver_check_outcome: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool, quiet: Bool, severity: String{""}) -> JetDriverVerbOutput Never! {
     failed: jet_driver_check_reported(diagnostics)
-    ^warnings: [Diagnostic]{}
-    loop diagnostic in jet_driver_check_shown(diagnostics) {
-        if diagnostic.severity != DIAGNOSTIC_ERROR -> warnings.push(diagnostic.copy())
-    }
+    warnings: jet_driver_check_warnings(diagnostics)
     if failed.len() > 0 && failed[0].severity == DIAGNOSTIC_ERROR {
         exit_code: jet_driver_problems_exit(failed)
         if severity == "warnings" {
@@ -316,8 +332,7 @@ jet_driver_check_outcome: fn(file: String, source: String, diagnostics: [Diagnos
     }
     count: warnings.len()
     if severity == JET_DRIVER_CHECK_DENY_WARNINGS && count > 0 {
-        denied: jet_driver_problem_report(file, source, warnings, "{count} warning{jet_driver_plural(count)} denied by `--deny-warnings`", color)
-        return JetDriverVerbOutput{stdout: "", stderr: denied, exit_code: JET_DRIVER_EXIT_USER_ERROR}
+        return jet_driver_denied_warnings(file, source, warnings, "--deny-warnings", color)
     }
     ^stderr: ""
     if {

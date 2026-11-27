@@ -3856,9 +3856,14 @@ run: fn() -[IO]> {
 
 If `log_it` reaches `Net`, the call in `run` violates the `IO` ceiling. A
 function-typed parameter can carry its own bound, such as `fn(Int) -[Net]> Int`;
-passing a callback outside that bound is E0747. `-[via f]>` publishes a tight
-pass-through for a named function-valued parameter, including when the value
-escapes.
+passing a callback outside that bound is E0747. The bound may name a library
+effect (`fn() -[Assets]> Int`): a call through the parameter does what the
+`#FX(…)` above `Assets` lists.
+`-[via f]>` publishes a tight pass-through for a named function-valued
+parameter, including when the value escapes. When `f`'s type has no row, each
+call pays for the callback it passes: a lambda written at the call or a named
+function adds its own effects to the caller, the caller's own `via` parameter
+passes through again, and any other function value reaches every effect.
 
 A trait method may declare an upper bound:
 
