@@ -1865,7 +1865,7 @@ testing_diff_line: fn(output: ^TestingDiffOutput, marker: String, line: String) 
     output.truncated = true
 }
 
-testing_unified_diff: fn(path: String, expected: String, actual: String) -> String Never! {
+unified_diff: fn(expected_header: String, actual_header: String, expected: String, actual: String, max_body_lines: Int{0}) -> String Never! {
     before: testing_diff_lines(expected)
     after: testing_diff_lines(actual)
     rows: before.lines.len() + 1
@@ -1889,31 +1889,35 @@ testing_unified_diff: fn(path: String, expected: String, actual: String) -> Stri
         row -= 1
     }
     ^output: TestingDiffOutput{bytes: [U8]{}, truncated: false}
-    testing_diff_push(^output, "--- expected {path}\n+++ actual {path}\n")
-    if before.truncated -> testing_diff_push(^output, "# expected input truncated\n")
-    if after.truncated -> testing_diff_push(^output, "# actual input truncated\n")
-    testing_diff_push(^output, "@@ -1,{before.lines.len()} +1,{after.lines.len()} @@\n")
+    testing_diff_push(output, "--- {expected_header}\n+++ {actual_header}\n")
+    if before.truncated -> testing_diff_push(output, "# expected input truncated\n")
+    if after.truncated -> testing_diff_push(output, "# actual input truncated\n")
+    testing_diff_push(output, "@@ -1,{before.lines.len()} +1,{after.lines.len()} @@\n")
     row = 0
     ^col: 0
+    ^emitted: 0
     loop row < before.lines.len() || col < after.lines.len() {
+        if max_body_lines > 0 && emitted >= max_body_lines -> break
         if row < before.lines.len() && col < after.lines.len() && before.lines[row] == after.lines[col] {
             testing_diff_line(^output, " ", before.lines[row])
             row += 1
             col += 1
+            emitted += 1
         } else if col < after.lines.len() && (row == before.lines.len() || lcs[row * cols + col + 1] > lcs[(row + 1) * cols + col]) {
             testing_diff_line(^output, "+", after.lines[col])
             col += 1
+            emitted += 1
         } else if row < before.lines.len() {
             testing_diff_line(^output, "-", before.lines[row])
             row += 1
+            emitted += 1
         }
     }
     testing_owned_text(output.bytes.move())
 }
 
-// Bounded line-level unified diff between `expected` and `actual` for `path`.
-unified_diff: fn(path: String, expected: String, actual: String) -> String Never! {
-    testing_unified_diff(path, expected, actual)
+testing_unified_diff: fn(path: String, expected: String, actual: String) -> String Never! {
+    unified_diff("expected {path}", "actual {path}", expected, actual)
 }
 
 testing_ascii_name: fn(text: String, thread: Bool) -> String Never! {
@@ -1941,6 +1945,9 @@ testing_temp_error: fn(operation: String, path: String, cause: String) -> String
         testing_unified_diff("empty", "", ""),
         "--- expected empty\n+++ actual empty\n@@ -1,0 +1,0 @@\n",
     )
+    capped: unified_diff("expected/snapshot", "actual", "x\n".repeat(100), "y\n".repeat(100), max_body_lines: 37)
+    assert(capped.starts_with("--- expected/snapshot\n+++ actual\n"))
+    assert(capped.split("\n").len() <= 41)
 }
 
 #Test("temporary names sanitize each Unicode scalar, not each UTF-8 byte") {

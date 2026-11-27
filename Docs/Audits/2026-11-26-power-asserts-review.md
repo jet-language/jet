@@ -1,107 +1,97 @@
 # Power Asserts & Structural `assert_eq` Diffs — Design Review
 
 - **Date:** 2026-11-26
-- **Scope:** Full mechanism review for power `assert` subexpression alignment and structural `assert_eq` diffs across structs, lists, maps, and text (zero new syntax, zero overhead on the passing path, tier parity across `O0`, `O1`, and `O2`).
+- **Scope:** Full mechanism review for power `assert` subexpression alignment and structural `assert_eq` diffs across structs, lists, maps, and text (zero new syntax, zero overhead on the passing path, tier parity across `O0`, `O1`, `O2`, web, and comptime `#run`).
 
 ---
 
-## 1. Current State Audit — Every Place `assert`, `assert_eq`, and Test-Diff Rendering Live Today
+## 1. Prior Art & Design Positioning
+
+Jet's design draws on the proven ergonomics of four systems while respecting Jet's ownership model (no hidden copies, single evaluation, zero passing-path cost, zero new syntax):
+
+- **pytest (Python):** Rewrites plain `assert expr` statements at bytecode compile time so ordinary assertions report intermediate values without requiring assertion DSLs (`assertThat`, `expect(...).toEqual(...)`). Jet adopts the same zero-new-syntax principle directly in `JetIR`, without source/AST rewriting or re-evaluation.
+- **Groovy / Kotlin power-assert:** Lowers failing assertions into column-aligned subexpression waterfall diagrams rendered directly underneath the source line, using vertical pipes (`|`) sorted by source column so nested subexpressions never collide. Jet adopts this exact waterfall geometry in `jet_rt_assert_diagram`.
+- **Rust `pretty_assertions` & `assert2`:** `pretty_assertions` provides unified line diffs for multi-line strings and structured displays on equality failures; `assert2` captures subexpression values inside failing assertions. Unlike proc-macro solutions in Rust, Jet lowers directly from checked `BodyTree` + type layouts in `JetIR`, so `assert_eq` emits true type-driven structural paths (`buyer.age`, `[1]`, `["env"]`) without re-parsing `Debug` text and without requiring a separate crate or macro syntax.
+
+---
+
+## 2. Current State Audit — Every Place `assert`, `assert_eq`, and Test-Diff Rendering Live
 
 Every assertion and test-diff surface in the repository was audited before designing the cutover:
 
-| Layer | File(s) & Symbols | Current Behavior | Gap vs Power Asserts / Structural Diff |
+| Layer | File(s) & Symbols | Behavior | Role in Cutover |
 | :--- | :--- | :--- | :--- |
-| **Prelude / Surface Docs** | `Compiler/Prelude/Core/prelude.jet:17-18` | Documents ambient builtins `assert(cond: Bool[, msg: String])` and `assert_eq(a, b)`. | No syntax change needed; already registered as ambient builtins (`Tools/Editors/jet.tmGrammar:305`, `Tools/Editors/Vscode/Syntaxes/jet.tmLanguage.json:305`, `Tools/Editors/TreeSitter/grammar.js:23`, `Tools/Editors/Zed/languages/jet/highlights.scm:98`). |
-| **Type Checker (`JetSema`)** | `Compiler/JetSema/Source/Sema/Calls/Direct.jet:377-378, 992-1059` (`sema_call_check_ambient_assert`, `sema_call_check_ambient_assert_eq`), `Resolution.jet:148`, `Expressions/Control.jet:1762`, `ScopeMembers.jet:383`, `Tree.jet:334, 539-541`, `BodyFlatten.jet:839-843` | Type-checks `assert` into `TExprKind.RequireStop{kind: TRequireKind.Require{cond, msg}, location, always_stops}` and `assert_eq` into `TRequireKind.RequireEq{left, right, hook}`. Every subexpression of `cond` already preserves its checked `Type` and source `Span` in `BodyTree` (`BodyNode.span`, `BodyNode.ty`). | Already preserves all type and span facts needed for power asserts and structural diffs. **No Sema AST/IR schema change or new syntax is required.** |
-| **IR Lowering (`JetIR`)** | `Compiler/JetIR/Source/BuildExpr.jet:9591-9782` (`ir_report_location`, `ir_require_stop`, `ir_require_eq_hook`, `ir_stop`), `BuildTypes.jet:1885-2360` (`ir_render`, `ir_render_push`, `ir_render_helper`), `BuildTypes.jet:3265-3530` (`ir_equal`, `ir_equal_into`, `ir_equal_helper`) | `ir_require_stop` evaluates `cond` into a single `Bool` and passes `"condition failed"` (or user `msg`) with `left = 0, right = 0` to `jet_rt_require_stop(0, descriptor, msg, 0, 0, locals)`. For `RequireEq`, it renders flat `Debug` strings `left_text` and `right_text` inside `if !equal` and passes `message = 0` to `jet_rt_require_stop(1, descriptor, 0, left_text, right_text, locals)`. | (1) Drops all intermediate subexpression values of `assert(cond)` — prints only `condition failed` + `locals:` (scalar locals only). (2) `assert_eq` prints flat `expected: ..., got: ...` with no path-level structural diff for structs, lists, maps, or text. |
-| **Runtime Stop & Formatting (`JetRuntime`)** | `Compiler/JetRuntime/Source/Trap.jet:282-338, 1011-1090` (`trap_context`, `jet_rt_require_stop`, `trap_require_stop`, `trap_descriptor_context`, `trap_locals`), `TrapMessages.jet:416-424, 562`, `Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet:2402-2403` | `trap_require_stop` prints `Stop: Jet.Panic: ...`, source context (`trap_context`), and `locals:` (`trap_locals`), gated by `!fault_frames_off()` so `--backtrace=off` stays frame-free. `left` is unused for `kind == 0`; `message` is unused for `kind == 1`. | Neither waterfall subexpression diagrams nor structural/text diffs are rendered by the runtime stop boundary. |
-| **IR Evaluator (`JetEval`)** | `Compiler/JetEval/Source/IR/Native.jet:1143-1169` | Handles `X64_COMPTIME_STOP_REQUIRE` by reading `message` (`b`) for `a == 0` and `(left, right)` (`c, d`) for `a == 1`. | Keeping the existing 6-argument `jet_rt_require_stop(kind, descriptor, message, left, right, locals)` ABI preserves `JetEval`, `CABIDriver.c`, and `.expect_fail(message:)` raw message matching with zero breakage. |
-| **Stdlib Testing (`Core/Testing`)** | `Core/Testing/Testing.jet:129-195, 1789-1913` (`snap`, `golden`, `testing_diff_lines`, `testing_unified_diff`) | Implements bounded LCS unified line diff (256 lines / 64 KiB input cap, 32 KiB output cap) specifically for `snap` and `golden` file-evidence failures recorded via `world_rt.record_failure`. | Only applies to `core.testing.snap` and `core.testing.golden` file comparisons; never invoked by ambient `assert` or `assert_eq`. |
-| **Case Test Harness (`JetTestKit`)** | `Compiler/JetTestKit/Source/Expect.jet:8-27, 75-124` (`kit_expect_unified`, `kit_expect_exact`) | Host-only `.case` test runner comparing CLI stdout/stderr stream snapshots against `.expected`/`.out` files. | Separate host-side test harness for compiler integration `.case` files (not linked into user Jet programs). Must remain decoupled from runtime stops. |
+| **Prelude / Surface Docs** | `Compiler/Prelude/Core/prelude.jet:17-18`, `Docs/Spec/spec.md`, `Docs/Spec/Reference/core-library.md` | Documents ambient builtins `assert(cond: Bool[, msg: String])` and `assert_eq(a, b)`. | Registered as ambient builtins in all editor grammars (`Tools/Editors/jet.tmGrammar:305`, `Tools/Editors/Vscode/Syntaxes/jet.tmLanguage.json:305`, `Tools/Editors/TreeSitter/grammar.js:23`, `Tools/Editors/Zed/languages/jet/highlights.scm:98`); zero new syntax required. |
+| **Type Checker (`JetSema`)** | `Compiler/JetSema/Source/Sema/Calls/Direct.jet`, `Tree.jet`, `BodyFlatten.jet` | Lowers `assert` into `TExprKind.RequireStop{kind: TRequireKind.Require{cond, msg}, location, always_stops}` and `assert_eq` into `TRequireKind.RequireEq{left, right, hook}`. Every subexpression preserves its checked `Type` and source `Span` in `BodyTree`. | Already preserves all type and span facts needed for power asserts and structural diffs. No Sema AST/IR schema change or new syntax required. |
+| **IR Lowering (`JetIR`)** | `Compiler/JetIR/Source/BuildAssert.jet`, `BuildExpr.jet`, `BuildTypes.jet` | Captures reached subexpressions of `assert(cond)` with zero formatting on the passing path, renders reached values inside `if !condition` via `ir_render(..., IRRender.Debug)` (supporting custom `impl Debug` hooks via `ir_render_has_debug_impl`, structural fallback under `Debug` in `ir_render_nominal`, and cycle-safe arbitrary nesting depth via `visiting`), and lowers type-driven `#diff<row>` structural diffs inside `if !equal`. | Single IR owner of subexpression capture and structural diff lowering across `O0`, `O1`, `O2`, web, and comptime. |
+| **Runtime Stop & Formatting (`JetRuntime`)** | `Compiler/JetRuntime/Source/AssertDiff.jet` (factored into `Assert.jet` on `dev`), `Trap.jet`, `Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet` | `jet_rt_assert_diagram` formats column-aligned waterfalls; `jet_rt_assert_diff_text` formats bounded LCS multi-line diffs and single-line Unicode scalar offsets; `trap_require_stop` prints `detail` gated by `!fault_frames_off()`. | Single runtime owner of stop formatting and assertion text diffs; preserves the 6-word `jet_rt_require_stop` ABI. |
+| **IR Evaluator (`JetEval`)** | `Compiler/JetEval/Source/IR/Native.jet:1151-1174` | Handles `X64_COMPTIME_STOP_REQUIRE` for `#run` / compile-time evaluation, surfacing both the power-assert diagram (`c` when `a == 0`) and the structural diff (`b` when `a == 1`). | Brings `#run` / comptime failures to parity with native and web stops while keeping bare `panic` and scalar `assert_eq` unchanged. |
+| **Stdlib Testing (`Core/Testing`) & Case Harness (`JetTestKit`)** | `Core/Testing/Testing.jet` (`unified_diff`, `testing_unified_diff`), `Compiler/Prelude/Core.rows`, `Compiler/JetTestKit/Source/Expect.jet` (`kit_expect_unified`) | `Core/Testing/Testing.jet` generalizes and exports one shared bounded LCS `unified_diff` helper in `Compiler/Prelude/Core.rows`; `JetTestKit/Source/Expect.jet` stays `s1`-bootstrappable until the next seed embeds `core.testing.unified_diff`, then switches to a 1-line delegation (`max_body_lines: 37`). | Stage 1 exports `core.testing.unified_diff` without breaking `s1 -> s2`; Stage 2 (post-seed promotion) deletes `Expect.jet`'s loop and wires `Core/Testing/Testing.jet` to `jet_rt_unified_diff`. |
 
 ---
 
-## 2. Attacking the Mechanism — Hard Problems & Design Choices
+## 3. Attacking the Mechanism — Hard Problems & Design Choices
 
-### 2.1 Why Subexpression Capture Must Happen in `JetIR` (Not Sema Desugaring, Not Runtime Re-Evaluation)
-1. **No re-evaluation / side-effect duplication:** Evaluating `assert(f() + g() == target)` or `assert(pop_next() > 0)` must call each subexpression **exactly once** in Jet's exact left-to-right short-circuiting order. Re-evaluating subexpressions on failure is unsound and forbidden.
-2. **Zero formatting overhead on the passing path:** All `ir_render(..., IRRender.Debug, ...)` calls, `StringBuilder` allocations, diagram sorting, and structural diff walks live **strictly inside `if !condition { ... }` / `if !equal { ... }`**. On a passing assertion:
-   - Unconditional subexpressions incur **zero extra allocations and zero formatting calls**; their already-computed IR slots simply stay alive until the `if !condition` branch closes (and fresh temporaries are released right after, performing the exact same single drop as before).
-   - Conditional subexpressions inside short-circuiting `&&` / `||` or `CompareChain` store their value into a frame cell plus a 1-word `reached` flag only when evaluated — still zero heap allocations and zero formatting calls.
-3. **SSA dominance across `O0`, `O1`, and `O2`:** Slots defined inside a short-circuit branch (`a && b`) do not dominate the post-condition failure block. By keeping unconditional captures in direct SSA slots and conditional captures in frame-allocated cells guarded by pre-initialized `reached` flags, every lowered function passes `ir_ssa_verify` and compiles identically under `-O0`, `-O1`, and `-O2`.
-4. **Move safety & ownership:** A subexpression directly consumed by a `Move` node or a `^^` moving call argument cannot be borrowed after the move. Non-copyable moved subexpressions are excluded from post-failure capture (scalar copies remain safe), guaranteeing zero use-after-move and zero hidden copies.
-5. **Preserving bare-literal & `--backtrace=off` behavior:**
-   - Bare literals (`assert(false)`, `assert(false, "expected condition")`) have no non-literal subexpressions to annotate, so `detail = 0` and existing stop goldens remain byte-for-byte unchanged.
-   - `trap_detail` checks `fault_frames_off()`, so `--backtrace=off` continues to emit only the stop line + `Why` / `Fix` / `More`.
-   - `trap_require_stop` keeps `raw` identical (`message` for `kind == 0`, `"expected: <right>, got: <left>"` for `kind == 1`), so `.expect_fail(message:)` and task panic propagation stay 100% compatible.
+### 3.1 Why Subexpression Capture Must Happen in `JetIR`
+1. **No re-evaluation / side-effect duplication:** Evaluating `assert(f() + g() == target)` calls each subexpression **exactly once** in Jet's exact left-to-right short-circuiting order.
+2. **Zero formatting overhead on the passing path:** All `ir_render(..., IRRender.Debug, ...)` calls, `StringBuilder` allocations, diagram sorting, and structural diff walks live **strictly inside `if !condition { ... }` / `if !equal { ... }`**.
+3. **SSA dominance across `O0`, `O1`, and `O2`:** Unconditional captures reuse existing SSA slots; conditional captures inside short-circuit branches (`&&`, `||`, `??`, `CompareChain`) write into pre-allocated frame cells guarded by 1-word `reached` flags so `ir_ssa_verify` holds across every optimization tier.
+4. **Custom render hooks & arbitrary nesting depth:**
+   - `ir_render_has_debug_impl` lets `ir_assert_type_renderable` accept any nominal type with a usable `impl Debug` (even if its fields include unrenderable runtime handles such as `mem.Arena`).
+   - `ir_render_nominal` only rejects un-dispatched `show`/`display` hooks outside `IRRender.Debug`, so types with `impl Display`/`Printable` and no `impl Debug` fall back cleanly to structural Debug field rendering rather than failing IR lowering.
+   - A cycle-safe `visiting: ^[String]` set replaces the earlier ad-hoc `depth > 4` cutoff, so structs nested arbitrarily deep (`> 4` levels) and recursive structs (`Node { next: Node? }`) capture and render cleanly through `#render.debug<row>` helpers.
+5. **Move safety & `--backtrace=off` compatibility:** Non-copyable moved subexpressions are excluded from post-failure capture (no hidden copies). Bare literals emit `detail = 0`, `trap_detail` respects `fault_frames_off()`, and `.expect_fail(message:)` keeps raw message matching intact.
 
-### 2.2 Pixel-Exact Source Column Alignment
-`trap_context` prints the source line as `<line> | <source_line>` (`digits` chars + `" | "` = `digits + 3` prefix columns before character column 1 of `<source_line>`). Therefore, each diagram line begins with `digits` spaces + `" | "` + `(col - 1)` alignment columns.
+### 3.2 Pixel-Exact Source Column Alignment
+`trap_context` prints `<line> | <source_line>` (`digits + 3` prefix columns before column 1). `jet_rt_assert_diagram` sorts reached `(col, text)` pairs ascending by 1-based scalar column, deduplicates identical columns in favor of the enclosing post-order expression, emits one `|` connector row, and prints values rightmost-first so no value text collides with a vertical pipe to its right.
 
-Subexpression anchor columns (1-based character columns on `report.source_line`):
-- `Local`: start of identifier (`span.start`)
-- `Field(_, member)`: start of `member` identifier after `.`
-- `Binary(op, _, _, lhs, rhs)`: start of operator token between `lhs.span.end` and `rhs.span.start`
-- `Unary`: operator token at `span.start`
-- `Call` / `StaticCall`: start of callee expression
-- `MethodCall` / `BuiltinMethod` / `NumericMethod` / `HandleMethod` / `ClosureMethod`: start of method name after `.`
-- `Index`: `[` token between `base.span.end` and `index.span.start`
-- Transparent wrappers (`Move`, `Borrow`, `Clone`, `ExplicitCopy`, `MaterializeView`, `DistinctCtor`, `DistinctRaw`) and bare literals (`IntLit`, `FloatLit`, `BoolLit`, `CharLit`, `StrLit`, `Unit`, `Absent`, `CtLit`) are not given redundant standalone columns.
+### 3.3 Type-Driven Structural Diff for `assert_eq`
+`JetIR` lowers `#diff<row>` per nominal type (mirroring `#render` and `#eq`):
+- **Structs:** compares fields in declaration order (`field`, `outer.inner`).
+- **Lists / fixed lists / views:** compares `0..<min(l, r)` (`[i]`), plus trailing `extra` / `missing` items.
+- **Maps (`[K:V]`):** walks ordered keys for `extra`, recursive value diffs (`[k]`), and `missing`.
+- **Tuples / Options / Results / Payload Enums:** recurses through payloads when tags match, emits leaf diff when tags differ.
+- **Text (`String`):** delegates to `jet_rt_assert_diff_text` (bounded LCS line diff for multi-line strings; first differing Unicode scalar offset with caret for single-line strings).
+- **Scalars & Bounds:** top-level plain scalars emit `detail = 0`; leaf differences cap at 32 entries with `... (more differences omitted)`.
 
-Waterfall rendering (`jet_rt_assert_diagram` in `JetRuntime/Source/AssertDiff.jet`):
-- Sorts reached `(col, text)` pairs ascending by `col`, deduplicating identical columns (keeping the outermost/compound result at that column).
-- Emits one connector line with `|` at every captured column, then emits values rightmost-first (bottom-to-top) so no value text can collide with any vertical bar to its right.
-
-### 2.3 Type-Driven Structural Diff for `assert_eq`
-Rather than parsing `Debug` strings (which would break on custom `Debug` impls and lose map-key/field structure), `JetIR` already knows the exact compiled `Type` of `left` and `right` at `ir_require_stop`:
-- **Structs** (via per-type keyed helper `#diff<row>`, mirroring `ir_render_helper` and `ir_equal_helper` so recursive structs terminate cleanly): compares every field in declaration order; child path is `field` at top level or `{path}.{field}` when nested.
-- **Lists (`[T]`, `[T#N]`, views)**: compares indices `0..<min(len_l, len_r)` with child path `{path}[{i}]`, then reports trailing extra elements (`{path}[{i}]: extra <got>`) or missing elements (`{path}[{i}]: missing (expected <expected>)`).
-- **Maps (`[K:V]`, both hashed and small entry-list maps)**: checks every `(k, lv)` in `left` against `right` (`extra` if missing in `right`, else recursive diff at `{path}[{debug(k)}]`), then checks every `(k, rv)` in `right` absent from `left` (`missing (expected <rv>)`).
-- **Tuples / Options / Results / Enums**: recurses through named tuple fields (`.name`), positional tuple slots (`.0`), `Val`/`Ok`/`Err` payloads, and matching enum variant payloads; emits leaf difference when tags/variants differ.
-- **Text (`String`)**: delegates to `jet_rt_assert_diff_text(builder, path, left, right, count_addr)`:
-  - Multi-line strings: bounded LCS line diff reporting exact 1-based line numbers (`line N:` / `{path} (line N):`) with `- expected:` and `+ got:` lines.
-  - Single-line strings: first differing Unicode scalar offset (`at char N:` / `{path} (at char N):`) with aligned caret under the first differing character at top level.
-- **Plain top-level scalars (`Int`, `Float`, `Bool`, `Char`, `None`/`Val(scalar)`)**: emit `detail = 0`, preserving the concise `expected: ..., got: ...` stop with zero redundant diff block.
-- **Bounded output**: caps reported leaf differences at 32 entries with a `... (more differences omitted)` footer so large collections never hang or blow memory.
-
-### 2.4 Zero-ABI-Breakage Wire Format
-`jet_rt_require_stop(kind, descriptor, message, left, right, locals)` keeps its exact 6-word C ABI:
-- `kind == 0` (`assert`): `message` = stop message (`"condition failed"` or user message); `left` = aligned power-assert waterfall diagram string handle (or `0`); `right` = `0`.
-- `kind == 1` (`assert_eq`): `message` = structural diff string handle (or `0` for plain scalars); `left` = `Debug(got)`; `right` = `Debug(expected)`.
-- `kind == 2` (`panic`) and `kind == 3` (contract): untouched.
-- `test_scope_pending_failure()` (`snap`/`golden`/`fixture`): passes `left = 0, right = 0`, untouched.
+### 3.4 Zero-ABI-Breakage Wire Format
+`jet_rt_require_stop(kind, descriptor, message, left, right, locals)` keeps its exact 6-word C ABI across native (`O0`/`O1`/`O2`), web (`--target web`), and comptime (`JetEval`):
+- `kind == 0` (`assert`): `message` = stop message; `left` = aligned waterfall diagram handle (or `0`); `right` = `0`.
+- `kind == 1` (`assert_eq`): `message` = structural diff handle (or `0`); `left` = `Debug(got)`; `right` = `Debug(expected)`.
 
 ---
 
-## 3. Exact Cutover List & Deleted Copies
+## 4. Exact Cutover List & Deleted Copies
 
-### Files Added
+### Files Added / Owned
 - `Docs/Audits/2026-11-26-power-asserts-review.md` — this design review.
-- `Compiler/JetRuntime/Source/AssertDiff.jet` — single runtime owner of `jet_rt_assert_diagram` (waterfall column alignment) and `jet_rt_assert_diff_text` (bounded LCS multi-line diff and single-line scalar-offset diff).
-- `Compiler/JetIR/Source/BuildAssert.jet` — single IR owner of power-assert subexpression collection/capture and `#diff<row>` structural diff lowering.
-- `Compiler/JetIR/Tests/PowerAssert.jet` — IR unit tests verifying zero passing-path formatting, short-circuit SSA dominance, and structural diff IR emission.
-- `Compiler/JetRuntime/Tests/AssertDiff.jet` — unit tests for waterfall alignment, deduplication, multi-line text diff, and single-line char-offset diff.
-- `Examples/Tooling/PowerAssert/PowerAssert.jet` — executable golden example exercising passing and failing `assert` / `assert_eq` across structs, lists, maps, and text.
-- `Tests/Cases/JetTest/power_assert_and_structural_diff.case` — end-to-end case test proving `O0`, `O1`, and `O2` parity for power `assert` alignment and `assert_eq` structural diffs on structs, lists, maps, and text.
+- `Compiler/JetRuntime/Source/AssertDiff.jet` — single runtime owner of `jet_rt_assert_diagram` and `jet_rt_assert_diff_text`.
+- `Compiler/JetIR/Source/BuildAssert.jet` — single IR owner of power-assert subexpression capture and `#diff<row>` structural diff lowering.
+- `Compiler/JetIR/Tests/PowerAssert.jet` — IR unit tests verifying zero passing-path formatting, short-circuit SSA dominance, structural diffs, custom `Debug`/`Display` render hooks, deep (`> 4` level) nesting, and recursive struct capture across `O0`, `O1`, and `O2`.
+- `Examples/Tooling/PowerAssert/PowerAssert.{jet,out}` — executable golden example for passing and failing `assert` / `assert_eq`.
+- `Tests/Cases/JetTest/power_assert_and_structural_diff.case` — end-to-end case test proving `O0`, `O1`, and `O2` parity across structs, lists, maps, and text.
+- `Tests/Cases/JetTest/power_assert_web_tier.case` — end-to-end case test proving `--target web` (`node`) parity for failing `assert` waterfalls and `assert_eq` structural diffs.
 
 ### Files Modified
-- `Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet` — register `jet_rt_assert_diagram` and `jet_rt_assert_diff_text`.
-- `Compiler/JetRuntime/sources.list` — include `Compiler/JetRuntime/Source/AssertDiff.jet`.
-- `Compiler/JetRuntime/Source/Trap.jet` — add `trap_detail` and print `left` (`kind == 0`) / `message` (`kind == 1`) in `trap_require_stop` gated by `!fault_frames_off()`.
-- `Compiler/JetIR/Source/Build.jet` — add capture tracking fields (`assert_captures`, `assert_held_fresh`) to `IRBuilder`.
-- `Compiler/JetIR/Source/BuildExpr.jet` — hook `ir_expr` / `ir_binary_chain` capture recording (no-op when inactive) and invoke `ir_assert_lower` / `ir_assert_eq_diff` inside `ir_require_stop`.
-- `Tests/Cases/BuildEntry/stops_follow_the_backtrace_option.assert.brief.stderr` — update expected `assert(n < 2, "n stays small")` output to include the aligned power-assert subexpression diagram (`.assert.off.stderr` and `.assert_eq.*.stderr` stay unchanged).
-- `Docs/Spec/spec.md` & `Docs/Spec/Reference/` — document power `assert` subexpression diagrams and structural `assert_eq` diffs across structs, lists, maps, and text.
+- `Compiler/JetIR/Source/BuildTypes.jet` — add `ir_render_has_debug_impl` and allow structural Debug fallback in `ir_render_nominal` when `mode == .Debug`.
+- `Compiler/JetIR/Source/BuildAssert.jet` — replace `depth > 4` and `ir_render_hook` skips with cycle-safe `visiting` and `ir_render_has_debug_impl`.
+- `Compiler/JetEval/Source/IR/Native.jet` — include power-assert diagrams and structural diffs in `X64_COMPTIME_STOP_REQUIRE` (`#run`) diagnostics.
+- `Core/Testing/Testing.jet` & `Compiler/Prelude/Core.rows` — expose single shared `core.testing.unified_diff` helper (Stage 1 of bootstrap-safe diff cutover).
+- `Compiler/JetTestKit/Source/Expect.jet` — mark `kit_expect_unified` for Stage-2 post-seed cutover to `core.testing.unified_diff` (keeping `s1 -> s2` compilation green).
+- `Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet`, `Compiler/JetRuntime/sources.list`, `Compiler/JetRuntime/Source/Trap.jet`, `Compiler/JetIR/Source/Build.jet`, `Compiler/JetIR/Source/BuildExpr.jet`, `Docs/Spec/spec.md`, `Docs/Spec/Reference/core-library.md`.
 
-### Copies Deleted / Duplication Avoided
-- **No duplicate expression evaluator:** Subexpression capture hooks directly into `ir_expr` / `ir_binary_chain` instead of duplicating expression lowering in a second walker.
-- **No duplicate `Debug` parser:** Structural diff lowers directly from `JetIR`'s type layout helpers (`ir_struct_members`, `ir_map_shape`, `ir_sequence_element`, `ir_render`), sharing `ir_equal` and `ir_render` rather than re-parsing printed strings.
-- **No second `JetTestKit` / `Core/Testing` copy:** `JetTestKit/Source/Expect.jet` remains strictly host `.case` snapshot diffing, and `Core/Testing/Testing.jet` remains file-evidence `snap`/`golden` diffing; runtime assertion formatting and structural text diffing have one owner (`JetRuntime/Source/AssertDiff.jet`).
+### Deleted Copies / Duplication Eliminated
+- No duplicate expression evaluator (capture hooks directly into `ir_expr` / `ir_binary_chain`).
+- No `Debug` string parser (structural diff lowers directly from `JetIR` type layouts).
+- Unified diff consolidation is bootstrap-staged in two clean steps: Stage 1 generalizes and exports `core.testing.unified_diff` in `Core/Testing/Testing.jet` + `Compiler/Prelude/Core.rows`; Stage 2 (immediately after `s2` embeds the updated `Core.rows` and `jet_rt_unified_diff`) deletes the remaining loop in `Compiler/JetTestKit/Source/Expect.jet` (`kit_expect_unified` -> `testing.unified_diff(..., max_body_lines: 37)`) and wires `Core/Testing/Testing.jet` to `jet_rt_unified_diff`.
 
 ---
 
-## 4. Residual Gaps & Bounded Non-Goals
-- **Multi-line `assert(...)` conditions:** Subexpressions on lines other than `report.source_line` are outside the printed single-line source snippet and are omitted from the aligned waterfall (the top-level failure and `locals:` still print).
-- **Moved non-copyable temporaries inside `assert(...)`:** A non-copyable value moved into a consuming function inside the condition cannot be rendered after the move without inserting a hidden copy; we intentionally omit it to uphold zero hidden copies on the passing path.
-- **Opaque foreign/host handles and closures:** Values without structural fields (handles, function values) fall back cleanly to their `Debug` rendering in `expected: ..., got: ...` without crashing or fabricating paths.
-- **Large collection diffs:** Capped at 32 leaf differences (and 256 lines for multi-line text) to guarantee bounded failure latency and memory usage.
+## 5. Residual Gaps & Follow-Up Card Rows
+
+1. **Stage-2 diff cutover (post-seed promotion):** Once the promoted seed embeds both `core.testing.unified_diff` (from `Compiler/Prelude/Core.rows`) and `jet_rt_unified_diff` (from `JetRuntime`), replace `Compiler/JetTestKit/Source/Expect.jet`'s `kit_expect_unified` loop with `testing.unified_diff("expected/{path}", "actual", expected, actual, max_body_lines: 37)` and wire `Core/Testing/Testing.jet`'s `unified_diff` to `jet_rt_unified_diff`.
+2. **Multi-line `assert(...)` conditions:** Subexpressions on lines other than `report.source_line` fall outside the single-line source snippet and are currently omitted from the waterfall (the top-level stop and `locals:` still print).
+3. **Moved non-copyable temporaries inside `assert(...)`:** A non-copyable value moved into a consuming call inside the condition is intentionally omitted from post-failure capture to preserve zero hidden copies on the passing path.
+4. **Opaque foreign/host handles and closures:** Values without structural fields or a `Debug` implementation fall back cleanly to `expected: ..., got: ...` without fabricating paths.
+5. **Large collection / text diff caps:** Structural diffs cap at 32 leaf entries and multi-line text LCS diffs cap at 256 lines to bound failure latency and memory usage.
+6. **Direct runtime C/Jet unit test for `AssertDiff`:** Add a dedicated runtime-level test exercising `jet_rt_assert_diagram` column deduplication/truncation edge cases and `jet_rt_assert_diff_text` multi-byte UTF-8 boundary handling directly against the runtime export.

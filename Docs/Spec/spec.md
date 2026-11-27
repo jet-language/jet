@@ -6463,12 +6463,15 @@ package contains no testable member at all. (R9)
 
 A failing `assert(condition[, message])` renders the runtime value of every
 evaluated non-literal subexpression on the assertion's source line aligned
-directly under its source column on every optimization tier (`-O0`, `-O1`,
-`-O2`). Subexpressions evaluate once in Jet's normal left-to-right
-short-circuiting order: unevaluated branches of `&&`, `||`, or `??` are neither
-evaluated nor printed, and moved non-copyable temporaries are omitted rather
-than copied. Formatting runs strictly on the failure path, so passing
-assertions perform zero string formatting.
+directly under its source column across every optimization tier (`-O0`, `-O1`,
+`-O2`), the web target (`--target web`), and compile-time `#run` evaluation.
+Subexpressions evaluate once in Jet's normal left-to-right short-circuiting
+order: unevaluated branches of `&&`, `||`, or `??` are neither evaluated nor
+printed, moved non-copyable temporaries are omitted rather than copied, types
+with custom `Debug` render hooks dispatch through their hook, and arbitrarily
+deep or recursive nominal types render through per-type helpers with no
+artificial depth cutoff. Formatting runs strictly on the failure path, so
+passing assertions perform zero string formatting.
 
 A failing `assert_eq(got, expected)` on structs, lists, maps, tuples, payload
 enums, structured optionals/results, or text appends a `diff:` section naming

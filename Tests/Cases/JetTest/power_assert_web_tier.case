@@ -1,0 +1,32 @@
+# Power asserts and structural `assert_eq` diffs on the web tier (`--target web`):
+# Failing `assert` prints the column-aligned subexpression waterfall and failing
+# `assert_eq` prints the path-level structural diff, both exiting 70 under node.
+env: NO_COLOR=1
+env: JET_STORE_DIR={work}/cache
+env: JETPACK_ROOT={work}/jetpack
+requires: tool:node
+
+write: web_assert.jet = "run: fn() {\n    a: 2\n    b: 5\n    assert(a + 1 == b)\n}\n"
+
+step: jet build --target web web_assert.jet
+exit: 0
+
+step: node app.js
+cwd: .jet/build
+exit: 70
+stderr: ~ "4 |     assert(a + 1 == b)" # source line printed on web tier
+stderr: ~ "  |            | |   |  |" # aligned subexpression pipes on web tier
+stderr: ~ "  |            | |   false" # == value aligned under ==
+stderr: ~ "  |            | 3" # + value aligned under +
+stderr: ~ "  |            2" # a value aligned under a
+
+write: web_diff.jet = "User: struct {\n    name: String,\n    age: Int,\n}\n\nrun: fn() {\n    got: User{name: \"Ada\", age: 29}\n    expected: User{name: \"Ada\", age: 30}\n    if got.name == \"\" && got.age < 0 -> print(\"never\")\n    assert_eq(got, expected)\n}\n"
+
+step: jet build --target web web_diff.jet
+exit: 0
+
+step: node app.js
+cwd: .jet/build
+exit: 70
+stderr: ~ "diff:\n" # structural diff header emitted on web tier
+stderr: ~ "  age: expected 30, got 29" # differing field path named on web tier
