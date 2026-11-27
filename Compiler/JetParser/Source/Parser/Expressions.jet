@@ -2042,13 +2042,18 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             }
         }
         if kind == TOKEN_LT {
-            // `alias.Ptr<T>.from_addr(addr)` reads its `<…>` as the element
+            // `alias.Ptr<T>.from_addr(addr)` (and bare `Ptr<T>.from_addr(addr)`
+            // in `#NoPrelude` runtime sources) reads its `<…>` as the element
             // type, not a comparison.
             if expression.expr == .Field(base, member, _, _) && member == "Ptr" {
                 if parser_dotted_ident_path(base) == .Val(path) {
                     expression = parser_parse_ptr_from_addr(^state, path.name, path.span, depth)
                     next
                 }
+            }
+            if expression.expr == .Ident(name, ident_span, _) && name == "Ptr" && parser_turbofish_ahead(^state, TOKEN_DOT) {
+                expression = parser_parse_ptr_from_addr(^state, "", ident_span, depth)
+                next
             }
             literal_name: if expression.expr == {
                 .Ident(name, _, _) -> name
@@ -2338,9 +2343,10 @@ parser_parse_ptr_from_addr: fn(state: ^JetParserState, alias: String, alias_span
     parser_bump(^state)
     elem: parser_parse_type(^state, depth + 1).ty
     absent: ParsedExpr{expr: Expr.Absent{span: alias_span, id: parser_node_id(^state)}, span: alias_span}
+    prefix: if alias == "" -> "Ptr" else -> "{alias}.Ptr"
     if parser_current_kind(^state) == TOKEN_COMMA {
         comma_span: parser_current(^state).span
-        parser_add_fatal_code(^state, "E0003", comma_span, "`Ptr<…>` takes exactly one element type", "a pointer points at a single element type", "write `{alias}.Ptr<Int>.from_addr(addr)`")
+        parser_add_fatal_code(^state, "E0003", comma_span, "`Ptr<…>` takes exactly one element type", "a pointer points at a single element type", "write `{prefix}<Int>.from_addr(addr)`")
         return absent
     }
     if !parser_type_close_here(^state) {
@@ -2352,7 +2358,7 @@ parser_parse_ptr_from_addr: fn(state: ^JetParserState, alias: String, alias_span
     method: parser_expect_name(^state, "after `Ptr<…>.`")
     method_name: parser_value(state, method)
     if method_name != "from_addr" {
-        parser_add_fatal_code(^state, "E0003", method.span, "`Ptr<…>` has no static method `{method_name}`", "a typed pointer is built from an address", "write `{alias}.Ptr<Int>.from_addr(addr)`")
+        parser_add_fatal_code(^state, "E0003", method.span, "`Ptr<…>` has no static method `{method_name}`", "a typed pointer is built from an address", "write `{prefix}<Int>.from_addr(addr)`")
         return absent
     }
     parser_expect(^state, TOKEN_LPAREN, "`(` after `from_addr`")

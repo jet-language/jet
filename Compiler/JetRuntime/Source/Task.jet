@@ -27,24 +27,70 @@ TASK_STARTED: I64{2}
 
 task_state_bytes: fn() -> I64 { TASK_CONTEXT + CONTEXT_RECORD_BYTES }
 
+#Layout(c)
+TaskFailureLayout: struct {
+    tag: I64,
+    payload: I64,
+}
+
+#Layout(c)
+TaskStateLayout: struct {
+    refs: I64,
+    control: I64,
+    mutex: I64,
+    done: I64,
+    stop_kind: I64,
+    owned_meta: I64,
+    result_slot: I64,
+    initialized: I64,
+    env: I64,
+    invoke: I64,
+    release: I64,
+    queue_next: I64,
+    stack: I64,
+    completion_park: I64,
+    completion_lo: I64,
+    completion_hi: I64,
+    identity: I64,
+    group: I64,
+    permit: I64,
+    taken: I64,
+    inline_slot_0: I64,
+    inline_slot_1: I64,
+    inline_slot_2: I64,
+    typed_deadline: I64,
+    owned_world: I64,
+    live_next: I64,
+    live_prev: I64,
+    start: I64,
+}
+
 // JetTaskFailure: ordinals 0/1/2.
 task_failure_new: fn(kind: I64, owned_reason: I64) -> I64 {
     failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
-    sync_store(wrapping(failure + TASK_FAILURE_TAG), kind)
-    sync_store(wrapping(failure + TASK_FAILURE_PAYLOAD), owned_reason)
+    #Unsafe("failure is a freshly allocated aligned TaskFailureLayout") {
+        f: rt_ptr<TaskFailureLayout>(failure)
+        f.tag = kind
+        f.payload = owned_reason
+    }
     failure
 }
 
 #Export(c) jet_rt_record_tag_jet_task_failure: fn(failure: I64) -> I64 {
-    sync_load(wrapping(failure + TASK_FAILURE_TAG))
+    #Unsafe("failure is a live immutable TaskFailureLayout") {
+        return rt_ptr<TaskFailureLayout>(failure).tag
+    }
 }
 
 #Export(c) jet_rt_record_get_jet_task_failure_panicked: fn(failure: I64) -> I64 {
-    if sync_load(wrapping(failure + TASK_FAILURE_TAG)) != TASK_FAILURE_PANICKED {
-        rt_record_variant_panic()
-        if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    #Unsafe("failure is a live immutable TaskFailureLayout") {
+        f: rt_ptr<TaskFailureLayout>(failure)
+        if f.tag != TASK_FAILURE_PANICKED {
+            rt_record_variant_panic()
+            if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+        }
+        return jet_rt_string_clone(f.payload)
     }
-    jet_rt_string_clone(sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD)))
 }
 
 #Export(c) jet_rt_record_new_jet_task_failure_canceled: fn() -> I64 {
@@ -60,45 +106,58 @@ task_failure_new: fn(kind: I64, owned_reason: I64) -> I64 {
 }
 
 #Export(c) jet_rt_handle_clone_jet_task_failure: fn(failure: I64) -> I64 {
-    kind: sync_load(wrapping(failure + TASK_FAILURE_TAG))
-    reason: if kind == TASK_FAILURE_PANICKED -> jet_rt_string_clone(sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD))) else -> I64{0}
-    task_failure_new(kind, reason)
+    #Unsafe("failure is a live immutable TaskFailureLayout") {
+        f: rt_ptr<TaskFailureLayout>(failure)
+        kind: f.tag
+        reason: if kind == TASK_FAILURE_PANICKED -> jet_rt_string_clone(f.payload) else -> I64{0}
+        return task_failure_new(kind, reason)
+    }
 }
 
 #Export(c) jet_rt_handle_drop_jet_task_failure: fn(failure: I64) {
     if (failure == I64{0}) {
         return
     }
-    if sync_load(wrapping(failure + TASK_FAILURE_TAG)) == TASK_FAILURE_PANICKED {
-        jet_rt_string_drop(sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD)))
+    #Unsafe("failure is exclusively owned on drop") {
+        f: rt_ptr<TaskFailureLayout>(failure)
+        if f.tag == TASK_FAILURE_PANICKED {
+            jet_rt_string_drop(f.payload)
+        }
     }
     jet_rt_free(failure, TASK_FAILURE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_task_failure: fn(left: I64, right: I64) -> Bool {
-    kind: sync_load(wrapping(left + TASK_FAILURE_TAG))
-    if kind != sync_load(wrapping(right + TASK_FAILURE_TAG)) -> return false
-    if kind != TASK_FAILURE_PANICKED -> return true
-    jet_rt_string_eq(sync_load(wrapping(left + TASK_FAILURE_PAYLOAD)), sync_load(wrapping(right + TASK_FAILURE_PAYLOAD)))
+    #Unsafe("left and right are live immutable TaskFailureLayout handles") {
+        l: rt_ptr<TaskFailureLayout>(left)
+        r: rt_ptr<TaskFailureLayout>(right)
+        kind: l.tag
+        if kind != r.tag -> return false
+        if kind != TASK_FAILURE_PANICKED -> return true
+        return jet_rt_string_eq(l.payload, r.payload)
+    }
 }
 
 // Panicked is raw in show/display but quoted in debug.
 task_failure_render: fn(failure: I64, debug_value: Bool) -> I64 {
-    kind: sync_load(wrapping(failure + TASK_FAILURE_TAG))
-    result: jet_rt_string_builder_new()
-    if kind == TASK_FAILURE_CANCELED -> rt_text_push_word(result, I64{7234307559156244803}, I64{8}) else if kind == TASK_FAILURE_DEADLINE_BLOWN {
-        rt_text_push_word(result, I64{7308895159530382660}, I64{8})
-        rt_text_push_word(result, I64{474450193474}, I64{5})
-    } else {
-        reason: sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD))
-        rt_text_push_word(result, I64{7234306451155345744}, I64{8})
-        rt_text_push_word(result, I64{40}, I64{1})
-        if debug_value -> rt_text_push_rust_debug_str(result, reason) else {
-            jet_rt_string_builder_push(result, reason)
+    #Unsafe("failure is a live immutable TaskFailureLayout") {
+        f: rt_ptr<TaskFailureLayout>(failure)
+        kind: f.tag
+        result: jet_rt_string_builder_new()
+        if kind == TASK_FAILURE_CANCELED -> rt_text_push_word(result, I64{7234307559156244803}, I64{8}) else if kind == TASK_FAILURE_DEADLINE_BLOWN {
+            rt_text_push_word(result, I64{7308895159530382660}, I64{8})
+            rt_text_push_word(result, I64{474450193474}, I64{5})
+        } else {
+            reason: f.payload
+            rt_text_push_word(result, I64{7234306451155345744}, I64{8})
+            rt_text_push_word(result, I64{40}, I64{1})
+            if debug_value -> rt_text_push_rust_debug_str(result, reason) else {
+                jet_rt_string_builder_push(result, reason)
+            }
+            rt_text_push_word(result, I64{41}, I64{1})
         }
-        rt_text_push_word(result, I64{41}, I64{1})
+        return result
     }
-    result
 }
 
 #Export(c) jet_rt_handle_show_jet_task_failure: fn(failure: I64) -> I64 {
@@ -123,15 +182,18 @@ task_drop: fn(child: I64) {
         return
     }
     task_live_unlink(child)
-    meta: sync_load(wrapping(child + I64{40}))
-    slot: sync_load(wrapping(child + I64{48}))
-    if (sync_load(wrapping(child + I64{56})) != I64{0}) { coll_slot_drop(slot, meta) }
-    if (slot != child + I64{160}) { jet_rt_free(slot, coll_size(meta), I64{8}) }
-    coll_meta_drop(meta)
-    scheduler_control_drop(sync_load(wrapping(child + I64{8})))
-    sync_park_drop(sync_load(wrapping(child + I64{104})))
-    jet_rt_string_drop(sync_load(wrapping(child + I64{128})))
-    jet_rt_world_drop(sync_load(wrapping(child + I64{192})))
+    #Unsafe("last task refcount dropped to zero; child is exclusively owned") {
+        s: rt_ptr<TaskStateLayout>(child)
+        meta: s.owned_meta
+        slot: s.result_slot
+        if (s.initialized != I64{0}) { coll_slot_drop(slot, meta) }
+        if (slot != child + I64{160}) { jet_rt_free(slot, coll_size(meta), I64{8}) }
+        coll_meta_drop(meta)
+        scheduler_control_drop(s.control)
+        sync_park_drop(s.completion_park)
+        jet_rt_string_drop(s.identity)
+        jet_rt_world_drop(s.owned_world)
+    }
     context_release(wrapping(child + TASK_CONTEXT))
     jet_rt_free(child, task_state_bytes(), I64{8})
 }
@@ -147,7 +209,9 @@ task_spawn_state: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64,
 // with the caller's deadline stop (typedDeadline@184).
 task_spawn_typed_deadline: fn(label: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
     child: task_state_new(I64{0}, label, env, invoke, release, meta, I64{0}, I64{0})
-    sync_store(wrapping(child + I64{184}), I64{1})
+    #Unsafe("child has not been submitted yet") {
+        rt_ptr<TaskStateLayout>(child).typed_deadline = I64{1}
+    }
     scheduler_submit(child)
     child
 }
@@ -181,37 +245,47 @@ task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, m
     if (site < I64{0}) { jet_rt_unreachable(I64{0}, I64{0}) }
     child: jet_rt_alloc(task_state_bytes(), I64{8})
     thread_zero(child, task_state_bytes())
-    sync_store(child, I64{2})
     control: scheduler_control_new()
     sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
-    sync_store(wrapping(child + I64{8}), control)
-    replay_spawned(control)
     copied: coll_meta_copy(meta)
-    sync_store(wrapping(child + I64{40}), copied)
     slot: if (coll_size(copied) <= I64{24}) -> child + I64{160} else -> coll_slot_new(copied)
-    sync_store(wrapping(child + I64{48}), slot)
-    sync_store(wrapping(child + I64{64}), env)
-    sync_store(wrapping(child + I64{72}), invoke)
-    sync_store(wrapping(child + I64{80}), release)
+    #Unsafe("child is freshly allocated and unpublished during task_state_new") {
+        s: rt_ptr<TaskStateLayout>(child)
+        s.refs = I64{2}
+        s.control = control
+        s.owned_meta = copied
+        s.result_slot = slot
+        s.env = env
+        s.invoke = invoke
+        s.release = release
+        s.completion_park = sync_park_new()
+        s.stack = if (group != I64{0}) -> sync_load(wrapping(group + I64{72})) else -> fiber_stack_current()
+        s.group = group
+        s.permit = permit
+    }
+    replay_spawned(control)
     context_inherit(wrapping(child + TASK_CONTEXT))
     // A deadline inherited at spawn is the task's own: its control watches
     // for it to pass.
     if (sync_load(wrapping(child + TASK_CONTEXT + CONTEXT_DEADLINE_PRESENT)) != I64{0}) {
         scheduler_deadline_watch(control, sync_load(wrapping(child + TASK_CONTEXT + CONTEXT_DEADLINE_MS)))
     }
-    sync_store(wrapping(child + I64{104}), sync_park_new())
-    sync_store(wrapping(child + I64{96}), if (group != I64{0}) -> sync_load(wrapping(group + I64{72})) else -> fiber_stack_current())
-    sync_store(wrapping(child + I64{136}), group)
-    sync_store(wrapping(child + I64{144}), permit)
     id: jet_rt_observe_task_register(control, site, label)
     sync_store(wrapping(control + I64{56}), id)
     perf_samples_spawn(id, observe_current_task())
-    sync_store(wrapping(child + I64{128}), jet_rt_observe_task_identity(id))
+    identity: jet_rt_observe_task_identity(id)
+    #Unsafe("child is not yet submitted; initializing identity and owned_world") {
+        s: rt_ptr<TaskStateLayout>(child)
+        s.identity = identity
+    }
     if (group != I64{0}) { task_group_register(group, child) }
     task_live_link(child)
     world: world_current()
     if (world != I64{0}) {
-        sync_store(wrapping(child + I64{192}), jet_rt_world_clone(world))
+        owned_world: jet_rt_world_clone(world)
+        #Unsafe("child is not yet submitted; initializing owned_world") {
+            rt_ptr<TaskStateLayout>(child).owned_world = owned_world
+        }
         world_task_spawned(world)
     }
     child

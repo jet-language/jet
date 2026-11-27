@@ -1952,8 +1952,11 @@ jfmt_fmt_expr: fn(f: ^JetFmt, expr: Expr, prec: Int) {
         }
         // S58 (E2-M13): `alias.Ptr<T>.from_addr(addr)`.
         .PtrFromAddr(alias, _, elem, addr, _, _) -> {
-            jfmt_write(^f, alias)
-            jfmt_write(^f, ".Ptr<")
+            if alias != "" {
+                jfmt_write(^f, alias)
+                jfmt_write(^f, ".")
+            }
+            jfmt_write(^f, "Ptr<")
             jfmt_fmt_type(^f, elem)
             jfmt_write(^f, ">.from_addr(")
             jfmt_fmt_expr(^f, addr, JFMT_PREC_OR_FALLBACK)
@@ -2137,7 +2140,10 @@ jfmt_fmt_value_loop: fn(f: ^JetFmt, body: [Stmt], route_attached: Bool) {
     controller: body[0]
     if controller == {
         .For(var, _, var2, kind, inner, span, _, _, _) -> {
-            marked_loop: if kind == .In(_, _, mark) -> mark != None else -> false
+            marked_loop: if kind == {
+                .In(_, _, mark) | .InMut(_, _, mark) -> mark != None
+                .Range(_, _, _, _) -> false
+            }
             jfmt_write(^f, if marked_loop -> "loop? " else -> "loop ")
             jfmt_fmt_for_header(^f, var, var2, kind, inner)
             ^current: if ast_loop_destructures(var, inner) -> inner[1..<inner.len()] else -> inner
@@ -2193,14 +2199,17 @@ jfmt_fmt_value_loop: fn(f: ^JetFmt, body: [Stmt], route_attached: Bool) {
 // One `name in source` clause of a loop head; a destructuring head prints
 // its pattern from the generated binding that opens `body`.
 jfmt_fmt_for_header: fn(f: ^JetFmt, var: String, var2: NamedSpan?, kind: ForKind, body: [Stmt]) {
+    item_mutable: kind == .InMut(_, _, _)
     destructures: jfmt_fmt_loop_head_pattern(^f, var, body)
     if destructures -> jfmt_write(^f, " in ")
     // The bindingless form writes its subject bare.
     if !destructures && !(var2 == None && var == INTERNAL_LOOP_ITEM) {
         if var2 != None -> jfmt_write(^f, "(")
+        if item_mutable && var2 == None -> jfmt_write(^f, "^")
         jfmt_write(^f, var)
         if var2 == .Val(second) {
             jfmt_write(^f, ", ")
+            if item_mutable -> jfmt_write(^f, "^")
             jfmt_write(^f, second.name)
             jfmt_write(^f, ")")
         }
@@ -2216,7 +2225,7 @@ jfmt_fmt_for_header: fn(f: ^JetFmt, var: String, var2: NamedSpan?, kind: ForKind
                 jfmt_fmt_expr(^f, step_expr, JFMT_PREC_OR_FALLBACK)
             }
         }
-        .In(collection, step, _) -> {
+        .In(collection, step, _) | .InMut(collection, step, _) -> {
             jfmt_fmt_expr(^f, collection, JFMT_PREC_OR_FALLBACK)
             if step == .Val(step_expr) {
                 jfmt_write(^f, ", ")

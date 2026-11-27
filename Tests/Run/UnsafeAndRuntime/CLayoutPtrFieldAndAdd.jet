@@ -1,0 +1,38 @@
+// #Layout(c) typed struct pointer field reads, writes, compound writes,
+// and pointer .add(n) stepping inside #Unsafe blocks.
+use core.mem
+
+#Layout(c) Entry: struct {
+    tag: I64,
+    count: I64,
+    flags: I32,
+}
+
+#Unsafe("caller guarantees pointer references a live aligned Entry")
+bump_entry: fn(p: *Entry, delta: I64) {
+    p.count += delta
+    p.flags = I32{7}
+}
+
+run: fn() {
+    table: [Entry#3]{
+        Entry{tag: I64{10}, count: I64{1}, flags: I32{0}},
+        Entry{tag: I64{20}, count: I64{2}, flags: I32{0}},
+        Entry{tag: I64{30}, count: I64{3}, flags: I32{0}},
+    }
+    #Unsafe("table is live on the stack for the duration of the block and indices 0..3 stay in bounds") {
+        base: mem.Ptr<Entry>.from_addr(mem.address_of(table[0]))
+        p1: base.add(1)
+        p2: base.add(I64{2})
+
+        base.tag = I64{100}
+        bump_entry(p1, I64{40})
+        base.add(2).count += I64{70}
+        p2.flags = I32{9}
+
+        print("0={base.tag},{base.count},{base.flags}")
+        print("1={p1.tag},{p1.count},{p1.flags}")
+        print("2={base.add(2).tag},{p2.count},{p2.flags}")
+    }
+    print("verify={table[0].tag},{table[1].count},{table[1].flags},{table[2].count},{table[2].flags}")
+}

@@ -1,0 +1,110 @@
+// #Error types implementing Describe auto-lift into Err at Err! boundaries
+// without requiring manual `impl Err.From(MyErr)`, while explicit `impl Err.From`
+// still takes precedence when written.
+
+RawDetail: struct {
+    code: Int,
+}
+
+#Error
+FetchErr: enum {
+    Timeout(RawDetail),
+    Rejected(String),
+}
+
+impl FetchErr.Describe {
+    public: fn(self) -> String Never! { "fetch error" }
+    detail: fn(self) -> String Never! {
+        if self == {
+            .Timeout(d) -> "fetch timed out (code {d.code})"
+            .Rejected(msg) -> "fetch rejected: {msg}"
+        }
+    }
+}
+
+#Error
+ConfigErr: struct {
+    key: String,
+}
+
+impl ConfigErr.Describe {
+    public: fn(self) -> String Never! { "config error" }
+    detail: fn(self) -> String Never! {
+        "missing config key `{self.key}`"
+    }
+}
+
+#Error
+OverrideErr: enum {
+    Boom,
+}
+
+impl OverrideErr.Describe {
+    public: fn(self) -> String Never! { "override error" }
+    detail: fn(self) -> String Never! {
+        "from describe"
+    }
+}
+
+impl Err.From(OverrideErr) {
+    from: fn(source: OverrideErr) -> Err Never! {
+        Err("from explicit impl")
+    }
+}
+
+fail_timeout: fn() -> Int FetchErr! {
+    return Err(FetchErr.Timeout(RawDetail{code: 504}))
+}
+
+fail_config: fn() -> Int ConfigErr! {
+    return Err(ConfigErr{key: "PORT"})
+}
+
+fail_override: fn() -> Int OverrideErr! {
+    return Err(OverrideErr.Boom)
+}
+
+lift_timeout: fn() -> Int Err! {
+    fail_timeout()?
+}
+
+lift_config: fn() -> Int Err! {
+    fail_config()?
+}
+
+lift_override: fn() -> Int Err! {
+    fail_override()?
+}
+
+#Test("describe error auto-lifts into Err") {
+    r1: lift_timeout() ?? {
+        assert_eq("{err}", "fetch timed out (code 504)")
+        0
+    }
+    assert_eq(r1, 0)
+    r2: lift_config() ?? {
+        assert_eq("{err}", "missing config key `PORT`")
+        0
+    }
+    assert_eq(r2, 0)
+    r3: lift_override() ?? {
+        assert_eq("{err}", "from explicit impl")
+        0
+    }
+    assert_eq(r3, 0)
+}
+
+run: fn() Err! {
+    ^_: lift_timeout() ?? {
+        print("{err}")
+        0
+    }
+    ^_: lift_config() ?? {
+        print("{err}")
+        0
+    }
+    ^_: lift_override() ?? {
+        print("{err}")
+        0
+    }
+}

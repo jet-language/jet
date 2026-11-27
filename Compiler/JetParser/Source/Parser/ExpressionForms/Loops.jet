@@ -22,6 +22,7 @@ use {
         expr_span,
     ]
     jet_lexer.[
+        TOKEN_CARET,
         TOKEN_COLON,
         TOKEN_COMMA,
         TOKEN_DOT_DOT,
@@ -46,6 +47,7 @@ ParserExpressionFormLoopClause: struct {
     var2: NamedSpan?,
     kind: ForKind,
     pattern: BindPattern?{None},
+    item_mutable: Bool{false},
 }
 
 ParserExpressionFormCountedLoop: struct {
@@ -62,6 +64,7 @@ parser_expression_form_loop_body_start: fn(state: ^JetParserState) -> Bool Never
 parser_expression_form_loop_clause_ahead: fn(state: ^JetParserState) -> Bool Never! {
     if parser_current_kind(^state) != TOKEN_COMMA -> return false
     if parser_kind_at(^state, 1) == TOKEN_LPAREN -> return true
+    if parser_kind_at(^state, 1) == TOKEN_CARET && parser_kind_at(^state, 2) == TOKEN_IDENT && parser_kind_at(^state, 3) == TOKEN_KW_IN -> return true
     parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_kind_at(^state, 2) == TOKEN_COMMA || parser_kind_at(^state, 2) == TOKEN_KW_IN)
 }
 
@@ -84,13 +87,23 @@ parser_expression_form_loop_binding: fn(state: ^JetParserState) -> ParserExpress
         parser_bump(^state)
         first: parser_expect_name(^state, "as the first loop variable")
         parser_expect(^state, TOKEN_COMMA, "between the two loop variables")
+        ^item_mutable: false
+        if parser_current_kind(^state) == TOKEN_CARET {
+            parser_bump(^state)
+            item_mutable = true
+        }
         second: parser_expect_name(^state, "as the second loop variable")
         if parser_current_kind(^state) == TOKEN_COMMA -> parser_bump(^state)
         parser_expect(^state, TOKEN_RPAREN, "after the two loop variables")
-        return ParserExpressionFormLoopClause{var: parser_value(state, first), var_span: first.span, var2: Val(NamedSpan{name: parser_value(state, second), span: second.span}), kind: ForKind.In{collection: Expr.Unit{span: first.span, id: parser_node_id(^state)}, step: None, failure_mark: None}}
+        return ParserExpressionFormLoopClause{var: parser_value(state, first), var_span: first.span, var2: Val(NamedSpan{name: parser_value(state, second), span: second.span}), kind: ForKind.In{collection: Expr.Unit{span: first.span, id: parser_node_id(^state)}, step: None, failure_mark: None}, item_mutable: item_mutable}
+    }
+    ^item_mutable: false
+    if parser_current_kind(^state) == TOKEN_CARET {
+        parser_bump(^state)
+        item_mutable = true
     }
     first: parser_expect_name(^state, "as the loop variable")
-    ParserExpressionFormLoopClause{var: parser_value(state, first), var_span: first.span, var2: None, kind: ForKind.In{collection: Expr.Unit{span: first.span, id: parser_node_id(^state)}, step: None, failure_mark: None}}
+    ParserExpressionFormLoopClause{var: parser_value(state, first), var_span: first.span, var2: None, kind: ForKind.In{collection: Expr.Unit{span: first.span, id: parser_node_id(^state)}, step: None, failure_mark: None}, item_mutable: item_mutable}
 }
 
 // The loop statement of `clause` over `kind` and `body`. A destructuring

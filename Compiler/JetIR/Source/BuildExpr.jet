@@ -2603,6 +2603,13 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                     return ir_err_as(^m, p, ^b, expression_ty, receiver, span)
                 }
                 receiver_ty: ir_ty(m, p, b, receiver)
+                if method == "add" && args.len() == 1 {
+                    if ir_untag(receiver_ty) == .Apply(ptr_name, ptr_args) {
+                        if ptr_name == "Ptr" && ptr_args.len() == 1 {
+                            return ir_core_ptr_step(^m, p, ^b, false, [Int]{receiver, args[0]}, ptr_args, span)
+                        }
+                    }
+                }
                 if ir_pool_inner(receiver_ty) != None {
                     return ir_pool_method(^m, p, ^b, expression_ty, receiver, method, args, span)
                 }
@@ -7960,33 +7967,57 @@ ir_assign_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, row: I
 // of a taken Map takes the entries whose parts close (ir_map_walk_takes).
 ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, variable_two: TLocal?, collection: Int, step: Int?, by_value: Bool, body: [Int], span: Span) Never! {
     collection_ty: ir_ty(m, p, b, collection)
+    item_mutable: if variable_two == .Val(second) -> second.mutable else -> variable.mutable
     ^list: -1
-    if ir_body_node(p, b, collection).kind == .Slice(base, start, end, range, location) {
-        list = ir_slice_walk_window(^m, p, ^b, collection_ty, base, start, end, range, location, body, span)
-        if ir_failed(b) {
-            return
+    ^fixed_data: -1
+    ^fixed_len: -1
+    ^fixed_item_row: -1
+    if item_mutable && ir_untag(collection_ty) == .FixedList(elem_ty, _) {
+        collection_row: ir_value_type(^m, p, collection_ty) ?? -1
+        if collection_row >= 0 && ir_fixed_count(m, collection_row) == .Val(fixed_count) {
+            ^fixed_backs: [IRWriteBack]{}
+            fixed_addr: ir_place_address(^m, p, ^b, collection, ^fixed_backs, span)
+            if ir_failed(b) || fixed_addr < 0 {
+                return
+            }
+            word_row: ir_word_row(^m)
+            fixed_data = ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Offset, fixed_data, fixed_addr, 0, -1, b.line)
+            fixed_len = ir_word_const(^m, ^b, fixed_count)
+            fixed_item_row = ir_value_type(^m, p, elem_ty) ?? {
+                ^_: ir_type_fail(^b, span, elem_ty)
+                return
+            }
         }
     }
-    if list < 0 -> list = ir_expr(^m, p, ^b, collection)
-    if ir_failed(b) || list < 0 {
-        return
+    if fixed_item_row < 0 {
+        if !item_mutable && ir_body_node(p, b, collection).kind == .Slice(base, start, end, range, location) {
+            list = ir_slice_walk_window(^m, p, ^b, collection_ty, base, start, end, range, location, body, span)
+            if ir_failed(b) {
+                return
+            }
+        }
+        if list < 0 -> list = ir_expr(^m, p, ^b, collection)
+        if ir_failed(b) || list < 0 {
+            return
+        }
     }
     walk_stride: ir_walk_stride(^m, p, ^b, step)
     if ir_failed(b) || (step != None && walk_stride < 0) {
         return
     }
-    row: ir_list_item(^m, p, b, list) ?? return ir_fail(^b, span, "loop over {ir_type_name(collection_ty)}")
-    if ir_list_walk_takes(^m, p, ^b, collection_ty, list, row, by_value, span) {
+    row: if fixed_item_row >= 0 -> fixed_item_row else -> (ir_list_item(^m, p, b, list) ?? return ir_fail(^b, span, "loop over {ir_type_name(collection_ty)}"))
+    if !item_mutable && ir_list_walk_takes(^m, p, ^b, collection_ty, list, row, by_value, span) {
         return ir_list_walk_taken(^m, p, ^b, label, variable, variable_two, collection_ty, list, row, walk_stride, by_value, body, span)
     }
     if ir_failed(b) {
         return
     }
-    takes_parts: ir_map_walk_takes(^m, p, ^b, list, variable_two != None, by_value, span)
+    takes_parts: !item_mutable && ir_map_walk_takes(^m, p, ^b, list, variable_two != None, by_value, span)
     if ir_failed(b) {
         return
     }
-    ends_after: !takes_parts && ir_end_walked_temporary(m, ^b, list)
+    ends_after: !item_mutable && !takes_parts && ir_end_walked_temporary(m, ^b, list)
     stride: ir_list_stride(m, row)
     ir_scope_open(^b)
     // A hashed Map, Set or Rank walks its entries in key order
@@ -7999,12 +8030,12 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
         if ir_failed(b) {
             return
         }
-    } else if ir_map_entry_type(collection_ty) != None || ir_set_element(collection_ty) != None {
+    } else if !item_mutable && (ir_map_entry_type(collection_ty) != None || ir_set_element(collection_ty) != None) {
         ir_map_settle_for(^m, p, ^b, collection, list)
         walked = ir_map_ordered(^m, p, ^b, list)
     }
-    length: ir_list_length(^m, ^b, walked)
-    data: ir_list_data(^m, ^b, walked)
+    length: if fixed_len >= 0 -> fixed_len else -> ir_list_length(^m, ^b, walked)
+    data: if fixed_data >= 0 -> fixed_data else -> ir_list_data(^m, ^b, walked)
     index: ir_word_const(^m, ^b, 0)
     countdown: ir_walk_countdown(^m, ^b, walk_stride)
     edge: ir_loop_edge(^m, ^b)
@@ -8019,41 +8050,67 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
     ir_loop_check(^m, ^b)
     address: if takes_parts -> ir_map_walk_entry(^m, ^b, walked, data, length, index, stride) else -> ir_element_address(^m, ^b, data, index, stride)
-    item: ir_load_at(m, ^b, address, 0, row)
-    ^map_shape: IRMapShape?{None}
-    if ir_map_entry_type(collection_ty) != None {
-        map_shape = ir_map_shape(^m, p, b.f.slot_type[list])
-    }
-    if variable_two == .Val(second) && map_shape == .Val(shape) {
-        // `loop (k, v) in map`: the entry's key and value.
-        key: ir_map_walk_part(m, ^b, item, shape.key, takes_parts)
-        value: ir_map_walk_part(m, ^b, item, shape.value, takes_parts)
-        if key >= 0 {
-            _: ir_binder_holds(^m, p, ^b, variable, key, span)
-            ir_walk_item_named(^m, ^b, key, variable)
-            b.bindings.push(IRBinding{name: variable.name, slot: key, owned: takes_parts && ir_has_drop(m, b, key)})
-            if takes_parts -> ir_close_arm(^m, p, ^b, key, false, span)
+    if item_mutable {
+        if variable_two == .Val(second) {
+            position: ir_new_slot(^b, ir_type_row(^m, Type.Int) ?? 0, IRSlotKind.Local, ir_intern_name(^m, variable.name))
+            ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
+            _: ir_binder_holds(^m, p, ^b, variable, position, span)
+            b.bindings.push(IRBinding{name: variable.name, slot: position})
+            if m.types[row].kind != .Unit {
+                symbol: if second.symbol_id == .Val(id) -> id else -> symbol_none()
+                if m.types[row].kind == .Aggregate {
+                    item_ptr: ir_load_at(m, ^b, address, 0, row)
+                    b.bindings.push(IRBinding{name: second.name, slot: item_ptr, indirect: -1, symbol: symbol, write: true})
+                } else {
+                    b.bindings.push(IRBinding{name: second.name, slot: address, indirect: row, symbol: symbol, write: true})
+                }
+            }
+        } else if m.types[row].kind != .Unit {
+            symbol: if variable.symbol_id == .Val(id) -> id else -> symbol_none()
+            if m.types[row].kind == .Aggregate {
+                item_ptr: ir_load_at(m, ^b, address, 0, row)
+                b.bindings.push(IRBinding{name: variable.name, slot: item_ptr, indirect: -1, symbol: symbol, write: true})
+            } else {
+                b.bindings.push(IRBinding{name: variable.name, slot: address, indirect: row, symbol: symbol, write: true})
+            }
         }
-        if value >= 0 {
-            _: ir_binder_holds(^m, p, ^b, second, value, span)
-            ir_walk_item_named(^m, ^b, value, second)
-            b.bindings.push(IRBinding{name: second.name, slot: value, owned: takes_parts && ir_has_drop(m, b, value)})
-            if takes_parts -> ir_close_arm(^m, p, ^b, value, false, span)
+    } else {
+        item: ir_load_at(m, ^b, address, 0, row)
+        ^map_shape: IRMapShape?{None}
+        if ir_map_entry_type(collection_ty) != None {
+            map_shape = ir_map_shape(^m, p, b.f.slot_type[list])
         }
-    } else if variable_two == .Val(second) {
-        position: ir_new_slot(^b, ir_type_row(^m, Type.Int) ?? 0, IRSlotKind.Local, ir_intern_name(^m, variable.name))
-        ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
-        _: ir_binder_holds(^m, p, ^b, variable, position, span)
-        b.bindings.push(IRBinding{name: variable.name, slot: position})
-        if item >= 0 {
-            _: ir_binder_holds(^m, p, ^b, second, item, span)
-            ir_walk_item_named(^m, ^b, item, second)
-            b.bindings.push(IRBinding{name: second.name, slot: item})
+        if variable_two == .Val(second) && map_shape == .Val(shape) {
+            // `loop (k, v) in map`: the entry's key and value.
+            key: ir_map_walk_part(m, ^b, item, shape.key, takes_parts)
+            value: ir_map_walk_part(m, ^b, item, shape.value, takes_parts)
+            if key >= 0 {
+                _: ir_binder_holds(^m, p, ^b, variable, key, span)
+                ir_walk_item_named(^m, ^b, key, variable)
+                b.bindings.push(IRBinding{name: variable.name, slot: key, owned: takes_parts && ir_has_drop(m, b, key)})
+                if takes_parts -> ir_close_arm(^m, p, ^b, key, false, span)
+            }
+            if value >= 0 {
+                _: ir_binder_holds(^m, p, ^b, second, value, span)
+                ir_walk_item_named(^m, ^b, value, second)
+                b.bindings.push(IRBinding{name: second.name, slot: value, owned: takes_parts && ir_has_drop(m, b, value)})
+                if takes_parts -> ir_close_arm(^m, p, ^b, value, false, span)
+            }
+        } else if variable_two == .Val(second) {
+            position: ir_new_slot(^b, ir_type_row(^m, Type.Int) ?? 0, IRSlotKind.Local, ir_intern_name(^m, variable.name))
+            ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
+            _: ir_binder_holds(^m, p, ^b, variable, position, span)
+            b.bindings.push(IRBinding{name: variable.name, slot: position})
+            if item >= 0 {
+                _: ir_binder_holds(^m, p, ^b, second, item, span)
+                ir_walk_item_named(^m, ^b, item, second)
+                b.bindings.push(IRBinding{name: second.name, slot: item})
+            }
+        } else if item >= 0 {
+            _: ir_binder_holds(^m, p, ^b, variable, item, span)
+            ir_walk_item_named(^m, ^b, item, variable)
+            b.bindings.push(IRBinding{name: variable.name, slot: item})
         }
-    } else if item >= 0 {
-        _: ir_binder_holds(^m, p, ^b, variable, item, span)
-        ir_walk_item_named(^m, ^b, item, variable)
-        b.bindings.push(IRBinding{name: variable.name, slot: item})
     }
     ir_walk_stride_enter(^m, ^b, countdown, walk_stride)
     ir_stmts(^m, p, ^b, body)

@@ -14,6 +14,7 @@ use {
         PackageGrant,
         pkg_compute_package_effects,
         pkg_effect_enforce,
+        pkg_effect_enforce_with_written_allow,
         pkg_effect_module_owners,
         pkg_effect_summary_json_for_entry,
         pkg_effect_summary_line_for_entry,
@@ -336,3 +337,16 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule Never! {
     assert_eq(files.read(lock_path) ?? panic("read narrower"), wider)
     files.remove_all(root).drop("cleanup")
 }
+
+#Test("E0749 suggests a copy-pasteable authority allow row with exact missing capabilities") {
+    entries: [PackageEffects]{pkg_test_package_effects("root", [String]{"FS.Read", "Net", "IO"}, [String:[String]]{"FS.Read": [String]{"run.run"}, "Net": [String]{"run.run"}}, [String]{}, None)}
+    manifest: pkg_test_budget_manifest([String]{"IO", "Exec.Args"})
+    diagnostics: pkg_effect_enforce_with_written_allow(entries, manifest, Val([String]{"IO"}))
+    assert_eq(diagnostics.len(), 2)
+    assert_eq(diagnostics[0].code, "E0749")
+    assert(diagnostics[0].fix.contains("authority: {{ allow: [IO, FS.Read, Net] }}"), diagnostics[0].fix)
+    assert(!diagnostics[0].fix.contains("Exec.Args"), diagnostics[0].fix)
+    assert_eq(diagnostics[1].code, "E0749")
+    assert(diagnostics[1].fix.contains("authority: {{ allow: [IO, FS.Read, Net] }}"), diagnostics[1].fix)
+}
+

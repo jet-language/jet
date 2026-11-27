@@ -504,13 +504,15 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                             }
                         }
                     }
-                    .In(written_collection, step_expr, failure_mark) -> {
+                    .In(written_collection, step_expr, failure_mark) | .InMut(written_collection, step_expr, failure_mark) -> {
+                        item_mutable: kind == .InMut(_, _, _)
+                        mut_item_name: if var2 == .Val(second) -> second.name else -> var
                         // `loop x in xs.move()` takes the source: every shape
                         // check below reads it as the exact take.
                         collection_expr: sema_expr_take_place_form(written_collection, check.scopes) ?? written_collection
                         collection_value: sema_check_expression(collection_expr, None, ^check)
                         collection: collection_value ?? sema_node(^check.context, Type.Named{name: "Unit"}, NodeKind.Unit, expr_span(collection_expr))
-                        if collection_value != None && var2 == None {
+                        if collection_value != None && var2 == None && !item_mutable {
                             sema_stmt_lint_walk_filter(var, collection_expr, body, ^check)
                         }
                         ^step_value: TExpr?{None}
@@ -545,6 +547,11 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                         item_type_option: sema_stmt_for_in_item_type(collection.ty, method_kind, iterable_item_type)
                         item_type: item_type_option ?? Type.Named{name: "Unit"}
+                        if item_mutable && collection_value != None {
+                            if !sema_stmt_for_in_check_mut_place(collection_expr, collection.ty, mut_item_name, ^check) {
+                                valid = false
+                            }
+                        }
                         // `loop (i, name) in rows` binds the index and the item, so
                         // a first name that is a member of a named-tuple item reads
                         // as the member and is not (E0182): the brace head
@@ -568,7 +575,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                         // A source that failed its own check already reported why;
                         // its placeholder type is not a second loop-source error.
-                        if item_type_option == None && collection_value != None && !scalar_bindingless {
+                        if item_type_option == None && collection_value != None && !scalar_bindingless && !item_mutable {
                             check.diagnostics.push(sema_error("E0109", expr_source_span(collection_expr), "values of type {type_name(collection.ty)} can't be used as a loop source", "a `loop` source must provide one checked item type per step", "use a list, map, stream, iterator, reader, or registered Iterable value"))
                             valid = false
                         }
@@ -591,7 +598,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                             }
                         }
                         // A list whose elements owe a `#SingleUse` duty hands each one over.
-                        consumes_collection: sema_stmt_for_in_consumes_collection(collection.ty, item_type) || (sema_stmt_for_in_is_list(collection.ty) && sema_single_use_type(item_type, check.environment.*, check.program.*))
+                        consumes_collection: !item_mutable && (sema_stmt_for_in_consumes_collection(collection.ty, item_type) || (sema_stmt_for_in_is_list(collection.ty) && sema_single_use_type(item_type, check.environment.*, check.program.*)))
                         task_list_consume: consumes_collection && sema_stmt_for_in_is_list(collection.ty)
                         owns_collection: !consumes_collection || (sema_stmt_for_in_can_consume_collection(collection_expr) && (!task_list_consume || sema_stmt_for_in_frame_owns(collection_expr, ^check)))
                         if !owns_collection {
@@ -606,6 +613,13 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         // #4318 §4: the source's root, resolved before the loop
                         // names can shadow it.
                         stable_root_id: sema_stmt_for_in_stable_root_id(collection_expr, check)
+                        mut_root_name: if item_mutable -> sema_stmt_for_in_expr_root_ident(collection_expr) else -> None
+                        ^mut_root_id: SymbolID?{None}
+                        if mut_root_name == .Val(root_name) {
+                            if sema_scope_resolve_index(check.scopes, root_name) == .Val(root_index) {
+                                mut_root_id = Val(check.scopes.bindings[root_index].symbol.id)
+                            }
+                        }
                         // The loop names over a collection a read or write
                         // parameter owns, or over a list of resources read in
                         // place, read each element through a view (resolved
@@ -644,13 +658,20 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         element_owes_duty: ((consumes_collection && sema_stmt_for_in_is_list(collection.ty)) || sema_stmt_for_in_takes_map(collection_expr, collection.ty)) && !sema_stmt_for_in_type_requires_owned_iteration(item_type)
                         ^first_local: TLocal?{None}
                         if nested_bindingless -> valid = false else {
-                            first_local = sema_stmt_for_in_decl_loop_local(var, var_span, first_local_type, element_owes_duty, ^check)
+                            first_local = sema_stmt_for_in_decl_loop_local(var, var_span, first_local_type, element_owes_duty, ^check, mutable: item_mutable && var2 == None)
                             if first_local == None -> valid = false
                         }
                         ^variable_two: TLocal?{None}
                         if var2 == .Val(second) && (second_type != None || !source_checked || pair_rejected) {
-                            variable_two = sema_stmt_for_in_decl_loop_local(second.name, second.span, second_local_type, element_owes_duty, ^check)
+                            variable_two = sema_stmt_for_in_decl_loop_local(second.name, second.span, second_local_type, element_owes_duty, ^check, mutable: item_mutable)
                             if variable_two == None -> valid = false
+                        }
+                        if item_mutable && !nested_bindingless {
+                            if var2 == .Val(second) {
+                                sema_scope_mark_place_alias(^check.scopes, second.name)
+                            } else {
+                                sema_scope_mark_place_alias(^check.scopes, var)
+                            }
                         }
                         if borrowed_elements && !nested_bindingless {
                             sema_scope_mark_place_alias(^check.scopes, var)
@@ -679,6 +700,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                             check.context.iter_borrowed.push(driven)
                         }
                         references_before: check.state.references.len()
+                        diagnostics_before: check.diagnostics.len()
                         if bindingless && !nested_bindingless {
                             check.context.implicit_loop_subject_depth += 1
                         }
@@ -688,6 +710,11 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                         loop check.context.lending_view_parameter_keys.len() > lending_depth {
                             ^_: check.context.lending_view_parameter_keys.pop()
+                        }
+                        if item_mutable && valid {
+                            if !sema_stmt_for_in_check_mut_exclusivity(mut_root_name, mut_root_id, mut_item_name, expr_source_span(collection_expr), references_before, diagnostics_before, nested.value, ^check) {
+                                valid = false
+                            }
                         }
                         ^source_stable: false
                         if stable_root_id == .Val(root) {
@@ -725,10 +752,10 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                                     }
                                     else -> {
                                         source_value: sema_stmt_for_in_source(collection_expr, collection, method_kind)
-                                        columnar: var2 == None && method_kind == None && sema_stmt_for_in_columnar_list_type(collection.ty) && sema_stmt_for_in_columnar(check, item_type)
+                                        columnar: !item_mutable && var2 == None && method_kind == None && sema_stmt_for_in_columnar_list_type(collection.ty) && sema_stmt_for_in_columnar(check, item_type)
                                         // `loop (k, v) in table.move()` takes the map, so its walk takes the entries.
-                                        by_value: (consumes_collection && (sema_stmt_for_in_by_value(collection.ty, item_type) || sema_stmt_for_in_is_list(collection.ty))) || sema_stmt_for_in_takes_map(collection_expr, collection.ty)
-                                        stable: source_stable && method_kind == None && step_value == None && !by_value && !columnar && sema_stmt_for_in_stable_list(collection.ty)
+                                        by_value: !item_mutable && ((consumes_collection && (sema_stmt_for_in_by_value(collection.ty, item_type) || sema_stmt_for_in_is_list(collection.ty))) || sema_stmt_for_in_takes_map(collection_expr, collection.ty))
+                                        stable: !item_mutable && source_stable && method_kind == None && step_value == None && !by_value && !columnar && sema_stmt_for_in_stable_list(collection.ty)
                                         output.push(TStmt.ForIn{label: label_name, variable: variable, variable_two: variable_two, source: source_value, collection: collection, step: step_value, method_kind: method_kind, columnar: columnar, by_value: by_value, source_stable: stable, body: nested.value, span: span})
                                     }
                                 }

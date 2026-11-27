@@ -6,6 +6,7 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     Expr,
+    ExprField,
     IndexKind,
     LValue,
     Lambda,
@@ -473,3 +474,106 @@ sema_loop_value_head_items_else: fn(else_body: ^^[Stmt]?, head: Expr, entry_valu
         .None -> None
     }
 }
+
+priv sema_set_typed_literal_expected_element: fn(expected: Type?, check: SemaBodyCheck) -> Type? Never! {
+    target: expected ?? return None
+    resolved: sema_expr_expected_type(sema_expr_unwrap_tag(target), check.environment.*, check.program.*)
+    if resolved == .Apply(name, args) && name == "Set" && args.len() == 1 {
+        return Val(args[0])
+    }
+    None
+}
+
+priv sema_set_typed_literal_element_type: fn(head: Type?, expected: Type?, check: SemaBodyCheck) -> Type? Never! {
+    if head == .Val(written) {
+        resolved: sema_expr_expected_type(sema_expr_unwrap_tag(written), check.environment.*, check.program.*)
+        if resolved == .Apply(name, args) && name == "Set" && args.len() == 1 {
+            return Val(args[0])
+        }
+        if resolved == .Named(name) && name == "Set" {
+            return sema_set_typed_literal_expected_element(expected, check)
+        }
+        return None
+    }
+    sema_set_typed_literal_expected_element(expected, check)
+}
+
+priv sema_set_typed_literal_is_set_head: fn(head: Type?, expected: Type?, check: SemaBodyCheck) -> Bool Never! {
+    if head == .Val(written) {
+        resolved: sema_expr_expected_type(sema_expr_unwrap_tag(written), check.environment.*, check.program.*)
+        if resolved == .Apply(name, args) && name == "Set" && args.len() == 1 -> return true
+        if resolved == .Named(name) && name == "Set" -> return true
+        return false
+    }
+    sema_set_typed_literal_expected_element(expected, check) != None
+}
+
+priv sema_set_typed_literal_fields_are_elements: fn(fields: [ExprField]) -> Bool Never! {
+    if fields.len() == 0 -> return false
+    loop field in fields {
+        if !sema_expression_field_is_shorthand(field) -> return false
+    }
+    true
+}
+
+// True when `head{body}` is an ergonomic `Set<T>{...}` or `Set{...}` literal
+// (excluding collecting loops, which `sema_loop_value_typed_head` handles).
+sema_set_typed_literal_matches: fn(head: Type?, body: TypedLitBody, expected: Type?, check: SemaBodyCheck) -> Bool Never! {
+    if !sema_set_typed_literal_is_set_head(head, expected, check) -> return false
+    if body == {
+        .Empty -> sema_set_typed_literal_element_type(head, expected, check) != None
+        .Elements(_) -> true
+        .Value(value) -> sema_loop_value_collecting_body(value) == None
+        .Fields(fields) -> sema_set_typed_literal_fields_are_elements(fields)
+        .Entries(_) | .ByteText(_) -> false
+    }
+}
+
+// Checks `Set<T>{}` -> `Set<T>.new()` and `Set<T>{a, b}` / `Set{a, b}` ->
+// `TBuiltinOp.SetFrom` over the checked element list with full hashability checking.
+sema_check_set_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    element_ty: sema_set_typed_literal_element_type(head, expected, check)
+    if body == .Empty {
+        elem: element_ty ?? return None
+        new_expr: Expr.MethodCall{receiver: Expr.Ident{name: "Set", span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{elem}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        checked_empty: sema_check_expression(new_expr, expected, ^check) ?? return None
+        return sema_expr_expected_owned(checked_empty, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    }
+    list_expected: if element_ty == {
+        .Val(elem) -> Val(Type.List{element: elem})
+        .None -> None
+    }
+    checked_list: if body == {
+        .Elements(items) -> sema_expression_list(Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, items, span, list_expected, ^check) ?? return None
+        .Value(value) -> {
+            item: sema_check_expression(value, element_ty, ^check) ?? return None
+            elem_t: element_ty ?? item.ty
+            sema_tree_node(Type.List{element: elem_t}, TExprKind.ListLit{values: [TExpr]{item}}, span)
+        }
+        .Fields(fields) -> {
+            ^checked_items: [TExpr]{}
+            ^elem_t: element_ty
+            loop field in fields {
+                item: sema_check_expression(field.value, elem_t, ^check) ?? return None
+                if elem_t == None -> elem_t = Val(item.ty)
+                checked_items.push(item)
+            }
+            resolved_elem: elem_t ?? Type.Int
+            sema_tree_node(Type.List{element: resolved_elem}, TExprKind.ListLit{values: checked_items}, span)
+        }
+        .Empty | .Entries(_) | .ByteText(_) -> return None
+    }
+    final_elem: if checked_list.ty == .List(elem) -> elem else -> element_ty ?? Type.Int
+    if !sema_type_hashable(check.environment.*, check.program.*, final_elem) {
+        element_name: type_name(final_elem)
+        if sema_comparability_written_order_of(check.environment.*, check.program.*, final_elem) == .Val(written) {
+            check.diagnostics.push(sema_key_by_migrated(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), check.program.*, written))
+        } else {
+            check.diagnostics.push(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+        }
+    }
+    set_ty: Type.Apply{name: "Set", args: [Type]{final_elem}}
+    built: sema_tree_node(set_ty, TExprKind.BuiltinMethod{receiver: checked_list, operation: TBuiltinOp.SetFrom, args: [TExpr]{}}, span)
+    sema_expr_expected_owned(built, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+

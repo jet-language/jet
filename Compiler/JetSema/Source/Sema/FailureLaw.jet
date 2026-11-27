@@ -169,11 +169,16 @@ sema_core_error_family_source: fn(source: Type) -> Bool Never! {
     sema_core_error_family_member(type_name(source))
 }
 
+// Whether `ty` implements the Prelude `Describe` trait (`public` / `detail`).
+sema_error_implements_describe: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool Never! {
+    sema_call_reflection_bound(ty, "Describe", environment, program)
+}
+
 // Whether `source` reaches the default `Err` with no written conversion, by
-// the routine that shows it (`return Err("{self}")`): a Core error family
-// member, a showable type the program declares `#Error` (the type minted
-// from an unannotated function's `Err(.Case(…))` cases is one), or a union
-// of those and `Err` itself.
+// the routine that describes (`Err(self.detail())`) or shows (`Err("{self}")`)
+// it: a Core error family member, a `#Error` type implementing `Describe` or
+// `Display` (the type minted from an unannotated function's `Err(.Case(…))`
+// cases is one), or a union of those and `Err` itself.
 sema_error_source_reaches_err: fn(source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if sema_core_error_family_source(source) -> return true
     normalized: sema_expr_unwrap_tag(source)
@@ -185,8 +190,9 @@ sema_error_source_reaches_err: fn(source: Type, environment: SemaScopeEnvironmen
         }
         return true
     }
-    if normalized == .Named(_) {
-        return sema_program_error_nominal(normalized, environment, program) && sema_expression_displayable(normalized, environment, program)
+    if normalized == .Named(_) || normalized == .Apply(_, _) {
+        if !sema_program_error_nominal(normalized, environment, program) -> return false
+        return sema_error_implements_describe(normalized, environment, program) || sema_expression_displayable(normalized, environment, program)
     }
     false
 }
@@ -239,17 +245,28 @@ sema_prelude_conversion_message: fn(leaf: String) -> String Never! {
     "{{self}}"
 }
 
+// Whether `source` auto-lifts into `Err` via `Describe.detail()`.
+sema_error_auto_lifts_via_describe: fn(source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    normalized: sema_expr_unwrap_tag(source)
+    if !(normalized == .Named(_) || normalized == .Apply(_, _)) -> return false
+    sema_program_error_nominal(normalized, environment, program) && sema_error_implements_describe(normalized, environment, program)
+}
+
 // The body of a Prelude conversion into the default `Err`. A union passes its
-// own `Err` member through whole, code and cause kept, and shows any other
-// member; every other source gives its message.
-sema_prelude_conversion_body: fn(source: Type, leaf: String) -> String Never! {
+// own `Err` member through whole, code and cause kept, and describes or shows
+// any other member; a `#Error` implementing `Describe` calls `self.detail()`;
+// every other source gives its message.
+sema_prelude_conversion_body: fn(source: Type, leaf: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String {
     if source == .Union(members) {
         ^arms: ""
         loop member in members {
             member_tag: sema_pattern_union_tag(members, member)
-            arms = if member_tag == "Err" -> "{arms}        .Err(inner) -> inner\n" else -> "{arms}        .{member_tag}(member) -> Err(\"{{member}}\")\n"
+            arms = if member_tag == "Err" -> "{arms}        .Err(inner) -> inner\n" else if sema_error_auto_lifts_via_describe(member, environment, program) -> "{arms}        .{member_tag}(member) -> Err(member.detail())\n" else -> "{arms}        .{member_tag}(member) -> Err(\"{{member}}\")\n"
         }
         return "    converted: if self == {{\n{arms}    }}\n    return converted\n"
+    }
+    if sema_error_auto_lifts_via_describe(source, environment, program) {
+        return "    return Err(self.detail())\n"
     }
     "    return Err(\"{sema_prelude_conversion_message(leaf)}\")\n"
 }
@@ -313,7 +330,7 @@ sema_catch_all_err_rewrite: fn(subject: Expr, name: String, name_span: Span, pat
         loop position >= 0 {
             ^value: Expr.Ident{name: "{payload}", span: name_span, id: AST_NODE_GENERATED}
             if sema_expr_unwrap_tag(members[position]) != (Type.Named{name: "Err"}) {
-                shown: Expr.Str{parts: [StrPart]{StrPart.Interp{expr: value, format: None}}, span: name_span, id: AST_NODE_GENERATED}
+                shown: if sema_error_auto_lifts_via_describe(members[position], check.environment.*, check.program.*) -> Expr.MethodCall{receiver: value, method: "detail", method_span: name_span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED} else -> Expr.Str{parts: [StrPart]{StrPart.Interp{expr: value, format: None}}, span: name_span, id: AST_NODE_GENERATED}
                 argument: CallArg{convention: AccessConvention.Read, expr: shown, span: name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
                 value = Expr.Call{call: Call{name: "Err", name_span: name_span, type_args: [Type]{}, args: [CallArg]{argument}}, id: AST_NODE_GENERATED}
             }
@@ -945,9 +962,9 @@ sema_error_conversion_routine: fn(definition: ErrorConvDef, param_name: String, 
 // propagation site recorded. The routine keeps the declaration's own
 // Prelude/Errors.jet spans: its `self` parameter is declared before every use
 // in its body, so span-ordered name resolution finds it.
-sema_prelude_error_conversion: fn(source: Type, diagnostics: ^[Diagnostic]) -> Func? {
+sema_prelude_error_conversion: fn(source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> Func? {
     leaf: sema_prelude_conversion_spelling(source)
-    parsed: parse_source("impl {leaf} -> Err {{\n{sema_prelude_conversion_body(source, leaf)}}}\n".bytes()) ?? return None
+    parsed: parse_source("impl {leaf} -> Err {{\n{sema_prelude_conversion_body(source, leaf, environment, program)}}}\n".bytes()) ?? return None
     if parsed.diagnostics.len() != 0 {
         loop diagnostic in parsed.diagnostics -> diagnostics.push(diagnostic)
         return None
@@ -1131,7 +1148,7 @@ sema_inject_prelude_error_conversions: fn(module_identity: String, environment: 
             if scopes.bindings[index].key == demand.key -> next
         }
         label: "prelude error conversion `impl Err.From({type_name(demand.source)})`"
-        conversion: sema_prelude_error_conversion(demand.source, ^diagnostics) ?? {
+        conversion: sema_prelude_error_conversion(demand.source, environment, program, ^diagnostics) ?? {
             complete = false
             reasons.push("{label}: its Prelude declaration did not parse into one conversion")
             next

@@ -1411,6 +1411,21 @@ sema_stmt_place_writes_through_view: fn(place: TExpr) -> Bool Never! {
     }
 }
 
+// A write whose checked place dereferences a raw `Ptr<T>` mutates pointee
+// memory inside `#Unsafe`, not the pointer variable or a temporary pointer expression.
+sema_stmt_place_writes_through_raw_ptr: fn(place: TExpr) -> Bool Never! {
+    if place.kind == {
+        .Index(base, _, _, _, _, _) | .Field(base, _) -> sema_stmt_place_writes_through_raw_ptr(base)
+        .Deref(pointer) -> {
+            if sema_expr_unwrap_tag(pointer.ty) == .Apply(name, args) {
+                if name == "Ptr" && args.len() == 1 -> return true
+            }
+            false
+        }
+        .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> false
+    }
+}
+
 // The write of `expr` (combined by `op`) through the checked `place` of `target`.
 sema_stmt_check_place_assignment: fn(target: LValue, checked_place: ^^TExpr, op: BinOp?, op_span: Span, expr: Expr, check: ^SemaBodyCheck) -> TStmt? {
     exit_diagnostics: check.diagnostics.len()
@@ -1517,7 +1532,7 @@ sema_stmt_check_place_assignment: fn(target: LValue, checked_place: ^^TExpr, op:
         tree_op = Val(operator)
     }
     sema_ownership_release_value_only_views(^check, target)
-    if !sema_ownership_check_lvalue_write_as(^check.state, target, !sema_stmt_place_writes_through_view(place), check.scopes, ^check.diagnostics) {
+    if !sema_stmt_place_writes_through_raw_ptr(place) && !sema_ownership_check_lvalue_write_as(^check.state, target, !sema_stmt_place_writes_through_view(place), check.scopes, ^check.diagnostics) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 6")
     }
     if !sema_stmt_move_direct(expr, ^check, "the assignment") {

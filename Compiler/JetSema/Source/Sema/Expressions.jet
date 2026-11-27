@@ -4666,6 +4666,10 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
         pointer_cast: sema_expr_try_pointer_cast(receiver, receiver_value, method, type_args, args, span, expected, ^check)
         if pointer_cast.handled -> return pointer_cast
     }
+    if method == "add" {
+        pointer_add: sema_expr_try_pointer_add(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+        if pointer_add.handled -> return pointer_add
+    }
     if method == "as" {
         err_as: sema_expr_try_err_as(receiver, receiver_value, method, type_args, args, span, expected, ^check)
         if err_as.handled -> return err_as
@@ -7394,8 +7398,16 @@ sema_expr_core_import_module: fn(check: SemaBodyCheck, alias: String) -> String?
 }
 
 sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, element: Type, address: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expr_core_import_module(check, alias) != (Val("core.mem")) {
-        check.diagnostics.push(sema_error("E3102", alias_span, "`Ptr` is part of the low-level tier", "naming `Ptr`, `volatile_read`, or an allocator needs the discovery gate", "add `use core.mem;` and call through `{alias}.…`"))
+    graph: check.program.registration_graph
+    caller_package: if sema_scope_caller_index(check.environment.*, graph) == .Val(caller_index) -> graph.modules[caller_index].package_identity else -> ""
+    ^is_runtime_package: false
+    loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
+        if caller_package.starts_with(prefix) -> is_runtime_package = true
+    }
+    bare_runtime_ptr: alias == "" && (sema_module_no_prelude(check.environment.*, check.program.*) || is_runtime_package)
+    if !bare_runtime_ptr && sema_expr_core_import_module(check, alias) != (Val("core.mem")) {
+        fix_prefix: if alias == "" -> "mem" else -> alias
+        check.diagnostics.push(sema_error("E3102", alias_span, "`Ptr` is part of the low-level tier", "naming `Ptr`, `volatile_read`, or an allocator needs the discovery gate", "add `use core.mem;` and call through `{fix_prefix}.…`"))
         ^_: sema_check_expression(address, None, ^check)
         return None
     }
@@ -7404,9 +7416,10 @@ sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, elemen
         check.diagnostics.push(sema_error("E3101", span, "`from_addr` can only run inside an `#Unsafe` block", "this operation can violate memory safety, so it must sit in an audited region", "wrap it: #Unsafe(\"why this is safe\") {{ … }}"))
     }
     checked: sema_check_expression(address, None, ^check) ?? return None
-    valid_address: if checked.ty == {
+    valid_address: if sema_expr_unwrap_tag(checked.ty) == {
         .Int | .InlineRange(_, _, _) -> true
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .IntN(_, bits) -> bits == 64
+        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !valid_address {
         check.diagnostics.push(sema_error("E0112", expr_span(address), "`from_addr` needs an Int address, not {type_name(checked.ty)}", "a pointer is built from a numeric machine address", "pass an Int, e.g. from `mem.address_of(x)`"))
@@ -7472,6 +7485,46 @@ sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: St
     element: sema_expr_expected_type(type_args[0], check.environment.*, check.program.*)
     pointer: Type.Apply{name: "Ptr", args: [Type]{element.copy()}}
     value: sema_tree_node(pointer, TExprKind.PtrFromAddr{address: receiver_value, element: element}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+}
+
+// `p.add(n)` on a raw pointer `*T`: the pointer `n` elements (at T's stride)
+// past `p`, of the same type `*T`. It is E3101 outside `#Unsafe`.
+sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    unhandled: SemaMethodSpecialCheck{handled: false, value: None}
+    rejected: SemaMethodSpecialCheck{handled: true, value: None}
+    if method != "add" -> return unhandled
+    receiver_type: sema_expr_unwrap_tag(receiver_value.ty)
+    ^pointee_args: [Type]{}
+    if receiver_type == .Apply(name, pointee) {
+        if name != "Ptr" || pointee.len() != 1 -> return unhandled
+        pointee_args = pointee
+    } else { return unhandled }
+    if !sema_expr_require_unsafe(method, span, ^check) -> return rejected
+    if type_args.len() != 0 {
+        check.diagnostics.push(sema_call_generic_count_diagnostic(method, 0, type_args.len(), span))
+        return rejected
+    }
+    if args.len() != 1 {
+        check.diagnostics.push(sema_call_arity_diagnostic(method, 1, args.len(), false, span))
+        return rejected
+    }
+    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+        return rejected
+    }
+    step_value: sema_check_expression(args[0].expr, None, ^check) ?? return rejected
+    step_ty: sema_expr_unwrap_tag(step_value.ty)
+    valid_step: if step_ty == {
+        .Int | .InlineRange(_, _, _) -> true
+        .IntN(_, bits) -> bits == 64
+        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !valid_step {
+        check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`add` on a raw pointer needs an `Int`, `I64`, or `U64` element offset, not {type_name(step_value.ty)}", "stepping a typed pointer scales by an integer element count", "pass an `Int` or `I64` count, e.g. `p.add(1)`"))
+        return rejected
+    }
+    pointer: Type.Apply{name: "Ptr", args: pointee_args}
+    value: sema_tree_node(pointer, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{step_value}}}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
@@ -7650,7 +7703,7 @@ sema_check_expression_inner: fn(expr: Expr, expected: Type?, check: ^SemaBodyChe
         .Index(base, index, span, kind, _) -> sema_expression_index(base, index, kind, span, expected, ^check)
         .Field(base, member, span, _) -> sema_expression_field(expr, base, member, span, expected, ^check)
         .Place(value, access, span, _) -> sema_expr_check_place_expr(expr, value, access, span, expected, ^check)
-        .TypedLit(head, body, span, _) -> sema_expression_typed_literal(head, body, span, expected, ^check)
+        .TypedLit(head, body, span, _) -> sema_check_typed_literal(head, body, span, expected, ^check)
         .StructLit(type_name, type_args, _, as_trait, fields, inferred, span, id) -> if {
             id == AST_NODE_GENERATED && type_name == "VJPRun" -> sema_expression_vjp_run_literal(type_args, fields, span, expected, ^check)
             id == AST_NODE_GENERATED && type_name == "CompilerRejection" -> sema_expression_compiler_record_literal(type_name, fields, span, expected, ^check)
@@ -7670,6 +7723,13 @@ sema_check_expression_inner: fn(expr: Expr, expected: Type?, check: ^SemaBodyChe
         .PatternTest(subject, pattern, span, _) -> sema_expr_check_pattern_test(subject, pattern, span, expected, ^check)
         .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_check_expression_cold(expr, expected, ^check)
     }
+}
+
+priv sema_check_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_set_typed_literal_matches(head, body, expected, check) {
+        return sema_check_set_typed_literal(head, body, span, expected, ^check)
+    }
+    sema_expression_typed_literal(head, body, span, expected, ^check)
 }
 
 // The less common expression forms (sema_check_expression_inner).
@@ -7732,7 +7792,7 @@ sema_check_expression_cold: fn(expr: Expr, expected: Type?, check: ^SemaBodyChec
             }
             sema_expression_place(value, access, span, expected, ^check)
         }
-        .TypedLit(head, body, span, _) -> sema_expression_typed_literal(head, body, span, expected, ^check)
+        .TypedLit(head, body, span, _) -> sema_check_typed_literal(head, body, span, expected, ^check)
         .StructLit(type_name, type_args, _, as_trait, fields, inferred, span, id) -> if {
             id == AST_NODE_GENERATED && type_name == "VJPRun" -> sema_expression_vjp_run_literal(type_args, fields, span, expected, ^check)
             id == AST_NODE_GENERATED && type_name == "CompilerRejection" -> sema_expression_compiler_record_literal(type_name, fields, span, expected, ^check)

@@ -528,6 +528,14 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
+    if normalized == .Result(_, _) && (variant == "Val" || variant == "None") {
+        diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, variant, "", span))
+        return result
+    }
+    if normalized == .Option(_) && (variant == "Ok" || variant == "Err") {
+        diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, variant, "", span))
+        return result
+    }
     owner_name: sema_pattern_base_name(normalized) ?? {
         diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{type_name(normalized)}`", "variant patterns only work on enum values", "match a value with a pattern for its type"))
         return result
@@ -1615,18 +1623,37 @@ sema_pattern_validate_carrier: fn(kind: String, payload_ty: Type, binding: Strin
     SemaPatternValidation{shape: sema_pattern_carrier_shape(kind, binding, binding_span, None, span), enum_type: None, bindings: facts, complete: true}
 }
 
+sema_pattern_option_result_mismatch: fn(subject_ty: Type, variant: String, binding: String, span: Span) -> Diagnostic Never! {
+    bind_name: if binding == "" || binding == "_" -> "v" else -> binding
+    shown: if sema_pattern_unwrap_tags(subject_ty) == .Result(ok_ty, err_ty) -> "Result<{type_name(ok_ty)}, {type_name(err_ty)}>" else -> type_name(subject_ty)
+    if variant == {
+        "Val" -> sema_error("E0305", span, "pattern `.Val(...)` matches an `Option`, not the `Result` `{shown}`", "`{shown}` is a `Result` whose cases are `.Ok(value)` and `.Err(error)`, whereas `.Val(value)` and `.None` belong to `Option`", "match `.Ok({bind_name})` and `.Err(err)` on this `Result`, or unwrap with `?` / `??`")
+        "None" -> sema_error("E0305", span, "pattern `.None` matches an `Option`, not the `Result` `{shown}`", "`{shown}` is a `Result` whose cases are `.Ok(value)` and `.Err(error)`, whereas `.None` belongs to `Option`", "match `.Err(err)` for the failure case of this `Result`, or handle it with `?` / `??`")
+        "Ok" -> sema_error("E0305", span, "pattern `.Ok(...)` matches a `Result`, not the `Option` `{shown}`", "`{shown}` is an `Option` whose cases are `.Val(value)` and `.None`, whereas `.Ok(value)` and `.Err(error)` belong to `Result`", "match `.Val({bind_name})` and `.None` on this `Option`, or unwrap with `??`")
+        else -> sema_error("E0305", span, "pattern `.Err(...)` matches a `Result`, not the `Option` `{shown}`", "`{shown}` is an `Option` whose cases are `.Val(value)` and `.None`, whereas `.Err(error)` belongs to `Result`", "match `.None` for the absent case of this `Option`, or provide a fallback with `??`")
+    }
+}
+
 sema_pattern_validate_internal: fn(subject_ty: Type, pattern: Pattern, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation Never! {
     span: sema_pattern_span(pattern)
     if pattern == {
         .Present(binding, binding_span, inner, _) -> if sema_pattern_unwrap_tags(subject_ty) == {
             .Option(payload) -> sema_pattern_validate_carrier("Val", payload, binding, binding_span, inner, span, ^check, mutable)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+            .Result(_, _) -> {
+                check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Val", binding, span))
+                SemaPatternValidation{shape: TPatternShape.Present{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                 check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to an optional value, not `{type_name(subject_ty)}`", "present-value patterns work on Option values", "match an optional value or use its enum pattern"))
                 SemaPatternValidation{shape: TPatternShape.Present{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
             }
         }
         .Absent(_) -> if {
             sema_pattern_is_option(sema_pattern_unwrap_tags(subject_ty)) -> SemaPatternValidation{shape: TPatternShape.Absent{span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: true}
+            sema_pattern_is_result(sema_pattern_unwrap_tags(subject_ty)) -> {
+                check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "None", "", span))
+                SemaPatternValidation{shape: TPatternShape.Absent{span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
+            }
             else -> {
                 check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to an optional value, not `{type_name(subject_ty)}`", "absent patterns work on Option values", "match an optional value or use its enum pattern"))
                 SemaPatternValidation{shape: TPatternShape.Absent{span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
@@ -1634,14 +1661,22 @@ sema_pattern_validate_internal: fn(subject_ty: Type, pattern: Pattern, check: ^S
         }
         .Ok(binding, binding_span, inner, _) -> if sema_pattern_unwrap_tags(subject_ty) == {
             .Result(ok, _) -> sema_pattern_validate_carrier("Ok", ok, binding, binding_span, inner, span, ^check, mutable)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+            .Option(_) -> {
+                check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Ok", binding, span))
+                SemaPatternValidation{shape: TPatternShape.Ok{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                 check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to a fallible result, not `{type_name(subject_ty)}`", "Ok patterns work on Result values", "match a Result value instead"))
                 SemaPatternValidation{shape: TPatternShape.Ok{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
             }
         }
         .Err(binding, binding_span, inner, _) -> if sema_pattern_unwrap_tags(subject_ty) == {
             .Result(_, err) -> sema_pattern_validate_carrier("Err", err, binding, binding_span, inner, span, ^check, mutable)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+            .Option(_) -> {
+                check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Err", binding, span))
+                SemaPatternValidation{shape: TPatternShape.Err{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                 check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to a fallible result, not `{type_name(subject_ty)}`", "Err patterns work on Result values", "match a Result value instead"))
                 SemaPatternValidation{shape: TPatternShape.Err{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
             }

@@ -1081,7 +1081,7 @@ sema_stmt_index_root_with_stmt: fn(statement: Stmt, root: String, index_var: Str
                         if sema_stmt_index_root_with_expr(stride, root, index_var) -> return true
                     }
                 }
-                .In(collection, step, _) -> {
+                .In(collection, step, _) | .InMut(collection, step, _) -> {
                     if sema_stmt_index_root_with_expr(collection, root, index_var) -> return true
                     if step == .Val(stride) {
                         if sema_stmt_index_root_with_expr(stride, root, index_var) -> return true
@@ -1217,7 +1217,72 @@ sema_stmt_for_in_range_zero: fn(span: Span) -> TExpr Never! {
 // binds the loop name under the identity every body read resolves by. None
 // when the name could not be declared (reported here) or is untyped (the
 // loop is incomplete either way).
-sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, owes_duty: Bool, check: ^SemaBodyCheck) -> TLocal? {
+sema_stmt_for_in_mut_collection_supported: fn(ty: Type) -> Bool Never! {
+    if sema_expr_unwrap_tag(ty) == {
+        .List(_) | .FixedList(_, _) -> true
+        .Apply(name, args) -> name == "ViewMut" && args.len() == 1
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+sema_stmt_for_in_check_mut_place: fn(collection_expr: Expr, collection_ty: Type, item_name: String, check: ^SemaBodyCheck) -> Bool {
+    if !sema_stmt_for_in_mut_collection_supported(collection_ty) {
+        check.diagnostics.push(sema_error("E0109", expr_span(collection_expr), "`loop ^{item_name} in ...` requires a mutable list (`[T]`, `[T#N]`, or `ViewMut<T>`), not `{type_name(collection_ty)}`", "in-place mutable element iteration updates each element directly inside contiguous list storage", "iterate over a changeable `[T]`, `[T#N]`, or `ViewMut<T>`, or drop `^` for read-only iteration"))
+        return false
+    }
+    if sema_expr_unwrap_tag(collection_ty) == .Apply(name, _) && name == "ViewMut" {
+        return true
+    }
+    root_name: sema_stmt_for_in_expr_root_ident(collection_expr) ?? {
+        check.diagnostics.push(sema_error("E0111", expr_span(collection_expr), "`loop ^{item_name} in ...` needs a changeable list place, not a temporary", "in-place element writes need stable storage to update, not a temporary value that disappears after the loop", "bind the list to a changeable name first (`^items: ...`), then write `loop ^{item_name} in items`"))
+        return false
+    }
+    index: sema_scope_resolve_index(check.scopes, root_name) ?? return true
+    binding: check.scopes.bindings[index]
+    if !binding.mutable {
+        if sema_ownership_binding_is_borrowed_param(binding) {
+            param_shown: type_name(binding.symbol.ty ?? Type.Named{name: "Unit"})
+            check.diagnostics.push(sema_ownership_read_parameter_error("E0111", expr_span(collection_expr), "`{root_name}` is a read parameter, so `loop ^{item_name} in {root_name}` can't mutate its elements in place", "an unmarked parameter gives read access only; in-place element mutation needs write access", root_name, param_shown))
+        } else {
+            check.diagnostics.push(sema_error("E0111", expr_span(collection_expr), "`{root_name}` was made with `:`, so `loop ^{item_name} in {root_name}` can't mutate its elements in place", "only `^` bindings and parameters declared with the write mark `^` can be mutated in place", "add `^` before the name (`^{root_name}: ...`), or drop `^` from `^{item_name}` for read-only iteration"))
+        }
+        return false
+    }
+    loop loan in check.state.loans {
+        if loan.place.root_id == binding.symbol.id && loan.access == AccessConvention.Write {
+            check.diagnostics.push(sema_error("E0507", expr_span(collection_expr), "cannot mutably iterate `{root_name}` while it is already borrowed for writing", "only one mutable borrow of `{root_name}` can be active at a time", "finish the outer write borrow before starting `loop ^{item_name} in {root_name}`"))
+            return false
+        }
+    }
+    sema_ownership_note_binding_write(^check.state, binding)
+    true
+}
+
+sema_stmt_for_in_mut_exclusivity_error: fn(root_name: String, item_name: String, span: Span) -> Diagnostic {
+    sema_error("E0507", span, "While `loop ^{item_name} in {root_name}` mutates elements in place, `{root_name}` cannot be accessed directly", "The mutable element binding `^{item_name}` holds exclusive write access to `{root_name}` for the duration of the loop, so reading or modifying `{root_name}` directly would alias an active mutable element.", "Read and update elements through `{item_name}`, or compute values from `{root_name}` before the loop.")
+}
+
+sema_stmt_for_in_check_mut_exclusivity: fn(root_name: String?, root_id: SymbolID?, item_name: String, fallback_span: Span, references_before: Int, diagnostics_before: Int, statements: [TStmt], check: ^SemaBodyCheck) -> Bool {
+    name: root_name ?? return true
+    id: root_id ?? return true
+    loop index in diagnostics_before..<check.diagnostics.len() {
+        if check.diagnostics[index].code == "E0507" -> return false
+    }
+    loop index in references_before..<check.state.references.len() {
+        reference: check.state.references[index]
+        if reference.def_id == id {
+            check.diagnostics.push(sema_stmt_for_in_mut_exclusivity_error(name, item_name, reference.use_span))
+            return false
+        }
+    }
+    if sema_stmt_for_in_tree_mentions(statements, id, check.context.arena.tree) {
+        check.diagnostics.push(sema_stmt_for_in_mut_exclusivity_error(name, item_name, fallback_span))
+        return false
+    }
+    true
+}
+
+sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, owes_duty: Bool, check: ^SemaBodyCheck, mutable: Bool{false}) -> TLocal? {
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, name)
@@ -1231,15 +1296,18 @@ sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, o
         ty: ty,
         visibility: 0,
     }
-    if !sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) {
+    convention: if mutable -> AccessConvention.Write else -> AccessConvention.Read
+    if !sema_scope_declare_local(^check.scopes, symbol, key, mutable, convention, None, false) {
         check.diagnostics.push(sema_already_defined(name, name_span))
         return None
     }
-    sema_scope_mark_loop_item(^check.scopes, name)
+    if !mutable -> sema_scope_mark_loop_item(^check.scopes, name)
     checked_ty: ty ?? return None
-    sema_ownership_declare_binding(^check.state, symbol, false)
+    sema_ownership_declare_binding(^check.state, symbol, mutable)
     if owes_duty -> sema_single_use_note_binding(^check, symbol)
-    Val(checked_symbol_local(name, name_span, symbol.id, checked_ty))
+    ^local: checked_symbol_local(name, name_span, symbol.id, checked_ty)
+    local.mutable = mutable
+    Val(local)
 }
 
 // `loop (k, v) in table.move()`: the loop takes the map, so its entries are owned.

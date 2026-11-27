@@ -383,6 +383,10 @@ pkg_effect_budget_rights: fn(names: [String]) -> [String] Never! { authority_par
 // library, so `allow` lends a dependency none of its library grants; the
 // dependency's own grant line names its own keys.
 pkg_effect_enforce: fn(entries: [PackageEffects], manifest: PackageFacts) -> [Diagnostic] Never! {
+    pkg_effect_enforce_with_written_allow(entries, manifest, manifest.authority.allow)
+}
+
+pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: PackageFacts, written_allow: [String]?) -> [Diagnostic] Never! {
     if !manifest.effects_enabled -> return [Diagnostic]{}
     allow: if manifest.authority.allow == {
         .Val(names) -> Val(pkg_effect_budget_rights(names))
@@ -401,6 +405,15 @@ pkg_effect_enforce: fn(entries: [PackageEffects], manifest: PackageFacts) -> [Di
         limit: if granted == {
             .Val(line) -> Val(line)
             .None -> if root -> allow else -> dependency_allow
+        }
+        ^root_missing: [String]{}
+        if root && limit == .Val(rights) {
+            loop effect_name in package.effects {
+                if authority_is_deny_only(effect_name) -> next
+                if authority_answer(rights, empty, effect_name) != AuthorityVerdict.Allowed {
+                    root_missing.push("{effect_name}")
+                }
+            }
         }
         loop effect_name in package.effects {
             is_panic: authority_root(effect_name) == AUTHORITY_PANIC_ROOT
@@ -422,7 +435,7 @@ pkg_effect_enforce: fn(entries: [PackageEffects], manifest: PackageFacts) -> [Di
             chain: package.effect_chains.get(effect_name) ?? [String]{}
             ^site: String?{None}
             if chain.len() > 0 -> site = Val(chain[chain.len() - 1].copy())
-            ^diagnostic: if root -> pkg_e0749_outside_allow(effect_name, chain) else if granted != None -> pkg_e1220_grant(package.name, effect_name, site, chain) else -> pkg_e1220_path(package.name, effect_name, site, chain)
+            ^diagnostic: if root -> pkg_e0749_outside_allow(effect_name, chain, written_allow, root_missing) else if granted != None -> pkg_e1220_grant(package.name, effect_name, site, chain) else -> pkg_e1220_path(package.name, effect_name, site, chain)
             if site == .Val(function) {
                 if package.effect_witnesses.get(function) == .Val(witness) {
                     diagnostic.span = Val(witness.span)
@@ -606,17 +619,37 @@ pkg_e1220_location: fn(site: String?) -> String Never! {
     ""
 }
 
+// Builds a copy-pasteable `authority: { allow: [...] }` list combining the
+// package's written allow entries with every missing capability.
+pkg_e0749_suggested_allow: fn(written_allow: [String]?, missing: [String], effect_name: String) -> String Never! {
+    ^combined: [String]{}
+    if written_allow == .Val(written) {
+        loop entry in written {
+            if !combined.contains(entry) -> combined.push("{entry}")
+        }
+    }
+    if missing.len() > 0 {
+        loop entry in missing {
+            if !combined.contains(entry) -> combined.push("{entry}")
+        }
+    } else if !combined.contains(effect_name) {
+        combined.push("{effect_name}")
+    }
+    combined.join(", ")
+}
+
 // E0749: the root package's own code reaches an effect its written `allow`
 // row leaves out. `chain` runs from the first reached function that reaches
 // it down to the one that performs it, which the report names.
-pkg_e0749_outside_allow: fn(effect_name: String, chain: [String]) -> Diagnostic Never! {
+pkg_e0749_outside_allow: fn(effect_name: String, chain: [String], written_allow: [String]?, missing: [String]) -> Diagnostic Never! {
     site: if chain.len() > 0 -> chain[chain.len() - 1] else -> "the package's code"
+    suggested: pkg_e0749_suggested_allow(written_allow, missing, effect_name)
     diagnostic: diagnostic_from_registry(
         "E0749",
         None,
         "`{site}` reaches the `{effect_name}` effect, which the package's `authority: {{ allow: […] }}` row doesn't list",
         "a written `allow` row is a ceiling: the package's code and every call it makes may use only the listed effects and the floor every program holds (`IO`, `Mem.Alloc`, `Exec.Args`)",
-        "add `{effect_name}` to `authority.allow`, or remove the call that reaches it",
+        "add `{effect_name}` to `authority.allow` — for example `authority: {{ allow: [{suggested}] }}` — or remove the call that reaches it",
     )
     diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
