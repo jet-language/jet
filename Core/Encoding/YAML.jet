@@ -117,7 +117,7 @@ priv row_place: fn(place: YAMLPlace, row: String) -> YAMLPlace Never! {
 priv parse_yaml: fn(text: String, line: Int, offset: Int, allow_duplicates: Bool) -> Dyn EncodingError! {
     trimmed: trim_yaml(text)
     if trimmed.len() == 0 -> return Ok(Dyn.Null)
-    if looks_json(trimmed) -> return parse_json_document(text, line, offset, allow_duplicates)?
+    if looks_json(trimmed) -> return parse_json_document(text, YAMLPlace{line: line, column: 1, offset: offset}, allow_duplicates)
     raw: text.bytes()
     ^start: 0
     ^row_line: line
@@ -160,15 +160,19 @@ priv parse_yaml: fn(text: String, line: Int, offset: Int, allow_duplicates: Bool
     parse_block(rows, places, allow_duplicates)?
 }
 
-// A JSON-shaped document, read by JSON with its positions in the YAML
-// source: blanks then line breaks stand in for the text before it.
-priv parse_json_document: fn(text: String, line: Int, offset: Int, allow_duplicates: Bool) -> Dyn EncodingError! {
-    if offset == 0 {
-        return if allow_duplicates -> json.parse_allow_duplicates(text)? else -> json.parse(text)?
+// A JSON-shaped document or flow value, read by JSON with its exact line,
+// column, and byte offset in the YAML source.
+priv parse_json_document: fn(text: String, place: YAMLPlace, allow_duplicates: Bool) -> Dyn EncodingError! {
+    if place.offset == 0 {
+        return if allow_duplicates -> json.parse_allow_duplicates(text) else -> json.parse(text)
     }
     ^padded: [U8]{}
-    loop _ in 0..<(offset - (line - 1)) -> padded.push(U8{32})
-    loop _ in 0..<(line - 1) -> padded.push(U8{10})
+    newlines: place.line - 1
+    trailing_cols: place.column - 1
+    lead_spaces: place.offset - newlines - trailing_cols
+    loop _ in 0..<lead_spaces -> padded.push(U8{32})
+    loop _ in 0..<newlines -> padded.push(U8{10})
+    loop _ in 0..<trailing_cols -> padded.push(U8{32})
     loop b in text.bytes() -> padded.push(b)
     source: String.from_bytes(padded) ?? panic("ASCII blanks before UTF-8 text keep it UTF-8")
     if allow_duplicates -> json.parse_allow_duplicates(source)? else -> json.parse(source)?
@@ -208,15 +212,15 @@ priv parse_block: fn(rows: [String], places: [YAMLPlace], allow_duplicates: Bool
     if first_body == "|" || first_body == ">" || first_body == "!!binary |" || first_body == "!!binary >" {
         block: parse_block_scalar(rows, first_index, leading_spaces(first), first_body == ">" || first_body == "!!binary >")
         if first_body.starts_with("!!binary") {
-            return parse_scalar("!!binary {block.value}", allow_duplicates)?
+            return parse_scalar("!!binary {block.value}", row_place(places[first_index], first), allow_duplicates)
         }
         return Ok(Dyn.Text(block.value))
     }
     if starts_list(first) {
         return parse_list(rows, places, leading_spaces(first), allow_duplicates)?
     }
-    if !is_map_entry(first) -> return parse_scalar(trim_yaml(first), allow_duplicates)?
-    parse_map(rows, places, leading_spaces(first), allow_duplicates)?
+    if !is_map_entry(first) -> return parse_scalar(trim_yaml(first), row_place(places[first_index], first), allow_duplicates)
+    parse_map(rows, places, leading_spaces(first), allow_duplicates)
 }
 
 starts_list: fn(line: String) -> Bool Never! {
@@ -343,8 +347,12 @@ priv parse_map: fn(rows: [String], places: [YAMLPlace], indent: Int, allow_dupli
                 child_places.push(places[i])
                 i += 1
             }
-            value = parse_block(child_rows, child_places, allow_duplicates)?
-        } else { value = parse_scalar(rest, allow_duplicates)? }
+            value = parse_block(child_rows, child_places, allow_duplicates)
+        } else {
+            after_pad: cut.after.count_bytes() - lstrip(cut.after).count_bytes()
+            rest_place: shifted(place, cut.before.count_bytes() + 1 + after_pad)
+            value = parse_scalar(rest, rest_place, allow_duplicates)
+        }
         // parse_allow_duplicates: the later value, at the first key's position.
         if at >= 0 -> entries[at].value = value else {
             _: seen.add(key.copy(), entries.len())
@@ -380,7 +388,7 @@ priv parse_list: fn(rows: [String], places: [YAMLPlace], indent: Int, allow_dupl
         if rest == "|" || rest == ">" || rest == "!!binary |" || rest == "!!binary >" {
             block: parse_block_scalar(rows, i - 1, pad, rest == ">" || rest == "!!binary >")
             if rest.starts_with("!!binary") {
-                items.push(parse_scalar("!!binary {block.value}", allow_duplicates)?)
+                items.push(parse_scalar("!!binary {block.value}", row_place(places[i - 1], line), allow_duplicates))
             } else { items.push(Dyn.Text(block.value)) }
             i = block.next
         } else if rest.len() == 0 {
@@ -417,13 +425,16 @@ priv parse_list: fn(rows: [String], places: [YAMLPlace], indent: Int, allow_dupl
                 map_rows.push(entry)
                 i += 1
             }
-            items.push(parse_map(map_rows, map_places, 0, allow_duplicates)?)
-        } else { items.push(parse_scalar(strip_inline_comment(rest), allow_duplicates)?) }
+            items.push(parse_map(map_rows, map_places, 0, allow_duplicates))
+        } else {
+            item_place: shifted(places[i - 1], line.count_bytes() - lstrip(drop_prefix(body, 2)).count_bytes())
+            items.push(parse_scalar(strip_inline_comment(rest), item_place, allow_duplicates))
+        }
     }
     Ok(Dyn.Array(items))
 }
 
-priv parse_scalar: fn(text: String, allow_duplicates: Bool) -> Dyn EncodingError! {
+priv parse_scalar: fn(text: String, place: YAMLPlace, allow_duplicates: Bool) -> Dyn EncodingError! {
     clean: trim_yaml(strip_inline_comment(text))
     if clean.starts_with("&") || clean.starts_with("*") {
         return Err(unsupported_error("YAML anchors and aliases (&name, *name) are not supported"))
@@ -457,9 +468,15 @@ priv parse_scalar: fn(text: String, allow_duplicates: Bool) -> Dyn EncodingError
     }
     if clean.starts_with("[") || clean.starts_with("{{") {
         if allow_duplicates {
-            return json.parse_allow_duplicates(clean) ?? return Err(unsupported_error("YAML flow collections must be JSON"))
+            return parse_json_document(clean, place, true) ?? return Err(unsupported_error("YAML flow collections must be JSON"))
         }
-        return json.parse(clean) ?? return Err(unsupported_error("YAML flow collections must be JSON"))
+        return if parse_json_document(clean, place, false) == {
+            .Ok(value) -> Ok(value)
+            .Err(error) -> {
+                if error.reason.starts_with("duplicate ") -> return Err(error)
+                Err(unsupported_error("YAML flow collections must be JSON"))
+            }
+        }
     }
     if clean.starts_with("\"") || clean.starts_with("'") -> return Ok(Dyn.Text(unquote(clean)))
     stamp: Dyn.Text(clean)
@@ -844,6 +861,16 @@ unquote: fn(text: String) -> String Never! {
             assert(error.line == Val(2))
         }
     }
+    if parse("x: 1\nnested: {{\"a\": 1, \"a\": 2}}\n") == {
+        .Ok(_) -> { panic("a repeated name in a YAML flow object must fail") }
+        .Err(error) -> {
+            assert(error.kind == EncodingErrorKind.Syntax)
+            assert_eq(error.reason, "duplicate object key `a` (first at line 2, column 10)")
+            assert(error.line == Val(2) && error.column == Val(22) && error.byte_offset == 26)
+        }
+    }
     tree: parse_allow_duplicates("a: 1\nb: 2\na: 3\n") ?? panic("allowed YAML")
     assert_eq(json.to_string(tree) ?? panic("JSON"), "{{\"a\":3,\"b\":2}}")
+    flow_tree: parse_allow_duplicates("nested: {{\"a\": 1, \"a\": 2}}\n") ?? panic("allowed YAML flow")
+    assert_eq(json.to_string(flow_tree) ?? panic("JSON"), "{{\"nested\":{{\"a\":2}}}}")
 }

@@ -3,7 +3,7 @@
 // returns, what `encode_hole` makes of a value, and what `build` assembles
 // from the shape and encoded holes.
 use {
-    core.db.[SQL, DBValue]
+    core.db.[SQL, SQLHole, DBValue]
     core.net.url.[URL]
     core.process.[Sh]
     core.text.html.[HTML]
@@ -20,6 +20,13 @@ bound: fn(value: DBValue) -> String {
         .Text(t) -> "text:{t}"
         .Bool(b) -> "bool:{b}"
         .Blob(bytes) -> "blob:{bytes.len()}"
+    }
+}
+
+bound_hole: fn(hole: SQLHole) -> String {
+    if hole == {
+        .Value(v) -> bound(v)
+        .Name(n) -> "name:{n.text()}"
     }
 }
 
@@ -42,12 +49,12 @@ datetime_refusal: fn(parts: [String]) -> String {
     checked: SQL.check([String]{"select * from users where id = ", ""}) ?? panic("SQL refused a query")
     assert_eq(checked.shape, [String]{"select * from users where id = ", ""})
     assert_eq(checked.slots.len(), 1)
-    assert_eq(bound(SQL.encode_hole(7, .Text)), "int:7")
-    assert_eq(bound(SQL.encode_hole(true, .Text)), "bool:true")
-    assert_eq(bound(SQL.encode_hole("o'hara", .Text)), "text:o'hara")
-    assert_eq(bound(SQL.encode_hole(DBValue.Null, .Text)), "null")
-    assert_eq(bound(SQL.encode_hole([U8]{1, 2, 3}, .Text)), "blob:3")
-    query: SQL.build([String]{"select * from users where id = ", " and name = ", ""}, [DBValue]{DBValue.Int(7), DBValue.Text("o'hara")})
+    assert_eq(bound_hole(SQL.encode_hole(7, .Operand)), "int:7")
+    assert_eq(bound_hole(SQL.encode_hole(true, .Operand)), "bool:true")
+    assert_eq(bound_hole(SQL.encode_hole("o'hara", .Operand)), "text:o'hara")
+    assert_eq(bound_hole(SQL.encode_hole(DBValue.Null, .Operand)), "null")
+    assert_eq(bound_hole(SQL.encode_hole([U8]{1, 2, 3}, .Operand)), "blob:3")
+    query: SQL.build([String]{"select * from users where id = ", " and name = ", ""}, [SQLHole]{SQLHole.Value(DBValue.Int(7)), SQLHole.Value(DBValue.Text("o'hara"))})
     assert_eq(query.template(), "select * from users where id = ? and name = ?")
     assert_eq(query.params().map(fn(value) { bound(value) }), [String]{"int:7", "text:o'hara"})
 }
@@ -82,8 +89,9 @@ datetime_refusal: fn(parts: [String]) -> String {
 #Test("Sh splits literal text on whitespace and keeps each hole one argument") {
     checked: Sh.check([String]{"ls -l ", ""}) ?? panic("Sh refused a command")
     assert_eq(checked.slots.len(), 1)
-    assert_eq(Sh.encode_hole(3, .Text), "3")
-    built: Sh.build([String]{"ls -l ", " --color"}, [String]{"my file"})
+    assert_eq(Sh.encode_hole(3, .Arg), "3")
+    cmd_checked: Sh.check([String]{"ls -l ", " --color"}) ?? panic("Sh refused command with tail")
+    built: Sh.build(cmd_checked.shape, [String]{"my file"})
     assert_eq(built.args(), [String]{"ls", "-l", "my file", "--color"})
 }
 
@@ -97,11 +105,15 @@ datetime_refusal: fn(parts: [String]) -> String {
 }
 
 #Test("HTML escapes a hole in an attribute value apart from one in text") {
-    hole: HTML.encode_hole("say \"hi\" 'x'", .Text)
-    assert_eq(hole, "say \"hi\" 'x'")
-    quoted: HTML.build([String]{"<a title=\"", "\">", "</a>"}, [String]{hole, hole})
+    text_hole: HTML.encode_hole("say \"hi\" 'x'", .Text)
+    assert_eq(text_hole, "say \"hi\" 'x'")
+    attr_hole: HTML.encode_hole("say \"hi\" 'x'", .QuotedAttr)
+    quoted: HTML.build([String]{"<a title=\"", "\">", "</a>"}, [String]{attr_hole, text_hole})
     assert_eq(quoted.text(), "<a title=\"say &quot;hi&quot; &#x27;x&#x27;\">say \"hi\" 'x'</a>")
-    unquoted: HTML.build([String]{"<a data-x=", ">", "</a>"}, [String]{"a=b c", "a=b c"})
+    unquoted: HTML.build(
+        [String]{"<a data-x=", ">", "</a>"},
+        [String]{HTML.encode_hole("a=b c", .UnquotedAttr), HTML.encode_hole("a=b c", .Text)},
+    )
     assert_eq(unquoted.text(), "<a data-x=a&#61;b&#32;c>a=b c</a>")
     // An HTML hole among a tag's attributes stays markup.
     flag: HTML.build([String]{"<a", ">x</a>"}, [String]{HTML.encode_hole(HTML.raw(" aria-current=\"page\""), .Text)})
