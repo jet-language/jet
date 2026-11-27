@@ -15,11 +15,13 @@ use jet_foundation.[
     Type,
     body_node,
     body_type,
+    checked_expr_type_id,
     foundation_byte_text,
     name_intern,
     name_table,
     symbol_key,
     symbol_key_leaf,
+    type_syntax,
 ]
 
 JetDriverSQLRowHit: struct {
@@ -74,17 +76,20 @@ jet_driver_sql_row_loop_function_hits: fn(pos: Int, function: FnBody, symbols: S
             if purge_locals.contains("{local.name}") {
                 purge_spans.push(body_node(tree, init).span)
             }
-            if jet_driver_sql_expr_class(tree, init, local_classes) == .Val(cls) {
-                local_classes.push(JetDriverSQLLocalClass{local_name: "{local.name}", class_name: cls})
+            if jet_driver_is_sql_type(local.ty) {
+                if jet_driver_sql_expr_class(tree, init, local_classes) == .Val(cls) {
+                    local_classes.push(JetDriverSQLLocalClass{local_name: "{local.name}", class_name: cls})
+                }
             }
         }
     }
     // Check SQL literals for missing WHERE on DELETE/UPDATE without explicit purge intent.
     loop (node_id, node) in tree.nodes {
         if node.kind == .Call(_, _, args) && args.len() == 2 {
-            if !jet_driver_is_sql_type(body_type(interner, tree, node_id)) -> next
             pieces: body_node(tree, args[0].value)
             if pieces.kind == .CtLit(value) && value == .List(values) {
+                type_id: checked_expr_type_id(tree.expr_types, node_id) ?? next
+                if !jet_driver_is_sql_type(type_syntax(interner, type_id)) -> next
                 text: jet_driver_sql_pieces_text(values)
                 if text == "" -> next
                 if jet_driver_sql_row_loop_inside(purge_spans, node.span) -> next
