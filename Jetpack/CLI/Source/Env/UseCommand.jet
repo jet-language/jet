@@ -36,8 +36,9 @@ cli_cmd_use: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
     warm_reused: cli_warm_realizations_complete(plan, warm)
     composed: cli_compose_env_scoped_with_warm(verification, theme, roots, parsed.flags, plan, RealizeScope.Use, true, warm, false) ?? return cli_exit_for(theme, err)
     ^env: composed.env.move()
+    defer cli_release_env_leases(env)
     if parsed.flags.prep {
-        env.release_leases()
+        cli_release_env_leases(env)
         cli_auto_clean_after_success(verification, theme, roots)
         return EXIT_OK
     }
@@ -50,9 +51,19 @@ cli_cmd_use: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
         command.len() > 0 -> env.run_command(command)
         else -> env.enter(theme, ShellKind.detect())
     }
-    env.release_leases()
+    cli_release_env_leases(env)
     if code == 0 -> cli_auto_clean_after_success(verification, theme, roots)
     code
+}
+
+// Release every cache verification lease held by a composed ShellEnv so
+// finished commands do not leave idle lease containers behind. Leases still
+// held by a detached descendant stay intact for recovery.
+cli_release_env_leases: fn(env: ^ShellEnv) Never! {
+    loop {
+        lease: env.cache_leases.pop() ?? break
+        lease.release()
+    }
 }
 
 // `running <ref>... -> <program> <args>`, or `(no args)` when none follow.

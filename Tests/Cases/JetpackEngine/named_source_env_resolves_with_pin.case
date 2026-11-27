@@ -1,44 +1,22 @@
-# HAND-PORT tests/jetpack_engine.rs:5727-5753 named_source_env_resolves_with_pin
-# PENDING-GRAMMAR / PENDING-SAME-HEAD: authored, not runtime-proven.
-# Retargeted off the retired `jetpack build` (2b160ee885): build -> env --prep / use --prep, run -> env / use, test -> jet test.
-fixture: NamedSourceEnvResolvesWithPin.fixture
+# Exact port of named_source_env_resolves_with_pin
+requires: os:unix
 env: NO_COLOR=1
-refused: hangar-verified-fixture
-# Verbatim original setup and ALL predicates; no passing substitute for the named seam.
-# #[test]
-# fn named_source_env_resolves_with_pin() {
-#     // An env that declares a named source `stable` and references it inline as
-#     // `ripgrep@stable` resolves via the nix provider against the pin. The
-#     // fixture is keyed by the source name (`stable-ripgrep.json`).
-#     let proj = Scratch::new("proj");
-#     let root = Scratch::new("root");
-#     fs::write(
-#         proj.join("env.jet"),
-#         "use pkg :: jetpack\npub fn shell() -> [JSON] {\n    return [\n        pkg.source(\"stable\", \"NixOS/nixpkgs/nixos-24.05@github\"),\n        pkg.packages([\"ripgrep@stable\"])\n    ]\n}\n",
-#     )
-#     .unwrap();
-#     let output = jetpack()
-#         .args(["build", "--no-color", "--offline"])
-#         .current_dir(&proj.path)
-#         .env("JETPACK_ROOT", &root.path)
-#         .env("JETPACK_FIXTURES", example_fixtures(&root.path))
-#         .output()
-#         .unwrap();
-#     assert!(
-#         output.status.success(),
-#         "stderr: {}",
-#         String::from_utf8_lossy(&output.stderr)
-#     );
-#     let stderr = String::from_utf8_lossy(&output.stderr);
-#     assert!(stderr.contains("ripgrep"), "stderr: {stderr}");
-# }
 env: JETPACK_ROOT={work}/root
+env: JETPACK_FIXTURES={work}/fixtures
 mkdir: root
+mkdir: home
 mkdir: project
 mkdir: fixtures
-env: JETPACK_FIXTURES={work}/fixtures
-step: jetpack env --prep --no-color --offline
+mkdir: staging/bin
+write: staging/bin/rg = "#!/bin/sh\necho ripgrep\n"
+when os unix: chmod: staging/bin/rg 755
+step: jetpack hangar ingest staging --name seed-rg --version 14.1.0 --ref fixture:seed-rg --json --no-color
+exit: 0
+capture: rg_digest stdout doc $.output_hash
+write: fixtures/stable-ripgrep.json = "[{\"drvPath\":\"/nix/store/0fixture00000000000000000000-ripgrep.drv\",\"outputs\":{\"out\":\"{work}/root/hangar/objects/{cap:rg_digest}\"}}]\n"
+write: project/env.jet = "use pkg: jetpack\n\nshell: fn() -> [JSON] {\n    return [\n        pkg.source(\"stable\", \"github:NixOS/nixpkgs#0123456789abcdef0123456789abcdef01234567\"),\n        pkg.packages([\"ripgrep@stable\"]),\n    ]\n}\n"
+step: jetpack env --prep --no-color --offline --trust
 cwd: project
+env: HOME={work}/home
 exit: 0
 stderr: ~ "ripgrep" # original contains predicate
-

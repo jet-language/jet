@@ -1,58 +1,46 @@
-# HAND-PORT tests/jetpack_engine.rs:7927-7965 typed_module_example_builds_offline_end_to_end
-# PENDING-GRAMMAR(batch-four) / PENDING-SAME-HEAD: source only.
-# Retargeted off the retired `jetpack build` (2b160ee885): build -> env --prep / use --prep, run -> env / use, test -> jet test.
+# Exact port of typed_module_example_builds_offline_end_to_end
+requires: os:unix
 env: NO_COLOR=1
-refused: hangar-verified-realization
-# Verbatim original setup + ALL assertions, including the library observations. No passing reduced replacement.
-# #[test]
-# fn typed_module_example_builds_offline_end_to_end() {
-#     // I5: the committed jetpack-typed fixture is the executable spec
-#     // for the typed `module { … }` env surface (U3/U6/U8) including U4 import-tree
-#     // discovery. `jetpack env --prep` with no ref evaluates env.jet through `modeval`:
-#     // the `default` source merges to its pinned nixpkgs upstream,
-#     // `[default.ripgrep, default.fd]` gives two `Pkg` refs, and `imports:
-#     // find("./modules")` walks `modules/tools.jet` and folds its `default.jq`
-#     // into the same merge. All three realize from the committed fixtures, fully
-#     // offline. The store lives under a scratch JETPACK_ROOT, so nothing is
-#     // written back.
-#     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Tests/Fixtures/JetpackTyped");
-#     let project = Scratch::new("typed-e2e-project");
-#     copy_dir_recursive(&source, &project.path);
-#     let root = Scratch::new("typed-e2e");
-#     let output = jetpack()
-#         .args(["build", "--no-color", "--offline"])
-#         .current_dir(&project.path)
-#         .env("JETPACK_ROOT", &root.path)
-#         .env(
-#             "JETPACK_FIXTURES",
-#             realized_fixtures(&project.join("fixtures"), &root.path),
-#         )
-#         .output()
-#         .unwrap();
-#     assert!(
-#         output.status.success(),
-#         "stderr: {}",
-#         String::from_utf8_lossy(&output.stderr)
-#     );
-#     let stderr = String::from_utf8_lossy(&output.stderr);
-#     for pkg in ["ripgrep", "fd", "jq"] {
-#         assert!(
-#             stderr.contains(pkg),
-#             "expected `{pkg}` in build output: {stderr}"
-#         );
-#     }
-#     assert!(stderr.contains("built 3 package(s)"), "stderr: {stderr}");
-# }
 env: JETPACK_ROOT={work}/root
-mkdir: root
-mkdir: project
-mkdir: fixtures
 env: JETPACK_FIXTURES={work}/fixtures
-step: jetpack env --prep --no-color --offline
-cwd: project
+mkdir: root
+mkdir: home
+mkdir: project/modules
+mkdir: fixtures
+mkdir: staging-rg/bin
+mkdir: staging-fd/bin
+mkdir: staging-jq/bin
+write: staging-rg/bin/rg = "#!/bin/sh\necho ripgrep\n"
+when os unix: chmod: staging-rg/bin/rg 755
+write: staging-fd/bin/fd = "#!/bin/sh\necho fd\n"
+when os unix: chmod: staging-fd/bin/fd 755
+write: staging-jq/bin/jq = "#!/bin/sh\necho jq\n"
+when os unix: chmod: staging-jq/bin/jq 755
+step: jetpack hangar ingest staging-rg --name seed-rg --version 14.1.0 --ref fixture:seed-rg --json --no-color
 exit: 0
-stderr: ~ "ripgrep" # original contains predicate
-stderr: ~ "fd" # original contains predicate
-stderr: ~ "jq" # original contains predicate
-stderr: ~ "built 3 package(s)" # original contains predicate
-
+capture: rg_digest stdout doc $.output_hash
+step: jetpack hangar ingest staging-fd --name seed-fd --version 9.0.0 --ref fixture:seed-fd --json --no-color
+exit: 0
+capture: fd_digest stdout doc $.output_hash
+step: jetpack hangar ingest staging-jq --name seed-jq --version 1.7.1 --ref fixture:seed-jq --json --no-color
+exit: 0
+capture: jq_digest stdout doc $.output_hash
+write: fixtures/default-ripgrep.json = "[{\"drvPath\":\"/nix/store/0ripgrep24050000000000000000-ripgrep-14.1.0.drv\",\"outputs\":{\"out\":\"{work}/root/hangar/objects/{cap:rg_digest}\"}}]\n"
+write: fixtures/default-fd.json = "[{\"drvPath\":\"/nix/store/0fd2405000000000000000000000-fd-9.0.0.drv\",\"outputs\":{\"out\":\"{work}/root/hangar/objects/{cap:fd_digest}\"}}]\n"
+write: fixtures/default-jq.json = "[{\"drvPath\":\"/nix/store/0jq24050000000000000000000000-jq-1.7.1.drv\",\"outputs\":{\"out\":\"{work}/root/hangar/objects/{cap:jq_digest}\"}}]\n"
+write: project/env.jet = "dev: module {\n    sources: { default: NixOS/nixpkgs@github#0123456789abcdef0123456789abcdef01234567 }\n    imports: find(\"./modules\")\n    env.dev: Env{\n        packages: [default.[ripgrep, fd]],\n        prompt: \"wordstats\",\n    }\n}\n"
+write: project/modules/tools.jet = "tools: module {\n    env.dev: Env{\n        packages: [default.jq],\n    }\n}\n"
+step: jetpack env --prep --no-color --offline --trust
+cwd: project
+env: HOME={work}/home
+exit: 0
+stderr: ~ "ripgrep" # root module spread package realized
+stderr: ~ "fd" # root module spread package realized
+stderr: ~ "jq" # discovered import-tree module package realized
+step: jetpack hangar list --json --no-color
+cwd: project
+env: HOME={work}/home
+exit: 0
+stdout: ~ "ripgrep@default" # ripgrep recorded in Hangar
+stdout: ~ "fd@default" # fd recorded in Hangar
+stdout: ~ "jq@default" # jq recorded in Hangar

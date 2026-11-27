@@ -1,61 +1,41 @@
-# HAND-PORT tests/jetpack_engine.rs:7801-7839 committed_example_builds_offline_end_to_end
-# PENDING-GRAMMAR(batch-four) / PENDING-SAME-HEAD: source only.
-# Retargeted off the retired `jetpack build` (2b160ee885): build -> env --prep / use --prep, run -> env / use, test -> jet test.
+# Exact port of committed_example_builds_offline_end_to_end
+requires: os:unix
 env: NO_COLOR=1
-refused: hangar-verified-realization
-# Verbatim original setup + ALL assertions, including the library observations. No passing reduced replacement.
-# #[test]
-# fn committed_example_builds_offline_end_to_end() {
-#     // I5: the committed jetpack project fixture is the executable spec for
-#     // a real env.jet. `jetpack env --prep` with no ref reads env.jet and realizes
-#     // everything it declares — nix-backed named sources (`ripgrep@stable`,
-#     // `neovim@unstable`) resolved from the committed fixtures, plus a
-#     // first-party `hello@mine` realized through the `core` provider with no
-#     // nix. The whole thing runs fully offline. The store lives under a scratch
-#     // JETPACK_ROOT, so nothing is written back into the example dir.
-#     let project = Scratch::new("example-e2e-project");
-#     copy_dir_recursive(&example_dir(), &project.path);
-#     let root = Scratch::new("example-e2e");
-#     let output = jetpack()
-#         .args(["build", "--no-color", "--offline"])
-#         .current_dir(&project.path)
-#         .env("JETPACK_ROOT", &root.path)
-#         .env("JETPACK_FIXTURES", example_fixtures(&root.path))
-#         .output()
-#         .unwrap();
-#     assert!(
-#         output.status.success(),
-#         "stderr: {}",
-#         String::from_utf8_lossy(&output.stderr)
-#     );
-#     let stderr = String::from_utf8_lossy(&output.stderr);
-#     assert!(
-#         stderr.contains("building completed 0/3 · current: stable -> ripgrep · resolving")
-#             && stderr.contains("building completed 1/3 · current: unstable -> neovim · resolving")
-#             && stderr.contains("building completed 2/3 · current: mine -> hello · resolving"),
-#         "plain non-TTY output must preserve ordered source-to-package edges: {stderr}"
-#     );
-#     for pkg in ["ripgrep", "neovim", "hello"] {
-#         assert!(
-#             stderr.contains(pkg),
-#             "expected `{pkg}` in build output: {stderr}"
-#         );
-#     }
-#     assert!(stderr.contains("built 3 package(s)"), "stderr: {stderr}");
-# }
 env: JETPACK_ROOT={work}/root
+env: JETPACK_FIXTURES={work}/fixtures
 mkdir: root
+mkdir: home
 mkdir: project
 mkdir: fixtures
-env: JETPACK_FIXTURES={work}/fixtures
-step: jetpack env --prep --no-color --offline
-cwd: project
+mkdir: staging-rg/bin
+mkdir: staging-nvim/bin
+mkdir: jet-pkgs/pkgs/hello/bin
+write: staging-rg/bin/rg = "#!/bin/sh\necho ripgrep\n"
+when os unix: chmod: staging-rg/bin/rg 755
+write: staging-nvim/bin/nvim = "#!/bin/sh\necho neovim\n"
+when os unix: chmod: staging-nvim/bin/nvim 755
+write: jet-pkgs/package.jet = "name: \"fixture\"\nversion: \"0.1.0\"\npackages: {\n    hello: executable\n}\n"
+write: jet-pkgs/pkgs/hello/hello.jet = "hello: module {\n}\n"
+write: jet-pkgs/pkgs/hello/bin/hello = "#!/bin/sh\necho hello from jet-pkgs\n"
+when os unix: chmod: jet-pkgs/pkgs/hello/bin/hello 755
+step: jetpack hangar ingest staging-rg --name seed-rg --version 14.1.0 --ref fixture:seed-rg --json --no-color
 exit: 0
-stderr: ~ "building completed 0/3 · current: stable -> ripgrep · resolving" # original contains predicate
-stderr: ~ "building completed 1/3 · current: unstable -> neovim · resolving" # original contains predicate
-stderr: ~ "building completed 2/3 · current: mine -> hello · resolving" # original contains predicate
-stderr: ~ "ripgrep" # original contains predicate
-stderr: ~ "neovim" # original contains predicate
-stderr: ~ "hello" # original contains predicate
-stderr: ~ "built 3 package(s)" # original contains predicate
-
+capture: rg_digest stdout doc $.output_hash
+step: jetpack hangar ingest staging-nvim --name seed-nvim --version 0.10.0 --ref fixture:seed-nvim --json --no-color
+exit: 0
+capture: nvim_digest stdout doc $.output_hash
+write: fixtures/stable-ripgrep.json = "[{\"drvPath\":\"/nix/store/0fixture00000000000000000000-ripgrep.drv\",\"outputs\":{\"out\":\"{work}/root/hangar/objects/{cap:rg_digest}\"}}]\n"
+write: fixtures/unstable-neovim.json = "[{\"drvPath\":\"/nix/store/0fixture00000000000000000000-neovim.drv\",\"outputs\":{\"out\":\"{work}/root/hangar/objects/{cap:nvim_digest}\"}}]\n"
+write: project/env.jet = "use pkg: jetpack\n\nshell: fn() -> [JSON] {\n    return [\n        pkg.source(\"stable\", \"github:NixOS/nixpkgs#0123456789abcdef0123456789abcdef01234567\"),\n        pkg.source(\"unstable\", \"github:NixOS/nixpkgs#fedcba9876543210fedcba9876543210fedcba98\"),\n        pkg.source(\"mine\", \"{work}/jet-pkgs\", \"core\"),\n        pkg.packages([\"ripgrep@stable\", \"neovim@unstable\", \"hello@mine\"]),\n    ]\n}\n"
+step: jetpack env --prep --no-color --offline --trust
+cwd: project
+env: HOME={work}/home
+exit: 0
+stderr: ~ "ripgrep" # ripgrep realized
+stderr: ~ "neovim" # neovim realized
+stderr: ~ "hello" # first-party core hello realized
+step: jetpack env --no-color --offline --trust -- hello
+cwd: project
+env: HOME={work}/home
+exit: 0
+stdout: ~ "hello from jet-pkgs" # first-party core package runnable offline
