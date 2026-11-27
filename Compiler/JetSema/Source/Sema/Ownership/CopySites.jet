@@ -71,7 +71,7 @@ sema_copy_site_find: fn(value: Expr, check: ^SemaBodyCheck) -> SemaCopySite? {
                 return None
             }
             ty: binding.symbol.ty ?? return None
-            if sema_ownership_type_is_copy(ty) || sema_copy_site_is_type_parameter(ty, check.context) {
+            if sema_copy_is_copy(ty, check.environment.*, check.program.*, check.context.generic_params) || sema_copy_site_is_type_parameter(ty, check.context) {
                 return None
             }
             borrowed: binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write)
@@ -482,7 +482,7 @@ sema_copy_site_refuse_lent_resource_move: fn(check: ^SemaBodyCheck, expr: Expr, 
 // value, so the owning position copies it: E0120 with the Safe `.copy()` edit
 // at the end of the whole place. True when the read is no such copy.
 sema_copy_site_refuse_in_place_copy: fn(value: TExpr, check: ^SemaBodyCheck) -> Bool {
-    if !check.scopes.copies_explicit || sema_ownership_type_is_copy(value.ty) || sema_copy_site_is_type_parameter(value.ty, check.context) {
+    if !check.scopes.copies_explicit || sema_copy_is_copy(value.ty, check.environment.*, check.program.*, check.context.generic_params) || sema_copy_site_is_type_parameter(value.ty, check.context) {
         return true
     }
     if sema_copy_site_in_place_fix(value, check.scopes) == None -> return true
@@ -687,7 +687,7 @@ sema_copy_site_owned_ident: fn(payload: Expr, check: SemaBodyCheck) -> SemaCopyS
             return None
         }
         ty: binding.symbol.ty ?? return None
-        if sema_ownership_type_is_copy(ty) || sema_copy_site_is_type_parameter(ty, check.context) {
+        if sema_copy_is_copy(ty, check.environment.*, check.program.*, check.context.generic_params) || sema_copy_site_is_type_parameter(ty, check.context) {
             return None
         }
         borrowed: binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write)
@@ -723,7 +723,7 @@ sema_copy_site_check_assignment: fn(value: Expr, check: ^SemaBodyCheck) -> Bool 
                 return false
             }
             ty: binding.symbol.ty ?? return false
-            if sema_ownership_type_is_copy(ty) -> return false
+            if sema_copy_is_copy(ty, check.environment.*, check.program.*, check.context.generic_params) -> return false
             sema_copy_site_report(SemaCopySite{name: name, span: span, ty: ty, borrowed: true}, "`{name}` was not moved here, so it cannot replace an owned value", "this function has read access only and does not own the value", ^check)
             true
         }
@@ -764,7 +764,7 @@ sema_copy_site_check_arm: fn(value: Expr, check: ^SemaBodyCheck) {
         .Ident(name, span, _) -> {
             index: sema_scope_resolve_index(check.scopes, name) ?? return
             ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return
-            if sema_ownership_type_is_copy(ty) {
+            if sema_copy_is_copy(ty, check.environment.*, check.program.*, check.context.generic_params) {
                 return
             }
             sema_copy_site_report(SemaCopySite{name: name, span: span, ty: ty, borrowed: false}, "`{name}` was not copied here, so it cannot fill an owned conditional value", "this arm supplies a non-Copy value to an owning conditional result under `copies: .Explicit`", ^check)

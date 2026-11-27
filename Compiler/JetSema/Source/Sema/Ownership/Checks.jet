@@ -402,6 +402,13 @@ SemaOwnershipState: struct {
     // The scoped or borrowed `#Context(Effect: ^h)` handlers active in the
     // enclosing blocks, outermost first.
     context_borrows: [SemaOwnershipContextBorrow]{[SemaOwnershipContextBorrow]{}},
+    // What the structural Copy judgment reads (sema_ownership_state_type_is_copy):
+    // the body check's program and environment (sema_body_check_init) and
+    // its generic parameters. None outside a body check, where only the
+    // representation-only judgment (sema_ownership_type_is_copy) applies.
+    copy_program: @SemaProgramTables?{None},
+    copy_environment: @SemaScopeEnvironment?{None},
+    copy_generics: [TGenericParam]{[TGenericParam]{}},
 }
 
 // The allocator a `#Context(allocator: a)` block allocates from: `name` as
@@ -749,6 +756,9 @@ sema_ownership_state_snapshot: fn(source: SemaOwnershipState) -> SemaOwnershipSt
     loop open in source.context_borrows {
         snapshot.context_borrows.push(SemaOwnershipContextBorrow{effect_name: open.effect_name, effect_token: open.effect_token, place_name: open.place_name, place_id: open.place_id, has_write_receiver: open.has_write_receiver, borrowed: open.borrowed, emit_element: open.emit_element})
     }
+    snapshot.copy_program = source.copy_program
+    snapshot.copy_environment = source.copy_environment
+    snapshot.copy_generics = source.copy_generics
     snapshot
 }
 
@@ -868,6 +878,16 @@ sema_ownership_type_is_copy: fn(ty: Type) -> Bool Never! {
     }
 }
 
+// The one Copy judgment the ownership walk uses: the representation-only
+// rule, then the structural rule for named types (sema_copy_is_copy), so a
+// small plain all-scalar struct copies wherever a scalar does.
+sema_ownership_state_type_is_copy: fn(state: SemaOwnershipState, ty: Type) -> Bool Never! {
+    if sema_ownership_type_is_copy(ty) -> return true
+    program: state.copy_program ?? return false
+    environment: state.copy_environment ?? return false
+    sema_copy_is_copy(ty, environment.*, program.*, state.copy_generics)
+}
+
 // The by-value numeric and boolean leaves (and raw pointers). Unlike Copy it
 // excludes `Char`, carriers, tuples and units; the borrowed-parameter binding
 // and return audits key on exactly this set.
@@ -959,6 +979,18 @@ sema_ownership_expr_is_read_shared_guard: fn(expr: Expr, scopes: SemaScopeTable)
         }
     }
     false
+}
+
+sema_ownership_binding_is_read_shared_guard: fn(info: SemaScopeBinding) -> Bool Never! {
+    ty: info.symbol.ty ?? return false
+    if ty == .Tagged(marker, _) {
+        return marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead})
+    }
+    false
+}
+
+sema_ownership_diag_local_read_shared_guard_write: fn(root: String, span: Span) -> Diagnostic {
+    sema_error("E0205", span, "cannot edit through read lock guard `{root}`", "`{root}` was acquired with `.guard_read()`, which holds a shared read lock and cannot mutate the inner value", "acquire an edit guard instead: `^{root}: cell.guard_edit()`")
 }
 
 sema_ownership_diag_read_shared_guard_write: fn(span: Span) -> Diagnostic {
@@ -3616,6 +3648,10 @@ sema_ownership_write_capability: fn(state: ^SemaOwnershipState, expr: Expr, acti
     sema_ownership_note_binding_write(^state, info)
     guard_refused: sema_ownership_writes_read_shared_guard(expr, scopes)
     if guard_refused {
+        if sema_ownership_binding_is_read_shared_guard(info) {
+            diagnostics.push(sema_ownership_diag_local_read_shared_guard_write(places[0].root, expr_span(expr)))
+            return false
+        }
         diagnostics.push(sema_ownership_diag_read_shared_guard_write(expr_span(expr)))
         // The shared guard check runs beside an assignment's own field or
         // index capability check, so only an assignment goes on.
@@ -3642,6 +3678,8 @@ sema_ownership_write_capability: fn(state: ^SemaOwnershipState, expr: Expr, acti
                     param_type: type_name(info.symbol.ty ?? Type.Named{name: "Unit"})
                     why: if call_why == "" -> "an unmarked parameter gives read access only; nobody changes it during the call" else -> "{call_why}, but an unmarked parameter gives read access only"
                     diagnostics.push(sema_ownership_read_parameter_error("E0205", expr_span(expr), "cannot edit through `{places[0].root}` — it has read access only", why, places[0].root, param_type))
+                } else if info.pattern_subject == .Val(subj) {
+                    diagnostics.push(sema_error("E0205", expr_span(expr), "cannot edit through `{places[0].root}` — it is a read-only pattern binding from `{subj}`", "matching `{subj}` directly binds a read-only view of the payload", "match `{subj}.in_place()` instead of `{subj}` to edit `{places[0].root}` in place"))
                 } else if call_why != "" && !info.place_alias && info.changeable_mark_at != None {
                     // A `:` local, or a part of one, passed to a write
                     // parameter: the fix is the binding's changeable mark.
@@ -3704,6 +3742,8 @@ sema_ownership_report_assignment_capability: fn(expr: Expr, root: String, info: 
                 diagnostics.push(sema_error("E0205", span, "cannot edit `{member}` — `self` has read access only", "editing a field requires write access to the owning place", "declare the receiver with the write mark: `^self`"))
             } else if is_param {
                 diagnostics.push(sema_ownership_read_parameter_error("E0205", span, "cannot edit `{member}` — `{root}` has read access only", "editing a field requires write access to the owning place", root, param_type))
+            } else if info.pattern_subject == .Val(subj) {
+                diagnostics.push(sema_error("E0205", span, "cannot edit `{member}` — `{root}` is a read-only pattern binding from `{subj}`", "matching `{subj}` directly binds a read-only view of the payload", "match `{subj}.in_place()` instead of `{subj}` to edit `{root}` in place"))
             } else {
                 diagnostics.push(sema_error("E0205", span, "cannot edit `{member}` — `{root}` has read access only", "editing a field requires write access to the owning place", "declare it with `^{root}: ...` to give it write access"))
             }
@@ -3890,7 +3930,7 @@ sema_ownership_mark_move_as: fn(state: ^SemaOwnershipState, expr: Expr, scopes: 
         // would have to copy). A function item names immutable code, so naming
         // it as a value moves nothing.
         root_ty: info.symbol.ty ?? Type.Named{name: "Unit"}
-        if sema_ownership_type_is_copy(root_ty) || info.symbol.kind == SymbolKind.Function || info.string_view || (unmarked && sema_ownership_binding_lends(info)) || (unmarked && !sema_ownership_unmarked_moves_name(expr)) {
+        if sema_ownership_state_type_is_copy(state, root_ty) || info.symbol.kind == SymbolKind.Function || info.string_view || (unmarked && sema_ownership_binding_lends(info)) || (unmarked && !sema_ownership_unmarked_moves_name(expr)) {
             loop place in places {
                 sema_ownership_note_place_reference(^state, expr, place, expr_span(expr), scopes, AccessConvention.Move)
             }
@@ -3972,7 +4012,7 @@ sema_ownership_mark_move_as: fn(state: ^SemaOwnershipState, expr: Expr, scopes: 
         info: binding
         move_ty = info.symbol.ty ?? Type.Named{name: "Unit"}
     }
-    if !sema_ownership_type_is_copy(move_ty) {
+    if !sema_ownership_state_type_is_copy(state, move_ty) {
         ^origin: sema_ownership_move_origin(expr, move_ty, consumer, unmarked, scopes.copies_explicit)
         // A `#SingleUse` value keeps its exact move; it never copies.
         if sema_single_use_key(state, places[0].root_id) -> origin.share_ty = None
@@ -4292,7 +4332,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
             }
         }
         if !binder_rooted {
-            sema_call_marks_check_argument(scopes, callee, receiver, params, param, arg, ^diagnostics)
+            sema_call_marks_check_argument(scopes, callee, receiver, params, param, arg, sema_ownership_state_type_is_copy(state, param.ty ?? Type.Named{name: "_"}), ^diagnostics)
         }
         if !binder_rooted && single_use && !callee.starts_with("core.") && !sema_single_use_check_argument(state, callee, param.convention, arg.expr, scopes, ^diagnostics) {
             accepted = false
@@ -4318,15 +4358,16 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
             }
         }
+        param_is_copy: sema_ownership_state_type_is_copy(state, param.ty ?? Type.Named{name: "Unit"})
         // E0204: an earlier argument of this call already holds the name, or
         // the projected place (`pair(d.title, d.title.move())`), a take
         // parameter would receive.
-        take_lent: param.convention == AccessConvention.Move && !binder_rooted && (sema_ownership_unmarked_moves_name(arg.expr) || sema_ownership_takes_projected_place(arg)) && !sema_ownership_type_is_copy(param.ty ?? Type.Named{name: "Unit"}) && sema_ownership_call_places_lent(accesses, places)
+        take_lent: param.convention == AccessConvention.Move && !binder_rooted && (sema_ownership_unmarked_moves_name(arg.expr) || sema_ownership_takes_projected_place(arg)) && !param_is_copy && sema_ownership_call_places_lent(accesses, places)
         if !binder_rooted && !sema_ownership_check_argument_evaluation(^state, accesses, arg, places.len() > 0, scopes, known, ^diagnostics) {
             accepted = false
         }
         read_held: arg.convention == AccessConvention.Read && param.convention == AccessConvention.Read && borrowed_read && !sema_ownership_type_is_scalar(param.ty ?? Type.Named{name: "Unit"})
-        holds: read_held || arg.convention == AccessConvention.Move || (param.convention == AccessConvention.Move && !sema_ownership_type_is_copy(param.ty ?? Type.Named{name: "Unit"}))
+        holds: read_held || arg.convention == AccessConvention.Move || (param.convention == AccessConvention.Move && !param_is_copy)
         if places.len() > 0 && write_place_ok {
             loop actual in places {
                 if sema_ownership_call_access_conflict(accesses, actual, arg.convention, false, holds) == .Val(active) {
@@ -4362,10 +4403,11 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
             // A name reported in two slots (E0209 below) is settled: it lends
             // nothing to the call.
             twice: decision == SemaCallConventionDecision.NeedsImplicitClone && !binder_rooted && sema_ownership_expr_site_listed(state.implicit_take_twice, arg.expr)
-            if !twice && (arg.convention != AccessConvention.Move || !sema_ownership_type_is_copy(param.ty ?? Type.Named{name: "Unit"})) {
+            if !twice && (arg.convention != AccessConvention.Move || !param_is_copy) {
                 write: arg.convention == AccessConvention.Write
                 loop place in places {
-                    accesses.push(SemaOwnershipCallAccess{place: place, access: arg.convention, span: arg.span, reserved: write, retained: write || read_held})
+                    can_reserve: write && !sema_ownership_place_has_deref(place)
+                    accesses.push(SemaOwnershipCallAccess{place: place, access: arg.convention, span: arg.span, reserved: can_reserve, retained: write || read_held})
                 }
             }
         }
@@ -4374,7 +4416,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
         }
         ^mark_implicit_take: false
         if decision == SemaCallConventionDecision.NeedsImplicitClone {
-            if sema_ownership_type_is_copy(param.ty ?? Type.Named{name: "Unit"}) -> next
+            if param_is_copy -> next
             // A top-level function item names static code: passing it
             // copies nothing and leaves nothing to move.
             if sema_ownership_argument_is_function_item(arg, scopes) -> next
@@ -4959,6 +5001,11 @@ sema_ownership_check_call_receiver_as: fn(check: ^SemaBodyCheck, receiver: Expr,
             else -> sema_ownership_check_write_change(^check.state, receiver, "", check.scopes, ^check.diagnostics)
         }
         .Move -> {
+            if sema_ownership_binding_for_expr(^check.state, receiver, check.scopes) == .Val(root_info) {
+                if root_info.symbol.ty == .Val(root_ty) && sema_ownership_state_type_is_copy(check.state, root_ty) {
+                    return sema_ownership_check_use(^check.state, receiver, check.scopes, ^check.diagnostics)
+                }
+            }
             if !sema_ownership_mark_move(^check.state, receiver, check.scopes, if consumer == "" -> "a consuming method call" else -> consumer, ^check.diagnostics) {
                 return false
             }
@@ -5441,12 +5488,17 @@ SemaOwnershipEvaluatedAccess: struct {
 // marks an access that may outlive its evaluation: a nested call's own
 // argument (whose parameter may take or keep it), a move, or a taking
 // receiver. A reserved `^` argument lets only the other accesses pass.
+// `sequenced_write` marks a nested argument that writes its place: the write
+// finishes before the enclosing call takes its places, so it checks as a held
+// read, and also as a write against a place the call addressed through an
+// element of what it writes (sema_ownership_call_access_invalidated).
 SemaOwnershipNestedCheck: struct {
     place: SemaOwnershipPlace,
     access: AccessConvention,
     reserved: Bool,
     holds: Bool,
     span: Span,
+    sequenced_write: Bool{false},
 }
 
 // A checked lambda's capture modes (TCaptureFacts), read back by its span.
@@ -5726,8 +5778,8 @@ sema_ownership_walk_root_type: fn(scopes: SemaScopeTable, expr: Expr) -> Type? {
     scopes.bindings[index].symbol.ty
 }
 
-sema_ownership_walk_type_is_copy: fn(ty: Type?) -> Bool Never! {
-    if ty == .Val(known) -> return sema_ownership_type_is_copy(known)
+sema_ownership_walk_type_is_copy: fn(state: SemaOwnershipState, ty: Type?) -> Bool Never! {
+    if ty == .Val(known) -> return sema_ownership_state_type_is_copy(state, known)
     false
 }
 
@@ -5854,14 +5906,14 @@ sema_ownership_collect_lambda_requirement_events: fn(state: ^SemaOwnershipState,
                 captured[index].place.projections = [String]{}
                 captured[index].place.typed_projections = [SemaOwnershipProjection]{}
                 captured[index].access = AccessConvention.Read
-            } else if (facts.moved.contains(name) || facts.escapes) && !captured[index].capture_is_view && !sema_ownership_walk_type_is_copy(captured[index].capture_ty) && sema_ownership_walk_root_is_local(scopes, captured[index].site) {
+            } else if (facts.moved.contains(name) || facts.escapes) && !captured[index].capture_is_view && !sema_ownership_walk_type_is_copy(state, captured[index].capture_ty) && sema_ownership_walk_root_is_local(scopes, captured[index].site) {
                 captured[index].place = sema_ownership_place_snapshot(captured[index].capture_place)
                 captured[index].access = AccessConvention.Write
                 captured[index].moves_owner = true
             }
             // A read-only lambda's read of a Copy capture is its own copy:
             // nothing of the captured place stays lent.
-            lent: has_write || !sema_ownership_walk_type_is_copy(captured[index].capture_ty)
+            lent: has_write || !sema_ownership_walk_type_is_copy(state, captured[index].capture_ty)
             captured[index].through_call = (captured[index].capture_is_view || (retains && lent && !taken.contains(name))) && !captured[index].moves_owner
         }
     }
@@ -6451,12 +6503,45 @@ sema_ownership_append_nested_events: fn(events: [SemaOwnershipEvaluatedAccess], 
 
 sema_ownership_append_nested_checks: fn(found: [SemaOwnershipNestedCheck], checks: ^[SemaOwnershipNestedCheck]) Never! {
     loop check in found {
-        checks.push(SemaOwnershipNestedCheck{place: sema_ownership_place_snapshot(check.place), access: check.access, reserved: check.reserved, holds: check.holds, span: check.span})
+        checks.push(SemaOwnershipNestedCheck{place: sema_ownership_place_snapshot(check.place), access: check.access, reserved: check.reserved, holds: check.holds, span: check.span, sequenced_write: check.sequenced_write})
     }
 }
 
+// A write place through a `.*` deref (a `Link<T>` back reference) takes its
+// runtime write token when its address is computed, so it is never reserved.
+sema_ownership_place_has_deref: fn(place: SemaOwnershipPlace) -> Bool Never! {
+    loop step in place.typed_projections {
+        if step == .Deref(_) -> return true
+    }
+    false
+}
+
+// The access a nested call argument takes: its written mark, its resolved
+// convention, or a write/move the ownership walk recorded at its span.
+sema_ownership_nested_arg_access: fn(state: SemaOwnershipState, arg: CallArg) -> AccessConvention Never! {
+    if arg.convention == AccessConvention.Write -> return AccessConvention.Write
+    if arg.convention == AccessConvention.Move -> return AccessConvention.Move
+    if arg.expr == .Place(_, mark, _, _) {
+        if mark == PlaceAccess.Write -> return AccessConvention.Write
+        if mark == PlaceAccess.Take -> return AccessConvention.Move
+    }
+    span: expr_span(arg.expr)
+    ^index: state.references.len() - 1
+    loop index >= 0 {
+        ref: state.references[index]
+        index -= 1
+        if sema_ownership_span_same(ref.use_span, span) {
+            if ref.kind == AccessConvention.Write -> return AccessConvention.Write
+            if ref.kind == AccessConvention.Move -> return AccessConvention.Move
+        }
+    }
+    AccessConvention.Read
+}
+
 // The access check (evaluating now) or the capture check (constructing) of one
-// nested argument.
+// nested argument. A nested read of a reserved `^` place ends before the outer
+// call activates its write (two-phase), so it holds nothing; a nested write,
+// move, or already-moved place still holds.
 sema_ownership_nested_argument_checks: fn(state: ^SemaOwnershipState, arg: CallArg, mode: SemaOwnershipAccessWalk, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
     ^transient: [SemaOwnershipEvaluatedAccess]{}
     ^inner: [SemaOwnershipNestedCheck]{}
@@ -6472,9 +6557,13 @@ sema_ownership_nested_argument_checks: fn(state: ^SemaOwnershipState, arg: CallA
         sema_ownership_collect_call_projection_accesses(^state, arg.expr, true, scopes, ^transient, ^inner)
         sema_ownership_append_nested_events(transient, ^checks)
         sema_ownership_append_nested_checks(inner, ^checks)
-        access: if arg.convention == AccessConvention.Write -> AccessConvention.Write else -> AccessConvention.Read
+        nested_access: sema_ownership_nested_arg_access(state, arg)
+        written: arg.convention == AccessConvention.Write
+        access: if written -> AccessConvention.Write else -> AccessConvention.Read
+        sequenced_write: !written && nested_access == AccessConvention.Write
         loop place in places {
-            checks.push(SemaOwnershipNestedCheck{place: sema_ownership_place_snapshot(place), access: access, reserved: false, holds: true, span: expr_span(arg.expr)})
+            holds: nested_access == AccessConvention.Write || nested_access == AccessConvention.Move || sema_ownership_place_moved(state, place) != None
+            checks.push(SemaOwnershipNestedCheck{place: sema_ownership_place_snapshot(place), access: access, reserved: false, holds: holds, span: expr_span(arg.expr), sequenced_write: sequenced_write})
         }
         return
     }
@@ -6566,12 +6655,49 @@ sema_ownership_alias_reported: fn(diagnostics: [Diagnostic], known: Int, span: S
 sema_ownership_check_nested_accesses: fn(accesses: [SemaOwnershipCallAccess], checks: [SemaOwnershipNestedCheck], known: Int, diagnostics: ^[Diagnostic]) -> Bool {
     ^accepted: true
     loop check in checks {
-        active: sema_ownership_call_access_conflict(accesses, check.place, check.access, check.reserved, check.holds) ?? next
+        ^found: sema_ownership_call_access_conflict(accesses, check.place, check.access, check.reserved, check.holds)
+        if found == None && check.sequenced_write {
+            found = sema_ownership_call_access_invalidated(accesses, check.place)
+        }
+        active: found ?? next
         if sema_ownership_alias_reported(diagnostics, known, check.span) -> next
         accepted = false
         diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(check.place), active == AccessConvention.Write, check.span))
     }
     accepted
+}
+
+// A nested argument's write runs to its end before the enclosing call takes
+// its places, so a whole binding or a field path the call names stays where it
+// was and the callee reads the written value. A place the call addressed
+// through an element, range, view or dereference of what the write reaches is
+// different: growing or replacing that container moves the element, so the
+// address the call computed would be stale. Returns that place's access.
+sema_ownership_call_access_invalidated: fn(accesses: [SemaOwnershipCallAccess], written: SemaOwnershipPlace) -> AccessConvention? Never! {
+    ^index: accesses.len() - 1
+    loop index >= 0 {
+        active: accesses[index]
+        index -= 1
+        if !active.retained && !active.reserved -> next
+        if !sema_ownership_places_overlap(active.place, written) -> next
+        if sema_ownership_place_addresses_element(active.place, written.projections.len()) -> return Val(active.access)
+    }
+    None
+}
+
+// Whether `place` steps through anything but a field at or after projection
+// `from`. An untyped projection path is judged as one that might.
+sema_ownership_place_addresses_element: fn(place: SemaOwnershipPlace, from: Int) -> Bool Never! {
+    if place.typed_projections.len() != place.projections.len() -> return place.projections.len() > from
+    ^at: from
+    loop at < place.typed_projections.len() {
+        if place.typed_projections[at] == .Field(_, _) {
+            at += 1
+            next
+        }
+        return true
+    }
+    false
 }
 
 // The access check for what is evaluated before the argument's own place: a

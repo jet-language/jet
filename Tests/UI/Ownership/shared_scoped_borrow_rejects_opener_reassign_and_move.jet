@@ -1,0 +1,37 @@
+// A `Shared<T>` handle a `task.group` child borrows without a count stays
+// pinned until the group joins: reassigning or moving the owner's handle
+// inside the group would free the cell a running child still reads.
+package: {
+    name: "shared_scoped_borrow_pin"
+    authority: { allow: [IO, Mem.Alloc, Mem.Rc, Time.Wait] }
+}
+
+Counter: struct {
+    hits: Int,
+}
+
+bump: fn(counter: Shared<Counter>) -> Int {
+    guard: counter.guard_edit()
+    guard.value.hits = guard.value.hits + 1
+    guard.value.hits
+}
+
+keep: fn(counter: ^^Shared<Counter>) -> Int { 0 }
+
+reassign: fn() {
+    ^counter: Shared{Counter{hits: 0}}
+    task.group g {
+        a: task bump(counter)
+        counter = Shared{Counter{hits: 5}}
+        print(a.join() ?? -1)
+    }
+}
+
+hand_off: fn() {
+    counter: Shared{Counter{hits: 0}}
+    task.group g {
+        a: task bump(counter)
+        print(keep(^^counter))
+        print(a.join() ?? -1)
+    }
+}

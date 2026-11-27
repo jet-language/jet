@@ -1066,7 +1066,9 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         // Any other unmarked name a take parameter
         // receives is that parameter's take, as `name.move()` was. It moves out of
         // its owner here, so a later use reports the move into this call.
-        if !noted_take && decision == SemaCallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner && !parameter.variadic && !sema_ownership_type_is_copy(value.ty) && !sema_ownership_type_is_copy(required) && !sema_ownership_argument_is_function_item(args[index], check.scopes) {
+        value_is_copy: sema_copy_is_copy(value.ty, check.environment.*, check.program.*, check.context.generic_params)
+        required_is_copy: sema_copy_is_copy(required, check.environment.*, check.program.*, check.context.generic_params)
+        if !noted_take && decision == SemaCallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner && !parameter.variadic && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(args[index], check.scopes) {
             args[index].convention = AccessConvention.Move
             if !sema_pin_check_move(^check, args[index].expr) {
                 complete = false
@@ -1083,7 +1085,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         // E0201, never a silent copy. A write parameter's field keeps the
         // refill move the last-use pass proves.
         taken_convention: args[index].convention == AccessConvention.Move || noted_take
-        consuming_mark: !default_in_owner && parameter.convention == AccessConvention.Move && !parameter.variadic && taken_convention && !sema_ownership_type_is_copy(value.ty)
+        consuming_mark: !default_in_owner && parameter.convention == AccessConvention.Move && !parameter.variadic && taken_convention && !value_is_copy
         marked_place: consuming_mark && sema_call_marked_move_place(args[index].expr, value)
         // A bare `name.move()` of a read parameter is reported at the name by the
         // ownership check below, which names the consumer; a field place reports
@@ -1849,7 +1851,7 @@ sema_call_prepare_variadic_elements: fn(typed: SemaCallTypedArguments, params: [
             if args[index].expr == .Ident(name, name_span, _) {
                 check.diagnostics.push(sema_ownership_diag_expiring_secret_loan_change(name, "be moved", name_span))
             }
-        } else if !sema_ownership_type_is_copy(value.ty) {
+        } else if !sema_copy_is_copy(value.ty, check.environment.*, check.program.*, check.context.generic_params) {
             places: sema_ownership_places_from_expr_in_state(args[index].expr, check.scopes, check.state)
             ^borrowed: false
             loop place in places {

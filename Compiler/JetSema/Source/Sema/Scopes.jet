@@ -162,6 +162,9 @@ SemaScopeBinding: struct {
     // A `loop name in source` item name: each pass binds it afresh, so an
     // assignment to it is the E0111 that teaches a copy in the loop body.
     loop_item: Bool{false},
+    // A read-only pattern payload binding keeps the root name of the matched
+    // subject (`opt`, `ev`), so mutating it suggests `.in_place()` rather than `^name:`.
+    pattern_subject: String?{None},
     // A name bound to a number literal, or to arithmetic on such literals and
     // names, keeps that literal (with each name replaced by its own): where a
     // use refuses the name's type, it reads as the literal written there
@@ -1811,14 +1814,23 @@ sema_check_context_init: fn() -> SemaCheckContext Never! {
 }
 
 sema_body_check_init: fn(program: @SemaProgramTables, environment: @SemaScopeEnvironment) -> SemaBodyCheck Never! {
-    SemaBodyCheck{program: program, environment: environment, state: sema_ownership_state_init(), tail_store: sema_statement_tail_store_init(), context: sema_check_context_init(), diagnostics: [Diagnostic]{}, scopes: sema_scope_init(module_none())}
+    ^state: sema_ownership_state_init()
+    state.copy_program = Val(program)
+    state.copy_environment = Val(environment)
+    SemaBodyCheck{program: program, environment: environment, state: state.move(), tail_store: sema_statement_tail_store_init(), context: sema_check_context_init(), diagnostics: [Diagnostic]{}, scopes: sema_scope_init(module_none())}
 }
 
 // A check on another ownership state (a snapshot, a lambda's, a default's
 // owner scope) swaps it into the record and back after: the first call puts
 // `state` in the record's place and the record's own state in `state`, and a
-// second call undoes it. Nothing is copied.
+// second call undoes it. Nothing is copied. A state made outside a body
+// check takes the record's Copy-judgment tables.
 sema_body_check_swap_state: fn(check: ^SemaBodyCheck, state: ^SemaOwnershipState) Never! {
+    if state.copy_program == None {
+        state.copy_program = check.state.copy_program
+        state.copy_environment = check.state.copy_environment
+        state.copy_generics = check.state.copy_generics
+    }
     held: check.state
     check.state = state
     state = held
@@ -3677,6 +3689,12 @@ sema_scope_mark_changeable_mark_at: fn(table: ^SemaScopeTable, name: String, at:
     index: sema_scope_resolve_index(table, name) ?? return
     sema_scope_note_binding_edit(^table, index)
     table.bindings[index].changeable_mark_at = Val(at)
+}
+
+sema_scope_mark_pattern_subject: fn(table: ^SemaScopeTable, name: String, subject: String) Never! {
+    index: sema_scope_resolve_index(table, name) ?? return
+    sema_scope_note_binding_edit(^table, index)
+    table.bindings[index].pattern_subject = Val(subject)
 }
 
 // A proven payload refines a stable Optional name for the rest

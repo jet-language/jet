@@ -587,7 +587,14 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         // A capture the lambda check left to this spawn (a scoped child's
         // capture it has no copy of) is borrowed until the join. One the
         // body writes, or one no loan reaches, the child takes instead.
-        left: lambda.capture_facts.lent.contains(index)
+        ^left: lambda.capture_facts.lent.contains(index)
+        // A scoped `Shared<T>` handle is lent by address only when its value
+        // may be reached by reference from another thread; any other handle
+        // crosses as its own counted clone, as every task capture of it did.
+        if left && sema_expr_unwrap_tag(capture.ty) == .Shared(_) && sema_ownership_crossing_problem(capture.ty, SemaSendCrossing.TaskCapture, true, environment, program, scopes, context) != None {
+            sema_expression_lambda_append_name(^lambda.capture_facts.cloned, capture.source)
+            left = false
+        }
         writes: sema_taskgroup_contains_name(lambda.capture_facts.mutable, capture.source)
         ^taken: !left && sema_ownership_crossing_capture_taken(lambda, capture, environment, program, context.generic_params)
         frozen: sema_taskgroup_contains_name(lambda.capture_facts.frozen, capture.source)
@@ -623,10 +630,14 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
             borrowed = sema_taskgroup_admit_capture_borrow(capture, lambda.capture_facts, left, span, scopes, ^state, ^context, ^diagnostics)
         }
         if left && borrowed == None {
-            if !sema_taskgroup_take_capture(^lambda, capture, span, scopes, ^state, ^diagnostics) {
-                next
+            if sema_expr_unwrap_tag(capture.ty) == .Shared(_) {
+                sema_expression_lambda_append_name(^lambda.capture_facts.cloned, capture.source)
+            } else {
+                if !sema_taskgroup_take_capture(^lambda, capture, span, scopes, ^state, ^diagnostics) {
+                    next
+                }
+                taken = true
             }
-            taken = true
         }
         // The task reaches a lent window's elements, so they must be sendable.
         if borrowed == (Val(true)) && window_element == .Val(element) {
@@ -711,6 +722,7 @@ sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts,
     if !sema_taskgroup_scoped_spawn(context) -> return None
     name: capture.source
     expression: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
+    shared_handle: sema_expr_unwrap_tag(capture.ty) == .Shared(_)
     ^place: SemaOwnershipPlace?{None}
     ^window: false
     ^access: if sema_taskgroup_contains_name(facts.mutable, name) -> AccessConvention.Write else -> AccessConvention.Read
@@ -738,8 +750,14 @@ sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts,
             places: sema_ownership_places_from_expr_in_state(expression, scopes, state)
             if places.len() > 0 -> place = Val(places[0])
             if binding.access == AccessConvention.Write -> access = AccessConvention.Write
+            // A zero-refcount `Shared<T>` borrow holds an uncounted pointer to
+            // the owner's handle, so it pins the owner binding against opener
+            // reassignment or move (E1101) while allowing concurrent reads and
+            // interior mutex edits across siblings.
+            if shared_handle && access == AccessConvention.Read -> window = true
         }
     }
+    if shared_handle && access == AccessConvention.Write -> return None
     if place == None -> return None
     admitted: sema_taskgroup_admit_scoped_borrow(^context, name, place ?? SemaOwnershipPlace{root: name, root_id: symbol_none(), root_span: span, projections: [String]{}, typed_projections: [SemaOwnershipProjection]{}}, access, window, span, scopes, ^diagnostics)
     sema_taskgroup_publish_loans(context, ^state)
