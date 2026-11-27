@@ -1774,8 +1774,8 @@ jet_cli_inspect_replay_artifact: fn(job: JetCLIInspectJob, artifact: String, abs
 // missing entry is the loader's E0603 at its absolute path), then project
 // the checked program. Resolution's notices go out first. Unannotated
 // because the compile verbs are (Request.jet `jet_cli_compile_file`).
-jet_cli_inspect_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutput {
-    jet_cli_inspect_noticed(job.notice, jet_cli_inspect_run_job(job)?)
+jet_cli_inspect_host: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDriverVerbOutput {
+    jet_cli_inspect_noticed(job.notice, jet_cli_inspect_run_job(job, finish))
 }
 
 // A job's output behind resolution's notices.
@@ -1791,9 +1791,9 @@ jet_cli_inspect_finish: fn(job: JetCLIInspectJob, output: ^^JetDriverVerbOutput)
     jet_cli_finish(jet_cli_inspect_noticed(job.notice, output))
 }
 
-jet_cli_inspect_run_job: fn(job: JetCLIInspectJob) -> JetDriverVerbOutput {
-    if job.action == "replay" -> return jet_cli_inspect_replay_host(job)?
-    if job.action == "provenance" -> return jet_cli_inspect_provenance_host(job)?
+jet_cli_inspect_run_job: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDriverVerbOutput {
+    if job.action == "replay" -> return jet_cli_inspect_replay_host(job)
+    if job.action == "provenance" -> return jet_cli_inspect_provenance_host(job)
     // The structural audit and the semantic blame check their own revisions.
     if job.action == "semindex-audit" {
         return jet_cli_semindex_audit(job.subject ?? "", job.file, job.color, job.json)?
@@ -1873,7 +1873,7 @@ jet_cli_inspect_run_job: fn(job: JetCLIInspectJob) -> JetDriverVerbOutput {
                 }
                 else -> panic("inspect action has no canonical provider: {job.action}")
             }
-            jet_cli_inspect_finish(job, output)
+            if finish -> jet_cli_inspect_finish(job, output)
         }
     }
     output
@@ -2115,37 +2115,45 @@ jet_cli_inspect_check_text: fn(source: String, elapsed_ms: Int, diagnostics: Int
     out
 }
 
-// `run_expand` after the check: the selected lens projected from the checked
-// program (Expand.jet, ExpandFacts.jet, WebGraph.jet). The bare all-lens view
-// is refused rather than reported partially.
-jet_cli_inspect_expand_report: fn(job: JetCLIInspectJob, result: JetDriverCompileResult, diagnostics: Int, elapsed_ms: Int) -> JetDriverVerbOutput {
-    selection: job.subject ?? return jet_cli_not_ported_output("inspect expand <all lenses>", false)
-    index: jet_cli_checked_semindex(result)
-    ^facts: [JetCLIExpandFact]{}
+jet_cli_inspect_expand_lens_facts: fn(selection: String, index: SemIndex, result: JetDriverCompileResult, json: Bool) -> [JetCLIExpandFact] {
     if selection == {
-        "inline" -> facts = jet_cli_expand_inline(result.doc_modules, job.json)
-        "effects" -> facts = jet_cli_expand_effects(index)
-        "derive" -> facts = jet_cli_expand_derive(index, result.doc_modules)
-        "web" -> {
-            facts = jet_cli_expand_web(result.doc_modules, result.entry_module_identity, job.json)
-        }
-        "templates" -> facts = jet_cli_expand_templates(result.doc_modules)
-        "callable-signature" -> facts = jet_cli_expand_callable(index, result.doc_modules)
-        "memory" -> facts = jet_cli_expand_memory(result.doc_modules, index)
-        "layout" -> facts = jet_cli_expand_layout(result.doc_modules)
-        "origin" -> facts = jet_cli_expand_origin(result.doc_modules)
-        "reflect" -> facts = jet_cli_expand_reflect(result.doc_modules)
-        else -> panic("expand lens has no projection: {selection}")
+        "inline" -> jet_cli_expand_inline(result.doc_modules, json)
+        "effects" -> jet_cli_expand_effects(index)
+        "derive" -> jet_cli_expand_derive(index, result.doc_modules)
+        "web" -> jet_cli_expand_web(result.doc_modules, result.entry_module_identity, json)
+        "templates" -> jet_cli_expand_templates(result.doc_modules)
+        "callable-signature" -> jet_cli_expand_callable(index, result.doc_modules)
+        "memory" -> jet_cli_expand_memory(result.doc_modules, index)
+        "layout" -> jet_cli_expand_layout(result.doc_modules)
+        "origin" -> jet_cli_expand_origin(result.doc_modules)
+        "reflect" -> jet_cli_expand_reflect(result.doc_modules)
+        else -> [JetCLIExpandFact]{}
     }
-    ^lens: JET_CLI_EXPAND_LENSES[0]
-    loop spec in JET_CLI_EXPAND_LENSES {
-        if spec.name == selection -> lens = spec
+}
+
+// `run_expand` after the check: the selected lens (or every registered lens
+// when bare) projected from the checked program (Expand.jet, ExpandFacts.jet,
+// WebGraph.jet).
+jet_cli_inspect_expand_report: fn(job: JetCLIInspectJob, result: JetDriverCompileResult, diagnostics: Int, elapsed_ms: Int) -> JetDriverVerbOutput {
+    index: jet_cli_checked_semindex(result)
+    if job.subject == .Val(selection) {
+        facts: jet_cli_inspect_expand_lens_facts(selection, index, result, job.json)
+        ^lens: JET_CLI_EXPAND_LENSES[0]
+        loop spec in JET_CLI_EXPAND_LENSES {
+            if spec.name == selection -> lens = spec
+        }
+        if job.json {
+            values: [JetCLIStatusValue]{jet_cli_expand_lens_value(lens, facts)}
+            return JetDriverVerbOutput{stdout: jet_cli_expand_json(index, selection, values, jet_cli_inspect_check_value(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        }
+        return JetDriverVerbOutput{stdout: jet_cli_expand_text(index, lens, facts, jet_cli_inspect_check_text(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     if job.json {
-        values: [JetCLIStatusValue]{jet_cli_expand_lens_value(lens, facts)}
-        return JetDriverVerbOutput{stdout: jet_cli_expand_json(index, selection, values, jet_cli_inspect_check_value(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        values: loop spec in JET_CLI_EXPAND_LENSES -> jet_cli_expand_lens_value(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, true))
+        return JetDriverVerbOutput{stdout: jet_cli_expand_json(index, "all", values, jet_cli_inspect_check_value(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    JetDriverVerbOutput{stdout: jet_cli_expand_text(index, lens, facts, jet_cli_inspect_check_text(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    sections: loop spec in JET_CLI_EXPAND_LENSES -> jet_cli_expand_lens_section_text(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, false))
+    JetDriverVerbOutput{stdout: jet_cli_expand_all_text(index, sections, jet_cli_inspect_check_text(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
 // `explicit_file_proof_rows`: name, detail, diagnostic.
