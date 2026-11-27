@@ -1,0 +1,139 @@
+// Two rails, two operator families. An Optional `T?` is absent or present:
+// `opt?` returns `None` early from a function that returns `T?`, `?.` chains
+// and `??` supplies a value. A Fallible `T E!` succeeded or failed: `call()!`
+// passes the failure up, `call()!(text)` adds a context frame on the way, and
+// `!!` recovers it with a value, a block that sees the failure as `err`, or a
+// route (`!! next`, `!! return`). A `T? E!` uses both: `find_user(id)! ?? guest`.
+
+#Error
+LookupError: struct {
+    message: String,
+}
+
+User: struct {
+    name: String,
+}
+
+// Optional rail.
+first_even: fn(xs: [Int]) -> Int? {
+    loop x in xs {
+        if x % 2 == 0 -> return x
+    }
+    None
+}
+
+tenfold_first_even: fn(xs: [Int]) -> Int? {
+    even: first_even(xs)?
+    even * 10
+}
+
+local_user: fn(id: Int) -> User? {
+    if id == 1 -> return User{name: "lin"}
+    None
+}
+
+// Fallible rail.
+parse_port: fn(raw: String) -> Int LookupError! {
+    if raw == "" -> return Err(LookupError{message: "empty port"})
+    Ok(raw.len() * 1000)
+}
+
+doubled_port: fn(raw: String) -> Int LookupError! {
+    port: parse_port(raw)!
+    Ok(port * 2)
+}
+
+described_port: fn(raw: String) -> Int LookupError! {
+    port: parse_port(raw)!("reading port {raw}")
+    Ok(port + 1)
+}
+
+port_or_default: fn(raw: String) -> Int {
+    port: parse_port(raw) !! {
+        print("fn block: {err.message}, using 8080")
+        return 8080
+    }
+    port
+}
+
+port_or_zero: fn(raw: String) -> Int {
+    port: parse_port(raw) !! return 0
+    port
+}
+
+first_port: fn(raws: [String]) -> Int {
+    loop raw in raws {
+        port: parse_port(raw) !! next
+        return port
+    }
+    -1
+}
+
+// Both rails: the failure propagates with `!`, the absence defaults with `??`.
+find_user: fn(id: Int) -> User? LookupError! {
+    if id < 0 -> return Err(LookupError{message: "bad id {id}"})
+    if id == 7 -> return Ok(Val(User{name: "ada"}))
+    Ok(None)
+}
+
+user_name: fn(id: Int) -> String LookupError! {
+    guest: User{name: "guest"}
+    user: find_user(id)! ?? guest
+    Ok(user.name)
+}
+
+run: fn() {
+    print("optional ? some: {tenfold_first_even([Int]{1, 3, 8}) ?? -1}")
+    print("optional ? none: {tenfold_first_even([Int]{1, 3}) ?? -1}")
+    print("optional ?. present: {local_user(1)?.name ?? "nobody"}")
+    print("optional ?. absent: {local_user(2)?.name ?? "nobody"}")
+
+    print("fallible ! ok: {doubled_port("80") !! -1}")
+    print("fallible ! err: {doubled_port("") !! -1}")
+    print("fallible !(context) ok: {described_port("7") !! -1}")
+    print("fallible !(context) err: {described_port("") !! -1}")
+    print("fallible !! default: {parse_port("") !! 0}")
+    print("fallible !! return: {port_or_zero("")}")
+    print("fallible !! next: {first_port([String]{"", "", "443"})}")
+    print("fallible !! block in fn: {port_or_default("")}")
+
+    in_lambda: fn(raw: String) -> Int {
+        port: parse_port(raw) !! {
+            print("lambda block: {err.message}")
+            return -2
+        }
+        port
+    }
+    print("fallible !! block in lambda: {in_lambda("")}")
+
+    job: task {
+        parse_port("") !! {
+            print("task block: {err.message}")
+            3
+        }
+    }
+    print("fallible !! block in task: {job.join() !! -9}")
+
+    if first_even([Int]{2}) != None {
+        in_if: parse_port("") !! {
+            print("if arm block: {err.message}")
+            4
+        }
+        print("fallible !! block in if arm: {in_if}")
+    }
+
+    loop raw in [String]{"", "22"} {
+        in_loop: parse_port(raw) !! {
+            print("loop arm block: {err.message}")
+            next
+        }
+        print("fallible !! block in loop arm: {in_loop}")
+    }
+
+    print("both found: {user_name(7) !! "error"}")
+    print("both absent: {user_name(3) !! "error"}")
+    failed: user_name(-1) !! {
+        "error: {err.message}"
+    }
+    print("both failed: {failed}")
+}
