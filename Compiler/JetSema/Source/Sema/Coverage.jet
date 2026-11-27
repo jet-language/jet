@@ -10,6 +10,7 @@ use {
         Expr,
         Span,
         Stmt,
+        TCatchAllFact,
         TextEdit,
         BinOp,
         Type,
@@ -1165,16 +1166,25 @@ sema_coverage_check_closed_else: fn(heads: [SemaCoverageElseHead]?, span: Span, 
     shown: type_name(subject_ty)
     // `T?` and `T E!` never gain a case; an enum or a union can.
     fixed_cases: subject_ty == .Option(_) || subject_ty == .Result(_, _)
+    display_subject: type_name(type_unqualified_nominals(subject_ty))
     ^patterns: [String]{}
     loop name in missing {
         pattern: sema_coverage_case_pattern(subject_ty, name, check) ?? {
             if union_subject {
                 return
             }
+            if arm.catch_all == .Val(catch_span) {
+                check.context.catch_alls.push(TCatchAllFact{arm_span: arm.arm, marker_span: catch_span, subject: display_subject, cases: missing})
+                return
+            }
             check.diagnostics.push(sema_error("E0641", arm.arm, "this `else` stands for cases of the closed set `{shown}`", sema_coverage_closed_else_why(shown, fixed_cases), "write an arm for each remaining case of `{shown}` in place of the `else`: {missing.join(", ")}"))
             return
         }
         if !patterns.contains(pattern) -> patterns.push(pattern)
+    }
+    if arm.catch_all == .Val(catch_span) && patterns.len() > 0 {
+        check.context.catch_alls.push(TCatchAllFact{arm_span: arm.arm, marker_span: catch_span, subject: display_subject, cases: patterns})
+        return
     }
     sema_coverage_report_closed_else(arm, shown, fixed_cases, patterns, ^check.diagnostics)
 }

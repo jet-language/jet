@@ -1,0 +1,38 @@
+// Hover on `#CatchAll` (and its `else` keyword) lists the unlisted closed-set
+// cases absorbed by the catch-all arm.
+use jet_lsp.[LSPServer, lsp_server]
+
+LSP_TEST_CATCH_ALL_SOURCE: ```Status: enum {
+    Draft,
+    Review,
+    Approved,
+    Published,
+}
+
+bucket: fn(s: Status) -> String Never! {
+    if s == {
+        .Draft -> "editing"
+        .Published -> "live"
+        #CatchAll else -> "workflow"
+    }
+}
+```
+
+#Test("hover on #CatchAll and its else keyword shows covered unlisted enum cases") {
+    ^server: lsp_server(LSPFixtureChecker{})
+    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_CATCH_ALL_SOURCE)
+    // Line 11: `        #CatchAll else -> "workflow"`
+    // Column 10 sits inside `#CatchAll`; column 19 sits inside `else`.
+    on_marker: lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_TEST_MAIN_URI, 11, 10))
+    marker_text: lsp_test_text(lsp_test_field(on_marker, "contents"), "value")
+    assert(marker_text.contains("`#CatchAll` on `Status`"), "hover names #CatchAll and subject enum: {marker_text}")
+    assert(marker_text.contains("`.Review`"), "hover lists unlisted .Review case: {marker_text}")
+    assert(marker_text.contains("`.Approved`"), "hover lists unlisted .Approved case: {marker_text}")
+    assert(!marker_text.contains("`.Draft`"), "hover omits already-handled .Draft case: {marker_text}")
+    assert(!marker_text.contains("`.Published`"), "hover omits already-handled .Published case: {marker_text}")
+
+    on_else: lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_TEST_MAIN_URI, 11, 19))
+    else_text: lsp_test_text(lsp_test_field(on_else, "contents"), "value")
+    assert(else_text.contains("`#CatchAll` on `Status`"), "hover on else also shows #CatchAll covered cases: {else_text}")
+    assert(else_text.contains("`.Review`") && else_text.contains("`.Approved`"), "hover on else lists unlisted cases: {else_text}")
+}

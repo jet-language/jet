@@ -2785,6 +2785,29 @@ ir_operator_impl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: BinOp, left_
     dst
 }
 
+// The result of a generic `T: Neg` body's `-x` on an instantiation whose type
+// implements `Neg`: calls `neg(x)`, or returns -1 when none is registered.
+ir_unary_neg_impl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operand_ty: Type, value: Int, span: Span) -> Int Never! {
+    if name_count(p.render_impls_keys) <= 1 -> return -1
+    owner_key: ir_render_type_key(p.type_rows_keys, p.type_rows, p.types, operand_ty)
+    index: name_column_value(p.render_impls_keys, p.render_impls, "Neg|{owner_key}|{owner_key}") ?? return -1
+    function: p.functions[index]
+    if function.generic_params.len() > 0 {
+        return ir_fail_slot(^b, span, "generic Neg implementation {function.name}")
+    }
+    if function.params.len() != 0 {
+        return ir_fail_slot(^b, span, "Neg hook {function.key} taking unexpected arguments")
+    }
+    returned: ir_executable_return(function) ?? return ir_fail_slot(^b, span, "Neg implementation {function.name} without a result")
+    result_row: ir_value_type(^m, p, returned) ?? return ir_type_fail(^b, span, returned)
+    dst: ir_temp(m, ^b, result_row)
+    start: ir_args(^b.f, [Int]{value})
+    at: ir_emit(^b.f, IROp.Call, dst, -1, start, 1, b.line)
+    b.deferred.push(IRDeferredCall{at: at, key: function.key})
+    ir_stop_check(^m, ^b)
+    dst
+}
+
 // Fixed-width `a.pow(n)`: both operands widen to exact Ints, jet_int_pow raises
 // (a negative exponent stops), and jet_int_checked_fixed narrows the power back
 // to the base's width, stopping when it leaves the range as a multiplication

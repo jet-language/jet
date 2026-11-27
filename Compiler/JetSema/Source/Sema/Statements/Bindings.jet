@@ -686,8 +686,9 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
         sema_stmt_check_stored_lambda_result(binding, checked_value, ^check.diagnostics)
     }
     init: sema_stmt_owning_view_init(checked_value, binding, ^check)
-    owned: if !binding.mutable && sema_stmt_binding_reads_projection(binding.init, check.scopes) -> sema_copy_site_check_view_binding(init, ^check) else -> sema_copy_site_check_guard_owned(init, ^check, false)
-    if !owned || (binding.mutable && !sema_copy_site_refuse_borrowed_copy(binding.init, "the binding `{binding.name}`", ^check)) {
+    is_discard: binding.name == "_"
+    owned: if is_discard -> true else if !binding.mutable && sema_stmt_binding_reads_projection(binding.init, check.scopes) -> sema_copy_site_check_view_binding(init, ^check) else -> sema_copy_site_check_guard_owned(init, ^check, false)
+    if !owned || (binding.mutable && !is_discard && !sema_copy_site_refuse_borrowed_copy(binding.init, "the binding `{binding.name}`", ^check)) {
         sema_stmt_declare_unchecked_binding(binding, ^check)
         return None
     }
@@ -716,7 +717,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
     view_sources: if binding.mutable || sema_string_view_is_slice_call(binding.init) -> [SemaOwnershipPlace]{} else -> sema_string_view_call_sources(binding.init, check.scopes, check.state)
     view_init: if view_sources.len() > 0 -> sema_string_view_lower_init(init) else -> None
     string_view: view_init != None
-    if !string_view && !sema_stmt_move_direct(binding_expr, ^check, "the binding `{binding.name}`") {
+    if !is_discard && !string_view && !sema_stmt_move_direct(binding_expr, ^check, "the binding `{binding.name}`") {
         sema_stmt_declare_unchecked_binding(binding, ^check)
         return None
     }
@@ -1424,9 +1425,9 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
     plain_self_typed: op == None && (sema_stmt_numeric_slot_self_typed(expr, required, check) || (number_target && sema_expr_number_target_value_typed(expr, check)))
     if op == None && !plain_self_typed -> expected = Val(required)
     // The place type feeds the RHS for compound updates too, so
-    // `price *= 2.0` with `price: Float` reads the literal as Float rather
-    // than exact Decimal.
-    if op != None && sema_expr_decimal_literal_operand(expr, true) && sema_expr_expects_machine_float(Val(required)) {
+    // `price += 0.01` with `price: Decimal` or `x *= 2.0` with `x: F32`
+    // reads the literal in the place's numeric carrier.
+    if op != None && sema_expr_decimal_literal_operand(expr, true) && (sema_expr_expects_machine_float(Val(required)) || sema_expr_expects_decimal(Val(required))) {
         expected = Val(required)
     }
     checked_value: sema_check_expression(expr, expected, ^check) ?? return None
@@ -1536,7 +1537,7 @@ sema_stmt_check_module_storage_assignment: fn(symbol: Symbol, name: String, name
     }
     ^expected: Type?{None}
     if op == None -> expected = Val(required)
-    if op != None && sema_expr_decimal_literal_operand(expr, true) && sema_expr_expects_machine_float(Val(required)) {
+    if op != None && sema_expr_decimal_literal_operand(expr, true) && (sema_expr_expects_machine_float(Val(required)) || sema_expr_expects_decimal(Val(required))) {
         expected = Val(required)
     }
     checked_value: sema_check_expression(expr, expected, ^check) ?? return None

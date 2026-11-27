@@ -520,6 +520,12 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             if ir_unit_type(ir_ty(m, p, b, init)) || value < 0 {
                 return
             }
+            // `_: expr` on a borrowed or non-fresh place (read param or local)
+            // is an explicit no-op discard: do not copy, move, or arm a drop.
+            // A fresh temporary (`b.fresh[value]`) still binds so it drops cleanly.
+            if local.name == "_" && !b.fresh[value] {
+                return
+            }
             // A place sema proved stays unchanged while the binding lives
             // (TLocal.place_borrow) is read in place: the binding aliases its
             // value like a read pin and never owns it, so every use that hands
@@ -2252,6 +2258,9 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             }
             operand_type: ir_ty(m, p, b, operand)
             if kind != .Int && kind != .Float && kind != .Float32 {
+                row_ty: ir_row_ty(m, p, b.f.slot_type[value])
+                hooked: ir_unary_neg_impl(^m, p, ^b, row_ty, value, span)
+                if ir_failed(b) || hooked >= 0 -> return hooked
                 return ir_fail_slot(^b, span, "negation of {ir_type_name(operand_type)}")
             }
             slot: if kind == .Int -> ir_fresh_like(m, ^b, value) else -> ir_temp_like(m, ^b, value)

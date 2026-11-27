@@ -1187,7 +1187,7 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: Expr, start: Span, op:
     ^last_arm_end: open_end
     loop {
         parser_skip_semicolons(^state)
-        token: parser_current(^state)
+        ^token: parser_current(^state)
         if token.kind == TOKEN_RBRACE {
             // E1126: the last arm has no next arm to run on into.
             if else_body == None && arms.len() > 0 {
@@ -1202,6 +1202,16 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: Expr, start: Span, op:
             parser_add_error(^state, token.span, "expected `}}` to close this `if`, found the end of the file", "every `{{` needs a matching `}}`", "add a closing `}}`")
             return Stmt.Expr{expr: Expr.Unit{span: start, id: parser_node_id(^state)}}
         }
+        ^prefix_catch_all: Span?{None}
+        if parser_at_arm_catch_all(^state) {
+            catch_span: parser_parse_arm_catch_all(^state, token.span.start)
+            if parser_current_kind(^state) == TOKEN_KW_ELSE {
+                prefix_catch_all = catch_span
+                token = parser_current(^state)
+            } else if catch_span == .Val(bad_catch) {
+                parser_add_error_code(^state, "E0641", bad_catch, "`#CatchAll` is only valid before an `else` arm", "`#CatchAll` marks a closed-set `else` arm as an intentional catch-all for unlisted cases", "write `#CatchAll else -> ...`")
+            }
+        }
         if token.kind == TOKEN_KW_ELSE {
             parser_bump(^state)
             parser_expect_unified_arrow(^state, "after `else` in an `if`")
@@ -1209,9 +1219,14 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: Expr, start: Span, op:
             if parser_parse_arm_through(^state, token.span.start) == .Val(else_through) {
                 parser_add_error_code(^state, "E1126", else_through, "`#Through` is on the last arm", "`#Through` runs the next arm's body after this one, and the last arm has no next arm", "remove `#Through`, or add the arm it should run on into")
             }
+            if parser_parse_arm_catch_all(^state, token.span.start) == .Val(postfix_catch) {
+                parser_add_error_code(^state, "E0641", postfix_catch, "`#CatchAll` goes before `else`, not after the arm body", "markers in Jet are always written in prefix position before the item or arm they mark", "write `#CatchAll else -> ...`")
+            }
             // E0641: sema reports this arm when the table's subject is a
             // closed set; its edit names the cases the `else` stands for.
-            state.else_arms.push(parser_else_arm_span(state, start, open_end, last_arm_end, token.span.start, parser_previous_end(state)))
+            ^else_arm: parser_else_arm_span(state, start, open_end, last_arm_end, token.span.start, parser_previous_end(state))
+            else_arm.catch_all = prefix_catch_all
+            state.else_arms.push(else_arm)
             parser_table_arm_separator(^state)
             next
         }
@@ -1220,6 +1235,9 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: Expr, start: Span, op:
         parser_expect_unified_arrow(^state, "after an `if` arm value or condition")
         body: parser_parse_arm_body(^state)
         through: parser_parse_arm_through(^state, token.span.start)
+        if parser_parse_arm_catch_all(^state, token.span.start) == .Val(bad_catch) {
+            parser_add_error_code(^state, "E0641", bad_catch, "`#CatchAll` is only valid before an `else` arm", "`#CatchAll` marks a closed-set `else` arm as an intentional catch-all for unlisted cases", "write `#CatchAll else -> ...`")
+        }
         arms.push(SwitchArm{cond: condition, body: body, span: Span{start: token.span.start, end: parser_previous_end(state)}, through: through})
         last_arm_end = parser_previous_end(state)
         parser_table_arm_separator(^state)
@@ -1245,6 +1263,23 @@ parser_parse_arm_through: fn(state: ^JetParserState, arm_start: Int) -> Span? {
 
 parser_at_arm_through: fn(state: ^JetParserState) -> Bool {
     parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value(state, parser_lookahead(^state, 1)) == "Through"
+}
+
+// `#CatchAll` before an `else` arm (`#CatchAll else -> { ... }`): marks
+// an intentional catch-all over unlisted cases of a closed set.
+parser_parse_arm_catch_all: fn(state: ^JetParserState, arm_start: Int) -> Span? {
+    if !parser_at_arm_catch_all(^state) -> return None
+    name: parser_lookahead(^state, 1)
+    hash: parser_bump(^state)
+    parser_bump(^state)
+    span: parser_cover(hash.span, name.span)
+    marker: Marker{name: "CatchAll", negated: false, name_span: name.span, args: [], arg_labels: [], span: span, ct: None}
+    state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(Span{start: arm_start, end: span.end}), site: Val(RuleSite.Arm)})
+    Val(span)
+}
+
+parser_at_arm_catch_all: fn(state: ^JetParserState) -> Bool {
+    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value(state, parser_lookahead(^state, 1)) == "CatchAll"
 }
 
 // One bare arm head bound to the subject.

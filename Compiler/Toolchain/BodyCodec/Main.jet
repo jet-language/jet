@@ -447,10 +447,10 @@ fields_end: fn(out: CodecOut, fields: [CodecField]) -> Bool Never! {
 }
 
 put_call: fn(ty: Type, value: String) -> String Never! {
-    "body_codec_put_{mangled(ty)}(out, {value})"
+    "body_codec_put_{mangled(ty)}(^out, {value})"
 }
 
-get_call: fn(ty: Type) -> String Never! { "body_codec_get_{mangled(ty)}(bytes, input)" }
+get_call: fn(ty: Type) -> String Never! { "body_codec_get_{mangled(ty)}(bytes, ^input)" }
 
 // The put and get functions of the list, option or map type `ty`, and of
 // those its parts are, once each.
@@ -475,12 +475,12 @@ write_list: fn(out: ^CodecOut, name: String, text: String, element: Type) Never!
     least: if type_empty(out, element) -> 0 else -> 1
     ^lines: [String]{}
     lines.push("body_codec_put_{name}: fn(out: ^BodyCodecOut, values: {text}) Never! {{")
-    lines.push("    body_codec_put_count(out, values.len())")
+    lines.push("    body_codec_put_count(^out, values.len())")
     lines.push("    loop value in values -> {put_call(element, "value")}")
     lines.push("}}")
     lines.push("")
     lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn) -> {text} Never! {{")
-    lines.push("    count: body_codec_get_count(bytes, input, {least})")
+    lines.push("    count: body_codec_get_count(bytes, ^input, {least})")
     lines.push("    ^values: {text}{{}}")
     lines.push("    loop _ in 0..<count -> values.push({get_call(element)})")
     lines.push("    values")
@@ -494,15 +494,15 @@ write_option: fn(out: ^CodecOut, name: String, text: String, inner: Type) Never!
     ^lines: [String]{}
     lines.push("body_codec_put_{name}: fn(out: ^BodyCodecOut, value: {text}) Never! {{")
     lines.push("    if value == .Val(inner) {{")
-    lines.push("        body_codec_put_bool(out, true)")
+    lines.push("        body_codec_put_bool(^out, true)")
     lines.push("        {put_call(inner, "inner")}")
     lines.push("        return")
     lines.push("    }}")
-    lines.push("    body_codec_put_bool(out, false)")
+    lines.push("    body_codec_put_bool(^out, false)")
     lines.push("}}")
     lines.push("")
     lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn) -> {text} Never! {{")
-    lines.push("    if body_codec_get_bool(bytes, input) -> return Val({get_call(inner)})")
+    lines.push("    if body_codec_get_bool(bytes, ^input) -> return Val({get_call(inner)})")
     lines.push("    None")
     lines.push("}}")
     out.blocks.push(lines.join("\n"))
@@ -514,7 +514,7 @@ write_map: fn(out: ^CodecOut, name: String, text: String, key: Type, value: Type
     write_container(^out, value)
     ^lines: [String]{}
     lines.push("body_codec_put_{name}: fn(out: ^BodyCodecOut, values: {text}) Never! {{")
-    lines.push("    body_codec_put_count(out, values.len())")
+    lines.push("    body_codec_put_count(^out, values.len())")
     lines.push("    loop (key, value) in values {{")
     lines.push("        {put_call(key, "key")}")
     lines.push("        {put_call(value, "value")}")
@@ -522,7 +522,7 @@ write_map: fn(out: ^CodecOut, name: String, text: String, key: Type, value: Type
     lines.push("}}")
     lines.push("")
     lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn) -> {text} Never! {{")
-    lines.push("    count: body_codec_get_count(bytes, input, 1)")
+    lines.push("    count: body_codec_get_count(bytes, ^input, 1)")
     lines.push("    ^values: {text}{{}}")
     lines.push("    loop _ in 0..<count {{")
     lines.push("        key: {get_call(key)}")
@@ -588,12 +588,12 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) Never! {
     lines.push("    if value == {{")
     loop (index, variant) in shape.variants {
         if variant.unit {
-            lines.push("        .{variant.name} -> body_codec_put_tag(out, {index})")
+            lines.push("        .{variant.name} -> body_codec_put_tag(^out, {index})")
             next
         }
         binds: loop (field_index, _) in variant.fields -> "p{field_index}"
         lines.push("        .{variant.name}({binds.join(", ")}) -> {{")
-        lines.push("            body_codec_put_tag(out, {index})")
+        lines.push("            body_codec_put_tag(^out, {index})")
         loop (field_index, field) in variant.fields {
             lines.push("            {put_call(field.ty, "p{field_index}")}")
         }
@@ -604,7 +604,7 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) Never! {
     lines.push("")
     lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn) -> {name} Never! {{")
     if shape.variants.len() == 1 {
-        lines.push("    body_codec_skip_tag(bytes, input, 1)")
+        lines.push("    body_codec_skip_tag(bytes, ^input, 1)")
         // A one-line read is the value; a longer one is a block, whose
         // inner lines this function's body takes.
         read: variant_read(name, shape.variants[0], "")
@@ -614,7 +614,7 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) Never! {
         out.blocks.push(lines.join("\n"))
         return
     }
-    lines.push("    position: body_codec_get_tag(bytes, input, {shape.variants.len()}, {shape.fallback})")
+    lines.push("    position: body_codec_get_tag(bytes, ^input, {shape.variants.len()}, {shape.fallback})")
     lines.push("    if position == {{")
     loop (index, variant) in shape.variants {
         if index == shape.fallback -> next

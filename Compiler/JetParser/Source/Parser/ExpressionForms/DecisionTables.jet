@@ -596,14 +596,28 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
     open_end: parser_previous_end(state)
     loop {
         parser_skip_semicolons(^state)
+        ^prefix_catch_all: Span?{None}
+        ^arm_before_end: parser_previous_end(state)
+        if parser_at_arm_catch_all(^state) {
+            catch_start: parser_current(^state).span.start
+            catch_span: parser_parse_arm_catch_all(^state, catch_start)
+            if parser_current_kind(^state) == TOKEN_KW_ELSE {
+                prefix_catch_all = catch_span
+            } else if catch_span == .Val(bad_catch) {
+                parser_add_error_code(^state, "E0641", bad_catch, "`#CatchAll` is only valid before an `else` arm", "`#CatchAll` marks a closed-set `else` arm as an intentional catch-all for unlisted cases", "write `#CatchAll else -> ...`")
+            }
+        }
         kind: parser_current_kind(^state)
         if kind == TOKEN_KW_ELSE {
             // Token ends, not value spans: a value's span may stop short of
             // its closing `)`.
-            arm_before_end: parser_previous_end(state)
+            if prefix_catch_all == None -> arm_before_end = parser_previous_end(state)
             else_token: parser_bump(^state)
             parser_expect_unified_arrow(^state, "after `else` in a value dispatch")
             branch: parser_expression_form_selected_value(^state, depth + 1)
+            if parser_parse_arm_catch_all(^state, else_token.span.start) == .Val(postfix_catch) {
+                parser_add_error_code(^state, "E0641", postfix_catch, "`#CatchAll` goes before `else`, not after the arm body", "markers in Jet are always written in prefix position before the item or arm they mark", "write `#CatchAll else -> ...`")
+            }
             arm_end: parser_previous_end(state)
             else_body = branch.body
             else_value = branch.value
@@ -613,7 +627,9 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
             end = close.span
             // E0641: sema reports this arm when the table's subject is a
             // closed set; its edit names the cases the `else` stands for.
-            state.else_arms.push(parser_else_arm_span(state, parser_cover(start, close.span), open_end, arm_before_end, else_token.span.start, arm_end))
+            ^else_arm: parser_else_arm_span(state, parser_cover(start, close.span), open_end, arm_before_end, else_token.span.start, arm_end)
+            else_arm.catch_all = prefix_catch_all
+            state.else_arms.push(else_arm)
             break
         }
         if kind == TOKEN_RBRACE {
@@ -644,6 +660,9 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
         condition: parser_parse_if_arm_head(^state, head_subject, head_subject, op)
         parser_expect_unified_arrow(^state, "after a value dispatch arm head")
         branch: parser_expression_form_selected_value(^state, depth + 1)
+        if parser_parse_arm_catch_all(^state, expr_span(condition).start) == .Val(bad_catch) {
+            parser_add_error_code(^state, "E0641", bad_catch, "`#CatchAll` is only valid before an `else` arm", "`#CatchAll` marks a closed-set `else` arm as an intentional catch-all for unlisted cases", "write `#CatchAll else -> ...`")
+        }
         arms.push(ParserExpressionFormArm{cond: condition.move(), body: branch.body, value: branch.value})
         parser_table_arm_separator(^state)
         if parser_aborting(^state) -> break

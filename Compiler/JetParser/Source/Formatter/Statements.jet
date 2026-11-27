@@ -41,6 +41,8 @@ use {
         TOKEN_EQ_EQ,
         TOKEN_GE,
         TOKEN_GT,
+        TOKEN_HASH,
+        TOKEN_IDENT,
         TOKEN_KW_ELSE,
         TOKEN_LBRACE,
         TOKEN_LBRACKET,
@@ -1580,6 +1582,7 @@ jfmt_fmt_dispatch_table: fn(f: ^JetFmt, subject: Expr, arms: [SwitchArm], else_b
     }
     if else_body == .Val(else_b) {
         jfmt_fmt_dispatch_else_lead(^f, arms, compact)
+        if jfmt_dispatch_else_has_catch_all(f, arms) -> jfmt_write(^f, "#CatchAll ")
         jfmt_write(^f, "else")
         jfmt_write(^f, " ")
         jfmt_write(^f, "->")
@@ -1587,6 +1590,43 @@ jfmt_fmt_dispatch_table: fn(f: ^JetFmt, subject: Expr, arms: [SwitchArm], else_b
         jfmt_fmt_dispatch_else_trail(^f, arms, compact)
     }
     jfmt_table_close(^f, compact)
+}
+
+jfmt_else_start_has_catch_all: fn(f: JetFmt, else_start: Int) -> Bool Never! {
+    if else_start <= 0 || f.source_toks.len() < 3 -> return false
+    ^index: jfmt_first_token_at(f, else_start) - 1
+    loop index >= 0 && jfmt_is_comment_kind(f.source_toks[index].kind) -> index -= 1
+    if index < 1 -> return false
+    tok: f.source_toks[index]
+    prev: f.source_toks[index - 1]
+    prev.kind == TOKEN_HASH && tok.kind == TOKEN_IDENT && jfmt_src_text(f, tok.span.start, tok.span.end) == "CatchAll"
+}
+
+jfmt_else_arm_has_catch_all: fn(f: JetFmt, arm_end: Int) -> Bool Never! {
+    if arm_end <= 0 || f.source_toks.len() < 3 -> return false
+    ^index: jfmt_first_token_at(f, arm_end)
+    if index >= f.source_toks.len() -> index = f.source_toks.len() - 1
+    loop index >= 0 && f.source_toks[index].span.end > arm_end -> index -= 1
+    ^depth: 0
+    loop index >= 0 {
+        kind: f.source_toks[index].kind
+        if kind == TOKEN_RBRACE || kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET {
+            depth += 1
+        } else if kind == TOKEN_LBRACE || kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET {
+            if depth == 0 -> return false
+            depth -= 1
+        } else if depth == 0 && kind == TOKEN_KW_ELSE {
+            return jfmt_else_start_has_catch_all(f, f.source_toks[index].span.start)
+        }
+        index -= 1
+    }
+    false
+}
+
+jfmt_dispatch_else_has_catch_all: fn(f: JetFmt, arms: [SwitchArm]) -> Bool Never! {
+    after: if arms.len() > 0 -> arms[arms.len() - 1].span.end else -> 0
+    else_start: jfmt_dispatch_else_start(f, after) ?? return false
+    jfmt_else_start_has_catch_all(f, else_start)
 }
 
 // The trivia before an `else ->` arm, shared by both dispatch shapes.

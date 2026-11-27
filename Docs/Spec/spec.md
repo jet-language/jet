@@ -349,11 +349,12 @@ vocabulary](vocabulary.md).
   otherwise it remains `Int`. Ordinary numeric widening then applies. A typed
   or destination-owned literal is checked against that destination's range
   (D-INTLIT-WIDTH1, D-NUMLIT-PEER1).
-- Suffix `f` marks an explicit 64-bit `Float` literal (`2.5f`, `3f`) beside bare
-  decimal literals (`2.5`), which default to exact `Decimal`. A bare decimal
-  literal next to a `Complex` or `Quaternion` adopts `Float` (`2.0 + 3.0i`,
-  `2.0 + 3.0i + 4.0j + 5.0k`), while a `Decimal` binding does not implicitly
-  coerce. Suffix `i` builds a `Complex` imaginary part and suffixes `j` and `k`
+- Bare decimal literals (`2.5`, `0.0`) default to 64-bit IEEE 754 `Float`
+  (`F64`). In contextual `Decimal` positions (`Decimal{19.99}`, `Decimal`-typed
+  parameters, fields, bindings, and operations with a `Decimal` operand), bare
+  decimal literals parse directly as exact `Decimal` with zero binary-float
+  rounding loss, while `Float` and `Decimal` variables remain strictly
+  separated. Suffix `i` builds a `Complex` imaginary part and suffixes `j` and `k`
   build `Quaternion` parts, so `1 + 2i + 3j + 4k` is a `core.math` `Quaternion`
   whose `*` operator computes the Hamilton product and whose
   `Quaternion.from_axis_angle` and `.rotate(Vec3)` perform 3D rotations.

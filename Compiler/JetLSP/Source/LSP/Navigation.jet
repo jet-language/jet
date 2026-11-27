@@ -182,6 +182,10 @@ lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     if lsp_goal_markdown(at) == .Val(goal) {
         markdown = if markdown == .Val(shown) -> Val("{shown}\n\n{goal}") else -> Val(goal)
     }
+    // On a `#CatchAll` arm, the hover lists the unlisted cases it covers.
+    if lsp_catch_all_markdown(at) == .Val(catch_all) {
+        markdown = if markdown == .Val(shown) -> Val("{shown}\n\n{catch_all}") else -> Val(catch_all)
+    }
     // On a line the compiler made automatic choices for, the hover lists
     // them with their reasons.
     if lsp_choices_markdown(at) == .Val(choices) {
@@ -300,6 +304,23 @@ lsp_goal_markdown: fn(at: LSPAt) -> String? Never! {
             if !lsp_span_holds(goal.span, at.offset) -> next
             shown: if goal.candidates.len() == 0 -> "none in scope" else -> "`{goal.candidates.join("`, `")}`"
             found = Val("Goal: `{goal.expected}`\n\nCandidates: {shown}")
+        }
+    }
+    found
+}
+
+// The unlisted cases absorbed by a `#CatchAll` arm under the cursor (either on
+// `#CatchAll` itself or on its `else` keyword).
+lsp_catch_all_markdown: fn(at: LSPAt) -> String? Never! {
+    module_path: at.view.module_path ?? return None
+    module_index: lsp_module_index(at.view.checked, module_path) ?? return None
+    ^found: String?{None}
+    loop function in at.view.checked.modules[module_index].functions {
+        loop fact in function.catch_alls {
+            else_span: Span{start: fact.arm_span.start, end: fact.arm_span.start + 4}
+            if !lsp_span_holds(fact.marker_span, at.offset) && !lsp_span_holds(else_span, at.offset) -> next
+            shown: if fact.cases.len() == 0 -> "none" else -> "`{fact.cases.join("`, `")}`"
+            found = Val("`#CatchAll` on `{fact.subject}`\n\nCovers unlisted cases: {shown}")
         }
     }
     found

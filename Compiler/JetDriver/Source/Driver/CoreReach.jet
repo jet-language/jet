@@ -79,6 +79,7 @@ use {
         Token,
         TokenTables,
         lex_generated_threads,
+        token_suffix,
         token_synthetic,
     ]
     jet_ir.[ir_precise_source_role]
@@ -865,6 +866,11 @@ jet_driver_unit_spellings: fn(source: [U8], tokens: [Token], tables: TokenTables
     ^spellings: JetDriverSpellings{table: name_table(), starts: [Int]{}, keys: [Int]{}}
     // Per lexer name id, its word in `spellings.table`, or -1 before.
     ^local: [Int]{}
+    jet_driver_unit_spellings_tokens(source, tokens, tables, ^spellings, ^local)
+    spellings
+}
+
+jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: TokenTables, spellings: ^JetDriverSpellings, local: ^[Int]) Never! {
     loop token in tokens {
         kind: token.kind
         if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT || kind == TOKEN_INT || kind == TOKEN_FLOAT {
@@ -873,7 +879,7 @@ jet_driver_unit_spellings: fn(source: [U8], tokens: [Token], tables: TokenTables
         if (kind == TOKEN_STRING || kind == TOKEN_RAW_STRING) && token.literal >= 0 {
             loop part in tables.literals[token.literal].string_parts {
                 if part.kind == STRING_PART_INTERPOLATION {
-                    jet_driver_spell_span(source, part.span.start, if part.span.end < source.len() -> part.span.end else -> source.len(), ^spellings)
+                    jet_driver_unit_spellings_tokens(source, part.tokens, tables, ^spellings, ^local)
                 }
             }
             next
@@ -881,12 +887,21 @@ jet_driver_unit_spellings: fn(source: [U8], tokens: [Token], tables: TokenTables
         start: token.span.start
         end: if token.span.end < source.len() -> token.span.end else -> source.len()
         if start >= end -> next
-        // An imaginary literal (`4i`, a number with the suffix `i`) is a
-        // core.math Complex, as Sema types it, so it spells `Complex`.
-        if kind == TOKEN_UNIT_NUMBER && end - start >= 2 && source[end - 1] == (U8{105}) && source[end - 2] >= (U8{48}) && source[end - 2] <= (U8{57}) {
-            complex: Int{name_intern(^spellings.table, "Complex").id}
-            jet_driver_spell_push(source, start, end, complex, ^spellings)
-            next
+        // Imaginary and quaternion literals (`4i`, `2.0j`, `3.0k`) are typed
+        // core.math Complex/Quaternion by Sema, so they spell those owners both
+        // at top level and inside string interpolation holes.
+        if kind == TOKEN_UNIT_NUMBER {
+            unit_suffix: token_suffix(tables, token)
+            if unit_suffix == "i" {
+                complex: Int{name_intern(^spellings.table, "Complex").id}
+                jet_driver_spell_push(source, start, end, complex, ^spellings)
+                next
+            }
+            if unit_suffix == "j" || unit_suffix == "k" {
+                quaternion: Int{name_intern(^spellings.table, "Quaternion").id}
+                jet_driver_spell_push(source, start, end, quaternion, ^spellings)
+                next
+            }
         }
         first: source[start]
         if !sema_source_word_byte(first) {
@@ -912,7 +927,6 @@ jet_driver_unit_spellings: fn(source: [U8], tokens: [Token], tables: TokenTables
         }
         jet_driver_spell_push(source, start, end, local[text], ^spellings)
     }
-    spellings
 }
 
 // Each maximal run of word bytes in `source[start..<end]` that doesn't start
@@ -1373,6 +1387,8 @@ jet_driver_reach_core_demands: fn(reach: ^JetDriverReach, unit: Int, demand: Jet
     if demand.math_receiver {
         reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "abs"), dotted: true, module_name: "core.math", bare: true, open: false, followed: false})
         reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "pow"), dotted: true, module_name: "core.math", bare: true, open: false, followed: false})
+        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "Complex"), dotted: false, module_name: "core.math", bare: true, open: false, followed: false})
+        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "Quaternion"), dotted: false, module_name: "core.math", bare: true, open: false, followed: false})
     }
     loop module_name in demand.source_modules {
         if module_name == {

@@ -2807,18 +2807,11 @@ sema_expr_negative_integer: fn(value: Int, width: IntegerWidth?, expected: Type?
                 sema_expr_integer_range_error(signed, bits, literal_span, ^check.diagnostics)
                 return None
             }
-            // The width's minimum has no positive operand to negate (`I8{-128}`):
-            // it is one exact literal.
-            if !sema_expr_integer_fits(value, signed, bits) {
-                minimum: sema_expr_int_literal_tree(negated, ty, tree_width, span, check.environment.*, check.program.*) ?? return None
-                return sema_expr_expected(minimum, expected, check.environment.*, check.program.*, ^check.diagnostics)
-            }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    operand: sema_expr_int_literal_tree(value, ty, tree_width, span, check.environment.*, check.program.*) ?? return None
-    bounded: TExpr{ty: ty, kind: TExprKind.Unary{op: TUnaryOp.Neg, operand: operand}, span: span}
-    sema_expr_expected(bounded, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    folded: sema_expr_int_literal_tree(negated, ty, tree_width, span, check.environment.*, check.program.*) ?? return None
+    sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
 // The checked parts of `{value:Selector(args)}`. Debug and Pretty show the
@@ -5712,23 +5705,69 @@ sema_function_value_type: fn(program: SemaProgramTables, ty: Type, module_identi
     resolved
 }
 
+// Unary `-` through the standard `Neg` operator trait: either a generic
+// parameter bounded by `Neg`, or a concrete `impl Neg` (`neg: fn(self) -> Self`).
+sema_expr_check_unary_neg_operator: fn(operand: Expr, value: TExpr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    graph: check.program.registration_graph
+    if value.ty == .Named(name) && sema_type_name_is_generic(check.environment.generic_params, name) {
+        bound: sema_type_bound_satisfied_at(graph, value.ty, "Neg", sema_scope_caller_row(check.environment.*, graph), check.environment.generic_params) ?? false
+        if bound {
+            return sema_expr_expected_owned(sema_tree_node(value.ty, TExprKind.Unary{op: TUnaryOp.Neg, operand: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+    }
+    if graph.mode == .Snapshot -> return None
+    candidates: sema_expr_registration_operator_candidates(graph, value.ty, value.ty, "Neg", "neg", false, span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics)
+    if candidates.len() > 1 {
+        check.diagnostics.push(sema_error("E0772", span, "this operator matches more than one callable body", "operator dispatch requires one exact registered trait implementation", "remove the duplicate `Neg` implementation"))
+        return None
+    }
+    if candidates.len() != 1 -> return None
+    resolved: candidates[0]
+    if check.environment.function_name == "neg" {
+        self_index: sema_scope_resolve_index(check.scopes, "self")
+        if self_index == .Val(index) {
+            if check.scopes.bindings[index].symbol.ty == .Val(self_ty) {
+                if sema_expression_nominal_identity(self_ty, value.ty, check) {
+                    check.diagnostics.push(sema_error("E0361", span, "`neg` calls itself through `-`", "the operator symbol dispatches back to this same hook, so evaluation would recurse forever", "negate the value's fields or call a different named helper inside the hook"))
+                    return None
+                }
+            }
+        }
+    }
+    check.scopes.ownership_call_depth += 1
+    checked: sema_call_check_method_candidate_from_value_owned(^check, operand, value, resolved.candidate, [CallArg]{}, [SemaCallDefaultValue]{}, span, None)
+    check.scopes.ownership_call_depth -= 1
+    value_checked: checked ?? return None
+    check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value_checked.return_view_facts})
+    if !sema_expr_record_call_fact(^check, span, value_checked) -> return None
+    ^result: value_checked.value
+    if sema_expr_unwrap_tag(result.ty) == .Result(_, error) && sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) {
+        result = sema_expression_propagated(result, TTryConvert.Never, span) ?? return None
+    }
+    sema_expr_expected(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
 sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, check: ^SemaBodyCheck) -> TExpr? {
     if op == UnOp.Neg {
-        if operand == .Int(value, literal_span, width, raw, _) {
+        ^unwrapped_operand: operand
+        loop unwrapped_operand == .Paren(inner, _, _) {
+            unwrapped_operand = inner
+        }
+        if unwrapped_operand == .Int(value, literal_span, width, raw, _) {
             return sema_expr_negative_integer(sema_expr_exact_integer_literal(value, raw), width, expected, span, literal_span, ^check)
         }
-        // `-1.5` is one exact Decimal literal; the sign folds into its
-        // spelling unless a Float carrier is expected. Transparent
-        // parentheses keep the same literal: `-(2.5)` is `-2.5`.
+        // `-1.5` folds its sign into an exact Decimal literal when a Decimal
+        // carrier is expected; otherwise it defaults to machine Float.
+        // Transparent parentheses keep the same literal: `-(2.5)` is `-2.5`.
         if sema_expr_paren_decimal_spelling(operand) == .Val(text) {
-            if !sema_expr_expects_machine_float(expected) {
+            if sema_expr_expects_decimal(expected) {
                 return sema_expr_expected_owned(sema_expr_decimal_literal("-{text}", span), expected, check.environment.*, check.program.*, ^check.diagnostics)
             }
         }
     }
-    // The operand is checked under the surrounding expectation; only a Float
-    // carrier changes how a decimal literal operand elaborates.
-    float_literal: op == UnOp.Neg && sema_expr_expects_machine_float(expected) && sema_expr_decimal_literal_operand(operand, true)
+    // The operand is checked under the surrounding expectation when a machine
+    // float or Decimal carrier governs how a decimal literal operand elaborates.
+    float_literal: op == UnOp.Neg && (sema_expr_expects_machine_float(expected) || sema_expr_expects_decimal(expected)) && sema_expr_decimal_literal_operand(operand, true)
     // `~0` under a fixed width is that width's all-ones value, so the
     // operand takes an integer expectation.
     integer_complement: op == UnOp.Complement && (if expected == .Val(wanted) -> sema_expr_is_integer(wanted) else -> false)
@@ -5792,10 +5831,18 @@ sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, 
             return sema_check_expression(wrapped, expected, ^check)
         }
         if !sema_expr_is_numeric(value.ty) {
-            // UnOp.Neg: no user or Core type has a negation hook (Duration has
-            // `.negated()`), so every other operand is this report, never an
-            // unreported incomplete check.
-            check.diagnostics.push(sema_error("E0109", span, "`-` needs a number, but this is {sema_type_show(value.ty)}", "only Int, Float and Decimal values can be negated", "use a number here"))
+            neg_diag_start: check.diagnostics.len()
+            if sema_expr_check_unary_neg_operator(operand, value, span, expected, ^check) == .Val(negated) {
+                return Val(negated)
+            }
+            if sema_has_error_since(check.diagnostics, neg_diag_start) {
+                return None
+            }
+            if value.ty == .Named(_) || value.ty == .Apply(_, _) {
+                check.diagnostics.push(sema_error("E0109", span, "`-` needs a number or a type implementing `Neg`, but this is {sema_type_show(value.ty)}", "unary `-` works on signed numbers and types implementing `Neg`", "implement `Neg` on this type, or use a signed numeric value"))
+            } else {
+                check.diagnostics.push(sema_error("E0109", span, "`-` needs a number, but this is {sema_type_show(value.ty)}", "only Int, Float and Decimal values can be negated", "use a number here"))
+            }
             return None
         }
         result_ty: sema_expr_numeric_base(value.ty)
@@ -5846,21 +5893,39 @@ sema_expr_paren_decimal_spelling: fn(expr: Expr) -> String? Never! {
     }
 }
 
-// An untyped decimal literal is exact Decimal by default and adopts the machine
-// carrier only where Float or F32 is expected, a union slot included when it
-// has no Decimal member.
+// Whether an expected type calls for exact `Decimal` (including a union that
+// holds `Decimal` and no machine float).
+sema_expr_expects_decimal: fn(expected: Type?) -> Bool Never! {
+    if expected == .Val(ty) {
+        unwrapped: sema_expr_unwrap_tag(ty)
+        if sema_expr_precise_name(unwrapped) == (Val("Decimal")) -> return true
+        if unwrapped == .Union(members) -> return sema_expr_union_decimal(members)
+    }
+    false
+}
+
+sema_expr_union_decimal: fn(members: [Type]) -> Bool Never! {
+    ^has_decimal: false
+    loop member in members {
+        if member == Type.Float || member == Type.Float32 -> return false
+        if sema_expr_precise_name(member) == (Val("Decimal")) -> has_decimal = true
+    }
+    has_decimal
+}
+
+// An untyped decimal literal defaults to machine Float (F64) and parses as
+// exact Decimal whenever a Decimal carrier is expected.
 sema_expr_expects_machine_float: fn(expected: Type?) -> Bool Never! {
     if expected == .Val(.Union(members)) -> return sema_expr_union_machine_float(members) != None
     expected == (Val(Type.Float)) || expected == (Val(Type.Float32)) || expected == (Val(sema_dyn_type()))
 }
 
 // The machine float a union slot takes for a decimal literal: Float when it
-// is a member, else F32; None when the union has neither or takes Decimal.
+// is a member, else F32; None when the union has neither.
 sema_expr_union_machine_float: fn(members: [Type]) -> Type? Never! {
     ^float: false
     ^narrow: false
     loop member in members {
-        if member == (Type.Named{name: "Decimal"}) -> return None
         if member == Type.Float -> float = true
         if member == Type.Float32 -> narrow = true
     }
@@ -5876,7 +5941,7 @@ sema_expr_decimal_literal: fn(text: String, span: Span) -> TExpr Never! {
 
 sema_expr_float_literal: fn(value: Float, is_f32: Bool, raw: String?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     if raw == .Val(text) {
-        if !sema_expr_expects_machine_float(expected) {
+        if sema_expr_expects_decimal(expected) {
             return sema_expr_expected_owned(sema_expr_decimal_literal(text, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
         }
     }
@@ -5938,27 +6003,28 @@ sema_expr_scalable_unit_type: fn(ty: Type, environment: SemaScopeEnvironment, pr
 // are probed.
 sema_expr_unit_probe_shape: fn(expr: Expr) -> Bool Never! {
     if expr == {
-        .Ident(_, _, _) | .Field(_, _, _, _) | .UnitLit(_, _, _, _, _, _, _) -> true
+        .Ident(_, _, _) | .Field(_, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Index(_, _, _, _, _) | .TypedLit(_, _, _, _) -> true
         .Paren(inner, _, _) -> sema_expr_unit_probe_shape(inner)
         .Unary(op, inner, _, _) -> op == UnOp.Neg && sema_expr_unit_probe_shape(inner)
-        .MethodCall(receiver, _, _, _, _, _, _) -> receiver == .Ident(_, _, _)
-        .Call(call, _) -> call.name == "measurement"
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .MethodCall(_, _, _, _, _, _, _) | .Call(_, _) -> true
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
 }
 
 // The left operand keeps the surrounding expectation, and a literal before a
-// measurement (or a unit under `*` or `/`) is Float. `decimal`: the left
-// operand is a decimal literal operand (sema_expr_decimal_literal_operand
-// through binaries).
+// Decimal, F32, measurement, or scalable unit adopts that carrier symmetrically.
 sema_expr_decimal_lhs_expected: fn(op: BinOp, decimal: Bool, right: Expr, expected: Type?, check: ^SemaBodyCheck) -> Type? {
     if !decimal -> return None
     // copy: the left-hand expectation is a new owned Type equal to `expected`, the caller's
     // expectation (a read parameter), which the caller keeps for the right side.
-    if sema_expr_expects_machine_float(expected) -> return expected.copy()
+    if sema_expr_expects_machine_float(expected) || sema_expr_expects_decimal(expected) -> return expected.copy()
     if !sema_expr_unit_probe_shape(right) -> return None
     ^probe_diagnostics: [Diagnostic]{}
     probed: sema_probe_expression(right, None, ^check, ^probe_diagnostics) ?? return None
+    if sema_expr_same_type_operator(op) {
+        if sema_expr_precise_name(probed.ty) == (Val("Decimal")) -> return Val(probed.ty)
+        if probed.ty == Type.Float32 -> return Val(Type.Float32)
+    }
     if sema_expr_measurement_type(probed.ty) || ((op == BinOp.Mul || op == BinOp.Div) && sema_expr_scalable_unit_type(probed.ty, check.environment.*, check.program.*)) {
         return Val(Type.Float)
     }
@@ -5989,11 +6055,11 @@ sema_expr_decimal_rhs_expected: fn(op: BinOp, lhs: Type, environment: SemaScopeE
             return Val(sema_call_math_scalar_type(math))
         }
     }
-    // A decimal literal beside Complex or Quaternion adopts Float.
+    // A decimal literal beside Decimal adopts exact Decimal; beside Complex or
+    // Quaternion it adopts Float.
     precise_lhs: sema_expr_precise_name(lhs)
+    if precise_lhs == (Val("Decimal")) -> return Val(lhs)
     if precise_lhs == (Val("Complex")) || precise_lhs == (Val("Quaternion")) -> return Val(Type.Float)
-    // Any other left type is no Float carrier, so the literal stays Decimal
-    // and the operator check reports the pairing.
     if lhs == Type.Float || lhs == Type.Float32 -> return Val(lhs)
     None
 }
@@ -6012,8 +6078,9 @@ sema_expr_wants_expected_form: fn(expr: Expr) -> Bool Never! {
         .StructLit(_, _, _, _, _, inferred, _, _) -> inferred
         .TypedLit(head, _, _, _) -> head == None
         .EnumLit(type_name, _, _, _, _, _, _) -> type_name == ""
-        .Absent(_, _) -> true
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .Absent(_, _) | .Present(_, _, _) | .Ok(_, _, _) | .Err(_, _, _) -> true
+        .Call(call, _) -> (call.name == "Ok" || call.name == "Err") && call.args.len() <= 1
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
 }
 
@@ -6032,9 +6099,9 @@ sema_expr_rhs_hint: fn(op: BinOp, left: Type, right: Expr) -> Type Never! {
 sema_expr_optional_builder: fn(expr: Expr) -> Bool Never! {
     if expr == {
         .Paren(inner, _, _) -> sema_expr_optional_builder(inner)
-        .Absent(_, _) -> true
+        .Absent(_, _) | .Present(_, _, _) -> true
         .EnumLit(type_name, variant, _, args, _, _, _) -> type_name == "" && ((variant == "Val" && args.len() == 1) || (variant == "None" && args.len() == 0))
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
 }
 
@@ -6478,6 +6545,29 @@ sema_expr_matrix_product_type: fn(lhs: Type, rhs: Type) -> Type? Never! {
     None
 }
 
+sema_expr_is_fixed_int_op: fn(op: BinOp) -> Bool Never! {
+    op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
+}
+
+sema_expr_integer_literal_expr: fn(expr: Expr) -> Bool Never! {
+    if expr == {
+        .Int(_, _, width, _, _) -> width == None
+        .Paren(inner, _, _) -> sema_expr_integer_literal_expr(inner)
+        .Unary(op, inner, _, _) -> (op == UnOp.Neg || op == UnOp.Complement) && sema_expr_integer_literal_expr(inner)
+        .Binary(op, left, right, _, _) -> sema_expr_is_fixed_int_op(op) && sema_expr_integer_literal_expr(left) && sema_expr_integer_literal_expr(right)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    }
+}
+
+sema_expr_fixed_int_expected: fn(op: BinOp, expr: Expr, expected: Type?) -> Type? Never! {
+    if !sema_expr_is_fixed_int_op(op) -> return None
+    wanted: expected ?? return None
+    if sema_expr_unwrap_tag(wanted) == .IntN(_, _) && sema_expr_integer_literal_expr(expr) {
+        return Val(sema_expr_unwrap_tag(wanted))
+    }
+    None
+}
+
 sema_expr_check_binary: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     if op == BinOp.Add && sema_expr_str_chain_habit(left, right, check) == .Val(habit) {
         check.diagnostics.push(habit)
@@ -6487,7 +6577,15 @@ sema_expr_check_binary: fn(op: BinOp, left: Expr, right: Expr, span: Span, expec
         return sema_expr_check_binary_chain(op, left, right, span, expected, ^check)
     }
     sema_expr_lint_path_prefix(op, left, right, span, ^check)
-    checked_lhs: sema_check_expression(left, sema_expr_decimal_lhs_expected(op, sema_expr_decimal_literal_operand(left, true), right, expected, ^check), ^check) ?? return None
+    if (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_wants_expected_form(left) && !sema_expr_wants_expected_form(right) {
+        checked_rhs: sema_check_expression(right, None, ^check) ?? return None
+        left_expected: Val(sema_expr_rhs_hint(op, checked_rhs.ty, left))
+        checked_lhs: sema_check_expression(left, left_expected, ^check) ?? return None
+        return sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check, checked_right: Val(checked_rhs))
+    }
+    lhs_dec: sema_expr_decimal_lhs_expected(op, sema_expr_decimal_literal_operand(left, true), right, expected, ^check)
+    lhs_expected: if lhs_dec != None -> Val(lhs_dec) else -> sema_expr_fixed_int_expected(op, left, expected)
+    checked_lhs: sema_check_expression(left, lhs_expected, ^check) ?? return None
     sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check)
 }
 
@@ -6510,12 +6608,14 @@ sema_expr_check_binary_chain: fn(op: BinOp, left: Expr, right: Expr, span: Span,
     decimal: sema_expr_decimal_literal_operand(left, true)
     sema_expr_lint_path_prefix(op, left, right, span, ^check)
     ^levels: [SemaBinaryLevel]{}
-    ^operand_expected: sema_expr_decimal_lhs_expected(op, decimal, right, expected, ^check)
+    top_dec: sema_expr_decimal_lhs_expected(op, decimal, right, expected, ^check)
+    ^operand_expected: if top_dec != None -> Val(top_dec) else -> sema_expr_fixed_int_expected(op, left, expected)
     ^operand: left
     loop {
         if operand == .Binary(level_op, level_left, level_right, level_span, _) {
             sema_expr_lint_path_prefix(level_op, level_left, level_right, level_span, ^check)
-            inner_expected: sema_expr_decimal_lhs_expected(level_op, decimal, level_right, operand_expected, ^check)
+            inner_dec: sema_expr_decimal_lhs_expected(level_op, decimal, level_right, operand_expected, ^check)
+            inner_expected: if inner_dec != None -> Val(inner_dec) else -> sema_expr_fixed_int_expected(level_op, level_left, operand_expected)
             levels.push(SemaBinaryLevel{expr: operand, expected: operand_expected})
             operand_expected = inner_expected
             operand = level_left
@@ -6547,46 +6647,53 @@ sema_expr_pow_width_mismatch: fn(span: Span) -> Diagnostic {
 
 // A binary operator whose left operand `left` is checked (`checked_left`):
 // its right operand and the operator.
-sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, checked_left: ^^TExpr, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, checked_left: ^^TExpr, check: ^SemaBodyCheck, checked_right: TExpr?{None}) -> TExpr? {
     ^checked_lhs: checked_left.move()
-    ^rhs_expected: Type?{None}
-    if {
-        sema_expr_layout_compare_literal(op, checked_lhs.ty, right) -> {
-            rhs_expected = Val(Type.Float)
+    ^checked_rhs_opt: checked_right
+    if checked_rhs_opt == None {
+        ^rhs_expected: Type?{None}
+        if {
+            sema_expr_layout_compare_literal(op, checked_lhs.ty, right) -> {
+                rhs_expected = Val(Type.Float)
+            }
+            sema_expr_decimal_literal_operand(right, true) -> {
+                rhs_expected = sema_expr_decimal_rhs_expected(op, checked_lhs.ty, check.environment.*, check.program.*)
+            }
+            sema_expr_same_type_operator(op) && sema_expr_wants_expected_form(right) -> {
+                rhs_expected = Val(sema_expr_rhs_hint(op, checked_lhs.ty, right))
+            }
+            // `t == Position` and a `Position ->` arm of `if t == { … }`
+            // read the type name as a `Type` value.
+            (op == BinOp.Eq || op == BinOp.Ne) && sema_type_value_operand(right) && sema_type_value_resolved(checked_lhs.ty, check) != None -> {
+                rhs_expected = Val(sema_expr_rhs_hint(op, checked_lhs.ty, right))
+            }
+            op != BinOp.Shl && op != BinOp.Shr && sema_expr_fixed_int_expected(op, right, expected) != None -> {
+                rhs_expected = sema_expr_fixed_int_expected(op, right, expected)
+            }
+            else -> {}
         }
-        sema_expr_decimal_literal_operand(right, false) -> {
-            rhs_expected = sema_expr_decimal_rhs_expected(op, checked_lhs.ty, check.environment.*, check.program.*)
-        }
-        sema_expr_same_type_operator(op) && sema_expr_wants_expected_form(right) -> {
-            rhs_expected = Val(sema_expr_rhs_hint(op, checked_lhs.ty, right))
-        }
-        // `t == Position` and a `Position ->` arm of `if t == { … }`
-        // read the type name as a `Type` value.
-        (op == BinOp.Eq || op == BinOp.Ne) && sema_type_value_operand(right) && sema_type_value_resolved(checked_lhs.ty, check) != None -> {
-            rhs_expected = Val(sema_expr_rhs_hint(op, checked_lhs.ty, right))
-        }
-        else -> {}
-    }
-    if op == BinOp.Eq || op == BinOp.Ne {
-        if right == .Ident(bare, bare_span, _) {
-            if sema_scope_resolve_index(check.scopes, bare) == None {
-                if sema_pattern_bare_case(checked_lhs.ty, bare, bare_span, check) == .Val(bare_case) {
-                    check.diagnostics.push(bare_case)
-                    return None
+        if op == BinOp.Eq || op == BinOp.Ne {
+            if right == .Ident(bare, bare_span, _) {
+                if sema_scope_resolve_index(check.scopes, bare) == None {
+                    if sema_pattern_bare_case(checked_lhs.ty, bare, bare_span, check) == .Val(bare_case) {
+                        check.diagnostics.push(bare_case)
+                        return None
+                    }
                 }
             }
         }
+        // A number name the other operand's type refuses reads at that type
+        // (Expressions/NumberNames.jet): `price * rate` with `price: Float` and
+        // `rate: 0.5` multiplies two Floats. The left operand is read again only
+        // when the right one is no number name, so one operator adapts one side.
+        right_number: sema_expr_number_operand_read(right, checked_lhs.ty, false, ^check)
+        right_handled: right_number.handled
+        ^rhs_checked: right_number.value
+        if right_handled && rhs_checked == None -> return None
+        if !right_handled -> rhs_checked = sema_check_expression(right, rhs_expected, ^check)
+        checked_rhs_opt = rhs_checked
     }
-    // A number name the other operand's type refuses reads at that type
-    // (Expressions/NumberNames.jet): `price * rate` with `price: Float` and
-    // `rate: 0.5` multiplies two Floats. The left operand is read again only
-    // when the right one is no number name, so one operator adapts one side.
-    right_number: sema_expr_number_operand_read(right, checked_lhs.ty, false, ^check)
-    right_handled: right_number.handled
-    ^rhs_checked: right_number.value
-    if right_handled && rhs_checked == None -> return None
-    if !right_handled -> rhs_checked = sema_check_expression(right, rhs_expected, ^check)
-    ^checked_rhs: rhs_checked ?? return None
+    ^checked_rhs: checked_rhs_opt ?? return None
     ^left_expr: left
     ^right_expr: right
     if op == BinOp.Eq || op == BinOp.Ne {

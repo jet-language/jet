@@ -681,7 +681,7 @@ parser_header_typed_literal_ahead: fn(state: ^JetParserState) -> Bool Never! {
 
 parser_literal_fields_ahead: fn(state: ^JetParserState) -> Bool Never! {
     first: parser_kind_at(^state, 1)
-    if first == TOKEN_RBRACE -> return true
+    if first == TOKEN_RBRACE || first == TOKEN_DOT_DOT_DOT -> return true
     if first != TOKEN_IDENT -> return false
     second: parser_kind_at(^state, 2)
     second == TOKEN_COLON || second == TOKEN_COMMA || second == TOKEN_SEMI || second == TOKEN_RBRACE
@@ -712,7 +712,7 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
         Val(ty) -> if ty == {
             // A constraint `Layout{…}` body holds comparisons, never
             // `field:` entries, so a user record named `Layout` stays a record.
-            .Named(name) -> name != "Layout" || (parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_COLON)
+            .Named(name) -> name != "Layout" || parser_kind_at(^state, 1) == TOKEN_DOT_DOT_DOT || (parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_COLON)
             .Apply(_, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
@@ -1565,6 +1565,7 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
     ^depth: 0
     ^commas: 0
     ^fields: 0
+    ^spreads: 0
     ^loop_value: false
     ^member_start: true
     loop {
@@ -1572,18 +1573,24 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
         if kind == TOKEN_EOF -> return false
         if depth == 0 {
             if kind == TOKEN_RBRACE {
-                return commas > 0 || (one_field && fields == 1 && !loop_value)
+                return commas > 0 || spreads > 0 || (one_field && fields == 1 && !loop_value)
             }
             if kind == TOKEN_SEMI {
                 if !member_start {
                     ^end: offset
                     loop parser_kind_at(^state, end) == TOKEN_SEMI -> end += 1
-                    return parser_kind_at(^state, end) == TOKEN_RBRACE && (commas > 0 || (one_field && fields == 1 && !loop_value))
+                    return parser_kind_at(^state, end) == TOKEN_RBRACE && (commas > 0 || spreads > 0 || (one_field && fields == 1 && !loop_value))
                 }
                 offset += 1
                 next
             }
             if member_start {
+                if kind == TOKEN_DOT_DOT_DOT {
+                    spreads += 1
+                    member_start = false
+                    offset += 1
+                    next
+                }
                 follower: parser_kind_at(^state, offset + 1)
                 if kind != TOKEN_IDENT || (follower != TOKEN_COLON && follower != TOKEN_COMMA && follower != TOKEN_RBRACE && follower != TOKEN_SEMI) {
                     return false
@@ -2626,6 +2633,16 @@ parser_parse_expression_fields: fn(state: ^JetParserState, depth: Int) -> Parsed
                     parser_bump(^state)
                 }
                 if parser_current_kind(^state) == TOKEN_RBRACE || parser_current_kind(^state) == TOKEN_EOF {
+                    break
+                }
+                next
+            }
+            if parser_current_kind(^state) == TOKEN_DOT_DOT_DOT {
+                dots: parser_bump(^state)
+                parsed_base: parser_parse_expression(^state, 1, depth + 1)
+                fields.push(ExprField{name: "...", name_span: dots.span, value: parsed_base.expr.move()})
+                parser_finish_data_member(^state, "record entry")
+                if parser_current_kind(^state) == TOKEN_RBRACE || parser_current_kind(^state) == TOKEN_EOF || parser_aborting(^state) || state.position == entry_start {
                     break
                 }
                 next

@@ -190,24 +190,34 @@ F64be: struct {
     errors
 }
 
-#Test("numeric literals: float suffix 2.5f and bare Decimal 2.5 check cleanly side by side") {
+#Test("numeric literals: bare Float 2.5 and contextual Decimal{2.5} check cleanly while retired 2.5f fails") {
     source: `
 takes_float: fn(x: Float) -> Float { x * 2.0 }
-takes_decimal: fn(x: Decimal) -> Decimal { x + 1 }
+takes_decimal: fn(x: Decimal) -> Decimal { x + 0.01 }
 
 run: fn() {
-    a: 2.5f
-    b: 2.5
-    c: -2.5f
-    d: 3f
+    a: 2.5
+    b: Decimal{2.5}
+    c: -2.5
+    d: Float{3}
     print(takes_float(a) + takes_float(c) + takes_float(d))
     print(takes_decimal(b))
+    print(takes_decimal(19.99))
 }
 `
     assert_eq(numeric_fixture_errors(source).join("; "), "")
+
+    retired_f: `
+run: fn() {
+    a: 2.5f
+    print(a)
+}
+`
+    f_errs: numeric_fixture_errors(retired_f)
+    assert(f_errs.len() > 0, "retired `f` suffix must be rejected")
 }
 
-#Test("numeric literals: decimal literal next to Complex adopts Float while Decimal variable still fails") {
+#Test("numeric literals: bare Float next to Complex works while Decimal variable still fails") {
     accepted: `
 run: fn() {
     z1: 2.0 + 3.0i
@@ -222,13 +232,23 @@ run: fn() {
 
     rejected: `
 run: fn() {
-    d: 2.0
+    d: Decimal{2.0}
     z: d + 3.0i
     print(z)
 }
 `
     errs: numeric_fixture_errors(rejected)
     assert(errs.len() > 0, "Decimal variable + Complex must still be rejected")
+
+    mixed_vars: `
+run: fn() {
+    f: 2.0
+    d: Decimal{2.0}
+    print(f + d)
+}
+`
+    mix_errs: numeric_fixture_errors(mixed_vars)
+    assert(mix_errs.len() > 0, "Float variable + Decimal variable must still be rejected")
 }
 
 #Test("numeric literals: quaternion literals, Hamilton product, F16 typed literal, and fixed-endian types check cleanly") {
