@@ -39,6 +39,7 @@ use {
         jet_cli_session_reader,
         jet_cli_session_report_line,
         jet_cli_session_send_line,
+        jet_cli_session_strip_status_lines,
         jet_cli_session_string_array_json,
         jet_cli_session_toolchain,
         jet_cli_session_unix_connect,
@@ -49,9 +50,11 @@ use {
         ENV_JET_COMPILER_IDENTITY,
         ENV_JET_ICE_SELF_TEST,
         ENV_JET_TOOLCHAIN_ROOT,
+        compiler_service_array,
         compiler_service_get,
         compiler_service_int,
         compiler_service_text,
+        sha256_hex,
     ]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
 }
@@ -537,4 +540,91 @@ session_test_strip_elapsed: fn(text: String) -> String Never! {
         actual: out.stdout.replace("{JET_VERSION}-dev", "VERSION").replace(JET_VERSION, "VERSION")
         assert(sess_testing.golden(check.file, actual), "golden mismatch on {check.file}")
     }
+}
+
+#Test("session: compile diagnostics across test and attached workspace owner preserve canonical origin and digest") {
+    // 1. `jet_cli_session_strip_status_lines` strips `jet.status/v1` and `jet.report/v4`
+    //    envelopes while keeping plain test runner lines untouched.
+    mixed: "{{\"schema\":\"jet.status/v1\",\"action\":\"test\",\"ok\":true,\"reports\":[]}}\nsession_math: pass\n1 passed, 0 failed, 0 skipped\n"
+    assert_eq(jet_cli_session_strip_status_lines(mixed), "session_math: pass\n1 passed, 0 failed, 0 skipped\n")
+    only_envelope: "{{\"schema\":\"jet.status/v1\",\"action\":\"diagnostics\",\"ok\":false,\"reports\":[]}}\n"
+    assert_eq(jet_cli_session_strip_status_lines(only_envelope), "")
+
+    // 2. Two-file imported-vs-local error workspace tested via fresh `check --json`,
+    //    `test --json`, and attached workspace `--serve` owner over a real Unix socket.
+    env: session_test_env_begin("origin")
+    helper_src: "value: fn() -> Int {{ missing_helper }}\n"
+    main_src: "run: fn() {{ print(value() + missing_local) }}\n"
+    helper_digest: sha256_hex(helper_src)
+    main_digest: sha256_hex(main_src)
+    helper_file: "{env.ws}/helper.jet"
+    main_file: "{env.ws}/main.jet"
+    if sess_files.write(helper_file, helper_src) == .Err(write_err) -> assert(false, "write helper.jet: {write_err}")
+    if sess_files.write(main_file, main_src) == .Err(write_err) -> assert(false, "write main.jet: {write_err}")
+
+    tc_root: if jet_cli_toolchain_root(sess_files.cwd() ?? ".") == {
+        .Found(found) -> found
+        .Missing(_, _) -> ""
+    }
+    assert(tc_root != "", "resolve toolchain root")
+    ^base_env: jet_cli_session_capture_env()
+    base_env.push(JetCLIEnvVar{name: ENV_JET_TOOLCHAIN_ROOT, value: tc_root})
+
+    fresh_check: jet_cli_session_invoke_local([String]{"check", main_file, "--json"}, env.ws, base_env)
+    assert(fresh_check.exit_code != 0, "fresh check must fail")
+
+    fresh_test: jet_cli_session_invoke_local([String]{"test", main_file, "--json"}, env.ws, base_env)
+    assert(fresh_test.exit_code != 0, "fresh test --json must fail")
+    assert_eq(jet_cli_session_strip_status_lines(fresh_test.stdout), "")
+
+    ^owner_opt: JetSessionOwner?{None}
+    if jet_cli_session_owner_acquire(env.ws, "lsp") == .Owned(acquired) {
+        owner_opt = Val(acquired)
+    }
+    assert(owner_opt != None, "acquire workspace owner for origin parity")
+    if owner_opt == .Val(owner_val) {
+        ^owner: owner_val
+        ^desc_opt: JetSessionDescriptor?{None}
+        if jet_cli_session_read_descriptor(env.ws) == .Found(found) {
+            desc_opt = Val(found)
+        }
+        assert(desc_opt != None, "read descriptor for origin parity")
+        if desc_opt == .Val(desc) {
+            attached_check: session_test_socket_invoke(owner, desc, [String]{"check", main_file, "--json"}, env.ws, base_env)
+            assert_eq(attached_check.exit_code, fresh_check.exit_code)
+            assert_eq(session_test_strip_elapsed(attached_check.stdout), session_test_strip_elapsed(fresh_check.stdout))
+            assert_eq(attached_check.stderr, fresh_check.stderr)
+
+            // Verify both attached `check --json` and `test --json` carry canonical `origin.path`
+            // and `origin.source_digest` for both `main.jet` and imported `helper.jet`.
+            loop payload in ([String]{attached_check.stdout, fresh_test.stdout}) {
+                ^saw_main: false
+                ^saw_helper: false
+                loop raw_line in payload.split("\n") {
+                    if raw_line.trim() == "" -> next
+                    if jet_cli_session_parse_object(raw_line) == .Val(obj) {
+                        if compiler_service_array(obj, "reports") == .Val(reports) {
+                            loop rep in reports {
+                                msg: compiler_service_text(rep, "message") ?? ""
+                                if compiler_service_get(rep, "origin") == .Val(origin) {
+                                    opath: compiler_service_text(origin, "path") ?? ""
+                                    odigest: compiler_service_text(origin, "source_digest") ?? ""
+                                    if msg.contains("missing_local") && opath.ends_with("main.jet") && odigest == main_digest {
+                                        saw_main = true
+                                    }
+                                    if msg.contains("missing_helper") && opath.ends_with("helper.jet") && odigest == helper_digest {
+                                        saw_helper = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                assert(saw_main, "expected canonical main.jet origin + digest ({main_digest}) in session payload: {payload}")
+                assert(saw_helper, "expected canonical helper.jet origin + digest ({helper_digest}) in session payload: {payload}")
+            }
+        }
+        jet_cli_session_owner_close(owner)
+    }
+    session_test_env_end(env.root, env.prev_xdg)
 }
