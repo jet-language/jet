@@ -1,0 +1,81 @@
+use files: core.files
+
+// 4,194,304 8-byte Ints = 32 MiB resident payload.
+PAYLOAD_COUNT: 4 * 1024 * 1024
+PAYLOAD_KIB: 32 * 1024
+HALF_PAYLOAD_KIB: 16 * 1024
+
+proc_status_kib: fn(field: String) -> Int {
+    text: files.read("/proc/self/status") ?? panic("read /proc/self/status")
+    loop line in text.lines() {
+        if line.starts_with(field) {
+            normalized: line.replace("\t", " ")
+            parts: normalized.trim().split(" ").filter(fn(part) { part != "" }).to_list()
+            if parts.len() >= 2 -> return Int.parse(parts[1]) ?? 0
+        }
+    }
+    0
+}
+
+reserve_ints: fn(count: Int) -> [Int] AllocError! {
+    List.try_with_capacity(count)
+}
+
+alloc_ints: fn(count: Int, seed: Int) -> [Int] {
+    ^buf: reserve_ints(count) ?? panic("reserve_ints failed")
+    loop i in 0..<count {
+        buf.push(i + seed)
+    }
+    buf
+}
+
+take_ints: fn(buf: ^^[Int]) -> Int {
+    buf.len()
+}
+
+run: fn() {
+    // Derive count from a runtime query so constant folding never turns the
+    // 32 MiB heap allocation into a static constant.
+    rss_base: proc_status_kib("VmRSS:")
+    count: if rss_base >= 0 -> PAYLOAD_COUNT else -> 0
+
+    big_move: alloc_ints(count, 1)
+    rss_before: proc_status_kib("VmRSS:")
+    assert(rss_before >= PAYLOAD_KIB, "expected first 32 MiB allocation resident (rss={rss_before} kB)")
+
+    ^move_len: 0
+    task.group g1 {
+        t: task ^^big_move {
+            moved_len: take_ints(big_move)
+            rss_after_move: proc_status_kib("VmRSS:")
+            assert(moved_len == count, "moved payload length mismatch")
+            assert(rss_after_move + HALF_PAYLOAD_KIB < rss_before, "moving captured value out must free it before task exits (before={rss_before} kB, after={rss_after_move} kB)")
+            second: alloc_ints(count, 2)
+            hwm_after_second: proc_status_kib("VmHWM:")
+            assert(hwm_after_second < 2 * PAYLOAD_KIB, "peak RSS exceeded 2x payload size after move-out (hwm={hwm_after_second} kB, limit={2 * PAYLOAD_KIB} kB)")
+            second.len()
+        }
+        move_len = t.join() ?? panic("join g1 failed")
+    }
+    assert(move_len == count, "move-out task length mismatch")
+
+    big_drop: alloc_ints(count, 3)
+    rss_before_drop: proc_status_kib("VmRSS:")
+    assert(rss_before_drop >= PAYLOAD_KIB, "expected 32 MiB allocation resident before drop (rss={rss_before_drop} kB)")
+
+    ^drop_len: 0
+    task.group g2 {
+        t: task ^^big_drop {
+            consume(big_drop)
+            rss_after_drop: proc_status_kib("VmRSS:")
+            assert(rss_after_drop + HALF_PAYLOAD_KIB < rss_before_drop, "dropping captured value must free it before task exits (before={rss_before_drop} kB, after={rss_after_drop} kB)")
+            second_drop: alloc_ints(count, 4)
+            hwm_after_drop: proc_status_kib("VmHWM:")
+            assert(hwm_after_drop < 2 * PAYLOAD_KIB, "peak RSS exceeded 2x payload size after drop (hwm={hwm_after_drop} kB, limit={2 * PAYLOAD_KIB} kB)")
+            second_drop.len()
+        }
+        drop_len = t.join() ?? panic("join g2 failed")
+    }
+    assert(drop_len == count, "drop task length mismatch")
+    print("ok")
+}

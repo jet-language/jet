@@ -8777,16 +8777,19 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lambda: B
         moved: lambda.capture_facts.moved.contains(capture.source) || lambda.capture_facts.moved.contains(capture.local.name)
         value_row: if binding.indirect >= 0 -> binding.indirect else -> b.f.slot_type[binding.slot]
         shares_cell: (task_body || !lambda.capture_facts.escapes) && !moved && ir_holds_atomic(^m, p, value_row)
-        // A scoped task's read loan of an aggregate (sema's lent captures)
-        // is the owner's storage, untouched until the join: the box holds
-        // its address instead of a deep copy.
-        lent: !moved && m.types[value_row].kind == .Aggregate && lambda.capture_facts.lent.contains(index)
+        // A scoped task's read loan (sema's lent captures) reads the owner's
+        // value untouched until the join: an aggregate holds its address
+        // (`by_ref`), and a scalar or handle holds the borrowed value directly
+        // (`borrowed`) without cloning or dropping it.
+        lent_capture: !moved && lambda.capture_facts.lent.contains(index)
+        lent: lent_capture && m.types[value_row].kind == .Aggregate
         by_ref: shares_cell || lent || (!moved && (!lambda.capture_facts.escapes || binding.write) && (lambda.capture_facts.mutable.contains(capture.source) || lambda.capture_facts.mutable.contains(capture.local.name)))
+        borrowed: lent_capture && !by_ref
         size: if by_ref -> 8 else -> ir_align8(m.types[value_row].size)
         ^owned_row: -1
         // A window sema materialized for the lambda (it outlives the window's
         // owner) is held as a List of the window's elements.
-        if !by_ref && (lambda.materialized_captures.contains(capture.source) || lambda.materialized_captures.contains(capture.local.name)) {
+        if !by_ref && !borrowed && (lambda.materialized_captures.contains(capture.source) || lambda.materialized_captures.contains(capture.local.name)) {
             if ir_view_element(ir_row_ty(m, p, value_row)) == .Val(element) {
                 owned: Type.List{element: element}
                 owned_row = ir_value_type(^m, p, owned) ?? return ir_type_fail(^b, span, owned)
@@ -8797,12 +8800,12 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lambda: B
         // variable's own value, which the box or the one-shot body then closes
         // in the variable's place. A cell the variable does not own (a write
         // parameter's) is never taken.
-        taken: moved && !by_ref && owned_row < 0 && (binding.indirect < 0 || binding.owned)
-        body_owned: (task_body || (once_body && taken)) && !by_ref && owned_row < 0
+        taken: moved && !by_ref && !borrowed && owned_row < 0 && (binding.indirect < 0 || binding.owned)
+        body_owned: (task_body || (once_body && taken)) && !by_ref && !borrowed && owned_row < 0
         takes.push(taken)
         close: if body_owned || taken -> ir_close_glue(^m, p, ^b, value_row, false, span) else -> -1
         if ir_failed(b) -> return -1
-        captures.push(IRCaptureSlot{name: capture.local.name, offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, close: close})
+        captures.push(IRCaptureSlot{name: capture.local.name, offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close})
         offset += size
     }
     boxed: ir_closure_box(^m, p, ^b, row, offset, captures)
@@ -8817,6 +8820,13 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lambda: B
         if slot.by_ref {
             address: if binding.indirect >= 0 || m.types[slot.row].kind == .Aggregate -> binding.slot else -> ir_cell_binding(^m, ^b, source)
             ir_emit(^b.f, IROp.Store, -1, boxed, slot.offset, address, b.line)
+        } else if slot.borrowed {
+            // A scoped task's lent scalar or handle is borrowed from its owner
+            // until the join: store the value directly without cloning it.
+            captured: ir_read_binding(m, ^b, binding)
+            if captured >= 0 && ir_kind_of(m, b, captured) != .Unit {
+                ir_emit(^b.f, IROp.Store, -1, boxed, slot.offset, captured, b.line)
+            }
         } else {
             // A capture copies the variable, which stays its own owner;
             // the box owns the copy: a materialized window's own List of
@@ -8975,6 +8985,12 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
                 _: ir_runtime(^m, ^b, "jet_rt_native_sender_take", [Int]{value}, -1)
             }
             ir_close_arm(^m, p, ^b, value, false, span)
+        } else if capture.borrowed && m.types[capture.row].kind != .Unit {
+            // A scoped task's read loan of a scalar or handle (sema's lent
+            // captures): the box holds the owner's value without cloning it,
+            // and the body reads it as a borrowed parameter.
+            value: ir_load_at(m, ^b, env, capture.offset, capture.row)
+            b.bindings.push(IRBinding{name: capture.name, slot: value, owned: false})
         } else if capture.by_ref {
             pointer_row: ir_pointer_row(^m)
             address: ir_temp(m, ^b, if aggregate -> capture.row else -> pointer_row)

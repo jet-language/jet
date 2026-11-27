@@ -1,0 +1,52 @@
+// @all_diags
+// Stage-2 copy-work false L0102 regression repro: parameters used only as
+// return-arm match subjects, moved into return/struct/task positions, or
+// written through `^` produce zero Jet.UnusedParameter warnings.
+Kind: enum {
+    A,
+    B,
+}
+
+Holder: struct {
+    items: [Int],
+}
+
+#Allow(Jet.RedundantFinalReturn, "arm-tail return shape is the L0102 regression repro")
+pick_subject: fn(kind: Kind, value: ^^[Int]) -> [Int] {
+    if kind == {
+        .A -> return value
+        .B -> return value
+    }
+}
+
+wrap_moved: fn(items: ^^[Int]) -> Holder {
+    Holder{items: items}
+}
+
+moved_into_task: fn(items: ^^[Int]) -> Int {
+    ^out: 0
+    task.group g {
+        t: task ^^items { items.len() }
+        out = t.join() ?? 0
+    }
+    out
+}
+
+early_move: fn(tag: Int, items: ^^[Int]) -> [Int] {
+    if tag > 0 -> return items
+    [Int]{}
+}
+
+bump: fn(items: ^[Int], x: Int) {
+    items.push(x)
+}
+
+run: fn() {
+    a: pick_subject(Kind.A, [Int]{1, 2})
+    b: pick_subject(Kind.B, [Int]{3})
+    h: wrap_moved(a)
+    n: moved_into_task(h.items.move())
+    ^c: early_move(1, b)
+    bump(c, n)
+    print(c.len())
+}
