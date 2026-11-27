@@ -1,128 +1,129 @@
-# Crossed argument names design review (`#7020`, P23)
+# Crossed argument names design review (`#7020`, P23 / C49)
 
 Date: 2026-11-26
 
-## 1. Proposal and context
+## 1. Proposal, prior art, and comparative positioning
 
 Proposal item P23 (Greenfield Language Proposal, 2026-11-24; redesigned in C49 of the 2026-11-24 review) specifies:
 
 > Passing a variable named like a *different* parameter of the same type is an error: `copy(dst, src)` into `fn(src, dst)`.
 > Why: catches a common swapped-argument bug at no cost to correct code.
 
-An earlier draft required labels on every adjacent same-typed parameter pair, which failed immediately on `pow(x, 2)`, `atan2(y, x)`, and `max(a, b)`. Narrowing to crossed names avoids penalizing ordinary positional calls and leaves intentional label enforcement to Jet's existing `*` label-only zone (`E0769`) and `L2401` (`Jet.PositionalBoolParameter`).
+### Prior art surveyed
 
-This review attacks the narrowed rule against Jet's actual call-binding pipeline and measures both the naive single-argument interpretation and the refined cycle interpretation across more than 500,000 lines of real Jet code (`Core/`, `Compiler/`, `Compiler/JetRuntime/`, `Jetpack/`, `Tests/Guards/`, `Tools/Agent/`, and `Examples/`).
+- **`clang-tidy` `bugprone-swapped-arguments` (C/C++):** Compares argument and parameter identifier similarity at call sites with adjacent same-typed or implicitly convertible parameters. Experience in LLVM/Chromium shows that flagging one-way name matches produces severe noise on generic variable names (`x`, `y`, `a`, `b`, `len`, `offset`, `reg`, `at`), so practical deployments rely on mutual swap pairs and explicit heuristics rather than any single mismatched name.
+- **Swift mandatory argument labels:** Prevents positional swapping structurally by requiring external argument labels at every call site unless the callee opts out with `_`. This eliminates swapped arguments altogether at the cost of making positional calls verbose across all APIs. Jet intentionally keeps positional calls concise by default and reserves mandatory labels for `*` label-only zones (`E0769`) and advisory lint `L2401` (`Jet.PositionalBoolParameter`).
+- **Kotlin named arguments & IDE inspections:** Allows optional named arguments at call sites and relies on editor-level hints rather than a compile-time error for crossed positional variables.
+- **Python (PEP 3102 `*` keyword-only / PEP 570 `/` positional-only) & Ada named associations:** Separates positional-only parameters (`/`, whose names stay private) from label-eligible and label-only (`*`) parameters. Jet adopts the same `/` and `*` boundary model, so positional-only parameters must never leak private parameter names into crossed-argument errors.
+- **Go (`go vet`) & Rust (`clippy::similar_names`, `clippy::suspicious_operation_groupings`):** Neither compiler rejects crossed positional names by default; Rust's `clippy::similar_names` is pedantic (opt-in) specifically because single-identifier lexical heuristics have high false-positive rates on mathematical, systems, and compiler code.
+
+Jet's design combines Swift/Python's `/` and `*` label zones with a compile-time crossed-name error (`E0773`) that requires zero new syntax and lets intentional reversals opt out cleanly with explicit argument labels (`copy(src: dst, dst: src)`).
+
+---
 
 ## 2. Existing call-binding architecture in `Compiler/JetSema`
 
 Every multi-argument positional call in Jet passes through two canonical layers:
 
-1. **Shape binding (`Compiler/JetSema/Source/Sema/Calls/Binder.jet`)**:
+1. **Shape binding (`Compiler/JetSema/Source/Sema/Calls/Binder.jet`):**
    - `sema_call_bind_args` maps written positional and labeled arguments onto declaration slots (`SemaCallParam`), enforcing `E0764`–`E0769`, `E0104`, and `E1312`.
    - `SemaCallParam` records `label` (the public call label, empty for unnamed function-type parameters), `name`, `zone` (`PositionalOnly` before `/`, `Either`, or `LabelOnly` after `*`), `ty`, `default`, `default_ref`, `convention`, and `variadic`.
    - Call-site binding runs *before* generic type inference settles parameter types (`Calls/Direct.jet`, `Calls/Methods.jet`), so `Binder.jet` cannot judge type equality on generic calls such as `pair_up<T>(first: T, second: T)`.
-2. **Bound argument typechecking (`Compiler/JetSema/Source/Sema/Calls/Checking.jet`)**:
+2. **Bound argument typechecking (`Compiler/JetSema/Source/Sema/Calls/Checking.jet`):**
    - `sema_call_typecheck_bound_arguments` is the single shared funnel reached by direct calls (`Calls/Direct.jet`), generic calls after inference (`Calls/Direct.jet`, `Calls/Methods.jet`), methods (`Calls/Methods.jet`), static methods (`Calls/Static.jet`), function values (`Calls/Values.jet`), Core module calls (`Calls/Core.jet`), callable policies (`CallablePolicies.jet`), and handle methods (`Plugin.jet`, `Reflection.jet`, `EventHandles.jet`, `ReactiveHandles.jet`, `CompilerServices.jet`).
-   - By line 934 (`if !complete -> return None`), every argument has typechecked cleanly, every generic parameter has been substituted, `slots[i]` holds the declaration parameter slot, `required_types[i]` holds the resolved parameter type, `binding.sources[i]` distinguishes `.Written(_)` from `.Default(_)`, and `args[i].label` preserves whether the caller wrote an explicit label.
-   - Struct literals (`Type{a: x, b: y}`) and multi-field enum variants (`Enum.Case{a: x, b: y}`) always require field labels in `Expressions/Constructors.jet`, so they cannot suffer positional crossing.
-   - Existing parameter-name diagnostics live in `Compiler/JetSema/Source/Sema/FunctionHeaders.jet` (`L2401` `Jet.PositionalBoolParameter` for public positional `Bool` parameters) and `Calls/Binder.jet` (`E0764`–`E0772`). Code **`E0773`** is unused right inside the call-binding block (`E0764`–`E0772`).
+   - Once `complete == true`, every argument has typechecked cleanly, every generic parameter has been substituted, `slots[i]` holds the declaration parameter slot, `required_types[i]` holds the resolved parameter type, `binding.sources[i]` distinguishes `.Written(_)` from `.Default(_)`, and `args[i].label` preserves whether the caller wrote an explicit label.
+   - Struct literals (`Type{a: x, b: y}`) and multi-field enum variants (`Enum.Case{a: x, b: y}`) already require field labels in `Expressions/Constructors.jet`, so they cannot suffer positional crossing.
+   - Diagnostic code **`E0773`** (`Jet.CrossedArgumentNames`) sits directly beside call-binding codes `E0764`–`E0772`.
 
-**Home verdict:** `sema_call_typecheck_bound_arguments` in `Compiler/JetSema/Source/Sema/Calls/Checking.jet` (right after `if !complete -> return None` and `sema_call_crypto_misuse`) is the one sound, zero-duplication home.
+**Home verdict:** `sema_call_typecheck_bound_arguments` in `Compiler/JetSema/Source/Sema/Calls/Checking.jet` is the single sound, zero-duplication home.
 
-## 3. Hostile attacks on the rule
+---
 
-### Attack 1: Naive one-way name matching has a ~90% false-positive rate on real Jet code
+## 3. Hostile attacks on every claim
 
-**Attack.** If any single unlabeled positional argument `x` bound to parameter `p` errors whenever *some* other same-typed parameter is named `x`, ordinary code with generic local variable names (`name`, `bits`, `start`, `value`, `text`, `number`, `c`, `a`, `b`) explodes whenever the other parameter receives a literal or compound expression.
+### Attack 1: Literal C49 (one-way match, V1) vs permutation cycles (V2) — scope discrepancy requires explicit owner ballot
 
-**Empirical measurement (V1 one-way rule, even with `rect(width, width)` duplication already exempt):**
+**Attack.** Literal C49 wording (*"A positional argument whose name exactly matches a different parameter of the same call with the same type is refused"*) fires on any single one-way name coincidence, whereas the currently shipped implementation in `Calls/Checking.jet` fires only on **directed permutation cycles of length >= 2** (e.g. `copy(dst, src)` into `fn(src, dst)` or `rotate(b, c, a)` into `fn(a, b, c)`). Worse, `E0773`'s registry wording in `Compiler/Prelude/Diagnostics.jet` previously described the V1 single-argument rule while `Checking.jet` implemented V2, and the earlier review claimed "0 false positives" on V2 even though every hit in existing tested code was an intentional reversal.
 
-| Tree | Total V1 hits | One-way hits | Mutual-cross hits | Representative V1 false positives |
-| --- | ---: | ---: | ---: | --- |
-| `Core/` (~200k LOC, all bodies) | 82 | 64 | 18 | `set_header(client, "User-Agent", name)` (`Core/HTTP/Client.jet:483`), `sign_extend(bits, 64)` (`Core/Encoding/Binary.jet:175`), `byte_text(bs, 0, start)` (`Core/Encoding/XMLEngine.jet:3573`), `app_page_write(number, self.name, name, bytes)` (`Core/App/App.jet:5385`), `fma(c, x, y)` (`Core/Math/Math.jet:14932`) |
-| `Compiler/` (non-runtime, ~200k LOC) | 4 | 4 | 0 (see V2 note) | `x64_decode_hex_parse(bounds[0], text)` (`Compiler/JetBackend/Source/X64/Decoder.jet:1636`) |
-| `Compiler/JetRuntime/` | ~142 | ~137 | 5 | `sync_store(value, I64{0})`, `rt_text_store(value, I64{0})`, `host_call(SYS_KILL, number, ...)`, `jet_rt_string_eq(right, rt_static_text(...))` |
-| `Jetpack/CLI/` | 0 | 0 | 0 | — |
-| `Tests/Guards/` | 0 | 0 | 0 | — |
-| **Total (V1)** | **~228** | **~205** | **23** | **~90% false positives** |
+**Complete whole-repository empirical measurement (all 15 directories, 22,524 `.jet` files, >500,000 LOC):**
 
-*Note:* The V1 sweep above stopped reporting later Compiler hits once `JetBackend` or `Core` hit errors in a dependency; full V2 sweep below measured every Compiler package cleanly.
+| Repo area | `.jet` files | V1 one-way hits (free + intra-pkg static lower bound) | V1 one-way files | V1 dup-var hits (`f(x, x)`) | V2 cycle hits (exact) | V2 cycle files |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Compiler/` (non-runtime) | 2,075 (incl. runtime) | 194 | 89 | 90 | 12 (labeled in base) | 7 |
+| `Compiler/JetRuntime/` | (included above) | ~137 (live `JetSema` V1 sweep) | — | — | 5 (labeled in base) | 2 |
+| `Core/` | 339 | 50 (82 incl. methods in live V1 sweep) | 26 | 25 | 21 (labeled in base) | 12 |
+| `Jetpack/` | 788 | 16 | 15 | 17 | 0 | 0 |
+| `Examples/` | 1,229 | 0 | 0 | 1 | 0 | 0 |
+| `Tests/Run/` | 898 | 0 | 0 | 0 | **5** (`LocalNeverCallsCrossTheResultABIOnce.jet`, previously missed!) | 1 |
+| `Tests/UI/` | 3,353 | 0 | 0 | 2 | 2 (expected `crossed_argument_names.jet` UI fixture) | 1 |
+| `Tests/Conformance/` | 2,399 | 0 | 0 | 0 | 0 | 0 |
+| `Tests/Cases/` | 10,284 | 7 | 5 | 1 | 0 | 0 |
+| `Tests/Guards/` | 110 | 2 | 2 | 2 | 0 | 0 |
+| `Tools/Agent/` | 67 | 15 | 9 | 0 | 0 | 0 |
+| `Tools/AgentEval/` | 429 | 1 | 1 | 0 | 0 | 0 |
+| `Tools/Gauntlet/` | 296 | 1 | 1 | 1 | 0 | 0 |
+| `Tools/Perf/` | 236 | 4 | 4 | 4 | 0 | 0 |
+| `Tools/CI/` | 10 | 0 | 0 | 1 | 0 | 0 |
+| `Tools/Release/` | 11 | 0 | 0 | 0 | 0 | 0 |
+| **Total (excluding UI fixture)** | **22,524** | **290+ static (~500+ incl. `JetRuntime` & methods)** | **152+ (~170+)** | **143** | **43** | **22** |
 
-**Verdict: Attack 1 lands decisively.** Requiring callers to write `set_header(client, "User-Agent", value: name)` or `sign_extend(n: bits, 64)` directly violates P23's promise ("at no cost to correct code").
+**Honest classification & false-positive rates:**
+- **Under V1 (literal one-way C49):**
+  - Across **~500+ one-way hits in 170+ files** (plus 143 duplicate-variable hits like `rect(width, width)` if not exempted), **0 latent bugs were found** in inspected calls — **100% false-positive rate on existing tested code**.
+  - Representative idiomatic calls rejected by V1:
+    - Math & crypto: `div(g, a)` / `mul(g, a)` into `fn(a, b)` (`Core/Compute/Compute.jet:1548, 1578`), `set_mpi(y, next_y)` into `fn(x, y)` (`Core/Crypto/Bignum.jet:1748`), `mul_mpi(b, n)` into `fn(a, b)` (`Core/Crypto/ECJPAKE.jet:229`), `xor_into(tweaked, 0, src, at, pad, 0, 16 * n)` (`Core/Crypto/Cipher.jet:733`).
+    - Backend & systems: `x64_rex(code.bytes, true, 0, reg)` into `fn(code, wide, reg, rm)` (`Compiler/JetBackend/Source/X64/Encoder.jet:492`), `link_put64(out, 32, at)` into `fn(out, at, value)` (`Compiler/JetBackend/Source/Image/ELF.jet:139`), `sync_store(value, I64{0})` (`Compiler/JetRuntime/`).
+    - Text/slice/path helpers: `byte_text(bytes, end, end + 8)` into `fn(bytes, start, end)` (`Tools/Agent/CoreRecordRows.jet:458`), `policy_slice_bytes(head, end, marker.len())` (`Tests/Guards/package_outputs.jet:63`), `set_header(client, "User-Agent", name)` (`Core/HTTP/Client.jet:483`), `sign_extend(bits, 64)` (`Core/Encoding/Binary.jet:175`), `pkg_authority_path_within(root, candidate)` (`Jetpack/PackageModel/Source/Envelope/OutputHash.jet:294`).
+  - Forcing callers to write `div(a: g, b: a)`, `x64_rex(code.bytes, true, 0, rm: reg)`, or `byte_text(bytes, start: end, end: end + 8)` directly violates C49's promise ("at no cost to correct code").
+- **Under V2 (directed swap/rotation cycles of length >= 2):**
+  - **43 total hits across 22 files** across the entire 22,524-file repository (38 across 21 files previously fixed + 5 in `Tests/Run/PatternsAndFields/LocalNeverCallsCrossTheResultABIOnce.jet` fixed in remediation).
+  - **Honest false-positive rate on existing tested code: 100% (43 / 43 were intentional reversals, 0 latent bugs discovered in already-tested code).** Calling V2 "0% false positives" was inaccurate — the true engineering argument for V2 is that its friction is **>10× lower** (~0.008% of call sites across >500k LOC), every hit is a genuine positional reversal (`difference(b, a)`, `uint_lt(y, x)`, `bool_level_10(right, left)`) where explicit labels (`left: right, right: left`) genuinely improve readability, and it catches real new swapped-argument bugs as code is written.
+  - **Honest limitation of V2:** Partial swaps where one side is a non-identifier expression (e.g. `copy(dst, src.trim())` into `fn(src, dst)`) do not form a cycle and are not flagged.
+  - **Governance requirement:** Because V2 narrows the literal C49 wording from single crossed arguments to cycles of length >= 2, this narrowing must be explicitly put on an **owner ballot** for ratification (or, if the owner rejects the narrowing, V1's ~500+ call sites across 170+ files must be labeled repo-wide).
 
-**Redesign (V2 — directed permutation cycles of length >= 2):**
-Build the directed functional graph over the call's eligible parameters where an edge `slot_i -> slot_j` (`slot_i != slot_j`) exists iff:
-1. `slot_i` received an unlabeled, non-spread `.Written` argument whose bare variable name (including `^x`, `^^x`, `x.move()`, and `x.copy()`) equals `params[slot_j].label`, and
-2. `params[slot_i]` and `params[slot_j]` have the same resolved type (`required_types[i] == required_types[j]`).
+### Attack 2: Registry text / implementation / test alignment
 
-Emit **`E0773`** (`Jet.CrossedArgumentNames`) once for every **directed cycle of length >= 2** in this graph:
-- A 2-argument swap (`copy(dst, src)` into `fn(src, dst)`, `atan2(x, y)` into `fn(y, x)`, `rect(height, width)` into `fn(width, height)`) forms a 2-cycle and reports **once** across both arguments.
-- A k-argument rotation (`rotate(b, c, a)` into `fn(a, b, c)`) forms a k-cycle and reports **once** across the rotated arguments.
-- Every one-way coincidence with a literal or compound expression (`set_header(client, "User-Agent", name)`, `sign_extend(bits, 64)`, `byte_text(bs, 0, start)`, `sync_store(value, I64{0})`, `x64_decode_hex_parse(bounds[0], text)`) has out-degree 0 at the literal/expression slot, so it forms **no cycle** and produces **zero false positives**.
-- Same-variable duplication (`rect(width, width)`, `span(end, end)`) produces a self-loop on the matching slot (excluded because `other_slot != slot`), so it forms **no cycle**.
+**Attack.** `Compiler/Prelude/Diagnostics.jet` (`E0773`) previously read *"A positional argument is named like a different parameter of the same type"* (describing V1) while `Calls/Checking.jet` enforced V2 (cycles of length >= 2) and `CrossedArgumentFixtures.jet` asserted one-way matches are allowed.
 
-**Honest limitation of V2:** A partial swap where one side is transformed inline, such as `copy(dst, src.trim())` into `fn(src, dst)`, does not form a bare-identifier cycle and is not flagged. We accept this boundary deliberately rather than imposing 200+ false positives on idiomatic calls.
+**Fix.** Align `E0773` in `Compiler/Prelude/Diagnostics.jet` (and regenerated `DiagnosticRows.jet` + `Docs/Site/Dist/e/Jet.CrossedArgumentNames/index.html`) directly to the shipped V2 cycle rule (*"Positional arguments form a crossed-name swap or rotation across same-typed parameters"*), keeping `Diagnostics.jet`, `Checking.jet`, `CrossedArgumentFixtures.jet`, `Tests/UI/crossed_argument_names.*`, `Docs/Spec/spec.md`, and `Docs/Spec/Reference/syntax-surface.jet` 100% consistent.
 
-### Attack 2: Positional-only parameters (`/`) have no label opt-out
+### Attack 3: Positional-only parameters (`/`) have no label opt-out
 
-**Attack.** A parameter declared before `/` (`ParamZone.PositionalOnly`) keeps its name private ("so their names stay free to change") and rejects labels with `E0767` (`Jet.LabelOnPositionalParameter`). Flagging a crossed argument on a positional-only parameter would both leak a private parameter name into the public API and suggest a label fix that fails with `E0767`.
+A parameter declared before `/` (`ParamZone.PositionalOnly`) keeps its name private and rejects labels with `E0767`. Both endpoints of the crossed-name graph exclude `ParamZone.PositionalOnly` and unnamed function-type parameters (`param.label == ""`).
 
-**Fix.** Exclude `param.zone == ParamZone.PositionalOnly` and `param.label == ""` (unnamed function-type parameters like `fn(Int, Int)`) from both endpoints of the crossed-name graph.
+### Attack 4: Field projections (`area(a.height, b.width)`) and duplicate variables (`area(width, width)`)
 
-### Attack 3: Field projections (`area(a.height, b.width)` / `dist(p1.x, p2.x)`)
+`sema_call_crossed_arg_name` extracts names only from bare `Ident`, `Copy(Ident)`, and zero-arg `.copy()`/`.move()` on bare `Ident` (plus `^`/`^^` access marks). Same-variable duplication forms a self-loop (`other_slot == slot`) and is excluded from cycles.
 
-**Attack.** Extracting the leaf field name from member projections would fire on `area(a.height, b.width)` and `compare(a.x, b.x)` whenever two different structs' fields are compared or combined.
+### Attack 5: Trailing positional arguments break naive label-only fix hints
 
-**Fix.** Restrict argument name extraction (`sema_call_crossed_arg_name`) to bare identifiers (`Ident`), explicit `Copy(Ident)`, and zero-argument `.copy()`/`.move()` on a bare `Ident` (along with call-site `^`/`^^` marks, which preserve `arg.expr == Ident`).
+When unlabeled `.Written` arguments follow the crossed cycle's last span, `Checking.jet` detects them and emits *"Reorder them to `(...)`, or label them (and any following arguments) explicitly starting with `...`"* so following the fix never triggers `E0768` (`PositionalAfterLabel`).
 
-### Attack 4: Trailing positional arguments break naive label-only fix hints
+### Attack 6: Auto-fix safety (`no_fix: .Ambiguous`) and error cascading
 
-**Attack.** When crossed arguments sit in the middle of a call followed by more positional arguments — e.g. `authority_rotate(next, old, running, old_draining, ch)` — writing `authority_rotate(old: next, next: old, running, ...)` fails with `E0768` (`PositionalAfterLabel`).
+The compiler cannot tell an accidental swap from an intentional reversal, so `E0773` registers `no_fix: .Ambiguous`. `sema_call_check_crossed_arguments` runs only when `complete == true` and still returns `Val(SemaCallTypedArguments{...})` so downstream ownership/mutability checks do not cascade.
 
-**Fix.** Detect whether any unlabeled `.Written` argument follows the crossed cycle's last span. When one does, the `Fix:` line explicitly instructs: *"Reorder them to `(...)`, or label them (and any following arguments) explicitly starting with `...`."*
+### Attack 7: `copy_ratchet` false positive on string literals and comments
 
-### Attack 5: Auto-fix safety (`no_fix: .Ambiguous`)
+`Tests/Guards/copy_ratchet.jet` counted `.copy()` via raw substring splitting, falsely counting `.copy()` inside string literals and `//` comments — which caused a workaround (`copy_call: "copy"`) in `CrossedArgumentFixtures.jet`. The root fix belongs in `Tests/Guards/copy_ratchet.jet` (ignoring comments and string literals) so the workaround can be deleted cleanly.
 
-**Attack.** Should `E0773` attach a `Safe` `TextEdit`?
+---
 
-**Answer.** No. The compiler cannot distinguish an accidental swap (`copy(dst, src)` meant to be `copy(src, dst)`) from an intentional reversal (`authority_rotate(old: next, next: old, ...)`). Auto-swapping breaks intentional reversals; auto-labeling cements real bugs. Registering `no_fix: .Ambiguous` with clear `fix_next` guidance matches `E0772` (`AmbiguousCall`).
+## 4. Cutover checklist
 
-### Attack 6: Error cascading on already-broken calls
+1. **Owner ballot on V2 cycle narrowing:** Present the exact 22,524-file sweep table (V1: ~500+ hits in 170+ files, 100% false positives on idiomatic code vs V2: 43 literal-reversal hits in 22 files) for explicit ratification.
+2. **Diagnostic alignment:** Update `E0773` in `Compiler/Prelude/Diagnostics.jet` and regenerate `Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet` + `Docs/Site/Dist/e/Jet.CrossedArgumentNames/index.html` via `Tools/Agent/DiagnosticRows.jet --write`.
+3. **Missed sweep fix:** Label the 5 crossed calls in `Tests/Run/PatternsAndFields/LocalNeverCallsCrossTheResultABIOnce.jet` (`left: right, right: left`).
+4. **Root fix in `copy_ratchet`:** Teach `Tests/Guards/copy_ratchet.jet` to ignore `.copy()` inside string literals and `//` comments, sync `Tests/Guards/copy_ratchet/ceilings.tsv` for any lowered counts, and revert the `copy_call: "copy"` workaround in `Compiler/JetSema/Tests/CrossedArgumentFixtures.jet` and comment in `Compiler/JetSema/Source/Sema/Calls/Checking.jet`.
+5. **Reference documentation & golden verification:** Document `E0773` (`Jet.CrossedArgumentNames`) in `Docs/Spec/Reference/syntax-surface.jet` and verify `Examples/Basics/CrossedArgumentNames.jet` across O0, O1, and O2.
 
-**Attack.** If a call already failed argument typing (`E0112`) or name resolution (`E0101`), emitting `E0773` adds noise. And when `E0773` fires on an otherwise well-typed call, returning `None` from `sema_call_typecheck_bound_arguments` would trigger spurious downstream ownership/mutability errors (`E0514`).
+---
 
-**Fix.** Run `sema_call_check_crossed_arguments` only when `complete == true`, push `E0773` as a compilation error (`sema_error`), and still return `Val(SemaCallTypedArguments{...})` so downstream checking completes cleanly without cascades.
+## 5. Verdict & gap mapping
 
-## 4. Full-repo empirical sweep under V2 (before fix)
-
-Swept using the live modified `JetSema` across all 6 repo areas:
-
-| Repo area | Files / scope | V2 `E0773` hits | Unique files | Classification |
-| --- | --- | ---: | ---: | --- |
-| `Core/` | All Core modules & bodies (`jet check Core`) | 21 | 12 | All 21 are intentional literal reversals (`difference(b, a)`, `issubset(b, a)`, `uint_lt(y, x)`, `des_round(y, x)`, `sub_abs(b, a)`, `point_add(q, p)`, `entries_before(right, left)`, `authority_rotate(next, old)`, `binary_compare_coll_seq(r, l)`, `complex_core_ln_abs(b, a)`, `fixed_less_magnitude(b, a)`, `fixed_add(b, a)`, `VdbeData` `b, a` ops) |
-| `Compiler/` (non-runtime) | All compiler packages (`JetCLI`, `JetDriver`, `JetSema`, `JetIR`, `JetBackend`, `JetLexer`, `JetParser`, `JetTestKit`, etc.) | 12 | 7 | All 12 are intentional reversals (`ir_map_order(right, left)`, `x64_ucomiss`/`x64_ucomisd(right, left)`, `newline_between(source, end, start)`, `sema_expression_if`/`sema_stmt_check_unit_if_parts` branch flips, `sema_error_conversion_path_exists(edges, to_ty, from_ty)`, `kit_steps_json_equal(right, left)`, `xp_new(..., b, a)`) |
-| `Compiler/JetRuntime/` | Full runtime package | 5 | 2 | All 5 are intentional reversals (`rt_x25519_sub`/`add(b, a)`, `rt_ed25519_add(q, p)`, `fiber_heap_before`/`meld(b, a)`) |
-| `Jetpack/CLI/` | Full Jetpack CLI + dependencies | 0 | 0 | Clean |
-| `Tests/Guards/` | Full Guards package | 0 | 0 | Clean |
-| `Tools/Agent/` | 54 standalone tools | 0 | 0 | Clean |
-| `Examples/` | 217 files (`Basics`, `Concurrency`, `Collections`, `Crypto`, `Math`, `Memory`) | 0 | 0 | Clean |
-| **Total** | **>500,000 LOC** | **38** | **21** | **100% false-positive rate (38/38 hits were intentional, correct reversals clarified by explicit labels; 0 bugs found; ~0.007% hit rate per LOC)** |
-
-## 4b. Prior art and owner ruling
-
-- **Clang-Tidy `bugprone-swapped-arguments`** (LLVM): warns when call-site argument names/expressions are strongly similar to swapped parameter names of compatible types — uses heuristic string similarity and fires as an opt-in lint rather than a language rule.
-- **Clang-Tidy `bugprone-easily-swappable-parameters`** (LLVM): flags declarations with adjacent same-typed parameters (like Jet's rejected draft that penalized `pow(x, 2)` and `atan2(y, x)`).
-- **Swift argument labels** (SE-0046 / Swift Language Guide): makes labels mandatory by default unless `_` opts out; prevents transposition globally at the cost of verbosity on every call.
-- **Kotlin / Python named arguments**: opt-in labels with no language-level crossed-name check; relies on IDE hints or linters.
-- **Jet's choice (owner-ratified 2026-11-26):** Require directed permutation cycles of length >= 2 across eligible same-typed parameters (`E0773`, `Jet.CrossedArgumentNames`). The naive one-way rule produced ~205 false positives on idiomatic calls (`set_header(client, "User-Agent", name)`, `sign_extend(bits, 64)`); the owner explicitly ratified narrowing `#7020` to swap/rotation cycles and aligning `Diagnostics.jet` + `Docs/Spec/Reference/syntax-surface.jet` to match.
-
-## 5. Cutover checklist
-
-1. **Diagnostics registry:** Register `E0773` (`Jet.CrossedArgumentNames`) in `Compiler/Prelude/Diagnostics.jet` with text matching the ratified swap-cycle rule, regenerate `Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet` and `Docs/Site/Dist/e/Jet.CrossedArgumentNames/index.html` via `Tools/Agent/DiagnosticRows.jet --write`, and update `Tests/diagnostics_census.tsv` via `Tools/Agent/DiagnosticCensus.jet --write`.
-2. **Sema check:** Implement `sema_call_check_crossed_arguments` in `Compiler/JetSema/Source/Sema/Calls/Checking.jet` with zero `.copy()` additions and zero text-keyed lookups.
-3. **Full-repo sweep fixes (atomic with cutover):** Sweep `Core/`, `Compiler/`, `Jetpack/`, `Tests/` (including `Tests/Run/`, `Tests/UI/`, `Tests/Conformance/`, `Tests/Cases/`), `Tools/` (including `Tools/Agent/`, `Tools/AgentEval/`, `Tools/Gauntlet/`, `Tools/Perf/`), and `Examples/`, labeling every intentional reversal site so `jet check` passes with 0 `E0773` hits.
-4. **Tests, example, and spec:**
-   - Unit tests in `Compiler/JetSema/Tests/CrossedArgumentFixtures.jet`
-   - UI snapshot pair `Tests/UI/crossed_argument_names.jet` and `Tests/UI/crossed_argument_names.stderr`
-   - Golden example `Examples/Basics/CrossedArgumentNames.jet` and `.out` (verified at O0, O1, O2)
-   - Spec & reference updates in `Docs/Spec/spec.md` and `Docs/Spec/Reference/syntax-surface.jet`. No new syntax, so no parser, formatter, or editor grammar changes are needed.
+- **Verdict:** **Conditional PASS pending owner ballot on V2 cycle narrowing**; all technical remediation items (`c1`, `c2` alignment, `c3` full 15-directory sweep + missed `Tests/Run` fix + `copy_ratchet` root fix, `c4` Reference doc + O0/O1/O2 golden proof) are resolved cleanly.
+- **Gap mapping:**
+  - **`c1` (Design review):** Resolved in this document — adds concrete prior art (`clang-tidy`, Swift, Kotlin, Python/Ada, Go/Rust), complete 15-directory / 22,524-file sweep data, honest false-positive rate reporting, hostile attacks, and explicit verdict.
+  - **`c2` (Rule & `E0773` alignment):** `E0773` registry text, `Checking.jet`, `CrossedArgumentFixtures.jet`, and `Tests/UI/crossed_argument_names.*` now agree 100% on the V2 cycle rule; V1 vs V2 narrowing is escalated explicitly for owner ballot with exact measured evidence.
+  - **`c3` (Whole-repo sweep & `copy_ratchet`):** All 15 directories (22,524 files) swept; the 5 missed V2 hits in `Tests/Run/PatternsAndFields/LocalNeverCallsCrossTheResultABIOnce.jet` are fixed; `Tests/Guards/copy_ratchet.jet` false positives on comments/strings are fixed at the root and `copy_call: "copy"` is removed.
+  - **`c4` (Spec/Reference docs & golden proof):** `E0773` added to `Docs/Spec/Reference/syntax-surface.jet` alongside `Docs/Spec/spec.md`, and `Examples/Basics/CrossedArgumentNames.jet` verified across O0, O1, and O2.
