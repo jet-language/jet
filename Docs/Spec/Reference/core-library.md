@@ -594,6 +594,29 @@ AFP, and WebDAV) receive **no untested atomicity or durability promise** and are
 the `db_crash_reopen` crash-consistency harness alongside timeouts, invalid oracles, unsafe
 sync settings, and incomplete crash schedules.
 
+### Service trees and typed workers
+
+`core.service` builds supervised workers directly from top-level functions on a
+`ServiceTree` (`service.tree(name)`):
+
+- `tree.worker(name, handler, capacity:)` registers a worker whose handler
+  `fn(Q) -> R Err!` (or infallible `fn(Q)` / `fn(Q) -> R`) runs once per
+  message in send order on its own task and returns `Endpoint<Q, R>`.
+- `tree.stateful_worker(name, handler, state:, capacity:)` keeps a `^S` first
+  parameter across messages and restarts from `state:` if the worker fails.
+- `tree.batched_worker(name, handler, batch:, wait:, capacity:)` gathers up to
+  `batch` waiting messages (waiting at most `wait`) and passes `[Q]` to the
+  handler, returning `Endpoint<Q, ()>`.
+- `endpoint.send(message)` accepts only the worker's message type `Q`
+  (`Jet.ValueTypeMismatch` / `E0112` otherwise; an enum handler that omits a
+  case fails with `Jet.NonExhaustiveDispatch` / `E0307`) and refuses endpoints
+  whose handler returns a non-`()` reply, guiding callers to `endpoint.call`.
+- `endpoint.call(message)` waits for the handler's reply and returns
+  `R ServiceError!`; if the worker fails mid-message, `call` returns
+  `ServiceError.Ambiguous`.
+- For `Q: [Encode, Decode]`, `endpoint.send_durable(message, key:)` queues
+  durable at-least-once deliveries under an idempotency key.
+
 ### Examples in the repository
 
 Executable examples are organized by capability. Useful entry points for this
@@ -607,6 +630,9 @@ part include:
   for capability-bound I/O;
 - [`Examples/Data/JSON/JSONIntegerFidelity.jet`](../../../Examples/Data/JSON/JSONIntegerFidelity.jet)
   for typed encoding behavior;
+- [`Examples/Concurrency/ServiceWorkers.jet`](../../../Examples/Concurrency/ServiceWorkers.jet)
+  and [`Examples/Concurrency/Services/ServiceWorkers.jet`](../../../Examples/Concurrency/Services/ServiceWorkers.jet)
+  for typed service workers, replies, kept state, and batching;
 - [`Examples/Math/Compute/ComputeTensor.jet`](../../../Examples/Math/Compute/ComputeTensor.jet)
   and [`app_live.jet`](../../../Examples/Tooling/DevLoop/AppLive.jet)
   for compute and web surfaces;
