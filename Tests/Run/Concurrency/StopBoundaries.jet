@@ -19,7 +19,7 @@ ParseError: struct {
 }
 
 guarded: fn(name: String) -> Stream<Int> {
-    ^marker: CleanupMarker{name: name}
+    marker: CleanupMarker{name: name}
     defer close(marker)
     emit(1)
     emit(2)
@@ -33,7 +33,7 @@ check: fn(name: String, value: Int) -> Int ParseError! {
 
 consume: fn(name: String) -> Int ParseError! {
     ^total: 0
-    loop value in guarded(name) -> total += check(name, value)
+    loop value in guarded(name) -> total += check(name, value)?
     Ok(total)
 }
 
@@ -41,7 +41,7 @@ consume_until_cancel: fn(started: Sender<Int>, gate: Receiver<Int>) -> Int {
     ^total: 0
     loop value in guarded("task") {
         total += value
-        started.send(value)
+        started.send(value)?
         _: gate.receive() ?? 0
     }
     total
@@ -81,7 +81,7 @@ run: fn() {
     // (d) the consuming task is canceled while it waits.
     { sender: started_tx, receiver: started_rx }: channel<Int>(capacity: 1)
     { sender: gate_tx, receiver: gate_rx }: channel<Int>(capacity: 1)
-    worker: task consume_until_cancel(started_tx, gate_rx)
+    worker: task consume_until_cancel(started_tx, gate_rx)?
     print("task: started with {started_rx.receive() ?? -1}")
     worker.cancel()
     if worker.join() == {
@@ -91,7 +91,7 @@ run: fn() {
     gate_tx.close()
 
     // (e) dropping a borrowed adapter early leaves the owner intact.
-    ^items: [1, 2, 3]
+    items: [1, 2, 3]
     loop scaled in items.lazy().map(fn(n: Int) { n * 10 }) {
         print("borrowed: first {scaled}")
         break

@@ -80,8 +80,8 @@ cell: fn(array: LabeledArray, row_label: String, col_label: String) -> Float? {
     row_axis: find_text(array.dims, "row")
     col_axis: find_text(array.dims, "col")
     if row_axis == .None || col_axis == .None -> return None
-    ^row_index: row_axis ?? 0
-    ^col_index: col_axis ?? 0
+    row_index: row_axis ?? 0
+    col_index: col_axis ?? 0
     if row_index >= array.coords.len() || col_index >= array.coords.len() -> return None
 
     row_coordinate: array.coords[row_index]
@@ -119,11 +119,11 @@ chunk_count: fn(plan: ChunkedArray) -> Int {
 // materialized chunk; no nested list stands in for compute storage.
 read_chunk: fn(plan: ChunkedArray, index: Int) -> Tensor {
     if index < 0 || index >= chunk_count(plan) -> panic("chunk index out of bounds")
-    ^start: index * plan.chunk_size
+    start: index * plan.chunk_size
     ^values: [Float]{}
     ^offset: 0
     loop offset < plan.chunk_size {
-        ^position: start + offset
+        position: start + offset
         if position >= plan.length -> break
         value: compute.get(plan.source, [position]) ?? panic("chunk read")
         values.push(value)
@@ -137,14 +137,14 @@ map_chunk: fn(plan: ^ChunkedArray, index: Int, f: fn(Float) -[]> Float) -> Tenso
     chunk: read_chunk(plan, index)
     values: compute.to_list(chunk)
     ^mapped: [Float]{}
-    loop value in values -> mapped.push(f(value))
+    loop value in values -> mapped.push(f(value)?)
     return compute.from_list(mapped) ?? panic("mapped chunk")
 }
 
 map_all: fn(plan: ^ChunkedArray, f: fn(Float) -[]> Float) -> Tensor {
     ^mapped: [Float]{}
     loop index in 0..<chunk_count(plan) {
-        chunk: map_chunk(plan, index, f)
+        chunk: map_chunk(^plan, index, f)?
         values: compute.to_list(chunk)
         loop value in values -> mapped.push(value)
     }
@@ -179,7 +179,7 @@ decode_ppm: fn(source: String) -> ImageArray Err! {
     if width <= 0 || height <= 0 -> return Err("PPM dimensions must be positive")
     if max_value <= 0 -> return Err("PPM maximum must be positive")
 
-    ^expected: width * height * 3
+    expected: width * height * 3
     ^values: [Float]{}
     ^index: 4
     loop index < tokens.len() {
@@ -211,12 +211,12 @@ resize_nearest: fn(image: ImageArray, new_width: Int, new_height: Int) -> ImageA
     loop y < new_height {
         ^x: 0
         loop x < new_width {
-            ^source_y: y * image.height /% new_height
-            ^source_x: x * image.width /% new_width
+            source_y: y * image.height /% new_height
+            source_x: x * image.width /% new_width
             ^channel: 0
             loop channel < image.channels {
                 value: compute.get(image.pixels, [source_y, source_x, channel]) ?? panic("resize read")
-                compute.set(out, [y, x, channel], value) ?? panic("resize write")
+                compute.set(^out, [y, x, channel], value) ?? panic("resize write")
                 channel += 1
             }
             x += 1
@@ -243,8 +243,8 @@ grayscale: fn(image: ImageArray) -> ImageArray {
             red: compute.get(image.pixels, [y, x, 0]) ?? panic("red read")
             green: compute.get(image.pixels, [y, x, 1]) ?? panic("green read")
             blue: compute.get(image.pixels, [y, x, 2]) ?? panic("blue read")
-            ^gray: red * 0.3 + green * 0.59 + blue * 0.11
-            compute.set(out, [y, x, 0], gray) ?? panic("gray write")
+            gray: red * 0.3 + green * 0.59 + blue * 0.11
+            compute.set(^out, [y, x, 0], gray) ?? panic("gray write")
             x += 1
         }
         y += 1

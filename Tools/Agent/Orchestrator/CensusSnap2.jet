@@ -48,9 +48,9 @@ jetenv: fn(g: String, jet: String, args: Sh, stack: Bool{true}) -> ProcessSpec {
 // status, 1 when `out` can't be written.
 pass: fn(spec: ProcessSpec, out: String, errors: String) -> Int {
     files.write(out, "") ?? return 1
-    receipt: spec.run()
-    files.write(out, receipt.output)
-    files.write(errors, receipt.errors)
+    receipt: spec.run()?
+    files.write(out, receipt.output)?
+    files.write(errors, receipt.errors)?
     process.exit_status(receipt)
 }
 
@@ -59,7 +59,7 @@ rows: fn(tsv: String) -> Int { files.read_or(tsv, "").lines().skip(1).len() }
 
 // Prints the first `limit` lines census-errors.mjs gives for a keep-going report.
 census_errors: fn(g: String, tsv: String, limit: Int) {
-    Sh{"node {"{g}/census-errors.mjs"} {tsv} ."}.spec().stderr(.Stdout).run().output.first_lines(limit).each(fn(line) { print(line) })
+    Sh{"node {"{g}/census-errors.mjs"} {tsv} ."}.spec().stderr(.Stdout).run()?.output.first_lines(limit).each(fn(line) { print(line) })
 }
 
 // A build row's kind, code and message, from its fields.
@@ -86,7 +86,7 @@ runtime: fn(g: String, self_jet: String, out: String, id: String) {
     built: "Compiler/JetCLI/.jet/build/jet-runtime"
     if files.is_file("Compiler/Toolchain/RuntimePack.jet") {
         if !files.exists(beside) && files.is_dir(built) {
-            files.symlink(files.canonicalize(built), beside)
+            files.symlink(files.canonicalize(built)?, beside)?
         }
         if !files.is_file("{beside}/native.key") {
             print("runtime rc=1 (no jet-runtime/native.key beside {self_jet})")
@@ -94,25 +94,25 @@ runtime: fn(g: String, self_jet: String, out: String, id: String) {
         }
         return print("runtime rc=0 (jet build Compiler)")
     }
-    packed: Sh{"bash {"{g}/runtime-pack-check.sh"} {self_jet} . {"{out}/runtime"} {id}"}.spec().stderr(.Stdout).run()
+    packed: Sh{"bash {"{g}/runtime-pack-check.sh"} {self_jet} . {"{out}/runtime"} {id}"}.spec().stderr(.Stdout).run()?
     packed.output.lines().each(fn(line) { print(line) })
     if process.exit_status(packed) != 0 -> process.exit(1)
-    files.symlink(files.canonicalize("{out}/runtime/out"), beside, replace: true)
+    files.symlink(files.canonicalize("{out}/runtime/out")?, beside, replace: true)?
 }
 
 // The hosted Jetpack pass with the compiler just built.
 jetpack: fn(g: String, self_jet: String, out: String, id: String) {
     home: "{out}/tmp.jetpack.{sys.pid()}"
-    files.create_dir_all(home)
+    files.create_dir_all(home)?
     log: "{out}/jetpack.log"
     files.write(
         log,
         Sh{"bash {"{g}/jpwrap.sh"} check --hosted"}.spec()
             .env("HOME", home).env("JET_HOME", "{home}/.jet").env("JET", self_jet).env("JET_COMPILER_IDENTITY", id)
             .env("JET_TOOLCHAIN_ROOT", ".").env("JETPACK_WORKER", "precommit").env("JET_STATE_ROOT", "{out}/jetpack-state")
-            .timeout(time.duration_seconds(1200)).stderr(.Stdout).run().output,
-    )
-    files.remove_all(home)
+            .timeout(time.duration_seconds(1200)).stderr(.Stdout).run()?.output,
+    )?
+    files.remove_all(home)?
     text: files.read_or(log, "")
     if text.contains("JETPACK HOSTED OK") -> return print("jetpack rc=0")
     print("jetpack rc=1 (see {log})")
@@ -126,7 +126,7 @@ snapshot: fn(worktree: String, tree: String, named: [String]) {
     // `rm -rf` and `rm -f`: a path already gone is no failure.
     ^done: files.best_effort()
     done.remove_all(tree)
-    files.create_dir_all(tree)
+    files.create_dir_all(tree)?
     exported: if process.pipeline([Sh{"git -C {worktree} archive HEAD"}.spec(), Sh{"tar -x -C {tree}"}.spec()]) == {
         .Ok(receipt) -> receipt.success
         .Err(_) -> false
@@ -138,8 +138,8 @@ snapshot: fn(worktree: String, tree: String, named: [String]) {
     loop path in named {
         if {
             files.exists("{worktree}/{path}") -> {
-                files.create_dir_all("{tree}/{files.dirname(path)}")
-                files.copy("{worktree}/{path}", "{tree}/{path}")
+                files.create_dir_all("{tree}/{files.dirname(path)}")?
+                files.copy("{worktree}/{path}", "{tree}/{path}")?
             }
             else -> done.remove("{tree}/{path}")
         }
@@ -148,33 +148,33 @@ snapshot: fn(worktree: String, tree: String, named: [String]) {
 
 run: fn() {
     named: process.args()
-    r: roots.all()
+    r: roots.all()?
     g: "{r["JET_STATE_ROOT"]}/scratch/Main"
     run_root: r["JET_RUN_ROOT"]
-    files.create_dir_all(run_root)
+    files.create_dir_all(run_root)?
     // Its own lock AND its own directories: precommit censuses never queue behind lanes' long checks, and
     // never share r14 with Tools/Agent/land/census-snap.sh (vbatch's launch census).
-    _held: files.lock("{run_root}/precommit-census.lock")
+    _held: files.lock("{run_root}/precommit-census.lock")?
     prepared: process.env_get_or("CENSUS_TREE", "")
     tree: process.env_nonempty("CENSUS_TREE") ?? "{r["JET_SCRATCH_ROOT"]}/discovery/r14p/snap"
-    compiler: files.canonicalize(process.env_nonempty("CENSUS_JET_DIR") ?? r["JET_SEED"])
+    compiler: files.canonicalize(process.env_nonempty("CENSUS_JET_DIR") ?? r["JET_SEED"])?
     id: process.env_nonempty("CENSUS_JET_IDENTITY") ?? files.read_or("{compiler}/IDENTITY", "").trim()
     at: process.env_nonempty("CENSUS_OUT") ?? "{r["JET_SCRATCH_ROOT"]}/discovery/r14p/census"
     ^done: files.best_effort()
     done.remove_all(at)
-    files.create_dir_all(at)
-    if prepared == "" -> snapshot(r["JET_DEV_WORKTREE"], tree, named)
+    files.create_dir_all(at)?
+    if prepared == "" -> snapshot(r["JET_DEV_WORKTREE"], tree, named)?
     // From here on, a relative root or report names a path from the tree, as in the original.
     sys.set_current_dir(tree) ?? process.fail(2, "census: cd {tree}: {err}")
     seed: "{compiler}/jet"
-    check_rc: pass(jetenv(g, seed, Sh{"check --keep-going {"--keep-going-report={at}/check-keep-going.tsv"} --threads 12 Compiler/JetCLI"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_TOOLCHAIN_ROOT") ?? "."), "{at}/check.out", "{at}/check.err")
+    check_rc: pass(jetenv(g, seed, Sh{"check --keep-going {"--keep-going-report={at}/check-keep-going.tsv"} --threads 12 Compiler/JetCLI"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_TOOLCHAIN_ROOT") ?? "."), "{at}/check.out", "{at}/check.err")?
     print("check rc={check_rc}")
     // The keep-going report is the census: a dependency package's errors reach the stderr only as E0626.
-    census_errors(g, "{at}/check-keep-going.tsv", 21)
+    census_errors(g, "{at}/check-keep-going.tsv", 21)?
     if check_rc != 0 -> process.exit(1)
     if process.env_get_or("CENSUS_BUILD", "") == "0" -> process.exit(0)
     done.remove_all("Compiler/JetCLI/.jet/build")
-    build_rc: pass(jetenv(g, seed, Sh{"build --keep-going {"--keep-going-report={at}/build-keep-going.tsv"} --threads 12 Compiler"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_BUILD_ROOT") ?? ".").timeout(time.duration_seconds(1800)), "{at}/build.out", "{at}/build.err")
+    build_rc: pass(jetenv(g, seed, Sh{"build --keep-going {"--keep-going-report={at}/build-keep-going.tsv"} --threads 12 Compiler"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_BUILD_ROOT") ?? ".").timeout(time.duration_seconds(1800)), "{at}/build.out", "{at}/build.err")?
     build_rows_count: rows("{at}/build-keep-going.tsv")
     print("build rc={build_rc} rows={build_rows_count}")
     build_rows("{at}/build-keep-going.tsv")
@@ -193,30 +193,30 @@ run: fn() {
     if ["", "1"].contains(process.env_get_or("CENSUS_GUARDS", "")) {
         limit: process.env_get_or("CENSUS_GUARDS_TIMEOUT", "").to_int() ?? 2400
         guards: jetenv(g, seed, Sh{"test Tests/Guards"}, stack: false).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", ".")
-        files.write("{at}/guards.out", (if limit > 0 -> guards.timeout(time.duration_seconds(limit)) else -> guards).stderr(.Stdout).run().output)
-        gate: Sh{"node {"{g}/guards-gate.mjs"} {"{at}/guards.out"} {"{g}/guards-known.txt"}"}.spec().stderr(.Stdout).run()
+        files.write("{at}/guards.out", (if limit > 0 -> guards.timeout(time.duration_seconds(limit)) else -> guards).stderr(.Stdout).run()?.output)?
+        gate: Sh{"node {"{g}/guards-gate.mjs"} {"{at}/guards.out"} {"{g}/guards-known.txt"}"}.spec().stderr(.Stdout).run()?
         gate.output.lines().each(fn(line) { print(line) })
         print("guards rc={process.exit_status(gate)}")
         if process.exit_status(gate) != 0 -> process.exit(1)
     }
     // The compiler `jet build Compiler` just built (JetCLI's executable target `jet`).
-    self_jet: "{files.canonicalize(".")}/Compiler/JetCLI/.jet/build/jet"
-    runtime(g, self_jet, at, id)
+    self_jet: "{files.canonicalize(".")?}/Compiler/JetCLI/.jet/build/jet"
+    runtime(g, self_jet, at, id)?
     // Self-check pass: the compiler just built checks the compiler packages, then every Core body, with
     // keep-going, as chain s2 does.
     if ["", "1"].contains(process.env_get_or("CENSUS_SELFCHECK", "")) {
         loop {package, name} in
             [{package: "Compiler/JetCLI", name: "selfcheck"}, {package: "Core", name: "selfcheck-core"}] {
             tsv: "{at}/{name}-keep-going.tsv"
-            code: pass(jetenv(g, self_jet, Sh{"check --keep-going {"--keep-going-report={tsv}"} --threads 12 {package}"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", ".").timeout(time.duration_seconds(1200)), "{at}/{name}.out", "{at}/{name}.err")
+            code: pass(jetenv(g, self_jet, Sh{"check --keep-going {"--keep-going-report={tsv}"} --threads 12 {package}"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", ".").timeout(time.duration_seconds(1200)), "{at}/{name}.out", "{at}/{name}.err")?
             count: rows(tsv)
             print("{name} rc={code} rows={count}")
-            census_errors(g, tsv, 11)
+            census_errors(g, tsv, 11)?
             if code != 0 || count != 0 -> process.exit(1)
         }
     }
     // Hosted Jetpack pass, when a named file is under Jetpack/: the compiler census alone never compiles Jetpack.
     if named.any(fn(path) { path.starts_with("Jetpack/") }) && ["", "1"].contains(process.env_get_or("CENSUS_JETPACK", "")) {
-        jetpack(g, self_jet, at, id)
+        jetpack(g, self_jet, at, id)?
     }
 }

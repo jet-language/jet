@@ -59,23 +59,23 @@ migrate: fn(orders: db.DBScope) {
 }
 
 login: fn(req: HTTPRequest, operator: String, stored: crypto.PasswordHash) -> HTTPResponse HTTPError! {
-    body: req.json<contract.LoginRequest>() ?? return backend.error_response(req, 400, "malformed-json", "request body is not LoginRequest")
+    body: req.json<contract.LoginRequest>() ?? return backend.error_response(req, 400, "malformed-json", "request body is not LoginRequest")?
     session: if body.user == operator -> backend.issue_session(body.user, crypto.Secret.from_text(body.password), stored, time.now().to_unix_ms(), SESSION_TTL_MS) else -> ""
     if session == "" {
-        return backend.error_response(req, 401, "unauthorized", "invalid user name or password")
+        return backend.error_response(req, 401, "unauthorized", "invalid user name or password")?
     }
     Ok(http_server.json(200, contract.LoginResponse{session: session}) ?? return Err(err))
 }
 
 create_order: fn(req: HTTPRequest, orders: db.DBScope) -> HTTPResponse HTTPError! {
-    session: auth.session_validate(req.header("x-session") ?? "", time.now().to_unix_ms()) ?? return backend.error_response(req, 401, "unauthorized", "a valid session is required")
-    body: req.json<contract.OrderRequest>() ?? return backend.error_response(req, 400, "malformed-json", "request body is not OrderRequest")
+    session: auth.session_validate(req.header("x-session") ?? "", time.now().to_unix_ms()) ?? return backend.error_response(req, 401, "unauthorized", "a valid session is required")?
+    body: req.json<contract.OrderRequest>() ?? return backend.error_response(req, 400, "malformed-json", "request body is not OrderRequest")?
     if body.item == "" || body.quantity <= 0 {
-        return backend.error_response(req, 422, "invalid-order", "item and positive quantity are required")
+        return backend.error_response(req, 422, "invalid-order", "item and positive quantity are required")?
     }
     owner: auth.session_user(session)
-    _inserted: orders.execute(SQL{"INSERT INTO orders (item, quantity, owner) VALUES ({body.item}, {body.quantity}, {owner})"}) ?? return backend.error_response(req, 503, "store-unavailable", "the order was not stored")
-    row: orders.query_one(SQL{"SELECT max(id) AS id FROM orders"}) ?? return backend.error_response(req, 503, "store-unavailable", "the order was not stored")
+    _inserted: orders.execute(SQL{"INSERT INTO orders (item, quantity, owner) VALUES ({body.item}, {body.quantity}, {owner})"}) ?? return backend.error_response(req, 503, "store-unavailable", "the order was not stored")?
+    row: orders.query_one(SQL{"SELECT max(id) AS id FROM orders"}) ?? return backend.error_response(req, 503, "store-unavailable", "the order was not stored")?
     order_id: db.row_int(row, "id") ?? 0
     Ok(http_server.json(201, contract.OrderResponse{order_id: order_id, item: body.item, quantity: body.quantity, api: contract.API_VERSION}) ?? return Err(err))
 }
@@ -94,9 +94,9 @@ run: fn() {
     mux.request_id()
     // Liveness and readiness: the service answers only once it is migrated
     // and listening.
-    mux.get("/health", fn(req: HTTPRequest) { http_server.json(200, contract.Health{status: "ok", api: contract.API_VERSION}) })
-    mux.post("/login", fn(req: HTTPRequest) { login(req, operator.copy(), stored.copy()) })
-    mux.post("/orders", fn(req: HTTPRequest) { create_order(req, orders.copy()) })
+    mux.get("/health", fn(req: HTTPRequest) { http_server.json(200, contract.Health{status: "ok", api: contract.API_VERSION})? })
+    mux.post("/login", fn(req: HTTPRequest) { login(req, operator.copy(), stored.copy())? })
+    mux.post("/orders", fn(req: HTTPRequest) { create_order(req, orders.copy())? })
 
     bound: mux.bind(config.address, deadline: 5s) ?? process.fail(CONFIG_ERROR, "listen on {config.address}: {err}")
     address: bound.local_addr() ?? process.fail(CONFIG_ERROR, "listener address: {err}")

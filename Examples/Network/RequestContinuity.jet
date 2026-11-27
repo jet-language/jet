@@ -62,7 +62,7 @@ pay: fn(path: String, ledger: Shared<Ledger>, request: HTTPRequest) -> HTTPRespo
 // Every request holds one pool lease while it runs.
 admit: fn(pool: DBPool, path: String, ledger: Shared<Ledger>, request: HTTPRequest) -> HTTPResponse HTTPError! {
     lease: pool.acquire(deadline: 1s) ?? return Ok(http_server.response(503, "pool busy"))
-    response: pay(path, ledger, request)
+    response: pay(path, ledger, request)?
     lease.close() ?? return Ok(http_server.response(500, "lease"))
     Ok(response)
 }
@@ -100,7 +100,7 @@ payments: fn(path: String) -> String {
 }
 
 run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
-    scratch: files.temp_dir("request-continuity")
+    scratch: files.temp_dir("request-continuity")?
     path: "{scratch.path}/payments.sqlite"
     setup: db.open(path)
     scoped: setup.with_policy(db.policy("payments", "true") ?? panic("policy"), "service")
@@ -110,19 +110,19 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     pool: db.pool(path, max: 4) ?? panic("pool")
     print("pool ready before the app: {pool.ready() ?? false}")
     ledger: Shared{Ledger{lines: [String]{}}}
-    app: web.app().post("/pay", fn(request: HTTPRequest) { admit(pool.copy(), path.copy(), ledger.copy(), request) })
-    listening: app.bind("127.0.0.1:0")
-    addr: listening.local_addr()
+    app: web.app().post("/pay", fn(request: HTTPRequest) { admit(pool.copy(), path.copy(), ledger.copy(), request)? })
+    listening: app.bind("127.0.0.1:0")?
+    addr: listening.local_addr()?
     serving: task { listening.serve() ?? panic("serve") }
 
     // ana's request is held while bo's runs start to finish.
-    ana: send(addr, "ana", "hold rollback", 0)
-    bo: send(addr, "bo", "commit", 0)
+    ana: send(addr, "ana", "hold rollback", 0)?
+    bo: send(addr, "bo", "commit", 0)?
     print("first reply: {reply(bo)}")
     print("second reply: {reply(ana)}")
 
     // cy hangs up before the reply; the payment still commits.
-    cy: send(addr, "cy", "slow", 0)
+    cy: send(addr, "cy", "slow", 0)?
     close(cy)
     ^polls: 0
     loop ledger_size(ledger) < 3 && polls < 400 {
@@ -132,25 +132,25 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     print("cy hung up before the reply")
 
     // dee's deadline passed before dispatch.
-    dee: send(addr, "dee", "commit", time.now().to_unix_ms() - 1)
+    dee: send(addr, "dee", "commit", time.now().to_unix_ms() - 1)?
     print("dee reply: {reply(dee)}")
 
-    _: listening.shutdown()
-    serving.join()
+    _: listening.shutdown()?
+    serving.join()?
     loop line in ledger.guard_read().value.lines -> print("ledger: {line}")
     print("rows: {payments(path)}")
 
     // The pool outlives the app: a second app uses it, then it drains.
     after: pool.receipt()
     print("after the app: pool ready {pool.ready() ?? false}, leased {after.leased}")
-    second: web.app().post("/pay", fn(request: HTTPRequest) { admit(pool.copy(), path.copy(), ledger.copy(), request) })
-    again: second.bind("127.0.0.1:0")
-    again_addr: again.local_addr()
+    second: web.app().post("/pay", fn(request: HTTPRequest) { admit(pool.copy(), path.copy(), ledger.copy(), request)? })
+    again: second.bind("127.0.0.1:0")?
+    again_addr: again.local_addr()?
     again_serving: task { again.serve() ?? panic("serve again") }
-    eve: send(again_addr, "eve", "commit", 0)
+    eve: send(again_addr, "eve", "commit", 0)?
     print("second app reply: {reply(eve)}")
-    _: again.shutdown()
-    again_serving.join()
+    _: again.shutdown()?
+    again_serving.join()?
     drained: pool.drain(deadline: 2s) ?? panic("drain")
     print("pool drained after both apps: leased {drained.leased}, acquires {drained.acquires}")
     print("rows: {payments(path)}")
