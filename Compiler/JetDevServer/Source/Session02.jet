@@ -243,7 +243,7 @@ impl ResidentDevSession {
     }
 
     checkpoint: fn(^self, name: String) -> SessionCheckpoint Err! {
-        session_validate_devtools_text(name, "checkpoint name")
+        session_validate_devtools_text(name, "checkpoint name")?
         ^state: self.recording ?? return Err(session_recording_unavailable())
         checkpoint: state.recording.checkpoint(state.cursor) ?? return Err("{err}")
         state.checkpoints[name] = checkpoint
@@ -253,7 +253,7 @@ impl ResidentDevSession {
     }
 
     restore: fn(^self, name: String) -> ReplayProjection Err! {
-        session_validate_devtools_text(name, "checkpoint name")
+        session_validate_devtools_text(name, "checkpoint name")?
         ^state: self.recording ?? return Err(session_recording_unavailable())
         checkpoint: state.checkpoints.get(name) ?? return Err("{RecordingError.CheckpointUnavailable}")
         state.cursor = state.recording.restore_checkpoint(checkpoint) ?? return Err("{err}")
@@ -310,21 +310,21 @@ impl ResidentDevSession {
                 if direction != "forward" {
                     return Err("unknown recording step direction `{direction}`")
                 }
-                _: self.step()
+                _: self.step()?
             }
             "skip" -> {
                 count: session_field_count(object, "count") ?? return Err("recording skip requires non-negative count")
-                _: self.skip(count)
+                _: self.skip(count)?
             }
             "checkpoint" -> {
                 name: session_field_text(object, "name") ?? return Err("recording checkpoint requires string name")
-                _: self.checkpoint(name)
+                _: self.checkpoint(name)?
             }
             "restore" -> {
                 name: session_field_text(object, "name") ?? return Err("recording restore requires string name")
-                _: self.restore(name)
+                _: self.restore(name)?
             }
-            "divergence" -> { _: self.divergence() }
+            "divergence" -> { _: self.divergence()? }
             else -> return Err("unknown recording operation `{op}`")
         }
         Ok(self.recording_json())
@@ -346,9 +346,9 @@ impl ResidentDevSession {
                 recording_identity = Val(identity)
             }
         }
-        self.devtools.set_source_identity(Val(JetDevtoolsSourceIdentityFact{source_id: source_id, build_id: build_id, revision: revision, world_id: world_id}))
+        self.devtools.set_source_identity(Val(JetDevtoolsSourceIdentityFact{source_id: source_id, build_id: build_id, revision: revision, world_id: world_id}))?
         first_sequence: self.devtools.next_sequence
-        self.set_recording_identity(recording_identity, Val(first_sequence))
+        self.set_recording_identity(recording_identity, Val(first_sequence))?
         Ok()
     }
 
@@ -387,9 +387,9 @@ impl ResidentDevSession {
         if item_key == None -> item_key = session_selection_field(object, nested, "source_id")
         if item_key == None -> item_key = session_selection_field(object, nested, "output")
         origin: session_selection_field(object, nested, "origin") ?? "host"
-        session_validate_devtools_text(origin, "selection origin")
-        if panel_id == .Val(value) -> session_validate_devtools_text(value, "panel_id")
-        if item_key == .Val(value) -> session_validate_devtools_text(value, "item_key")
+        session_validate_devtools_text(origin, "selection origin")?
+        if panel_id == .Val(value) -> session_validate_devtools_text(value, "panel_id")?
+        if item_key == .Val(value) -> session_validate_devtools_text(value, "item_key")?
         if !clear && panel_id == None && item_key == None {
             return Err("devtools selection has no selected value")
         }
@@ -415,8 +415,8 @@ impl ResidentDevSession {
         }
         panel_json: if clear -> "null" else -> session_optional_json(panel_id)
         item_json: if clear -> "null" else -> session_optional_json(item_key)
-        event: JetDevtoolsEvent.from_parts(session_unix_ms(), origin, "Selection", "session", "{{\"panel_id\":{panel_json},\"item_key\":{item_json},\"cleared\":{clear}}}")
-        _: self.push_devtools_event(event.move())
+        event: JetDevtoolsEvent.from_parts(session_unix_ms(), origin, "Selection", "session", "{{\"panel_id\":{panel_json},\"item_key\":{item_json},\"cleared\":{clear}}}")?
+        _: self.push_devtools_event(event.move())?
         Ok()
     }
 
@@ -424,7 +424,7 @@ impl ResidentDevSession {
         root: foundation_parse_protocol_json(request) ?? return Err("devtools cursor must be valid JSON")
         object: recording_object_fields(root) ?? return Err("devtools cursor must be an object")
         origin: session_field_text(object, "origin") ?? "host"
-        session_validate_devtools_text(origin, "cursor origin")
+        session_validate_devtools_text(origin, "cursor origin")?
         ^cursor_value: recording_lookup(object, "cursor")
         if cursor_value == None -> cursor_value = recording_lookup(object, "sequence")
         ^sequence: Int?{None}
@@ -439,8 +439,8 @@ impl ResidentDevSession {
         }
         self.devtools.set_cursor(sequence)
         sequence_json: if sequence == .Val(number) -> "{number}" else -> "null"
-        event: JetDevtoolsEvent.from_parts(session_unix_ms(), origin, "Cursor", "session", "{{\"sequence\":{sequence_json}}}")
-        _: self.push_devtools_event(event.move())
+        event: JetDevtoolsEvent.from_parts(session_unix_ms(), origin, "Cursor", "session", "{{\"sequence\":{sequence_json}}}")?
+        _: self.push_devtools_event(event.move())?
         Ok()
     }
 }
@@ -450,14 +450,14 @@ impl ResidentDevSession.RecordIndexCaptureSink {
 
     // A skipped capture keeps its skip inside the start fact's eligibility.
     record_capture_start: fn(^self, fact: ^^CaptureStartFact) CaptureSinkError! {
-        self.validate_capture_identity(fact.identity)
+        self.validate_capture_identity(fact.identity)?
         self.capture_fact_list.push(CaptureSessionFact.Start{fact: fact.move()})
         self.trim_capture_facts()
         Ok()
     }
 
     record_capture_fault: fn(^self, fact: ^^CaptureFaultFact) CaptureSinkError! {
-        self.validate_capture_identity(fact.identity)
+        self.validate_capture_identity(fact.identity)?
         self.capture_fact_list.push(CaptureSessionFact.Fault{fact: fact.move()})
         self.trim_capture_facts()
         Ok()

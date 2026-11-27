@@ -51,12 +51,12 @@ assert_no_leaks: fn(label: String, text: String) Never! {
 }
 
 raw_http_request: fn(addr: String, method: String, path: String, extra_headers: String, body: String) -[Net]> String NetError! {
-    stream: net.tcp_connect(addr)
-    ^wire: "{method} {path} HTTP/1.1{CRLF}Host: localhost{CRLF}{extra_headers}Content-Length: {body.bytes().len()}{CRLF}Connection: close{CRLF}{CRLF}{body}"
-    stream.write_bytes(wire.bytes())
+    stream: net.tcp_connect(addr)?
+    wire: "{method} {path} HTTP/1.1{CRLF}Host: localhost{CRLF}{extra_headers}Content-Length: {body.bytes().len()}{CRLF}Connection: close{CRLF}{CRLF}{body}"
+    stream.write_bytes(wire.bytes())?
     ^parts: [String]{}
     loop {
-        chunk: stream.read(8192)
+        chunk: stream.read(8192)?
         if chunk == "" -> break
         parts.push(chunk)
     }
@@ -104,21 +104,21 @@ prove_default_operator_sink: fn() -[FS.Read, Net, Time]> (HTTPError | NetError |
     _: srv.get("/default-boom", fn(_req: HTTPRequest) {
         Err(HTTPError.IO{operation: io_op.copy()})
     })
-    listening: srv.bind("127.0.0.1:0")
-    addr: listening.local_addr()
+    listening: srv.bind("127.0.0.1:0")?
+    addr: listening.local_addr()?
     serving: task {
         listening.serve() ?? panic("serve failed: {err}")
     }
 
-    wire: raw_http_request(addr, "GET", "/default-boom", "", "")
+    wire: raw_http_request(addr, "GET", "/default-boom", "", "")?
     parts: split_http_wire(wire)
     assert(parts.head.starts_with("HTTP/1.1 500 "), "expected 500: {parts.head}")
     assert_no_leaks("default-sink headers", parts.head)
     assert_no_leaks("default-sink body", parts.body)
     assert_eq(parts.body, "Internal Server Error.")
 
-    _: listening.shutdown(grace: 2s)
-    _: serving.join()
+    _: listening.shutdown(grace: 2s)?
+    _: serving.join()?
 
     records: srv.error_records()
     assert_eq(records.len(), 1)
@@ -145,14 +145,14 @@ prove_http_paths: fn() -[DB.Read, FS.Read, FS.Write, Net, Time]> (HTTPError | Ne
     _: srv.mount(MountedService{})
     _: srv.mount("/upload-api", BoomUploads{})
 
-    listening: srv.bind("127.0.0.1:0")
-    addr: listening.local_addr()
+    listening: srv.bind("127.0.0.1:0")?
+    addr: listening.local_addr()?
     serving: task {
         listening.serve() ?? panic("serve failed: {err}")
     }
 
     // Action 500 (same-origin POST /actions/boom_action)
-    w_act: raw_http_request(addr, "POST", "/actions/boom_action", "Origin: http://localhost{CRLF}", "")
+    w_act: raw_http_request(addr, "POST", "/actions/boom_action", "Origin: http://localhost{CRLF}", "")?
     p_act: split_http_wire(w_act)
     assert(p_act.head.starts_with("HTTP/1.1 500 "), "expected action 500: {p_act.head}")
     assert_no_leaks("action 500 headers", p_act.head)
@@ -160,7 +160,7 @@ prove_http_paths: fn() -[DB.Read, FS.Read, FS.Write, Net, Time]> (HTTPError | Ne
     assert(p_act.body.contains("Request failed (ERR_ACT_500)."), "action 500 body missing public message: {p_act.body}")
 
     // Mounted #Server.Get route 500 (GET /svc-boom)
-    w_svc: raw_http_request(addr, "GET", "/svc-boom", "", "")
+    w_svc: raw_http_request(addr, "GET", "/svc-boom", "", "")?
     p_svc: split_http_wire(w_svc)
     assert(p_svc.head.starts_with("HTTP/1.1 500 "), "expected mounted service 500: {p_svc.head}")
     assert_no_leaks("mounted service 500 headers", p_svc.head)
@@ -168,15 +168,15 @@ prove_http_paths: fn() -[DB.Read, FS.Read, FS.Write, Net, Time]> (HTTPError | Ne
     assert_eq(p_svc.body, "Internal Server Error.")
 
     // Upload admit panic 500 (POST /upload-api/add_panic)
-    w_up: raw_http_request(addr, "POST", "/upload-api/add_panic?args=%5B%5D&name=secret.txt", "", "hello")
+    w_up: raw_http_request(addr, "POST", "/upload-api/add_panic?args=%5B%5D&name=secret.txt", "", "hello")?
     p_up: split_http_wire(w_up)
     assert(p_up.head.starts_with("HTTP/1.1 500 "), "expected upload 500: {p_up.head}")
     assert_no_leaks("upload 500 headers", p_up.head)
     assert_no_leaks("upload 500 body", p_up.body)
     assert_eq(p_up.body, "An internal error occurred.")
 
-    _: listening.shutdown(grace: 2s)
-    _: serving.join()
+    _: listening.shutdown(grace: 2s)?
+    _: serving.join()?
 
     records: srv.error_records()
     ^saw_svc: false
@@ -322,9 +322,9 @@ prove_wave2_describe: fn() Never! {
 }
 
 run: fn() -[DB.Read, FS.Read, FS.Write, IO, Net, Time]> (HTTPError | NetError | TaskFailure)! {
-    prove_default_operator_sink()
+    prove_default_operator_sink()?
     print("default_sink_ok")
-    prove_http_paths()
+    prove_http_paths()?
     print("http_paths_ok")
     prove_wave2_describe()
     print("wave2_describe_ok")

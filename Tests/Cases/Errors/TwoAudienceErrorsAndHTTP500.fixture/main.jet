@@ -45,12 +45,12 @@ assert_no_leaks: fn(label: String, text: String) Never! {
 }
 
 raw_http_get: fn(addr: String, path: String) -[Net]> String NetError! {
-    stream: net.tcp_connect(addr)
+    stream: net.tcp_connect(addr)?
     crlf: "\r\n"
-    stream.write_bytes("GET {path} HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes())
+    stream.write_bytes("GET {path} HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes())?
     ^parts: [String]{}
     loop {
-        chunk: stream.read(8192)
+        chunk: stream.read(8192)?
         if chunk == "" -> break
         parts.push(chunk)
     }
@@ -87,35 +87,35 @@ prove_http_500: fn() -[FS.Read, Net, Time]> (HTTPError | NetError | TaskFailure)
         panic(panic_msg.copy())
     })
 
-    listening: app.bind("127.0.0.1:0")
-    addr: listening.local_addr()
+    listening: app.bind("127.0.0.1:0")?
+    addr: listening.local_addr()?
     serving: task {
         listening.serve() ?? panic("serve failed: {err}")
     }
 
-    wire1: raw_http_get(addr, "/boom-http")
+    wire1: raw_http_get(addr, "/boom-http")?
     parts1: split_http_wire(wire1)
     assert(parts1.head.starts_with("HTTP/1.1 500 "), "expected 500 status line: {parts1.head}")
     assert_no_leaks("http /boom-http headers", parts1.head)
     assert_no_leaks("http /boom-http body", parts1.body)
     assert_eq(parts1.body, "Internal Server Error.")
 
-    wire2: raw_http_get(addr, "/boom-page")
+    wire2: raw_http_get(addr, "/boom-page")?
     parts2: split_http_wire(wire2)
     assert(parts2.head.starts_with("HTTP/1.1 500 "), "expected 500 status line: {parts2.head}")
     assert_no_leaks("http /boom-page headers", parts2.head)
     assert_no_leaks("http /boom-page body", parts2.body)
     assert(parts2.body.contains("Request failed (ERR_DB_500)."), "expected public message in /boom-page body: {parts2.body}")
 
-    wire3: raw_http_get(addr, "/boom-panic")
+    wire3: raw_http_get(addr, "/boom-panic")?
     parts3: split_http_wire(wire3)
     assert(parts3.head.starts_with("HTTP/1.1 500 "), "expected 500 status line: {parts3.head}")
     assert_no_leaks("http /boom-panic headers", parts3.head)
     assert_no_leaks("http /boom-panic body", parts3.body)
     assert_eq(parts3.body, "An internal error occurred.")
 
-    _: listening.shutdown(grace: 2s)
-    _: serving.join()
+    _: listening.shutdown(grace: 2s)?
+    _: serving.join()?
 
     records: app.error_records()
     assert_eq(records.len(), 3)
@@ -314,7 +314,7 @@ prove_core_errors: fn() -[FS.Read]> Never! {
 }
 
 run: fn() (HTTPError | IOError | NetError | ServiceError | TaskFailure)! {
-    prove_http_500()
+    prove_http_500()?
     print("http_500_ok")
     prove_jobs_boundary()
     print("jobs_ok")

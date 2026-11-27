@@ -1,9 +1,10 @@
 // Blueprint, game, interface, event, task, and reasoning facts beside the
 // Canvas graphs, and the callable exports Canvas actions run.
 use {
+    jet_ast: jet_foundation
     jet_canvas.[Projection, canvas_graph_projection, json_bool, json_optional_str, json_str, json_strs, snippet, span_json]
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[ASTTables, DerivationRecord, ExprNode, Func, ImportDecl, Item, NameDeclaration, NameLedger, NamedType_imported, Span, TraitDef, TraitMethodSig, ast_expr, ast_expr_span, ast_visit_body, derivation_record_json, foundation_byte_text, name_facts_leaf, name_ledger_display_path, name_ledger_display_path_at, name_ledger_visible, type_name]
+    jet_foundation.[ASTTables, DerivationRecord, ExprNode, Func, ImportDecl, Item, NameDeclaration, NameLedger, Span, TraitDef, TraitMethodSig, ast_expr, ast_expr_span, ast_visit_body, derivation_record_json, foundation_byte_text, name_facts_leaf, name_ledger_display_path, name_ledger_display_path_at, name_ledger_visible, type_name]
     jet_semindex.[SemAnchor, SemDef, SemIndex, SemOutput, SemRef, SemStateGraph]
 }
 
@@ -168,7 +169,7 @@ canvas_callable_callee: fn(ledger: NameLedger, entry_index: Int, declaration: Na
 
 canvas_blueprint_facts_json: fn(path: String, src: String, modules: [JetDriverDocModule], index: SemIndex, runtime_events: String?, game_facts: [CanvasGameFact]) -> String {
     ^interfaces: [String]{}
-    loop doc_module in modules -> collect_module_interfaces(doc_module, interfaces)
+    loop doc_module in modules -> collect_module_interfaces(doc_module, ^interfaces)
     outputs: loop output in index.outputs -> output_fact_json(output)
     state_graphs: loop graph in index.state_graphs -> state_graph_json(graph)
     ^assets: [String]{}
@@ -190,7 +191,7 @@ canvas_game_fact_json: fn(fact: CanvasGameFact) -> String {
 // source order.
 canvas_game_facts: fn(source_id: String, src: String, entry_module: JetDriverDocModule) -> [CanvasGameFact] {
     ^facts: [CanvasGameFact]{}
-    collect_game_items(entry_module.tables, entry_module.items, source_id, src, facts)
+    collect_game_items(entry_module.tables, entry_module.items, source_id, src, ^facts)
     facts.sort_by(fn(left: CanvasGameFact, right: CanvasGameFact) { (left.source_span.start <=> right.source_span.start).then(left.source_span.end <=> right.source_span.end) })
     facts
 }
@@ -198,18 +199,18 @@ canvas_game_facts: fn(source_id: String, src: String, entry_module: JetDriverDoc
 collect_game_items: fn(tables: ASTTables, items: [Item], source_id: String, src: String, out: ^[CanvasGameFact]) {
     loop item in items {
         if item == .Func(function) {
-            ast_visit_body(tables, function.body, fn(expression: ExprNode) { note_game_call(tables, out, source_id, src, expression) }, true)
+            ast_visit_body(tables, function.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
         } else if item == .Struct(structure) {
             loop method in structure.methods {
-                ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, out, source_id, src, expression) }, true)
+                ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
             }
         } else if item == .Impl(implementation) {
             loop method in implementation.methods {
-                ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, out, source_id, src, expression) }, true)
+                ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
             }
         } else if item == .CodeModule(module_value) {
             if module_value.body == .Val(body) {
-                collect_game_items(tables, body, source_id, src, out)
+                collect_game_items(tables, body, source_id, src, ^out)
             }
         }
     }
@@ -340,7 +341,7 @@ output_fact_json: fn(output: SemOutput) -> String {
 collect_module_interfaces: fn(doc_module: JetDriverDocModule, out: ^[String]) {
     storage: doc_module.name_ledger ?? return
     permit: storage.guard_read()
-    collect_interface_facts(doc_module.items, out, "", doc_module.source, doc_module.name_module_index, doc_module.alias, permit.value)
+    collect_interface_facts(doc_module.items, ^out, "", doc_module.source, doc_module.name_module_index, doc_module.alias, permit.value)
 }
 
 // `scope` is the enclosing code modules' dotted prefix, `""` at the top.
@@ -371,7 +372,7 @@ collect_interface_facts: fn(items: [Item], out: ^[String], scope: String, src: S
         } else if item == .CodeModule(module_value) {
             if module_value.body == .Val(body) {
                 nested_scope: "{scope}{module_value.name}."
-                collect_interface_facts(body, out, nested_scope, src, module_index, module_alias, ledger)
+                collect_interface_facts(body, ^out, nested_scope, src, module_index, module_alias, ledger)
             }
         }
     }
@@ -427,7 +428,7 @@ trait_method_signature: fn(src: String, method: TraitMethodSig) -> String {
     text
 }
 
-trait_impl_fact_json: fn(type_path: String, trait_path: String, methods: [Func], associated: [NamedType], delegation_field: String?, span: Span) -> String {
+trait_impl_fact_json: fn(type_path: String, trait_path: String, methods: [Func], associated: [jet_ast.NamedType], delegation_field: String?, span: Span) -> String {
     method_names: loop method in methods -> json_str(method.name)
     associated_types: loop entry in associated -> json_str(entry.name)
     "{{\"kind\":\"trait_impl\",\"type\":{json_str(type_path)},\"trait\":{json_str(name_facts_leaf(trait_path))},\"scope\":{json_str(path_scope(trait_path))},\"methods\":[{method_names.join(",")}],\"associated_types\":[{associated_types.join(",")}],\"delegation_field\":{json_optional_str(delegation_field)},\"source_span\":{span_json(span)},\"diagnostic_affordance\":\"surface_missing_trait_members\"}}"

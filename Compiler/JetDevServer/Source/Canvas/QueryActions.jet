@@ -109,7 +109,7 @@ CoreMemberStatus: struct {
 }
 
 canvas_find: fn(checker: LSPChecker, path: String, src: String, query: String) -> String Err! {
-    context: open_query_context(checker, path, src)
+    context: open_query_context(checker, path, src)?
     needle: "{query.trim()}"
     if needle.is_empty() -> return Ok(query_ok("find", src, "[]", "\"impact\":null,\"diff\":null"))
     // Lowered once: each search below compares against it.
@@ -134,12 +134,12 @@ canvas_find: fn(checker: LSPChecker, path: String, src: String, query: String) -
     loop span in text_matches(src, lowered) {
         results.push(query_result_json("source", needle, needle, path, span, node_for_span(context.projection, span), src))
     }
-    dedupe_results(results)
+    dedupe_results(^results)
     Ok(query_ok("find", src, "[{results.join(",")}]", "\"impact\":null,\"diff\":null"))
 }
 
 canvas_project_find: fn(checker: LSPChecker, entry: String, selected_path: String, selected_src: String, query: String, expected_project_revision: String?) -> String Err! {
-    context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)
+    context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)?
     needle: "{query.trim()}"
     // Lowered once: each search below compares against it.
     lowered: needle.to_ascii_lower()
@@ -156,17 +156,17 @@ canvas_project_find: fn(checker: LSPChecker, entry: String, selected_path: Strin
                     next
                 }
                 owner: project_source_owner(context, at, def.module_path)
-                push_project_result(results, seen, "definition", def.name, def.module_path, def.def_span, context.sources[owner], Val(projection), context.selected_source_id)
+                push_project_result(^results, ^seen, "definition", def.name, def.module_path, def.def_span, context.sources[owner], Val(projection), context.selected_source_id)
             }
             loop reference in source.index.references {
                 if !module_belongs_to(context.project_root, source.path, reference.module_path) || !contains_lowered(reference.name, lowered) {
                     next
                 }
                 owner: project_source_owner(context, at, reference.module_path)
-                push_project_result(results, seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
+                push_project_result(^results, ^seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
             }
             loop span in text_matches(source.source, lowered) {
-                push_project_result(results, seen, "source", needle, source.source_id, span, source, Val(projection), context.selected_source_id)
+                push_project_result(^results, ^seen, "source", needle, source.source_id, span, source, Val(projection), context.selected_source_id)
             }
         }
         loop node in projection.node_refs {
@@ -174,10 +174,10 @@ canvas_project_find: fn(checker: LSPChecker, entry: String, selected_path: Strin
                 next
             }
             selected: project_source_at(context.sources, context.selected_source_id) ?? return Err(query_error("not_found", "Canvas query source is not in the projected project"))
-            push_project_result(results, seen, "graph", node.title, context.selected_source_id, node.span, context.sources[selected], Val(projection), context.selected_source_id)
+            push_project_result(^results, ^seen, "graph", node.title, context.selected_source_id, node.span, context.sources[selected], Val(projection), context.selected_source_id)
         }
     }
-    Ok(project_query_ok("project_search", context, results, "\"impact\":null,\"diff\":null"))
+    Ok(project_query_ok("project_search", context, ^results, "\"impact\":null,\"diff\":null"))
 }
 
 // Whether `text`, lowered, holds `lowered`, a needle already lowered
@@ -187,7 +187,7 @@ contains_lowered: fn(text: String, lowered: String) -> Bool Never! {
 }
 
 canvas_references: fn(checker: LSPChecker, path: String, src: String, symbol: String) -> String Err! {
-    context: open_query_context(checker, path, src)
+    context: open_query_context(checker, path, src)?
     ^results: [String]{}
     loop definition in context.index.definitions {
         def: definition.def
@@ -203,15 +203,15 @@ canvas_references: fn(checker: LSPChecker, path: String, src: String, symbol: St
 }
 
 canvas_project_references: fn(checker: LSPChecker, entry: String, selected_path: String, selected_src: String, symbol: String, expected_project_revision: String?) -> String Err! {
-    context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)
+    context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)?
     projection: project_file(checker, selected_path) ?? return Err(query_diagnostics_error(selected_path, selected_src, err.diagnostics))
     definitions: project_symbol_definitions(context, symbol, true)
     ^results: [String]{}
     ^seen: [String:Bool]{}
     loop hit in definitions {
-        push_project_result(results, seen, "definition", hit.def.name, hit.def.module_path, hit.def.def_span, context.sources[hit.source], Val(projection), context.selected_source_id)
+        push_project_result(^results, ^seen, "definition", hit.def.name, hit.def.module_path, hit.def.def_span, context.sources[hit.source], Val(projection), context.selected_source_id)
     }
-    push_project_references(results, seen, context, symbol, definitions, projection)
+    push_project_references(^results, ^seen, context, symbol, definitions, projection)
     ^impact: "null"
     loop source in context.sources {
         if index_defines(source.index, symbol) {
@@ -219,11 +219,11 @@ canvas_project_references: fn(checker: LSPChecker, entry: String, selected_path:
             break
         }
     }
-    Ok(project_query_ok("references", context, results, "\"impact\":{impact},\"diff\":null"))
+    Ok(project_query_ok("references", context, ^results, "\"impact\":{impact},\"diff\":null"))
 }
 
 canvas_project_preview_rename: fn(checker: LSPChecker, entry: String, selected_path: String, selected_src: String, symbol: String, to: String, expected_project_revision: String?) -> String Err! {
-    context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)
+    context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)?
     project: project_context_for_entry(entry)
     if project.project_revision != context.project_revision {
         return Err(query_error("conflict", "project changed while Canvas was preparing its rename"))
@@ -231,15 +231,15 @@ canvas_project_preview_rename: fn(checker: LSPChecker, entry: String, selected_p
     projection: project_file(checker, selected_path) ?? return Err(query_diagnostics_error(selected_path, selected_src, err.diagnostics))
     plan: prepare_project_rename(checker, project, selected_path, symbol, to, None) ?? return Err(query_error(err.kind, err.message))
     ^changes: plan.changes
-    normalize_and_format_project_changes(project, changes) ?? return Err(query_error("check", err.message))
+    normalize_and_format_project_changes(project, ^changes) ?? return Err(query_error("check", err.message))
     validate_project_rename_overlay(checker, project, changes) ?? return Err(query_error("check", err.message))
     definitions: project_symbol_definitions(context, symbol, false)
     ^results: [String]{}
     ^seen: [String:Bool]{}
     loop hit in definitions {
-        push_project_result(results, seen, "definition", hit.def.name, hit.def.module_path, hit.def.def_span, context.sources[hit.source], Val(projection), context.selected_source_id)
+        push_project_result(^results, ^seen, "definition", hit.def.name, hit.def.module_path, hit.def.def_span, context.sources[hit.source], Val(projection), context.selected_source_id)
     }
-    push_project_references(results, seen, context, symbol, definitions, projection)
+    push_project_references(^results, ^seen, context, symbol, definitions, projection)
     files: loop change in changes -> "{{\"path\":{json_str(change.rel)},\"revision\":{json_str(source_revision(change.before))},\"after_revision\":{json_str(source_revision(change.after))},\"changed\":{json_bool(change.before != change.after)}}}"
     diffs: loop change in changes -> "diff -- {change.rel}\n{simple_diff(change.before, change.after)}"
     after_project_revision: project_revision_after_changes(project, changes)
@@ -250,7 +250,7 @@ canvas_project_preview_rename: fn(checker: LSPChecker, entry: String, selected_p
             break
         }
     }
-    Ok(project_query_ok("preview_rename", context, results, "\"impact\":null,\"diff\":{{\"changed\":true,\"text\":{json_str(diffs.join("\n"))},\"after_revision\":{selected_after_revision},\"after_project_revision\":{json_str(after_project_revision)},\"files\":[{files.join(",")}]}}"))
+    Ok(project_query_ok("preview_rename", context, ^results, "\"impact\":null,\"diff\":{{\"changed\":true,\"text\":{json_str(diffs.join("\n"))},\"after_revision\":{selected_after_revision},\"after_project_revision\":{json_str(after_project_revision)},\"files\":[{files.join(",")}]}}"))
 }
 
 // Index every source file of the project the entry belongs to, refusing a
@@ -341,7 +341,7 @@ push_project_references: fn(results: ^[String], seen: ^[String:Bool], context: P
                 next
             }
             owner: project_source_owner(context, at, reference.module_path)
-            push_project_result(results, seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
+            push_project_result(^results, ^seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
         }
     }
 }
@@ -408,7 +408,7 @@ canvas_source_to_graph: fn(checker: LSPChecker, path: String, src: String, span:
 }
 
 canvas_preview_rename: fn(checker: LSPChecker, path: String, src: String, symbol: String, to: String) -> String Err! {
-    context: open_query_context(checker, path, src)
+    context: open_query_context(checker, path, src)?
     ^edits: [TextEdit]{}
     ^results: [String]{}
     loop definition in context.index.definitions {
@@ -432,7 +432,7 @@ canvas_preview_rename: fn(checker: LSPChecker, path: String, src: String, symbol
 // The palette: the project's callable functions, `print`, the Core catalog,
 // the file's game edits, and the structural and command actions.
 canvas_actions: fn(checker: LSPChecker, path: String, src: String) -> String Err! {
-    context: open_query_context(checker, path, src)
+    context: open_query_context(checker, path, src)?
     authority: canvas_authority_context(path)
     ^entries: [String]{}
     ^project_functions: [String]{}
@@ -488,7 +488,7 @@ callable_is_pure: fn(callable: SemCallable) -> Bool Never! {
 }
 
 canvas_core_catalog_query: fn(src: String, request: String) -> String Err! {
-    canvas_core_catalog(src, json_string_field(request, "query") ?? "")
+    canvas_core_catalog(src, json_string_field(request, "query") ?? "")?
 }
 
 canvas_core_catalog: fn(src: String, query: String) -> String Err! {
@@ -944,9 +944,9 @@ canvas_command_action_json: fn(name: String, title: String, command: [String], w
 canvas_authority_context: fn(path: String) -> CanvasAuthority {
     dir: entry_parent(path)
     ^cache: WorkspaceDeclarationCache.new()
-    if pkg_package_facts_for_entry(cache, path) == {
+    if pkg_package_facts_for_entry(^cache, path) == {
         .Val(package) -> {
-            root: if pkg_find_manifest_root_checked(cache, dir) == {
+            root: if pkg_find_manifest_root_checked(^cache, dir) == {
                 .Val(found) -> found
                 .None | .Err(_) -> dir
             }

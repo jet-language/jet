@@ -77,16 +77,16 @@ JetDevtoolsSourceIdentityFact: struct {
     }
 
     validate: fn(self) Err! {
-        if self.source_id == .Val(value) -> devtools_validate_text(value, "source_id")
-        if self.build_id == .Val(value) -> devtools_validate_text(value, "build_id")
-        if self.revision == .Val(value) -> devtools_validate_text(value, "revision")
-        if self.world_id == .Val(value) -> devtools_validate_text(value, "world_id")
+        if self.source_id == .Val(value) -> devtools_validate_text(value, "source_id")?
+        if self.build_id == .Val(value) -> devtools_validate_text(value, "build_id")?
+        if self.revision == .Val(value) -> devtools_validate_text(value, "revision")?
+        if self.world_id == .Val(value) -> devtools_validate_text(value, "world_id")?
         Ok()
     }
 
     // Only the published components, in wire order.
     json: fn(self) -> String Err! {
-        self.validate()
+        self.validate()?
         ^parts: [String]{}
         if self.source_id == .Val(value) {
             parts.push("\"source_id\":{foundation_json_quote(value)}")
@@ -151,7 +151,7 @@ JetDevtoolsPayload: struct {
             if field.key.bytes().len() > JET_DEVTOOLS_MAX_TEXT_BYTES {
                 return Err("jet.devtools.v1 payload field key exceeds the Prelude limit")
             }
-            field.value.validate()
+            field.value.validate()?
             if seen.has_key(field.key) {
                 return Err("jet.devtools.v1 payload contains duplicate field `{field.key}`")
             }
@@ -162,7 +162,7 @@ JetDevtoolsPayload: struct {
 
     // `{"fields":{...}}` with the keys in byte order.
     json: fn(self) -> String Err! {
-        self.validate()
+        self.validate()?
         ^rendered: [String:String]{}
         ^keys: [String]{}
         loop field in self.fields {
@@ -190,8 +190,8 @@ JetDevtoolsEvent: struct {
     body: JetDevtoolsEventBody?,
 
     try_new: fn(timestamp_ms: Int, source: ^^String, body: ^^JetDevtoolsEventBody) -> JetDevtoolsEvent Err! {
-        fields: devtools_body_fields(body)
-        ^event: JetDevtoolsEvent.from_parts(timestamp_ms, source, devtools_body_family(body), devtools_body_entity(body), fields)
+        fields: devtools_body_fields(body)?
+        ^event: JetDevtoolsEvent.from_parts(timestamp_ms, source, devtools_body_family(body), devtools_body_entity(body), fields)?
         event.body = Val(body.move())
         Ok(event)
     }
@@ -199,9 +199,9 @@ JetDevtoolsEvent: struct {
     // A typed event rebuilt from its flat wire projection.
     from_wire: fn(sequence: Int, timestamp_ms: Int, source: ^^String, body: ^^JetDevtoolsEventBody, fields_json: ^^String, payload_json: ^^String?) -> JetDevtoolsEvent Err! {
         if sequence <= 0 -> return Err("jet.devtools.v1 event sequence must be positive")
-        ^event: JetDevtoolsEvent.try_new(timestamp_ms, source, body)
-        devtools_validate_json_object(fields_json, "fields")
-        if payload_json == .Val(payload) -> devtools_validate_json_object(payload, "payload")
+        ^event: JetDevtoolsEvent.try_new(timestamp_ms, source, body)?
+        devtools_validate_json_object(fields_json, "fields")?
+        if payload_json == .Val(payload) -> devtools_validate_json_object(payload, "payload")?
         event.fields = fields_json.move()
         event.payload = payload_json.move()
         event.assigned_sequence = sequence
@@ -210,23 +210,23 @@ JetDevtoolsEvent: struct {
 
     // A host-marshaled event; `fields_json` must be one JSON object.
     from_parts: fn(timestamp_ms: Int, source: ^^String, kind: ^^String, entity: ^^String, fields_json: ^^String) -> JetDevtoolsEvent Err! {
-        JetDevtoolsEvent.from_parts_with_payload(timestamp_ms, source, kind, entity, fields_json, None)
+        JetDevtoolsEvent.from_parts_with_payload(timestamp_ms, source, kind, entity, fields_json, None)?
     }
 
     // Game and package adapters attach their already-typed payload object
     // here; protocol and version stay outside it.
     from_parts_with_payload: fn(timestamp_ms: Int, source: ^^String, kind: ^^String, entity: ^^String, fields_json: ^^String, payload_json: ^^String?) -> JetDevtoolsEvent Err! {
-        devtools_validate_text(source, "source")
-        devtools_validate_text(kind, "kind")
-        devtools_validate_text(entity, "entity")
-        devtools_validate_json_object(fields_json, "fields")
-        if payload_json == .Val(payload) -> devtools_validate_json_object(payload, "payload")
+        devtools_validate_text(source, "source")?
+        devtools_validate_text(kind, "kind")?
+        devtools_validate_text(entity, "entity")?
+        devtools_validate_json_object(fields_json, "fields")?
+        if payload_json == .Val(payload) -> devtools_validate_json_object(payload, "payload")?
         Ok(JetDevtoolsEvent{assigned_sequence: 0, timestamp_ms: timestamp_ms, event_source: source.move(), event_kind: kind.move(), event_entity: entity.move(), fields: fields_json.move(), payload: payload_json.move(), body: None})
     }
 
     // The only path that attaches values to an event.
     publish: fn(^^self, payload: JetDevtoolsPayload) -> JetDevtoolsEvent Err! {
-        rendered: payload.json()
+        rendered: payload.json()?
         ^published: self.move()
         published.payload = Val(rendered)
         Ok(published)
@@ -251,13 +251,13 @@ JetDevtoolsEvent: struct {
         if self.assigned_sequence <= 0 {
             return Err("jet.devtools.v1 event has no assigned sequence")
         }
-        devtools_validate_text(self.event_source, "source")
-        devtools_validate_text(self.event_kind, "kind")
-        devtools_validate_text(self.event_entity, "entity")
-        devtools_validate_json_object(self.fields, "fields")
+        devtools_validate_text(self.event_source, "source")?
+        devtools_validate_text(self.event_kind, "kind")?
+        devtools_validate_text(self.event_entity, "entity")?
+        devtools_validate_json_object(self.fields, "fields")?
         ^payload: "null"
         if self.payload == .Val(published) {
-            devtools_validate_json_object(published, "payload")
+            devtools_validate_json_object(published, "payload")?
             payload = "{published}"
         }
         Ok("{{\"sequence\":{self.assigned_sequence},\"timestamp_ms\":{self.timestamp_ms},\"source\":{foundation_json_quote(self.event_source)},\"kind\":{foundation_json_quote(self.event_kind)},\"entity\":{foundation_json_quote(self.event_entity)},\"fields\":{self.fields},\"payload\":{payload}}}")
@@ -273,10 +273,10 @@ JetDevtoolsSelection: struct {
     }
 
     json: fn(self) -> String Err! {
-        devtools_validate_text(self.panel_id, "selection.panel_id")
+        devtools_validate_text(self.panel_id, "selection.panel_id")?
         ^item_key: "null"
         if self.item_key == .Val(key) {
-            devtools_validate_text(key, "selection.item_key")
+            devtools_validate_text(key, "selection.item_key")?
             item_key = foundation_json_quote(key)
         }
         Ok("{{\"panel_id\":{foundation_json_quote(self.panel_id)},\"item_key\":{item_key}}}")
@@ -395,7 +395,7 @@ JetDevtoolsEnvelope: struct {
     }
 
     set_source_identity: fn(^self, identity: ^^JetDevtoolsSourceIdentityFact?) Err! {
-        if identity == .Val(fact) -> fact.validate()
+        if identity == .Val(fact) -> fact.validate()?
         self.source_identity = identity.move()
         Ok()
     }
@@ -406,17 +406,17 @@ JetDevtoolsEnvelope: struct {
     }
 
     serialize: fn(self) -> String Err! {
-        devtools_validate_text(self.session_id, "session_id")
+        devtools_validate_text(self.session_id, "session_id")?
         ^events: [String]{}
-        loop event in self.event_list -> events.push(event.json())
+        loop event in self.event_list -> events.push(event.json()?)
         ^selection: "null"
-        if self.view.selection == .Val(chosen) -> selection = chosen.json()
+        if self.view.selection == .Val(chosen) -> selection = chosen.json()?
         ^cursor: "null"
         if self.view.cursor == .Val(at) -> cursor = "{at}"
         ^out: "{{\"protocol\":{foundation_json_quote(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{foundation_json_quote(self.session_id)},\"started_at_ms\":{self.started_at_ms},\"events\":[{events.join(",")}],\"selection\":{selection},\"cursor\":{cursor}"
         if self.has_metadata() {
             ^identity: "null"
-            if self.source_identity == .Val(fact) -> identity = fact.json()
+            if self.source_identity == .Val(fact) -> identity = fact.json()?
             freshness: "{{\"state\":\"{self.freshness.state.as_str()}\",\"observed_at_ms\":{self.freshness.observed_at_ms}}}"
             privacy: "{{\"loopback_only\":{self.privacy.loopback_only},\"payload_free_by_default\":{self.privacy.payload_free_by_default},\"published_payloads\":{self.privacy.published_payloads}}}"
             out = "{out},\"lifecycle\":\"{self.lifecycle.as_str()}\",\"freshness\":{freshness},\"privacy\":{privacy},\"reset\":{self.reset},\"truncated\":{self.truncated},\"source_identity\":{identity}"
@@ -487,96 +487,96 @@ devtools_body_fields: fn(body: JetDevtoolsEventBody) -> String Err! {
             if diagnostics.len() > JET_DEVTOOLS_MAX_HISTORY {
                 return Err("jet.devtools.v1 build has too many diagnostics")
             }
-            parts.push(devtools_text_field("status", status))
-            parts.push(devtools_text_field("tier", tier))
+            parts.push(devtools_text_field("status", status)?)
+            parts.push(devtools_text_field("tier", tier)?)
             ^rendered: [String]{}
-            loop diagnostic in diagnostics -> rendered.push(devtools_text_json(diagnostic))
+            loop diagnostic in diagnostics -> rendered.push(devtools_text_json(diagnostic)?)
             parts.push("\"diagnostics\":[{rendered.join(",")}]")
             parts.push("\"kept\":{kept}")
             parts.push("\"reset\":{reset}")
         }
         .Route(path, matched, render_mode, reason) -> {
-            parts.push(devtools_text_field("path", path))
+            parts.push(devtools_text_field("path", path)?)
             parts.push("\"matched\":{matched}")
-            parts.push(devtools_text_field("render_mode", render_mode))
-            parts.push(devtools_text_field("reason", reason))
+            parts.push(devtools_text_field("render_mode", render_mode)?)
+            parts.push(devtools_text_field("reason", reason)?)
         }
         .Query(name, state, footprint) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("state", devtools_query_state_wire(state)))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("state", devtools_query_state_wire(state))?)
             parts.push("\"footprint\":{footprint}")
         }
         .Mutation(name, lifecycle, rollback) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("lifecycle", devtools_mutation_lifecycle_wire(lifecycle)))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("lifecycle", devtools_mutation_lifecycle_wire(lifecycle))?)
             parts.push("\"rollback\":{rollback}")
         }
         .Form(name, field, state, validation) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("field", field))
-            parts.push(devtools_text_field("state", devtools_form_state_wire(state)))
-            parts.push(devtools_text_field("validation", validation))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("field", field)?)
+            parts.push(devtools_text_field("state", devtools_form_state_wire(state))?)
+            parts.push(devtools_text_field("validation", validation)?)
         }
         .Table(name, viewport, sort, filter) -> {
-            parts.push(devtools_text_field("name", name))
+            parts.push(devtools_text_field("name", name)?)
             parts.push("\"viewport\":{viewport}")
-            parts.push(devtools_text_field("sort", sort))
-            parts.push(devtools_text_field("filter", filter))
+            parts.push(devtools_text_field("sort", sort)?)
+            parts.push(devtools_text_field("filter", filter)?)
         }
         .Store(name, transaction, diff, cursor) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("transaction", transaction))
-            parts.push(devtools_text_field("diff", diff))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("transaction", transaction)?)
+            parts.push(devtools_text_field("diff", diff)?)
             parts.push("\"cursor\":{cursor}")
         }
         .Trace(name, kind, request, duration_ms, status) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("kind", devtools_trace_kind_wire(kind)))
-            parts.push(devtools_text_field("request", request))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("kind", devtools_trace_kind_wire(kind))?)
+            parts.push(devtools_text_field("request", request)?)
             parts.push("\"duration_ms\":{duration_ms}")
-            parts.push(devtools_text_field("status", status))
+            parts.push(devtools_text_field("status", status)?)
         }
         .Cost(name, rule, bytes, allocations) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("rule", rule))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("rule", rule)?)
             parts.push("\"bytes\":{bytes}")
             parts.push("\"allocations\":{allocations}")
         }
         .Gate(name, status, detail) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("status", status))
-            parts.push(devtools_text_field("detail", detail))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("status", status)?)
+            parts.push(devtools_text_field("detail", detail)?)
         }
         .Structure(name, kind, status) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("kind", kind))
-            parts.push(devtools_text_field("status", status))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("kind", kind)?)
+            parts.push(devtools_text_field("status", status)?)
         }
         .Test(name, status, duration_ms, diagnostics) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("status", status))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("status", status)?)
             parts.push("\"duration_ms\":{duration_ms}")
-            parts.push(devtools_text_field("diagnostics", diagnostics))
+            parts.push(devtools_text_field("diagnostics", diagnostics)?)
         }
         .Job(name, status, duration_ms, diagnostics) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("status", status))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("status", status)?)
             parts.push("\"duration_ms\":{duration_ms}")
-            parts.push(devtools_text_field("diagnostics", diagnostics))
+            parts.push(devtools_text_field("diagnostics", diagnostics)?)
         }
         .Frame(name, status, duration_ms) -> {
-            parts.push(devtools_text_field("name", name))
-            parts.push(devtools_text_field("status", status))
+            parts.push(devtools_text_field("name", name)?)
+            parts.push(devtools_text_field("status", status)?)
             parts.push("\"duration_ms\":{duration_ms}")
         }
         .GameFrameSample(sequence, frame_id, scene, frame_index, build, revision, trace_id, start_ns, cpu_ns, gpu_ns, responsible_function) -> {
             parts.push("\"sequence\":{sequence}")
             parts.push("\"frame_id\":{frame_id}")
-            parts.push(devtools_text_field("scene", scene))
+            parts.push(devtools_text_field("scene", scene)?)
             parts.push("\"frame_index\":{frame_index}")
-            parts.push(devtools_text_field("build", build))
-            parts.push(devtools_text_field("revision", revision))
-            parts.push(devtools_text_field("trace_id", trace_id))
+            parts.push(devtools_text_field("build", build)?)
+            parts.push(devtools_text_field("revision", revision)?)
+            parts.push(devtools_text_field("trace_id", trace_id)?)
             parts.push("\"start_ns\":{start_ns}")
             parts.push("\"cpu_ns\":{cpu_ns}")
             ^gpu: "null"
@@ -584,57 +584,57 @@ devtools_body_fields: fn(body: JetDevtoolsEventBody) -> String Err! {
             parts.push("\"gpu_ns\":{gpu}")
             ^responsible: "null"
             if responsible_function == .Val(function) {
-                responsible = devtools_function_json(function)
+                responsible = devtools_function_json(function)?
             }
             parts.push("\"responsible_function\":{responsible}")
         }
         .GameDrawEvent(sequence, frame_id, scene, frame_index, build, revision, trace_id, event_index, event_id, function, phase, domain, start_ns, duration_ns, object_id, resource_id) -> {
             parts.push("\"sequence\":{sequence}")
             parts.push("\"frame_id\":{frame_id}")
-            parts.push(devtools_text_field("scene", scene))
+            parts.push(devtools_text_field("scene", scene)?)
             parts.push("\"frame_index\":{frame_index}")
-            parts.push(devtools_text_field("build", build))
-            parts.push(devtools_text_field("revision", revision))
-            parts.push(devtools_text_field("trace_id", trace_id))
+            parts.push(devtools_text_field("build", build)?)
+            parts.push(devtools_text_field("revision", revision)?)
+            parts.push(devtools_text_field("trace_id", trace_id)?)
             parts.push("\"event_index\":{event_index}")
             parts.push("\"event_id\":{event_id}")
-            parts.push("\"function\":{devtools_function_json(function)}")
-            parts.push(devtools_text_field("phase", phase))
-            parts.push(devtools_text_field("domain", domain))
+            parts.push("\"function\":{devtools_function_json(function)?}")
+            parts.push(devtools_text_field("phase", phase)?)
+            parts.push(devtools_text_field("domain", domain)?)
             parts.push("\"start_ns\":{start_ns}")
             parts.push("\"duration_ns\":{duration_ns}")
-            parts.push(devtools_optional_text_field("object_id", object_id))
-            parts.push(devtools_optional_text_field("resource_id", resource_id))
+            parts.push(devtools_optional_text_field("object_id", object_id)?)
+            parts.push(devtools_optional_text_field("resource_id", resource_id)?)
         }
         .GameLaunchProfile(target, run_mode, headless_compatible, phases) -> {
             if phases.len() > JET_DEVTOOLS_MAX_LAUNCH_PHASES {
                 return Err("jet.devtools.v1 game launch profile exceeds phase limit")
             }
-            parts.push(devtools_text_field("target", target))
-            parts.push(devtools_text_field("run_mode", run_mode))
+            parts.push(devtools_text_field("target", target)?)
+            parts.push(devtools_text_field("run_mode", run_mode)?)
             parts.push("\"headless_compatible\":{headless_compatible}")
             ^rendered: [String]{}
-            loop phase in phases -> rendered.push(devtools_launch_phase_json(phase))
+            loop phase in phases -> rendered.push(devtools_launch_phase_json(phase)?)
             parts.push("\"phases\":[{rendered.join(",")}]")
         }
         .GameSwap(sequence, path, kind, status, old_schema_id, new_schema_id, migration, reason) -> {
             parts.push("\"sequence\":{sequence}")
-            parts.push(devtools_text_field("path", path))
-            parts.push(devtools_text_field("kind", kind))
-            parts.push(devtools_text_field("status", status))
-            parts.push(devtools_optional_text_field("old_schema_id", old_schema_id))
-            parts.push(devtools_optional_text_field("new_schema_id", new_schema_id))
-            parts.push(devtools_text_field("migration", migration))
-            parts.push(devtools_text_field("reason", reason))
+            parts.push(devtools_text_field("path", path)?)
+            parts.push(devtools_text_field("kind", kind)?)
+            parts.push(devtools_text_field("status", status)?)
+            parts.push(devtools_optional_text_field("old_schema_id", old_schema_id)?)
+            parts.push(devtools_optional_text_field("new_schema_id", new_schema_id)?)
+            parts.push(devtools_text_field("migration", migration)?)
+            parts.push(devtools_text_field("reason", reason)?)
         }
         .Request(id, method, path, status) -> {
-            parts.push(devtools_text_field("id", id))
-            parts.push(devtools_text_field("method", method))
-            parts.push(devtools_text_field("path", path))
+            parts.push(devtools_text_field("id", id)?)
+            parts.push(devtools_text_field("method", method)?)
+            parts.push(devtools_text_field("path", path)?)
             parts.push("\"status\":{status}")
         }
         .Response(id, status, bytes) -> {
-            parts.push(devtools_text_field("id", id))
+            parts.push(devtools_text_field("id", id)?)
             parts.push("\"status\":{status}")
             parts.push("\"bytes\":{bytes}")
         }
@@ -686,28 +686,28 @@ devtools_source_span_json: fn(span: JetDevtoolsSourceSpan) -> String Err! {
     if span.end_line < span.start_line || (span.end_line == span.start_line && span.end_column < span.start_column) {
         return Err("jet.devtools.v1 source span ends before it starts")
     }
-    Ok("{{{devtools_text_field("source_id", span.source_id)},{devtools_text_field("file", span.file)},\"start_line\":{span.start_line},\"start_column\":{span.start_column},\"end_line\":{span.end_line},\"end_column\":{span.end_column}}}")
+    Ok("{{{devtools_text_field("source_id", span.source_id)?},{devtools_text_field("file", span.file)?},\"start_line\":{span.start_line},\"start_column\":{span.start_column},\"end_line\":{span.end_line},\"end_column\":{span.end_column}}}")
 }
 
 devtools_function_json: fn(function: JetDevtoolsFunctionIdentity) -> String Err! {
-    Ok("{{{devtools_text_field("function_id", function.function_id)},{devtools_text_field("name", function.name)},\"source\":{devtools_source_span_json(function.source)}}}")
+    Ok("{{{devtools_text_field("function_id", function.function_id)?},{devtools_text_field("name", function.name)?},\"source\":{devtools_source_span_json(function.source)?}}}")
 }
 
 devtools_launch_phase_json: fn(phase: JetDevtoolsGameLaunchPhase) -> String Err! {
-    Ok("{{{devtools_text_field("phase", phase.phase)},{devtools_text_field("status", phase.status)},{devtools_text_field("detail", phase.detail)}}}")
+    Ok("{{{devtools_text_field("phase", phase.phase)?},{devtools_text_field("status", phase.status)?},{devtools_text_field("detail", phase.detail)?}}}")
 }
 
 devtools_text_field: fn(key: String, value: String) -> String Err! {
-    Ok("\"{key}\":{devtools_text_json(value)}")
+    Ok("\"{key}\":{devtools_text_json(value)?}")
 }
 
 devtools_optional_text_field: fn(key: String, value: String?) -> String Err! {
-    if value == .Val(text) -> return Ok("\"{key}\":{devtools_text_json(text)}")
+    if value == .Val(text) -> return Ok("\"{key}\":{devtools_text_json(text)?}")
     Ok("\"{key}\":null")
 }
 
 devtools_text_json: fn(value: String) -> String Err! {
-    devtools_validate_text(value, "text")
+    devtools_validate_text(value, "text")?
     Ok(foundation_json_quote(value))
 }
 

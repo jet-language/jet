@@ -509,8 +509,8 @@ closed_list_declaration: fn(path: String, text: String, bytes: [U8], name: Close
         open: closed_list_code_token(bytes, head.end)
         if !closed_list_is_punct(bytes, open, 123) -> return -1
         ^payloads: [String:String]{}
-        end: closed_list_enum_members(text, bytes, open.end, members, payloads)
-        closed_list_record(path, policy_slice_bytes(text, name.start, name.end), members, out)
+        end: closed_list_enum_members(text, bytes, open.end, ^members, ^payloads)
+        closed_list_record(path, policy_slice_bytes(text, name.start, name.end), members, ^out)
         return end
     }
     ^bracket: head
@@ -528,9 +528,9 @@ closed_list_declaration: fn(path: String, text: String, bytes: [U8], name: Close
     if !closed_list_is_punct(bytes, close, 93) -> return -1
     open: closed_list_code_token(bytes, close.end)
     if !closed_list_is_punct(bytes, open, 123) -> return -1
-    end: closed_list_string_body(text, bytes, open.end, members)
+    end: closed_list_string_body(text, bytes, open.end, ^members)
     if !closed_list_is_punct(bytes, closed_list_code_token(bytes, end), 46) {
-        closed_list_record(path, policy_slice_bytes(text, name.start, name.end), members, out)
+        closed_list_record(path, policy_slice_bytes(text, name.start, name.end), members, ^out)
     }
     end
 }
@@ -571,7 +571,7 @@ closed_list_findings_in: fn(path: String, text: String, out: ^[ClosedListFinding
             next
         }
         if !held {
-            end: closed_list_declaration(path, text, bytes, token, out)
+            end: closed_list_declaration(path, text, bytes, token, ^out)
             if end >= 0 {
                 cursor = end
                 next
@@ -594,7 +594,7 @@ closed_list_scan: fn(path: String, out: ^[ClosedListFinding]) {
     if kind.is_dir {
         loop child in (closed_list_files.list_dir(path) ?? panic("list {path}: {err}")) {
             if closed_list_skipped_dir(child.name) -> next
-            closed_list_scan("{path}/{child.name}", out)
+            closed_list_scan("{path}/{child.name}", ^out)
         }
         return
     }
@@ -602,14 +602,14 @@ closed_list_scan: fn(path: String, out: ^[ClosedListFinding]) {
         return
     }
     text: closed_list_files.read(path) ?? return
-    closed_list_findings_in(path, text, out)
+    closed_list_findings_in(path, text, ^out)
 }
 
 closed_list_findings: fn() -> [ClosedListFinding] {
     ^found: [ClosedListFinding]{}
     loop root in CLOSED_LIST_ROOTS {
         assert(closed_list_files.is_dir(root), "the closed-list root {root} must exist")
-        closed_list_scan(root, found)
+        closed_list_scan(root, ^found)
     }
     found
 }
@@ -749,8 +749,8 @@ closed_list_dispatch_in: fn(path: String, text: String, keys_only: Bool, out: ^[
         head: closed_list_code_token(bytes, colon.end)
         if !closed_list_is_word(text, head, "fn") -> next
         ^members: [String]{}
-        cursor = closed_list_function_members(text, bytes, head.end, keys_only, members)
-        closed_list_record(path, policy_slice_bytes(text, token.start, token.end), members, out)
+        cursor = closed_list_function_members(text, bytes, head.end, keys_only, ^members)
+        closed_list_record(path, policy_slice_bytes(text, token.start, token.end), members, ^out)
     }
 }
 
@@ -758,11 +758,11 @@ closed_list_dispatch_findings: fn() -> [ClosedListFinding] {
     ^found: [ClosedListFinding]{}
     loop path in CLOSED_LIST_ROUTE_PATHS {
         text: closed_list_files.read(path) ?? panic("read {path}")
-        closed_list_dispatch_in(path, text, false, found)
+        closed_list_dispatch_in(path, text, false, ^found)
     }
     loop path in CLOSED_LIST_DISPATCH_PATHS {
         text: closed_list_files.read(path) ?? panic("read {path}")
-        closed_list_dispatch_in(path, text, true, found)
+        closed_list_dispatch_in(path, text, true, ^found)
     }
     found
 }
@@ -1060,7 +1060,7 @@ closed_list_enum_payloads: fn(text: String, name: String) -> [String:String]? {
     if from >= bytes.len() -> return None
     ^members: [String]{}
     ^payloads: [String:String]{}
-    closed_list_enum_members(text, bytes, from, members, payloads)
+    closed_list_enum_members(text, bytes, from, ^members, ^payloads)
     ^out: [String:String]{}
     loop member in members {
         out[member.copy()] = closed_list_payload_type(payloads.get(member) ?? "")
@@ -1250,25 +1250,25 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
     guards_enter_root()
     findings: closed_list_findings()
     ^problems: [String]{}
-    ^copies: closed_list_mirror_problems(findings, closed_list_rows(CLOSED_LIST_MIRRORS_PATH), problems)
+    ^copies: closed_list_mirror_problems(findings, closed_list_rows(CLOSED_LIST_MIRRORS_PATH), ^problems)
     subset_rows: closed_list_rows(CLOSED_LIST_SUBSETS_PATH)
     ^texts: [String:String]{}
     loop row in subset_rows {
         if row.len() > 0 -> texts[row[0]] = closed_list_files.read(row[0]) ?? ""
         if row.len() == 5 -> texts[row[4]] = closed_list_files.read(row[4]) ?? ""
     }
-    loop view in closed_list_subset_problems(findings, subset_rows, texts, problems) {
+    loop view in closed_list_subset_problems(findings, subset_rows, texts, ^problems) {
         copies.push(view)
     }
     // A dispatch function's names are held by the same ledgers; its member
     // literals are route keys, not a vocabulary another list may duplicate.
     ^held: findings.copy()
     loop finding in closed_list_dispatch_findings() -> held.push(finding)
-    closed_list_home_problems(held, copies, problems)
+    closed_list_home_problems(held, copies, ^problems)
     // CORE_LEVELS is a checked copy of the `optimize` build option's values
     // (the core-levels test holds it to them), so its pairs are that row's.
     copies.push(closed_list_key(CLOSED_LIST_CORE_LEVELS_PATH, "CORE_LEVELS"))
-    closed_list_duplicate_problems(findings, copies, problems)
+    closed_list_duplicate_problems(findings, copies, ^problems)
     assert_eq(problems.join("\n"), "")
 }
 
@@ -1278,27 +1278,27 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
     rows: [[String]]{[String]{"v.jet", "View", "VIEW_COUNT", "ROOTS"}}
     checked: [String:String]{"v.jet": "use {{ x.[ROOTS] }}\nVIEW_COUNT: #run {{ view_count(embed_file(\"v.jet\"), ROOTS) }}\n"}
     ^clean: [String]{}
-    assert_eq(closed_list_subset_problems([ClosedListFinding]{view.copy()}, rows, checked, clean).join(","), "v.jet\tView")
+    assert_eq(closed_list_subset_problems([ClosedListFinding]{view.copy()}, rows, checked, ^clean).join(","), "v.jet\tView")
     assert_eq(clean.len(), 0)
     // The operand form `NAME: #run call(...)` is the same check.
     operand: [String:String]{"v.jet": "use {{ x.[ROOTS] }}\nVIEW_COUNT: #run view_count(embed_file(\"v.jet\"), ROOTS)\n"}
-    assert_eq(closed_list_subset_problems([ClosedListFinding]{view.copy()}, rows, operand, clean).join(","), "v.jet\tView")
+    assert_eq(closed_list_subset_problems([ClosedListFinding]{view.copy()}, rows, operand, ^clean).join(","), "v.jet\tView")
     assert_eq(clean.len(), 0)
     ^unchecked: [String]{}
-    assert_eq(closed_list_subset_problems([ClosedListFinding]{view.copy()}, rows, [String:String]{"v.jet": "View: enum {{ Net, FS, DB }}\n"}, unchecked).len(), 0)
+    assert_eq(closed_list_subset_problems([ClosedListFinding]{view.copy()}, rows, [String:String]{"v.jet": "View: enum {{ Net, FS, DB }}\n"}, ^unchecked).len(), 0)
     assert(unchecked[0].contains("v.jet has no `VIEW_COUNT: #run …` check of View reading ROOTS"))
     ^gone: [String]{}
-    closed_list_subset_problems([ClosedListFinding]{}, rows, checked, gone)
+    closed_list_subset_problems([ClosedListFinding]{}, rows, checked, ^gone)
     assert(gone[0].contains("names a list that is gone"))
     // A check above the view's directory holds only while it names the view.
     above: [[String]]{[String]{"a/v.jet", "View", "VIEW_COUNT", "ROOTS", "c.jet"}}
     held: [String:String]{"c.jet": "use {{ x.[ROOTS] }}\nVIEW_COUNT: #run x(\"a/v.jet\", embed_file(\"a/v.jet\"), \"View\", ROOTS)\n"}
     ^placed: [String]{}
     housed: ClosedListFinding{path: "a/v.jet", name: "View", members: [String]{"net", "fs", "db"}}
-    assert_eq(closed_list_subset_problems([ClosedListFinding]{housed.copy()}, above, held, placed).join(","), "a/v.jet\tView")
+    assert_eq(closed_list_subset_problems([ClosedListFinding]{housed.copy()}, above, held, ^placed).join(","), "a/v.jet\tView")
     assert_eq(placed.len(), 0)
     ^unnamed: [String]{}
-    closed_list_subset_problems([ClosedListFinding]{housed.copy()}, above, [String:String]{"c.jet": "use {{ x.[ROOTS] }}\nVIEW_COUNT: #run x(ROOTS)\n"}, unnamed)
+    closed_list_subset_problems([ClosedListFinding]{housed.copy()}, above, [String:String]{"c.jet": "use {{ x.[ROOTS] }}\nVIEW_COUNT: #run x(ROOTS)\n"}, ^unnamed)
     assert(unnamed[0].contains("c.jet has no `VIEW_COUNT: #run …` check of View reading ROOTS"))
     // A view's duplicate pairs are its vocabulary's, so they leave the duplicate ledger.
     assert(closed_list_mirror_pair("h.jet\tHOME\tv.jet\tView", [String]{"v.jet\tView"}))
@@ -1338,14 +1338,14 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
     edited: ClosedListFinding{path: "c.jet", name: "COPY", members: [String]{"abi", "cli", "ffi", "gpu"}}
     rows: [[String]]{[String]{"c.jet", "COPY", "h.jet", "HOME"}}
     ^clean: [String]{}
-    assert_eq(closed_list_mirror_problems([ClosedListFinding]{home.copy(), twin.copy()}, rows, clean).join(","), "c.jet\tCOPY")
+    assert_eq(closed_list_mirror_problems([ClosedListFinding]{home.copy(), twin.copy()}, rows, ^clean).join(","), "c.jet\tCOPY")
     assert_eq(clean.len(), 0)
     ^drift: [String]{}
-    closed_list_mirror_problems([ClosedListFinding]{home.copy(), edited.copy()}, rows, drift)
+    closed_list_mirror_problems([ClosedListFinding]{home.copy(), edited.copy()}, rows, ^drift)
     assert_eq(drift.len(), 1)
     assert(drift[0].contains("c.jet COPY is a copy of h.jet HOME and no longer matches it"))
     ^gone: [String]{}
-    closed_list_mirror_problems([ClosedListFinding]{home.copy()}, rows, gone)
+    closed_list_mirror_problems([ClosedListFinding]{home.copy()}, rows, ^gone)
     assert(gone[0].contains("names a list that is gone"))
     // A copy's duplicate pairs are its home's, so they leave the duplicate ledger.
     assert(closed_list_mirror_pair("h.jet\tHOME\tc.jet\tCOPY", [String]{"c.jet\tCOPY"}))
@@ -1367,7 +1367,7 @@ closed_list_build_option_values: fn(text: String, name: String) -> [String]? {
         if !line.trim().starts_with("{{name: \"{name}\",") -> next
         rest: policy_slice_bytes(line, closed_list_after(line, "values: [String]{{"), line.bytes().len())
         ^values: [String]{}
-        closed_list_string_members(rest.split("}}").to_list()[0], values)
+        closed_list_string_members(rest.split("}}").to_list()[0], ^values)
         return Val(values)
     }
     None
@@ -1378,7 +1378,7 @@ closed_list_build_option_values: fn(text: String, name: String) -> [String]? {
 // it is.
 closed_list_core_levels_problem: fn(levels_text: String, options_text: String) -> String {
     ^found: [ClosedListFinding]{}
-    closed_list_findings_in(CLOSED_LIST_CORE_LEVELS_PATH, levels_text, found)
+    closed_list_findings_in(CLOSED_LIST_CORE_LEVELS_PATH, levels_text, ^found)
     ^levels: [String]{}
     loop finding in found {
         if finding.name == "CORE_LEVELS" -> levels = finding.members.copy()
@@ -1402,7 +1402,7 @@ closed_list_core_levels_problem: fn(levels_text: String, options_text: String) -
 #Test("the closed list scanner reads enums, string lists and generated headers") {
     guards_enter_root()
     ^found: [ClosedListFinding]{}
-    closed_list_findings_in("a.jet", "Color: enum {{\n    Red, Green,\n    Blue(Int),\n    Custom{{ name: String }},\n\n    name: fn(self) -> String {{ \"x\" }}\n}}\nNAMES: #run {{ [String]{{\n    \"go\", \"Java\", // \"cobol\"\n    \"r\",\n}} }}\nSHORT: [String]{{\"a\", \"b\"}}\nInline: enum {{ A, B, C }}\nlocal: fn() {{ x: [String]{{\"p\", \"q\", \"r\"}} }}\n", found)
+    closed_list_findings_in("a.jet", "Color: enum {{\n    Red, Green,\n    Blue(Int),\n    Custom{{ name: String }},\n\n    name: fn(self) -> String {{ \"x\" }}\n}}\nNAMES: #run {{ [String]{{\n    \"go\", \"Java\", // \"cobol\"\n    \"r\",\n}} }}\nSHORT: [String]{{\"a\", \"b\"}}\nInline: enum {{ A, B, C }}\nlocal: fn() {{ x: [String]{{\"p\", \"q\", \"r\"}} }}\n", ^found)
     assert_eq(found.len(), 3)
     assert_eq(found[0].name, "Color")
     assert_eq(found[0].members.join(","), "red,green,blue,custom")
@@ -1435,7 +1435,7 @@ closed_list_core_levels_problem: fn(levels_text: String, options_text: String) -
     guards_enter_root()
     ^found: [ClosedListFinding]{}
     source: "route: fn(name: String, method: String) -> String? {{\n    if name == \"Signal\" && method == {{\n        \"get\" | \"set\" -> return Val(\"jet_std.JetSignal.{{method}}\")\n        else -> panic(\"no route for this member\")\n    }}\n    None\n}}\nkeyed: fn(symbol: SymbolID) -> Int {{ symbol.id }}\nwords: fn(detail: String) -> Bool {{ detail.contains(\"tls\") || detail.contains(\"alert\") || fail(\"E3414\", \"handshake\") }}\nbuild: fn(member: String) -> Bool {{ member == \"BuildPlan.graph\" || member.starts_with(\"Build.\") || member == \"Code.pasted\" }}\n"
-    closed_list_dispatch_in("r.jet", source, true, found)
+    closed_list_dispatch_in("r.jet", source, true, ^found)
     // `words` tests text and passes call arguments; it dispatches on nothing.
     assert_eq(found.len(), 2)
     assert_eq(found[0].name, "route")
@@ -1444,7 +1444,7 @@ closed_list_core_levels_problem: fn(levels_text: String, options_text: String) -
     assert_eq(found[1].members.join(","), "buildplan.graph,build.,code.pasted")
     // A route file holds no Core name at all, dispatched on or not.
     ^held: [ClosedListFinding]{}
-    closed_list_dispatch_in("r.jet", source, false, held)
+    closed_list_dispatch_in("r.jet", source, false, ^held)
     assert_eq(held.len(), 3)
     assert_eq(held[1].name, "words")
     assert_eq(held[1].members.join(","), "tls,alert,e3414,handshake")
@@ -1582,7 +1582,7 @@ closed_list_syntax_dictionary_problems: fn(dictionary: String, spellings: [Close
     loop entry in entries {
         if !entry.name.ends_with(".jet") -> next
         path: "{CLOSED_LIST_SYNTAX_REGISTRY_DIR}/{entry.name}"
-        closed_list_spellings_in(path, closed_list_files.read(path) ?? panic("read {path}"), spellings)
+        closed_list_spellings_in(path, closed_list_files.read(path) ?? panic("read {path}"), ^spellings)
     }
     markers: closed_list_marker_names(closed_list_files.read(CLOSED_LIST_MARKER_REGISTRY_PATH) ?? panic("read {CLOSED_LIST_MARKER_REGISTRY_PATH}"))
     assert(markers.len() > 50, "{CLOSED_LIST_MARKER_REGISTRY_PATH} declares no marker structs")
@@ -1593,7 +1593,7 @@ closed_list_syntax_dictionary_problems: fn(dictionary: String, spellings: [Close
     // Editing a copied token alone fails, naming the home; so does a row
     // that names no spelling, or a marker the registry doesn't declare.
     ^home: [ClosedListSpelling]{}
-    closed_list_spellings_in("h.jet", "KW_BREAK: \"break\"\nKW_IF: \"if\" // the `if` keyword\n", home)
+    closed_list_spellings_in("h.jet", "KW_BREAK: \"break\"\nKW_IF: \"if\" // the `if` keyword\n", ^home)
     assert_eq(home.len(), 2)
     assert_eq(home[1].text, "if")
     registry: closed_list_marker_names("Pre: struct {{\n    condition: Value,\n}}\n// Post: struct\nPost: struct {{\n}}\n")
@@ -1611,14 +1611,14 @@ closed_list_syntax_dictionary_problems: fn(dictionary: String, spellings: [Close
     guards_enter_root()
     markers: closed_list_marker_names(closed_list_files.read(CLOSED_LIST_MARKER_REGISTRY_PATH) ?? panic("read {CLOSED_LIST_MARKER_REGISTRY_PATH}"))
     ^spellings: [ClosedListSpelling]{}
-    closed_list_spellings_in(CLOSED_LIST_MARKER_SYNTAX_PATH, closed_list_files.read(CLOSED_LIST_MARKER_SYNTAX_PATH) ?? panic("read {CLOSED_LIST_MARKER_SYNTAX_PATH}"), spellings)
+    closed_list_spellings_in(CLOSED_LIST_MARKER_SYNTAX_PATH, closed_list_files.read(CLOSED_LIST_MARKER_SYNTAX_PATH) ?? panic("read {CLOSED_LIST_MARKER_SYNTAX_PATH}"), ^spellings)
     assert(spellings.len() > 0, "{CLOSED_LIST_MARKER_SYNTAX_PATH} declares no syntax")
     problems: closed_list_marker_syntax_copies(spellings, markers)
     loop problem in problems -> print(problem)
     assert_eq(problems.len(), 0)
     // A name copied back into the syntax file fails, naming the registry.
     ^copied: [ClosedListSpelling]{}
-    closed_list_spellings_in("m.jet", "RULE_PREFIX: \"#\"\nMARKER_PRE: \"Pre\"\n", copied)
+    closed_list_spellings_in("m.jet", "RULE_PREFIX: \"#\"\nMARKER_PRE: \"Pre\"\n", ^copied)
     found: closed_list_marker_syntax_copies(copied, closed_list_marker_names("Pre: struct {{\n}}\n"))
     assert_eq(found.len(), 1)
     assert(found[0].contains("m.jet MARKER_PRE copies the marker name `Pre`"))

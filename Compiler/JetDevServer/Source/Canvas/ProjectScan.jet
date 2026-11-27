@@ -107,7 +107,7 @@ EnvProjectJSON: struct {
 }
 
 project_file: fn(checker: LSPChecker, path: String) -> Projection ProjectFileError! {
-    context: project_file_context(checker, path, None)
+    context: project_file_context(checker, path, None)?
     Ok(context.projection)
 }
 
@@ -132,7 +132,7 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
     ^cache: WorkspaceDeclarationCache.new()
     entry_path: absolute_entry_path(path)
     entry_dir: entry_parent(entry_path)
-    boundary: find_workspace_boundary(cache, entry_dir)
+    boundary: find_workspace_boundary(^cache, entry_dir)
     ^workspace_root: String?{None}
     ^boundary_diagnostic: Diagnostic?{None}
     if boundary == .Val(found) {
@@ -143,7 +143,7 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
     }
     ^manifest_diagnostic: Diagnostic?{None}
     ^manifest_root: String?{None}
-    if pkg_find_manifest_root_checked(cache, entry_dir) == {
+    if pkg_find_manifest_root_checked(^cache, entry_dir) == {
         .Ok(found) -> { manifest_root = found }
         .Err(error) -> manifest_diagnostic = Val(error.diagnostic)
     }
@@ -166,12 +166,12 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
     if ecosystem_root == .Val(root) -> project_root_value = root
     if manifest_root == .Val(root) -> project_root_value = root
     if workspace_root == .Val(root) -> project_root_value = root
-    collected: collect_project_files(cache, project_root_value, entry_path, manifest_root, ecosystem_root, workspace_root)
+    collected: collect_project_files(^cache, project_root_value, entry_path, manifest_root, ecosystem_root, workspace_root)
     ^authority_diagnostic: boundary_diagnostic
     if ecosystem_diagnostic != None -> authority_diagnostic = ecosystem_diagnostic
     if manifest_diagnostic != None -> authority_diagnostic = manifest_diagnostic
     if collected.diagnostic != None -> authority_diagnostic = collected.diagnostic
-    if pkg_package_facts_for_entry(cache, entry_path) == .Err(error) {
+    if pkg_package_facts_for_entry(^cache, entry_path) == .Err(error) {
         authority_diagnostic = Val(error.diagnostic)
     }
     ProjectContext{
@@ -233,7 +233,7 @@ find_workspace_boundary: fn(cache: ^WorkspaceDeclarationCache, start: String) ->
             next
         }
         ^source: WorkspaceSource?{None}
-        if resolver.resolve_workspace_source(cache) == {
+        if resolver.resolve_workspace_source(^cache) == {
             .Ok(found) -> source = found
             .Err(error) -> return Val(malformed_boundary(resolver.root, error.workspace_diagnostic()))
         }
@@ -261,19 +261,19 @@ workspace_boundary: fn(resolver: AuthorityResolver, start: String, source: Works
 
 // The deepest checked member directory that holds the entry directory.
 matching_member_root: fn(resolver: AuthorityResolver, entry_dir: String, plan: WorkspacePlan) -> String? AuthorityError! {
-    entry_resolver: AuthorityResolver.open(entry_dir)
+    entry_resolver: AuthorityResolver.open(entry_dir)?
     ^best: String?{None}
     ^best_depth: -1
     loop member in plan.members {
-        directory: resolver.checked_directory(member.path)
-        resolver.revalidate_directory(directory)
+        directory: resolver.checked_directory(member.path)?
+        resolver.revalidate_directory(directory)?
         depth: directory.path.split("/").to_list().len()
         if depth > best_depth && scan_paths.is_relative_to(scan_paths.of(entry_resolver.root), scan_paths.of(directory.path)) {
             best = Val(directory.path)
             best_depth = depth
         }
     }
-    resolver.revalidate_root()
+    resolver.revalidate_root()?
     Ok(best)
 }
 
@@ -307,7 +307,7 @@ workspace_view: fn(cache: ^WorkspaceDeclarationCache, root: String) -> Workspace
     resolver: AuthorityResolver.open(root) ?? {
         return WorkspaceView{source_path: None, members: [WorkspacePlanMember]{}, diagnostic: Val(err.diagnostic()), source_failed: true}
     }
-    source: if resolver.resolve_workspace_source(cache) == {
+    source: if resolver.resolve_workspace_source(^cache) == {
         .Val(found) -> found
         .None -> {
             return WorkspaceView{source_path: None, members: [WorkspacePlanMember]{}, diagnostic: None, source_failed: false}
@@ -332,23 +332,23 @@ workspace_view: fn(cache: ^WorkspaceDeclarationCache, root: String) -> Workspace
 collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> ProjectFiles {
     ^paths: [String:Bool]{}
     ^diagnostic: Diagnostic?{None}
-    push_existing(paths, entry_path)
-    push_existing(paths, scan_files.join(project_root_value, ENV_FILE))
-    if manifest_root == .Val(root) -> push_existing(paths, scan_files.join(root, PACKAGE_FILE))
-    if ecosystem_root == .Val(root) -> push_existing(paths, scan_files.join(root, PACKAGE_FILE))
+    push_existing(^paths, entry_path)
+    push_existing(^paths, scan_files.join(project_root_value, ENV_FILE))
+    if manifest_root == .Val(root) -> push_existing(^paths, scan_files.join(root, PACKAGE_FILE))
+    if ecosystem_root == .Val(root) -> push_existing(^paths, scan_files.join(root, PACKAGE_FILE))
     ^workspace_source: ""
     ^fallback_workspace: ""
     ^member_roots: [String]{}
     if workspace_root == .Val(root) {
-        view: workspace_view(cache, root)
+        view: workspace_view(^cache, root)
         if view.source_path == .Val(source_path) {
             workspace_source = source_path
-            push_existing(paths, source_path)
+            push_existing(^paths, source_path)
         }
-        push_existing(paths, scan_files.join(root, UNIFIED_LOCK_FILE))
+        push_existing(^paths, scan_files.join(root, UNIFIED_LOCK_FILE))
         loop member in view.members {
             member_root: scan_files.join(root, member.path)
-            push_existing(paths, scan_files.join(member_root, PACKAGE_FILE))
+            push_existing(^paths, scan_files.join(member_root, PACKAGE_FILE))
             member_roots.push(member_root)
         }
         if view.source_failed -> fallback_workspace = scan_files.join(root, WORKSPACE_FILE)
@@ -356,7 +356,7 @@ collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root_value:
     }
     resolver: AuthorityResolver.open(project_root_value) ?? return ProjectFiles{records: [ProjectFileRec]{}, diagnostic: Val(err.diagnostic())}
     discovered: resolver.discover_source_files() ?? {
-        keep_first(diagnostic, err.diagnostic())
+        keep_first(^diagnostic, err.diagnostic())
         [CheckedFile]{}
     }
     loop file in discovered {
@@ -367,15 +367,15 @@ collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root_value:
     ^records: [ProjectFileRec]{}
     loop path in sorted_keys(paths) {
         relative: resolver.relative_path(path) ?? {
-            keep_first(diagnostic, err.diagnostic())
+            keep_first(^diagnostic, err.diagnostic())
             next
         }
         checked: resolver.checked_file(relative) ?? {
-            keep_first(diagnostic, err.diagnostic())
+            keep_first(^diagnostic, err.diagnostic())
             next
         }
         resolver.revalidate_file(checked) ?? {
-            keep_first(diagnostic, err.diagnostic())
+            keep_first(^diagnostic, err.diagnostic())
             next
         }
         name: scan_files.basename(path)
@@ -431,7 +431,7 @@ diagnostic_json: fn(diagnostic: Diagnostic) -> String Never! {
 workspace_project_json: fn(project_root_value: String, workspace_root: String?) -> String {
     root: workspace_root ?? return "null"
     ^cache: WorkspaceDeclarationCache.new()
-    view: workspace_view(cache, root)
+    view: workspace_view(^cache, root)
     ^source_path: ""
     if view.source_path == .Val(path) -> source_path = rel_path(project_root_value, path) else if view.source_failed {
         fallback: scan_files.join(root, WORKSPACE_FILE)
@@ -450,7 +450,7 @@ project_package_dirs: fn(cache: ^WorkspaceDeclarationCache, entry_path: String, 
     if manifest_root == .Val(root) -> dirs[root] = true
     if ecosystem_root == .Val(root) -> dirs[root] = true
     if workspace_root == .Val(root) {
-        loop member in workspace_view(cache, root).members {
+        loop member in workspace_view(^cache, root).members {
             dirs[scan_files.join(root, member.path)] = true
         }
     }
@@ -461,15 +461,15 @@ project_package_dirs: fn(cache: ^WorkspaceDeclarationCache, entry_path: String, 
 
 packages_project_json: fn(project_root_value: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> String {
     ^cache: WorkspaceDeclarationCache.new()
-    rows: loop dir in project_package_dirs(cache, entry_path, manifest_root, ecosystem_root, workspace_root) -> package_project_json(cache, project_root_value, entry_path, dir)
+    rows: loop dir in project_package_dirs(^cache, entry_path, manifest_root, ecosystem_root, workspace_root) -> package_project_json(^cache, project_root_value, entry_path, dir)
     rows.join(",")
 }
 
 targets_project_json: fn(project_root_value: String, entry_path: String, manifest_root: String?, ecosystem_root: String?, workspace_root: String?) -> String {
     ^cache: WorkspaceDeclarationCache.new()
     ^rows: [String]{}
-    loop dir in project_package_dirs(cache, entry_path, manifest_root, ecosystem_root, workspace_root) {
-        loop row in package_targets_json(cache, project_root_value, entry_path, dir) -> rows.push(row)
+    loop dir in project_package_dirs(^cache, entry_path, manifest_root, ecosystem_root, workspace_root) {
+        loop row in package_targets_json(^cache, project_root_value, entry_path, dir) -> rows.push(row)
     }
     rows.join(",")
 }
@@ -486,10 +486,10 @@ inline_entry_dir: fn(entry_path: String) -> String? {
 // `dir`.
 canonical_package_facts: fn(cache: ^WorkspaceDeclarationCache, dir: String, entry_path: String) -> PackageFacts ManifestError! {
     if path_is_within(entry_path, dir) {
-        entry_facts: pkg_package_facts_for_entry(cache, entry_path)
+        entry_facts: pkg_package_facts_for_entry(^cache, entry_path)?
         if entry_facts == .Val(facts) -> return Ok(facts)
     }
-    found: pkg_package_facts_for_root(cache, dir)
+    found: pkg_package_facts_for_root(^cache, dir)?
     facts: found ?? return Err(ManifestError{diagnostic: AuthorityError.Missing{path: scan_files.join(dir, PACKAGE_FILE), cause: "no canonical Package"}.diagnostic()})
     Ok(facts)
 }
@@ -533,7 +533,7 @@ sorted_output_names: fn(facts: PackageFacts) -> [String] Never! {
 }
 
 package_targets_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, dir: String) -> [String] {
-    facts: canonical_package_facts(cache, dir, entry_path) ?? return [String]{canonical_package_error(project_root_value, dir, err.diagnostic)}
+    facts: canonical_package_facts(^cache, dir, entry_path) ?? return [String]{canonical_package_error(project_root_value, dir, err.diagnostic)}
     head: "\"package\":{json_str(facts.name)},\"package_path\":{json_str(rel_path(project_root_value, dir))},\"manifest\":{json_str(rel_path(project_root_value, scan_files.join(dir, PACKAGE_FILE)))}"
     ^rows: [String]{}
     loop name in sorted_output_names(facts) {
@@ -548,7 +548,7 @@ package_targets_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: 
 }
 
 package_project_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, dir: String) -> String {
-    facts: canonical_package_facts(cache, dir, entry_path) ?? return canonical_package_error(project_root_value, dir, err.diagnostic)
+    facts: canonical_package_facts(^cache, dir, entry_path) ?? return canonical_package_error(project_root_value, dir, err.diagnostic)
     deps: loop view in pkg_dependency_views(facts.deps) -> "{{\"name\":{json_str(view.name)},\"source\":{json_str(view.source)}}}"
     profiles: loop view in pkg_target_profile_views(facts.targets) -> "{{\"name\":{json_str(view.name)},\"profile\":{json_str(view.profile)}}}"
     ^package_targets: [String]{}

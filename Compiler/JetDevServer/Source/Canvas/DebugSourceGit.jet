@@ -28,13 +28,13 @@ DebugSessions: struct {
     // ends its adapter, stale when the source changed under it.
     answer: fn(^self, host: ^PausedEvaluateHost, debug_host: CanvasDebugHost, state: Shared<CanvasHostState>, path: String, source_id: String, request: String) -> String CanvasDebugError! {
         requested: json_string_field(request, "session_id")
-        answered: if canvas_debug_payload(self.debugs, debug_host, state, path, source_id, request) == {
+        answered: if canvas_debug_payload(^self.debugs, debug_host, state, path, source_id, request) == {
             .Ok(found) -> found
             .Err(failure) -> {
                 if requested == .Val(id) && !self.debugs.sessions.has_key(id) {
                     if {
-                        failure.kind == "conflict" -> self.stale_paused_session(host, id)
-                        else -> self.clear_paused_session(host, id)
+                        failure.kind == "conflict" -> self.stale_paused_session(^host, id)
+                        else -> self.clear_paused_session(^host, id)
                     }
                 }
                 return Err(failure)
@@ -42,8 +42,8 @@ DebugSessions: struct {
         }
         if requested == .Val(id) {
             if {
-                !answered.running -> self.clear_paused_session(host, id)
-                else -> self.resume_paused_session(host, id)
+                !answered.running -> self.clear_paused_session(^host, id)
+                else -> self.resume_paused_session(^host, id)
             }
         }
         if answered.running && answered.snapshot == .Val(snapshot) {
@@ -77,43 +77,43 @@ DebugSessions: struct {
     // The program of session `id` ended.
     clear_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String) {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return
         }
-        adapter.exit(host)
+        adapter.exit(^host)
     }
 
     // The program of session `id` runs on from its stop.
     resume_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String) {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return
         }
-        adapter.resume(host)
+        adapter.resume(^host)
     }
 
     // Session `id` ended because its source changed.
     stale_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String) {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return
         }
-        adapter.stale(host)
+        adapter.stale(^host)
     }
 
     cancel_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String, reason: String) CanvasDebugError! {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return Ok()
         }
-        adapter.cancel(host, reason) ?? return Err(canvas_debug_error("execution", err.message))
+        adapter.cancel(^host, reason) ?? return Err(canvas_debug_error("execution", err.message))
         Ok()
     }
 
     cancel_all_paused_sessions: fn(^self, host: ^PausedEvaluateHost, reason: String) CanvasDebugError! {
         ^ids: [String]{}
         loop entry in self.adapters -> ids.push(entry.key)
-        loop id in ids -> self.cancel_paused_session(host, id, reason) ?? return Err(err)
+        loop id in ids -> self.cancel_paused_session(^host, id, reason) ?? return Err(err)
         Ok()
     }
 }

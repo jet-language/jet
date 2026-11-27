@@ -52,22 +52,22 @@ managed_cb_copy_dir: fn(src: String, dst: String) {
 
 managed_cb_check_file: fn(path: String) -> {exit_code: Int, stdout: String, stderr: String} {
     source: cb_files.read(path) ?? panic("read {path}: {err}")
-    out: jet_cli_compile_check(path, source, false, false, None, true, false, false, [BuildSettingOverride]{}, "", false, None, false)
+    out: jet_cli_compile_check(path, source, false, false, None, true, false, false, [BuildSettingOverride]{}, "", false, None, false)?
     {exit_code: out.exit_code, stdout: out.stdout, stderr: out.stderr}
 }
 
 managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
-    compiled: jet_cli_compile_executable_file(entry, None, false, None, build_options_stock("build"), None)
+    compiled: jet_cli_compile_executable_file(entry, None, false, None, build_options_stock("build"), None)?
     if compiled.move() == {
         .Refused(refusal) -> { panic("compile refused: {refusal.stderr}") }
         .Checked(result, inputs, _) -> {
             assert(result.complete && result.internal_problem == None, "compile incomplete")
             ^checked: inputs.move() ?? panic("missing lowering inputs")
-            declarations: jet_driver_checked_declarations(checked)
+            declarations: jet_driver_checked_declarations(^checked)
             ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", ir_checks_stock(), compiler_threads_single(), None)
             assert(built.failures.len() == 0, "IR lowering failures: {built.failures.len()}")
 
-            lint_o0: ir_lint_module(built.program, "ir.build", compiler_threads_single())
+            lint_o0: ir_lint_module(^built.program, "ir.build", compiler_threads_single())
             assert(lint_o0.len() == 0, "O0 IR lint errors: {ir_lint_text(lint_o0)}")
 
             if require_hooks {
@@ -93,16 +93,16 @@ managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
             obj0: ir_x64_object(x0, true)
             assert(obj0.errors.len() == 0 && obj0.bytes.len() > 0, "O0 ELF object failed: {obj0.errors.join("; ")}")
 
-            ^_: ir_optimize_module_measured(built.program, IROptOptions{level: 1, small: false, inline: IROptInline.Auto, disabled: [String]{}, verify: true, stress: false, dump: ""}, compiler_threads_single())
-            lint_o1: ir_lint_module(built.program, "ir.opt1", compiler_threads_single())
+            ^_: ir_optimize_module_measured(^built.program, IROptOptions{level: 1, small: false, inline: IROptInline.Auto, disabled: [String]{}, verify: true, stress: false, dump: ""}, compiler_threads_single())
+            lint_o1: ir_lint_module(^built.program, "ir.opt1", compiler_threads_single())
             assert(lint_o1.len() == 0, "O1 IR lint errors: {ir_lint_text(lint_o1)}")
             x1: ir_x64_compile_module(built.program, compiler_threads_single())
             assert(x1.errors.len() == 0, "x64 O1 failed: {x1.errors.join("; ")}")
             obj1: ir_x64_object(x1, true)
             assert(obj1.errors.len() == 0 && obj1.bytes.len() > 0, "O1 ELF object failed: {obj1.errors.join("; ")}")
 
-            ^_: ir_optimize_module_measured(built.program, IROptOptions{level: 2, small: false, inline: IROptInline.Auto, disabled: [String]{}, verify: true, stress: false, dump: ""}, compiler_threads_single())
-            lint_o2: ir_lint_module(built.program, "ir.opt2", compiler_threads_single())
+            ^_: ir_optimize_module_measured(^built.program, IROptOptions{level: 2, small: false, inline: IROptInline.Auto, disabled: [String]{}, verify: true, stress: false, dump: ""}, compiler_threads_single())
+            lint_o2: ir_lint_module(^built.program, "ir.opt2", compiler_threads_single())
             assert(lint_o2.len() == 0, "O2 IR lint errors: {ir_lint_text(lint_o2)}")
             x2: ir_x64_compile_module(built.program, compiler_threads_single())
             assert(x2.errors.len() == 0, "x64 O2 failed: {x2.errors.join("; ")}")
@@ -119,13 +119,13 @@ managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
     managed_cb_copy_dir("{root}/Examples/Interop/FFI/Callbacks", work)
     ^discovery: WorkspaceDeclarationCache.new()
 
-    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, discovery))
+    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))?
     assert(bind_out.exit_code == 0, "bind failed: {bind_out.stderr}")
 
-    check_out: managed_cb_check_file("{work}/run.jet")
+    check_out: managed_cb_check_file("{work}/run.jet")?
     assert(check_out.exit_code == 0, "check failed: stdout={check_out.stdout} stderr={check_out.stderr}")
 
-    managed_cb_verify_tiers("{work}/run.jet", true)
+    managed_cb_verify_tiers("{work}/run.jet", true)?
 }
 
 #Test("managed_ffi_callbacks_reuse_refused: consuming unsubscribe refuses reuse of FfiCallbackRegistration") {
@@ -134,7 +134,7 @@ managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
     work: "{tmp.path}/Callbacks"
     managed_cb_copy_dir("{root}/Examples/Interop/FFI/Callbacks", work)
     ^discovery: WorkspaceDeclarationCache.new()
-    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, discovery))
+    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))?
     assert(bind_out.exit_code == 0, "bind failed: {bind_out.stderr}")
 
     bad_src: [String]{
@@ -148,7 +148,7 @@ managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
         "}}",
     }.join("\n")
     cb_files.write("{work}/bad.jet", bad_src) ?? panic("write bad.jet: {err}")
-    check_out: managed_cb_check_file("{work}/bad.jet")
+    check_out: managed_cb_check_file("{work}/bad.jet")?
     assert(check_out.exit_code != 0, "second unsubscribe(sub) must fail typecheck")
     assert(check_out.stderr.contains("Jet.UseAfterMove"), "expected Jet.UseAfterMove, got: {check_out.stderr}")
 }
@@ -160,11 +160,11 @@ managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
     managed_cb_copy_dir("{root}/Tests/Cases/FFICallbacksTasks/ManagedAsyncCallbackLifecycle.fixture", work)
     ^discovery: WorkspaceDeclarationCache.new()
 
-    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/c/source.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, discovery))
+    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/c/source.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))?
     assert(bind_out.exit_code == 0, "bind failed: {bind_out.stderr}")
 
-    check_out: managed_cb_check_file("{work}/main.jet")
+    check_out: managed_cb_check_file("{work}/main.jet")?
     assert(check_out.exit_code == 0, "check failed: stdout={check_out.stdout} stderr={check_out.stderr}")
 
-    managed_cb_verify_tiers("{work}/main.jet", false)
+    managed_cb_verify_tiers("{work}/main.jet", false)?
 }

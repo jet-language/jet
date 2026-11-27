@@ -39,8 +39,8 @@ link_model_test_root: fn() -> String {
 
 link_model_cli_out: fn(args: [String]) -> String {
     ^discovery: WorkspaceDeclarationCache.new()
-    plan: jet_cli_front(args, discovery)
-    out: jet_cli_execute(plan)
+    plan: jet_cli_front(args, ^discovery)
+    out: jet_cli_execute(plan)?
     assert(out.exit_code == 0, "args={args.join(" ")} exit={out.exit_code} stderr={out.stderr}")
     out.stdout
 }
@@ -67,7 +67,7 @@ link_model_cli_out: fn(args: [String]) -> String {
     }
     loop check in checks {
         expected: cli_files.read("{root}/{check.file}") ?? panic("read {check.file}: {err}")
-        actual: link_model_cli_out(check.args).replace("{JET_VERSION}-dev", "VERSION").replace(JET_VERSION, "VERSION")
+        actual: link_model_cli_out(check.args)?.replace("{JET_VERSION}-dev", "VERSION").replace(JET_VERSION, "VERSION")
         assert(actual == expected, "snapshot mismatch on {check.file}")
     }
 }
@@ -158,11 +158,11 @@ link_model_cli_out: fn(args: [String]) -> String {
             }
         }
         sources: jet_cli_native_c_sources(req_and_snap.snap, options) ?? return {ok: false, path: "", err: err.message}
-        front: jet_cli_lowering_inputs(req_and_snap.req, None)
+        front: jet_cli_lowering_inputs(req_and_snap.req, None)?
         inputs: front.inputs.move() ?? return {ok: false, path: "", err: "no lowering inputs"}
         ^census: [JetDriverIceRow]{}
         out_path: "{work}/{out_name}"
-        linked: jet_cli_native_executable(front.compile, inputs, None, sources, options, runtime_dir, out_path, LINK_BASE, census, entry, req_and_snap.snap.roots[0].canonical_path, [String]{}, None, [X64DebugSource]{})
+        linked: jet_cli_native_executable(front.compile, inputs, None, sources, options, runtime_dir, out_path, LINK_BASE, ^census, entry, req_and_snap.snap.roots[0].canonical_path, [String]{}, None, [X64DebugSource]{})
         if census.len() > 0 -> return {ok: false, path: "", err: "ICE ({census.len()} rows)"}
         if linked == {
             .Image(exe) -> {
@@ -189,7 +189,7 @@ link_model_cli_out: fn(args: [String]) -> String {
 
     // 1. Pure Jet static vs --linkage=dynamic
     pure_entry: "{root}/Tests/Cases/LinkModel/DefaultsAndOverride.fixture/pure/main.jet"
-    pure_static: build_one(pure_entry, [String]{}, "pure_static")
+    pure_static: build_one(pure_entry, [String]{}, "pure_static")?
     assert(pure_static.ok, "pure static failed: {pure_static.err}")
     pure_static_elf: jet_cli_elf_loader(cli_files.read_bytes(pure_static.path) ?? panic("read")) ?? panic("elf")
     assert(!pure_static_elf.dynamic)
@@ -198,7 +198,7 @@ link_model_cli_out: fn(args: [String]) -> String {
     assert(r1.success)
     assert_eq(r1.output, "pure-ok\n")
 
-    pure_dyn: build_one(pure_entry, [String]{"--linkage=dynamic"}, "pure_dyn")
+    pure_dyn: build_one(pure_entry, [String]{"--linkage=dynamic"}, "pure_dyn")?
     assert(pure_dyn.ok, "pure dynamic failed: {pure_dyn.err}")
     pure_dyn_elf: jet_cli_elf_loader(cli_files.read_bytes(pure_dyn.path) ?? panic("read")) ?? panic("elf")
     assert(pure_dyn_elf.dynamic)
@@ -210,7 +210,7 @@ link_model_cli_out: fn(args: [String]) -> String {
 
     // 2. Bundled C static default vs per-part dynamic override (libhelper.so)
     bundled_entry: "{root}/Tests/Cases/LinkModel/DefaultsAndOverride.fixture/bundled/main.jet"
-    b_static: build_one(bundled_entry, [String]{}, "bundled_static")
+    b_static: build_one(bundled_entry, [String]{}, "bundled_static")?
     assert(b_static.ok, "bundled static failed: {b_static.err}")
     b_static_elf: jet_cli_elf_loader(cli_files.read_bytes(b_static.path) ?? panic("read")) ?? panic("elf")
     assert(!b_static_elf.dynamic)
@@ -218,7 +218,7 @@ link_model_cli_out: fn(args: [String]) -> String {
     assert(r3.success)
     assert_eq(r3.output, "42\n")
 
-    b_dyn: build_one(bundled_entry, [String]{"--link-parts=helper=dynamic"}, "bundled_dyn")
+    b_dyn: build_one(bundled_entry, [String]{"--link-parts=helper=dynamic"}, "bundled_dyn")?
     assert(b_dyn.ok, "bundled dynamic failed: {b_dyn.err}")
     b_dyn_elf: jet_cli_elf_loader(cli_files.read_bytes(b_dyn.path) ?? panic("read")) ?? panic("elf")
     assert(b_dyn_elf.dynamic)
@@ -233,13 +233,13 @@ link_model_cli_out: fn(args: [String]) -> String {
     zflag_entry: "{root}/Tests/Cases/LinkModel/NativeClosureFeedsLinker.fixture/z_flag/main.jet"
     missing_entry: "{root}/Tests/Cases/LinkModel/NativeClosureFeedsLinker.fixture/missing_pkg/main.jet"
     loop level in ([String]{"-O0", "-O1", "-O2"}) {
-        res_static: build_one(app_entry, [String]{level}, "z_app_{level}")
+        res_static: build_one(app_entry, [String]{level}, "z_app_{level}")?
         assert(res_static.ok, "z closure {level} failed: {res_static.err}")
         run_s: cli_process.cmd([String]{res_static.path}).run() ?? panic("run")
         assert(run_s.success)
         assert_eq(run_s.output, "37\n")
 
-        res_dyn: build_one(app_entry, [String]{level, "--link-parts=z=dynamic"}, "z_app_dyn_{level}")
+        res_dyn: build_one(app_entry, [String]{level, "--link-parts=z=dynamic"}, "z_app_dyn_{level}")?
         assert(res_dyn.ok, "z closure dyn {level} failed: {res_dyn.err}")
         dyn_elf: jet_cli_elf_loader(cli_files.read_bytes(res_dyn.path) ?? panic("read")) ?? panic("elf")
         assert(dyn_elf.dynamic)
@@ -248,13 +248,13 @@ link_model_cli_out: fn(args: [String]) -> String {
         assert(run_d.success, "run_d failed code={run_d.code} out={run_d.output} err={run_d.errors}")
         assert_eq(run_d.output, "37\n")
 
-        res_flag: build_one(zflag_entry, [String]{level, "--link-args=-lz"}, "z_flag_{level}")
+        res_flag: build_one(zflag_entry, [String]{level, "--link-args=-lz"}, "z_flag_{level}")?
         assert(res_flag.ok, "z flag {level} failed: {res_flag.err}")
         run_f: cli_process.cmd([String]{res_flag.path}).run() ?? panic("run")
         assert(run_f.success)
         assert_eq(run_f.output, "37\n")
 
-        res_miss: build_one(missing_entry, [String]{level}, "miss_{level}")
+        res_miss: build_one(missing_entry, [String]{level}, "miss_{level}")?
         assert(!res_miss.ok, "missing dep must fail")
         assert(res_miss.err.contains("ghostlib"), "missing error must name ghostlib: {res_miss.err}")
     }

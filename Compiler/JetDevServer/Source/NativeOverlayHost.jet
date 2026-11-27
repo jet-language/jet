@@ -113,8 +113,8 @@ NativeOverlayNode: struct {
         if depth > MAX_OVERLAY_DEPTH {
             return Err(native_overlay_error("native overlay node tree exceeds its depth budget"))
         }
-        validate_overlay_text(self.id, "native overlay node id", false)
-        validate_overlay_text(self.label, "native overlay node label", false)
+        validate_overlay_text(self.id, "native overlay node id", false)?
+        validate_overlay_text(self.label, "native overlay node label", false)?
         if ids.get(self.id) != None {
             return Err(native_overlay_error("native overlay node id `{self.id}` is duplicated"))
         }
@@ -124,20 +124,20 @@ NativeOverlayNode: struct {
             return Err(native_overlay_error("native overlay frame exceeds its node budget"))
         }
         if self.value == .Val(value) {
-            validate_overlay_text(value, "native overlay node value", true)
+            validate_overlay_text(value, "native overlay node value", true)?
         }
         if self.status == .Val(status) {
-            validate_overlay_text(status, "native overlay node status", true)
+            validate_overlay_text(status, "native overlay node status", true)?
         }
         if self.action == .Val(action) {
             if self.kind != .Action {
                 return Err(native_overlay_error("native overlay node `{self.id}` carries an action but is not an action node"))
             }
-            validate_overlay_text(action.action_id, "native overlay action id", false)
+            validate_overlay_text(action.action_id, "native overlay action id", false)?
         } else if self.kind == .Action {
             return Err(native_overlay_error("native overlay action node `{self.id}` has no typed action"))
         }
-        loop child in self.children -> child.validate(depth + 1, count, ids)
+        loop child in self.children -> child.validate(depth + 1, ^count, ^ids)?
     }
 }
 
@@ -154,11 +154,11 @@ NativeOverlayPanelFact: struct {
     }
 
     validate: fn(self, count: ^Int) NativeOverlayHostError! {
-        validate_overlay_text(self.panel_id, "native overlay panel id", false)
-        validate_overlay_text(self.title, "native overlay panel title", false)
-        validate_overlay_text(self.status, "native overlay panel status", true)
+        validate_overlay_text(self.panel_id, "native overlay panel id", false)?
+        validate_overlay_text(self.title, "native overlay panel title", false)?
+        validate_overlay_text(self.status, "native overlay panel status", true)?
         ^ids: [String:Bool]{}
-        loop node in self.nodes -> node.validate(0, count, ids)
+        loop node in self.nodes -> node.validate(0, ^count, ^ids)?
     }
 }
 
@@ -182,7 +182,7 @@ NativeOverlayEvent: struct {
         if self.protocol != JET_DEVTOOLS_PROTOCOL {
             return Err(native_overlay_error("native overlay protocol must be `{JET_DEVTOOLS_PROTOCOL}`"))
         }
-        validate_overlay_text(self.revision, "native overlay revision", false)
+        validate_overlay_text(self.revision, "native overlay revision", false)?
         if self.sequence <= 0 {
             return Err(native_overlay_error("native overlay event sequence must be greater than zero"))
         }
@@ -196,7 +196,7 @@ NativeOverlayEvent: struct {
                 return Err(native_overlay_error("native overlay event repeats panel `{panel.panel_id}`"))
             }
             panel_ids[panel.panel_id] = true
-            panel.validate(count)
+            panel.validate(^count)?
         }
     }
 }
@@ -209,7 +209,7 @@ NativeOverlayViewport: struct {
 
     new: fn(width: Int, height: Int, scale_milli: Int) -> NativeOverlayViewport NativeOverlayHostError! {
         viewport: NativeOverlayViewport{width: width, height: height, scale_milli: scale_milli}
-        viewport.validate()
+        viewport.validate()?
         viewport
     }
 
@@ -388,7 +388,7 @@ NativeOverlayHost: struct {
     }
 
     set_viewport: fn(^self, viewport: NativeOverlayViewport) NativeOverlayHostError! {
-        viewport.validate()
+        viewport.validate()?
         self.viewport = viewport
         self.push_frame()
     }
@@ -433,7 +433,7 @@ NativeOverlayHost: struct {
         if self.release_build {
             return Err(native_overlay_error("native overlay is excluded from release builds"))
         }
-        event.validate()
+        event.validate()?
         if self.session_id == .Val(session_id) {
             if session_id != event.session_id {
                 return Err(native_overlay_error("native overlay event belongs to a different session"))
@@ -497,7 +497,7 @@ NativeOverlayHost: struct {
             item: if selected.item_key != "" -> String?{Val(selected.item_key)} else -> None
             self.selection = Val(JetDevtoolsSelection.new(selected.panel_id, item))
         }
-        if update.event == .Val(event) -> self.ingest(event) else if self.sequence != None {
+        if update.event == .Val(event) -> self.ingest(event)? else if self.sequence != None {
             self.push_frame()
         }
     }
@@ -530,7 +530,7 @@ NativeOverlayHost: struct {
                 y += 16
             }
             loop node in panel.nodes {
-                append_native_node_commands(commands, node, bounds.x + 18, y, bottom, 0)
+                append_native_node_commands(^commands, node, bounds.x + 18, ^y, bottom, 0)
                 if y >= bottom || commands.len() >= MAX_OVERLAY_NODES -> break
             }
         }
@@ -576,7 +576,7 @@ NativeOverlayHost: struct {
     headless_projection: fn(event: NativeOverlayEvent) -> NativeOverlayFrame NativeOverlayHostError! {
         ^host: NativeOverlayHost.new()
         host.open()
-        host.ingest(event)
+        host.ingest(event)?
         host.frame() ?? return Err(native_overlay_error("native overlay did not produce a headless frame"))
     }
 
@@ -632,7 +632,7 @@ append_native_node_commands: fn(commands: ^[JetDevtoolsNativeDrawCommand], node:
     commands.push(JetDevtoolsNativeDrawCommand.Text{text: text, x: x + depth * 12, y: overlay_clamp_coordinate(y), size: 12, color: JetDevtoolsNativeColor.new(220, 230, 240, 255)})
     y += 16
     loop child in node.children {
-        append_native_node_commands(commands, child, x, y, bottom, depth + 1)
+        append_native_node_commands(^commands, child, x, ^y, bottom, depth + 1)
         if y >= bottom || commands.len() >= MAX_OVERLAY_NODES -> break
     }
 }
@@ -647,7 +647,7 @@ NativeOverlayHostBridge: struct {
     toggle_key_state: [String:Bool],
 
     new: fn(session: ResidentDevSession, release_build: Bool) -> NativeOverlayHostBridge {
-        ^adapter: NativeOverlayAdapter.for_session(session)
+        ^adapter: NativeOverlayAdapter.for_session(session)?
         adapter.set_release_build(release_build)
         ^host: NativeOverlayHost.new()
         host.set_release_build(release_build)
@@ -662,7 +662,7 @@ NativeOverlayHostBridge: struct {
                 return
             }
             update: self.adapter.sync_session(self.session) ?? return
-            _: self.host.ingest_update(update)
+            _: self.host.ingest_update(update)?
         }
 
         on_window_open: fn(^self, window: JetDevtoolsNativeWindow) {
@@ -670,7 +670,7 @@ NativeOverlayHostBridge: struct {
                 return
             }
             viewport: NativeOverlayViewport.new(window.width, window.height, 1000) ?? return
-            _: self.host.set_viewport(viewport)
+            _: self.host.set_viewport(viewport)?
         }
 
         on_window_close: fn(^self, session_id: String) {
@@ -700,7 +700,7 @@ NativeOverlayHostBridge: struct {
         on_frame_begin: fn(^self, frame: JetDevtoolsNativeFrame) -> [JetDevtoolsNativeDrawCommand] {
             if frame.session_id != self.session.id() -> return [JetDevtoolsNativeDrawCommand]{}
             viewport: NativeOverlayViewport.new(frame.width, frame.height, 1000) ?? return [JetDevtoolsNativeDrawCommand]{}
-            if self.host.viewport != viewport -> _: self.host.set_viewport(viewport)
+            if self.host.viewport != viewport -> _: self.host.set_viewport(viewport)?
             self.host.native_draw_commands()
         }
 

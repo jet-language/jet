@@ -55,8 +55,8 @@ BrowserTraceRelay: struct {
     started: Instant,
 
     new: fn(manifest: String) -> BrowserTraceRelay BrowserTraceError! {
-        browser_trace_supported()
-        identity: browser_trace_identity_from_manifest(manifest)
+        browser_trace_supported()?
+        identity: browser_trace_identity_from_manifest(manifest)?
         pid: browser_trace_sys.pid()
         path: browser_trace_relay_path(pid)
         browser_trace_remove_quietly(path)
@@ -91,9 +91,9 @@ BrowserTraceRelay: struct {
         if (class != "event" && class != "wasm" && class != "dom") || !browser_trace_symbol_ok(symbol) {
             return Err(BrowserTraceRecordError.Malformed)
         }
-        start: browser_trace_number(devserver_query_param(query, "start_ns"))
-        duration: browser_trace_number(devserver_query_param(query, "duration_ns"))
-        clock: browser_trace_number(devserver_query_param(query, "clock_ns"))
+        start: browser_trace_number(devserver_query_param(query, "start_ns"))?
+        duration: browser_trace_number(devserver_query_param(query, "duration_ns"))?
+        clock: browser_trace_number(devserver_query_param(query, "clock_ns"))?
         if start > clock || duration > clock - start {
             return Err(BrowserTraceRecordError.Malformed)
         }
@@ -101,13 +101,13 @@ BrowserTraceRelay: struct {
         mapped_start: if host_now > clock - start -> host_now - (clock - start) else -> 0
         if self.rows >= BROWSER_TRACE_ROW_LIMIT {
             if self.rows == BROWSER_TRACE_ROW_LIMIT {
-                self.append(browser_trace_status_line("browser.relay.truncated", [String]{}))
+                self.append(browser_trace_status_line("browser.relay.truncated", [String]{}))?
                 self.rows += 1
             }
             return
         }
         fields: [String]{"\"start_ns\":{mapped_start}", "\"duration_ns\":{duration}", "\"class\":{foundation_json_quote(class)}", "\"symbol\":{foundation_json_quote(symbol)}"}
-        self.append(browser_trace_status_line("browser.relay.row", fields))
+        self.append(browser_trace_status_line("browser.relay.row", fields))?
         self.rows += 1
     }
 
@@ -146,11 +146,11 @@ browser_trace_remove_quietly: fn(path: String) {
 // names this process's start marker, so a request left by an earlier process
 // with the same id is refused.
 browser_trace_take_request: fn() -> Bool BrowserTraceError! {
-    browser_trace_supported()
+    browser_trace_supported()?
     pid: browser_trace_sys.pid()
     path: browser_trace_request_path(pid)
     if !browser_trace_files.exists(path) -> return false
-    raw: browser_trace_secure_read(path, 256, "browser trace request")
+    raw: browser_trace_secure_read(path, 256, "browser trace request")?
     parts: raw.trim().split("\t").to_list()
     current: browser_trace_process_start(pid) ?? return Err(browser_trace_error("browser trace process identity cannot be verified"))
     valid: parts.len() == 3 && parts[0] == BROWSER_TRACE_REQUEST_SCHEMA && parts[1] == ("{pid}") && parts[2] == current
@@ -200,12 +200,12 @@ browser_trace_secure_read: fn(path: String, limit: Int, label: String) -> String
 // The compiler trace map and optional source map the web manifest carries,
 // both hex-encoded.
 browser_trace_identity_from_manifest: fn(manifest: String) -> BrowserTraceIdentity BrowserTraceError! {
-    trace_field: browser_trace_manifest_field(manifest, "\"traceMap\": \"", "trace map")
+    trace_field: browser_trace_manifest_field(manifest, "\"traceMap\": \"", "trace map")?
     trace: trace_field ?? return Err(browser_trace_error("web manifest has no compiler trace map"))
-    sources: browser_trace_decode_sources(browser_trace_unhex(trace))
-    map_field: browser_trace_manifest_field(manifest, "\"sourceMap\": \"", "source map")
+    sources: browser_trace_decode_sources(browser_trace_unhex(trace)?)?
+    map_field: browser_trace_manifest_field(manifest, "\"sourceMap\": \"", "source map")?
     source_map: if map_field == {
-        .Val(map) -> Val(browser_trace_unhex(map))
+        .Val(map) -> Val(browser_trace_unhex(map)?)
         .None -> None
     }
     BrowserTraceIdentity{sources: sources, source_map: source_map}
@@ -251,13 +251,13 @@ browser_trace_decode_sources: fn(text: String) -> [BrowserTraceSource] BrowserTr
             if !browser_trace_lower_hex(sha256) || sha256.bytes().len() != 64 {
                 return Err(browser_trace_error("compiler trace source identity is malformed"))
             }
-            sources.push(BrowserTraceSource{path: browser_trace_unhex(parts[1]), sha256: sha256, symbols: [BrowserTraceSymbol]{}})
+            sources.push(BrowserTraceSource{path: browser_trace_unhex(parts[1])?, sha256: sha256, symbols: [BrowserTraceSymbol]{}})
         } else if parts.len() == 4 && parts[0] == "symbol" {
-            name: browser_trace_unhex(parts[2])
+            name: browser_trace_unhex(parts[2])?
             if name == "" || (parts[3] != "fn" && parts[3] != "handler") {
                 return Err(browser_trace_error("compiler trace symbol identity is malformed"))
             }
-            pending.push({path: browser_trace_unhex(parts[1]), symbol: BrowserTraceSymbol{name: name, kind: parts[3]}})
+            pending.push({path: browser_trace_unhex(parts[1])?, symbol: BrowserTraceSymbol{name: name, kind: parts[3]}})
         } else { return Err(browser_trace_error("compiler trace map row is malformed")) }
     }
     if sources.len() == 0 -> return Err(browser_trace_error("compiler trace map has no sources"))

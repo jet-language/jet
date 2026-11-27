@@ -46,7 +46,7 @@ priv slots_pool_build_and_lint: fn(source: String) {
     ^core_rows: jet_cli_builtin_core_rows()
     core_rows.extend(jet_driver_runtime_interface_sources())
     request: jet_cli_driver_request(slots_pool_snapshot(source), core_rows, Val(1), JetDriverCompileMode.Program)
-    ^front: jet_driver_lowering_inputs(request, None)
+    front: jet_driver_lowering_inputs(request, None)?
     ^errors: [String]{}
     loop diagnostic in front.compile.diagnostics {
         if diagnostic.severity == 1 -> errors.push("{diagnostic.code}: {diagnostic.what}")
@@ -54,12 +54,12 @@ priv slots_pool_build_and_lint: fn(source: String) {
     assert(!jet_driver_has_errors(front.compile.diagnostics), "sema errors: {errors.join("; ")}")
     assert(front.compile.internal_problem == None, "internal problem: {front.compile.internal_problem:Debug}")
     ^checked: front.inputs ?? panic("expected lowering inputs")
-    declarations: jet_driver_checked_declarations(checked)
+    declarations: jet_driver_checked_declarations(^checked)
     ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", ir_checks_stock(), compiler_threads_single(), None)
     ^failures: [String]{}
     loop failure in built.failures -> failures.push("{failure.name}: {failure.message}")
     assert(failures.len() == 0, "IR lowering failures: {failures.join("; ")}")
-    findings: ir_lint_module(built.program, "build", compiler_threads_single())
+    findings: ir_lint_module(^built.program, "build", compiler_threads_single())
     assert(findings.len() == 0, "IR lint findings:\n{ir_lint_text(findings)}")
 }
 
@@ -95,7 +95,7 @@ priv slots_pool_build_and_lint: fn(source: String) {
         "}}",
         "",
     }
-    slots_pool_build_and_lint(source.join("\n"))
+    slots_pool_build_and_lint(source.join("\n"))?
 }
 
 #Test("unqualified use core.mem.Pool does not shadow ambient Slots<T>") {
@@ -116,7 +116,7 @@ priv slots_pool_build_and_lint: fn(source: String) {
         "}}",
         "",
     }
-    slots_pool_build_and_lint(source.join("\n"))
+    slots_pool_build_and_lint(source.join("\n"))?
 }
 
 #Test("read-only Slots<T> parameter reports ^Slots<T> fix") {
@@ -136,7 +136,7 @@ priv slots_pool_build_and_lint: fn(source: String) {
     ^core_rows: jet_cli_builtin_core_rows()
     core_rows.extend(jet_driver_runtime_interface_sources())
     request: jet_cli_driver_request(slots_pool_snapshot(source.join("\n")), core_rows, Val(1), JetDriverCompileMode.Check)
-    result: jet_driver_compile(request)
+    result: jet_driver_compile(request)?
     ^saw_fix: false
     loop diagnostic in result.diagnostics {
         if diagnostic.code == "E0205" && diagnostic.fix.contains("world: ^Slots<Player>") {
@@ -161,6 +161,6 @@ priv slots_pool_build_and_lint: fn(source: String) {
     ^core_rows: jet_cli_builtin_core_rows()
     core_rows.extend(jet_driver_runtime_interface_sources())
     request: jet_cli_driver_request(slots_pool_snapshot(source.join("\n")), core_rows, Val(1), JetDriverCompileMode.Check)
-    result: jet_driver_compile(request)
+    result: jet_driver_compile(request)?
     assert(jet_driver_has_errors(result.diagnostics), "expected Pool<Player>.new() to be rejected after renaming to Slots<T>")
 }

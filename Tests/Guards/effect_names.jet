@@ -57,7 +57,7 @@ effect_name_vocabulary: fn() -> [String] {
     ^names: [String]{}
     loop path in EFFECT_NAME_SOURCES {
         text: effect_name_files.read(path) ?? panic("read the effect source {path}: {err}")
-        effect_name_declared(text, names)
+        effect_name_declared(text, ^names)
     }
     names
 }
@@ -147,7 +147,7 @@ effect_name_scan: fn(path: String, vocabulary: [String], out: ^[EffectNameList])
             if child.name.starts_with(".") || child.name == "node_modules" || child.name == "target" || child.name == "Vendor" {
                 next
             }
-            effect_name_scan("{path}/{child.name}", vocabulary, out)
+            effect_name_scan("{path}/{child.name}", vocabulary, ^out)
         }
         return
     }
@@ -155,7 +155,7 @@ effect_name_scan: fn(path: String, vocabulary: [String], out: ^[EffectNameList])
         return
     }
     text: effect_name_files.read(path) ?? return
-    effect_name_lists_in(path, text, vocabulary, out)
+    effect_name_lists_in(path, text, vocabulary, ^out)
 }
 
 // Each member of `lists` that `vocabulary` does not declare, as
@@ -188,7 +188,7 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
     ^lists: [EffectNameList]{}
     loop root in EFFECT_NAME_ROOTS {
         assert(effect_name_files.is_dir(root), "the effect name root {root} must exist")
-        effect_name_scan(root, vocabulary, lists)
+        effect_name_scan(root, vocabulary, ^lists)
     }
     assert(lists.len() > 0, "no effect list was found; the scanner is broken")
     strays: effect_name_strays(lists, vocabulary, EFFECT_NAME_NOT_EFFECTS)
@@ -197,10 +197,10 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
 
 #Test("the effect name scanner reads declarations and finds a stray in a list") {
     ^declared: [String]{}
-    effect_name_declared("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n    Write,\n\n    impl Effect {{}}\n}}\n", declared)
+    effect_name_declared("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n    Write,\n\n    impl Effect {{}}\n}}\n", ^declared)
     assert_eq(declared, [String]{"Net", "FS", "FS.Read", "FS.Write"})
     ^lists: [EffectNameList]{}
-    effect_name_lists_in("a.jet", "x: [\"Net\", \"FS.Read\", \"Disk\"]\ny: [String]{{\n    \"Net\",\n    \"FS\",\n}}\nz: [\"Net\", \"name\"]\nw: [\"Net\", \"Disk\"]\nv: [\"Net\", \"FS\", \"URL\", \"SQL\"]\n", declared, lists)
+    effect_name_lists_in("a.jet", "x: [\"Net\", \"FS.Read\", \"Disk\"]\ny: [String]{{\n    \"Net\",\n    \"FS\",\n}}\nz: [\"Net\", \"name\"]\nw: [\"Net\", \"Disk\"]\nv: [\"Net\", \"FS\", \"URL\", \"SQL\"]\n", declared, ^lists)
     assert_eq(lists.len(), 2)
     assert_eq(effect_name_strays(lists, declared, [String]{}), [String]{"a.jet:1: Disk"})
     assert_eq(effect_name_strays(lists, declared, [String]{"a.jet: Disk"}), [String]{})
@@ -298,7 +298,7 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
     kind: effect_name_files.stat(path) ?? return
     if kind.is_dir {
         loop child in (effect_name_files.list_dir(path) ?? panic("list {path}: {err}")) {
-            effect_list_homes("{path}/{child.name}", out)
+            effect_list_homes("{path}/{child.name}", ^out)
         }
         return
     }
@@ -319,11 +319,11 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
     ^roots: [String]{}
     loop path in EFFECT_NAME_SOURCES {
         text: effect_name_files.read(path) ?? panic("read the effect source {path}: {err}")
-        effect_name_roots(text, roots)
+        effect_name_roots(text, ^roots)
     }
     assert(roots.contains("Net") && roots.contains("Secret") && roots.contains("Meta") && !roots.contains("MetaCode"), "the effect sources declare no Net, Secret or Meta root, or MetaCode reads as a root; the root scanner is broken")
     ^homes: [String]{}
-    effect_list_homes("Docs/Spec", homes)
+    effect_list_homes("Docs/Spec", ^homes)
     assert_eq(homes, [String]{EFFECT_LIST_HOME})
     text: effect_name_files.read(EFFECT_LIST_HOME) ?? panic("read {EFFECT_LIST_HOME}: {err}")
     problems: effect_list_problems(roots, effect_list_rows(text))
@@ -332,7 +332,7 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
 
 #Test("the effect list scanner reads roots and rows and finds each gap") {
     ^roots: [String]{}
-    effect_name_roots("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\n\nAudit: struct {{\n    impl Effect {{\n        parent: Net,\n    }}\n}}\n", roots)
+    effect_name_roots("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\n\nAudit: struct {{\n    impl Effect {{\n        parent: Net,\n    }}\n}}\n", ^roots)
     assert_eq(roots, [String]{"Net", "FS"})
     rows: effect_list_rows("x\n{EFFECT_LIST_HEADER}\n| --- | --- |\n| `FS` | files |\n| `Net` | |\n| `Disk` | disks |\n| plain | row |\n\n| `IO` | after |\n")
     assert_eq(rows.len(), 4)

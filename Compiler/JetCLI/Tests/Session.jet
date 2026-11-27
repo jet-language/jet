@@ -87,7 +87,7 @@ session_test_read_all_lines: fn(fd: Int) -> [String] {
     ^reader: jet_cli_session_reader(fd)
     ^lines: [String]{}
     loop {
-        if jet_cli_session_read_line(reader) == {
+        if jet_cli_session_read_line(^reader) == {
             .Line(text) -> lines.push(text)
             .EOF | .ReadError(_) | .TooLong(_) -> break
         }
@@ -105,7 +105,7 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
     assert(jet_cli_session_send_line(fd, req))
     assert(jet_cli_session_send_line(fd, "{{\"schema\":\"{JET_SESSION_SCHEMA}\",\"kind\":\"request\",\"id\":2,\"op\":\"exit\"}}"))
     // Owner accepts, authenticates peer UID + nonce + toolchain, executes invoke, streams output, closes peer fd.
-    assert(jet_cli_session_owner_wait(owner, 5000), "owner_wait invoke")
+    assert(jet_cli_session_owner_wait(^owner, 5000), "owner_wait invoke")
     lines: session_test_read_all_lines(fd)
     jet_cli_session_close_fd(fd)
     assert(lines.len() >= 2, "expected hello + invoke response lines")
@@ -161,21 +161,21 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
 
     // `--listen=<addr>` other than `-` is refused with E2104 matching the UI snapshot.
     addr_plan: jet_cli_plan([String]{"build", "Tests/UI/session_listen_addr_e2104.jet", "--listen=127.0.0.1:9999"})
-    addr_out: jet_cli_execute(addr_plan)
+    addr_out: jet_cli_execute(addr_plan)?
     assert_eq(addr_out.exit_code, JET_DRIVER_EXIT_USAGE)
     expected_ui: sess_files.read("Tests/UI/session_listen_addr_e2104.stderr") ?? panic("read UI snapshot: {err}")
     assert_eq(addr_out.stderr, expected_ui)
 
     // `--listen=-` cannot combine with `--watch` or `--serve`.
-    watch_out: jet_cli_execute(jet_cli_plan([String]{"check", "--listen=-", "--watch"}))
+    watch_out: jet_cli_execute(jet_cli_plan([String]{"check", "--listen=-", "--watch"}))?
     assert_eq(watch_out.exit_code, JET_DRIVER_EXIT_USAGE)
     assert(watch_out.stderr.contains("Jet.InvalidCommandInput"))
-    serve_out: jet_cli_execute(jet_cli_plan([String]{"dev", "--listen=-", "--serve"}))
+    serve_out: jet_cli_execute(jet_cli_plan([String]{"dev", "--listen=-", "--serve"}))?
     assert_eq(serve_out.exit_code, JET_DRIVER_EXIT_USAGE)
     assert(serve_out.stderr.contains("Jet.InvalidCommandInput"))
 
     // Invalid `--session` policy is refused with E2104.
-    bad_pol: jet_cli_execute(jet_cli_plan([String]{"build", "--session=bogus"}))
+    bad_pol: jet_cli_execute(jet_cli_plan([String]{"build", "--session=bogus"}))?
     assert_eq(bad_pol.exit_code, JET_DRIVER_EXIT_USAGE)
     assert(bad_pol.stderr.contains("Jet.InvalidCommandInput"))
 
@@ -221,22 +221,22 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
     fd: loader_open(stream_file)
     assert(fd >= 0, "open stream.ndjson")
     ^reader: jet_cli_session_reader(fd)
-    if jet_cli_session_read_line(reader) == .Line(first) {
+    if jet_cli_session_read_line(^reader) == .Line(first) {
         assert_eq(first.len(), JET_SESSION_MAX_LINE_BYTES)
     } else {
         panic("streaming exact 1 MiB line must succeed")
     }
-    if jet_cli_session_read_line(reader) == .TooLong(bytes) {
+    if jet_cli_session_read_line(^reader) == .TooLong(bytes) {
         assert_eq(bytes, JET_SESSION_MAX_LINE_BYTES + 1)
     } else {
         panic("streaming 1 MiB + 1 byte line must return TooLong")
     }
-    if jet_cli_session_read_line(reader) == .Line(after) {
+    if jet_cli_session_read_line(^reader) == .Line(after) {
         assert_eq(after, "{{\"kind\":\"ok\"}}")
     } else {
         panic("streaming reader must recover cleanly after TooLong line")
     }
-    assert(jet_cli_session_read_line(reader) == .EOF, "expected EOF after third line")
+    assert(jet_cli_session_read_line(^reader) == .EOF, "expected EOF after third line")
     jet_cli_session_close_fd(fd)
     session_test_env_end(env.root, env.prev_xdg)
 
@@ -289,14 +289,14 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
         }
         .Owned(second) -> {
             ^dup: second
-            jet_cli_session_owner_close(dup)
+            jet_cli_session_owner_close(^dup)
             panic("second owner must not steal the lock")
         }
         .Failed(reason) -> panic("second owner_acquire failed: {reason}")
     }
 
     // Closing the owner removes the socket and `.jet/session`.
-    jet_cli_session_owner_close(owner)
+    jet_cli_session_owner_close(^owner)
     assert(!sess_files.exists(owner.socket_path), "socket file must be removed on close")
     assert(!sess_files.exists(owner.descriptor_path), ".jet/session must be removed on close")
     assert(jet_cli_session_probe(env.ws) == .Unavailable(_), "probe after close must be Unavailable")
@@ -342,7 +342,7 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
     fd1: jet_cli_session_unix_connect(sock)
     assert(fd1 >= 0, "connect for bad nonce")
     assert(jet_cli_session_send_line(fd1, jet_cli_session_client_hello_line(tc, "0000000000000000", sess_sys.getpid())))
-    assert(jet_cli_session_owner_wait(owner, 5000), "owner_wait bad nonce")
+    assert(jet_cli_session_owner_wait(^owner, 5000), "owner_wait bad nonce")
     replies1: session_test_read_all_lines(fd1)
     jet_cli_session_close_fd(fd1)
     assert(replies1.len() >= 1, "expected hello refusal line")
@@ -354,7 +354,7 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
     fd2: jet_cli_session_unix_connect(sock)
     assert(fd2 >= 0, "connect for mismatch")
     assert(jet_cli_session_send_line(fd2, jet_cli_session_client_hello_line("jet@mismatch-0.0.0", nonce, sess_sys.getpid())))
-    assert(jet_cli_session_owner_wait(owner, 5000), "owner_wait mismatch")
+    assert(jet_cli_session_owner_wait(^owner, 5000), "owner_wait mismatch")
     replies2: session_test_read_all_lines(fd2)
     jet_cli_session_close_fd(fd2)
     assert(replies2.len() >= 1, "expected mismatch hello line")
@@ -370,7 +370,7 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
     assert(jet_cli_session_send_line(fd3, "{{\"schema\":\"{JET_SESSION_SCHEMA}\",\"kind\":\"request\",\"id\":1,\"op\":\"ping\"}}"))
     assert(jet_cli_session_send_line(fd3, "{{\"schema\":\"{JET_SESSION_SCHEMA}\",\"kind\":\"request\",\"id\":2,\"op\":\"cancel\"}}"))
     assert(jet_cli_session_send_line(fd3, "{{\"schema\":\"{JET_SESSION_SCHEMA}\",\"kind\":\"request\",\"id\":3,\"op\":\"exit\"}}"))
-    assert(jet_cli_session_owner_wait(owner, 5000), "owner_wait protocol")
+    assert(jet_cli_session_owner_wait(^owner, 5000), "owner_wait protocol")
     replies3: session_test_read_all_lines(fd3)
     jet_cli_session_close_fd(fd3)
     assert_eq(replies3.len(), 5)
@@ -404,7 +404,7 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
         .None -> { sess_sys.unset(ENV_JET_COMPILER_IDENTITY).drop("restore compiler identity") }
     }
 
-    jet_cli_session_owner_close(owner)
+    jet_cli_session_owner_close(^owner)
     session_test_env_end(env.root, env.prev_xdg)
 }
 
@@ -468,30 +468,30 @@ session_test_strip_elapsed: fn(text: String) -> String Never! {
     }
 
     // 1b. Attached check (human + --json) -> identical stdout, stderr, exit code (minus elapsed_ms).
-    attached_ok: session_test_socket_invoke(owner, desc, [String]{"check", main_file}, env.ws, base_env)
+    attached_ok: session_test_socket_invoke(^owner, desc, [String]{"check", main_file}, env.ws, base_env)
     assert_eq(attached_ok.exit_code, fresh_ok.exit_code)
     assert_eq(attached_ok.stdout, fresh_ok.stdout)
     assert_eq(attached_ok.stderr, fresh_ok.stderr)
 
-    attached_ok_json: session_test_socket_invoke(owner, desc, [String]{"check", main_file, "--json"}, env.ws, base_env)
+    attached_ok_json: session_test_socket_invoke(^owner, desc, [String]{"check", main_file, "--json"}, env.ws, base_env)
     assert_eq(attached_ok_json.exit_code, fresh_ok_json.exit_code)
     assert_eq(session_test_strip_elapsed(attached_ok_json.stdout), session_test_strip_elapsed(fresh_ok_json.stdout))
     assert_eq(attached_ok_json.stderr, fresh_ok_json.stderr)
 
     // 2b. Attached build (error + --json) -> identical stdout, stderr, exit code (minus elapsed_ms).
-    attached_err: session_test_socket_invoke(owner, desc, [String]{"build", bad_file, "--json"}, env.ws, base_env)
+    attached_err: session_test_socket_invoke(^owner, desc, [String]{"build", bad_file, "--json"}, env.ws, base_env)
     assert_eq(attached_err.exit_code, fresh_err.exit_code)
     assert_eq(session_test_strip_elapsed(attached_err.stdout), session_test_strip_elapsed(fresh_err.stdout))
     assert_eq(attached_err.stderr, fresh_err.stderr)
 
     // 3b. Attached ICE (`JET_ICE_SELF_TEST=1`) -> identical stdout, stderr, exit 101, AND owner survives!
-    attached_ice: session_test_socket_invoke(owner, desc, [String]{"build", main_file}, env.ws, ice_env)
+    attached_ice: session_test_socket_invoke(^owner, desc, [String]{"build", main_file}, env.ws, ice_env)
     assert_eq(attached_ice.exit_code, 101)
     assert_eq(attached_ice.stdout, fresh_ice.stdout)
     assert_eq(attached_ice.stderr, fresh_ice.stderr)
 
     // Close owner, edit `main.jet` while NO session runs, reopen owner, and confirm next attached check picks up the edit.
-    jet_cli_session_owner_close(owner)
+    jet_cli_session_owner_close(^owner)
     sess_files.write(main_file, "run: fn() {{\n    x: edited_while_no_session_ran\n}}\n") ?? panic("rewrite main.jet: {err}")
 
     ^owner2: if jet_cli_session_owner_acquire(env.ws, "dev") == {
@@ -503,11 +503,11 @@ session_test_strip_elapsed: fn(text: String) -> String Never! {
         .Found(found) -> found
         .Missing | .Invalid(_) -> panic("missing descriptor on reopen")
     }
-    attached_v2: session_test_socket_invoke(owner2, desc2, [String]{"check", main_file}, env.ws, base_env)
+    attached_v2: session_test_socket_invoke(^owner2, desc2, [String]{"check", main_file}, env.ws, base_env)
     assert(attached_v2.exit_code != 0, "edited broken file must fail check")
     assert(attached_v2.stderr.contains("edited_while_no_session_ran"), "attached check must see edit made while no session ran")
 
-    jet_cli_session_owner_close(owner2)
+    jet_cli_session_owner_close(^owner2)
     session_test_env_end(env.root, env.prev_xdg)
 }
 
@@ -534,8 +534,8 @@ session_test_strip_elapsed: fn(text: String) -> String Never! {
     }
     loop check in checks {
         ^discovery: WorkspaceDeclarationCache.new()
-        plan: jet_cli_front(check.args, discovery)
-        out: jet_cli_execute(plan)
+        plan: jet_cli_front(check.args, ^discovery)
+        out: jet_cli_execute(plan)?
         assert_eq(out.exit_code, JET_DRIVER_EXIT_OK)
         actual: out.stdout.replace("{JET_VERSION}-dev", "VERSION").replace(JET_VERSION, "VERSION")
         assert(sess_testing.golden(check.file, actual), "golden mismatch on {check.file}")
@@ -590,7 +590,7 @@ session_test_strip_elapsed: fn(text: String) -> String Never! {
         }
         assert(desc_opt != None, "read descriptor for origin parity")
         if desc_opt == .Val(desc) {
-            attached_check: session_test_socket_invoke(owner, desc, [String]{"check", main_file, "--json"}, env.ws, base_env)
+            attached_check: session_test_socket_invoke(^owner, desc, [String]{"check", main_file, "--json"}, env.ws, base_env)
             assert_eq(attached_check.exit_code, fresh_check.exit_code)
             assert_eq(session_test_strip_elapsed(attached_check.stdout), session_test_strip_elapsed(fresh_check.stdout))
             assert_eq(attached_check.stderr, fresh_check.stderr)
@@ -624,7 +624,7 @@ session_test_strip_elapsed: fn(text: String) -> String Never! {
                 assert(saw_helper, "expected canonical helper.jet origin + digest ({helper_digest}) in session payload: {payload}")
             }
         }
-        jet_cli_session_owner_close(owner)
+        jet_cli_session_owner_close(^owner)
     }
     session_test_env_end(env.root, env.prev_xdg)
 }

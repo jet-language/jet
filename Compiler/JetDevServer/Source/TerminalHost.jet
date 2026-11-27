@@ -191,11 +191,11 @@ TerminalHostFact: struct {
     }
 
     validate: fn(self) TerminalHostError! {
-        terminal_validate_text(self.key, "fact key", false)
+        terminal_validate_text(self.key, "fact key", false)?
         if !self.published && self.value != None {
             return Err(TerminalHostError{message: "terminal fact `{self.key}` is redacted but carries a value"})
         }
-        if self.value == .Val(.Text(text)) -> terminal_validate_text(text, "fact value", false)
+        if self.value == .Val(.Text(text)) -> terminal_validate_text(text, "fact value", false)?
     }
 
     display: fn(self) -> String {
@@ -250,20 +250,20 @@ TerminalHostEvent: struct {
         if self.protocol != JET_DEVTOOLS_PROTOCOL {
             return Err(TerminalHostError{message: "terminal event protocol must be {JET_DEVTOOLS_PROTOCOL}"})
         }
-        terminal_validate_text(self.session_id, "session id", false)
-        terminal_validate_text(self.revision, "revision", true)
+        terminal_validate_text(self.session_id, "session id", false)?
+        terminal_validate_text(self.revision, "revision", true)?
         if self.sequence <= 0 {
             return Err(TerminalHostError{message: "terminal event sequence must be positive"})
         }
-        terminal_validate_text(self.source, "event source", false)
-        terminal_validate_text(self.kind, "event kind", false)
-        terminal_validate_text(self.entity, "event entity", false)
+        terminal_validate_text(self.source, "event source", false)?
+        terminal_validate_text(self.kind, "event kind", false)?
+        terminal_validate_text(self.entity, "event entity", false)?
         if self.facts.len() > MAX_TERMINAL_FACTS {
             return Err(TerminalHostError{message: "terminal event exceeds its fact bound"})
         }
         ^keys: [String:Bool]{}
         loop fact in self.facts {
-            fact.validate()
+            fact.validate()?
             if keys.get(fact.key) != None {
                 return Err(TerminalHostError{message: "terminal event repeats fact key `{fact.key}`"})
             }
@@ -365,7 +365,7 @@ TerminalNode: struct {
 
     flatten: fn(self, out: ^[String:TerminalNode]) {
         out[self.id] = self
-        loop child in self.children -> child.flatten(out)
+        loop child in self.children -> child.flatten(^out)
     }
 
     count: fn(self) -> Int {
@@ -391,7 +391,7 @@ TerminalPanelTree: struct {
 
     nodes: fn(self) -> [String:TerminalNode] {
         ^nodes: [String:TerminalNode]{}
-        self.root.flatten(nodes)
+        self.root.flatten(^nodes)
         nodes
     }
 }
@@ -535,7 +535,7 @@ TerminalHost: struct {
         }
     }
 
-    standard: fn() -> TerminalHost { TerminalHost.new(TerminalHostConfig.standard()) }
+    standard: fn() -> TerminalHost { TerminalHost.new(TerminalHostConfig.standard())? }
 
     panel_availability: fn(self) -> [JetDevtoolsPanelAvailability] {
         terminal_panel_availability(self.config.capabilities.access)
@@ -550,7 +550,7 @@ TerminalHost: struct {
     }
 
     append_event: fn(^self, event: ^^TerminalHostEvent) TerminalHostError! {
-        event.validate()
+        event.validate()?
         if self.session_id == .Val(session_id) {
             if session_id != event.session_id {
                 return Err(TerminalHostError{message: "terminal event session id does not match the host"})
@@ -584,7 +584,7 @@ TerminalHost: struct {
 
     // `panel_ids` maps each event sequence to the panel that owns it.
     sync_projection: fn(^self, projection: DevtoolsProjection, panel_ids: [Int:JetDevtoolsPanelID]) -> TerminalFrame TerminalHostError! {
-        terminal_validate_projection(projection)
+        terminal_validate_projection(projection)?
         ^session_changed: false
         if self.session_id == .Val(id) -> session_changed = id != projection.session_id
         ^revision_changed: false
@@ -601,7 +601,7 @@ TerminalHost: struct {
         self.build_id = projection.build_id
         self.world_id = projection.world_id
         self.revision = Val(projection.revision)
-        self.status = Val(terminal_bounded_status(projection.status))
+        self.status = Val(terminal_bounded_status(projection.status)?)
         previous_time_cursor: self.time_cursor
         previous_cursor: self.cursor
         loop event in projection.panels {
@@ -610,7 +610,7 @@ TerminalHost: struct {
                 if sequence <= cursor -> next
             }
             if panel_ids.get(sequence) == .Val(panel_id) {
-                self.append_event(TerminalHostEvent.from_devtools_event(event, projection.protocol, projection.session_id, projection.revision, panel_id))
+                self.append_event(TerminalHostEvent.from_devtools_event(event, projection.protocol, projection.session_id, projection.revision, panel_id))?
             }
         }
         // The projection's own cursor and observed time, not the last appended event's.
@@ -635,7 +635,7 @@ TerminalHost: struct {
                 if panel_ids.get(event.sequence()) == None -> panel_ids[event.sequence()] = panel_id
             }
         }
-        self.sync_projection(projection, panel_ids)
+        self.sync_projection(projection, panel_ids)?
     }
 
     apply_selection: fn(^self, selection: DevtoolsSelectionFact?) Never! {
@@ -933,19 +933,19 @@ terminal_validate_text: fn(value: String, label: String, allow_empty: Bool) Term
 }
 
 terminal_validate_optional: fn(value: String?, label: String) TerminalHostError! {
-    if value == .Val(text) -> terminal_validate_text(text, label, false)
+    if value == .Val(text) -> terminal_validate_text(text, label, false)?
 }
 
 terminal_validate_projection: fn(projection: DevtoolsProjection) TerminalHostError! {
     if projection.protocol != JET_DEVTOOLS_PROTOCOL {
         return Err(TerminalHostError{message: "devtools projection protocol must be {JET_DEVTOOLS_PROTOCOL}"})
     }
-    terminal_validate_text(projection.session_id, "session id", false)
-    terminal_validate_text(projection.revision, "revision", true)
-    terminal_validate_optional(projection.source_id, "source id")
-    terminal_validate_optional(projection.build_id, "build id")
-    terminal_validate_optional(projection.world_id, "world id")
-    terminal_validate_status(projection.status)
+    terminal_validate_text(projection.session_id, "session id", false)?
+    terminal_validate_text(projection.revision, "revision", true)?
+    terminal_validate_optional(projection.source_id, "source id")?
+    terminal_validate_optional(projection.build_id, "build id")?
+    terminal_validate_optional(projection.world_id, "world id")?
+    terminal_validate_status(projection.status)?
     loop event in projection.panels {
         if event.sequence() <= 0 {
             return Err(TerminalHostError{message: "devtools event sequence must be positive"})
@@ -953,31 +953,31 @@ terminal_validate_projection: fn(projection: DevtoolsProjection) TerminalHostErr
         if event.sequence() > projection.sequence {
             return Err(TerminalHostError{message: "devtools event sequence exceeds the projection cursor"})
         }
-        terminal_validate_text(event.source(), "event source", false)
-        terminal_validate_text(event.kind(), "event kind", false)
-        terminal_validate_text(event.entity(), "event entity", false)
-        terminal_validate_text(event.fields_json(), "event fields", false)
+        terminal_validate_text(event.source(), "event source", false)?
+        terminal_validate_text(event.kind(), "event kind", false)?
+        terminal_validate_text(event.entity(), "event entity", false)?
+        terminal_validate_text(event.fields_json(), "event fields", false)?
         if event.payload_json() == .Val(payload) {
-            terminal_validate_text(payload, "event payload", false)
+            terminal_validate_text(payload, "event payload", false)?
         }
     }
     if projection.selection == .Val(selection) {
         if terminal_canonical_panel(selection.panel_id) == None {
             return Err(TerminalHostError{message: "devtools selection panel `{selection.panel_id}` is not canonical"})
         }
-        terminal_validate_text(selection.item_key, "selection item", true)
+        terminal_validate_text(selection.item_key, "selection item", true)?
     }
 }
 
 // Present status texts must not be empty.
 terminal_validate_status: fn(status: DevtoolsStatusFact) TerminalHostError! {
-    terminal_require_text(status.diagnostic_code, "diagnostic code")
-    terminal_require_text(status.diagnostic, "diagnostic")
-    terminal_require_text(status.accepted_revision, "accepted revision")
-    terminal_require_text(status.last_good_revision, "last good revision")
-    terminal_require_text(status.run_target, "run target")
-    terminal_require_text(status.run_output, "run output")
-    terminal_require_text(status.test_state, "test state")
+    terminal_require_text(status.diagnostic_code, "diagnostic code")?
+    terminal_require_text(status.diagnostic, "diagnostic")?
+    terminal_require_text(status.accepted_revision, "accepted revision")?
+    terminal_require_text(status.last_good_revision, "last good revision")?
+    terminal_require_text(status.run_target, "run target")?
+    terminal_require_text(status.run_output, "run output")?
+    terminal_require_text(status.test_state, "test state")?
 }
 
 terminal_require_text: fn(value: String?, label: String) TerminalHostError! {
@@ -986,7 +986,7 @@ terminal_require_text: fn(value: String?, label: String) TerminalHostError! {
 }
 
 terminal_bounded_status: fn(status: DevtoolsStatusFact) -> DevtoolsStatusFact TerminalHostError! {
-    terminal_validate_status(status)
+    terminal_validate_status(status)?
     ^bounded: status
     bounded.diagnostic_code = terminal_bounded_optional(status.diagnostic_code)
     bounded.diagnostic = terminal_bounded_optional(status.diagnostic)

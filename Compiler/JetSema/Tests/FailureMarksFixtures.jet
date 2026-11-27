@@ -22,7 +22,7 @@ use {
 }
 
 failure_marks_compile_all: fn(file: String) -> [Diagnostic] {
-    checked: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Program)
+    checked: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Program)?
     if checked == {
         .Refused(refusal) -> panic("{file}: {refusal.stderr}")
         .Compiled(result, snapshot) -> {
@@ -34,7 +34,7 @@ failure_marks_compile_all: fn(file: String) -> [Diagnostic] {
 
 failure_marks_compile: fn(file: String) -> [Diagnostic] {
     ^errors: [Diagnostic]{}
-    loop diagnostic in failure_marks_compile_all(file) {
+    loop diagnostic in failure_marks_compile_all(file)? {
         if diagnostic.severity == DIAGNOSTIC_ERROR -> errors.push(diagnostic)
     }
     errors
@@ -42,7 +42,7 @@ failure_marks_compile: fn(file: String) -> [Diagnostic] {
 
 failure_marks_lints: fn(file: String) -> [Diagnostic] {
     ^lints: [Diagnostic]{}
-    loop diagnostic in failure_marks_compile_all(file) {
+    loop diagnostic in failure_marks_compile_all(file)? {
         if diagnostic.severity == DIAGNOSTIC_LINT -> lints.push(diagnostic)
     }
     lints
@@ -88,7 +88,7 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
 
 #Test("failure_marks_n3_edits_land_past_typed_list_and_lambda_and_parse") {
     file: "Compiler/JetSema/Tests/Fixtures/FailureMarksCallEnd.fixture/CallEnd.jet"
-    diagnostics: failure_marks_compile(file)
+    diagnostics: failure_marks_compile(file)?
     if diagnostics.len() != 5 {
         panic("expected 5 E0434 errors, got {diagnostics.len()}: {failure_marks_show(diagnostics)}")
     }
@@ -111,7 +111,7 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
 
 #Test("failure_marks_n4_failing_iterable_loop_header_is_e0434_with_loop_mark_edit") {
     file: "Compiler/JetSema/Tests/Fixtures/FailureMarksLoopStep.fixture/LoopStep.jet"
-    diagnostics: failure_marks_compile(file)
+    diagnostics: failure_marks_compile(file)?
     if diagnostics.len() != 1 {
         panic("expected 1 E0434 error on failing loop header, got {diagnostics.len()}: {failure_marks_show(diagnostics)}")
     }
@@ -126,7 +126,7 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
     files.create_dir_all(tmp_dir) ?? panic("create temp dir")
     fixed_path: "{tmp_dir}/LoopStepFixed.jet"
     files.write(fixed_path, fixed) ?? panic("write fixed loop file")
-    rechecked: failure_marks_compile(fixed_path)
+    rechecked: failure_marks_compile(fixed_path)?
     files.remove_all(tmp_dir).drop("cleanup temp dir")
     if rechecked.len() != 0 {
         panic("expected 0 errors after applying `loop?` edit, got {rechecked.len()}: {failure_marks_show(rechecked)}")
@@ -135,7 +135,7 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
 
 failure_marks_for_entry: fn(file: String) -> [Diagnostic] {
     ^errors: [Diagnostic]{}
-    loop diagnostic in failure_marks_compile(file) {
+    loop diagnostic in failure_marks_compile(file)? {
         if diagnostic.origin == .Val(origin) {
             if !origin.path.ends_with(file) -> next
         }
@@ -145,11 +145,11 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] {
 }
 
 #Test("failure_marks_n5_cli_entry_wrapper_exempt_user_body_checked") {
-    clean: failure_marks_for_entry("Compiler/JetSema/Tests/Fixtures/FailureMarksCLIEntry.fixture/CLIEntry.jet")
+    clean: failure_marks_for_entry("Compiler/JetSema/Tests/Fixtures/FailureMarksCLIEntry.fixture/CLIEntry.jet")?
     if clean.len() != 0 {
         panic("expected 0 errors for marked CLI entry, got {clean.len()}: {failure_marks_show(clean)}")
     }
-    unmarked: failure_marks_for_entry("Compiler/JetSema/Tests/Fixtures/FailureMarksCLIEntryUnmarked.fixture/CLIEntryUnmarked.jet")
+    unmarked: failure_marks_for_entry("Compiler/JetSema/Tests/Fixtures/FailureMarksCLIEntryUnmarked.fixture/CLIEntryUnmarked.jet")?
     if unmarked.len() != 1 {
         panic("expected 1 E0434 error on user call only, got {unmarked.len()}: {failure_marks_show(unmarked)}")
     }
@@ -167,7 +167,7 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] {
     chain_path: "{tmp_dir}/chain.jet"
     chain_src: "#Error\nChainErr: enum {{ Bad }}\n\nLeaf: struct {{\n    n: Int,\n    inc: fn(self) -> Int ChainErr! {{\n        if self.n < 0 -> return Err(ChainErr.Bad)\n        Ok(self.n + 1)\n    }}\n    plain: fn(self) -> Int Never! {{ self.n }}\n}}\n\nMid: struct {{\n    leaf: Leaf,\n    take_leaf: fn(self) -> Leaf ChainErr! {{ Ok(self.leaf) }}\n}}\n\nget_mid: fn() -> Mid ChainErr! {{ Ok(Mid{{leaf: Leaf{{n: 5}}}}) }}\nmaybe_leaf: fn() -> Leaf? ChainErr! {{ Ok(Val(Leaf{{n: 7}})) }}\nget_fn: fn() -> (fn(Int) -> Int) ChainErr! {{ Ok(fn(x: Int) -> Int {{ x + 1 }}) }}\n\nuse_clean: fn() -> Int ChainErr! {{\n    a: get_mid()?.leaf.n\n    b: get_mid()?.take_leaf()?.inc()?\n    c: get_mid()?.take_leaf()?.plain()\n    d: get_mid()?.take_leaf()?.inc() ?? 0\n    e: (maybe_leaf()?)?.n ?? 0\n    f: (get_fn()?)(4)\n    Ok(a + b + c + d + e + f)\n}}\n\nrun: fn() {{ print(use_clean() ?? 0) }}\n"
     files.write(chain_path, chain_src) ?? panic("write chain.jet")
-    chain_all: failure_marks_compile_all(chain_path)
+    chain_all: failure_marks_compile_all(chain_path)?
     if chain_all.len() != 0 {
         panic("expected 0 diagnostics for clean chaining, got {chain_all.len()}: {failure_marks_show(chain_all)}")
     }
@@ -176,7 +176,7 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] {
     wrap_path: "{tmp_dir}/wrap.jet"
     wrap_src: "#Error\nChainErr: enum {{ Bad }}\n\nLeaf: struct {{ n: Int }}\n\nmaybe_leaf: fn() -> Leaf? ChainErr! {{ Ok(Val(Leaf{{n: 7}})) }}\nget_fn: fn() -> (fn(Int) -> Int) ChainErr! {{ Ok(fn(x: Int) -> Int {{ x + 1 }}) }}\n\nuse_unmarked: fn() -> Int ChainErr! {{\n    a: maybe_leaf()?.n ?? 0\n    b: get_fn()(4)\n    Ok(a + b)\n}}\n\nrun: fn() {{ print(use_unmarked() ?? 0) }}\n"
     files.write(wrap_path, wrap_src) ?? panic("write wrap.jet")
-    wrap_errs: failure_marks_compile(wrap_path)
+    wrap_errs: failure_marks_compile(wrap_path)?
     if wrap_errs.len() != 2 {
         panic("expected 2 E0434 errors on optional receiver + callee, got {wrap_errs.len()}: {failure_marks_show(wrap_errs)}")
     }
@@ -188,11 +188,11 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] {
     stale_path: "{tmp_dir}/stale.jet"
     stale_src: "never_fn: fn() -> Int Never! {{ 1 }}\ninferred_ok: fn() -> Int {{ 2 }}\n\ncheck_stale: fn() -> Int {{\n    a: never_fn()?\n    b: inferred_ok()?\n    xs: [Int]{{1, 2}}\n    ^sum: a + b\n    loop? x in xs {{\n        sum += x\n    }}\n    sum\n}}\n\nrun: fn() {{ print(check_stale() ?? 0) }}\n"
     files.write(stale_path, stale_src) ?? panic("write stale.jet")
-    stale_errs: failure_marks_compile(stale_path)
+    stale_errs: failure_marks_compile(stale_path)?
     if stale_errs.len() != 0 {
         panic("expected 0 errors for stale ? marks, got {stale_errs.len()}: {failure_marks_show(stale_errs)}")
     }
-    stale_lints: failure_marks_lints(stale_path)
+    stale_lints: failure_marks_lints(stale_path)?
     ^l0537: [Diagnostic]{}
     loop item in stale_lints {
         if item.code == "L0537" -> l0537.push(item)
@@ -206,7 +206,7 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] {
     assert(stale_fixed.contains("loop x in xs"), "expected L0537 to remove ? on infallible loop?:\n{stale_fixed}")
 
     // 4. Golden example Examples/ErrorsAndEffects/Errors/FailureMarks.jet checks with 0 errors and 0 L0537 lints.
-    example_all: failure_marks_compile_all("Examples/ErrorsAndEffects/Errors/FailureMarks.jet")
+    example_all: failure_marks_compile_all("Examples/ErrorsAndEffects/Errors/FailureMarks.jet")?
     if example_all.len() != 0 {
         panic("expected 0 diagnostics on FailureMarks.jet golden example, got {example_all.len()}: {failure_marks_show(example_all)}")
     }

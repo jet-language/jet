@@ -105,9 +105,9 @@ derive_record_memo: fn(source: String) -> SemaDeriveMemo {
     ^out: body_codec_out()
     out.indexed = true
     ^memo: SemaDeriveMemo{capture: Val(out.move())}
-    sema_derive_expand_builtin_items_with(items, diagnostics, memo)
+    sema_derive_expand_builtin_items_with(^items, ^diagnostics, ^memo)
     ^captures: [SemaDeriveCapture]{}
-    sema_derive_memo_capture(memo.move(), captures)
+    sema_derive_memo_capture(memo.move(), ^captures)
     capture: captures.pop() ?? panic("DeriveRecord: the expansion made no record: {diagnostics:Debug}")
     if !"{items:Debug}".contains("Equatable") || !"{items:Debug}".contains("Comparable") {
         panic("DeriveRecord: the fixture's types derived neither Equatable nor Comparable")
@@ -117,7 +117,7 @@ derive_record_memo: fn(source: String) -> SemaDeriveMemo {
     position: sema_core_bodies_position(Val(file), key) ?? panic("DeriveRecord: the bodies file has no record keyed `{key}`")
     ^read: 0
     ^unread: [String]{}
-    record: sema_core_derive_read(Val(file), None, module_table(), position, read, unread) ?? panic("DeriveRecord: the record does not read: {unread:Debug}")
+    record: sema_core_derive_read(Val(file), None, module_table(), position, ^read, ^unread) ?? panic("DeriveRecord: the record does not read: {unread:Debug}")
     if read == 0 -> panic("DeriveRecord: reading the record counted no bytes")
     record
 }
@@ -127,9 +127,9 @@ derive_record_memo: fn(source: String) -> SemaDeriveMemo {
 derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
     ^diagnostics: [Diagnostic]{}
     ^items: derive_record_items(source)
-    sema_derive_expand_builtin_items_with(items, diagnostics, memo)
+    sema_derive_expand_builtin_items_with(^items, ^diagnostics, ^memo)
     ^expected: derive_record_items(source)
-    sema_derive_expand_builtin_items(expected, diagnostics)
+    sema_derive_expand_builtin_items(^expected, ^diagnostics)
     if diagnostics.len() > 0 -> panic("DeriveRecord: the expansion reported {diagnostics:Debug}")
     if "{items:Debug}" != "{expected:Debug}" {
         panic("DeriveRecord: the items the record gives differ from those the expansion gives")
@@ -142,7 +142,7 @@ derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
     ^memo: derive_record_memo(source)
     count: memo.keys.len()
     assert(count >= 3)
-    assert_eq(derive_record_apply(source, memo), count)
+    assert_eq(derive_record_apply(source, ^memo), count)
 }
 
 #Test("a module whose items a load cut takes the expansions of the types it keeps") {
@@ -150,12 +150,12 @@ derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
     kept: derive_record_source(DERIVE_RECORD_POINT, "")
     count: derive_record_memo(kept).keys.len()
     assert(count < memo.keys.len())
-    assert_eq(derive_record_apply(kept, memo), count)
+    assert_eq(derive_record_apply(kept, ^memo), count)
 }
 
 #Test("a type that differs from the one a derive record was made from expands its own") {
     ^memo: derive_record_memo(derive_record_source(DERIVE_RECORD_POINT, ""))
-    taken: derive_record_apply(derive_record_source("    x: Int,\n    y: Int,\n    z: Int,", ""), memo)
+    taken: derive_record_apply(derive_record_source("    x: Int,\n    y: Int,\n    z: Int,", ""), ^memo)
     assert(taken > 0)
     assert(taken < memo.keys.len())
 }
@@ -170,7 +170,7 @@ derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
     count: memo.keys.len()
     assert(count >= 3)
     memo.bytes = memo.bytes.slice(0, memo.starts[0])
-    assert_eq(derive_record_apply(source, memo), 0)
+    assert_eq(derive_record_apply(source, ^memo), 0)
     assert_eq(memo.unread, count)
 }
 
@@ -185,24 +185,24 @@ derive_record_graph: fn(hooks: SemaHostHookAccess?, capture: Bool{false}) -> Sem
         panic("DeriveRecord: the source does not parse: {parsed.diagnostics:Debug}")
     }
     ^table: module_table()
-    main_id: module_intern(table, "<corelib>/derive-record")
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), table) ?? panic("DeriveRecord: the canonical effect module declares no effects")
+    main_id: module_intern(^table, "<corelib>/derive-record")
+    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("DeriveRecord: the canonical effect module declares no effects")
     canonical_id: canonical.module_identity
     facts: SemaBuildFacts{package_name: "derive-record", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
     input: SemaRegistrationModuleInput{package_identity: "core", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
-    sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "core", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), derive_hooks: hooks, capture_derives: capture)
+    sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "core", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), derive_hooks: hooks, capture_derives: capture)?
 }
 
 #Test("a Core module registered with its recorded derive expansions registers as one that expands them") {
-    ^captured: derive_record_graph(None, capture: true)
+    ^captured: derive_record_graph(None, capture: true)?
     ^bodies: [SemaCoreBody]{}
-    sema_core_module_bodies(captured, bodies)
+    sema_core_module_bodies(^captured, ^bodies)
     assert(bodies.len() > 0)
     hooks: Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None, core_bodies: Val(derive_record_file(bodies.move()))}}
-    loaded: derive_record_graph(sema_host_hook_access(hooks), capture: false)
+    loaded: derive_record_graph(sema_host_hook_access(hooks), capture: false)?
     assert(hooks.guard_read().value.core_bodies_read > 0)
-    expanded: derive_record_graph(None, capture: false)
+    expanded: derive_record_graph(None, capture: false)?
     assert_eq(loaded.modules.len(), expanded.modules.len())
     ^failures: [String]{}
     loop (position, row) in expanded.modules {

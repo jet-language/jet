@@ -52,7 +52,7 @@ BrowserWebState: struct {
 
     new: fn(session_id: String) -> BrowserWebState {
         BrowserWebState{
-            host: BrowserHost.new(session_id),
+            host: BrowserHost.new(session_id)?,
             source_id: None,
             build_id: None,
             revision: "",
@@ -92,7 +92,7 @@ BrowserWebState: struct {
             return Err("devtools projection protocol does not match jet.devtools.v1")
         }
         if projection.session_id != self.host.session_id || projection.reset {
-            self.host = BrowserHost.new(projection.session_id)
+            self.host = BrowserHost.new(projection.session_id)?
         }
         self.source_id = browser_web_bounded_optional(projection.source_id, MAX_BROWSER_TEXT)
         self.build_id = browser_web_bounded_optional(projection.build_id, MAX_BROWSER_TEXT)
@@ -106,11 +106,11 @@ BrowserWebState: struct {
         ^apply: true
         if self.host.sequence == .Val(current) -> apply = sequence > current
         if apply {
-            panels: loop panel in canonical_panels -> browser_web_panel_fact(panel)
+            panels: loop panel in canonical_panels -> browser_web_panel_fact(panel)?
             ^revision: self.host.revision ?? 0
             stated: Int.parse(projection.revision) ?? sequence
             if stated > revision -> revision = stated
-            event: BrowserHostEvent.new(self.host.session_id, revision, sequence, projection.observed_at, panels)
+            event: BrowserHostEvent.new(self.host.session_id, revision, sequence, projection.observed_at, panels)?
             self.host.apply_event(event) ?? return Err("browser projection rejected event: {err}")
         }
         if projection.selection == .Val(selection) {
@@ -135,7 +135,7 @@ browser_web_sync_session: fn(state: ^BrowserWebState, session: ResidentDevSessio
     panels: session.devtools_panels(.BrowserInApp, JetDevtoolsPanelCapability.all()) ?? return Err("browser panel catalog rejected projection: {err}")
     state.tools.source = session.canvas_port() != 0
     state.tools.source_reason = if state.tools.source -> None else -> Val(SOURCE_TOOLS_OFF_REASON)
-    state.sync(projection, panels)
+    state.sync(projection, panels)?
 }
 
 browser_web_starting_status: fn() -> DevtoolsStatusFact {
@@ -181,18 +181,18 @@ browser_web_panel_fact: fn(panel: JetDevtoolsPanelProjection) -> BrowserPanelFac
         prefix: "event:{event.sequence()}"
         payload: event.payload_json() ?? "(absent)"
         ^children: [BrowserNode]{}
-        children.push(BrowserNode.new("{prefix}:source", .Text, "source").with_value(browser_web_bounded_value(event.source())))
-        children.push(BrowserNode.new("{prefix}:kind", .Text, "kind").with_value(browser_web_bounded_value(event.kind())))
-        children.push(BrowserNode.new("{prefix}:entity", .Text, "entity").with_value(browser_web_bounded_value(event.entity())))
-        children.push(BrowserNode.new("{prefix}:fields", .Text, "fields").with_value(browser_web_bounded_value(event.fields_json())))
-        children.push(BrowserNode.new("{prefix}:payload", .Text, "payload").with_value(browser_web_bounded_value(payload)))
+        children.push(BrowserNode.new("{prefix}:source", .Text, "source")?.with_value(browser_web_bounded_value(event.source())))
+        children.push(BrowserNode.new("{prefix}:kind", .Text, "kind")?.with_value(browser_web_bounded_value(event.kind())))
+        children.push(BrowserNode.new("{prefix}:entity", .Text, "entity")?.with_value(browser_web_bounded_value(event.entity())))
+        children.push(BrowserNode.new("{prefix}:fields", .Text, "fields")?.with_value(browser_web_bounded_value(event.fields_json())))
+        children.push(BrowserNode.new("{prefix}:payload", .Text, "payload")?.with_value(browser_web_bounded_value(payload)))
         label: browser_web_bounded_text(event.entity(), event.kind(), MAX_BROWSER_TEXT)
-        nodes.push(BrowserNode.new(prefix, .Tree, label).with_status(browser_web_bounded_text(event.kind(), "event", MAX_BROWSER_TEXT)).with_children(children))
+        nodes.push(BrowserNode.new(prefix, .Tree, label)?.with_status(browser_web_bounded_text(event.kind(), "event", MAX_BROWSER_TEXT)).with_children(children))
     }
     if nodes.len() == 0 {
-        nodes.push(BrowserNode.new("availability", .Status, "availability").with_status(shown))
+        nodes.push(BrowserNode.new("availability", .Status, "availability")?.with_status(shown))
     }
-    BrowserPanelFact.new(descriptor.id.as_str(), descriptor.title, 0, shown, nodes).with_cursor(panel.cursor)
+    BrowserPanelFact.new(descriptor.id.as_str(), descriptor.title, 0, shown, nodes)?.with_cursor(panel.cursor)
 }
 
 browser_web_bounded_optional: fn(value: String?, limit: Int) -> String? {
@@ -505,12 +505,12 @@ browser_web_render_page: fn(state: BrowserWebState, placement: BrowserPlacement)
         html.push("<a class=\"link\" data-route=\"/__jet_devtools/workbench\">Workbench</a>")
     }
     html.push("</header>")
-    browser_web_render_attention(html, frame)
-    browser_web_render_source_tool(html, frame)
+    browser_web_render_attention(^html, frame)
+    browser_web_render_source_tool(^html, frame)
     html.push("<div class=\"body\"><section class=\"facts\" data-scroll aria-label=\"Facts\">")
-    if !workbench -> browser_web_render_selected(html, frame)
+    if !workbench -> browser_web_render_selected(^html, frame)
     loop index in 0..<BROWSER_WEB_INTENT_GROUPS {
-        browser_web_render_group(html, frame, index, workbench, any_open)
+        browser_web_render_group(^html, frame, index, workbench, any_open)
     }
     if frame.panels.len() == 0 {
         html.push("<p class=\"empty\">Waiting for the first devtools fact.</p>")
@@ -518,7 +518,7 @@ browser_web_render_page: fn(state: BrowserWebState, placement: BrowserPlacement)
         html.push("<p class=\"empty\">No live panels are available on this host.</p>")
     }
     html.push("</section>")
-    if workbench -> browser_web_render_inspector(html, frame)
+    if workbench -> browser_web_render_inspector(^html, frame)
     html.push("</div><script>const S=JSON.parse(\"{browser_web_js_string(state_json)}\");")
     html.push(PAGE_JS)
     html.push("</script></main></body></html>")
@@ -556,7 +556,7 @@ browser_web_render_group: fn(html: ^[String], frame: BrowserDevtoolsFrame, index
     html.push("<details class=\"group\" data-intent=\"{index}\"{active}{open_attribute}><summary data-focus=\"intent:{index}\"><span class=\"group-label\">{browser_web_html_escape(browser_web_intent_label(index))}</span><span class=\"group-meta\">{meta}</span></summary><div class=\"group-body\">")
     loop panel in frame.panels {
         if browser_web_intent_group(panel.panel_id) == index && browser_web_panel_available(panel) {
-            browser_web_render_panel(html, panel, frame.selection)
+            browser_web_render_panel(^html, panel, frame.selection)
         }
     }
     unavailable_count: member_count - available_count
@@ -648,7 +648,7 @@ browser_web_render_panel: fn(html: ^[String], panel: BrowserPanelView, selection
     html.push("<article class=\"panel\" data-panel-id=\"{id}\" data-open=\"{open}\"><header><h2><button class=\"toggle\" data-layout=\"{layout}\" data-panel=\"{id}\" data-focus=\"toggle:{id}\" aria-expanded=\"{open}\"><span class=\"chev\"></span>{browser_web_html_escape(panel.title)}</button></h2><small>{browser_web_html_escape(panel.status)}</small></header>")
     if panel.open {
         html.push("<ul class=\"nodes\">")
-        browser_web_render_nodes(html, panel.panel_id, panel.nodes, node_id, false)
+        browser_web_render_nodes(^html, panel.panel_id, panel.nodes, node_id, false)
         html.push("</ul>")
     }
     html.push("</article>")
@@ -658,7 +658,7 @@ browser_web_render_selected: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
     selection: frame.selection ?? return
     panel: browser_web_find_panel(frame.panels, selection.panel_id) ?? return
     html.push("<section class=\"selected\" aria-label=\"Selected\"><div class=\"eyebrow\">Selected fact</div>")
-    if !browser_web_render_focus(html, panel, selection.node_id) {
+    if !browser_web_render_focus(^html, panel, selection.node_id) {
         html.push("<h3>{browser_web_html_escape(panel.title)}</h3>")
     }
     html.push("</section>")
@@ -668,7 +668,7 @@ browser_web_render_inspector: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
     html.push("<aside class=\"inspector\" data-scroll aria-label=\"Inspector\">")
     if frame.selection == .Val(selection) {
         if browser_web_find_panel(frame.panels, selection.panel_id) == .Val(panel) {
-            if !browser_web_render_focus(html, panel, selection.node_id) {
+            if !browser_web_render_focus(^html, panel, selection.node_id) {
                 html.push("<h3>{browser_web_html_escape(panel.title)}</h3><dl class=\"kv\"><dt>status</dt><dd>{browser_web_html_escape(panel.status)}</dd><dt>facts</dt><dd>{panel.nodes.len()}</dd></dl>")
             }
         } else { html.push("<p class=\"empty\">Selected panel is not in the current catalog.</p>") }
@@ -688,15 +688,15 @@ browser_web_find_panel: fn(panels: [BrowserPanelView], panel_id: String) -> Brow
 browser_web_render_focus: fn(html: ^[String], panel: BrowserPanelView, node_id: String?) -> Bool {
     id: node_id ?? ""
     ^path: [BrowserWebCrumb]{}
-    found: id != "" && browser_web_crumbs(panel.nodes, id, path)
-    browser_web_render_crumbs(html, panel, path)
-    found && browser_web_render_found(html, panel.panel_id, panel.nodes, id)
+    found: id != "" && browser_web_crumbs(panel.nodes, id, ^path)
+    browser_web_render_crumbs(^html, panel, path)
+    found && browser_web_render_found(^html, panel.panel_id, panel.nodes, id)
 }
 
 browser_web_crumbs: fn(nodes: [BrowserNode], node_id: String, path: ^[BrowserWebCrumb]) -> Bool {
     loop node in nodes {
         path.push(BrowserWebCrumb{id: "{node.id}", label: "{node.label}"})
-        if node.id == node_id || browser_web_crumbs(node.children, node_id, path) -> return true
+        if node.id == node_id || browser_web_crumbs(node.children, node_id, ^path) -> return true
         _: path.pop()
     }
     false
@@ -716,10 +716,10 @@ browser_web_render_crumbs: fn(html: ^[String], panel: BrowserPanelView, path: [B
 browser_web_render_found: fn(html: ^[String], panel_id: String, nodes: [BrowserNode], node_id: String) -> Bool {
     loop node in nodes {
         if node.id == node_id {
-            browser_web_render_node_detail(html, panel_id, node)
+            browser_web_render_node_detail(^html, panel_id, node)
             return true
         }
-        if browser_web_render_found(html, panel_id, node.children, node_id) -> return true
+        if browser_web_render_found(^html, panel_id, node.children, node_id) -> return true
     }
     false
 }
@@ -749,7 +749,7 @@ browser_web_render_node_detail: fn(html: ^[String], panel_id: String, node: Brow
     }
     if leaves < node.children.len() {
         html.push("<ul class=\"nodes\">")
-        browser_web_render_nodes(html, panel_id, node.children, None, true)
+        browser_web_render_nodes(^html, panel_id, node.children, None, true)
         html.push("</ul>")
     }
 }
@@ -784,11 +784,11 @@ browser_web_contains_node: fn(nodes: [BrowserNode], node_id: String?) -> Bool {
 // A selection body: `{"selection": null}` clears, an object names a panel
 // and, optionally, an item.
 browser_web_parse_selection: fn(payload: [U8]) -> DevtoolsSelectionFact? Err! {
-    object: browser_web_body_object(payload, "browser selection")
+    object: browser_web_body_object(payload, "browser selection")?
     value: recording_lookup(object, "selection") ?? return Err("browser selection body must include selection")
     if value == .Null -> return Ok(None)
     selection: recording_object_fields(value) ?? return Err("browser selection must be an object or null")
-    panel_id: browser_web_string(selection, "panel_id", "browser selection")
+    panel_id: browser_web_string(selection, "panel_id", "browser selection")?
     ^item_key: ""
     if recording_lookup(selection, "item_key") == .Val(key) {
         if !(key == .Null) {
@@ -799,25 +799,25 @@ browser_web_parse_selection: fn(payload: [U8]) -> DevtoolsSelectionFact? Err! {
 }
 
 browser_web_parse_action: fn(payload: [U8], default_placement: BrowserPlacement) -> BrowserHostAction Err! {
-    object: browser_web_body_object(payload, "browser action")
-    name: if recording_lookup(object, "action") != None -> browser_web_string(object, "action", "browser action") else -> browser_web_string(object, "op", "browser action")
+    object: browser_web_body_object(payload, "browser action")?
+    name: if recording_lookup(object, "action") != None -> browser_web_string(object, "action", "browser action")? else -> browser_web_string(object, "op", "browser action")?
     ^placement: default_placement
     if recording_lookup(object, "placement") == .Val(value) {
-        placement = browser_web_placement(value)
+        placement = browser_web_placement(value)?
     }
     if name == {
-        "open" | "open_panel" -> Ok(BrowserHostAction.OpenPanel{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action")})
-        "close" | "close_panel" -> Ok(BrowserHostAction.ClosePanel{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action")})
-        "dock" | "dock_panel" -> Ok(BrowserHostAction.DockPanel{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action"), dock: browser_web_dock(browser_web_string(object, "dock", "browser action"))})
-        "navigate_source" | "navigate" -> Ok(BrowserHostAction.NavigateSource{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action"), node_id: browser_web_string(object, "node_id", "browser action"), grant: browser_web_source_grant(object)})
-        "invoke_action" | "invoke" -> Ok(BrowserHostAction.InvokeAction{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action"), node_id: browser_web_string(object, "node_id", "browser action"), action_id: browser_web_string(object, "action_id", "browser action"), grant: browser_web_action_grant(object)})
+        "open" | "open_panel" -> Ok(BrowserHostAction.OpenPanel{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action")?})
+        "close" | "close_panel" -> Ok(BrowserHostAction.ClosePanel{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action")?})
+        "dock" | "dock_panel" -> Ok(BrowserHostAction.DockPanel{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action")?, dock: browser_web_dock(browser_web_string(object, "dock", "browser action")?)?})
+        "navigate_source" | "navigate" -> Ok(BrowserHostAction.NavigateSource{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action")?, node_id: browser_web_string(object, "node_id", "browser action")?, grant: browser_web_source_grant(object)?})
+        "invoke_action" | "invoke" -> Ok(BrowserHostAction.InvokeAction{placement: placement, panel_id: browser_web_string(object, "panel_id", "browser action")?, node_id: browser_web_string(object, "node_id", "browser action")?, action_id: browser_web_string(object, "action_id", "browser action")?, grant: browser_web_action_grant(object)?})
         else -> Err("unknown browser action `{name}`")
     }
 }
 
 browser_web_source_grant: fn(object: [{key: String, value: Dyn}]) -> BrowserSourceGrant Err! {
-    grant: browser_web_nested(object, "grant")
-    source: browser_web_nested(grant, "source")
+    grant: browser_web_nested(object, "grant")?
+    source: browser_web_nested(grant, "source")?
     ^function: String?{None}
     if recording_lookup(source, "function") == .Val(value) -> function = recording_text(value)
     ^column: 0
@@ -825,13 +825,13 @@ browser_web_source_grant: fn(object: [{key: String, value: Dyn}]) -> BrowserSour
         column = foundation_json_integer(value) ?? 0
     }
     if column < 0 -> column = 0
-    location: BrowserSourceLocation{source_id: browser_web_string(source, "source_id", "browser action"), line: browser_web_count(source, "line"), column: column, function: function}
-    Ok(BrowserSourceGrant{session_id: browser_web_string(grant, "session_id", "browser action"), revision: browser_web_count(grant, "revision"), panel_id: browser_web_string(grant, "panel_id", "browser action"), node_id: browser_web_string(grant, "node_id", "browser action"), source: location})
+    location: BrowserSourceLocation{source_id: browser_web_string(source, "source_id", "browser action")?, line: browser_web_count(source, "line")?, column: column, function: function}
+    Ok(BrowserSourceGrant{session_id: browser_web_string(grant, "session_id", "browser action")?, revision: browser_web_count(grant, "revision")?, panel_id: browser_web_string(grant, "panel_id", "browser action")?, node_id: browser_web_string(grant, "node_id", "browser action")?, source: location})
 }
 
 browser_web_action_grant: fn(object: [{key: String, value: Dyn}]) -> BrowserActionGrant Err! {
-    grant: browser_web_nested(object, "grant")
-    Ok(BrowserActionGrant{session_id: browser_web_string(grant, "session_id", "browser action"), revision: browser_web_count(grant, "revision"), panel_id: browser_web_string(grant, "panel_id", "browser action"), node_id: browser_web_string(grant, "node_id", "browser action"), action_id: browser_web_string(grant, "action_id", "browser action")})
+    grant: browser_web_nested(object, "grant")?
+    Ok(BrowserActionGrant{session_id: browser_web_string(grant, "session_id", "browser action")?, revision: browser_web_count(grant, "revision")?, panel_id: browser_web_string(grant, "panel_id", "browser action")?, node_id: browser_web_string(grant, "node_id", "browser action")?, action_id: browser_web_string(grant, "action_id", "browser action")?})
 }
 
 browser_web_body_object: fn(payload: [U8], what: String) -> [{key: String, value: Dyn}] Err! {
@@ -894,7 +894,7 @@ browser_web_effect_json: fn(outcome: BrowserHostEffect) -> String {
 }
 
 browser_web_dispatch: fn(state: ^BrowserWebState, action: BrowserHostAction) -> String BrowserHostError! {
-    outcome: state.host.dispatch(action)
+    outcome: state.host.dispatch(action)?
     Ok(browser_web_effect_json(outcome))
 }
 

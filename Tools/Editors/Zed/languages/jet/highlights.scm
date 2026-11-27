@@ -41,7 +41,7 @@
 (inline_package "package" @keyword)
 
 ; BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-; keyword.control: after break defer else if in loop next return task task.all task.any task.group task.race yield
+; keyword.control: after break defer else if in loop next return task task.all task.any task.group task.race
 [
   "break"
   "else"
@@ -96,7 +96,7 @@
 ] @type.builtin
 
 ; builtin: assert assert_eq channel check freeze input join print
-; marker.rule: ABI Allow Arg As Bindgen CLI Close Codable Commutative Comparable Context ContextKey Credential Deadline Debug Deprecated DevPanel Doc Effect Equatable Error EveryField FFI FX Frame HTML Impure Inline Input Interrupt Job Kernel Layout Live Local MaxDepth Memo Meta MoveOnly MustUse NoPrelude Nondeterministic Numeric Off On Open Overflow PII Patchable Persist Policy Post Pre Printable Reactive Receipt Recorded Redact Region Rename Repeatable Replayable Root Runtime SQL Scalar Scrub Secret Shared Shield SingleUse Specified State Static StepLimit Target Test Through Todo Track Transact Undo UnitFamily Unsafe Waive
+; marker.rule: ABI Allow Arg As Bindgen CLI Close Codable Commutative Comparable Context ContextKey Credential Deadline Debug Defer Deprecated DevPanel Doc Effect Equatable Error EveryField FFI FX Frame HTML Impure Inline Input Interrupt Job Kernel Layout Live Local MaxDepth Memo Meta MoveOnly MustUse NoPrelude Nondeterministic Numeric Off On Once Open Overflow PII Patchable Persist Policy Post Pre Printable Protocol Reactive Receipt Recorded Redact Region Rename Repeatable Replayable Root Runtime SQL Scalar Scrub Secret Shared Shield SingleUse Specified State States Static StepLimit Target Test Through Todo Track Transact Undo UnitFamily Unsafe Waive
 ; take: ^^
 ; sigil: # $ ... : :> <: ^
 ; operator: ! != % %% %%= %= & && &= &~ &~= * *= + += - -= -> .. ..< .[ / /% /%= /= < << <<= <= <=> <> == > >= >> >>= ? ?. ?? | |= |> || ~ ~=

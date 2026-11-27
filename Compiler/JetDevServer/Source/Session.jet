@@ -183,14 +183,14 @@ BrowserAssetWatcher: struct {
     snapshot: fn(^self) {
         ^files: [String:BrowserAssetStamp]{}
         ^skipped: 0
-        browser_asset_collect(self.root, files, skipped)
+        browser_asset_collect(self.root, ^files, ^skipped)
         self.known = files
     }
 
     poll: fn(^self) -> BrowserAssetPoll {
         ^current: [String:BrowserAssetStamp]{}
         ^skipped: 0
-        browser_asset_collect(self.root, current, skipped)
+        browser_asset_collect(self.root, ^current, ^skipped)
         ^changes: [BrowserAssetChange]{}
         ^paths: current.keys().to_list()
         paths.sort()
@@ -276,7 +276,7 @@ browser_asset_collect: fn(path: String, files: ^[String:BrowserAssetStamp], skip
     loop entry in entries -> children.push(session_files.join(path, entry.name))
     children.sort()
     loop child in children {
-        browser_asset_collect(child, files, skipped)
+        browser_asset_collect(child, ^files, ^skipped)
         if files.len() >= BROWSER_ASSET_WATCH_MAX_FILES -> break
     }
 }
@@ -316,11 +316,11 @@ ResidentDevSession: struct {
     project_rebuild_executor: Bool,
 
     new: fn(entry: String, canvas_port: Int, application_port: Int) -> ResidentDevSession {
-        ResidentDevSession.new_with_hosts(entry, "127.0.0.1", canvas_port, "127.0.0.1", application_port)
+        ResidentDevSession.new_with_hosts(entry, "127.0.0.1", canvas_port, "127.0.0.1", application_port)?
     }
 
     new_with_canvas_host: fn(entry: String, canvas_host: String, canvas_port: Int, application_port: Int) -> ResidentDevSession {
-        ResidentDevSession.new_with_hosts(entry, canvas_host, canvas_port, "127.0.0.1", application_port)
+        ResidentDevSession.new_with_hosts(entry, canvas_host, canvas_port, "127.0.0.1", application_port)?
     }
 
     // The id joins this process with a random token, so two sessions of one
@@ -360,7 +360,7 @@ ResidentDevSession: struct {
             devtools: JetDevtoolsEnvelope.new(envelope_id, session_unix_ms()),
             commands: JetDevtoolsCommandQueue.new(queue_id),
             browser_game_controls: [JetDevtoolsGameControlRequest]{},
-            browser_asset_watcher: BrowserAssetWatcher.for_entry(entry),
+            browser_asset_watcher: BrowserAssetWatcher.for_entry(entry)?,
             recording: None,
             project_rebuild_executor: false,
         }
@@ -408,7 +408,7 @@ ResidentDevSession: struct {
         loop request_ids.len() < SESSION_MAX_GAME_CONTROL_FRAME && self.browser_game_controls.len() > 0 {
             request: self.browser_game_controls.remove(0, .Slot) ?? break
             request_ids.push("{request.request_id}")
-            frame.enqueue_command(JetDevtoolsCommand.GameControl{request: request.move()})
+            frame.enqueue_command(JetDevtoolsCommand.GameControl{request: request.move()})?
         }
         body: frame.serialize() ?? {
             taken: frame.commands()
@@ -504,7 +504,7 @@ ResidentDevSession: struct {
         }
         self.live_lineage = Val(LiveLineage{protocol: "jet.live.v2", session_id: self.session_id, source_id: source_id, build_id: build_id, revision: revision, world_id: world_id})
         self.observe_source(revision)
-        self.set_devtools_source_identity(Val("{source_id}"), Val("{build_id}"), Val("{revision}"), Val("{world_id}"))
+        self.set_devtools_source_identity(Val("{source_id}"), Val("{build_id}"), Val("{revision}"), Val("{world_id}"))?
         Ok()
     }
 
@@ -552,14 +552,14 @@ ResidentDevSession: struct {
         self.publish_session_state("stopped", "", "")
     }
 
-    devtools_json: fn(self) -> String Err! { self.devtools.serialize() }
+    devtools_json: fn(self) -> String Err! { self.devtools.serialize()? }
 
     devtools_panel_catalog: fn(self) -> JetDevtoolsPanelCatalog JetDevtoolsPanelCatalogError! {
-        JetDevtoolsPanelCatalog.canonical()
+        JetDevtoolsPanelCatalog.canonical()?
     }
 
     devtools_panels: fn(self, host: JetDevtoolsHostKind, grants: [JetDevtoolsPanelCapability]) -> [JetDevtoolsPanelProjection] JetDevtoolsPanelCatalogError! {
-        catalog: JetDevtoolsPanelCatalog.canonical()
+        catalog: JetDevtoolsPanelCatalog.canonical()?
         Ok(catalog.project(self.devtools, host, grants))
     }
 
@@ -593,7 +593,7 @@ ResidentDevSession: struct {
     project_rebuild_executor_available: fn(self) -> Bool Never! { self.project_rebuild_executor }
 
     validate_devtools_command_admission: fn(self, command: JetDevtoolsCommand) Err! {
-        command.validate()
+        command.validate()?
         if command.session_id() != self.session_id {
             return Err("jet.devtools.v1 command session identity mismatch")
         }
@@ -609,8 +609,8 @@ ResidentDevSession: struct {
     }
 
     enqueue_devtools_command: fn(^self, command: ^^JetDevtoolsCommand) Err! {
-        self.validate_devtools_command_admission(command)
-        self.commands.enqueue(command)
+        self.validate_devtools_command_admission(command)?
+        self.commands.enqueue(command)?
         Ok()
     }
 
@@ -632,7 +632,7 @@ ResidentDevSession: struct {
         command: self.commands.poll() ?? return Ok(None)
         is_rebuild: command == .ProjectRebuild(_)
         if !is_rebuild {
-            self.commands.requeue_front(command.move())
+            self.commands.requeue_front(command.move())?
             return Ok(None)
         }
         if command.move() == .ProjectRebuild(request) {
@@ -648,22 +648,22 @@ ResidentDevSession: struct {
     }
 
     finish_project_rebuild: fn(^self, request: JetDevtoolsProjectRebuildRequest, failure: ^^String?) Err! {
-        request.validate()
+        request.validate()?
         if request.session_id != self.session_id {
             return Err("jet.devtools.v1 command session identity mismatch")
         }
-        if failure == None -> self.commands.update_receipt(request.request_id, "completed", None) else {
-            self.commands.update_receipt(request.request_id, "failed", failure.move())
+        if failure == None -> self.commands.update_receipt(request.request_id, "completed", None)? else {
+            self.commands.update_receipt(request.request_id, "failed", failure.move())?
         }
         Ok()
     }
 
     publish_devtools_event: fn(^self, event: ^^JetDevtoolsEvent) -> Int Err! {
-        self.push_devtools_event(event)
+        self.push_devtools_event(event)?
     }
 
     enqueue_game_control: fn(^self, request: ^^JetDevtoolsGameControlRequest) Err! {
-        self.enqueue_devtools_command(JetDevtoolsCommand.GameControl{request: request.move()})
+        self.enqueue_devtools_command(JetDevtoolsCommand.GameControl{request: request.move()})?
     }
 
     poll_devtools_command: fn(^self) -> JetDevtoolsCommand? Never! { self.commands.poll() }
@@ -684,25 +684,25 @@ ResidentDevSession: struct {
         if result.session_id != self.session_id {
             return Err("jet.devtools.v1 EXPLAIN result session identity mismatch")
         }
-        result.validate()
-        event: JetDevtoolsEvent.from_parts(timestamp_ms, source, "DatabaseExplainResult", "{result.statement_identity}", result.render_json())
-        self.push_devtools_event(event.move())
+        result.validate()?
+        event: JetDevtoolsEvent.from_parts(timestamp_ms, source, "DatabaseExplainResult", "{result.statement_identity}", result.render_json())?
+        self.push_devtools_event(event.move())?
     }
 
     ingest_devtools_envelope: fn(^self, decoded: JetDevtoolsDecodedEnvelope) -> Int Err! {
-        decoded.validate()
+        decoded.validate()?
         if decoded.session_id() != self.session_id {
             return Err("jet.devtools.v1 envelope session identity mismatch")
         }
         if decoded == {
             .Events(envelope) -> {
                 if envelope.source_identity == .Val(identity) {
-                    self.set_devtools_source_identity(identity.source_id, identity.build_id, identity.revision, identity.world_id)
+                    self.set_devtools_source_identity(identity.source_id, identity.build_id, identity.revision, identity.world_id)?
                 }
                 events: envelope.events()
                 ^count: 0
                 loop event in events.move() {
-                    _: self.push_devtools_event(event.move())
+                    _: self.push_devtools_event(event.move())?
                     count += 1
                 }
                 self.devtools.set_selection(envelope.selection())
@@ -721,7 +721,7 @@ ResidentDevSession: struct {
                 total: commands.len()
                 ^game_count: 0
                 loop command in commands {
-                    self.validate_devtools_command_admission(command)
+                    self.validate_devtools_command_admission(command)?
                     if command == .GameControl(_) -> game_count += 1
                 }
                 if self.commands.command_count() + total - game_count > JET_DEVTOOLS_MAX_COMMANDS {
@@ -733,11 +733,11 @@ ResidentDevSession: struct {
                 loop command in commands.move() {
                     is_game: command == .GameControl(_)
                     if is_game {
-                        self.commands.record_receipt(command, "queued", None)
+                        self.commands.record_receipt(command, "queued", None)?
                         if command.move() == .GameControl(request) {
                             self.browser_game_controls.push(request.move())
                         }
-                    } else { self.commands.enqueue(command.move()) }
+                    } else { self.commands.enqueue(command.move())? }
                 }
                 Ok(total)
             }
@@ -747,7 +747,7 @@ ResidentDevSession: struct {
     publish_panel_events: fn(^self, events: ^^[JetDevtoolsEvent]) -> Int Err! {
         ^count: 0
         loop event in events.move() {
-            _: self.push_devtools_event(event.move())
+            _: self.push_devtools_event(event.move())?
             count += 1
         }
         Ok(count)

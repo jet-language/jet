@@ -321,7 +321,7 @@ WatchGraph: struct {
         root: watch_canonicalize_loose(raw_path)
         self.asset_roots[root] = true
         ^visited: [String:Bool]{}
-        self.add_asset_tree(root, visited)
+        self.add_asset_tree(root, ^visited)
     }
 
     add_asset_tree: fn(^self, raw_path: String, visited: ^[String:Bool]) {
@@ -334,14 +334,14 @@ WatchGraph: struct {
         if !watch_files.is_dir(path) {
             return
         }
-        loop child in watch_children(path) -> self.add_asset_tree(child, visited)
+        loop child in watch_children(path) -> self.add_asset_tree(child, ^visited)
     }
 
     discover_asset_tree: fn(^self) {
         ^roots: self.asset_roots.keys().to_list()
         roots.sort()
         ^visited: [String:Bool]{}
-        loop root in roots -> self.add_new_asset_tree(root, visited)
+        loop root in roots -> self.add_new_asset_tree(root, ^visited)
     }
 
     add_new_asset_tree: fn(^self, raw_path: String, visited: ^[String:Bool]) {
@@ -360,14 +360,14 @@ WatchGraph: struct {
         if !is_dir {
             return
         }
-        loop child in watch_children(path) -> self.add_new_asset_tree(child, visited)
+        loop child in watch_children(path) -> self.add_new_asset_tree(child, ^visited)
     }
 
     discover_runtime_input_trees: fn(^self) {
         ^roots: self.runtime_input_roots.keys().to_list()
         roots.sort()
         ^visited: [String:Bool]{}
-        loop root in roots -> self.add_new_runtime_tree(root, visited)
+        loop root in roots -> self.add_new_runtime_tree(root, ^visited)
     }
 
     add_new_runtime_tree: fn(^self, raw_path: String, visited: ^[String:Bool]) {
@@ -392,7 +392,7 @@ WatchGraph: struct {
         if !is_dir {
             return
         }
-        loop child in watch_children(path) -> self.add_new_runtime_tree(child, visited)
+        loop child in watch_children(path) -> self.add_new_runtime_tree(child, ^visited)
     }
 
     // The seeds and every path that reaches one through reverse edges.
@@ -496,7 +496,7 @@ WatchGraph: struct {
         }
         ^dependencies: seen.keys().to_list()
         dependencies.sort()
-        WatchGraph.from_entry(entry, dependencies)
+        WatchGraph.from_entry(entry, dependencies)?
     }
 
     scan_runtime_inputs: fn(^self) {
@@ -522,7 +522,7 @@ WatchGraph: struct {
         paths.sort()
         ^visited: [String:Bool]{}
         loop path in paths {
-            self.add_runtime_input_node(path, visited, inputs.get(path) ?? false, true)
+            self.add_runtime_input_node(path, ^visited, inputs.get(path) ?? false, true)
         }
     }
 
@@ -546,13 +546,13 @@ WatchGraph: struct {
             return
         }
         loop child in watch_children(path) {
-            self.add_runtime_input_node(child, visited, false, false)
+            self.add_runtime_input_node(child, ^visited, false, false)
         }
     }
 
     scan_html_references: fn(^self, roots: [String]) {
         ^visited: [String:Bool]{}
-        loop root in roots -> self.add_reference_tree(root, visited)
+        loop root in roots -> self.add_reference_tree(root, ^visited)
     }
 
     add_reference_tree: fn(^self, raw_path: String, visited: ^[String:Bool]) {
@@ -567,7 +567,7 @@ WatchGraph: struct {
         parent: watch_files.dirname(path)
         loop reference in watch_referenced_paths(path, source) {
             if watch_local_reference_path(parent, reference) == .Val(child) {
-                self.add_reference_tree(child, visited)
+                self.add_reference_tree(child, ^visited)
             }
         }
     }
@@ -671,20 +671,20 @@ WatchQuoted: struct {
 watch_runtime_file_inputs: fn(source: String) -> [RuntimeFileInput] Never! {
     bytes: source.bytes()
     ^inputs: [String:Bool]{}
-    watch_scan_method(bytes, "copy", false, inputs)
-    watch_scan_method(bytes, "copy_dir", true, inputs)
-    watch_scan_method(bytes, "exists", false, inputs)
-    watch_scan_method(bytes, "is_dir", true, inputs)
-    watch_scan_method(bytes, "list_dir", true, inputs)
-    watch_scan_method(bytes, "read", false, inputs)
-    watch_scan_method(bytes, "read_bytes", false, inputs)
-    watch_scan_method(bytes, "walk", true, inputs)
-    watch_scan_method(bytes, "glob", false, inputs)
-    watch_scan_method(bytes, "stat", false, inputs)
-    watch_scan_method(bytes, "fixture", false, inputs)
-    watch_scan_method(bytes, "golden", false, inputs)
-    watch_scan_method(bytes, "corpus", true, inputs)
-    watch_scan_method(bytes, "corpus_entries", true, inputs)
+    watch_scan_method(bytes, "copy", false, ^inputs)
+    watch_scan_method(bytes, "copy_dir", true, ^inputs)
+    watch_scan_method(bytes, "exists", false, ^inputs)
+    watch_scan_method(bytes, "is_dir", true, ^inputs)
+    watch_scan_method(bytes, "list_dir", true, ^inputs)
+    watch_scan_method(bytes, "read", false, ^inputs)
+    watch_scan_method(bytes, "read_bytes", false, ^inputs)
+    watch_scan_method(bytes, "walk", true, ^inputs)
+    watch_scan_method(bytes, "glob", false, ^inputs)
+    watch_scan_method(bytes, "stat", false, ^inputs)
+    watch_scan_method(bytes, "fixture", false, ^inputs)
+    watch_scan_method(bytes, "golden", false, ^inputs)
+    watch_scan_method(bytes, "corpus", true, ^inputs)
+    watch_scan_method(bytes, "corpus_entries", true, ^inputs)
     ^paths: inputs.keys().to_list()
     paths.sort()
     ^out: [RuntimeFileInput]{}
@@ -763,15 +763,15 @@ watch_referenced_paths: fn(path: String, source: String) -> [String] Never! {
     markup: extension == "html" || extension == "htm"
     if markup {
         loop attribute in ["src", "href", "poster", "srcset"] {
-            watch_extract_values(source, attribute, 61, false, attribute == "srcset", references)
+            watch_extract_values(source, attribute, 61, false, attribute == "srcset", ^references)
         }
     }
     if markup || extension == "css" {
-        watch_extract_values(source, "url", 40, false, false, references)
+        watch_extract_values(source, "url", 40, false, false, ^references)
     }
     if extension == "js" || extension == "mjs" {
-        watch_extract_values(source, "from", 0, false, false, references)
-        watch_extract_values(source, "import", 0, true, false, references)
+        watch_extract_values(source, "from", 0, false, false, ^references)
+        watch_extract_values(source, "import", 0, true, false, ^references)
     }
     references
 }
@@ -867,16 +867,16 @@ WatchSession: struct {
     events: WatchEvents,
 
     open: fn(entry: String, checker: LSPChecker) -> WatchSession {
-        WatchSession.from_graph(WatchGraph.discover(entry, checker))
+        WatchSession.from_graph(WatchGraph.discover(entry, checker)?)?
     }
 
     from_graph: fn(graph: ^^WatchGraph) -> WatchSession {
-        events: WatchEvents.open(graph.watched_paths())
+        events: WatchEvents.open(graph.watched_paths())?
         WatchSession{graph: graph.move(), generation: 0, applied_generation: 0, coalesce_ms: WATCH_COALESCE_MS, edit_started: None, events: events}
     }
 
     reopen: fn(^self, entry: String, checker: LSPChecker) {
-        graph: WatchGraph.discover(entry, checker)
+        graph: WatchGraph.discover(entry, checker)?
         self.events.refresh(graph.watched_paths())
         self.graph = graph
         self.generation = 0
@@ -916,7 +916,7 @@ WatchSession: struct {
             }
             changes.push(WatchChange{path: node.path, kind: kind})
         }
-        watch_detect_renames(changes, self.graph)
+        watch_detect_renames(^changes, self.graph)
         if changes.len() == 0 -> return None
         if self.edit_started == None -> self.edit_started = Val(watch_time.start())
         self.events.coalesce(self.coalesce_ms)
@@ -1021,7 +1021,7 @@ WatchSession: struct {
     // change to the set of imports rediscovers the graph.
     acknowledge_with_dependencies: fn(^self, receipt: InvalidationReceipt, dependencies: [String], checker: LSPChecker) {
         entry: self.graph.entry_path() ?? {
-            self.acknowledge(receipt, checker)
+            self.acknowledge(receipt, checker)?
             return
         }
         ^desired: [String:Bool]{}
@@ -1043,7 +1043,7 @@ WatchSession: struct {
             if !desired.has_key(path) -> topology_changed = true
         }
         if topology_changed {
-            self.acknowledge(receipt, checker)
+            self.acknowledge(receipt, checker)?
             return
         }
         if receipt.generation > self.applied_generation {
@@ -1062,7 +1062,7 @@ WatchSession: struct {
             self.applied_generation = receipt.generation
         }
         entry: self.graph.entry_path() ?? return
-        discovered: WatchGraph.discover(entry, checker)
+        discovered: WatchGraph.discover(entry, checker)?
         nodes: discovered.node_list()
         loop node in nodes {
             if !self.graph.nodes.has_key(node.path) -> self.graph.upsert(node.path, node.kind)

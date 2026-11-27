@@ -37,12 +37,12 @@ type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGr
     ^edges: [SemaRegistrationImportEdge]{}
     ^table: module_table()
     loop (index, source) in sources {
-        ^parsed: parse_source(source.bytes())
+        parsed: parse_source(source.bytes())
         if sema_has_error_since(parsed.diagnostics, 0) {
             panic("parse failed for {names[index]}: {parsed.diagnostics:Debug}")
         }
         pkg_id: "pkg-{names[index]}"
-        identity: module_intern(table, "{pkg_id}.{names[index]}")
+        identity: module_intern(^table, "{pkg_id}.{names[index]}")
         ^import_parse: parse_source(source.bytes())
         loop import_parse.program.imports.len() > 0 {
             declaration: import_parse.program.imports.pop() ?? break
@@ -64,7 +64,7 @@ type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGr
             edges.push(
                 SemaRegistrationImportEdge{
                     source_module_identity: identity,
-                    target_module_identity: module_intern(table, "{target_pkg}.{names[target_index]}"),
+                    target_module_identity: module_intern(^table, "{target_pkg}.{names[target_index]}"),
                     target_package_identity: target_pkg,
                     foreign_binding: None,
                     declaration: declaration,
@@ -87,13 +87,13 @@ type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGr
             },
         )
     }
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), table) ?? panic("canonical effect module failed")
+    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module failed")
     effect_identity: canonical.module_identity
     inputs.push(canonical)
     main_pkg: "pkg-{names[0]}"
     facts: SemaBuildFacts{package_name: "{main_pkg}", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    main_id: module_intern(table, "{main_pkg}.{names[0]}")
-    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single())
+    main_id: module_intern(^table, "{main_pkg}.{names[0]}")
+    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single())?
     if !graph.complete || graph.internal_problem != None || sema_has_error_since(graph.diagnostics, 0) {
         panic("registration failed: {graph.diagnostics:Debug}")
     }
@@ -105,7 +105,7 @@ type_id_test_struct_field_id: fn(graph: SemaRegistrationGraph, delta: ^[Interner
         if item == .Struct(definition) && definition.name == struct_name {
             loop field in definition.fields {
                 if field.name == field_name {
-                    return sema_comptime_reflection_type_id(graph, delta, module_index, field.ty)
+                    return sema_comptime_reflection_type_id(graph, ^delta, module_index, field.ty)
                 }
             }
         }
@@ -214,11 +214,11 @@ Outer: struct {
     pair: Pair<geo.Point, Int>,
 }
 `
-    graph: type_id_test_graph([String]{"main"}, [String]{source})
+    graph: type_id_test_graph([String]{"main"}, [String]{source})?
     ^delta: [InternerDelta]{}
-    point_id: type_id_test_struct_field_id(graph, delta, 0, "Outer", "point")
-    point_id_again: type_id_test_struct_field_id(graph, delta, 0, "Outer", "point")
-    pair_id: type_id_test_struct_field_id(graph, delta, 0, "Outer", "pair")
+    point_id: type_id_test_struct_field_id(graph, ^delta, 0, "Outer", "point")
+    point_id_again: type_id_test_struct_field_id(graph, ^delta, 0, "Outer", "point")
+    pair_id: type_id_test_struct_field_id(graph, ^delta, 0, "Outer", "pair")
     assert_eq(type_id_test_string(point_id, "identity"), "main.geo.Point")
     assert_eq(type_id_test_string(point_id, "name"), "geo.Point")
     point_handle: type_id_test_int(point_id, "handle")
@@ -252,12 +252,12 @@ Carrier: struct {
     local: Local,
 }
 `
-    graph: type_id_test_graph([String]{"main", "geo", "secret"}, [String]{main_source, geo_source, secret_source})
+    graph: type_id_test_graph([String]{"main", "geo", "secret"}, [String]{main_source, geo_source, secret_source})?
     ^delta: [InternerDelta]{}
-    at_id: type_id_test_struct_field_id(graph, delta, 0, "Carrier", "at")
-    many_id: type_id_test_struct_field_id(graph, delta, 0, "Carrier", "many")
-    local_id: type_id_test_struct_field_id(graph, delta, 0, "Carrier", "local")
-    secret_id: sema_comptime_reflection_type_id(graph, delta, 2, Type.Named{name: "Token"})
+    at_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "at")
+    many_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "many")
+    local_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "local")
+    secret_id: sema_comptime_reflection_type_id(graph, ^delta, 2, Type.Named{name: "Token"})
     assert_eq(type_id_test_string(at_id, "name"), "geo.Point")
     assert_eq(type_id_test_string(at_id, "identity"), "geo.Point")
     assert_eq(type_id_test_string(many_id, "name"), "[geo.Point]")
@@ -303,12 +303,12 @@ Holder: struct {
     apply: fn(Screen) -> g.World,
 }
 `
-    graph: type_id_test_graph([String]{"main", "geo"}, [String]{main_source, geo_source})
+    graph: type_id_test_graph([String]{"main", "geo"}, [String]{main_source, geo_source})?
     ^delta: [InternerDelta]{}
-    world_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "world")
-    meter_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "meter")
-    tx_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "tx")
-    apply_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "apply")
+    world_id: type_id_test_struct_field_id(graph, ^delta, 0, "Holder", "world")
+    meter_id: type_id_test_struct_field_id(graph, ^delta, 0, "Holder", "meter")
+    tx_id: type_id_test_struct_field_id(graph, ^delta, 0, "Holder", "tx")
+    apply_id: type_id_test_struct_field_id(graph, ^delta, 0, "Holder", "apply")
     assert_eq(type_id_test_string(world_id, "name"), "g.World")
     assert_eq(type_id_test_string(world_id, "identity"), "geo.World")
     assert_eq(type_id_test_string(meter_id, "name"), "Meter")
