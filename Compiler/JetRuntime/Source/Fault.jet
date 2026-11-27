@@ -70,6 +70,10 @@ rt_fault_print: fn(_signal: I64, _info: I64, _context: I64, _backtrace: I64, _im
 // fault report is its stop line alone.
 fault_frames_off: fn() -> Bool Never! { fault_backtrace == I64{2} }
 
+// `backtrace: full` (the stock mode 0): a stop prints caller frames after its
+// own location, source line and locals.
+fault_frames_full: fn() -> Bool Never! { fault_backtrace == I64{0} }
+
 // The handler for the four fatal signals, and the calling thread's
 // alternate stack. jet_rt_main calls it once per entry; a loaded-image host
 // running another entry on the same thread keeps the first stack.
@@ -223,13 +227,17 @@ trace_text: fn() -> I64 {
 trace_walk: fn(lines: I64, with_function: Bool) -> Bool {
     hosted: trace_host(lines, with_function)
     if (hosted >= I64{0}) { return hosted == I64{1} }
-    // The frame walk needs rbp, which no admitted asm leaf reads. As
-    // alloc_check_start does, this maps the four-byte stub `mov rax, rbp;
-    // ret`. os_call_address_i64 is an inline leaf, so the stub returns this
-    // function's frame pointer, and that frame's return address is in its
-    // caller. The stub, path and image pages are untracked: the runtime
-    // alone reads them.
+    frame: trace_read_rbp()
+    if (frame == I64{0}) { return false }
+    trace_image(lines, frame, I64{0}, with_function)
+}
+
+// Read the caller's frame pointer via a four-byte `mov rax, rbp; ret` stub on
+// an untracked page. Because this is a helper function, its rbp points to its
+// own frame, and stack_frame_caller(frame) steps to the caller's frame.
+trace_read_rbp: fn() -> I64 {
     stub: alloc_map_try(I64{4096})
+    if (stub == I64{0}) { return I64{0} }
     ^frame: I64{0}
     #Unsafe("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
         os_store_i64(stub, I64{3286796616})
@@ -238,8 +246,58 @@ trace_walk: fn(lines: I64, with_function: Bool) -> Bool {
         }
     }
     trace_unmap(stub, I64{4096})
-    if (frame == I64{0}) { return false }
-    trace_image(lines, frame, I64{0}, with_function)
+    frame
+}
+
+priv trace_frame_return: fn(frame: I64) -> I64 {
+    ^address: I64{0}
+    #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
+        address = os_load_i64(wrapping(frame + I64{8}))
+    }
+    address
+}
+
+priv trace_frame_next: fn(frame: I64) -> I64 {
+    ^caller: I64{0}
+    #Unsafe("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
+        caller = stack_frame_caller(frame)
+    }
+    caller
+}
+
+// Capture up to `limit` return addresses from the live frame-pointer chain into
+// `out` (8 bytes each), innermost first, without reading `.debug_jetline` or
+// allocating. Used by ComptimeServe.jet to send the stopped call chain to the
+// compiler.
+trace_capture_addresses: fn(out: I64, limit: I64) -> I64 {
+    if (out == I64{0} || limit <= I64{0}) { return I64{0} }
+    ^frame: trace_read_rbp()
+    ^count: I64{0}
+    ^steps: I64{0}
+    loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && count < limit && steps < (I64{4096}) {
+        address: trace_frame_return(frame)
+        if (address != I64{0}) {
+            trap_store(wrapping(out + count * I64{8}), address)
+            count = wrapping(count + I64{1})
+        }
+        frame = trace_frame_next(frame)
+        steps = wrapping(steps + I64{1})
+    }
+    count
+}
+
+// Print caller frames for a stop under `backtrace: full`: any inlined callers
+// baked into the stop's descriptor come first, followed by outer Jet stack
+// frames from `.debug_jetline` (or the Web host), skipping the first user frame
+// already reported by trap_context (or already listed at the end of `inlined`).
+trace_backtrace_walk: fn(inlined: I64, inlined_len: I64) {
+    ^mode: I64{-1}
+    if (inlined != I64{0} && inlined_len > I64{0}) {
+        trap_write_static(rt_static_text("Backtrace:\n"))
+        trap_write(inlined, inlined_len)
+        mode = I64{-3}
+    }
+    ^_: trace_walk(mode, true)
 }
 
 // Read the image's location table as trace_frames does: the chain from
@@ -409,12 +467,30 @@ trace_host: fn(lines: I64, with_function: Bool) -> I64 {
     kept: if (written > bytes) -> bytes else -> written
     ^found: I64{0}
     if (kept > I64{0}) {
-        if (lines != I64{0}) { trace_lines_append(lines, page, kept) } else if trace_host_user(page, kept, with_function) {
+        if (lines > I64{0}) { trace_lines_append(lines, page, kept) } else if (lines < I64{0}) {
+            trace_host_backtrace(page, kept, lines)
+        } else if trace_host_user(page, kept, with_function) {
             found = I64{1}
         }
     }
     trace_unmap(page, bytes)
     found
+}
+
+// Host-supplied caller frames for `backtrace: full` (lines < 0).
+trace_host_backtrace: fn(at: I64, length: I64, initial_mode: I64) {
+    end: wrapping(at + length)
+    ^cursor: at
+    ^state: wrapping(wrapping(I64{0} - initial_mode) - I64{1})
+    loop cursor < end {
+        name_len: trace_field_len(cursor, end, I64{9})
+        file: wrapping(wrapping(cursor + name_len) + I64{1})
+        file_len: trace_field_len(file, end, I64{9})
+        line: wrapping(wrapping(file + file_len) + I64{1})
+        line_len: trace_field_len(line, end, I64{10})
+        state = trap_backtrace_frame(cursor, name_len, file, file_len, trace_decimal(line, line_len), state)
+        cursor = wrapping(wrapping(line + line_len) + I64{1})
+    }
 }
 
 // The innermost of the host's frame lines [at, at + length) whose file is
@@ -499,22 +575,20 @@ priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64
         return false
     }
     if (start == I64{0}) {
-        return trace_frame(lines, table, table_end, wrapping(target - bias), with_function)
+        return trace_frame(lines, table, table_end, wrapping(target - bias), with_function) > I64{0}
     }
     ^frame: start
     ^steps: I64{0}
+    ^mode: lines
     loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && steps < (I64{4096}) {
-        ^address: I64{0}
-        #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
-            address = os_load_i64(wrapping(frame + I64{8}))
-        }
+        address: trace_frame_return(frame)
         // The call's own address, at link time.
-        if (address != I64{0} && trace_frame(lines, table, table_end, wrapping(wrapping(address - I64{1}) - bias), with_function)) {
-            return true
+        if (address != I64{0}) {
+            next_mode: trace_frame(mode, table, table_end, wrapping(wrapping(address - I64{1}) - bias), with_function)
+            if (mode >= I64{0} && next_mode > I64{0}) { return true }
+            if (mode < I64{0}) { mode = next_mode }
         }
-        #Unsafe("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
-            frame = stack_frame_caller(frame)
-        }
+        frame = trace_frame_next(frame)
         steps = wrapping(steps + I64{1})
     }
     false
@@ -623,11 +697,11 @@ trace_hex: fn(value: I64, digits: I64) {
 // DebugPrune.jet's, and its lookup is report.S `find`. Nothing when no
 // function holds pc. The runtime's block (trace_runtime_block) holds no
 // program frame: its functions are routines, as in report.S.
-priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_function: Bool) -> Bool {
+priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_function: Bool) -> I64 {
     ^block: table
     loop wrapping(block + I64{20}) <= table_end {
         end: wrapping(wrapping(block + I64{4}) + trace_u32(block))
-        if (end < wrapping(block + I64{20}) || end > table_end) { return false }
+        if (end < wrapping(block + I64{20}) || end > table_end) { return if (lines < I64{0}) -> lines else -> I64{0} }
         count: trace_u32(wrapping(block + I64{4}))
         strings: wrapping(block + trace_u32(wrapping(block + I64{8})))
         if trace_runtime_block(strings, end) {
@@ -652,13 +726,18 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
             rows_length: trace_uleb(cursor)
             cursor = trace_leb_end(cursor)
             rows_end: wrapping(cursor + rows_length)
-            if (rows_end > end) { return false }
+            if (rows_end > end) { return if (lines < I64{0}) -> lines else -> I64{0} }
             if (pc >= low && pc < high) {
                 name_at: wrapping(strings + name)
                 file_at: wrapping(strings + file)
                 line: trace_line(cursor, rows_end, low, high, pc)
+                if (lines < I64{0}) {
+                    state: wrapping(wrapping(I64{0} - lines) - I64{1})
+                    updated: trap_backtrace_frame(name_at, trace_cstr_len(name_at, end), file_at, trace_cstr_len(file_at, end), line, state)
+                    return wrapping(I64{0} - wrapping(updated + I64{1}))
+                }
                 if (lines == I64{0}) {
-                    return trap_user_frame(name_at, trace_cstr_len(name_at, end), file_at, trace_cstr_len(file_at, end), line, with_function)
+                    return if trap_user_frame(name_at, trace_cstr_len(name_at, end), file_at, trace_cstr_len(file_at, end), line, with_function) -> I64{1} else -> I64{0}
                 }
                 trace_lines_append(lines, name_at, trace_cstr_len(name_at, end))
                 trace_lines_byte(lines, I64{9})
@@ -666,7 +745,7 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
                 trace_lines_byte(lines, I64{9})
                 trace_lines_number(lines, line)
                 trace_lines_byte(lines, I64{10})
-                return false
+                return I64{0}
             }
             cursor = rows_end
             low = high
@@ -674,7 +753,7 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
         }
         block = end
     }
-    false
+    if (lines < I64{0}) -> lines else -> I64{0}
 }
 
 // Whether the block whose strings start at `strings` and end by `end` is

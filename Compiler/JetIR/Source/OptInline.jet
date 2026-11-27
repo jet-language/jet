@@ -1232,3 +1232,158 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool Never! {
         assert(located, "O{level}: square's i is located in its site")
     }
 }
+
+// Fill offsets 72..88 of each inlined `jet_rt_require_stop` descriptor with a
+// static text listing the inlined caller frames (innermost first, matching
+// Trap.jet `  <name> at <file>:<line>\n`). This preserves full O0 backtraces
+// at O1 and O2 without disabling inlining or altering `.debug_jetline`.
+ir_opt_inline_stop_frames: fn(m: ^IRModule) Never! {
+    stop_name: ir_interned_name(m, "jet_rt_require_stop") ?? return
+    ^pointer_row: -1
+    ^word_row: -1
+    loop fi in 0..<m.functions.len() {
+        if m.functions[fi].inline_sites.len() == 0 -> next
+        // Collect (instruction index, descriptor slot, data id, byte length)
+        // for every inlined jet_rt_require_stop call in function `fi`.
+        ^patch_at: [Int]{}
+        ^patch_desc: [Int]{}
+        ^patch_data: [Int]{}
+        ^patch_len: [Int]{}
+        op_count: m.functions[fi].op.len()
+        loop at in 0..<op_count {
+            if m.functions[fi].op[at] != .CallRuntime || m.functions[fi].a[at] != stop_name -> next
+            site: ir_code_line_site(m.functions[fi].code_line[at])
+            if site <= 0 || m.functions[fi].c[at] < 2 -> next
+            ^cur: site
+            ^text: ""
+            loop cur > 0 {
+                base: IR_INLINE_SITE_WORDS * (cur - 1)
+                if base + 2 >= m.functions[fi].inline_sites.len() -> break
+                parent_site: m.functions[fi].inline_sites[base + 1]
+                call_line: m.functions[fi].inline_sites[base + 2]
+                caller_id: if parent_site == 0 -> fi else -> m.functions[fi].inline_sites[IR_INLINE_SITE_WORDS * (parent_site - 1)]
+                if caller_id >= 0 && caller_id < m.functions.len() {
+                    caller_name: m.functions[caller_id].name
+                    caller_file: m.functions[caller_id].source_file
+                    if caller_file != "" && !caller_file.starts_with("<corelib>/") && caller_name != "entry" && !caller_name.starts_with("test.") && !caller_name.contains(".lambda@") {
+                        text = "{text}  {caller_name} at {caller_file}:{call_line}\n"
+                    }
+                }
+                cur = parent_site
+            }
+            if text == "" -> next
+            bytes: text.bytes()
+            patch_at.push(at)
+            patch_desc.push(m.functions[fi].args[m.functions[fi].b[at] + 1])
+            patch_data.push(ir_intern_bytes(m, bytes))
+            patch_len.push(bytes.len())
+        }
+        if patch_at.len() == 0 -> next
+        if pointer_row < 0 -> pointer_row = ir_pointer_row(m)
+        if word_row < 0 -> word_row = ir_word_row(m)
+        ir_opt_inline_stop_frames_rewrite(m.functions[fi], pointer_row, word_row, patch_at, patch_desc, patch_data, patch_len)
+    }
+}
+
+ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row: Int, patch_at: [Int], patch_desc: [Int], patch_data: [Int], patch_len: [Int]) Never! {
+    ^ops: [IROp]{}
+    ^dsts: [Int]{}
+    ^as: [Int]{}
+    ^bs: [Int]{}
+    ^cs: [Int]{}
+    ^lines: [Int]{}
+    ^next_patch: 0
+    loop at in 0..<f.op.len() {
+        if next_patch < patch_at.len() && patch_at[next_patch] == at {
+            line: f.code_line[at]
+            ptr_slot: ir_slot(f, pointer_row, IRSlotKind.Temp, -1, 0)
+            len_slot: ir_slot(f, word_row, IRSlotKind.Temp, -1, 0)
+            ops.push(IROp.DataAddress)
+            dsts.push(ptr_slot)
+            as.push(patch_data[next_patch])
+            bs.push(-1)
+            cs.push(-1)
+            lines.push(line)
+            ops.push(IROp.Const)
+            dsts.push(len_slot)
+            as.push(patch_len[next_patch])
+            bs.push(-1)
+            cs.push(-1)
+            lines.push(line)
+            ops.push(IROp.Store)
+            dsts.push(-1)
+            as.push(patch_desc[next_patch])
+            bs.push(72)
+            cs.push(ptr_slot)
+            lines.push(line)
+            ops.push(IROp.Store)
+            dsts.push(-1)
+            as.push(patch_desc[next_patch])
+            bs.push(80)
+            cs.push(len_slot)
+            lines.push(line)
+            next_patch += 1
+        }
+        ops.push(f.op[at])
+        dsts.push(f.dst[at])
+        as.push(f.a[at])
+        bs.push(f.b[at])
+        cs.push(f.c[at])
+        lines.push(f.code_line[at])
+    }
+    f.op = ops.move()
+    f.dst = dsts.move()
+    f.a = as.move()
+    f.b = bs.move()
+    f.c = cs.move()
+    f.code_line = lines.move()
+    ir_opt_compact(f)
+}
+
+#Test("Inlining a stopping chain bakes all inlined callers into the require_stop descriptor") {
+    ^m: ir_module_new()
+    ptr: ir_pointer_row(m)
+    word: ir_word_row(m)
+    stop_name: ir_intern_name(m, "jet_rt_require_stop")
+    // inner (id 0): calls jet_rt_require_stop at line 4
+    ^inner: ir_function_new("inner", "test:t06.jet.inner", "", "t06.jet", 1)
+    desc: ir_slot(inner, ptr, IRSlotKind.Temp, -1, 0)
+    zero: ir_slot(inner, word, IRSlotKind.Temp, -1, 0)
+    kind: ir_slot(inner, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(inner, IROp.StackAddress, desc, 88, 8, -1, 4)
+    ^_: ir_emit(inner, IROp.Const, zero, 0, -1, -1, 4)
+    ^_: ir_emit(inner, IROp.Const, kind, 2, -1, -1, 4)
+    ^_: ir_emit(inner, IROp.Store, -1, desc, 72, zero, 4)
+    ^_: ir_emit(inner, IROp.Store, -1, desc, 80, zero, 4)
+    stop_args: ir_args(inner, [Int]{kind, desc, zero, zero, zero, zero})
+    ^_: ir_emit(inner, IROp.CallRuntime, -1, stop_name, stop_args, 6, 4)
+    ^_: ir_emit(inner, IROp.Unreachable, -1, -1, -1, -1, 4)
+    // middle (id 1): calls inner at line 9
+    ^middle: ir_function_new("middle", "test:t06.jet.middle", "", "t06.jet", 7)
+    ^_: ir_emit(middle, IROp.Call, -1, 0, 0, 0, 9)
+    ^_: ir_emit(middle, IROp.Return, -1, -1, -1, -1, 10)
+    // run (id 2): calls middle at line 13
+    ^run_fn: ir_function_new("run", "test:t06.jet.run", "", "t06.jet", 12)
+    ^_: ir_emit(run_fn, IROp.Call, -1, 1, 0, 0, 13)
+    ^_: ir_emit(run_fn, IROp.Return, -1, -1, -1, -1, 14)
+    m.entry = 2
+    ir_function_bind(m, inner.key, 0)
+    ir_function_bind(m, middle.key, 1)
+    ir_function_bind(m, run_fn.key, 2)
+    m.functions.push(inner)
+    m.functions.push(middle)
+    m.functions.push(run_fn)
+    ^options: ir_opt_options(2)
+    options.verify = true
+    report: ir_optimize_module(m, options, compiler_threads_single())
+    assert_eq(report.lint.len(), 0)
+    ^found_text: ""
+    loop at in 0..<m.functions[2].op.len() {
+        if m.functions[2].op[at] == .DataAddress {
+            id: m.functions[2].a[at]
+            text: String.from_bytes_lossy(m.data[id])
+            if text.contains("middle at t06.jet:9") -> found_text = text
+        }
+    }
+    assert_eq(found_text, "  middle at t06.jet:9\n  run at t06.jet:13\n")
+}

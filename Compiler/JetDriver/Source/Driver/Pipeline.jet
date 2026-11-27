@@ -281,6 +281,8 @@ use {
         core_module_export,
         diagnostic_column_at,
         diagnostic_line_at,
+        diagnostic_with_detail,
+        diagnostic_with_label,
         diagnostic_with_source_mapping,
         foundation_byte_text,
         jet_target_active_os_name,
@@ -364,6 +366,7 @@ use {
         JetEvalConfig,
         JetEvalCompilerQueryHost,
         JetEvalIRResult,
+        JetEvalStopFrame,
         jet_eval_compiler_services_program_info,
         jet_eval_compiler_services_program_unread,
         jet_eval_native_load,
@@ -3430,7 +3433,7 @@ jet_driver_comptime_flush: fn(
         }
         if eval_result.error != None || eval_result.internal_problem != None {
             if eval_result.error.move() == .Val(eval_error) {
-                diagnostics.push(jet_driver_attach_registration_source_location(eval_error.diagnostic.move(), graph, comptime_request.module_identity))
+                diagnostics.push(jet_driver_comptime_enrich_stop(eval_error.diagnostic.move(), eval_error.stop_frames, request.authorized_sources, graph, source, comptime_request.module_identity, comptime_request.span))
             }
             if graph.keep_going {
                 ^_: name_intern(failed_keys, source.key)
@@ -3485,6 +3488,278 @@ jet_driver_comptime_flush: fn(
         flushed.progressed = true
     }
     flushed
+}
+
+// Re-anchor a compile-time stop diagnostic at the innermost panicking line in
+// `stop_frames`, attach a secondary label on the `#run` or marker call use site,
+// and render a `Trail` detail whenever the stop crossed one or more intermediate
+// frames (or crossed files).
+jet_driver_comptime_enrich_stop: fn(
+    diagnostic: ^^Diagnostic,
+    stop_frames: [JetEvalStopFrame],
+    snapshot: JetDriverAuthorizedSourceSnapshot,
+    graph: SemaRegistrationGraph,
+    source: SemaComptimeItemSource,
+    module_identity: ModuleID,
+    request_span: Span,
+) -> Diagnostic Never! {
+    if stop_frames.len() == 0 {
+        return jet_driver_attach_registration_source_location(diagnostic.move(), graph, module_identity)
+    }
+    is_marker_batch: source.prepared.len() >= 2 && source.prepared[0].name == "__jet_rules" && source.prepared[1].name == "__jet_call_words"
+    use_agg_span: if is_marker_batch -> (jet_driver_comptime_marker_use_span(source) ?? request_span) else -> request_span
+    ^use_path: String?{None}
+    ^use_local: Span?{None}
+    if jet_driver_source_location_for_registration_module(graph, module_identity, use_agg_span) == .Val(loc) {
+        shift: loc.source_start - loc.aggregate_start
+        use_path = Val(loc.source_path)
+        use_local = Val(Span{start: use_agg_span.start + shift, end: use_agg_span.end + shift})
+    }
+    placed: jet_driver_comptime_enrich_stop_placed(diagnostic.move(), stop_frames, snapshot, use_path, use_local, is_marker_batch)
+    if placed.enriched -> return placed.diagnostic
+    jet_driver_attach_registration_source_location(placed.diagnostic, graph, module_identity)
+}
+
+JetDriverComptimeExtraCaller: struct {
+    function: String,
+    display: String,
+    line: Int,
+    trimmed: String,
+}
+
+jet_driver_comptime_enrich_stop_placed: fn(
+    diagnostic: ^^Diagnostic,
+    stop_frames: [JetEvalStopFrame],
+    snapshot: JetDriverAuthorizedSourceSnapshot,
+    use_path: String?,
+    use_local: Span?,
+    is_marker_batch: Bool,
+) -> {enriched: Bool, diagnostic: Diagnostic} Never! {
+    if stop_frames.len() == 0 -> return {enriched: false, diagnostic: diagnostic.move()}
+    origin_frame: stop_frames[0]
+    origin_src: jet_driver_comptime_lookup_source(snapshot, origin_frame.file) ?? return {enriched: false, diagnostic: diagnostic.move()}
+    origin_pos: jet_driver_comptime_line_span(origin_src.source, origin_frame.line, origin_frame.column) ?? return {enriched: false, diagnostic: diagnostic.move()}
+    ^out: diagnostic.move()
+    out.span = Val(origin_pos.span)
+    out = diagnostic_with_source_mapping(out.move(), origin_src.display, 0, 0)
+    use_label: if is_marker_batch -> "called from this marker check" else -> "called from this #run expression"
+    ^extra_caller: JetDriverComptimeExtraCaller?{None}
+    if use_path == .Val(path) && use_local == .Val(local_span) {
+        use_src: jet_driver_comptime_lookup_source(snapshot, path)
+        same_file: if use_src == .Val(u) -> u.path == origin_src.path else -> path == origin_src.display
+        if {
+            same_file -> {
+                if local_span.start != origin_pos.span.start || local_span.end != origin_pos.span.end {
+                    out = diagnostic_with_label(out.move(), local_span, use_label)
+                }
+            }
+            use_src == .Val(u) -> {
+                line: diagnostic_line_at(u.source, local_span.start)
+                trimmed: if jet_driver_comptime_line_span(u.source, line, 0) == .Val(p) -> p.trimmed else -> ""
+                extra_caller = Val(JetDriverComptimeExtraCaller{function: if is_marker_batch -> "marker check" else -> "#run", display: u.display, line: line, trimmed: trimmed})
+            }
+        }
+    }
+    if stop_frames.len() >= 2 || extra_caller != None {
+        out = diagnostic_with_detail(out.move(), jet_driver_comptime_trail_text(stop_frames, snapshot, extra_caller))
+    }
+    {enriched: true, diagnostic: out}
+}
+
+jet_driver_comptime_lookup_source: fn(snapshot: JetDriverAuthorizedSourceSnapshot, path: String) -> {path: String, display: String, source: String}? Never! {
+    physical: jet_driver_physical_path(jet_driver_entry_root_path(snapshot), path)
+    loop root in snapshot.roots {
+        entry: root.identity == snapshot.entry_root_identity
+        loop file in root.files {
+            if file.path == physical || file.relative_path == path || file.path == path {
+                return Val({path: file.path, display: if entry -> file.relative_path else -> path, source: file.source})
+            }
+        }
+        loop file in root.foreign_cache_files {
+            if file.path == physical || file.relative_path == path || file.path == path {
+                return Val({path: file.path, display: file.relative_path, source: file.source})
+            }
+        }
+    }
+    None
+}
+
+jet_driver_comptime_line_span: fn(source: String, line: Int, column: Int) -> {span: Span, trimmed: String}? Never! {
+    if line <= 0 -> return None
+    bytes: source.bytes()
+    ^current: 1
+    ^start: 0
+    loop current < line && start < bytes.len() {
+        if bytes[start] == (U8{10}) -> current += 1
+        start += 1
+    }
+    if current != line || start > bytes.len() -> return None
+    ^end: start
+    loop end < bytes.len() && bytes[end] != (U8{10}) -> end += 1
+    if end > start && bytes[end - 1] == (U8{13}) -> end -= 1
+    ^trim_start: start
+    loop trim_start < end && (bytes[trim_start] == (U8{32}) || bytes[trim_start] == (U8{9})) -> trim_start += 1
+    ^trim_end: end
+    loop trim_end > trim_start && (bytes[trim_end - 1] == (U8{32}) || bytes[trim_end - 1] == (U8{9})) -> trim_end -= 1
+    trimmed: foundation_byte_text(bytes, trim_start, trim_end)
+    if trim_start >= trim_end {
+        return Val({span: Span{start: start, end: end}, trimmed: trimmed})
+    }
+    if column > 0 {
+        ^col_at: start
+        ^seen: 1
+        loop seen < column && col_at < trim_end {
+            col_at += 1
+            loop col_at < trim_end && (Int{bytes[col_at]} & 192) == 128 -> col_at += 1
+            seen += 1
+        }
+        if col_at < trim_end {
+            return Val({span: Span{start: col_at, end: trim_end}, trimmed: trimmed})
+        }
+    }
+    Val({span: Span{start: trim_start, end: trim_end}, trimmed: trimmed})
+}
+
+jet_driver_comptime_marker_use_span: fn(source: SemaComptimeItemSource) -> Span? Never! {
+    if source.prepared.len() < 2 -> return None
+    if source.prepared[0].name != "__jet_rules" || source.prepared[1].name != "__jet_call_words" -> return None
+    if source.prepared[1].value == .Bytes{value: bytes} {
+        return jet_driver_comptime_marker_use_span_bytes(bytes)
+    }
+    None
+}
+
+// Decode the first call row's callee name span (ULEB128 words 8 and 9, falling
+// back to call span words 5 and 6) from a marker rule batch's `__jet_call_words`
+// byte stream (CheckRules.jet sema_call_rule_word_put).
+jet_driver_comptime_marker_use_span_bytes: fn(bytes: [U8]) -> Span? Never! {
+    ^words: [Int]{}
+    ^word: 0
+    ^shift: 0
+    loop byte in bytes {
+        part: Int{byte}
+        word += (part & 127) << shift
+        shift += 7
+        if part < 128 {
+            words.push(word)
+            if words.len() >= 10 -> break
+            word = 0
+            shift = 0
+        }
+    }
+    if words.len() >= 10 && words[9] > words[8] {
+        return Val(Span{start: words[8], end: words[9]})
+    }
+    if words.len() >= 7 && words[6] > words[5] {
+        return Val(Span{start: words[5], end: words[6]})
+    }
+    None
+}
+
+jet_driver_comptime_basename: fn(path: String) -> String Never! {
+    bytes: path.bytes()
+    ^last: -1
+    loop (index, byte) in bytes {
+        if byte == (U8{47}) -> last = index
+    }
+    if last >= 0 -> foundation_byte_text(bytes, last + 1, bytes.len()) else -> path
+}
+
+jet_driver_comptime_trail_text: fn(
+    frames: [JetEvalStopFrame],
+    snapshot: JetDriverAuthorizedSourceSnapshot,
+    extra_caller: JetDriverComptimeExtraCaller?,
+) -> String Never! {
+    ^lines: [String]{}
+    origin: frames[0]
+    lines.push("  failed here: {origin.function} ({jet_driver_comptime_basename(origin.file)}:{origin.line})")
+    if jet_driver_comptime_lookup_source(snapshot, origin.file) == .Val(origin_src) {
+        if jet_driver_comptime_line_span(origin_src.source, origin.line, 0) == .Val(pos) && pos.trimmed != "" {
+            lines.push("      {pos.trimmed}")
+        }
+    }
+    total: (frames.len() - 1) + (if extra_caller != None -> 1 else -> 0)
+    if total > 0 {
+        noun: if total == 1 -> "call" else -> "calls"
+        lines.push(" Trail ({total} {noun} passed it up, origin first):")
+        ^step: 1
+        loop index in 1..<frames.len() {
+            frame: frames[index]
+            lines.push("  {step}. {frame.function} ({jet_driver_comptime_basename(frame.file)}:{frame.line})")
+            if jet_driver_comptime_lookup_source(snapshot, frame.file) == .Val(frame_src) {
+                if jet_driver_comptime_line_span(frame_src.source, frame.line, 0) == .Val(pos) && pos.trimmed != "" {
+                    lines.push("      {pos.trimmed}")
+                }
+            }
+            step += 1
+        }
+        if extra_caller == .Val(extra) {
+            lines.push("  {step}. {extra.function} ({jet_driver_comptime_basename(extra.display)}:{extra.line})")
+            if extra.trimmed != "" -> lines.push("      {extra.trimmed}")
+        }
+    }
+    lines.join("\n")
+}
+
+#Test("Comptime stop enrichment points primary span at panic line, labels #run and formats Trail innermost first") {
+    source_text: "leaf: fn(n: Int) -> Int {{\n    panic(\"bad leaf\")\n}}\nmid: fn(n: Int) -> Int {{ leaf(n + 1) }}\ntop: fn(n: Int) -> Int {{ mid(n + 1) }}\nX: #run top(1)\n"
+    snapshot: JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/proj",
+                identity: "entry",
+                allow_hardlinks: false,
+                files: [JetDriverAuthorizedSourceFile]{
+                    JetDriverAuthorizedSourceFile{path: "/proj/trail.jet", relative_path: "trail.jet", identity: "f0", source: source_text},
+                },
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "entry",
+        entry_path: "/proj/trail.jet",
+    }
+    use_start: source_text.find("top(1)")
+    use_span: Span{start: use_start, end: use_start + 3}
+    // 1-deep #run panic: primary on panic line, secondary label on #run, no Trail.
+    one_diag: jet_driver_diagnostic("E3010", use_span, "`bad leaf`", "why", "fix")
+    one_frames: [JetEvalStopFrame]{JetEvalStopFrame{function: "leaf", file: "trail.jet", line: 2, column: 0}}
+    one_placed: jet_driver_comptime_enrich_stop_placed(one_diag, one_frames, snapshot, Val("trail.jet"), Val(use_span), false)
+    assert(one_placed.enriched, "expected enriched diagnostic")
+    one_enriched: one_placed.diagnostic
+    one_span: one_enriched.span ?? panic("expected span")
+    assert_eq(diagnostic_line_at(source_text, one_span.start), 2)
+    assert_eq(one_enriched.labels.len(), 1)
+    assert_eq(one_enriched.labels[0].message, "called from this #run expression")
+    assert_eq(one_enriched.labels[0].span.start, use_span.start)
+    assert(one_enriched.detail == None, "single-frame same-file stop needs no Trail")
+    // 3-deep #run panic: primary on leaf, secondary label on #run, Trail lists mid then top.
+    deep_diag: jet_driver_diagnostic("E3010", use_span, "`bad leaf`", "why", "fix")
+    deep_frames: [JetEvalStopFrame]{
+        JetEvalStopFrame{function: "leaf", file: "trail.jet", line: 2, column: 0},
+        JetEvalStopFrame{function: "mid", file: "trail.jet", line: 4, column: 0},
+        JetEvalStopFrame{function: "top", file: "trail.jet", line: 5, column: 0},
+    }
+    deep_placed: jet_driver_comptime_enrich_stop_placed(deep_diag, deep_frames, snapshot, Val("trail.jet"), Val(use_span), false)
+    assert(deep_placed.enriched, "expected deep enriched diagnostic")
+    deep_enriched: deep_placed.diagnostic
+    assert_eq(deep_enriched.labels.len(), 1)
+    detail: deep_enriched.detail ?? panic("expected Trail detail")
+    assert(detail.contains("  failed here: leaf (trail.jet:2)"), "failed here line")
+    assert(detail.contains(" Trail (2 calls passed it up, origin first):"), "trail header")
+    assert(detail.contains("  1. mid (trail.jet:4)"), "first caller is mid")
+    assert(detail.contains("  2. top (trail.jet:5)"), "second caller is top")
+    // Marker body panic: secondary label names marker check, and ULEB128 decodes words 5 & 6.
+    // Encode words [0, 0, 1, 2, 3, 200, 207] in ULEB128: 200 = [200, 1], 207 = [207, 1].
+    encoded: [U8]{U8{0}, U8{0}, U8{1}, U8{2}, U8{3}, U8{200}, U8{1}, U8{207}, U8{1}}
+    decoded: jet_driver_comptime_marker_use_span_bytes(encoded) ?? panic("expected marker use span")
+    assert_eq(decoded.start, 200)
+    assert_eq(decoded.end, 207)
+    marker_diag: jet_driver_diagnostic("E3010", use_span, "`bad marker`", "why", "fix")
+    marker_placed: jet_driver_comptime_enrich_stop_placed(marker_diag, one_frames, snapshot, Val("trail.jet"), Val(use_span), true)
+    assert(marker_placed.enriched, "expected marker enriched diagnostic")
+    marker_enriched: marker_placed.diagnostic
+    assert_eq(marker_enriched.labels.len(), 1)
+    assert_eq(marker_enriched.labels[0].message, "called from this marker check")
 }
 
 // An enum case number is a signed 64-bit word of its type's layout, so an

@@ -291,6 +291,10 @@ trap_context: fn(file: I64, file_len: I64, line: I64, function: I64, function_le
         trap_write(file, file_len)
         trap_msg_colon()
         trap_number(line)
+        if (column > I64{0} && source_len != I64{0}) {
+            trap_msg_colon()
+            trap_number(column)
+        }
         if (function_len != I64{0}) {
             trap_msg_in_function()
             trap_write(function, function_len)
@@ -368,6 +372,65 @@ trap_user_frame: fn(name: I64, name_len: I64, file: I64, file_len: I64, line: I6
     }
     trap_msg_newline()
     true
+}
+
+// Whether `name` is a synthetic compiler entry, test-harness, or anonymous
+// lambda wrapper frame (`entry`, `test.*`, `*.lambda@*`) that user backtraces
+// omit.
+trap_synthetic_frame: fn(name: I64, name_len: I64) -> Bool {
+    entry: rt_static_text("entry")
+    if (name_len == rt_text_len(entry) && rt_text_equal_bytes(name, rt_text_data(entry), name_len)) {
+        return true
+    }
+    test_prefix: rt_static_text("test.")
+    prefix_len: rt_text_len(test_prefix)
+    if (name_len >= prefix_len && rt_text_equal_bytes(name, rt_text_data(test_prefix), prefix_len)) {
+        return true
+    }
+    lambda_tag: rt_static_text(".lambda@")
+    tag_data: rt_text_data(lambda_tag)
+    tag_len: rt_text_len(lambda_tag)
+    ^i: I64{0}
+    loop wrapping(i + tag_len) <= name_len {
+        if rt_text_equal_bytes(wrapping(name + i), tag_data, tag_len) {
+            return true
+        }
+        i += I64{1}
+    }
+    false
+}
+
+// Emit one caller frame of a `backtrace: full` walk (Fault.jet). `state` bit 0
+// tracks whether the innermost user frame (already reported by trap_context or
+// the end of the inlined callers text) has been skipped; bit 1 tracks whether
+// the `Backtrace:` header has already been written.
+trap_backtrace_frame: fn(name: I64, name_len: I64, file: I64, file_len: I64, line: I64, state: I64) -> I64 {
+    if (file_len == I64{0} || trap_core_site(file, file_len) || trap_synthetic_frame(name, name_len)) {
+        return state
+    }
+    if (state & I64{1} == I64{0}) {
+        return state | I64{1}
+    }
+    if (state & I64{2} == I64{0}) {
+        trap_write_static(rt_static_text("Backtrace:\n"))
+    }
+    trap_write_static(rt_static_text("  "))
+    trap_write(name, name_len)
+    trap_write_static(rt_static_text(" at "))
+    trap_write(file, file_len)
+    trap_msg_colon()
+    trap_number(trap_line(line))
+    trap_msg_newline()
+    state | I64{2}
+}
+
+// Print caller frames after a stop's primary frame when `backtrace: full` is
+// active (`brief` prints only the stopping frame; `off` prints none).
+trap_backtrace: fn(inlined: I64, inlined_len: I64) {
+    if !fault_frames_full() {
+        return
+    }
+    trace_backtrace_walk(inlined, inlined_len)
 }
 
 trap_footer: fn(code: I64) {
@@ -614,7 +677,7 @@ trap_coded_report: fn(code: I64, data: I64, length: I64, located: Bool) {
     trap_head_e3012()
     trap_write(data, length)
     trap_msg_newline()
-    trap_context(file, file_len, trap_line(line), function, function_len, source, source_len, I64{1}, I64{1})
+    trap_context(file, file_len, trap_line(line), function, function_len, source, source_len, I64{0}, I64{1})
     trap_footer_e3012()
     trap_defect_exit(EXIT_RUNTIME_PANIC)
 }
@@ -980,6 +1043,7 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
     trap_msg_message_end()
     trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(function), trap_word(wrapping(function + I64{8})), trap_word(source), trap_word(wrapping(source + I64{8})), trap_line(column), trap_line(caret))
     trap_locals(locals)
+    trap_backtrace(I64{0}, I64{0})
     trap_joined_site(trap_word(message), trap_word(wrapping(message + I64{8})))
     trap_footer(I64{0})
 }
@@ -1005,9 +1069,9 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
 // A pending core.testing evidence failure (`golden`, `snap`, `fixture`) is
 // what a failed `assert`/`assert_eq` of that result reports: its message is
 // the stop's message and its detail (the path, then any bounded diff) the
-// locals line. An explicit `panic` (kind 2) and a failed contract clause
-// (kind 3) keep their own text. The stop does not return, so the pair stays
-// owned by the thread's test state.
+// locals line. An explicit `panic` (kind 2), a failed contract clause (kind 3)
+// and a rich numeric/division-by-zero stop (kind 4) keep their own text. The
+// stop does not return, so the pair stays owned by the thread's test state.
 #Export(c) jet_rt_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right: I64, locals: I64) {
     state: if (kind >= I64{2}) -> I64{0} else -> test_scope_pending_failure()
     if (state == I64{0}) {
@@ -1018,6 +1082,10 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
 }
 
 trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right: I64, locals: I64) {
+    if (kind == I64{4}) {
+        trap_numeric_descriptor_stop(descriptor, message, locals)
+        return
+    }
     trap_stop(I64{4}, kind, message, left, right)
     if (kind == I64{3}) {
         trap_contract_stop(descriptor, message, locals)
@@ -1064,11 +1132,35 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
     if (kind == I64{0}) { trap_detail(left) }
     if (kind == I64{1}) { trap_detail(message) }
     trap_locals(locals)
+    trap_backtrace(trap_word(wrapping(descriptor + I64{72})), trap_word(wrapping(descriptor + I64{80})))
     // An equality stop's message is its operands, never a joined reason.
     if (kind != I64{1}) {
         trap_joined_site(trap_word(message), trap_word(wrapping(message + I64{8})))
     }
     trap_footer(I64{0})
+}
+
+// Rich E3010 numeric/division-by-zero stop carrying the 11-word descriptor
+// (file, line, function, source line, 1-based column, caret width, and any
+// inlined callers at offsets 72..88).
+trap_numeric_descriptor_stop: fn(descriptor: I64, message: I64, locals: I64) {
+    data: trap_word(message)
+    length: trap_word(wrapping(message + I64{8}))
+    trap_stop(I64{1}, data, length, I64{0}, I64{0})
+    if trap_task_site_begin() {
+        trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
+        trap_task_site_end(data, length)
+    }
+    if rt_task_panic_publish(data, length, I64{1}) {
+        return
+    }
+    production_receipt_write(I64{1}, trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})))
+    trap_header(I64{1})
+    trap_write(data, length)
+    trap_msg_message_end()
+    trap_descriptor_context(descriptor, locals)
+    trap_backtrace(trap_word(wrapping(descriptor + I64{72})), trap_word(wrapping(descriptor + I64{80})))
+    trap_footer(I64{1})
 }
 
 // A require-style stop's location (IR ir_stop's 88-byte descriptor) and its

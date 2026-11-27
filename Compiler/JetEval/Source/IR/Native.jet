@@ -31,6 +31,7 @@ use {
         X64ComptimeFunction,
         X64Executable,
         X64ImageFile,
+        X64LineRow,
         X64Segment,
         X64_COMPTIME_ALLOC,
         X64_COMPTIME_CALL,
@@ -188,6 +189,8 @@ JetEvalNativeProgram: struct {
     // no batch code, is named from them (jet_eval_native_overflow_name).
     functions: [X64ComptimeFunction]{[X64ComptimeFunction]{}},
     function_names: [String]{[String]{}},
+    function_files: [String]{[String]{}},
+    function_lines: [[X64LineRow]]{[[X64LineRow]]{}},
     // The listing of those functions the host is told of once the batch
     // loads (JetEvalNativeImageReader.loaded).
     listing: String{""},
@@ -258,6 +261,9 @@ JetEvalIRState: struct {
     // The address an E3012 stop of the call names no function at (-1:
     // none), named once the call ends (jet_eval_native_overflow_name).
     overflow_at: Int{-1},
+    // Return addresses captured by the comptime child at a STOP frame, resolved
+    // against JetEvalNativeProgram into JetEvalError.stop_frames.
+    stop_addresses: [Int]{[Int]{}},
 }
 
 jet_eval_native_session: fn(file: String, reader: ^^JetEvalNativeImageReader) -> Shared<JetEvalNativeSession> Never! {
@@ -563,7 +569,9 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     // declaration, for the listing of the batch (JetEvalNativeProgram).
     ^symbols: name_table_sized(code.functions.len() * 2)
     ^labels: [String]{}
+    ^files: [String]{}
     ^places: [String]{}
+    ^symbol_ids: [Int]{}
     loop function in code.functions {
         id: name_index(
             name_intern(
@@ -575,12 +583,15 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
                 },
             ),
         )
+        symbol_ids.push(id)
         loop labels.len() <= id {
             labels.push("")
+            files.push("")
             places.push("")
         }
         if labels[id] == "" {
             labels[id] = function.name
+            files[id] = function.source_file
             places[id] = "{function.line}\t{function.source_file}"
         }
     }
@@ -591,6 +602,15 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     // code is the code it has without them (jet_eval_native_bind_batch).
     watched: build_debug_on()
     compiled: ir_x64_compile_module(code, threads)
+    ^line_rows: [[X64LineRow]]{}
+    loop _ in 0..<labels.len() -> line_rows.push([X64LineRow]{})
+    loop (index, sid) in symbol_ids {
+        if index < compiled.debug.len() && sid >= 0 && sid < line_rows.len() && line_rows[sid].len() == 0 {
+            ^copied: [X64LineRow]{}
+            loop row in compiled.debug[index].lines -> copied.push(row)
+            line_rows[sid] = copied.move()
+        }
+    }
     prepared: if watched -> ir_x64_debug_program(compiled.move()) else -> ir_x64_program(compiled.move())
     if prepared.errors.len() > 0 {
         program.failure = "the batch doesn't compile to x86-64: {prepared.errors.join("; ")}"
@@ -640,6 +660,8 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     }
     program.listing = listed.join("")
     program.function_names = labels.move()
+    program.function_files = files.move()
+    program.function_lines = line_rows.move()
     permit.value.base = program.code.high
     loaded: x64_comptime_load(permit.value.child, program.code)
     if loaded != "" {
@@ -904,6 +926,7 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
     }
     value: jet_eval_native_call(s, program, item, args)
     if s.overflow_at >= 0 -> jet_eval_native_overflow_name(s, program)
+    ^stop_frames: if s.stop_addresses.len() > 0 && s.failure != None -> jet_eval_native_resolve_stop_frames(s.stop_addresses, program.functions, program.function_names, program.function_files, program.function_lines) else -> [JetEvalStopFrame]{}
     x64_comptime_settle(s.child)
     s.stdout = "{s.stdout}{String.from_bytes_lossy(s.child.stdout)}"
     s.stderr = "{s.stderr}{String.from_bytes_lossy(s.child.stderr)}"
@@ -917,7 +940,12 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
     if !s.runtime_execution && s.stderr != "" && !jet_eval_ir_failed(s) {
         jet_eval_ir_effect_refused(s, "standard error", false)
     }
-    jet_eval_ir_result(s, value)
+    ^out: jet_eval_ir_result(s, value)
+    if stop_frames.len() > 0 {
+        prev: out.error.move()
+        out.error = if prev == .Val(error) -> Val(JetEvalError{kind: error.kind, diagnostic: error.diagnostic.move(), stop_frames: stop_frames.move()}) else -> None
+    }
+    out
 }
 
 jet_eval_native_call: fn(s: ^JetEvalIRState, program: JetEvalNativeProgram, item: Int, args: [TComptimeValue]) -> TComptimeValue? {
@@ -988,6 +1016,15 @@ jet_eval_native_serve: fn(s: ^JetEvalIRState) -> Bool {
             return false
         }
         if kind == X64_COMPTIME_STOP {
+            addrs_ptr: x64_comptime_word(reply, 48)
+            addrs_count: x64_comptime_word(reply, 56)
+            if addrs_ptr != 0 && addrs_count > 0 && addrs_count <= 64 {
+                if jet_eval_ir_bytes(s, addrs_ptr, addrs_count * 8) == .Val(raw) {
+                    loop i in 0..<addrs_count {
+                        s.stop_addresses.push(x64_comptime_word(raw, i * 8))
+                    }
+                }
+            }
             jet_eval_native_stop(s, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32), x64_comptime_word(reply, 40))
             if !jet_eval_ir_failed(s) {
                 jet_eval_ir_problem(s, "a runtime stop of compile-time code has no report")
@@ -1115,6 +1152,75 @@ jet_eval_native_overflow_name: fn(s: ^JetEvalIRState, program: JetEvalNativeProg
         return
     }
     s.failure = Val(jet_eval_native_overflow_error(s.span, "Stack overflow in `{program.function_names[id]}`"))
+}
+
+// Map each raw return address in `addresses` (innermost first) against the
+// bound batch's function ranges and X64LineRow tables, skipping runtime and
+// synthetic `__jet_` / `.__comptime_item.` frames.
+jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64ComptimeFunction], names: [String], files: [String], line_rows: [[X64LineRow]]) -> [JetEvalStopFrame] Never! {
+    ^frames: [JetEvalStopFrame]{}
+    loop address in addresses {
+        if address <= 0 -> next
+        pc: address - 1
+        ^matched: -1
+        loop (index, entry) in functions {
+            if pc >= entry.start && pc < entry.end {
+                matched = index
+                break
+            }
+        }
+        if matched < 0 -> next
+        entry: functions[matched]
+        id: entry.name
+        if id < 0 || id >= names.len() || id >= files.len() -> next
+        name: names[id]
+        file: files[id]
+        if name == "" || name.starts_with("__jet_") || name.contains(".__comptime_item.") || file == "" || file.starts_with("<corelib>/") -> next
+        offset: pc - entry.start
+        pos: if id < line_rows.len() -> jet_eval_native_line_lookup(line_rows[id], offset) else -> {line: 0, column: 0}
+        if pos.line <= 0 -> next
+        frames.push(JetEvalStopFrame{function: name, file: file, line: pos.line, column: pos.column})
+    }
+    frames
+}
+
+// Look up the source line and 1-based column for code offset `offset` within a
+// function's sorted X64LineRow table (matching Fault.jet trace_line).
+jet_eval_native_line_lookup: fn(rows: [X64LineRow], offset: Int) -> {line: Int, column: Int} Never! {
+    ^best_line: 0
+    ^best_col: 0
+    loop row in rows {
+        if row.at > offset -> break
+        best_line = row.line
+        best_col = row.column
+    }
+    {line: best_line, column: best_col}
+}
+
+#Test("Comptime stop frame resolution maps innermost-first addresses to functions, lines and columns") {
+    functions: [X64ComptimeFunction]{
+        X64ComptimeFunction{start: 0x1000, end: 0x1040, name: 0},
+        X64ComptimeFunction{start: 0x1040, end: 0x1080, name: 1},
+        X64ComptimeFunction{start: 0x1080, end: 0x10c0, name: 2},
+        X64ComptimeFunction{start: 0x10c0, end: 0x1100, name: 3},
+    }
+    names: [String]{"leaf", "mid", "top", "__jet_comptime_item_0"}
+    files: [String]{"trail.jet", "trail.jet", "trail.jet", ""}
+    rows: [[X64LineRow]]{
+        [X64LineRow]{X64LineRow{at: 0, line: 1, column: 1}, X64LineRow{at: 16, line: 2, column: 5, call: true}},
+        [X64LineRow]{X64LineRow{at: 0, line: 4, column: 1}, X64LineRow{at: 12, line: 5, column: 27, call: true}},
+        [X64LineRow]{X64LineRow{at: 0, line: 6, column: 1}, X64LineRow{at: 8, line: 6, column: 27, call: true}},
+        [X64LineRow]{},
+    }
+    resolved: jet_eval_native_resolve_stop_frames([Int]{0x1018, 0x1050, 0x1090, 0x10d0}, functions, names, files, rows)
+    assert_eq(resolved.len(), 3)
+    assert_eq(resolved[0].function, "leaf")
+    assert_eq(resolved[0].line, 2)
+    assert_eq(resolved[0].column, 5)
+    assert_eq(resolved[1].function, "mid")
+    assert_eq(resolved[1].line, 5)
+    assert_eq(resolved[2].function, "top")
+    assert_eq(resolved[2].line, 6)
 }
 
 // A runtime stop (JetRuntime Trap.jet) of kind `kind` and its words; the

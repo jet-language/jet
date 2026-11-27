@@ -2204,6 +2204,7 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             right: ir_expr(m, p, b, rhs_node)
             if ir_failed(b) -> return -1
             rhs_ty: ir_ty(m, p, b, rhs_node)
+            ir_division_zero_check(m, p, b, op, if line > 0 -> line else -> b.line, left, right, rhs_node)
             result: ir_binary(m, p, b, op, overflow, line, lhs_ty, left, right, rhs_ty, span)
             ir_release(m, b, left)
             ir_release(m, b, right)
@@ -2871,6 +2872,7 @@ ir_binary_chain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int) 
             right: ir_expr(m, p, b, rhs_node)
             if ir_failed(b) -> return -1
             rhs_ty: ir_ty(m, p, b, rhs_node)
+            ir_division_zero_check(m, p, b, op, if line > 0 -> line else -> b.line, left, right, rhs_node)
             result: ir_binary(m, p, b, op, overflow, line, lhs_ty, left, right, rhs_ty, node.span)
             if b.assert_captures.len() > 0 && result >= 0 && index > 0 {
                 ir_assert_capture_record(m, p, b, levels[index], result)
@@ -2901,6 +2903,61 @@ ir_shift_count_node: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, op: BinOp, lhs
         }
     }
     rhs
+}
+
+// Emit a located division-by-zero stop (file, line, 1-based column and source
+// excerpt with a caret under the divisor) for integer `/%`, `%` and `/` in user
+// code, skipping nonzero integer literals so hot loops with constant divisors
+// emit zero extra instructions.
+ir_division_zero_check: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: BinOp, site: Int, left: Int, right: Int, rhs_node: Int) Never! {
+    if !m.user_values -> return
+    if op != .Div && op != .FloorDiv && op != .Rem && op != .Mod -> return
+    if left < 0 || right < 0 -> return
+    left_kind: ir_kind_of(m, b, left)
+    right_kind: ir_kind_of(m, b, right)
+    if (left_kind != .Int && left_kind != .Word) || (right_kind != .Int && right_kind != .Word) -> return
+    node: ir_body_node(p, b, rhs_node)
+    if node.kind == .IntLit(value, _) && value != 0 -> return
+    row: b.f.slot_type[right]
+    ^is_zero: -1
+    if right_kind == .Int {
+        nothing: ir_int_constant(m, b, row, 0)
+        is_zero = ir_bool_op(m, b, IROp.Eq, right, nothing)
+        ir_release(m, b, nothing)
+    } else {
+        nothing: ir_const_like(m, b, right, 0)
+        is_zero = ir_bool_op(m, b, IROp.Eq, right, nothing)
+    }
+    ir_open_if(b.f, is_zero, site)
+    ir_division_zero_stop(m, p, b, site, node.span)
+    ir_end(b.f, site)
+}
+
+// Rich E3010 `divided by zero` stop pointing at `divisor_span` (file, line,
+// 1-based column, source excerpt and caret under the divisor), routed through
+// `jet_rt_require_stop` kind 4 so O0, O1, O2 and Web share one path.
+ir_division_zero_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, site: Int, divisor_span: Span) Never! {
+    file: b.f.source_file
+    ^source_line: ""
+    ^column: 0
+    ^caret: 1
+    if (ir_source_line_of(p, file, divisor_span.start) ?? -1) == site {
+        text: (ir_source_line_text(p, file, site) ?? "").trim_end()
+        col: ir_source_column(p, file, divisor_span.start) ?? 0
+        if text != "" && col > 0 {
+            source_line = text
+            column = col
+            rest: text.bytes().len() - (col - 1)
+            width: divisor_span.end - divisor_span.start
+            caret = if width <= 0 -> 1 else if width > rest -> rest else -> width
+        }
+    }
+    string_row: ir_string_row(m)
+    text_pair: ir_static_text(m, b, "divided by zero")
+    message: ir_runtime(m, b, "jet_rt_string_from_static", text_pair, string_row)
+    zero: ir_word_const(m, b, 0)
+    location: TPanicLoc{file: file, line: site, function: b.f.name, source_line: source_line, column: column, caret: caret, locals: [TPanicLocal]{}}
+    ir_stop(m, p, b, 4, message, zero, zero, location)
 }
 
 // `*x`: the address of variable `x`'s value. An aggregate variable is its
@@ -4903,10 +4960,15 @@ ir_precise_division: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, fun
     }
     ir_open_if(b.f, zero, b.line)
     site: b.line
-    ^stop: ir_location(m, b, site)
-    loop arg in ir_static_text(m, b, "divided by zero") -> stop.push(arg)
-    _: ir_runtime(m, b, "jet_rt_numeric_stop", stop, -1)
-    ir_emit(b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
+    if m.user_values {
+        divisor_span: ir_body_node(p, b, divisor).span
+        ir_division_zero_stop(m, p, b, site, divisor_span)
+    } else {
+        ^stop: ir_location(m, b, site)
+        loop arg in ir_static_text(m, b, "divided by zero") -> stop.push(arg)
+        _: ir_runtime(m, b, "jet_rt_numeric_stop", stop, -1)
+        ir_emit(b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
+    }
     ir_end(b.f, b.line)
     ir_precise_values(m, p, b, ty, "Fraction", if quotient -> "from_parts" else -> "div", [Int]{left, right}, span)
 }
@@ -9849,8 +9911,9 @@ ir_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ordinal: Int, message: In
     ir_emit(b.f, IROp.Store, -1, descriptor, 56, column, b.line)
     caret: ir_word_const(m, b, location.caret)
     ir_emit(b.f, IROp.Store, -1, descriptor, 64, caret, b.line)
-    context: ir_stop_context(location.file, location.line, 0, location.source_line, location.column, location.caret, function_name)
-    ir_store_text(m, b, descriptor, 72, context)
+    no_callers: ir_word_const(m, b, 0)
+    ir_emit(b.f, IROp.Store, -1, descriptor, 72, no_callers, b.line)
+    ir_emit(b.f, IROp.Store, -1, descriptor, 80, no_callers, b.line)
     stop_ordinal: ir_word_const(m, b, ordinal)
     _: ir_runtime(m, b, "jet_rt_require_stop", [Int]{stop_ordinal, descriptor, message, left, right, locals}, -1)
     ir_emit(b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
