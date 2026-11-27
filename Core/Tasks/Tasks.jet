@@ -595,16 +595,48 @@ TaskState: struct {
     generation: Int,
 }
 
-// Pure value-state transitions; these are separate from the runtime channel.
-channel: fn(capacity: Int) -> TaskState Never! {
-    ^cap: capacity
-    if cap < 0 -> cap = 0
-    TaskState{values: [Int]{}, capacity: cap, closed: false, locked: false, generation: 0}
+/// Failure of a `TaskState` transition: a closed or full channel never drops a
+/// value silently, a held or closed lock never reports success without locking,
+/// and a non-positive capacity never means unbounded.
+#Error
+TaskStateError: enum {
+    Closed,
+    Full(value: Int),
+    AlreadyLocked,
+    InvalidCapacity(capacity: Int),
+
+    impl Display {
+        display: fn(self) -> String Never! {
+            if self == {
+                .Closed -> "channel is closed"
+                .Full(value) -> "channel is full; value {value} was not accepted"
+                .AlreadyLocked -> "lock is already held"
+                .InvalidCapacity(capacity) -> "channel capacity must be at least 1, not {capacity}"
+            }
+        }
+    }
+
+    impl Describe {
+        public: fn(self) -> String Never! { self.display() }
+
+        detail: fn(self) -> String Never! { self.display() }
+    }
 }
 
-put: fn(state: TaskState, value: Int) -> TaskState Never! {
-    if state.closed -> return state.copy()
-    if state.capacity > 0 && state.values.len() >= state.capacity -> return state.copy()
+impl Err.From(TaskStateError) {
+    from: fn(error: TaskStateError) -> Err { return Err(error.display()) }
+}
+
+// Pure value-state transitions; these are separate from the runtime channel.
+channel: fn(capacity: Int) -> TaskState TaskStateError! {
+    if capacity < 1 -> return Err(TaskStateError.InvalidCapacity{capacity: capacity})
+    TaskState{values: [Int]{}, capacity: capacity, closed: false, locked: false, generation: 0}
+}
+
+put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
+    if state.closed -> return Err(TaskStateError.Closed)
+    if state.capacity < 1 -> return Err(TaskStateError.InvalidCapacity{capacity: state.capacity})
+    if state.values.len() >= state.capacity -> return Err(TaskStateError.Full{value: value})
     ^values: state.values.copy()
     values.push(value)
     TaskState{
@@ -632,10 +664,13 @@ reset: fn(state: TaskState) -> TaskState Never! {
     TaskState{values: [Int]{}, capacity: state.capacity, closed: false, locked: false, generation: state.generation + 1}
 }
 
-lock: fn() -> TaskState Never! { channel(1) }
+lock: fn() -> TaskState Never! {
+    TaskState{values: [Int]{}, capacity: 1, closed: false, locked: false, generation: 0}
+}
 
-acquire: fn(state: TaskState) -> TaskState Never! {
-    if state.closed || state.locked -> return state.copy()
+acquire: fn(state: TaskState) -> TaskState TaskStateError! {
+    if state.closed -> return Err(TaskStateError.Closed)
+    if state.locked -> return Err(TaskStateError.AlreadyLocked)
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: true, generation: state.generation + 1}
 }
 
@@ -750,33 +785,69 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     assert_eq(interval_milliseconds(time.Duration{ns: 2000000}), 2)
 }
 
-#Test("task value channels preserve the source value and reject full or closed writes") {
+#Test("task value channels preserve the source value and reject full, closed, or non-positive capacity writes with errors") {
     initial: channel(1)
     written: put(initial, 7)
     assert_eq(size(initial), 0)
     assert_eq(size(written), 1)
     assert_eq(generation(written), 1)
-    full: put(written, 8)
-    assert_eq(full.values, [Int]{7})
-    assert_eq(generation(full), 1)
+    assert(
+        if put(written, 8) == {
+            .Ok(_) -> false
+            .Err(.Full(value)) -> value == 8
+            .Err(_) -> false
+        },
+    )
     closed: shutdown(written)
     assert_eq(is_closed(closed), true)
     assert_eq(generation(stop(closed)), generation(closed))
-    assert_eq(generation(put(closed, 9)), generation(closed))
+    assert(
+        if put(closed, 9) == {
+            .Ok(_) -> false
+            .Err(.Closed) -> true
+            .Err(_) -> false
+        },
+    )
     emptied: clear(written)
     assert_eq(size(emptied), 0)
     assert_eq(generation(emptied), 2)
     assert_eq(generation(clear(emptied)), 2)
-    assert_eq(capacity(channel(-1)), 0)
+    assert(
+        if channel(0) == {
+            .Ok(_) -> false
+            .Err(.InvalidCapacity(cap)) -> cap == 0
+            .Err(_) -> false
+        },
+    )
+    assert(
+        if channel(-1) == {
+            .Ok(_) -> false
+            .Err(.InvalidCapacity(cap)) -> cap == -1
+            .Err(_) -> false
+        },
+    )
+    assert(
+        if put(TaskState{values: [Int]{}, capacity: 0, closed: false, locked: false, generation: 0}, 1) == {
+            .Ok(_) -> false
+            .Err(.InvalidCapacity(cap)) -> cap == 0
+            .Err(_) -> false
+        },
+    )
 }
 
-#Test("task lock transitions advance generations only for changes or notifications") {
+#Test("task lock transitions reject double acquire or closed acquire and advance generations for changes") {
     initial: lock()
     held: acquire(initial)
     assert_eq(is_locked(initial), false)
     assert_eq(is_locked(held), true)
     assert_eq(generation(held), 1)
-    assert_eq(generation(acquire(held)), 1)
+    assert(
+        if acquire(held) == {
+            .Ok(_) -> false
+            .Err(.AlreadyLocked) -> true
+            .Err(_) -> false
+        },
+    )
     released: release(held)
     assert_eq(is_locked(released), false)
     assert_eq(generation(released), 2)
@@ -784,7 +855,15 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     signaled: notify(held)
     assert_eq(is_locked(signaled), true)
     assert_eq(generation(signaled), 2)
-    restarted: reset(shutdown(signaled))
+    closed: shutdown(signaled)
+    assert(
+        if acquire(closed) == {
+            .Ok(_) -> false
+            .Err(.Closed) -> true
+            .Err(_) -> false
+        },
+    )
+    restarted: reset(closed)
     assert_eq(is_closed(restarted), false)
     assert_eq(is_locked(restarted), false)
     assert_eq(size(restarted), 0)
