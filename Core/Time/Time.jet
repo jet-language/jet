@@ -1145,6 +1145,30 @@ DateTime: struct {
 
 }
 
+priv datetime_from_rfc3339_parts: fn(text: String) -> DateTime TimeError! {
+    p: rfc3339_syntax.parse_rfc3339_parts(text) ?? return Err(TimeError{reason: "invalid RFC3339 datetime: {text}"})
+    if p.month < 1 || p.month > 12 || p.day < 1 || p.day > days_in_month(p.year, p.month) {
+        return Err(TimeError{reason: "date out of range: {text}"})
+    }
+    if p.hour < 0 || p.hour > 23 || p.minute < 0 || p.minute > 59 || p.second < 0 || p.second > 60 || (p.second == 60 && (p.hour != 23 || p.minute != 59)) {
+        return Err(TimeError{reason: "time out of range: {p.time_text}"})
+    }
+    if p.offset_hour > 23 || p.offset_minute > 59 {
+        return Err(TimeError{reason: "RFC3339 offset out of range: {text}"})
+    }
+    raw_offset: p.offset_hour * 3600 + p.offset_minute * 60
+    offset: if p.offset_neg -> -raw_offset else -> raw_offset
+    leap: p.second == 60
+    if leap && offset != 0 -> return Err(TimeError{reason: "time out of range: {p.time_text}"})
+    date: LocalDate{date_y: p.year, date_m: p.month, date_d: p.day}
+    t: civil_time(p.hour, p.minute, p.second, p.nanos)
+    seconds: saturating_sub_ns(civil_utc(date, t), offset)
+    if leap && !civil_leap_epoch(civil_i64(seconds + 1)) {
+        return Err(TimeError{reason: "time out of range: {p.time_text}"})
+    }
+    Ok(civil_timestamp(seconds, t.nanos, leap))
+}
+
 // A checked `DateTime{"…"}` literal is one complete RFC 3339 instant, checked
 // before the program runs by the RFC 3339 grammar and calendar rules.
 impl DateTime.CheckedText {
@@ -1156,17 +1180,14 @@ impl DateTime.CheckedText {
             return Err(TimeError{reason: "a `DateTime` literal cannot contain interpolation"})
         }
         text: parts.join("")
-        if !rfc3339_syntax.rfc3339_syntax_ok(text) {
-            return Err(TimeError{reason: "invalid RFC3339 datetime: {text}"})
-        }
-        _: parse_rfc3339(text)?
+        _: datetime_from_rfc3339_parts(text)
         Ok(Checked{shape: parts.copy(), slots: [TextSlot]{}})
     }
 
     encode_hole: fn<T: Printable>(value: T, _slot: TextSlot) -[]> String { "{value}" }
 
     build: fn(parts: [String], _holes: [String]) -[]> DateTime {
-        parse_rfc3339(parts.join("")) ?? panic("a checked DateTime literal became invalid")
+        datetime_from_rfc3339_parts(parts.join("")) ?? panic("a checked DateTime literal became invalid")
     }
 }
 

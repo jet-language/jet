@@ -379,10 +379,6 @@ priv internal: module {
         UIError.Protocol("xkb keymap line {line}: {message}")
     }
 
-    is_word_byte: fn(c: Int) -> Bool {
-        (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-    }
-
     hex_digit: fn(c: Int) -> Int {
         if c >= 48 && c <= 57 -> return c - 48
         if c >= 65 && c <= 70 -> return c - 55
@@ -413,55 +409,31 @@ priv internal: module {
     }
 
     lex: fn(source: [U8]) -> [Token] UIError! {
+        raw: if xkb_syntax.lex_keymap(source) == {
+            .Tokens(tokens) -> tokens
+            .Error(line, message) -> return Err(syntax(line, message))
+        }
         ^out: [Token]{}
-        n: source.len()
-        ^i: 0
-        ^line: 1
-        loop i < n {
-            c: Int{source[i]}
-            if c == 10 {
-                line += 1
-                i += 1
-            } else if c == 32 || c == 9 || c == 13 || c == 12 || c == 0 { i += 1 } else if c == 35 || (c == 47 && i + 1 < n && Int{source[i + 1]} == 47) {
-                loop i < n && (Int{source[i]}) != 10 -> i += 1
-            } else if c == 34 {
-                start_line: line
-                ^text: [U8]{}
-                i += 1
-                loop i < n && (Int{source[i]}) != 34 {
-                    if (Int{source[i]}) == 92 && i + 1 < n -> i += 1
-                    if (Int{source[i]}) == 10 -> line += 1
-                    text.push(source[i])
-                    i += 1
-                }
-                if i >= n -> return Err(syntax(start_line, "unterminated string"))
-                i += 1
-                out.push(Token{kind: T_STRING, text: String.from_bytes(text) ?? return Err(syntax(start_line, "a string is not UTF-8")), value: 0, line: start_line})
-            } else if c == 60 {
-                start: i + 1
-                i += 1
-                loop i < n && (Int{source[i]}) != 62 && (Int{source[i]}) != 10 -> i += 1
-                if i >= n || (Int{source[i]}) != 62 {
-                    return Err(syntax(line, "unterminated key name"))
-                }
-                name: String.from_bytes(source[start..<i]) ?? return Err(syntax(line, "a key name is not UTF-8"))
-                i += 1
-                out.push(Token{kind: T_KEY, text: name, value: 0, line: line})
-            } else if is_word_byte(c) {
-                start: i
-                loop i < n && is_word_byte(Int{source[i]}) -> i += 1
-                word: source[start..<i]
-                text: String.from_bytes(word) ?? ""
-                value: if c >= 48 && c <= 57 -> number_value(word) else -> Int{-1}
+        loop tok in raw {
+            if tok.kind == xkb_syntax.XKB_TOK_WORD {
+                wb: tok.text.bytes()
+                first: if wb.len() > 0 -> Int{wb[0]} else -> 0
+                value: if first >= 48 && first <= 57 -> number_value(wb) else -> Int{-1}
                 if value >= 0 {
-                    out.push(Token{kind: T_NUMBER, text: text, value: value, line: line})
-                } else { out.push(Token{kind: T_WORD, text: text, value: 0, line: line}) }
-            } else if c >= 128 { return Err(syntax(line, "unexpected non-ASCII byte")) } else {
-                out.push(Token{kind: T_PUNCT, text: utf8(c), value: 0, line: line})
-                i += 1
+                    out.push(Token{kind: T_NUMBER, text: tok.text, value: value, line: tok.line})
+                } else {
+                    out.push(Token{kind: T_WORD, text: tok.text, value: 0, line: tok.line})
+                }
+            } else {
+                kind: if {
+                    tok.kind == xkb_syntax.XKB_TOK_STRING -> T_STRING
+                    tok.kind == xkb_syntax.XKB_TOK_KEY -> T_KEY
+                    tok.kind == xkb_syntax.XKB_TOK_PUNCT -> T_PUNCT
+                    else -> T_END
+                }
+                out.push(Token{kind: kind, text: tok.text, value: 0, line: tok.line})
             }
         }
-        out.push(Token{kind: T_END, text: "", value: 0, line: line})
         Ok(out)
     }
 
@@ -2184,6 +2156,11 @@ priv internal: module {
     if keymap("xkb_keymap {{ xkb_symbols {{ key <AD01> {{ [ q, Q }}; }}; }};".bytes()) == {
         .Ok(_) -> { panic("a malformed keymap compiled") }
         .Err(error) -> assert(error == .Protocol("xkb keymap line 1: expected ']', found '}}'"))
+    }
+    multiline: "xkb_keymap {{\n// comment line 2\nxkb_symbols {{ key <AD01> {{ [ q, Q }}; }}; }};"
+    if keymap(multiline.bytes()) == {
+        .Ok(_) -> { panic("a malformed multiline keymap compiled") }
+        .Err(error) -> assert(error == .Protocol("xkb keymap line 3: expected ']', found '}}'"))
     }
 }
 

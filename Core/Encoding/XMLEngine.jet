@@ -21,6 +21,7 @@ use {
     unicode: core.text
     core.prelude.[min, max]
     stream: __core_encoding_stream
+    xml_syntax: __core_encoding_syntax_xml
     rt: jet.runtime.encoding
 }
 
@@ -79,11 +80,6 @@ DeclarationFields: struct {
     version: String,
     encoding: String?,
     standalone: Bool?,
-}
-
-StringField: struct {
-    key: String,
-    value: String,
 }
 
 TakenText: struct {
@@ -3039,43 +3035,21 @@ Scanner: struct {
         trimmed_end: trim_byte_end(self.source[0..<self.source.len()], start + 1, end)
         empty: trimmed_end > start + 1 && self.source[trimmed_end - 1] == (U8{47})
         inner_end: if empty -> trimmed_end - 1 else -> end
-        inner: self.source[start + 1..<inner_end]
-        ^cursor: 0
-        skip_scalar_space(inner, ^cursor)
-        name_end: whitespace_offset(inner, cursor)
-        raw_name: byte_text(inner, cursor, name_end)
-        cursor = name_end
+        inner_text: byte_text(self.source[0..<self.source.len()], start + 1, inner_end)
+        ^raw_name: ""
         ^raw_attrs: [RawAttribute]{}
-        loop cursor < inner.len() {
-            skip_scalar_space(inner, ^cursor)
-            if cursor >= inner.len() -> break
-            astart: cursor
-            loop cursor < inner.len() && !ascii_space(inner[cursor]) && inner[cursor] != (U8{61}) {
-                cursor += 1
+        if xml_syntax.parse_open_tag(inner_text) == {
+            .Parsed(tag_name, attrs) -> {
+                raw_name = tag_name
+                loop a in attrs {
+                    if a.value.contains("<") -> return Err(self.fail("XML attribute value contains <"))
+                    raw_attrs.push(RawAttribute{key: a.key, value: a.value, source_base: start + 1 + a.value_offset, quote: a.quote, raw: a.raw})
+                }
             }
-            key: byte_text(inner, astart, cursor)
-            skip_ascii_space(inner, ^cursor)
-            if cursor >= inner.len() || inner[cursor] != (U8{61}) {
-                return Err(self.fail("XML attribute needs ="))
+            .Error(offset, reason) -> {
+                if inner_text.trim().is_empty() -> return Err(self.fail("invalid XML name ``"))
+                return Err(XMLFault.at(start + 1 + offset, reason))
             }
-            cursor += 1
-            skip_ascii_space(inner, ^cursor)
-            if cursor >= inner.len() {
-                return Err(XMLFault.at(start + cursor, "missing attribute value"))
-            }
-            q: inner[cursor]
-            if q != (U8{39}) && q != (U8{34}) {
-                return Err(self.fail("XML attribute value must be quoted"))
-            }
-            cursor += 1
-            vstart: cursor
-            loop cursor < inner.len() && inner[cursor] != q -> cursor += 1
-            if cursor >= inner.len() -> return Err(self.fail("unterminated attribute value"))
-            value: byte_text(inner, vstart, cursor)
-            value_source_base: start + 1 + vstart
-            if value.contains("<") -> return Err(self.fail("XML attribute value contains <"))
-            cursor += 1
-            raw_attrs.push(RawAttribute{key: key.move(), value: value, source_base: value_source_base, quote: if q == (U8{39}) -> "'" else -> "\"", raw: byte_text(inner, astart, cursor)})
         }
         ^declarations: [DeclaredNamespace]{}
         ^seen_ns: NamespaceSet.new()
@@ -3512,14 +3486,6 @@ whitespace_offset: fn(bytes: View<U8>, start: Int) -> Int Never! {
     cursor
 }
 
-skip_scalar_space: fn(bytes: View<U8>, cursor: ^Int) Never! {
-    loop cursor < bytes.len() {
-        scalar: utf8_scalar(bytes, cursor)
-        if !scalar_space(scalar.value) -> break
-        cursor += scalar.width
-    }
-}
-
 trim_byte_end: fn(bytes: View<U8>, start: Int, end: Int) -> Int Never! {
     ^cursor: end
     loop cursor > start {
@@ -3545,73 +3511,14 @@ scalar_hex: fn(character: Int) -> String Never! {
     result.move()
 }
 
-take_doctype_literal: fn(source: View<U8>, cursor: ^Int) -> String XMLFault! {
-    skip_ascii_space(source, ^cursor)
-    if cursor >= source.len() {
-        return Err(XMLFault.at(cursor, "DOCTYPE external identifier lacks quoted value"))
-    }
-    quote: source[cursor]
-    if quote != (U8{39}) && quote != (U8{34}) {
-        return Err(XMLFault.at(cursor, "DOCTYPE external identifier must be quoted"))
-    }
-    cursor += 1
-    start: cursor
-    loop cursor < source.len() && source[cursor] != quote -> cursor += 1
-    if cursor == source.len() {
-        return Err(XMLFault.at(start, "unterminated DOCTYPE external identifier"))
-    }
-    value: byte_text(source, start, cursor)
-    cursor += 1
-    value.move()
-}
-
 doctype_fields: fn(inside: String) -> DoctypeFields XMLFault! {
-    bytes: inside.bytes()
-    ^subset_start: Int?{None}
-    ^quote: Int?{None}
-    ^offset: 0
-    loop offset < bytes.len() {
-        scalar: utf8_scalar(bytes[0..<bytes.len()], offset)
-        character: scalar.value
-        if quote == .Val(expected) {
-            if character == expected -> quote = None
-        } else if character == 39 || character == 34 { quote = Val(character) } else if character == 91 {
-            subset_start = Val(offset)
-            break
+    if xml_syntax.parse_doctype_body(inside) == {
+        .Parsed(name, public_id, system_id, internal_subset) -> {
+            if !valid_name(name) -> return Err(XMLFault.at(0, "invalid DOCTYPE name"))
+            DoctypeFields{name: name, public_id: public_id, system_id: system_id, internal_subset: internal_subset}
         }
-        offset += scalar.width
+        .Error(offset, reason) -> Err(XMLFault.at(offset, reason))
     }
-    ^header: ""
-    ^internal_subset: String?{None}
-    if subset_start == .Val(start) {
-        tail: byte_text(bytes[0..<bytes.len()], start + 1, bytes.len()).trim_end()
-        if !tail.ends_with("]") -> return Err(XMLFault.at(start, "DOCTYPE internal subset lacks ]"))
-        header = byte_text(bytes[0..<bytes.len()], 0, start).trim()
-        internal_subset = Val(tail.slice(0, tail.len() - 1))
-    } else { header = inside.trim() }
-    header_bytes: header.bytes()
-    name_end: whitespace_offset(header_bytes[0..<header_bytes.len()], 0)
-    name: byte_text(header_bytes[0..<header_bytes.len()], 0, name_end)
-    if !valid_name(name) -> return Err(XMLFault.at(0, "invalid DOCTYPE name"))
-    external: byte_text(header_bytes[0..<header_bytes.len()], name_end, header_bytes.len()).trim()
-    if external.is_empty() {
-        return DoctypeFields{name: name.move(), public_id: None, system_id: None, internal_subset: internal_subset.move()}
-    }
-    ^cursor: 0
-    if external.starts_with("SYSTEM") -> cursor = 6 else if external.starts_with("PUBLIC") {
-        cursor = 6
-    } else { return Err(XMLFault.at(name_end, "invalid DOCTYPE external identifier")) }
-    external_bytes: external.bytes()
-    ^public_id: String?{None}
-    if external.starts_with("PUBLIC") {
-        public: take_doctype_literal(external_bytes[0..<external_bytes.len()], ^cursor) ?? return Err(err)
-        public_id = Val(public)
-    }
-    system: take_doctype_literal(external_bytes[0..<external_bytes.len()], ^cursor) ?? return Err(err)
-    if !byte_text(external_bytes[0..<external_bytes.len()], cursor, external_bytes.len()).trim().is_empty() {
-        return Err(XMLFault.at(cursor, "unexpected data after DOCTYPE identifier"))
-    }
-    DoctypeFields{name: name.move(), public_id: public_id, system_id: Val(system), internal_subset: internal_subset.move()}
 }
 
 DeclaredEntityKind: enum {
@@ -3780,24 +3687,9 @@ declared_entity_table: fn(subset: String?) -> DeclaredEntityTable XMLFault! {
 }
 
 declaration_fields: fn(data: String) -> DeclarationFields XMLFault! {
-    bytes: data.bytes()
-    ^cursor: 0
-    ^fields: [StringField]{}
-    loop cursor < bytes.len() {
-        skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
-        if cursor == bytes.len() -> break
-        key_start: cursor
-        loop cursor < bytes.len() && !ascii_space(bytes[cursor]) && bytes[cursor] != (U8{61}) {
-            cursor += 1
-        }
-        key: byte_text(bytes[0..<bytes.len()], key_start, cursor)
-        skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
-        if cursor >= bytes.len() || bytes[cursor] != (U8{61}) {
-            return Err(XMLFault.at(cursor, "XML declaration field needs ="))
-        }
-        cursor += 1
-        value: take_doctype_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
-        fields.push(StringField{key: key.copy(), value: value.move()})
+    fields: if xml_syntax.parse_declaration_fields(data) == {
+        .Fields(items) -> items
+        .Error(offset, reason) -> return Err(XMLFault.at(offset, reason))
     }
     if fields.is_empty() || fields[0].key != "version" {
         return Err(XMLFault.at(0, "XML declaration must start with version"))

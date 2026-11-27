@@ -447,6 +447,27 @@ pem_block_len: fn(header: String, footer: String, data: [U8]) -> Int? Never! {
     Val(block_end(data, span, fb.len()))
 }
 
+// ASCII-safe preview of the public encapsulation header region (at most 192
+// bytes after `-----BEGIN ...-----`, stopping before `footer`). Non-ASCII
+// bytes become `?` so UTF-8 conversion always succeeds without touching the
+// Base64 body bytes that `base64_decode` reads in constant time.
+priv header_preview: fn(data: [U8], start: Int, stop: Int) -> String Never! {
+    limit: if stop - start > 192 -> start + 192 else -> stop
+    ^buf: [U8]{}
+    loop i in start..<limit {
+        b: data[i]
+        buf.push(if b < (U8{128}) && b != (U8{0}) -> b else -> U8{63})
+    }
+    String.from_bytes(buf) ?? ""
+}
+
+// Parse `count` IV bytes from the leading `2 * count` hex digits of `iv_hex`.
+priv parse_iv_hex: fn(iv_hex: String, count: Int) -> [U8] PEMError! {
+    raw: iv_hex.bytes()
+    if raw.len() != 2 * count -> return Err(.InvalidEncIV)
+    get_iv(raw, 0, count)
+}
+
 /// The first block of data between the header and footer lines
 /// (mbedtls_pem_read_buffer). The text ends at data's first NUL byte, if
 /// any. pwd decrypts a block with Proc-Type 4,ENCRYPTED and DEK-Info
@@ -455,52 +476,49 @@ pem_read_buffer: fn(header: String, footer: String, data: [U8], pwd: [U8]?) -> P
     hb: header.bytes()
     fb: footer.bytes()
     span: find_block(data, hb, fb) ?? return Err(.NoHeaderFooterPresent)
-    n: span.n
     s2: span.footer
-    ^s1: span.header + hb.len()
-    if byte_at(data, n, s1) == SPACE -> s1 += 1
-    if byte_at(data, n, s1) == CR -> s1 += 1
-    if byte_at(data, n, s1) != LF -> return Err(.NoHeaderFooterPresent)
-    s1 += 1
+    after_hdr: span.header + hb.len()
     used: block_end(data, span, fb.len())
-    encrypted: s2 - s1 >= 22 && starts_at(data, s1, "Proc-Type: 4,ENCRYPTED".bytes())
+    preview: header_preview(data, after_hdr, s2)
+    ^s1: after_hdr
+    ^encrypted: false
     ^alg: PEMCipher.DESCBC
-    ^known: false
     ^iv: [U8]{}
-    if encrypted {
-        s1 += 22
-        if byte_at(data, n, s1) == CR -> s1 += 1
-        if byte_at(data, n, s1) != LF -> return Err(.InvalidData(None))
-        s1 += 1
-        if s2 - s1 >= 23 && starts_at(data, s1, "DEK-Info: DES-EDE3-CBC,".bytes()) {
-            alg = .DESEDE3CBC
-            known = true
-            s1 += 23
-            if s2 - s1 < 16 -> return Err(.InvalidEncIV)
-            iv = get_iv(data, s1, 8) ?? return Err(err)
-            s1 += 16
-        } else if s2 - s1 >= 18 && starts_at(data, s1, "DEK-Info: DES-CBC,".bytes()) {
-            alg = .DESCBC
-            known = true
-            s1 += 18
-            if s2 - s1 < 16 -> return Err(.InvalidEncIV)
-            iv = get_iv(data, s1, 8) ?? return Err(err)
-            s1 += 16
+    if pem_syntax.parse_encap_prefix(preview) == {
+        .Plain(body_offset) -> {
+            s1 = after_hdr + body_offset
         }
-        // As in mbedtls, an AES DEK-Info right after a DES one replaces it.
-        if s2 - s1 >= 14 && starts_at(data, s1, "DEK-Info: AES-".bytes()) {
-            if s2 - s1 < 22 -> return Err(.UnknownEncAlg)
-            alg = aes_dek(data, s1) ?? return Err(.UnknownEncAlg)
-            known = true
-            s1 += 22
-            if s2 - s1 < 32 -> return Err(.InvalidEncIV)
-            iv = get_iv(data, s1, 16) ?? return Err(err)
-            s1 += 32
+        .Encrypted(body_offset, alg_name, iv_hex) -> {
+            s1 = after_hdr + body_offset
+            encrypted = true
+            iv_len: if alg_name == {
+                "DES-EDE3-CBC" -> {
+                    alg = .DESEDE3CBC
+                    8
+                }
+                "DES-CBC" -> {
+                    alg = .DESCBC
+                    8
+                }
+                "AES-128-CBC" -> {
+                    alg = .AES128CBC
+                    16
+                }
+                "AES-192-CBC" -> {
+                    alg = .AES192CBC
+                    16
+                }
+                "AES-256-CBC" -> {
+                    alg = .AES256CBC
+                    16
+                }
+                else -> return Err(.UnknownEncAlg)
+            }
+            iv = parse_iv_hex(iv_hex, iv_len) ?? return Err(err)
         }
-        if !known -> return Err(.UnknownEncAlg)
-        if byte_at(data, n, s1) == CR -> s1 += 1
-        if byte_at(data, n, s1) != LF -> return Err(.InvalidData(None))
-        s1 += 1
+        .MissingHeaderEOL -> return Err(.NoHeaderFooterPresent)
+        .UnknownAlg -> return Err(.UnknownEncAlg)
+        .InvalidHeader -> return Err(.InvalidData(None))
     }
     if s1 >= s2 -> return Err(.InvalidData(None))
     body: base64_decode(cipher.bytes_of(data, s1, s2 - s1)) ?? return Err(.InvalidData(Val(err)))
@@ -532,14 +550,6 @@ open_block: fn(alg: PEMCipher, iv: ^[U8], body: ^[U8], pwd: [U8]?) -> [U8] PEMEr
 refuse: fn(buf: ^[U8], e: PEMError) -> [U8] PEMError! {
     core.crypto.wipe(^buf)
     Err(e.copy())
-}
-
-// The AES cipher a "DEK-Info: AES-" header at data[at..] names.
-aes_dek: fn(data: [U8], at: Int) -> PEMCipher? Never! {
-    if starts_at(data, at, "DEK-Info: AES-128-CBC,".bytes()) -> return Val(.AES128CBC)
-    if starts_at(data, at, "DEK-Info: AES-192-CBC,".bytes()) -> return Val(.AES192CBC)
-    if starts_at(data, at, "DEK-Info: AES-256-CBC,".bytes()) -> return Val(.AES256CBC)
-    None
 }
 
 /// der as a PEM block: header, the Base64 in 64-column lines each ending in
@@ -599,4 +609,16 @@ priv parse_armor_syntax: fn(text: String) -> Bool Never! {
     assert_eq(enc_parsed.iv_hex, "0123456789ABCDEF0123456789ABCDEF")
     assert(pem_syntax.print_armor(enc_pem) != None)
     assert(pem_syntax.parse_armor("-----BEGIN A-----\nQUJD\n-----END B-----\n") == None)
+    // Exercise live pem_read_buffer on grammar-parsed encapsulation headers.
+    assert(pem_read_buffer("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", enc_pem.bytes(), None) == .Err(.PasswordRequired))
+    bad_alg: "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: BOGUS-CBC,0123456789ABCDEF\nQUJDRA==\n-----END RSA PRIVATE KEY-----\n"
+    assert(pem_read_buffer("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", bad_alg.bytes(), None) == .Err(.UnknownEncAlg))
+    bad_iv: "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123\nQUJDRA==\n-----END RSA PRIVATE KEY-----\n"
+    assert(pem_read_buffer("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", bad_iv.bytes(), None) == .Err(.InvalidEncIV))
+    no_eol: "-----BEGIN X-----QUJD-----END X-----\n"
+    assert(pem_read_buffer("-----BEGIN X-----", "-----END X-----", no_eol.bytes(), None) == .Err(.NoHeaderFooterPresent))
+    crlf_pem: "-----BEGIN X-----\r\nZm9v\r\n-----END X-----\r\n"
+    crlf_block: pem_read_buffer("-----BEGIN X-----", "-----END X-----", crlf_pem.bytes(), None) ?? panic("crlf pem")
+    assert(crlf_block.der == "foo".bytes())
+    assert(crlf_block.used == crlf_pem.bytes().len())
 }

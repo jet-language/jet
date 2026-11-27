@@ -135,3 +135,184 @@ priv tags_match: fn(elem: Element) -> Bool Never! {
         }
     }
 }
+
+DeclFieldPair: struct {
+    key: String,
+    value: String,
+}
+
+DeclFieldsResult: enum {
+    Fields(items: [DeclFieldPair]),
+    Error(offset: Int, reason: String),
+}
+
+priv DeclFields: Grammar{"""
+    decl_fields : items+=decl_field* EOF ;
+    decl_field  : key=KEY '=' val=QUOTED ;
+
+    QUOTED      : '"' [^"]* '"' | '\'' [^']* '\'' ;
+    KEY         : [^="' \t\r\n]+ ;
+    WS          : [ \t\r\n]+ -> skip ;
+"""}
+
+priv unquote_xml_literal: fn(raw: String) -> String Never! {
+    if raw.len() >= 2 -> raw.slice(1, raw.len() - 1) else -> ""
+}
+
+/// Parses XML declaration `key='val'` fields through the checked `DeclFields`
+/// grammar.
+parse_declaration_fields: fn(data: String) -> DeclFieldsResult Never! {
+    if DeclFields.parse(data) == {
+        .Ok(parsed) -> {
+            ^out: [DeclFieldPair]{}
+            loop item in parsed.items {
+                out.push(DeclFieldPair{key: item.key, value: unquote_xml_literal(item.val)})
+            }
+            DeclFieldsResult.Fields{items: out}
+        }
+        .Err(err) -> DeclFieldsResult.Error{offset: err.offset, reason: "malformed XML declaration field"}
+    }
+}
+
+DoctypeBodyResult: enum {
+    Parsed(name: String, public_id: String?, system_id: String?, internal_subset: String?),
+    Error(offset: Int, reason: String),
+}
+
+priv DoctypeBody: Grammar{"""
+    doctype_body : name=dt_name ext=ext_id? subset=DT_SUBSET? EOF ;
+    dt_name      : text='SYSTEM' # SysName
+                 | text='PUBLIC' # PubName
+                 | text=DT_TOK   # PlainName
+                 ;
+    ext_id       : 'SYSTEM' sys=QUOTED                  # Sys
+                 | 'PUBLIC' pub=QUOTED sys=QUOTED       # Pub
+                 ;
+
+    DT_SUBSET    : '[' ([^\]"'] | '"' [^"]* '"' | '\'' [^']* '\'')* ']' ;
+    QUOTED       : '"' [^"]* '"' | '\'' [^']* '\'' ;
+    DT_TOK       : [^\[\]"' \t\r\n\u{{0085}}\u{{00A0}}\u{{1680}}\u{{2000}}-\u{{200A}}\u{{2028}}\u{{2029}}\u{{202F}}\u{{205F}}\u{{3000}}]+ ;
+    WS           : [ \t\r\n\u{{0085}}\u{{00A0}}\u{{1680}}\u{{2000}}-\u{{200A}}\u{{2028}}\u{{2029}}\u{{202F}}\u{{205F}}\u{{3000}}]+ -> skip ;
+"""}
+
+/// Parses the body inside `<!DOCTYPE ...>` through the checked `DoctypeBody`
+/// grammar.
+parse_doctype_body: fn(inside: String) -> DoctypeBodyResult Never! {
+    if DoctypeBody.parse(inside) == {
+        .Ok(parsed) -> {
+            name: if parsed.name == {
+                .SysName(_) -> "SYSTEM"
+                .PubName(_) -> "PUBLIC"
+                .PlainName(t) -> t
+            }
+            ^public_id: String?{None}
+            ^system_id: String?{None}
+            if parsed.ext == .Val(ext) {
+                if ext == {
+                    .Sys(sys) -> system_id = Val(unquote_xml_literal(sys))
+                    .Pub(pub_val, sys) -> {
+                        public_id = Val(unquote_xml_literal(pub_val))
+                        system_id = Val(unquote_xml_literal(sys))
+                    }
+                }
+            }
+            subset: if parsed.subset == {
+                .Val(raw) -> Val(if raw.len() >= 2 -> raw.slice(1, raw.len() - 1) else -> "")
+                .None -> String?{None}
+            }
+            DoctypeBodyResult.Parsed{name: name, public_id: public_id, system_id: system_id, internal_subset: subset}
+        }
+        .Err(err) -> DoctypeBodyResult.Error{offset: err.offset, reason: "invalid DOCTYPE header"}
+    }
+}
+
+OpenTagAttr: struct {
+    key: String,
+    value: String,
+    value_offset: Int,
+    quote: String,
+    raw: String,
+}
+
+OpenTagResult: enum {
+    Parsed(raw_name: String, attrs: [OpenTagAttr]),
+    Error(offset: Int, reason: String),
+}
+
+priv OpenTag: Grammar{"""
+    open_tag : name=TAG_TOK attrs+=tag_attr* EOF ;
+    tag_attr : key=TAG_TOK '=' val=TAG_VAL ;
+
+    TAG_VAL  : '"' [^"]* '"' | '\'' [^']* '\'' ;
+    TAG_TOK  : [^="' \t\r\n\u{{0085}}\u{{00A0}}\u{{1680}}\u{{2000}}-\u{{200A}}\u{{2028}}\u{{2029}}\u{{202F}}\u{{205F}}\u{{3000}}]+ ;
+    TAG_WS   : [ \t\r\n\u{{0085}}\u{{00A0}}\u{{1680}}\u{{2000}}-\u{{200A}}\u{{2028}}\u{{2029}}\u{{202F}}\u{{205F}}\u{{3000}}]+ -> skip ;
+"""}
+
+priv OpenTagSink: struct {
+    bytes: [U8],
+    in_attr: Bool,
+    raw_name: String,
+    cur_key: String,
+    cur_key_start: Int,
+    attrs: [OpenTagAttr],
+
+    impl GrammarSink {
+        open: fn(^self, rule: Int) Never! {
+            r: OpenTagRule.from_int(rule) ?? return
+            if r == .TagAttr -> self.in_attr = true
+        }
+
+        close: fn(^self, rule: Int) Never! {
+            r: OpenTagRule.from_int(rule) ?? return
+            if r == .TagAttr -> self.in_attr = false
+        }
+
+        token: fn(^self, kind: Int, start: Int, end: Int) Never! {
+            t: OpenTagToken.from_int(kind) ?? return
+            if t == {
+                .TagTok -> {
+                    text: String.from_bytes(self.bytes[start..<end]) ?? ""
+                    if !self.in_attr {
+                        self.raw_name = text
+                    } else {
+                        self.cur_key = text
+                        self.cur_key_start = start
+                    }
+                }
+                .TagVal -> {
+                    if end - start >= 2 {
+                        quote: if self.bytes[start] == (U8{39}) -> "'" else -> "\""
+                        value: String.from_bytes(self.bytes[(start + 1)..<(end - 1)]) ?? ""
+                        raw: String.from_bytes(self.bytes[self.cur_key_start..<end]) ?? ""
+                        self.attrs.push(OpenTagAttr{
+                            key: self.cur_key.copy(),
+                            value: value,
+                            value_offset: start + 1,
+                            quote: quote,
+                            raw: raw,
+                        })
+                    }
+                }
+                .Equals | .TagWs | .Eof -> {}
+            }
+        }
+    }
+}
+
+/// Parses the interior of an XML opening or empty-element tag through the
+/// checked `OpenTag` grammar and zero-copy `OpenTagSink`, returning the raw
+/// element name and each attribute with its exact value byte offset and raw span.
+parse_open_tag: fn(inner: String) -> OpenTagResult Never! {
+    ^sink: OpenTagSink{
+        bytes: inner.bytes(),
+        in_attr: false,
+        raw_name: "",
+        cur_key: "",
+        cur_key_start: 0,
+        attrs: [OpenTagAttr]{},
+    }
+    if OpenTag.parse_into(inner, sink) == {
+        .Ok(_) -> OpenTagResult.Parsed{raw_name: sink.raw_name, attrs: sink.attrs}
+        .Err(err) -> OpenTagResult.Error{offset: err.offset, reason: "malformed XML opening tag"}
+    }
+}

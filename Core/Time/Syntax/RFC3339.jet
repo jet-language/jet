@@ -14,6 +14,83 @@ priv Timestamp: Grammar{"""
     DIGIT     : [0-9] ;
 """}
 
+RFC3339Parts: struct {
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    second: Int,
+    nanos: Int,
+    offset_hour: Int,
+    offset_minute: Int,
+    offset_neg: Bool,
+    time_text: String,
+}
+
+priv digit_val: fn(s: String) -> Int Never! {
+    b: s.bytes()
+    if b.len() == 1 -> Int{b[0]} - 48 else -> 0
+}
+
+priv two_val: fn(t: Two) -> Int Never! {
+    digit_val(t.a) * 10 + digit_val(t.b)
+}
+
+priv year_val: fn(y: Year) -> Int Never! {
+    digit_val(y.a) * 1000 + digit_val(y.b) * 100 + digit_val(y.c) * 10 + digit_val(y.d)
+}
+
+/// Parses an RFC 3339 timestamp through the checked `Timestamp` grammar and
+/// returns its integer fields directly from the parse tree (or `None` when the
+/// syntax does not match or fractional seconds exceed 9 digits).
+parse_rfc3339_parts: fn(text: String) -> RFC3339Parts? Never! {
+    ts: if Timestamp.parse(text) == {
+        .Ok(parsed) -> parsed
+        .Err(_) -> return None
+    }
+    ^nanos: 0
+    ^frac_text: ""
+    if ts.frac == .Val(f) {
+        if f.digits.len() == 0 || f.digits.len() > 9 -> return None
+        frac_text = "."
+        loop d in f.digits {
+            nanos = nanos * 10 + digit_val(d)
+            frac_text = "{frac_text}{d}"
+        }
+        ^pad: f.digits.len()
+        loop pad < 9 {
+            nanos *= 10
+            pad += 1
+        }
+    }
+    ^offset_hour: 0
+    ^offset_minute: 0
+    ^offset_neg: false
+    if ts.zone == {
+        .Utc(_) -> {}
+        .Offset(sign, hh, mm) -> {
+            offset_neg = sign == "-"
+            offset_hour = two_val(hh)
+            offset_minute = two_val(mm)
+        }
+    }
+    time_text: "{ts.hh.a}{ts.hh.b}:{ts.mm.a}{ts.mm.b}:{ts.ss.a}{ts.ss.b}{frac_text}"
+    Val(RFC3339Parts{
+        year: year_val(ts.y),
+        month: two_val(ts.m),
+        day: two_val(ts.d),
+        hour: two_val(ts.hh),
+        minute: two_val(ts.mm),
+        second: two_val(ts.ss),
+        nanos: nanos,
+        offset_hour: offset_hour,
+        offset_minute: offset_minute,
+        offset_neg: offset_neg,
+        time_text: time_text,
+    })
+}
+
 rfc3339_syntax_ok: fn(text: String) -> Bool Never! {
     if Timestamp.parse(text) == {
         .Ok(_) -> true
