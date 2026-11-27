@@ -467,3 +467,199 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     lease.release()
     store_test_drop_roots(roots)
 }
+
+#Test("Store/producer_transaction_crash_failpoints_and_idempotent_migration") {
+    ^verification: StoreVerification.new()
+    roots: store_test_temp_roots()
+    dep: store_test_ingest_fixture(verification, roots, "tx-dep", [String:String]{"out": "dep-bytes"}, [String]{})
+    main: store_test_ingest_fixture(verification, roots, "tx-main", [String:String]{"out": "main-bin", "dev": "main-headers"}, [String]{dep.entry.envelope.output_hash})
+    graph: store_closure_graph(verification, roots) ?? panic("graph")
+    record: graph.records.get(main.entry.id) ?? panic("committed record")
+    assert_eq(record.outputs.len(), 2)
+    assert(graph.objects.has_key(main.entry.envelope.output_hash))
+    dev_digest: main.entry.named_outputs.get("dev") ?? panic("dev digest")
+    assert(graph.objects.has_key(dev_digest))
+    assert_eq(record.references, [String]{dep.entry.envelope.output_hash})
+    outputs: store_action_outputs_of(verification, roots, record.action_key) ?? panic("action outputs")
+    assert_eq(outputs.get("out"), Val(main.entry.envelope.output_hash))
+    assert_eq(outputs.get("dev"), Val(dev_digest))
+    assert_eq((ProducerRecord.decode(record.producer_record) ?? panic("producer")).provider, "hangar-ingest")
+
+    // Legacy migration of committed records is idempotent.
+    files.remove_all(files.join(roots.hangar_dir(), "closure-db")) ?? panic("remove db")
+    assert_eq(store_migrate_closure_graph(verification, roots) ?? panic("migrate once"), 2)
+    assert_eq(store_migrate_closure_graph(verification, roots) ?? panic("migrate twice"), 0)
+    store_test_drop_roots(roots)
+
+    // Crash failpoints rollback before closure registration and recover idempotently after.
+    points: [AdmissionFailurePoint]{AdmissionFailurePoint.AfterObjectPublication, AdmissionFailurePoint.AfterReceiptPublication, AdmissionFailurePoint.AfterClosureRegistration}
+    loop index in 0..<points.len() {
+        point: points[index]
+        crash_roots: store_test_temp_roots()
+        source: files.join(crash_roots.root, "crash-src-{index}")
+        files.create_dir_all(source) ?? panic("source dir")
+        files.write(files.join(source, "payload"), "crash-payload-{index}") ?? panic("payload")
+        request: store_test_path_request("crash-pkg-{index}", "path:crash-pkg-{index}", [String:String]{"out": source}, "c1-failpoint")
+        previous: store_begin_admission_failure(point)
+        failed: store_ingest_tree(verification, crash_roots, request) == .Err(_)
+        store_end_admission_failure(previous)
+        assert(failed)
+        if point != AdmissionFailurePoint.AfterClosureRegistration {
+            store_recover_hangar(verification, crash_roots) ?? panic("recover")
+            assert_eq((store_list_checked(verification, crash_roots) ?? panic("listing")).len(), 0)
+            assert_eq((files.list_dir(files.join(crash_roots.hangar_dir(), STORE_OBJECTS_DIR)) ?? panic("objects")).len(), 0)
+        } else {
+            committed: store_list_checked(verification, crash_roots) ?? panic("listing")
+            assert_eq(committed.len(), 1)
+            meta: files.join(files.join(crash_roots.hangar_dir(), committed[0].id), "meta.json")
+            files.remove(meta) ?? panic("drop projection")
+            store_recover_hangar(verification, crash_roots) ?? panic("recover projection")
+            assert_eq(store_list_checked(verification, crash_roots) ?? panic("recovered listing"), committed)
+        }
+        store_test_drop_roots(crash_roots)
+    }
+}
+
+#Test("Store/graph_queries_deterministic_cycle_safe_and_refuses_inconsistent_state") {
+    ^verification: StoreVerification.new()
+    roots: store_test_temp_roots()
+    alpha: store_test_ingest_fixture(verification, roots, "q-alpha", [String:String]{"out": "alpha"}, [String]{})
+    beta: store_test_ingest_fixture(verification, roots, "q-beta", [String:String]{"out": "beta"}, [String]{alpha.entry.envelope.output_hash})
+    gamma: store_test_ingest_fixture(verification, roots, "q-gamma", [String:String]{"out": "gamma", "dev": "gamma-dev"}, [String]{beta.entry.envelope.output_hash})
+
+    a: alpha.entry.envelope.output_hash
+    b: beta.entry.envelope.output_hash
+    g_out: gamma.entry.envelope.output_hash
+    g_dev: gamma.entry.named_outputs.get("dev") ?? panic("dev")
+
+    // Introduce a deterministic cycle (alpha -> gamma.out) and self-reference via legacy migration.
+    ^alpha_cyclic: alpha.entry
+    alpha_cyclic.references = store_sorted_unique([String]{a, g_out})
+    files.write(files.join(files.join(roots.hangar_dir(), alpha_cyclic.id), "meta.json"), alpha_cyclic.meta_json()) ?? panic("write cyclic alpha")
+    files.remove_all(files.join(roots.hangar_dir(), "closure-db")) ?? panic("drop closure-db")
+    assert_eq(store_migrate_closure_graph(verification, roots) ?? panic("migrate cyclic"), 3)
+
+    graph: store_closure_graph(verification, roots) ?? panic("graph")
+    // Self-reference is excluded symmetrically from both direct_references and referrers.
+    assert_eq(graph.direct_references(a), [String]{g_out})
+    assert(!graph.referrers(a).contains(a))
+    assert_eq(graph.referrers(a), [String]{b})
+    assert_eq(graph.transitive_references(g_out), store_sorted_unique([String]{a, b}))
+    assert_eq(graph.closure(g_out), store_sorted_unique([String]{a, b, g_out}))
+    assert_eq(graph.transitive_referrers(a), store_sorted_unique([String]{b, g_dev, g_out}))
+    assert_eq(graph.reverse_closure(a), store_sorted_unique([String]{a, b, g_dev, g_out}))
+
+    gamma_record: graph.records.get(gamma.entry.id) ?? panic("gamma record")
+    assert_eq(graph.action_outputs(gamma_record.action_key).get("out"), Val(g_out))
+    assert_eq(graph.action_outputs(gamma_record.action_key).get("dev"), Val(g_dev))
+    assert_eq(graph.actions_for_output(g_dev), [String]{gamma_record.action_key})
+
+    // Conflicting action -> output bytes must be refused without mutating committed graph.
+    ^conflicting: gamma.entry
+    conflicting.id = "q-gamma-conflict"
+    conflicting.out = alpha.entry.out
+    conflicting.envelope.output_hash = a
+    conflicting.named_outputs = [String:String]{"out": a}
+    assert(store_test_try_register(verification, roots, conflicting) == .Err(_))
+    assert_eq((store_closure_graph(verification, roots) ?? panic("graph after conflict")).records.len(), 3)
+
+    // Corrupting the committed journal must fail closed on queries.
+    journal: files.join(roots.hangar_dir(), "closure-db/journal")
+    ^txn: ""
+    loop name in files.listdir(journal) ?? panic("list journal") {
+        if name.ends_with(".txn") -> txn = files.join(journal, name)
+    }
+    assert(txn != "")
+    files.append_all(txn, "corrupt-tail") ?? panic("corrupt txn")
+    assert(store_closure_graph_read_only(verification, roots) == .Err(_))
+    assert(store_referrers_of(verification, roots, a) == .Err(_))
+    store_test_drop_roots(roots)
+}
+
+#Test("Store/repeat_operations_identity_receipts_and_projections_agree") {
+    ^verification: StoreVerification.new()
+    roots: store_test_temp_roots()
+    first: store_test_ingest_fixture(verification, roots, "repeat-pkg", [String:String]{"out": "stable-out", "dev": "stable-dev"}, [String]{})
+    second: store_test_ingest_fixture(verification, roots, "repeat-pkg", [String:String]{"out": "stable-out", "dev": "stable-dev"}, [String]{})
+    assert_eq(first.entry.id, second.entry.id)
+    assert_eq(first.entry.envelope.output_hash, second.entry.envelope.output_hash)
+    assert_eq(first.entry.receipt, second.entry.receipt)
+    assert(files.is_file(files.join(files.join(roots.hangar_dir(), STORE_RECEIPTS_DIR), first.entry.receipt)))
+
+    audit_before: store_audit_read_only(verification, roots) ?? panic("audit before")
+    head_before: (store_lifecycle_inputs_unlocked(verification, roots) ?? panic("head before")).closure_head
+    assert_eq(audit_before.entries.len(), 1)
+    assert_eq(audit_before.entries[0].id, first.entry.id)
+    assert_eq(audit_before.entries[0].envelope.output_hash, first.entry.envelope.output_hash)
+
+    store_verify_hangar_object(verification, roots, first.entry) ?? panic("verify 1")
+    store_verify_hangar_object(verification, roots, first.entry) ?? panic("verify 2")
+    assert_eq(store_recover_hangar(verification, roots) ?? panic("recover 1"), 0)
+    assert_eq(store_recover_hangar(verification, roots) ?? panic("recover 2"), 0)
+
+    audit_after: store_audit_read_only(verification, roots) ?? panic("audit after")
+    head_after: (store_lifecycle_inputs_unlocked(verification, roots) ?? panic("head after")).closure_head
+    assert_eq(audit_after.entries, audit_before.entries)
+    assert_eq(head_after, head_before)
+    store_test_drop_roots(roots)
+}
+
+#Test("Store/crash_repair_corruption_stale_lease_path_escape_and_rollback") {
+    ^verification: StoreVerification.new()
+    roots: store_test_temp_roots()
+    good: store_test_ingest_fixture(verification, roots, "live-good", [String:String]{"out": "live-bytes"}, [String]{})
+    meta_path: files.join(files.join(roots.hangar_dir(), good.entry.id), "meta.json")
+    expected_meta: files.read(meta_path) ?? panic("good meta")
+
+    // 1. Stale executable lease is observed read-only and reclaimed on recovery without losing live data.
+    stale_lease: files.join(files.join(roots.root, "leases"), "4294967294-1-live-good")
+    files.create_dir_all(files.join(stale_lease, "snapshot")) ?? panic("stale lease dir")
+    files.write(files.join(stale_lease, "snapshot/partial"), "interrupted") ?? panic("stale lease file")
+    leases_before: store_inspect_leases(roots) ?? panic("inspect leases")
+    assert_eq(leases_before.active, 0)
+    assert_eq(leases_before.stale, 1)
+
+    // 2. Partial journal transaction refuses read-only audit while keeping live data intact.
+    partial_txn: files.join(roots.hangar_dir(), "closure-db/journal/00000000000000000099-crash.txn.partial")
+    files.write(partial_txn, "interrupted") ?? panic("partial txn")
+    assert(store_audit_read_only(verification, roots) == .Err(_))
+    assert(files.is_file(partial_txn))
+    assert_eq(files.read(meta_path) ?? panic("good meta intact"), expected_meta)
+
+    // 3. Recovery cleans abandoned staging, partial txn, stale lease, and repairs projection.
+    abandoned: files.join(roots.hangar_dir(), ".stage/abandoned-crash")
+    files.create_dir_all(abandoned) ?? panic("abandoned stage")
+    files.write(files.join(abandoned, "partial"), "partial") ?? panic("abandoned file")
+    files.write(meta_path, "stale-projection") ?? panic("corrupt projection")
+    assert((store_recover_hangar(verification, roots) ?? panic("recover")) >= 3)
+    assert(!files.exists(partial_txn))
+    assert(!files.exists(abandoned))
+    assert(!files.exists(stale_lease))
+    assert_eq(files.read(meta_path) ?? panic("repaired meta"), expected_meta)
+    store_verify_hangar_object(verification, roots, good.entry) ?? panic("verify live good")
+
+    // 4. Admission failure rollback leaves existing live data untouched.
+    bad_src: files.join(roots.root, "rollback-src")
+    files.create_dir_all(bad_src) ?? panic("bad src")
+    files.write(files.join(bad_src, "payload"), "rollback-bytes") ?? panic("bad payload")
+    previous: store_begin_admission_failure(AdmissionFailurePoint.AfterObjectPublication)
+    failed: store_ingest_tree(verification, roots, store_test_path_request("rollback-pkg", "path:rollback-pkg", [String:String]{"out": bad_src}, "c7-rollback")) == .Err(_)
+    store_end_admission_failure(previous)
+    assert(failed)
+    assert_eq((store_list_checked(verification, roots) ?? panic("live listing")).len(), 1)
+    assert_eq(files.read(meta_path) ?? panic("live meta after rollback"), expected_meta)
+
+    // 5. Symlinked receipts directory (path escape) is rejected without writing outside root.
+    escape_roots: store_test_temp_roots()
+    outside: files.join(escape_roots.root, "outside-receipts")
+    files.create_dir_all(outside) ?? panic("outside dir")
+    files.create_dir_all(escape_roots.hangar_dir()) ?? panic("hangar dir")
+    files.symlink(outside, files.join(escape_roots.hangar_dir(), STORE_RECEIPTS_DIR)) ?? panic("symlink receipts")
+    escape_src: files.join(escape_roots.root, "escape-src")
+    files.create_dir_all(escape_src) ?? panic("escape src")
+    files.write(files.join(escape_src, "payload"), "escape") ?? panic("escape payload")
+    assert(store_ingest_tree(verification, escape_roots, store_test_path_request("escape-pkg", "path:escape-pkg", [String:String]{"out": escape_src}, "c7-escape")) == .Err(_))
+    assert_eq((files.list_dir(outside) ?? panic("outside empty")).len(), 0)
+    store_test_drop_roots(escape_roots)
+    store_test_drop_roots(roots)
+}

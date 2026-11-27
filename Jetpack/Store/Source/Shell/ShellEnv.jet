@@ -306,12 +306,23 @@ ShellEnv: struct {
         // `exec_command` runs as a waited child: it gets a new pid, and a
         // signal sent to this process is not delivered to it. Its status is
         // forwarded exactly, a signal death as 128+n like a shell reports.
-        if spec.run() == {
+        code: if spec.run() == {
             .Ok(receipt) -> if options.replace_process -> env_shell_exit_code(receipt, 128 + (receipt.signal ?? 0)) else -> env_shell_exit_code(receipt, 1)
             .Err(error) -> {
                 Theme.resolve_choice(ColorChoice.Auto).error("could not run `{program}`{suffix}", "{error}", "check that the command exists in this environment and can start")
                 EXIT_USER_ERROR
             }
+        }
+        if options.replace_process -> self.release_leases()
+        code
+    }
+
+    // Release every cache verification lease held by this composed env.
+    // Leases still held by a detached descendant stay intact for recovery.
+    release_leases: fn(^self) Never! {
+        loop {
+            lease: self.cache_leases.pop() ?? break
+            lease.release()
         }
     }
 
@@ -386,6 +397,7 @@ ShellEnv: struct {
                 EXIT_USER_ERROR
             }
         }
+        self.release_leases()
         theme.rule([String]{"left {self.label}", "your machine is unchanged"})
         code
     }

@@ -1,51 +1,57 @@
-# HAND-PORT tests/jetpack_platform.rs platform_tier_gate_exercises_native_lease_diagnostics_and_audit
-env: NO_COLOR=1
-env: JETPACK_ROOT={work}/root
-env: JETPACK_FIXTURES={work}/fixtures
+# Exact port of platform_tier_gate_exercises_native_lease_diagnostics_and_audit
+fixture: PlatformTierGateExercisesNativeLeaseDiagnosticsAndAudit.fixture
 requires: os-name:linux
-mkdir: root
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/package-root
+mkdir: package-root
 mkdir: fixtures
+mkdir: staging/bin
+mkdir: good-src
 mkdir: missing-tools
-mkdir: output/bin
-write: omp.jet = "run: fn() {\n    print(\"jetpack platform fixture\")\n}\n"
-step: jet build --output-dir=output/bin omp.jet
+step: jet build native.jet
 exit: 0
-copy: output/bin/omp fixtures/omp-native-jetpack-fixture
-capture: artifact_sha = sha256 file fixtures/omp-native-jetpack-fixture
-write: fixtures/jetpackage-omp.json = "{\"tag\":\"v1.0.0\",\"version\":\"1.0.0\",\"sha256\":\"{cap:artifact_sha}\",\"artifact\":\"omp-native-jetpack-fixture\"}\n"
-step: jetpack use omp@releases#1.0.0 -y --no-color --offline --fixtures {work}/fixtures -- omp --help
+copy: .jet/build/native staging/bin/jetpack
+copy: .jet/build/native fixtures/omp-native-jetpack-fixture
+step: jet run write_release.jet -- fixtures/omp-native-jetpack-fixture omp-native-jetpack-fixture fixtures/jetpackage-omp.json
+exit: 0
+step: jetpack hangar ingest staging --name native-jetpack --version 1.0.0 --ref native-jetpack@jetpack --json --no-color
+exit: 0
+capture: native_digest stdout doc $.output_hash
+write: fixtures/nixpkgs-native-jetpack.json = "[{\"drvPath\":\"/nix/store/0fixture00000000000000000000-native-jetpack.drv\",\"outputs\":{\"out\":\"{work}/package-root/hangar/objects/{cap:native_digest}\"}}]\n"
+write: fixtures/jetpack-native-jetpack.json = "[{\"drvPath\":\"/nix/store/0fixture00000000000000000000-native-jetpack.drv\",\"outputs\":{\"out\":\"{work}/package-root/hangar/objects/{cap:native_digest}\"}}]\n"
+step: jetpack use -y omp@releases#1.0.0 --no-color --offline --fixtures {work}/fixtures -- omp{sys:exe-suffix} --help
+env: JETPACK_FIXTURES={work}/fixtures
 env: PATH={work}/missing-tools
 exit: 0
-stdout: ~ "jetpack" # native lease child ran
-entries: root/leases = 0 # production child exit left no lease behind
-mkdir: good-src
+stdout: ~ "jetpack" # original native child stdout
+entries: package-root/leases = 0
 write: good-src/payload = "fixture payload: platform-diagnostics-good"
-step: jetpack hangar ingest good-src --name platform-diagnostics-good --version 1.0 --ref fixture:platform-diagnostics-good --source-fingerprint sha256-fixture-source-platform-diagnostics-good --recipe-fingerprint sha256-fixture-recipe-platform-diagnostics-good --policy-fingerprint policy=fixture --provenance fixture --json --no-color
+step: jetpack hangar ingest good-src --name platform-diagnostics-good --version 1.0 --ref fixture:platform-diagnostics-good --json --no-color
 exit: 0
 capture: good_id stdout doc $.id
-mkdir: root/leases/4294967294-1-platform-diagnostics-good/snapshot
-write: root/leases/4294967294-1-platform-diagnostics-good/snapshot/partial = "interrupted"
+mkdir: package-root/leases/4294967294-1-platform-diagnostics-good/snapshot
+write: package-root/leases/4294967294-1-platform-diagnostics-good/snapshot/partial platform_tier_gate_exercises_native_lease_diagnostics_and_audit.interrupted.template
 step: jetpack doctor --json --offline
-exit: 1
-stdout: ~ "stale executable lease(s) found" # doctor reported stale lease
-file: root/leases/4294967294-1-platform-diagnostics-good exists
+exit: any # original doctor status unasserted
+stdout: ~ "stale executable lease(s) found" # original doctor predicate
+file: package-root/leases/4294967294-1-platform-diagnostics-good is-dir
 step: jetpack audit --no-color
 exit: 0
-stderr: ~ "Leases:" # audit showed lease section
-stderr: ~ "0 active, 1 stale" # audit counted stale lease
-mkdir: root/hangar/closure-db/journal
-write: root/hangar/closure-db/journal/00000000000000000099-corrupt.txn.partial = "interrupted"
+stderr: ~ "Leases:" # original audit label
+stderr: ~ "0 active, 1 stale" # original lease count
+mkdir: package-root/hangar/closure-db/journal
+write: package-root/hangar/closure-db/journal/00000000000000000099-corrupt.txn.partial platform_tier_gate_exercises_native_lease_diagnostics_and_audit.interrupted.template
 step: jetpack audit --no-color
 exit: 2
-stderr: ~ "Error: Jet.JetpackCommandFailed:" # audit failed closed on partial journal
-stderr: ~ "Why:" # diagnostic includes Why
-stderr: ~ "Fix:" # diagnostic includes Fix
-stderr: ~ "More: jet-lang.dev/e/Jet.JetpackCommandFailed" # diagnostic includes More
-file: root/hangar/closure-db/journal/00000000000000000099-corrupt.txn.partial exists
-file: root/hangar/{cap:good_id}/meta.json exists
-remove: root/hangar/closure-db/journal/00000000000000000099-corrupt.txn.partial
+stderr: ~ "Error: Jet.JetpackCommandFailed:" # original registered diagnostic
+stderr: ~ "Why:" # original diagnostic reason
+stderr: ~ "Fix:" # original diagnostic fix
+stderr: ~ "More: jet-lang.dev/e/Jet.JetpackCommandFailed" # original diagnostic link
+file: package-root/hangar/closure-db/journal/00000000000000000099-corrupt.txn.partial is-file
+file: package-root/hangar/{cap:good_id}/meta.json is-file
+remove: package-root/hangar/closure-db/journal/00000000000000000099-corrupt.txn.partial
 step: jetpack hangar recover --no-color
 env: PATH={work}/missing-tools
 exit: 0
-file: root/leases/4294967294-1-platform-diagnostics-good absent
-file: root/hangar/{cap:good_id}/meta.json exists
+file: package-root/leases/4294967294-1-platform-diagnostics-good absent
+file: package-root/hangar/{cap:good_id}/meta.json is-file
