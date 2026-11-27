@@ -46,6 +46,7 @@ Run a lesson from the repository root, for example `jet run Examples/Text/<Lesso
 - [DSLNeverRejects](DSL/DSLNeverRejects.jet) — A `DSL` type whose `parse` never reports an error accepts every body.
 - [DSLRuntimeHole](DSL/DSLRuntimeHole.jet) — A `DSL` literal whose hole is a run-time value is built when it runs: each hole goes through `encode_hole`.
 - [DSLRuntimeHoleStop](DSL/DSLRuntimeHoleStop.jet) — An `encode_hole` that refuses a run-time hole's value stops the program at that literal, so no unchecked Token value can exist.
+- [DSLScanEnd](DSL/DSLScanEnd.jet) — A `DSL` type whose body can hold a bare `}` writes `scan_end`; the compiler calls it only when the brace-balanced reading fails to parse.
 - [DSLSQL](DSL/DSLSQL.jet) — SQL and HTML are library-defined nominal types with ordinary `DSL` implementations.
 - [DSLType](DSL/DSLType.jet) — A `distinct String` `DSL` type needs only `parse`; `Token.from(text)` runs the same `parse` on run-time text.
 - [UnifiedDSL](DSL/UnifiedDSL.jet) — Every Core `DSL` head, holes, brace-aware `scan_end`, backtick fences, and user grammar-backed and custom `DSL` types.

@@ -965,14 +965,60 @@ jet_driver_extract_dsl_facts: fn(source: String, module_identity: ModuleID, valu
     // A literal's `parse` value can also land at the place of the whole
     // literal (`Head{body}`); its body-relative offsets then fall
     // `Head{`-bytes short. Only the region that is the body itself counts.
+    // The same body can also land more than once (once per place that
+    // evaluates it); those rows merge into one region whose holes are the
+    // union of theirs and whose tokens are listed once, never over a hole.
     bytes: source.bytes()
     ^kept: [DSLRegionFact]{}
+    ^kept_tokens: [[DSLSemanticTokenFact]]{}
     loop index in 0..<regions.len() {
         if jet_driver_dsl_region_is_whole_literal(bytes, regions[index].body_span, regions) -> next
-        kept.push(regions[index].copy())
-        loop t in region_tokens[index] -> tokens.push(t)
+        ^slot: -1
+        loop k in 0..<kept.len() {
+            if kept[k].body_span.start == regions[index].body_span.start && kept[k].body_span.end == regions[index].body_span.end {
+                slot = k
+                break
+            }
+        }
+        if slot < 0 {
+            slot = kept.len()
+            kept.push(DSLRegionFact{body_span: regions[index].body_span, hole_spans: [Span]{}})
+            kept_tokens.push([DSLSemanticTokenFact]{})
+        }
+        loop h in regions[index].hole_spans {
+            if !jet_driver_dsl_span_listed(kept[slot].hole_spans, h) -> kept[slot].hole_spans.push(h)
+        }
+        loop t in region_tokens[index] {
+            if !jet_driver_dsl_token_listed(kept_tokens[slot], t) -> kept_tokens[slot].push(t)
+        }
+    }
+    loop k in 0..<kept.len() {
+        loop t in kept_tokens[k] {
+            if !jet_driver_dsl_span_overlaps(kept[k].hole_spans, t.span) -> tokens.push(t)
+        }
     }
     JetDriverDSLFacts{tokens: tokens, regions: kept}
+}
+
+jet_driver_dsl_span_overlaps: fn(spans: [Span], span: Span) -> Bool Never! {
+    loop s in spans {
+        if s.start < span.end && span.start < s.end -> return true
+    }
+    false
+}
+
+jet_driver_dsl_span_listed: fn(spans: [Span], span: Span) -> Bool Never! {
+    loop s in spans {
+        if s.start == span.start && s.end == span.end -> return true
+    }
+    false
+}
+
+jet_driver_dsl_token_listed: fn(tokens: [DSLSemanticTokenFact], token: DSLSemanticTokenFact) -> Bool Never! {
+    loop t in tokens {
+        if t.span.start == token.span.start && t.span.end == token.span.end && t.kind == token.kind && t.modifiers == token.modifiers -> return true
+    }
+    false
 }
 
 // Whether `span` covers a whole `Head{...}` literal whose body is another of

@@ -1,0 +1,50 @@
+// A `DSL` type whose body can hold a bare `}` writes `scan_end`: given the
+// whole source and the offset just past `{`, it returns the offset of the
+// closing `}`. The compiler calls it only when the plain brace-balanced
+// reading fails to parse, so files without such literals pay nothing.
+// Here `(* ... *)` comments may hold any brace.
+CommentLang: struct {
+    body: String,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: String,
+
+        scan_end: fn(source: String, start: Int) -[]> Int? {
+            bytes: source.bytes()
+            n: bytes.len()
+            ^i: start
+            ^depth: 1
+            loop i < n {
+                b: Int{bytes[i]}
+                if b == 40 && i + 1 < n && (Int{bytes[i + 1]}) == 42 {
+                    i += 2
+                    loop i + 1 < n && !((Int{bytes[i]}) == 42 && (Int{bytes[i + 1]}) == 41) -> i += 1
+                    if i + 1 < n -> i += 2
+                    next
+                }
+                if b == 123 -> depth += 1
+                else if b == 125 {
+                    depth -= 1
+                    if depth == 0 -> return Val(i)
+                }
+                i += 1
+            }
+            None
+        }
+
+        parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
+            DSLParseResult{shape: Val(raw.trim()), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: [DSLToken]{}, errors: [DSLError]{}}
+        }
+
+        build: fn(shape: String, _holes: [String]) -[]> CommentLang { CommentLang{body: shape} }
+    }
+}
+
+run: fn() {
+    commented: CommentLang{(* a comment with } inside *) ok}
+    print("comment lang: {commented.body}")
+    nested: CommentLang{keep (* { and } *) both}
+    print("comment lang: {nested.body}")
+}

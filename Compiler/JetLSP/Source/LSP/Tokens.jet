@@ -12,7 +12,7 @@ use {
     core.encoding.[Dyn]
     jet_driver.[JetDriverToolStageItem]
     jet_foundation.[AccessConvention, CORE_DECLARATIONS_SYNTAX_FILES, CoreDeclarationFile, DSLRegionFact, Span, TOOL_STAGE_LSP_SEMANTIC_TOKENS, core_decl_syntax_constants, foundation_byte_text, foundation_json_quote, marker_registered]
-    jet_lexer.[Token, TOKEN_IDENT, TOKEN_SELF, TOKEN_RAW_STRING, TOKEN_STRING, TOKEN_INT, TOKEN_FLOAT, TOKEN_UNIT_NUMBER, TOKEN_CHAR, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_TRUE, TOKEN_RETURN, TOKEN_KW_FN, TOKEN_KW_MODULE, TOKEN_KW_MUTATE, TOKEN_KW_MOVE, TOKEN_KW_COPY, TOKEN_KW_CONST, TOKEN_DOT, TOKEN_COLON, TOKEN_HASH, TOKEN_PREP, token_text]
+    jet_lexer.[Token, TOKEN_IDENT, TOKEN_SELF, TOKEN_RAW_STRING, TOKEN_STRING, TOKEN_INT, TOKEN_FLOAT, TOKEN_UNIT_NUMBER, TOKEN_CHAR, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_TRUE, TOKEN_RETURN, TOKEN_KW_FN, TOKEN_KW_MODULE, TOKEN_KW_MUTATE, TOKEN_KW_MOVE, TOKEN_KW_COPY, TOKEN_KW_CONST, TOKEN_DOT, TOKEN_COLON, TOKEN_HASH, TOKEN_LPAREN, TOKEN_PREP, token_text]
     jet_semindex.[SemKind]
 }
 
@@ -280,6 +280,25 @@ lsp_span_in_dsl_foreign: fn(regions: [DSLRegionFact], span: Span) -> Bool Never!
     false
 }
 
+// The class of a name an embedded Jet hole of a DSL literal holds that the
+// index left unresolved (a hole is checked inside the literal's lowering, not
+// at its written place): a name after `.` is a member, one before `(` is
+// called, and any other is a variable, as an unresolved written name is.
+lsp_dsl_hole_name_class: fn(tokens: [Token], at: Int, regions: [DSLRegionFact]) -> LSPNameClass? Never! {
+    token: tokens[at]
+    if token.kind != TOKEN_IDENT -> return None
+    ^in_hole: false
+    loop region in regions {
+        loop hole in region.hole_spans {
+            if token.span.start >= hole.start && token.span.end <= hole.end -> in_hole = true
+        }
+    }
+    if !in_hole -> return None
+    if at > 0 && tokens[at - 1].kind == TOKEN_DOT -> return Val(LSPNameClass{kind: LSP_TOKEN_PROPERTY, modifiers: 0})
+    if at + 1 < tokens.len() && tokens[at + 1].kind == TOKEN_LPAREN -> return Val(LSPNameClass{kind: LSP_TOKEN_FUNCTION, modifiers: 0})
+    Val(LSPNameClass{kind: LSP_TOKEN_VARIABLE, modifiers: 0})
+}
+
 // The protocol's relative encoding of the classified tokens that overlap
 // `range`. A token spanning lines is one entry per line, as the protocol
 // forbids an entry that crosses a line. A token a marked block's
@@ -315,7 +334,8 @@ lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolSt
     loop (at, token) in view.lexed.tokens {
         if forms.covered[at] -> next
         if lsp_span_in_dsl_foreign(dsl_regions, token.span) -> next
-        class: lsp_token_class(token, classes) ?? next
+        named: lsp_token_class(token, classes)
+        class: if named == .Val(found) -> found else -> lsp_dsl_hole_name_class(view.lexed.tokens, at, dsl_regions) ?? next
         if !lsp_span_given(given, token.span) {
             spans.push(LSPClassedSpan{span: token.span, class: class})
         }
