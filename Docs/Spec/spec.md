@@ -3167,7 +3167,7 @@ The compiler builds in the **machine effects**: `Net`, `FS`, `IO`, `Time`,
 `Log`, and `Secret` are Core's **service effects**, declared in
 [Core/Effects/Effects.jet](../../Core/Effects/Effects.jet) with `#FX(…)` above
 each one naming the machine effects it relies on: `DB` (with its cases
-`DB.Read` and `DB.Write`) on `Net` and `FS`, `Log` on `IO`, `FS`, and `Net`,
+`DB.Read`, `DB.Write`, and `DB.Schema`) on `Net` and `FS`, `Log` on `IO`, `FS`, and `Net`,
 and `Secret` on `Env`, `FS`, and `Net` (D-EFFTYPE-KERNEL1). A row that names
 a service effect may also do what its list names, so a `-[DB]>` function may
 read a file; a body that reaches anything else is E0740. A service effect is
@@ -3377,10 +3377,33 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `Panic` | deny-only: code that can stop with a panic |
 | `Mem` | deny-only: allocation, reference counting, stack use, and collection (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`, `Mem.Gc`) |
 | `Unsafe` | deny-only: reaching `#Unsafe` code outside Core |
-| `DB` | database operations; query and execute refine to `DB.Read` and `DB.Write` |
+| `DB` | database operations; queries refine to `DB.Read`, mutations to `DB.Write`, and migrations/schema changes (`execute_schema`, `db.migrate`) to `DB.Schema` |
 | `Log` | `core.log` operations |
 | `Secret` | decrypted repository-secret reads |
 | `Meta` | compiler operations of library code running inside the compiler: `Meta.Generate`, `Meta.Include`, and the expert `Meta.Code` family |
+
+Database operations carry three safety layers on top of `DB.Read`, `DB.Write`,
+and `DB.Schema`. Every `SQL{"…"}` literal infers a `SQLClass` (`Query`,
+`Mutation`, `Schema`, or `Dynamic`) that is sealed with its bound values and
+verified across function return, storage, and web decode; every receiving
+database method (`query`/`query_one`/`live` for `Query`, `execute` for
+`Mutation`, and `execute_schema`/`db.migrate` for `Schema`) enforces that class
+and refuses forged tags, altered bindings, or stale identities
+([Tests/UI/sql_class_mismatch.jet](../../Tests/UI/sql_class_mismatch.jet),
+[Tests/Cases/SQL/statement_class_enforcement_and_transport.case](../../Tests/Cases/SQL/statement_class_enforcement_and_transport.case)).
+An unfiltered `DELETE` or `UPDATE` missing `WHERE` receives a coded diagnostic
+reminder unless explicit purge intent is recorded with `.allow_purge(reason)`
+or a `/* @purge */` comment, and that omission grant is sealed across transport
+([Tests/UI/sql_missing_where.jet](../../Tests/UI/sql_missing_where.jet),
+[Tests/Cases/SQL/guard_missing_where_and_purge.case](../../Tests/Cases/SQL/guard_missing_where_and_purge.case)).
+`SQL.raw(text, reason)` is the one audited raw-SQL escape: it requires an
+`#Unsafe("…")` region and a mandatory non-empty reason string whose `Dynamic`
+class and audit reason survive transport
+([Tests/UI/sql_raw_requires_gate.jet](../../Tests/UI/sql_raw_requires_gate.jet),
+[Tests/Cases/SQL/raw_gate_and_transport.case](../../Tests/Cases/SQL/raw_gate_and_transport.case)).
+Schema-changing routes (`execute_schema` and `db.migrate`) require `DB.Schema`
+([Tests/UI/db_schema_authority_required.jet](../../Tests/UI/db_schema_authority_required.jet),
+[Tests/Cases/SQL/db_schema_authority.case](../../Tests/Cases/SQL/db_schema_authority.case)).
 
 A call to an opaque `extern rust` or C function contributes the maximal effect
 set because the checker cannot inspect its body. This keeps inference sound

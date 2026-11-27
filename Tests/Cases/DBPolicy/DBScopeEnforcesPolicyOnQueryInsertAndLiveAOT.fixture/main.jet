@@ -1,5 +1,7 @@
 use db: core.db
 
+runtime_sql: fn(s: ^^db.SQL) -> db.SQL { s }
+
 run: fn() {
     ^conn: db.open_memory()
     policy: db.policy("tasks", "owner == user") ?? panic("policy")
@@ -8,7 +10,7 @@ run: fn() {
     print("audit:{audit}")
     _created: db.migrate(scoped, "tasks-v1", [SQL{"CREATE TABLE tasks (owner TEXT, title TEXT)"}]) ?? panic("create")
     _schema: db.migrate(scoped, "other-v1", [SQL{"CREATE TABLE other (owner TEXT, title TEXT)"}]) ?? panic("schema")
-    if scoped.execute(SQL{"DROP TABLE other"}) == {
+    if scoped.execute(runtime_sql(SQL{"DROP TABLE other"})) == {
         .Ok(_ok) -> { print("schema:accepted") }
         .Err(_error) -> { print("schema:rejected") }
     }
@@ -33,7 +35,7 @@ run: fn() {
     print("limit:{limited.len()}")
     _one_row: scoped.query_one(SQL{"SELECT title FROM tasks ORDER BY title"}) ?? panic("query one")
     print("query-one:ok")
-    _tx: db.transaction(scoped, "policy-tx", [SQL{"UPDATE tasks SET title = 'one'"}]) ?? panic("transaction")
+    _tx: db.transaction(scoped, "policy-tx", [SQL{"UPDATE tasks SET title = 'one'"}.allow_purge("policy-scoped update") ?? panic("purge")]) ?? panic("transaction")
     print("transaction:ok")
     if scoped.query(SQL{"SELECT title FROM other"}) == {
         .Ok(_rows) -> { print("other-table:accepted") }

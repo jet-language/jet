@@ -397,30 +397,357 @@ impl SQLLiteralError.Diagnostic {
     fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
 }
 
-// Checked SQL: the template text with `?` placeholders plus its bound values.
+/// The inferred statement class of a checked or raw `SQL` value:
+/// - `Query`: read-only queries (`SELECT`, `VALUES`, read `PRAGMA`, `EXPLAIN`)
+/// - `Mutation`: data writes (`INSERT`, `UPDATE`, `DELETE`, `REPLACE`)
+/// - `Schema`: DDL and schema changes (`CREATE`, `ALTER`, `DROP`, `VACUUM`, etc.)
+/// - `Dynamic`: runtime-assembled SQL created through the audited `SQL.raw` gate
+#Equatable
+SQLClass: enum {
+    Query,
+    Mutation,
+    Schema,
+    Dynamic,
+
+    name: fn(self) -> String Never! {
+        if self == {
+            .Query -> "Query"
+            .Mutation -> "Mutation"
+            .Schema -> "Schema"
+            .Dynamic -> "Dynamic"
+        }
+    }
+
+    impl Display {
+        display: fn(self) -> String { self.name() }
+    }
+}
+
+priv SQL_SEAL_EPOCH: "v1"
+
+priv sql_class_from_code: fn(code: Int) -> SQLClass Never! {
+    if code == {
+        sql_syntax.SQL_CLASS_QUERY -> SQLClass.Query
+        sql_syntax.SQL_CLASS_MUTATION -> SQLClass.Mutation
+        sql_syntax.SQL_CLASS_SCHEMA -> SQLClass.Schema
+        else -> SQLClass.Dynamic
+    }
+}
+
+priv sql_class_parse: fn(text: String) -> SQLClass? Never! {
+    if text == {
+        "Query" -> Val(SQLClass.Query)
+        "Mutation" -> Val(SQLClass.Mutation)
+        "Schema" -> Val(SQLClass.Schema)
+        "Dynamic" -> Val(SQLClass.Dynamic)
+        else -> None
+    }
+}
+
+priv sql_compute_identity: fn(text: String, kind: SQLClass, purge_granted: Bool, purge_reason: String, raw_reason: String) -> String Never! {
+    ^h: hash_field(fnv_offset(), "jet.sql.identity.v1")
+    h = hash_field(h, kind.name())
+    h = hash_field(h, text)
+    h = hash_field(h, if purge_granted -> "P1" else -> "P0")
+    h = hash_field(h, purge_reason)
+    h = hash_field(h, raw_reason)
+    "{SQL_SEAL_EPOCH}:{kind.name()}:{hex16(h)}"
+}
+
+priv sql_compute_seal: fn(text: String, values: [DBValue], kind: SQLClass, purge_granted: Bool, purge_reason: String, raw_reason: String, identity: String) -> String Never! {
+    ^h1: hash_field(fnv_offset(), "jet.sql.seal.v1.a")
+    h1 = hash_field(h1, identity)
+    h1 = hash_field(h1, kind.name())
+    h1 = hash_field(h1, text)
+    h1 = hash_field(h1, if purge_granted -> "P1" else -> "P0")
+    h1 = hash_field(h1, purge_reason)
+    h1 = hash_field(h1, raw_reason)
+    h1 = hash_field(h1, "{values.len()}")
+    loop v in values -> h1 = hash_value(h1, v)
+    ^h2: hash_field(fnv_offset(), "jet.sql.seal.v1.b")
+    h2 = hash_field(h2, hex16(h1))
+    h2 = hash_field(h2, identity)
+    h2 = hash_field(h2, text)
+    "{hex16(h1)}{hex16(h2)}"
+}
+
+priv sql_seal_new: fn(text: String, values: [DBValue], kind: SQLClass, purge_granted: Bool, purge_reason: String, raw_reason: String) -> SQL Never! {
+    identity: sql_compute_identity(text, kind, purge_granted, purge_reason, raw_reason)
+    seal: sql_compute_seal(text, values, kind, purge_granted, purge_reason, raw_reason, identity)
+    SQL{
+        text: text,
+        values: values,
+        kind: kind,
+        purge_granted: purge_granted,
+        purge_reason: purge_reason,
+        raw_reason: raw_reason,
+        identity: identity,
+        seal: seal,
+    }
+}
+
+priv sql_verify_integrity: fn(sql: SQL) -> String? Never! {
+    if sql.seal.len() == 0 || sql.identity.len() == 0 {
+        return Val("SQL statement lacks a verified provenance seal")
+    }
+    if !sql.identity.starts_with("{SQL_SEAL_EPOCH}:") {
+        return Val("stale SQL statement identity `{sql.identity}`")
+    }
+    expected_id: sql_compute_identity(sql.text, sql.kind, sql.purge_granted, sql.purge_reason, sql.raw_reason)
+    if sql.identity != expected_id {
+        return Val("stale or mismatched SQL statement identity")
+    }
+    if sql.kind == .Dynamic {
+        if sql.raw_reason.trim().len() == 0 {
+            return Val("Dynamic SQL statement is missing its audited `SQL.raw` reason")
+        }
+    } else {
+        inferred: sql_class_from_code(sql_syntax.sql_classify_text(sql.text))
+        if inferred != sql.kind {
+            return Val("forged SQL statement class tag `{sql.kind}` does not match `{inferred}`")
+        }
+    }
+    expected_seal: sql_compute_seal(sql.text, sql.values, sql.kind, sql.purge_granted, sql.purge_reason, sql.raw_reason, sql.identity)
+    if sql.seal != expected_seal {
+        return Val("SQL statement seal failed verification (forged tag, grant, or altered bindings)")
+    }
+    None
+}
+
+priv sql_dyn_field: fn(fields: [{key: String, value: Dyn}], name: String) -> Dyn? Never! {
+    loop entry in fields {
+        if entry.key == name -> return Val(entry.value.copy())
+    }
+    None
+}
+
+priv sql_encode_dbvalue: fn(value: DBValue) -> Dyn Never! {
+    ^obj: [{key: String, value: Dyn}]{}
+    if value == {
+        .Null -> obj.push({key: "kind", value: Dyn.Text("null")})
+        .Int(n) -> {
+            obj.push({key: "kind", value: Dyn.Text("int")})
+            obj.push({key: "value", value: Dyn.Int(n)})
+        }
+        .Float(f) -> {
+            obj.push({key: "kind", value: Dyn.Text("float")})
+            obj.push({key: "value", value: Dyn.Float(f)})
+        }
+        .Text(s) -> {
+            obj.push({key: "kind", value: Dyn.Text("text")})
+            obj.push({key: "value", value: Dyn.Text(s.copy())})
+        }
+        .Bool(b) -> {
+            obj.push({key: "kind", value: Dyn.Text("bool")})
+            obj.push({key: "value", value: Dyn.Bool(b)})
+        }
+        .Blob(bytes) -> {
+            obj.push({key: "kind", value: Dyn.Text("blob")})
+            ^items: [Dyn]{}
+            loop byte in bytes -> items.push(Dyn.Int(Int{byte}))
+            obj.push({key: "value", value: Dyn.Array(items)})
+        }
+    }
+    Dyn.Object(obj)
+}
+
+priv sql_dyn_int: fn(v: Dyn) -> Int? Never! {
+    if v == .Int(n) -> return Val(n)
+    if v == .Number(s) {
+        if Int.parse(s) == .Ok(n) -> return Val(n)
+    }
+    None
+}
+
+priv sql_decode_dbvalue: fn(tree: Dyn, index: Int) -> DBValue FieldError! {
+    path: "values[{index}]"
+    if tree == .Object(fields) {
+        kind_val: sql_dyn_field(fields, "kind") ?? return Err(FieldError{path: path, reason: "missing DBValue kind"})
+        if kind_val == .Text(kind) {
+            if kind == {
+                "null" -> return Ok(DBValue.Null)
+                "int" -> {
+                    v: sql_dyn_field(fields, "value") ?? return Err(FieldError{path: path, reason: "missing int value"})
+                    n: sql_dyn_int(v) ?? return Err(FieldError{path: path, reason: "expected int binding"})
+                    return Ok(DBValue.Int(n))
+                }
+                "float" -> {
+                    v: sql_dyn_field(fields, "value") ?? return Err(FieldError{path: path, reason: "missing float value"})
+                    if v == .Float(f) -> return Ok(DBValue.Float(f))
+                    if v == .Int(n) -> return Ok(DBValue.Float(Float{n}))
+                    if v == .Number(s) {
+                        if Float.parse(s) == .Ok(f) -> return Ok(DBValue.Float(f))
+                    }
+                    return Err(FieldError{path: path, reason: "expected float binding"})
+                }
+                "text" -> {
+                    v: sql_dyn_field(fields, "value") ?? return Err(FieldError{path: path, reason: "missing text value"})
+                    if v == .Text(s) -> return Ok(DBValue.Text(s.copy()))
+                    return Err(FieldError{path: path, reason: "expected text binding"})
+                }
+                "bool" -> {
+                    v: sql_dyn_field(fields, "value") ?? return Err(FieldError{path: path, reason: "missing bool value"})
+                    if v == .Bool(b) -> return Ok(DBValue.Bool(b))
+                    return Err(FieldError{path: path, reason: "expected bool binding"})
+                }
+                "blob" -> {
+                    v: sql_dyn_field(fields, "value") ?? return Err(FieldError{path: path, reason: "missing blob value"})
+                    if v == .Array(items) {
+                        ^bytes: [U8]{}
+                        loop item in items {
+                            n: sql_dyn_int(item) ?? return Err(FieldError{path: path, reason: "invalid blob byte"})
+                            if n >= 0 && n <= 255 -> bytes.push(U8{n}) else -> return Err(FieldError{path: path, reason: "invalid blob byte"})
+                        }
+                        return Ok(DBValue.Blob(bytes))
+                    }
+                    return Err(FieldError{path: path, reason: "expected blob byte array"})
+                }
+                else -> return Err(FieldError{path: path, reason: "unknown DBValue kind `{kind}`"})
+            }
+        }
+    }
+    Err(FieldError{path: path, reason: "expected encoded DBValue object"})
+}
+
+// Checked SQL: the template text with `?` placeholders plus its bound values,
+// inferred statement class (`Query`, `Mutation`, `Schema`, or `Dynamic`),
+// omission/raw audit facts, and authenticated provenance seal.
 // `SQL{"… {value} …"}` checks SQLite 3.45.0 syntax at build time, binds every
 // value hole as a `?` parameter, and requires `SQLName` in identifier slots.
 SQL: struct {
     text: String,
     values: [DBValue],
+    priv kind: SQLClass{SQLClass.Dynamic},
+    priv purge_granted: Bool{false},
+    priv purge_reason: String{""},
+    priv raw_reason: String{""},
+    priv identity: String{""},
+    priv seal: String{""},
 
     impl Display {
         display: fn(self) -> String { self.text.copy() }
     }
 
     impl Equatable {
-        equal: fn(self, rhs: SQL) -> Bool { self.text == rhs.text && self.values == rhs.values }
+        equal: fn(self, rhs: SQL) -> Bool {
+            self.text == rhs.text && self.values == rhs.values && self.kind == rhs.kind && self.purge_granted == rhs.purge_granted && self.purge_reason == rhs.purge_reason && self.raw_reason == rhs.raw_reason && self.identity == rhs.identity && self.seal == rhs.seal
+        }
+    }
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            ^obj: [{key: String, value: Dyn}]{}
+            obj.push({key: "text", value: Dyn.Text(self.text.copy())})
+            ^encoded_values: [Dyn]{}
+            loop v in self.values -> encoded_values.push(sql_encode_dbvalue(v))
+            obj.push({key: "values", value: Dyn.Array(encoded_values)})
+            obj.push({key: "class", value: Dyn.Text(self.kind.name())})
+            obj.push({key: "purge_granted", value: Dyn.Bool(self.purge_granted)})
+            obj.push({key: "purge_reason", value: Dyn.Text(self.purge_reason.copy())})
+            obj.push({key: "raw_reason", value: Dyn.Text(self.raw_reason.copy())})
+            obj.push({key: "identity", value: Dyn.Text(self.identity.copy())})
+            obj.push({key: "seal", value: Dyn.Text(self.seal.copy())})
+            Dyn.Object(obj)
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> SQL [FieldError]! {
+            if tree == .Object(fields) {
+                text_val: sql_dyn_field(fields, "text") ?? return Err([FieldError{path: "text", reason: "missing SQL text"}])
+                text: if text_val == .Text(s) -> s.copy() else -> return Err([FieldError{path: "text", reason: "SQL text must be a string"}])
+                class_val: sql_dyn_field(fields, "class") ?? return Err([FieldError{path: "class", reason: "missing SQL statement class"}])
+                class_text: if class_val == .Text(s) -> s.copy() else -> return Err([FieldError{path: "class", reason: "SQL statement class must be a string"}])
+                kind: sql_class_parse(class_text) ?? return Err([FieldError{path: "class", reason: "unknown SQL statement class `{class_text}`"}])
+                values_val: sql_dyn_field(fields, "values") ?? return Err([FieldError{path: "values", reason: "missing SQL bindings"}])
+                ^values: [DBValue]{}
+                if values_val == .Array(items) {
+                    loop (index, item) in items {
+                        decoded: sql_decode_dbvalue(item, index) ?? return Err([err])
+                        values.push(decoded)
+                    }
+                } else {
+                    return Err([FieldError{path: "values", reason: "SQL bindings must be an array"}])
+                }
+                purge_granted: if sql_dyn_field(fields, "purge_granted") == .Val(.Bool(flag)) -> flag else -> false
+                purge_reason: if sql_dyn_field(fields, "purge_reason") == .Val(.Text(s)) -> s.copy() else -> ""
+                raw_reason: if sql_dyn_field(fields, "raw_reason") == .Val(.Text(s)) -> s.copy() else -> ""
+                identity: if sql_dyn_field(fields, "identity") == .Val(.Text(s)) -> s.copy() else -> return Err([FieldError{path: "identity", reason: "missing SQL statement identity"}])
+                seal: if sql_dyn_field(fields, "seal") == .Val(.Text(s)) -> s.copy() else -> return Err([FieldError{path: "seal", reason: "missing SQL provenance seal"}])
+                candidate: SQL{
+                    text: text,
+                    values: values,
+                    kind: kind,
+                    purge_granted: purge_granted,
+                    purge_reason: purge_reason,
+                    raw_reason: raw_reason,
+                    identity: identity,
+                    seal: seal,
+                }
+                if sql_verify_integrity(candidate) == .Val(problem) {
+                    return Err([FieldError{path: "seal", reason: problem}])
+                }
+                return Ok(candidate)
+            }
+            Err([FieldError{path: "", reason: "expected encoded SQL object"}])
+        }
     }
 }
 
 impl SQL {
-    raw: fn(text: String) -> SQL Never! { SQL{text: text.copy(), values: [DBValue]{}} }
+    /// The one audited escape for runtime-assembled SQL. Requires an `#Unsafe`
+    /// gate and a non-empty audit reason; produces a `Dynamic`-class `SQL`
+    /// whose reason and provenance seal survive transport.
+    raw: fn(text: String, reason: String) -> SQL DBError! {
+        trimmed: reason.trim()
+        if trimmed.len() == 0 {
+            return Err(db_error("SQL.raw requires a non-empty audit reason"))
+        }
+        Ok(sql_seal_new(text.copy(), [DBValue]{}, SQLClass.Dynamic, false, "", trimmed.copy()))
+    }
 
     ident: fn(text: String) -> SQLName DBError! { SQLName.new(text)? }
 
     template: fn(self) -> String Never! { self.text.copy() }
 
     params: fn(self) -> [DBValue] Never! { self.values.copy() }
+
+    /// The inferred statement class (`Query`, `Mutation`, `Schema`, or `Dynamic`).
+    statement_class: fn(self) -> SQLClass Never! { self.kind }
+
+    /// True when this statement carries an explicit purge-intent grant for an
+    /// unfiltered `DELETE` or `UPDATE`.
+    is_purge_granted: fn(self) -> Bool Never! { self.purge_granted }
+
+    /// The recorded audit reason for an explicit purge-intent grant, if any.
+    purge_note: fn(self) -> String? Never! {
+        if self.purge_granted -> Val(self.purge_reason.copy()) else -> None
+    }
+
+    /// The recorded audit reason for a `SQL.raw` statement, if any.
+    raw_gate_reason: fn(self) -> String? Never! {
+        if self.raw_reason.len() > 0 -> Val(self.raw_reason.copy()) else -> None
+    }
+
+    /// The sealed statement identity recorded for transport verification.
+    statement_identity: fn(self) -> String Never! { self.identity.copy() }
+
+    /// Marks explicit purge intent on a `DELETE`/`UPDATE` statement lacking a
+    /// `WHERE` clause, recording `reason` in the sealed SQL identity so the
+    /// exact omission grant survives transport.
+    allow_purge: fn(self, reason: String) -> SQL DBError! {
+        if sql_verify_integrity(self) == .Val(problem) {
+            return Err(db_error(problem))
+        }
+        trimmed: reason.trim()
+        if trimmed.len() == 0 {
+            return Err(db_error("allow_purge requires a non-empty reason"))
+        }
+        if self.kind != .Mutation && self.kind != .Dynamic {
+            return Err(db_error("allow_purge applies only to DELETE or UPDATE statements, not {self.kind}"))
+        }
+        Ok(sql_seal_new(self.text.copy(), self.values.copy(), self.kind, true, trimmed.copy(), self.raw_reason.copy()))
+    }
 }
 
 impl SQL.CheckedText {
@@ -485,7 +812,11 @@ priv __sql_build: fn(literals: [String], holes: [SQLHole]) -> SQL Never! {
         }
         pieces.push(literals[index + 1].copy())
     }
-    SQL{text: pieces.join(""), values: values}
+    text: pieces.join("")
+    kind: sql_class_from_code(sql_syntax.sql_classify_text(text))
+    purge: sql_syntax.sql_has_purge_comment(text)
+    purge_note: if purge -> "@purge" else -> ""
+    sql_seal_new(text, values, kind, purge, purge_note, "")
 }
 
 priv __sql_literal: fn(literals: [String], values: [DBValue]) -> SQL Never! {
@@ -494,10 +825,16 @@ priv __sql_literal: fn(literals: [String], values: [DBValue]) -> SQL Never! {
     }
     ^text: literals[0].copy()
     loop index in 0..<values.len() -> text = "{text}?{literals[index + 1]}"
-    SQL{text: text, values: values.copy()}
+    kind: sql_class_from_code(sql_syntax.sql_classify_text(text))
+    purge: sql_syntax.sql_has_purge_comment(text)
+    purge_note: if purge -> "@purge" else -> ""
+    sql_seal_new(text, values.copy(), kind, purge, purge_note, "")
 }
 
-priv sql_raw: fn(text: String) -> SQL Never! { SQL{text: text.copy(), values: [DBValue]{}} }
+priv sql_raw: fn(text: String) -> SQL Never! {
+    kind: sql_class_from_code(sql_syntax.sql_classify_text(text))
+    sql_seal_new(text.copy(), [DBValue]{}, kind, true, "internal", "")
+}
 
 // Row policies: a table plus either `true` (allow all) or `owner == user`.
 #Equatable
@@ -912,7 +1249,7 @@ priv policy_apply: fn(sql: SQL, policy: RowPolicy, user: String, allow_schema: B
         }
         ^values: sql.values.copy()
         values[shape.owner] = DBValue.Text(user.copy())
-        return Ok(SQL{text: sql.text.copy(), values: values})
+        return Ok(sql_seal_new(sql.text.copy(), values, sql.kind, sql.purge_granted, sql.purge_reason.copy(), sql.raw_reason.copy()))
     }
     if kind == "update" && sql_update_mutates_owner(tokens) {
         return Err(db_error("owner policy does not allow changing the owner column"))
@@ -940,11 +1277,11 @@ priv policy_apply: fn(sql: SQL, policy: RowPolicy, user: String, allow_schema: B
         if condition.len() == 0 {
             return Err(db_error("policy-scoped SQL has an empty WHERE clause"))
         }
-        return Ok(SQL{text: "{bytes_text(raw, 0, tokens[where_index].start)}WHERE ({condition}) AND owner = ?{suffix}", values: values})
+        return Ok(sql_seal_new("{bytes_text(raw, 0, tokens[where_index].start)}WHERE ({condition}) AND owner = ?{suffix}", values, sql.kind, sql.purge_granted, sql.purge_reason.copy(), sql.raw_reason.copy()))
     }
     ^head_end: insertion
     loop head_end > 0 && sql_space(Int{raw[head_end - 1]}) -> head_end -= 1
-    Ok(SQL{text: "{bytes_text(raw, 0, head_end)} WHERE owner = ?{suffix}", values: values})
+    Ok(sql_seal_new("{bytes_text(raw, 0, head_end)} WHERE owner = ?{suffix}", values, sql.kind, sql.purge_granted, sql.purge_reason.copy(), sql.raw_reason.copy()))
 }
 
 // ---- connections and scopes ----------------------------------------------
@@ -1123,6 +1460,12 @@ Store: struct {
         Table<K, T>{state: self.state.copy(), name: name.copy(), key_of: key.move(), search_of: search.move(), policy: None, policy_join: None}
     }
 
+    // Runs a Schema-class SQL statement (`CREATE`, `ALTER`, `DROP`, etc.)
+    // under the `DB.Schema` authority leaf (enforced by Sema).
+    execute_schema: fn(self, sql: SQL) -> Int DBError! {
+        scope_execute_schema(self.all_rows(), sql)
+    }
+
     // An opened connection queries directly, meaning every row: `query`
     // needs DB.Read and `execute` DB.Write, as on its `all_rows()` scope.
     // `begin` opens a transaction; the `DBTransaction` it returns has to be
@@ -1163,6 +1506,10 @@ DBScope: struct {
     // table it reads (or a rollback of one) re-runs it on the next read. The
     // user, the policy-applied SQL and its values identify the binding.
     live: fn(self, sql: SQL) -[DB.Read]> Live<[[String:DBValue]], DBError> DBError! {
+        if sql_verify_integrity(sql) == .Val(problem) -> return Err(db_error(problem))
+        if sql.kind != .Query && sql.kind != .Dynamic {
+            return Err(db_error("a live query must be one SELECT"))
+        }
         scoped: policy_apply(sql, self.policy, self.user, false) ?? return Err(err)
         tokens: sql_tokens(scoped.text.bytes())
         if tokens.len() == 0 || tokens[0].word != "select" {
@@ -1173,6 +1520,11 @@ DBScope: struct {
         scope: self.copy()
         query: sql.copy()
         Ok(app.__live_bind<[[String:DBValue]], DBError>(live_source(sql_table(scoped) ?? ""), key, fn() { scope_query(scope, query, false)? }))
+    }
+
+    // Runs a Schema-class SQL statement under the `DB.Schema` authority leaf.
+    execute_schema: fn(self, sql: SQL) -> Int DBError! {
+        scope_execute_schema(self, sql)
     }
 
     close: fn(self) -[DB]> Bool Never! { db_shutdown(self.state) }
@@ -1206,6 +1558,10 @@ DBScope: struct {
     commit: fn(^^self) -[DB]> DBError! { db_commit(self.state)? }
 
     rollback: fn(^^self) -[DB]> DBError! { db_rollback(self.state)? }
+
+    priv commit_schema: fn(^^self) DBError! { db_commit(self.state) }
+
+    priv rollback_schema: fn(^^self) DBError! { db_rollback(self.state) }
 
     impl Close {
         close: fn(^^self) {
@@ -3114,6 +3470,19 @@ priv db_shutdown: fn(state: Shared<DBState>) -> Bool Never! {
 // A write that changed no row leaves its table's live bindings current; one
 // that changed a row, or a schema statement, marks them (DBState.wrote).
 priv scope_execute: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> Int DBError! {
+    if sql_verify_integrity(sql) == .Val(problem) -> return Err(db_error(problem))
+    if !allow_schema {
+        effective: if sql.kind == .Dynamic -> sql_class_from_code(sql_syntax.sql_classify_text(sql.text)) else -> sql.kind
+        if effective != .Mutation {
+            return Err(db_error("`execute` requires a Mutation SQL statement, got {effective}"))
+        }
+        if scope.policy.table == "" && !sql.purge_granted {
+            missing: sql_syntax.sql_missing_where_verb(sql.text)
+            if missing.len() > 0 {
+                return Err(db_error("{missing} without WHERE requires explicit purge intent (call `.allow_purge(reason)` or add a WHERE clause)"))
+            }
+        }
+    }
     scoped: policy_apply(sql, scope.policy, scope.user, allow_schema) ?? return Err(err)
     ^guard: scope.state.guard_edit()
     call: app.transactions.current() ?? 0
@@ -3131,6 +3500,15 @@ priv scope_execute: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> Int DBEr
         guard.value.writes += 1
     }
     Ok(changed)
+}
+
+priv scope_execute_schema: fn(scope: DBScope, sql: SQL) -> Int DBError! {
+    if sql_verify_integrity(sql) == .Val(problem) -> return Err(db_error(problem))
+    effective: if sql.kind == .Dynamic -> sql_class_from_code(sql_syntax.sql_classify_text(sql.text)) else -> sql.kind
+    if effective != .Schema {
+        return Err(db_error("`execute_schema` requires a Schema SQL statement, got {effective}"))
+    }
+    scope_execute(scope, sql, true)
 }
 
 // A scope with a row policy is confined to the policy's table (E2477). The
@@ -3162,6 +3540,13 @@ priv scope_confine: fn(driver: ^DBDriver, policy: RowPolicy, scoped: SQL, allow_
 // A read made while a live binding's source runs joins that binding's read
 // set first (app.live_reads), so a write to its table re-runs the binding.
 priv scope_query: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> [[String:DBValue]] DBError! {
+    if sql_verify_integrity(sql) == .Val(problem) -> return Err(db_error(problem))
+    if !allow_schema {
+        effective: if sql.kind == .Dynamic -> sql_class_from_code(sql_syntax.sql_classify_text(sql.text)) else -> sql.kind
+        if effective != .Query {
+            return Err(db_error("`query` requires a Query SQL statement, got {effective}"))
+        }
+    }
     scoped: policy_apply(sql, scope.policy, scope.user, allow_schema) ?? return Err(err)
     read: if app.live_reads.running() -> sql_table(scoped) else -> None
     if read == .Val(table) -> app.live_reads.record(live_source(table))
@@ -3848,19 +4233,25 @@ priv migration_apply: fn(scope: DBScope, name: String, steps: [SQL]) -> Int DBEr
         .Int(0),
         .Null,
     }
-    insert: SQL{text: "INSERT INTO __jet_migrations (transition_key, migration_key, target, target_identity, database_identity, source_identity, schema_identity, tool_identity, operation, status, from_version, to_version, step_count, step_ids, checksum, lock_mode, risk, started_unix_ms, finished_unix_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values: values}
+    insert: sql_seal_new("INSERT INTO __jet_migrations (transition_key, migration_key, target, target_identity, database_identity, source_identity, schema_identity, tool_identity, operation, status, from_version, to_version, step_count, step_ids, checksum, lock_mode, risk, started_unix_ms, finished_unix_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values, SQLClass.Mutation, true, "migration ledger", "")
     _: scope_execute(scope, insert, true) ?? return Err(err)
     Ok(steps.len())
 }
 
-migrate: fn(scope: DBScope, name: String, steps: [SQL]) -[DB, Time.Wait]> Int DBError! {
+// Requires `DB.Schema`, `DB.Read`, `DB.Write`, and `Time.Wait` (`DB.Schema`
+// is added by Sema on every `migrate` call).
+migrate: fn(scope: DBScope, name: String, steps: [SQL]) -[DB.Read, DB.Write, Time.Wait]> Int DBError! {
     if migration_validate(name, steps) == .Val(failure) -> return Err(failure.copy())
+    loop step in steps {
+        if sql_verify_integrity(step) == .Val(problem) -> return Err(db_error(problem))
+        if step.kind == .Query -> return Err(db_error("migration step cannot be a Query statement"))
+    }
     tx: db_begin(scope.state, true) ?? return Err(db_error("could not begin migration `{name}`"))
     applied: migration_apply(scope, name, steps) ?? {
-        tx.rollback().drop("the failed migration step is the reported failure")
+        tx.rollback_schema().drop("the failed migration step is the reported failure")
         return Err(err)
     }
-    tx.commit() ?? return Err(db_error(if applied < 0 -> "could not commit idempotent migration read" else -> "could not commit migration `{name}`"))
+    tx.commit_schema() ?? return Err(db_error(if applied < 0 -> "could not commit idempotent migration read" else -> "could not commit migration `{name}`"))
     Ok(if applied < 0 -> 0 else -> applied)
 }
 
@@ -5388,11 +5779,19 @@ priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mod
     ]) ?? panic("migrate: {err}")
     _: init_store.execute(SQL{"INSERT INTO accounts (id, owner, balance) VALUES (1, 'alice', 1000), (2, 'bob', 1000)"}) ?? panic("seed accounts: {err}")
     _: init_store.execute(SQL{"INSERT INTO transfers (id, amount, note) VALUES (1, 0, 'opening')"}) ?? panic("seed transfers: {err}")
-    jm_rows: init_store.query(SQL.raw("PRAGMA journal_mode = {journal_mode}")) ?? panic("journal_mode: {err}")
+    ^jm_sql: SQL{"SELECT 1"}
+    #Unsafe("configure journal_mode pragma for crash-reopen test") {
+        jm_sql = SQL.raw("PRAGMA journal_mode = {journal_mode}", "configure journal_mode") ?? panic("raw pragma: {err}")
+    }
+    jm_rows: init_store.query(jm_sql) ?? panic("journal_mode: {err}")
     assert_eq(jm_rows.len(), 1)
     _: init_store.close()
     store: open(db_path)
-    _: store.execute(SQL.raw("PRAGMA synchronous = {sync_mode}")) ?? panic("synchronous: {err}")
+    ^sync_sql: SQL{"SELECT 1"}
+    #Unsafe("configure synchronous pragma for crash-reopen test") {
+        sync_sql = SQL.raw("PRAGMA synchronous = {sync_mode}", "configure synchronous") ?? panic("raw pragma: {err}")
+    }
+    _: store.execute(sync_sql) ?? panic("synchronous: {err}")
     // Snapshot every durable DB file present at the moment tracing begins
     // (in WAL mode, opening the store already creates the empty 0-byte -wal file).
     ^base_files: [DiskFile]{DiskFile{name: "ledger.db", exists: true, data: files.read_bytes(db_path) ?? panic("read base db: {err}")}}

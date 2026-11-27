@@ -324,7 +324,8 @@ sema_gate_expression_value: fn(source: String, expression: Expr, ledger: ^GateLe
                     gate_ledger_push(^ledger, gate_source_entry(GateKind.DutyDrop, "duty", "expression", source, span, ".drop", reason, "result duty explicitly discharged", "discharged"))
                 }
                 method == "raw" && sema_gate_checked_receiver(receiver, context.checked_text_types) -> {
-                    gate_ledger_push(^ledger, sema_gate_checked_raw(source, span, context))
+                    explicit_reason: if args.len() >= 2 -> sema_gate_literal_text(Val(args[1].expr)) else -> None
+                    gate_ledger_push(ledger, sema_gate_checked_raw(source, span, explicit_reason, context))
                 }
                 method == "detach" -> {
                     gate_ledger_push(^ledger, gate_source_entry(GateKind.DutyDrop, "duty", "expression", source, span, "detach", None, "join duty explicitly abandoned", "discharged"))
@@ -364,7 +365,7 @@ sema_gate_checked_receiver: fn(receiver: Expr, names: NameTable) -> Bool Never! 
     name_find(names, parts[parts.len() - 1]) != None
 }
 
-sema_gate_checked_raw: fn(source: String, span: Span, context: SemaGateContext) -> GateEntry Never! {
+sema_gate_checked_raw: fn(source: String, span: Span, explicit_reason: String?, context: SemaGateContext) -> GateEntry Never! {
     ^enclosing: UnsafeGateInspection?{None}
     loop gate in context.unsafe_gates {
         if gate.source != source || gate.span.start > span.start || span.end > gate.span.end -> next
@@ -377,7 +378,8 @@ sema_gate_checked_raw: fn(source: String, span: Span, context: SemaGateContext) 
         }
         enclosing = Val(gate)
     }
-    reason: if enclosing == .Val(enclosing_gate) -> enclosing_gate.reason else -> String?{None}
+    enclosing_reason: if enclosing == .Val(enclosing_gate) -> enclosing_gate.reason else -> String?{None}
+    reason: if explicit_reason == .Val(text) -> Val(text) else -> enclosing_reason
     ^entry: gate_source_entry(GateKind.Unsafe, "security", "expression", source, span, "Type.raw", reason, "checked text raw construction requires an audited unsafe region", if reason != None -> "recorded" else -> "missing")
     if enclosing == .Val(gate) {
         entry.provenance.push("unsafe gate {gate.source}:{gate.span.start}..{gate.span.end}")

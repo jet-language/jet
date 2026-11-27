@@ -110,13 +110,23 @@ load_dataset: fn(store: db.Store, data: Dataset, with_index: Bool) -[DB]> db.DBE
     Ok()
 }
 
+raw_sql: fn(text: String, reason: String) -> db.SQL db.DBError! {
+    #Unsafe("metamorphic SQL test harness") {
+        return db.SQL.raw(text, reason)
+    }
+}
+
 eval_dataset_sql: fn(data: Dataset, sql_text: String, cols: [String], with_index: Bool) -[DB]> Dyn db.DBError! {
     store: db.open_memory()
     load_dataset(store, data, with_index) ?? {
         _: store.close()
         return Err(err)
     }
-    rows: store.query(db.SQL.raw(sql_text)) ?? {
+    stmt: raw_sql(sql_text, "metamorphic generated query") ?? {
+        _: store.close()
+        return Err(err)
+    }
+    rows: store.query(stmt) ?? {
         _: store.close()
         return Err(err)
     }
@@ -291,14 +301,16 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT no_such_col FROM t",
     }
     loop q in bad_queries {
-        if sql_store.query(db.SQL.raw(q)) == {
+        bad_stmt: raw_sql(q, "metamorphic invalid SQL probe") ?? panic("raw: {err}")
+        if sql_store.query(bad_stmt) == {
             .Ok(_) -> panic("malformed SQL `{q}` unexpectedly succeeded")
             .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
             .Err(.Exists | .Denied) -> panic("expected DBError.Failed for `{q}`")
         }
     }
     // Wrong bind parameter count.
-    if sql_store.query(db.SQL{text: "SELECT ? + ?", values: [db.DBValue]{.Int(1)}}) == {
+    bad_bind: raw_sql("SELECT ? + ?", "metamorphic bind count probe") ?? panic("raw: {err}")
+    if sql_store.query(bad_bind) == {
         .Ok(_) -> panic("wrong bind count unexpectedly succeeded")
         .Err(.Failed(msg)) -> { assert(msg.contains("Wrong number of parameters")) }
         .Err(.Exists | .Denied) -> panic("expected DBError.Failed for wrong bind count")

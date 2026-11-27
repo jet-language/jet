@@ -8,6 +8,11 @@ SQL_SLOT_OPERAND: 0
 SQL_SLOT_NAME: 1
 SQL_SLOT_IN_STRING: 2
 
+SQL_CLASS_QUERY: 0
+SQL_CLASS_MUTATION: 1
+SQL_CLASS_SCHEMA: 2
+SQL_CLASS_DYNAMIC: 3
+
 #Error
 SQLSyntaxError: struct {
     reason: String,
@@ -853,4 +858,254 @@ sql_fallback_keywords: fn() -> [String] Never! {
         "TEMP", "TEMPORARY", "TIES", "TRIGGER", "UNBOUNDED", "VACUUM",
         "VIEW", "VIRTUAL", "WITH", "WITHOUT",
     }
+}
+
+priv SQLScanToken: struct {
+    word: String,
+    depth: Int,
+}
+
+priv sql_scan_is_ident_byte: fn(b: Int) -> Bool Never! {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv sql_byte_at: fn(bytes: [U8], idx: Int) -> Int Never! { Int{bytes[idx]} }
+
+// Tokenizes SQL into uppercase words and top-level punctuation (`;`, `=`, `,`,
+// `(`, `)`) with parenthesis depth, skipping comments and quoted strings.
+priv sql_scan_tokens: fn(text: String) -> [SQLScanToken] Never! {
+    bytes: text.bytes()
+    n: bytes.len()
+    ^out: [SQLScanToken]{}
+    ^depth: 0
+    ^i: 0
+    loop i < n {
+        b: sql_byte_at(bytes, i)
+        if b <= 32 {
+            i += 1
+            next
+        }
+        if b == 45 && i + 1 < n && sql_byte_at(bytes, i + 1) == 45 {
+            i += 2
+            loop i < n && sql_byte_at(bytes, i) != 10 -> i += 1
+            next
+        }
+        if b == 47 && i + 1 < n && sql_byte_at(bytes, i + 1) == 42 {
+            i += 2
+            loop i + 1 < n && !(sql_byte_at(bytes, i) == 42 && sql_byte_at(bytes, i + 1) == 47) -> i += 1
+            if i + 1 < n -> i += 2 else -> i = n
+            next
+        }
+        if b == 39 || b == 34 || b == 96 {
+            quote: b
+            i += 1
+            loop i < n {
+                if sql_byte_at(bytes, i) == quote {
+                    if i + 1 < n && sql_byte_at(bytes, i + 1) == quote {
+                        i += 2
+                        next
+                    }
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            out.push(SQLScanToken{word: "__LIT", depth: depth})
+            next
+        }
+        if b == 91 {
+            i += 1
+            loop i < n && sql_byte_at(bytes, i) != 93 -> i += 1
+            if i < n -> i += 1
+            out.push(SQLScanToken{word: "__LIT", depth: depth})
+            next
+        }
+        if b == 40 {
+            out.push(SQLScanToken{word: "(", depth: depth})
+            depth += 1
+            i += 1
+            next
+        }
+        if b == 41 {
+            if depth > 0 -> depth -= 1
+            out.push(SQLScanToken{word: ")", depth: depth})
+            i += 1
+            next
+        }
+        if b == 59 {
+            out.push(SQLScanToken{word: ";", depth: depth})
+            i += 1
+            next
+        }
+        if b == 61 {
+            out.push(SQLScanToken{word: "=", depth: depth})
+            i += 1
+            next
+        }
+        if b == 44 {
+            out.push(SQLScanToken{word: ",", depth: depth})
+            i += 1
+            next
+        }
+        if sql_scan_is_ident_byte(b) {
+            start: i
+            loop i < n && sql_scan_is_ident_byte(sql_byte_at(bytes, i)) -> i += 1
+            out.push(SQLScanToken{word: sql_slice_str(bytes, start, i).upper(), depth: depth})
+            next
+        }
+        i += 1
+    }
+    out
+}
+
+priv sql_stmt_main_verb_index: fn(tokens: [SQLScanToken], start: Int, end: Int) -> Int Never! {
+    ^at: start
+    if at < end && tokens[at].depth == 0 && tokens[at].word == "EXPLAIN" {
+        at += 1
+        if at + 1 < end && tokens[at].depth == 0 && tokens[at].word == "QUERY" && tokens[at + 1].depth == 0 && tokens[at + 1].word == "PLAN" {
+            at += 2
+        }
+    }
+    if at >= end -> return -1
+    if tokens[at].depth == 0 && tokens[at].word == "WITH" {
+        at += 1
+        if at < end && tokens[at].depth == 0 && tokens[at].word == "RECURSIVE" -> at += 1
+        loop at < end {
+            if tokens[at].depth == 0 {
+                w: tokens[at].word
+                if w == "SELECT" || w == "VALUES" || w == "INSERT" || w == "REPLACE" || w == "UPDATE" || w == "DELETE" {
+                    return at
+                }
+            }
+            at += 1
+        }
+        return -1
+    }
+    at
+}
+
+priv sql_classify_slice: fn(tokens: [SQLScanToken], start: Int, end: Int) -> Int Never! {
+    verb_at: sql_stmt_main_verb_index(tokens, start, end)
+    if verb_at < 0 -> return SQL_CLASS_DYNAMIC
+    verb: tokens[verb_at].word
+    if verb == {
+        "SELECT" | "VALUES" -> SQL_CLASS_QUERY
+        "INSERT" | "REPLACE" | "UPDATE" | "DELETE" -> SQL_CLASS_MUTATION
+        "CREATE" | "ALTER" | "DROP" | "VACUUM" | "REINDEX" | "ANALYZE" | "ATTACH" | "DETACH" -> SQL_CLASS_SCHEMA
+        "PRAGMA" -> {
+            ^i: verb_at + 1
+            loop i < end {
+                if tokens[i].depth == 0 && tokens[i].word == "=" -> return SQL_CLASS_SCHEMA
+                i += 1
+            }
+            SQL_CLASS_QUERY
+        }
+        else -> SQL_CLASS_DYNAMIC
+    }
+}
+
+/// Infers the SQL statement class (`SQL_CLASS_QUERY`, `SQL_CLASS_MUTATION`,
+/// `SQL_CLASS_SCHEMA`, or `SQL_CLASS_DYNAMIC`) from SQL text.
+sql_classify_text: fn(text: String) -> Int Never! {
+    tokens: sql_scan_tokens(text)
+    if tokens.len() == 0 -> return SQL_CLASS_DYNAMIC
+    ^result: -1
+    ^stmt_start: 0
+    ^i: 0
+    loop i <= tokens.len() {
+        at_end: i == tokens.len()
+        is_sep: !at_end && tokens[i].depth == 0 && tokens[i].word == ";"
+        if at_end || is_sep {
+            if stmt_start < i {
+                cls: sql_classify_slice(tokens, stmt_start, i)
+                if result < 0 {
+                    result = cls
+                } else if result != cls {
+                    return SQL_CLASS_DYNAMIC
+                }
+            }
+            stmt_start = i + 1
+        }
+        i += 1
+    }
+    if result < 0 -> SQL_CLASS_DYNAMIC else -> result
+}
+
+/// Returns `"DELETE"` or `"UPDATE"` if any top-level statement in `text` is a
+/// `DELETE` or `UPDATE` without a top-level `WHERE` clause; otherwise `""`.
+sql_missing_where_verb: fn(text: String) -> String Never! {
+    tokens: sql_scan_tokens(text)
+    if tokens.len() == 0 -> return ""
+    ^stmt_start: 0
+    ^i: 0
+    loop i <= tokens.len() {
+        at_end: i == tokens.len()
+        is_sep: !at_end && tokens[i].depth == 0 && tokens[i].word == ";"
+        if at_end || is_sep {
+            if stmt_start < i {
+                verb_at: sql_stmt_main_verb_index(tokens, stmt_start, i)
+                if verb_at >= 0 {
+                    verb: tokens[verb_at].word
+                    if verb == "DELETE" || verb == "UPDATE" {
+                        ^has_where: false
+                        ^j: verb_at + 1
+                        loop j < i {
+                            if tokens[j].depth == 0 && tokens[j].word == "WHERE" {
+                                has_where = true
+                                break
+                            }
+                            j += 1
+                        }
+                        if !has_where -> return verb
+                    }
+                }
+            }
+            stmt_start = i + 1
+        }
+        i += 1
+    }
+    ""
+}
+
+/// True when any SQL line or block comment outside string literals contains `@purge`.
+sql_has_purge_comment: fn(text: String) -> Bool Never! {
+    bytes: text.bytes()
+    n: bytes.len()
+    ^i: 0
+    loop i < n {
+        b: sql_byte_at(bytes, i)
+        if b == 39 || b == 34 || b == 96 {
+            quote: b
+            i += 1
+            loop i < n {
+                if sql_byte_at(bytes, i) == quote {
+                    if i + 1 < n && sql_byte_at(bytes, i + 1) == quote {
+                        i += 2
+                        next
+                    }
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            next
+        }
+        if b == 45 && i + 1 < n && sql_byte_at(bytes, i + 1) == 45 {
+            start: i + 2
+            i += 2
+            loop i < n && sql_byte_at(bytes, i) != 10 -> i += 1
+            if sql_slice_str(bytes, start, i).lower().contains("@purge") -> return true
+            next
+        }
+        if b == 47 && i + 1 < n && sql_byte_at(bytes, i + 1) == 42 {
+            start: i + 2
+            i += 2
+            loop i + 1 < n && !(sql_byte_at(bytes, i) == 42 && sql_byte_at(bytes, i + 1) == 47) -> i += 1
+            if sql_slice_str(bytes, start, i).lower().contains("@purge") -> return true
+            if i + 1 < n -> i += 2 else -> i = n
+            next
+        }
+        i += 1
+    }
+    false
 }
