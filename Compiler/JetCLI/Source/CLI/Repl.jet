@@ -438,7 +438,10 @@ jet_cli_repl_rename_run: fn(source: String, replacement: String?) -> String {
 // The session program: imports, items, then `run: fn` replaying the accepted
 // statements (when `replay`) before `statements`; `reports` print the values
 // this turn shows behind the session marker.
-jet_cli_repl_source: fn(session: JetCLIReplSession, extra_import: String, extra_item: String, replay: Bool, marked: Bool, statements: String, reports: [JetCLIReplReport]) -> JetCLIReplSource {
+// `held_names` names the session's `^` bindings: a later turn may write each one,
+// so the body ends by lending each to a helper that may write it, and none
+// reads as a `^` nothing writes (E0514).
+jet_cli_repl_source: fn(session: JetCLIReplSession, extra_import: String, extra_item: String, replay: Bool, marked: Bool, statements: String, reports: [JetCLIReplReport], held_names: [String]) -> JetCLIReplSource {
     ^imports: session.imports.join("")
     import_at: imports.count_bytes()
     imports = "{imports}{extra_import}"
@@ -464,7 +467,10 @@ jet_cli_repl_source: fn(session: JetCLIReplSession, extra_import: String, extra_
         count: "jet_repl_n_{session.nonce}_{index}"
         text = "{text}{shown}: \"{{{report.name}}}\"\n{count}: {shown}.count_bytes()\nprint(\"{mark}value {index} {{{count}}}\")\nprint({shown})\n"
     }
-    JetCLIReplSource{text: "{text}}}\n", import_at: import_at, item_at: item_at, statements_at: statements_at, reports_at: reports_at}
+    keeper: "jet_repl_keep_{session.nonce}"
+    loop name in held_names -> text = "{text}{keeper}(^{name})\n"
+    if held_names.len() > 0 -> text = "{text}}}\n{keeper}: fn<T>(_value: ^T) {{}}\n" else -> text = "{text}}}\n"
+    JetCLIReplSource{text: text, import_at: import_at, item_at: item_at, statements_at: statements_at, reports_at: reports_at}
 }
 
 // --- the in-process compile -------------------------------------------------
@@ -1131,7 +1137,11 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     ^reports: [JetCLIReplReport]{}
     if echoed -> reports.push(JetCLIReplReport{name: echo_name, ty: None, mutable: false})
     loop report in bindings -> reports.push(report.copy())
-    program: jet_cli_repl_source(session, "", "", true, true, statement, reports)
+    ^held_names: [String]{}
+    loop report in bindings {
+        if report.mutable -> held_names.push(report.name.copy())
+    }
+    program: jet_cli_repl_source(session, "", "", true, true, statement, reports, held_names)
     ^built: jet_cli_repl_build(^session, program, program.statements_at + prefix.count_bytes(), true)?
     // A binding whose type has no `Display` (`^cell: Shared{...}`) still
     // binds: when only the value lines fail, the turn is built again showing
@@ -1141,7 +1151,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     if unshown {
         ^echo_only: [JetCLIReplReport]{}
         if echoed -> echo_only.push(JetCLIReplReport{name: echo_name, ty: None, mutable: false})
-        quiet: jet_cli_repl_source(session, "", "", true, true, statement, echo_only)
+        quiet: jet_cli_repl_source(session, "", "", true, true, statement, echo_only, held_names)
         rebuilt: jet_cli_repl_build(^session, quiet, quiet.statements_at + prefix.count_bytes(), true)?
         if rebuilt == .Failed(_, only_echo) -> unshown = only_echo
         if unshown -> built = rebuilt
@@ -1155,7 +1165,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     if built == .Failed(_, only_reports) -> retry = echoed && only_reports
     ^echo_unshown: false
     if retry {
-        bare: jet_cli_repl_source(session, "", "", true, true, statement, shown_bindings)
+        bare: jet_cli_repl_source(session, "", "", true, true, statement, shown_bindings, held_names)
         rebuilt: jet_cli_repl_build(^session, bare, bare.statements_at + prefix.count_bytes(), true)?
         ^unit: true
         if rebuilt == .Checked(_, locals) {
@@ -1238,12 +1248,12 @@ jet_cli_repl_recover_lost_bindings: fn(session: ^JetCLIReplSession) -> String {
 
 // One accepted item: checked with the session's items.
 jet_cli_repl_item: fn(session: ^JetCLIReplSession, text: String, source: String) {
-    checking: jet_cli_repl_source(session, "", source, false, false, "", [JetCLIReplReport]{})
+    checking: jet_cli_repl_source(session, "", source, false, false, "", [JetCLIReplReport]{}, [String]{})
     jet_cli_repl_declaration(^session, text, checking.text, checking.item_at, source, false)?
 }
 
 jet_cli_repl_import: fn(session: ^JetCLIReplSession, text: String, source: String) {
-    checking: jet_cli_repl_source(session, source, "", false, false, "", [JetCLIReplReport]{})
+    checking: jet_cli_repl_source(session, source, "", false, false, "", [JetCLIReplReport]{}, [String]{})
     jet_cli_repl_declaration(^session, text, checking.text, checking.import_at, source, true)?
 }
 
@@ -1345,7 +1355,14 @@ jet_cli_repl_functions: fn(items: [String]) -> [String] {
 // `run_session_program`: the session's statements (or its own `run`) as one
 // program, outside the turn loop. Its problems are named as a run names them.
 jet_cli_repl_run_program: fn(session: ^JetCLIReplSession, statements: String) -> String {
-    program: jet_cli_repl_source(session, "", "", false, true, statements, [JetCLIReplReport]{})
+    // The replayed statements bind the session's `^` names.
+    ^held_names: [String]{}
+    if statements != "run()" {
+        loop binding in session.bindings {
+            if binding.mutable -> held_names.push(binding.name.copy())
+        }
+    }
+    program: jet_cli_repl_source(session, "", "", false, true, statements, [JetCLIReplReport]{}, held_names)
     built: jet_cli_repl_build(^session, program, program.statements_at, false)?
     if built == {
         .Checked(binary, _) -> jet_cli_repl_ran_program(^session, binary)
@@ -1606,7 +1623,7 @@ jet_cli_repl_replay_one: fn(session: ^JetCLIReplSession, index: Int, source: Str
             if input == {
                 .Empty | .Meta(_, _) -> return true
                 .Import(import_source) -> {
-                    checking: jet_cli_repl_source(session, import_source, "", false, false, "", [JetCLIReplReport]{})
+                    checking: jet_cli_repl_source(session, import_source, "", false, false, "", [JetCLIReplReport]{}, [String]{})
                     checked: jet_cli_repl_check(session, checking.text, checking.import_at)?
                     if checked == .Checked(_, _) {
                         session.imports.push("{import_source}")
@@ -1620,7 +1637,7 @@ jet_cli_repl_replay_one: fn(session: ^JetCLIReplSession, index: Int, source: Str
                     return false
                 }
                 .Item(item_source) -> {
-                    checking: jet_cli_repl_source(session, "", item_source, false, false, "", [JetCLIReplReport]{})
+                    checking: jet_cli_repl_source(session, "", item_source, false, false, "", [JetCLIReplReport]{}, [String]{})
                     checked: jet_cli_repl_check(session, checking.text, checking.item_at)?
                     if checked == .Checked(_, _) {
                         session.items.push("{item_source}")

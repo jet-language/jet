@@ -3734,6 +3734,7 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
         .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
         .Held(snapshot) -> {
             ^held: snapshot
+            jet_cli_test_focus_snapshot(^held)
             if options.measure {
                 measure = Val(jet_cli_measure_plan(held, options.project_root != None, options.profile))
             }
@@ -3765,6 +3766,105 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
         }
     }
     output
+}
+
+// Whether a root-relative path is a dedicated test suite file: one under a
+// `Tests/` or `tests/` folder, or any `.jet` source of a test package (a
+// package whose own folder is `Tests/` or `tests/`) but its `package.jet`.
+jet_cli_test_suite_file: fn(root: String, relative: String) -> Bool Never! {
+    if relative.starts_with("Tests/") || relative.starts_with("tests/") || relative.contains("/Tests/") || relative.contains("/tests/") -> return true
+    test_package: root.ends_with("/Tests") || root.ends_with("/tests")
+    test_package && relative.ends_with(".jet") && relative != "package.jet"
+}
+
+// `jet test <file>` of a dedicated test suite file compiles that file, its
+// package's other sources and only the sibling suite files it reaches: a
+// sibling stays when a name it declares at top level is written in a kept
+// suite file, until no more are reached. Unrelated sibling suites are never
+// compiled, so they neither slow the run nor break it with their own errors.
+// Any other entry keeps its whole package.
+jet_cli_test_focus_snapshot: fn(snapshot: ^JetDriverAuthorizedSourceSnapshot) Never! {
+    loop root_index in 0..<snapshot.roots.len() {
+        if snapshot.roots[root_index].identity != snapshot.entry_root_identity -> next
+        root: snapshot.roots[root_index].canonical_path.copy()
+        files: snapshot.roots[root_index].files.copy()
+        ^entry_at: -1
+        loop (index, file) in files {
+            if file.path == snapshot.entry_path -> entry_at = index
+        }
+        if entry_at < 0 || !jet_cli_test_suite_file(root, files[entry_at].relative_path) -> return
+        ^kept: [Bool]{}
+        ^names: [[String]]{}
+        loop (index, file) in files {
+            suite: jet_cli_test_suite_file(root, file.relative_path)
+            kept.push(!suite || index == entry_at)
+            names.push(if suite && index != entry_at -> jet_cli_top_level_names(file.source) else -> [String]{})
+        }
+        ^changed: true
+        loop changed {
+            changed = false
+            loop index in 0..<files.len() {
+                if kept[index] -> next
+                ^reached: false
+                loop other in 0..<files.len() {
+                    if !kept[other] || !jet_cli_test_suite_file(root, files[other].relative_path) -> next
+                    loop name in names[index] {
+                        if jet_cli_mentions_word(files[other].source, name) {
+                            reached = true
+                            break
+                        }
+                    }
+                    if reached -> break
+                }
+                if reached {
+                    kept[index] = true
+                    changed = true
+                }
+            }
+        }
+        ^focused: [JetDriverAuthorizedSourceFile]{}
+        loop (index, file) in files {
+            if kept[index] -> focused.push(file.copy())
+        }
+        snapshot.roots[root_index].files = focused
+        return
+    }
+}
+
+// The names a source declares at top level: each line that starts with a
+// name (after `priv `/`pub `) followed by `:`.
+jet_cli_top_level_names: fn(source: String) -> [String] Never! {
+    ^names: [String]{}
+    loop line in source.split("\n") {
+        declared: line.removeprefix("priv ").removeprefix("pub ")
+        bytes: declared.bytes()
+        if bytes.len() == 0 || !jet_cli_word_byte(bytes[0]) || !declared.contains(":") -> next
+        name: declared.split(":").to_list()[0]
+        ^word: name.count_bytes() > 0
+        loop byte in name.bytes() {
+            if !jet_cli_word_byte(byte) -> word = false
+        }
+        if word && !names.contains(name) -> names.push(name.copy())
+    }
+    names
+}
+
+jet_cli_word_byte: fn(byte: U8) -> Bool Never! {
+    (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122})) || byte == (U8{95})
+}
+
+// Whether `word` appears in `source` as a whole word.
+jet_cli_mentions_word: fn(source: String, word: String) -> Bool Never! {
+    if !source.contains(word) -> return false
+    pieces: source.split(word).to_list()
+    loop index in 1..<pieces.len() {
+        before: pieces[index - 1].bytes()
+        after: pieces[index].bytes()
+        if before.len() > 0 && jet_cli_word_byte(before[before.len() - 1]) -> next
+        if after.len() > 0 && jet_cli_word_byte(after[0]) -> next
+        return true
+    }
+    false
 }
 
 // `jet test` of a Core library source (jet_cli_core_test_path): the Core unit
