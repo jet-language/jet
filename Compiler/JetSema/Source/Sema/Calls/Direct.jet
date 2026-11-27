@@ -2001,7 +2001,9 @@ sema_call_service_out_of_phase: fn(target: SemaCallDirectTarget, span: Span, che
     None
 }
 
-sema_call_direct_checked_from_target: fn(check: ^SemaBodyCheck, target: SemaCallDirectTarget, call: Call, defaults: [SemaCallDefaultValue], expected: Type?) -> SemaCallChecked? {
+// With `binds_for_rules`, `bound_types` gets the type of the parameter each
+// argument binds to (sema_call_rules_bound_types).
+sema_call_direct_checked_from_target: fn(check: ^SemaBodyCheck, target: SemaCallDirectTarget, call: Call, defaults: [SemaCallDefaultValue], expected: Type?, bound_types: ^[Type?], binds_for_rules: Bool{false}) -> SemaCallChecked? {
     if sema_call_point_in_body(target, check) {
         check.diagnostics.push(sema_error("E0644", call.name_span, "`{target.symbol.name}` makes a point, which is declared only as a module binding's value", "a point is the module binding it initializes: the program makes its carrier at the first read and every reader shares it, and a call in a body would make a new, anonymous carrier each time it runs", "declare it at module level (`clicked: event.point<Int>()`) and use that binding; for a value that is local by design, use `event.new`, `event.hook` or `event.decision_hook`"))
         return None
@@ -2076,10 +2078,12 @@ sema_call_direct_checked_from_target: fn(check: ^SemaBodyCheck, target: SemaCall
             return None
         }
         ^inferred_args: call.args
-        inferred_binding: sema_call_bind_direct(call.name, inferred.signature, ^inferred_args, call.name_span, ^check.diagnostics) ?? return None
-        return sema_call_direct_checked_resolved(^check, inferred, inferred_params, ^inferred_args, inferred_binding.move(), call, defaults, expected, root_mark)
+        ^inferred_binding: sema_call_bind_direct(call.name, inferred.signature, inferred_args, call.name_span, check.diagnostics) ?? return None
+        if binds_for_rules -> bound_types.extend(sema_call_rules_bound_types(inferred_params, inferred_binding, inferred_args))
+        return sema_call_direct_checked_resolved(check, inferred, inferred_params, inferred_args, inferred_binding.move(), call, defaults, expected, root_mark)
     }
-    sema_call_direct_checked_resolved(^check, target, params, ^args, binding.move(), call, defaults, expected, root_mark)
+    if binds_for_rules -> bound_types.extend(sema_call_rules_bound_types(params, binding, args))
+    sema_call_direct_checked_resolved(check, target, params, args, binding.move(), call, defaults, expected, root_mark)
 }
 
 sema_call_direct_checked_resolved: fn(check: ^SemaBodyCheck, candidate: SemaCallDirectTarget, params: [SemaCallParam], args: ^[CallArg], binding_in: ^^SemaCallBinding, call: Call, defaults: [SemaCallDefaultValue], expected: Type?, root_mark: Int) -> SemaCallChecked? {
@@ -2278,7 +2282,8 @@ sema_call_written_arg_for_slot: fn(slots: [Int], slot: Int) -> Int? Never! {
 
 // A direct call is recorded when its callee carries `#Recorded`
 // (Calls/Recorded.jet), and hears the `check` rules of its callee's markers
-// before its arguments bind (Calls/CheckRules.jet).
+// before its arguments bind (Calls/CheckRules.jet), or, with a lambda
+// argument, once they have bound.
 sema_call_check_direct_target_owned: fn(check: ^SemaBodyCheck, target: SemaCallDirectTarget, call: Call, defaults: [SemaCallDefaultValue], expected: Type?) -> SemaCallChecked? {
     if sema_recorded_here(check, target.symbol.id) {
         sema_recorded_note(^check, target.symbol.id, call.name, call.name_span, call.args, target.type_args, None)
@@ -2288,19 +2293,29 @@ sema_call_check_direct_target_owned: fn(check: ^SemaBodyCheck, target: SemaCallD
     if sema_call_rules_heard_here(check.scopes) {
         rules = sema_call_rules_of_callee(graph, target.symbol.id)
     }
+    ^bound: [Type?]{}
     if rules.len() == 0 {
-        return sema_call_direct_checked_from_target(^check, target, call, defaults, expected)
+        return sema_call_direct_checked_from_target(check, target, call, defaults, expected, bound)
     }
-    hearing: sema_call_rules_hear(rules, Val(target.symbol.id), call.name, call.name_span, call.args, target.type_args, None, None, None, call.name_span, None, "", check.scopes.current, ^check)
+    if sema_call_rules_wait_for_binding(call.args) {
+        from: check.context.comptime_body_sources.len()
+        ^held: [Diagnostic]{}
+        sema_body_check_swap_diagnostics(check, held)
+        checked: sema_call_direct_checked_from_target(check, target, call, defaults, expected, bound, binds_for_rules: true)
+        sema_body_check_swap_diagnostics(check, held)
+        hearing: sema_call_rules_hear(rules, Val(target.symbol.id), call.name, call.name_span, call.args, bound, target.type_args, None, None, None, call.name_span, None, "", check.scopes.current, check)
+        return sema_call_rules_after_binding(hearing, from, held, checked, check)
+    }
+    hearing: sema_call_rules_hear(rules, Val(target.symbol.id), call.name, call.name_span, call.args, bound, target.type_args, None, None, None, call.name_span, None, "", check.scopes.current, check)
     if hearing.rejected -> return None
     if !hearing.staged {
-        return sema_call_direct_checked_from_target(^check, target, call, defaults, expected)
+        return sema_call_direct_checked_from_target(check, target, call, defaults, expected, bound)
     }
     ^held: [Diagnostic]{}
-    sema_body_check_swap_diagnostics(^check, ^held)
-    checked: sema_call_direct_checked_from_target(^check, target, call, defaults, expected)
-    sema_body_check_swap_diagnostics(^check, ^held)
-    if sema_call_rules_hold(hearing, held, ^check) -> return None
+    sema_body_check_swap_diagnostics(check, held)
+    checked: sema_call_direct_checked_from_target(check, target, call, defaults, expected, bound)
+    sema_body_check_swap_diagnostics(check, held)
+    if sema_call_rules_hold(hearing, held, check) -> return None
     checked
 }
 

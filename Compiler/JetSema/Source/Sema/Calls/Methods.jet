@@ -825,21 +825,79 @@ sema_call_infer_method_candidate_from_types: fn(candidate: SemaCallMethodCandida
 }
 
 sema_call_collect_method_inference_facts: fn(candidate: SemaCallMethodCandidate, receiver_value: TExpr, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], check: ^SemaBodyCheck) -> SemaCallInferenceFacts Never! {
-    // A lambda filling a method's failure parameter `E` binds it as it does
-    // for a direct call.
-    ^facts: sema_call_collect_inference_facts(params, binding, args, ^check)
-    sema_call_lambda_failure_facts(^facts, candidate.generic_params, params, binding, args, ^check)
-    ^parameter_types: [Type]{}
-    ^argument_types: [Type]{}
     ^receiver_type: sema_call_method_receiver_type(candidate.signature, candidate.receiver_offset)
     if receiver_type == None -> receiver_type = candidate.receiver_type
+    // A lambda filling a method's failure parameter `E` binds it as it does
+    // for a direct call.
+    ^facts: sema_call_collect_inference_facts(params, binding, args, check)
+    sema_call_lambda_failure_facts(facts, candidate.generic_params, params, binding, args, check)
+    returns: sema_call_lambda_open_returns(candidate.generic_params, receiver_type, receiver_value.ty, params, binding, args, check)
+    ^parameter_types: [Type]{}
+    ^argument_types: [Type]{}
     if receiver_type == .Val(receiver_ty) {
         parameter_types.push(receiver_ty)
         argument_types.push(receiver_value.ty)
     }
     loop parameter_type in facts.parameter_types -> parameter_types.push(parameter_type)
     loop argument_type in facts.argument_types -> argument_types.push(argument_type)
+    loop row in returns {
+        parameter_types.push(row.required)
+        argument_types.push(row.value)
+    }
     SemaCallInferenceFacts{parameter_types: parameter_types, argument_types: argument_types, waiting: facts.waiting, failed: facts.failed, failed_expected: facts.failed_expected, lambda_returns: facts.lambda_returns}
+}
+
+// A lambda whose parameters are not written still fills the type parameters
+// of its `fn` parameter's return once the receiver settles that parameter's
+// own types: `query.group_by(fn(row) { row.team })` on a `Query<Ticket>` types
+// `row` as a Ticket, and the lambda's return fills `K`. A lambda whose
+// parameter types wait on another argument gives no fact here; it is checked
+// once inference settles them.
+sema_call_lambda_open_returns: fn(generic_params: [SemaInferenceTypeParam], receiver_type: Type?, receiver_value: Type, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], check: ^SemaBodyCheck) -> [SemaCallLambdaReturn] Never! {
+    ^returns: [SemaCallLambdaReturn]{}
+    ^bindings: [SemaInferenceBinding]{}
+    if receiver_type == .Val(.Apply(_, patterns)) {
+        if sema_call_resolved_type(receiver_value, check.environment.*, check.program.*) == .Apply(_, actuals) && actuals.len() == patterns.len() {
+            ^position: 0
+            loop actual in actuals {
+                if patterns[position] == .Named(name) && sema_call_method_generic_param(generic_params, name) {
+                    bindings.push(SemaInferenceBinding{name: name, ty: actual, source: "the receiver"})
+                }
+                position += 1
+            }
+        }
+    }
+    loop index in 0..<args.len() {
+        slot: if index < binding.slots.len() -> binding.slots[index] else -> -1
+        if slot < 0 || slot >= params.len() || !(args[index].expr == .Lambda(_, _)) || sema_call_lambda_params_written(args[index].expr) -> next
+        declared: sema_call_parameter_type(params[slot]) ?? next
+        required: sema_inference_substitute_type_bindings(declared, bindings)
+        if required == .Fn(required_params, required_ret, bound, _, _, _) {
+            ret: required_ret ?? next
+            ^open_params: false
+            ^open_return: false
+            loop param in generic_params {
+                loop required_param in required_params {
+                    if sema_inference_type_mentions_param(required_param, param.name) -> open_params = true
+                }
+                if sema_inference_type_mentions_param(ret, param.name) -> open_return = true
+            }
+            if open_params || !open_return -> next
+            hint: Type.Fn{params: required_params, ret: None, effect_bound: bound, param_contract: None, call_metadata: None, return_view_provenance: None}
+            ^probe_diagnostics: [Diagnostic]{}
+            probed: sema_probe_callback(args[index].expr, hint, check, probe_diagnostics) ?? next
+            fact: sema_call_lambda_return_fact(index, required, probed.ty) ?? next
+            returns.push(fact)
+        }
+    }
+    returns
+}
+
+sema_call_method_generic_param: fn(generic_params: [SemaInferenceTypeParam], name: String) -> Bool Never! {
+    loop param in generic_params {
+        if param.name == name -> return true
+    }
+    false
 }
 
 sema_call_method_candidate_types_compatible: fn(candidate: SemaCallMethodCandidate, receiver_type: Type, argument_types: [Type?], binding: SemaCallBinding, params: [SemaCallParam], expected: Type?, check: SemaBodyCheck) -> Bool Never! {
@@ -1035,7 +1093,8 @@ sema_call_method_checked_from_value: fn(check: ^SemaBodyCheck, receiver: Expr, r
     }
     // A method call is recorded when its method carries `#Recorded`
     // (Calls/Recorded.jet), and hears the `check` rules of its method's
-    // markers before its arguments bind (Calls/CheckRules.jet).
+    // markers before its arguments bind (Calls/CheckRules.jet), or, with a
+    // lambda argument, once they have bound.
     if sema_recorded_here(check, candidate.method.symbol) {
         sema_recorded_note(^check, candidate.method.symbol, candidate.method.name, span, args, candidate.type_args, Val(receiver_value))
     }
@@ -1043,24 +1102,36 @@ sema_call_method_checked_from_value: fn(check: ^SemaBodyCheck, receiver: Expr, r
     if sema_call_rules_heard_here(check.scopes) {
         rules = sema_call_rules_of_callee(graph, candidate.method.symbol)
     }
+    ^bound: [Type?]{}
     if rules.len() == 0 {
-        return sema_call_method_checked_visible(^check, receiver, receiver_value, candidate, args, defaults, expected, span)
+        return sema_call_method_checked_visible(check, receiver, receiver_value, candidate, args, defaults, expected, span, bound)
     }
-    hearing: sema_call_rules_hear(rules, Val(candidate.method.symbol), candidate.method.name, span, args, candidate.type_args, Val(receiver), Val(receiver_value.ty), sema_rule_known(receiver_value, check), receiver_value.span, None, "", check.scopes.current, ^check)
+    if sema_call_rules_wait_for_binding(args) {
+        from: check.context.comptime_body_sources.len()
+        ^held: [Diagnostic]{}
+        sema_body_check_swap_diagnostics(check, held)
+        checked: sema_call_method_checked_visible(check, receiver, receiver_value, candidate, args, defaults, expected, span, bound, binds_for_rules: true)
+        sema_body_check_swap_diagnostics(check, held)
+        hearing: sema_call_rules_hear(rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), Val(receiver_value.ty), sema_rule_known(receiver_value, check), receiver_value.span, None, "", check.scopes.current, check)
+        return sema_call_rules_after_binding(hearing, from, held, checked, check)
+    }
+    hearing: sema_call_rules_hear(rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), Val(receiver_value.ty), sema_rule_known(receiver_value, check), receiver_value.span, None, "", check.scopes.current, check)
     if hearing.rejected -> return None
     if !hearing.staged {
-        return sema_call_method_checked_visible(^check, receiver, receiver_value, candidate, args, defaults, expected, span)
+        return sema_call_method_checked_visible(check, receiver, receiver_value, candidate, args, defaults, expected, span, bound)
     }
     ^held: [Diagnostic]{}
-    sema_body_check_swap_diagnostics(^check, ^held)
-    checked: sema_call_method_checked_visible(^check, receiver, receiver_value, candidate, args, defaults, expected, span)
-    sema_body_check_swap_diagnostics(^check, ^held)
-    if sema_call_rules_hold(hearing, held, ^check) -> return None
+    sema_body_check_swap_diagnostics(check, held)
+    checked: sema_call_method_checked_visible(check, receiver, receiver_value, candidate, args, defaults, expected, span, bound)
+    sema_body_check_swap_diagnostics(check, held)
+    if sema_call_rules_hold(hearing, held, check) -> return None
     checked
 }
 
 // sema_call_method_checked_from_value past its visibility check and rules.
-sema_call_method_checked_visible: fn(check: ^SemaBodyCheck, receiver: Expr, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], expected: Type?, span: Span) -> SemaCallChecked? {
+// With `binds_for_rules`, `bound_types` gets the type of the parameter each
+// argument binds to (sema_call_rules_bound_types).
+sema_call_method_checked_visible: fn(check: ^SemaBodyCheck, receiver: Expr, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], expected: Type?, span: Span, bound_types: ^[Type?], binds_for_rules: Bool{false}) -> SemaCallChecked? {
     ^resolved_candidate: candidate
     ^params: sema_call_params_from_type_after(resolved_candidate.signature, resolved_candidate.receiver_offset) ?? return None
     ^checked_args: args
@@ -1081,7 +1152,8 @@ sema_call_method_checked_visible: fn(check: ^SemaBodyCheck, receiver: Expr, rece
         checked_args = args
         binding = sema_call_bind_method(resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics) ?? return None
     }
-    if !sema_call_method_candidate_ready(resolved_candidate, ^check.diagnostics, span) -> return None
+    if !sema_call_method_candidate_ready(resolved_candidate, check.diagnostics, span) -> return None
+    if binds_for_rules -> bound_types.extend(sema_call_rules_bound_types(params, binding, args))
     // The settled type arguments decide what the method's crossings carry
     // across threads (Ownership/GenericCrossings.jet).
     if resolved_candidate.generic_substitutions.len() > 0 {

@@ -1,9 +1,13 @@
 // Assemble with the Compiler source unit. Each Query stage, grouped reducer
-// and event-time stage runs the Core function that fills its role. Every
-// argument is read or taken as that function declares, through the real
-// loader and checker over the tree's Core. The Query checker's own findings
-// still come first.
+// and event-time stage runs the Core function that fills its role or is a
+// Core method of `Query<T>`. Every argument is read or taken as that function
+// declares, through the real loader and checker over the tree's Core, and an
+// unannotated lambda fills a stage's result type from its return. A
+// replay-safe stage holds each callback pure, a lambda by its parameter's
+// empty effect row and a named function by its Core rule. The Query
+// checker's own findings still come first.
 use {
+    dq_files: core.files
     jet_driver.[
         JetDriverAuthorizedSourceFile,
         JetDriverAuthorizedSourceRoot,
@@ -12,6 +16,7 @@ use {
         JetDriverLoweringInputsResult,
         jet_driver_has_errors,
         jet_driver_lowering_inputs,
+        jet_driver_report_problems,
         jet_driver_runtime_interface_sources,
     ]
     jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
@@ -53,23 +58,25 @@ run: fn() {
     seat_sums: data.query(rows).group_by(fn(t) { t.team }).sum(fn(t) { t.seats }).collect() ?? panic("sum")
     minute_sums: data.query(rows).group_by(fn(t) { t.team }).sum(fn(t) { t.minutes }).collect() ?? panic("float sum")
     means: data.query(rows).group_by(fn(t) { t.team }).mean(fn(t) { t.minutes }).collect() ?? panic("mean")
-    print("{kept.len()} {seats.len()} {least.len()} {most.len()} {inner.len()} {outer.len()} {counts.len()} {seat_sums.len()} {minute_sums.len()} {means.len()}")
+    lengths: data.query(rows).map(fn(t) { t.team.len() }).collect() ?? panic("lengths")
+    upper: data.query(rows).group_by(fn(t: Ticket) -> String { t.team.to_upper() }).count().collect() ?? panic("upper")
+    print("{kept.len()} {seats.len()} {least.len()} {most.len()} {inner.len()} {outer.len()} {counts.len()} {seat_sums.len()} {minute_sums.len()} {means.len()} {lengths.len()} {upper.len()}")
 }
 `
 
-data_query_roles_front: fn(source: String) -> JetDriverLoweringInputsResult {
+data_query_roles_front_at: fn(path: String, source: String) -> JetDriverLoweringInputsResult {
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: "/data-query-roles",
                 identity: "data-query-roles-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/data-query-roles/main.jet", relative_path: "main.jet", identity: "data-query-roles-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/data-query-roles/{path}", relative_path: path, identity: "data-query-roles-file", source: source}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
         entry_root_identity: "data-query-roles-root",
-        entry_path: "/data-query-roles/main.jet",
+        entry_path: "/data-query-roles/{path}",
     }
     ^core_rows: jet_cli_builtin_core_rows()
     core_rows.extend(jet_driver_runtime_interface_sources())
@@ -78,8 +85,26 @@ data_query_roles_front: fn(source: String) -> JetDriverLoweringInputsResult {
     jet_driver_lowering_inputs(request, None)
 }
 
+data_query_roles_front: fn(source: String) -> JetDriverLoweringInputsResult {
+    data_query_roles_front_at("main.jet", source)
+}
+
 data_query_roles_findings: fn(front: JetDriverLoweringInputsResult) -> [String] {
     loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
+}
+
+data_query_roles_strip_footer: fn(rendered: String) -> String {
+    ^lines: rendered.split("\n").to_list()
+    loop lines.len() > 0 {
+        last: lines[lines.len() - 1]
+        if last == "" || last.starts_with("Run `jet explain ") || last.contains(" problems found") || last.contains(" problem found") {
+            ^_: lines.pop()
+            next
+        }
+        break
+    }
+    if lines.len() == 0 -> return "(no errors)\n"
+    "{lines.join("\n")}\n"
 }
 
 #Test("query stages, grouped reducers and event time run their Core role functions") {
@@ -93,4 +118,35 @@ data_query_roles_findings: fn(front: JetDriverLoweringInputsResult) -> [String] 
     front: data_query_roles_front(source)
     findings: data_query_roles_findings(front)
     assert(findings.any(fn(row) { row.starts_with("E0112 `sum` wants an Int") }), "{findings}")
+}
+
+#Test("a replay-safe stage refuses an effectful named callback") {
+    source: DATA_QUERY_ROLES_SOURCE.replace("run: fn() {{", "seats_of: fn(t: Ticket) -> Int {{\n    print(\"seat\")\n    t.seats\n}}\n\nrun: fn() {{").replace("map(fn(t) {{ t.seats }})", "map(seats_of)")
+    front: data_query_roles_front(source)
+    findings: data_query_roles_findings(front)
+    assert(findings.any(fn(row) { row.starts_with("E2476 ") }), "{findings}")
+}
+
+#Test("a replay-safe stage holds an effectful lambda to its pure parameter") {
+    source: DATA_QUERY_ROLES_SOURCE.replace("map(fn(t) {{ t.seats }})", "map(fn(t) {{\n        print(\"seat\")\n        t.seats\n    }})")
+    front: data_query_roles_front(source)
+    findings: data_query_roles_findings(front)
+    assert(findings.any(fn(row) { row.starts_with("E0747 ") }), "{findings}")
+}
+
+#Test("live_query_callback_lambda_effect UI snapshot matches rendered diagnostics") {
+    path: "Tests/UI/live_query_callback_lambda_effect.jet"
+    source: dq_files.read(path) ?? panic("cannot read {path}: {err}")
+    expected: dq_files.read("Tests/UI/live_query_callback_lambda_effect.stderr") ?? panic("cannot read stderr: {err}")
+    front: data_query_roles_front_at(path, source)
+    assert(jet_driver_has_errors(front.compile.diagnostics), "expected diagnostic for effectful map lambda")
+    rendered: data_query_roles_strip_footer(jet_driver_report_problems(path, source, front.compile.diagnostics, false, false))
+    assert_eq(rendered, expected)
+}
+
+#Test("stream query group_by mean collect infers key type cleanly") {
+    path: "Tests/Cases/DataflowStream/DataStreamLimitsAndTypedErrors.fixture/run.jet"
+    source: (dq_files.read(path) ?? panic("cannot read {path}: {err}")).replace("{{work}}", "work")
+    front: data_query_roles_front_at(path, source)
+    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {data_query_roles_findings(front)}")
 }

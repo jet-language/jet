@@ -468,6 +468,37 @@ Query: struct<T> {
     // such a query can be watched.
     watch: fn(self) -[Time]> DataWatch<T> DataError! { query_watch<T>(self)? }
 
+    // The rows in a stable order of `key`'s text, at most `max_sort_rows`.
+    sort_by: fn(self, key: ^^fn(T) -> String) -> Query<T> Never! { __query_sort_by<T>(self, key) }
+
+    // The value `mapper` gives for each row, in the rows' order.
+    #ReplaySafe map: fn<U>(self, mapper: ^^fn(T) -[]> U) -> Query<U> Never! { __query_map<T, U>(self, mapper) }
+
+    // The least value `key` gives over the rows, as a one-row query that
+    // fails to collect when there are no rows.
+    #ReplaySafe min: fn<V: Comparable>(self, key: ^^fn(T) -[]> V) -> Query<V> Never! { query_extreme<T, V>(self, key, false) }
+
+    // The greatest value `key` gives over the rows, as `min` gives the least.
+    #ReplaySafe max: fn<V: Comparable>(self, key: ^^fn(T) -[]> V) -> Query<V> Never! { query_extreme<T, V>(self, key, true) }
+
+    // Each pair of a row and a `right` row whose keys are equal.
+    #ReplaySafe inner_join: fn<U>(self, right: Query<U>, left_key: ^^fn(T) -[]> String, right_key: ^^fn(U) -[]> String) -> Query<DataJoin<T, U>> Never! {
+        __query_inner_join<T, U>(self, right, left_key, right_key)
+    }
+
+    // Each row with the `right` row whose key equals its own, or with None
+    // when no `right` row's does.
+    #ReplaySafe left_join: fn<U>(self, right: Query<U>, left_key: ^^fn(T) -[]> String, right_key: ^^fn(U) -[]> String) -> Query<DataJoin<T, U?>> Never! {
+        __query_left_join<T, U>(self, right, left_key, right_key)
+    }
+
+    // The rows grouped by the key `key` gives each, for a grouped `count`,
+    // `sum` or `mean`.
+    #ReplaySafe group_by: fn<K: Comparable>(self, key: ^^fn(T) -[]> K) -> DataGroupedQuery<T, K> Never! { __query_group_by<T, K>(self, key) }
+
+    // The rows, at most `max_output_rows` of them.
+    collect: fn(self) -> [T] DataError! { __query_collect<T>(self) }
+
     // Grouped row counts over an `Int` key: runs a single SQL `GROUP BY` query
     // when `column` names a table's field column and the source supports SQL
     // grouping, otherwise reads the query's rows and counts in memory.
@@ -593,9 +624,57 @@ priv QueryAddCell: struct<V> {
 }
 
 // `query.group_by(key)`: the grouped carrier its count/sum/mean reducers read.
-DataGroupedQuery: struct<T, K> {
+DataGroupedQuery: struct<T, K: Comparable> {
     __query: Query<T>,
     __key: Shared<QueryKeyCell<T, K>>,
+
+    // How many rows each key has, one group per key in key order.
+    count: fn(self) -> Query<Group<K, Int>> Never! { __group_count<T, K>(self) }
+
+    // The mean of the values `value` gives each key's rows, one group per
+    // key in key order.
+    #ReplaySafe mean: fn(self, value: ^^fn(T) -[]> Float) -> Query<Group<K, Float>> Never! { __group_mean<T, K>(self, value) }
+}
+
+// A watch maintains a query by replaying its callbacks after each change to
+// its source, so each callback a `#ReplaySafe` stage takes is pure: its
+// parameter's type has the empty effect row, which a lambda is checked
+// against, and a function passed by name declares that row in its own type
+// (`fn(T) -[]> U`). Another callback is refused where it is written.
+priv ReplaySafe: struct {
+    impl Marker {
+        sites: [.Method],
+
+        check: fn(self, call: CompilerCall) {
+            loop argument in call.args {
+                if argument.type.signature == .Val(signature) && !declares_no_effects(signature) {
+                    reject(NotReplaySafe{stage: call.name.text}, at: argument)
+                }
+            }
+        }
+    }
+}
+
+// Whether a function type's effect row is written and empty.
+priv declares_no_effects: fn(signature: CallableSignature) -> Bool Never! {
+    if signature.effects.declared == .Val(row) -> return row.len() == 0
+    false
+}
+
+priv NotReplaySafe: struct {
+    stage: String,
+
+    impl Diagnostic {
+        code: "E2476",
+
+        what: fn(self) -> String { "live query callback `{self.stage}` is not replay-safe" }
+
+        why: fn(self) -> String {
+            "a maintained query replays callbacks after each source delta, so the callback must have an explicit empty effect bound"
+        }
+
+        fix: fn(self) -> String { "remove the effectful operation, or declare/use a pure callback over the tracked row" }
+    }
 }
 
 // `data.track(rows, key)`: owned rows with unique keys, changed in place by
@@ -1590,7 +1669,7 @@ priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], wid
     query_live<T>(query_make<T>([String]{"track"}, false, DataLimits.safe(), fn() { Ok(rows_table.guard_read().value.rows.copy()) }), Val(live))
 }
 
-#Builtin.Role(.QueryCollect) priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
+priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
     rows: query_rows<T>(query) ?? return Err(err)
     limits: query.__limits.copy()
     if rows.len() > limits.max_output_rows {
@@ -1655,7 +1734,7 @@ priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], wid
 }
 
 // A stable sort by the String key, bounded by `max_sort_rows`.
-#Builtin.Role(.QuerySortBy) priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -> String) -> Query<T> Never! {
+priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -> String) -> Query<T> Never! {
     key_cell: Shared{QueryKeyCell<T, String>{
         key: fn(row: T) {
             text: key(row) ?? return Err(data_error(DataErrorKind.State, "sort key callback failed", "query.sort_by"))
@@ -1763,7 +1842,7 @@ priv query_merge_order: fn(keys: [String], sql_order: Bool, descending: Bool) ->
     order
 }
 
-#Builtin.Role(.QueryMap) priv __query_map: fn<T, U>(query: Query<T>, mapper: ^^fn(T) -> U) -> Query<U> Never! {
+priv __query_map: fn<T, U>(query: Query<T>, mapper: ^^fn(T) -> U) -> Query<U> Never! {
     map_cell: Shared{QueryKeyCell<T, U>{
         key: fn(row: T) {
             value: mapper(row) ?? return Err(data_error(DataErrorKind.State, "map callback failed", "query.map"))
@@ -1842,15 +1921,7 @@ priv query_extreme_pick: fn<V: Comparable>(candidates: [V], maximum: Bool, opera
     Ok(candidates[selected].copy())
 }
 
-#Builtin.Role(.QueryMin) priv __query_min: fn<T, V: Comparable>(query: Query<T>, key: ^^fn(T) -> V) -> Query<V> Never! {
-    query_extreme<T, V>(query, key, false)
-}
-
-#Builtin.Role(.QueryMax) priv __query_max: fn<T, V: Comparable>(query: Query<T>, key: ^^fn(T) -> V) -> Query<V> Never! {
-    query_extreme<T, V>(query, key, true)
-}
-
-#Builtin.Role(.QueryInnerJoin) priv __query_inner_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^fn(T) -> String, right_key: ^^fn(U) -> String) -> Query<DataJoin<T, U>> Never! {
+priv __query_inner_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^fn(T) -> String, right_key: ^^fn(U) -> String) -> Query<DataJoin<T, U>> Never! {
     left_cell: query_join_cell<T>(left_key, "left", "inner_join")
     right_cell: query_join_cell<U>(right_key, "right", "inner_join")
     join: Shared{WatchJoin<T, U, DataJoin<T, U>>{
@@ -1865,7 +1936,7 @@ priv query_extreme_pick: fn<V: Comparable>(candidates: [V], maximum: Bool, opera
     query_join<T, U, DataJoin<T, U>>(left, right, join, "inner_join", fn() { query_rows<T>(left_side)? }, fn() { query_rows<U>(right_side)? })
 }
 
-#Builtin.Role(.QueryLeftJoin) priv __query_left_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^fn(T) -> String, right_key: ^^fn(U) -> String) -> Query<DataJoin<T, U?>> Never! {
+priv __query_left_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^fn(T) -> String, right_key: ^^fn(U) -> String) -> Query<DataJoin<T, U?>> Never! {
     left_cell: query_join_cell<T>(left_key, "left", "left_join")
     right_cell: query_join_cell<U>(right_key, "right", "left_join")
     join: Shared{WatchJoin<T, U, DataJoin<T, U?>>{
@@ -1935,7 +2006,7 @@ priv query_join_keys: fn<T>(rows: [T], key: Shared<QueryKeyCell<T, String>>) -> 
     Ok(keys)
 }
 
-#Builtin.Role(.QueryGroupBy) priv __query_group_by: fn<T, K>(query: Query<T>, key: ^^fn(T) -> K) -> DataGroupedQuery<T, K> Never! {
+priv __query_group_by: fn<T, K: Comparable>(query: Query<T>, key: ^^fn(T) -> K) -> DataGroupedQuery<T, K> Never! {
     DataGroupedQuery<T, K>{
         __query: query,
         __key: Shared{QueryKeyCell<T, K>{
@@ -1947,7 +2018,7 @@ priv query_join_keys: fn<T>(rows: [T], key: Shared<QueryKeyCell<T, String>>) -> 
     }
 }
 
-priv group_steps: fn<T, K>(grouped: DataGroupedQuery<T, K>, step: String) -> [String] Never! {
+priv group_steps: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, step: String) -> [String] Never! {
     query_steps(query_steps(grouped.__query.__steps, "group_by"), step)
 }
 
@@ -1979,7 +2050,7 @@ priv group_sorted: fn<K: Comparable, V>(groups: [Group<K, V>]) -> [Group<K, V>] 
     out
 }
 
-#Builtin.Role(.GroupCount) priv __group_count: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>) -> Query<Group<K, Int>> Never! {
+priv __group_count: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>) -> Query<Group<K, Int>> Never! {
     one: Shared{QueryKeyCell<T, Int>{key: fn(_row: T) { Ok(1) }}}
     live: group_live<T, K, Int>(grouped, one, fn(values: [Int]) { Ok(values.len()) }, "query.group_by.count", "incremental")
     counted: query_make<Group<K, Int>>(group_steps<T, K>(grouped, "count"), true, grouped.__query.__limits.copy(), fn() {
@@ -2123,7 +2194,7 @@ priv group_total: fn<V>(values: [V], add: Shared<QueryAddCell<V>>) -> V DataErro
     __group_sum<T, K, U64>(grouped, value, fn(left: U64, right: U64) { left + right }, "incremental")
 }
 
-#Builtin.Role(.GroupMean) priv __group_mean: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> Float) -> Query<Group<K, Float>> Never! {
+priv __group_mean: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> Float) -> Query<Group<K, Float>> Never! {
     value_cell: Shared{QueryKeyCell<T, Float>{
         key: fn(row: T) {
             found: value(row) ?? return Err(data_error(DataErrorKind.State, "group value callback failed", "query.group_by.mean"))
@@ -2992,9 +3063,9 @@ priv __query_test_sales: fn() -> [QueryTestSale] Never! {
     mapped: __query_map<QueryTestSale, Int>(query<QueryTestSale>(rows), fn(sale) { sale.cents * 2 })
     assert_eq(__query_collect<Int>(mapped) ?? panic("map"), [Int]{250, 80, 160, 180})
     if __query_collect<Int>(mapped) == .Ok(_) -> panic("a mapped query collects once")
-    assert_eq(__query_collect<Int>(__query_min<QueryTestSale, Int>(query<QueryTestSale>(rows), fn(sale) { sale.cents })) ?? panic("min"), [Int]{40})
-    assert_eq(__query_collect<String>(__query_max<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item })) ?? panic("max"), [String]{"tools"})
-    if __query_collect<Int>(__query_min<QueryTestSale, Int>(query<QueryTestSale>([QueryTestSale]{}), fn(sale) { sale.cents })) == .Ok(_) {
+    assert_eq(__query_collect<Int>(query_extreme<QueryTestSale, Int>(query<QueryTestSale>(rows), fn(sale) { sale.cents }, false)) ?? panic("min"), [Int]{40})
+    assert_eq(__query_collect<String>(query_extreme<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }, true)) ?? panic("max"), [String]{"tools"})
+    if __query_collect<Int>(query_extreme<QueryTestSale, Int>(query<QueryTestSale>([QueryTestSale]{}), fn(sale) { sale.cents }, false)) == .Ok(_) {
         panic("an empty query has no minimum")
     }
     sums: __query_collect<Group<String, Int>>(__group_sum_int<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }), fn(sale) { sale.cents })) ?? panic("sum")
@@ -3108,13 +3179,13 @@ priv __watch_test_items: fn(rows: [QueryTestSale]) -> [String] Never! {
     tracked: track<QueryTestSale, Int>(__query_test_sales(), fn(sale) { sale.cents }) ?? panic("track")
     source: __query_tracked<QueryTestSale, Int>(tracked)
     doubled: query_watch<Int>(__query_map<QueryTestSale, Int>(source, fn(sale) { sale.cents * 2 })) ?? panic("map watch")
-    cheapest: query_watch<Int>(__query_min<QueryTestSale, Int>(source, fn(sale) { sale.cents })) ?? panic("min watch")
+    cheapest: query_watch<Int>(query_extreme<QueryTestSale, Int>(source, fn(sale) { sale.cents }, false)) ?? panic("min watch")
     sums: query_watch<Group<String, Int>>(__group_sum_int<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(source, fn(sale) { sale.item }), fn(sale) { sale.cents })) ?? panic("sum watch")
     means: query_watch<Group<String, Float>>(__group_mean<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(source, fn(sale) { sale.item }), fn(sale) { Float{sale.cents} })) ?? panic("mean watch")
     labels: query<QueryTestSale>([QueryTestSale]{QueryTestSale{item: "core", cents: 1}})
     joined: query_watch<DataJoin<QueryTestSale, QueryTestSale>>(__query_inner_join<QueryTestSale, QueryTestSale>(source, labels, fn(sale) { sale.item }, fn(sale) { sale.item })) ?? panic("join watch")
     first: query_watch<QueryTestSale>(source.limit(2)) ?? panic("limit watch")
-    dear: query_watch<Int>(__query_min<QueryTestSale, Int>(__query_filter<QueryTestSale>(source, "", [String]{}, fn(sale) { sale.cents > 100 }), fn(sale) { sale.cents })) ?? panic("filtered min watch")
+    dear: query_watch<Int>(query_extreme<QueryTestSale, Int>(__query_filter<QueryTestSale>(source, "", [String]{}, fn(sale) { sale.cents > 100 }), fn(sale) { sale.cents }, false)) ?? panic("filtered min watch")
     assert_eq(watch_get<Int>(doubled) ?? panic("map"), [Int]{250, 80, 160, 180})
     assert_eq(watch_get<Int>(cheapest) ?? panic("min"), [Int]{40})
     assert_eq((watch_get<Group<String, Int>>(sums) ?? panic("sum"))[1].value, 130)

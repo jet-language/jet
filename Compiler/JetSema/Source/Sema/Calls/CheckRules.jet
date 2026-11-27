@@ -1,7 +1,9 @@
 // A marker's `check` rule (MarkerDecl.check) heard at
 // each call of what the marker marks: a function or method carrying it, or
 // a method called on a type carrying it. The rule runs before the call's
-// arguments bind. Its answer, a `CompilerRejection?`, is a body comptime
+// arguments bind, or, when one is a lambda, once they have bound, so the
+// lambda is heard as its parameter types it. Its answer, a
+// `CompilerRejection?`, is a body comptime
 // value like any `#run` site's: the first check of a body stages the call
 // (SemaComptimeBodySource.rule) as its row, and the driver runs every
 // staged call of one rule in one batch (sema_call_rule_batches), so the
@@ -154,7 +156,10 @@ sema_call_rules_heard_here: fn(scopes: SemaScopeTable) -> Bool Never! {
 // `frame`, and, for a method call, the receiver
 // `receiver` of type `receiver_type` written at `receiver_span`, whose
 // value the build knows as `receiver_known` (None when only the run knows
-// it). A stand-in call, which a registering call makes in place of a call
+// it). `bound` holds, by written argument, the type of the parameter the
+// argument bound to, once the call has bound its arguments
+// (sema_call_rules_wait_for_binding), and is empty before that. A stand-in
+// call, which a registering call makes in place of a call
 // the program does not write (sema_call_rules_hear_stand_in), is told from
 // the others at one name by its `site`, and names the file it stands for as
 // its `source`.
@@ -164,6 +169,7 @@ sema_call_rules_hear: fn(
     name: String,
     name_span: Span,
     args: [CallArg],
+    bound: [Type?],
     type_args: [Type],
     receiver: Expr?,
     receiver_type: Type?,
@@ -206,7 +212,7 @@ sema_call_rules_hear: fn(
         if sema_comptime_body_source_row(check.context, check.environment.module_identity, site_owner, rules[index].span, name_span) != None {
             next
         }
-        ^call: sema_rule_call_value(graph, callee, name, name_span, span, args, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, ^check)
+        ^call: sema_rule_call_value(graph, callee, name, name_span, span, args, bound, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, check)
         call.words[SEMA_CALL_RULE_PAIRED_WORD] = if rules[index].paired -> 1 else -> 0
         sema_call_rule_stage(^check, owner, site_owner, rules[index], call, name_span)
     }
@@ -236,7 +242,44 @@ sema_call_rules_hear_stand_in: fn(
     graph: check.program.registration_graph
     rules: sema_call_rules_of_type(graph, receiver_value.ty, check.environment.module_row)
     if rules.len() == 0 -> return false
-    sema_call_rules_hear(rules, None, name, name_span, args, [Type]{}, Val(receiver), Val(receiver_value.ty), None, receiver_value.span, source, site, frame, ^check).rejected
+    sema_call_rules_hear(rules, None, name, name_span, args, [Type?]{}, [Type]{}, Val(receiver), Val(receiver_value.ty), None, receiver_value.span, source, site, frame, check).rejected
+}
+
+// Whether the rules of a call with `args` wait for its arguments to bind:
+// a lambda takes its parameter types, its result and its effects from the
+// parameter it fills, so a rule hears it as that parameter's check gives it.
+sema_call_rules_wait_for_binding: fn(args: [CallArg]) -> Bool Never! {
+    loop argument in args {
+        if argument.expr == .Lambda(_, _) -> return true
+    }
+    false
+}
+
+// The type of the parameter each written argument of `args` bound to in
+// `binding`, for a rule that waited for the binding to hear the call by.
+sema_call_rules_bound_types: fn(params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg]) -> [Type?] Never! {
+    bound: loop index in 0..<args.len() -> {
+        slot: if index < binding.slots.len() -> binding.slots[index] else -> -1
+        if slot < 0 || slot >= params.len() -> Type?{None} else -> sema_call_parameter_type(params[slot])
+    }
+    bound
+}
+
+// After a call that waited for its binding (sema_call_rules_wait_for_binding)
+// checked with its errors held in `held`, from row `from` of the context's
+// body sources on: the call's value `checked` when its rules let it stand
+// (the held diagnostics are pushed), or None when one rejects it or the
+// call waits on their answer (sema_call_rules_hold).
+sema_call_rules_after_binding: fn(hearing_in: SemaCallRuleHearing, from: Int, held: ^^[Diagnostic], checked: ^^SemaCallChecked?, check: ^SemaBodyCheck) -> SemaCallChecked? {
+    if hearing_in.rejected -> return None
+    if !hearing_in.staged {
+        check.diagnostics.extend(held.move())
+        return checked.move()
+    }
+    ^hearing: hearing_in
+    hearing.from = from
+    if sema_call_rules_hold(hearing, held, check) -> return None
+    checked.move()
 }
 
 // The tables heard calls add rows to (SemaCheckContext.rule_tables). A
@@ -420,7 +463,8 @@ sema_call_rule_stage: fn(check: ^SemaBodyCheck, owner: String, site_owner: Strin
 // then the keys of its table (sema_rule_table_keys), then the TypeId of
 // each checked explicit type argument (`type_args`). An argument's span runs
 // over all it writes (sema_rule_arg_span), its `type` is the type its own
-// check gives it (`_` when that check fails), and its
+// check gives it (`_` when that check fails), a lambda's the type its check
+// against the parameter it bound to gives it (`bound`), and its
 // `value` the Dyn its value encodes to when the build knows that value
 // (sema_rule_value_dyn). A literal is heard as that check would hear it,
 // without the check (sema_rule_literal). A type name, which checks only
@@ -435,6 +479,7 @@ sema_rule_call_value: fn(
     name_span: Span,
     span: Span,
     args: [CallArg],
+    bound: [Type?],
     type_args: [Type],
     receiver_type: Type?,
     receiver_known: TComptimeValue?,
@@ -471,8 +516,9 @@ sema_rule_call_value: fn(
         }
         else -> heard.words.extend([Int]{0, 0, 0, 0, 0, 0, 0})
     }
-    loop argument in args {
-        heard_arg: sema_rule_literal(argument.expr) ?? sema_rule_heard_arg(argument.expr, ^check)
+    loop (index, argument) in args {
+        parameter: if argument.expr == .Lambda(_, _) && index < bound.len() -> bound[index] else -> Type?{None}
+        heard_arg: sema_rule_literal(argument.expr) ?? sema_rule_heard_arg(argument.expr, parameter, check)
         ^label: String?{None}
         if argument.label == .Val(written) -> label = Val("{written.name}")
         function: sema_rule_function_of(argument.expr, heard_arg.ty, argument.span, ^check)
@@ -520,12 +566,12 @@ sema_rule_identity: fn(graph: SemaRegistrationGraph, key: String, known: ^SemaRu
 }
 
 // The checked argument `expression` as a rule hears it: its own check with
-// no type expected, or, when that fails on a type name (`Checkout`,
+// `expected`, or, when that fails on a type name (`Checkout`,
 // `Box<Int>`), its check where the prelude `Type` is expected, which makes
 // it that type's `Type` value.
-sema_rule_probe: fn(expression: Expr, check: ^SemaBodyCheck) -> TExpr? {
+sema_rule_probe: fn(expression: Expr, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(expression, None, ^check, ^probe_diagnostics)
+    probed: sema_probe_expression(expression, expected, check, probe_diagnostics)
     if probed != None || sema_module_no_prelude(check.environment.*, check.program.*) {
         return probed
     }
@@ -570,11 +616,11 @@ sema_rule_literal: fn(expression: Expr) -> SemaRuleHeardArg? Never! {
     None
 }
 
-// An argument as its probe (sema_rule_probe) hears it: the probed type, `_`
-// when the probe fails, and what the build knows of its value, a Path's
-// text included.
-sema_rule_heard_arg: fn(expression: Expr, check: ^SemaBodyCheck) -> SemaRuleHeardArg {
-    probed: sema_rule_probe(expression, ^check)
+// An argument as its probe (sema_rule_probe) with `expected` hears it: the
+// probed type, `_` when the probe fails, and what the build knows of its
+// value, a Path's text included.
+sema_rule_heard_arg: fn(expression: Expr, expected: Type?, check: ^SemaBodyCheck) -> SemaRuleHeardArg {
+    probed: sema_rule_probe(expression, expected, check)
     ty: if probed == .Val(checked) -> checked.ty else -> Type.Named{name: "_"}
     ^known: if probed == .Val(checked) -> sema_rule_known(checked, check) else -> TComptimeValue?{None}
     if known == None && probed == .Val(checked) && (sema_builtin_handle_owner(checked.ty) ?? "") == "Path" {
