@@ -261,7 +261,8 @@ sema_stmt_check_subject_switch: fn(subject: Expr, arms: [SwitchArm], else_body: 
     it_frame: check.scopes.current
     bounds: checked_cost_integer_bounds(init)
     window: if init.kind == .Borrow(_, borrow_access) -> borrow_access == AccessConvention.Write else -> false
-    in_place: !window && sema_expression_source_reads_in_place(subject, check.scopes)
+    subject_has_view: window || sema_stmt_type_may_hold_view(check.program.*, check.environment.module_identity, init.ty)
+    in_place: !window && subject_has_view && sema_expression_source_reads_in_place(subject, check.scopes)
     access: if window -> AccessConvention.Write else -> AccessConvention.Read
     sema_ownership_declare_binding(^check.state, symbol, false)
     sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: it_frame, symbol: symbol, key: key, mutable: window, access: access, integer_bounds: bounds, string_view: false, compiler_builtin: false})
@@ -269,7 +270,9 @@ sema_stmt_check_subject_switch: fn(subject: Expr, arms: [SwitchArm], else_body: 
     // The arms' payload sources are rooted at the internal subject; the
     // subject it holds decides whether a payload moves out of a named place.
     sema_copy_site_note_subject(^check.state, INTERNAL_TABLE_SUBJECT, subject_span, subject)
-    ^_: sema_ownership_record_pattern_views(^check, INTERNAL_TABLE_SUBJECT, subject_span, [Expr]{subject}, access)
+    if subject_has_view {
+        ^_: sema_ownership_record_pattern_views(^check, INTERNAL_TABLE_SUBJECT, subject_span, [Expr]{subject}, access)
+    }
     ^it_local: checked_symbol_local(INTERNAL_TABLE_SUBJECT, subject_span, id, init.ty)
     it_local.generated = true
     it_local.integer_bounds = bounds
@@ -619,6 +622,15 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
         branch_fork: sema_ownership_fork(^check.state)
         sema_scope_enter(^check.scopes, ^check.state, "if.arm@{arms[arm_index].span.start}")
         sema_expression_declare_condition_bindings(arm_bindings, ^check, true)
+        if arm_bindings.len() == 0 && subject == .Ident(subject_name, _, _) && subject_name == INTERNAL_TABLE_SUBJECT {
+            if sema_scope_resolve(check.scopes, INTERNAL_TABLE_SUBJECT) == .Val(subject_symbol) {
+                loop view_index in 0..<check.state.views.len() {
+                    if check.state.views[view_index].carrier_id == subject_symbol.id {
+                        check.state.views[view_index].active = false
+                    }
+                }
+            }
+        }
         if value_tail {
             check.context.value_tail_span = sema_stmt_value_tail_marker(arms[arm_index].body)
         }
@@ -663,6 +675,15 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
     else_fork: sema_ownership_fork(^check.state)
     else_mark: sema_scope_mark(^check.scopes)
     if else_body == .Val(body) {
+        if subject == .Ident(subject_name, _, _) && subject_name == INTERNAL_TABLE_SUBJECT {
+            if sema_scope_resolve(check.scopes, INTERNAL_TABLE_SUBJECT) == .Val(subject_symbol) {
+                loop view_index in 0..<check.state.views.len() {
+                    if check.state.views[view_index].carrier_id == subject_symbol.id {
+                        check.state.views[view_index].active = false
+                    }
+                }
+            }
+        }
         complement: sema_stmt_else_presence_names(arms, check.scopes)
         if value_tail -> check.context.value_tail_span = sema_stmt_value_tail_marker(body)
         ^checked_else: if complement.len() == 0 -> sema_stmt_check_block(body, return_type, ^check, "if.else@{span.start}", loop_depth) else -> sema_stmt_check_else_complement(complement, body, span, return_type, ^check, loop_depth)

@@ -8,6 +8,7 @@ use jet_foundation.[
     Diagnostic,
     Expr,
     Lambda,
+    ModuleID,
     OrFallback,
     PlaceAccess,
     Span,
@@ -23,6 +24,14 @@ use jet_foundation.[
     expr_source_span,
     expr_span,
 ]
+
+sema_stmt_type_may_hold_view: fn(program: SemaProgramTables, module_identity: ModuleID, ty: Type) -> Bool {
+    if sema_stmt_view_access(ty) != None -> return true
+    if ty == .Named("_") -> return true
+    if program.registration_graph.mode == .Snapshot -> return true
+    ^seen: [U32:Bool]{}
+    sema_check_type_contains_view(program.registration_graph, module_identity, ty, ^seen)
+}
 
 sema_stmt_move_direct: fn(expr: Expr, check: ^SemaBodyCheck, consumer: String) -> Bool {
     if expr == {
@@ -206,10 +215,14 @@ sema_stmt_call_return_views_for_fields: fn(fields: [ExprField], context: SemaChe
 }
 
 sema_stmt_local_view_facts_for_expr: fn(expr: Expr, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: SemaCheckContext) -> [SemaCallReturnViewFact] {
-    sema_stmt_local_view_facts_inner(expr, scopes, ^state, context, false)
+    sema_stmt_local_view_facts_inner(expr, scopes, ^state, context, false, true)
 }
 
-sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: SemaCheckContext, aggregate: Bool) -> [SemaCallReturnViewFact] {
+sema_stmt_local_view_facts_for_expr_typed: fn(expr: Expr, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: SemaCheckContext, allow_aggregate: Bool) -> [SemaCallReturnViewFact] {
+    sema_stmt_local_view_facts_inner(expr, scopes, ^state, context, false, allow_aggregate)
+}
+
+sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: SemaCheckContext, aggregate: Bool, allow_aggregate: Bool) -> [SemaCallReturnViewFact] {
     if expr == {
         .Ident(name, _, _) -> {
             index: sema_scope_resolve_index(scopes, name) ?? return [SemaCallReturnViewFact]{}
@@ -256,7 +269,7 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
             return result
         }
         .Field(base, member, _, _) | .OptField(base, member, _, _, _, _) -> {
-            source: sema_stmt_local_view_facts_inner(base, scopes, ^state, context, aggregate)
+            source: sema_stmt_local_view_facts_inner(base, scopes, ^state, context, aggregate, allow_aggregate)
             ^result: [SemaCallReturnViewFact]{}
             dotted: ".{member}"
             loop fact in source {
@@ -273,9 +286,9 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
             }
             return result
         }
-        .Paren(value, _, _) | .Tainted(value, _, _, _) | .Try(value, _, _, _, _) | .Present(value, _, _) | .Ok(value, _, _) -> return sema_stmt_local_view_facts_inner(value, scopes, ^state, context, aggregate)
+        .Paren(value, _, _) | .Tainted(value, _, _, _) | .Try(value, _, _, _, _) | .Present(value, _, _) | .Ok(value, _, _) -> return sema_stmt_local_view_facts_inner(value, scopes, ^state, context, aggregate, allow_aggregate)
         .Place(value, access, _, _) -> {
-            ^facts: sema_stmt_local_view_facts_inner(value, scopes, ^state, context, aggregate)
+            ^facts: sema_stmt_local_view_facts_inner(value, scopes, ^state, context, aggregate, allow_aggregate)
             if aggregate && access == PlaceAccess.Write {
                 loop index in 0..<facts.len() {
                     if facts[index].slot.len() == 0 -> facts[index].access = AccessConvention.Write
@@ -283,11 +296,15 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
             }
             return facts
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> return sema_stmt_local_view_facts_fields(fields, false, scopes, ^state, context)
+        .StructLit(_, _, _, _, fields, _, _, _) -> {
+            if !allow_aggregate -> return [SemaCallReturnViewFact]{}
+            return sema_stmt_local_view_facts_fields(fields, false, scopes, ^state, context)
+        }
         // `Domain{ value: view }` with a written head: the same named fields,
         // but only those whose declared type holds a view; any other field
         // stores its own copy.
         .TypedLit(_, body, _, _) -> {
+            if !allow_aggregate -> return [SemaCallReturnViewFact]{}
             if body == .Fields(fields) {
                 return sema_stmt_local_view_facts_fields(fields, true, scopes, ^state, context)
             }
@@ -310,11 +327,11 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
                     return [SemaCallReturnViewFact]{SemaCallReturnViewFact{slot: [String]{}, access: AccessConvention.Write, places: pin_places, sources: [ViewSourcePath]{}}}
                 }
             }
-            if args.len() > 0 && sema_stmt_is_enum_ctor(receiver, method, scopes) {
+            if allow_aggregate && args.len() > 0 && sema_stmt_is_enum_ctor(receiver, method, scopes) {
                 ^result: [SemaCallReturnViewFact]{}
                 loop (arg_index, arg) in args {
                     member: if arg.label == .Val(lbl) -> lbl.name else -> "{arg_index}"
-                    loop fact in sema_stmt_local_view_facts_inner(arg.expr, scopes, ^state, context, true) {
+                    loop fact in sema_stmt_local_view_facts_inner(arg.expr, scopes, ^state, context, true, true) {
                         ^slot: [String]{method, member}
                         loop part in fact.slot -> slot.push(part)
                         arg_span: if fact.span == None -> Val(expr_source_span(arg.expr)) else -> fact.span
@@ -332,9 +349,10 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
             return [SemaCallReturnViewFact]{SemaCallReturnViewFact{slot: [String]{}, access: AccessConvention.Read, places: places, sources: [ViewSourcePath]{}}}
         }
         .EnumLit(_, variant, _, args, _, _, _) -> {
+            if !allow_aggregate -> return [SemaCallReturnViewFact]{}
             if variant == "Val" && args.len() == 1 {
                 if args[0] == .Positional(inner) {
-                    return sema_stmt_local_view_facts_inner(inner, scopes, ^state, context, true)
+                    return sema_stmt_local_view_facts_inner(inner, scopes, ^state, context, true, true)
                 }
             }
             ^result: [SemaCallReturnViewFact]{}
@@ -342,7 +360,7 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
                 if arg == {
                     .Positional(inner) -> {
                         member: "{arg_index}"
-                        loop fact in sema_stmt_local_view_facts_inner(inner, scopes, ^state, context, true) {
+                        loop fact in sema_stmt_local_view_facts_inner(inner, scopes, ^state, context, true, true) {
                             ^slot: [String]{variant, member}
                             loop part in fact.slot -> slot.push(part)
                             arg_span: if fact.span == None -> Val(expr_source_span(inner)) else -> fact.span
@@ -350,7 +368,7 @@ sema_stmt_local_view_facts_inner: fn(expr: Expr, scopes: SemaScopeTable, state: 
                         }
                     }
                     .Named(field_name, inner) -> {
-                        loop fact in sema_stmt_local_view_facts_inner(inner, scopes, ^state, context, true) {
+                        loop fact in sema_stmt_local_view_facts_inner(inner, scopes, ^state, context, true, true) {
                             ^slot: [String]{variant, field_name}
                             loop part in fact.slot -> slot.push(part)
                             arg_span: if fact.span == None -> Val(expr_source_span(inner)) else -> fact.span
@@ -386,7 +404,7 @@ sema_stmt_local_view_facts_fields: fn(fields: [ExprField], typed: Bool, scopes: 
         if (typed || sema_string_view_is_slice_call(field.value)) && !sema_stmt_view_field_value(field.value, context) {
             next
         }
-        loop fact in sema_stmt_local_view_facts_inner(field.value, scopes, ^state, context, true) {
+        loop fact in sema_stmt_local_view_facts_inner(field.value, scopes, ^state, context, true, true) {
             ^slot: [String]{field.name}
             loop part in fact.slot -> slot.push(part)
             span: if fact.span == None -> Val(expr_source_span(field.value)) else -> fact.span
@@ -502,10 +520,10 @@ sema_stmt_copy_operand: fn(expr: Expr) -> Expr? Never! {
     }
 }
 
-sema_stmt_record_return_views: fn(expr: Expr, ty: Type, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
+sema_stmt_record_return_views: fn(expr: Expr, ty: Type, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
     ^call_facts: sema_stmt_call_return_views_for_expr(expr, context)
-    if sema_stmt_has_struct_view_source(expr) {
-        loop fact in sema_stmt_local_view_facts_for_expr(expr, scopes, ^state, context) {
+    if may_hold_view && sema_stmt_has_struct_view_source(expr) {
+        loop fact in sema_stmt_local_view_facts_for_expr_typed(expr, scopes, ^state, context, may_hold_view) {
             call_facts.push(fact)
         }
     }
@@ -536,7 +554,7 @@ sema_stmt_record_return_views: fn(expr: Expr, ty: Type, scopes: SemaScopeTable, 
         }
         return valid
     }
-    local_facts: sema_stmt_local_view_facts_for_expr(expr, scopes, ^state, context)
+    local_facts: sema_stmt_local_view_facts_for_expr_typed(expr, scopes, ^state, context, may_hold_view)
     if local_facts.len() > 0 {
         ^valid: true
         direct_view: sema_stmt_view_access(ty) != None
@@ -656,7 +674,7 @@ sema_stmt_whole_list_window: fn(value: Expr, check: ^SemaBodyCheck) -> Expr? {
     Val(Expr.Slice{base: value, start: Expr.Int{value: 0, span: span, width: None, raw: None, id: AST_NODE_GENERATED}, end: length, range: Val(whole), span: span, id: AST_NODE_GENERATED})
 }
 
-sema_stmt_record_binding_views: fn(binding: Binding, init_ty: Type, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
+sema_stmt_record_binding_views: fn(binding: Binding, init_ty: Type, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
     if sema_pin_record_binding(^state, binding, init_ty, scopes) -> return true
     // `_: view_call(..)` discards the value at once: no local holds the
     // view, so there is no loan to record (and no binding to carry it).
@@ -682,11 +700,11 @@ sema_stmt_record_binding_views: fn(binding: Binding, init_ty: Type, scopes: Sema
     ^call_facts: sema_stmt_call_return_views_for_expr(binding.init, context)
     // A copy of a value holding views carries the same views into the binding.
     copied: sema_stmt_copy_operand(binding.init)
-    if sema_stmt_has_struct_view_source(binding.init) || copied != None {
+    if (may_hold_view && sema_stmt_has_struct_view_source(binding.init)) || copied != None {
         // A struct that stores a view is a new carrier of its places: it
         // conflicts with another live view of them as a window would. A
         // carrier whose open is rejected holds no loan.
-        loop fact in sema_stmt_local_view_facts_for_expr(copied ?? binding.init, scopes, ^state, context) {
+        loop fact in sema_stmt_local_view_facts_for_expr_typed(copied ?? binding.init, scopes, ^state, context, may_hold_view) {
             if fact.places.len() > 0 && !sema_ownership_check_binding_view_conflicts(state, binding.name, binding.name_span, binding.init, fact.places, fact.access, scopes, ^diagnostics) {
                 return true
             }
@@ -720,7 +738,7 @@ sema_stmt_record_binding_views: fn(binding: Binding, init_ty: Type, scopes: Sema
         sema_stmt_store_local_view_provenance(local_key, call_facts, ^context)
         return valid
     }
-    local_facts: sema_stmt_local_view_facts_for_expr(binding.init, scopes, ^state, context)
+    local_facts: sema_stmt_local_view_facts_for_expr_typed(binding.init, scopes, ^state, context, may_hold_view)
     if local_facts.len() > 0 {
         ^owner_facts: [SemaOwnershipCallViewFact]{}
         ^valid: true
