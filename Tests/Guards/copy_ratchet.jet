@@ -10,9 +10,48 @@ COPY_RATCHET_ROOT: "Compiler"
 
 COPY_RATCHET_LEDGER: "Tests/Guards/copy_ratchet/ceilings.tsv"
 
-COPY_RATCHET_CALL: ".copy()"
-
-copy_ratchet_count: fn(text: String) -> Int { text.split(COPY_RATCHET_CALL).to_list().len() - 1 }
+copy_ratchet_count: fn(text: String) -> Int Never! {
+    raw: text.bytes()
+    n: raw.len()
+    ^count: 0
+    ^i: 0
+    ^in_str: false
+    ^in_comment: false
+    loop i < n {
+        b: raw[i]
+        if in_comment {
+            if b == (U8{10}) -> in_comment = false
+            i += 1
+            next
+        }
+        if in_str {
+            if b == (U8{92}) && i + 1 < n {
+                i += 2
+                next
+            }
+            if b == (U8{34}) -> in_str = false
+            i += 1
+            next
+        }
+        if b == (U8{47}) && i + 1 < n && raw[i + 1] == (U8{47}) {
+            in_comment = true
+            i += 2
+            next
+        }
+        if b == (U8{34}) {
+            in_str = true
+            i += 1
+            next
+        }
+        if b == (U8{46}) && i + 7 <= n && raw[i + 1] == (U8{99}) && raw[i + 2] == (U8{111}) && raw[i + 3] == (U8{112}) && raw[i + 4] == (U8{121}) && raw[i + 5] == (U8{40}) && raw[i + 6] == (U8{41}) {
+            count += 1
+            i += 7
+            next
+        }
+        i += 1
+    }
+    count
+}
 
 copy_ratchet_scan: fn(path: String, counts: ^[String:Int]) {
     kind: copy_ratchet_files.stat(path) ?? return
@@ -84,7 +123,7 @@ copy_ratchet_problems: fn(counts: [String:Int], ledger: String) -> [String] {
 }
 
 #Test("the copy ratchet reports a new copy, a missed drop and a stale row") {
-    assert_eq(copy_ratchet_count("a.copy() b.copy()\n// c.copy()"), 3)
+    assert_eq(copy_ratchet_count("a.copy() b.copy()\n// c.copy()\n\"d.copy()\""), 2)
     assert_eq(copy_ratchet_count("copy() .copy"), 0)
     ledger: "# comment\nA.jet\t2\nB.jet\t3\nC.jet\t1\n"
     counts: [String:Int]{"A.jet": 3, "B.jet": 1, "D.jet": 1}

@@ -28,26 +28,19 @@ use jet_foundation.[
 
 SemaEveryFieldTarget: struct {
     symbol_id: SymbolID,
-    type_name: String,
+    module_index: Int,
+    nominal_row: Int,
     display_name: String,
     type_args: [Type]?,
-    stored_fields: [String],
     marker_span: Span,
 }
 
 // Check every `#EveryField(of: T)` marker attached to `func` against its
 // checked `flat` body. Skips zero-marker functions immediately.
 sema_every_field_check_function: fn(func: Func, flat: FnBody, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta], diagnostics: ^[Diagnostic]) {
-    ^markers: [Marker]{}
-    loop marker in func.markers {
-        if !marker.negated && sema_marker_is_hook(marker, MarkerHook.EveryField) {
-            markers.push(marker.copy())
-        }
-    }
-    if markers.len() == 0 -> return
-
     ^targets: [SemaEveryFieldTarget]{}
-    loop marker in markers {
+    loop marker in func.markers {
+        if marker.negated || !sema_marker_is_hook(marker, MarkerHook.EveryField) -> next
         target: sema_every_field_resolve_target(marker, environment, program, generic_params, diagnostics) ?? next
         if sema_every_field_target_duplicate(targets, target) {
             diagnostics.push(sema_error("E0974", marker.span, "duplicate `#EveryField` marker for `{target.display_name}`", "each struct needs at most one `#EveryField` marker on a function", "remove the duplicate `#EveryField` marker"))
@@ -67,14 +60,17 @@ sema_every_field_check_function: fn(func: Func, flat: FnBody, environment: SemaS
         }
     }
 
+    graph: program.registration_graph
     loop target in targets {
         read: sema_every_field_collect_reads(tree, written, target, environment, program, generic_params, type_delta)
+        nominal: graph.modules[target.module_index].nominals[target.nominal_row]
         ^missed: [String]{}
-        loop field_name in target.stored_fields {
-            if read.get(field_name) == None -> missed.push(field_name.copy())
+        loop field in nominal.fields {
+            if field.computed -> next
+            if read.get(field.symbol.name) == None -> missed.push("`{field.symbol.name}`")
         }
         if missed.len() > 0 {
-            listed: (loop name in missed -> "`{name}`").join(", ")
+            listed: missed.join(", ")
             noun: if missed.len() == 1 -> "field" else -> "fields"
             what: "function `{func.name}` never reads stored {noun} {listed} of `{target.display_name}`"
             why: "`#EveryField(of: {target.display_name})` requires the body to directly read every stored field of `{target.display_name}` — plain writes, `..` rest patterns, `_` discards, and passing the whole value to another function do not count"
@@ -84,32 +80,37 @@ sema_every_field_check_function: fn(func: Func, flat: FnBody, environment: SemaS
     }
 }
 
-sema_every_field_expr_to_type: fn(expr: Expr) -> Type? Never! {
+sema_every_field_resolve_expr_type: fn(expr: Expr, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Type? Never! {
     if expr == {
-        .Paren(inner, _, _) -> sema_every_field_expr_to_type(inner)
-        .TypeValue(ty, _, _) -> Val(ty.copy())
-        .Ident(name, _, _) -> Val(Type.Named{name: name.copy()})
+        .Paren(inner, _, _) -> sema_every_field_resolve_expr_type(inner, environment, program, generic_params)
+        .TypeValue(ty, _, _) -> Val(sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, ty, environment.module_identity, generic_params)))
+        .Ident(name, _, _) -> Val(sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, Type.Named{name: "{name}"}, environment.module_identity, generic_params)))
         .Field(_, _, _, _) -> {
             path: sema_marker_rules_argument_path(expr) ?? return None
-            Val(Type.Named{name: path})
+            Val(sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, Type.Named{name: path}, environment.module_identity, generic_params)))
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) -> None
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _) -> None
     }
 }
 
-sema_every_field_unwrap_tag: fn(ty: Type) -> Type Never! {
-    if ty == .Tagged(_, inner) -> return sema_every_field_unwrap_tag(inner)
-    ty.copy()
+sema_every_field_unwrap_tag: fn(ty: ^^Type) -> Type Never! {
+    ^current: ty
+    loop {
+        if current == .Tagged(_, inner) {
+            current = inner
+        } else {
+            return current
+        }
+    }
 }
 
 sema_every_field_resolve_target: fn(marker: Marker, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> SemaEveryFieldTarget? {
     if marker.args.len() != 1 -> return None
     arg_expr: sema_marker_rules_marker_expression(marker, 0) ?? return None
-    written: sema_every_field_expr_to_type(arg_expr) ?? {
+    resolved: sema_every_field_resolve_expr_type(arg_expr, environment, program, generic_params) ?? {
         diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: ...)` requires a struct type", "`#EveryField` checks every stored field of one struct type", "pass a struct type name, such as `#EveryField(of: Order)`"))
         return None
     }
-    resolved: sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, written, environment.module_identity, generic_params))
     graph: program.registration_graph
     row_ref: sema_type_resolve_nominal_row(graph, resolved, environment.module_identity) ?? {
         shown: type_name(resolved)
@@ -130,25 +131,22 @@ sema_every_field_resolve_target: fn(marker: Marker, environment: SemaScopeEnviro
     display_name: if type_args == .Val(args) -> {
         shown_args: (loop arg in args -> type_name(arg)).join(", ")
         "{nominal.symbol.name}<{shown_args}>"
-    } else -> nominal.symbol.name.copy()
+    } else -> "{nominal.symbol.name}"
     // Check stored-field visibility fail-closed: a caller that cannot see a
     // private stored field cannot exhaustively cover the struct.
     ^inline_module: Span?{None}
     if nominal.source == .SourceAST(item) {
         if item == .Struct(declared) -> inline_module = declared.inline_module
     }
-    ^stored_fields: [String]{}
     ^inaccessible: [String]{}
     loop field in nominal.fields {
         if field.computed -> next
         if !sema_expression_field_visible(field.symbol.visibility == 2, field.symbol.visibility == 1, nominal.symbol.module_identity, inline_module, marker.span, false, environment, program) {
-            inaccessible.push(field.symbol.name.copy())
-            next
+            inaccessible.push("`{field.symbol.name}`")
         }
-        stored_fields.push(field.symbol.name.copy())
     }
     if inaccessible.len() > 0 {
-        listed: (loop name in inaccessible -> "`{name}`").join(", ")
+        listed: inaccessible.join(", ")
         noun: if inaccessible.len() == 1 -> "field" else -> "fields"
         verb: if inaccessible.len() == 1 -> "is" else -> "are"
         diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: {display_name})` cannot check inaccessible private {noun} {listed}", "stored {noun} {listed} on `{display_name}` {verb} not visible in this module, so this function cannot read every stored field of `{display_name}`", "move this `#EveryField` function into `{nominal.symbol.name}`'s module, or make {listed} visible"))
@@ -156,10 +154,10 @@ sema_every_field_resolve_target: fn(marker: Marker, environment: SemaScopeEnviro
     }
     Val(SemaEveryFieldTarget{
         symbol_id: nominal.symbol.id,
-        type_name: nominal.symbol.name.copy(),
+        module_index: row_ref.module_index,
+        nominal_row: row_ref.row,
         display_name: display_name,
         type_args: type_args,
-        stored_fields: stored_fields,
         marker_span: marker.span,
     })
 }
@@ -249,22 +247,22 @@ sema_every_field_variant_payload_types: fn(enum_ty: Type, variant_name: String, 
 
 sema_every_field_option_inner: fn(subject_ty: Type?) -> Type? Never! {
     st: subject_ty ?? return None
-    unwrapped: sema_every_field_unwrap_tag(st)
-    if unwrapped == .Option(value_ty) -> return Val(value_ty)
+    if st == .Tagged(_, inner) -> return sema_every_field_option_inner(Val(inner))
+    if st == .Option(value_ty) -> return Val(value_ty)
     None
 }
 
 sema_every_field_result_part: fn(subject_ty: Type?, is_ok: Bool) -> Type? Never! {
     st: subject_ty ?? return None
-    unwrapped: sema_every_field_unwrap_tag(st)
-    if unwrapped == .Result(ok_ty, err_ty) -> return Val(if is_ok -> ok_ty else -> err_ty)
+    if st == .Tagged(_, inner) -> return sema_every_field_result_part(Val(inner), is_ok)
+    if st == .Result(ok_ty, err_ty) -> return Val(if is_ok -> ok_ty else -> err_ty)
     None
 }
 
 sema_every_field_list_elem: fn(subject_ty: Type?) -> Type? Never! {
     st: subject_ty ?? return None
-    unwrapped: sema_every_field_unwrap_tag(st)
-    if unwrapped == {
+    if st == .Tagged(_, inner) -> return sema_every_field_list_elem(Val(inner))
+    if st == {
         .List(inner) | .FixedList(inner, _) -> Val(inner)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -272,8 +270,8 @@ sema_every_field_list_elem: fn(subject_ty: Type?) -> Type? Never! {
 
 sema_every_field_map_value: fn(subject_ty: Type?) -> Type? Never! {
     st: subject_ty ?? return None
-    unwrapped: sema_every_field_unwrap_tag(st)
-    if unwrapped == .Map(_, _, value_ty) -> return Val(value_ty)
+    if st == .Tagged(_, inner) -> return sema_every_field_map_value(Val(inner))
+    if st == .Map(_, _, value_ty) -> return Val(value_ty)
     None
 }
 
@@ -420,9 +418,8 @@ sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: 
             }
         }
         if kind == .OptField(base, member, _) {
-            if sema_every_field_node_type(interner, type_delta, tree, base) == .Val(base_ty) {
-                unwrapped: sema_every_field_unwrap_tag(base_ty)
-                if unwrapped == .Option(inner) && sema_every_field_type_matches(inner, target, environment, program, generic_params) {
+            if sema_every_field_option_inner(sema_every_field_node_type(interner, type_delta, tree, base)) == .Val(inner) {
+                if sema_every_field_type_matches(inner, target, environment, program, generic_params) {
                     read[member] = true
                 }
             }
