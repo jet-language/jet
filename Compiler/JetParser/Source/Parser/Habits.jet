@@ -17,6 +17,7 @@ use {
     ]
     jet_lexer.[
         TOKEN_AND_AND,
+        TOKEN_CARET,
         TOKEN_COLON,
         TOKEN_DOT_DOT,
         TOKEN_EOF,
@@ -34,6 +35,7 @@ use {
         TOKEN_SEMI,
         TOKEN_STAR,
         TOKEN_STRING,
+        TOKEN_TILDE,
         Token,
     ]
 }
@@ -343,6 +345,10 @@ parser_operator_habit_kind: fn(state: ^JetParserState, operator: Int) -> Int Nev
     if (operator == TOKEN_EQ_EQ || operator == TOKEN_NOT_EQ) && parser_kind_at(^state, 1) == TOKEN_EQ && parser_lookahead(^state, 1).span.start == parser_current(^state).span.end {
         return operator
     }
+    // `a ^ b`: `^` is the write mark, never an operator; exclusive-or is `~`.
+    if operator == TOKEN_CARET && parser_habit_operand_ahead(^state, 1) {
+        return TOKEN_TILDE
+    }
     0
 }
 
@@ -355,14 +361,19 @@ parser_report_operator_habit: fn(state: ^JetParserState, jet_kind: Int) {
         TOKEN_AND_AND -> "&&"
         TOKEN_OR_OR -> "||"
         TOKEN_EQ_EQ -> "=="
+        TOKEN_TILDE -> "~"
         else -> "!="
     }
-    // `is not`, `===` and `!==` are two tokens.
-    two: token.kind != TOKEN_IDENT || jet_kind == TOKEN_NOT_EQ
+    // `is not`, `===` and `!==` are two tokens; `^` is one.
+    two: (token.kind != TOKEN_IDENT && token.kind != TOKEN_CARET) || jet_kind == TOKEN_NOT_EQ
     end: if two -> parser_lookahead(^state, 1).span.end else -> token.span.end
     span: Span{start: token.span.start, end: end}
     written: parser_source_slice(state, span.start, span.end)
-    why: if jet_kind == TOKEN_AND_AND || jet_kind == TOKEN_OR_OR -> "Jet joins conditions with `&&` and `||`" else -> "Jet compares any two values, `None` included, with `==` and `!=`, which never convert either side"
+    why: if {
+        jet_kind == TOKEN_AND_AND || jet_kind == TOKEN_OR_OR -> "Jet joins conditions with `&&` and `||`"
+        jet_kind == TOKEN_TILDE -> "`^` marks a changeable name and is never an operator; Jet's exclusive-or is `~` and a power is `x.pow(n)`"
+        else -> "Jet compares any two values, `None` included, with `==` and `!=`, which never convert either side"
+    }
     parser_add_habit(^state, span, "`{written}` is spelled `{jet}` in Jet", why, "write `{jet}`", TextEdit{span: span, new_text: jet}, [TextEdit]{})
     if two -> parser_bump(^state)
 }

@@ -973,10 +973,11 @@ as a complete statement or `??` fallback. `next()`, `.next()`, and `next: fn`
 remain ordinary identifier uses; a value named `next` after `??` needs
 parentheses: `value ?? (next)`.
 
-In an `if` or `loop` header, `{` opens the body, so a typed literal can't
-follow a comparison or `in` there: `if a > I32{0} ->` reads `{0}` as the body
-and reports **E0637**. Compare with a plain number (`if a > 0 ->`), or group
-the literal: `if a > (I32{0}) ->`.
+In an `if` or `loop` header, a typed literal head whose `{` touches it opens
+the literal (`if Point{x: 1, y: 2} == p {`, `if a > I32{0} {`,
+`loop word in [String]{"x", "y"} {`), while a `{` after a space opens the
+body (`if x == Point {` compares with the value `Point`). `jet fmt` never
+puts a space between a type and its `{`.
 
 ## Compile-time names and staged syntax
 

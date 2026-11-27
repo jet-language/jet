@@ -648,13 +648,20 @@ parser_typed_literal_head_ahead: fn(state: ^JetParserState) -> Bool Never! {
     false
 }
 
-// A typed literal head right after a comparison or `in`, whose `{` touches
-// the head and whose closing `}` is followed by a body (`->` or `{`): the
-// header form `if a > I32{0} -> …` that a header can't read.
+// A typed literal in an `if` or `loop` header: a PascalCase head whose `{`
+// touches it opens the literal, wherever the head sits in the header
+// (`if Point{x: 1} == p {`, `if a > I32{0} {`); a `{` after a space opens the
+// body. A collection head (`[String]{…}`) reads the same way straight after a
+// comparison or `in`.
 parser_header_typed_literal_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    before: parser_kind_at(^state, -1)
-    if !parser_expression_comparison_token(before) && before != TOKEN_KW_IN -> return false
     if !parser_typed_literal_head_ahead(^state) -> return false
+    head: parser_current(^state)
+    if head.kind == TOKEN_IDENT {
+        if !parser_pascal_name(parser_value(state, head)) -> return false
+    } else {
+        before: parser_kind_at(^state, -1)
+        if !parser_expression_comparison_token(before) && before != TOKEN_KW_IN -> return false
+    }
     // The literal's `{`: the first one outside the head's `[…]` and `<…>`.
     ^open: -1
     ^nested: 0
@@ -670,23 +677,7 @@ parser_header_typed_literal_ahead: fn(state: ^JetParserState) -> Bool Never! {
         }
         index += 1
     }
-    if open <= 0 || state.tokens[open - 1].span.end != state.tokens[open].span.start -> return false
-    ^depth: 0
-    index = open
-    loop index < state.tokens.len() {
-        kind: state.tokens[index].kind
-        if kind == TOKEN_EOF -> return false
-        if kind == TOKEN_LBRACE -> depth += 1
-        if kind == TOKEN_RBRACE {
-            depth -= 1
-            if depth == 0 {
-                after: parser_lookahead_kind_forward(state, index + 1, 0)
-                return after == TOKEN_UNIFIED_ARROW || after == TOKEN_LBRACE
-            }
-        }
-        index += 1
-    }
-    false
+    open > 0 && state.tokens[open - 1].span.end == state.tokens[open].span.start
 }
 
 parser_literal_fields_ahead: fn(state: ^JetParserState) -> Bool Never! {
@@ -1124,16 +1115,12 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
         typed: parser_try_parse_typed_literal(^state, depth + 1)
         if typed == .Val(parsed) -> return parsed
     }
-    // In an `if` or `loop` header `{` opens the body, so a typed literal
-    // straight after a comparison or `in` can't be read there. When its
-    // closing `}` is followed by the body, one diagnostic names the cause and
-    // the literal is still parsed, so the body after it checks.
+    // In an `if` or `loop` header a `{` after a space opens the body, while a
+    // typed literal head whose `{` touches it opens the literal
+    // (parser_header_typed_literal_ahead).
     if !allow_struct_lit && parser_header_typed_literal_ahead(^state) {
         typed: parser_try_parse_typed_literal(^state, depth + 1)
-        if typed == .Val(parsed) {
-            parser_add_error_code(^state, "E0637", parsed.span, "the `{{` of this typed literal is read as the start of the body", "in an `if` or `loop` header, `{{` opens the body, so `a > I32{{0}}` reads as `a > I32` followed by the body `{{0}}`", "compare with a plain number, as in `if a > 0 ->`, or group the literal, as in `if a > (I32{{0}}) ->`")
-            return parsed
-        }
+        if typed == .Val(parsed) -> return parsed
     }
     if kind == TOKEN_LT_GT -> return parser_parse_pipe_value(^state, token)
     if kind == TOKEN_IDENT && parser_text_prefix_ahead(^state) {
