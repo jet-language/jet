@@ -1925,7 +1925,7 @@ sema_expression_typed_literal_printable: fn(ty: Type, environment: SemaScopeEnvi
 // `parse` is required unless `grammar` is declared; `build` is required unless
 // the owner is `distinct String`; `scan_end`, `highlight`, `format`, `accepts`,
 // and `encode_hole` are optional.
-SemaExpressionCheckedTextTarget: struct {
+SemaExpressionDSLTarget: struct {
     owner: Symbol,
     implementation_module_identity: ModuleID,
     parse: SemaRegistrationFunction?,
@@ -1939,16 +1939,16 @@ SemaExpressionCheckedTextTarget: struct {
     string_backed: Bool,
 }
 
-SemaExpressionCheckedTextLiteral: struct {
+SemaExpressionDSLLiteral: struct {
     handled: Bool,
     value: TExpr?,
 }
 
 // A boundary head the program has not imported (`DateTime`, `Regex`, `Complex`,
 // or the `Path` runtime handle) resolves to its owner module's `impl T.DSL`.
-// Once the registration index is built, only `checked_text_impl_rows` (indexed
+// Once the registration index is built, only `dsl_impl_rows` (indexed
 // `DSL` impl rows) are scanned so ordinary structs cost zero walks.
-sema_expression_checked_text_target: fn(head: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> SemaExpressionCheckedTextTarget? {
+sema_expression_dsl_target: fn(head: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> SemaExpressionDSLTarget? {
     name: if head == {
         .Named(value) -> value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
@@ -1976,17 +1976,17 @@ sema_expression_checked_text_target: fn(head: Type, environment: SemaScopeEnviro
     head_module: if owner == None -> boundary_head_owner_module(name) else -> None
     if owner == None && head_module == None -> return None
     if graph.impl_traits_indexed {
-        loop impl_row in graph.checked_text_impl_rows {
-            found: sema_expression_checked_text_impl_target(graph, impl_row.module_index, impl_row.row, owner, identity_key, name, head_module, string_backed) ?? next
+        loop impl_row in graph.dsl_impl_rows {
+            found: sema_expression_dsl_impl_target(graph, impl_row.module_index, impl_row.row, owner, identity_key, name, head_module, string_backed) ?? next
             return Val(found)
         }
     } else {
         loop graph_module_index in 0..<graph.modules.len() {
             loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
-                if !sema_type_graph_is_checked_text_impl(graph, graph.modules[graph_module_index].impls[implementation_index]) {
+                if !sema_type_graph_is_dsl_impl(graph, graph.modules[graph_module_index].impls[implementation_index]) {
                     next
                 }
-                found: sema_expression_checked_text_impl_target(graph, graph_module_index, implementation_index, owner, identity_key, name, head_module, string_backed) ?? next
+                found: sema_expression_dsl_impl_target(graph, graph_module_index, implementation_index, owner, identity_key, name, head_module, string_backed) ?? next
                 return Val(found)
             }
         }
@@ -2024,7 +2024,7 @@ sema_expression_checked_text_target: fn(head: Type, environment: SemaScopeEnviro
                     if method.symbol.name == "accepts" -> accepts_fn = Val(method)
                 }
                 if (parse_fn != None || grammar_fn != None) && (string_backed || build_fn != None) {
-                    return Val(SemaExpressionCheckedTextTarget{
+                    return Val(SemaExpressionDSLTarget{
                         owner: registered.symbol,
                         implementation_module_identity: graph.modules[registered_row.module_index].module_identity,
                         parse: parse_fn,
@@ -2044,7 +2044,7 @@ sema_expression_checked_text_target: fn(head: Type, environment: SemaScopeEnviro
     None
 }
 
-sema_expression_checked_text_impl_target: fn(graph: SemaRegistrationGraph, module_index: Int, row: Int, owner: Symbol?, identity_key: String, name: String, head_module: String?, string_backed: Bool) -> SemaExpressionCheckedTextTarget? {
+sema_expression_dsl_impl_target: fn(graph: SemaRegistrationGraph, module_index: Int, row: Int, owner: Symbol?, identity_key: String, name: String, head_module: String?, string_backed: Bool) -> SemaExpressionDSLTarget? {
     if owner == .Val(nominal) {
         if graph.modules[module_index].impls[row].target_identity_key != identity_key && (module_is_none(graph.modules[module_index].impls[row].target_module_identity) || graph.modules[module_index].impls[row].target_module_identity != nominal.module_identity || graph.modules[module_index].impls[row].target_type_name != nominal.name) {
             return None
@@ -2074,7 +2074,7 @@ sema_expression_checked_text_impl_target: fn(graph: SemaRegistrationGraph, modul
         if m.symbol.name == "accepts" -> accepts_fn = Val(m)
     }
     if (parse_fn == None && grammar_fn == None) || (!string_backed && build_fn == None) -> return None
-    Val(SemaExpressionCheckedTextTarget{
+    Val(SemaExpressionDSLTarget{
         owner: owner ?? graph.modules[module_index].impls[row].symbol,
         implementation_module_identity: graph.modules[module_index].module_identity,
         parse: parse_fn,
@@ -2089,7 +2089,7 @@ sema_expression_checked_text_impl_target: fn(graph: SemaRegistrationGraph, modul
     })
 }
 
-sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_dsl_static_method_call: fn(receiver: Expr, method_name: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     type_name_value: if receiver == {
         .Ident(name, _, _) -> name
         .Field(_, _, _, _) -> {
@@ -2101,7 +2101,7 @@ sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name:
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
     }
-    target: sema_expression_checked_text_target(Type.Named{name: type_name_value}, check.environment.*, check.program.*, ^check.scopes) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    target: sema_expression_dsl_target(Type.Named{name: type_name_value}, check.environment.*, check.program.*, ^check.scopes) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     // `SQL.raw` is the one audited raw-SQL escape: require an `#Unsafe` gate
     // and a mandatory non-empty reason argument before delegating to `SQL.raw`.
     if target.build != None && method_name == "raw" && (type_name_value == "SQL" || type_name_value.ends_with(".SQL")) {
@@ -2132,7 +2132,7 @@ sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name:
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if method_name == "raw" {
-        return sema_expression_checked_text_raw(target, type_name_value, method_span, args, expected, ^check)
+        return sema_expression_dsl_raw(target, type_name_value, method_span, args, expected, ^check)
     }
     if method_name == "from" && target.build == None {
         return sema_expression_dsl_distinct_from(target, type_name_value, method_span, args, expected, ^check)
@@ -2177,7 +2177,7 @@ sema_expression_checked_text_static_method_call: fn(receiver: Expr, method_name:
 
 // `Type.from(text)` for a `distinct String` DSL type without `build`:
 // validates `text` through `Type.parse(text)` at runtime and returns `Type DSLError!`.
-sema_expression_dsl_distinct_from: fn(target: SemaExpressionCheckedTextTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_dsl_distinct_from: fn(target: SemaExpressionDSLTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", method_span, "`{type_name_value}.from` takes exactly one String", "a DSL boundary receives one complete text value", "write `{type_name_value}.from(text)`"))
         loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
@@ -2267,7 +2267,7 @@ sema_expression_dsl_distinct_from: fn(target: SemaExpressionCheckedTextTarget, t
 
 // `Type.raw(text)` is the expert escape that wraps one audited String without
 // running the declared `DSL.parse`, so it needs an audited `#Unsafe` region (E0387).
-sema_expression_checked_text_raw: fn(target: SemaExpressionCheckedTextTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_dsl_raw: fn(target: SemaExpressionDSLTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^_: target
     callee: "{type_name_value}.raw"
     if args.len() != 1 {
@@ -2353,11 +2353,11 @@ sema_dsl_extract_raw: fn(body: TypedLitBody, span: Span, graph: SemaRegistration
 }
 
 // Unified 4-step compile-time DSL literal handler (`Type{ ... }` and `Type{ `...` }`).
-sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: TypedLitBody, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaExpressionCheckedTextLiteral {
+sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBody, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaExpressionDSLLiteral {
     type_name_value: if head == .Named(name) -> name else -> {
-        return SemaExpressionCheckedTextLiteral{handled: false, value: None}
+        return SemaExpressionDSLLiteral{handled: false, value: None}
     }
-    target_opt: sema_expression_checked_text_target(head, check.environment.*, check.program.*, ^check.scopes)
+    target_opt: sema_expression_dsl_target(head, check.environment.*, check.program.*, ^check.scopes)
     if target_opt == None {
         // Non-DSL type with a raw DSL body (`ByteTextPart.DSL`):
         // - If fenced (`MyDistinct{ `raw` }`), treat as a normal raw string value.
@@ -2365,7 +2365,7 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
         if typed_lit_body_as_dsl(body) == .Val(dsl) {
             if dsl.fenced {
                 str_val: Expr.Str{parts: [StrPart]{StrPart.Lit{text: dsl.raw}}, span: dsl.raw_span, id: AST_NODE_GENERATED}
-                return SemaExpressionCheckedTextLiteral{handled: true, value: sema_expression_typed_literal(source_head, TypedLitBody.Value{value: str_val}, span, expected, ^check)}
+                return SemaExpressionDSLLiteral{handled: true, value: sema_expression_typed_literal(source_head, TypedLitBody.Value{value: str_val}, span, expected, ^check)}
             }
             graph: check.program.registration_graph
             ^source_bytes: [U8]{}
@@ -2381,28 +2381,28 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
             } else {
                 check.diagnostics.push(sema_error("E0108", dsl.raw_span, "`{type_name_value}` isn't a `DSL` type, so it reads no raw body", "only a type with a `DSL` implementation accepts unquoted foreign syntax inside `{{...}}`", "build `{type_name_value}` from its fields, or write `impl {type_name_value}.DSL {{ ... }}`"))
             }
-            return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+            return SemaExpressionDSLLiteral{handled: true, value: None}
         }
-        return SemaExpressionCheckedTextLiteral{handled: false, value: None}
+        return SemaExpressionDSLLiteral{handled: false, value: None}
     }
     target: target_opt
     // Struct types implementing `DSL` (e.g. `Complex{real: 3.0, imaginary: 4.0}`,
     // `Quaternion{w: 1.0, x: 0.0, y: 0.0, z: 0.0}`, `HTML{markup: ...}`) still
     // construct as ordinary struct literals when written with real field names.
     if body == .Fields(fields) && sema_dsl_fields_match_struct(head, fields, ^check) {
-        return SemaExpressionCheckedTextLiteral{handled: false, value: None}
+        return SemaExpressionDSLLiteral{handled: false, value: None}
     }
     // Retire legacy outer-quoted `Type{"..."}` / `Type{"""..."""}` syntax cleanly.
     if body == .Value(value) {
         if value == .Str(_, str_span, _) {
             check.diagnostics.push(sema_error("E2726", str_span, "outer quotes in `{type_name_value}{{\"...\"}}` DSL literals were retired", "DSL types take unquoted `{type_name_value}{{...}}` bodies directly (or backtick raw fences `{type_name_value}{{ `...` }}` when bare `}}` is ambiguous)", "remove the outer quotes and write `{type_name_value}{{...}}` (or `{type_name_value}{{ `...` }}` for a raw fence)"))
-            return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+            return SemaExpressionDSLLiteral{handled: true, value: None}
         }
     }
     graph: check.program.registration_graph
     extracted: sema_dsl_extract_raw(body, span, graph, check.environment.module_identity) ?? {
         check.diagnostics.push(sema_error("E2712", span, "unable to read the raw body of `{type_name_value}{{...}}`", "a DSL literal passes its raw source bytes to `{type_name_value}.parse`", "ensure the literal has balanced braces or wrap it in backticks `{type_name_value}{{ `...` }}`"))
-        return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+        return SemaExpressionDSLLiteral{handled: true, value: None}
     }
     raw_text: extracted.raw
     raw_span: extracted.raw_span
@@ -2416,21 +2416,21 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
     if staged -> check.scopes.comptime_execution_depth += 1
     checked_value: sema_check_expression_carrier(parse_call, None, ^check)
     if staged -> check.scopes.comptime_execution_depth -= 1
-    checked: checked_value ?? return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+    checked: checked_value ?? return SemaExpressionDSLLiteral{handled: true, value: None}
     types: sema_dsl_result_types(checked.ty) ?? {
         check.diagnostics.push(sema_error("E0907", span, "`{type_name_value}.parse` must return `DSLParseResult<Shape, Slot>`", "the unified `DSL` protocol returns an error-recovering `DSLParseResult` from `parse(raw)`", "return `DSLParseResult<Shape, Slot>` from `parse`"))
-        return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+        return SemaExpressionDSLLiteral{handled: true, value: None}
     }
     // Runtime function body: stage `Type.parse(raw)` via body comptime evaluator.
     if runtime_owner == .Val(owner_key) {
-        if sema_stmt_comptime_site_refused(^check, fact_start) -> return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+        if sema_stmt_comptime_site_refused(^check, fact_start) -> return SemaExpressionDSLLiteral{handled: true, value: None}
         landed: sema_comptime_body_value_find(check.context, check.environment.module_identity, owner_key, raw_span, span) ?? {
             _: sema_comptime_body_capture(^check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} DSL literal", parse_call, checked.ty, raw_span, span)
             sema_dsl_mark_hole_reads(raw_text, ^check)
-            return SemaExpressionCheckedTextLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)}
+            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)}
         }
         // Step 2: Unpack `DSLParseResult{shape, holes, tokens, errors}` and report exact errors.
-        parsed_result: sema_dsl_unpack_landed(type_name_value, landed.value.move(), raw_span, span, ^check) ?? return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+        parsed_result: sema_dsl_unpack_landed(type_name_value, landed.value.move(), raw_span, span, ^check) ?? return SemaExpressionDSLLiteral{handled: true, value: None}
         // Step 3: Sub-parse and typecheck every embedded Jet hole in the enclosing scope.
         ^holes: [Expr]{}
         ^hole_slots: [TComptimeValue]{}
@@ -2461,19 +2461,19 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
                 hole_failed = true
             }
         }
-        if hole_failed -> return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+        if hole_failed -> return SemaExpressionDSLLiteral{handled: true, value: None}
         if holes.len() > 0 && target.encode_hole == None {
             check.diagnostics.push(sema_error("E0906", span, "`impl {type_name_value}.DSL` emitted holes without defining `encode_hole`", "every DSL literal that yields embedded Jet holes must define `encode_hole` to convert each hole value", "add `encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole` to `impl {type_name_value}.DSL`"))
-            return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+            return SemaExpressionDSLLiteral{handled: true, value: None}
         }
-        if sema_expression_checked_text_refused(type_name_value, target, holes, hole_slots, Val(types[1]), owner_key, span, ^check) {
-            return SemaExpressionCheckedTextLiteral{handled: true, value: None}
+        if sema_expression_dsl_refused(type_name_value, target, holes, hole_slots, Val(types[1]), owner_key, span, ^check) {
+            return SemaExpressionDSLLiteral{handled: true, value: None}
         }
         // Step 4: Lower to `Type.build(CONST_SHAPE, holes)` (or `DistinctCtor` for `distinct String`).
         if target.build != None {
-            return SemaExpressionCheckedTextLiteral{handled: true, value: sema_dsl_lower_prepared_build(type_name_value, parsed_result.shape, hole_slots, types, holes, owner_key, span, expected, ^check)}
+            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_build(type_name_value, parsed_result.shape, hole_slots, types, holes, owner_key, span, expected, ^check)}
         }
-        return SemaExpressionCheckedTextLiteral{handled: true, value: sema_dsl_lower_prepared_distinct(head, type_name_value, parsed_result.shape, raw_text, parsed_result.holes, holes, hole_slots, types[1], owner_key, span, expected, ^check)}
+        return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_distinct(head, type_name_value, parsed_result.shape, raw_text, parsed_result.holes, holes, hole_slots, types[1], owner_key, span, expected, ^check)}
     }
     // Comptime / module-level constant context (`Z: Complex{3 + 4i}`, `RE: Regex{\d+}`,
     // `G: Grammar{...}`): register staged validation item and emit inline build so
@@ -2517,7 +2517,7 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
     key: "{module_text(graph.module_table, check.environment.module_identity)}.dsl.{symbol_table_key(graph.symbols, target.owner.id)}.{span.start}:{span.end}:{type_identity_key(head)}"
     dsl_source_expr: Expr.TypedLit{head: source_head, body: typed_lit_body_dsl(raw_text, raw_span, false), span: span, id: AST_NODE_GENERATED}
     callee_key: if target.parse == .Val(p) -> symbol_table_key(graph.symbols, p.symbol.id) else -> if target.grammar == .Val(g) -> symbol_table_key(graph.symbols, g.symbol.id) else -> ""
-    evaluation: SemaCheckedTextEvaluation{
+    evaluation: SemaDSLEvaluation{
         module_identity: check.environment.module_identity,
         key: key,
         type_name: type_name_value,
@@ -2529,8 +2529,8 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
         dependencies: dependencies,
         span: span,
         code: "E2712",
-        what: SEMA_CHECKED_TEXT_REJECTED_WHAT,
-        fix: SEMA_CHECKED_TEXT_REJECTED_FIX,
+        what: SEMA_DSL_REJECTED_WHAT,
+        fix: SEMA_DSL_REJECTED_FIX,
     }
     check.context.comptime_requests.push(
         SemaComptimeRequest{
@@ -2538,10 +2538,10 @@ sema_expression_checked_text_literal: fn(head: Type, source_head: Type?, body: T
             module_identity: target.implementation_module_identity,
             args: [TComptimeValue]{},
             span: span,
-            checked_text: Val(evaluation),
+            dsl: Val(evaluation),
         },
     )
-    SemaExpressionCheckedTextLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)}
+    SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)}
 }
 
 // Whether `raw` opens with a field label: a name, then `:` after any spaces.
@@ -2561,15 +2561,15 @@ sema_dsl_body_opens_a_field: fn(raw: String) -> Bool Never! {
     index < bytes.len() && Int{bytes[index]} == 58
 }
 
-SEMA_CHECKED_TEXT_REJECTED_WHAT: "this DSL type rejected its body"
-SEMA_CHECKED_TEXT_REJECTED_WHY: "the type's pure `DSL.parse` method rejected this literal body"
-SEMA_CHECKED_TEXT_REJECTED_FIX: "fix the body so it satisfies the type's declared DSL grammar"
-SEMA_CHECKED_TEXT_SHAPE_LOCAL: "__dsl_shape"
-SEMA_CHECKED_TEXT_SLOT_LOCAL: "__dsl_slot_"
-SEMA_CHECKED_TEXT_CHECKED_LOCAL: "__dsl_parsed"
-SEMA_CHECKED_TEXT_ACCEPTS_SLOT_LOCAL: "__dsl_accepts_slot"
-SEMA_CHECKED_TEXT_ACCEPTS_HOLE_LOCAL: "__dsl_accepts_hole"
-SEMA_CHECKED_TEXT_HOLE_SLOT_FIX: "pass a value of a type this place accepts, or move the hole to a place that accepts its type"
+SEMA_DSL_REJECTED_WHAT: "this DSL type rejected its body"
+SEMA_DSL_REJECTED_WHY: "the type's pure `DSL.parse` method rejected this literal body"
+SEMA_DSL_REJECTED_FIX: "fix the body so it satisfies the type's declared DSL grammar"
+SEMA_DSL_SHAPE_LOCAL: "__dsl_shape"
+SEMA_DSL_SLOT_LOCAL: "__dsl_slot_"
+SEMA_DSL_CHECKED_LOCAL: "__dsl_parsed"
+SEMA_DSL_ACCEPTS_SLOT_LOCAL: "__dsl_accepts_slot"
+SEMA_DSL_ACCEPTS_HOLE_LOCAL: "__dsl_accepts_hole"
+SEMA_DSL_HOLE_SLOT_FIX: "pass a value of a type this place accepts, or move the hole to a place that accepts its type"
 
 // Unpacked hole spec from a landed `DSLParseResult`.
 SemaDSLLandedHole: struct {
@@ -2592,7 +2592,7 @@ sema_dsl_unpack_landed: fn(type_name_value: String, value: ^^TComptimeValue, raw
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Failed(_) | .Unit | .Function(_) -> value
     }
     if unwrapped == .Failed(_) {
-        check.diagnostics.push(sema_error("E2712", span, "`{type_name_value}.parse` failed while validating this literal", SEMA_CHECKED_TEXT_REJECTED_WHY, SEMA_CHECKED_TEXT_REJECTED_FIX))
+        check.diagnostics.push(sema_error("E2712", span, "`{type_name_value}.parse` failed while validating this literal", SEMA_DSL_REJECTED_WHY, SEMA_DSL_REJECTED_FIX))
         return None
     }
     ^shape: TComptimeValue?{None}
@@ -2615,7 +2615,7 @@ sema_dsl_unpack_landed: fn(type_name_value: String, value: ^^TComptimeValue, raw
             if field.name == "errors" {
                 if field.value == .List(items) {
                     loop item in items {
-                        errors.push(sema_dsl_error_diagnostic(item, raw_span, span, "E2712", SEMA_CHECKED_TEXT_REJECTED_WHAT, SEMA_CHECKED_TEXT_REJECTED_FIX))
+                        errors.push(sema_dsl_error_diagnostic(item, raw_span, span, "E2712", SEMA_DSL_REJECTED_WHAT, SEMA_DSL_REJECTED_FIX))
                     }
                 }
             }
@@ -2626,7 +2626,7 @@ sema_dsl_unpack_landed: fn(type_name_value: String, value: ^^TComptimeValue, raw
         return None
     }
     found_shape: shape ?? {
-        check.diagnostics.push(sema_error("E2712", span, "`{type_name_value}.parse` returned no shape for this literal", SEMA_CHECKED_TEXT_REJECTED_WHY, SEMA_CHECKED_TEXT_REJECTED_FIX))
+        check.diagnostics.push(sema_error("E2712", span, "`{type_name_value}.parse` returned no shape for this literal", SEMA_DSL_REJECTED_WHY, SEMA_DSL_REJECTED_FIX))
         return None
     }
     Val(SemaDSLLandedResult{shape: found_shape, holes: holes})
@@ -2688,12 +2688,12 @@ sema_dsl_error_diagnostic: fn(item: TComptimeValue, raw_span: Span, fallback_spa
     row: if named_code != "" -> diagnostic_registry_row(named_code) else -> None
     report_code: if row != None -> named_code else -> code
     what_text: if message != "" -> message else -> default_what
-    why_text: if why != "" -> why else -> if row == .Val(found) -> found.why.remove_suffix(".") else -> if message != "" -> message else -> SEMA_CHECKED_TEXT_REJECTED_WHY
+    why_text: if why != "" -> why else -> if row == .Val(found) -> found.why.remove_suffix(".") else -> if message != "" -> message else -> SEMA_DSL_REJECTED_WHY
     fix_text: if fix != "" -> fix else -> default_fix
     sema_error(report_code, at, what_text, why_text, fix_text)
 }
 
-// Extracts diagnostics from a staged `SemaComptimeItemKind.CheckedText` evaluation
+// Extracts diagnostics from a staged `SemaComptimeItemKind.DSL` evaluation
 // (module constants & `#run` bodies) when `DSLParseResult.errors` is non-empty.
 sema_dsl_parse_result_errors: fn(literal: Expr, value: TComptimeValue, span: Span, code: String, what: String, fix: String) -> [Diagnostic] Never! {
     ^raw_span: span
@@ -2718,7 +2718,7 @@ sema_dsl_parse_result_errors: fn(literal: Expr, value: TComptimeValue, span: Spa
 }
 
 // Preserved entry point for Pipeline.jet when a comptime DSL parse fails via Result/Failed.
-sema_checked_text_reports: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, result: Type, literal: Expr, report: TComptimeReport, span: Span, code: String, what: String, fix: String) -> [Diagnostic] Never! {
+sema_dsl_reports: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, result: Type, literal: Expr, report: TComptimeReport, span: Span, code: String, what: String, fix: String) -> [Diagnostic] Never! {
     ^_: graph
     ^_: module_identity
     ^_: result
@@ -2726,7 +2726,7 @@ sema_checked_text_reports: fn(graph: SemaRegistrationGraph, module_identity: Mod
     if report == .Told(error) && error == .String(text) {
         return [Diagnostic]{sema_error(code, span, what, text, fix)}
     }
-    [Diagnostic]{sema_error(code, span, what, SEMA_CHECKED_TEXT_REJECTED_WHY, fix)}
+    [Diagnostic]{sema_error(code, span, what, SEMA_DSL_REJECTED_WHY, fix)}
 }
 
 // The `[Shape, Slot]` type arguments of `DSLParseResult<Shape, Slot>`.
@@ -2742,7 +2742,7 @@ sema_dsl_result_types: fn(ty: Type) -> [Type]? Never! {
 }
 
 // Calls `Type.accepts(slot, TypeId)` at compile time for each hole; returns true if any refused.
-sema_expression_checked_text_refused: fn(type_name_value: String, target: SemaExpressionCheckedTextTarget, holes: [Expr], slots: [TComptimeValue], slot_type: Type?, owner_key: String, span: Span, check: ^SemaBodyCheck) -> Bool {
+sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionDSLTarget, holes: [Expr], slots: [TComptimeValue], slot_type: Type?, owner_key: String, span: Span, check: ^SemaBodyCheck) -> Bool {
     if target.accepts == None -> return false
     graph: check.program.registration_graph
     module_name: sema_scope_environment_module_text(check.environment.*, check.program.*)
@@ -2752,7 +2752,7 @@ sema_expression_checked_text_refused: fn(type_name_value: String, target: SemaEx
         hole_span: expr_span(hole)
         if sema_comptime_body_value_find(check.context, check.environment.module_identity, owner_key, hole_span, span) == .Val(landed) {
             if landed.value == .Present(answer) && answer == .String(reason) {
-                check.diagnostics.push(sema_error("E2715", hole_span, "`{type_name_value}` refuses this hole's type where it sits", reason, SEMA_CHECKED_TEXT_HOLE_SLOT_FIX))
+                check.diagnostics.push(sema_error("E2715", hole_span, "`{type_name_value}` refuses this hole's type where it sits", reason, SEMA_DSL_HOLE_SLOT_FIX))
                 refused = true
             }
             next
@@ -2764,11 +2764,11 @@ sema_expression_checked_text_refused: fn(type_name_value: String, target: SemaEx
         mark: sema_scope_mark(^check.scopes)
         sema_scope_enter(^check.scopes, ^check.state, owner)
         type_id: sema_comptime_reflection_type_id(graph, ^check.context.type_delta, caller, probed.ty)
-        ^declared: sema_expression_checked_text_prepare(SEMA_CHECKED_TEXT_ACCEPTS_HOLE_LOCAL, Type.Named{name: "TypeId"}, type_id, owner, module_name, hole_span, ^check)
-        ^slot: sema_expression_checked_text_text_slot(hole_span)
+        ^declared: sema_expression_dsl_prepare(SEMA_DSL_ACCEPTS_HOLE_LOCAL, Type.Named{name: "TypeId"}, type_id, owner, module_name, hole_span, ^check)
+        ^slot: sema_expression_dsl_text_slot(hole_span)
         if index < slots.len() && slot_type == .Val(ty) {
-            if !sema_expression_checked_text_prepare(SEMA_CHECKED_TEXT_ACCEPTS_SLOT_LOCAL, ty, slots[index], owner, module_name, hole_span, ^check) -> declared = false
-            slot = Expr.Ident{name: SEMA_CHECKED_TEXT_ACCEPTS_SLOT_LOCAL, span: hole_span, id: AST_NODE_GENERATED}
+            if !sema_expression_dsl_prepare(SEMA_DSL_ACCEPTS_SLOT_LOCAL, ty, slots[index], owner, module_name, hole_span, ^check) -> declared = false
+            slot = Expr.Ident{name: SEMA_DSL_ACCEPTS_SLOT_LOCAL, span: hole_span, id: AST_NODE_GENERATED}
         }
         if declared {
             call: Expr.MethodCall{
@@ -2777,7 +2777,7 @@ sema_expression_checked_text_refused: fn(type_name_value: String, target: SemaEx
                 method_span: hole_span,
                 owner_type_args: [Type]{},
                 type_args: [Type]{},
-                args: [CallArg]{sema_expression_checked_text_arg(slot, hole_span), sema_expression_checked_text_arg(Expr.Ident{name: SEMA_CHECKED_TEXT_ACCEPTS_HOLE_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span)},
+                args: [CallArg]{sema_expression_dsl_arg(slot, hole_span), sema_expression_dsl_arg(Expr.Ident{name: SEMA_DSL_ACCEPTS_HOLE_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span)},
                 id: AST_NODE_GENERATED,
             }
             _: sema_comptime_body_capture(^check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} hole accepts", call, Type.Option{inner: Type.String}, hole_span, span)
@@ -2795,18 +2795,18 @@ sema_dsl_lower_prepared_build: fn(type_name_value: String, shape: TComptimeValue
     module_name: sema_scope_environment_module_text(check.environment.*, check.program.*)
     mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, owner)
-    ^declared: sema_expression_checked_text_prepare(SEMA_CHECKED_TEXT_SHAPE_LOCAL, types[0], shape, owner, module_name, span, ^check)
+    ^declared: sema_expression_dsl_prepare(SEMA_DSL_SHAPE_LOCAL, types[0], shape, owner, module_name, span, ^check)
     ^slots: [Expr]{}
     loop (index, slot) in landed_slots {
-        name: "{SEMA_CHECKED_TEXT_SLOT_LOCAL}{index}"
-        if !sema_expression_checked_text_prepare(name, types[1], slot, owner, module_name, span, ^check) -> declared = false
+        name: "{SEMA_DSL_SLOT_LOCAL}{index}"
+        if !sema_expression_dsl_prepare(name, types[1], slot, owner, module_name, span, ^check) -> declared = false
         slots.push(Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED})
     }
     if !declared {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    value: sema_expression_checked_text_build(type_name_value, Expr.Ident{name: SEMA_CHECKED_TEXT_SHAPE_LOCAL, span: span, id: AST_NODE_GENERATED}, slots, holes, span, expected, ^check) ?? {
+    value: sema_expression_dsl_build(type_name_value, Expr.Ident{name: SEMA_DSL_SHAPE_LOCAL, span: span, id: AST_NODE_GENERATED}, slots, holes, span, expected, ^check) ?? {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
@@ -2831,8 +2831,8 @@ sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape:
     sema_scope_enter(^check.scopes, ^check.state, owner)
     ^slots: [Expr]{}
     loop (index, slot) in landed_slots {
-        name: "{SEMA_CHECKED_TEXT_SLOT_LOCAL}{index}"
-        if !sema_expression_checked_text_prepare(name, slot_type, slot, owner, module_name, span, ^check) {
+        name: "{SEMA_DSL_SLOT_LOCAL}{index}"
+        if !sema_expression_dsl_prepare(name, slot_type, slot, owner, module_name, span, ^check) {
             sema_scope_leave(^check.scopes, ^check.state)
             return None
         }
@@ -2850,7 +2850,7 @@ sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape:
             used_shape_parts = true
             parts_expr.push(StrPart.Lit{text: lit_pieces[0]})
             loop index in 0..<holes.len() {
-                enc: sema_expression_checked_text_stops(sema_expression_checked_text_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed", expr_span(holes[index]))
+                enc: sema_expression_dsl_stops(sema_expression_dsl_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed", expr_span(holes[index]))
                 parts_expr.push(StrPart.Interp{expr: enc, format: None})
                 parts_expr.push(StrPart.Lit{text: lit_pieces[index + 1]})
             }
@@ -2863,7 +2863,7 @@ sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape:
             hs: hole_specs[index]
             piece_end: if hs.start > cursor && hs.start <= raw_bytes.len() -> hs.start else -> cursor
             if piece_end > cursor -> parts_expr.push(StrPart.Lit{text: foundation_byte_text(raw_bytes, cursor, piece_end)})
-            enc: sema_expression_checked_text_stops(sema_expression_checked_text_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed", expr_span(holes[index]))
+            enc: sema_expression_dsl_stops(sema_expression_dsl_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed", expr_span(holes[index]))
             parts_expr.push(StrPart.Interp{expr: enc, format: None})
             cursor = hs.end
         }
@@ -2881,7 +2881,7 @@ sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape:
 }
 
 // Declares the prepared local `name: ty` holding `value` in the current frame.
-sema_expression_checked_text_prepare: fn(name: String, ty: Type, value: TComptimeValue, owner: String, module_name: String, span: Span, check: ^SemaBodyCheck) -> Bool {
+sema_expression_dsl_prepare: fn(name: String, ty: Type, value: TComptimeValue, owner: String, module_name: String, span: Span, check: ^SemaBodyCheck) -> Bool {
     id: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Local, module_name, owner, name)
     symbol: Symbol{id: id, kind: SymbolKind.Local, name: name, module_identity: check.environment.module_identity, owner: Val(owner.copy()), span: span, ty: Val(ty), visibility: 0}
     key: sema_symbol_key(check.program.*, check.context, id)
@@ -2940,16 +2940,16 @@ sema_dsl_mark_hole_reads: fn(raw_text: String, check: ^SemaBodyCheck) {
 // Inline lowering used in comptime/constant contexts (`Z: Complex{3 + 4i}`,
 // `RE: Regex{\d+}`, `G: Grammar{...}`) and as pass-1 stand-in before the staged
 // `DSL.parse(raw)` value lands.
-sema_dsl_inline_placeholder: fn(head: Type, type_name_value: String, target: SemaExpressionCheckedTextTarget, parse_call: Expr, raw_text: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_dsl_inline_placeholder: fn(head: Type, type_name_value: String, target: SemaExpressionDSLTarget, parse_call: Expr, raw_text: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     if target.build == None {
         lit: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: raw_text}}}, span)
         wrapped: sema_tree_node(head, TExprKind.DistinctCtor{argument: lit}, span)
         return sema_expr_expected(wrapped, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
-    parsed_call: sema_expression_checked_text_stops(parse_call, "{type_name_value}.parse failed on this {type_name_value} literal", span)
-    binding: sema_expr_pipe_binding(SEMA_CHECKED_TEXT_CHECKED_LOCAL, parsed_call, span)
-    shape_opt: Expr.Field{base: sema_expression_checked_text_checked_ref(span), member: "shape", span: span, id: AST_NODE_GENERATED}
-    shape: sema_expression_checked_text_stops(shape_opt, "{type_name_value}.parse rejected this {type_name_value} literal", span)
+    parsed_call: sema_expression_dsl_stops(parse_call, "{type_name_value}.parse failed on this {type_name_value} literal", span)
+    binding: sema_expr_pipe_binding(SEMA_DSL_CHECKED_LOCAL, parsed_call, span)
+    shape_opt: Expr.Field{base: sema_expression_dsl_checked_ref(span), member: "shape", span: span, id: AST_NODE_GENERATED}
+    shape: sema_expression_dsl_stops(shape_opt, "{type_name_value}.parse rejected this {type_name_value} literal", span)
     return_type: check.scopes.return_type
     mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "dsl@{span.start}")
@@ -2958,7 +2958,7 @@ sema_dsl_inline_placeholder: fn(head: Type, type_name_value: String, target: Sem
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    value: sema_expression_checked_text_build(type_name_value, shape, [Expr]{}, [Expr]{}, span, expected, ^check) ?? {
+    value: sema_expression_dsl_build(type_name_value, shape, [Expr]{}, [Expr]{}, span, expected, ^check) ?? {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
@@ -2969,14 +2969,14 @@ sema_dsl_inline_placeholder: fn(head: Type, type_name_value: String, target: Sem
     Val(sema_tree_node(value.ty, TExprKind.InlineBlock{body: body}, span))
 }
 
-sema_expression_checked_text_checked_ref: fn(span: Span) -> Expr Never! {
-    Expr.Ident{name: SEMA_CHECKED_TEXT_CHECKED_LOCAL, span: span, id: AST_NODE_GENERATED}
+sema_expression_dsl_checked_ref: fn(span: Span) -> Expr Never! {
+    Expr.Ident{name: SEMA_DSL_CHECKED_LOCAL, span: span, id: AST_NODE_GENERATED}
 }
 
 // `Type.parse(raw)` (or `core.grammar.grammar_dsl_parse_from(Type.grammar(), raw)` when
 // `impl T.DSL` provides `grammar()` without a custom `parse`).
-sema_dsl_parse_call: fn(type_name_value: String, target: SemaExpressionCheckedTextTarget, raw_text: String, span: Span) -> Expr Never! {
-    raw_arg: sema_expression_checked_text_arg(sema_expression_checked_text_piece(raw_text.copy(), span), span)
+sema_dsl_parse_call: fn(type_name_value: String, target: SemaExpressionDSLTarget, raw_text: String, span: Span) -> Expr Never! {
+    raw_arg: sema_expression_dsl_arg(sema_expression_dsl_piece(raw_text.copy(), span), span)
     if target.parse != None {
         return Expr.MethodCall{
             receiver: Expr.Ident{name: type_name_value, span: span, id: AST_NODE_GENERATED},
@@ -3003,24 +3003,24 @@ sema_dsl_parse_call: fn(type_name_value: String, target: SemaExpressionCheckedTe
         method_span: span,
         owner_type_args: [Type]{},
         type_args: [Type]{},
-        args: [CallArg]{sema_expression_checked_text_arg(grammar_call, span), raw_arg},
+        args: [CallArg]{sema_expression_dsl_arg(grammar_call, span), raw_arg},
         id: AST_NODE_GENERATED,
     }
 }
 
-sema_expression_checked_text_arg: fn(value: Expr, span: Span) -> CallArg Never! {
+sema_expression_dsl_arg: fn(value: Expr, span: Span) -> CallArg Never! {
     CallArg{convention: AccessConvention.Read, expr: value.copy(), span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
-sema_expression_checked_text_piece: fn(text: ^^String, span: Span) -> Expr Never! {
+sema_expression_dsl_piece: fn(text: ^^String, span: Span) -> Expr Never! {
     Expr.Str{parts: [StrPart]{StrPart.Lit{text: text.move()}}, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_expression_checked_text_text_slot: fn(span: Span) -> Expr Never! {
+sema_expression_dsl_text_slot: fn(span: Span) -> Expr Never! {
     Expr.EnumLit{type_name: "", variant: "Text", variant_span: None, args: [EnumLitArg]{}, leading_dot: true, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_expression_checked_text_encoder: fn(type_name_value: String, value: Expr, slot: Expr) -> Expr Never! {
+sema_expression_dsl_encoder: fn(type_name_value: String, value: Expr, slot: Expr) -> Expr Never! {
     span: expr_span(value)
     Expr.MethodCall{
         receiver: Expr.Ident{name: type_name_value, span: span, id: AST_NODE_GENERATED},
@@ -3028,30 +3028,30 @@ sema_expression_checked_text_encoder: fn(type_name_value: String, value: Expr, s
         method_span: span,
         owner_type_args: [Type]{},
         type_args: [Type]{},
-        args: [CallArg]{sema_expression_checked_text_arg(value, span), sema_expression_checked_text_arg(slot, span)},
+        args: [CallArg]{sema_expression_dsl_arg(value, span), sema_expression_dsl_arg(slot, span)},
         id: AST_NODE_GENERATED,
     }
 }
 
-sema_expression_checked_text_stops: fn(call: Expr, message: String, span: Span) -> Expr Never! {
+sema_expression_dsl_stops: fn(call: Expr, message: String, span: Span) -> Expr Never! {
     text: Expr.Str{parts: [StrPart]{StrPart.Lit{text: message}}, span: span, id: AST_NODE_GENERATED}
     argument: CallArg{convention: AccessConvention.Read, expr: text, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     stop: Expr.Call{call: Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}, id: AST_NODE_GENERATED}
     Expr.OrFallback{value: call, fallback: OrFallback.Value{value: stop}, is_option: false, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_expression_checked_text_build: fn(type_name_value: String, shape: Expr, slots: [Expr], holes: [Expr], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    hole_exprs: loop index in 0..<holes.len() -> sema_expression_checked_text_stops(sema_expression_checked_text_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed on a hole of this {type_name_value} literal", expr_span(holes[index]))
+sema_expression_dsl_build: fn(type_name_value: String, shape: Expr, slots: [Expr], holes: [Expr], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    hole_exprs: loop index in 0..<holes.len() -> sema_expression_dsl_stops(sema_expression_dsl_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed on a hole of this {type_name_value} literal", expr_span(holes[index]))
     build_call: Expr.MethodCall{
         receiver: Expr.Ident{name: type_name_value, span: span, id: AST_NODE_GENERATED},
         method: "build",
         method_span: span,
         owner_type_args: [Type]{},
         type_args: [Type]{},
-        args: [CallArg]{sema_expression_checked_text_arg(shape, span), sema_expression_checked_text_arg(Expr.ListLit{elements: hole_exprs, span: span, id: AST_NODE_GENERATED}, span)},
+        args: [CallArg]{sema_expression_dsl_arg(shape, span), sema_expression_dsl_arg(Expr.ListLit{elements: hole_exprs, span: span, id: AST_NODE_GENERATED}, span)},
         id: AST_NODE_GENERATED,
     }
-    built: sema_expression_checked_text_stops(build_call, "{type_name_value}.build failed on this {type_name_value} literal", span)
+    built: sema_expression_dsl_stops(build_call, "{type_name_value}.build failed on this {type_name_value} literal", span)
     sema_check_expression(built, expected, ^check)
 }
 
@@ -3377,8 +3377,8 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
         checked_loop: sema_check_expression(value_loop, Val(result_head), ^check) ?? return None
         return sema_expr_expected_owned(checked_loop, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
-    checked_text: sema_expression_checked_text_literal(result_head, head, body, span, expected, ^check)
-    if checked_text.handled -> return checked_text.value
+    dsl_literal: sema_expression_dsl_literal(result_head, head, body, span, expected, ^check)
+    if dsl_literal.handled -> return dsl_literal.value
 
     if result_head == {
         .List(_) | .FixedList(_, _) -> {

@@ -57,30 +57,39 @@ impl Path.DSL {
     Slot: DSLSlot,
     Shape: [String],
 
-    parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
-        split: DSLSpan.split_holes(raw, false, false, false, false)
-        tokens: path_dsl_tokens(raw, split.hole_spans)
-        if !path_syntax.path_check_parts_ok(split.parts) {
-            return DSLParseResult{
-                shape: [String]?{None},
-                holes: [DSLHoleSpec<DSLSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "a Path cannot contain a NUL character", why: "operating system paths cannot contain NUL bytes", fix: "remove the NUL byte from `Path{{...}}`"}},
-            }
-        }
-        holes: loop hspan in split.hole_spans -> DSLHoleSpec{span: hspan, slot: DSLSlot.Text}
-        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
-    }
+    parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> { path_dsl_parse(raw) }
 
     encode_hole: fn<T: Printable>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
 
-    build: fn(parts: [String], holes: [String]) -[]> Path {
-        ^text: parts[0].copy()
-        loop index in 0..<holes.len() {
-            text = "{text}{path_component_encode(holes[index])}{parts[index + 1]}"
+    build: fn(parts: [String], holes: [String]) -[]> Path { Path.from(path_dsl_text(parts, holes)) }
+}
+
+// The one `Path{…}` grammar, shared by this handle's `impl Path.DSL` and
+// core.files.path's record `impl Path.DSL`: holes are text slots and the
+// literal text cannot carry a NUL byte.
+path_dsl_parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+    split: DSLSpan.split_holes(raw, false, false, false, false)
+    tokens: path_dsl_tokens(raw, split.hole_spans)
+    if !path_syntax.path_check_parts_ok(split.parts) {
+        return DSLParseResult{
+            shape: [String]?{None},
+            holes: [DSLHoleSpec<DSLSlot>]{},
+            tokens: tokens,
+            errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "a Path cannot contain a NUL character", why: "operating system paths cannot contain NUL bytes", fix: "remove the NUL byte from `Path{{...}}`"}},
         }
-        Path.from(text)
     }
+    holes: loop hspan in split.hole_spans -> DSLHoleSpec{span: hspan, slot: DSLSlot.Text}
+    DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+}
+
+// A `Path{…}` literal's text: each hole's display text is one percent-encoded
+// component spliced between the literal parts.
+path_dsl_text: fn(parts: [String], holes: [String]) -> String Never! {
+    ^text: parts[0].copy()
+    loop index in 0..<holes.len() {
+        text = "{text}{path_component_encode(holes[index])}{parts[index + 1]}"
+    }
+    text
 }
 
 priv path_dsl_in_hole: fn(pos: Int, holes: [DSLSpan]) -> Int Never! {

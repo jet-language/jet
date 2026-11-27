@@ -6,7 +6,7 @@ use {
         SemaBuildFacts,
         SemaBuildSetting,
         SemaCheckedForeignFunction,
-        SemaCheckedTextEvaluation,
+        SemaDSLEvaluation,
         SemaComptimeAvailableConstants,
         SemaComptimeDeclarationStage,
         SemaComptimeGraphFacts,
@@ -95,7 +95,7 @@ use {
         sema_comptime_available_constants_add,
         sema_comptime_available_version,
         sema_comptime_body_work_flush,
-        sema_comptime_checked_text_source,
+        sema_comptime_dsl_source,
         sema_comptime_key_set_add,
         sema_comptime_key_set_has,
         sema_comptime_key_set_index,
@@ -171,7 +171,7 @@ use {
         sema_unsafe_path_within,
         SEMA_PRELUDE_ERROR_SOURCE_PATH,
         SEMA_PRELUDE_RULE_SOURCE_PATH,
-        sema_checked_text_reports,
+        sema_dsl_reports,
         sema_dsl_parse_result_errors,
         sema_cli_command_record,
         sema_marker_is_guest_export,
@@ -900,6 +900,7 @@ jet_driver_dsl_unpack_span: fn(value: TComptimeValue) -> Span? Never! {
 jet_driver_extract_dsl_facts: fn(source: String, module_identity: ModuleID, values: [SemaComptimeItemValue]) -> JetDriverDSLFacts Never! {
     ^tokens: [DSLSemanticTokenFact]{}
     ^regions: [DSLRegionFact]{}
+    ^region_tokens: [[DSLSemanticTokenFact]]{}
     source_len: source.count_bytes()
     loop item in values {
         if item.module_identity != module_identity -> next
@@ -958,10 +959,38 @@ jet_driver_extract_dsl_facts: fn(source: String, module_identity: ModuleID, valu
                 }
             }
             regions.push(DSLRegionFact{body_span: raw_span, hole_spans: hole_spans})
-            loop t in found_tokens -> tokens.push(t)
+            region_tokens.push(found_tokens)
         }
     }
-    JetDriverDSLFacts{tokens: tokens, regions: regions}
+    // A literal's `parse` value can also land at the place of the whole
+    // literal (`Head{body}`); its body-relative offsets then fall
+    // `Head{`-bytes short. Only the region that is the body itself counts.
+    bytes: source.bytes()
+    ^kept: [DSLRegionFact]{}
+    loop index in 0..<regions.len() {
+        if jet_driver_dsl_region_is_whole_literal(bytes, regions[index].body_span, regions) -> next
+        kept.push(regions[index].copy())
+        loop t in region_tokens[index] -> tokens.push(t)
+    }
+    JetDriverDSLFacts{tokens: tokens, regions: kept}
+}
+
+// Whether `span` covers a whole `Head{...}` literal whose body is another of
+// `regions`: it opens with the head name and `{`, the body region starts
+// right after, and the literal closes at most a fence past the body.
+jet_driver_dsl_region_is_whole_literal: fn(bytes: [U8], span: Span, regions: [DSLRegionFact]) -> Bool Never! {
+    ^at: span.start
+    loop at < span.end && jet_driver_dsl_head_byte(Int{bytes[at]}) -> at += 1
+    if at == span.start || at >= span.end || (Int{bytes[at]}) != 123 -> return false
+    loop other in regions {
+        body: other.body_span
+        if body.start > at && body.start <= at + 3 && body.end <= span.end && span.end - body.end <= 3 -> return true
+    }
+    false
+}
+
+jet_driver_dsl_head_byte: fn(b: Int) -> Bool Never! {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46
 }
 
 jet_driver_authority_policy: fn(load: JetDriverLoadResult) -> JetDriverAuthorityPolicy? {
@@ -2832,7 +2861,7 @@ jet_driver_comptime_apply_landed: fn(environment: ^SemaScopeEnvironment, program
 // module value, local value or checked text, whose evaluation lands its
 // value or reports and ends the run.
 jet_driver_comptime_computes: fn(source: SemaComptimeItemSource) -> Bool Never! {
-    source.kind == SemaComptimeItemKind.Constant && !source.module_value && !source.local_value && source.checked_text == None
+    source.kind == SemaComptimeItemKind.Constant && !source.module_value && !source.local_value && source.dsl == None
 }
 
 // Lands the type of constant `source` (its checked `expression`'s) on the
@@ -3250,8 +3279,8 @@ jet_driver_comptime_any_available: fn(available: SemaComptimeAvailableConstants,
 // reaches it.
 jet_driver_comptime_batchable: fn(source: SemaComptimeItemSource) -> Bool Never! {
     if source.kind == SemaComptimeItemKind.FieldDefault -> return !source.baked_default
-    if source.kind == SemaComptimeItemKind.BodyExpression -> return source.checked_text == None
-    source.kind == SemaComptimeItemKind.Constant && source.checked_text == None
+    if source.kind == SemaComptimeItemKind.BodyExpression -> return source.dsl == None
+    source.kind == SemaComptimeItemKind.Constant && source.dsl == None
 }
 
 jet_driver_comptime_batch_new: fn() -> JetDriverComptimeBatch Never! {
@@ -3604,14 +3633,14 @@ jet_driver_comptime_flush: fn(
             flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
             return flushed
         }
-        if source.kind == SemaComptimeItemKind.CheckedText {
-            evaluation: source.checked_text ?? {
+        if source.kind == SemaComptimeItemKind.DSL {
+            evaluation: source.dsl ?? {
                 diagnostics.push(jet_driver_diagnostic_at_registration_site(graph, source.module_identity, "E0003", source.span, "a DSL validation item lost its exact method request", "DSL literals evaluate their registered pure `DSL.parse` on the raw body", "preserve the DSL request through staged evaluation"))
                 flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
                 return flushed
             }
             if value == .Failed(report) {
-                diagnostics.extend(loop diagnostic in sema_checked_text_reports(graph, source.module_identity, evaluation.ty, evaluation.source_expression, report, evaluation.span, evaluation.code, evaluation.what, evaluation.fix) -> jet_driver_attach_registration_source_location(diagnostic, graph, source.module_identity))
+                diagnostics.extend(loop diagnostic in sema_dsl_reports(graph, source.module_identity, evaluation.ty, evaluation.source_expression, report, evaluation.span, evaluation.code, evaluation.what, evaluation.fix) -> jet_driver_attach_registration_source_location(diagnostic, graph, source.module_identity))
                 flushed.rejected = true
                 next
             }
@@ -3932,8 +3961,8 @@ jet_driver_comptime_batch_names: fn(batch: JetDriverComptimeBatch) -> String Nev
 }
 
 // `known` holds the module and key of every source already pending or staged.
-jet_driver_comptime_checked_text_source_add: fn(sources: ^[SemaComptimeItemSource], known: ^SemaComptimeKeySet, evaluation: SemaCheckedTextEvaluation) -> Bool Never! {
-    source: sema_comptime_checked_text_source(evaluation)
+jet_driver_comptime_dsl_source_add: fn(sources: ^[SemaComptimeItemSource], known: ^SemaComptimeKeySet, evaluation: SemaDSLEvaluation) -> Bool Never! {
+    source: sema_comptime_dsl_source(evaluation)
     if !sema_comptime_key_set_add(^known, source.module_identity, source.key) -> return false
     sources.push(source)
     true
@@ -3949,7 +3978,7 @@ jet_driver_comptime_checked_text_source_add: fn(sources: ^[SemaComptimeItemSourc
 // body a program reads from the Core image, and the Core library's own
 // check, whose solve saw every Core body, already discharged them. The
 // caller builds the bundle's name facts afterwards (jet_driver_merged_names).
-jet_driver_merge_checked_text_functions: fn(graph: ^SemaGraphResult, table: ModuleTable, functions: ^^[SemaComptimeFunctionResult]) -> String? Never! {
+jet_driver_merge_dsl_functions: fn(graph: ^SemaGraphResult, table: ModuleTable, functions: ^^[SemaComptimeFunctionResult]) -> String? Never! {
     // Module slots: the first checked row of each module id, -1 for none.
     ^module_rows: (loop _ in 0..<module_count(table) -> -1)
     loop (index, graph_module) in graph.modules {
@@ -3999,7 +4028,7 @@ jet_driver_merge_checked_text_functions: fn(graph: ^SemaGraphResult, table: Modu
 }
 
 // The bundle's name facts built over the graph's checked modules on the
-// compiler threads (jet_driver_merge_checked_text_functions); the
+// compiler threads (jet_driver_merge_dsl_functions); the
 // registration graph moves in and is returned.
 jet_driver_merged_names: fn(graph: ^SemaGraphResult, registration: ^^SemaRegistrationGraph, threads: CompilerThreads) -> SemaRegistrationGraph {
     ^names: sema_name_facts_empty()
@@ -4150,8 +4179,8 @@ jet_driver_comptime_run: fn(
     ^pending: sources
     // The module and key of every source pending or staged in this run.
     ^known_sources: SemaComptimeKeySet{}
-    ^accepted_checked_text: SemaComptimeKeySet{}
-    ^rejected_checked_text: SemaComptimeKeySet{}
+    ^accepted_dsl: SemaComptimeKeySet{}
+    ^rejected_dsl: SemaComptimeKeySet{}
     loop source in sources {
         ^_: sema_comptime_key_set_add(^known_sources, source.module_identity, source.key)
     }
@@ -4495,7 +4524,7 @@ jet_driver_comptime_run: fn(
                         next
                     }
                 }
-                if source.kind != SemaComptimeItemKind.CheckedText && (comptime_request.calls.len() == 0 || folded != None) {
+                if source.kind != SemaComptimeItemKind.DSL && (comptime_request.calls.len() == 0 || folded != None) {
                     if folded == None {
                         folded = sema_comptime_fold_in(programs[0], comptime_request.expression.tree, comptime_request.expression.root, values)
                     }
@@ -4657,30 +4686,30 @@ jet_driver_comptime_run: fn(
                     requeue = true
                     break
                 }
-                ^waiting_checked_text: false
-                ^rejected_checked_text_call: false
+                ^waiting_dsl: false
+                ^rejected_dsl_call: false
                 loop call in comptime_request.calls {
-                    if call.checked_text == .Val(evaluation) {
-                        checked_source: sema_comptime_checked_text_source(evaluation)
-                        if sema_comptime_key_set_has(rejected_checked_text, checked_source.module_identity, checked_source.key) {
-                            rejected_checked_text_call = true
-                        } else if !sema_comptime_key_set_has(accepted_checked_text, checked_source.module_identity, checked_source.key) {
-                            if jet_driver_comptime_checked_text_source_add(^next_pending, ^known_sources, evaluation) {
+                    if call.dsl == .Val(evaluation) {
+                        checked_source: sema_comptime_dsl_source(evaluation)
+                        if sema_comptime_key_set_has(rejected_dsl, checked_source.module_identity, checked_source.key) {
+                            rejected_dsl_call = true
+                        } else if !sema_comptime_key_set_has(accepted_dsl, checked_source.module_identity, checked_source.key) {
+                            if jet_driver_comptime_dsl_source_add(^next_pending, ^known_sources, evaluation) {
                                 made_progress = true
                             }
-                            waiting_checked_text = true
+                            waiting_dsl = true
                         }
                     }
                 }
-                if rejected_checked_text_call -> next
-                if waiting_checked_text && source.kind != SemaComptimeItemKind.CheckedText {
+                if rejected_dsl_call -> next
+                if waiting_dsl && source.kind != SemaComptimeItemKind.DSL {
                     requeue = true
                     break
                 }
                 loop function_index in scanned_functions..<checked_functions.len() {
                     loop call in checked_functions[function_index].calls {
-                        if call.checked_text == .Val(evaluation) {
-                            if jet_driver_comptime_checked_text_source_add(^next_pending, ^known_sources, evaluation) {
+                        if call.dsl == .Val(evaluation) {
+                            if jet_driver_comptime_dsl_source_add(^next_pending, ^known_sources, evaluation) {
                                 made_progress = true
                             }
                         }
@@ -4737,11 +4766,11 @@ jet_driver_comptime_run: fn(
                     sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
                     return stopped
                 }
-                if source.kind == SemaComptimeItemKind.CheckedText {
+                if source.kind == SemaComptimeItemKind.DSL {
                     if flushed.rejected {
-                        ^_: sema_comptime_key_set_add(^rejected_checked_text, source.module_identity, source.key)
+                        ^_: sema_comptime_key_set_add(^rejected_dsl, source.module_identity, source.key)
                     } else if flushed.progressed {
-                        ^_: sema_comptime_key_set_add(^accepted_checked_text, source.module_identity, source.key)
+                        ^_: sema_comptime_key_set_add(^accepted_dsl, source.module_identity, source.key)
                     }
                 }
                 if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
@@ -7597,7 +7626,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, kg: ^JetD
     stage_diagnostics = load.diagnostics
     load.diagnostics = [Diagnostic]{}
     if request.trace_sink == .Val(sink) -> sink.begin("comptime.validate", "", -1, -1)
-    ^validation: jet_driver_validate_checked_text(
+    ^validation: jet_driver_validate_dsl(
         registration_graph,
         comptime_stage,
         checked_graph,
@@ -7697,7 +7726,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, kg: ^JetD
     doc_pages: request.mode == JetDriverCompileMode.Doc && !capture.stop_before_lowering
     jet_driver_trace_step_begin(request.trace_sink, "driver.prelower.merge")
     merged_count: comptime_functions.len()
-    merged: jet_driver_merge_checked_text_functions(^checked_graph, registration_graph.module_table, comptime_functions.move())
+    merged: jet_driver_merge_dsl_functions(^checked_graph, registration_graph.module_table, comptime_functions.move())
     if checked_projection || doc_pages || reflect_program {
         registration_graph = jet_driver_merged_names(^checked_graph, registration_graph, request.compiler_threads)?
     }

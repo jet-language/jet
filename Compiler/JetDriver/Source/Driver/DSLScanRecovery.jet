@@ -6,7 +6,7 @@
 // `UpperIdent{` literal whose head implements `DSL`:
 //   1. If `impl Head.DSL` defines `scan_end` (or `grammar`), we lazily evaluate
 //      `Head.scan_end(source, open_brace + 1)` (or `Grammar.dsl_scan_end_opt`)
-//      via the existing `LoopProbe` comptime path and re-parse the failing file
+//      via the check-only `GrammarBatch` comptime pass and re-parse the failing file
 //      using `parse_source_with_dsl_overrides`.
 //   2. If `Head` is a `DSL` type without a resolving `scan_end` and the literal
 //      has an unbalanced `}` (e.g. bare `HTML{ <p>Use } here</p> }`), we report
@@ -24,13 +24,11 @@ use {
         Expr,
         Item,
         Marker,
-        OrFallback,
         RustConstKind,
         Span,
         Stmt,
         StrPart,
         Type,
-        TypedLitBody,
         diagnostic_from_registry,
         diagnostic_with_source_path,
         foundation_byte_text,
@@ -331,7 +329,8 @@ jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriv
 }
 
 // Evaluates `Head.scan_end(source, start)` (or `Grammar.dsl_scan_end_opt(Head.grammar(), source, start)`)
-// lazily using `JetDriverStagesPass.LoopProbe` on a cut-down copy of `load`.
+// lazily using `JetDriverStagesPass.GrammarBatch` on a cut-down copy of `load`:
+// that pass only checks, so the copy needs no `run` entry.
 jet_driver_dsl_eval_scan_end: fn(
     request: JetDriverCompileRequest,
     load: JetDriverLoadResult,
@@ -346,7 +345,6 @@ jet_driver_dsl_eval_scan_end: fn(
     span: Span{start: 0, end: 0}
     src_lit: Expr.Str{parts: [StrPart]{StrPart.Lit{text: source}}, span: span, id: AST_NODE_GENERATED}
     start_lit: Expr.Int{value: start, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
-    int_none: Expr.TypedLit{head: Val(Type.Option{inner: Type.Int}), body: TypedLitBody.Value{value: Expr.Absent{span: span, id: AST_NODE_GENERATED}}, span: span, id: AST_NODE_GENERATED}
     raw_probe: if has_scan_end -> {
         Expr.MethodCall{
             receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
@@ -361,20 +359,14 @@ jet_driver_dsl_eval_scan_end: fn(
             id: AST_NODE_GENERATED,
         }
     } else -> {
-        gram_none: Expr.TypedLit{head: Val(Type.Option{inner: Type.Named{name: "Grammar"}}), body: TypedLitBody.Value{value: Expr.Absent{span: span, id: AST_NODE_GENERATED}}, span: span, id: AST_NODE_GENERATED}
-        grammar_call: Expr.OrFallback{
-            value: Expr.MethodCall{
-                receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
-                method: "grammar",
-                method_span: span,
-                owner_type_args: [Type]{},
-                type_args: [Type]{},
-                args: [CallArg]{},
-                id: AST_NODE_GENERATED,
-            },
-            fallback: OrFallback.Value{value: gram_none},
-            is_option: false,
-            span: span,
+        // `grammar()` already returns `Grammar?`, which `dsl_scan_end_opt` takes as is.
+        grammar_call: Expr.MethodCall{
+            receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
+            method: "grammar",
+            method_span: span,
+            owner_type_args: [Type]{},
+            type_args: [Type]{},
+            args: [CallArg]{},
             id: AST_NODE_GENERATED,
         }
         Expr.MethodCall{
@@ -391,20 +383,15 @@ jet_driver_dsl_eval_scan_end: fn(
             id: AST_NODE_GENERATED,
         }
     }
-    probe_expr: Expr.OrFallback{
-        value: raw_probe,
-        fallback: OrFallback.Value{value: int_none},
-        is_option: false,
-        span: span,
-        id: AST_NODE_GENERATED,
-    }
+    // `scan_end` and `dsl_scan_end_opt` both return `Int?`; the probe constant
+    // holds that option directly.
     probe_const: Item.Const{
         value: ConstDef{
             name: probe_name,
             name_span: span,
             mutable: false,
             ty: None,
-            value: probe_expr,
+            value: raw_probe,
             span: span,
             is_pub: false,
             is_package_pub: false,
@@ -438,7 +425,7 @@ jet_driver_dsl_eval_scan_end: fn(
     ^probe_log: jet_driver_keep_going_log(None)
     ^probe_capture: JetDriverCheckedProjectionCapture{}
     grammar_plans: jet_driver_grammar_plans(request, probe_load, false)?
-    probed: jet_driver_compile_loaded_stages(request, ^probe_log, probe_load, false, ^probe_capture, waits, grammar_plans, JetDriverStagesPass.LoopProbe)?
+    probed: jet_driver_compile_loaded_stages(request, ^probe_log, probe_load, false, ^probe_capture, waits, grammar_plans, JetDriverStagesPass.GrammarBatch)?
     landed: probed.root_loop_values ?? return None
     loop row in landed {
         if row.name == probe_name && row.value == .Val(ct_val) {
