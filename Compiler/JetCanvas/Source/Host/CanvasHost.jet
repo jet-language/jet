@@ -37,6 +37,12 @@ CANVAS_HOST_TEXT: "text/plain; charset=utf-8"
 #Error
 CanvasHostError: struct {
     message: String,
+
+    impl Describe {
+        public: fn(self) -> String Never! { "Canvas host request failed." }
+
+        detail: fn(self) -> String Never! { "canvas host error: {self.message}" }
+    }
 }
 
 CanvasHostClient: struct {
@@ -200,9 +206,16 @@ canvas_host_app: fn(state: Shared<CanvasHostState>, edits: Sender<CanvasHostEdit
     reads: state.copy()  // copy: each route's handler holds its own handle on the one session
     posts: state.copy()  // copy: each route's handler holds its own handle on the one session
     // The handlers route on the request's own path; `rest` only satisfies
-    // the catch-all's one typed input. A failed answer is a 500 naming why.
-    mux.get("/*rest", fn(request: HTTPRequest, rest: String) { Ok(canvas_host_answer(reads, request, None) ?? host_server.response(500, "{err}")) })
-    mux.post("/*rest", fn(request: HTTPRequest, rest: String) { Ok(canvas_host_answer(posts, request, Val(edits)) ?? host_server.response(500, "{err}")) })
+    // the catch-all's one typed input. A failed answer routes through the HTTP
+    // boundary so callers receive only public() while operators get detail().
+    mux.get("/*rest", fn(request: HTTPRequest, rest: String) {
+        answer: canvas_host_answer(reads, request, None) ?? return Err(host_http.HTTPError.IO{operation: err.detail()})
+        Ok(answer)
+    })
+    mux.post("/*rest", fn(request: HTTPRequest, rest: String) {
+        answer: canvas_host_answer(posts, request, Val(edits)) ?? return Err(host_http.HTTPError.IO{operation: err.detail()})
+        Ok(answer)
+    })
     mux
 }
 

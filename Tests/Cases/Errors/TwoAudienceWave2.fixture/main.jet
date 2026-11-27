@@ -1,0 +1,332 @@
+use {
+    app
+    core.archive.gzip.[GzipFileError]
+    core.archive.zstd.[ZstdFileError]
+    core.browser.[BrowserError]
+    core.color.[ColorError]
+    core.compute.[ComputeError]
+    core.crypto.[KeyWrapError]
+    core.crypto.vault.[VaultError]
+    core.encoding.[EncodingCause]
+    core.encoding.base32.[Base32Error]
+    core.encoding.base64.[Base64Error]
+    core.encoding.binary.[BinaryError]
+    core.encoding.cbor.[CBORError, CBORErrorKind]
+    core.encoding.ini.[INIError]
+    core.encoding.xml.[XMLError, XMLReason]
+    core.grammar.error.[GrammarError, GrammarFault, GrammarFaultKind, GrammarFaults, TextSpot]
+    core.http.[HTTPError, HTTPRequest, HTTPResponse]
+    server: core.http.server
+    core.http.server.[HTTPErrorRecord]
+    core.jobs.[JobError]
+    core.math.[MatrixError, TransformError]
+    net: core.net
+    core.net.[NetDNSError, NetError]
+    core.perf.[PerfError]
+    core.ui.[UIError, UIPreviewError]
+    core.ui.font.[FontError]
+    core.ui.host.[UIHostError]
+    web: core.web
+    core.web.forms.[WebFormActionError, WebFormError]
+    core.web.query.[WebQueryError]
+    core.web.router.[WebRouterError]
+    core.web.store.[WebStoreError]
+    core.web.table.[WebTableError]
+}
+
+SECRET_PATH: "/etc/jet-secret/prod-vault.key"
+SECRET_SQL: "SELECT api_secret FROM tenant_credentials WHERE id = 42"
+SECRET_HOST: "10.20.30.40:5432"
+CRLF: "\r\n"
+
+assert_no_leaks: fn(label: String, text: String) Never! {
+    assert(!text.contains(SECRET_PATH), "{label} leaked file path: {text}")
+    assert(!text.contains("prod-vault.key"), "{label} leaked file name: {text}")
+    assert(!text.contains("SELECT"), "{label} leaked SQL: {text}")
+    assert(!text.contains("api_secret"), "{label} leaked secret column: {text}")
+    assert(!text.contains("tenant_credentials"), "{label} leaked table name: {text}")
+    assert(!text.contains(SECRET_HOST), "{label} leaked internal host: {text}")
+    assert(!text.contains("caused by:"), "{label} leaked cause chain: {text}")
+    assert(!text.contains("EACCES"), "{label} leaked OS error code: {text}")
+}
+
+raw_http_request: fn(addr: String, method: String, path: String, extra_headers: String, body: String) -[Net]> String NetError! {
+    stream: net.tcp_connect(addr)
+    ^wire: "{method} {path} HTTP/1.1{CRLF}Host: localhost{CRLF}{extra_headers}Content-Length: {body.bytes().len()}{CRLF}Connection: close{CRLF}{CRLF}{body}"
+    stream.write_bytes(wire.bytes())
+    ^parts: [String]{}
+    loop {
+        chunk: stream.read(8192)
+        if chunk == "" -> break
+        parts.push(chunk)
+    }
+    Ok(parts.join(""))
+}
+
+split_http_wire: fn(wire: String) -> {head: String, body: String} Never! {
+    found: wire.split_once("{CRLF}{CRLF}") ?? panic("missing HTTP header/body separator")
+    {head: found.before, body: found.after}
+}
+
+boom_action: fn() -> String Err! {
+    cause: Err("open {SECRET_PATH}: EACCES")
+    Err(Err("action query {SECRET_SQL} on {SECRET_HOST}", code: "ERR_ACT_500", cause: cause))
+}
+
+MountedService: struct {
+    #Server.Get("/svc-boom")
+    fail_route: fn(self) -> HTTPResponse HTTPError! {
+        Err(HTTPError.IO{operation: "mounted open {SECRET_PATH}: EACCES"})
+    }
+}
+
+#Error
+UploadGateError: enum {
+    Closed,
+}
+
+BoomUploads: struct {
+    #[App.Public, App.UploadCheck(method: "admit_panic")]
+    add_panic: fn(self, file: app.Upload) -[FS.Write]> String app.BlobError! {
+        Ok(file.name)
+    }
+
+    admit_panic: fn(self) UploadGateError! {
+        panic("upload admit panic at {SECRET_PATH} running {SECRET_SQL}")
+    }
+}
+
+// 1. Default operator sink (NO `on_error` registered):
+//    HTTP 500 body carries only `public()` while operator stderr receives full `detail()`.
+prove_default_operator_sink: fn() -[FS.Read, Net, Time]> (HTTPError | NetError | TaskFailure)! {
+    srv: web.app()
+    io_op: "default-sink open {SECRET_PATH}: EACCES"
+    _: srv.get("/default-boom", fn(_req: HTTPRequest) {
+        Err(HTTPError.IO{operation: io_op.copy()})
+    })
+    listening: srv.bind("127.0.0.1:0")
+    addr: listening.local_addr()
+    serving: task {
+        listening.serve() ?? panic("serve failed: {err}")
+    }
+
+    wire: raw_http_request(addr, "GET", "/default-boom", "", "")
+    parts: split_http_wire(wire)
+    assert(parts.head.starts_with("HTTP/1.1 500 "), "expected 500: {parts.head}")
+    assert_no_leaks("default-sink headers", parts.head)
+    assert_no_leaks("default-sink body", parts.body)
+    assert_eq(parts.body, "Internal Server Error.")
+
+    _: listening.shutdown(grace: 2s)
+    _: serving.join()
+
+    records: srv.error_records()
+    assert_eq(records.len(), 1)
+    assert_eq(records[0].status, 500)
+    assert_eq(records[0].path, "/default-boom")
+    assert(records[0].detail.contains(SECRET_PATH), "default-sink record missing path")
+    assert(records[0].detail.contains("EACCES"), "default-sink record missing EACCES")
+    Ok()
+}
+
+// 2. Handler, action, mount, and upload-admit 500 paths:
+//    Every HTTP 500 body stays safe (`public()`) while operator records capture `detail()`.
+prove_http_paths: fn() -[DB.Read, FS.Read, FS.Write, Net, Time]> (HTTPError | NetError | TaskFailure)! {
+    _: app.new("BoomUploads").api<BoomUploads>("/upload-api", max_upload: 1024)
+    captured: Shared{[HTTPErrorRecord]{}}
+    sink_ref: captured.copy()
+
+    srv: web.app()
+    _: srv.on_error(fn(rec: HTTPErrorRecord) {
+        ^guard: sink_ref.guard_edit()
+        guard.value.push(rec.copy())
+    })
+    _: srv.action("boom_action", boom_action)
+    _: srv.mount(MountedService{})
+    _: srv.mount("/upload-api", BoomUploads{})
+
+    listening: srv.bind("127.0.0.1:0")
+    addr: listening.local_addr()
+    serving: task {
+        listening.serve() ?? panic("serve failed: {err}")
+    }
+
+    // Action 500 (same-origin POST /actions/boom_action)
+    w_act: raw_http_request(addr, "POST", "/actions/boom_action", "Origin: http://localhost{CRLF}", "")
+    p_act: split_http_wire(w_act)
+    assert(p_act.head.starts_with("HTTP/1.1 500 "), "expected action 500: {p_act.head}")
+    assert_no_leaks("action 500 headers", p_act.head)
+    assert_no_leaks("action 500 body", p_act.body)
+    assert(p_act.body.contains("Request failed (ERR_ACT_500)."), "action 500 body missing public message: {p_act.body}")
+
+    // Mounted #Server.Get route 500 (GET /svc-boom)
+    w_svc: raw_http_request(addr, "GET", "/svc-boom", "", "")
+    p_svc: split_http_wire(w_svc)
+    assert(p_svc.head.starts_with("HTTP/1.1 500 "), "expected mounted service 500: {p_svc.head}")
+    assert_no_leaks("mounted service 500 headers", p_svc.head)
+    assert_no_leaks("mounted service 500 body", p_svc.body)
+    assert_eq(p_svc.body, "Internal Server Error.")
+
+    // Upload admit panic 500 (POST /upload-api/add_panic)
+    w_up: raw_http_request(addr, "POST", "/upload-api/add_panic?args=%5B%5D&name=secret.txt", "", "hello")
+    p_up: split_http_wire(w_up)
+    assert(p_up.head.starts_with("HTTP/1.1 500 "), "expected upload 500: {p_up.head}")
+    assert_no_leaks("upload 500 headers", p_up.head)
+    assert_no_leaks("upload 500 body", p_up.body)
+    assert_eq(p_up.body, "An internal error occurred.")
+
+    _: listening.shutdown(grace: 2s)
+    _: serving.join()
+
+    records: srv.error_records()
+    ^saw_svc: false
+    ^saw_upload: false
+    loop rec in records {
+        if rec.path == "/svc-boom" && rec.detail.contains(SECRET_PATH) && rec.detail.contains("EACCES") {
+            saw_svc = true
+        }
+        if rec.path == "/upload-api/add_panic" && rec.detail.contains(SECRET_PATH) && rec.detail.contains(SECRET_SQL) {
+            saw_upload = true
+        }
+    }
+    assert(saw_svc, "mounted service 500 detail not recorded")
+    assert(saw_upload, "upload admit panic 500 detail not recorded")
+
+    sink_guard: captured.guard_read()
+    assert(sink_guard.value.len() >= 2, "custom sink missing records")
+    Ok()
+}
+
+// 3. Wave-2 Core `#Error` `impl Describe` coverage + `Notice.public()` leak check
+prove_wave2_describe: fn() Never! {
+    // Notice leak fix
+    notice: app.Notice{text: "Couldn't take key: {SECRET_PATH}: EACCES", retry: true}
+    assert_no_leaks("Notice.public()", notice.public())
+    assert(notice.detail().contains(SECRET_PATH), "Notice.detail() missing secret path")
+
+    // Archive gzip/zstd
+    assert_no_leaks("GzipFileError.public()", GzipFileError.Checksum.public())
+    assert(GzipFileError.Checksum.detail().contains("gzip"))
+    assert_no_leaks("ZstdFileError.public()", ZstdFileError.Malformed.public())
+    assert(ZstdFileError.Malformed.detail().contains("zstd"))
+
+    // Browser, Color, Compute, Math, Perf
+    br: BrowserError{kind: "missing binary"}
+    assert_no_leaks("BrowserError.public()", br.public())
+    assert(br.detail().contains("missing binary"))
+
+    col: ColorError.InvalidHex(SECRET_PATH)
+    assert_no_leaks("ColorError.public()", col.public())
+    assert(col.detail().contains(SECRET_PATH))
+
+    assert_no_leaks("ComputeError.public()", ComputeError.Singular.public())
+    assert(ComputeError.Singular.detail().contains("singular"))
+
+    assert_no_leaks("MatrixError.public()", MatrixError.Singular.public())
+    tf: TransformError{message: "transform failed at {SECRET_PATH}"}
+    assert_no_leaks("TransformError.public()", tf.public())
+    assert(tf.detail().contains(SECRET_PATH))
+
+    pf: PerfError.OutOfRange(42.5)
+    assert_no_leaks("PerfError.public()", pf.public())
+    assert(pf.detail().contains("42.5"))
+
+    // Crypto KeyWrapError & VaultError
+    kw: KeyWrapError{reason: "key at {SECRET_PATH}"}
+    assert_no_leaks("KeyWrapError.public()", kw.public())
+    assert(kw.detail().contains(SECRET_PATH))
+
+    ve: VaultError.IO{operation: "open", redacted_path: SECRET_PATH}
+    assert_no_leaks("VaultError.IO.public()", ve.public())
+    assert(ve.detail().contains(SECRET_PATH))
+    vi: VaultError.Internal{incident_id: "inc-{SECRET_HOST}"}
+    assert_no_leaks("VaultError.Internal.public()", vi.public())
+    assert(vi.detail().contains(SECRET_HOST))
+
+    // Encoding errors
+    b32: Base32Error.new("bad byte at {SECRET_PATH}")
+    assert_no_leaks("Base32Error.public()", b32.public())
+    assert(b32.detail().contains(SECRET_PATH))
+
+    b64: Base64Error.new("bad byte at {SECRET_PATH}")
+    assert_no_leaks("Base64Error.public()", b64.public())
+    assert(b64.detail().contains(SECRET_PATH))
+
+    assert_no_leaks("BinaryError.public()", BinaryError.Buffer.public())
+    assert(BinaryError.Buffer.detail().contains("buffer"))
+
+    cbor: CBORError{kind: CBORErrorKind.Syntax, byte_offset: 7, path: SECRET_PATH, reason: SECRET_SQL}
+    assert_no_leaks("CBORError.public()", cbor.public())
+    assert(cbor.detail().contains(SECRET_SQL))
+
+    ini: INIError.new(12, "bad entry {SECRET_PATH}")
+    assert_no_leaks("INIError.public()", ini.public())
+    assert(ini.detail().contains(SECRET_PATH))
+
+    xml: XMLError{kind: XMLReason.Malformed, byte_offset: Val(9), line: Val(2), column: Val(4), path: SECRET_PATH, reason: SECRET_SQL}
+    assert_no_leaks("XMLError.public()", xml.public())
+    assert(xml.detail().contains(SECRET_SQL))
+
+    ec: EncodingCause{kind: "io", os_code: Val(13), message: "open {SECRET_PATH}: EACCES"}
+    assert_no_leaks("EncodingCause.public()", ec.public())
+    assert(ec.detail().contains(SECRET_PATH))
+
+    // Jobs & NetDNSError
+    je: JobError{type_id: "SecretJob", reason: "open {SECRET_PATH}", detail: Val(SECRET_SQL)}
+    assert_no_leaks("JobError.public()", je.public())
+    assert(je.detail().contains(SECRET_SQL))
+
+    dns: NetDNSError.NotFound(SECRET_HOST)
+    assert_no_leaks("NetDNSError.public()", dns.public())
+    assert(dns.detail().contains(SECRET_HOST))
+
+    // Grammar
+    ge: GrammarError{line: 3, column: 5, offset: 42, expected: [String]{"a"}, found: SECRET_PATH}
+    assert_no_leaks("GrammarError.public()", ge.public())
+    assert(ge.detail().contains(SECRET_PATH))
+
+    gf: GrammarFault{kind: GrammarFaultKind.Notation, at: TextSpot{part: 0, offset: 1}, message: "bad rule {SECRET_SQL}", fix: "fix it"}
+    assert_no_leaks("GrammarFault.public()", gf.public())
+    assert(gf.detail().contains(SECRET_SQL))
+
+    gfs: GrammarFaults{faults: [GrammarFault]{gf}}
+    assert_no_leaks("GrammarFaults.public()", gfs.public())
+    assert(gfs.detail().contains(SECRET_SQL))
+
+    // UI errors
+    fe: FontError{reason: "open {SECRET_PATH}: EACCES"}
+    assert_no_leaks("FontError.public()", fe.public())
+    assert(fe.detail().contains(SECRET_PATH))
+
+    ue: UIError.Connect("wayland socket {SECRET_PATH}: EACCES")
+    assert_no_leaks("UIError.public()", ue.public())
+    assert(ue.detail().contains(SECRET_PATH))
+
+    up: UIPreviewError.UnknownPreview(SECRET_PATH)
+    assert_no_leaks("UIPreviewError.public()", up.public())
+    assert(up.detail().contains(SECRET_PATH))
+
+    uh: UIHostError.HostFailure{service: "portal", message: "open {SECRET_PATH}: EACCES"}
+    assert_no_leaks("UIHostError.public()", uh.public())
+    assert(uh.detail().contains(SECRET_PATH))
+
+    // Web submodule errors
+    assert_no_leaks("WebFormError.public()", WebFormError.Validation.public())
+    wfa: WebFormActionError{field_errors: [String:[String]]{"secret": [String]{SECRET_SQL}}, form_errors: [String]{SECRET_PATH}}
+    assert_no_leaks("WebFormActionError.public()", wfa.public())
+    assert(wfa.detail().contains(SECRET_SQL))
+    assert_no_leaks("WebQueryError.public()", WebQueryError.Conflict.public())
+    assert_no_leaks("WebRouterError.public()", WebRouterError.NotFound.public())
+    assert_no_leaks("WebStoreError.public()", WebStoreError.NotFound.public())
+    assert_no_leaks("WebTableError.public()", WebTableError.Invalid.public())
+}
+
+run: fn() -[DB.Read, FS.Read, FS.Write, IO, Net, Time]> (HTTPError | NetError | TaskFailure)! {
+    prove_default_operator_sink()
+    print("default_sink_ok")
+    prove_http_paths()
+    print("http_paths_ok")
+    prove_wave2_describe()
+    print("wave2_describe_ok")
+    Ok()
+}

@@ -13,6 +13,7 @@ use {
     net_rt: jet.runtime.net
     realtime_rt: jet.runtime.rt
     sys_rt: jet.runtime.sys
+    term_rt: jet.runtime.term
     route_syntax: __core_http_syntax_route
 }
 
@@ -301,9 +302,11 @@ priv HTTPMuxState: struct {
     // body is read (`__route_add_admitted`).
     admits: [HTTPAdmitRow],
     // Operator-facing error records captured at the HTTP boundary (capped at
-    // C_MAX_ERROR_RECORDS) and optional operator error hooks.
+    // C_MAX_ERROR_RECORDS), optional custom operator hooks, and pending records
+    // for the default stderr operator sink when no custom sink is registered.
     errors: [HTTPErrorRecord],
     error_sinks: [fn(HTTPErrorRecord) -[]> Never!],
+    pending_operator_logs: [HTTPErrorRecord],
 }
 
 priv C_MAX_ERROR_RECORDS: 256
@@ -869,7 +872,7 @@ priv accept_transient_code: fn(os_code: Int?) -> Bool Never! {
 // An empty route table: a `web.app()`'s, and the one an `http.router()`
 // routes with.
 priv mux_new: fn() -> HTTPMux Never! {
-    HTTPMux{__state: Shared{HTTPMuxState{routes: [HTTPRoute]{}, layers: [Shared<HTTPLayerCell>]{}, request_seq: 0, starts: [fn() -[Time]> Never!]{}, stops: [fn(Int) -[Time]> Never!]{}, upgraded: [Shared<HTTPUpgradedCell>]{}, admits: [HTTPAdmitRow]{}, errors: [HTTPErrorRecord]{}, error_sinks: [fn(HTTPErrorRecord) -[]> Never!]{}}}}
+    HTTPMux{__state: Shared{HTTPMuxState{routes: [HTTPRoute]{}, layers: [Shared<HTTPLayerCell>]{}, request_seq: 0, starts: [fn() -[Time]> Never!]{}, stops: [fn(Int) -[Time]> Never!]{}, upgraded: [Shared<HTTPUpgradedCell>]{}, admits: [HTTPAdmitRow]{}, errors: [HTTPErrorRecord]{}, error_sinks: [fn(HTTPErrorRecord) -[]> Never!]{}, pending_operator_logs: [HTTPErrorRecord]{}}}}
 }
 
 // Has the first server that serves `mux`, by `serve` or `serve_once`, run
@@ -1254,13 +1257,46 @@ priv mux_store_error_record: fn(mux: HTTPMux, record: HTTPErrorRecord) -> [fn(HT
         guard.value.errors = trimmed
     }
     guard.value.errors.push(record.copy())
-    loop sink in guard.value.error_sinks { sinks.push(sink) }
+    if guard.value.error_sinks.len() == 0 {
+        if guard.value.pending_operator_logs.len() >= C_MAX_ERROR_RECORDS {
+            ^trimmed_logs: [HTTPErrorRecord]{}
+            loop i in 1..<guard.value.pending_operator_logs.len() {
+                trimmed_logs.push(guard.value.pending_operator_logs[i].copy())
+            }
+            guard.value.pending_operator_logs = trimmed_logs
+        }
+        guard.value.pending_operator_logs.push(record.copy())
+    } else {
+        loop sink in guard.value.error_sinks { sinks.push(sink) }
+    }
     sinks
 }
 
 priv mux_record_error: fn(mux: HTTPMux, record: HTTPErrorRecord) Never! {
     sinks: mux_store_error_record(mux, record)
     loop sink in sinks { sink(record.copy()) }
+}
+
+priv mux_drain_default_operator_logs: fn(mux: HTTPMux) -> [HTTPErrorRecord] Never! {
+    ^guard: mux.__state.guard_edit()
+    if guard.value.pending_operator_logs.len() == 0 -> return [HTTPErrorRecord]{}
+    drained: guard.value.pending_operator_logs.copy()
+    guard.value.pending_operator_logs = [HTTPErrorRecord]{}
+    drained
+}
+
+priv operator_log_line: fn(record: HTTPErrorRecord) -> String Never! {
+    detail_one_line: record.detail.replace("\r\n", " | ").replace("\n", " | ")
+    "[http.error] status={record.status} method={record.method} path={record.path} request_id={record.request_id} public={record.public_message} detail={detail_one_line}\n"
+}
+
+// Default operator sink: writes unhandled HTTP error records with full detail()
+// to stderr whenever no custom `on_error` callback was registered on the mux.
+priv mux_flush_default_operator_sink: fn(mux: HTTPMux) -[Time.Wait]> Never! {
+    pending: mux_drain_default_operator_logs(mux)
+    loop record in pending {
+        _: term_rt.terminal8_write_stderr(operator_log_line(record), true)
+    }
 }
 
 priv mux_record_error_response: fn<E: Describe>(mux: HTTPMux, request: HTTPRequest, status: Int, error: E) -> HTTPResponse Never! {
@@ -1899,6 +1935,24 @@ priv HTTPFault: enum {
     Reply(Int),
     Drop,
     Refuse([U8]),
+
+    impl Describe {
+        public: fn(self) -> String Never! {
+            if self == {
+                .Reply(status) -> if status >= 500 -> "Internal Server Error." else -> "Invalid HTTP request."
+                .Drop -> "Connection closed."
+                .Refuse(_) -> "Request refused."
+            }
+        }
+
+        detail: fn(self) -> String Never! {
+            if self == {
+                .Reply(status) -> "http connection fault: reply status {status}"
+                .Drop -> "http connection fault: connection dropped"
+                .Refuse(bytes) -> "http connection fault: refused ({bytes.len()} bytes)"
+            }
+        }
+    }
 }
 
 priv HTTPWire: struct {
@@ -2003,7 +2057,17 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                     answered = true
                     mux_upgraded(mux)
                 } else if !drain_ended(server) {
-                    bytes: response_wire(request.method, reply) ?? error_wire(500)
+                    bytes: response_wire(request.method, reply) ?? {
+                        mux_record_error(mux, HTTPErrorRecord{
+                            request_id: request.header("x-request-id") ?? "",
+                            method: request.method.copy(),
+                            path: access_log_path(request.path),
+                            status: 500,
+                            public_message: "Internal Server Error.",
+                            detail: "http response wire encoding failed for {request.method} {access_log_path(request.path)} (status {reply.status})",
+                        })
+                        error_wire(500)
+                    }
                     answered = __send(stream, bytes, rt.clock_mono_ns() + budget)
                 }
             }
@@ -2016,6 +2080,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
             }
         }
     }
+    mux_flush_default_operator_sink(mux)
     // An answered request is a causal-profile progress point; outside
     // `--lens=causal` it records nothing.
     if answered -> sys_rt.perf_progress("request")
@@ -2233,7 +2298,18 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
         asked.__received = core.time.now_utc().to_timestamp()
         admitted: mux_admit(mux, asked)
         if admitted.admit.refused == .Val(refusal) {
-            return Err(.Refuse(response_wire(method, refusal) ?? error_wire(500)))
+            wire_bytes: response_wire(method, refusal) ?? {
+                mux_record_error(mux, HTTPErrorRecord{
+                    request_id: http.headers_get(fields, "x-request-id") ?? "",
+                    method: method.copy(),
+                    path: access_log_path(target),
+                    status: 500,
+                    public_message: "Internal Server Error.",
+                    detail: "http admit refusal wire encoding failed for {method} {access_log_path(target)} (status {refusal.status})",
+                })
+                error_wire(500)
+            }
+            return Err(.Refuse(wire_bytes))
         }
         limit = admitted.admit.max_body
         spool_cell = admitted.cell
@@ -2256,7 +2332,17 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
         }
     }
     if spool_cell == .Val(cell) {
-        name: spool_open(cell) ?? return Err(.Reply(500))
+        name: spool_open(cell) ?? {
+            mux_record_error(mux, HTTPErrorRecord{
+                request_id: http.headers_get(fields, "x-request-id") ?? "",
+                method: method.copy(),
+                path: access_log_path(target),
+                status: 500,
+                public_message: "Internal Server Error.",
+                detail: "http upload spool open failed for {method} {access_log_path(target)}",
+            })
+            return Err(.Reply(500))
+        }
         to: HTTPSpoolTo{cell: cell.copy(), name: name.copy()}
         // A body the request ended before is the spool's to drop.
         if spool_read(stream, ^wire, split, length, chunked, declared, limit, to) == {
@@ -2268,6 +2354,16 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
             }
             .Err(fault) -> {
                 spool_drop(cell, name)
+                if fault == .Reply(500) {
+                    mux_record_error(mux, HTTPErrorRecord{
+                        request_id: http.headers_get(fields, "x-request-id") ?? "",
+                        method: method.copy(),
+                        path: access_log_path(target),
+                        status: 500,
+                        public_message: "Internal Server Error.",
+                        detail: "http upload spool write failed for {method} {access_log_path(target)}",
+                    })
+                }
                 return Err(fault)
             }
         }

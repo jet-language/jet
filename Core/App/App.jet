@@ -460,12 +460,17 @@ new_id: fn() -[Rand, Time]> String Never! {
 Notice: struct {
     text: String,
     retry: Bool{false},
+    detail_text: String{""},
 
     impl Describe {
-        public: fn(self) -> String Never! { self.text.copy() }
+        public: fn(self) -> String Never! {
+            if self.retry -> "Action could not be completed. Please try again." else -> "Action could not be completed."
+        }
 
         detail: fn(self) -> String Never! {
-            if self.retry -> "notice (retryable): {self.text}" else -> "notice: {self.text}"
+            prefix: if self.retry -> "notice (retryable): " else -> "notice: "
+            if self.detail_text != "" -> return "{prefix}{self.text} ({self.detail_text})"
+            "{prefix}{self.text}"
         }
     }
 }
@@ -578,6 +583,20 @@ priv notice_decode: fn(raw: [U8]) -> [Notice] {
     left: notices()
     assert_eq(left.len(), before + 1)
     assert_eq(left[before].text, "That task no longer exists.")
+}
+
+#Test("Notice Describe keeps public text safe and retains internal detail") {
+    raw_secret: "/etc/jet-secret/prod.key: EACCES"
+    direct: Notice{text: "Couldn't take prod.key: {raw_secret}", retry: true}
+    assert_eq(direct.public(), "Action could not be completed. Please try again.")
+    assert(!direct.public().contains("/etc/jet-secret"), "Notice.public() leaked path")
+    assert(!direct.public().contains("EACCES"), "Notice.public() leaked OS error")
+    assert(direct.detail().contains(raw_secret), "Notice.detail() must retain full error text")
+
+    split: Notice{text: "Couldn't copy to the clipboard.", detail_text: "wayland clipboard error at {raw_secret}"}
+    assert_eq(split.public(), "Action could not be completed.")
+    assert(!split.public().contains("/etc/jet-secret"), "Notice.public() leaked detail_text path")
+    assert(split.detail().contains(raw_secret), "Notice.detail() must retain detail_text")
 }
 
 // The largest reply a remote call reads.
@@ -5808,7 +5827,7 @@ priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read]> Never! {
             if app_picked(path) == {
                 .Ok(file) -> { dropped.push(file) }
                 .Err(err) -> {
-                    __keep_notice(Notice{text: "Couldn't take {files.basename(path)}: {err}"})
+                    __keep_notice(Notice{text: "Couldn't open that file.", detail_text: "Couldn't take {files.basename(path)}: {err}"})
                 }
             }
         }
@@ -6069,8 +6088,8 @@ priv APP_DRAG_SLOP: 4
 priv app_zone_decoding: fn<V: Decode>(on_drop: ^^fn(V) Notice!) -> (fn(Dyn) Notice!) Never! {
     run: on_drop.move()
     fn(tree: Dyn) Notice! {
-        value: tree.decode<V>() ?? return Err(Notice{text: "Couldn't take what was dropped: {err}"})
-        run(value)?
+        value: tree.decode<V>() ?? return Err(Notice{text: "Couldn't take what was dropped.", detail_text: "drop decode failed: {err}"})
+        run(value)
     }
 }
 
@@ -7403,7 +7422,7 @@ priv app_window_copied: fn(text: String, shared: Bool) -> Bool Never! {
 // display server refuses keeps a notice.
 priv app_window_put_copy: fn(window: ui.Window, text: String) -[Net, Time]> Bool Never! {
     window.set_clipboard_text(text) ?? {
-        __keep_notice(Notice{text: "Couldn't copy: {err}"})
+        __keep_notice(Notice{text: "Couldn't copy to the clipboard.", detail_text: "Couldn't copy: {err}"})
         return false
     }
     true
@@ -7446,7 +7465,7 @@ priv app_window_ask_paste: fn() -> Receiver<String?>? Never! {
 // that fails keeps a notice and gives None.
 priv app_window_clipboard: fn(window: ui.Window) -[Env, Net, Time]> String? Never! {
     text: window.clipboard_text() ?? {
-        __keep_notice(Notice{text: "Couldn't paste: {err}"})
+        __keep_notice(Notice{text: "Couldn't paste from the clipboard.", detail_text: "Couldn't paste: {err}"})
         return None
     }
     if text == "" -> return None
