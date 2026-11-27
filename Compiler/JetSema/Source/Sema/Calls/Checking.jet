@@ -43,8 +43,12 @@ use {
         type_is_once_fn,
         type_name,
         ModuleID,
+        NameTable,
         ViewSourceProjection,
         module_is_core,
+        name_find,
+        name_intern,
+        name_table_sized,
     ]
     jet_parser.[jfmt_expr_start]
 }
@@ -439,35 +443,44 @@ sema_call_c_callback_built: fn(argument: Expr, declared: Type, check: SemaBodyCh
     false
 }
 
-// The first task-context read in a C callback argument's body, as written
-// after `context.` (`thread`, or `get(key)` for a key read). C calls the
-// callback on a thread it chooses, where no task runs, so there is no context
-// to read. A call in the body is already outside the callback subset (E3203),
-// so a read through a callee never gets this far.
+// The first task-context read in a C callback argument's body or any
+// same-module helper it calls, as written after `context.` (`thread`, or
+// `get(key)` for a key read). C calls the callback on a thread it chooses,
+// where no task runs, so there is no context to read.
 sema_call_c_callback_context_read: fn(argument: Expr, check: ^SemaBodyCheck) -> String? {
     ^inner: [String]{}
     ^reads: [SemaCallContextReadSite]{}
+    ^callees: [String]{}
+    ^visited: name_table_sized(8)
     if argument == .Ident(name, _, _) {
+        ^_: name_intern(visited, name)
         function: sema_http_route_find_function(check, name) ?? return None
         tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? return None
         loop parameter in function.declaration.params -> inner.push(parameter.name)
         body: sema_call_registered_function_body(check.program.*, function)
         loop statement in body {
-            ast_visit_statement(tables, statement, fn(expression: ExprNode) { sema_call_note_context_read(tables, ^reads, expression) }, false)
+            ast_visit_statement(tables, statement, fn(expression: ExprNode) { sema_call_note_context_or_call(tables, reads, callees, expression) }, false)
         }
     } else if argument == .Lambda(lambda, _) {
         loop parameter in lambda.params -> inner.push(parameter.name)
         if lambda.body == {
             .Expr(value) -> {
-                ast_visit_expr(check.environment.tables, value, fn(expression: ExprNode) { sema_call_note_context_read(check.environment.tables, ^reads, expression) })
+                ast_visit_expr(check.environment.tables, value, fn(expression: ExprNode) { sema_call_note_context_or_call(check.environment.tables, reads, callees, expression) })
             }
             .Block(body) -> {
                 loop statement in body {
-                    ast_visit_statement(check.environment.tables, statement, fn(expression: ExprNode) { sema_call_note_context_read(check.environment.tables, ^reads, expression) }, false)
+                    ast_visit_statement(check.environment.tables, statement, fn(expression: ExprNode) { sema_call_note_context_or_call(check.environment.tables, reads, callees, expression) }, false)
                 }
             }
         }
     }
+    if sema_call_context_read_in_sites(reads, inner, check) == .Val(member) {
+        return Val(member)
+    }
+    sema_call_c_callback_context_in_callees(callees, visited, check)
+}
+
+sema_call_context_read_in_sites: fn(reads: [SemaCallContextReadSite], inner: [String], check: ^SemaBodyCheck) -> String? {
     loop read in reads {
         if inner.contains(read.root) -> next
         if sema_scope_resolve_index(check.scopes, read.root) == .Val(found) {
@@ -481,6 +494,30 @@ sema_call_c_callback_context_read: fn(argument: Expr, check: ^SemaBodyCheck) -> 
     None
 }
 
+sema_call_c_callback_context_in_callees: fn(callees: [String], visited: ^NameTable, check: ^SemaBodyCheck) -> String? {
+    loop callee_name in callees {
+        if name_find(visited, callee_name) != None -> next
+        ^_: name_intern(visited, callee_name)
+        function: sema_http_route_find_function(check, callee_name) ?? next
+        tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? next
+        ^inner: [String]{}
+        loop parameter in function.declaration.params -> inner.push(parameter.name)
+        ^reads: [SemaCallContextReadSite]{}
+        ^nested: [String]{}
+        body: sema_call_registered_function_body(check.program.*, function)
+        loop statement in body {
+            ast_visit_statement(tables, statement, fn(expression: ExprNode) { sema_call_note_context_or_call(tables, reads, nested, expression) }, false)
+        }
+        if sema_call_context_read_in_sites(reads, inner, check) == .Val(member) {
+            return Val(member)
+        }
+        if sema_call_c_callback_context_in_callees(nested, visited, check) == .Val(member) {
+            return Val(member)
+        }
+    }
+    None
+}
+
 // A `root.member` or `root.get(key)` the callback body writes, before it is
 // known whether `root` names the task context.
 SemaCallContextReadSite: struct {
@@ -488,7 +525,7 @@ SemaCallContextReadSite: struct {
     member: String,
 }
 
-sema_call_note_context_read: fn(tables: ASTTables, reads: ^[SemaCallContextReadSite], expression: ExprNode) {
+sema_call_note_context_or_call: fn(tables: ASTTables, reads: ^[SemaCallContextReadSite], callees: ^[String], expression: ExprNode) {
     view: ast_expr(tables, expression)
     if view == .Field(base, member, _, _) {
         if base == .Ident(root, _, _) {
@@ -498,6 +535,8 @@ sema_call_note_context_read: fn(tables: ASTTables, reads: ^[SemaCallContextReadS
         if method == "get" && args.len() == 1 && receiver == .Ident(root, _, _) && args[0].expr == .Ident(key, _, _) {
             reads.push(SemaCallContextReadSite{root: root, member: "get({key})"})
         }
+    } else if view == .Call(call, _) {
+        callees.push(call.name)
     }
 }
 
@@ -505,6 +544,94 @@ sema_call_note_context_read: fn(tables: ASTTables, reads: ^[SemaCallContextReadS
 sema_call_c_callback_context_error: fn(member: String, argument: Expr) -> Diagnostic {
     callback: if argument == .Ident(name, _, _) -> "`{name}`" else -> "lambda"
     sema_error("E3218", expr_span(argument), "The C callback {callback} reads `context.{member}`.", "C calls a callback on a thread it chooses, where no Jet task runs, so there is no task context to read.", "Read the value before the foreign call and pass it to the callback through C, or drop the read.")
+}
+
+// The first changeable module storage binding (`^name: ...`, not `Shared`)
+// touched directly or through same-module helpers by a managed C callback.
+sema_call_managed_callback_storage_touch: fn(argument: Expr, check: ^SemaBodyCheck) -> String? {
+    ^inner: [String]{}
+    ^names: [String]{}
+    ^callees: [String]{}
+    ^visited: name_table_sized(8)
+    if argument == .Ident(name, _, _) {
+        ^_: name_intern(visited, name)
+        function: sema_http_route_find_function(check, name) ?? return None
+        tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? return None
+        loop parameter in function.declaration.params -> inner.push(parameter.name)
+        body: sema_call_registered_function_body(check.program.*, function)
+        sema_call_collect_storage_names(tables, body, inner, names, callees)
+    } else if argument == .Lambda(lambda, _) {
+        loop parameter in lambda.params -> inner.push(parameter.name)
+        if lambda.body == {
+            .Expr(value) -> {
+                ast_visit_expr(check.environment.tables, value, fn(expression: ExprNode) { sema_call_note_ident_or_call(check.environment.tables, names, callees, expression) })
+            }
+            .Block(body) -> {
+                sema_call_collect_storage_names(check.environment.tables, body, inner, names, callees)
+            }
+        }
+    }
+    if sema_call_storage_binding_in_names(names, inner, check) == .Val(found) {
+        return Val(found)
+    }
+    sema_call_managed_callback_storage_in_callees(callees, visited, check)
+}
+
+sema_call_collect_storage_names: fn(tables: ASTTables, body: [Stmt], inner: ^[String], names: ^[String], callees: ^[String]) {
+    loop statement in body {
+        if ast_stmt(tables, statement) == .Val(binding) {
+            inner.push(binding.name)
+        }
+        ast_visit_statement(tables, statement, fn(expression: ExprNode) { sema_call_note_ident_or_call(tables, names, callees, expression) }, false)
+    }
+}
+
+sema_call_note_ident_or_call: fn(tables: ASTTables, names: ^[String], callees: ^[String], expression: ExprNode) {
+    view: ast_expr(tables, expression)
+    if view == .Ident(name, _, _) {
+        names.push(name)
+    } else if view == .Call(call, _) {
+        callees.push(call.name)
+    }
+}
+
+sema_call_storage_binding_in_names: fn(names: [String], inner: [String], check: ^SemaBodyCheck) -> String? {
+    loop name in names {
+        if inner.contains(name) -> next
+        index: sema_scope_resolve_index(check.scopes, name) ?? next
+        binding: check.scopes.bindings[index]
+        if binding.symbol.kind == SymbolKind.Constant && sema_scope_module_storage_binding(check.environment.*, check.program.*, binding.symbol) != None {
+            return Val(name)
+        }
+    }
+    None
+}
+
+sema_call_managed_callback_storage_in_callees: fn(callees: [String], visited: ^NameTable, check: ^SemaBodyCheck) -> String? {
+    loop callee_name in callees {
+        if name_find(visited, callee_name) != None -> next
+        ^_: name_intern(visited, callee_name)
+        function: sema_http_route_find_function(check, callee_name) ?? next
+        tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? next
+        ^inner: [String]{}
+        loop parameter in function.declaration.params -> inner.push(parameter.name)
+        ^names: [String]{}
+        ^nested: [String]{}
+        body: sema_call_registered_function_body(check.program.*, function)
+        sema_call_collect_storage_names(tables, body, inner, names, nested)
+        if sema_call_storage_binding_in_names(names, inner, check) == .Val(found) {
+            return Val(found)
+        }
+        if sema_call_managed_callback_storage_in_callees(nested, visited, check) == .Val(found) {
+            return Val(found)
+        }
+    }
+    None
+}
+
+sema_call_managed_callback_storage_error: fn(name: String, argument: Expr) -> Diagnostic {
+    callback: if argument == .Ident(fn_name, _, _) -> "`{fn_name}`" else -> "lambda"
+    sema_error("E3203", expr_span(argument), "The foreign C callback {callback} uses changeable module state `{name}`", "a C host can invoke this callback on any thread, where accessing changeable module state `{name}` would race Jet tasks", "pass `{name}` as an owned sendable capture, keep shared state in `Shared{{…}}`, or confine every write inside `#Unsafe`")
 }
 
 // A C callback lambda is capture-free: no name it reads, other than its own
@@ -751,14 +878,19 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         // reading `context.*` is E3218 for both raw and managed callbacks.
         // Raw C callbacks must also be pure, monomorphic, capture-free
         // functions or lambdas (E3203); managed callbacks allow owned,
-        // sendable captures checked after argument typing below.
+        // sendable captures checked after argument typing below, while
+        // refusing unsynchronized changeable module state (E3203).
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) {
             if sema_registration_callback_boundary_param(callable_abi, required_declared) {
                 managed_callback: callable_abi.callback_transport == Val("managed")
                 context_read: if callable_abi.is_c_abi || managed_callback -> sema_call_c_callback_context_read(args[index].expr, ^check) else -> String?{None}
                 if context_read == .Val(member) {
                     check.diagnostics.push(sema_call_c_callback_context_error(member, args[index].expr))
-                } else if !managed_callback && sema_call_c_callback_unsafe(args[index].expr, check) {
+                } else if managed_callback {
+                    if sema_call_managed_callback_storage_touch(args[index].expr, check) == .Val(storage_name) {
+                        check.diagnostics.push(sema_call_managed_callback_storage_error(storage_name, args[index].expr))
+                    }
+                } else if sema_call_c_callback_unsafe(args[index].expr, check) {
                     check.diagnostics.push(sema_checked_foreign_type_error(required_declared, expr_span(args[index].expr), true))
                 }
                 if !managed_callback && callable_abi.is_c_abi && c_callback == None && !sema_call_c_callback_built(args[index].expr, required_declared, check) {
@@ -794,6 +926,17 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         }
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && callable_abi.callback_transport == Val("managed") && sema_registration_callback_boundary_param(callable_abi, required_declared) {
             if !sema_ownership_check_managed_foreign_callback(checked_value, ^check) {
+                complete = false
+                next
+            }
+            ^is_direct_callable: false
+            if args[index].expr == .Lambda(_, _) {
+                is_direct_callable = true
+            } else if args[index].expr == .Ident(fn_name, _, _) {
+                is_direct_callable = sema_http_route_find_function(check, fn_name) != None
+            }
+            if !is_direct_callable {
+                check.diagnostics.push(sema_error("E1102", checked_value.span, "this callback value cannot cross the foreign C callback boundary", "foreign C callbacks are retained by C and invoked on a thread C chooses, so the compiler must check a named function or inline lambda's captures and task-context reads", "pass a named function or an inline lambda with owned sendable captures"))
                 complete = false
                 next
             }

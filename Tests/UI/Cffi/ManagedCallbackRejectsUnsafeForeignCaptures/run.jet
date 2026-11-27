@@ -1,0 +1,50 @@
+// Managed C callbacks refuse task-context reads (E3218), non-sendable captures
+// (E1102), borrowed view captures (E1102), and mutable local captures (E1101).
+use source: c.source
+
+named_reads_context: fn(event: FfiCallbackEvent<I64>) {
+    _: context.thread
+    _: event.value
+}
+
+reject_context_lambda: fn() -> FfiCallbackRegistration {
+    source.on_data(fn(event) {
+        _: context.thread
+        _: event.value
+    })
+}
+
+reject_context_named: fn() -> FfiCallbackRegistration {
+    source.on_data(named_reads_context)
+}
+
+reject_nonsendable: fn(cell: Cell<Int>) -> FfiCallbackRegistration {
+    source.on_data(fn(event) {
+        _: cell.get()
+        _: event.value
+    })
+}
+
+reject_borrowed_view: fn(items: [Int]) -> FfiCallbackRegistration {
+    view: items[0..1]
+    source.on_data(fn(event) {
+        _: view.len()
+        _: event.value
+    })
+}
+
+reject_mutable_capture: fn() -> FfiCallbackRegistration {
+    ^count: 0
+    source.on_data(fn(event) {
+        count += 1
+        _: event.value
+    })
+}
+
+run: fn() {
+    _: reject_context_lambda()
+    _: reject_context_named()
+    _: reject_nonsendable(Cell.new(1))
+    _: reject_borrowed_view([Int]{1, 2})
+    _: reject_mutable_capture()
+}
