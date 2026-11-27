@@ -503,6 +503,48 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
     accepted
 }
 
+// Non-blocking send on `channel_value`. Takes effect at one atomic point under the
+// channel mutex, never parks, and returns:
+//   1: enqueued in FIFO order (channel now owns the value at `slot`)
+//   0: bounded queue is full (channel kept nothing; caller keeps `slot` for SendRefused.Full)
+//   2: channel is closed or all receivers are gone (Closed wins over Full; caller keeps `slot` for SendRefused.Closed)
+#Export(c) jet_rt_native_sender_try_send: fn(channel_value: I64, slot: I64, meta: I64) -> I64 {
+    object: sync_load(wrapping(channel_value + I64{160}))
+    ticket: replay_take(REPLAY_SEND, object)
+    sync_mutex_lock(channel_value)
+    if (sync_load(wrapping(channel_value + I64{88})) != I64{0} || sync_load(wrapping(channel_value + I64{128})) == I64{0}) {
+        channel_update(channel_value)
+        replay_log(REPLAY_SEND + REPLAY_FAILED, object)
+        sync_mutex_unlock(channel_value)
+        replay_give(ticket)
+        return I64{2}
+    }
+    channel_ledger_use(channel_value)
+    bound: sync_load(wrapping(channel_value + I64{48}))
+    length: sync_load(wrapping(channel_value + I64{16}))
+    reserved: sync_load(wrapping(channel_value + I64{80}))
+    if (bound < I64{0} || length + reserved < bound) {
+        if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
+            sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
+        }
+        channel_grow(channel_value, length + reserved + I64{1})
+        target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * coll_size(meta))
+        coll_copy(slot, target, coll_payload(meta))
+        sync_store(wrapping(channel_value + I64{16}), length + I64{1})
+        channel_wake_one(channel_value, false)
+        channel_update(channel_value)
+        replay_log(REPLAY_SEND, object)
+        sync_mutex_unlock(channel_value)
+        replay_give(ticket)
+        return I64{1}
+    }
+    channel_update(channel_value)
+    replay_log(REPLAY_SEND + REPLAY_FAILED, object)
+    sync_mutex_unlock(channel_value)
+    replay_give(ticket)
+    I64{0}
+}
+
 #Export(c) jet_rt_native_sender_close: fn(channel_value: I64) { channel_close(channel_value, false) }
 
 #Export(c) jet_rt_native_receiver_close: fn(channel_value: I64) { channel_close(channel_value, false) }

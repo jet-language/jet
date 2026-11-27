@@ -1,0 +1,141 @@
+// Background queue composition using bounded `channel<Job>(capacity: 8)`,
+// non-blocking `Sender<T>.try_send` (`SendRefused<T>`), plain `task`,
+// `loop job in inbox`, per-job panic isolation, and drop-once accounting.
+
+Drops: struct {
+    count: Int,
+}
+
+Job: struct {
+    id: Int,
+    crash: Bool,
+    drops: Shared<Drops>,
+
+    impl Close {
+        close: fn(^^self) {
+            self.drops.count += 1
+        }
+    }
+}
+
+Results: struct {
+    ids: [Int],
+    panicked: [Int],
+}
+
+// `try_send` never parks and requires no `Time.Wait` effect.
+enqueue: fn(tx: Sender<Job>, job: ^^Job) -[]> SendRefused<Job>! {
+    tx.try_send(job)
+}
+
+join_ints: fn(values: [Int]) -> String {
+    parts: loop value in values -> "{value}"
+    parts.join(",")
+}
+
+run_job: fn(job: ^^Job) -> Int {
+    if job.crash -> panic("job {job.id} boom")
+    job.id
+}
+
+check_full_and_fifo: fn(drops: Shared<Drops>) -> Int {
+    {sender: tx, receiver: rx}: channel<Job>(capacity: 8)
+    ^created: 0
+    loop id in 1..8 {
+        created += 1
+        enqueue(tx, Job{id: id, crash: false, drops: drops.copy()}) ?? panic("capacity-8 slot {id} refused")
+    }
+
+    // 9th non-blocking send refuses immediately with `.Full` and hands back
+    // the identical job value without copying.
+    created += 1
+    ^full_id: -1
+    if enqueue(tx, Job{id: 9, crash: false, drops: drops.copy()}) == {
+        .Ok(_) -> panic("9th job unexpectedly fit in capacity-8 channel")
+        .Err(.Full(returned)) -> { full_id = returned.id }
+        .Err(.Closed(_)) -> panic("open full channel reported Closed")
+    }
+
+    // Draining two slots frees space for two more FIFO entries.
+    first: (rx.receive() ?? panic("missing job 1")).id
+    second: (rx.receive() ?? panic("missing job 2")).id
+    created += 1
+    enqueue(tx, Job{id: 10, crash: false, drops: drops.copy()}) ?? panic("freed slot 1 refused")
+    created += 1
+    enqueue(tx, Job{id: 11, crash: false, drops: drops.copy()}) ?? panic("freed slot 2 refused")
+    tx.close()
+
+    ^drained: [Int]{first, second}
+    loop job in rx {
+        drained.push(job.id)
+    }
+    print("fifo: {join_ints(drained)}")
+    print("full_returned: {full_id}")
+    created
+}
+
+check_closed_wins_over_full: fn(drops: Shared<Drops>) -> Int {
+    {sender: tx, receiver: rx}: channel<Job>(capacity: 2)
+    ^created: 0
+    created += 1
+    enqueue(tx, Job{id: 20, crash: false, drops: drops.copy()}) ?? panic("slot 20 refused")
+    created += 1
+    enqueue(tx, Job{id: 21, crash: false, drops: drops.copy()}) ?? panic("slot 21 refused")
+    tx.close()
+
+    // Channel is both full and closed: `.Closed` must win over `.Full`.
+    created += 1
+    ^closed_id: -1
+    if enqueue(tx, Job{id: 22, crash: false, drops: drops.copy()}) == {
+        .Ok(_) -> panic("closed channel accepted try_send")
+        .Err(.Full(_)) -> panic("Full beat Closed on a full closed channel")
+        .Err(.Closed(returned)) -> { closed_id = returned.id }
+    }
+
+    // Already-accepted items drain in FIFO order after close.
+    ^after_close: [Int]{}
+    loop job in rx {
+        after_close.push(job.id)
+    }
+    print("closed_over_full: {closed_id}")
+    print("drained_after_close: {join_ints(after_close)}")
+    created
+}
+
+check_background_worker: fn(drops: Shared<Drops>) -> Int {
+    {sender: jobs, receiver: inbox}: channel<Job>(capacity: 8)
+    results: Shared{Results{ids: [Int]{}, panicked: [Int]{}}}
+    worker_results: results.copy()
+    worker: task {
+        loop job in inbox {
+            id: job.id
+            if (task ^^job { run_job(job) }).join() == {
+                .Ok(done) -> worker_results.ids.push(done)
+                .Err(failure) -> {
+                    if failure == .Panicked(_) -> worker_results.panicked.push(id)
+                }
+            }
+        }
+    }
+
+    ^created: 0
+    loop id in 101..105 {
+        created += 1
+        enqueue(jobs, Job{id: id, crash: id == 103, drops: drops.copy()}) ?? panic("worker queue refused {id}")
+    }
+    jobs.close()
+    worker.join() ?? panic("background worker failed")
+
+    print("worker_ok: {join_ints(results.ids)}")
+    print("worker_panicked: {join_ints(results.panicked)}")
+    created
+}
+
+run: fn() {
+    drops: Shared{Drops{count: 0}}
+    ^total: 0
+    total += check_full_and_fifo(drops.copy())
+    total += check_closed_wins_over_full(drops.copy())
+    total += check_background_worker(drops.copy())
+    print("drops_match: {drops.count == total} ({drops.count}/{total})")
+}
