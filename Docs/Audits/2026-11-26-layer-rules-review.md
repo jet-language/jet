@@ -1,144 +1,178 @@
-# Layer rules design review (2026-11-26)
+# Layer rules design review (2026-11-26, remediated)
 
 Adversarial design review of P22 (*Layer rules*,
 `Docs/Proposals/2026-11-24-greenfield-language.md:575`) and C47
-(`Docs/Audits/2026-11-24-greenfield-language-review.md:700`).
+(`Docs/Audits/2026-11-24-greenfield-language-review.md:700`), remediating
+the initial implementation's unballoted syntax drift, duplicated Core layer
+mechanism, and 25 copied compiler manifest tables.
 
-**Verdict: holds** (with P22's draft list syntax unified onto Jet's existing
-lowest-first `layers: { ... }` record form).
+**Verdict: holds after cutover** — adopt owner-approved P22 top-first ordered
+list syntax `layers: [ui, app, domain, storage]` (with grouped multi-module
+entries `[services: ["core.http", ...], ...]` inside the same ordered list),
+fold `CoreLayers.jet` and `request.core_layers` into the single mechanism in
+`PackageLayers.jet`, and replace the 25 drifting compiler manifest copies with
+workspace `layers:` inheritance owned solely by `Compiler/package.jet`.
 
-## 1. Where `layers`, package module imports, and dependency direction checks live today
+## 1. Prior art and why Jet's design takes this shape
 
-Every place in the repository that already reads `layers`, resolves package
-module imports, or enforces dependency direction:
+| System | Mechanism | Strength | Failure mode Jet avoids |
+|---|---|---|---|
+| **Go `internal/`** | Compiler-enforced directory visibility rule (`a/b/internal/c` importable only under `a/b`). | Zero boilerplate; enforced directly by the compiler at load time. | Cannot express a multi-tier linear stack across sibling modules (`ui -> app -> domain -> storage`) without nesting every lower tier inside a higher one. |
+| **Rust workspace crate DAGs** | Cargo refuses dependency cycles between workspace crates; `pub(crate)` scopes within a crate. | Prevents cycles across crate boundaries with zero runtime cost. | Has no single declarative layer order across crates or intra-crate modules; teams drift into ad-hoc `Cargo.toml` edges or bolt on external lints (`cargo-deny`, `cargo-depgraph`). |
+| **ArchUnit** (JVM) | Declarative `layeredArchitecture()` rules asserted in unit tests over compiled bytecode. | Concise top-down layer declaration and expressive reporting across all violations. | Runs as reflection-based post-compile tests rather than compiler-enforced load checks, requires test scaffolding, and fails only when that specific test suite runs. |
+| **Java JPMS** (`module-info.java`) | Explicit per-module `requires` / `exports` declarations checked by `javac` and the JVM. | Enforces hard module boundaries at compile and link time. | Forces every module to hand-maintain its own dependency allowlist instead of declaring one ordered stack; adds runtime module-layer complexity. |
+| **Bazel package visibility** | Per-package `visibility` attributes and `package_group` lists in `BUILD` files. | Scales to large monorepos with fine-grained package boundaries. | Scatters layer policy across dozens of package files unless centralized—the exact drift trap Jet's initial 25-manifest copy repeated. |
 
-| Area | Location | Current role |
+Jet combines the strongest parts of these five systems without their failure
+modes: a **single top-down ordered list** (`layers: [ui, app, domain, storage]`,
+or grouped entries in workspaces/Core) declared **once** in `package.jet` (and
+inherited by workspace members), enforced **by the compiler during load** in
+one pass with zero runtime representation.
+
+## 2. Where layer rules live and what gets deleted
+
+### Existing surfaces before remediation
+
+| Area | Location | Problem identified by audit |
 |---|---|---|
-| Core manifest | `Core/package.jet:7-12` | Declares Core's 4-layer table (`prelude`, `data`, `system`, `services`), ordered lowest layer first. |
-| Layer model | `Compiler/JetFoundation/Source/Rings/ModuleLayers.jet` | Defines `ModuleLayer` (`name`, `modules`) and longest-prefix lookup `module_layer_of`. |
-| Package manifest model | `Jetpack/PackageModel/Source/Manifest/PackageParse.jet:247,301,628-647` | Already parses `layers: { layer: ["mod", ...] }`, rejecting empty/duplicate module entries across layers. |
-| Package facts & inline carrier | `Jetpack/PackageModel/Source/Manifest/PackageFacts.jet:470-472`, `InlinePackage.jet:24` | Stores `PackageFacts.layers: [ModuleLayer]` and lists `"layers"` in `PKG_MANIFEST_BLOCKS`. |
-| Core-only layer check | `Compiler/JetDriver/Source/Driver/CoreLayers.jet` | Scans Core source tokens for `core.<area>` upward references and reports `E1012` (`Jet.UpwardCoreLayerReference`). Only runs on `jet check Core`. |
-| General import boundary check | `Compiler/JetDriver/Source/Driver/Boundaries.jet` | Checks `boundaries.deny` over `resolved_imports` (`SemaRegistrationImportEdge`), computing canonical module names via `jet_driver_boundary_module_name`, emitting `E0619`/`L0619` and `StructureFactKind.ImportEdge`. |
-| Package identity & loader | `Compiler/JetDriver/Source/Driver/Identity.jet`, `Compiler/JetDriver/Source/Driver/Loader.jet` | Reads `package.jet` fields into `JetDriverPackageInfo` (previously ignoring `layers:` via `else -> {}`), builds `resolved_imports`, and invokes `jet_driver_check_import_boundaries` before namespace binding. |
-| Import edge representation | `Compiler/JetSema/Source/Sema/Registration/` | Produces `SemaRegistrationImportEdge` records for every `use` edge across loaded modules and packages. |
-| Workspace check dispatch | `Compiler/JetCLI/Source/CLI/Entry.jet:1364-1425` | `jet_cli_workspace_check_entries` makes `jet check Compiler` check the workspace's top-level roots (`JetCLI`, `JetDevServer`), whose dependency closures load every compiler member package. |
-| Diagnostics & spec | `Compiler/Prelude/Diagnostics.jet`, `Docs/Spec/spec.md:7400-7422`, `Docs/Spec/Reference/jetpack-epoch5.md:76-95` | `E1012` covers Core's token scan; `E0619` covers explicit `boundaries.deny`. Neither enforced general package `layers:`. |
+| Manifest parser | `Jetpack/PackageModel/Source/Manifest/PackageParse.jet` | Parsed an unballoted lowest-first record form `layers: { storage: [...], ui: [...] }` instead of P22's top-first ordered list `layers: [ui, app, domain, storage]`. |
+| Core layer checker | `Compiler/JetDriver/Source/Driver/CoreLayers.jet`, `Identity.jet` (`request.core_layers`), `Request.jet`, `Host.jet`, `Pipeline.jet` | Second independent layer checker and separate `request.core_layers` pipeline duplicating longest-prefix lookup and ordering logic outside `PackageLayers.jet`. |
+| Compiler manifests | `Compiler/package.jet` plus 24 `Compiler/*/package.jet` files | Copied the 7-layer compiler table 25 times across member manifests so any layer edit drifted immediately across packages. |
+| Package layer checker | `Compiler/JetDriver/Source/Driver/PackageLayers.jet`, `Loader.jet` | Enforced lowest-first ordering (`to_layer <= from_layer`) and had no workspace `layers:` inheritance from a parent workspace `package.jet`. |
 
-## 2. Adversarial attacks on P22 and C47
+### Exact deletions and cutover
 
-### Attack 1 (P22): Syntax collision with shipped `Core/package.jet`
-- **Attack.** P22 drafted `layers: [ui, app, domain, storage]` (a flat list,
-  top layer first). Jet already ships `layers: { prelude: [...], data: [...], system: [...], services: [...] }`
-  in `Core/package.jet`, `PackageParse.jet`, `PackageFacts.jet`, `ModuleLayers.jet`,
-  and `Docs/Spec/spec.md` (a record mapping each layer name to its modules,
-  ordered **lowest layer first**). Supporting a second top-first list form
-  would split `package.jet` into two incompatible spellings of the same
-  concept and make opposite ordering assumptions on the same key name.
-- **Resolution.** Unify onto the existing lowest-first `layers: { ... }` record
-  form. Each layer maps a name to one or more module or package prefixes (for
-  single-module layers, `storage: ["storage"]` is one line; for multi-module
-  layers and workspaces, grouping multiple modules/packages into one layer is
-  native). This reuses `pkg_parse_layers`, `pkg_format_source`, and
-  `ModuleLayer` directly with zero grammar changes and full bootstrap safety.
+| Action | Files / symbols | Rationale |
+|---|---|---|
+| **Delete** | `Compiler/JetDriver/Source/Driver/CoreLayers.jet` | Eliminate the second layer mechanism; fold Core's check into `PackageLayers.jet` using the same manifest-loaded `packages` table and top-first lookup. |
+| **Delete** | `JetDriverCompileRequest.core_layers` (`Identity.jet`), `core_layers` parameter (`Request.jet`), `facts.layers` pass-through (`Host.jet`), stale rows in `Tests/Guards/copy_ratchet/ceilings.tsv`, `Compiler/JetCLI/hot-text.list`, `Tests/compiler_data.tsv` | Remove all parallel Core-only layer plumbing; `jet check Core` loads `Core/package.jet` directly into `catalog.packages[0]` like any other package. |
+| **Delete** | Duplicate `layers:` blocks in 23 `Compiler/*/package.jet` member manifests (`JetFoundation`, `JetLexer`, `JetParser`, `JetSema`, `JetEval`, `JetBackend`, `JetIR`, `JetWasm`, `JetWeb`, `JetPlugin`, `JetSemIndex`, `JetDebug`, `JetLSP`, `JetCanvas`, `JetRepl`, `JetDriver`, `JetTestKit`, `JetCLI`, `JetRuntime`, `JetQueries`, `JetImpact`, `Migrations`, `Prelude`) | Eliminate copy-pasted drifting tables; `Compiler/package.jet` is the single workspace source of truth, inherited automatically via `JetDriverAuthorizedSourceSnapshot.workspace_manifest`. (`Compiler/JetDevServer/package.jet` sits in a separate disjoint path boundary and drops its duplicate copy in the Wave 2 post-bootstrap cleanup.) |
+| **Update** | `Compiler/JetFoundation/Source/Rings/ModuleLayers.jet`, `Jetpack/PackageModel/Source/Manifest/PackageParse.jet`, `PackageFacts.jet`, `InlinePackage.jet` | Adopt P22 canonical top-first ordered list syntax `layers: [ui, app, domain, storage]` and grouped multi-module list entries `layers: [services: ["core.http", ...], ...]`. Retain a temporary, explicitly scoped reverse-into-top-first compatibility branch for legacy `{ ... }` solely so the pre-patch stage-1 seed compiler can read `Compiler/package.jet` during self-host bootstrap and read untouched `Compiler/JetDevServer/package.jet`; Wave 2 flips `Compiler/package.jet` to `[...]`, drops `JetDevServer/package.jet`'s copy, and deletes the temporary branch. |
+| **Update** | `Compiler/JetDriver/Source/Driver/PackageLayers.jet`, `Loader.jet`, `Identity.jet`, `Pipeline.jet`, `Compiler/JetCLI/Source/CLI/Request.jet`, `Host.jet` | Invert ordering check to top-first (`to_layer_index < from_layer_index` is upward), add workspace `layers:` inheritance from enclosing `members:` workspace `package.jet`, and route `jet check Core` through `PackageLayers.jet` over `load.packages`. |
+| **Update** | `Core/package.jet`, `Examples/Modules/Packages/LayerRules/package.jet`, `Tests/UI/import_points_up_a_layer/*`, `Tests/UI/CoreLayerUpwardName/*`, `Tests/Cases/Layers/*`, `Compiler/JetDriver/Tests/PackageLayers.jet`, `Compiler/Prelude/Diagnostics.jet` (+ regenerated `DiagnosticRows.jet` and `Docs/Site/Dist/e/*`), `Docs/Spec/spec.md`, `Docs/Spec/Reference/jetpack-epoch5.md` | Migrate all manifests, tests, examples, diagnostic wording (`"top to bottom"`), and spec/reference docs to the canonical P22 top-first syntax and single workspace table. |
 
-### Attack 2 (P22): Conflating Core's `E1012` token scan with general import edges
-- **Attack.** `CoreLayers.jet` emits `E1012` (`Jet.UpwardCoreLayerReference`)
-  by scanning raw source tokens for `core.<area>` names (including qualified
-  uses without a `use` statement), and its message specifically talks about
-  Core modules and `Core/package.jet`. Reusing `E1012` for user packages would
-  mislabel user modules as Core modules and break existing Core UI snapshots.
-- **Resolution.** Keep `CoreLayers.jet` and `E1012` intact for `jet check Core`,
-  and register a dedicated diagnostic `E0646` (`Jet.ImportPointsUpALayer`) for
-  package import-edge layer violations naming both modules (`from`, `to`) and
-  both layers (`from_layer`, `to_layer`).
+## 3. Adversarial attacks on every design claim
 
-### Attack 3 (C47a): Callbacks that point up a layer
-- **Attack.** A lower layer (e.g. `storage`) often needs to notify or delegate
-  to a higher layer (e.g. `domain` or `ui`) without statically depending on it.
-- **Resolution.** Holds as C47 noted: the lower layer declares a trait (or
-  function type) and accepts a value implementing it; the higher layer imports
-  the lower layer and implements the trait. Every static `use` points downward.
-  Proved in `Examples/Modules/Packages/LayerRules/` and
+### Attack 1 (Syntax): Why P22's top-first ordered list beats lowest-first records, and how multi-module layers fit cleanly
+- **Attack.** The earlier implementation rejected P22's `layers: [ui, app, domain, storage]`
+  without ballot approval because `Core/package.jet` used a lowest-first `{ ... }`
+  record. Conversely, a flat-only list `[ui, app, domain, storage]` cannot group
+  multiple modules or workspace packages into one shared architectural layer
+  (e.g. `Core`'s `services`/`system`/`data`/`prelude` or `Compiler`'s 7-layer
+  stack of 24 packages) without forcing artificial arbitrary ordering between
+  siblings in the same tier.
+- **Resolution.** Use P22's top-first ordered list `[...]` as the **one**
+  canonical syntax and allow both forms of list element inside `[...]`:
+  1. Single-module shorthand (bare identifier or quoted string):
+     `layers: [ui, app, domain, storage]` — each item `x` defines layer `x`
+     covering module prefix `x`.
+  2. Grouped multi-module entry: `layers: [services: ["core.http", "core.web"], ...]` —
+     names a layer covering multiple sibling module/package prefixes at the same
+     rank.
+  In both forms, index `0` is the highest layer and later entries are lower
+  layers; imports may only point to the same or a later index
+  (`to_layer_index >= from_layer_index`). Reading top-to-bottom matches how
+  architecture diagrams and dependency arrows (`ui -> domain -> storage`) are
+  written and reasoned about.
+
+### Attack 2 (Self-host bootstrap): Can Wave 1 migrate `Compiler/package.jet` immediately without breaking `s0 -> s1`?
+- **Attack.** During stage-1 self-hosting, the pre-patch seed compiler `s0`
+  compiles `Compiler/build.jet`, whose package root is `Compiler/`. `s0`'s
+  `Loader.jet` calls `s0`'s `pkg_parse_layers`, which rejects `[...]`.
+  Flipping `Compiler/package.jet` to `[...]` before `s1` exists would break
+  stage-1 bootstrap immediately. In addition, `Compiler/JetDevServer/package.jet`
+  lies in a disjoint path boundary in Wave 1 and still carries a legacy `{ ... }`
+  copy.
+- **Resolution.** Two-stage self-host cutover:
+  - **Wave 1**: Land P22 top-first `[...]` in the parser, loader, checker,
+    `Core/package.jet` (read only by `s1`, not `s0`), examples, tests, and docs;
+    delete all 23 touched duplicate `Compiler/*/package.jet` copies; enable
+    workspace inheritance from `Compiler/package.jet`; keep a small, isolated
+    reverse-into-top-first fallback for legacy `{ ... }` in `pkg_parse_layers`
+    strictly for `Compiler/package.jet` during `s0 -> s1` and untouched
+    `Compiler/JetDevServer/package.jet`.
+  - **Wave 2** (once `s1`/`s2` is the active seed and the DevServer boundary
+    closes): flip `Compiler/package.jet` to top-first `[...]`, remove the last
+    duplicate from `Compiler/JetDevServer/package.jet`, and delete the temporary
+    `{ ... }` fallback so only `[...]` remains.
+
+### Attack 3 (One mechanism): Does folding `CoreLayers.jet` into `PackageLayers.jet` weaken Core checking or break `E1012`?
+- **Attack.** `CoreLayers.jet` existed separately because Core modules can name
+  `core.<area>` directly (or private `__core_<area>_<part>` helpers) without a
+  `use` import, and `jet check Core` must report upward references without
+  halting Core body type-checking. Folding naively into import-edge-only checks
+  would miss unqualified/qualified `core.<area>` paths without `use` and break
+  `Tests/UI/CoreLayerUpwardName`.
+- **Resolution.** Delete `CoreLayers.jet` and `request.core_layers` completely.
+  `jet check Core` loads `Core/package.jet` into `catalog.packages[0]` via the
+  standard `Loader.jet` manifest path. `PackageLayers.jet` becomes the single
+  owner of:
+  1. The top-first longest-prefix layer lookup (`jet_driver_layer_lookup`) and
+     upward direction check (`to_layer < from_layer`),
+  2. General package import-edge enforcement (`jet_driver_check_package_layers`,
+     emitting `E0646` and `StructureFactKind.ImportEdge`), and
+  3. Core's non-stopping source-token check (`jet_driver_check_package_core_layers`,
+     emitting `E1012` using `load.packages`'s `"core"` layer table instead of a
+     second `request.core_layers` field).
+  One manifest loader, one table (`JetDriverPackageInfo.layers`), one ordering
+  engine, one module (`PackageLayers.jet`).
+
+### Attack 4 (Single source of truth): How workspace inheritance avoids 25 drifting copies without leaking across unrelated packages
+- **Attack.** Deleting `layers:` from 23 `Compiler/*/package.jet` manifests
+  would silently disable layer enforcement on `jet check Compiler/JetCLI` and
+  `jet check Compiler` unless member checks inherit `Compiler/package.jet`'s
+  table. Conversely, naively inheriting any ancestor `package.jet` could leak
+  an unrelated outer repo's layers into nested standalone fixtures or examples.
+- **Resolution.** In `jet_cli_prepare_snapshot`, walk upward only to find an
+  enclosing `package.jet` whose `members:` list explicitly contains the checked
+  package's canonical root directory (matching Jetpack's depth-1 membership
+  authority). Attach that manifest as `snapshot.workspace_manifest`. `Loader.jet`
+  parses its `layers:` through the canonical `jet_driver_read_package_layers`
+  and applies it to `packages[0]` whenever the member declares no `layers:` of
+  its own. Standalone nested projects (like `Examples/` or `Tests/UI/` fixtures)
+  are not listed in any enclosing `members:` list and never inherit outer layers.
+
+### Attack 5 (C47a): Upward callbacks and dependency inversion
+- **Attack.** Lower layers frequently need to invoke higher-layer behavior
+  (progress callbacks, persistence hooks, UI notifications) without statically
+  importing upward.
+- **Resolution.** Holds as C47 noted: the lower layer defines a trait (or
+  function type) and accepts an implementation injected from above; the higher
+  layer imports the lower layer and implements the trait. Every static `use`
+  points downward. Proved in `Examples/Modules/Packages/LayerRules/` and
   `Compiler/JetDriver/Tests/PackageLayers.jet`.
 
-### Attack 4 (C47b): Test exemption vs inline `#Test` loophole
-- **Attack.** Exempting any file that contains a `#Test` block would let a
-  production module bypass layer rules merely by appending one inline `#Test`.
-  Conversely, refusing upward imports in dedicated test files would block
-  integration and architecture tests.
+### Attack 6 (C47b): Test exemption vs inline `#Test` bypass
+- **Attack.** Exempting any file containing `#Test` would allow a production
+  module to evade layer enforcement by appending a single `#Test` block.
+  Refusing upward imports in dedicated test files would block cross-layer
+  integration tests.
 - **Resolution.** Exempt only dedicated test files: paths under `Tests/` or
   `tests/`, files named `test.jet` / `*_test.jet` / `*_tests.jet` / `*.test.jet`
   / `*Test.jet` / `*Tests.jet`, or modules whose top-level items consist
   exclusively of `#Test` blocks (with no script body). Production modules with
-  inline `#Test` blocks remain fully subject to layer rules.
+  inline `#Test` blocks remain fully checked.
 
-### Attack 5: Multi-package workspaces (`Compiler/`)
-- **Attack.** In a workspace like `Compiler/`, modules live in separate member
-  packages (`jet_foundation`, `jet_lexer`, `jet_parser`, `jet_sema`, `jet_ir`,
-  `jet_driver`, `jet_cli`, etc.), and `use jet_foundation.[...]` emits a
-  synthetic zero-width `.Module` edge paired with an `.Unqualified` edge.
-  Checking only same-package imports would miss cross-package architectural
-  layering, and checking zero-width spans would produce degenerate carets.
+### Attack 7: One-pass reporting, duplicate assignment, unlisted modules, and zero runtime cost
+- **Attack.** Stopping on the first violation slows architectural refactors;
+  ambiguous layer assignments break determinism; forcing every entry point or
+  external crate into a layer adds boilerplate; runtime layer checks would add
+  cost and risk tier divergence.
 - **Resolution.**
-  1. Match each loaded module against `from_package.layers` first, then against
-     the entry package's `packages[0].layers` (governs cross-package dependency
-     layers without duplicating `E0646` on one edge).
-  2. Match by longest listed prefix across full boundary name, package-relative
-     module name, `Source.`-stripped relative name, and package name.
-  3. Recover the written import span from the matching `.Unqualified` edge when
-     a `.Module` edge has zero width.
-  4. Audited all 24 `Compiler/*/package.jet` dependency graphs; every edge in
-     the compiler obeys a clean 7-layer DAG (lowest first):
-     - `foundation`: `jet_foundation`, `jet_wasm`, `jet_queries`, `jet_runtime`, `jet_prelude`, `jet_testkit`
-     - `syntax`: `jet_lexer`, `jet_parser`, `jet_backend`, `jet_debug`, `jet_repl`, `jet_migrations`
-     - `sema`: `jet_sema`
-     - `codegen`: `jet_ir`, `jet_web`, `jet_plugin`, `jet_eval`
-     - `driver`: `jet_driver`
-     - `tools`: `jet_semindex`, `jet_impact`, `jet_canvas`, `jet_lsp`, `jet_devserver`
-     - `cli`: `jet_cli`
+  - `jet_driver_check_package_layers` scans every loaded import edge and
+    reports every `E0646` violation in one pass.
+  - `pkg_parse_layers` rejects duplicate layer names, empty entries, and any
+    module listed in more than one layer at manifest parse time.
+  - Unlisted modules (e.g. `run.jet` or external dependencies) remain
+    unconstrained.
+  - Layer rules run strictly at load time before lowering and emit only
+    `StructureFactKind.ImportEdge` facts; zero runtime code is emitted, and
+    `-O0` / `-O1` / `-O2` execute identically.
 
-### Attack 6: Stopping on the first violation
-- **Attack.** Reporting only the first upward import forces a slow edit-check
-  loop when refactoring a layered package.
-- **Resolution.** `jet_driver_check_package_layers` iterates every edge in
-  `resolved_imports` across the loaded package graph and pushes every `E0646`
-  diagnostic in one pass before load stops.
+## 4. Verdict
 
-### Attack 7: Duplicate layer assignment & unlisted modules
-- **Attack.** Listing one module in two layers creates an ambiguous ordering;
-  forcing every entry file or third-party dependency into a layer causes
-  boilerplate friction.
-- **Resolution.** `pkg_parse_layers` rejects duplicate module entries across
-  layers at manifest parse time. Unlisted modules (such as `run.jet` or
-  external packages outside the declared layers) are unconstrained.
-
-### Attack 8: Runtime cost and tier parity
-- **Attack.** Layer rules must not emit runtime checks or diverge across
-  optimization tiers.
-- **Resolution.** `jet_driver_check_package_layers` runs during load before
-  sema/IR lowering and records only `StructureFactKind.ImportEdge` facts; zero
-  runtime representation is generated. `Examples/Modules/Packages/LayerRules/run.jet`
-  produces identical golden output at `-O0`, `-O1`, and `-O2`.
-
-## 3. Exact cutover list
-
-| Surface | Files | Change |
-|---|---|---|
-| Diagnostic registry | `Compiler/Prelude/Diagnostics.jet`, `Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet`, `Docs/Site/Dist/e/E0646/index.html`, `Docs/Site/Dist/e/Jet.ImportPointsUpALayer/index.html`, `Tests/diagnostics_coverage_baseline.txt`, `Tests/diagnostics_census.tsv` | Register `E0646` (`Jet.ImportPointsUpALayer`) and regenerate derived diagnostic tables and web pages. |
-| Driver manifest & layer checker | `Compiler/JetDriver/Source/Driver/Identity.jet`, `Compiler/JetDriver/Source/Driver/Loader.jet`, `Compiler/JetDriver/Source/Driver/PackageLayers.jet` | Parse `layers:` into `JetDriverPackageInfo.layers` via `pkg_parse_layers` and enforce downward-only imports on `resolved_imports` in one pass with test exemption and `StructureFactKind.ImportEdge` emission. |
-| Compiler package layers | `Compiler/package.jet`, all 24 `Compiler/*/package.jet` | Declare the verified 7-layer compiler stack across the compiler workspace and every compiler package. |
-| Unit tests | `Compiler/JetDriver/Tests/PackageLayers.jet` | Verify upward refusal + exact rendered `E0646`, multi-violation one-pass reporting, downward/same-layer/trait-inversion acceptance, dedicated test file exemption, cross-package dependency layers, and duplicate-module rejection. |
-| UI & case tests | `Tests/UI/import_points_up_a_layer/*`, `Tests/Cases/Layers/check_reports_every_layer_violation_in_one_pass.case` (+ fixture), `Tests/Cases/Layers/compiler_packages_declare_layers_and_check_clean.case` (+ fixture) | Lock `E0646` UI rendering, one-pass multi-violation `jet check`, and clean `jet check Compiler` with all compiler manifests declaring `layers:`. |
-| Golden example | `Examples/Modules/Packages/LayerRules/*`, `Examples/Modules/Packages/LayerRules.out` | Executable layered package demonstrating downward imports and trait-based dependency inversion across `-O0`, `-O1`, `-O2`. |
-| Spec, reference, grammars | `Docs/Spec/spec.md`, `Docs/Spec/Reference/jetpack-epoch5.md`, `Tools/Editors/*` (verified up to date) | Document general package `layers:`, `E0646`, one-pass checking, test exemption, and dependency inversion; verify editor grammars pass generation check cleanly. |
-
-## 4. Proof summary
-
-- `jet test Compiler --profile ui --filter import_points_up_a_layer`
-- `jet test Compiler --profile cases --filter Tests/Cases/Layers/check_reports_every_layer_violation_in_one_pass`
-- `jet test Compiler --profile golden --filter LayerRules`
-- `jet test Compiler --profile cases --filter Tests/Cases/Layers/compiler_packages_declare_layers_and_check_clean`
-- `jet test Compiler/JetDriver/Tests/PackageLayers.jet --filter package_layers_`
-- `jet run Tools/Agent/DiagnosticRows.jet -- --check` and `jet run Tools/Agent/DiagnosticCensus.jet -- --check`
-- `jet test Tests/Guards/PackageManifests/package_manifests.jet` and `jet test Tests/Guards/grammar_highlight.jet`
+**Holds.** With P22's top-first `layers: [...]` syntax, unified enforcement in
+`PackageLayers.jet` (deleting `CoreLayers.jet` and `request.core_layers`), and
+workspace `layers:` inheritance owned solely by `Compiler/package.jet`, the
+feature has one syntax, one checker, one source of truth per workspace, and
+clean bootstrap safety across Wave 1 and Wave 2.
