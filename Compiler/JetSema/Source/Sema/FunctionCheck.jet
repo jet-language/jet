@@ -1015,7 +1015,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // neither: reads and writes inside the deferred arm are not checked yet,
     // so a reassigned changeable name would look unwritten until the recheck.
     staged_incomplete: !complete && (check.context.comptime_requests.len() > 0 || check.context.comptime_body_sources.len() > 0)
-    if !check.context.compiler_generated && stand_in == None && !staged_incomplete && !sema_has_unresolved_name_since(check.diagnostics, diagnostics_start) {
+    if !check.context.compiler_generated && stand_in == None && !staged_incomplete && !sema_has_unresolved_name_since(check.diagnostics, diagnostics_start) && !sema_function_header_poisoned(func, generic_names, updated, program) {
         sema_ownership_finalize_references(^check)
         sema_ownership_report_never_written(^check)
         // E0518 judges a written body that checked whole: a refused write
@@ -1226,4 +1226,22 @@ sema_function_declared_emit_types: fn(func: Func, env: SemaScopeEnvironment, pro
         }
     }
     elements
+}
+
+// I47: whether `func`'s written header names a type that names nothing in its
+// module (sema_type_unknown_written_names). Its E0119 is the one report: the
+// body's parameters and bindings, typed from that header, give no unused or
+// never-written lint.
+sema_function_header_poisoned: fn(func: Func, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    graph: program.registration_graph
+    row: sema_scope_caller_row(environment, graph)
+    if row < 0 || row >= graph.modules.len() -> return false
+    ^found: [Diagnostic]{}
+    loop param in func.params {
+        sema_type_unknown_written_names(graph, row, param.ty, param.ty_span, generic_names, ^found)
+    }
+    if func.return_type == .Val(declared) {
+        sema_type_unknown_written_names(graph, row, declared, func.span, generic_names, ^found)
+    }
+    found.len() > 0
 }

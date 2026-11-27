@@ -303,6 +303,10 @@ jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool
     watch: cli_time.start()
     // `profile` still selects the compile below.
     selected: if profile == "" -> JET_BUILD_DEFAULT_PROFILE else -> profile
+    // A Core library source checks as the Core unit it is, as `jet test` does.
+    if jet_cli_core_test_path(file) == .Val(path) {
+        return jet_cli_compile_core_file_check(file, source, path, color, quiet, threads, json, trace_sink)?
+    }
     if !project {
         if jet_cli_missing_project_context(file, source) == .Val(missing) {
             if json {
@@ -427,6 +431,36 @@ jet_cli_compile_core_check: fn(core: String, color: Bool, quiet: Bool, threads: 
         .Compiled(result, snapshot) -> {
             diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
             output = if json -> jet_cli_check_json_outcome(core, source, diagnostics, watch.elapsed_millis(), JET_BUILD_DEFAULT_PROFILE) else -> jet_driver_check_outcome(core, source, diagnostics, color, quiet)
+            if jet_cli_errors(diagnostics).len() == 0 {
+                if result.internal_problem == .Val(problem) -> output = jet_cli_ice(problem)
+            }
+        }
+    }
+    output
+}
+
+// `jet check Core/X/X.jet`: a Core library source (jet_cli_core_test_path)
+// checks as the Core unit it is, in the package context `jet test` gives the
+// same file (jet_cli_compile_core_test): Core's `package.jet` is its root,
+// the unit loads as its Core.rows module with Core's privileges, and the
+// entry is the one import of that module (jet_cli_core_test_source) from a
+// scratch directory, never the file as a user script that imports Core.
+jet_cli_compile_core_file_check: fn(file: String, source: String, path: String, color: Bool, quiet: Bool, threads: Int?, json: Bool, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
+    watch: cli_time.start()
+    scratch: cli_files.temp_dir("jet-check-core") ?? return JetDriverVerbOutput{stdout: "", stderr: "jet check: couldn't create a scratch directory for the Core entry: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    entry: "{scratch.path}/core_check.jet"
+    cli_files.write(entry, jet_cli_core_test_source(file, path)) ?? return JetDriverVerbOutput{stdout: "", stderr: "jet check: couldn't write the Core entry `{entry}`: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    prepared: if jet_cli_prepare_snapshot(entry, entry, [JetDriverSourceDocument]{}, color, true) == {
+        .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
+        .Held(snapshot) -> jet_cli_prepare_request(snapshot, color, threads, JetDriverCompileMode.Check, Val(file), path, None, true)
+    }
+    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", false, false)?
+    ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    if compiled == {
+        .Refused(refusal) -> { output = refusal.move() }
+        .Compiled(result, snapshot) -> {
+            diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            output = if json -> jet_cli_check_json_outcome(file, source, diagnostics, watch.elapsed_millis(), JET_BUILD_DEFAULT_PROFILE) else -> jet_driver_check_outcome(file, source, diagnostics, color, quiet)
             if jet_cli_errors(diagnostics).len() == 0 {
                 if result.internal_problem == .Val(problem) -> output = jet_cli_ice(problem)
             }
