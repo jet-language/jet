@@ -29,7 +29,12 @@ dns_cause: fn(prefix: I64, code: I64) -> I64 {
     text
 }
 
+// A lookup's typed cancellation, which consumes the task's pending cancel
+// attention bit (matching net_route_wait_stop) so the caller observes the
+// typed cancellation instead of unwinding at the post-call stop check.
 dns_canceled: fn(name: I64, error: I64) -> I64 {
+    control: scheduler_control_current()
+    if (control != I64{0}) { scheduler_attention_set(control, SCHEDULER_ATTEND_CANCEL, false) }
     dns_fail(error, dns_named(rt_static_text("network operation canceled during DNS lookup for `"), name, rt_static_text("`")))
 }
 
@@ -1078,21 +1083,11 @@ dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
     dns_srv_at(server, name, native, data_out, length_out, error)
 }
 
-// + jet_net_dns_system_servers (Linux): every "nameserver <ip>" of
-// /etc/resolv.conf (text before '#', whitespace fields; brackets trimmed;
-// IPv4/IPv6 literals only) as "ip:53"/"[ip]:53", sorted and deduplicated.
-// Returns the count; `servers_out` owns the text buffer.
-dns_system_servers: fn(servers_out: I64) -> I64 {
-    jet_rt_world_reject_uncontrolled(I64{1})
-    trap_store(servers_out, I64{0})
-    scratch: jet_rt_alloc(I64{8}, I64{8})
-    status: env_read_file(rt_static_text("/etc/resolv.conf"), scratch)
-    text: trap_word(scratch)
-    jet_rt_free(scratch, I64{8}, I64{8})
-    if (status != I64{1}) {
-        if (status < I64{0}) { jet_rt_string_drop(text) }
-        return I64{0}
-    }
+// Pure resolv.conf parser: every "nameserver <ip>" (text before '#',
+// whitespace fields; brackets trimmed; IPv4/IPv6 literals only) as
+// "ip:53"/"[ip]:53", sorted and deduplicated. Returns the count;
+// `servers_out` owns the text buffer and its capacity word.
+dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
     data_value: rt_text_data(text)
     size: rt_text_len(text)
     ^capacity: I64{8}
@@ -1157,7 +1152,6 @@ dns_system_servers: fn(servers_out: I64) -> I64 {
         }
         start = end + I64{1}
     }
-    jet_rt_string_drop(text)
     // Sort (byte order) and drop adjacent duplicates.
     ^i: I64{1}
     loop i < count {
@@ -1185,6 +1179,25 @@ dns_system_servers: fn(servers_out: I64) -> I64 {
     // The buffer keeps its full capacity; callers free capacity words.
     trap_store(servers_out, servers)
     trap_store(wrapping(servers_out + I64{8}), capacity)
+    kept
+}
+
+// + jet_net_dns_system_servers (Linux): reads /etc/resolv.conf and parses it
+// via `dns_parse_resolv_conf`. Returns the count; `servers_out` owns the
+// text buffer.
+dns_system_servers: fn(servers_out: I64) -> I64 {
+    jet_rt_world_reject_uncontrolled(I64{1})
+    trap_store(servers_out, I64{0})
+    scratch: jet_rt_alloc(I64{8}, I64{8})
+    status: env_read_file(rt_static_text("/etc/resolv.conf"), scratch)
+    text: trap_word(scratch)
+    jet_rt_free(scratch, I64{8}, I64{8})
+    if (status != I64{1}) {
+        if (status < I64{0}) { jet_rt_string_drop(text) }
+        return I64{0}
+    }
+    kept: dns_parse_resolv_conf(text, servers_out)
+    jet_rt_string_drop(text)
     kept
 }
 

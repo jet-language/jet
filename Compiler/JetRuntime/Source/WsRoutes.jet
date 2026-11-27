@@ -15,6 +15,15 @@ WS_READ_CHUNK: I64{4096}
 
 WS_MAX_HANDSHAKE: I64{16384}
 
+WS_CONN_MAX_MESSAGE: I64{80}
+
+WS_CONN_FULL_BYTES: I64{88}
+
+ws_conn_limit: fn(conn: I64) -> I64 {
+    limit: net_word(conn, WS_CONN_MAX_MESSAGE)
+    if (limit > I64{0}) -> limit else -> WS_MAX_MESSAGE
+}
+
 ws_error_new: fn(kind: I64, limit: I64, operation: I64) -> I64 {
     value: jet_rt_alloc(WS_ERROR_BYTES, I64{8})
     dyn_store(wrapping(value + WS_ERROR_TAG), kind)
@@ -25,6 +34,11 @@ ws_error_new: fn(kind: I64, limit: I64, operation: I64) -> I64 {
 
 ws_fail: fn(kind: I64, error: I64) -> I64 {
     net_put(error, I64{0}, ws_error_new(kind, if (kind == WS_ERROR_MESSAGE_TOO_LARGE) -> WS_MAX_MESSAGE else -> I64{0}, I64{0}))
+    I64{0}
+}
+
+ws_fail_too_large: fn(limit: I64, error: I64) -> I64 {
+    net_put(error, I64{0}, ws_error_new(WS_ERROR_MESSAGE_TOO_LARGE, limit, I64{0}))
     I64{0}
 }
 
@@ -119,11 +133,12 @@ ws_deadline_passed: fn() -> Bool {
 }
 
 ws_conn_new: fn(stream: I64, client: Bool) -> I64 {
-    conn: jet_rt_alloc(WS_CONN_BYTES, I64{8})
-    thread_zero(conn, WS_CONN_BYTES)
+    conn: jet_rt_alloc(WS_CONN_FULL_BYTES, I64{8})
+    thread_zero(conn, WS_CONN_FULL_BYTES)
     net_put(conn, WS_CONN_STREAM, stream)
     net_put(conn, WS_CONN_CLIENT, if client -> I64{1} else -> I64{0})
     net_put(conn, WS_CONN_TIMEOUT_MS, WS_DEFAULT_TIMEOUT_MS)
+    net_put(conn, WS_CONN_MAX_MESSAGE, WS_MAX_MESSAGE)
     conn
 }
 
@@ -135,7 +150,7 @@ ws_conn_new: fn(stream: I64, client: Bool) -> I64 {
     net_stream_drop(net_word(conn, WS_CONN_STREAM))
     capacity: net_word(conn, WS_CONN_CAPACITY)
     if (capacity != I64{0}) { jet_rt_free(net_word(conn, WS_CONN_BUFFER), capacity, I64{1}) }
-    jet_rt_free(conn, WS_CONN_BYTES, I64{8})
+    jet_rt_free(conn, WS_CONN_FULL_BYTES, I64{8})
 }
 
 ws_buffered: fn(conn: I64) -> I64 { net_word(conn, WS_CONN_LENGTH) - net_word(conn, WS_CONN_START) }
@@ -211,8 +226,10 @@ ws_write_text: fn(conn: I64, text: I64, operation: I64, error: I64) -> I64 {
 
 // One final frame; the client masks it with fresh entropy.
 ws_write_frame: fn(conn: I64, opcode: I64, data_value: I64, length: I64, error: I64) -> I64 {
-    if (length > WS_MAX_MESSAGE) { return ws_fail(WS_ERROR_MESSAGE_TOO_LARGE, error) }
-    if (opcode >= I64{8} && length > WS_MAX_CONTROL) { return ws_fail(WS_ERROR_PROTOCOL, error) }
+    limit: ws_conn_limit(conn)
+    if (opcode >= I64{8}) {
+        if (length > WS_MAX_CONTROL) { return ws_fail(WS_ERROR_PROTOCOL, error) }
+    } else if (length > limit) { return ws_fail_too_large(limit, error) }
     client: net_word(conn, WS_CONN_CLIENT) != I64{0}
     header: if (length < I64{126}) -> I64{2} else if (length <= I64{65535}) -> I64{4} else -> I64{10}
     mask_bytes: if client -> I64{4} else -> I64{0}
@@ -314,6 +331,14 @@ ws_shut: fn(conn: I64) {
     I64{1}
 }
 
+#Export(c) jet_ws_conn_set_max_message: fn(conn: I64, limit: I64, error: I64) -> I64 {
+    native: host_native_int(limit)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (native <= I64{0}) { return ws_fail_io(rt_static_text("set max message"), error) }
+    net_put(conn, WS_CONN_MAX_MESSAGE, native)
+    I64{1}
+}
+
 ws_utf8_valid: fn(data_value: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
@@ -376,6 +401,7 @@ ws_assembly_drop: fn(assembly: I64) {
 // is skipped, and a close is echoed and ends the connection.
 ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
     expect_masked: net_word(conn, WS_CONN_CLIENT) == I64{0}
+    limit: ws_conn_limit(conn)
     ^data_opcode: I64{-1}
     loop {
         if ws_deadline_passed() -> return ws_fail_deadline(error)
@@ -406,7 +432,7 @@ ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
                 return if (filled < I64{0}) -> ws_fail(WS_ERROR_CLOSED, error) else -> I64{0}
             }
             if (rt_text_byte(wrapping(ws_unread(conn) + I64{2})) >= I64{128}) {
-                return ws_fail(WS_ERROR_MESSAGE_TOO_LARGE, error)
+                return ws_fail_too_large(limit, error)
             }
             length = I64{0}
             ^at: I64{2}
@@ -419,7 +445,7 @@ ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
         control: opcode == I64{8} || opcode == I64{9} || opcode == I64{10}
         if control {
             if (!fin || length > WS_MAX_CONTROL) { return ws_fail(WS_ERROR_PROTOCOL, error) }
-        } else if (length > WS_MAX_MESSAGE) { return ws_fail(WS_ERROR_MESSAGE_TOO_LARGE, error) }
+        } else if (length > limit) { return ws_fail_too_large(limit, error) }
         mask_at: offset
         if expect_masked -> offset += I64{4}
         filled = ws_fill(conn, offset + length, error)
@@ -440,8 +466,8 @@ ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
         if {
             (opcode == I64{0}) -> {
                 if (data_opcode < I64{0}) { return ws_fail(WS_ERROR_PROTOCOL, error) }
-                if (net_word(assembly, I64{8}) + length > WS_MAX_MESSAGE) {
-                    return ws_fail(WS_ERROR_MESSAGE_TOO_LARGE, error)
+                if (net_word(assembly, I64{8}) + length > limit) {
+                    return ws_fail_too_large(limit, error)
                 }
                 ws_assembly_push(assembly, payload, length)
                 if fin {
