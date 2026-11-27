@@ -2242,6 +2242,46 @@ sema_type_graph_lookup_symbol_at: fn(graph: SemaRegistrationGraph, caller: Int, 
     core_trait
 }
 
+// Like sema_type_graph_lookup_symbol_at, but strictly scoped to what module
+// row `caller` can write directly: local declarations, explicit imports, its
+// package namespace, qualified module-alias paths (`geo.Point`), compiler
+// builtins, and ambient Core bare/root/boundary types — never an unscoped
+// unique-owner scan into an unimported user module.
+sema_type_graph_lookup_scoped_type_at: fn(graph: SemaRegistrationGraph, caller: Int, name: String) -> SemaRegistrationResolvedSymbol? {
+    if caller < 0 -> return None
+    hash: name_text_hash(name)
+    local: sema_registration_lookup_name_hashed(graph, caller, graph.modules[caller].module_identity, name, hash)
+    if local != None -> return local
+    if name.split_once(".") == .Val(qualified) {
+        return sema_registration_lookup_qualified(graph, graph.modules[caller].module_identity, qualified.before, qualified.after)
+    }
+    bare_owner: core_bare_source_module(name)
+    ^core_trait: SemaRegistrationResolvedSymbol?{None}
+    if bare_owner == .Val(owner_name) {
+        if core_bare_source_declared(name) == .Val(declared) {
+            return sema_type_graph_bare_rename(graph, declared, owner_name)
+        }
+        loop row in sema_registration_nominal_rows_named(graph, name) {
+            found: sema_type_graph_bare_owned(graph.modules[row.module_index], graph.modules[row.module_index].nominals[row.row], row, owner_name)
+            if found == None -> next
+            if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Trait {
+                return found
+            }
+            core_trait = found
+        }
+    }
+    if boundary_head_owner_module(name) != None {
+        return sema_type_graph_unique_type_owner(graph, caller, name)
+    }
+    if core_root_type(name) {
+        owned: sema_type_graph_unique_type_owner(graph, caller, name)
+        if owned == .Val(resolved) && module_is_core(resolved.target_module_identity) {
+            return Val(resolved)
+        }
+    }
+    core_trait
+}
+
 // The established bare-owner declaration `nominal` (graph row `row`) of
 // `module_row`, when it is one: a parameterless alias, or a trait (`Marker`,
 // `Diagnostic`), which the unique-owner scan leaves to Core's root traits.

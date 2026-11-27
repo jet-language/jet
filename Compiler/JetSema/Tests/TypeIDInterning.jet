@@ -1,0 +1,324 @@
+// Regression tests for interned TypeId naming, inline module paths, foreign
+// module qualification, generic_bindings, function signatures, and
+// BuildAdapter's frozen JetCompilerServicesTypeTable.
+use {
+    jet_sema.[
+        SemaBuildFacts,
+        SemaForeignProviderInput,
+        SemaRegistrationForeignHandleFacts,
+        SemaRegistrationGraph,
+        SemaRegistrationImportEdge,
+        SemaRegistrationModuleInput,
+        SemaSourceOrigin,
+        SemaSourceSegment,
+        sema_comptime_reflection_type_id,
+        sema_has_error_since,
+        sema_registration_prepare_graph,
+    ]
+    jet_eval.[jet_eval_compiler_services_type_table]
+    jet_driver.[jet_driver_canonical_effect_module]
+    jet_parser.[parse_source]
+    jet_foundation.[
+        InternerDelta,
+        TComptimeValue,
+        Type,
+        compiler_threads_single,
+        effect_vocabulary_module,
+        interner_fork,
+        jet_target_machine_hosted,
+        module_intern,
+        module_table,
+        name_column_get,
+    ]
+}
+
+type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGraph {
+    ^inputs: [SemaRegistrationModuleInput]{}
+    ^edges: [SemaRegistrationImportEdge]{}
+    ^table: module_table()
+    loop (index, source) in sources {
+        ^parsed: parse_source(source.bytes())
+        if sema_has_error_since(parsed.diagnostics, 0) {
+            panic("parse failed for {names[index]}: {parsed.diagnostics:Debug}")
+        }
+        pkg_id: "pkg-{names[index]}"
+        identity: module_intern(table, "{pkg_id}.{names[index]}")
+        ^import_parse: parse_source(source.bytes())
+        loop import_parse.program.imports.len() > 0 {
+            declaration: import_parse.program.imports.pop() ?? break
+            ^target_name: ""
+            if declaration.kind == {
+                .Module(name, _) -> target_name = name
+                .Unqualified(module_alias, _, _, _, _) -> target_name = module_alias
+                .File(path, _) -> target_name = path
+            }
+            ^target: Int?{None}
+            loop (candidate, name) in names {
+                file_name: "{name}.jet"
+                if target_name == name || target_name == file_name {
+                    target = Val(candidate)
+                }
+            }
+            target_index: target ?? panic("missing import target `{target_name}`")
+            target_pkg: "pkg-{names[target_index]}"
+            edges.push(
+                SemaRegistrationImportEdge{
+                    source_module_identity: identity,
+                    target_module_identity: module_intern(table, "{target_pkg}.{names[target_index]}"),
+                    target_package_identity: target_pkg,
+                    foreign_binding: None,
+                    declaration: declaration,
+                },
+            )
+        }
+        inputs.push(
+            SemaRegistrationModuleInput{
+                package_identity: pkg_id,
+                module_identity: identity,
+                module_name: "{names[index]}",
+                core_source_alias: "",
+                module_path: "{names[index]}.jet",
+                source_file: "{names[index]}.jet",
+                source_segments: [SemaSourceSegment]{},
+                source_origin: SemaSourceOrigin.Snapshot,
+                program: parsed.program.move(),
+                foreign_handles: [SemaRegistrationForeignHandleFacts]{},
+                source: "{source}",
+            },
+        )
+    }
+    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), table) ?? panic("canonical effect module failed")
+    effect_identity: canonical.module_identity
+    inputs.push(canonical)
+    main_pkg: "pkg-{names[0]}"
+    facts: SemaBuildFacts{package_name: "{main_pkg}", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    main_id: module_intern(table, "{main_pkg}.{names[0]}")
+    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single())
+    if !graph.complete || graph.internal_problem != None || sema_has_error_since(graph.diagnostics, 0) {
+        panic("registration failed: {graph.diagnostics:Debug}")
+    }
+    graph
+}
+
+type_id_test_struct_field_id: fn(graph: SemaRegistrationGraph, delta: ^[InternerDelta], module_index: Int, struct_name: String, field_name: String) -> TComptimeValue {
+    loop item in graph.modules[module_index].program.items {
+        if item == .Struct(definition) && definition.name == struct_name {
+            loop field in definition.fields {
+                if field.name == field_name {
+                    return sema_comptime_reflection_type_id(graph, delta, module_index, field.ty)
+                }
+            }
+        }
+    }
+    panic("missing field `{struct_name}.{field_name}`")
+}
+
+type_id_test_string: fn(value: TComptimeValue, name: String) -> String {
+    if value == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == name {
+                if field.value == .String(text) -> return "{text}"
+                panic("field `{name}` is not a String")
+            }
+        }
+    }
+    panic("missing struct field `{name}`")
+}
+
+type_id_test_int: fn(value: TComptimeValue, name: String) -> Int {
+    if value == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == name {
+                if field.value == .Int(number) -> return number
+                panic("field `{name}` is not an Int")
+            }
+        }
+    }
+    panic("missing struct field `{name}`")
+}
+
+type_id_test_assert_binding: fn(type_id: TComptimeValue, index: Int, expected_param: String, expected_name: String, expected_identity: String, expected_handle: Int?) {
+    if type_id == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == "generic_bindings" {
+                if field.value == .List(values) && index < values.len() {
+                    binding: values[index]
+                    assert_eq(type_id_test_string(binding, "name"), expected_param)
+                    if binding == .Struct(_, bfields) {
+                        loop bfield in bfields {
+                            if bfield.name == "type" {
+                                assert_eq(type_id_test_string(bfield.value, "name"), expected_name)
+                                assert_eq(type_id_test_string(bfield.value, "identity"), expected_identity)
+                                if expected_handle == .Val(handle) {
+                                    assert_eq(type_id_test_int(bfield.value, "handle"), handle)
+                                }
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    panic("missing generic_bindings[{index}]")
+}
+
+type_id_test_assert_signature: fn(type_id: TComptimeValue, expected_param0: String, expected_ret: String) {
+    if type_id == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == "signature" {
+                if field.value == .Present(sig) && sig == .Struct(_, sfields) {
+                    ^checked_param: false
+                    ^checked_ret: false
+                    loop sfield in sfields {
+                        if sfield.name == "params" {
+                            if sfield.value == .List(params) && params.len() > 0 && params[0] == .Struct(_, pfields) {
+                                loop pfield in pfields {
+                                    if pfield.name == "type" {
+                                        assert_eq(type_id_test_string(pfield.value, "name"), expected_param0)
+                                        checked_param = true
+                                    }
+                                }
+                            }
+                        }
+                        if sfield.name == "return_type" {
+                            if sfield.value == .Present(ret) {
+                                assert_eq(type_id_test_string(ret, "name"), expected_ret)
+                                checked_ret = true
+                            }
+                        }
+                    }
+                    assert(checked_param && checked_ret, "signature missing params[0] or return_type")
+                    return
+                }
+            }
+        }
+    }
+    panic("missing signature")
+}
+
+#Test("type_id_inline_module_prints_inline_path_not_module_identity") {
+    source: `geo: module {
+    Point: struct {
+        x: Int,
+    }
+}
+
+Pair: struct<A, B> {
+    first: A,
+    second: B,
+}
+
+Outer: struct {
+    point: geo.Point,
+    pair: Pair<geo.Point, Int>,
+}
+`
+    graph: type_id_test_graph([String]{"main"}, [String]{source})
+    ^delta: [InternerDelta]{}
+    point_id: type_id_test_struct_field_id(graph, delta, 0, "Outer", "point")
+    point_id_again: type_id_test_struct_field_id(graph, delta, 0, "Outer", "point")
+    pair_id: type_id_test_struct_field_id(graph, delta, 0, "Outer", "pair")
+    assert_eq(type_id_test_string(point_id, "identity"), "main.geo.Point")
+    assert_eq(type_id_test_string(point_id, "name"), "geo.Point")
+    point_handle: type_id_test_int(point_id, "handle")
+    assert(point_handle > 0, "expected positive interned handle")
+    assert_eq(point_handle, type_id_test_int(point_id_again, "handle"))
+    assert_eq(type_id_test_string(pair_id, "name"), "Pair<geo.Point, Int>")
+    type_id_test_assert_binding(pair_id, 0, "A", "geo.Point", "main.geo.Point", Val(point_handle))
+    table: jet_eval_compiler_services_type_table(graph, interner_fork(graph.interner))
+    assert(name_column_get(table.root_names, table.roots, "geo.Point") != None, "inline path geo.Point should resolve in type table")
+    assert(name_column_get(table.root_names, table.roots, "Point") == None, "bare Point should not resolve inline geo.Point")
+}
+
+#Test("type_id_foreign_module_qualifies_name_while_local_uses_leaf") {
+    geo_source: `Point: struct {
+    x: Int,
+}
+`
+    secret_source: `Token: struct {
+    id: Int,
+}
+`
+    main_source: `use geo
+
+Local: struct {
+    n: Int,
+}
+
+Carrier: struct {
+    at: geo.Point,
+    many: [geo.Point],
+    local: Local,
+}
+`
+    graph: type_id_test_graph([String]{"main", "geo", "secret"}, [String]{main_source, geo_source, secret_source})
+    ^delta: [InternerDelta]{}
+    at_id: type_id_test_struct_field_id(graph, delta, 0, "Carrier", "at")
+    many_id: type_id_test_struct_field_id(graph, delta, 0, "Carrier", "many")
+    local_id: type_id_test_struct_field_id(graph, delta, 0, "Carrier", "local")
+    secret_id: sema_comptime_reflection_type_id(graph, delta, 2, Type.Named{name: "Token"})
+    assert_eq(type_id_test_string(at_id, "name"), "geo.Point")
+    assert_eq(type_id_test_string(at_id, "identity"), "geo.Point")
+    assert_eq(type_id_test_string(many_id, "name"), "[geo.Point]")
+    assert_eq(type_id_test_string(many_id, "identity"), "[geo.Point]")
+    assert_eq(type_id_test_string(local_id, "name"), "Local")
+    assert_eq(type_id_test_string(local_id, "identity"), "main.Local")
+    assert_eq(type_id_test_string(secret_id, "name"), "secret.Token")
+    assert_eq(type_id_test_string(secret_id, "identity"), "secret.Token")
+    table: jet_eval_compiler_services_type_table(graph, interner_fork(graph.interner))
+    assert(name_column_get(table.root_names, table.roots, "geo.Point") != None, "imported geo.Point should resolve in type table")
+    assert(name_column_get(table.root_names, table.roots, "Local") != None, "local type should resolve in type table")
+    assert(name_column_get(table.root_names, table.roots, "Point") == None, "unimported bare foreign Point must not leak into type table")
+    assert(name_column_get(table.root_names, table.roots, "Token") == None, "unimported secret Token must not leak into type table")
+}
+
+#Test("type_id_explicit_and_aliased_imports_plus_generic_bindings_and_signature") {
+    geo_source: `World: struct {
+    id: Int,
+}
+
+Meter: struct {
+    m: Int,
+}
+`
+    main_source: `use {
+    g: geo
+    geo.[Meter]
+}
+
+Screen: struct {
+    px: Int,
+}
+
+Transform: struct<From, To> {
+    src: From,
+    dst: To,
+}
+
+Holder: struct {
+    world: g.World,
+    meter: Meter,
+    tx: Transform<Screen, g.World>,
+    apply: fn(Screen) -> g.World,
+}
+`
+    graph: type_id_test_graph([String]{"main", "geo"}, [String]{main_source, geo_source})
+    ^delta: [InternerDelta]{}
+    world_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "world")
+    meter_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "meter")
+    tx_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "tx")
+    apply_id: type_id_test_struct_field_id(graph, delta, 0, "Holder", "apply")
+    assert_eq(type_id_test_string(world_id, "name"), "g.World")
+    assert_eq(type_id_test_string(world_id, "identity"), "geo.World")
+    assert_eq(type_id_test_string(meter_id, "name"), "Meter")
+    assert_eq(type_id_test_string(meter_id, "identity"), "geo.Meter")
+    assert_eq(type_id_test_string(tx_id, "name"), "Transform<Screen, g.World>")
+    type_id_test_assert_binding(tx_id, 0, "From", "Screen", "main.Screen", None)
+    type_id_test_assert_binding(tx_id, 1, "To", "g.World", "geo.World", None)
+    type_id_test_assert_signature(apply_id, "Screen", "g.World")
+    table: jet_eval_compiler_services_type_table(graph, interner_fork(graph.interner))
+    assert(name_column_get(table.root_names, table.roots, "g.World") != None, "aliased g.World should resolve in type table")
+    assert(name_column_get(table.root_names, table.roots, "Meter") != None, "explicitly imported Meter should resolve in type table")
+    assert(name_column_get(table.root_names, table.roots, "World") == None, "bare foreign World must not leak into type table")
+}
