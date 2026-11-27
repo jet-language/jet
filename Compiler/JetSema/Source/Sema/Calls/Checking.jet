@@ -39,6 +39,7 @@ use {
         expr_span,
         checked_symbol_local,
         type_identity_equal,
+        type_is_once_fn,
         type_name,
         ModuleID,
         ViewSourceProjection,
@@ -1241,6 +1242,9 @@ sema_call_argument_mismatch: fn(callee: String, index: Int, required: Type, requ
         }
         return sema_error("E0112", span, "`{operation}` writes a {sema_type_show(required)} through this pointer, but the value is {sema_type_show(offered)}", "a volatile write stores a value of the pointer's element type", "write a `{type_name(required)}` value")
     }
+    if sema_once_fn_mismatch(required, offered, span) == .Val(once_fn) {
+        return once_fn
+    }
     if sema_nested_fn_failure_mismatch(required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
@@ -1816,11 +1820,26 @@ sema_call_check_bound_arguments_owned: fn(check: ^SemaBodyCheck, callee: String,
     }
     ownership: sema_ownership_check_call_arguments(^check.state, callee, params, ^args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete -> return None
-    ^lowered: sema_call_lower_bound_arguments(^typed, params, args, check)
-    if !sema_call_prepare_variadic_elements(typed, params, args, ^lowered, ^check) -> return None
-    ^pins: sema_call_pin_binder_arguments(typed, params, ^lowered, ^check, span)
-    ^packed: sema_call_pack_variadic_arguments(typed, params, lowered, ^check, span) ?? return None
-    sema_call_compiler_handoffs(callee, ^packed, check, span)
+    // Forwarding a `#Once fn(...)` value into another plain call-scoped `#Once`
+    // parameter moves the caller's `#Once` place; a repeatable `fn(...)` passed
+    // there is lent so the caller keeps owning and calling it.
+    ^once_ok: true
+    loop index in 0..<args.len() {
+        param: params[typed.slots[index]]
+        required: if index < typed.required_types.len() -> typed.required_types[index] else -> Type.Named{name: "Unit"}
+        offered: typed.values[index].ty
+        if param.convention == AccessConvention.Read && type_is_once_fn(required) && type_is_once_fn(offered) {
+            if !sema_ownership_forward_once_fn(check, args[index].expr, offered, callee, expr_span(args[index].expr)) {
+                once_ok = false
+            }
+        }
+    }
+    if !once_ok -> return None
+    ^lowered: sema_call_lower_bound_arguments(typed, params, args, check)
+    if !sema_call_prepare_variadic_elements(typed, params, args, lowered, check) -> return None
+    ^pins: sema_call_pin_binder_arguments(typed, params, lowered, check, span)
+    ^packed: sema_call_pack_variadic_arguments(typed, params, lowered, check, span) ?? return None
+    sema_call_compiler_handoffs(callee, packed, check, span)
     Val({lowered: packed.move(), pins: pins.move()})
 }
 

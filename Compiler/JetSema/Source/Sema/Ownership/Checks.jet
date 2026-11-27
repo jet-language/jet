@@ -37,6 +37,7 @@ use jet_foundation.[
     TagMarker,
     TextEdit,
     Type,
+    type_is_once_fn,
     TypeTupleField,
     UnOp,
     ViewProvenance,
@@ -148,6 +149,9 @@ SemaOwnershipMoveOrigin: struct {
     // is that lambda binding's call. A later call reports E0121 naming the
     // capture.
     once_capture: String?{None},
+    // Calling a `#Once fn(...)` value moves its place; a second call or a loop
+    // back-edge reports E0121 naming the one-call contract.
+    once_fn: Bool{false},
     // The scope depth of the `defer close(name)` that made this move. The
     // value leaves when that scope exits: until then later statements still
     // read it and only another move is refused.
@@ -2746,6 +2750,12 @@ sema_ownership_report_moved: fn(state: ^SemaOwnershipState, moved: SemaOwnership
 }
 
 priv sema_ownership_report_moved_into: fn(share_found: ^[SemaOwnershipShareSite], moved: SemaOwnershipMovedPlace, used: SemaOwnershipPlace, span: Span, diagnostics: ^[Diagnostic]) {
+    if moved.origin.once_fn {
+        name: sema_ownership_place_name(moved.place)
+        label: if sema_ownership_span_same(moved.origin.span, span) -> "`{name}` was called here on an earlier loop iteration" else -> "`{name}` was called here"
+        diagnostics.push(diagnostic_with_label(sema_error("E0121", span, "`{name}` is `#Once` and can only be called once", "a `#Once` function value is consumed when called, so calling it again would reuse a moved value", "call `{name}` at most once, or use a repeatable `fn(...)` type if it needs to run more than once"), moved.origin.span, label))
+        return
+    }
     if moved.origin.once_capture == .Val(capture) {
         name: sema_ownership_place_name(moved.place)
         label: if sema_ownership_span_same(moved.origin.span, span) -> "`{name}` ran here on an earlier loop iteration" else -> "`{name}` ran here"
@@ -4170,6 +4180,9 @@ sema_ownership_diag_expiring_secret_loan_change: fn(name: String, action: String
 
 // `ty` is the parameter's declared type, when `name` is that parameter.
 sema_ownership_diag_move_from_borrowed: fn(name: String, ty: Type?, span: Span) -> Diagnostic {
+    if ty == .Val(param_ty) && type_is_once_fn(param_ty) {
+        return sema_error("E0120", span, "`{name}` is a call-scoped `#Once` parameter and cannot be moved out", "a plain `#Once` parameter may only be called once or passed to another plain `#Once` parameter during this call", "take ownership of the callback instead: `{name}: ^^{type_name(param_ty)}`")
+    }
     shown: type_name(ty ?? Type.Named{name: "T"})
     sema_error("E0201", span, "`{name}` cannot be moved from borrowed storage", "read and write parameters and named windows keep ownership with their source", "copy the value with `{name}.copy()`, or declare the parameter `{name}: ^^{shown}` to take ownership")
 }
@@ -4707,6 +4720,72 @@ sema_ownership_call_once_lambda: fn(check: ^SemaBodyCheck, callee: Expr) Never! 
             check.state.moved.push(SemaOwnershipMovedPlace{place: place, origin: SemaOwnershipMoveOrigin{span: span, consumer: "its first call", share_ty: None, once_capture: capture.copy()}})
         }
     }
+}
+
+priv sema_ownership_expr_is_bare_ident: fn(expr: Expr) -> Bool Never! {
+    if expr == {
+        .Ident(_, _, _) -> true
+        .Paren(inner, _, _) -> sema_ownership_expr_is_bare_ident(inner)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    }
+}
+
+// Calling a `#Once fn(...)` value moves the callee place, so a second call,
+// calling after forwarding, or calling inside a loop reports E0121. A `#Once`
+// field or element inside borrowed storage cannot be consumed (E0120).
+sema_ownership_call_once_fn: fn(check: ^SemaBodyCheck, callee: Expr, signature: Type, span: Span) -> Bool {
+    if !type_is_once_fn(signature) -> return true
+    places: sema_ownership_places_from_expr_in_state(callee, check.scopes, check.state)
+    if places.len() == 0 -> return true
+    bare: sema_ownership_expr_is_bare_ident(callee)
+    if !bare {
+        if sema_ownership_binding_for_expr(check.state, callee, check.scopes) == .Val(root) {
+            if sema_ownership_binding_is_borrowed_param(root) {
+                shown: type_name(root.symbol.ty ?? signature)
+                check.diagnostics.push(sema_error("E0120", span, "`{root.symbol.name}` was not moved here, so its `#Once` callback cannot be called", "calling a `#Once` callback consumes it, and `{root.symbol.name}` is borrowed rather than owned here", "take ownership of `{root.symbol.name}`: `{root.symbol.name}: ^^{shown}`"))
+                return false
+            }
+        }
+    }
+    loop place in places {
+        if sema_ownership_place_moved(check.state, place) != None {
+            return true
+        }
+    }
+    loop place in places {
+        check.state.moved.push(SemaOwnershipMovedPlace{place: place, origin: SemaOwnershipMoveOrigin{span: span, consumer: "its first call", share_ty: None, once_fn: true, moved_ty: Val(signature)}})
+    }
+    true
+}
+
+// Passing a `#Once fn(...)` value to another plain call-scoped `#Once`
+// parameter moves the caller's `#Once` place (E0121 on any later call, pass,
+// or loop iteration). A `#Once` field or element inside borrowed storage
+// cannot be forwarded (E0120).
+sema_ownership_forward_once_fn: fn(check: ^SemaBodyCheck, arg: Expr, ty: Type, callee: String, span: Span) -> Bool {
+    places: sema_ownership_places_from_expr_in_state(arg, check.scopes, check.state)
+    if places.len() == 0 -> return true
+    bare: sema_ownership_expr_is_bare_ident(arg)
+    if !bare {
+        if sema_ownership_binding_for_expr(check.state, arg, check.scopes) == .Val(root) {
+            if sema_ownership_binding_is_borrowed_param(root) {
+                shown: type_name(root.symbol.ty ?? ty)
+                check.diagnostics.push(sema_error("E0120", span, "`{root.symbol.name}` was not moved here, so its `#Once` callback cannot be passed on", "passing a `#Once` callback to {sema_ownership_callee_text(callee)} consumes it, and `{root.symbol.name}` is borrowed rather than owned here", "take ownership of `{root.symbol.name}`: `{root.symbol.name}: ^^{shown}`"))
+                return false
+            }
+        }
+    }
+    loop place in places {
+        if sema_ownership_place_moved(check.state, place) == .Val(origin) {
+            sema_ownership_report_moved(check.state, origin, place, span, check.diagnostics)
+            return false
+        }
+    }
+    consumer: sema_ownership_callee_text(callee)
+    loop place in places {
+        check.state.moved.push(SemaOwnershipMovedPlace{place: place, origin: SemaOwnershipMoveOrigin{span: span, consumer: consumer, share_ty: None, moved_ty: Val(ty)}})
+    }
+    true
 }
 
 // The typed argument check notes an unmarked argument to a take parameter that

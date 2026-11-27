@@ -16,6 +16,7 @@ use jet_foundation.[
     TextEdit,
     Type,
     diagnostic_with_edit_grade,
+    type_is_once_fn,
     type_name,
 ]
 
@@ -545,8 +546,22 @@ sema_copy_site_in_place_fix: fn(value: TExpr, scopes: SemaScopeTable) -> String?
 // refused (E0201) as in a field (sema_copy_site_refuse_copy), since its
 // caller keeps the one cleanup duty. True when the value holds none or is
 // no borrowed parameter.
+sema_copy_site_once_param_diagnostic: fn(site: SemaCopySite, consumer: String) -> Diagnostic {
+    sema_error(
+        "E0120",
+        site.span,
+        "`{site.name}` is a call-scoped `#Once` parameter and cannot be stored in {consumer}",
+        "a plain `#Once` parameter may only be called once or passed to another plain `#Once` parameter during this call",
+        "take ownership of the callback instead: `{site.name}: ^^{type_name(site.ty)}`",
+    )
+}
+
 sema_copy_site_refuse_borrowed_copy: fn(value: Expr, consumer: String, check: ^SemaBodyCheck) -> Bool {
     site: sema_copy_site_borrowed_param(sema_copy_site_payload(value), check.scopes) ?? return true
+    if type_is_once_fn(site.ty) {
+        check.diagnostics.push(sema_copy_site_once_param_diagnostic(site, consumer))
+        return false
+    }
     // An ExpiringSecret loan is refused where it is stored, by its own E0201.
     if sema_contains_expiring_secret_loan(site.ty) -> return true
     facts: sema_copy_classify(site.ty, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, false)
@@ -556,6 +571,9 @@ sema_copy_site_refuse_borrowed_copy: fn(value: Expr, consumer: String, check: ^S
 }
 
 sema_copy_site_borrowed_diagnostic: fn(site: SemaCopySite, consumer: String) -> Diagnostic {
+    if type_is_once_fn(site.ty) {
+        return sema_copy_site_once_param_diagnostic(site, consumer)
+    }
     sema_error("E0201", site.span, "`{site.name}` cannot be moved from borrowed storage", "`{site.name}` is a read or write parameter, so its caller keeps the value, and `{type_name(site.ty)}` can't be copied into {consumer}", "declare the parameter `{site.name}: ^^{type_name(site.ty)}` so the caller hands the value over")
 }
 
@@ -580,7 +598,11 @@ sema_copy_site_check_borrowed_binding: fn(binding: Binding, check: ^SemaBodyChec
         return
     }
     site: sema_copy_site_borrowed_param(binding.init, check.scopes) ?? return
-    sema_copy_site_push(sema_error("E0120", site.span, "`{site.name}` was not moved here, so it cannot be taken with `.move()`", "this function has read access only and does not own the value", "copy it instead: `{binding.name}: {site.name}.copy()`"), site, ^check)
+    if type_is_once_fn(site.ty) {
+        check.diagnostics.push(sema_copy_site_once_param_diagnostic(site, "the binding `{binding.name}`"))
+        return
+    }
+    sema_copy_site_push(sema_error("E0120", site.span, "`{site.name}` was not moved here, so it cannot be taken with `.move()`", "this function has read access only and does not own the value", "copy it instead: `{binding.name}: {site.name}.copy()`"), site, check)
 }
 
 // A bare borrowed parameter returned as-is is E0120 unless its type is one of
@@ -595,7 +617,11 @@ sema_copy_site_check_borrowed_return: fn(value: Expr, check: ^SemaBodyCheck) {
     if sema_copy_site_is_type_parameter(site.ty, check.context) {
         return
     }
-    sema_copy_site_push(sema_error("E0120", site.span, "`{site.name}` was not moved here, so it cannot be returned as-is", "this function has read access only and does not own the value", "return a copy: `return {site.name}.copy()` — or take ownership: `{site.name}: ^^{type_name(site.ty)}`. To return borrowed data, declare `-> View<T> from {site.name}` and return a view derived from `{site.name}`"), site, ^check)
+    if type_is_once_fn(site.ty) {
+        check.diagnostics.push(sema_error("E0120", site.span, "`{site.name}` is a call-scoped `#Once` parameter and cannot be returned", "a plain `#Once` parameter may only be called once or passed to another plain `#Once` parameter during this call", "take ownership of the callback instead: `{site.name}: ^^{type_name(site.ty)}`"))
+        return
+    }
+    sema_copy_site_push(sema_error("E0120", site.span, "`{site.name}` was not moved here, so it cannot be returned as-is", "this function has read access only and does not own the value", "return a copy: `return {site.name}.copy()` — or take ownership: `{site.name}: ^^{type_name(site.ty)}`. To return borrowed data, declare `-> View<T> from {site.name}` and return a view derived from `{site.name}`"), site, check)
 }
 
 // An owned struct or variant field filled from `value`.

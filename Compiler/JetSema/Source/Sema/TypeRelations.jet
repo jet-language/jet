@@ -16,6 +16,7 @@ use jet_foundation.[
     EffectRowEntry,
     FunctionCallMetadata,
     FunctionObligations,
+    function_metadata_is_once,
     InternalTag,
     NamedSpan,
     ParamZone,
@@ -558,9 +559,13 @@ sema_function_types_compatible: fn(required: Type, offered: Type) -> Bool Never!
     required_normalized: type_with_effective_fn_returns(required)
     offered_normalized: type_with_effective_fn_returns(offered)
     if required_normalized == {
-        .Fn(required_params, required_ret, required_effects, _, _, _) -> {
+        .Fn(required_params, required_ret, required_effects, _, required_metadata, _) -> {
             if offered_normalized == {
-                .Fn(offered_params, offered_ret, offered_effects, _, _, _) -> {
+                .Fn(offered_params, offered_ret, offered_effects, _, offered_metadata, _) -> {
+                    // Any repeatable `fn(...)` widens to `#Once fn(...)`, never the reverse.
+                    if !function_metadata_is_once(required_metadata) && function_metadata_is_once(offered_metadata) {
+                        return false
+                    }
                     if required_params.len() != offered_params.len() -> return false
                     loop (index, required_param) in required_params {
                         if !sema_type_carrier_compatible(required_param, offered_params[index]) {
@@ -588,6 +593,45 @@ sema_function_types_compatible: fn(required: Type, offered: Type) -> Bool Never!
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     false
+}
+
+// Whether `offered` tries to pass a `#Once` function where a repeatable `fn(...)`
+// is required, at top level or nested inside a carrier.
+sema_type_once_fn_gap: fn(required: Type, offered: Type) -> Bool Never! {
+    req: if required == .Tagged(_, inner) -> inner else -> required
+    off: if offered == .Tagged(_, inner) -> inner else -> offered
+    if req == {
+        .Fn(req_params, req_ret, _, _, req_meta, _) -> {
+            if off == .Fn(off_params, off_ret, _, _, off_meta, _) {
+                if !function_metadata_is_once(req_meta) && function_metadata_is_once(off_meta) {
+                    return true
+                }
+                if req_params.len() == off_params.len() {
+                    loop index in 0..<req_params.len() {
+                        if sema_type_once_fn_gap(req_params[index], off_params[index]) -> return true
+                    }
+                }
+                if req_ret == .Val(rv) && off_ret == .Val(ov) -> return sema_type_once_fn_gap(rv, ov)
+            }
+            false
+        }
+        .Option(ri) -> if off == .Option(oi) -> sema_type_once_fn_gap(ri, oi) else -> false
+        .List(ri) -> if off == .List(oi) -> sema_type_once_fn_gap(ri, oi) else -> false
+        .Shared(ri) -> if off == .Shared(oi) -> sema_type_once_fn_gap(ri, oi) else -> false
+        .Result(rok, rerr) -> if off == .Result(ook, oerr) -> sema_type_once_fn_gap(rok, ook) || sema_type_once_fn_gap(rerr, oerr) else -> false
+        .Map(rk, _, rv) -> if off == .Map(ok, _, ov) -> sema_type_once_fn_gap(rk, ok) || sema_type_once_fn_gap(rv, ov) else -> false
+        .Tuple(rfields) -> {
+            if off == .Tuple(ofields) && rfields.len() == ofields.len() {
+                loop index in 0..<rfields.len() {
+                    if sema_type_once_fn_gap(rfields[index].ty, ofields[index].ty) -> return true
+                }
+            }
+            false
+        }
+        .FixedList(re, _) -> if off == .FixedList(oe, _) -> sema_type_once_fn_gap(re, oe) else -> false
+        .Case(rn, rp) -> if off == .Case(on, op) && rn == on -> sema_type_once_fn_gap(rp, op) else -> false
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Quantity(_, _) | .Measure(_) -> false
+    }
 }
 
 sema_fn_return_is_never: fn(ret: Type?) -> Bool Never! {

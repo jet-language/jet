@@ -555,7 +555,23 @@ sema_runtime_only_build_time_diagnostic: fn(subject: String, span: Span) -> Diag
     sema_error("E1022", span, row.what.replace("{{subject}}", subject), row.why, row.fix)
 }
 
+// E0113: a `#Once` function promises at most one call, so it cannot fill a
+// repeatable function type that may call it more than once.
+sema_once_fn_mismatch: fn(required: Type, offered: Type, span: Span) -> Diagnostic? {
+    if !sema_type_once_fn_gap(required, offered) -> return None
+    Val(sema_error(
+        "E0113",
+        span,
+        "this needs {sema_type_show(required)}, but the value is {sema_type_show(offered)}",
+        "a `#Once` function promises at most one call, so it cannot fill a repeatable function type that may call it again",
+        "mark the expected function type `#Once`, or pass a repeatable function that does not move its captures",
+    ))
+}
+
 sema_type_mismatch: fn(required: Type, offered: Type, span: Span, program: SemaProgramTables) -> Diagnostic {
+    if sema_once_fn_mismatch(required, offered, span) == .Val(once_fn) {
+        return once_fn
+    }
     if sema_nested_fn_failure_mismatch(required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
@@ -640,6 +656,9 @@ sema_trait_impl_fix: fn(name: String, bound: String) -> String Never! {
 // E0108: a write whose value doesn't fit the binding or field it lands in;
 // `holder` is "binding" or "field".
 sema_slot_holds_mismatch: fn(slot: String, holder: String, required: Type, offered: Type, span: Span) -> Diagnostic {
+    if sema_once_fn_mismatch(required, offered, span) == .Val(once_fn) {
+        return once_fn
+    }
     if sema_nested_fn_failure_mismatch(required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
@@ -861,6 +880,7 @@ sema_return_value_mismatch: fn(function: String?, want: Type, want_alias: String
     // `T Never!`. That erased error rail is not part of the value contract,
     // and must not hide the concrete conversion/wrapping advice for T.
     required: if want == .Result(success, error) && sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) -> success else -> want
+    if sema_once_fn_mismatch(required, got, span) == .Val(once_fn) -> return once_fn
     if sema_nested_fn_failure_mismatch(required, got, span) == .Val(nested_fn) -> return nested_fn
     want_name: type_name(required)
     name: function ?? return sema_error("E0113", span, "this value is {sema_type_show(got)}, but this lambda returns {want_name}", "this lambda's result is {want_name}, so the value it hands back must be {want_name}", sema_return_value_fix(required, got))

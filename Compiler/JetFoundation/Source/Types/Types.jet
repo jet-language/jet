@@ -528,6 +528,7 @@ FunctionCallMetadata: struct {
     variadic: [Bool],
     conventions: [AccessConvention],
     policies: CallablePolicyChain,
+    once: Bool{false},
 }
 
 FunctionDefaultRef: struct {
@@ -1501,8 +1502,9 @@ type_name: fn(ty: Type) -> String Never! {
         .Result(ok, err) -> result_surface_name(ok, err)
         // A callable type's surface spelling: `fn(T) -> U`, `fn(T) -[E]> U`,
         // and the unit-fallible `fn(T) IOError!` with no arrow before its contract.
-        .Fn(params, ret, effect_bound, param_contract, _, _) -> {
-            ^out: "fn({function_parameter_names(params, param_contract)})"
+        .Fn(params, ret, effect_bound, param_contract, call_metadata, _) -> {
+            prefix: if function_metadata_is_once(call_metadata) -> "#Once fn(" else -> "fn("
+            ^out: "{prefix}{function_parameter_names(params, param_contract)})"
             ^shown_ret: ret
             if ret == .Val(value) && type_is_unit_callable_return(value) -> shown_ret = None
             ^unit_fallible: false
@@ -1911,7 +1913,7 @@ type_identity_equal: fn(left: Type, right: Type) -> Bool Never! {
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .Fn(params, ret, _, contract, metadata, _) -> if right == {
-            .Fn(other_params, other_ret, _, other_contract, other_metadata, _) -> type_array_identity_equal(params, other_params) && type_optional_identity_equal(ret, other_ret) && call_contract_identity_equal(contract, other_contract) && call_variadic_identity_equal(metadata, other_metadata)
+            .Fn(other_params, other_ret, _, other_contract, other_metadata, _) -> type_array_identity_equal(params, other_params) && type_optional_identity_equal(ret, other_ret) && call_contract_identity_equal(contract, other_contract) && call_variadic_identity_equal(metadata, other_metadata) && call_once_identity_equal(metadata, other_metadata)
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .Named(name) -> if right == {
@@ -1989,6 +1991,22 @@ call_contract_identity_equal: fn(left: [CallContractRow]?, right: [CallContractR
 
 call_variadic_identity_equal: fn(left: FunctionCallMetadata?, right: FunctionCallMetadata?) -> Bool Never! {
     function_variadic_obligation(left) == function_variadic_obligation(right)
+}
+
+function_metadata_is_once: fn(metadata: FunctionCallMetadata?) -> Bool Never! {
+    if metadata == .Val(row) -> row.once else -> false
+}
+
+call_once_identity_equal: fn(left: FunctionCallMetadata?, right: FunctionCallMetadata?) -> Bool Never! {
+    function_metadata_is_once(left) == function_metadata_is_once(right)
+}
+
+type_is_once_fn: fn(ty: Type) -> Bool Never! {
+    if ty == {
+        .Fn(_, _, _, _, metadata, _) -> function_metadata_is_once(metadata)
+        .Tagged(_, inner) -> type_is_once_fn(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
 }
 
 // Whether a function type's call metadata marks parameter `index` written

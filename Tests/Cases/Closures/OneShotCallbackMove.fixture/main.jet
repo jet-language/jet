@@ -1,0 +1,81 @@
+// Exercises every ratified `#Once fn(...)` runtime shape:
+// 1. One-shot capture-moving callback (both owning List and Close resource).
+// 2. Storing `^^#Once fn` in a struct and list and running once.
+// 3. Sending `^^#Once fn` to a task and running it once.
+// 4. Uncalled `#Once` closure dropped cleanly at scope exit (no leak, no double-close).
+// 5. Passing a repeatable function to a call-scoped `#Once` parameter (lent, still callable).
+Token: struct {
+    id: Int,
+
+    impl Close {
+        close: fn(^^self) { print("closed:{self.id}") }
+    }
+}
+
+Holder: struct {
+    cb: #Once fn(Int),
+}
+
+record: fn(tag: String, log: ^^[String], code: Int) Never! {
+    print("{tag}:{log.len()}:{code}")
+}
+
+record_token: fn(tok: ^^Token, code: Int) Never! {
+    print("close-move:{tok.id}:{code}")
+}
+
+finish: fn(code: Int, cb: #Once fn(Int)) {
+    cb(code)
+}
+
+store_holder: fn(cb: ^^#Once fn(Int)) -> Holder {
+    Holder{cb: cb}
+}
+
+discard_once: fn(_cb: ^^#Once fn(Int)) {}
+
+run_on_task: fn(code: Int, cb: ^^#Once fn(Int)) {
+    t: task { cb(code) }
+    _: t.join() ?? ()
+}
+
+run: fn() {
+    // 1a. One-shot capture-moving callback with owned List.
+    log1: [String]{"open", "done"}
+    finish(7, fn(code) { record("direct", log1.move(), code) })
+
+    // 1b. One-shot capture-moving callback with Close resource (must close once, inside record_token).
+    tok1: Token{id: 11}
+    finish(1, fn(code) { record_token(tok1.move(), code) })
+
+    // 2a. Storing `^^#Once fn` in a struct and running it once.
+    log2: [String]{"stored"}
+    holder: store_holder(fn(code) { record("struct", log2.move(), code) })
+    stored_cb: holder.cb
+    stored_cb(5)
+
+    // 2b. Storing `#Once fn` in a list, popping, and running it once.
+    log3: [String]{"queued"}
+    ^queue: [#Once fn(Int)]{fn(code) { record("list", log3.move(), code) }}
+    if queue.pop() == .Val(queued_cb) -> queued_cb(9)
+
+    // 3. Running `^^#Once fn` on a task.
+    log4: [String]{"async"}
+    run_on_task(4, fn(code) { record("task", log4.move(), code) })
+
+    // 4. Uncalled `#Once` closure drops its captured Close resource and List cleanly once.
+    print("uncalled-before-drop")
+    tok2: Token{id: 22}
+    log5: [String]{"dropped"}
+    discard_once(fn(code) {
+        record("never", log5.move(), code)
+        record_token(tok2.move(), code)
+    })
+    print("uncalled-after-drop")
+
+    // 5. Repeatable function lent to a call-scoped `#Once` parameter stays owned and callable.
+    prefix: "lent"
+    rep: fn(code: Int) { print("{prefix}:{code}") }
+    finish(10, rep)
+    rep(20)
+}

@@ -10,6 +10,7 @@ use {
         EffectRowEntry,
         FunctionCallMetadata,
         FunctionDefaultRef,
+        MarkerHook,
         Measure,
         MeasureRule,
         ParamZone,
@@ -363,11 +364,17 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     kind: start.kind
 
     // A site value such as `#build.target.os` is a value read, never a type tag.
-    site_value: kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_site_value_ahead(^state)
-    if !site_value && parser_type_tag_ahead(^state) {
-        parser_bump(^state)
-        marker_token: parser_bump(^state)
-        inner: parser_parse_type(^state, depth + 1)
+    site_value: kind == TOKEN_HASH && parser_kind_at(state, 1) == TOKEN_IDENT && parser_site_value_ahead(state)
+    if !site_value && kind == TOKEN_HASH && parser_kind_at(state, 1) == TOKEN_IDENT && parser_kind_at(state, 2) == TOKEN_KW_FN && parser_marker_name_is_hook(state, parser_value_at(state, 1), start.span.start, MarkerHook.Once) {
+        parser_bump(state)
+        parser_bump(state)
+        parser_bump(state)
+        return parser_parse_function_type_with_once(state, depth + 1, start.span, true)
+    }
+    if !site_value && parser_type_tag_ahead(state) {
+        parser_bump(state)
+        marker_token: parser_bump(state)
+        inner: parser_parse_type(state, depth + 1)
         return ParsedType{ty: Type.Tagged{marker: TagMarker.User{name: parser_value(state, marker_token)}, inner: inner.ty}, span: parser_cover(start.span, inner.span)}
     }
     if kind == {
@@ -772,7 +779,11 @@ parser_parse_function_type: fn(state: ^JetParserState, depth: Int) -> ParsedType
 
 // A function type from its `(` on; `start` is where the type began.
 parser_parse_function_type_from: fn(state: ^JetParserState, depth: Int, start: Span) -> ParsedType {
-    parser_expect(^state, TOKEN_LPAREN, "`(` after `fn` in a function type")
+    parser_parse_function_type_with_once(state, depth, start, false)
+}
+
+parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, start: Span, once: Bool) -> ParsedType {
+    parser_expect(state, TOKEN_LPAREN, "`(` after `fn` in a function type")
     ^params: [Type]{}
     ^names: [String]{}
     ^zones: [ParamZone]{}
@@ -898,17 +909,18 @@ parser_parse_function_type_from: fn(state: ^JetParserState, depth: Int, start: S
     if effect_bound == None && parser_func_effect_starts_here(^state) {
         parser_report_expected(^state, "the end of the function type")
     }
-    end = parser_lookahead(^state, -1).span
-    // Only a marked parameter needs call metadata; its names repeat the contract's labels so
-    // the mark adds no label a plain function type lacks.
+    end = parser_lookahead(state, -1).span
+    // A marked parameter or `#Once` carries call metadata; its names repeat the
+    // contract's labels so the mark adds no label a plain function type lacks.
     ^call_metadata: FunctionCallMetadata?{None}
-    if marked {
+    if marked || once {
         call_metadata = Val(FunctionCallMetadata{
             names: loop index in 0..<zones.len() -> if zones[index] == ParamZone.LabelOnly -> names[index] else -> "",
             defaults: loop _ in params -> FunctionDefaultRef?{None},
             variadic: loop _ in params -> false,
             conventions: conventions,
             policies: CallablePolicyChain{policies: [CallablePolicy]{}},
+            once: once,
         })
     }
     ty: Type.Fn{params: params, ret: returned, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view}

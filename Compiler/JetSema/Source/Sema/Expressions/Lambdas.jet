@@ -15,6 +15,7 @@ use jet_foundation.[
     Expr,
     FunctionCallMetadata,
     FunctionDefaultRef,
+    function_metadata_is_once,
     LValue,
     Lambda,
     NamedSpan,
@@ -43,6 +44,7 @@ use jet_foundation.[
     symbol_key_text,
     checked_symbol_local,
     type_identity_equal,
+    type_is_once_fn,
     type_name,
     name_start,
     sema_effect_covers,
@@ -2096,6 +2098,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             }
         }
     }
+    expected_once: function_metadata_is_once(expected_metadata)
     if expected_effects == .Val(bound) {
         if lambda.effects == .Val(written) {
             ^open: false
@@ -2545,6 +2548,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     // to a local that only direct calls reach are known to run once (the
     // binding's calls are counted); any other lambda is passed on or stored,
     // may run again, and would move the capture again (E0121).
+    ^body_moved_captures: [String]{}
     if !inline_loop {
         loop moved in lambda_state.moved {
             // A `defer close(name)` of the enclosing body is pending at or
@@ -2554,18 +2558,21 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 next
             }
             if sema_ownership_place_moved(lambda_parent_state, moved.place) != None -> next
-            if sema_expression_lambda_outer_binding_key(moved.place.root_id, frame, check.scopes) == None {
-                next
-            }
+            outer_row: sema_expression_lambda_outer_binding_key(moved.place.root_id, frame, check.scopes) ?? next
+            outer_binding: check.scopes.bindings[outer_row]
+            outer_borrowed: outer_binding.symbol.kind == SymbolKind.Parameter && outer_binding.access != AccessConvention.Move
             ^explicit_capture: false
             loop capture in lambda.take_names {
                 if capture.name == moved.place.root -> explicit_capture = true
             }
             if explicit_capture -> next
-            if !task_body && !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
-                sema_expression_lambda_repeated_capture_move(^check, moved, lambda.span)
+            if !task_body && !expected_once && !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
+                sema_expression_lambda_repeated_capture_move(check, moved, lambda.span)
             }
-            sema_ownership_note_once_lambda(^check.state, lambda.span, moved.place.root)
+            if !outer_borrowed && (expected_once || (task_body && moved.origin.once_fn)) && moved.place.projections.len() == 0 {
+                sema_expression_lambda_append_name(body_moved_captures, moved.place.root)
+            }
+            sema_ownership_note_once_lambda(check.state, lambda.span, moved.place.root)
             check.state.moved.push(moved)
         }
     }
@@ -2605,6 +2612,9 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 }
                 sema_expression_lambda_add_capture_key(^capture_keys, check.scopes.bindings[outer_index ?? 0].symbol.id)
                 sema_expression_lambda_append_name(^lambda_work.meta.moved_captures, capture.name)
+            }
+            loop moved_name in body_moved_captures {
+                sema_expression_lambda_append_name(lambda_work.meta.moved_captures, moved_name)
             }
             declared_mutable: loop name in lambda_work.meta.mut_captures -> name
             lambda_work.meta.mut_captures = [String]{}
@@ -2689,8 +2699,8 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                     // An escaping lambda writes its own copy of a captured
                     // name, except a write parameter's, whose caller's
                     // storage it holds by address (ir_lambda_box).
-                    if escapes && !task_body && !reactive_body && !(borrowed && binding.access == AccessConvention.Write) && sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) {
-                        sema_expression_lambda_append_name(^copied_writes, binding.symbol.name)
+                    if escapes && !task_body && !reactive_body && !explicit_move && !(borrowed && binding.access == AccessConvention.Write) && sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) {
+                        sema_expression_lambda_append_name(copied_writes, binding.symbol.name)
                     }
                     ^atomic_walk: [String]{}
                     if {
@@ -2766,6 +2776,10 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                                 facts.accepted -> {
                                     sema_expression_lambda_append_name(^lambda_work.meta.cloned_captures, binding.symbol.name)
                                     lambda_context.copy_events.push(SemaCopyEvent{span: binding.symbol.span, facts: facts})
+                                }
+                                borrowed && type_is_once_fn(capture_ty) -> {
+                                    check.diagnostics.push(sema_expression_lambda_capture_diagnostic(binding.symbol.name, capture_ty, task_body, lambda.span))
+                                    if !task_body -> return None
                                 }
                                 // A scoped child neither copies nor takes it:
                                 // the spawn check borrows the owner's place
