@@ -1590,3 +1590,83 @@ decode_utf8_lossy: fn(bytes: [U8]) -> String Never! {
 invalid_socket: fn(text: String) -> NetError Never! {
     net_err("parse socket address", text, "invalid socket address `{text}`: invalid socket address syntax")
 }
+
+priv is_resolv_space: fn(byte: U8) -> Bool Never! {
+    byte == (U8{32}) || byte == (U8{9}) || byte == (U8{13}) || byte == (U8{11}) || byte == (U8{12})
+}
+
+// Parse DNS resolver endpoints from resolv.conf text: every well-formed
+// `nameserver <ip>` line (before `#` or `;` comments) yields canonical
+// `ip:53` or `[ip]:53`, sorted and deduplicated; noise and malformed lines
+// are ignored.
+priv parse_resolv_conf_servers: fn(text: String) -> [String] Never! {
+    raw: text.bytes()
+    ^servers: [String]{}
+    ^start: 0
+    loop start < raw.len() {
+        ^end: start
+        loop end < raw.len() && raw[end] != (U8{10}) -> end += 1
+        ^line_end: start
+        loop line_end < end && raw[line_end] != (U8{35}) && raw[line_end] != (U8{59}) {
+            line_end += 1
+        }
+        ^tokens: [String]{}
+        ^at: start
+        loop at < line_end {
+            loop at < line_end && is_resolv_space(raw[at]) -> at += 1
+            if at >= line_end -> break
+            token_start: at
+            loop at < line_end && !is_resolv_space(raw[at]) -> at += 1
+            ^slice: [U8]{}
+            loop k in token_start..<at -> slice.push(raw[k])
+            token: String.from_bytes(slice) ?? ""
+            tokens.push(token)
+            if tokens.len() > 2 -> break
+        }
+        if tokens.len() == 2 && tokens[0] == "nameserver" {
+            ^host: tokens[1]
+            ^valid_brackets: true
+            if host.starts_with("[") || host.ends_with("]") {
+                if host.starts_with("[") && host.ends_with("]") && host.len() >= 2 {
+                    host = host.removeprefix("[").removesuffix("]")
+                    if host.contains("[") || host.contains("]") || !host.contains(":") {
+                        valid_brackets = false
+                    }
+                } else { valid_brackets = false }
+            }
+            if valid_brackets {
+                if parse_ip_bytes(host) == .Val(bytes) {
+                    canonical: format_ip_bytes(bytes)
+                    entry: if bytes.len() == 4 -> "{canonical}:53" else -> "[{canonical}]:53"
+                    servers.push(entry)
+                }
+            }
+        }
+        start = end + 1
+    }
+    ^i: 1
+    loop i < servers.len() {
+        ^j: i
+        loop j > 0 && servers[j] < servers[j - 1] {
+            servers.__swap(j - 1, j)
+            j -= 1
+        }
+        i += 1
+    }
+    ^unique: [String]{}
+    loop server in servers {
+        if unique.len() == 0 || unique[unique.len() - 1] != server -> unique.push(server)
+    }
+    unique
+}
+
+#Test("resolv.conf parser covers native fixtures and rejects noise and malformed lines") {
+    systemd_fixture: "# This is /run/systemd/resolve/stub-resolv.conf\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch corp.example\n"
+    assert(parse_resolv_conf_servers(systemd_fixture) == [String]{"127.0.0.53:53"})
+
+    mixed_fixture: "; BSD header\r\nsearch local.test\r\ndomain local.test\r\n  nameserver\t2001:4860:4860::8888  # google v6\r\nnameserver 8.8.8.8 ; google v4\r\nnameserver [::1]\r\nnameserver 8.8.8.8\r\nnameserver 2001:4860:4860:0:0:0:0:8888\r\n"
+    assert(parse_resolv_conf_servers(mixed_fixture) == [String]{"8.8.8.8:53", "[2001:4860:4860::8888]:53", "[::1]:53"})
+
+    malformed_fixture: "nameserver\nnameserver 1.1.1.1 extra\nnameserver dns.google\nnameserver 1.1.1.1:53\nnameserver 999.1.1.1\nnameserver 01.2.3.4\nnameserver [1.1.1.1]\nnameserver [::1\nnameserver ::1]\nnameserver fe80::1%eth0\n# nameserver 9.9.9.9\n; nameserver 9.9.9.9\nNAMESERVER 9.9.9.9\ngarbage line\n"
+    assert(parse_resolv_conf_servers(malformed_fixture) == [String]{})
+}
