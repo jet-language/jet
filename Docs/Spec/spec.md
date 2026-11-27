@@ -863,12 +863,14 @@ type. A header holds exactly one `<>` (E0946); `_` is no hole (E0443), and
 inside a `|>` step `<>` is the step's value, so a header there holds no hole
 (E0444) (D-IFHOLE1=A, D-IFHOLE2=A).
 
-`#Through` after a match arm's body runs the next arm's body (or the `else`
-body) after it (D-JAI-SMALL1=A): `.Error -> page() #Through` then
+`#Through` before a match arm runs the next arm's body (or the `else`
+body) after the arm's own: `#Through .Error -> page()` then
 `.Warn -> log()`. The next body runs in a scope of its own, without either
 arm's pattern bindings. `#Through` on the last arm is E1126; a next body that
 reads a name its own arm's pattern binds is E1127; and `#Through` on an arm
-that always leaves, or in a table that gives a value, is E1128.
+that always leaves, or in a table that gives a value, is E1128. Markers are
+never postfix: `#Through` or `#CatchAll` written after an arm's body, on its
+line, is E1807.
 
 Inside a generic function the subject may be a type parameter, making a
 type table: `if T == { Int -> … Point -> … else -> … }`. Each arm names one

@@ -26,6 +26,7 @@ use {
         TOKEN_EQ_EQ,
         TOKEN_GE,
         TOKEN_GT,
+        TOKEN_HASH,
         TOKEN_IDENT,
         TOKEN_KW_ELSE,
         TOKEN_KW_IF,
@@ -98,6 +99,11 @@ parser_if_table_has_statement_arm: fn(state: JetParserState) -> Bool Never! {
             }
             next_kind: if next_index < state.tokens.len() -> state.tokens[next_index].kind else -> TOKEN_EOF
             if next_kind == TOKEN_RETURN || next_kind == TOKEN_BREAK -> return true
+        }
+        // A `#Through` arm runs on into the next arm's body, a statement
+        // table's form; sema refuses it when the table gives a value (E1128).
+        if braces == 1 && parens == 0 && brackets == 0 && kind == TOKEN_HASH && index + 1 < state.tokens.len() {
+            if state.tokens[index + 1].kind == TOKEN_IDENT && parser_value(state, state.tokens[index + 1]) == "Through" -> return true
         }
         if kind == TOKEN_LBRACE -> braces += 1
         if kind == TOKEN_RBRACE {
@@ -615,9 +621,7 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
             else_token: parser_bump(^state)
             parser_expect_unified_arrow(^state, "after `else` in a value dispatch")
             branch: parser_expression_form_selected_value(^state, depth + 1)
-            if parser_parse_arm_catch_all(^state, else_token.span.start) == .Val(postfix_catch) {
-                parser_add_error_code(^state, "E0641", postfix_catch, "`#CatchAll` goes before `else`, not after the arm body", "markers in Jet are always written in prefix position before the item or arm they mark", "write `#CatchAll else -> ...`")
-            }
+            parser_postfix_arm_markers(^state)
             arm_end: parser_previous_end(state)
             else_body = branch.body
             else_value = branch.value
@@ -660,9 +664,7 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
         condition: parser_parse_if_arm_head(^state, head_subject, head_subject, op)
         parser_expect_unified_arrow(^state, "after a value dispatch arm head")
         branch: parser_expression_form_selected_value(^state, depth + 1)
-        if parser_parse_arm_catch_all(^state, expr_span(condition).start) == .Val(bad_catch) {
-            parser_add_error_code(^state, "E0641", bad_catch, "`#CatchAll` is only valid before an `else` arm", "`#CatchAll` marks a closed-set `else` arm as an intentional catch-all for unlisted cases", "write `#CatchAll else -> ...`")
-        }
+        parser_postfix_arm_markers(^state)
         arms.push(ParserExpressionFormArm{cond: condition.move(), body: branch.body, value: branch.value})
         parser_table_arm_separator(^state)
         if parser_aborting(^state) -> break
