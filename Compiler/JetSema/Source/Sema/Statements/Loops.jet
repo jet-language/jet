@@ -9,7 +9,6 @@ use jet_foundation.[
     Stmt,
     Type,
     expr_span,
-    type_identity_equal,
 ]
 
 sema_stmt_tree_loop_body_has_break: fn(statements: [TStmt], label: String?, allow_unlabeled: Bool) -> Bool Never! {
@@ -179,57 +178,19 @@ sema_stmt_check_loop_value_break: fn(value: Expr, label: String?, label_span: Sp
 }
 
 sema_stmt_check_yield: fn(value: Expr, span: Span, return_type: Type?, check: ^SemaBodyCheck) -> TStmt? {
+    ^_: return_type
     if span.start == span.end && check.context.collect_item_types.len() > 0 {
         item: sema_loop_value_check_collecting_item(value, expr_span(value), check) ?? return None
         if !sema_copy_site_check_guard_owned(item, check, false) -> return None
         if !sema_stmt_move_direct(value, check, "the collecting loop") -> return None
         return Val(TStmt.ExprStmt{value: item, span: span})
     }
-    ^stream_return: return_type
-    if sema_stmt_stream_element_type(stream_return) == None {
-        stream_return = check.scopes.return_type
-    }
-    elem_type: sema_stmt_stream_element_type(stream_return) ?? {
-        // The report sits at the `yield` keyword.
-        keyword: Span{start: span.start, end: span.start + "yield".count_bytes()}
-        check.diagnostics.push(sema_error("E0805", keyword, "`yield` outside a generator", "`yield` hands a value to a `Stream<T>` consumer — only a function declared `-> Stream<T>` may use it", "declare `-> Stream<T>` on this function, or remove the `yield`"))
-        ^_: sema_check_expression(value, None, check)
-        return None
-    }
-    diagnostic_start: check.diagnostics.len()
-    checked: sema_check_expression(value, Val(elem_type), check) ?? {
-        // The element type is the yielded value's target, and a value of
-        // another type is E0807 about the stream.
-        mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, expr_span(value)) ?? return None
-        ^probe_diagnostics: [Diagnostic]{}
-        offered: sema_probe_expression(value, None, check, probe_diagnostics) ?? return None
-        check.diagnostics[mismatch_index] = sema_stmt_yield_mismatch(elem_type, offered.ty, expr_span(value))
-        return None
-    }
-    if !sema_copy_site_check_guard_owned(checked, check, false) -> return None
-    ^yielded: checked
-    if !type_identity_equal(checked.ty, elem_type) {
-        if {
-            sema_expr_numeric_value_widening(checked, elem_type) == (Val(true)) -> {
-                line: sema_source_line_at(check.environment.source_segments, checked.span) ?? 0
-                yielded = sema_expr_numeric_literal_conversion(checked, elem_type, checked.span, line, check.diagnostics) ?? return None
-            }
-            else -> {
-                check.diagnostics.push(sema_stmt_yield_mismatch(elem_type, checked.ty, checked.span))
-                return None
-            }
-        }
-    }
-    if !sema_stmt_move_direct(value, check, "`yield`") -> return None
-    ^call: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.YieldSend{value: yielded}}, span)
-    Val(TStmt.ExprStmt{value: call, span: span})
+    check.diagnostics.push(sema_error("E0805", span, "`emit` outside a generator or `Emit<T>` context", "`emit` sends a value to the enclosing `-> Stream<T>` generator, `-[Emit<T>]>` function, or `#Context(Emit<T>: ...)` handler", "declare `-> Stream<T>` or `-[Emit<T>]>` on this function, or wrap the call in `#Context(Emit<T>: ...)`"))
+    ^_: sema_check_expression(value, None, check)
+    None
 }
 
-sema_stmt_yield_mismatch: fn(element: Type, offered: Type, span: Span) -> Diagnostic {
-    sema_error("E0807", span, "this yields {sema_type_show(offered)}, but the stream is `Stream<{sema_type_show(element)}>`", "every `yield` in a generator must hand back the stream's element type", sema_type_fix_hint(element, offered))
-}
-
-// E0806: a generator (`Stream<T> ->`) yields its values;
+// E0806: a generator (`-> Stream<T>`) emits its values;
 // `return` only ends the stream early, so it can't carry one. True when this
 // return was rejected.
 sema_stmt_generator_return_rejected: fn(value: Expr?, return_type: Type?, check: ^SemaBodyCheck) -> Bool {
@@ -240,7 +201,7 @@ sema_stmt_generator_return_rejected: fn(value: Expr?, return_type: Type?, check:
     }
     if sema_stmt_stream_element_type(stream_return) == None -> return false
     ^_: sema_check_expression(returned, None, check)
-    check.diagnostics.push(sema_error("E0806", expr_span(returned), "`{check.context.function_name}` yields values, so `return` can't carry one", "a generator body produces values with `yield`; `return` only ends the stream early", "write `yield ...;` to hand back a value, or a bare `return;` to end the stream"))
+    check.diagnostics.push(sema_error("E0806", expr_span(returned), "`{check.context.function_name}` emits values, so `return` can't carry one", "a generator body produces values with `emit(...)`; `return` only ends the stream early", "write `emit(...)` to hand back a value, or a bare `return` to end the stream"))
     true
 }
 

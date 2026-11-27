@@ -39,8 +39,8 @@ reads a format and returns codec items.
 
 ## Stream
 
-A `Stream<T>` is a lazy, pull-driven sequence whose producer suspends at `yield`
-and ends when it is exhausted.
+A `Stream<T>` is a lazy, pull-driven sequence whose producer installs Prelude
+`#Effect Emit: trait<T>`, suspends at `emit(...)`, and ends when exhausted.
 
 Authority: D-STREAMYIELD1 and D-CONC-STREAM1 in
 [syntax decisions](syntax-decisions.md).

@@ -71,7 +71,6 @@ use {
         TOKEN_KW_LOOP,
         TOKEN_KW_MOVE,
         TOKEN_KW_MUTATE,
-        TOKEN_KW_YIELD,
         TOKEN_LBRACE,
         TOKEN_LBRACKET,
         TOKEN_LPAREN,
@@ -112,7 +111,7 @@ use {
 
 parser_statement_is_keyword: fn(state: ^JetParserState) -> Bool Never! {
     token: parser_current(state)
-    if token.kind == TOKEN_RETURN || token.kind == TOKEN_BREAK || token.kind == TOKEN_KW_YIELD {
+    if token.kind == TOKEN_RETURN || token.kind == TOKEN_BREAK {
         return true
     }
     if token.kind == TOKEN_HASH && parser_kind_at(state, 1) == TOKEN_IDENT && (parser_site_value_ahead(state) || parser_code_value_ahead(state)) {
@@ -554,6 +553,19 @@ parser_parse_value_lines: fn(state: ^JetParserState, depth: Int, prepared_value:
     ParsedBlock{span: parser_cover(open.span, close.span), statements: statements, tail: tail}
 }
 
+// True when `yield` at statement start is followed on the same line by an
+// expression operand (the retired `yield expr` statement) rather than a
+// binding (`yield: 5`), assignment (`yield = 5`), call (`yield()`), field
+// access (`yield.x`), operator (`yield + 1`), or line end.
+parser_retired_yield_ahead: fn(state: ^JetParserState) -> Bool Never! {
+    if parser_authored_line_break(state, state.position, state.position + 1) -> return false
+    next_kind: parser_kind_at(state, 1)
+    if next_kind == {
+        TOKEN_IDENT | TOKEN_INT | TOKEN_FLOAT | TOKEN_STRING | TOKEN_RAW_STRING | TOKEN_CHAR | TOKEN_TRUE | TOKEN_FALSE | TOKEN_LBRACKET | TOKEN_LBRACE | TOKEN_KW_IF | TOKEN_KW_LOOP | TOKEN_KW_FN | TOKEN_BANG | TOKEN_TILDE | TOKEN_UNIT_NUMBER | TOKEN_SELF | TOKEN_NULL -> true
+        else -> false
+    }
+}
+
 parser_parse_statement: fn(state: ^JetParserState) -> Stmt {
     parser_skip_semicolons(state)
     token: parser_current(state)
@@ -567,12 +579,6 @@ parser_parse_statement: fn(state: ^JetParserState) -> Stmt {
         TOKEN_KW_LOOP -> parser_parse_loop_statement(state)
         TOKEN_RETURN -> parser_parse_return_statement(state)
         TOKEN_BREAK -> parser_parse_break_statement(state)
-        TOKEN_KW_YIELD -> {
-            start: parser_bump(state)
-            value: parser_parse_expression(state, 1, 0)
-            parser_finish_statement(state)
-            Stmt.Yield{value: value.expr, span: parser_cover(start.span, value.span)}
-        }
         // `#Todo`, the one marker allowed only as an expression, and the
         // `#code { ... }` value a helper ends with start an ordinary
         // expression statement, not a statement marker.
@@ -590,6 +596,13 @@ parser_parse_statement: fn(state: ^JetParserState) -> Stmt {
         TOKEN_IDENT -> {
             if parser_next_statement_ahead(state) -> return parser_parse_next_statement(state)
             word: parser_value(state, token)
+            if word == "yield" && parser_retired_yield_ahead(state) {
+                start: parser_bump(state)
+                parser_add_error(state, start.span, "`yield` has been retired — use `emit(...)` instead", "`yield` is no longer a keyword; streams use the Prelude `#Effect Emit: trait<T>` effect with `emit(...)`", "replace `yield expr` with `emit(expr)`")
+                value: parser_parse_expression(state, 1, 0)
+                parser_finish_statement(state)
+                return Stmt.Expr{expr: value.expr}
+            }
             // `defer` opens a scheduled close unless it is the name a binding
             // or an assignment starts with: no keyword table row holds it.
             defer_named: parser_kind_at(state, 1) == TOKEN_COLON || parser_kind_at(state, 1) == TOKEN_EQ
@@ -2179,7 +2192,7 @@ parser_unknown_top_word_ahead: fn(state: ^JetParserState) -> Bool Never! {
         return false
     }
     kind: token.kind
-    !(kind == TOKEN_KW_IF || kind == TOKEN_KW_LOOP || kind == TOKEN_RETURN || kind == TOKEN_BREAK || kind == TOKEN_KW_YIELD || kind == TOKEN_PREP)
+    !(kind == TOKEN_KW_IF || kind == TOKEN_KW_LOOP || kind == TOKEN_RETURN || kind == TOKEN_BREAK || kind == TOKEN_PREP)
 }
 
 // The one error for a word Jet does not spell at a declaration or statement
