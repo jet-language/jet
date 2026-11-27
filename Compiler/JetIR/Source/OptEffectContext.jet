@@ -1,0 +1,368 @@
+// Known-handler `#Context` effect specialization (O1, O2, pass "effect"):
+// when a function installs a concrete `#Effect` provider via
+// `jet_ctx_value_push(node)` and directly (or through an inlined callee)
+// dispatches via `jet_ctx_value_find(key)` within the active lexical push/pop
+// extent, replaces the runtime chain lookup with the known node slot and folds
+// the null check, borrowed/owned tag test, and concrete payload-key load to
+// compile-time constants. The following `simplify` + `inline` passes collapse
+// the trait dispatch switch into a direct (and inlined) call while leaving
+// `jet_ctx_value_push`/`jet_ctx_value_pop` intact for any uninlined callee or
+// indirect callback, preserving strict O0/O1/O2 I9 parity.
+use jet_foundation.[Type, compiler_threads_single]
+
+IROptEffectNode: struct {
+    valid: Bool,
+    key: Int,
+    has_key: Bool,
+    is_borrowed: Int,
+    has_tag: Bool,
+    slot48: Int,
+    has_48: Bool,
+    slot56: Int,
+    has_56: Bool,
+    payload_key: Int,
+    has_payload_key: Bool,
+    key_stores: Int,
+    tag_stores: Int,
+    slot48_stores: Int,
+    slot56_stores: Int,
+}
+
+ir_opt_effect_node_empty: fn() -> IROptEffectNode Never! {
+    IROptEffectNode{
+        valid: false,
+        key: 0,
+        has_key: false,
+        is_borrowed: 0,
+        has_tag: false,
+        slot48: -1,
+        has_48: false,
+        slot56: -1,
+        has_56: false,
+        payload_key: 0,
+        has_payload_key: false,
+        key_stores: 0,
+        tag_stores: 0,
+        slot48_stores: 0,
+        slot56_stores: 0,
+    }
+}
+
+// Follows single-def Copy/Move aliases back to the root slot at `at`.
+ir_opt_effect_resolve_alias: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int Never! {
+    ^cur: slot
+    ^steps: 0
+    loop cur >= 0 && cur < f.slot_type.len() && steps < 8 {
+        def: ir_opt_reaching_def(f, facts, cur, at)
+        if def < 0 -> break
+        op: f.op[def]
+        if op != .Copy && op != .Move -> break
+        next_slot: f.a[def]
+        if next_slot < 0 || next_slot == cur -> break
+        cur = next_slot
+        steps += 1
+    }
+    cur
+}
+
+// Checks whether a `Loop` body `[start + 1 ..< end)` never pops more context
+// entries than it pushed (so outer `#Context` entries remain active inside it).
+ir_opt_effect_loop_balanced: fn(f: IRFunction, facts: OptFacts, start: Int, end: Int, push_id: Int, pop_id: Int) -> Bool Never! {
+    ^depth: 0
+    loop k in (start + 1)..<end {
+        if f.op[k] != .CallRuntime -> next
+        if f.a[k] == push_id {
+            depth += 1
+            next
+        }
+        if f.a[k] == pop_id {
+            if f.c[k] != 1 -> return false
+            count: ir_opt_const_at(f, facts, f.args[f.b[k]], k) ?? return false
+            if count < 0 -> return false
+            depth -= count
+            if depth < 0 -> return false
+        }
+    }
+    depth == 0
+}
+
+// Specializes known `#Context` effect lookups inside `f`; returns how many
+// instructions were rewritten.
+ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
+    if f.asm != None || f.op.len() == 0 -> return 0
+    push_id: ir_interned_name(m, "jet_ctx_value_push") ?? -2
+    find_id: ir_interned_name(m, "jet_ctx_value_find") ?? -2
+    if push_id == -2 || find_id == -2 -> return 0
+    ^has_push: false
+    ^has_find: false
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .CallRuntime -> next
+        if f.a[at] == push_id -> has_push = true
+        if f.a[at] == find_id -> has_find = true
+    }
+    if !has_push || !has_find -> return 0
+    pop_id: ir_interned_name(m, "jet_ctx_value_pop") ?? -2
+    facts: ir_opt_facts(f)
+    count: f.slot_type.len()
+
+    // Collect single-store payload key constants on TraitBox slots (`store boxed, 0, const_key`).
+    ^box_key: [Int]{}
+    ^box_key_stores: [Int]{}
+    ^nodes: [IROptEffectNode]{}
+    loop _ in 0..<count {
+        box_key.push(0)
+        box_key_stores.push(0)
+        nodes.push(ir_opt_effect_node_empty())
+    }
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .Store -> next
+        base: ir_opt_effect_resolve_alias(f, facts, f.a[at], at)
+        if base < 0 || base >= count -> next
+        off: f.b[at]
+        val_slot: f.c[at]
+        if off == 0 {
+            box_key_stores[base] = box_key_stores[base] + 1
+            if ir_opt_const_at(f, facts, val_slot, at) == .Val(k) {
+                box_key[base] = k
+            } else {
+                box_key_stores[base] = 2
+            }
+            next
+        }
+        if off == 24 {
+            nodes[base].key_stores += 1
+            if ir_opt_const_at(f, facts, val_slot, at) == .Val(k) {
+                nodes[base].key = k
+                nodes[base].has_key = true
+            }
+            next
+        }
+        if off == 40 {
+            nodes[base].tag_stores += 1
+            if ir_opt_const_at(f, facts, val_slot, at) == .Val(tag) && (tag == 0 || tag == 1) {
+                nodes[base].is_borrowed = tag
+                nodes[base].has_tag = true
+            }
+            next
+        }
+        if off == 48 {
+            nodes[base].slot48_stores += 1
+            nodes[base].slot48 = ir_opt_effect_resolve_alias(f, facts, val_slot, at)
+            nodes[base].has_48 = true
+            if ir_opt_const_at(f, facts, val_slot, at) == .Val(pk) {
+                nodes[base].payload_key = pk
+                nodes[base].has_payload_key = true
+            }
+            next
+        }
+        if off == 56 {
+            nodes[base].slot56_stores += 1
+            nodes[base].slot56 = ir_opt_effect_resolve_alias(f, facts, val_slot, at)
+            nodes[base].has_56 = true
+        }
+    }
+
+    // Finalize valid static context node metadata.
+    loop slot in 0..<count {
+        if facts.defs[slot] != 1 -> next
+        if nodes[slot].key_stores != 1 || !nodes[slot].has_key -> next
+        if nodes[slot].tag_stores != 1 || !nodes[slot].has_tag -> next
+        if nodes[slot].slot48_stores != 1 || !nodes[slot].has_48 -> next
+        if nodes[slot].is_borrowed == 0 {
+            // Owned TraitBox at +48: recover concrete payload key from box+0 when statically known.
+            boxed: nodes[slot].slot48
+            if boxed >= 0 && boxed < count && facts.defs[boxed] == 1 && box_key_stores[boxed] == 1 {
+                nodes[slot].payload_key = box_key[boxed]
+                nodes[slot].has_payload_key = true
+            } else {
+                nodes[slot].has_payload_key = false
+            }
+            nodes[slot].valid = true
+        } else {
+            // Borrowed handler: +48 holds constant payload key, +56 holds local address.
+            if nodes[slot].slot56_stores == 1 && nodes[slot].has_56 && nodes[slot].has_payload_key {
+                nodes[slot].valid = true
+            }
+        }
+    }
+
+    // Walk instructions tracking the structured active context push stack and
+    // rewriting known `jet_ctx_value_find` lookups plus their direct consumers.
+    ^active: [Int]{}
+    ^saved_stacks: [[Int]]{}
+    ^saved_kinds: [Int]{}
+    ^find_node: [Int]{}
+    ^boxed_key: [Int]{}
+    ^boxed_has_key: [Bool]{}
+    loop _ in 0..<count {
+        find_node.push(-1)
+        boxed_key.push(0)
+        boxed_has_key.push(false)
+    }
+    ^rewrites: 0
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        if op == .If {
+            ^snap: [Int]{}
+            loop item in active -> snap.push(item)
+            saved_stacks.push(snap)
+            saved_kinds.push(0)
+            next
+        }
+        if op == .Else {
+            if saved_stacks.len() > 0 {
+                top: saved_stacks.len() - 1
+                ^restored: [Int]{}
+                loop item in saved_stacks[top] -> restored.push(item)
+                active = restored
+            }
+            next
+        }
+        if op == .Loop {
+            ^snap: [Int]{}
+            loop item in active -> snap.push(item)
+            saved_stacks.push(snap)
+            saved_kinds.push(1)
+            end_at: f.c[at]
+            if end_at <= at || !ir_opt_effect_loop_balanced(f, facts, at, end_at, push_id, pop_id) {
+                active = [Int]{}
+            }
+            next
+        }
+        if op == .Block {
+            ^snap: [Int]{}
+            loop item in active -> snap.push(item)
+            saved_stacks.push(snap)
+            saved_kinds.push(2)
+            next
+        }
+        if op == .End {
+            if saved_stacks.len() > 0 {
+                ^prev: saved_stacks.pop() ?? [Int]{}
+                ^_: saved_kinds.pop()
+                active = prev
+            }
+            next
+        }
+        if op == .CallRuntime {
+            if f.a[at] == push_id && f.c[at] == 1 {
+                node_slot: ir_opt_effect_resolve_alias(f, facts, f.args[f.b[at]], at)
+                if node_slot >= 0 && node_slot < count && nodes[node_slot].valid {
+                    active.push(node_slot)
+                } else {
+                    active.push(-1)
+                }
+                next
+            }
+            if f.a[at] == pop_id {
+                if f.c[at] == 1 && ir_opt_const_at(f, facts, f.args[f.b[at]], at) == .Val(n) && n >= 0 {
+                    ^left: n
+                    loop left > 0 && active.len() > 0 {
+                        ^_: active.pop()
+                        left -= 1
+                    }
+                } else {
+                    active = [Int]{}
+                }
+                next
+            }
+            if f.a[at] == find_id && f.c[at] == 1 && f.dst[at] >= 0 {
+                key_word: ir_opt_const_at(f, facts, f.args[f.b[at]], at) ?? next
+                ^matched: -1
+                ^idx: active.len() - 1
+                loop idx >= 0 {
+                    entry: active[idx]
+                    if entry < 0 -> break
+                    if nodes[entry].key == key_word {
+                        matched = entry
+                        break
+                    }
+                    idx -= 1
+                }
+                if matched >= 0 && f.slot_type[f.dst[at]] == f.slot_type[matched] && ir_opt_reaching_def(f, facts, matched, at) >= 0 {
+                    f.op[at] = IROp.Copy
+                    f.a[at] = matched
+                    f.b[at] = -1
+                    f.c[at] = -1
+                    if facts.defs[f.dst[at]] == 1 {
+                        find_node[f.dst[at]] = matched
+                    }
+                    rewrites += 1
+                }
+                next
+            }
+            next
+        }
+        if (op == .Eq || op == .Ne) && f.dst[at] >= 0 {
+            lhs: ir_opt_effect_resolve_alias(f, facts, f.a[at], at)
+            rhs: ir_opt_effect_resolve_alias(f, facts, f.b[at], at)
+            lhs_known: lhs >= 0 && lhs < count && (find_node[lhs] >= 0 || nodes[lhs].valid)
+            rhs_known: rhs >= 0 && rhs < count && (find_node[rhs] >= 0 || nodes[rhs].valid)
+            if (lhs_known && ir_opt_const_at(f, facts, f.b[at], at) == Val(0)) || (rhs_known && ir_opt_const_at(f, facts, f.a[at], at) == Val(0)) {
+                f.op[at] = IROp.Const
+                f.a[at] = if op == .Eq -> 0 else -> 1
+                f.b[at] = -1
+                f.c[at] = -1
+                rewrites += 1
+            }
+            next
+        }
+        if op == .Load && f.dst[at] >= 0 {
+            base: ir_opt_effect_resolve_alias(f, facts, f.a[at], at)
+            if base < 0 || base >= count -> next
+            off: f.b[at]
+            if off == 0 && boxed_has_key[base] {
+                f.op[at] = IROp.Const
+                f.a[at] = boxed_key[base]
+                f.b[at] = -1
+                f.c[at] = -1
+                rewrites += 1
+                next
+            }
+            node: if find_node[base] >= 0 -> find_node[base] else if nodes[base].valid -> base else -> -1
+            if node < 0 -> next
+            if off == 40 {
+                f.op[at] = IROp.Const
+                f.a[at] = nodes[node].is_borrowed
+                f.b[at] = -1
+                f.c[at] = -1
+                rewrites += 1
+                next
+            }
+            if off == 48 {
+                if nodes[node].is_borrowed == 1 && nodes[node].has_payload_key {
+                    f.op[at] = IROp.Const
+                    f.a[at] = nodes[node].payload_key
+                    f.b[at] = -1
+                    f.c[at] = -1
+                    rewrites += 1
+                } else if nodes[node].is_borrowed == 0 {
+                    if facts.defs[f.dst[at]] == 1 && nodes[node].has_payload_key {
+                        boxed_key[f.dst[at]] = nodes[node].payload_key
+                        boxed_has_key[f.dst[at]] = true
+                    }
+                    src48: nodes[node].slot48
+                    if src48 >= 0 && src48 < count && f.slot_type[f.dst[at]] == f.slot_type[src48] && ir_opt_reaching_def(f, facts, src48, at) >= 0 {
+                        f.op[at] = IROp.Copy
+                        f.a[at] = src48
+                        f.b[at] = -1
+                        f.c[at] = -1
+                        rewrites += 1
+                    }
+                }
+                next
+            }
+            if off == 56 && nodes[node].is_borrowed == 1 {
+                src56: nodes[node].slot56
+                if src56 >= 0 && src56 < count && f.slot_type[f.dst[at]] == f.slot_type[src56] && ir_opt_reaching_def(f, facts, src56, at) >= 0 {
+                    f.op[at] = IROp.Copy
+                    f.a[at] = src56
+                    f.b[at] = -1
+                    f.c[at] = -1
+                    rewrites += 1
+                }
+            }
+        }
+    }
+    rewrites
+}

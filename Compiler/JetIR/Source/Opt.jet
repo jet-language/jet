@@ -90,7 +90,7 @@ ir_opt_options: fn(level: Int) -> IROptOptions Never! {
 }
 
 // The passes IROptOptions.disabled can name (`--opt-disable`).
-IR_OPT_PASS_NAMES: [String]{"retslot", "unique", "accumulate", "entry", "once", "localbox", "scalar", "promote", "builder", "licm", "strength", "version", "range", "ssa", "stops", "fold", "glue", "split", "reduce", "sink"}
+IR_OPT_PASS_NAMES: [String]{"retslot", "unique", "accumulate", "entry", "once", "effect", "localbox", "scalar", "promote", "builder", "licm", "strength", "version", "range", "ssa", "stops", "fold", "glue", "split", "reduce", "sink"}
 
 ir_opt_enabled: fn(options: IROptOptions, pass: String) -> Bool Never! {
     loop name in options.disabled {
@@ -1100,7 +1100,7 @@ ir_opt_split_part: fn(slot: Shared<IROptSplitPart>, types: Shared<IROptTypes>) -
 // The runtime routes a pass recognizes by name (OptUnique.jet, OptRange.jet,
 // OptLocalBox.jet, OptSimplify.jet, OptInline.jet, OptStops.jet).
 ir_opt_routes: fn() -> [String] Never! {
-    [String]{"jet_rt_alloc", "jet_rt_alloc_value", "jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_block_release", "jet_rt_block_unique", "jet_rt_block_inherit_zero", "jet_rt_free", "jet_string_from_bytes", "jet_string_from_bytes_lossy", "memcmp", "jet_int_owned_to_i64", "jet_rt_int_clone", "jet_int_checked_fixed", "jet_int_native_i64_at", "jet_int_checked_widen", "jet_int_add", "jet_int_sub", "jet_int_mul", "jet_int_compare", "jet_rt_int_drop", "jet_rt_list_bounds_stop", "jet_string_bytes", "jet_rt_string_clone", "jet_char_len", "jet_rt_string_builder_new", "jet_rt_string_builder_value", "jet_rt_string_builder_push_static", "jet_rt_string_builder_push", "jet_rt_string_builder_finish", "jet_rt_context_trace", "jet_rt_cleanup_enter", "jet_rt_cleanup_leave"}
+    [String]{"jet_rt_alloc", "jet_rt_alloc_value", "jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_block_release", "jet_rt_block_unique", "jet_rt_block_inherit_zero", "jet_rt_free", "jet_string_from_bytes", "jet_string_from_bytes_lossy", "memcmp", "jet_int_owned_to_i64", "jet_rt_int_clone", "jet_int_checked_fixed", "jet_int_native_i64_at", "jet_int_checked_widen", "jet_int_add", "jet_int_sub", "jet_int_mul", "jet_int_compare", "jet_rt_int_drop", "jet_rt_list_bounds_stop", "jet_string_bytes", "jet_rt_string_clone", "jet_char_len", "jet_rt_string_builder_new", "jet_rt_string_builder_value", "jet_rt_string_builder_push_static", "jet_rt_string_builder_push", "jet_rt_string_builder_finish", "jet_rt_context_trace", "jet_rt_cleanup_enter", "jet_rt_cleanup_leave", "jet_ctx_value_push", "jet_ctx_value_pop", "jet_ctx_value_find"}
 }
 
 // Whether instruction `at` calls the runtime route `route`.
@@ -1146,8 +1146,18 @@ ir_opt_function: fn(m: IRModule, bodies: [[IRFunction]], keys: [String], f: ^^IR
         ir_opt_fold_polls(out, m)
         if checking -> checking = ir_opt_lint(m, lint, out, "polls", report)
     }
+    effect_specialized: level >= 1 && ir_opt_enabled(options, "effect") && ir_opt_effect_context(m, out) > 0
+    if effect_specialized && checking -> checking = ir_opt_lint(m, lint, out, "effect", report)
     ir_opt_simplify(m, out, report)
     if checking -> checking = ir_opt_lint(m, lint, out, "simplify", report)
+    if effect_specialized && options.inline != .Marked {
+        if ir_opt_inline_build(m, bodies, out, recursive, sites, inline_level >= 2 && ir_opt_enabled(options, "once"), inline_level, IROptInline.Auto, report) == .Val(inlined_effect) {
+            out = inlined_effect.move()
+            if checking -> checking = ir_opt_lint(m, lint, out, "inline", report)
+            ir_opt_simplify(m, out, report)
+            if checking -> checking = ir_opt_lint(m, lint, out, "simplify", report)
+        }
+    }
     // Local boxes after simplify: the copies between a box and its uses are
     // coalesced, and the unique tests the frame answers fold away again.
     if level >= 1 && ir_opt_enabled(options, "localbox") && ir_opt_local_boxes(m, out) > 0 {
