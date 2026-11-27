@@ -5899,10 +5899,12 @@ priv CrashOracleSpec: struct {
 }
 
 priv CrashBudget: struct {
-    budget_ms: Int,
+    budget_ms: Int?,
     step_cost_ms: Int,
     max_schedules: Int,
     skip_boundary: Int?,
+    include_dropped: Bool,
+    include_reordered: Bool,
 }
 
 priv CrashVerdict: enum {
@@ -5973,7 +5975,20 @@ priv run_crash_harness: fn(work_dir: String, base: [DiskFile], events: [VfsEvent
     if validate_crash_storage(storage) == .Val(reason) -> return CrashVerdict.Refused(reason)
     if validate_crash_oracle(oracle) == .Val(reason) -> return CrashVerdict.Refused(reason)
     if events.len() == 0 -> return CrashVerdict.Refused("incomplete schedule: VFS trace recorded zero events")
+    ^writes: 0
+    ^syncs: 0
+    loop ev in events {
+        if ev.kind == .Write -> writes += 1
+        if ev.kind == .Sync || ev.kind == .DirSync -> syncs += 1
+    }
+    if writes == 0 -> return CrashVerdict.Refused("incomplete schedule: VFS trace contains zero write boundaries")
+    if syncs == 0 -> return CrashVerdict.Refused("incomplete schedule: VFS trace contains zero sync barriers")
+    if !budget.include_dropped -> return CrashVerdict.Refused("incomplete schedule: dropped unsynced write schedules were disabled")
+    if !budget.include_reordered -> return CrashVerdict.Refused("incomplete schedule: reordered unsynced write schedules were disabled")
     if budget.skip_boundary != None -> return CrashVerdict.Refused("incomplete schedule: boundary skipping is forbidden")
+    if budget.budget_ms == .Val(limit_ms) && limit_ms <= 0 {
+        return CrashVerdict.Refused("timeout: non-positive time budget ({limit_ms}ms)")
+    }
     schedules: build_schedules(base, events, seed)
     if schedules.len() == 0 -> return CrashVerdict.Refused("incomplete schedule: zero crash schedules generated")
     if budget.max_schedules > 0 && schedules.len() > budget.max_schedules {
@@ -5984,8 +5999,8 @@ priv run_crash_harness: fn(work_dir: String, base: [DiskFile], events: [VfsEvent
     ^elapsed_ms: 0
     loop sched in schedules {
         elapsed_ms += budget.step_cost_ms
-        if budget.budget_ms > 0 && elapsed_ms > budget.budget_ms {
-            return CrashVerdict.Refused("timeout: crash schedule budget {budget.budget_ms}ms exceeded before completing all {schedules.len()} schedules")
+        if budget.budget_ms == .Val(limit_ms) && elapsed_ms > limit_ms {
+            return CrashVerdict.Refused("timeout: crash schedule budget {limit_ms}ms exceeded before completing all {schedules.len()} schedules")
         }
         if check_schedule(work_dir, base, events, sched, oracle.allowed_states) == {
             .Ok(state_idx) -> { seen[state_idx] = seen[state_idx] + 1 }
@@ -6019,7 +6034,7 @@ priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, syn
     assert(syncs >= min_syncs)
     storage: CrashStorageSpec{fs_type: "ext4", journal_mode: journal_mode, synchronous: synchronous, honors_fsync: true, honors_dirsync: true}
     oracle: CrashOracleSpec{require_integrity_check: true, allowed_states: allowed}
-    budget: CrashBudget{budget_ms: 0, step_cost_ms: 1, max_schedules: 0, skip_boundary: None}
+    budget: CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}
     if run_crash_harness("{root}/{tag}_crash", rec.base, rec.events, seed, storage, oracle, budget) == {
         .Passed(count, seen) -> {
             assert(count > 0)
@@ -6037,32 +6052,52 @@ priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, syn
     s1: "1:alice:750,2:bob:1250|1:0:opening,2:250:tx1"
     s2: "1:alice:850,2:bob:1150,3:carol:500|1:0:opening,2:250:tx1,3:100:tx2"
     allowed: [String]{s0, s1, s2}
-    // Part 1: Rollback-journal modes (DELETE, TRUNCATE, PERSIST) and WAL under
-    // FULL, EXTRA, and NORMAL sync modes — every reachable write, truncate,
-    // delete, and sync boundary + dropped/reordered unsynced writes.
+    // Part 1: Every documented journal/sync mode combination:
+    // {DELETE, TRUNCATE, PERSIST, WAL} x {NORMAL, FULL, EXTRA} — every
+    // reachable write, truncate, delete, and sync boundary + dropped and
+    // seeded reordered unsynced writes.
     del_rec: assert_mode_passes(root, "delete_full", "DELETE", "FULL", 6876, allowed, 4, 4)
     _: assert_mode_passes(root, "truncate_full", "TRUNCATE", "FULL", 6878, allowed, 4, 4)
     _: assert_mode_passes(root, "persist_full", "PERSIST", "FULL", 6879, allowed, 4, 4)
     _: assert_mode_passes(root, "delete_extra", "DELETE", "EXTRA", 6880, allowed, 4, 4)
+    _: assert_mode_passes(root, "truncate_extra", "TRUNCATE", "EXTRA", 6882, allowed, 4, 4)
+    _: assert_mode_passes(root, "persist_extra", "PERSIST", "EXTRA", 6883, allowed, 4, 4)
+    _: assert_mode_passes(root, "delete_normal", "DELETE", "NORMAL", 6885, allowed, 4, 2)
+    _: assert_mode_passes(root, "truncate_normal", "TRUNCATE", "NORMAL", 6886, allowed, 4, 2)
+    _: assert_mode_passes(root, "persist_normal", "PERSIST", "NORMAL", 6887, allowed, 4, 2)
     _: assert_mode_passes(root, "wal_full", "WAL", "FULL", 6877, allowed, 4, 2)
+    _: assert_mode_passes(root, "wal_extra", "WAL", "EXTRA", 6884, allowed, 4, 2)
     _: assert_mode_passes(root, "wal_normal", "WAL", "NORMAL", 6881, allowed, 4, 1)
     // Part 2: Fail-closed harness refusals exercised directly on the real
     // `run_crash_harness` over the real `del_rec` trace.
     valid_storage: CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}
     valid_oracle: CrashOracleSpec{require_integrity_check: true, allowed_states: allowed}
-    valid_budget: CrashBudget{budget_ms: 0, step_cost_ms: 1, max_schedules: 0, skip_boundary: None}
-    net_fs_list: [String]{"nfs", "nfs4", "cifs", "smb", "smb3", "sshfs", "9p", "glusterfs", "ceph", "lustre", "afp", "webdav"}
+    valid_budget: CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}
+    net_fs_list: [String]{"nfs", "nfs4", "cifs", "smb", "smb3", "sshfs", "fuse.sshfs", "9p", "davfs", "glusterfs", "ceph", "lustre", "afp", "webdav"}
     loop net_fs in net_fs_list {
         net_spec: CrashStorageSpec{fs_type: net_fs, journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}
         assert_crash_refused(run_crash_harness("{root}/refuse_net", del_rec.base, del_rec.events, 6876, net_spec, valid_oracle, valid_budget), "network filesystem", "net:{net_fs}")
     }
+    assert_crash_refused(run_crash_harness("{root}/refuse_tmpfs", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "tmpfs", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}, valid_oracle, valid_budget), "unsupported storage", "tmpfs")
+    assert_crash_refused(run_crash_harness("{root}/refuse_jm_mem", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "ext4", journal_mode: "MEMORY", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}, valid_oracle, valid_budget), "journal_mode=MEMORY", "jm-memory")
     assert_crash_refused(run_crash_harness("{root}/refuse_fsync", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: false, honors_dirsync: true}, valid_oracle, valid_budget), "fsync", "no-fsync")
     assert_crash_refused(run_crash_harness("{root}/refuse_dirsync", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: false}, valid_oracle, valid_budget), "directory sync", "no-dirsync")
     assert_crash_refused(run_crash_harness("{root}/refuse_sync_off", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "OFF", honors_fsync: true, honors_dirsync: true}, valid_oracle, valid_budget), "synchronous=OFF", "sync-off")
     assert_crash_refused(run_crash_harness("{root}/refuse_oracle", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: false, allowed_states: allowed}, valid_budget), "invalid oracle", "no-integrity-check")
-    assert_crash_refused(run_crash_harness("{root}/refuse_timeout", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: 2, step_cost_ms: 5, max_schedules: 0, skip_boundary: None}), "timeout", "timeout")
-    assert_crash_refused(run_crash_harness("{root}/refuse_cap", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: 0, step_cost_ms: 1, max_schedules: 1, skip_boundary: None}), "incomplete schedule", "capped")
-    assert_crash_refused(run_crash_harness("{root}/refuse_skip", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: 0, step_cost_ms: 1, max_schedules: 0, skip_boundary: Val(1)}), "incomplete schedule", "skipped")
+    assert_crash_refused(run_crash_harness("{root}/refuse_oracle_empty", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: true, allowed_states: [String]{}}, valid_budget), "invalid oracle", "empty-oracle")
+    assert_crash_refused(run_crash_harness("{root}/refuse_oracle_dup", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: true, allowed_states: [String]{s0, s0}}, valid_budget), "invalid oracle", "dup-oracle")
+    assert_crash_refused(run_crash_harness("{root}/refuse_oracle_blank", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: true, allowed_states: [String]{s0, ""}}, valid_budget), "invalid oracle", "blank-oracle")
+    assert_crash_refused(run_crash_harness("{root}/refuse_zero_budget", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: Val(0), step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}), "timeout", "zero-budget")
+    assert_crash_refused(run_crash_harness("{root}/refuse_timeout", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: Val(2), step_cost_ms: 5, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}), "timeout", "timeout")
+    assert_crash_refused(run_crash_harness("{root}/refuse_empty_trace", del_rec.base, [VfsEvent]{}, 6876, valid_storage, valid_oracle, valid_budget), "incomplete schedule", "empty-trace")
+    sync_only: [VfsEvent]{VfsEvent{kind: .Sync, seq: 0, file: "ledger.db", inode: 1, offset: 0, size: 2, bytes: [U8]{}}}
+    write_only: [VfsEvent]{VfsEvent{kind: .Write, seq: 0, file: "ledger.db", inode: 1, offset: 0, size: 1, bytes: [U8]{U8{0}}}}
+    assert_crash_refused(run_crash_harness("{root}/refuse_zero_writes", del_rec.base, sync_only, 6876, valid_storage, valid_oracle, valid_budget), "zero write boundaries", "zero-writes")
+    assert_crash_refused(run_crash_harness("{root}/refuse_zero_syncs", del_rec.base, write_only, 6876, valid_storage, valid_oracle, valid_budget), "zero sync barriers", "zero-syncs")
+    assert_crash_refused(run_crash_harness("{root}/refuse_cap", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 1, skip_boundary: None, include_dropped: true, include_reordered: true}), "incomplete schedule", "capped")
+    assert_crash_refused(run_crash_harness("{root}/refuse_skip", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 0, skip_boundary: Val(1), include_dropped: true, include_reordered: true}), "incomplete schedule", "skipped")
+    assert_crash_refused(run_crash_harness("{root}/refuse_no_drop", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: false, include_reordered: true}), "incomplete schedule", "no-dropped")
+    assert_crash_refused(run_crash_harness("{root}/refuse_no_reorder", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: false}), "incomplete schedule", "no-reordered")
     // Part 3: Seed replay & 1-minimal schedule reduction proof on real core.db
     // with synchronous=OFF (reordered unsynced writes yield a real torn state).
     unsafe_rec: record_two_tx_workload("{root}/unsafe_src", "DELETE", "OFF")
