@@ -336,7 +336,7 @@ sema_data_query_row_type: fn(ty: Type) -> Type? Never! {
 // `expect_core_arg`: the argument is checked against the parameter type and a
 // mismatch the checker did not already report is E0112.
 sema_data_expect_core_arg: fn(name: String, index: Int, required: Type, argument: CallArg, check: ^SemaBodyCheck) -> TExpr? {
-    value: sema_data_check_argument(name, index, argument, required, check) ?? return None
+    value: sema_data_check_argument(name, index, argument, required, ^check) ?? return None
     if sema_call_host_callback_assignable(required, value.ty, check) == (.Val(false)) {
         check.diagnostics.push(sema_error("E0112", expr_span(argument.expr), "`{name}` wants {sema_type_show(required)} for argument {index + 1}, but this is {sema_type_show(value.ty)}", "every argument must match its parameter's type", sema_type_fix_hint(required, value.ty)))
         return None
@@ -367,7 +367,7 @@ sema_data_fn_has_empty_effect_bound: fn(ty: Type) -> Bool Never! {
 // each source delta (`check_query_callback_effect`).
 sema_data_infer_query_callback: fn(call_name: String, row: Type, argument: CallArg, check: ^SemaBodyCheck) -> SemaDataQueryCallback {
     required: Type.Fn{params: [Type]{row}, ret: None, effect_bound: Val([EffectRowEntry]{}), param_contract: None, call_metadata: None, return_view_provenance: None}
-    checked: sema_expression_lambda_collection_callback(argument.expr, Val(required), check) ?? return SemaDataQueryCallback{value: None, result: None}
+    checked: sema_expression_lambda_collection_callback(argument.expr, Val(required), ^check) ?? return SemaDataQueryCallback{value: None, result: None}
     callback_span: expr_span(argument.expr)
     if checked.ty == {
         .Fn(params, ret, _, _, _, _) -> {
@@ -431,7 +431,7 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
     if receiver_type == "" -> return SemaMethodSpecialCheck{handled: false, value: None}
     ^complete: true
     if type_args.len() != 0 {
-        sema_data_check_explicit_type_args("{receiver_type}.{method}", type_args, 0, span, check.diagnostics)
+        sema_data_check_explicit_type_args("{receiver_type}.{method}", type_args, 0, span, ^check.diagnostics)
         complete = false
     }
     want: sema_data_query_arity(method)
@@ -439,7 +439,7 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
         check.diagnostics.push(sema_wrong_core_arity(method, want, args.len(), span))
         complete = false
     }
-    if args.len() > want -> sema_data_check_discarded_arguments(args.slice(want, args.len()), check)
+    if args.len() > want -> sema_data_check_discarded_arguments(args.slice(want, args.len()), ^check)
     row: parameters[0]
     ^source_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     ^argument_types: [Type]{receiver_value.ty}
@@ -454,9 +454,9 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
             // belongs to the live `.watch()` callbacks.
             callback_type: Type.Fn{params: [Type]{row}, ret: Val(Type.Bool), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
             if args.len() > 0 {
-                sema_data_filter_push(args[0].expr, row, span, check, source_args, argument_types, typed)
-                value: sema_data_expect_core_arg(method, 0, callback_type, args[0], check)
-                if !sema_data_query_push_argument(args[0], value, source_args, argument_types, typed) {
+                sema_data_filter_push(args[0].expr, row, span, ^check, ^source_args, ^argument_types, ^typed)
+                value: sema_data_expect_core_arg(method, 0, callback_type, args[0], ^check)
+                if !sema_data_query_push_argument(args[0], value, ^source_args, ^argument_types, ^typed) {
                     complete = false
                 }
             }
@@ -466,9 +466,9 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
         if method == "map" || method == "min" || method == "max" {
             ^value_type: row
             if args.len() > 0 {
-                callback: sema_data_infer_query_callback(method, row, args[0], check)
+                callback: sema_data_infer_query_callback(method, row, args[0], ^check)
                 if callback.result == .Val(found) -> value_type = found
-                if !sema_data_query_push_argument(args[0], callback.value, source_args, argument_types, typed) {
+                if !sema_data_query_push_argument(args[0], callback.value, ^source_args, ^argument_types, ^typed) {
                     complete = false
                 }
             }
@@ -478,7 +478,7 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
         if method == "inner_join" || method == "left_join" {
             ^right_row: row
             if args.len() > 0 {
-                ^other: sema_check_expression(args[0].expr, None, check)
+                ^other: sema_check_expression(args[0].expr, None, ^check)
                 if other == .Val(value) {
                     query_row: sema_data_query_row_type(value.ty)
                     if query_row == .Val(found) -> right_row = found else {
@@ -486,19 +486,19 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
                         other = None
                     }
                 }
-                if !sema_data_query_push_argument(args[0], other, source_args, argument_types, typed) {
+                if !sema_data_query_push_argument(args[0], other, ^source_args, ^argument_types, ^typed) {
                     complete = false
                 }
             }
             if args.len() > 1 {
-                left_key: sema_data_infer_query_callback(method, row, args[1], check)
-                if !sema_data_query_push_argument(args[1], left_key.value, source_args, argument_types, typed) {
+                left_key: sema_data_infer_query_callback(method, row, args[1], ^check)
+                if !sema_data_query_push_argument(args[1], left_key.value, ^source_args, ^argument_types, ^typed) {
                     complete = false
                 }
             }
             if args.len() > 2 {
-                right_key: sema_data_infer_query_callback(method, right_row, args[2], check)
-                if !sema_data_query_push_argument(args[2], right_key.value, source_args, argument_types, typed) {
+                right_key: sema_data_infer_query_callback(method, right_row, args[2], ^check)
+                if !sema_data_query_push_argument(args[2], right_key.value, ^source_args, ^argument_types, ^typed) {
                     complete = false
                 }
             }
@@ -509,9 +509,9 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
         if method == "group_by" {
             ^key: Type.String
             if args.len() > 0 {
-                callback: sema_data_infer_query_callback(method, row, args[0], check)
+                callback: sema_data_infer_query_callback(method, row, args[0], ^check)
                 if callback.result == .Val(found) -> key = found
-                if !sema_data_query_push_argument(args[0], callback.value, source_args, argument_types, typed) {
+                if !sema_data_query_push_argument(args[0], callback.value, ^source_args, ^argument_types, ^typed) {
                     complete = false
                 }
             }
@@ -525,9 +525,9 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
         if method == "sum" || method == "mean" {
             ^value: Type?{None}
             if args.len() > 0 {
-                callback: sema_data_infer_query_callback(method, row, args[0], check)
+                callback: sema_data_infer_query_callback(method, row, args[0], ^check)
                 value = callback.result
-                if !sema_data_query_push_argument(args[0], callback.value, source_args, argument_types, typed) {
+                if !sema_data_query_push_argument(args[0], callback.value, ^source_args, ^argument_types, ^typed) {
                     complete = false
                 }
             }
@@ -554,8 +554,8 @@ sema_data_try_query_method: fn(receiver: Expr, receiver_value: TExpr, name: Stri
     }
     if !complete -> return SemaMethodSpecialCheck{handled: true, value: None}
     role: sema_data_query_role(receiver_type, method, sum_value)
-    record: sema_data_role_record(receiver_type, method, role, call_type_args, span, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    value: sema_data_core_emit(record, "{receiver_type}.{method}", source_args, argument_types, typed, call_type_args, result_type, span, expected, check)
+    record: sema_data_role_record(receiver_type, method, role, call_type_args, span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    value: sema_data_core_emit(record, "{receiver_type}.{method}", source_args, argument_types, typed, call_type_args, result_type, span, expected, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -566,7 +566,7 @@ sema_data_query_role: fn(receiver_type: String, method: String, sum_value: Type)
 }
 
 sema_data_role_record: fn(receiver_type: String, method: String, role: String, type_args: [Type], span: Span, check: ^SemaBodyCheck) -> CoreCallRecord? {
-    target: sema_call_core_role_target(role, type_args, span, check.environment.*, check.program.*, check.diagnostics) ?? return None
+    target: sema_call_core_role_target(role, type_args, span, check.environment.*, check.program.*, ^check.diagnostics) ?? return None
     params: sema_call_params_from_type(target.signature) ?? return None
     borrowed: loop param in params -> param.convention != AccessConvention.Move
     Val(core_call_role_receiver(receiver_type, method, role, borrowed))
@@ -574,7 +574,7 @@ sema_data_role_record: fn(receiver_type: String, method: String, role: String, t
 
 sema_data_event_time_callback: fn(method: String, element: Type, argument: CallArg, check: ^SemaBodyCheck) -> SemaDataQueryCallback {
     required: Type.Fn{params: [Type]{element}, ret: None, effect_bound: Val([EffectRowEntry]{}), param_contract: None, call_metadata: None, return_view_provenance: None}
-    checked: sema_expression_lambda_collection_callback(argument.expr, Val(required), check) ?? return SemaDataQueryCallback{value: None, result: None}
+    checked: sema_expression_lambda_collection_callback(argument.expr, Val(required), ^check) ?? return SemaDataQueryCallback{value: None, result: None}
     if checked.ty == {
         .Fn(params, ret, _, _, _, _) -> {
             if params.len() == 1 && params[0] == element && sema_data_fn_has_empty_effect_bound(checked.ty) {
@@ -603,12 +603,12 @@ sema_data_try_event_time_method: fn(receiver: Expr, receiver_value: TExpr, name:
     }
     if type_args.len() != 0 || args.len() != 1 {
         if type_args.len() != 0 {
-            sema_data_check_explicit_type_args("Stream.{method}", type_args, 0, span, check.diagnostics)
+            sema_data_check_explicit_type_args("Stream.{method}", type_args, 0, span, ^check.diagnostics)
         }
         if args.len() != 1 {
             check.diagnostics.push(sema_wrong_core_arity(method, 1, args.len(), span))
         }
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_check_discarded_arguments(args, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^complete: true
@@ -621,8 +621,8 @@ sema_data_try_event_time_method: fn(receiver: Expr, receiver_value: TExpr, name:
     ^argument_types: [Type]{receiver_value.ty}
     ^typed: [TExpr]{receiver_value}
     ^role: "StreamWithEventTime"
-    callback: sema_data_event_time_callback(method, element, args[0], check)
-    if !sema_data_query_push_argument(args[0], callback.value, source_args, argument_types, typed) {
+    callback: sema_data_event_time_callback(method, element, args[0], ^check)
+    if !sema_data_query_push_argument(args[0], callback.value, ^source_args, ^argument_types, ^typed) {
         complete = false
     }
     if callback.result == .Val(stamp) {
@@ -632,9 +632,9 @@ sema_data_try_event_time_method: fn(receiver: Expr, receiver_value: TExpr, name:
         }
     }
     if !complete -> return SemaMethodSpecialCheck{handled: true, value: None}
-    record: sema_data_role_record("Stream", method, role, [Type]{element}, span, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    record: sema_data_role_record("Stream", method, role, [Type]{element}, span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     result_type: Type.Apply{name: sema_data_source_type_name(check, "StreamEventTime"), args: [Type]{element}}
-    value: sema_data_core_emit(record, "Stream.{method}", source_args, argument_types, typed, [Type]{element}, result_type, span, expected, check)
+    value: sema_data_core_emit(record, "Stream.{method}", source_args, argument_types, typed, [Type]{element}, result_type, span, expected, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -653,34 +653,34 @@ sema_data_group_sum_role: fn(value: Type) -> String Never! {
 sema_data_check_list_query: fn(receiver: Expr, receiver_value: TExpr, row: Type, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 1 {
         check.diagnostics.push(sema_wrong_core_arity("query", 1, args.len(), span))
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_check_discarded_arguments(args, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_data_check_analytics_sql_schema(row, args[0].expr, expr_span(args[0].expr), check)
+    sema_data_check_analytics_sql_schema(row, args[0].expr, expr_span(args[0].expr), ^check)
     sql: Type.Named{name: "SQL"}
-    query: sema_data_expect_core_arg("query", 0, sql, args[0], check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    record: sema_data_role_record("List", "query", "ListQuery", [Type]{row}, span, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    query: sema_data_expect_core_arg("query", 0, sql, args[0], ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    record: sema_data_role_record("List", "query", "ListQuery", [Type]{row}, span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     ^source_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     ^argument_types: [Type]{receiver_value.ty}
     ^typed: [TExpr]{receiver_value}
-    _: sema_data_query_push_argument(args[0], Val(query), source_args, argument_types, typed)
+    _: sema_data_query_push_argument(args[0], Val(query), ^source_args, ^argument_types, ^typed)
     result_type: Type.Result{ok: Type.Apply{name: sema_data_source_type_name(check, "Query"), args: [Type]{row}}, err: sema_data_decode_error()}
-    value: sema_data_core_emit(record, "query", source_args, argument_types, typed, [Type]{row}, result_type, span, expected, check)
+    value: sema_data_core_emit(record, "query", source_args, argument_types, typed, [Type]{row}, result_type, span, expected, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
 sema_call_try_data_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    ^resolved_ty: sema_call_resolved_type(receiver_value.ty, check.environment.*, check.program.*)
+    resolved_ty: sema_call_resolved_type(receiver_value.ty, check.environment.*, check.program.*)
     if resolved_ty == .Apply(name, parameters) {
-        query: sema_data_try_query_method(receiver, receiver_value, name, parameters, method, args, type_args, span, expected, check)
+        query: sema_data_try_query_method(receiver, receiver_value, name, parameters, method, args, type_args, span, expected, ^check)
         if query.handled -> return query
-        stage: sema_data_try_event_time_method(receiver, receiver_value, name, parameters, method, args, type_args, span, expected, check)
+        stage: sema_data_try_event_time_method(receiver, receiver_value, name, parameters, method, args, type_args, span, expected, ^check)
         if stage.handled -> return stage
     }
     if method == "query" && resolved_ty == .List(row) {
-        return sema_data_check_list_query(receiver, receiver_value, row, args, span, expected, check)
+        return sema_data_check_list_query(receiver, receiver_value, row, args, span, expected, ^check)
     }
-    sema_dyn_try_method(receiver, receiver_value, resolved_ty, method, args, type_args, span, expected, check)
+    sema_dyn_try_method(receiver, receiver_value, resolved_ty, method, args, type_args, span, expected, ^check)
 }
 
 sema_data_core_param: fn(label: String, ty: Type, convention: AccessConvention, zone: ParamZone, default: Expr?) -> SemaCallParam Never! {
@@ -698,10 +698,10 @@ sema_data_core_param_access: fn(record: CoreCallRecord, index: Int, span: Span, 
 
 sema_data_core_emit: fn(record: CoreCallRecord, call_name: String, source_args: [CallArg], argument_types: [Type], typed_args: ^^[TExpr], type_args: [Type], result_type: Type, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     accesses: loop index in 0..<typed_args.len() -> {
-        access: sema_data_core_param_access(record, index, span, check.diagnostics) ?? return None
+        access: sema_data_core_param_access(record, index, span, ^check.diagnostics) ?? return None
         access
     }
-    sema_data_core_emit_with_accesses(record, call_name, source_args, argument_types, typed_args.move(), accesses, type_args, result_type, span, expected, check)
+    sema_data_core_emit_with_accesses(record, call_name, source_args, argument_types, typed_args.move(), accesses, type_args, result_type, span, expected, ^check)
 }
 
 sema_data_core_emit_with_accesses: fn(record: CoreCallRecord, call_name: String, source_args: [CallArg], argument_types: [Type], typed_args: ^^[TExpr], accesses: [AccessConvention], type_args: [Type], result_type: Type, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
@@ -725,19 +725,19 @@ sema_data_core_emit_with_accesses: fn(record: CoreCallRecord, call_name: String,
         }
         index += 1
     }
-    ^ownership: sema_ownership_check_call_arguments(check.state, call_name, params, updated_source_args, check.scopes, check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(^check.state, call_name, params, ^updated_source_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete -> return None
-    ^fallibility: sema_call_failure_carrier(Val(result_type))
-    if !sema_call_core_record_effects(record, span, type_args, result_type, fallibility, [FunctionDefaultRef]{}, check) {
+    fallibility: sema_call_failure_carrier(Val(result_type))
+    if !sema_call_core_record_effects(record, span, type_args, result_type, fallibility, [FunctionDefaultRef]{}, ^check) {
         return None
     }
-    value: sema_call_core_tree(record, arguments, span, type_args, result_type, None, check) ?? return None
-    sema_expression_call_expected(value, expected, check)
+    value: sema_call_core_tree(record, arguments, span, type_args, result_type, None, ^check) ?? return None
+    sema_expression_call_expected(value, expected, ^check)
 }
 
 sema_data_sql_ascii_equal: fn(left: String, right: String) -> Bool Never! {
-    ^a: left.bytes()
-    ^b: right.bytes()
+    a: left.bytes()
+    b: right.bytes()
     if a.len() != b.len() -> return false
     loop index in 0..<a.len() {
         ^l: a[index]
@@ -759,7 +759,7 @@ sema_data_sql_column_token: fn(raw: String) -> String Never! {
     if pieces.len() > 1 -> value = pieces[pieces.len() - 1]
     pieces = value.split(".").to_list()
     if pieces.len() > 1 -> value = pieces[pieces.len() - 1]
-    ^bytes: value.bytes()
+    bytes: value.bytes()
     ^start: 0
     ^end: bytes.len()
     loop start < end && !sema_data_sql_word_character(bytes[start]) -> start += 1
@@ -796,10 +796,10 @@ sema_data_analytics_sql_literal: fn(expression: Expr) -> String? {
 }
 
 sema_data_analytics_sql_columns: fn(sql: String) -> [String] Never! {
-    ^normalized: sql.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    normalized: sql.replace("\n", " ").replace("\r", " ").replace("\t", " ")
     ^tokens: [String]{}
     loop token in normalized.split(" ") {
-        ^value: token.trim()
+        value: token.trim()
         if value != "" -> tokens.push(value)
     }
     ^columns: [String]{}
@@ -811,20 +811,20 @@ sema_data_analytics_sql_columns: fn(sql: String) -> [String] Never! {
     }
     if select >= 0 && from > select + 1 {
         loop index in (select + 1)..<from {
-            ^token: sema_data_sql_column_token(tokens[index])
+            token: sema_data_sql_column_token(tokens[index])
             if token != "" && token != "*" && !sema_data_sql_ascii_equal(token, "as") {
                 columns.push(token)
             }
         }
     }
     loop (index, token) in tokens {
-        ^offset: if {
+        offset: if {
             sema_data_sql_ascii_equal(token, "where") -> 1
             sema_data_sql_ascii_equal(token, "order") || sema_data_sql_ascii_equal(token, "group") -> 2
             else -> 0
         }
         if offset > 0 && index + offset < tokens.len() {
-            ^name: sema_data_sql_column_token(tokens[index + offset])
+            name: sema_data_sql_column_token(tokens[index + offset])
             if name != "" -> columns.push(name)
         }
     }
@@ -863,19 +863,19 @@ sema_call_try_data_query: fn(module_name: String, member: String, alias: String,
     if !sema_call_core_import_is_unshadowed(check.environment.*, check.program.*, check.scopes, imported) {
         return unhandled
     }
-    if !sema_call_core_record_import_reference(check, imported, alias_span) -> return unhandled
+    if !sema_call_core_record_import_reference(^check, imported, alias_span) -> return unhandled
     rejected: SemaDirectSpecialCheck{handled: true, value: None}
     if type_args.len() != 0 {
-        sema_data_check_explicit_type_args("{module_name}.{member}", type_args, 0, span, check.diagnostics)
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_check_explicit_type_args("{module_name}.{member}", type_args, 0, span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(args, ^check)
         return rejected
     }
     if args.len() != 1 {
-        sema_data_arity_diagnostic("{module_name}.{member}", 1, args.len(), span, check.diagnostics)
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_arity_diagnostic("{module_name}.{member}", 1, args.len(), span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(args, ^check)
         return rejected
     }
-    first: sema_check_expression(args[0].expr, None, check) ?? return rejected
+    first: sema_check_expression(args[0].expr, None, ^check) ?? return rejected
     ^row: Type?{None}
     ^query_source: String?{None}
     ^query_type_args: [Type]{}
@@ -903,9 +903,9 @@ sema_call_try_data_query: fn(module_name: String, member: String, alias: String,
     }
     if query_type_args.len() == 0 -> query_type_args = [Type]{row_type}
     result_type: Type.Apply{name: sema_data_source_type_name(check, "Query"), args: [Type]{row_type}}
-    record: sema_call_core_function_record(module_name, member, query_source, query_type_args, span, check) ?? return rejected
+    record: sema_call_core_function_record(module_name, member, query_source, query_type_args, span, ^check) ?? return rejected
     typed: [TExpr]{first}
     argument_types: [Type]{first_expected}
-    result: sema_data_core_emit(record, "{module_name}.{member}", args, argument_types, typed, query_type_args, result_type, span, expected, check) ?? return rejected
+    result: sema_data_core_emit(record, "{module_name}.{member}", args, argument_types, typed, query_type_args, result_type, span, expected, ^check) ?? return rejected
     SemaDirectSpecialCheck{handled: true, value: Val(result)}
 }

@@ -180,7 +180,7 @@ parse_document_checked: fn(text: String, allow_duplicates: Bool) -> Dyn Encoding
     }
     ^err_off: -1
     ^err_msg: ""
-    if Document.parse_into(text, sink) == {
+    if Document.parse_into(text, ^sink) == {
         .Ok(_) -> {}
         .Err(e) -> {
             err_off = e.offset
@@ -195,7 +195,7 @@ parse_document_checked: fn(text: String, allow_duplicates: Bool) -> Dyn Encoding
         return Err(toml_error(bytes, .Syntax, err_off, "", err_msg))
     }
     if sink.nodes.len() == 0 -> return Ok(Dyn.object())
-    lower_cst(bytes, sink.nodes, allow_duplicates)
+    lower_cst(bytes, sink.nodes, allow_duplicates)?
 }
 
 parse_document: fn(text: String, allow_duplicates: Bool) -> Dyn? Never! {
@@ -235,7 +235,7 @@ priv record_defined: fn(st: ^TOMLState, path: [String], spot: Spot) Never! {
 priv define_path: fn(st: ^TOMLState, path: [String], at: Int) -> Bool EncodingError! {
     spot: spot_at(st.bytes, at)
     if !has_path(st.root, path, 0) {
-        record_defined(st, path, spot)
+        record_defined(^st, path, spot)
         return Ok(true)
     }
     if st.allow_duplicates -> return Ok(true)
@@ -268,13 +268,13 @@ priv lower_cst: fn(bytes: [U8], nodes: [TOMLNode], allow_duplicates: Bool) -> Dy
             spot: spot_at(st.bytes, st.nodes[item].start)
             keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) ?? return Err(err)
             st.root = ensure_array_path(st.root, keys, 0)
-            record_defined(st, keys, spot)
+            record_defined(^st, keys, spot)
             current = keys
         } else if is_rule(st.nodes, item, .TableHeader) {
             spot: spot_at(st.bytes, st.nodes[item].start)
             keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) ?? return Err(err)
             st.root = ensure_table_path(st.root, keys, 0)
-            record_defined(st, keys, spot)
+            record_defined(^st, keys, spot)
             current = keys
         } else if is_rule(st.nodes, item, .Entry) {
             at: st.nodes[item].start
@@ -282,7 +282,7 @@ priv lower_cst: fn(bytes: [U8], nodes: [TOMLNode], allow_duplicates: Bool) -> Dy
             ^path: [String]{}
             loop k in current -> path.push(k.copy())
             loop k in keys -> path.push(k.copy())
-            _: define_path(st, path, at) ?? return Err(err)
+            _: define_path(^st, path, at) ?? return Err(err)
             val_node: find_rule(st.nodes, item, .Value)
             v: lower_value_node(st, val_node) ?? return Err(err)
             st.root = put_path(st.root, path, 0, v)

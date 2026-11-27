@@ -433,7 +433,7 @@ jet_cli_repl_raw_completions: fn(session: JetCLIReplSession, buffer: String, cur
             if core_mod.module_name == module_name {
                 loop member in core_mod.members {
                     if member.starts_with(prefix) {
-                        jet_cli_repl_raw_push_unique(candidates, "{member}")
+                        jet_cli_repl_raw_push_unique(^candidates, "{member}")
                     }
                 }
             }
@@ -448,7 +448,7 @@ jet_cli_repl_raw_completions: fn(session: JetCLIReplSession, buffer: String, cur
                     loop symbol in semindex_language_symbols() {
                         if symbol.qualified_name.starts_with(qual_prefix) {
                             member: symbol.qualified_name.removeprefix(family_dot)
-                            jet_cli_repl_raw_push_unique(candidates, member)
+                            jet_cli_repl_raw_push_unique(^candidates, member)
                         }
                     }
                 }
@@ -463,22 +463,22 @@ jet_cli_repl_raw_completions: fn(session: JetCLIReplSession, buffer: String, cur
     }
     loop binding in session.bindings {
         if binding.name.starts_with(prefix) {
-            jet_cli_repl_raw_push_unique(candidates, "{binding.name}")
+            jet_cli_repl_raw_push_unique(^candidates, "{binding.name}")
         }
     }
     loop func_name in jet_cli_repl_functions(session.items) {
-        if func_name.starts_with(prefix) -> jet_cli_repl_raw_push_unique(candidates, "{func_name}")
+        if func_name.starts_with(prefix) -> jet_cli_repl_raw_push_unique(^candidates, "{func_name}")
     }
     loop imp in session.imports {
         loop declared in parse_source(imp.bytes()).program.imports {
             if declared.alias.starts_with(prefix) {
-                jet_cli_repl_raw_push_unique(candidates, "{declared.alias}")
+                jet_cli_repl_raw_push_unique(^candidates, "{declared.alias}")
             }
         }
     }
     loop symbol in semindex_language_symbols() {
         if !symbol.qualified_name.contains(".") && symbol.qualified_name.starts_with(prefix) {
-            jet_cli_repl_raw_push_unique(candidates, "{symbol.qualified_name}")
+            jet_cli_repl_raw_push_unique(^candidates, "{symbol.qualified_name}")
         }
     }
     candidates.sort()
@@ -742,7 +742,7 @@ jet_cli_repl_raw_next_bytes: fn(session: ^JetCLIReplSession) -> [U8]? {
 // Reads a single `y`/`s`/Enter answer for raw-mode effect replay prompt.
 jet_cli_repl_raw_ask_effect: fn(session: ^JetCLIReplSession, turn_id: Int) -> Bool {
     jet_cli_repl_write_out(session, "Replay effect turn {turn_id}? [y] run / [s] skip and mark stale: ")
-    bytes: jet_cli_repl_raw_next_bytes(session) ?? return false
+    bytes: jet_cli_repl_raw_next_bytes(^session) ?? return false
     if bytes.len() == 0 -> return false
     first: Int{bytes[0]}
     // Push any remaining bytes back onto pending buffer.
@@ -758,22 +758,22 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
     // --- Pager mode ---
     if editor.mode == REPL_MODE_PAGER {
         if key.kind == REPL_KEY_ESCAPE || (key.kind == REPL_KEY_CHAR && (key.text == "q" || key.text == "Q")) || (key.kind == REPL_KEY_CTRL && key.code == 3) {
-            jet_cli_repl_raw_commit_line(editor)
+            jet_cli_repl_raw_commit_line(^editor)
             editor.mode = REPL_MODE_NORMAL
             editor.pager_items = [String]{}
             editor.pager_offset = 0
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_DOWN || (key.kind == REPL_KEY_CHAR && key.text == "j") {
             max_off: if editor.pager_items.len() > 10 -> editor.pager_items.len() - 10 else -> 0
             if editor.pager_offset < max_off -> editor.pager_offset += 1
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_UP || (key.kind == REPL_KEY_CHAR && key.text == "k") {
             if editor.pager_offset > 0 -> editor.pager_offset -= 1
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         return true
@@ -783,7 +783,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
         if key.kind == REPL_KEY_ESCAPE || (key.kind == REPL_KEY_CTRL && key.code == 3) {
             editor.mode = REPL_MODE_NORMAL
             editor.query = ""
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_ENTER {
@@ -793,7 +793,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             }
             editor.mode = REPL_MODE_NORMAL
             editor.query = ""
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_BACKSPACE {
@@ -801,12 +801,12 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
                 prev: jet_cli_repl_raw_prev_char(editor.query, editor.query.count_bytes())
                 editor.query = jet_cli_repl_bytes(editor.query, 0, prev)
             }
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_CHAR {
             editor.query = "{editor.query}{key.text}"
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         return true
@@ -816,7 +816,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
         if key.kind == REPL_KEY_ESCAPE || (key.kind == REPL_KEY_CTRL && key.code == 3) {
             editor.mode = REPL_MODE_NORMAL
             editor.query = ""
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_BACKSPACE {
@@ -824,19 +824,19 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
                 prev: jet_cli_repl_raw_prev_char(editor.query, editor.query.count_bytes())
                 editor.query = jet_cli_repl_bytes(editor.query, 0, prev)
             }
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_CHAR {
             editor.query = "{editor.query}{key.text}"
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_ENTER {
             select_mode: editor.mode
             chosen: "{editor.query.trim()}"
             editor.query = ""
-            jet_cli_repl_raw_commit_line(editor)
+            jet_cli_repl_raw_commit_line(^editor)
             ^idx_opt: Int?{None}
             if chosen == "" {
                 if session.turns.len() > 0 -> idx_opt = Val(session.turns.len() - 1)
@@ -859,7 +859,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
                     editor.cursor = editor.buffer.count_bytes()
                 }
             }
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         return true
@@ -870,14 +870,14 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             if editor.comp_items.len() > 0 {
                 editor.comp_selected = (editor.comp_selected + 1) % editor.comp_items.len()
             }
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_UP {
             if editor.comp_items.len() > 0 {
                 editor.comp_selected = (editor.comp_selected + editor.comp_items.len() - 1) % editor.comp_items.len()
             }
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_ENTER {
@@ -890,13 +890,13 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             }
             editor.mode = REPL_MODE_NORMAL
             editor.comp_items = [String]{}
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_ESCAPE {
             editor.mode = REPL_MODE_NORMAL
             editor.comp_items = [String]{}
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_CTRL && key.code == 3 {
@@ -904,8 +904,8 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             editor.comp_items = [String]{}
             editor.buffer = ""
             editor.cursor = 0
-            jet_cli_repl_raw_commit_line(editor)
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_commit_line(^editor)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         // Any other key closes completion menu and falls through to normal editing.
@@ -917,57 +917,57 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
         if key.code == 4 {
             // Ctrl-D: EOF on empty buffer exits cleanly.
             if editor.buffer == "" {
-                jet_cli_repl_raw_commit_line(editor)
+                jet_cli_repl_raw_commit_line(^editor)
                 return false
             }
-            jet_cli_repl_raw_delete(editor)
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_delete(^editor)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.code == 3 {
             // Ctrl-C: if a second Ctrl-C arrives within 500ms of an interrupted turn, exit cleanly.
             if session.last_interrupt_ns > 0 && raw_time.unix_ns() - session.last_interrupt_ns <= 500000000 && editor.buffer == "" {
-                jet_cli_repl_raw_commit_line(editor)
+                jet_cli_repl_raw_commit_line(^editor)
                 return false
             }
             editor.buffer = ""
             editor.cursor = 0
             editor.mode = REPL_MODE_NORMAL
-            jet_cli_repl_raw_commit_line(editor)
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_commit_line(^editor)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.code == 2 {
             editor.pane_open = !editor.pane_open
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.code == 16 {
             editor.mode = REPL_MODE_SELECT_PIN
             editor.query = ""
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.code == 6 {
             editor.mode = REPL_MODE_SELECT_FOLD
             editor.query = ""
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.code == 18 {
             editor.mode = REPL_MODE_SELECT_RERUN
             editor.query = ""
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.code == 1 {
             editor.cursor = 0
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.code == 5 {
             editor.cursor = editor.buffer.count_bytes()
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         return true
@@ -975,16 +975,16 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
     if key.kind == REPL_KEY_F1 {
         word: jet_cli_repl_raw_word_at_cursor(editor.buffer, editor.cursor)
         if word != "" {
-            jet_cli_repl_raw_commit_line(editor)
+            jet_cli_repl_raw_commit_line(^editor)
             jet_cli_repl_write_out(session, jet_cli_repl_docs_text(session, word))
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
         }
         return true
     }
     if key.kind == REPL_KEY_F3 {
         editor.mode = REPL_MODE_HISTORY_SEARCH
         editor.query = ""
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_TAB {
@@ -995,7 +995,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             after: jet_cli_repl_bytes(editor.buffer, comp.replace_end, editor.buffer.count_bytes())
             editor.buffer = "{before}{picked}{after}"
             editor.cursor = before.count_bytes() + picked.count_bytes()
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if comp.candidates.len() > 1 {
@@ -1004,13 +1004,13 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             editor.comp_end = comp.replace_end
             editor.comp_items = comp.candidates
             editor.comp_selected = 0
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
         }
         return true
     }
     if key.kind == REPL_KEY_ALT_ENTER {
-        jet_cli_repl_raw_insert(editor, "\n")
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_insert(^editor, "\n")
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_ENTER {
@@ -1021,11 +1021,11 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             editor.rerun_target = -1
             editor.buffer = ""
             editor.cursor = 0
-            jet_cli_repl_raw_commit_line(editor)
-            jet_cli_repl_replay_from(session, target, edited, fn(active: ^JetCLIReplSession, turn_id: Int) -> Bool {
-                jet_cli_repl_raw_ask_effect(active, turn_id)
-            })
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_commit_line(^editor)
+            jet_cli_repl_replay_from(^session, target, edited, fn(active: ^JetCLIReplSession, turn_id: Int) -> Bool {
+                jet_cli_repl_raw_ask_effect(^active, turn_id)
+            })?
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return !session.exit_requested
         }
         // Pressing Enter on an empty line unfolds the latest folded list into the indexed pager.
@@ -1038,18 +1038,18 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
                     editor.mode = REPL_MODE_PAGER
                     editor.pager_items = items
                     editor.pager_offset = 0
-                    jet_cli_repl_raw_commit_line(editor)
-                    jet_cli_repl_raw_draw(editor, session, cols)
+                    jet_cli_repl_raw_commit_line(^editor)
+                    jet_cli_repl_raw_draw(^editor, session, cols)
                     return true
                 }
             }
-            jet_cli_repl_raw_commit_line(editor)
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_commit_line(^editor)
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if !jet_cli_repl_raw_is_complete(editor.buffer) {
-            jet_cli_repl_raw_insert(editor, "\n")
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_insert(^editor, "\n")
+            jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         submitted: "{editor.buffer}"
@@ -1057,44 +1057,44 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
         editor.cursor = 0
         editor.history_index = -1
         editor.saved_buffer = ""
-        jet_cli_repl_raw_commit_line(editor)
+        jet_cli_repl_raw_commit_line(^editor)
         recorded: session.turns.len()
-        keep_going: jet_cli_repl_line(session, submitted)
+        keep_going: jet_cli_repl_line(^session, submitted)?
         if session.turns.len() > recorded && session.turns[recorded].status == JetCLIReplStatus.Ok {
-            jet_cli_repl_history_add(session.history, submitted)
+            jet_cli_repl_history_add(^session.history, submitted)
         }
         if !keep_going || session.exit_requested -> return false
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_BACKSPACE {
-        jet_cli_repl_raw_backspace(editor)
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_backspace(^editor)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_DELETE {
-        jet_cli_repl_raw_delete(editor)
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_delete(^editor)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_LEFT {
         editor.cursor = jet_cli_repl_raw_prev_char(editor.buffer, editor.cursor)
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_RIGHT {
         editor.cursor = jet_cli_repl_raw_next_char(editor.buffer, editor.cursor)
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_HOME {
         editor.cursor = 0
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_END {
         editor.cursor = editor.buffer.count_bytes()
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
     if key.kind == REPL_KEY_UP {
@@ -1106,7 +1106,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             } else if editor.history_index > 0 { editor.history_index -= 1 }
             editor.buffer = "{entries[editor.history_index]}"
             editor.cursor = editor.buffer.count_bytes()
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
         }
         return true
     }
@@ -1121,13 +1121,13 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
                 editor.buffer = "{editor.saved_buffer}"
             }
             editor.cursor = editor.buffer.count_bytes()
-            jet_cli_repl_raw_draw(editor, session, cols)
+            jet_cli_repl_raw_draw(^editor, session, cols)
         }
         return true
     }
     if key.kind == REPL_KEY_CHAR {
-        jet_cli_repl_raw_insert(editor, key.text)
-        jet_cli_repl_raw_draw(editor, session, cols)
+        jet_cli_repl_raw_insert(^editor, key.text)
+        jet_cli_repl_raw_draw(^editor, session, cols)
     }
     true
 }
@@ -1136,10 +1136,10 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
 jet_cli_repl_raw_loop: fn(session: ^JetCLIReplSession) {
     ^editor: jet_cli_repl_raw_editor_new()
     cols: jet_cli_repl_raw_cols()
-    jet_cli_repl_raw_draw(editor, session, cols)
+    jet_cli_repl_raw_draw(^editor, session, cols)
     loop {
-        bytes: jet_cli_repl_raw_next_bytes(session) ?? {
-            jet_cli_repl_raw_commit_line(editor)
+        bytes: jet_cli_repl_raw_next_bytes(^session) ?? {
+            jet_cli_repl_raw_commit_line(^editor)
             break
         }
         ^offset: 0
@@ -1148,7 +1148,7 @@ jet_cli_repl_raw_loop: fn(session: ^JetCLIReplSession) {
             key: jet_cli_repl_raw_decode(bytes, offset)
             if key.consumed <= 0 -> break
             offset += key.consumed
-            if !jet_cli_repl_raw_step(session, editor, key, jet_cli_repl_raw_cols()) {
+            if !jet_cli_repl_raw_step(^session, ^editor, key, jet_cli_repl_raw_cols())? {
                 running = false
                 break
             }

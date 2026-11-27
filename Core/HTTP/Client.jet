@@ -1843,7 +1843,7 @@ priv live_kept: fn(cell: Shared<LiveBody>, want: Int) -[Net]> [U8] HTTPError! {
     declared_over: guard.value.framing == C_LIVE_LENGTH && guard.value.total + guard.value.left >= want
     loop guard.value.kept.len() < want {
         ^piece: [U8]{}
-        if live_take(guard.value, want - guard.value.kept.len(), piece) == {
+        if live_take(^guard.value, want - guard.value.kept.len(), ^piece) == {
             .Ok(got) -> {
                 if got == 0 -> break
                 guard.value.kept.extend(piece)
@@ -1901,13 +1901,13 @@ priv live_take: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError!
     if live_step(^live, max, ^out) == {
         .Ok(count) -> {
             if count == 0 || (live.framing == C_LIVE_LENGTH && live.left == 0) {
-                live_release(live, true)
+                live_release(^live, true)
             }
             Ok(count)
         }
         .Err(error) -> {
             live.failure = Val(error)
-            live_release(live, false)
+            live_release(^live, false)
             Err(error)
         }
     }
@@ -1915,10 +1915,10 @@ priv live_take: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError!
 
 priv live_step: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError! {
     if live.framing == C_LIVE_CHUNKED && live.left == 0 {
-        size: live_chunk_size(live) ?? return Err(err)
+        size: live_chunk_size(^live) ?? return Err(err)
         if size == 0 {
             loop {
-                trailer: live_line(live) ?? return Err(err)
+                trailer: live_line(^live) ?? return Err(err)
                 if trailer.len() == 2 && trailer[0] == (U8{13}) -> break
             }
             return Ok(0)
@@ -1987,7 +1987,7 @@ priv live_fill: fn(live: ^LiveBody) -[Net]> Int HTTPError! {
         }
     }
     if live.tcp.len() > 0 {
-        if live.tcp[0].read_into(live.buffer, C_BUILD_READ_BYTES, deadline: wait) == {
+        if live.tcp[0].read_into(^live.buffer, C_BUILD_READ_BYTES, deadline: wait) == {
             .Ok(count) -> return Ok(count)
             .Err(error) -> return Err(live_error(error))
         }
@@ -2029,7 +2029,7 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
     pool_key: client_pool_key(url, proxy, prove)
     if client_pool_take(pool_key) == .Val(tcp) {
         ^reused_wire: BuildWire{tcp: Val(tcp), tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: prove, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_EXCHANGE, addresses: [[U8]]{}}
-        if client_exchange(reused_wire, method, url, fields, body, phases, proxy != None, pool_key) == {
+        if client_exchange(^reused_wire, method, url, fields, body, phases, proxy != None, pool_key) == {
             .Ok(got) -> {
                 ^answered: got
                 answered.reused = true
@@ -2052,7 +2052,7 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
     ^wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: prove, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_RESOLVE, addresses: [[U8]]{}}
     ^reply: ClientReply?{None}
     ^failure: HTTPError?{None}
-    if client_dial_exchange(wire, method, url, fields, body, phases, proxy, pool_key) == {
+    if client_dial_exchange(^wire, method, url, fields, body, phases, proxy, pool_key) == {
         .Ok(got) -> { reply = Val(got) }
         .Err(error) -> failure = Val(error)
     }
@@ -2085,8 +2085,8 @@ priv live_attach: fn(pending: ^^LiveBody?, tcp: ^^TCPStream?, tls: ^^build_tls.T
 
 // The live hop.
 priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, pool_key: String) -[Net, Time.Wait]> ClientReply HTTPError! {
-    _: client_dial(wire, url, phases, proxy, build_tls.ClientConfig.default()) ?? return Err(err)
-    client_exchange(wire, method, url, fields, body, phases, proxy != None, pool_key)
+    _: client_dial(^wire, url, phases, proxy, build_tls.ClientConfig.default()) ?? return Err(err)
+    client_exchange(^wire, method, url, fields, body, phases, proxy != None, pool_key)?
 }
 
 // Connects the wire to `url`, through `proxy` when there is one, with TLS
@@ -2251,7 +2251,7 @@ priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], 
             return Err(.TLS{stage: "handshake"})
         }
     }
-    client_exchange(wire, method, url, fields, body, phases, proxy != None, "")
+    client_exchange(^wire, method, url, fields, body, phases, proxy != None, "")?
 }
 
 // The request a hop makes, as the `jet prove` journal carries it (u64 LE

@@ -237,9 +237,9 @@ sema_call_concurrency_check_sender: fn(receiver: Expr, receiver_value: TExpr, me
     if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_call_concurrency_check_labels(method, updated_args, span, check.diagnostics)
+    sema_call_concurrency_check_labels(method, updated_args, span, ^check.diagnostics)
     if updated_args.len() != 1 {
-        loop argument in updated_args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in updated_args -> ^_: sema_check_expression(argument.expr, None, ^check)
         check.diagnostics.push(sema_error("E0104", span, "`{method}` expects 1 argument, got {updated_args.len()}", "a sender sends exactly one payload value", "write `.{method}(value)` with one payload"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -254,14 +254,14 @@ sema_call_concurrency_check_sender: fn(receiver: Expr, receiver_value: TExpr, me
         check.diagnostics.push(sema_ownership_crossing_diagnostic(value_name, payload_ty, problem, SemaSendCrossing.ChannelSend, updated_args[0].span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_generic_crossing_note(payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, false, check.environment.*, check.program.*, check.context)
-    ^params: [SemaCallParam]{SemaCallParam{label: "value", name: "value", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(payload_ty), variadic: false}}
-    ^ownership: sema_ownership_check_method_call(check, method, receiver, AccessConvention.Read, params, updated_args, span)
+    sema_generic_crossing_note(payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, false, check.environment.*, check.program.*, ^check.context)
+    params: [SemaCallParam]{SemaCallParam{label: "value", name: "value", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(payload_ty), variadic: false}}
+    ownership: sema_ownership_check_method_call(^check, method, receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_function_reactive_note_channel(check.context, updated_args[0].expr, payload_ty)
-    ^lowered: [TExpr]{payload}
+    sema_function_reactive_note_channel(^check.context, updated_args[0].expr, payload_ty)
+    lowered: [TExpr]{payload}
     try_send: method == "try_send"
     // `send` fails with core.prelude's `SendError<T>` (closed/canceled);
     // `try_send` never parks and fails with `SendRefused<T>` (`.Full(T)` or
@@ -271,12 +271,12 @@ sema_call_concurrency_check_sender: fn(receiver: Expr, receiver_value: TExpr, me
     result_type: Type.Result{ok: Type.Named{name: "Unit"}, err: send_error}
     // `send` may block on a bounded channel (`Time.Wait`); `try_send` never parks.
     effect_name: if try_send -> "" else -> "Time.Wait"
-    if !sema_handle_effect_fact(check, "Sender.{method}", span, result_type, effect_name) {
+    if !sema_handle_effect_fact(^check, "Sender.{method}", span, result_type, effect_name) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     operation: if try_send -> BodyHandleOp.SenderTrySend else -> BodyHandleOp.SenderSend
-    ^built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: lowered}, span)
-    ^checked: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)
+    built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: lowered}, span)
+    checked: sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)
     SemaMethodSpecialCheck{handled: true, value: checked}
 }
 
@@ -447,7 +447,7 @@ sema_call_concurrency_parallel_result: fn(receiver_value: TExpr, operation: TClo
 
 sema_call_try_builtin_concurrency: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if (method == "send" || method == "try_send") && sema_type_is_builtin_handle(receiver_value.ty, sema_registration_core_builtin_sender_name()) {
-        return sema_call_concurrency_check_sender(receiver, receiver_value, method, args, span, expected, check)
+        return sema_call_concurrency_check_sender(receiver, receiver_value, method, args, span, expected, ^check)
     }
     if method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
         if sema_call_concurrency_list_element(receiver_value.ty) != None {
