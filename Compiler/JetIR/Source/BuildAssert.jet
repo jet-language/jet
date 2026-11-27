@@ -99,8 +99,7 @@ ir_assert_is_plain_scalar: fn(ty: Type) -> Bool Never! {
     untagged == .Int || untagged == .IntN(_, _) || untagged == .Float || untagged == .Float32 || untagged == .Bool || untagged == .Char
 }
 
-ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: Type, depth: Int) -> Bool Never! {
-    if depth > 4 -> return false
+ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: Type, visited: ^[Int:Bool]) -> Bool Never! {
     untagged: ir_untag(ty)
     if ir_unit_type(untagged) || ir_never_type(untagged) -> return false
     if untagged == .Fn(_, _, _, _, _, _) || untagged == .Measure(_) || untagged == .TraitObject(_) -> return false
@@ -110,27 +109,28 @@ ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: Type, depth: Int) 
         return ir_render_handle_symbol(p, ty, IRRender.Debug) != None
     }
     if m.types[row].kind == .Pointer && !ir_carrier_type(ty) && !ir_is_handle(m, row) -> return false
+    if visited.get(row) != None -> return true
+    visited[row] = true
     if untagged == {
-        .Option(inner) -> return ir_assert_type_renderable(m, p, inner, depth + 1)
-        .Result(ok_ty, err_ty) -> return ir_assert_type_renderable(m, p, ok_ty, depth + 1) && ir_assert_type_renderable(m, p, err_ty, depth + 1)
-        .List(elem) -> return ir_assert_type_renderable(m, p, elem, depth + 1)
-        .Map(k, _, v) -> return ir_assert_type_renderable(m, p, k, depth + 1) && ir_assert_type_renderable(m, p, v, depth + 1)
+        .Option(inner) -> return ir_assert_type_renderable(^m, p, inner, ^visited)
+        .Result(ok_ty, err_ty) -> return ir_assert_type_renderable(^m, p, ok_ty, ^visited) && ir_assert_type_renderable(^m, p, err_ty, ^visited)
+        .List(elem) -> return ir_assert_type_renderable(^m, p, elem, ^visited)
+        .Map(k, _, v) -> return ir_assert_type_renderable(^m, p, k, ^visited) && ir_assert_type_renderable(^m, p, v, ^visited)
         .Tuple(fields) -> {
             loop f in fields {
-                if !ir_assert_type_renderable(m, p, f.ty, depth + 1) -> return false
+                if !ir_assert_type_renderable(^m, p, f.ty, ^visited) -> return false
             }
             return true
         }
         .Named(_) | .Apply(_, _) -> {
             if ir_carrier_type(ty) -> return true
             if ir_enum_def(m, p, row) == .Val(def_row) {
-                if p.types[def_row].kind == .Enum(variants, methods) {
-                    if ir_render_hook(methods) -> return false
+                if p.types[def_row].kind == .Enum(variants, _) {
                     loop (variant_index, _) in variants {
-                        if ir_variant_members(m, p, def_row, ir_type_args(ty), variant_index) == .Val(v_members) {
+                        if ir_variant_members(^m, p, def_row, ir_type_args(ty), variant_index) == .Val(v_members) {
                             loop vm in v_members {
                                 vm_ty: ir_row_ty(m, p, vm.ty)
-                                if !ir_assert_type_renderable(m, p, vm_ty, depth + 1) -> return false
+                                if !ir_assert_type_renderable(^m, p, vm_ty, ^visited) -> return false
                             }
                         }
                     }
@@ -140,11 +140,10 @@ ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: Type, depth: Int) 
             }
             if ir_nominal_name(ty) == .Val(name) {
                 if ir_type_def(p, name) == .Val(def_row) {
-                    if p.types[def_row].kind == .Struct(_, methods) && ir_render_hook(methods) -> return false
-                    members: ir_struct_members(m, p, def_row, ir_type_args(ty)) ?? return false
+                    members: ir_struct_members(^m, p, def_row, ir_type_args(ty)) ?? return false
                     loop member in members {
                         member_ty: ir_row_ty(m, p, member.ty)
-                        if !ir_assert_type_renderable(m, p, member_ty, depth + 1) -> return false
+                        if !ir_assert_type_renderable(^m, p, member_ty, ^visited) -> return false
                     }
                     return true
                 }
@@ -157,7 +156,8 @@ ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: Type, depth: Int) 
 }
 
 ir_assert_can_capture_type: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Bool Never! {
-    ir_assert_type_renderable(m, p, ty, 0)
+    ^visited: [Int:Bool]{}
+    ir_assert_type_renderable(^m, p, ty, ^visited)
 }
 
 ir_assert_anchor_offset: fn(p: IRProgram, b: IRBuilder, src_row: Int, line_start: Int, line_end: Int, node_idx: Int) -> Int? Never! {
