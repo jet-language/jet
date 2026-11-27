@@ -1,0 +1,84 @@
+use jet_cli.[
+    JET_CLI_PRIMER_MAX_TOKENS,
+    JET_CLI_PRIMER_MIN_TOKENS,
+    jet_cli_llm_digest,
+    jet_cli_primer,
+    jet_cli_primer_document,
+    jet_cli_primer_drift_problems,
+    jet_cli_primer_estimate_tokens,
+    jet_cli_primer_first_program,
+    jet_cli_primer_idiom_suites,
+    jet_cli_primer_sections,
+]
+
+#Test("primer_generates_budgeted_single_source_document") {
+    doc: jet_cli_primer_document()
+    tokens: jet_cli_primer_estimate_tokens(doc)
+    assert(tokens >= JET_CLI_PRIMER_MIN_TOKENS, "primer too short: {tokens} tokens ({doc.count_bytes()} bytes)")
+    assert(tokens <= JET_CLI_PRIMER_MAX_TOKENS, "primer too long: {tokens} tokens ({doc.count_bytes()} bytes)")
+    problems: jet_cli_primer_drift_problems()
+    assert_eq(problems.join("\n"), "")
+    assert(doc.contains("## First program"))
+    assert(doc.contains("## Syntax and semantics ledger"))
+    assert(doc.contains("## Effect vocabulary"))
+    assert(doc.contains("## Markers"))
+    assert(doc.contains("## Core library index"))
+    assert(doc.contains("core.time\t"))
+    assert(doc.contains("core.files\t"))
+}
+
+#Test("primer_cli_flags_and_json_envelope") {
+    check_plan: jet_cli_primer([String]{"--check"}, false, false)
+    if check_plan == .Done(output) {
+        assert_eq(output.exit_code, 0)
+        assert(output.stdout.starts_with("primer ok:"))
+        assert_eq(output.stderr, "")
+    } else {
+        panic("expected Done plan for jet primer --check")
+    }
+
+    json_plan: jet_cli_primer([String]{"--json"}, false, true)
+    if json_plan == .Done(output) {
+        assert_eq(output.exit_code, 0)
+        assert(output.stdout.contains("\"schema\":\"jet.status/v1\""))
+        assert(output.stdout.contains("\"action\":\"primer\""))
+        assert(output.stdout.contains("\"estimated_tokens\":"))
+    } else {
+        panic("expected Done plan for jet primer --json")
+    }
+
+    list_plan: jet_cli_primer([String]{"--list-sections"}, false, false)
+    if list_plan == .Done(output) {
+        assert_eq(output.exit_code, 0)
+        assert(output.stdout.contains("syntax\n"))
+        assert(output.stdout.contains("core\n"))
+    } else {
+        panic("expected Done plan for jet primer --list-sections")
+    }
+
+    sec_plan: jet_cli_primer([String]{"--section", "effects"}, false, false)
+    if sec_plan == .Done(output) {
+        assert_eq(output.exit_code, 0)
+        assert(output.stdout.starts_with("## Effect vocabulary"))
+    } else {
+        panic("expected Done plan for jet primer --section effects")
+    }
+
+    bad_plan: jet_cli_primer([String]{"--section", "syntx"}, false, false)
+    if bad_plan == .Done(output) {
+        assert_eq(output.exit_code, 2)
+        assert(output.stderr.contains("--section syntax"))
+    } else {
+        panic("expected Done usage error for unknown primer section")
+    }
+}
+
+#Test("primer_and_inspect_digest_share_one_source") {
+    doc: jet_cli_primer_document()
+    digest: jet_cli_llm_digest()
+    assert(doc.contains(jet_cli_primer_first_program()))
+    assert(digest.contains(jet_cli_primer_first_program()))
+    assert(doc.contains(jet_cli_primer_idiom_suites()))
+    assert(digest.contains(jet_cli_primer_idiom_suites()))
+    assert(jet_cli_primer_sections().len() == 7)
+}

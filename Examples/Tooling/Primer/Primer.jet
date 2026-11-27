@@ -1,0 +1,74 @@
+// Golden example for `jet primer` (#7012 / P14):
+// Demonstrates the single-source primer model (section projection, token-budget
+// enforcement targeting ~12,000 tokens, and Core/syntax coverage checks) using
+// Jet's canonical syntax and semantics (`:`, `^name:`, records, enums, dispatch
+// tables, collecting loops, `??` fallbacks, and Core string helpers).
+
+PRIMER_MIN_TOKENS: 8000
+
+PRIMER_MAX_TOKENS: 16000
+
+PrimerSection: struct {
+    name: String,
+    source: String,
+    bytes: Int,
+}
+
+PrimerStatus: enum {
+    WithinBudget,
+    UnderBudget(short_by: Int),
+    OverBudget(over_by: Int),
+}
+
+estimate_tokens: fn(bytes: Int) -> Int Never! {
+    (bytes + 3) /% 4
+}
+
+classify_budget: fn(tokens: Int) -> PrimerStatus Never! {
+    if {
+        tokens < PRIMER_MIN_TOKENS -> PrimerStatus.UnderBudget{short_by: PRIMER_MIN_TOKENS - tokens}
+        tokens > PRIMER_MAX_TOKENS -> PrimerStatus.OverBudget{over_by: tokens - PRIMER_MAX_TOKENS}
+        else -> PrimerStatus.WithinBudget
+    }
+}
+
+status_label: fn(status: PrimerStatus) -> String Never! {
+    if status == {
+        .WithinBudget -> "within-budget"
+        .UnderBudget(n) -> "under-budget(-{n})"
+        .OverBudget(n) -> "over-budget(+{n})"
+    }
+}
+
+run: fn() {
+    sections: [PrimerSection]{
+        PrimerSection{name: "first-program", source: "Primer.jet", bytes: 420},
+        PrimerSection{name: "idioms", source: "Examples/Apps/Programs", bytes: 700},
+        PrimerSection{name: "syntax", source: "Data/Syntax/Spellings.jet", bytes: 20400},
+        PrimerSection{name: "keywords", source: "Lexer+SyntaxRegistry", bytes: 1120},
+        PrimerSection{name: "effects", source: "Registry/EffectVocabulary.jet", bytes: 1480},
+        PrimerSection{name: "markers", source: "Prelude/Markers.jet", bytes: 7600},
+        PrimerSection{name: "core", source: "Core.rows+Core/", bytes: 16800},
+    }
+
+    ^total_bytes: 0
+    loop section in sections {
+        total_bytes += section.bytes
+    }
+    total_tokens: estimate_tokens(total_bytes)
+    names: loop section in sections -> section.name
+    verdict: classify_budget(total_tokens)
+
+    assert_eq(sections.len(), 7)
+    assert_eq(verdict, PrimerStatus.WithinBudget)
+    assert_eq(classify_budget(5000), PrimerStatus.UnderBudget{short_by: 3000})
+    assert_eq(classify_budget(20000), PrimerStatus.OverBudget{over_by: 4000})
+
+    print("jet primer model: {sections.len()} sections, {total_bytes} bytes (~{total_tokens} tokens) [{status_label(verdict)}]")
+    print("sections: {names.join(", ")}")
+    loop section in sections {
+        tok: estimate_tokens(section.bytes)
+        print("  - {section.name}: {section.bytes} bytes (~{tok} tokens) <- {section.source}")
+    }
+    print("budget guard: low={status_label(classify_budget(5000))} high={status_label(classify_budget(20000))}")
+}

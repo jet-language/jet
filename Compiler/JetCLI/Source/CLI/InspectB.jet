@@ -24,7 +24,6 @@ use {
         TYPE_NAMES,
         Diagnostic,
         DiagnosticRegistryFix,
-        TAppliedRule,
         diagnostic_registry_rows,
         diagnostic_render_all,
         registration_marker_rules,
@@ -255,10 +254,6 @@ JetCLIDigestSlice: struct {
     bytes: String,
 }
 
-jet_cli_digest_section: fn(title: String, body: String) -> String Never! {
-    "## {title}\n\n{body.trim()}\n"
-}
-
 jet_cli_digest_list: fn(values: [String]) -> String Never! {
     ^unique: [String]{}
     loop value in values {
@@ -286,41 +281,6 @@ jet_cli_digest_one_line: fn(value: String) -> String Never! {
     }
     if start >= 0 -> words.push(String.from_bytes(bytes[start..<bytes.len()]) ?? "")
     words.join(" ")
-}
-
-// One registered rule as its marker type on one line: the fields, then the
-// `impl Marker` settings.
-jet_cli_digest_marker_declaration: fn(rule: TAppliedRule) -> String Never! {
-    ^fields: [String]{}
-    loop param in rule.signature.params {
-        default: if param.default_source == .Val(value) -> "{{{value}}}" else -> ""
-        fields.push("{param.name}: {param.source_type}{default}")
-    }
-    if rule.signature.variadic_source_type == .Val(source_type) {
-        variadic_name: rule.signature.variadic_name ?? "values"
-        fields.push("{variadic_name}: [{source_type}]")
-    }
-    sites: loop site in rule.sites -> ".{site}"
-    ^settings: [String]{"sites: [{sites.join(", ")}]"}
-    if rule.repeatable -> settings.push("repeatable: true")
-    if rule.owns_menu -> settings.push("owns_menu: true")
-    if rule.inherits -> settings.push("inherits: true")
-    if rule.resolution != "SiteBound" -> settings.push("resolution: .{rule.resolution}")
-    if rule.policy_scopes.len() > 0 {
-        scopes: loop scope in rule.policy_scopes -> ".{scope}"
-        settings.push("scopes: [{scopes.join(", ")}]")
-    }
-    if rule.companion_site == .Val(companion) {
-        settings.push("companion: [{companion.rule}, .{companion.site}]")
-    }
-    fields.push("impl Marker {{ {settings.join(", ")} }}")
-    "{rule.name}: struct {{ {fields.join(", ")} }}"
-}
-
-jet_cli_digest_marker_text: fn(rules: [TAppliedRule]) -> String Never! {
-    ^out: "name\tregistered declaration"
-    loop rule in rules -> out = "{out}\n{rule.name}\t{jet_cli_digest_marker_declaration(rule)}"
-    out
 }
 
 jet_cli_digest_structured_fix: fn(fix: DiagnosticRegistryFix?) -> String Never! {
@@ -372,42 +332,7 @@ jet_cli_digest_core_module_text: fn() -> String Never! {
 }
 
 jet_cli_llm_digest: fn() -> String Never! {
-    marker_text: jet_cli_digest_marker_text(registration_marker_rules())
-    idiom_suites_lines: [String]{
-        "Each idiom has one executable, golden-backed source of truth under `Examples/Apps/Programs/`.",
-        "",
-        "- Dispatch: `Examples/Apps/Programs/Dispatch.jet` — ordered dispatch tables and grouped aliases.",
-        "- Failure: `Examples/Apps/Programs/Failure.jet` — implicit failure flow, typed expert contracts, and one conversion rail.",
-        "- Finite state: `Examples/Apps/Programs/FiniteState.jet` — enums, variant groups, tags, and typestate transitions.",
-        "- Ownership: `Examples/Apps/Programs/Ownership.jet` — reused views, explicit `.copy()` boundaries, and cost visibility.",
-        "- Wire output: `Examples/Apps/Programs/WireOutput.jet` — canonical JSON writer bytes and a `#Codable` round trip.",
-    }
-    idiom_suites_body: idiom_suites_lines.join("\n")
-    first_program_lines: [String]{
-        "A source file ends with one `run: fn()` entry. `print` is a built-in.",
-        "",
-        "```jet",
-        "run: fn() {{",
-        "    greeting: \"Hello, Jet\"",
-        "    print(greeting)",
-        "}}",
-        "```",
-        "",
-        "One statement per line; a `;` is a line break, for one-liners. Comments start with `//`. Strings use double quotes and interpolate `{{name}}`.",
-    }
-    first_program_body: first_program_lines.join("\n")
-    core_rules_lines: [String]{
-        "Bindings: `name: value` is immutable; `^name: value` is mutable; `name = value` reassigns a mutable binding.",
-        "Functions: `name: fn(parameter: Type) -> Return {{ ... }}`; an effect ceiling splits the arrow: `name: fn(parameter: Type) -[Effects]> Return {{ ... }}`, and `-[]>` declares a pure function.",
-        "Visibility: declarations are public by default; `priv name: module {{ ... }}` keeps its items inside the enclosing module (`priv(package) module`: inside the package), and a `priv` field stays inside its type's module.",
-        "Types: `Int`, `Float`, `Bool`, `String`, `Char`; lists use `[T]`; optional values use `T?`; failures use `T E!`.",
-        "Errors: failures propagate implicitly; handle `T?` or `T E!` with `?? fallback` or a pattern test. Use `Ok(value)`, `Err(error)`, `Val(value)`, and `None`.",
-        "Control: `if condition {{ ... }} else {{ ... }}`; loops use `loop name in source {{ ... }}`, and a collecting loop yields a list with `loop name in source -> value`; exit with `break` and advance with `next`.",
-        "Construction: use `Type{{ field: value }}`; list literals use `[T]{{ value1, value2 }}`.",
-        "Calls and member access use `name(args)` and `value.member(args)`. Core imports use `use alias: core.module`, and two or more imports use one `use {{ … }}` block with a row per line.",
-        "Ownership is safe by default. `^T` writes, `^^T` takes, and `value.copy()` copies. Expert unsafe code needs `#Unsafe(\"reason\")`.",
-    }
-    core_rules_body: core_rules_lines.join("\n")
+    marker_text: jet_cli_primer_marker_text(registration_marker_rules())
     marker_body: "User marker spelling is `#Name(arguments)`; rows below are registry declarations.\n\n```text\n{marker_text}\n```"
     core_body: "Use a module alias, then call an indexed item: `use term: core.term`; `term.print(\"hi\")`.\n\n```text\n{jet_cli_digest_core_module_text()}\n```"
     diagnostic_body: "Diagnostic rows use current registry meaning. Match the name a report prints first; follow `fix`. Rows marked reserved are not current syntax.\n\n```text\n{jet_cli_digest_diagnostic_text()}\n```"
@@ -415,19 +340,19 @@ jet_cli_llm_digest: fn() -> String Never! {
         "# Jet LLM surface digest",
         "",
         "Generated. Current compiler registries own markers, diagnostics, syntax names, and Core items.",
-        "Read on demand with `jet inspect digest`; do not maintain a checked-in copy.",
+        "Read the ~12,000-token agent primer with `jet primer`, or read full topic slices with `jet inspect digest`; do not maintain a checked-in copy.",
         "Use active rows only.",
         "Write one current program. Do not invent aliases, legacy spellings, or library namespaces.",
         "",
-        jet_cli_digest_section("First program", first_program_body),
-        jet_cli_digest_section("Core source rules", core_rules_body),
-        jet_cli_digest_section("Canonical idiom suites", idiom_suites_body),
-        jet_cli_digest_section("Keywords", jet_cli_digest_list(KEYWORD_NAMES)),
-        jet_cli_digest_section("Built-in type names", jet_cli_digest_list(TYPE_NAMES)),
-        jet_cli_digest_section("Reserved first-party names", jet_cli_digest_list(JET_DRIVER_RESERVED_ROOTS)),
-        jet_cli_digest_section("Markers", marker_body),
-        jet_cli_digest_section("Core module index", core_body),
-        jet_cli_digest_section("Diagnostics", diagnostic_body),
+        jet_cli_primer_section("First program", jet_cli_primer_first_program()),
+        jet_cli_primer_section("Core source rules", jet_cli_primer_core_rules()),
+        jet_cli_primer_section("Canonical idiom suites", jet_cli_primer_idiom_suites()),
+        jet_cli_primer_section("Keywords", jet_cli_digest_list(KEYWORD_NAMES)),
+        jet_cli_primer_section("Built-in type names", jet_cli_digest_list(TYPE_NAMES)),
+        jet_cli_primer_section("Reserved first-party names", jet_cli_digest_list(JET_DRIVER_RESERVED_ROOTS)),
+        jet_cli_primer_section("Markers", marker_body),
+        jet_cli_primer_section("Core module index", core_body),
+        jet_cli_primer_section("Diagnostics", diagnostic_body),
     }
     out: sections.join("\n")
     "{jet_cli_inspect_trim_end(out)}\n"

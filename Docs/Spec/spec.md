@@ -6674,6 +6674,27 @@ for the `.measure` claim's execution record.
 
 ## Size-oriented builds and language tooling
 
+### Agent primer (`jet primer`)
+
+`jet primer [--json] [--check] [--list-sections] [--section <name>]` prints a
+single-source ~12,000-token orientation document for agents and cold-start
+contributors covering Jet's syntax and semantics ledger, reserved and contextual
+keywords, built-in types, effect vocabulary, registered markers, and a budgeted
+Core library index. Every section is projected directly from the compiler's own
+registries (`Compiler/JetFoundation/Data/Syntax/` via `SYNTAX_LEXICAL_LEDGER`,
+`EFFECT_VOCABULARY_ROWS`, `registration_marker_rules()`, and `CORE_MODULE_EXPORTS`
+from `Core/` sources) with no hand-written duplicate copy. `jet inspect digest`
+reuses the same single source in `Compiler/JetCLI/Source/CLI/Primer.jet` for its
+primer sections while keeping full per-module Core listings and the complete
+diagnostic catalog on demand (`jet explain <NAME|TOKEN>` and
+`jet inspect digest --topic <name>`). `jet primer --check` and
+`Tests/Guards/primer_drift.jet` fail if the primer drifts from the registries,
+loses determinism, re-introduces duplicated primer prose, or exceeds its target
+token band (`[8,000, 16,000]` estimated tokens). Adding `jet primer` introduces
+no new Jet language tokens, so editor grammars (`Tools/Editors/`) require no
+syntax-highlight changes. Example:
+[`Examples/Tooling/Primer/Primer.jet`](../../Examples/Tooling/Primer/Primer.jet).
+
 ### Build options
 
 Build options come from one table (`JET_BUILD_OPTIONS`, #5005). Each row is

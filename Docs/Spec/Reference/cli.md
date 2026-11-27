@@ -22,6 +22,7 @@ jet dev [<file.jet|dir>] [-- <args>] Watch and run a program
 jet repl [<file.jet>] [--project <dir>] [--allow=<RIGHTS>] [--deny=<RIGHTS>] Try Jet code interactively
 jet self <command>                   Manage the Jet installation and editor tools
 jet fix <file.jet|dir>               Apply safe automatic fixes, including `fix memory`
+jet services [args]                  Manage development services
 jet prove [args]                     Create a proof report for code and tests
 jet fetch [args]                     Download locked dependencies
 jet debug [<file.jet|image>] [-- <args>] Debug a program from Jet source
@@ -65,6 +66,9 @@ jet remote [args]                    Manage host-owned remote builders
 jet remove [args]                    Remove a dependency
 jet test-compare <corpus.json> [--relation=<name>] [--json] Compare one recorded observation corpus against its relation
 jet fill <file.jet[:line]>           Propose checked code for typed goals
+jet bridge [args]                    Convert an existing Nix flake to Jet
+jet config [args]                    Manage Jet settings and trust
+jet primer [--json] [--check] [--list-sections] [--section <name>] Print the generated syntax, semantics, and Core primer for agents
 ```
 <!-- END GENERATED CLI COMMAND INDEX -->
 
@@ -109,6 +113,17 @@ jet fill <file.jet[:line]>           Propose checked code for typed goals
   and optional `^^` take marks as written), and shares the same per-package
   pass with `--explicit-copies` and `--explicit-failures`. A file that fails to
   parse or check keeps its text untouched and reports why.
+- **Agent primer:** `jet primer [--json] [--check] [--list-sections] [--section <name>]`
+  prints the compact (~12,000-token) syntax, semantics, effect, marker, and
+  Core library primer generated directly from `Compiler/JetFoundation/Data/Syntax/`,
+  the effect and marker registries, and `Core/` exports (`CORE_MODULE_EXPORTS`)
+  with zero hand-written duplicate tables. `jet inspect digest` shares the same
+  single source in `Compiler/JetCLI/Source/CLI/Primer.jet` for its orientation
+  sections while retaining on-demand full topic slices (`--topic core.<module>`,
+  `--topic diagnostics`). `jet primer --check` verifies determinism, full
+  registry coverage, and the `[8,000, 16,000]` token budget. Adding `jet primer`
+  introduces no new Jet language syntax tokens, so editor grammars stay
+  unchanged. See `Examples/Tooling/Primer/Primer.jet`.
 - **Exit codes:** `0` success, `1` user/check/test/unhandled-error failure, `2`
   CLI usage error, `70` runtime fault/panic, `101` internal compiler error (ICE).
   See `Docs/Spec/architecture.md`.
