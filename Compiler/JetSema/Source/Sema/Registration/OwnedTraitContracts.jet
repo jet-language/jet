@@ -16,7 +16,7 @@ sema_owned_check_impl: fn(owned: OwnedTrait, owner_type: Type, rhs: Type, method
         .Codec(verb) -> sema_owned_check_codec(owned.name, verb, owner_type, methods, span, ^diagnostics)
         .Literal(source) -> sema_owned_check_literal(owned.name, source, owner_type, methods, span, ^diagnostics)
         .Conversion(hook) -> sema_owned_check_conversion(owned.name, hook, owner_type, rhs, methods, span, ^diagnostics)
-        .CheckedText -> sema_owned_check_checked_text(methods, associated, distinct_base, owner_type, span, ^diagnostics)
+        .DSL -> sema_owned_check_dsl(methods, associated, distinct_base, owner_type, span, ^diagnostics)
         .Derived -> true
     }
 }
@@ -435,45 +435,54 @@ sema_owned_pure: fn(method: Func) -> Bool Never! {
     effects.len() == 0
 }
 
-// `impl T.CheckedText`: one `type Error`, the pure checker
-// `check: fn(parts: [String]) -[]> Checked<Shape, Slot> Error!` and the pure
-// hole encoder `encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole`,
-// with the optional pure `accepts: fn(slot: Slot, hole: TypeId) -[]> String?`.
-// A type whose holes stay values binds `type Hole` and declares the pure
-// assembler `build: fn(shape: Shape, holes: [Hole]) -[]> T`; without `build`
-// the owner is a `distinct String`, every hole encodes to String in the one
-// `TextSlot` and the literal is the joined text. Unbound, `Hole`, `Slot` and
-// `Shape` read as `String`, `TextSlot` and `[String]`.
-sema_owned_check_checked_text: fn(methods: [Func], associated: [NamedType], distinct_base: Type?, owner_type: Type, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    trait_name: "CheckedText"
+// `impl T.DSL`: unified compile-time DSL contract.
+// Associated types (all optional):
+//   `Shape` (default `[String]`), `Slot` (default `DSLSlot`), `Hole` (default `String`),
+//   and optional `Error`.
+// Pure (`-[]>`) methods:
+//   - `parse: fn(raw: String) -[]> DSLParseResult<Shape, Slot>` (required unless `grammar` is declared)
+//   - `grammar: fn() -[]> Grammar?` (optional; when declared, auto-derives `scan_end`/`parse`/`highlight`/`format`)
+//   - `scan_end: fn(source: String, start: Int) -[]> Int?` (optional; Stage-2 unbalanced-brace recovery)
+//   - `highlight: fn(raw: String) -[]> [DSLToken]` (optional)
+//   - `format: fn(raw: String) -[]> String?` (optional)
+//   - `accepts: fn(slot: Slot, hole: TypeId) -[]> String?` (optional)
+//   - `encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole` (optional when no holes are emitted)
+//   - `build: fn(shape: Shape, holes: [Hole]) -[]> Self` (required unless `owner` is `distinct String`)
+sema_owned_check_dsl: fn(methods: [Func], associated: [NamedType], distinct_base: Type?, owner_type: Type, span: Span, diagnostics: ^[Diagnostic]) -> Bool Never! {
+    trait_name: "DSL"
     owner_name: sema_owned_owner_name(owner_type)
     errors: loop index in 0..<associated.len() if associated[index].name == "Error" -> index
     hole_bindings: loop index in 0..<associated.len() if associated[index].name == "Hole" -> index
     slot_bindings: loop index in 0..<associated.len() if associated[index].name == "Slot" -> index
     shape_bindings: loop index in 0..<associated.len() if associated[index].name == "Shape" -> index
     builds: loop index in 0..<methods.len() if methods[index].name == "build" -> index
-    // The bound types are read in place (sema_owned_binding_is); unbound,
-    // they read as `Error`, `String`, `TextSlot` and `[String]`.
+    grammars: loop index in 0..<methods.len() if methods[index].name == "grammar" -> index
+    scan_ends: loop index in 0..<methods.len() if methods[index].name == "scan_end" -> index
+    parses: loop index in 0..<methods.len() if methods[index].name == "parse" -> index
+    highlights: loop index in 0..<methods.len() if methods[index].name == "highlight" -> index
+    formats: loop index in 0..<methods.len() if methods[index].name == "format" -> index
+    accepts: loop index in 0..<methods.len() if methods[index].name == "accepts" -> index
+    holes: loop index in 0..<methods.len() if methods[index].name == "encode_hole" -> index
     hole_default: Type.String
-    slot_default: Type.Named{name: "TextSlot"}
+    slot_default: Type.Named{name: "DSLSlot"}
     shape_default: Type.List{element: Type.String}
-    error_name: if errors.len() > 0 -> type_name(associated[errors[0]].ty) else -> "Error"
     hole_name: if hole_bindings.len() > 0 -> type_name(associated[hole_bindings[0]].ty) else -> type_name(hole_default)
     slot_name: if slot_bindings.len() > 0 -> type_name(associated[slot_bindings[0]].ty) else -> type_name(slot_default)
     shape_name: if shape_bindings.len() > 0 -> type_name(associated[shape_bindings[0]].ty) else -> type_name(shape_default)
-    check_expected: "`check: fn(parts: [String]) -[]> Checked<{shape_name}, {slot_name}> {error_name}!`"
+    parse_expected: "`parse: fn(raw: String) -[]> DSLParseResult<{shape_name}, {slot_name}>`"
+    grammar_expected: "`grammar: fn() -[]> Grammar?`"
+    scan_end_expected: "`scan_end: fn(source: String, start: Int) -[]> Int?`"
+    highlight_expected: "`highlight: fn(raw: String) -[]> [DSLToken]`"
+    format_expected: "`format: fn(raw: String) -[]> String?`"
     accepts_expected: "`accepts: fn(slot: {slot_name}, hole: TypeId) -[]> String?`"
     hole_expected: "`encode_hole: fn<T: Printable>(value: T, slot: {slot_name}) -[]> {hole_name}`"
     build_expected: "`build: fn(shape: {shape_name}, holes: [{hole_name}]) -[]> {owner_name}`"
     string_backed: if distinct_base == .Val(base) -> type_identity_equal(base, Type.String) else -> false
     if !string_backed && builds.len() == 0 {
-        diagnostics.push(sema_owned_mismatch(trait_name, "check", "{check_expected} on a `distinct String` type, or a `build` method that assembles `{owner_name}`", span))
+        diagnostics.push(sema_owned_mismatch(trait_name, "build", "{build_expected} (or declare `{owner_name}` as `distinct String`)", span))
         return false
     }
     count: diagnostics.len()
-    if errors.len() == 0 {
-        diagnostics.push(sema_owned_unbound(trait_name, [String]{"Error"}, span))
-    }
     loop index in 1..<errors.len() {
         diagnostics.push(sema_owned_mismatch(trait_name, "type Error", "one `type Error = …` binding", associated[errors[index]].span))
     }
@@ -487,9 +496,7 @@ sema_owned_check_checked_text: fn(methods: [Func], associated: [NamedType], dist
         diagnostics.push(sema_owned_mismatch(trait_name, "type Shape", "one `type Shape = …` binding", associated[shape_bindings[index]].span))
     }
     if builds.len() == 0 {
-        // A text kind's literal is its joined text: its holes encode as
-        // String in the one `TextSlot`, and nothing receives a shape.
-        if hole_bindings.len() > 0 {
+        if hole_bindings.len() > 0 && !type_identity_equal(associated[hole_bindings[0]].ty, hole_default) {
             diagnostics.push(sema_owned_mismatch(trait_name, "type Hole", "a `build` method that receives the holes", associated[hole_bindings[0]].span))
         }
         if slot_bindings.len() > 0 && !type_identity_equal(associated[slot_bindings[0]].ty, slot_default) {
@@ -501,45 +508,84 @@ sema_owned_check_checked_text: fn(methods: [Func], associated: [NamedType], dist
     }
     loop binding in associated {
         if binding.name != "Error" && binding.name != "Hole" && binding.name != "Slot" && binding.name != "Shape" {
-            diagnostics.push(sema_owned_mismatch(trait_name, "type {binding.name}", "only `type Error`, `type Hole`, `type Slot` and `type Shape` bindings", binding.span))
+            diagnostics.push(sema_owned_mismatch(trait_name, "type {binding.name}", "only `type Shape`, `type Slot`, `type Hole` and optional `type Error` bindings", binding.span))
         }
     }
-    checks: loop index in 0..<methods.len() if methods[index].name == "check" -> index
-    accepts: loop index in 0..<methods.len() if methods[index].name == "accepts" -> index
-    holes: loop index in 0..<methods.len() if methods[index].name == "encode_hole" -> index
-    if checks.len() == 0 {
-        diagnostics.push(sema_owned_missing(trait_name, [String]{"check"}, span))
+    if parses.len() == 0 && grammars.len() == 0 {
+        diagnostics.push(sema_owned_missing(trait_name, [String]{"parse"}, span))
     }
-    if holes.len() == 0 {
-        diagnostics.push(sema_owned_missing(trait_name, [String]{"encode_hole"}, span))
-    }
-    loop index in 1..<checks.len() {
-        diagnostics.push(sema_owned_mismatch(trait_name, "check", check_expected, methods[checks[index]].name_span))
-    }
-    loop index in 1..<accepts.len() {
-        diagnostics.push(sema_owned_mismatch(trait_name, "accepts", accepts_expected, methods[accepts[index]].name_span))
-    }
-    loop index in 1..<holes.len() {
-        diagnostics.push(sema_owned_mismatch(trait_name, "encode_hole", hole_expected, methods[holes[index]].name_span))
-    }
-    loop index in 1..<builds.len() {
-        diagnostics.push(sema_owned_mismatch(trait_name, "build", build_expected, methods[builds[index]].name_span))
-    }
-    if checks.len() > 0 {
-        check: methods[checks[0]]
-        ^check_ok: check.type_params.len() == 0 && sema_owned_plain_param(check, shape_default) && sema_owned_pure(check) && errors.len() > 0
-        if check_ok {
-            check_ok = false
-            if check.return_type == .Val(returned) {
-                if returned == .Result(ok, err) {
-                    if ok == .Apply(checked_name, checked_args) {
-                        check_ok = checked_name == "Checked" && checked_args.len() == 2 && sema_owned_binding_is(associated, shape_bindings, shape_default, checked_args[0]) && sema_owned_binding_is(associated, slot_bindings, slot_default, checked_args[1]) && sema_owned_binding_is(associated, errors, Type.Named{name: "Error"}, err)
-                    }
+    loop index in 1..<parses.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "parse", parse_expected, methods[parses[index]].name_span))
+    loop index in 1..<grammars.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "grammar", grammar_expected, methods[grammars[index]].name_span))
+    loop index in 1..<scan_ends.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "scan_end", scan_end_expected, methods[scan_ends[index]].name_span))
+    loop index in 1..<highlights.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "highlight", highlight_expected, methods[highlights[index]].name_span))
+    loop index in 1..<formats.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "format", format_expected, methods[formats[index]].name_span))
+    loop index in 1..<accepts.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "accepts", accepts_expected, methods[accepts[index]].name_span))
+    loop index in 1..<holes.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "encode_hole", hole_expected, methods[holes[index]].name_span))
+    loop index in 1..<builds.len() -> diagnostics.push(sema_owned_mismatch(trait_name, "build", build_expected, methods[builds[index]].name_span))
+    if parses.len() > 0 {
+        parse_fn: methods[parses[0]]
+        ^parse_ok: parse_fn.type_params.len() == 0 && sema_owned_plain_param(parse_fn, Type.String) && sema_owned_pure(parse_fn)
+        if parse_ok {
+            parse_ok = false
+            if parse_fn.return_type == .Val(returned) {
+                if returned == .Apply(res_name, res_args) {
+                    parse_ok = (res_name == "DSLParseResult" || res_name.ends_with(".DSLParseResult")) && res_args.len() == 2 && sema_owned_binding_is(associated, shape_bindings, shape_default, res_args[0]) && sema_owned_binding_is(associated, slot_bindings, slot_default, res_args[1])
                 }
             }
         }
-        if !check_ok {
-            diagnostics.push(sema_owned_mismatch(trait_name, "check", check_expected, check.name_span))
+        if !parse_ok {
+            diagnostics.push(sema_owned_mismatch(trait_name, "parse", parse_expected, parse_fn.name_span))
+        }
+    }
+    if grammars.len() > 0 {
+        g_fn: methods[grammars[0]]
+        ^g_ok: g_fn.type_params.len() == 0 && g_fn.params.len() == 0 && sema_owned_pure(g_fn)
+        if g_ok {
+            g_ok = if g_fn.return_type == .Val(returned) -> {
+                if returned == .Option(inner) -> {
+                    if inner == .Named(g_name) -> g_name == "Grammar" || g_name.ends_with(".Grammar") else -> false
+                } else -> false
+            } else -> false
+        }
+        if !g_ok {
+            diagnostics.push(sema_owned_mismatch(trait_name, "grammar", grammar_expected, g_fn.name_span))
+        }
+    }
+    if scan_ends.len() > 0 {
+        scan_fn: methods[scan_ends[0]]
+        ^scan_ok: scan_fn.type_params.len() == 0 && sema_owned_pure(scan_fn) && scan_fn.params.len() == 2
+        if scan_ok {
+            scan_ok = sema_owned_read_param(scan_fn.params[0], Type.String) && sema_owned_read_param(scan_fn.params[1], Type.Int)
+        }
+        if scan_ok {
+            scan_ok = if scan_fn.return_type == .Val(returned) -> type_identity_equal(returned, Type.Option{inner: Type.Int}) else -> false
+        }
+        if !scan_ok {
+            diagnostics.push(sema_owned_mismatch(trait_name, "scan_end", scan_end_expected, scan_fn.name_span))
+        }
+    }
+    if highlights.len() > 0 {
+        hi_fn: methods[highlights[0]]
+        ^hi_ok: hi_fn.type_params.len() == 0 && sema_owned_plain_param(hi_fn, Type.String) && sema_owned_pure(hi_fn)
+        if hi_ok {
+            hi_ok = if hi_fn.return_type == .Val(returned) -> {
+                if returned == .List(elem) -> {
+                    if elem == .Named(tok_name) -> tok_name == "DSLToken" || tok_name.ends_with(".DSLToken") else -> false
+                } else -> false
+            } else -> false
+        }
+        if !hi_ok {
+            diagnostics.push(sema_owned_mismatch(trait_name, "highlight", highlight_expected, hi_fn.name_span))
+        }
+    }
+    if formats.len() > 0 {
+        fmt_fn: methods[formats[0]]
+        ^fmt_ok: fmt_fn.type_params.len() == 0 && sema_owned_plain_param(fmt_fn, Type.String) && sema_owned_pure(fmt_fn)
+        if fmt_ok {
+            fmt_ok = if fmt_fn.return_type == .Val(returned) -> type_identity_equal(returned, Type.Option{inner: Type.String}) else -> false
+        }
+        if !fmt_ok {
+            diagnostics.push(sema_owned_mismatch(trait_name, "format", format_expected, fmt_fn.name_span))
         }
     }
     if accepts.len() > 0 {
@@ -586,8 +632,8 @@ sema_owned_check_checked_text: fn(methods: [Func], associated: [NamedType], dist
         }
     }
     loop method in methods {
-        if method.name != "check" && method.name != "accepts" && method.name != "encode_hole" && method.name != "build" {
-            diagnostics.push(sema_owned_mismatch(trait_name, method.name, "only `check`, `accepts`, `encode_hole` and `build`", method.name_span))
+        if method.name != "grammar" && method.name != "scan_end" && method.name != "parse" && method.name != "highlight" && method.name != "format" && method.name != "accepts" && method.name != "encode_hole" && method.name != "build" {
+            diagnostics.push(sema_owned_mismatch(trait_name, method.name, "only `grammar`, `scan_end`, `parse`, `highlight`, `format`, `accepts`, `encode_hole` and `build`", method.name_span))
         }
     }
     diagnostics.len() == count

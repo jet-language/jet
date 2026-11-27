@@ -11,7 +11,7 @@
 use {
     core.encoding.[Dyn]
     jet_driver.[JetDriverToolStageItem]
-    jet_foundation.[AccessConvention, CORE_DECLARATIONS_SYNTAX_FILES, CoreDeclarationFile, Span, TOOL_STAGE_LSP_SEMANTIC_TOKENS, core_decl_syntax_constants, foundation_byte_text, foundation_json_quote, marker_registered]
+    jet_foundation.[AccessConvention, CORE_DECLARATIONS_SYNTAX_FILES, CoreDeclarationFile, DSLRegionFact, Span, TOOL_STAGE_LSP_SEMANTIC_TOKENS, core_decl_syntax_constants, foundation_byte_text, foundation_json_quote, marker_registered]
     jet_lexer.[Token, TOKEN_IDENT, TOKEN_SELF, TOKEN_RAW_STRING, TOKEN_STRING, TOKEN_INT, TOKEN_FLOAT, TOKEN_UNIT_NUMBER, TOKEN_CHAR, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_TRUE, TOKEN_RETURN, TOKEN_KW_FN, TOKEN_KW_MODULE, TOKEN_KW_MUTATE, TOKEN_KW_MOVE, TOKEN_KW_COPY, TOKEN_KW_CONST, TOKEN_DOT, TOKEN_COLON, TOKEN_HASH, TOKEN_PREP, token_text]
     jet_semindex.[SemKind]
 }
@@ -263,12 +263,29 @@ lsp_span_given: fn(given: [LSPClassedSpan], span: Span) -> Bool Never! {
     false
 }
 
+// Whether `span` sits inside a DSL literal body outside its embedded Jet holes.
+lsp_span_in_dsl_foreign: fn(regions: [DSLRegionFact], span: Span) -> Bool Never! {
+    loop region in regions {
+        if span.start >= region.body_span.start && span.end <= region.body_span.end {
+            ^in_hole: false
+            loop hole in region.hole_spans {
+                if span.start < hole.end && hole.start < span.end {
+                    in_hole = true
+                    break
+                }
+            }
+            if !in_hole -> return true
+        }
+    }
+    false
+}
+
 // The protocol's relative encoding of the classified tokens that overlap
 // `range`. A token spanning lines is one entry per line, as the protocol
 // forbids an entry that crosses a line. A token a marked block's
-// `lsp.semantic_tokens` hook gives (`hooked`) takes the place of the lexer
-// tokens and `#` forms it overlaps; one of a kind outside
-// `LSP_SEMANTIC_TOKEN_TYPES` is left out.
+// `lsp.semantic_tokens` hook gives (`hooked`), or a DSL literal's `parse`
+// tokens, takes the place of the lexer tokens and `#` forms it overlaps; one
+// of a kind outside `LSP_SEMANTIC_TOKEN_TYPES` is left out.
 lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolStageItem]) -> [Int] Never! {
     bytes: view.doc.text.bytes()
     table: lsp_line_table_bytes(bytes)
@@ -281,16 +298,30 @@ lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolSt
             }
         }
     }
+    ^dsl_regions: [DSLRegionFact]{}
+    if view.module_path == .Val(module_path) {
+        if lsp_module_index(view.checked, module_path) == .Val(doc_idx) {
+            doc_mod: view.checked.modules[doc_idx]
+            dsl_regions = doc_mod.dsl_regions
+            loop tok in doc_mod.dsl_tokens {
+                if tok.kind >= 0 && tok.kind < LSP_SEMANTIC_TOKEN_TYPES.len() && tok.span.end > tok.span.start {
+                    given.push(LSPClassedSpan{span: tok.span, class: LSPNameClass{kind: tok.kind, modifiers: tok.modifiers}})
+                }
+            }
+        }
+    }
     forms: lsp_hash_forms(view, classes)
     ^spans: [LSPClassedSpan]{}
     loop (at, token) in view.lexed.tokens {
         if forms.covered[at] -> next
+        if lsp_span_in_dsl_foreign(dsl_regions, token.span) -> next
         class: lsp_token_class(token, classes) ?? next
         if !lsp_span_given(given, token.span) {
             spans.push(LSPClassedSpan{span: token.span, class: class})
         }
     }
     loop form in forms.spans {
+        if lsp_span_in_dsl_foreign(dsl_regions, form.span) -> next
         if !lsp_span_given(given, form.span) -> spans.push(form)
     }
     loop other in given -> spans.push(other)

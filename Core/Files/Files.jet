@@ -49,45 +49,30 @@ use {
 // Directory copies preserve that boundary: only regular files are copied;
 // symlink and other special entries are never dereferenced.
 
-// Why a checked Path literal was rejected: the compiler reports it under the
-// checked text rejection's code with this reason as its Why.
-#Error
-PathLiteralError: struct {
-    reason: String,
-
-    impl Diagnostic {
-        code: "E2712",
-
-        what: fn(self) -> String { "this checked text type rejected its body" }
-
-        why: fn(self) -> String { "{self.reason}" }
-
-        fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
-    }
-
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid path syntax." }
-
-        detail: fn(self) -> String Never! { self.reason.copy() }
-    }
-}
-
-
 // The checked `Path{…}` literal: each hole's display text is one percent-
 // encoded path component, so its slashes and dot segments never become path
 // grammar.
-impl Path.CheckedText {
-    Error: PathLiteralError,
+impl Path.DSL {
     Hole: String,
+    Slot: DSLSlot,
+    Shape: [String],
 
-    check: fn(parts: [String]) -[]> Checked<[String], TextSlot> PathLiteralError! {
-        if !path_syntax.path_check_parts_ok(parts) {
-            return Err(PathLiteralError{reason: "a Path cannot contain a NUL character"})
+    parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+        split: DSLSpan.split_holes(raw, false, false, false, false)
+        tokens: path_dsl_tokens(raw, split.hole_spans)
+        if !path_syntax.path_check_parts_ok(split.parts) {
+            return DSLParseResult{
+                shape: [String]?{None},
+                holes: [DSLHoleSpec<DSLSlot>]{},
+                tokens: tokens,
+                errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "a Path cannot contain a NUL character", why: "operating system paths cannot contain NUL bytes", fix: "remove the NUL byte from `Path{{...}}`"}},
+            }
         }
-        Ok(Checked{shape: parts.copy(), slots: loop _ in 1..<parts.len() -> TextSlot.Text})
+        holes: loop hspan in split.hole_spans -> DSLHoleSpec{span: hspan, slot: DSLSlot.Text}
+        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
     }
 
-    encode_hole: fn<T: Printable>(value: T, _slot: TextSlot) -[]> String { "{value}" }
+    encode_hole: fn<T: Printable>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
 
     build: fn(parts: [String], holes: [String]) -[]> Path {
         ^text: parts[0].copy()
@@ -96,6 +81,40 @@ impl Path.CheckedText {
         }
         Path.from(text)
     }
+}
+
+priv path_dsl_in_hole: fn(pos: Int, holes: [DSLSpan]) -> Int Never! {
+    loop h in holes {
+        if pos >= h.start - 1 && pos <= h.end -> return h.end + 1
+    }
+    -1
+}
+
+priv path_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] Never! {
+    bytes: raw.bytes()
+    n: bytes.len()
+    ^tokens: [DSLToken]{}
+    ^i: 0
+    loop i < n {
+        skip_to: path_dsl_in_hole(i, holes)
+        if skip_to > i {
+            i = skip_to
+            next
+        }
+        b: Int{bytes[i]}
+        if b == 47 || b == 92 {
+            tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
+            i += 1
+            next
+        }
+        start: i
+        loop i < n && (Int{bytes[i]}) != 47 && (Int{bytes[i]}) != 92 {
+            if path_dsl_in_hole(i, holes) > i -> break
+            i += 1
+        }
+        if i > start -> tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
+    }
+    tokens
 }
 
 impl Path.Display {

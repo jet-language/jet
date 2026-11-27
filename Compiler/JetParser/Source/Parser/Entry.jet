@@ -33,6 +33,7 @@ use {
         compiler_threads_taken,
         compiler_transfer_rows,
         expr_span,
+        foundation_byte_text,
         name_count,
         name_empty,
         name_find,
@@ -111,14 +112,84 @@ use {
         TokenTables,
         lex,
         lex_chunks_threads,
+        lex_expression,
         lex_generated,
+        lex_with_dsl_overrides,
         token_decoded,
         token_tables,
     ]
 }
 
+// The parsed expression and diagnostics of one Jet hole inside a DSL literal.
+ParsedDSLHole: struct {
+    expr: Expr?,
+    diagnostics: [Diagnostic],
+}
+
 parse_source: fn(source: [U8]) -> ParseResult {
     parser_join_effect_impls(parse_source_layout(source))
+}
+
+// Re-parses a source file with Stage-2 `DSL.scan_end` body spans pinned as
+// `TOKEN_DSL_BODY` so custom unbalanced-brace DSL literals recover cleanly.
+parse_source_with_dsl_overrides: fn(source: [U8], overrides: [Span]) -> ParseResult {
+    parser_join_effect_impls(parser_parse_lexed_lines(lex_with_dsl_overrides(source, overrides), source, parser_line_starts(source), false))
+}
+
+// Sub-parses one embedded Jet expression inside a DSL literal at exact source
+// byte range `[start, end)`, preserving exact file spans on AST and diagnostics.
+parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
+    span: Span{start: start, end: end}
+    ^tables: token_tables()
+    ^lex_diags: [Diagnostic]{}
+    tokens: lex_expression(source, start, end, false, false, 1, span, ^tables, ^lex_diags)
+    if lex_diags.len() > 0 {
+        return ParsedDSLHole{expr: None, diagnostics: lex_diags}
+    }
+    ^state: JetParserState{
+        tokens: tokens,
+        position: 0,
+        diagnostics: [Diagnostic]{},
+        source_end: end,
+        sources: [[U8]]{source},
+        block_spans: [Span]{},
+        pending_type_gt: false,
+        pending_type_gt_span: Span{start: 0, end: 0},
+        statement_start: -1,
+        in_hole: true,
+        tables: [TokenTables]{tables},
+    }
+    parsed: parser_parse_expression(^state, 1, 0)
+    if state.diagnostics.len() == 0 && parser_current_kind(^state) != TOKEN_EOF {
+        trailing: parser_current(^state)
+        parser_add_error(^state, trailing.span, "unexpected token inside DSL hole", "each DSL hole holds one Jet expression", "remove the extra token or wrap the expression in parentheses")
+    }
+    if state.diagnostics.len() > 0 {
+        return ParsedDSLHole{expr: None, diagnostics: state.diagnostics}
+    }
+    ParsedDSLHole{expr: Val(parsed.expr), diagnostics: [Diagnostic]{}}
+}
+
+// Re-parses a non-DSL `Type{ ... }` body that fell back to `TypedLitBody.DSL`
+// so Sema reports the exact speculative Jet struct/expression parse diagnostics.
+parse_dsl_reparse_struct_diagnostics: fn(source: [U8], head_name: String, raw_span: Span) -> [Diagnostic] {
+    if raw_span.start < 0 || raw_span.end > source.len() || raw_span.end < raw_span.start -> return [Diagnostic]{}
+    body_text: foundation_byte_text(source, raw_span.start, raw_span.end)
+    prefix: "probe: fn() {{ {head_name}{{"
+    wrapped: "{prefix}{body_text}}} }}"
+    parsed: parse_source(wrapped.bytes())
+    shift: raw_span.start - prefix.count_bytes()
+    ^out: [Diagnostic]{}
+    loop diag in parsed.diagnostics {
+        ^shifted: diag.copy()
+        if shifted.span == .Val(s) {
+            lo: if s.start + shift < raw_span.start -> raw_span.start else -> s.start + shift
+            hi: if s.end + shift > raw_span.end -> raw_span.end else -> s.end + shift
+            shifted.span = Val(Span{start: lo, end: if hi < lo -> lo else -> hi})
+        }
+        out.push(shifted)
+    }
+    out
 }
 
 // `parse_source` on the admitted compiler threads: lexes into per-chunk
@@ -2090,7 +2161,7 @@ parser_report_repeated_file_marker: fn(state: ^JetParserState, name: String, spa
     parser_add_error_code(^state, "E0999", span, "`#{name}` is already applied to this file", "`#{name}` is not a repeatable rule, so the second copy adds nothing and can only disagree with the first", "remove the repeated marker")
 }
 
-// The companion page is `Path{"page.html"}` or a plain literal string; any
+// The companion page is `Path{page.html}` or a plain literal string; any
 // other value names no page.
 parser_html_page_path: fn(page: Expr) -> String? {
     if page == .TypedLit(head, body, _, _) && head == .Val(ty) && ty == .Named(type_name) && type_name == "Path" && body == .Value(inner) {

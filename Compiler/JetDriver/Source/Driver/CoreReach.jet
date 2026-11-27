@@ -152,16 +152,16 @@ jet_driver_reach_holds: fn(reached: NameTable, text: String) -> Bool Never! {
 }
 
 // Whether the owned trait `trait_name` stays lazy until reached code names it
-// or calls one of its hooks: codec traits and CheckedText.
+// or calls one of its hooks: codec traits and DSL.
 jet_driver_reach_lazy_owned_trait: fn(trait_name: String) -> Bool Never! {
-    owned_trait_codec(trait_name) || trait_name == "CheckedText"
+    owned_trait_codec(trait_name) || trait_name == "DSL"
 }
 
 // Whether a Core implementation of `trait_name` (as written) is a lazy row:
 // a codec trait's, or one of a trait another module declares
 // (`cipher.ForwardBlock`). Any other owned trait is one the compiler calls
-// without a name (non-boundary CheckedText impls such as `core.grammar.Grammar`
-// stay eager so `Grammar{"""…"""}` always finds them), and a trait the type's
+// without a name (non-boundary DSL impls such as `core.grammar.Grammar`
+// stay eager so `Grammar{…}` always finds them), and a trait the type's
 // own module declares is reached with it.
 jet_driver_reach_lazy_trait: fn(trait_name: String) -> Bool Never! {
     if owned_trait(trait_name) != None -> return owned_trait_codec(trait_name)
@@ -744,7 +744,7 @@ jet_driver_reach_rows: fn(items: [Item], held: [JetDriverReachDeclaration], part
                 jet_driver_reach_row(^rows, position, "", -1, value.type_name, false, value.span)
             } else if value.operator_rhs == .Val(rhs) && rhs == .Named(rhs_name) && types.get(rhs_name) != None {
                 jet_driver_reach_row(^rows, position, "", -1, rhs_name, false, value.span)
-            } else if value.trait_name == .Val(trait_name) && value.delegation_field == None && (jet_driver_reach_lazy_trait(trait_name) || (trait_name == "CheckedText" && BOUNDARY_TYPED_HEADS.contains(value.type_name))) {
+            } else if value.trait_name == .Val(trait_name) && value.delegation_field == None && (jet_driver_reach_lazy_trait(trait_name) || (trait_name == "DSL" && BOUNDARY_TYPED_HEADS.contains(value.type_name))) {
                 jet_driver_reach_impl_row(^rows, position, -1, value.type_name, trait_name, value.span)
             }
         }
@@ -887,22 +887,6 @@ jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: Toke
         start: token.span.start
         end: if token.span.end < source.len() -> token.span.end else -> source.len()
         if start >= end -> next
-        // Imaginary and quaternion literals (`4i`, `2.0j`, `3.0k`) are typed
-        // core.math Complex/Quaternion by Sema, so they spell those owners both
-        // at top level and inside string interpolation holes.
-        if kind == TOKEN_UNIT_NUMBER {
-            unit_suffix: token_suffix(tables, token)
-            if unit_suffix == "i" {
-                complex: Int{name_intern(^spellings.table, "Complex").id}
-                jet_driver_spell_push(source, start, end, complex, ^spellings)
-                next
-            }
-            if unit_suffix == "j" || unit_suffix == "k" {
-                quaternion: Int{name_intern(^spellings.table, "Quaternion").id}
-                jet_driver_spell_push(source, start, end, quaternion, ^spellings)
-                next
-            }
-        }
         first: source[start]
         if !sema_source_word_byte(first) {
             if kind == TOKEN_STRING || kind == TOKEN_RAW_STRING || kind == TOKEN_CHAR || end - start > 3 {
@@ -1280,9 +1264,13 @@ jet_driver_reach_impl: fn(reach: ^JetDriverReach, module_name: String, type_name
     if owned_trait(written) == .Val(owned) {
         triggers.push(jet_driver_reach_word(^reach, owned.name))
         if owned.contract == .Codec(verb) -> triggers.push(jet_driver_reach_word(^reach, verb))
-        if owned.name == "CheckedText" {
+        if owned.name == "DSL" {
             triggers.push(jet_driver_reach_word(^reach, "encode_hole"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "check"))
+            dotted_triggers.push(jet_driver_reach_word(^reach, "parse"))
+            dotted_triggers.push(jet_driver_reach_word(^reach, "grammar"))
+            dotted_triggers.push(jet_driver_reach_word(^reach, "scan_end"))
+            dotted_triggers.push(jet_driver_reach_word(^reach, "highlight"))
+            dotted_triggers.push(jet_driver_reach_word(^reach, "format"))
             dotted_triggers.push(jet_driver_reach_word(^reach, "accepts"))
             dotted_triggers.push(jet_driver_reach_word(^reach, "build"))
         }
@@ -1326,8 +1314,8 @@ jet_driver_reach_open: fn(reach: ^JetDriverReach, module_name: String) {
     jet_driver_reach_drain(^reach)
 }
 
-// Opens `module_name` for a boundary typed-head literal (`Path{"…"}`), which
-// activates its lazy CheckedText impl even when an earlier source-module open
+// Opens `module_name` for a boundary typed-head literal (`Path{…}`), which
+// activates its lazy `DSL` impl even when an earlier source-module open
 // left that impl deferred.
 jet_driver_reach_open_typed_head: fn(reach: ^JetDriverReach, module_name: String) {
     if !reach.enabled {
@@ -1607,7 +1595,7 @@ jet_driver_reach_drain: fn(reach: ^JetDriverReach) {
         unit: reach.items[index].unit
         impl_at: reach.items[index].lazy_impl
         if impl_at >= 0 {
-            checked_text_lazy: reach.impls[impl_at].row.trait_name == "CheckedText"
+            checked_text_lazy: reach.impls[impl_at].row.trait_name == "DSL"
             opened: if checked_text_lazy -> name_find(reach.typed_head_opened, reach.units[unit].module_name) != None else -> reach.units[unit].open
             if !opened && !jet_driver_reach_impl_live(^reach, impl_at) -> next
         }

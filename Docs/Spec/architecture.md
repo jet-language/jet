@@ -154,7 +154,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.files.sealed` | Host | `Core/Files/Sealed.jet` seals and opens whole files with `core.crypto`'s chunk engine, publishing through a private temporary. |
 | `core.game` | Intrinsic | `Core/Game/Game.jet`: scene, replay and backend are compiler-owned handles; the runtime owns frame scheduling and presentation. |
 | `core.git` | Host | `Core/Git/Git.jet` runs git command blocks in a work tree. |
-| `core.grammar` | Jet | `Core/Grammar/Grammar.jet` owns typed grammar definitions, parse trees and checked text-literal lowering. |
+| `core.grammar` | Jet | `Core/Grammar/Grammar.jet` owns typed grammar definitions, parse trees and DSL-literal lowering. |
 | `core.grammar.error` | Jet | `Core/Grammar/Error.jet` owns grammar parse and compile-time format diagnostics. |
 | `core.grammar.plan` | Jet | `Core/Grammar/Plan.jet` owns compiled grammar rule tables and AST node plans. |
 | `core.grammar.runtime` | Jet | `Core/Grammar/Runtime.jet` executes compiled grammar plans over source text. |

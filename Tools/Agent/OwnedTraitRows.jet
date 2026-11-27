@@ -36,10 +36,10 @@ SOURCE_PATH: "Compiler/Prelude/Traits.jet"
 // Core.rows, whose `source_module` rows give each Core module's source.
 CORE_ROWS_PATH: "Compiler/Prelude/Core.rows"
 
-// The prelude that declares `CheckedText: trait` for readers.
+// The prelude that declares `DSL: trait` for readers.
 PRELUDE_PATH: "Compiler/Prelude/Core/prelude.jet"
 
-CHECKED_TEXT_DECLARATION: "CheckedText: trait {{"
+DSL_DECLARATION: "DSL: trait {{"
 
 // The jet_builtins source whose RoleKind block the role markers give, and
 // the Core tree whose functions carry them.
@@ -53,11 +53,11 @@ ROLE_KIND_CLOSE: "// END GENERATED"
 
 // A Core function's, method's or trait's marker, at the start of its
 // declaration line or first in the marker list above it.
-FUNCTION_ROLE_MARKER: Regex{"^#\[?Builtin\.Role\(\.([A-Z][A-Za-z0-9]*)\)[ ,]"}
+FUNCTION_ROLE_MARKER: Regex{^#\[?Builtin\.Role\(\.([A-Z][A-Za-z0-9]*)\)[ ,]}
 
 FUNCTION_ROLE_PREFIX: "Builtin.Role(."
 
-ROLE_MARKER: Regex{"^#Builtin\.Role\(\.([A-Z][A-Za-z0-9]*)\)$"}
+ROLE_MARKER: Regex{^#Builtin\.Role\(\.([A-Z][A-Za-z0-9]*)\)$}
 
 ROWS_PATH: "Compiler/JetFoundation/Source/Registry/OwnedTraitRows.jet"
 
@@ -72,23 +72,23 @@ DICTIONARY_CLOSE: "    // End of the generated trait markers."
 // The registry the dictionary's trait-marker rows name.
 REGISTRY_NAME: "OWNED_TRAITS"
 
-MODULE_OPEN: Regex{"^([A-Z][A-Za-z]*): module \x7B$"}
+MODULE_OPEN: Regex{^([A-Z][A-Za-z]*): module \x7B$}
 
-TRAIT_OPEN: Regex{"^([A-Z][A-Za-z]*): trait \x7B$"}
+TRAIT_OPEN: Regex{^([A-Z][A-Za-z]*): trait \x7B$}
 
-FLAG: Regex{"^([a-z_]+): Bool\{{true\}}$"}
+FLAG: Regex{^([a-z_]+): Bool\{true\}$}
 
-TEXT: Regex{"^([a-z_]+): String\{{\x22([^\x22\\{{}}]*)\x22\}}$"}
+TEXT: Regex{^([a-z_]+): String\{\x22([^\x22\\{}]*)\x22\}$}
 
-ASSOCIATED: Regex{"^([A-Z][A-Za-z]*): type$"}
+ASSOCIATED: Regex{^([A-Z][A-Za-z]*): type$}
 
-METHOD_OPEN: Regex{"^[a-z][a-z0-9_]*: fn\("}
+METHOD_OPEN: Regex{^[a-z][a-z0-9_]*: fn\(}
 
-NAME: Regex{"^[A-Z][A-Za-z0-9]*$"}
+NAME: Regex{^[A-Z][A-Za-z0-9]*$}
 
-METHOD_NAME: Regex{"^[a-z][a-z0-9_]*$"}
+METHOD_NAME: Regex{^[a-z][a-z0-9_]*$}
 
-FLAG_COLUMNS: [String]{"local", "bare_bound", "raw_return", "any_receiver", "commutative", "codec", "conversion", "derived", "checked_text", "auto_derive", "bundle", "through_elements"}
+FLAG_COLUMNS: [String]{"local", "bare_bound", "raw_return", "any_receiver", "commutative", "codec", "conversion", "derived", "dsl", "auto_derive", "bundle", "through_elements"}
 
 TEXT_COLUMNS: [String]{"auto_derive_family", "requires", "shares", "declared_in"}
 
@@ -477,7 +477,7 @@ contract_kinds: fn(source: TraitSource) -> [String] Never! {
     if flag(source, "codec") -> kinds.push("codec")
     if flag(source, "conversion") -> kinds.push("conversion")
     if flag(source, "derived") -> kinds.push("derived")
-    if flag(source, "checked_text") -> kinds.push("checked_text")
+    if flag(source, "dsl") -> kinds.push("dsl")
     // A role whose trait takes a right-hand operand is an operator's: its
     // one method is the hook the role's operators call.
     if source.role != "" && source.associated.contains("Rhs") -> kinds.push("operator role")
@@ -493,7 +493,7 @@ sole_method: fn(source: TraitSource, context: String, kind: String) -> TraitMeth
 }
 
 // One OWNED_TRAITS row.
-render_row: fn(source: TraitSource, traits: [TraitSource], checked_text_declared: Bool) -> String OwnedTraitRowsError! {
+render_row: fn(source: TraitSource, traits: [TraitSource], dsl_declared: Bool) -> String OwnedTraitRowsError! {
     context: "line {source.line}: trait {source.name}"
     kinds: contract_kinds(source)
     if kinds.len() > 1 {
@@ -555,14 +555,14 @@ render_row: fn(source: TraitSource, traits: [TraitSource], checked_text_declared
             literal_source: render_type(method.params[0].ty, context) ?? return Err(err)
             contract = "OwnedContract.Literal{{source: {literal_source}}}"
         }
-        "checked_text" -> {
+        "dsl" -> {
             if source.methods.len() > 0 || source.associated.len() > 0 {
-                return Err(rows_fail("{context}: `checked_text` takes its methods from {PRELUDE_PATH}"))
+                return Err(rows_fail("{context}: `dsl` takes its methods from {PRELUDE_PATH}"))
             }
-            if !checked_text_declared {
-                return Err(rows_fail("{context}: {PRELUDE_PATH} no longer declares `CheckedText: trait`"))
+            if !dsl_declared {
+                return Err(rows_fail("{context}: {PRELUDE_PATH} no longer declares `DSL: trait`"))
             }
-            contract = "OwnedContract.CheckedText"
+            contract = "OwnedContract.DSL"
         }
         "derived" -> {
             if source.methods.len() > 0 || source.associated.len() > 0 {
@@ -656,13 +656,13 @@ homed: fn(source: TraitSource, homes: [TraitSource]) -> TraitSource OwnedTraitRo
 
 // `homes` holds the declaration of each trait with a `declared_in`
 // (home_traits).
-render_rows: fn(source_text: String, checked_text_declared: Bool, homes: [TraitSource]) -> String OwnedTraitRowsError! {
+render_rows: fn(source_text: String, dsl_declared: Bool, homes: [TraitSource]) -> String OwnedTraitRowsError! {
     traits: read_traits(source_text) ?? return Err(err)
     check_table(traits) ?? return Err(err)
     ^rows: [String]{}
     loop source in traits {
         written: homed(source, homes) ?? return Err(err)
-        rows.push(render_row(written, traits, checked_text_declared) ?? return Err(err))
+        rows.push(render_row(written, traits, dsl_declared) ?? return Err(err))
     }
     Ok("// Source: {SOURCE_PATH}\n// Source SHA-256: {crypto.sha256(source_text).hex()}\n{GENERATED_BY}\n// Every trait the compiler owns, in declaration order; OwnedTraits.jet\n// holds the row shape and the questions its readers ask.\nOWNED_TRAITS: [OwnedTrait]{{\n{rows.join("\n")}\n}}\n")
 }
@@ -856,7 +856,7 @@ generated_files: fn() -[FS]> [TextFile] OwnedTraitRowsError! {
     source_text: read_text(SOURCE_PATH) ?? return Err(err)
     prelude: read_text(PRELUDE_PATH) ?? return Err(err)
     homes: home_traits(source_text) ?? return Err(err)
-    rows: render_rows(source_text, prelude.contains(CHECKED_TEXT_DECLARATION), homes) ?? return Err(err)
+    rows: render_rows(source_text, prelude.contains(DSL_DECLARATION), homes) ?? return Err(err)
     dictionary: read_text(DICTIONARY_PATH) ?? return Err(err)
     block: render_dictionary_rows(source_text) ?? return Err(err)
     next_dictionary: replace_block(dictionary, DICTIONARY_OPEN, DICTIONARY_CLOSE, DICTIONARY_PATH, block) ?? return Err(err)

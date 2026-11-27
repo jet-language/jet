@@ -1,0 +1,30 @@
+// A `Type{...}` body reads as a raw DSL body only when ordinary Jet lexing
+// or parsing cannot take it. Ordinary record literals stay records: a lint
+// raised inside a field value, or braces nested in a string interpolation,
+// never turn the body into foreign text.
+use jet_parser.[parse_source]
+
+dsl_body_count: fn(source: String) -> Int {
+    parsed: parse_source(source.replace("|", "\n").bytes())
+    text: "{parsed.program:Debug}"
+    text.split("DSL {{").len() - 1
+}
+
+#Test("record_literal_with_a_linted_else_if_field_stays_a_record") {
+    assert_eq(dsl_body_count(`f: fn() {|    s: S{v: if a -> 2 else if b -> 1 else -> 0}|}|`), 0)
+}
+
+#Test("record_literal_with_nested_braces_in_an_interpolation_stays_a_record") {
+    assert_eq(dsl_body_count(`f: fn() {|    s: E.I{raw: Val("{Int{byte}}"), id: 1}|}|`), 0)
+}
+
+#Test("record_literals_with_plain_fields_stay_records") {
+    assert_eq(dsl_body_count(`f: fn() {|    s: S{v: 1, w: if a -> 2 else -> 0}|}|`), 0)
+    assert_eq(dsl_body_count(`f: fn() {|    s: E.I{value: (Int{byte}), id: 1}|}|`), 0)
+}
+
+#Test("foreign_text_bodies_read_as_dsl_bodies") {
+    assert_eq(dsl_body_count(`f: fn() {|    r: Regex{[a-z]+\d{2}}|}|`), 1)
+    assert_eq(dsl_body_count(`f: fn() {|    u: URL{https://example.com/a}|}|`), 1)
+    assert_eq(dsl_body_count(`f: fn() {|    q: SQL{SELECT id FROM t WHERE id = {id}}|}|`), 1)
+}

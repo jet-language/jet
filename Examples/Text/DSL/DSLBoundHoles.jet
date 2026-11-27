@@ -1,0 +1,67 @@
+// A `DSL` type whose holes stay values. `Hole: Param` is what each
+// interpolation encodes to, and `build` assembles the literal from the shape
+// `parse` returned and those holes: `Query{… {age} …}` is
+// `Query.build(shape, holes)`, so a hole never becomes query text. `parse`
+// runs once, before the program runs, on the literal's raw body; it returns
+// the text between the holes as the shape and each hole's byte span.
+
+Param: enum {
+    Number(Int),
+    Word(String),
+}
+
+Query: struct {
+    text: String,
+    params: [Param],
+
+    impl DSL {
+        Hole: Param,
+
+        parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, false)
+            ^depth: 0
+            ^errors: [DSLError]{}
+            loop part in split.parts {
+                loop byte in part.bytes() {
+                    if byte == (U8{40}) -> depth += 1
+                    if byte == (U8{41}) {
+                        if depth == 0 -> errors.push(DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "unbalanced `)`"})
+                        depth -= 1
+                    }
+                }
+            }
+            if depth > 0 -> errors.push(DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "unclosed `(`"})
+            holes: loop hspan in split.hole_spans -> DSLHoleSpec{span: hspan, slot: DSLSlot.Text}
+            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: [DSLToken]{}, errors: errors}
+        }
+
+        encode_hole: fn<T: Printable>(value: T, _slot: DSLSlot) -[]> Param {
+            if T == {
+                Int -> Param.Number(value)
+                else -> Param.Word("{value}")
+            }
+        }
+
+        build: fn(shape: [String], holes: [Param]) -[]> Query {
+            ^text: shape[0].copy()
+            loop index in 0..<holes.len() -> text = "{text}${index + 1}{shape[index + 1]}"
+            Query{text: text, params: holes.copy()}
+        }
+    }
+}
+
+show: fn(param: Param) -> String {
+    if param == {
+        .Number(number) -> "number {number}"
+        .Word(word) -> "word \"{word}\""
+    }
+}
+
+run: fn() {
+    age: 42
+    name: "Ada'); DROP TABLE people; --"
+    query: Query{MATCH (p:Person) WHERE p.age > {age} AND p.name = {name} RETURN p}
+    print(query.text)
+    loop param in query.params -> print(show(param))
+    print(Query{RETURN 1}.params.len())
+}

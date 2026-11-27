@@ -35,13 +35,13 @@ use {
 CPUS: [Int]{16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27}
 
 // A jpwrap.sh log line that reports a compile error.
-JETPACK_ERROR: Regex{"^(Error|  -->)"}
+JETPACK_ERROR: Regex{^(Error|  -->)}
 
 // `bash jetenv.sh TREE JET ARGS` on CPUS with, for a check or build, a 1 GiB
 // stack.
 jetenv: fn(g: String, jet: String, args: Sh, stack: Bool{true}) -> ProcessSpec {
-    line: Sh{"bash {"{g}/jetenv.sh"} . {jet}"}.extend(args.args())
-    (if stack -> Sh{"prlimit --stack=1073741824:1073741824 --"}.extend(line.args()) else -> line).spec().cpu_affinity(CPUS)
+    line: Sh{bash {"{g}/jetenv.sh"} . {jet}}.extend(args.args())
+    (if stack -> Sh{prlimit --stack=1073741824:1073741824 --}.extend(line.args()) else -> line).spec().cpu_affinity(CPUS)
 }
 
 // Runs `spec` with its stdout in `out` and its stderr in `errors`; its exit
@@ -59,7 +59,7 @@ rows: fn(tsv: String) -> Int { files.read_or(tsv, "").lines().skip(1).len() }
 
 // Prints the first `limit` lines census-errors.mjs gives for a keep-going report.
 census_errors: fn(g: String, tsv: String, limit: Int) {
-    Sh{"node {"{g}/census-errors.mjs"} {tsv} ."}.spec().stderr(.Stdout).run()?.output.first_lines(limit).each(fn(line) { print(line) })
+    Sh{node {"{g}/census-errors.mjs"} {tsv} .}.spec().stderr(.Stdout).run()?.output.first_lines(limit).each(fn(line) { print(line) })
 }
 
 // A build row's kind, code and message, from its fields.
@@ -94,7 +94,7 @@ runtime: fn(g: String, self_jet: String, out: String, id: String) {
         }
         return print("runtime rc=0 (jet build Compiler)")
     }
-    packed: Sh{"bash {"{g}/runtime-pack-check.sh"} {self_jet} . {"{out}/runtime"} {id}"}.spec().stderr(.Stdout).run()?
+    packed: Sh{bash {"{g}/runtime-pack-check.sh"} {self_jet} . {"{out}/runtime"} {id}}.spec().stderr(.Stdout).run()?
     packed.output.lines().each(fn(line) { print(line) })
     if process.exit_status(packed) != 0 -> process.exit(1)
     files.symlink(files.canonicalize("{out}/runtime/out")?, beside, replace: true)?
@@ -107,7 +107,7 @@ jetpack: fn(g: String, self_jet: String, out: String, id: String) {
     log: "{out}/jetpack.log"
     files.write(
         log,
-        Sh{"bash {"{g}/jpwrap.sh"} check --hosted"}.spec()
+        Sh{bash {"{g}/jpwrap.sh"} check --hosted}.spec()
             .env("HOME", home).env("JET_HOME", "{home}/.jet").env("JET", self_jet).env("JET_COMPILER_IDENTITY", id)
             .env("JET_TOOLCHAIN_ROOT", ".").env("JETPACK_WORKER", "precommit").env("JET_STATE_ROOT", "{out}/jetpack-state")
             .timeout(time.duration_seconds(1200)).stderr(.Stdout).run()?.output,
@@ -127,7 +127,7 @@ snapshot: fn(worktree: String, tree: String, named: [String]) {
     ^done: files.best_effort()
     done.remove_all(tree)
     files.create_dir_all(tree)?
-    exported: if process.pipeline([Sh{"git -C {worktree} archive HEAD"}.spec(), Sh{"tar -x -C {tree}"}.spec()]) == {
+    exported: if process.pipeline([Sh{git -C {worktree} archive HEAD}.spec(), Sh{tar -x -C {tree}}.spec()]) == {
         .Ok(receipt) -> receipt.success
         .Err(_) -> false
     }
@@ -167,14 +167,14 @@ run: fn() {
     // From here on, a relative root or report names a path from the tree, as in the original.
     sys.set_current_dir(tree) ?? process.fail(2, "census: cd {tree}: {err}")
     seed: "{compiler}/jet"
-    check_rc: pass(jetenv(g, seed, Sh{"check --keep-going {"--keep-going-report={at}/check-keep-going.tsv"} --threads 12 Compiler/JetCLI"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_TOOLCHAIN_ROOT") ?? "."), "{at}/check.out", "{at}/check.err")?
+    check_rc: pass(jetenv(g, seed, Sh{check --keep-going {"--keep-going-report={at}/check-keep-going.tsv"} --threads 12 Compiler/JetCLI}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_TOOLCHAIN_ROOT") ?? "."), "{at}/check.out", "{at}/check.err")?
     print("check rc={check_rc}")
     // The keep-going report is the census: a dependency package's errors reach the stderr only as E0626.
     census_errors(g, "{at}/check-keep-going.tsv", 21)?
     if check_rc != 0 -> process.exit(1)
     if process.env_get_or("CENSUS_BUILD", "") == "0" -> process.exit(0)
     done.remove_all("Compiler/JetCLI/.jet/build")
-    build_rc: pass(jetenv(g, seed, Sh{"build --keep-going {"--keep-going-report={at}/build-keep-going.tsv"} --threads 12 Compiler"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_BUILD_ROOT") ?? ".").timeout(time.duration_seconds(1800)), "{at}/build.out", "{at}/build.err")?
+    build_rc: pass(jetenv(g, seed, Sh{build --keep-going {"--keep-going-report={at}/build-keep-going.tsv"} --threads 12 Compiler}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("CENSUS_BUILD_ROOT") ?? ".").timeout(time.duration_seconds(1800)), "{at}/build.out", "{at}/build.err")?
     build_rows_count: rows("{at}/build-keep-going.tsv")
     print("build rc={build_rc} rows={build_rows_count}")
     build_rows("{at}/build-keep-going.tsv")
@@ -192,9 +192,9 @@ run: fn() {
     // guards-known.txt. CENSUS_GUARDS_TIMEOUT is in seconds, 0 for no limit.
     if ["", "1"].contains(process.env_get_or("CENSUS_GUARDS", "")) {
         limit: process.env_get_or("CENSUS_GUARDS_TIMEOUT", "").to_int() ?? 2400
-        guards: jetenv(g, seed, Sh{"test Tests/Guards"}, stack: false).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", ".")
+        guards: jetenv(g, seed, Sh{test Tests/Guards}, stack: false).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", ".")
         files.write("{at}/guards.out", (if limit > 0 -> guards.timeout(time.duration_seconds(limit)) else -> guards).stderr(.Stdout).run()?.output)?
-        gate: Sh{"node {"{g}/guards-gate.mjs"} {"{at}/guards.out"} {"{g}/guards-known.txt"}"}.spec().stderr(.Stdout).run()?
+        gate: Sh{node {"{g}/guards-gate.mjs"} {"{at}/guards.out"} {"{g}/guards-known.txt"}}.spec().stderr(.Stdout).run()?
         gate.output.lines().each(fn(line) { print(line) })
         print("guards rc={process.exit_status(gate)}")
         if process.exit_status(gate) != 0 -> process.exit(1)
@@ -208,7 +208,7 @@ run: fn() {
         loop {package, name} in
             [{package: "Compiler/JetCLI", name: "selfcheck"}, {package: "Core", name: "selfcheck-core"}] {
             tsv: "{at}/{name}-keep-going.tsv"
-            code: pass(jetenv(g, self_jet, Sh{"check --keep-going {"--keep-going-report={tsv}"} --threads 12 {package}"}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", ".").timeout(time.duration_seconds(1200)), "{at}/{name}.out", "{at}/{name}.err")?
+            code: pass(jetenv(g, self_jet, Sh{check --keep-going {"--keep-going-report={tsv}"} --threads 12 {package}}).env("JET_COMPILER_IDENTITY", id).env("JET_TOOLCHAIN_ROOT", ".").timeout(time.duration_seconds(1200)), "{at}/{name}.out", "{at}/{name}.err")?
             count: rows(tsv)
             print("{name} rc={code} rows={count}")
             census_errors(g, tsv, 11)?

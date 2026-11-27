@@ -43,6 +43,7 @@ use {
         measure_expression,
         pipe_value_is_name,
         str_selector_computed,
+        typed_lit_body_as_dsl,
         task_form_of,
         task_form_spelling,
         type_name,
@@ -1302,7 +1303,34 @@ jfmt_fmt_typed_lit: fn(f: ^JetFmt, head: Type?, body: TypedLitBody, span: Span) 
         }
     }
     jfmt_write(^f, "{{")
+    if typed_lit_body_as_dsl(body) != None {
+        if braces.start + 1 <= braces.end - 1 && braces.end - 1 <= f.src_bytes.len() {
+            raw_text: foundation_byte_text(f.src_bytes, braces.start + 1, braces.end - 1)
+            jfmt_write(^f, raw_text)
+        }
+        loop f.comment_i < f.comments.len() && f.comments[f.comment_i].span.start < braces.end {
+            f.comment_i += 1
+        }
+        jfmt_write(^f, "}}")
+        return
+    }
     multiline: jfmt_source_span_multiline(f, braces)
+    // Preserve nominal single-line `Type{...}` bodies verbatim (e.g.
+    // `Path{src/main.jet}`, `Complex{3 + 4i}`, `Complex{x + y * i}`) when
+    // the body is not a string literal, so formatter never inserts spaces
+    // around `/` or rewrites DSL notation.
+    if !multiline && head == .Val(head_ty) && head_ty == .Named(_) && body == .Value(val_expr) {
+        is_str: if val_expr == .Str(_, _, _) -> true else -> false
+        if !is_str && braces.start + 1 <= braces.end - 1 && braces.end - 1 <= f.src_bytes.len() {
+            raw_text: foundation_byte_text(f.src_bytes, braces.start + 1, braces.end - 1)
+            jfmt_write(^f, raw_text)
+            loop f.comment_i < f.comments.len() && f.comments[f.comment_i].span.start < braces.end {
+                f.comment_i += 1
+            }
+            jfmt_write(^f, "}}")
+            return
+        }
+    }
     if multiline {
         jfmt_newline(^f)
         f.indent += 1
@@ -1363,8 +1391,6 @@ jfmt_fmt_typed_lit: fn(f: ^JetFmt, head: Type?, body: TypedLitBody, span: Span) 
         }
         .Value(value) -> {
             if multiline -> jfmt_emit_leading(^f, expr_span(value).start)
-            // Only a headed body (`Regex{"\d+"}`) keeps its backslashes as
-            // written; a bare `{"\\d+"}` is an ordinary string.
             if {
                 head != None && value == .Str(parts, string_span, _) -> {
                     jfmt_fmt_typed_head_str(^f, parts, string_span)
@@ -2668,6 +2694,7 @@ jfmt_fmt_byte_text_parts: fn(f: ^JetFmt, parts: [ByteTextPart]) Never! {
             .Bytes(values) -> {
                 loop value in values -> jfmt_write(^f, "\\x{jfmt_hex2(Int{value})}")
             }
+            .DSL(raw, _, _) -> { jfmt_write(^f, raw) }
         }
     }
     jfmt_write(^f, "\"")

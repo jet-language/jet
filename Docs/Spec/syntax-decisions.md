@@ -83,8 +83,8 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `fn(^T) / fn(^^T)` | a function type marks a written input `^` and a taken one `^^`, as a declaration does (`action: fn(^Mobj)`); a function or lambda fits it only when its marks match (E0227), and a call through it marks each changed named argument (`st.action(^m)`) |
 | `^self.field / ^self.[a, b]` | stated receiver field footprint: the record fields a method may read or change, checked against its body (E0231) and published in the API snapshot; reuses member spread `.[` |
 | `T{expr}` | field default |
-| `Name{"…"}` | checked text head |
-| `Name: Grammar{"""…"""}` | declaring grammar head: a module binding whose checked head resolves through the module's `use` table to `core.grammar.Grammar`, never by its spelling, declares the types, `parse` and `print` of its rule notation; the binding is PascalCase, the name of its start rule, not an ALL_CAPS constant |
+| `Name{…}` | DSL head: the body between the braces is raw text that the type's `DSL` impl parses before the program runs, with `{expr}` holes |
+| `Name: Grammar{…}` | declaring grammar head: a module binding whose DSL head resolves through the module's `use` table to `core.grammar.Grammar`, never by its spelling, declares the types, `parse` and `print` of its rule notation; the binding is PascalCase, the name of its start rule, not an ALL_CAPS constant |
 | `{ … }` | record, the unnamed struct: `{x: 1, y: 2}` as a value, `{min: Int, max: Int}` as a type, `{min, max}: bounds` as a destructure; braces hold a record when every entry is a field or a pun and a colon or comma appears, so `{x}` is a block, `{x, y}` and `{x: x}` are records and `{}` is a block; where a struct type is expected the same braces build it; a value body (after a signature with a result, a lambda head, an arm's arrow, or a value-giving marker block such as `#run`) holds a record when a comma separates field or pun members at its top level, or when its declared result carries a value and its only line is `name: value` whose value does not start with `loop`; otherwise it holds code, and braces after a control head hold code; a paren tuple `(x: 1)` is not Jet syntax |
 | `loop x in xs -> item / Head{loop x in xs -> item}` | yielding loop: in value position a finite loop yields one item per accepted pass, in loop order; a bare one builds a List and ignores the expected type; a typed set or map head holding one loop in place of its items builds that collection, a map loop yielding `key: value` where a later key replaces an earlier one; items beside a loop in one head are a build error |
 | <code>`</code> | raw ordinary String fence |
@@ -124,14 +124,14 @@ lexer keyword, so `priv(package)` keeps its module-visibility meaning.
 
 ### Grammar literals
 
-A module-level binding `Name: Grammar{"""…"""}` declares a grammar whenever its
+A module-level binding `Name: Grammar{…}` declares a grammar whenever its
 head resolves through the module's `use` table to `core.grammar.Grammar` (never
 by spelling alone). `Name` is the PascalCase name of the grammar's start rule,
 not an ALL_CAPS constant. Lowercase rules define parser rules (`# Case`
 alternatives, `name=…` fields, `name+=…` list fields, `<assoc=right>` for
 right-associative operators); uppercase rules define lexer tokens (`fragment`
 helpers, `-> skip` trivia, `'…'i` ASCII case-insensitive literals); and
-`HOLE<slot=SlotName>` declares typed interpolation positions for `CheckedText`
+`HOLE<slot=SlotName>` declares typed interpolation positions for `DSL`
 heads (`parse_parts` and `check_parts`). Core surfaces that define a grammar
 under `Syntax/` (such as `Core/Net/Syntax/URL.jet` and
 `Core/Regex/Syntax/Regex.jet`) use that grammar directly as both parser and

@@ -14,7 +14,7 @@ each lesson teaches the safe default first.
 | 1 | [Basics](Basics/) | Values, output, loops, branches and functions: the shortest path through Jet. |
 | 2 | [Types](Types/) | Structs, enums, optionals, traits, patterns and units of measure. |
 | 3 | [Collections](Collections/) | Lists, maps, sets, queues and the iterator adapters over them. |
-| 4 | [Text](Text/) | Strings, formatting, Unicode, regular expressions and checked text. |
+| 4 | [Text](Text/) | Strings, formatting, Unicode, regular expressions and DSL literals. |
 | 5 | [Math](Math/) | Numbers, exact arithmetic, operators, randomness and numeric compute. |
 | 6 | [Memory](Memory/) | Ownership, views, shared state, allocation and the unsafe tier. |
 | 7 | [ErrorsAndEffects](ErrorsAndEffects/) | Failures and how they travel, effects and authority, and contracts. |

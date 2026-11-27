@@ -1,0 +1,37 @@
+// A `DSL` type's `parse` checks its literal's body before the program runs;
+// an unbalanced skeleton is E2712 at the span `parse` names, whatever the
+// holes hold.
+
+Query: struct {
+    text: String,
+    params: [String],
+
+    impl DSL {
+        Hole: String,
+
+        parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, false)
+            ^depth: 0
+            loop byte in split.parts.join("").bytes() {
+                if byte == (U8{40}) -> depth += 1
+                if byte == (U8{41}) -> depth -= 1
+            }
+            ^errors: [DSLError]{}
+            if depth != 0 -> errors.push(DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "unbalanced parentheses in this query"})
+            holes: loop hspan in split.hole_spans -> DSLHoleSpec{span: hspan, slot: DSLSlot.Text}
+            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: [DSLToken]{}, errors: errors}
+        }
+
+        encode_hole: fn<T: Printable>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
+
+        build: fn(shape: [String], holes: [String]) -[]> Query {
+            Query{text: shape.join("?"), params: holes.copy()}
+        }
+    }
+}
+
+run: fn() {
+    close: ")"
+    query: Query{MATCH (p WHERE p.name = {close}}
+    print(query.text)
+}

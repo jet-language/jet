@@ -103,63 +103,70 @@ vocabulary](vocabulary.md).
   indentation rather than the hole's column. Empty lines (blank lines and a
   trailing empty line after a final newline) receive no indentation prefix so
   no trailing whitespace is added; single-quoted strings, raw backtick strings,
-  and checked text heads (`SQL`, `HTML`, `Sh`) do not rewrite interpolated
+  and DSL heads (`SQL`, `HTML`, `Sh`) do not rewrite interpolated
   lines (see `Examples/Basics/MultilineInterpolationIndent.jet` and
   `Examples/Basics/MultilineInterpolationIndent.out`). An unterminated
   triple-quoted string is E0002 (S70).
-- A checked text head, such as `SQL{"select {table}"}`, is a nominal typed
-  value. Its body is a raw boundary for that head's grammar: backslashes remain
-  literal, while quote, brace, delimiter, and interpolation-hole rules still
-  apply. Plain strings retain the four-entry escape table
-  (D-BOUND-RAW1=A, D-TEXTHEAD-TYPE1=A).
-- `SQL{"…"}`, `HTML{"…"}`, and `Sh{"…"}` use the checked interpolation
-  engine. In `Sh`, literal words become argv items and each hole becomes one
-  argv item; no word splitting, glob expansion, or shell parsing is applied to
-  a hole. In `HTML`, a hole typed `HTML` composes as markup, and any other
-  hole is escaped for where it sits: in text `&`, `<` and `>`; inside an
-  attribute value its quotes as well, and inside an unquoted value its
-  whitespace, `=` and backtick too. Converting a runtime `String` to checked
-  text is E0149; the audited
-  `Sh.raw(text)` operation is the escape hatch. A bare string never silently
-  changes into one of these types (D-TYPEDTEXT1/2, D-FFI-SH1,
+- A DSL head, such as `SQL{select {table}}`, is a nominal typed value whose
+  type implements `DSL`. Its body is written directly between the braces,
+  never in quotes: the body is raw text for that type's grammar, so
+  backslashes and quotes stay literal, `{expr}` is a hole, and `{{`/`}}` write
+  a literal brace. Braces in the body must balance, or the type's
+  `scan_end(source, start)` finds the body's end. A quoted body
+  (`SQL{"…"}`) is retired and is E2726. Plain strings retain the four-entry
+  escape table (D-BOUND-RAW1=A, D-TEXTHEAD-TYPE1=A).
+- `SQL{…}`, `HTML{…}`, and `Sh{…}` keep each hole a value. In `Sh`, literal
+  words become argv items and each hole becomes one argv item; no word
+  splitting, glob expansion, or shell parsing is applied to a hole. In `HTML`,
+  a hole typed `HTML` composes as markup, and any other hole is escaped for
+  where it sits: in text `&`, `<` and `>`; inside an attribute value its
+  quotes as well, and inside an unquoted value its whitespace, `=` and
+  backtick too. Converting a runtime `String` to a DSL type is E0149; the
+  audited `Sh.raw(text)` operation is the escape hatch. A bare string never
+  silently changes into one of these types (D-TYPEDTEXT1/2, D-FFI-SH1,
   D-UNIFYLIT1=A). Jet has no string prefixes: a name written against quoted
   text, such as the retired `sql"…"`, `html"…"` and `sh"…"`, is E0003, and
-  the retired three name their `SQL{"…"}`, `HTML{"…"}` or `Sh{"…"}` head.
-- A checked text type is any nominal with one `CheckedText` impl. Its
-  `check: fn(parts: [String]) -[]> Checked<Shape, Slot> Error!` receives the
-  literal's parts, the text between its holes and never the joined text, and
-  returns `Checked{shape, slots}`: `shape` is what it learned, computed once
-  before the program runs and embedded as constant data, and `slots[i]` the
-  kind of position hole `i` sits in. `Shape` defaults to `[String]` and
-  `Slot` to `TextSlot`. The check always runs, even for an `Error: Never`
-  type, and a failure is E2712, at the line and column of the literal its
-  error names with an `at: TextSpot` field (`TextSpot{part, offset}`, the
-  byte offset in part `part`), else at the literal. An `Error` that is a
-  list of error types (`[GrammarReport]`) reports each item that way. An
-  error whose type implements
-  `Diagnostic` reports under that impl's code and texts, and an error
-  enum's case that holds one value whose type implements it reports that
-  value so; any other gives
-  E2712, whose Why is the error when it is a `String`. Every refused
-  literal reports in one build. A `distinct String`
-  type's literal is the joined text, with each hole passed through
-  `encode_hole(value, slot)`, and its `check` sees that one text. A type
-  that binds `Hole: T` and declares
-  `build: fn(shape: Shape, holes: [Hole]) -[]> Owner` keeps its holes as
-  values: `Owner{"a {x} b"}` is `Owner.build(shape,
-  [Owner.encode_hole(x, slots[0])])` with the shape and slots `check`
-  returned for `["a ", " b"]`, so `build` never parses again at run time.
-  `Owner.from(text)` is `check([text])`. Such a literal adds no failure route
-  to the function it is in: a failure of `encode_hole` or `build` stops the
-  program at the literal, as a rejected run-time check does. A type that
-  declares `accepts: fn(slot: Slot, hole: TypeId) -[]> String?` judges each
-  hole of run-time code's literals before the program runs, given the slot
-  the hole sits in and its type's TypeId; a reason it gives is E2715 at the
-  hole, and a type without `accepts` accepts every hole. `Hole` without
-  `build` is E0907, as is a `check` that does not return `Checked<Shape,
-  Slot>` with the type's `Error` (D-TEXTHEAD-HOLES1=A;
-  Examples/Text/CheckedText/CheckedTextBoundHoles.jet).
-- A grammar literal `Name: Grammar{"""…"""}` (with `Grammar` resolved to
+  the retired three name their `SQL{…}`, `HTML{…}` or `Sh{…}` head.
+- A DSL type is any nominal with one `DSL` impl. Its
+  `parse: fn(raw: String) -[]> DSLParseResult<Shape, Slot>` receives the
+  literal's raw body, holes included as written, and runs before the program
+  runs. It returns `DSLParseResult{shape, holes, tokens, errors}`: `shape`
+  (`Shape?`) is what it learned, embedded as constant data; `holes` lists one
+  `DSLHoleSpec{span, slot}` per hole, the byte span of the hole's expression
+  in the body and the kind of position it sits in; `tokens` are
+  `DSLToken{span, kind, modifiers}` semantic tokens for editors; and
+  `errors` are `DSLError{span, message, why, fix, code}`. `Shape` defaults to
+  `[String]`, `Slot` to `DSLSlot` and `Hole` to `String`.
+  `DSLSpan.split_holes` splits a body into its parts and hole spans for
+  parsers that only need the text between holes. Every `DSLError` reports at
+  the byte its span starts at in the body, with the error's message, `why`
+  and `fix`, under its `code` when that names a registered diagnostic (an
+  empty `why` then reads that row's) and as E2712 otherwise; a `Grammar{…}`
+  literal reports each fault under its kind's code (E2716–E2725). Every
+  refused literal reports in one build. A type may
+  declare `grammar: fn() -[]> Grammar?` instead of `parse`; a type needs one
+  of the two. A `distinct String` type's literal is the joined text, with
+  each hole passed through `encode_hole(value, slot)`; the joined text is not
+  parsed again. Any other DSL type binds `Hole: T` and declares
+  `build: fn(shape: Shape, holes: [Hole]) -[]> Owner`, which keeps its holes
+  as values: `Owner{a {x} b}` is `Owner.build(shape,
+  [Owner.encode_hole(x, slot)])` with the shape and slot `parse` returned for
+  `a {x} b`, so `build` never parses again at run time. For a
+  type without `build` (a `distinct String`), `Owner.from(text)` runs `parse(text)` at run time
+  and returns `Owner String!`, failing with the first error's message (a
+  `parse` that itself fails stops the program at the call), and
+  `Owner.raw(text)` skips `parse` and is E0387 outside `#Unsafe`. A literal
+  adds no failure route to the function it is in: a failure of
+  `encode_hole` or `build` stops the program at the literal, as a rejected
+  run-time check does. A type that declares
+  `accepts: fn(slot: Slot, hole: TypeId) -[]> String?` judges each hole of
+  run-time code's literals before the program runs, given the slot the hole
+  sits in and its type's TypeId; a reason it gives is E2715 at the hole, and
+  a type without `accepts` accepts every hole. A `DSL` method whose
+  signature does not match the trait is E0907, and a missing required method
+  is E0906 (D-TEXTHEAD-HOLES1=A; Examples/Text/DSL/DSLBoundHoles.jet,
+  Examples/Text/DSL/UnifiedDSL.jet).
+- A grammar literal `Name: Grammar{…}` (with `Grammar` resolved to
   `core.grammar.Grammar`) checks its rule notation while building and expands
   into one nominal struct or enum per parser rule, plus `NameRule` and
   `NameToken` enums (`Name` names the start rule in PascalCase). Lowercase
@@ -173,14 +180,14 @@ vocabulary](vocabulary.md).
   through the grammar's checked printer plan. A grammar that declares
   interpolation holes via `HOLE<slot=SlotName>` also generates a `NameSlot`
   enum plus `parse_parts(parts)` and `check_parts(parts)` returning
-  `Checked<[String], NameSlot> [GrammarError]!` for `CheckedText` heads.
+  `Checked<[String], NameSlot> [GrammarError]!` for `DSL` heads.
   Grammar analysis refuses notation errors, undefined rules, start-rule
   mismatches, non-operator left recursion, ambiguity within three tokens,
   empty repeats, token clashes, invalid field shapes, and unprintable token
   pairs while building (`Examples/Text/Grammar/{Ini,Calc,LogLine,Heads}.jet`).
   Core's `URL` (`Core/Net/Syntax/URL.jet`) and `Regex`
   (`Core/Regex/Syntax/Regex.jet`) surfaces parse and validate directly through
-  their `Grammar{"""…"""}` definitions without hand-written parser fallbacks.
+  their `Grammar{…}` definitions without hand-written parser fallbacks.
 - A marker is a struct whose fields are its arguments, with one
   `impl Marker { … }` block in its body. `Marker` is a Core trait
   (core.prelude) whose constants are the settings: `sites: [Site]`,
@@ -354,8 +361,10 @@ vocabulary](vocabulary.md).
   parameters, fields, bindings, and operations with a `Decimal` operand), bare
   decimal literals parse directly as exact `Decimal` with zero binary-float
   rounding loss, while `Float` and `Decimal` variables remain strictly
-  separated. Suffix `i` builds a `Complex` imaginary part and suffixes `j` and `k`
-  build `Quaternion` parts, so `1 + 2i + 3j + 4k` is a `core.math` `Quaternion`
+  separated. Number literals take no `i`, `j` or `k` suffix: `Complex` and
+  `Quaternion` are DSL types whose bodies write those units, so
+  `Complex{3 + 4i}` is a `core.math` `Complex` and
+  `Quaternion{1 + 2i + 3j + 4k}` a `Quaternion`
   whose `*` operator computes the Hamilton product and whose
   `Quaternion.from_axis_angle` and `.rotate(Vec3)` perform 3D rotations.
 - `F16` represents IEEE 754 binary16 half-precision floats (`F16{1.5}` constructs
@@ -575,7 +584,7 @@ global starts from a fresh carrier made at its first use. A point's name may
 be snake_case or ALL_CAPS, and its constructor is refused anywhere else
 (E0644). `NAME: event.new<T>()` still declares an event point while Core's
 own `app.LIFECYCLE` is written that way. Any other global holding an event is
-E0643. A global `Name: Grammar{"""…"""}` declares a grammar when its head
+E0643. A global `Name: Grammar{…}` declares a grammar when its head
 resolves through the file's `use` table to `core.grammar.Grammar`, through an
 imported item or a module alias, never by its spelling: its name is the
 PascalCase name of the start rule, not an ALL_CAPS constant (E0357), and a
@@ -3123,7 +3132,7 @@ returns to design review instead of creating a second boundary mechanism
 
 | Time | Schema named by | Checked by | Evolves by | Fact left |
 | --- | --- | --- | --- | --- |
-| comptime — literal | the checked text type from D-TEXTHEAD-TYPE1 | the type checker and E2712 | source edits | the typed source expression; no runtime origin is needed |
+| comptime — literal | the DSL type from D-TEXTHEAD-TYPE1 | the type checker and E2712 | source edits | the typed source expression; no runtime origin is needed |
 | build — manifest | the closed manifest vocabulary from D-CONF | manifest validation and registered errors | editions and explicit manifest changes | parsed manifest identity and its provenance |
 | build — dependency | the lockfile entry and content hash | E1204 hash verification and the trust gate | re-resolution, lockfile update, or edition change | locked bytes, hash, and trust decision |
 | link — foreign signature | the binder descriptor from D-FFI-UNIFY1 | the language binder and link checks | explicit rebind or descriptor change | the foreign effect leaf and link provenance |
@@ -3133,7 +3142,7 @@ The ratified instances use the same grid:
 
 | Instance | Grid cell | Existing rule |
 | --- | --- | --- |
-| literal | comptime / typed literal | D-TEXTHEAD-TYPE1 and E2712 reject unchecked checked-text bodies |
+| literal | comptime / typed literal | D-TEXTHEAD-TYPE1 and E2712 reject DSL bodies their type's `parse` refuses |
 | manifest | build / manifest | D-CONF names accepted fields and manifest diagnostics reject other shapes |
 | dependency | build / dependency | E1204 binds resolved bytes to the lockfile hash; trust commands record the grant decision |
 | link | link / foreign signature | D-FFI-UNIFY1 gives a foreign declaration one binder descriptor and one effect leaf |
@@ -3438,7 +3447,7 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `Meta` | compiler operations of library code running inside the compiler: `Meta.Generate`, `Meta.Include`, and the expert `Meta.Code` family |
 
 Database operations carry three safety layers on top of `DB.Read`, `DB.Write`,
-and `DB.Schema`. Every `SQL{"…"}` literal infers a `SQLClass` (`Query`,
+and `DB.Schema`. Every `SQL{…}` literal infers a `SQLClass` (`Query`,
 `Mutation`, `Schema`, or `Dynamic`) that is sealed with its bound values and
 verified across function return, storage, and web decode; every receiving
 database method (`query`/`query_one`/`live` for `Query`, `execute` for
@@ -3858,7 +3867,7 @@ impl Square.Shape {
 Every implementation must fit the bound or E0742 is reported. An impl method
 that writes no row takes the trait's bound as its ceiling, so
 `area: fn(self) -> Int { … }` is pure here; this holds for the Prelude's
-`CheckedText.check` and `encode_hole` too. A call through a trait value counts
+`DSL.parse` and `encode_hole` too. A call through a trait value counts
 with the trait method's declared row. With no row, it counts with the ceiling
 of the trait's `#FX(...)` cap, and with neither, with the union of every
 implementation of the method in the program, in any package. A dynamic call

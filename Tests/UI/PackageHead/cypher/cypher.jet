@@ -1,43 +1,31 @@
 // @fixture_module
-// A package's checked text head: `check` rejects an unbalanced query with
-// the package's own reason, reported as E2712's Why through the error's
-// `Diagnostic` impl.
-#Error
-CypherError: struct {
-    reason: String,
-
-    impl Diagnostic {
-        code: "E2712",
-
-        what: fn(self) -> String { "this checked text type rejected its body" }
-
-        why: fn(self) -> String { "{self.reason}" }
-
-        fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
-    }
-}
-
+// A package's `DSL` head: `parse` rejects an unbalanced query with the
+// package's own reason, reported as E2712's Why at the open bracket.
 Cypher: struct {
     text: String,
     params: [String],
 
-    impl CheckedText {
-        Error: CypherError,
+    impl DSL {
         Hole: String,
 
-        check: fn(parts: [String]) -[]> Checked<[String], TextSlot> CypherError! {
-            ^depth: 0
-            loop part in parts {
-                loop byte in part.bytes() {
-                    if byte == (U8{40}) -> depth += 1
-                    if byte == (U8{41}) -> depth -= 1
+        parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, false)
+            ^errors: [DSLError]{}
+            ^opens: [Int]{}
+            loop (offset, byte) in raw.bytes() {
+                if byte == (U8{40}) -> opens.push(offset)
+                if byte == (U8{41}) {
+                    _: opens.pop()
                 }
             }
-            if depth != 0 -> return Err(CypherError{reason: "a Cypher query leaves a bracket open"})
-            Ok(Checked{shape: parts.copy(), slots: loop _ in 1..<parts.len() -> TextSlot.Text})
+            loop open in opens {
+                errors.push(DSLError{span: DSLSpan{start: open, end: open + 1}, message: "this Cypher type rejected its body", why: "a Cypher query leaves a bracket open", fix: "close the bracket"})
+            }
+            holes: loop hspan in split.hole_spans -> DSLHoleSpec{span: hspan, slot: DSLSlot.Text}
+            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: [DSLToken]{}, errors: errors}
         }
 
-        encode_hole: fn<T: Printable>(value: T, _slot: TextSlot) -[]> String { "{value}" }
+        encode_hole: fn<T: Printable>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
 
         build: fn(shape: [String], holes: [String]) -[]> Cypher {
             Cypher{text: shape.join("$"), params: holes.copy()}

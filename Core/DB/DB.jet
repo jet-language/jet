@@ -36,7 +36,6 @@ use {
     app.[Live]
     // A row policy is asked as an account by its id.
     auth: core.auth
-    core.grammar.error.[TextSpot]
     sql_syntax: __core_db_syntax_sql
 }
 
@@ -321,7 +320,7 @@ priv db_error: fn(message: String) -> DBError Never! { DBError.Failed(message.co
 priv db_closed: fn() -> DBError Never! { db_error("database connection is closed") }
 
 /// A checked SQL identifier (table, column, index, trigger, schema, or alias)
-/// safe to splice into a `SQL{"..."}` identifier slot via double-quote escaping.
+/// safe to splice into a `SQL{...}` identifier slot via double-quote escaping.
 SQLName: struct {
     name: String,
 
@@ -377,29 +376,6 @@ priv sql_slot_from_code: fn(code: Int) -> SQLSlot Never! {
         sql_syntax.SQL_SLOT_IN_STRING -> SQLSlot.InString
         else -> SQLSlot.Operand
     }
-}
-
-// Why a checked SQL literal was rejected: the compiler reports it under the
-// checked text rejection's code at `at`, with `reason` as its Why.
-#Error
-SQLLiteralError: struct {
-    reason: String,
-    at: TextSpot,
-
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid database query." }
-        detail: fn(self) -> String Never! { "sql literal error: {self.reason}" }
-    }
-}
-
-impl SQLLiteralError.Diagnostic {
-    code: "E2712",
-
-    what: fn(self) -> String { "this checked text type rejected its body" }
-
-    why: fn(self) -> String { "{self.reason}" }
-
-    fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
 }
 
 /// The inferred statement class of a checked or raw `SQL` value:
@@ -617,7 +593,7 @@ priv sql_decode_dbvalue: fn(tree: Dyn, index: Int) -> DBValue FieldError! {
 // Checked SQL: the template text with `?` placeholders plus its bound values,
 // inferred statement class (`Query`, `Mutation`, `Schema`, or `Dynamic`),
 // omission/raw audit facts, and authenticated provenance seal.
-// `SQL{"… {value} …"}` checks SQLite 3.45.0 syntax at build time, binds every
+// `SQL{… {value} …}` checks SQLite 3.45.0 syntax at build time, binds every
 // value hole as a `?` parameter, and requires `SQLName` in identifier slots.
 SQL: struct {
     text: String,
@@ -755,22 +731,43 @@ impl SQL {
     }
 }
 
-impl SQL.CheckedText {
-    Error: SQLLiteralError,
+impl SQL.DSL {
     Hole: SQLHole,
     Slot: SQLSlot,
+    Shape: [String],
 
-    check: fn(parts: [String]) -[]> Checked<[String], SQLSlot> SQLLiteralError! {
-        codes: sql_syntax.sql_check_parts(parts) ?? return Err(SQLLiteralError{reason: err.reason.copy(), at: TextSpot{part: err.part, offset: err.offset}})
-        slots: loop code in codes -> sql_slot_from_code(code)
-        Ok(Checked{shape: parts.copy(), slots: slots})
+    scan_end: fn(source: String, start: Int) -[]> Int? {
+        sql_dsl_scan_end(source, start)
+    }
+
+    parse: fn(raw: String) -[]> DSLParseResult<[String], SQLSlot> {
+        split: DSLSpan.split_holes(raw, false, false, false, true)
+        tokens: sql_dsl_tokens(raw, split.hole_spans)
+        codes: sql_syntax.sql_check_parts(split.parts) ?? {
+            off: DSLSpan.part_offset(split, err.part, err.offset)
+            raw_len: raw.count_bytes()
+            clamped: if off < 0 -> 0 else -> if off > raw_len -> raw_len else -> off
+            end_off: if clamped < raw_len -> clamped + 1 else -> clamped
+            return DSLParseResult{
+                shape: [String]?{None},
+                holes: [DSLHoleSpec<SQLSlot>]{},
+                tokens: tokens,
+                errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the SQL syntax inside `SQL{{...}}`"}},
+            }
+        }
+        ^holes: [DSLHoleSpec<SQLSlot>]{}
+        loop (idx, hspan) in split.hole_spans {
+            slot: if idx < codes.len() -> sql_slot_from_code(codes[idx]) else -> SQLSlot.Operand
+            holes.push(DSLHoleSpec{span: hspan, slot: slot})
+        }
+        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
     }
 
     accepts: fn(slot: SQLSlot, hole: TypeId) -[]> String? {
         if slot == {
             .InString -> Val("a hole cannot sit inside a SQL string literal; drop the quotes and write `{{value}}` so it binds as a parameter")
             .Name -> {
-                if hole.name == "SQLName" -> return None
+                if hole.identity == SQLName.reflect().identity.identity -> return None
                 Val("a SQL identifier slot expects `SQLName`, not `{hole.name}`; construct one with `SQLName.new(...)`")
             }
             .Operand -> {
@@ -799,6 +796,155 @@ impl SQL.CheckedText {
     }
 
     build: fn(shape: [String], holes: [SQLHole]) -[]> SQL { __sql_build(shape, holes) }
+}
+
+priv sql_dsl_scan_end: fn(source: String, start: Int) -[]> Int? Never! {
+    bytes: source.bytes()
+    n: bytes.len()
+    ^i: start
+    ^depth: 1
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 45 && i + 1 < n && (Int{bytes[i + 1]}) == 45 {
+            loop i < n && (Int{bytes[i]}) != 10 -> i += 1
+            next
+        }
+        if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 42 {
+            i += 2
+            loop i + 1 < n && !((Int{bytes[i]}) == 42 && (Int{bytes[i + 1]}) == 47) -> i += 1
+            if i + 1 < n -> i += 2
+            next
+        }
+        if b == 39 {
+            i += 1
+            loop i < n {
+                if (Int{bytes[i]}) == 39 {
+                    if i + 1 < n && (Int{bytes[i + 1]}) == 39 {
+                        i += 2
+                        next
+                    }
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            next
+        }
+        if b == 34 {
+            i += 1
+            loop i < n {
+                if (Int{bytes[i]}) == 34 {
+                    if i + 1 < n && (Int{bytes[i + 1]}) == 34 {
+                        i += 2
+                        next
+                    }
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            next
+        }
+        if b == 123 -> depth += 1
+        else if b == 125 {
+            depth -= 1
+            if depth == 0 -> return Val(i)
+        }
+        i += 1
+    }
+    None
+}
+
+priv sql_dsl_is_keyword: fn(word: String) -> Bool Never! {
+    ^up_bytes: [U8]{}
+    loop b in word.bytes() {
+        c: Int{b}
+        if c >= 97 && c <= 122 -> up_bytes.push(U8{c - 32}) else -> up_bytes.push(b)
+    }
+    up: String.from_bytes(up_bytes) ?? ""
+    if up == {
+        "SELECT" | "FROM" | "WHERE" | "INSERT" | "INTO" | "VALUES" | "UPDATE" | "SET" | "DELETE" | "CREATE" | "DROP" | "ALTER" | "TABLE" | "INDEX" | "VIEW" | "TRIGGER" | "VIRTUAL" | "USING" | "IF" | "NOT" | "EXISTS" | "AND" | "OR" | "IN" | "IS" | "NULL" | "AS" | "ON" | "JOIN" | "LEFT" | "RIGHT" | "INNER" | "OUTER" | "CROSS" | "FULL" | "ORDER" | "GROUP" | "BY" | "HAVING" | "LIMIT" | "OFFSET" | "ASC" | "DESC" | "DISTINCT" | "ALL" | "UNION" | "EXCEPT" | "INTERSECT" | "WITH" | "RECURSIVE" | "CASE" | "WHEN" | "THEN" | "ELSE" | "END" | "BEGIN" | "COMMIT" | "ROLLBACK" | "PRIMARY" | "KEY" | "FOREIGN" | "REFERENCES" | "UNIQUE" | "CHECK" | "DEFAULT" | "AUTOINCREMENT" | "STRICT" | "RETURNING" | "CONFLICT" | "DO" | "NOTHING" | "BETWEEN" | "LIKE" | "GLOB" | "ESCAPE" | "PRAGMA" | "EXPLAIN" | "QUERY" | "PLAN" | "FILTER" | "OVER" | "PARTITION" | "ROWS" | "RANGE" | "UNBOUNDED" | "PRECEDING" | "FOLLOWING" | "CURRENT" | "ROW" | "NULLS" | "FIRST" | "LAST" | "INTEGER" | "INT" | "TEXT" | "REAL" | "BLOB" | "NUMERIC" | "GENERATED" | "ALWAYS" | "STORED" | "COLLATE" | "AFTER" | "BEFORE" | "FOR" | "EACH" | "TRUE" | "FALSE" -> true
+        else -> false
+    }
+}
+
+priv sql_dsl_in_hole: fn(pos: Int, holes: [DSLSpan]) -> Int Never! {
+    loop h in holes {
+        if pos >= h.start - 1 && pos <= h.end -> return h.end + 1
+    }
+    -1
+}
+
+priv sql_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] Never! {
+    bytes: raw.bytes()
+    n: bytes.len()
+    ^tokens: [DSLToken]{}
+    ^i: 0
+    loop i < n {
+        skip_to: sql_dsl_in_hole(i, holes)
+        if skip_to > i {
+            i = skip_to
+            next
+        }
+        b: Int{bytes[i]}
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+            next
+        }
+        if b == 45 && i + 1 < n && (Int{bytes[i + 1]}) == 45 {
+            start: i
+            loop i < n && (Int{bytes[i]}) != 10 -> i += 1
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 9})
+            next
+        }
+        if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 42 {
+            start: i
+            i += 2
+            loop i + 1 < n && !((Int{bytes[i]}) == 42 && (Int{bytes[i + 1]}) == 47) -> i += 1
+            if i + 1 < n -> i += 2
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 9})
+            next
+        }
+        if b == 39 {
+            start: i
+            i += 1
+            loop i < n {
+                if sql_dsl_in_hole(i, holes) > i -> break
+                if (Int{bytes[i]}) == 39 {
+                    if i + 1 < n && (Int{bytes[i + 1]}) == 39 {
+                        i += 2
+                        next
+                    }
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
+            next
+        }
+        if b >= 48 && b <= 57 {
+            start: i
+            loop i < n && (((Int{bytes[i]}) >= 48 && (Int{bytes[i]}) <= 57) || (Int{bytes[i]}) == 46) -> i += 1
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 8})
+            next
+        }
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 {
+            start: i
+            loop i < n && (((Int{bytes[i]}) >= 65 && (Int{bytes[i]}) <= 90) || ((Int{bytes[i]}) >= 97 && (Int{bytes[i]}) <= 122) || ((Int{bytes[i]}) >= 48 && (Int{bytes[i]}) <= 57) || (Int{bytes[i]}) == 95) -> i += 1
+            word: DSLSpan.byte_slice(bytes, start, i)
+            kind: if sql_dsl_is_keyword(word) -> 0 else -> 3
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: kind})
+            next
+        }
+        if b == 61 || b == 60 || b == 62 || b == 33 || b == 43 || b == 45 || b == 42 || b == 47 || b == 37 || b == 44 || b == 59 {
+            tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
+            i += 1
+            next
+        }
+        i += 1
+    }
+    tokens
 }
 
 priv __sql_build: fn(literals: [String], holes: [SQLHole]) -> SQL Never! {
@@ -3940,14 +4086,14 @@ priv live_test_titles: fn(binding: Live<[[String:DBValue]], DBError>) -> String 
     store: open(path)
     tasks: policy("tasks", "owner == user") ?? panic("policy: {err}")
     alice: store.with_policy(tasks, "alice")
-    _: migrate(alice, "tasks-v1", [SQL]{SQL{"CREATE TABLE tasks (owner TEXT, title TEXT)"}}) ?? panic("migrate: {err}")
+    _: migrate(alice, "tasks-v1", [SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) ?? panic("migrate: {err}")
     one: "one"
-    _: alice.execute(SQL{"INSERT INTO tasks (owner, title) VALUES ({"alice"}, {one})"}) ?? panic("insert one: {err}")
-    mine: alice.live(SQL{"SELECT title FROM tasks ORDER BY title"}) ?? panic("live: {err}")
+    _: alice.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({"alice"}, {one})}) ?? panic("insert one: {err}")
+    mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) ?? panic("live: {err}")
     assert_eq(live_test_titles(mine), "[one]")
     // This server's own write re-ran its binding already; the poll skips it.
     two: "two"
-    _: alice.execute(SQL{"INSERT INTO tasks (owner, title) VALUES ({"alice"}, {two})"}) ?? panic("insert two: {err}")
+    _: alice.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({"alice"}, {two})}) ?? panic("insert two: {err}")
     assert_eq(live_test_titles(mine), "[one,two]")
     assert_eq(db_live_polled(path) ?? panic("the poll"), [String]{})
     // Another server writes through a connection of its own, which this
@@ -5676,7 +5822,7 @@ priv reopen_and_check: fn(crash_dir: String, db_name: String, disk: [DiskFile], 
     db_path: "{crash_dir}/{db_name}"
     store: open(db_path)
     // 1. PRAGMA integrity_check MUST return a single row "ok".
-    ic_rows: store.query(SQL{"PRAGMA integrity_check"}) ?? {
+    ic_rows: store.query(SQL{PRAGMA integrity_check}) ?? {
         _: store.close()
         return Err("PRAGMA integrity_check errored: {err.message()}")
     }
@@ -5693,11 +5839,11 @@ priv reopen_and_check: fn(crash_dir: String, db_name: String, disk: [DiskFile], 
         return Err("PRAGMA integrity_check failed: {ic_text}")
     }
     // 2. Query both tables to verify whole-or-absent multi-page atomicity.
-    acc_rows: store.query(SQL{"SELECT id, owner, balance FROM accounts ORDER BY id"}) ?? {
+    acc_rows: store.query(SQL{SELECT id, owner, balance FROM accounts ORDER BY id}) ?? {
         _: store.close()
         return Err("accounts query errored: {err.message()}")
     }
-    tx_rows: store.query(SQL{"SELECT id, amount, note FROM transfers ORDER BY id"}) ?? {
+    tx_rows: store.query(SQL{SELECT id, amount, note FROM transfers ORDER BY id}) ?? {
         _: store.close()
         return Err("transfers query errored: {err.message()}")
     }
@@ -5779,12 +5925,12 @@ priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mod
     trace_path: "{work_dir}/vfs.trace"
     init_store: open(db_path)
     _: migrate(init_store.all_rows(), "ledger-v1", [
-        SQL{"CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, balance INTEGER NOT NULL)"},
-        SQL{"CREATE TABLE transfers (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL, note TEXT NOT NULL)"},
+        SQL{CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, balance INTEGER NOT NULL)},
+        SQL{CREATE TABLE transfers (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL, note TEXT NOT NULL)},
     ]) ?? panic("migrate: {err}")
-    _: init_store.execute(SQL{"INSERT INTO accounts (id, owner, balance) VALUES (1, 'alice', 1000), (2, 'bob', 1000)"}) ?? panic("seed accounts: {err}")
-    _: init_store.execute(SQL{"INSERT INTO transfers (id, amount, note) VALUES (1, 0, 'opening')"}) ?? panic("seed transfers: {err}")
-    ^jm_sql: SQL{"SELECT 1"}
+    _: init_store.execute(SQL{INSERT INTO accounts (id, owner, balance) VALUES (1, 'alice', 1000), (2, 'bob', 1000)}) ?? panic("seed accounts: {err}")
+    _: init_store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (1, 0, 'opening')}) ?? panic("seed transfers: {err}")
+    ^jm_sql: SQL{SELECT 1}
     #Unsafe("configure journal_mode pragma for crash-reopen test") {
         jm_sql = SQL.raw("PRAGMA journal_mode = {journal_mode}", "configure journal_mode") ?? panic("raw pragma: {err}")
     }
@@ -5792,7 +5938,7 @@ priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mod
     assert_eq(jm_rows.len(), 1)
     _: init_store.close()
     store: open(db_path)
-    ^sync_sql: SQL{"SELECT 1"}
+    ^sync_sql: SQL{SELECT 1}
     #Unsafe("configure synchronous pragma for crash-reopen test") {
         sync_sql = SQL.raw("PRAGMA synchronous = {sync_mode}", "configure synchronous") ?? panic("raw pragma: {err}")
     }
@@ -5811,16 +5957,16 @@ priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mod
     assert(store.trace_vfs(Val(trace_path)))
     // Transaction 1: S0 -> S1 (mutates both `accounts` and `transfers` pages).
     tx1: store.begin() ?? panic("tx1 begin: {err}")
-    _: store.execute(SQL{"UPDATE accounts SET balance = 750 WHERE id = 1"}) ?? panic("tx1 u1: {err}")
-    _: store.execute(SQL{"UPDATE accounts SET balance = 1250 WHERE id = 2"}) ?? panic("tx1 u2: {err}")
-    _: store.execute(SQL{"INSERT INTO transfers (id, amount, note) VALUES (2, 250, 'tx1')"}) ?? panic("tx1 ins: {err}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 750 WHERE id = 1}) ?? panic("tx1 u1: {err}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 1250 WHERE id = 2}) ?? panic("tx1 u2: {err}")
+    _: store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (2, 250, 'tx1')}) ?? panic("tx1 ins: {err}")
     tx1.commit() ?? panic("tx1 commit: {err}")
     // Transaction 2: S1 -> S2 (mutates both `accounts` and `transfers` pages).
     tx2: store.begin() ?? panic("tx2 begin: {err}")
-    _: store.execute(SQL{"UPDATE accounts SET balance = 850 WHERE id = 1"}) ?? panic("tx2 u1: {err}")
-    _: store.execute(SQL{"UPDATE accounts SET balance = 1150 WHERE id = 2"}) ?? panic("tx2 u2: {err}")
-    _: store.execute(SQL{"INSERT INTO accounts (id, owner, balance) VALUES (3, 'carol', 500)"}) ?? panic("tx2 ins acc: {err}")
-    _: store.execute(SQL{"INSERT INTO transfers (id, amount, note) VALUES (3, 100, 'tx2')"}) ?? panic("tx2 ins tx: {err}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 850 WHERE id = 1}) ?? panic("tx2 u1: {err}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 1150 WHERE id = 2}) ?? panic("tx2 u2: {err}")
+    _: store.execute(SQL{INSERT INTO accounts (id, owner, balance) VALUES (3, 'carol', 500)}) ?? panic("tx2 ins acc: {err}")
+    _: store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (3, 100, 'tx2')}) ?? panic("tx2 ins tx: {err}")
     tx2.commit() ?? panic("tx2 commit: {err}")
     assert(store.trace_vfs(None))
     _: store.close()
@@ -6351,16 +6497,16 @@ priv record_real_trace: fn(work_dir: String) -[DB, FS]> String Never! {
     db_path: "{work_dir}/refusal.db"
     trace_path: "{work_dir}/vfs.trace"
     s0: open(db_path)
-    _: migrate(s0.all_rows(), "v1", [SQL{"CREATE TABLE kv (k INTEGER PRIMARY KEY, v INTEGER NOT NULL)"}]) ?? panic("migrate: {err}")
-    _: s0.execute(SQL{"INSERT INTO kv (k, v) VALUES (1, 10)"}) ?? panic("seed: {err}")
+    _: migrate(s0.all_rows(), "v1", [SQL{CREATE TABLE kv (k INTEGER PRIMARY KEY, v INTEGER NOT NULL)}]) ?? panic("migrate: {err}")
+    _: s0.execute(SQL{INSERT INTO kv (k, v) VALUES (1, 10)}) ?? panic("seed: {err}")
     _: s0.close()
     s1: open(db_path)
     assert(s1.trace_vfs(Val(trace_path)))
     tx1: s1.begin() ?? panic("tx1: {err}")
-    _: s1.execute(SQL{"UPDATE kv SET v = 20 WHERE k = 1"}) ?? panic("u1: {err}")
+    _: s1.execute(SQL{UPDATE kv SET v = 20 WHERE k = 1}) ?? panic("u1: {err}")
     tx1.commit() ?? panic("c1: {err}")
     tx2: s1.begin() ?? panic("tx2: {err}")
-    _: s1.execute(SQL{"UPDATE kv SET v = 30 WHERE k = 1"}) ?? panic("u2: {err}")
+    _: s1.execute(SQL{UPDATE kv SET v = 30 WHERE k = 1}) ?? panic("u2: {err}")
     tx2.commit() ?? panic("c2: {err}")
     assert(s1.trace_vfs(None))
     _: s1.close()

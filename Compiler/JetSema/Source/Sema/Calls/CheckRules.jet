@@ -41,6 +41,7 @@ use {
         TComptimeValue,
         TUnaryOp,
         Type,
+        TypedLitBody,
         ast_func,
         codable_tag_field,
         codable_untagged,
@@ -56,6 +57,7 @@ use {
         name_column_table,
         name_index,
         name_intern,
+        typed_lit_body_as_dsl,
     ]
     jet_parser.[parse_generated_source]
 }
@@ -1026,7 +1028,7 @@ sema_rule_known_written: fn(graph: SemaRegistrationGraph, module_index: Int, exp
             known: sema_rule_known_written(graph, module_index, value, depth + 1) ?? return None
             return sema_rule_known_path_text(known)
         }
-        return None
+        return sema_rule_known_path_body(body)
     }
     if expression == .Ident(name, _, _) {
         loop constant_index in 0..<graph.modules[module_index].constants.len() {
@@ -1047,8 +1049,17 @@ sema_rule_known_path: fn(expression: Expr, check: ^SemaBodyCheck) -> TComptimeVa
             text: sema_probe_expression(value, Val(Type.String), ^check, ^probe_diagnostics) ?? return None
             return sema_rule_known_path_text(sema_rule_known(text, check) ?? return None)
         }
+        return sema_rule_known_path_body(body)
     }
     None
+}
+
+// The text of a `Path{…}` literal's raw body without holes, which Path.build
+// keeps as Path.from does. A body with a hole is computed by the run.
+sema_rule_known_path_body: fn(body: TypedLitBody) -> TComptimeValue? Never! {
+    dsl: typed_lit_body_as_dsl(body) ?? return None
+    if dsl.raw.contains("{") || dsl.raw.contains("}") -> return None
+    sema_rule_known_path_text(TComptimeValue.String{value: dsl.raw})
 }
 
 // The path a known String `text` names, as Path.from keeps it.

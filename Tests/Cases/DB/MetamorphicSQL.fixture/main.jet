@@ -90,22 +90,22 @@ rows_to_dyn: fn(rows: [[String:db.DBValue]], cols: [String]) -> Dyn Never! {
 
 load_dataset: fn(store: db.Store, data: Dataset, with_index: Bool) -[DB]> db.DBError! {
     ^ddl: [db.SQL]{
-        SQL{"CREATE TABLE items (id INTEGER PRIMARY KEY, cat TEXT, score INTEGER, active INTEGER)"},
-        SQL{"CREATE TABLE tags (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, label TEXT NOT NULL)"},
+        SQL{CREATE TABLE items (id INTEGER PRIMARY KEY, cat TEXT, score INTEGER, active INTEGER)},
+        SQL{CREATE TABLE tags (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, label TEXT NOT NULL)},
     }
     if with_index {
-        ddl.push(SQL{"CREATE INDEX idx_items_cat_score ON items (cat, score)"})
-        ddl.push(SQL{"CREATE INDEX idx_tags_item ON tags (item_id)"})
+        ddl.push(SQL{CREATE INDEX idx_items_cat_score ON items (cat, score)})
+        ddl.push(SQL{CREATE INDEX idx_tags_item ON tags (item_id)})
     }
     _: db.migrate(store.all_rows(), "meta-v1", ddl) ?? return Err(err)
     loop item in data.items {
         cat_val: if item.cat == .Val(s) -> db.DBValue.Text(s.copy()) else -> db.DBValue.Null
         score_val: if item.score == .Val(n) -> db.DBValue.Int(n) else -> db.DBValue.Null
         active_val: if item.active == .Val(n) -> db.DBValue.Int(n) else -> db.DBValue.Null
-        _: store.execute(SQL{"INSERT INTO items (id, cat, score, active) VALUES ({item.id}, {cat_val}, {score_val}, {active_val})"}) ?? return Err(err)
+        _: store.execute(SQL{INSERT INTO items (id, cat, score, active) VALUES ({item.id}, {cat_val}, {score_val}, {active_val})}) ?? return Err(err)
     }
     loop tag in data.tags {
-        _: store.execute(SQL{"INSERT INTO tags (id, item_id, label) VALUES ({tag.id}, {tag.item_id}, {tag.label})"}) ?? return Err(err)
+        _: store.execute(SQL{INSERT INTO tags (id, item_id, label) VALUES ({tag.id}, {tag.item_id}, {tag.label})}) ?? return Err(err)
     }
     Ok()
 }
@@ -292,8 +292,8 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
 
     // 3. Malformed SQL inputs report typed DBError.Failed failures (never panic).
     sql_store: db.open_memory()
-    _: db.migrate(sql_store.all_rows(), "err-v1", [SQL{"CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"}]) ?? panic("migrate: {err}")
-    _: sql_store.execute(SQL{"INSERT INTO t (id, v) VALUES (1, 10)"}) ?? panic("seed t: {err}")
+    _: db.migrate(sql_store.all_rows(), "err-v1", [SQL{CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)}]) ?? panic("migrate: {err}")
+    _: sql_store.execute(SQL{INSERT INTO t (id, v) VALUES (1, 10)}) ?? panic("seed t: {err}")
     bad_queries: [String]{
         "SELECT FROM WHERE",
         "SELECT (1 + 2",
@@ -316,7 +316,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         .Err(.Exists | .Denied) -> panic("expected DBError.Failed for wrong bind count")
     }
     // Duplicate PRIMARY KEY constraint violation.
-    if sql_store.execute(SQL{"INSERT INTO t (id, v) VALUES (1, 99)"}) == {
+    if sql_store.execute(SQL{INSERT INTO t (id, v) VALUES (1, 99)}) == {
         .Ok(_) -> panic("duplicate PK unexpectedly succeeded")
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
         .Err(.Exists | .Denied) -> panic("expected DBError.Failed for duplicate PK")
@@ -329,7 +329,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     bad_magic_path: "{work_dir}/garbage.db"
     files.write(bad_magic_path, "NOT A SQLITE DATABASE FILE -- INVALID HEADER BYTES 0123456789") ?? panic("write garbage: {err}")
     s_bad: db.open(bad_magic_path)
-    if s_bad.query(SQL{"PRAGMA integrity_check"}) == {
+    if s_bad.query(SQL{PRAGMA integrity_check}) == {
         .Ok(_) -> panic("garbage DB unexpectedly passed PRAGMA integrity_check")
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
         .Err(.Exists | .Denied) -> panic("expected DBError.Failed for garbage DB")
@@ -339,10 +339,10 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     // 4b. Truncated DB file (valid DB truncated mid-page 1).
     valid_path: "{work_dir}/valid.db"
     sv: db.open(valid_path)
-    _: db.migrate(sv.all_rows(), "corrupt-v1", [SQL{"CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"}]) ?? panic("migrate valid: {err}")
+    _: db.migrate(sv.all_rows(), "corrupt-v1", [SQL{CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT NOT NULL)}]) ?? panic("migrate valid: {err}")
     loop k in 1..<40 {
         body: "payload-record-number-{k}-with-enough-bytes-to-span-pages"
-        _: sv.execute(SQL{"INSERT INTO docs (id, body) VALUES ({k}, {body})"}) ?? panic("insert valid: {err}")
+        _: sv.execute(SQL{INSERT INTO docs (id, body) VALUES ({k}, {body})}) ?? panic("insert valid: {err}")
     }
     _: sv.close()
     valid_bytes: files.read_bytes(valid_path) ?? panic("read valid db: {err}")
@@ -352,7 +352,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     trunc_path: "{work_dir}/truncated.db"
     files.write_bytes(trunc_path, trunc_bytes) ?? panic("write truncated: {err}")
     s_trunc: db.open(trunc_path)
-    if s_trunc.query(SQL{"PRAGMA integrity_check"}) == {
+    if s_trunc.query(SQL{PRAGMA integrity_check}) == {
         .Ok(rows) -> {
             // Either typed DBError.Failed or non-"ok" integrity_check report.
             assert(rows.len() == 0 || (db.row_text(rows[0], "integrity_check") ?? "") != "ok")
@@ -368,7 +368,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     corrupt_path: "{work_dir}/corrupt_btree.db"
     files.write_bytes(corrupt_path, corrupt_bytes) ?? panic("write corrupt: {err}")
     s_corrupt: db.open(corrupt_path)
-    if s_corrupt.query(SQL{"PRAGMA integrity_check"}) == {
+    if s_corrupt.query(SQL{PRAGMA integrity_check}) == {
         .Ok(rows) -> {
             assert(rows.len() >= 1)
             report: db.row_text(rows[0], "integrity_check") ?? ""

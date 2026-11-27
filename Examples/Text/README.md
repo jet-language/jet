@@ -1,6 +1,6 @@
 # Text
 
-Strings, formatting, Unicode, regular expressions and checked text.
+Strings, formatting, Unicode, regular expressions and DSL literals.
 
 Run a lesson from the repository root, for example `jet run Examples/Text/<Lesson>.jet`. Each lesson's expected output sits beside it as `<Lesson>.out`.
 
@@ -39,20 +39,23 @@ Run a lesson from the repository root, for example `jet run Examples/Text/<Lesso
 - [UUID](UUID.jet)
 - [VersionOrder](VersionOrder.jet) — `a.compare_version(b)` is the order of GNU `sort -V`: digit runs compare as numbers, `~` sorts first, and a file suffix only breaks a tie.
 
-## CheckedText
+## DSL
 
-- [CheckedText](CheckedText/CheckedText/) — Checked text is ordinary nominal data plus one ordinary CheckedText implementation.
-- [CheckedTextRuntimeHole](CheckedText/CheckedTextRuntimeHole.jet) — A checked text literal whose hole is a run-time value is built when it runs: each hole goes through encode_hole, and check sees the complete text.
-- [CheckedTextRuntimeHoleStop](CheckedText/CheckedTextRuntimeHoleStop.jet) — A run-time hole whose complete text fails the type check stops the program at the literal, so no unchecked Token value can exist.
-- [CheckedTextSQL](CheckedText/CheckedTextSQL.jet) — SQL and HTML are library-defined, nominal String-backed types with ordinary `CheckedText` implementations.
-- [CheckedTextType](CheckedText/CheckedTextType.jet)
+- [DSL](DSL/DSL/) — A `DSL` type is ordinary nominal data plus one ordinary `DSL` implementation.
+- [DSLBoundHoles](DSL/DSLBoundHoles.jet) — A `DSL` type whose holes stay values: `build` assembles the literal from the shape `parse` returned and the encoded holes.
+- [DSLNeverRejects](DSL/DSLNeverRejects.jet) — A `DSL` type whose `parse` never reports an error accepts every body.
+- [DSLRuntimeHole](DSL/DSLRuntimeHole.jet) — A `DSL` literal whose hole is a run-time value is built when it runs: each hole goes through `encode_hole`.
+- [DSLRuntimeHoleStop](DSL/DSLRuntimeHoleStop.jet) — An `encode_hole` that refuses a run-time hole's value stops the program at that literal, so no unchecked Token value can exist.
+- [DSLSQL](DSL/DSLSQL.jet) — SQL and HTML are library-defined nominal types with ordinary `DSL` implementations.
+- [DSLType](DSL/DSLType.jet) — A `distinct String` `DSL` type needs only `parse`; `Token.from(text)` runs the same `parse` on run-time text.
+- [UnifiedDSL](DSL/UnifiedDSL.jet) — Every Core `DSL` head, holes, brace-aware `scan_end`, backtick fences, and user grammar-backed and custom `DSL` types.
 
 ## Grammar
 
 - [Ini](Grammar/Ini.jet) — A `Grammar` literal declares a parser: its rules give way to types, and `Ini.parse` reads a document into them or reports the first error by line and column.
 - [Calc](Grammar/Calc.jet) — A rule that names itself on the left is an operator rule: its alternatives bind from tightest to loosest, with `<assoc=right>`, prefix and suffix forms.
 - [LogLine](Grammar/LogLine.jet) — A log line as a grammar: labeled alternatives become enum cases, an unknown level is refused at its line and column, and tokens read in context keep a keyword-shaped word in the message as text.
-- [Heads](Grammar/Heads.jet) — Jet's built-in checked text heads (`SQL`, `HTML`, `Sh`, `URL`, `DateTime`, `Path`, and `Regex`) check their literal bodies before the program runs and type or escape every interpolated hole for its position.
+- [Heads](Grammar/Heads.jet) — Jet's built-in DSL heads (`SQL`, `HTML`, `Sh`, `URL`, `DateTime`, `Path`, and `Regex`) check their literal bodies before the program runs and type or escape every interpolated hole for its position.
 
 ## Unicode
 

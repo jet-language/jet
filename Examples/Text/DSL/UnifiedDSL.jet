@@ -1,0 +1,144 @@
+// One `DSL` trait backs every typed literal head: Core's SQL, HTML, Sh,
+// Regex, Path, URL, DateTime, Complex, Complex32 and Quaternion, and user
+// types, whether grammar-backed (`grammar()`) or with a custom `parse`.
+// Bodies are unquoted; `{expr}` holes are Jet expressions checked in the
+// enclosing scope, and a backtick fence holds a bare `}` in free text.
+use {
+    db: core.db
+    core.db.[SQL, SQLName]
+    core.grammar.[Grammar]
+    core.math.[Complex, Complex32, Quaternion]
+    core.net.url.[URL]
+    core.process.[Sh]
+    core.regex.[Regex]
+    core.text.html.[HTML]
+    core.time.[DateTime]
+}
+
+// A grammar-backed user DSL: `grammar()` supplies parsing and holes.
+KVText: struct {
+    rendered: String,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: [String],
+
+        grammar: fn() -[]> Grammar? {
+            Val(Grammar{
+                doc   : items+=entry+ EOF ;
+                entry : key=IDENT '=' value=NUM ';' ;
+                IDENT : [a-zA-Z_][a-zA-Z0-9_]* ;
+                NUM   : [0-9]+ ;
+                WS    : [ \t\r\n]+ -> skip ;
+            })
+        }
+
+        encode_hole: fn<T: Printable>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
+
+        build: fn(shape: [String], holes: [String]) -[]> KVText {
+            ^out: shape[0].copy()
+            loop i in 0..<holes.len() {
+                out = "{out}{holes[i]}{shape[i + 1]}"
+            }
+            KVText{rendered: out.trim()}
+        }
+    }
+}
+
+// A custom DSL with its own `parse`; a backtick fence holds a bare `}` in
+// its free text.
+CommentLang: struct {
+    body: String,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: String,
+
+        parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
+            DSLParseResult{shape: Val(raw.trim()), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: [DSLToken]{}, errors: [DSLError]{}}
+        }
+
+        build: fn(shape: String, _holes: [String]) -[]> CommentLang { CommentLang{body: shape} }
+    }
+}
+
+// Module-level DSL constants fold while building.
+Z_CONST: Complex{3 + 4i}
+Q_CONST: Quaternion{1 + 2i - 3j + 4k}
+RE_DIGITS: Regex{\d{2,4}}
+
+run: fn() {
+    // SQL: each hole is one bound parameter; `'}'` inside a SQL string does
+    // not end the literal.
+    store: db.open_memory()
+    scope: store.all_rows()
+    tbl: SQL.ident("users") ?? panic("ident")
+    _: db.migrate(scope, "v1", [SQL]{SQL{CREATE TABLE {tbl} (id INTEGER PRIMARY KEY, name TEXT NOT NULL)}}) ?? panic("migrate")
+    user_id: 42
+    user_name: "Ada"
+    insert: SQL{INSERT INTO {tbl} (id, name) VALUES ({user_id}, {user_name})}
+    print("sql template: {insert.template()}")
+    print("sql params: {insert.params().len()}")
+    _: scope.execute(insert) ?? panic("insert")
+    row: scope.query_one(SQL{SELECT name FROM {tbl} WHERE id = {user_id}}) ?? panic("query")
+    print("sql row name: {db.row_text(row, "name") ?? ""}")
+    row_brace: scope.query_one(SQL{SELECT '}' AS ch}) ?? panic("brace query")
+    print("sql brace column: {db.row_text(row_brace, "ch") ?? ""}")
+
+    // HTML: holes are escaped for where they sit; backtick fences hold `}`.
+    evil: "<script>alert(1)</script>"
+    print("html: {HTML{<p class="hi">Hello {evil}</p>}.text()}")
+    fenced: HTML{ `<p>Use } here</p>` }
+    print("html fence: {fenced.text()}")
+    double_fenced: HTML{ ``<p>Code `}` here</p>`` }
+    print("html double fence: {double_fenced.text()}")
+
+    // Sh: words are argv items and each hole is exactly one item.
+    target: "two words"
+    print("sh argv: {Sh{echo --flag {target}}.args()}")
+    quoted_brace: Sh{echo "}"}
+    print("sh quoted brace: {quoted_brace.args()}")
+
+    // Regex: quantifier braces and a `[}]` class stay regex syntax.
+    print("regex 123: {RE_DIGITS.full_match("123")}, 1: {RE_DIGITS.full_match("1")}")
+    brace_class: Regex{[}]}
+    close_brace: "}}"
+    print("regex brace class: {brace_class.full_match(close_brace)}")
+    print("regex email: {Regex{^[a-z]+@[a-z]+\.[a-z]+$}.is_match("ada@jet.dev")}")
+
+    // Path, URL, DateTime.
+    seg: "a/b"
+    held: Path{src/{seg}/main.jet}
+    print("path: {held}")
+    plain: Path{src/main.jet}
+    print("path plain: {plain}")
+    host: "api.jet.dev"
+    u: URL{https://{host}/v1/items?limit=10}
+    print("url host: {u.host()}")
+    print("datetime: {DateTime{2026-04-01T12:00:00Z}}")
+
+    // Complex, Complex32 and Quaternion: constants fold; holes are run-time
+    // values; real field names still build the struct.
+    print("complex const: {Z_CONST.real} + {Z_CONST.imaginary}i")
+    print("quaternion const: {Q_CONST.w} {Q_CONST.x} {Q_CONST.y} {Q_CONST.z}")
+    x: 2.5
+    y: -7.5
+    z_dyn: Complex{x + y * i}
+    print("complex holes: {z_dyn.real} + {z_dyn.imaginary}i")
+    z_mix: Complex{3 - y * i}
+    print("complex mixed: {z_mix.real} + {z_mix.imaginary}i")
+    z_struct: Complex{real: 1.0, imaginary: 2.0}
+    print("complex fields: {z_struct.real} + {z_struct.imaginary}i")
+    z32: Complex32{3 + 4i}
+    print("complex32: {z32.real} + {z32.imaginary}i")
+    q_dyn: Quaternion{1 + x * i - y * j + 4k}
+    print("quaternion holes: {q_dyn.w} {q_dyn.x} {q_dyn.y} {q_dyn.z}")
+
+    // User DSLs: grammar-backed and custom `parse`.
+    val: 99
+    print("kv: {KVText{answer = {val};}.rendered}")
+    commented: CommentLang{ `(* comment with } inside *) ok` }
+    print("comment lang: {commented.body}")
+}

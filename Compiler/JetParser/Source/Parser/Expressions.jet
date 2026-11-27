@@ -41,12 +41,14 @@ use {
         LIST_TYPE_OWNER,
         AST_EMPTY_CALL_ARG_FLAGS,
         ast_empty_lambda_meta,
+        typed_lit_body_dsl,
         diagnostic_from_registry,
         diagnostic_with_edit,
         diagnostic_with_edit_grade,
         expr_map_slot_or,
         expr_span,
         fact_read_kind,
+        foundation_byte_text,
         marker_registered,
         pipe_value_is_name,
         pipe_value_name,
@@ -74,6 +76,7 @@ use {
         TOKEN_DOT_DOT,
         TOKEN_DOT_DOT_DOT,
         TOKEN_DOT_DOT_LT,
+        TOKEN_DSL_BODY,
         TOKEN_EOF,
         TOKEN_EQ,
         TOKEN_EQ_EQ,
@@ -127,6 +130,9 @@ use {
         TOKEN_UNIT_NUMBER,
         StringPart,
         Token,
+        token_decoded,
+        token_string_parts,
+        token_text,
     ]
 }
 
@@ -707,10 +713,88 @@ parser_typed_literal_byte_head: fn(head: Type?) -> Bool Never! {
     }
 }
 
+parser_dsl_source_slice: fn(state: JetParserState, start: Int, end: Int) -> String Never! {
+    if state.sources.len() == 0 || end <= start -> return ""
+    bytes: state.sources[0]
+    rel_start: start - state.source_offset
+    rel_end: end - state.source_offset
+    if rel_start < 0 || rel_end > bytes.len() || rel_end < rel_start -> return ""
+    foundation_byte_text(bytes, rel_start, rel_end)
+}
+
+parser_dsl_balanced_rbrace: fn(state: JetParserState, open_pos: Int) -> Int Never! {
+    ^pos: open_pos + 1
+    ^depth: 1
+    loop pos < state.tokens.len() {
+        k: state.tokens[pos].kind
+        if k == TOKEN_EOF -> return -1
+        if k == TOKEN_LBRACE -> depth += 1
+        if k == TOKEN_RBRACE {
+            depth -= 1
+            if depth == 0 -> return pos
+        }
+        pos += 1
+    }
+    -1
+}
+
+parser_try_dsl_balanced_fallback: fn(state: ^JetParserState, head: Type?, start: Span, lbrace_pos: Int, lbrace_span: Span, saved_diag_len: Int, saved_abort_mark: Int, saved_abort_pos: Int) -> ParsedExpr? {
+    rbrace_pos: parser_dsl_balanced_rbrace(state, lbrace_pos)
+    if rbrace_pos < 0 -> return None
+    loop state.diagnostics.len() > saved_diag_len {
+        ^_: state.diagnostics.pop()
+    }
+    state.abort_mark = saved_abort_mark
+    state.abort_position = saved_abort_pos
+    rbrace_span: state.tokens[rbrace_pos].span
+    state.position = rbrace_pos + 1
+    raw_span: Span{start: lbrace_span.end, end: rbrace_span.start}
+    raw: parser_dsl_source_slice(state, raw_span.start, raw_span.end)
+    span: parser_cover(start, rbrace_span)
+    Val(ParsedExpr{expr: Expr.TypedLit{head: head, body: typed_lit_body_dsl(raw, raw_span, false), span: span, id: parser_node_id(^state)}, span: span})
+}
+
 parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: Span, depth: Int) -> ParsedExpr {
     if parser_shared_cell_head(head) && parser_kind_at(^state, 1) != TOKEN_RBRACE {
         return parser_parse_shared_cell(^state, head, start, depth)
     }
+    // Lexer-emitted raw DSL body (lexically hostile foreign text or Stage-2 override).
+    if parser_current_kind(^state) == TOKEN_LBRACE && parser_kind_at(^state, 1) == TOKEN_DSL_BODY && parser_kind_at(^state, 2) == TOKEN_RBRACE {
+        ^_: parser_bump(^state)
+        body_tok: parser_bump(^state)
+        close: parser_bump(^state)
+        raw: token_text(state.tables[0], body_tok)
+        span: parser_cover(start, close.span)
+        return ParsedExpr{expr: Expr.TypedLit{head: head, body: typed_lit_body_dsl(raw, body_tok.span, false), span: span, id: parser_node_id(^state)}, span: span}
+    }
+    named_head: if head == {
+        Val(ty) -> if ty == {
+            .Named(_) | .Apply(_, _) -> true
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        }
+        None -> false
+    }
+    // Stage 3: backtick raw fence inside `Type{ `...` }` or `Type{ ``...`` }`.
+    if named_head && parser_current_kind(^state) == TOKEN_LBRACE && parser_kind_at(^state, 1) == TOKEN_RAW_STRING {
+        ^after_raw: 2
+        loop parser_kind_at(^state, after_raw) == TOKEN_SEMI -> after_raw += 1
+        if parser_kind_at(^state, after_raw) == TOKEN_RBRACE {
+            ^_: parser_bump(^state)
+            raw_tok: parser_bump(^state)
+            parser_literal_close_terminators(^state)
+            close: parser_bump(^state)
+            decoded: token_decoded(state.tables[0], raw_tok)
+            parts: token_string_parts(state.tables[0], raw_tok)
+            content_span: if parts.len() > 0 -> parts[0].span else -> raw_tok.span
+            span: parser_cover(start, close.span)
+            return ParsedExpr{expr: Expr.TypedLit{head: head, body: typed_lit_body_dsl(decoded, content_span, true), span: span, id: parser_node_id(^state)}, span: span}
+        }
+    }
+    lbrace_pos: state.position
+    lbrace_span: parser_current(^state).span
+    saved_diag_len: state.diagnostics.len()
+    saved_abort_mark: state.abort_mark
+    saved_abort_pos: state.abort_position
     record_head: if head == {
         None -> true
         Val(ty) -> if ty == {
@@ -723,6 +807,11 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
     }
     if record_head && parser_literal_fields_ahead(^state) {
         fields: parser_parse_expression_fields(^state, depth + 1)
+        if named_head && parser_error_since(state, saved_diag_len) {
+            if parser_try_dsl_balanced_fallback(^state, head, start, lbrace_pos, lbrace_span, saved_diag_len, saved_abort_mark, saved_abort_pos) == .Val(fallback) {
+                return fallback
+            }
+        }
         span: parser_cover(start, fields.span)
         if head == None {
             return ParsedExpr{expr: Expr.StructLit{type_name: "", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields.fields.move(), inferred: true, span: span, id: parser_node_id(^state)}, span: span}
@@ -783,16 +872,6 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
         }
         None -> false
     }
-    // A named head may be an alias of a list or map type (`Grid<Int>{[1, 2], [3]}`,
-    // `Table<Int>{"a": 1}`): its items or entries parse like an unnamed literal's,
-    // and sema checks them against the alias's expansion.
-    named_head: if head == {
-        Val(ty) -> if ty == {
-            .Named(_) | .Apply(_, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-        }
-        None -> false
-    }
     first: parser_parse_expression(^state, 1, depth + 1)
     parser_literal_close_terminators(^state)
     // #3739: a map head's lone expression with no `:` stays a one-expression
@@ -831,6 +910,11 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
     }
     parser_literal_close_terminators(^state)
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close a typed literal")
+    if named_head && parser_error_since(state, saved_diag_len) {
+        if parser_try_dsl_balanced_fallback(^state, head, start, lbrace_pos, lbrace_span, saved_diag_len, saved_abort_mark, saved_abort_pos) == .Val(fallback) {
+            return fallback
+        }
+    }
     span: parser_cover(start, close.span)
     ParsedExpr{expr: Expr.TypedLit{head: head, body: body.move(), span: span, id: parser_node_id(^state)}, span: span}
 }

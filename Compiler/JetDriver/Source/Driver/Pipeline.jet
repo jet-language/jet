@@ -86,6 +86,7 @@ use {
         sema_comptime_render_methods,
         SemaComptimeRenderMemo,
         SemaCallSiteFact,
+        SemaComptimeBodyPlace,
         SemaComptimeRequest,
         sema_collect_comptime_declarations,
         sema_checked_shape_defaults,
@@ -171,6 +172,7 @@ use {
         SEMA_PRELUDE_ERROR_SOURCE_PATH,
         SEMA_PRELUDE_RULE_SOURCE_PATH,
         sema_checked_text_reports,
+        sema_dsl_parse_result_errors,
         sema_cli_command_record,
         sema_marker_is_guest_export,
         sema_guest_runtime_binding,
@@ -202,6 +204,9 @@ use {
         sema_eval_probes,
     ]
     jet_foundation.[
+        DSLRegionFact,
+        DSLSemanticTokenFact,
+        typed_lit_body_as_dsl,
         AUTHORITY_AMBIENT_BASIC_EFFECTS,
         AUTHORITY_PANIC_ROOT,
         CORE_ROLE_TYPED_DECODE_READ,
@@ -814,6 +819,7 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
                 source = root.files[unit.file_index].source
             }
         }
+        dsl_facts: jet_driver_extract_dsl_facts(source, graph_module.module_identity, values)
         modules.push(
             JetDriverDocModule{
                 path: path,
@@ -840,6 +846,8 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
                 file_cap: graph.programs[index].file_cap,
                 reexports: sema_public_api_reexports(registration, graph, registered_index),
                 alias_shown: sema_type_alias_shown_params(registration, registered_index, graph.programs[index].items),
+                dsl_tokens: dsl_facts.tokens,
+                dsl_regions: dsl_facts.regions,
             },
         )
     }
@@ -847,6 +855,113 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
         return [JetDriverDocModule]{}
     }
     modules
+}
+
+JetDriverDSLFacts: struct {
+    tokens: [DSLSemanticTokenFact],
+    regions: [DSLRegionFact],
+}
+
+jet_driver_dsl_token_type: fn(kind: String) -> Int Never! {
+    if kind == {
+        "keyword" -> return 0
+        "type" | "tag" | "class" -> return 1
+        "function" | "command" -> return 2
+        "variable" | "ident" -> return 3
+        "parameter" | "flag" -> return 4
+        "property" | "attribute" -> return 5
+        "enumMember" -> return 6
+        "string" -> return 7
+        "number" -> return 8
+        "comment" -> return 9
+        "operator" | "quantifier" -> return 10
+        "namespace" | "scheme" -> return 11
+        "decorator" | "escape" -> return 12
+        else -> return -1
+    }
+}
+
+jet_driver_dsl_unpack_span: fn(value: TComptimeValue) -> Span? Never! {
+    if value == .Struct(_, fields) {
+        ^start: -1
+        ^end: -1
+        loop f in fields {
+            if f.name == "start" && f.value == .Int(v) -> start = v
+            if f.name == "end" && f.value == .Int(v) -> end = v
+        }
+        if start >= 0 && end >= start -> return Val(Span{start: start, end: end})
+    }
+    None
+}
+
+// Extracts semantic tokens and foreign spans from every landed `DSLParseResult`
+// in `values` for `module_identity` — including literals whose `parse` returned
+// errors alongside partial tokens so LSP highlights mid-keystroke edits cleanly.
+jet_driver_extract_dsl_facts: fn(source: String, module_identity: ModuleID, values: [SemaComptimeItemValue]) -> JetDriverDSLFacts Never! {
+    ^tokens: [DSLSemanticTokenFact]{}
+    ^regions: [DSLRegionFact]{}
+    source_len: source.count_bytes()
+    loop item in values {
+        if item.module_identity != module_identity -> next
+        place: item.place ?? next
+        raw_span: place.source
+        if raw_span.start < 0 || raw_span.end > source_len || raw_span.end < raw_span.start -> next
+        unwrapped: if item.value == {
+            .Present(inner) -> inner
+            .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Failed(_) | .Unit | .Function(_) -> item.value
+        }
+        if unwrapped == .Struct(struct_name, fields) {
+            if !struct_name.ends_with("DSLParseResult") -> next
+            ^hole_spans: [Span]{}
+            ^found_tokens: [DSLSemanticTokenFact]{}
+            loop f in fields {
+                if f.name == "holes" && f.value == .List(hole_items) {
+                    loop h_item in hole_items {
+                        if h_item == .Struct(_, h_fields) {
+                            loop hf in h_fields {
+                                if hf.name == "span" {
+                                    if jet_driver_dsl_unpack_span(hf.value) == .Val(rel) {
+                                        lo: raw_span.start + rel.start
+                                        hi: raw_span.start + rel.end
+                                        if lo >= raw_span.start && hi <= raw_span.end && hi > lo {
+                                            hole_spans.push(Span{start: lo, end: hi})
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if f.name == "tokens" && f.value == .List(tok_items) {
+                    loop t_item in tok_items {
+                        if t_item == .Struct(_, t_fields) {
+                            ^t_span: Span?{None}
+                            ^t_kind: -1
+                            ^t_mods: 0
+                            loop tf in t_fields {
+                                if tf.name == "span" -> t_span = jet_driver_dsl_unpack_span(tf.value)
+                                if tf.name == "kind" {
+                                    if tf.value == .Int(k) -> t_kind = k
+                                    if tf.value == .String(ks) -> t_kind = jet_driver_dsl_token_type(ks)
+                                }
+                                if tf.name == "modifiers" && tf.value == .Int(m) -> t_mods = m
+                            }
+                            if t_kind >= 0 && t_span == .Val(rel) {
+                                lo: raw_span.start + rel.start
+                                hi: raw_span.start + rel.end
+                                if lo >= raw_span.start && hi <= raw_span.end && hi > lo {
+                                    found_tokens.push(DSLSemanticTokenFact{span: Span{start: lo, end: hi}, kind: t_kind, modifiers: t_mods})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            regions.push(DSLRegionFact{body_span: raw_span, hole_spans: hole_spans})
+            loop t in found_tokens -> tokens.push(t)
+        }
+    }
+    JetDriverDSLFacts{tokens: tokens, regions: regions}
 }
 
 jet_driver_authority_policy: fn(load: JetDriverLoadResult) -> JetDriverAuthorityPolicy? {
@@ -3490,15 +3605,26 @@ jet_driver_comptime_flush: fn(
             return flushed
         }
         if source.kind == SemaComptimeItemKind.CheckedText {
+            evaluation: source.checked_text ?? {
+                diagnostics.push(jet_driver_diagnostic_at_registration_site(graph, source.module_identity, "E0003", source.span, "a DSL validation item lost its exact method request", "DSL literals evaluate their registered pure `DSL.parse` on the raw body", "preserve the DSL request through staged evaluation"))
+                flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
+                return flushed
+            }
             if value == .Failed(report) {
-                evaluation: source.checked_text ?? {
-                    diagnostics.push(jet_driver_diagnostic_at_registration_site(graph, source.module_identity, "E0003", source.span, "a checked-text validation item lost its exact method request", "CheckedText literals evaluate their registered pure checker on the fully encoded body", "preserve the checked-text request through staged evaluation"))
-                    flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
-                    return flushed
-                }
                 diagnostics.extend(loop diagnostic in sema_checked_text_reports(graph, source.module_identity, evaluation.ty, evaluation.source_expression, report, evaluation.span, evaluation.code, evaluation.what, evaluation.fix) -> jet_driver_attach_registration_source_location(diagnostic, graph, source.module_identity))
-                // The run goes on, so every refused literal reports; it
-                // fails at its end (refused_any).
+                flushed.rejected = true
+                next
+            }
+            ^dsl_raw_span: evaluation.span
+            if evaluation.source_expression == .TypedLit(_, body, _, _) {
+                if typed_lit_body_as_dsl(body) == .Val(dsl_part) -> dsl_raw_span = dsl_part.raw_span
+            }
+            ^dsl_recorded: jet_driver_comptime_item_value(graph.interner, source, value, comptime_request.expression)
+            dsl_recorded.place = Val(SemaComptimeBodyPlace{owner: source.key, source: dsl_raw_span, site: evaluation.span})
+            dsl_errors: sema_dsl_parse_result_errors(evaluation.source_expression, value, evaluation.span, evaluation.code, evaluation.what, evaluation.fix)
+            values.push(dsl_recorded)
+            if dsl_errors.len() > 0 {
+                diagnostics.extend(loop diagnostic in dsl_errors -> jet_driver_attach_registration_source_location(diagnostic, graph, source.module_identity))
                 flushed.rejected = true
                 next
             }
@@ -6417,6 +6543,9 @@ jet_driver_compile_stages: fn(request: JetDriverCompileRequest, preloaded: ^[Jet
         fresh: jet_driver_load_reach(request, use_driven)?
         if request.trace_sink == .Val(sink) -> sink.end("load", fresh.modules.len())
         fresh
+    }
+    if jet_driver_has_errors(load.diagnostics) && load.failed_stage == Val(JetDriverStage.Parse) {
+        jet_driver_dsl_recover_parse_errors(request, ^load)?
     }
     // Under `jet check Core`, each Core name of a higher layer's module
     // (E1012), checked through PackageLayers using the Core manifest's

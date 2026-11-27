@@ -11,7 +11,6 @@ package: {
 
 use {
     unicode: core.text
-    core.grammar.error.[TextSpot]
     html_syntax: __core_text_syntax_html
 }
 
@@ -121,7 +120,7 @@ priv html_slot_from_code: fn(code: Int) -> HTMLSlot Never! {
     }
 }
 
-// Checked HTML markup. `HTML{"…{value}…"}` checks well-formedness and classifies
+// Checked HTML markup. `HTML{…{value}…}` checks well-formedness and classifies
 // every hole at build time through the HTML grammar, escaping each hole for its
 // exact slot: text (`& < >`), quoted attribute (`& < > " '`), unquoted attribute
 // (plus whitespace, `=`, backtick; empty -> `""`), URL start (Go `isSafeURL` ->
@@ -151,15 +150,32 @@ impl HTML {
     raw: fn(text: String) -> HTML Never! { HTML{markup: text.copy()} }
 }
 
-impl HTML.CheckedText {
-    Error: HTMLLiteralError,
+impl HTML.DSL {
     Hole: String,
     Slot: HTMLSlot,
+    Shape: [String],
 
-    check: fn(parts: [String]) -[]> Checked<[String], HTMLSlot> HTMLLiteralError! {
-        codes: html_syntax.html_check_parts(parts) ?? return Err(HTMLLiteralError{reason: err.reason.copy(), at: TextSpot{part: err.part, offset: err.offset}})
-        slots: loop code in codes -> html_slot_from_code(code)
-        Ok(Checked{shape: parts.copy(), slots: slots})
+    parse: fn(raw: String) -[]> DSLParseResult<[String], HTMLSlot> {
+        split: DSLSpan.split_holes(raw, false, false, false, false)
+        tokens: html_dsl_tokens(raw, split.hole_spans)
+        codes: html_syntax.html_check_parts(split.parts) ?? {
+            off: DSLSpan.part_offset(split, err.part, err.offset)
+            raw_len: raw.count_bytes()
+            clamped: if off < 0 -> 0 else -> if off > raw_len -> raw_len else -> off
+            end_off: if clamped < raw_len -> clamped + 1 else -> clamped
+            return DSLParseResult{
+                shape: [String]?{None},
+                holes: [DSLHoleSpec<HTMLSlot>]{},
+                tokens: tokens,
+                errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the HTML markup inside `HTML{{...}}`"}},
+            }
+        }
+        ^holes: [DSLHoleSpec<HTMLSlot>]{}
+        loop (idx, hspan) in split.hole_spans {
+            slot: if idx < codes.len() -> html_slot_from_code(codes[idx]) else -> HTMLSlot.Text
+            holes.push(DSLHoleSpec{span: hspan, slot: slot})
+        }
+        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
     }
 
     accepts: fn(slot: HTMLSlot, _hole: TypeId) -[]> String? {
@@ -200,28 +216,98 @@ impl HTML.CheckedText {
     }
 }
 
-// Why a checked HTML literal was rejected: the compiler reports it under the
-// checked text rejection's code at `at`, with `reason` as its Why.
-#Error
-HTMLLiteralError: struct {
-    reason: String,
-    at: TextSpot,
-
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid HTML syntax." }
-
-        detail: fn(self) -> String Never! { "html literal error at {self.at:Debug}: {self.reason}" }
+priv html_dsl_in_hole: fn(pos: Int, holes: [DSLSpan]) -> Int Never! {
+    loop h in holes {
+        if pos >= h.start - 1 && pos <= h.end -> return h.end + 1
     }
+    -1
 }
 
-impl HTMLLiteralError.Diagnostic {
-    code: "E2712",
+priv html_dsl_name_byte: fn(b: Int) -> Bool Never! {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 58
+}
 
-    what: fn(self) -> String { "this checked text type rejected its body" }
-
-    why: fn(self) -> String { "{self.reason}" }
-
-    fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
+priv html_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] Never! {
+    bytes: raw.bytes()
+    n: bytes.len()
+    ^tokens: [DSLToken]{}
+    ^i: 0
+    loop i < n {
+        skip_to: html_dsl_in_hole(i, holes)
+        if skip_to > i {
+            i = skip_to
+            next
+        }
+        b: Int{bytes[i]}
+        if b == 60 {
+            // Comment `<!-- ... -->`
+            if i + 3 < n && (Int{bytes[i + 1]}) == 33 && (Int{bytes[i + 2]}) == 45 && (Int{bytes[i + 3]}) == 45 {
+                start: i
+                i += 4
+                loop i + 2 < n && !((Int{bytes[i]}) == 45 && (Int{bytes[i + 1]}) == 45 && (Int{bytes[i + 2]}) == 62) -> i += 1
+                if i + 2 < n -> i += 3
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 9})
+                next
+            }
+            // Open/close tag `<tag attr="val">` or `</tag>`
+            op_start: i
+            i += 1
+            if i < n && (Int{bytes[i]}) == 47 -> i += 1
+            tokens.push(DSLToken{span: DSLSpan{start: op_start, end: i}, kind: 10})
+            tag_start: i
+            loop i < n && html_dsl_name_byte(Int{bytes[i]}) -> i += 1
+            if i > tag_start -> tokens.push(DSLToken{span: DSLSpan{start: tag_start, end: i}, kind: 1})
+            loop i < n {
+                hs: html_dsl_in_hole(i, holes)
+                if hs > i {
+                    i = hs
+                    next
+                }
+                tb: Int{bytes[i]}
+                if tb == 32 || tb == 9 || tb == 10 || tb == 13 {
+                    i += 1
+                    next
+                }
+                if tb == 62 {
+                    tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
+                    i += 1
+                    break
+                }
+                if tb == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 62 {
+                    tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 2}, kind: 10})
+                    i += 2
+                    break
+                }
+                if tb == 61 {
+                    tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
+                    i += 1
+                    next
+                }
+                if tb == 34 || tb == 39 {
+                    q: tb
+                    q_start: i
+                    i += 1
+                    loop i < n && (Int{bytes[i]}) != q {
+                        if html_dsl_in_hole(i, holes) > i -> break
+                        i += 1
+                    }
+                    if i < n && (Int{bytes[i]}) == q -> i += 1
+                    tokens.push(DSLToken{span: DSLSpan{start: q_start, end: i}, kind: 7})
+                    next
+                }
+                if html_dsl_name_byte(tb) {
+                    a_start: i
+                    loop i < n && html_dsl_name_byte(Int{bytes[i]}) -> i += 1
+                    tokens.push(DSLToken{span: DSLSpan{start: a_start, end: i}, kind: 5})
+                    next
+                }
+                i += 1
+            }
+            next
+        }
+        i += 1
+    }
+    tokens
 }
 
 entity: fn(name: String) -> String {

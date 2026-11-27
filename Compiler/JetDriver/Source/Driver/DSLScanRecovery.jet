@@ -1,0 +1,451 @@
+// Stage-2 lazy `DSL.scan_end(source, start) -> Int?` recovery and Stage-3
+// unbalanced-brace (`E2727`) diagnostics.
+//
+// Zero-cost on clean files: this module runs ONLY when `jet_driver_load_reach`
+// produced parse errors (`JetDriverStage.Parse`). When a parse error follows an
+// `UpperIdent{` literal whose head implements `DSL`:
+//   1. If `impl Head.DSL` defines `scan_end` (or `grammar`), we lazily evaluate
+//      `Head.scan_end(source, open_brace + 1)` (or `Grammar.dsl_scan_end_opt`)
+//      via the existing `LoopProbe` comptime path and re-parse the failing file
+//      using `parse_source_with_dsl_overrides`.
+//   2. If `Head` is a `DSL` type without a resolving `scan_end` and the literal
+//      has an unbalanced `}` (e.g. bare `HTML{ <p>Use } here</p> }`), we report
+//      `E2727` (`DSLUnbalancedBrace`) suggesting backtick fences `` Head{ `...` } ``.
+use {
+    jet_foundation.[
+        AST_EMPTY_CALL_ARG_FLAGS,
+        AST_NODE_GENERATED,
+        AccessConvention,
+        CallArg,
+        ConstAttr,
+        ConstDef,
+        CtValue,
+        Diagnostic,
+        Expr,
+        Item,
+        Marker,
+        OrFallback,
+        RustConstKind,
+        Span,
+        Stmt,
+        StrPart,
+        Type,
+        TypedLitBody,
+        diagnostic_from_registry,
+        diagnostic_with_source_path,
+        foundation_byte_text,
+        module_text,
+    ]
+    jet_parser.[parse_source_with_dsl_overrides]
+    jet_sema.[SemaRootLoopValue, sema_script_entry]
+}
+
+JetDriverDSLCandidate: struct {
+    head: String,
+    head_start: Int,
+    open_brace: Int,
+    early_close: Int,
+}
+
+JetDriverDSLHeadInfo: struct {
+    is_dsl: Bool,
+    has_scan_end: Bool,
+    has_grammar: Bool,
+}
+
+JET_DRIVER_KNOWN_DSL_HEADS: [String]{
+    "SQL",
+    "HTML",
+    "Sh",
+    "Regex",
+    "Path",
+    "URL",
+    "DateTime",
+    "Grammar",
+    "Complex",
+    "Complex32",
+    "Quaternion",
+}
+
+// Entry point called right after `jet_driver_load_reach` only when parse errors exist.
+jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: ^JetDriverLoadResult) {
+    if !jet_driver_has_errors(load.diagnostics) -> return
+    if load.failed_stage != Val(JetDriverStage.Parse) -> return
+    source_positions: jet_driver_source_file_positions(load.source_files)
+    ^any_recovered: false
+    loop mod_idx in 0..<load.modules.len() {
+        unit_idx: load.modules[mod_idx].source_unit_index
+        if unit_idx < 0 || unit_idx >= load.source_units.len() -> next
+        unit: load.source_units[unit_idx]
+        if jet_driver_unit_is_core(unit) || jet_driver_unit_is_compiler_prelude(unit) -> next
+        source: jet_driver_source_text_at(load.source_files, source_positions, unit.path)
+        if source.count_bytes() == 0 -> next
+        first_err: jet_driver_dsl_first_error_offset(load.diagnostics, unit.path)
+        if first_err < 0 -> next
+        ^overrides: [Int:Int]{}
+        ^current_diags: jet_driver_dsl_unit_diagnostics(load.diagnostics, unit.path)
+        ^current_program: load.modules[mod_idx].program.copy()
+        ^current_first_err: first_err
+        ^round: 0
+        ^resolved_unit: false
+        ^unbalanced_diag: Diagnostic?{None}
+        loop round < 16 {
+            round += 1
+            candidates: jet_driver_dsl_find_candidates(source.bytes(), current_first_err, overrides)
+            if candidates.len() == 0 -> break
+            ^found_override: false
+            loop cand in candidates {
+                info: jet_driver_dsl_head_info(load, cand.head)
+                if !info.is_dsl -> next
+                if info.has_scan_end || info.has_grammar {
+                    scanned: jet_driver_dsl_eval_scan_end(request, load, mod_idx, cand.head, info.has_scan_end, source, cand.open_brace + 1, current_first_err)?
+                    if scanned == .Val(end_pos) && end_pos > cand.open_brace && end_pos < source.count_bytes() && (Int{source.bytes()[end_pos]}) == 125 {
+                        overrides[cand.open_brace] = end_pos
+                        override_spans: jet_driver_dsl_override_spans(overrides)
+                        reparsed: parse_source_with_dsl_overrides(source.bytes(), override_spans)
+                        ^new_diags: [Diagnostic]{}
+                        loop d in reparsed.diagnostics {
+                            new_diags.push(diagnostic_with_source_path(d, unit.path, 0))
+                        }
+                        old_errs: jet_driver_dsl_error_count(current_diags)
+                        new_errs: jet_driver_dsl_error_count(new_diags)
+                        if new_errs < old_errs || new_errs == 0 {
+                            current_program = reparsed.program.move()
+                            current_diags = new_diags
+                            found_override = true
+                            any_recovered = true
+                            if new_errs == 0 {
+                                resolved_unit = true
+                            } else {
+                                current_first_err = jet_driver_dsl_first_error_offset(current_diags, unit.path)
+                            }
+                            break
+                        }
+                    }
+                }
+                if unbalanced_diag == None && jet_driver_dsl_has_later_rbrace(source.bytes(), current_first_err) {
+                    err_span: Span{start: cand.head_start, end: if cand.early_close > cand.head_start -> cand.early_close + 1 else -> cand.open_brace + 1}
+                    diag: diagnostic_from_registry(
+                        "E2727",
+                        err_span,
+                        "unbalanced `}}` inside `{cand.head}{{...}}` DSL literal",
+                        "the body contains an unbalanced closing brace `}}` that ended `{cand.head}{{...}}` early",
+                        "wrap the body in backticks `{cand.head}{{ `...` }}` (or double backticks `{cand.head}{{ ``...`` }}` if the body contains backticks)",
+                    )
+                    unbalanced_diag = Val(diagnostic_with_source_path(diag, unit.path, 0))
+                }
+            }
+            if resolved_unit || !found_override -> break
+        }
+        if overrides.len() > 0 && any_recovered {
+            jet_driver_bind_dependency_imports(^current_program, unit, load.packages)
+            jet_driver_apply_auto_derive_policy(^current_program, unit, load.packages)
+            if load.modules[mod_idx].module_identity == load.entry_module_identity {
+                sema_script_entry(^current_program)
+            }
+            load.modules[mod_idx].program = current_program.move()
+            jet_driver_dsl_replace_unit_diagnostics(^load.diagnostics, unit.path, current_diags)
+        } else if unbalanced_diag == .Val(diag) {
+            jet_driver_dsl_replace_unit_diagnostics(^load.diagnostics, unit.path, [Diagnostic]{diag})
+            // The text after the early `}` parsed as top-level statements it
+            // never was; they would report a second program entry.
+            load.modules[mod_idx].program.script_body.clear()
+        }
+    }
+    if any_recovered && !jet_driver_has_errors(load.diagnostics) {
+        load.failed_stage = None
+        load.complete = true
+    }
+}
+
+jet_driver_dsl_override_spans: fn(overrides: [Int:Int]) -> [Span] Never! {
+    ^spans: [Span]{}
+    loop (open_pos, close_pos) in overrides {
+        spans.push(Span{start: open_pos, end: close_pos})
+    }
+    spans
+}
+
+jet_driver_dsl_first_error_offset: fn(diagnostics: [Diagnostic], path: String) -> Int Never! {
+    ^best: -1
+    loop d in diagnostics {
+        if d.source_path != path -> next
+        if d.severity != 1 -> next
+        if d.span == .Val(sp) {
+            if best < 0 || sp.start < best -> best = sp.start
+        }
+    }
+    best
+}
+
+jet_driver_dsl_unit_diagnostics: fn(diagnostics: [Diagnostic], path: String) -> [Diagnostic] Never! {
+    ^out: [Diagnostic]{}
+    loop d in diagnostics {
+        if d.source_path == path -> out.push(d.copy())
+    }
+    out
+}
+
+jet_driver_dsl_error_count: fn(diagnostics: [Diagnostic]) -> Int Never! {
+    ^count: 0
+    loop d in diagnostics {
+        if d.severity == 1 -> count += 1
+    }
+    count
+}
+
+jet_driver_dsl_replace_unit_diagnostics: fn(diagnostics: ^[Diagnostic], path: String, replacement: [Diagnostic]) Never! {
+    ^kept: [Diagnostic]{}
+    loop d in diagnostics {
+        if d.source_path != path -> kept.push(d.copy())
+    }
+    loop d in replacement -> kept.push(d.copy())
+    diagnostics.clear()
+    loop d in kept -> diagnostics.push(d)
+}
+
+jet_driver_dsl_has_later_rbrace: fn(bytes: [U8], from: Int) -> Bool Never! {
+    ^i: if from < 0 -> 0 else -> from
+    ^newlines: 0
+    loop i < bytes.len() && newlines < 6 {
+        b: Int{bytes[i]}
+        if b == 125 -> return true
+        if b == 10 -> newlines += 1
+        i += 1
+    }
+    false
+}
+
+jet_driver_dsl_is_upper: fn(b: Int) -> Bool Never! { b >= 65 && b <= 90 }
+
+jet_driver_dsl_is_ident: fn(b: Int) -> Bool Never! {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+// Scans backwards from `err_offset` to find `UpperIdent{` literals whose opening
+// brace precedes the error and whose Stage-1 closing brace sits near/before the error.
+jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int:Int]) -> [JetDriverDSLCandidate] Never! {
+    ^all: [JetDriverDSLCandidate]{}
+    limit: if err_offset < bytes.len() -> err_offset else -> bytes.len()
+    ^i: 0
+    loop i < limit {
+        b: Int{bytes[i]}
+        // Skip comments and normal strings while locating candidate heads.
+        if b == 47 && i + 1 < limit && (Int{bytes[i + 1]}) == 47 {
+            loop i < limit && (Int{bytes[i]}) != 10 -> i += 1
+            next
+        }
+        if b == 34 {
+            i += 1
+            loop i < limit {
+                if (Int{bytes[i]}) == 92 && i + 1 < limit {
+                    i += 2
+                    next
+                }
+                if (Int{bytes[i]}) == 34 {
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            next
+        }
+        if jet_driver_dsl_is_upper(b) && (i == 0 || !jet_driver_dsl_is_ident(Int{bytes[i - 1]})) {
+            start: i
+            loop i < limit && jet_driver_dsl_is_ident(Int{bytes[i]}) -> i += 1
+            if i < limit && (Int{bytes[i]}) == 123 {
+                open_pos: i
+                if overrides.get(open_pos) == .Val(skip_end) {
+                    i = skip_end + 1
+                    next
+                }
+                head: foundation_byte_text(bytes, start, open_pos)
+                // Find Stage-1 balanced close brace from `open_pos + 1`.
+                ^depth: 1
+                ^j: open_pos + 1
+                loop j < bytes.len() && depth > 0 {
+                    cb: Int{bytes[j]}
+                    if cb == 123 -> depth += 1
+                    else if cb == 125 -> depth -= 1
+                    if depth == 0 -> break
+                    j += 1
+                }
+                early_close: if depth == 0 -> j else -> -1
+                if early_close < 0 || (early_close <= err_offset + 2 && err_offset - early_close < 256) {
+                    all.push(JetDriverDSLCandidate{head: head, head_start: start, open_brace: open_pos, early_close: early_close})
+                }
+            }
+            next
+        }
+        i += 1
+    }
+    // Check closest preceding candidate first.
+    all.reverse()
+    all
+}
+
+// Checks whether `head` has an `impl Head.DSL` (top-level or inline on
+// struct/enum, or known Core DSL head) and whether that impl defines
+// `scan_end` or `grammar`. A distinct type carries no inline impl blocks;
+// its `impl Head.DSL` is a top-level item.
+jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriverDSLHeadInfo Never! {
+    ^is_dsl: JET_DRIVER_KNOWN_DSL_HEADS.contains(head)
+    ^has_scan_end: false
+    ^has_grammar: false
+    loop loaded in load.modules {
+        loop item in loaded.program.items {
+            if item == .Impl(imp) {
+                trait_name: imp.trait_name ?? next
+                if trait_name != "DSL" && trait_name != "core.prelude.DSL" -> next
+                target_name: imp.type_name
+                if target_name != head && !target_name.ends_with(".{head}") -> next
+                is_dsl = true
+                loop m in imp.methods {
+                    if m.name == "scan_end" -> has_scan_end = true
+                    if m.name == "grammar" -> has_grammar = true
+                }
+            } else if item == .Struct(s) {
+                if s.name != head -> next
+                loop block in s.trait_impls {
+                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> next
+                    is_dsl = true
+                    loop m in block.methods {
+                        if m.name == "scan_end" -> has_scan_end = true
+                        if m.name == "grammar" -> has_grammar = true
+                    }
+                }
+            } else if item == .Enum(e) {
+                if e.name != head -> next
+                loop block in e.trait_impls {
+                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> next
+                    is_dsl = true
+                    loop m in block.methods {
+                        if m.name == "scan_end" -> has_scan_end = true
+                        if m.name == "grammar" -> has_grammar = true
+                    }
+                }
+            }
+        }
+    }
+    JetDriverDSLHeadInfo{is_dsl: is_dsl, has_scan_end: has_scan_end, has_grammar: has_grammar}
+}
+
+// Evaluates `Head.scan_end(source, start)` (or `Grammar.dsl_scan_end_opt(Head.grammar(), source, start)`)
+// lazily using `JetDriverStagesPass.LoopProbe` on a cut-down copy of `load`.
+jet_driver_dsl_eval_scan_end: fn(
+    request: JetDriverCompileRequest,
+    load: JetDriverLoadResult,
+    failing_mod_idx: Int,
+    head: String,
+    has_scan_end: Bool,
+    source: String,
+    start: Int,
+    err_offset: Int,
+) -> Int? Err! {
+    probe_name: "__jet_dsl_scan_end_probe"
+    span: Span{start: 0, end: 0}
+    src_lit: Expr.Str{parts: [StrPart]{StrPart.Lit{text: source}}, span: span, id: AST_NODE_GENERATED}
+    start_lit: Expr.Int{value: start, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
+    int_none: Expr.TypedLit{head: Val(Type.Option{inner: Type.Int}), body: TypedLitBody.Value{value: Expr.Absent{span: span, id: AST_NODE_GENERATED}}, span: span, id: AST_NODE_GENERATED}
+    raw_probe: if has_scan_end -> {
+        Expr.MethodCall{
+            receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
+            method: "scan_end",
+            method_span: span,
+            owner_type_args: [Type]{},
+            type_args: [Type]{},
+            args: [CallArg]{
+                CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+                CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+            },
+            id: AST_NODE_GENERATED,
+        }
+    } else -> {
+        gram_none: Expr.TypedLit{head: Val(Type.Option{inner: Type.Named{name: "Grammar"}}), body: TypedLitBody.Value{value: Expr.Absent{span: span, id: AST_NODE_GENERATED}}, span: span, id: AST_NODE_GENERATED}
+        grammar_call: Expr.OrFallback{
+            value: Expr.MethodCall{
+                receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
+                method: "grammar",
+                method_span: span,
+                owner_type_args: [Type]{},
+                type_args: [Type]{},
+                args: [CallArg]{},
+                id: AST_NODE_GENERATED,
+            },
+            fallback: OrFallback.Value{value: gram_none},
+            is_option: false,
+            span: span,
+            id: AST_NODE_GENERATED,
+        }
+        Expr.MethodCall{
+            receiver: Expr.Ident{name: "Grammar", span: span, id: AST_NODE_GENERATED},
+            method: "dsl_scan_end_opt",
+            method_span: span,
+            owner_type_args: [Type]{},
+            type_args: [Type]{},
+            args: [CallArg]{
+                CallArg{convention: AccessConvention.Read, expr: grammar_call, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+                CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+                CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+            },
+            id: AST_NODE_GENERATED,
+        }
+    }
+    probe_expr: Expr.OrFallback{
+        value: raw_probe,
+        fallback: OrFallback.Value{value: int_none},
+        is_option: false,
+        span: span,
+        id: AST_NODE_GENERATED,
+    }
+    probe_const: Item.Const{
+        value: ConstDef{
+            name: probe_name,
+            name_span: span,
+            mutable: false,
+            ty: None,
+            value: probe_expr,
+            span: span,
+            is_pub: false,
+            is_package_pub: false,
+            meta: None,
+            markers: [Marker]{},
+            attrs: [ConstAttr]{},
+            rust_kind: RustConstKind.Const,
+            is_comptime: false,
+            ct: None,
+            is_persist: false,
+            persist_span: None,
+            resolved_output: None,
+        },
+    }
+    ^probe_load: load.copy()
+    probe_load.diagnostics = [Diagnostic]{}
+    probe_load.failed_stage = None
+    probe_load.complete = true
+    // Strip broken functions overlapping the parse error (or `run`) from the failing
+    // module while keeping all types, impls, imports, and clean helpers intact.
+    ^kept_items: [Item]{}
+    loop item in probe_load.modules[failing_mod_idx].program.items {
+        if item == .Func(f) && (f.name == "run" || (f.span.start <= err_offset && err_offset <= f.span.end + 1024)) -> next
+        kept_items.push(item)
+    }
+    kept_items.push(probe_const)
+    probe_load.modules[failing_mod_idx].program.items = kept_items
+    probe_load.modules[failing_mod_idx].program.script_body = [Stmt]{}
+    mod_id_text: module_text(probe_load.module_table, probe_load.modules[failing_mod_idx].module_identity)
+    waits: [SemaRootLoopValue]{SemaRootLoopValue{module_identity: mod_id_text, name: probe_name, value: None}}
+    ^probe_log: jet_driver_keep_going_log(None)
+    ^probe_capture: JetDriverCheckedProjectionCapture{}
+    grammar_plans: jet_driver_grammar_plans(request, probe_load, false)?
+    probed: jet_driver_compile_loaded_stages(request, ^probe_log, probe_load, false, ^probe_capture, waits, grammar_plans, JetDriverStagesPass.LoopProbe)?
+    landed: probed.root_loop_values ?? return None
+    loop row in landed {
+        if row.name == probe_name && row.value == .Val(ct_val) {
+            if ct_val == .Present(inner) && inner == .Int(end_offset) {
+                return Val(end_offset)
+            }
+        }
+    }
+    None
+}

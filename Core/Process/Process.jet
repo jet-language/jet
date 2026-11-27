@@ -13,7 +13,6 @@ package: {
 use {
     core: core
     files: core.files
-    core.grammar.error.[TextSpot]
     sh_syntax: __core_process_syntax_sh
     builtin: jet_builtins
     rt: jet.runtime.process
@@ -85,7 +84,7 @@ ShShape: struct {
     word_counts: [Int],
 }
 
-// An argv-safe shell command. `Sh{"cmd {value}"}` checks shell-word syntax
+// An argv-safe shell command. `Sh{cmd {value}}` checks shell-word syntax
 // with its grammar, refuses unquoted shell operators, and keeps every hole
 // (or glued word `a{x}b`) as one argv item; `Sh.raw(text)` is the audited
 // whole-text split. A command runs in one call: `status()` with the
@@ -159,16 +158,38 @@ impl Sh {
 // build time, refusing unquoted shell metacharacters, bare newlines, unclosed
 // quotes, and `$`/backtick in double quotes. Each hole stays one argv item (or
 // glues into its surrounding word as `a{x}b`).
-impl Sh.CheckedText {
-    Error: ShLiteralError,
+impl Sh.DSL {
     Hole: String,
     Slot: ShSlot,
     Shape: ShShape,
 
-    check: fn(parts: [String]) -[]> Checked<ShShape, ShSlot> ShLiteralError! {
-        plan: sh_syntax.sh_check_parts(parts) ?? return Err(ShLiteralError{reason: err.reason.copy(), at: TextSpot{part: err.part, offset: err.offset}})
-        slots: loop word_index in plan.hole_words -> if word_index == 0 -> ShSlot.Program else -> ShSlot.Arg
-        Ok(Checked{shape: ShShape{texts: plan.texts.copy(), holes: plan.holes.copy(), word_counts: plan.word_counts.copy()}, slots: slots})
+    scan_end: fn(source: String, start: Int) -[]> Int? {
+        sh_dsl_scan_end(source, start)
+    }
+
+    parse: fn(raw: String) -[]> DSLParseResult<ShShape, ShSlot> {
+        split: DSLSpan.split_holes(raw, true, false, true, false)
+        tokens: sh_dsl_tokens(raw, split.hole_spans)
+        plan: sh_syntax.sh_check_parts(split.parts) ?? {
+            off: DSLSpan.part_offset(split, err.part, err.offset)
+            raw_len: raw.count_bytes()
+            clamped: if off < 0 -> 0 else -> if off > raw_len -> raw_len else -> off
+            end_off: if clamped < raw_len -> clamped + 1 else -> clamped
+            return DSLParseResult{
+                shape: ShShape?{None},
+                holes: [DSLHoleSpec<ShSlot>]{},
+                tokens: tokens,
+                errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the command syntax inside `Sh{{...}}`"}},
+            }
+        }
+        ^holes: [DSLHoleSpec<ShSlot>]{}
+        loop (idx, hspan) in split.hole_spans {
+            word_index: if idx < plan.hole_words.len() -> plan.hole_words[idx] else -> 1
+            slot: if word_index == 0 -> ShSlot.Program else -> ShSlot.Arg
+            holes.push(DSLHoleSpec{span: hspan, slot: slot})
+        }
+        shape: ShShape{texts: plan.texts.copy(), holes: plan.holes.copy(), word_counts: plan.word_counts.copy()}
+        DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
     }
 
     accepts: fn(slot: ShSlot, hole: TypeId) -[]> String? {
@@ -205,28 +226,121 @@ impl Sh.CheckedText {
     }
 }
 
-// Why a checked Sh literal was rejected: the compiler reports it under the
-// checked text rejection's code at `at`, with `reason` as its Why.
-#Error
-ShLiteralError: struct {
-    reason: String,
-    at: TextSpot,
-
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid shell command syntax." }
-
-        detail: fn(self) -> String Never! { "sh literal error at {self.at:Debug}: {self.reason}" }
+priv sh_dsl_scan_end: fn(source: String, start: Int) -[]> Int? Never! {
+    bytes: source.bytes()
+    n: bytes.len()
+    ^i: start
+    ^depth: 1
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 92 && i + 1 < n {
+            i += 2
+            next
+        }
+        if b == 39 {
+            i += 1
+            loop i < n && (Int{bytes[i]}) != 39 -> i += 1
+            if i < n -> i += 1
+            next
+        }
+        if b == 34 {
+            i += 1
+            loop i < n {
+                if (Int{bytes[i]}) == 92 && i + 1 < n {
+                    i += 2
+                    next
+                }
+                if (Int{bytes[i]}) == 34 {
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            next
+        }
+        if b == 123 -> depth += 1
+        else if b == 125 {
+            depth -= 1
+            if depth == 0 -> return Val(i)
+        }
+        i += 1
     }
+    None
 }
 
-impl ShLiteralError.Diagnostic {
-    code: "E2712",
+priv sh_dsl_in_hole: fn(pos: Int, holes: [DSLSpan]) -> Int Never! {
+    loop h in holes {
+        if pos >= h.start - 1 && pos <= h.end -> return h.end + 1
+    }
+    -1
+}
 
-    what: fn(self) -> String { "this checked text type rejected its body" }
-
-    why: fn(self) -> String { "{self.reason}" }
-
-    fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
+priv sh_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] Never! {
+    bytes: raw.bytes()
+    n: bytes.len()
+    ^tokens: [DSLToken]{}
+    ^first_word: true
+    ^i: 0
+    loop i < n {
+        skip_to: sh_dsl_in_hole(i, holes)
+        if skip_to > i {
+            first_word = false
+            i = skip_to
+            next
+        }
+        b: Int{bytes[i]}
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+            next
+        }
+        if b == 39 {
+            start: i
+            i += 1
+            loop i < n && (Int{bytes[i]}) != 39 -> i += 1
+            if i < n -> i += 1
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
+            first_word = false
+            next
+        }
+        if b == 34 {
+            start: i
+            i += 1
+            loop i < n {
+                if sh_dsl_in_hole(i, holes) > i -> break
+                if (Int{bytes[i]}) == 92 && i + 1 < n {
+                    i += 2
+                    next
+                }
+                if (Int{bytes[i]}) == 34 {
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
+            first_word = false
+            next
+        }
+        start: i
+        loop i < n {
+            if sh_dsl_in_hole(i, holes) > i -> break
+            cb: Int{bytes[i]}
+            if cb == 32 || cb == 9 || cb == 10 || cb == 13 || cb == 34 || cb == 39 -> break
+            if cb == 92 && i + 1 < n {
+                i += 2
+                next
+            }
+            i += 1
+        }
+        if i > start {
+            kind: if first_word -> 2 else if (Int{bytes[start]}) == 45 -> 4 else -> 3
+            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: kind})
+            first_word = false
+        } else {
+            i += 1
+        }
+    }
+    tokens
 }
 
 args: fn() -[Exec.Args]> [String] Never! { args_from_argv(rt.argv()) }
@@ -1328,26 +1442,18 @@ trim_pipe_line: fn(bytes: ^[U8]) Never! {
     who: "Ada <ada@example.com>"
     mid: "MID"
     empty: ""
-    commit: Sh{"git commit -m {msg} --author={who} -- *.jet"}
+    commit: Sh{git commit -m {msg} --author={who} -- *.jet}
     assert_eq(commit.args(), [String]{"git", "commit", "-m", "hello; world | rm", "--author=Ada <ada@example.com>", "--", "*.jet"})
-    glued: Sh{"echo a{mid}b"}
+    glued: Sh{echo a{mid}b}
     assert_eq(glued.args(), [String]{"echo", "aMIDb"})
-    blank: Sh{"printf %s {empty} end"}
+    blank: Sh{printf %s {empty} end}
     assert_eq(blank.args(), [String]{"printf", "%s", "", "end"})
-    quoted: Sh{
-        """
-        echo 'a  b' "c d" "say \"hi\"" \$raw
-        """
-    }
+    quoted: Sh{echo 'a  b' "c d" "say "hi"" \$raw}
     assert_eq(quoted.args(), [String]{"echo", "a  b", "c d", "say \"hi\"", "$raw"})
-    cont: Sh{
-        """
-        echo \
-        continued
-        """
-    }
+    cont: Sh{echo \
+continued}
     assert_eq(cont.args(), [String]{"echo", "continued"})
-    piped_quoted: Sh{"grep 'a|b' '*.jet'"}
+    piped_quoted: Sh{grep 'a|b' '*.jet'}
     assert_eq(piped_quoted.args(), [String]{"grep", "a|b", "*.jet"})
     #Unsafe("test raw command") {
         raw_cmd: Sh.raw("echo 'a b' \"c d\" \\$x")
@@ -1377,6 +1483,6 @@ trim_pipe_line: fn(bytes: ^[U8]) Never! {
         "echo a\necho b",
     }
     loop text in bad_inputs {
-        if Sh.check([String]{text}) == .Ok(_) -> panic("expected Sh.check to refuse `{text}`")
+        if (Sh.parse(text)?).errors.len() == 0 -> panic("expected Sh.parse to refuse `{text}`")
     }
 }

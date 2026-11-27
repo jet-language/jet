@@ -289,7 +289,7 @@ the complete U128 product for Lemire bounded rejection; modulo-only selection
 is not equivalent. A zero word-width bound denotes the full signed-64 domain.
 Equal endpoints and rejected backwards intervals do not advance the state.
 
-`core.net.url.URL` is a source-owned record. Typed `URL{"…"}` heads validate
+`core.net.url.URL` is a source-owned record. Typed `URL{…}` heads validate
 their literal skeleton in sema, then call `core.net.url.literal` as an ordinary
 Jet function. That function applies the validator's Unicode-whitespace boundary
 through `core.text.trim`, parses the skeleton once, and substitutes holes inside
@@ -858,7 +858,7 @@ low-byte normalization, independent clones and exact-sized shell deallocation.
 `core.db` has no native handles. `Core/DB/DB.jet` is plain Core source: the
 connection, scope, pool and lease carriers are Jet structs over the Jet
 SQLite engine (`Core/DB/Engine`), `RowPolicy` and `SQL` are source values, and
-a typed `SQL{…}` literal is `SQL`'s own `CheckedText` impl: each hole becomes
+a typed `SQL{…}` literal is `SQL`'s own `DSL` impl: each hole becomes
 one bound `DBValue` and `build` assembles the `?` template.
 
 `core.service` trees, endpoints, workflows, upgrade receipts, deliveries and

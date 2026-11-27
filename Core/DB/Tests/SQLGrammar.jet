@@ -1,4 +1,4 @@
-// Tests for the grammar-driven SQL CheckedText head (SQLite 3.45.0).
+// Tests for the grammar-driven SQL DSL head (SQLite 3.45.0).
 use {
     db: core.db
     core.db.[DBValue, SQL]
@@ -39,17 +39,16 @@ use {
     assert_eq(join_idx_kws.len(), 8)
     assert_eq(reserved_kws.len(), 61)
     loop word in fallback_kws {
-        assert(SQL.check([String]{"CREATE TABLE {word} ({word} TEXT)"}) == .Ok(_), "fallback keyword {word} must be accepted as unquoted identifier")
+        assert_eq((SQL.parse("CREATE TABLE {word} ({word} TEXT)")?).errors.len(), 0, "fallback keyword {word} must be accepted as unquoted identifier")
     }
     loop word in join_idx_kws {
-        assert(SQL.check([String]{"CREATE TABLE {word} ({word} TEXT)"}) == .Ok(_), "JOIN_KW/INDEXED keyword {word} must be accepted as unquoted identifier")
+        assert_eq((SQL.parse("CREATE TABLE {word} ({word} TEXT)")?).errors.len(), 0, "JOIN_KW/INDEXED keyword {word} must be accepted as unquoted identifier")
     }
     loop word in reserved_kws {
-        if SQL.check([String]{"CREATE TABLE {word} (x TEXT)"}) == {
-            .Ok(_) -> panic("hard-reserved SQL keyword {word} must be refused unquoted")
-            .Err(e) -> assert(e.reason.contains("reserved SQL word"), "expected reserved-word reason for {word}, got: {e.reason}")
-        }
-        assert(SQL.check([String]{"CREATE TABLE \"{word}\" (\"{word}\" TEXT)"}) == .Ok(_), "quoted reserved keyword \"{word}\" must be accepted")
+        res: SQL.parse("CREATE TABLE {word} (x TEXT)")?
+        assert(res.errors.len() > 0, "hard-reserved SQL keyword {word} must be refused unquoted")
+        assert(res.errors[0].message.contains("reserved SQL word"), "expected reserved-word reason for {word}, got: {res.errors[0].message}")
+        assert_eq((SQL.parse("CREATE TABLE \"{word}\" (\"{word}\" TEXT)")?).errors.len(), 0, "quoted reserved keyword \"{word}\" must be accepted")
     }
 }
 
@@ -59,29 +58,29 @@ use {
     tbl: SQL.ident("items") ?? panic("tbl")
     col: SQL.ident("title") ?? panic("col")
 
-    q_cte: SQL{"WITH RECURSIVE cnt(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM cnt WHERE x < {val}) SELECT x FROM cnt"}
+    q_cte: SQL{WITH RECURSIVE cnt(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM cnt WHERE x < {val}) SELECT x FROM cnt}
     assert_eq(q_cte.params(), [DBValue]{.Int(7)})
 
-    q_win: SQL{"SELECT a, sum(b) FILTER (WHERE b > {val}) OVER (PARTITION BY a ORDER BY c DESC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM t"}
+    q_win: SQL{SELECT a, sum(b) FILTER (WHERE b > {val}) OVER (PARTITION BY a ORDER BY c DESC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM t}
     assert_eq(q_win.params(), [DBValue]{.Int(7)})
 
-    q_upsert: SQL{"INSERT INTO {tbl} (id, {col}) VALUES ({val}, {title}) ON CONFLICT (id) DO UPDATE SET {col} = excluded.title WHERE excluded.title IS NOT DISTINCT FROM {title} RETURNING id, {col}"}
+    q_upsert: SQL{INSERT INTO {tbl} (id, {col}) VALUES ({val}, {title}) ON CONFLICT (id) DO UPDATE SET {col} = excluded.title WHERE excluded.title IS NOT DISTINCT FROM {title} RETURNING id, {col}}
     assert_eq(q_upsert.template(), "INSERT INTO \"items\" (id, \"title\") VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET \"title\" = excluded.title WHERE excluded.title IS NOT DISTINCT FROM ? RETURNING id, \"title\"")
     assert_eq(q_upsert.params(), [DBValue]{.Int(7), .Text("hello"), .Text("hello")})
 
-    q_ddl: SQL{"CREATE TABLE IF NOT EXISTS {tbl} (id INTEGER PRIMARY KEY AUTOINCREMENT, {col} TEXT NOT NULL DEFAULT 'none' COLLATE NOCASE, body BLOB DEFAULT X'deadbeef', total INT GENERATED ALWAYS AS (id * 2) STORED, CHECK (id >= 0)) STRICT"}
+    q_ddl: SQL{CREATE TABLE IF NOT EXISTS {tbl} (id INTEGER PRIMARY KEY AUTOINCREMENT, {col} TEXT NOT NULL DEFAULT 'none' COLLATE NOCASE, body BLOB DEFAULT X'deadbeef', total INT GENERATED ALWAYS AS (id * 2) STORED, CHECK (id >= 0)) STRICT}
     assert(q_ddl.template().starts_with("CREATE TABLE IF NOT EXISTS \"items\""))
 
-    q_trig: SQL{"CREATE TRIGGER IF NOT EXISTS tr_items AFTER INSERT ON items FOR EACH ROW WHEN NEW.id > 0 BEGIN INSERT INTO audit(msg) VALUES (NEW.title); END"}
+    q_trig: SQL{CREATE TRIGGER IF NOT EXISTS tr_items AFTER INSERT ON items FOR EACH ROW WHEN NEW.id > 0 BEGIN INSERT INTO audit(msg) VALUES (NEW.title); END}
     assert(q_trig.params().len() == 0)
 
-    q_vtab: SQL{"CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(title, body, tokenize='unicode61')"}
+    q_vtab: SQL{CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(title, body, tokenize='unicode61')}
     assert(q_vtab.params().len() == 0)
 
-    q_pragma: SQL{"PRAGMA journal_mode = WAL; PRAGMA foreign_keys(ON);"}
+    q_pragma: SQL{PRAGMA journal_mode = WAL; PRAGMA foreign_keys(ON);}
     assert(q_pragma.params().len() == 0)
 
-    q_explain: SQL{"EXPLAIN QUERY PLAN SELECT a -> '$.k', a ->> '$.v' FROM t WHERE c BETWEEN 1 AND 10 AND d LIKE '%x%' ESCAPE '!'"}
+    q_explain: SQL{EXPLAIN QUERY PLAN SELECT a -> '$.k', a ->> '$.v' FROM t WHERE c BETWEEN 1 AND 10 AND d LIKE '%x%' ESCAPE '!'}
     assert(q_explain.params().len() == 0)
 }
 
@@ -93,41 +92,40 @@ use {
     assert_eq(weird.quoted(), "\"odd\"\"table\"")
 
     // Slot classification checks
-    c_slots: SQL.check([String]{"SELECT t.", " FROM ", " WHERE a = ", ""}) ?? panic("c_slots")
-    assert_eq(c_slots.slots.len(), 3)
-    assert(c_slots.slots[0] == .Name)
-    assert(c_slots.slots[1] == .Name)
-    assert(c_slots.slots[2] == .Operand)
+    c_slots: SQL.parse("SELECT t.{a} FROM {b} WHERE a = {c}")?
+    assert_eq(c_slots.errors.len(), 0)
+    assert_eq(c_slots.holes.len(), 3)
+    assert(c_slots.holes[0].slot == .Name)
+    assert(c_slots.holes[1].slot == .Name)
+    assert(c_slots.holes[2].slot == .Operand)
 
-    c_in_str: SQL.check([String]{"SELECT * FROM t WHERE a = '", "' AND b = ", ""}) ?? panic("c_in_str")
-    assert_eq(c_in_str.slots.len(), 2)
-    assert(c_in_str.slots[0] == .InString)
-    assert(c_in_str.slots[1] == .Operand)
+    c_in_str: SQL.parse("SELECT * FROM t WHERE a = '{a}' AND b = {b}")?
+    assert_eq(c_in_str.errors.len(), 0)
+    assert_eq(c_in_str.holes.len(), 2)
+    assert(c_in_str.holes[0].slot == .InString)
+    assert(c_in_str.holes[1].slot == .Operand)
 
-    c_esc_sq: SQL.check([String]{"SELECT * FROM t WHERE a = 'it''s' AND b = ", ""}) ?? panic("c_esc_sq")
-    assert_eq(c_esc_sq.slots.len(), 1)
-    assert(c_esc_sq.slots[0] == .Operand)
+    c_esc_sq: SQL.parse("SELECT * FROM t WHERE a = 'it''s' AND b = {b}")?
+    assert_eq(c_esc_sq.errors.len(), 0)
+    assert_eq(c_esc_sq.holes.len(), 1)
+    assert(c_esc_sq.holes[0].slot == .Operand)
 
-    // Syntax refusals with accurate TextSpot
-    if SQL.check([String]{"SELEC id FROM t"}) == {
-        .Ok(_) -> panic("typo must be refused")
-        .Err(e) -> {
-            assert_eq(e.at.part, 0)
-            assert_eq(e.at.offset, 0)
-        }
-    }
-    assert(SQL.check([String]{""}) == .Err(_))
-    assert(SQL.check([String]{"   "}) == .Err(_))
-    assert(SQL.check([String]{"SELECT 'unterminated"}) == .Err(_))
+    // Syntax refusals with accurate DSLSpan
+    bad_typo: SQL.parse("SELEC id FROM t")?
+    assert(bad_typo.errors.len() > 0)
+    assert_eq(bad_typo.errors[0].span.start, 0)
+    assert((SQL.parse("")?).errors.len() > 0)
+    assert((SQL.parse("   ")?).errors.len() > 0)
+    assert((SQL.parse("SELECT 'unterminated")?).errors.len() > 0)
 
     // Live SQLite execution with SQLName + [U8] blob + scalar values
     store: db.open_memory()
     scope: store.all_rows()
     col: SQL.ident("label\"col") ?? panic("col")
     blob: [U8]{U8{1}, U8{2}, U8{255}}
-    _: db.migrate(scope, "v1", [SQL]{SQL{"CREATE TABLE {weird} (id INTEGER PRIMARY KEY, {col} TEXT NOT NULL, raw BLOB NOT NULL)"}}) ?? panic("migrate: {err}")
-    _: scope.execute(SQL{"INSERT INTO {weird} (id, {col}, raw) VALUES ({1}, {"o'brien"}, {blob})"}) ?? panic("insert: {err}")
-    found: scope.query_one(SQL{"SELECT {col}, raw FROM {weird} WHERE id = {1}"}) ?? panic("expected one row")
+    _: db.migrate(scope, "v1", [SQL]{SQL{CREATE TABLE {weird} (id INTEGER PRIMARY KEY, {col} TEXT NOT NULL, raw BLOB NOT NULL)}}) ?? panic("migrate: {err}")
+    _: scope.execute(SQL{INSERT INTO {weird} (id, {col}, raw) VALUES ({1}, {"o'brien"}, {blob})}) ?? panic("insert: {err}")
+    found: scope.query_one(SQL{SELECT {col}, raw FROM {weird} WHERE id = {1}}) ?? panic("expected one row")
     assert_eq(db.row_text(found, "label\"col") ?? panic("text"), "o'brien")
     assert_eq(db.row_value(found, "raw") ?? panic("raw"), DBValue.Blob(blob))
 }

@@ -27,7 +27,7 @@ Repo: struct {
     /// `line` as a ProcessSpec run in the work tree, the caller's git
     /// environment unset and its errors shown, for a run that sets stdio,
     /// a timeout or more environment first:
-    /// `w.spec(Sh{"git fetch -q origin"}).run()`.
+    /// `w.spec(Sh{git fetch -q origin}).run()`.
     spec: fn(self, line: Sh) -[Exec]> ProcessSpec Never! {
         line.spec().cwd(self.dir).stderr(.Inherit).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").env_remove("GIT_WORK_TREE")
     }
@@ -35,14 +35,14 @@ Repo: struct {
     /// The short sha of HEAD (`git rev-parse --short HEAD`), or "" when
     /// there is none.
     head: fn(self) -[Exec, Time.Wait]> String Never! {
-        receipt: self.spec(Sh{"git rev-parse --short HEAD"}).stderr(.Capture).run() ?? return ""
+        receipt: self.spec(Sh{git rev-parse --short HEAD}).stderr(.Capture).run() ?? return ""
         if receipt.success -> receipt.output.trim() else -> ""
     }
 
     /// Whether no tracked file has changes, staged or not
     /// (`git status --porcelain -uno` prints nothing).
     clean: fn(self) -[Exec, Time.Wait]> Bool Never! {
-        receipt: self.spec(Sh{"git status --porcelain=v1 -uno"}).run() ?? return false
+        receipt: self.spec(Sh{git status --porcelain=v1 -uno}).run() ?? return false
         receipt.success && receipt.output == ""
     }
 
@@ -50,7 +50,7 @@ Repo: struct {
     /// path in patch order, then the old path of each rename. Empty when
     /// the patch does not parse.
     patch_paths: fn(self, patch: String) -[Exec, Time.Wait, FS.Read]> [String] Never! {
-        receipt: self.spec(Sh{"git apply --numstat -z {patch}"}).stderr(.Capture).run() ?? return [String]{}
+        receipt: self.spec(Sh{git apply --numstat -z {patch}}).stderr(.Capture).run() ?? return [String]{}
         if !receipt.success -> return [String]{}
         ^paths: [String]{}
         // `added TAB deleted TAB path` records, a renamed file under its new
@@ -69,8 +69,8 @@ Repo: struct {
     /// Stages `patch` (`git apply --index`) and commits exactly the paths
     /// it staged, rename sources included, with `message`; the commit.
     land: fn(self, patch: String, message: String) -[Exec, Time.Wait]> Landed GitError! {
-        if !git_ran(self.spec(Sh{"git apply --index {patch}"})) -> return Err(.NoApply)
-        listed: self.spec(Sh{"git diff --cached --name-only --no-renames -z"}).run() ?? return Err(.NoCommit)
+        if !git_ran(self.spec(Sh{git apply --index {patch}})) -> return Err(.NoApply)
+        listed: self.spec(Sh{git diff --cached --name-only --no-renames -z}).run() ?? return Err(.NoCommit)
         paths: git_fields(listed.output).filter(fn(path) { path != "" })
         sha: git_commit_staged(self, paths.copy(), message)?
         Landed{sha: sha, paths: paths}
@@ -80,7 +80,7 @@ Repo: struct {
     /// (`git add -A -f`), and commits exactly those paths with `message`;
     /// the new commit's short sha.
     commit: fn(self, paths: [String], message: String) -[Exec, Time.Wait]> String GitError! {
-        if !git_ran(self.spec(Sh{"git add -A -f --"}.extend(paths.copy()))) -> return Err(.NoCommit)
+        if !git_ran(self.spec(Sh{git add -A -f --}.extend(paths.copy()))) -> return Err(.NoCommit)
         git_commit_staged(self, paths, message)?
     }
 
@@ -88,7 +88,7 @@ Repo: struct {
     /// (`git archive COMMIT | tar -x -C DIR`).
     export: fn(self, commit: String, dir: String) -[Exec, Time.Wait, FS.Write]> IOError! {
         core.files.create_dir_all(dir)?
-        receipt: core.process.pipeline([ProcessSpec]{self.spec(Sh{"git archive {commit}"}), Sh{"tar -x -C {dir}"}.spec()})?
+        receipt: core.process.pipeline([ProcessSpec]{self.spec(Sh{git archive {commit}}), Sh{tar -x -C {dir}}.spec()})?
         core.process.check(receipt)?
     }
 
@@ -98,7 +98,7 @@ Repo: struct {
     /// compared; `skip` names directories never entered under `dir` (build
     /// output).
     drift: fn(self, dir: String, skip: [String]{[String]{}}) -[Exec, Time.Wait, FS.Read]> [Drift] IOError! {
-        listed: self.spec(Sh{"git ls-files -z"}).run()?
+        listed: self.spec(Sh{git ls-files -z}).run()?
         core.process.check(listed)?
         tracked: git_fields(listed.output).filter(fn(path) { path != "" })
         ^found: [Drift]{}
@@ -172,7 +172,7 @@ priv internal: module {
     // `git commit` of exactly `paths` (already staged) with `message`; the
     // new commit's short sha.
     git_commit_staged: fn(repo: Repo, paths: [String], message: String) -[Exec, Time.Wait]> String GitError! {
-        core.process.stdin_text(repo.spec(Sh{"git commit -q -F - --"}.extend(paths)), message) ?? return Err(.NoCommit)
+        core.process.stdin_text(repo.spec(Sh{git commit -q -F - --}.extend(paths)), message) ?? return Err(.NoCommit)
         repo.head()
     }
 
@@ -212,10 +212,10 @@ priv internal: module {
     core.files.create_dir_all(work) ?? panic("work")
     w: repo(work)
     // A host without git has nothing to drive.
-    if !git_ran(w.spec(Sh{"git init -q"})) {
+    if !git_ran(w.spec(Sh{git init -q})) {
         return
     }
-    assert(git_ran(w.spec(Sh{"git config user.name kat"})) && git_ran(w.spec(Sh{"git config user.email kat@example.com"})))
+    assert(git_ran(w.spec(Sh{git config user.name kat})) && git_ran(w.spec(Sh{git config user.email kat@example.com})))
     assert_eq(w.head(), "")
     core.files.write(core.files.join(work, "a.txt"), "one\n") ?? panic("a")
     core.files.write(core.files.join(work, "old.txt"), "keep\n") ?? panic("old")

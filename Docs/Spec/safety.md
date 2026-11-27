@@ -7507,24 +7507,24 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Examples",
-      "file": "Examples/Text/CheckedText/CheckedTextRuntimeHole.jet",
-      "line": 26,
+      "file": "Examples/Text/DSL/DSLRuntimeHole.jet",
+      "line": 21,
       "column": 5,
-      "reason": "checked text example output"
+      "reason": "DSL example output"
     },
     {
       "package": "Examples",
-      "file": "Examples/Text/CheckedText/CheckedTextRuntimeHoleStop.jet",
-      "line": 25,
+      "file": "Examples/Text/DSL/DSLRuntimeHoleStop.jet",
+      "line": 23,
       "column": 5,
-      "reason": "checked text example output"
+      "reason": "DSL example output"
     },
     {
       "package": "Examples",
-      "file": "Examples/Text/CheckedText/CheckedTextType.jet",
-      "line": 20,
+      "file": "Examples/Text/DSL/DSLType.jet",
+      "line": 28,
       "column": 5,
-      "reason": "checked text example output"
+      "reason": "DSL example output"
     },
     {
       "package": "Jetpack",
@@ -7829,10 +7829,10 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/ComptimeCLIParity/Fixtures/TierParityExamplesRunThroughAOTJITAndO0/tooling_checked_text_type/checked_text_type.jet",
-      "line": 20,
+      "file": "Tests/Cases/ComptimeCLIParity/Fixtures/TierParityExamplesRunThroughAOTJITAndO0/tooling_dsl_type/dsl_type.jet",
+      "line": 28,
       "column": 5,
-      "reason": "checked text example output"
+      "reason": "DSL example output"
     },
     {
       "package": "Tests",
@@ -8165,8 +8165,8 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/Fmt/FmtPreservesCheckedTextType/Input/run.jet",
-      "line": 19,
+      "file": "Tests/Cases/Fmt/FmtPreservesDSLType/Input/run.jet",
+      "line": 18,
       "column": 5,
       "reason": "formatter fixture"
     },
@@ -8257,9 +8257,9 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Cases/LanguageFeatures/ImplMethodInheritsTraitEffectRowOnEveryTier.fixture/main.jet",
-      "line": 38,
+      "line": 33,
       "column": 5,
-      "reason": "the case prints the checked text"
+      "reason": "the case prints the DSL text"
     },
     {
       "package": "Tests",
@@ -11098,13 +11098,6 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/UI/checked_text_raw_requires_unsafe.jet",
-      "line": 22,
-      "column": 5,
-      "reason": "audited literal"
-    },
-    {
-      "package": "Tests",
       "file": "Tests/UI/crypto_argon2id_literal_policy.jet",
       "line": 9,
       "column": 5,
@@ -11263,6 +11256,13 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 47,
       "column": 5,
       "reason": "the test deliberately keeps this stderr write behind its audit boundary"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/dsl_raw_requires_unsafe.jet",
+      "line": 14,
+      "column": 5,
+      "reason": "audited literal"
     },
     {
       "package": "Tests",
@@ -11504,8 +11504,8 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/UI/sink_needs_checked_text.jet",
-      "line": 26,
+      "file": "Tests/UI/sink_needs_dsl_type.jet",
+      "line": 20,
       "column": 5,
       "reason": "audited: the text is a fixed literal"
     },
@@ -12819,9 +12819,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Systems/Process/SystemPrivilegedEntry.jet | 10:5 | "run only inside a disposable user namespace with a dedicated test identity" |
 | Examples | Examples/Systems/Process/SystemProjection.jet | 21:5 | "the clock file was created above in this test-owned directory" |
 | Examples | Examples/Systems/Process/SystemProjection.jet | 27:5 | "fork and reap both children before returning" |
-| Examples | Examples/Text/CheckedText/CheckedTextRuntimeHole.jet | 26:5 | "checked text example output" |
-| Examples | Examples/Text/CheckedText/CheckedTextRuntimeHoleStop.jet | 25:5 | "checked text example output" |
-| Examples | Examples/Text/CheckedText/CheckedTextType.jet | 20:5 | "checked text example output" |
+| Examples | Examples/Text/DSL/DSLRuntimeHole.jet | 21:5 | "DSL example output" |
+| Examples | Examples/Text/DSL/DSLRuntimeHoleStop.jet | 23:5 | "DSL example output" |
+| Examples | Examples/Text/DSL/DSLType.jet | 28:5 | "DSL example output" |
 | Jetpack | Jetpack/Foundation/Source/TreeHash.jet | 601:9 | "the authority retains the held directory until the process provider duplicates its descriptor; the child descriptor slot is supplied by the compiler" |
 | Jetpack | Jetpack/Provider/Batteries/embedded/embedded.jet | 183:5 | "host replay uses a stack cell for the CMSDK UART0 control register and never dereferences the target address" |
 | Jetpack | Jetpack/Publication/Source/Sign.jet | 75:5 | "export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner is wiped on every outcome" |
@@ -12865,7 +12865,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Comptime/NativeO0SharedTasksSelect.fixture/ffi.jet | 6:1 | "the scalar ABI contract matches the C definition" |
 | Tests | Tests/Cases/Comptime/NativeO0SharedTasksSelect.fixture/ffi.jet | 12:5 | "call the audited inline C contract" |
 | Tests | Tests/Cases/ComptimeCLIParity/ComptimeChildIsReapedBeforeTheProgramRuns.fixture/run.jet | 15:5 | "fork and reap the child before returning" |
-| Tests | Tests/Cases/ComptimeCLIParity/Fixtures/TierParityExamplesRunThroughAOTJITAndO0/tooling_checked_text_type/checked_text_type.jet | 20:5 | "checked text example output" |
+| Tests | Tests/Cases/ComptimeCLIParity/Fixtures/TierParityExamplesRunThroughAOTJITAndO0/tooling_dsl_type/dsl_type.jet | 28:5 | "DSL example output" |
 | Tests | Tests/Cases/ComptimeCorePureParity/CryptoExpertAeadSignArgonAOTStdoutMatchesKnownAnswers.fixture/main.jet | 9:5 | "fixed RFC interop vectors" |
 | Tests | Tests/Cases/ComptimeCorePureParity/CryptoValuesMatchAOTComptimeO0AndDefaultDev/Input/o1/run.jet | 12:5 | "fixed RFC interop vectors" |
 | Tests | Tests/Cases/ComptimeCorePureParity/CryptoValuesMatchAOTComptimeO0AndDefaultDev/Input/o2/run.jet | 12:5 | "fixed RFC interop vectors" |
@@ -12913,7 +12913,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/FixturesCryptoBridgeEntropy/KeygenZeroizesProviderCopyAndStackSeed.fixture/run.jet | 46:5 | "crypto expert: the test reads the generated seed to prove it is live and 32 bytes" |
 | Tests | Tests/Cases/FixturesCryptoBridgeEntropy/PriorCryptoSuiteStillUsesLiveEntropy.fixture/run.jet | 49:5 | "crypto expert: the test reads the generated seed length" |
 | Tests | Tests/Cases/FixturesCryptoBridgeEntropy/TypedSecretWrapSignKDFAndPasswordPathsPreserveRoles.fixture/run.jet | 55:5 | "crypto expert: the test derives from the secret's raw bytes" |
-| Tests | Tests/Cases/Fmt/FmtPreservesCheckedTextType/Input/run.jet | 19:5 | "formatter fixture" |
+| Tests | Tests/Cases/Fmt/FmtPreservesDSLType/Input/run.jet | 18:5 | "formatter fixture" |
 | Tests | Tests/Cases/Fmt/FmtPreservesUnsafeSiteModesAndPostfixObligations/Input/run.jet | 3:1 | "caller keeps address live" |
 | Tests | Tests/Cases/Fmt/FmtPreservesUnsafeSiteModesAndPostfixObligations/Input/run.jet | 13:5 | "calling audited reader" |
 | Tests | Tests/Cases/Fmt/FmtUnsafeReasonsEscapeStrings/Input/run.jet | 3:1 | "caller says \"ok\"" |
@@ -12926,7 +12926,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/GateLedger/InspectGatesCountsEachKindSecurityFirst.fixture/main.jet | 4:5 | "count the unsafe region" |
 | Tests | Tests/Cases/JetTest/JetTestReportsEachFailingTestAndRunsTheRest.fixture/parked.jet | 35:5 | "the exit callback has no captured state" |
 | Tests | Tests/Cases/LanguageFeatures/CoreGroupImportNamesModuleTraitsAndTypes.fixture/main.jet | 46:5 | "the stack's kept block was claimed from its region, which unmaps it" |
-| Tests | Tests/Cases/LanguageFeatures/ImplMethodInheritsTraitEffectRowOnEveryTier.fixture/main.jet | 38:5 | "the case prints the checked text" |
+| Tests | Tests/Cases/LanguageFeatures/ImplMethodInheritsTraitEffectRowOnEveryTier.fixture/main.jet | 33:5 | "the case prints the DSL text" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 3:1 | "probe" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 9:5 | "probe" |
 | Tests | Tests/Cases/Memory/SentryPolicyOffSkipsR0801.fixture/checked.jet | 11:5 | "target's buffer holds eight Ints: its three items and spare capacity past them" |
@@ -13332,7 +13332,6 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/UnsafePerSite/run.jet | 2:5 | "selection required" |
 | Tests | Tests/UI/cffi_out_pointer_requires_unsafe.jet | 14:1 | "the local slot remains live for the complete C call" |
 | Tests | Tests/UI/changeset_a_failed_handler_publishes_none.jet | 28:25 | "generated" |
-| Tests | Tests/UI/checked_text_raw_requires_unsafe.jet | 22:5 | "audited literal" |
 | Tests | Tests/UI/crypto_argon2id_literal_policy.jet | 9:5 | "fixed password-hash vectors" |
 | Tests | Tests/UI/crypto_argon2id_literal_policy_type_precedence.jet | 9:5 | "fixed password-hash vector" |
 | Tests | Tests/UI/crypto_argon2id_literal_policy_valid.jet | 9:5 | "protocol-selected password policy" |
@@ -13356,6 +13355,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/crypto_hkdf_output_valid.jet | 8:5 | "protocol-selected output length" |
 | Tests | Tests/UI/crypto_hkdf_output_valid.jet | 16:5 | "fixed interop vectors" |
 | Tests | Tests/UI/discarded_pure_quiet.jet | 47:5 | "the test deliberately keeps this stderr write behind its audit boundary" |
+| Tests | Tests/UI/dsl_raw_requires_unsafe.jet | 14:5 | "audited literal" |
 | Tests | Tests/UI/e3106_unsafe_skip_without_per_site.jet | 3:5 | "reads a checked constant" |
 | Tests | Tests/UI/ffi_asm_duplicate_clobber.jet | 3:1 | "each discarded register is named once" |
 | Tests | Tests/UI/ffi_asm_float_signature.jet | 3:1 | "register-only increment" |
@@ -13390,7 +13390,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/runtime_r0802.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
 | Tests | Tests/UI/runtime_r0803.jet | 7:5 | "the read starts one byte into a live Int" |
 | Tests | Tests/UI/secret_read_requires_unsafe.jet | 8:5 | "the length leaves this function, never the key bytes" |
-| Tests | Tests/UI/sink_needs_checked_text.jet | 26:5 | "audited: the text is a fixed literal" |
+| Tests | Tests/UI/sink_needs_dsl_type.jet | 20:5 | "audited: the text is a fixed literal" |
 | Tests | Tests/UI/unsafe_block_after_statement_parse_error.jet | 8:5 | "target outlives the read in this frame" |
 | Tests | Tests/UI/unsafe_effect_module_cap.jet | 4:5 | "audited peek" |
 | Tests | Tests/UI/unsafe_effect_prohibition_transitive.jet | 4:5 | "audited peek" |
