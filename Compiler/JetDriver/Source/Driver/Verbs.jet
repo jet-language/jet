@@ -277,14 +277,19 @@ jet_driver_problems_exit: fn(problems: [Diagnostic]) -> Int Never! {
     JET_DRIVER_EXIT_USER_ERROR
 }
 
+// The `severity` of `jet check --deny-warnings`.
+JET_DRIVER_CHECK_DENY_WARNINGS: "deny-warnings"
+
 // `jet check` human output for presented diagnostics, the accessibility lints
 // left out: errors fail with the problem count, the warnings printed first and
 // the errors last, so the errors end the output; with none, a tidy error fails
 // with every lint; warnings alone end in one `ok:` verdict; a clean check says
 // so unless `--quiet`. `file` is the entry as the user named it and `source`
 // its bytes, used for any diagnostic that carries no origin of its own.
-// `severity` is "" for both, "errors" (`--errors`) for the errors alone, or
-// "warnings" (`--warnings`) for the warnings alone; the exit status is the
+// `severity` is "" for both, "errors" (`--errors`) for the errors alone,
+// "warnings" (`--warnings`) for the warnings alone, or
+// JET_DRIVER_CHECK_DENY_WARNINGS (`--deny-warnings`), under which a check
+// with no errors still fails on any warning it shows; the exit status is the
 // check's either way.
 jet_driver_check_outcome: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool, quiet: Bool, severity: String{""}) -> JetDriverVerbOutput Never! {
     failed: jet_driver_check_reported(diagnostics)
@@ -310,6 +315,10 @@ jet_driver_check_outcome: fn(file: String, source: String, diagnostics: [Diagnos
         return JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, failed, color, true), exit_code: jet_driver_problems_exit(failed)}
     }
     count: warnings.len()
+    if severity == JET_DRIVER_CHECK_DENY_WARNINGS && count > 0 {
+        denied: jet_driver_problem_report(file, source, warnings, "{count} warning{jet_driver_plural(count)} denied by `--deny-warnings`", color)
+        return JetDriverVerbOutput{stdout: "", stderr: denied, exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    }
     ^stderr: ""
     if {
         count > 0 && severity != "errors" -> {
@@ -317,7 +326,7 @@ jet_driver_check_outcome: fn(file: String, source: String, diagnostics: [Diagnos
         }
         quiet -> {}
         count > 0 -> stderr = "OK: `{file}` has no errors ({count} warning{jet_driver_plural(count)} hidden by `--errors`)\n"
-        severity == "warnings" -> stderr = "OK: `{file}` has no warnings\n"
+        severity == "warnings" || severity == JET_DRIVER_CHECK_DENY_WARNINGS -> stderr = "OK: `{file}` has no warnings\n"
         else -> stderr = "OK: `{file}` has no problems\n"
     }
     JetDriverVerbOutput{stdout: "", stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}

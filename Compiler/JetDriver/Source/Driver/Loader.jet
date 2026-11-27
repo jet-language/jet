@@ -2931,7 +2931,9 @@ jet_driver_find_module_import_target: fn(
                 }
             }
         }
-        diagnostics.push(jet_driver_diagnostic("E0603", span, "the imported dependency module is not present in its authorized package root", "package modules resolve to checked `{{name}}.jet` or `{{name}}/run.jet` files, with `run.jet` as the root-module fallback", "provide the requested source module beneath the selected dependency root"))
+        dependency_root: jet_driver_root_display(target_package.root_path)
+        dependency_searched: jet_driver_searched_paths("", [String]{"{selected_dependency.name}.jet", "{selected_dependency.name}/run.jet", "run.jet"})
+        diagnostics.push(jet_driver_diagnostic("E0603", span, "can't find module `{module_name}` in dependency `{selected_dependency.name}`", "searched the dependency root `{if dependency_root == "" -> "./" else -> dependency_root}` for {dependency_searched}, then for any member file of its namespace", "create `{dependency_root}{selected_dependency.name}.jet`, or point `{selected_dependency.name}` in `deps:` at the package that holds it"))
         return None
     }
     if inline_version == .Val(selected_version) {
@@ -2950,8 +2952,25 @@ jet_driver_find_module_import_target: fn(
     if diagnostics.len() != diagnostics_before -> return None
     target = jet_driver_find_module_target(index, source_units, source_unit.package_identity, module_name, span, ^diagnostics)
     if target != None -> return target
-    diagnostics.push(jet_driver_diagnostic("E0603", span, "the imported module is not present in the package source snapshot", "module lookup stays within the selected package or one explicit direct dependency", "provide the module in the current package or declare its dependency"))
+    root_prefix: if source_unit.path.ends_with(source_unit.relative_path) && source_unit.path != source_unit.relative_path -> source_unit.path.slice(0, source_unit.path.len() - source_unit.relative_path.len()) else -> jet_driver_root_display(source_package.root_path)
+    searched: jet_driver_searched_paths("", candidate_paths)
+    diagnostics.push(jet_driver_diagnostic("E0603", span, "can't find module `{module_name}`", "searched the package root `{if root_prefix == "" -> "./" else -> root_prefix}` for {searched}, then the package's declared modules, and `{module_name}` is not a declared dependency", "create `{root_prefix}{module_name}.jet`, or declare `{module_name}` as a dependency in `deps:`"))
     None
+}
+
+// A package root as a module-lookup report shows it: "" for the current
+// directory, else the root with one trailing `/`.
+jet_driver_root_display: fn(root: String) -> String Never! {
+    if root == "" || root == "." -> return ""
+    if root.ends_with("/") -> root.copy() else -> "{root}/"
+}
+
+// The exact paths a module lookup searched, each under `root`, quoted and
+// comma-joined for an E0603 report.
+jet_driver_searched_paths: fn(root: String, candidates: [String]) -> String Never! {
+    ^shown: [String]{}
+    loop candidate in candidates -> shown.push("`{root}{candidate}`")
+    shown.join(", ")
 }
 
 jet_driver_import_is_module_edge: fn(kind: ImportKind) -> Bool Never! {
@@ -3125,16 +3144,19 @@ jet_driver_missing_file_import: fn(unit: JetDriverSourceUnit, import_path: Strin
 // snapshot.
 jet_driver_code_module_file: fn(source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, name: String, name_span: Span, diagnostics: ^[Diagnostic]) -> Int? {
     candidates: [String]{name, "{name}/module"}
+    root_prefix: if unit.path.ends_with(unit.relative_path) -> unit.path.slice(0, unit.path.len() - unit.relative_path.len()) else -> ""
+    ^searched: [String]{}
     loop candidate in candidates {
         resolved: jet_driver_file_import_path(unit.relative_path, candidate)
         if !resolved.valid -> next
+        searched.push(resolved.path.copy())
         loop (index, source_unit) in source_units {
             if source_unit.root_index == unit.root_index && source_unit.relative_path == resolved.path {
                 return Val(index)
             }
         }
     }
-    diagnostics.push(jet_driver_diagnostic("E0607", name_span, "module `{name}` not found", "looked for `{name}.jet` and `{name}/module.jet` next to this file", "create `{name}.jet` next to this file"))
+    diagnostics.push(jet_driver_diagnostic("E0607", name_span, "module `{name}` not found", "searched the package root `{if root_prefix == "" -> "./" else -> root_prefix}` for {jet_driver_searched_paths("", searched)}", "create `{name}.jet` next to this file"))
     None
 }
 

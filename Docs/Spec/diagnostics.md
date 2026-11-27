@@ -115,7 +115,10 @@ compilation by default. A tidy error never stops `jet run`, `jet dev` or
 `jet test`, which show it only under `--verbose`; `jet check` and `jet build`
 list every tidy error of the checked package and fail. Like a warning, a tidy
 error is reported only once the errors are fixed: a check or build with errors
-lists only its errors. A dependency's lints are not reported. A binding whose
+lists only its errors. `jet check --deny-warnings` also fails, with the
+summary "N warnings denied by `--deny-warnings`", when the check has no errors
+but shows a warning, so CI gates can refuse every warning while local runs
+keep them advisory. A dependency's lints are not reported. A binding whose
 value acts when it goes (a resource, a guard, a child process, a temporary
 directory, a task handle, the handle a scope head names) is used by being
 held, so it is no unused local (L0101); nor is a binding read only in a call

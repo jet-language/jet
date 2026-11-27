@@ -15,6 +15,7 @@ use {
     jet_driver.[
         JetDriverFailure,
         JetDriverVerbOutput,
+        JET_DRIVER_CHECK_DENY_WARNINGS,
         JET_DRIVER_EDITION,
         JET_DRIVER_EXIT_OK,
         JET_DRIVER_EXIT_USER_ERROR,
@@ -1408,8 +1409,9 @@ jet_cli_check_prelude: fn(args: [String], color: Bool, quiet: Bool, threads: Int
 // (jet_cli_build_options). `--style` adds the opt-in style checks; `--target`
 // picks the machine jet_cli_check_target_machine names.
 // `--errors` shows only the errors and `--warnings` only the warnings
-// (jet_driver_check_outcome's `severity`); `--file <path>` names the file to
-// check, as the positional `jet check <path>` does.
+// (jet_driver_check_outcome's `severity`); `--deny-warnings` fails the check
+// on any warning; `--file <path>` names the file to check, as the positional
+// `jet check <path>` does.
 jet_cli_check_settled: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, threads: Int?, json: Bool) -[FS, Env]> JetCLIPlan Never! {
     ^settings: [BuildSettingOverride]{}
     if jet_cli_setting_flags(jet_argv, color) == {
@@ -1424,7 +1426,12 @@ jet_cli_check_settled: fn(jet_argv: [String], args: [String], color: Bool, quiet
     if (errors_only || warnings_only) && json {
         return jet_cli_fail("E2104", "`--errors` and `--warnings` filter the text report, and `--json` reports every diagnostic", jet_cli_why("E2104"), "Drop `--json`, or filter the `diagnostics` array by its `severity` field", color, JET_DRIVER_EXIT_USAGE)
     }
+    deny_warnings: jet_cli_flag_before_separator(jet_argv, "--deny-warnings")
+    if deny_warnings && (errors_only || warnings_only || json) {
+        return jet_cli_fail("E2104", "`--deny-warnings` reports every warning as a failure, so it takes no `--errors`, `--warnings` or `--json` filter", jet_cli_why("E2104"), "Run `jet check --deny-warnings <file>` alone", color, JET_DRIVER_EXIT_USAGE)
+    }
     severity: if {
+        deny_warnings -> JET_DRIVER_CHECK_DENY_WARNINGS
         errors_only -> "errors"
         warnings_only -> "warnings"
         else -> ""
