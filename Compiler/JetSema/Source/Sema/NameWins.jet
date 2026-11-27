@@ -57,9 +57,8 @@ sema_name_wins_frame0_binding: fn(scopes: SemaScopeTable, name: String) -> SemaS
         if sema_scope_name_slot_in(scopes.base_table[0].name_slots, scopes.base_table[0].name_positions, name, hash) == .Val(slot) {
             loop index in scopes.base_table[0].name_positions[slot] {
                 if index >= 0 && index < scopes.bindings.len() {
-                    binding: scopes.bindings[index]
-                    if binding.frame == 0 && !binding.compiler_builtin {
-                        return Val(binding)
+                    if scopes.bindings[index].frame == 0 && !scopes.bindings[index].compiler_builtin {
+                        return Val(scopes.bindings[index])
                     }
                 }
             }
@@ -68,9 +67,8 @@ sema_name_wins_frame0_binding: fn(scopes: SemaScopeTable, name: String) -> SemaS
     if sema_scope_name_slot_hashed(scopes, name, hash) == .Val(slot) {
         loop index in scopes.name_positions[slot] {
             if index >= 0 && index < scopes.bindings.len() {
-                binding: scopes.bindings[index]
-                if binding.frame == 0 && !binding.compiler_builtin {
-                    return Val(binding)
+                if scopes.bindings[index].frame == 0 && !scopes.bindings[index].compiler_builtin {
+                    return Val(scopes.bindings[index])
                 }
             }
         }
@@ -276,49 +274,51 @@ sema_name_wins_suggest_type_name: fn(module_row: SemaRegistrationModule, existin
 
 // Checks a function's locals, parameters, and generic type parameters for
 // silent-winner shadowing (L0511 and L0538).
-sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables, check: ^SemaBodyCheck) {
+sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bindings_start: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, check: ^SemaBodyCheck) {
     if func.compiler_generated -> return
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, environment.module_identity) ?? return
-    module_row: graph.modules[module_index]
     check_prelude: !module_is_core(environment.module_identity) && !sema_module_no_prelude(environment, program)
 
     // 1. Generic type parameters shadowing outer type params or module nominals.
-    own_param_names: sema_name_wins_type_param_names(func.type_params)
-    loop tp in func.type_params {
-        if tp.name == "" || tp.name.starts_with("_") -> next
-        ^shadowed: ""
-        if owner_generic_names.contains(tp.name) {
-            shadowed = "the enclosing type parameter `{tp.name}`"
+    if func.type_params.len() > 0 {
+        module_row: graph.modules[module_index]
+        own_param_names: sema_name_wins_type_param_names(func.type_params)
+        loop tp in func.type_params {
+            if tp.name == "" || tp.name.starts_with("_") -> next
+            ^shadowed: ""
+            if owner_generic_names.contains(tp.name) {
+                shadowed = "the enclosing type parameter `{tp.name}`"
+            }
+            if shadowed == "" && sema_name_wins_module_has_type(module_row, tp.name) {
+                shadowed = "the type `{tp.name}` in this module"
+            }
+            if shadowed == "" -> next
+            suggested: sema_name_wins_suggest_type_name(module_row, owner_generic_names, own_param_names, tp.name, "Inner")
+            ^extra: [Span]{}
+            loop param in func.params {
+                sema_name_wins_scan_ident_spans(module_row.source, param.ty_span, tp.name, ^extra)
+            }
+            if func.return_type_span == .Val(ret_span) {
+                sema_name_wins_scan_ident_spans(module_row.source, ret_span, tp.name, ^extra)
+            }
+            check.diagnostics.push(sema_name_wins_diagnostic("Type parameter", tp.name, shadowed, suggested, tp.name_span, extra))
         }
-        if shadowed == "" && sema_name_wins_module_has_type(module_row, tp.name) {
-            shadowed = "the type `{tp.name}` in this module"
-        }
-        if shadowed == "" -> next
-        suggested: sema_name_wins_suggest_type_name(module_row, owner_generic_names, own_param_names, tp.name, "Inner")
-        ^extra: [Span]{}
-        loop param in func.params {
-            sema_name_wins_scan_ident_spans(module_row.source, param.ty_span, tp.name, ^extra)
-        }
-        if func.return_type_span == .Val(ret_span) {
-            sema_name_wins_scan_ident_spans(module_row.source, ret_span, tp.name, ^extra)
-        }
-        check.diagnostics.push(sema_name_wins_diagnostic("Type parameter", tp.name, shadowed, suggested, tp.name_span, extra))
     }
 
     // 2. Local bindings and parameters (including loop, pattern, and lambda bindings).
-    start_index: if check.scopes.base_binding_count > 0 -> check.scopes.base_binding_count else -> 0
+    start_index: if bindings_start >= 0 && bindings_start <= check.scopes.bindings.len() -> bindings_start else if check.scopes.base_binding_count > 0 -> check.scopes.base_binding_count else -> 0
     ^seen_starts: [Int]{}
     ^seen_ends: [Int]{}
     loop index in start_index..<check.scopes.bindings.len() {
-        binding: check.scopes.bindings[index]
-        if binding.frame <= 0 || binding.compiler_builtin -> next
-        if binding.symbol.kind != SymbolKind.Local && binding.symbol.kind != SymbolKind.Parameter -> next
-        name: binding.symbol.name
+        if check.scopes.bindings[index].frame <= 0 || check.scopes.bindings[index].compiler_builtin -> next
+        sym_kind: check.scopes.bindings[index].symbol.kind
+        if sym_kind != SymbolKind.Local && sym_kind != SymbolKind.Parameter -> next
+        name: check.scopes.bindings[index].symbol.name
         if sema_name_wins_skip_local_name(name) -> next
-        span: binding.symbol.span
+        span: check.scopes.bindings[index].symbol.span
         if !sema_name_wins_exact_span(span, name) -> next
-        if sema_name_wins_is_ambient(check.state.declarations, binding.symbol.id, span) -> next
+        if sema_name_wins_is_ambient(check.state.declarations, check.scopes.bindings[index].symbol.id, span) -> next
         ^already_seen: false
         loop i in 0..<seen_starts.len() {
             if seen_starts[i] == span.start && seen_ends[i] == span.end {
@@ -332,12 +332,12 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], env
 
         if name == "err" {
             suggested: sema_name_wins_suggest_local(check.scopes, "err")
-            refs: sema_name_wins_local_ref_spans(binding.symbol, module_row.source, check)
+            refs: sema_name_wins_local_ref_spans(check.scopes.bindings[index].symbol, graph.modules[module_index].source, check)
             check.diagnostics.push(sema_name_wins_err_diagnostic(suggested, span, refs))
             next
         }
 
-        kind: if binding.symbol.kind == SymbolKind.Parameter -> "Parameter" else -> "Local"
+        kind: if sym_kind == SymbolKind.Parameter -> "Parameter" else -> "Local"
         ^shadowed: ""
         if sema_name_wins_frame0_binding(check.scopes, name) == .Val(outer) {
             if outer.symbol.kind == {
@@ -352,7 +352,7 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], env
         }
         if shadowed == "" -> next
         suggested: sema_name_wins_suggest_local(check.scopes, name)
-        refs: sema_name_wins_local_ref_spans(binding.symbol, module_row.source, check)
+        refs: sema_name_wins_local_ref_spans(check.scopes.bindings[index].symbol, graph.modules[module_index].source, check)
         check.diagnostics.push(sema_name_wins_diagnostic(kind, name, shadowed, suggested, span, refs))
     }
 }
