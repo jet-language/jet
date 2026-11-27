@@ -1652,8 +1652,9 @@ sema_call_build_option: fn(receiver: Expr, receiver_value: TExpr, method: String
     }
     // Only the value is an ordinary argument: a pin's option name is a row
     // name, not an expression of the body; a List row's literal, a Duration
-    // row's Time literal and a Hook or Hooks row's hook names read nothing.
-    if row.kind != BuildOptionKind.List && row.kind != BuildOptionKind.Duration && row.kind != BuildOptionKind.Hook && row.kind != BuildOptionKind.Hooks {
+    // row's Time literal, an Int or Size literal, and a Hook or Hooks row's
+    // hook names read nothing.
+    if row.kind != BuildOptionKind.List && row.kind != BuildOptionKind.Duration && row.kind != BuildOptionKind.Int && row.kind != BuildOptionKind.Size && row.kind != BuildOptionKind.Hook && row.kind != BuildOptionKind.Hooks {
         params: [SemaCallParam]{SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
         ^ordinary: [CallArg]{argument.copy()}
         ownership: sema_ownership_check_method_call(^check, "Build.{method}", receiver, AccessConvention.Read, params, ^ordinary, span)
@@ -1671,9 +1672,10 @@ sema_call_build_option: fn(receiver: Expr, receiver_value: TExpr, method: String
 // The row value `expr` writes: `false` for a Bool row, `.O2` for a Level or
 // Choice row, and, since the value reaches the build session as text, a string
 // literal for a Text row, a list literal of them for a List row, a Time
-// literal (`10min`) for a Duration row, a hook function's path
-// (`tools.relink`) or `.Default` for a Hook row and a list literal of hook
-// paths for a Hooks row.
+// literal (`10min`) for a Duration row, an integer literal (`64`) for an Int
+// row, an integer or byte-unit literal (`64KiB` or `4096`) for a Size row, a
+// hook function's path (`tools.relink`) or `.Default` for a Hook row and a
+// list literal of hook paths for a Hooks row.
 sema_build_option_value: fn(row: BuildOptionRow, expr: Expr) -> String? {
     if row.kind == {
         .Bool -> {
@@ -1697,6 +1699,13 @@ sema_build_option_value: fn(row: BuildOptionRow, expr: Expr) -> String? {
             }
         }
         .Duration -> return sema_build_duration_literal(expr)
+        .Int -> {
+            if expr == .Int(number, _, _, _, _) -> return Val("{number}")
+        }
+        .Size -> {
+            if expr == .Int(number, _, _, _, _) -> return Val("{number}")
+            return sema_build_duration_literal(expr)
+        }
         .Hook -> {
             if expr == .EnumLit(_, variant, _, enum_args, leading_dot, _, _) {
                 if leading_dot && enum_args.len() == 0 && variant == "Default" {
@@ -1762,6 +1771,8 @@ sema_build_option_call_shape: fn(method: String, name: String, pinned: Bool) -> 
         .Text -> "\"dist\""
         .List -> "[\"z\"]"
         .Duration -> "10min"
+        .Int -> "64"
+        .Size -> "64KiB"
         .Hook -> "tools.relink"
         .Hooks -> "[tools.sign]"
         .Choice | .Level | .Bool -> build_option_argument(row, values[values.len() - 1])

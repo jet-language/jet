@@ -449,6 +449,13 @@ IRChecks: struct {
     // (ir_build_program): a debugger's evaluated expression, which nothing
     // in the program calls.
     roots: [String]{[String]{}},
+    // Initial byte capacity of each task's scratch allocator (`temp_storage`
+    // build option, stock 4096); ir_entry_function passes any other size to
+    // jet_rt_scratch_capacity at startup.
+    temp_storage: Int{4096},
+    // Run-time type-info retention mode (`type_info` build option: full,
+    // reachable, or none).
+    type_info: String{"reachable"},
     // The runtime routes the runtime's stops receipt proves deliver no stop
     // (JetCLI Host.jet jet_cli_runtime_quiet_routes), which no stop poll
     // follows (ir_route_can_stop); empty without a receipt.
@@ -2436,8 +2443,13 @@ ir_held_append: fn(program: ^IRProgram, function: ^^FnBody, decl: DeclID, text: 
 // IRChecks.jobs), reports any other job word as unknown (E1294,
 // ir_entry_unknown_job) or else runs `entry`, through ir_entry_call.
 ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuildFailure]) -> Int Never! {
+    if p.checks.type_info == "full" {
+        loop definition in p.types {
+            ^_: ir_intern_text(m, definition.key)
+        }
+    }
     row: m.functions[entry].result
-    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries) {
+    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries) {
         return entry
     }
     ty: if row >= 0 -> ir_row_ty(m, p, row) else -> Type.Named{name: "Unit"}
@@ -2462,7 +2474,11 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
         limit: ir_word_const(^m, ^b, cap)
         _: ir_runtime(^m, ^b, "jet_rt_program_allocator_configure", [Int]{counting, limit}, -1)
     }
-    loop job in p.checks.jobs -> ir_entry_job(^m, p, ^b, job, p.checks.declared_jobs, span)
+    if p.checks.temp_storage != 4096 {
+        bytes: ir_word_const(m, b, p.checks.temp_storage)
+        _: ir_runtime(m, b, "jet_rt_scratch_capacity", [Int]{bytes}, -1)
+    }
+    loop job in p.checks.jobs -> ir_entry_job(m, p, b, job, p.checks.declared_jobs, span)
     ^selectable: false
     loop job in p.checks.jobs {
         if !job.stripped -> selectable = true

@@ -20,7 +20,11 @@
 // one value, its items joined by newlines (build_options_list). A Duration
 // value is a positive Time literal written the same way everywhere
 // (`action_timeout: 10min`, `--action-timeout=10min`,
-// `b.action_timeout(10min)`), whole milliseconds or more. A Hook value is
+// `b.action_timeout(10min)`), whole milliseconds or more. An Int value is a
+// positive whole integer (`polymorph_depth: 64`, `--polymorph-depth=64`,
+// `b.polymorph_depth(64)`). A Size value is a positive byte count, written as
+// whole bytes or a whole number with a byte unit (`temp_storage: 64KiB`,
+// `--temp-storage=64KiB`, `b.temp_storage(64KiB)`). A Hook value is
 // `default` or the path of a hook function, its module and its name
 // (`link: tools.relink`, `--link=tools.relink`, `b.link(tools.relink)`;
 // `b.link(.Default)` writes default). A Hooks value is hook paths
@@ -33,6 +37,8 @@ BuildOptionKind: enum {
     Text,
     List,
     Duration,
+    Int,
+    Size,
     Hook,
     Hooks,
 }
@@ -154,7 +160,43 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // Per-part linkage overrides, each `<part>=static` or `<part>=dynamic`
     // (such as `helper=dynamic` or `z=static`), overriding the part's default.
     {name: "link_parts", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: true, help: "Per-part linkage overrides as <part>=static or <part>=dynamic"},
+    // Maximum generic instantiation depth before sema refuses the build (E0909).
+    {name: "polymorph_depth", kind: BuildOptionKind.Int, values: [String]{}, stock_build: "64", stock_run: "64", removes_check: [String]{}, shapes_image: false, help: "Maximum generic instantiation depth before refusing the build, such as 64"},
+    // Maximum element count of a compile-time array or list value.
+    {name: "comptime_array_limit", kind: BuildOptionKind.Int, values: [String]{}, stock_build: "1000000", stock_run: "1000000", removes_check: [String]{}, shapes_image: false, help: "Maximum element count of a compile-time array or list, such as 1000000"},
+    // Initial byte capacity of each task's scratch allocator (`context.scratch`).
+    {name: "temp_storage", kind: BuildOptionKind.Size, values: [String]{}, stock_build: "4096", stock_run: "4096", removes_check: [String]{}, shapes_image: true, help: "Initial byte size of each task's scratch allocator, such as 64KiB or 4096"},
+    // Which run-time type info the image retains: `reachable` (the stock) keeps
+    // only types reachable from run-time `reflect.of` calls and explicit retain
+    // roots, `full` retains every program-declared type, and `none` refuses
+    // `reflect.of` at compile time.
+    {name: "type_info", kind: BuildOptionKind.Choice, values: [String]{"full", "reachable", "none"}, stock_build: "reachable", stock_run: "reachable", removes_check: [String]{}, shapes_image: true, help: "Which run-time type info the image keeps: full, reachable or none"},
+    // What artifact `jet build` produces: executable (the stock), static_lib,
+    // object, check_only, or dynamic_lib (refused: native ELF emitter builds
+    // static executables, archives and objects only).
+    {name: "output_kind", kind: BuildOptionKind.Choice, values: [String]{"executable", "static_lib", "dynamic_lib", "object", "check_only"}, stock_build: "executable", stock_run: "executable", removes_check: [String]{}, shapes_image: true, help: "What artifact jet build writes: executable, static_lib, dynamic_lib, object or check_only"},
+    // Base name of the artifact `jet build` writes ("" uses the target or file
+    // stem). Places a product without changing its bytes.
+    {name: "output_name", kind: BuildOptionKind.Text, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: false, help: "The base name of the artifact jet build writes (\"\" uses the target or file stem)"},
+    // Entry-point function name to start from ("" selects the default entry).
+    {name: "entry", kind: BuildOptionKind.Text, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: true, help: "The entry-point function name to start from (\"\" selects the default entry)"},
+    // Additional per-build target CPU features assumed for this build
+    // (reported by `#build.cpu.features`).
+    {name: "cpu_features", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: true, help: "Additional target CPU features assumed for this build, such as avx2 or popcnt"},
+    // How compiler diagnostics are formatted: human (the stock), json or short.
+    {name: "diagnostic_format", kind: BuildOptionKind.Choice, values: [String]{"human", "json", "short"}, stock_build: "human", stock_run: "human", removes_check: [String]{}, shapes_image: false, help: "How compiler diagnostics are formatted: human, json or short"},
 } }
+
+// Whether `feature` is a valid per-build CPU feature for target `os`.
+build_option_cpu_feature_valid: fn(os: String, feature: String) -> Bool Never! {
+    if os == "web" || os == "wasm" {
+        return feature == "simd128" || feature == "bulk-memory" || feature == "mutable-globals"
+    }
+    if feature == {
+        "sse2" | "sse3" | "ssse3" | "sse4.1" | "sse4.2" | "avx" | "avx2" | "fma" | "popcnt" | "bmi1" | "bmi2" | "aes" | "sha" | "neon" | "crc" -> true
+        else -> false
+    }
+}
 
 // OS driver libraries that must load from the host operating system at run
 // time and cannot be forced static.
@@ -209,6 +251,9 @@ BuildOptionRefusal: struct {
 JET_BUILD_OPTION_REFUSALS: #run { [BuildOptionRefusal]{
     {name: "null", law: "Jet has no null check to switch: a reference is never null, and a raw pointer's validity is the obligation of the `#Unsafe` code that uses it"},
     {name: "casts", law: "Jet has no unchecked conversion to switch: a conversion is total or returns an Optional"},
+    {name: "backend", law: "Jet has one native backend per target and no LLVM or C backend switch; select a web build with `os: web` or `--target=web`"},
+    {name: "min_size", law: "Jet's native backend has no separate size pass; use `small: true` to keep inlining within O1 limits"},
+    {name: "intermediate_dir", law: "Jet compiles intermediates in memory and keeps build state under `.jet/`; there is no separate intermediate directory to configure"},
 } }
 
 build_option_refusal: fn(name: String) -> BuildOptionRefusal? {
@@ -588,12 +633,13 @@ build_option_level_flags_text: fn(row: BuildOptionRow) -> String Never! {
 
 // A value as a `build: fn` argument: `min_size` -> `.MinSize` for a Choice
 // row, `O2` -> `.O2` for a Level row, `false` as it is for a Bool row,
-// `"dist"` for a Text row, `["z", "bz2"]` for a List row, `tools.relink`
-// (`.Default` for default) for a Hook row and `[tools.sign]` for a Hooks row.
+// `64` for an Int row, `64KiB` for a Size row, `"dist"` for a Text row,
+// `["z", "bz2"]` for a List row, `tools.relink` (`.Default` for default) for a
+// Hook row and `[tools.sign]` for a Hooks row.
 build_option_argument: fn(row: BuildOptionRow, value: String) -> String {
     if row.kind == BuildOptionKind.Hook && value == BUILD_OPTION_HOOK_DEFAULT -> return ".Default"
     if row.kind == {
-        .Bool | .Duration | .Hook -> value.copy()
+        .Bool | .Duration | .Int | .Size | .Hook -> value.copy()
         .Text -> "\"{value}\""
         .List -> {
             items: loop item in build_option_items(value) -> "\"{item}\""
@@ -631,17 +677,63 @@ build_option_value_of_variant: fn(row: BuildOptionRow, variant: String) -> Strin
 
 // Whether `value` is a value of `row`: one of its spellings for a Choice,
 // Level or Bool row, any one-line text for a Text row, items none of which
-// is empty for a List row, `default` or a hook path for a Hook row, and
-// hook paths for a Hooks row.
+// is empty for a List row, a positive duration for Duration, a positive whole
+// integer for Int, a positive byte size for Size, `default` or a hook path for
+// a Hook row, and hook paths for a Hooks row.
 build_option_accepts: fn(row: BuildOptionRow, value: String) -> Bool Never! {
     if row.kind == {
         .Choice | .Level | .Bool -> row.values.contains(value)
         .Text -> !value.contains("\n")
         .List -> !build_option_items(value).contains("")
         .Duration -> build_option_duration_ms(value) != None
+        .Int -> build_option_int(value) != None
+        .Size -> build_option_size_bytes(value) != None
         .Hook -> value == BUILD_OPTION_HOOK_DEFAULT || build_option_hook_path(value)
         .Hooks -> !build_option_items(value).any(fn(item) { !build_option_hook_path(item) })
     }
+}
+
+// The positive whole integer an Int value (`64`, `1_000_000`) spells.
+build_option_int: fn(value: String) -> Int? Never! {
+    digits: value.replace("_", "")
+    if digits == "" || digits.len() > 12 -> return None
+    loop character in digits.chars() {
+        if character < '0' || character > '9' -> return None
+    }
+    parsed: Int.parse(digits) ?? return None
+    if parsed <= 0 -> return None
+    Val(parsed)
+}
+
+// The positive byte count a Size value (`4096`, `64KiB`, `1MiB`, `512KB`)
+// spells. Plain digits are bytes; longer suffixes are checked first so `KiB`
+// is not read as `B`.
+build_option_size_bytes: fn(value: String) -> Int? Never! {
+    units: [{suffix: String, scale: Int}]{
+        {suffix: "GiB", scale: 1073741824},
+        {suffix: "MiB", scale: 1048576},
+        {suffix: "KiB", scale: 1024},
+        {suffix: "GB", scale: 1000000000},
+        {suffix: "MB", scale: 1000000},
+        {suffix: "KB", scale: 1000},
+        {suffix: "B", scale: 1},
+        {suffix: "", scale: 1},
+    }
+    loop unit in units {
+        if unit.suffix != "" && !value.ends_with(unit.suffix) -> next
+        raw: if unit.suffix == "" -> value else -> value.removesuffix(unit.suffix)
+        digits: raw.replace("_", "")
+        if digits == "" || digits.len() > 12 -> return None
+        loop character in digits.chars() {
+            if character < '0' || character > '9' -> return None
+        }
+        count: Int.parse(digits) ?? return None
+        if count <= 0 -> return None
+        // Cap at 4 GiB so the product never overflows and stays sane.
+        if count > 4294967296.div_euclid(unit.scale) -> return None
+        return Val(count * unit.scale)
+    }
+    None
 }
 
 // The milliseconds a Duration value (`10min`, `30s`, `1_500ms`) spells: a
@@ -687,6 +779,8 @@ build_option_value_hint: fn(row: BuildOptionRow) -> String Never! {
         .Text -> "a path or other text"
         .List -> "one item per flag"
         .Duration -> "a positive duration such as 10min, 90s or 500ms"
+        .Int -> "a positive integer such as 64"
+        .Size -> "a positive byte size such as 64KiB, 1MiB or 4096"
         .Hook -> "default or a hook path such as tools.relink"
         .Hooks -> "one hook path such as tools.sign per flag"
     }
@@ -699,17 +793,22 @@ build_option_profile_hint: fn(row: BuildOptionRow) -> String Never! {
         .Text -> "a string"
         .List -> "a list of strings, none empty"
         .Duration -> "a positive Time literal such as 10min"
+        .Int -> "a positive integer such as 64"
+        .Size -> "a positive byte size such as 64KiB or 4096"
         .Hook -> "default or a hook path such as tools.relink"
         .Hooks -> "a list of hook paths such as [tools.sign]"
     }
 }
 
 // `one of .Fatal, .Report or .Off`: the values as `build: fn` writes them; for
-// a Text, List, Duration, Hook or Hooks row, the shape of its argument.
+// a Text, List, Duration, Int, Size, Hook or Hooks row, the shape of its
+// argument.
 build_option_variants_text: fn(row: BuildOptionRow) -> String Never! {
     if row.kind == BuildOptionKind.Text -> return "a string literal"
     if row.kind == BuildOptionKind.List -> return "a list literal of strings"
     if row.kind == BuildOptionKind.Duration -> return "a positive Time literal such as `10min`"
+    if row.kind == BuildOptionKind.Int -> return "a positive integer literal such as `64`"
+    if row.kind == BuildOptionKind.Size -> return "a positive byte size such as `64KiB` or `4096`"
     if row.kind == BuildOptionKind.Hook {
         return "`.Default` or a hook function such as `tools.relink`"
     }
@@ -992,7 +1091,95 @@ build_options_resolve: fn(command: String, profile: String, written: [BuildOptio
             return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[link_parts])} forces OS driver library `{parsed.part}` static, and OS drivers must load dynamically from the operating system", fix: "drop `{parsed.part}=static`, or set `{parsed.part}=dynamic`"}
         }
     }
+    output_kind: build_option_index("output_kind")
+    if values[output_kind].value != "executable" && command != "build" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_kind])} selects a build artifact kind, and `jet {command}` runs executables only", fix: "drop it, or use `jet build`"}
+    }
+    if values[output_kind].value == "dynamic_lib" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_kind])} asks for a dynamic library, and Jet's native ELF emitter builds static executables, static archives, and relocatable objects only", fix: "use `output_kind: static_lib` or `output_kind: object`"}
+    }
+    if (values[output_kind].value == "static_lib" || values[output_kind].value == "object") && values[os].value == "web" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_kind])} asks for a native artifact, and a web build writes a WebAssembly module", fix: "drop it, or build for a native target"}
+    }
+    output_name: build_option_index("output_name")
+    if values[output_name].value != "" && command != "build" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_name])} names the artifact `jet build` writes, and `jet {command}` writes none", fix: "drop it, or use `jet build`"}
+    }
+    if values[output_name].value != "" && (values[output_name].value.contains("/") || values[output_name].value.contains("\\")) {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_name])} contains a path separator, and `output_name` names a file stem only", fix: "put the directory in `output_dir` and the base name in `output_name`"}
+    }
+    entry: build_option_index("entry")
+    if values[entry].value != "" && !log_filter_module(values[entry].value) {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[entry])} isn't a valid entry-point function path", fix: "write an entry function name such as `start` or `app.start`"}
+    }
+    cpu_features: build_option_index("cpu_features")
+    loop feature in build_option_items(values[cpu_features].value) {
+        if !build_option_cpu_feature_valid(values[os].value, feature) {
+            return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[cpu_features])} names unknown or incompatible CPU feature `{feature}` for `os: {values[os].value}`", fix: "use a valid target CPU feature such as `avx2`, `popcnt`, or `sse4.2`"}
+        }
+    }
     BuildOptionsResolved.Resolved{options: BuildOptions{command: command, profile: profile, written: written, values: values}, notes: notes}
+}
+
+// The layer name as recorded in build receipts and `jet inspect build --options`.
+build_option_layer_name: fn(layer: BuildOptionLayer) -> String Never! {
+    if layer == {
+        .Stock -> "stock"
+        .Profile -> "profile"
+        .Code -> "build_fn"
+        .Flag -> "flag"
+    }
+}
+
+// A project or package policy rule pinning or forbidding one build option.
+// When `forbid` is true, any explicit setting of `name` is refused (E2113).
+// When `forbid` is false, `name` is pinned to `value`, and any layer setting
+// another value is refused (E2113) naming both `site` and where the option
+// was set.
+BuildOptionPolicyRule: struct {
+    name: String,
+    value: String,
+    forbid: Bool,
+    site: String,
+}
+
+BuildOptionPolicyRefusal: struct {
+    code: String,
+    what: String,
+    fix: String,
+}
+
+// Enforce project/package build-option policy rules on `options` in place.
+// A pin rule sets the pinned value when no layer wrote another, and refuses
+// any profile, `build: fn`, or CLI layer that sets a different value (E2113).
+// A forbid rule refuses any non-stock setting of the named option (E2113).
+build_options_enforce_policy: fn(options: ^BuildOptions, rules: [BuildOptionPolicyRule]) -> BuildOptionPolicyRefusal? Never! {
+    loop rule in rules {
+        row: build_option_row(rule.name) ?? return Val(BuildOptionPolicyRefusal{code: "E2104", what: "`{rule.name}` {rule.site} isn't a build option", fix: "name a row of the build-option table in `policy.build_options`"})
+        if !rule.forbid && !build_option_accepts(row, rule.value) {
+            return Val(BuildOptionPolicyRefusal{code: "E2104", what: "`{rule.name}: {rule.value}` {rule.site} isn't a value of `{rule.name}`", fix: "write `{rule.name}:` with {build_option_profile_hint(row)} or `.Forbid`"})
+        }
+        at: build_option_index(rule.name)
+        current: options.values[at]
+        if rule.forbid {
+            if current.layer != BuildOptionLayer.Stock {
+                return Val(BuildOptionPolicyRefusal{code: "E2113", what: "`{rule.name}` is forbidden {rule.site}, so {build_option_place(current)} can't set it", fix: "remove {build_option_place(current)}, or change the rule {rule.site}"})
+            }
+            next
+        }
+        if current.layer != BuildOptionLayer.Stock && current.value != rule.value {
+            return Val(BuildOptionPolicyRefusal{code: "E2113", what: "`{rule.name}` is pinned to `{rule.value}` {rule.site}, so {build_option_place(current)} can't change it", fix: "remove {build_option_place(current)}, or change the pin {rule.site}"})
+        }
+        if {
+            current.layer == BuildOptionLayer.Stock -> {
+                options.values[at] = BuildOptionChoice{name: "{rule.name}", value: "{rule.value}", layer: BuildOptionLayer.Profile, written: "{rule.name}: {rule.value}", site: "{rule.site}", pinned: true}
+            }
+            else -> {
+                options.values[at].pinned = true
+            }
+        }
+    }
+    None
 }
 
 // Where `choice` was written, as a report quotes it: "`--os=web`" or
@@ -1154,6 +1341,83 @@ BUILD_REUSE_SAVED_WORK: false
             if build_options_resolve("build", "", given.written) == {
                 .Resolved(_, _) -> { assert(false, "malformed link_parts must be refused") }
                 .Refused(code, _, _) -> assert_eq(code, "E2104")
+            }
+        }
+        .Refused(_, what, _) -> assert(false, what)
+    }
+}
+
+#Test("Int and Size build options parse and validate cleanly") {
+    assert_eq(build_option_int("64"), Val(64))
+    assert_eq(build_option_int("1_000_000"), Val(1000000))
+    assert_eq(build_option_int("0"), None)
+    assert_eq(build_option_int("-5"), None)
+    assert_eq(build_option_size_bytes("4096"), Val(4096))
+    assert_eq(build_option_size_bytes("64KiB"), Val(65536))
+    assert_eq(build_option_size_bytes("1MiB"), Val(1048576))
+    assert_eq(build_option_size_bytes("0KiB"), None)
+    assert_eq(build_options_value(build_options_stock("build"), "polymorph_depth"), "64")
+    assert_eq(build_options_value(build_options_stock("build"), "comptime_array_limit"), "1000000")
+    assert_eq(build_options_value(build_options_stock("build"), "temp_storage"), "4096")
+    assert_eq(build_options_value(build_options_stock("build"), "type_info"), "reachable")
+    assert_eq(build_options_value(build_options_stock("build"), "output_kind"), "executable")
+    assert_eq(build_options_value(build_options_stock("build"), "diagnostic_format"), "human")
+}
+
+#Test("refused Jai option families record their laws and policy pin/forbid refuses conflicts") {
+    assert(build_option_refusal("null") != None)
+    assert(build_option_refusal("casts") != None)
+    assert(build_option_refusal("backend") != None)
+    assert(build_option_refusal("min_size") != None)
+    assert(build_option_refusal("intermediate_dir") != None)
+    if build_option_flags([String]{"--output-kind=dynamic_lib"}) == {
+        .Resolved(given, _) -> {
+            if build_options_resolve("build", "", given.written) == {
+                .Resolved(_, _) -> assert(false, "dynamic_lib must be refused")
+                .Refused(code, what, _) -> {
+                    assert_eq(code, "E2104")
+                    assert(what.contains("dynamic library"))
+                }
+            }
+        }
+        .Refused(_, what, _) -> assert(false, what)
+    }
+    if build_option_flags([String]{"--bounds=off"}) == {
+        .Resolved(given, _) -> {
+            if build_options_resolve("build", "", given.written) == {
+                .Resolved(options, _) -> {
+                    ^checked: options
+                    rules: [BuildOptionPolicyRule]{{name: "bounds", value: "", forbid: true, site: "in policy.build_options of package.jet"}}
+                    if build_options_enforce_policy(checked, rules) == {
+                        .None -> assert(false, "forbidden option must be refused")
+                        .Val(refused) -> {
+                            assert_eq(refused.code, "E2113")
+                            assert(refused.what.contains("forbidden"))
+                            assert(refused.what.contains("--bounds=off"))
+                        }
+                    }
+                }
+                .Refused(_, what, _) -> assert(false, what)
+            }
+        }
+        .Refused(_, what, _) -> assert(false, what)
+    }
+    if build_option_flags([String]{"-O0"}) == {
+        .Resolved(given, _) -> {
+            if build_options_resolve("build", "", given.written) == {
+                .Resolved(options, _) -> {
+                    ^checked: options
+                    rules: [BuildOptionPolicyRule]{{name: "optimize", value: "O2", forbid: false, site: "in policy.build_options of package.jet"}}
+                    if build_options_enforce_policy(checked, rules) == {
+                        .None -> assert(false, "pinned option conflict must be refused")
+                        .Val(refused) -> {
+                            assert_eq(refused.code, "E2113")
+                            assert(refused.what.contains("pinned to `O2`"))
+                            assert(refused.what.contains("-O0"))
+                        }
+                    }
+                }
+                .Refused(_, what, _) -> assert(false, what)
             }
         }
         .Refused(_, what, _) -> assert(false, what)

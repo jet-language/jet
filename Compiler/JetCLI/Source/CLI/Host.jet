@@ -93,6 +93,7 @@ use {
         jet_driver_entry_root_path,
         jet_driver_package_name,
         JetDriverRunReceiptInput,
+        jet_driver_build_options_json,
         jet_driver_c_symbol,
     ]
     jet_eval.[
@@ -140,6 +141,7 @@ use {
         BuildOptionLayer,
         BuildOptions,
         BuildSettingOverride,
+        build_option_size_bytes,
         build_options_stock,
         build_options_value,
         build_options_check_removals,
@@ -2278,6 +2280,10 @@ jet_cli_ir_checks: fn(result: JetDriverCompileResult, inputs: JetDriverLoweringI
     checks.debug_views = build_options_value(options, "debug_info") != "false"
     // `zones: strip` leaves the core.perf zone sites out of the image.
     checks.zones_stripped = build_options_value(options, "zones") == "strip"
+    // `temp_storage` sets the initial byte capacity of each task's scratch arena.
+    checks.temp_storage = build_option_size_bytes(build_options_value(options, "temp_storage")) ?? 4096
+    // `type_info` controls run-time type-info retention (`full`, `reachable`, `none`).
+    checks.type_info = build_options_value(options, "type_info")
     // An entry-module `#Export(c)` function named for a runtime provider
     // hook (a scheduler provider's run queue) replaces the runtime's own at
     // link time: the object exports it, and the runtime calls it directly.
@@ -2493,7 +2499,51 @@ jet_cli_keep_going_lower_census: fn(file: String, options: BuildOptions, result:
     ^_: jet_cli_keep_going_append(rows)
 }
 
+// Concise one-line diagnostic format (`diagnostic_format: short`).
+jet_cli_short_diagnostics: fn(file: String, diagnostics: [Diagnostic]) -> String Never! {
+    ^lines: ""
+    loop diagnostic in diagnostics {
+        where: diagnostic.source_path ?? file
+        code: if diagnostic.code != "" -> diagnostic.code else -> "error"
+        lines = "{lines}{where}: {code}: {diagnostic.what}\n"
+    }
+    lines
+}
+
+// Persist resolved build options under `<root>/.jet/build/options.json` so
+// `jet inspect build --options` shows the chosen values of the last build.
+jet_cli_record_build_options: fn(root: String, profile: String, values: [BuildOptionChoice]) -[FS]> Never! {
+    directory: jet_cli_entry_join(root, ".jet/build")
+    if cli_files.create_dir_all(directory) == .Err(_) -> return
+    path: cli_files.join(directory, "options.json")
+    cli_files.write(path, jet_driver_build_options_json(profile, values)) ?? return
+}
+
+// Emit a single relocatable ELF object (`output_kind: object`) into the output
+// directory as `<name>.o`.
+jet_cli_build_object_file: fn(file: String, name: String, color: Bool, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -[Env, FS, Time, Exec.Args]> JetDriverVerbOutput Never! {
+    checked: inputs.move() ?? return jet_cli_ice("the compiler finished `{file}` without its checked functions")
+    root: jet_driver_entry_root_path(snapshot)
+    runtime_exports: jet_cli_runtime_exports(jet_cli_runtime_dir())
+    ^census: [JetDriverIceRow]{}
+    object: jet_cli_native_object(result, checked, None, options, runtime_exports, census, file, root, [String]{}, [X64DebugSource]{})
+    if object.failure == .Val(failure) {
+        return jet_cli_native_report(file, "build", failure, color)
+    }
+    if census.len() > 0 {
+        return jet_cli_ice(jet_driver_ice_text(census))
+    }
+    build_dir: jet_cli_output_dir_path(snapshot, options)
+    if jet_cli_build_dir(build_dir, color) == .Val(refused) -> return refused
+    path: cli_files.join(build_dir, "{name}.o")
+    cli_files.write_bytes(path, object.bytes) ?? return jet_cli_report_output("", "E2105", "couldn't write `{path}`: {err}", jet_cli_why("E2105"), "make `{build_dir}` writable", color, JET_DRIVER_EXIT_USER_ERROR)
+    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
 jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool, options: BuildOptions, invocation: JetCLIInvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -[Env, FS, Exec, IO, Net, Time, Rand, FFI.Asm]> JetDriverVerbOutput Never! {
+    diag_format: build_options_value(options, "diagnostic_format")
+    use_json: json || diag_format == "json"
+    effective_name: if build_options_value(options, "output_name") != "" -> build_options_value(options, "output_name") else -> name
     // Only the problems are presented (jet_cli_present_shown).
     if result.trace_sink == .Val(sink) -> sink.begin("cli.diagnostics", "", -1, -1)
     errors: jet_driver_present_diagnostics(if dev -> jet_cli_errors(result.diagnostics) else -> jet_driver_check_failures(result.diagnostics), snapshot, result.generated_source_files)
@@ -2504,8 +2554,11 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
                 jet_cli_keep_going_lower_census(file, options, result, lowering_inputs, snapshot)
             }
         }
-        if json {
+        if use_json {
             return JetDriverVerbOutput{stdout: jet_cli_reports_status_json("diagnostics", false, jet_cli_report_base(file), file, source, errors), stderr: "", exit_code: jet_driver_problems_exit(errors)}
+        }
+        if diag_format == "short" {
+            return JetDriverVerbOutput{stdout: "", stderr: jet_cli_short_diagnostics(file, errors), exit_code: jet_driver_problems_exit(errors)}
         }
         return JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, errors, color, true), exit_code: jet_driver_problems_exit(errors)}
     }
@@ -2517,7 +2570,7 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
     // A locked build refuses a widened dependency effect row before it writes
     // anything; a plain one records the rows once it has built.
     if options.locked {
-        checked: jet_cli_lock_effect_rows(file, result, snapshot, true, color, json)
+        checked: jet_cli_lock_effect_rows(file, result, snapshot, true, color, use_json)
         if checked.exit_code != JET_DRIVER_EXIT_OK -> return checked
     }
     // The package's moment hooks run on the moments the compile reached
@@ -2527,49 +2580,55 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
     if jet_cli_moment_hooks_run(file, hooks, result.events, color) == .Val(stopped) {
         return stopped
     }
-    summary: if json || quiet -> "" else -> "{jet_cli_effect_projection_line(jet_cli_effect_projection(authority))}\n"
-    stripped_jobs: if json || quiet -> "" else -> jet_cli_release_job_summary(inputs, options)
+    summary: if use_json || quiet -> "" else -> "{jet_cli_effect_projection_line(jet_cli_effect_projection(authority))}\n"
+    stripped_jobs: if use_json || quiet -> "" else -> jet_cli_release_job_summary(inputs, options)
     ^built: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     ^log: ""
     // The image written, as the compiler.emitted moment `jet build --json`
     // lists; a web build writes none.
     ^emitted: CompilerEventRecord?{None}
+    kind: build_options_value(options, "output_kind")
     if {
+        kind == "check_only" -> {}
+        kind == "object" -> {
+            built = jet_cli_build_object_file(file, effective_name, color, options, result, inputs, snapshot)
+        }
         build_options_value(options, "os") == "web" -> {
             built = jet_cli_build_web(file, color, options, result, inputs, snapshot)
         }
         else -> {
-            if jet_cli_build_stored(file, name, color, options, result, inputs, snapshot, verbose, invocation) == {
+            if jet_cli_build_stored(file, effective_name, color, options, result, inputs, snapshot, verbose, invocation) == {
                 .Failed(failure) -> return failure
                 .Written(path, lines, reused) -> {
                     log = lines
-                    if json {
-                        emitted = Val(compiler_event_record(COMPILER_EVENT_EMITTED, [TComptimeValue]{TComptimeValue.String{value: name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: ""}}))
+                    if use_json {
+                        emitted = Val(compiler_event_record(COMPILER_EVENT_EMITTED, [TComptimeValue]{TComptimeValue.String{value: effective_name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: ""}}))
                     }
                     if hooks.len() > 0 {
                         written: [CompilerEventRecord]{
-                            compiler_event_record(COMPILER_EVENT_EMITTED, [TComptimeValue]{TComptimeValue.String{value: name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: ""}}),
-                            compiler_event_record(COMPILER_EVENT_BUILD_AFTER_WRITE, [TComptimeValue]{TComptimeValue.String{value: name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: ""}}),
+                            compiler_event_record(COMPILER_EVENT_EMITTED, [TComptimeValue]{TComptimeValue.String{value: effective_name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: ""}}),
+                            compiler_event_record(COMPILER_EVENT_BUILD_AFTER_WRITE, [TComptimeValue]{TComptimeValue.String{value: effective_name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: ""}}),
                         }
                         if jet_cli_moment_hooks_run(file, hooks, written, color) == .Val(stopped) {
                             cli_files.remove(path).drop("an executable that is already gone is what a stopped hook leaves")
                             return stopped
                         }
                     }
-                    if sbom -> built = jet_cli_build_sbom(file, name, source, path, color, quiet)
+                    if sbom -> built = jet_cli_build_sbom(file, effective_name, source, path, color, quiet)
                     built.reused = reused
                 }
             }
         }
     }
     if built.exit_code == JET_DRIVER_EXIT_OK {
+        jet_cli_record_build_options(jet_driver_entry_root_path(snapshot), options.profile, options.values)
         if result.trace_sink == .Val(sink) -> sink.begin("cli.lock", "", -1, -1)
-        rows: if options.locked -> JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} else -> jet_cli_lock_effect_rows(file, result, snapshot, false, color, json)
+        rows: if options.locked -> JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} else -> jet_cli_lock_effect_rows(file, result, snapshot, false, color, use_json)
         read_inputs: if rows.exit_code != JET_DRIVER_EXIT_OK -> JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} else -> jet_cli_lock_comptime_inputs(file, result, options.locked, color)
         if result.trace_sink == .Val(sink) -> sink.end("cli.lock", -1)
         if rows.exit_code != JET_DRIVER_EXIT_OK -> return rows
         if read_inputs.exit_code != JET_DRIVER_EXIT_OK -> return read_inputs
-        if json -> built.stdout = jet_cli_build_effects_json(authority, result, emitted) else {
+        if use_json -> built.stdout = jet_cli_build_effects_json(authority, result, emitted) else {
             built.stderr = "{log}{rows.stderr}{summary}{built.stderr}"
             built.stdout = "{stripped_jobs}{built.stdout}"
         }

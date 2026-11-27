@@ -52,6 +52,7 @@ use {
         build_option_check_removal_note,
         build_option_row,
         build_options_check_removals,
+        build_options_enforce_policy,
         build_options_identity,
         build_options_value,
         build_options_with_code,
@@ -139,6 +140,33 @@ jet_cli_inspect_build_times: fn(file: String, json: Bool, color: Bool) -[FS]> Je
         wall: jet_cli_status_integer(jet_cli_status_get(row, "wall_ms")) ?? return malformed
         reused: jet_cli_status_boolean(jet_cli_status_get(row, "reused")) ?? return malformed
         out = "{out}{kind}\t{name}\t{wall}\t{if reused -> "reused" else -> "made"}\n"
+    }
+    jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
+}
+
+// `jet inspect build --options`: the resolved build options the last
+// `jet build` of the project `file` belongs to recorded in
+// `.jet/build/options.json` (jet_cli_record_build_options /
+// jet_cli_build_record); `--json` answers with the record itself.
+jet_cli_inspect_build_options: fn(file: String, json: Bool, color: Bool) -[FS]> JetCLIPlan Never! {
+    root: jet_cli_parent(build_files.realpath(file) ?? file) ?? "."
+    path: jet_cli_entry_join(root, ".jet/build/options.json")
+    rerun: "run `jet build`, then `jet inspect build --options`"
+    text: build_files.read(path) ?? return jet_cli_inspect_b_report("E2104", "no `jet build` has recorded its options at `{path}`", jet_cli_why("E2104"), rerun, color, json, JET_DRIVER_EXIT_USER_ERROR)
+    malformed: jet_cli_inspect_b_report("E2104", "`{path}` is not a build options record", jet_cli_why("E2104"), rerun, color, json, JET_DRIVER_EXIT_USER_ERROR)
+    record: jet_cli_status_value_parse(text) ?? return malformed
+    rows: jet_cli_status_list(jet_cli_status_get(record, "rows")) ?? return malformed
+    if json {
+        return jet_cli_done("{jet_cli_status_render("inspect.build", true, [jet_cli_status_field("options", record)])}\n", "", JET_DRIVER_EXIT_OK)
+    }
+    ^out: "option\tvalue\tlayer\tpinned\tsite\n"
+    loop row in rows {
+        name: jet_cli_status_string(jet_cli_status_get(row, "name")) ?? return malformed
+        value: jet_cli_status_string(jet_cli_status_get(row, "value")) ?? return malformed
+        layer: jet_cli_status_string(jet_cli_status_get(row, "layer")) ?? return malformed
+        pinned: jet_cli_status_boolean(jet_cli_status_get(row, "pinned")) ?? return malformed
+        site: jet_cli_status_string(jet_cli_status_get(row, "site")) ?? ""
+        out = "{out}{name}\t{value}\t{layer}\t{pinned}\t{site}\n"
     }
     jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
 }
@@ -327,14 +355,20 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     if merged.move() == {
         .Refused(code, what, fix) -> return jet_cli_report_output("", code, what, jet_cli_why(code), fix, color, JET_DRIVER_EXIT_USAGE)
         .Resolved(resolved, notes) -> {
+            ^enforced: resolved
+            if jet_cli_file_manifest(file, build_files.read(file) ?? "") == .Val(manifest) && manifest.option_policies.len() > 0 {
+                if build_options_enforce_policy(enforced, manifest.option_policies) == .Val(policy_refusal) {
+                    return jet_cli_report_output("", policy_refusal.code, policy_refusal.what, jet_cli_why(policy_refusal.code), policy_refusal.fix, color, JET_DRIVER_EXIT_USAGE)
+                }
+            }
             loop note in notes -> jet_cli_write_notice("{note}\n")
             // The command line and profile removals were noted before the compile (jet_cli_build_options).
-            loop choice in build_options_check_removals(resolved) {
+            loop choice in build_options_check_removals(enforced) {
                 if choice.layer == BuildOptionLayer.Code {
                     jet_cli_write_notice("{build_option_check_removal_note(choice)}\n")
                 }
             }
-            resolved_options = Val(resolved.move())
+            resolved_options = Val(enforced.move())
         }
     }
     ^selected_options: resolved_options ?? return jet_cli_ice("the build options lost their resolution")

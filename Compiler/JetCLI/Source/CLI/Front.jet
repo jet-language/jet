@@ -24,6 +24,7 @@ use {
     jet_foundation.[
         BuildOptionChoice,
         BuildOptionLayer,
+        BuildOptionPolicyRule,
         BuildOptions,
         BuildSettingOverride,
         build_option_accepts,
@@ -31,6 +32,7 @@ use {
         build_option_check_removal_note,
         build_option_flag_refusal,
         build_options_check_removals,
+        build_options_enforce_policy,
         build_option_flag_row,
         build_option_flags,
         build_option_listed,
@@ -1562,11 +1564,16 @@ jet_cli_build_options: fn(jet_argv: [String], command: String, file: String, sou
         .Refused(code, what, fix) -> return JetCLIBuildOptions.Refused{plan: jet_cli_fail(code, what, jet_cli_why(code), fix, color, JET_DRIVER_EXIT_USAGE)}
         .Resolved(given, _) -> flags = given.written
     }
+    file_manifest: jet_cli_file_manifest(file, source)
+    ^option_policies: [BuildOptionPolicyRule]{}
+    if file_manifest == .Val(manifest) {
+        option_policies = manifest.option_policies
+    }
     name: jet_cli_profile_name(jet_argv)
     ^profile: name
     if name != "" {
         ^declared: JetCLIBuildProfile?{None}
-        if jet_cli_file_manifest(file, source) == .Val(manifest) {
+        if file_manifest == .Val(manifest) {
             loop candidate in manifest.profiles {
                 if candidate.name == name -> declared = Val(candidate.copy())
             }
@@ -1609,6 +1616,15 @@ jet_cli_build_options: fn(jet_argv: [String], command: String, file: String, sou
         }
     }
     loop flag in flags -> written.push(flag)
+    // `jet build --lib` selects `output_kind: static_lib` in the one option table.
+    if command == "build" && jet_cli_flag_before_separator(jet_argv, "--lib") {
+        loop flag in flags {
+            if flag.name == "output_kind" && flag.value != "static_lib" {
+                return JetCLIBuildOptions.Refused{plan: jet_cli_fail("E2104", "`{flag.written}` and `--lib` disagree", jet_cli_why("E2104"), "pass one of them", color, JET_DRIVER_EXIT_USAGE)}
+            }
+        }
+        written.push(BuildOptionChoice{name: "output_kind", value: "static_lib", layer: BuildOptionLayer.Flag, written: "--lib", site: "", pinned: false})
+    }
     // `jet build --target web` is the web build (BuildWeb.jet), and so is the
     // web preview of `jet dev`: its OS is web. The preview is a `jet dev`
     // build, so its stock level is dev's (AGENTS.md I9), under any profile.
@@ -1657,21 +1673,27 @@ jet_cli_build_options: fn(jet_argv: [String], command: String, file: String, sou
     }
     if build_options_resolve(command, profile, written) == {
         .Refused(code, what, fix) -> JetCLIBuildOptions.Refused{plan: jet_cli_fail(code, what, jet_cli_why(code), fix, color, JET_DRIVER_EXIT_USAGE)}
-        .Resolved(options, notes) -> {
+        .Resolved(resolved, notes) -> {
+            ^enforced: resolved
+            if option_policies.len() > 0 {
+                if build_options_enforce_policy(enforced, option_policies) == .Val(refused) {
+                    return JetCLIBuildOptions.Refused{plan: jet_cli_fail(refused.code, refused.what, jet_cli_why(refused.code), refused.fix, color, JET_DRIVER_EXIT_USAGE)}
+                }
+            }
             ^text: ""
             if !quiet {
                 loop note in notes -> text = "{text}{note}\n"
-                loop choice in build_options_check_removals(options) {
+                loop choice in build_options_check_removals(enforced) {
                     text = "{text}{build_option_check_removal_note(choice)}\n"
                 }
             }
-            ^selected: options
+            ^selected: enforced
             selected.settings = settings
             selected.gates = gates
             selected.deep_checks = deep_checks
             selected.explain_partition = command == "build" && jet_cli_flag_before_separator(jet_argv, "--explain-partition")
-            selected.compiler_events = command == "build" && jet_cli_flag_before_separator(jet_argv, "--json")
-            selected.library = command == "build" && jet_cli_flag_before_separator(jet_argv, "--lib")
+            selected.compiler_events = command == "build" && (jet_cli_flag_before_separator(jet_argv, "--json") || build_options_value(selected, "diagnostic_format") == "json")
+            selected.library = command == "build" && build_options_value(selected, "output_kind") == "static_lib"
             selected.target_machine = machine
             JetCLIBuildOptions.Selected{options: selected, notes: text}
         }

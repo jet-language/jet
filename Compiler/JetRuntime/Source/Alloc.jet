@@ -3803,6 +3803,27 @@ alloc_abort: fn() {
 // created, letting growth and move fast paths skip TLS/page-map checks when unused.
 ALLOC_USER_ANY: I64{792}
 
+// Configured initial byte capacity for task scratch arenas (`temp_storage`
+// build option, default 4096 when 0). Reserved at word 4072 on the alloc_root
+// state page, immediately before the execution-end flush lock at 4080.
+ALLOC_SCRATCH_CAPACITY: I64{4072}
+
+// The image's entry calls this before starting user code when `temp_storage`
+// differs from the stock 4096 bytes (JetIR ir_entry_function).
+#Export(c) jet_rt_scratch_capacity: fn(bytes: I64) {
+    if (alloc_root != I64{0} && bytes > I64{0}) {
+        sync_store(wrapping(alloc_root + ALLOC_SCRATCH_CAPACITY), bytes)
+    }
+}
+
+alloc_scratch_initial_bytes: fn() -> I64 {
+    if (alloc_root != I64{0}) {
+        configured: sync_load(wrapping(alloc_root + ALLOC_SCRATCH_CAPACITY))
+        if (configured > I64{0}) { return configured }
+    }
+    I64{4096}
+}
+
 alloc_user_used: fn() -> Bool {
     alloc_root != I64{0} && sync_load(wrapping(alloc_root + ALLOC_USER_ANY)) != I64{0}
 }

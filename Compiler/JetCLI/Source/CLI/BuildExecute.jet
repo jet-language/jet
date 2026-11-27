@@ -12,7 +12,7 @@ use {
     cli_time: core.time
     core.build.[BuildGraph, BuildGraphAction]
     jet_driver.[BUILD_SESSION_HOST_DIR, BUILD_SESSION_IMAGE_DIR, BuildPlanExecution, BuildPlanSelection, BuildSessionAction, BuildSessionFile, BuildSessionGeneratedModule, BuildSessionTarget, BuildSessionToolchain]
-    jet_driver.[JetDriverAuthorityPolicy, JetDriverAuthorizedSourceFile, JetDriverBuildKept, JetDriverBuildPackageSettings, JetDriverBuildTime, JetDriverFailure, JetDriverGeneratedModule, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_build_graph_json, jet_driver_build_times_json]
+    jet_driver.[JetDriverAuthorityPolicy, JetDriverAuthorizedSourceFile, JetDriverBuildKept, JetDriverBuildPackageSettings, JetDriverBuildTime, JetDriverFailure, JetDriverGeneratedModule, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_build_graph_json, jet_driver_build_options_json, jet_driver_build_times_json]
     jet_foundation.[AuthorityVerdict, BUILD_REUSE_SAVED_WORK, BuildOptions, Diagnostic, build_option_duration_ms, build_options_value, compiler_threads_failure_text, compiler_threads_join, compiler_threads_leave, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render_all, jet_target_triple_os, target_os_key]
     jet_pkg_model.[OverlayPolicy, WorkspaceDeclarationCache, pkg_build_entry_source, pkg_parse_workspace_policy, pkg_resolve_workspace_source]
     jetpack_build.[
@@ -374,7 +374,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
     ^failures: jet_cli_build_in_node_order(failed.move())
     times: jet_cli_build_in_node_order(timed.move())
     kept: jet_cli_build_kept(root, graph, reused, last_kept)
-    if jet_cli_build_record(root, receipt, made, settings, reused, kept, times, color) == .Val(unrecorded) {
+    if jet_cli_build_record(root, receipt, made, settings, reused, kept, times, options, color) == .Val(unrecorded) {
         failures.push(unrecorded)
     }
     jet_cli_build_failures(failures)
@@ -605,7 +605,7 @@ jet_cli_build_node_kind: fn(kind: JetCLIBuildNodeKind) -> String Never! {
 // the module (`jet self lsp`), then `settings`, each package's resolved
 // settings and their writers; and `times.json`, its BuildTimes. A record
 // that can't be written is the failure returned.
-jet_cli_build_record: fn(root: String, receipt: BuildGraph, made: [BuildSessionGeneratedModule], settings: [JetDriverBuildPackageSettings], reused: [Int:Bool], kept: [JetDriverBuildKept], times: [JetDriverBuildTime], color: Bool) -[FS]> JetDriverVerbOutput? Never! {
+jet_cli_build_record: fn(root: String, receipt: BuildGraph, made: [BuildSessionGeneratedModule], settings: [JetDriverBuildPackageSettings], reused: [Int:Bool], kept: [JetDriverBuildKept], times: [JetDriverBuildTime], options: BuildOptions, color: Bool) -[FS]> JetDriverVerbOutput? Never! {
     ^graph: receipt
     ^hits: [BuildGraphAction]{}
     loop index in 0..<graph.actions.len() {
@@ -618,7 +618,9 @@ jet_cli_build_record: fn(root: String, receipt: BuildGraph, made: [BuildSessionG
     fix: "make `{directory}` writable"
     cli_files.create_dir_all(directory) ?? return Val(jet_cli_build_failed("couldn't create `{directory}` for the build's records: {err}", jet_cli_why("E2105"), fix, color))
     receipt_path: cli_files.join(directory, "receipt.json")
-    cli_files.write(receipt_path, jet_driver_build_graph_json(graph, kept, made, settings)) ?? return Val(jet_cli_build_failed("couldn't write the build receipt `{receipt_path}`: {err}", jet_cli_why("E2105"), fix, color))
+    cli_files.write(receipt_path, jet_driver_build_graph_json(graph, kept, made, settings, options.values)) ?? return Val(jet_cli_build_failed("couldn't write the build receipt `{receipt_path}`: {err}", jet_cli_why("E2105"), fix, color))
+    options_path: cli_files.join(directory, "options.json")
+    cli_files.write(options_path, jet_driver_build_options_json(options.profile, options.values)) ?? return Val(jet_cli_build_failed("couldn't write the build options `{options_path}`: {err}", jet_cli_why("E2105"), fix, color))
     times_path: cli_files.join(directory, "times.json")
     cli_files.write(times_path, jet_driver_build_times_json(times)) ?? return Val(jet_cli_build_failed("couldn't write the build times `{times_path}`: {err}", jet_cli_why("E2105"), fix, color))
     None

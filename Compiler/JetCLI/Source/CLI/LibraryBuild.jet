@@ -19,10 +19,11 @@ use {
         JET_DRIVER_EXIT_USAGE,
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_check_failures,
+        jet_driver_entry_root_path,
         jet_driver_present_diagnostics,
         jet_driver_report_problems,
     ]
-    jet_foundation.[BuildOptions, CompilerThreads, FnBody, build_options_value]
+    jet_foundation.[BuildOptions, CompilerThreads, FnBody, build_option_int, build_options_list, build_options_value]
     jet_ir.[IRLibraryExportRow, ir_c_export_result, ir_untag, ir_x64_compile_module, ir_x64_library_object]
 }
 
@@ -36,7 +37,8 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
     }
     opt: jet_cli_opt_options(jet_cli_native_level(owned), owned)
     debug_info: build_options_value(owned, "debug_info") != "false"
-    name: jet_cli_library_name(file, source)
+    explicit_name: build_options_value(owned, "output_name")
+    name: if explicit_name != "" -> explicit_name else -> jet_cli_library_name(file, source)
     if name == "" || name.contains("/") || name.contains("\\") {
         return jet_cli_report_output("", "E1341", "the Library name `{name}` can't name a file", jet_cli_why("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -55,6 +57,10 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
             ^selected: request
             selected.trace_sink = jet_cli_trace_boxed(trace_sink)
             if owned.profile != "" -> selected.profile = owned.profile
+            selected.type_info = build_options_value(owned, "type_info")
+            selected.polymorph_depth = build_option_int(build_options_value(owned, "polymorph_depth")) ?? 64
+            selected.cpu_features = build_options_list(owned, "cpu_features")
+            selected.eval_config.max_collection_len = build_option_int(build_options_value(owned, "comptime_array_limit")) ?? 1000000
             selected.setting_overrides = owned.settings.move()
             selected.release_state_aside = true
             // The request's threads, which the IR build and machine code
@@ -122,6 +128,7 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
             header_path: "{directory}/{name}.h"
             cli_files.write_bytes(archive_path, archive.bytes) ?? jet_cli_finish(jet_cli_build_failed("couldn't write the Library archive {archive_path}: {err}", jet_cli_why("E2105"), "check that the build directory is writable", color), trace_sink)
             cli_files.write(header_path, jet_cli_library_header(name, declarations)) ?? jet_cli_finish(jet_cli_build_failed("couldn't write the Library header {header_path}: {err}", jet_cli_why("E2105"), "check that the build directory is writable", color), trace_sink)
+            jet_cli_record_build_options(jet_driver_entry_root_path(snapshot), owned.profile, owned.values)
             jet_cli_finish(JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}, trace_sink)
         }
     }

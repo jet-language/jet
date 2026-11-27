@@ -4819,7 +4819,7 @@ sema_effect_resolve_type_params: fn(nodes: ^[SemaEffectNode], calls: SemaEffectC
 // leads back to that parameter, asks for a deeper instance each time one is
 // built, so building it never ends (E0909). Only what a non-generic function
 // reaches is built, so a cycle none reaches is not reported.
-sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], diagnostics: ^[Diagnostic]) {
+sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], diagnostics: ^[Diagnostic], polymorph_depth: Int{64}) {
     ^reached: (loop _ in nodes -> false)
     ^queue: [Int]{}
     loop index in 0..<nodes.len() {
@@ -4901,6 +4901,102 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
         function: symbol_key_leaf(site.callee)
         ^batch: [Diagnostic]{sema_error("E0909", site.span, "Calling `{function}` through `{site.label}` here needs a deeper instance every time, so building it never ends", "Each instance of a generic function is built for its own types, and this call leads back to it with its type nested one level deeper", "Simplify the generic nesting or split the instantiation into smaller bounds.")}
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[row.node].module_index].source_segments, batch)
+    }
+    if polymorph_depth <= 0 -> return
+    // Enforce the `polymorph_depth` build option cap on generic instantiation
+    // chain depth and generic type-argument nesting depth from reached roots.
+    ^best_depth: (loop _ in nodes -> 0)
+    ^on_stack: (loop _ in nodes -> false)
+    ^depth_reported: SemaKeyRows{}
+    loop root in 0..<nodes.len() {
+        if nodes[root].type_params.len() > 0 -> next
+        ^stack_node: [Int]{root}
+        ^stack_site: [Int]{0}
+        ^stack_depth: [Int]{0}
+        on_stack[root] = true
+        loop stack_node.len() > 0 {
+            top: stack_node.len() - 1
+            cur: stack_node[top]
+            site_row: stack_site[top]
+            cur_depth: stack_depth[top]
+            if site_row >= nodes[cur].instantiations.len() {
+                on_stack[cur] = false
+                ^_: stack_node.pop()
+                ^_: stack_site.pop()
+                ^_: stack_depth.pop()
+                next
+            }
+            stack_site[top] = site_row + 1
+            site: nodes[cur].instantiations[site_row]
+            callee: site.callee_node
+            if callee < 0 || nodes[callee].type_params.len() == 0 -> next
+            ^arg_nesting: 0
+            loop arg in site.type_args {
+                d: sema_effect_type_nesting(arg)
+                if d > arg_nesting -> arg_nesting = d
+            }
+            if arg_nesting > polymorph_depth {
+                key: sema_key_pair(depth_reported, cur, site_row)
+                if !depth_reported.seen.has_key(key) {
+                    depth_reported.seen[key] = true
+                    function: symbol_key_leaf(site.callee)
+                    ^batch: [Diagnostic]{sema_error("E0909", site.span, "Instantiating `{function}` through `{site.label}` reaches nesting depth {arg_nesting}, exceeding `polymorph_depth` ({polymorph_depth})", "Generic instantiation depth is capped by the `polymorph_depth` build option to keep specialization bounded.", "Simplify the generic nesting or raise `--polymorph-depth=<n>`.")}
+                    sema_effect_publish_diagnostics(diagnostics, inputs[nodes[cur].module_index].source_segments, batch)
+                }
+                next
+            }
+            if on_stack[callee] -> next
+            next_depth: cur_depth + 1
+            if next_depth > polymorph_depth {
+                key: sema_key_pair(depth_reported, cur, site_row)
+                if !depth_reported.seen.has_key(key) {
+                    depth_reported.seen[key] = true
+                    function: symbol_key_leaf(site.callee)
+                    ^batch: [Diagnostic]{sema_error("E0909", site.span, "Instantiating `{function}` through `{site.label}` reaches depth {next_depth}, exceeding `polymorph_depth` ({polymorph_depth})", "Generic instantiation depth is capped by the `polymorph_depth` build option to keep specialization bounded.", "Flatten the generic call chain or raise `--polymorph-depth=<n>`.")}
+                    sema_effect_publish_diagnostics(diagnostics, inputs[nodes[cur].module_index].source_segments, batch)
+                }
+                next
+            }
+            if best_depth[callee] >= next_depth -> next
+            best_depth[callee] = next_depth
+            on_stack[callee] = true
+            stack_node.push(callee)
+            stack_site.push(0)
+            stack_depth.push(next_depth)
+        }
+    }
+}
+
+sema_effect_type_nesting: fn(ty: Type) -> Int Never! {
+    if ty == {
+        .Apply(_, args) -> {
+            ^deepest: 0
+            loop arg in args {
+                d: sema_effect_type_nesting(arg)
+                if d > deepest -> deepest = d
+            }
+            1 + deepest
+        }
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> 1 + sema_effect_type_nesting(inner)
+        .Result(ok, err) -> {
+            a: sema_effect_type_nesting(ok)
+            b: sema_effect_type_nesting(err)
+            1 + if a > b -> a else -> b
+        }
+        .Map(key, _, value) -> {
+            a: sema_effect_type_nesting(key)
+            b: sema_effect_type_nesting(value)
+            1 + if a > b -> a else -> b
+        }
+        .Tuple(items) -> {
+            ^deepest: 0
+            loop item in items {
+                d: sema_effect_type_nesting(item.ty)
+                if d > deepest -> deepest = d
+            }
+            deepest
+        }
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Quantity(_, _) | .Measure(_) -> 0
     }
 }
 
@@ -7987,7 +8083,7 @@ sema_effect_region_add_scoped: fn(inferred: ^[String], scoped_calls: [SemaEffect
 // selected machine when it has no heap ("" when it has one), and `entries`
 // are the keys of the functions the program starts at, from which nothing
 // may allocate (sema_effect_check_heap_free).
-sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaEffectModuleInput], prepared: ^^SemaEffectPrepared, package_denials: [String], denial_modules: [Bool], file_caps: [[SemaEffectModuleCap]], trait_caps: [U32:SemaEffectTypeCap], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, table: ModuleTable, prep_functions: NameTable, threads: CompilerThreads, closed: Bool, organization_denials: [String]{[String]{}}, organization_source: String{""}, seal: Bool{false}, package_policies: [SemaRegistrationPackagePolicy]{[SemaRegistrationPackagePolicy]{}}, expert_modules: [Int]{[Int]{}}, main_package: String{""}, heap_free: String{""}, entries: [String]{[String]{}}, trace_sink: CompilerTraceSink?{None}) -> SemaEffectGraphResult {
+sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaEffectModuleInput], prepared: ^^SemaEffectPrepared, package_denials: [String], denial_modules: [Bool], file_caps: [[SemaEffectModuleCap]], trait_caps: [U32:SemaEffectTypeCap], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, table: ModuleTable, prep_functions: NameTable, threads: CompilerThreads, closed: Bool, organization_denials: [String]{[String]{}}, organization_source: String{""}, seal: Bool{false}, package_policies: [SemaRegistrationPackagePolicy]{[SemaRegistrationPackagePolicy]{}}, expert_modules: [Int]{[Int]{}}, main_package: String{""}, heap_free: String{""}, entries: [String]{[String]{}}, trace_sink: CompilerTraceSink?{None}, polymorph_depth: Int{64}) -> SemaEffectGraphResult {
     sema_effect_trace_step(trace_sink, "", "sema.effects.tables")
     ^owned_prepared: prepared.move()
     ^diagnostics: owned_prepared.diagnostics.move()
@@ -8066,9 +8162,9 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     function_nodes: sema_effect_function_nodes(modules, inputs, calls, threads)
     sema_effect_collect_threads(modules, inputs, function_nodes, ^nodes, calls, module_has_unsafe, ^diagnostics, threads)?
     sema_effect_trace_step(trace_sink, "sema.effects.collect", "sema.effects.resolve")
-    sema_effect_resolve_type_params(^nodes, calls)
-    sema_effect_resolve_edges(^nodes, calls, threads)
-    sema_effect_check_expanding_instances(nodes, inputs, ^diagnostics)
+    sema_effect_resolve_type_params(nodes, calls)
+    sema_effect_resolve_edges(nodes, calls, threads)
+    sema_effect_check_expanding_instances(nodes, inputs, diagnostics, polymorph_depth)
     ^type_reflections: sema_effect_type_reflections(nodes)
     sema_effect_trace_step(trace_sink, "sema.effects.resolve", "sema.effects.solve")
     callers: sema_effect_callers(nodes, table)

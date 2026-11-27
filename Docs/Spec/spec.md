@@ -7075,6 +7075,83 @@ which embeds a manifest in the executable,
 [`Tests/Cases/BuildEntry/post_link_step_signs_artifact.case`](../../Tests/Cases/BuildEntry/post_link_step_signs_artifact.case).
 Every other command, and a web build, refuses a post-link step with E2104.
 
+### Compilation limits, scratch storage, and run-time type info
+
+The `polymorph_depth`, `comptime_array_limit`, `temp_storage`, and `type_info`
+rows belong to the same `JET_BUILD_OPTIONS` table and are settable from a
+`package.jet` profile, `build: fn`, and the CLI:
+
+- `polymorph_depth` (stock `64`, positive integer): caps both generic
+  instantiation call-chain depth and generic type-argument nesting depth. A
+  call that exceeds the limit is refused at compile time with E0909. Examples:
+  [`Examples/Tooling/BuildOptions/PolymorphDepth`](../../Examples/Tooling/BuildOptions/PolymorphDepth/run.jet),
+  [`Tests/UI/polymorph_depth_exceeded`](../../Tests/UI/polymorph_depth_exceeded.jet).
+- `comptime_array_limit` (stock `1000000`, positive integer): caps the maximum
+  element count of a compile-time array or list constructed during `#run`
+  evaluation. Example:
+  [`Examples/Tooling/BuildOptions/ComptimeArrayLimit`](../../Examples/Tooling/BuildOptions/ComptimeArrayLimit/run.jet).
+- `temp_storage` (stock `4096`, positive byte size such as `64KiB` or `4096`):
+  sets the initial byte capacity of each task's scratch arena allocator.
+  Example:
+  [`Examples/Tooling/BuildOptions/TempStorage`](../../Examples/Tooling/BuildOptions/TempStorage/run.jet).
+- `type_info` (stock `reachable`; also `full` and `none`): selects which
+  run-time type-information records the image retains. `reachable` keeps only
+  types reachable from `reflect.of` calls and explicit retain roots; `full`
+  retains every program-declared type; `none` strips run-time type info and
+  refuses `reflect.of` at compile time with E2104. Examples:
+  [`Examples/Tooling/BuildOptions/TypeInfo`](../../Examples/Tooling/BuildOptions/TypeInfo/run.jet),
+  [`Tests/UI/type_info_none_reflect`](../../Tests/UI/type_info_none_reflect.jet).
+
+### Output kinds, entry selection, CPU features, and diagnostic formats
+
+- `output_kind` (stock `executable`; also `static_lib`, `dynamic_lib`,
+  `object`, `check_only`): selects what `jet build` produces. `object` emits a
+  relocatable ELF object (`<name>.o`); `check_only` runs checking without
+  writing an artifact; `static_lib` writes a `.jetlib` library (`--lib` maps
+  to `output_kind: static_lib`); `dynamic_lib` is refused with E2104 because
+  Jet has no stable dynamic-library ABI. Non-build commands refuse any value
+  other than `executable` with E2104.
+- `output_name` (stock `""`, target or file stem): sets the base filename of
+  the artifact `jet build` writes; path separators and non-build commands are
+  refused with E2104.
+- `entry` (stock `""`, default entry): names a dotted entry-point function path
+  (such as `start` or `app.start`) to run or build from.
+- `cpu_features` (stock empty, list of feature names such as `avx2` or
+  `popcnt`): records additional target CPU features assumed for the build and
+  exposed through `#build.cpu.features`. Unknown or target-incompatible feature
+  names are refused with E2104.
+- `diagnostic_format` (stock `human`; also `json` and `short`): selects
+  standard human diagnostics, structured JSON compiler events, or concise
+  one-line `file: code: message` diagnostics.
+- Refused Jai option families: `null` and `casts` (I1, total/optional
+  conversions), `backend` (Jet compiles through one compiler-owned native
+  backend with no LLVM/C backend switch), `min_size` (use `--small`; the
+  native backend has no separate size-only optimization pass), and
+  `intermediate_dir` (intermediate artifacts are compiler-managed under
+  `.jet/build` for deterministic, reproducible builds). Writing any refused
+  name in a profile, `build: fn`, or CLI flag is refused with its law.
+  Examples:
+  [`Examples/Tooling/BuildOptions/OptionFamilies`](../../Examples/Tooling/BuildOptions/OptionFamilies/run.jet),
+  [`Tests/UI/build_option_null_refused`](../../Tests/UI/build_option_null_refused.jet).
+
+### Build-option recording and package policy
+
+Every `jet build` records the resolved value, layer (`stock`, `profile`,
+`build_fn`, or `flag`), pin state, and source site of every option row in
+`.jet/build/options.json` and in `.jet/build/receipt.json`. `jet inspect build
+--options` (and `--json`) prints the recorded table for the last build.
+
+A package manifest or inline `package:` block can pin or forbid any row of the
+build-option table under `policy: { build_options: { <option>: <value> | .Forbid } }`.
+Any profile, `build: fn`, or CLI flag that sets a forbidden option or changes a
+pinned option is refused with E2113, naming both the policy rule and where the
+conflicting value was written. Options that relax a safety check (`bounds: off`
+or `bounds: report`) remain audited `check_removal` gates requiring an explicit
+recorded opt-in and subject to `policy: { check_removal: .Forbid }` (E3415).
+Examples:
+[`Tests/UI/build_option_policy_forbid`](../../Tests/UI/build_option_policy_forbid.jet),
+[`Tests/Cases/BuildEntry/build_options_extended.case`](../../Tests/Cases/BuildEntry/build_options_extended.case).
+
 ### Language server
 
 `jet self lsp` speaks JSON-RPC over standard input and output. It uses the same

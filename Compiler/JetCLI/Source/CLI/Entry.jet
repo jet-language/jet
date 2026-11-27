@@ -22,6 +22,7 @@ use {
     jet_foundation.[
         AppAuthorizedDirectory,
         BuildOptionKind,
+        BuildOptionPolicyRule,
         Diagnostic,
         DIAGNOSTIC_ERROR,
         Program,
@@ -39,6 +40,7 @@ use {
         TOKEN_FALSE,
         TOKEN_HASH,
         TOKEN_IDENT,
+        TOKEN_INT,
         TOKEN_KW_FN,
         TOKEN_KW_MODULE,
         TOKEN_KW_USE,
@@ -119,6 +121,9 @@ JetCLIManifest: struct {
     // `build: { fast: Build{ optimize: O2 } }`: each profile's fields that
     // name a build-option row (JET_BUILD_OPTIONS), as written.
     profiles: [JetCLIBuildProfile],
+    // `policy: { build_options: { optimize: O2, bounds: .Forbid } }`: build
+    // option pins and forbids enforced by this package's policy.
+    option_policies: [BuildOptionPolicyRule]{[BuildOptionPolicyRule]{}},
 }
 
 JetCLIBuildProfile: struct {
@@ -388,13 +393,13 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                 field = skipped + 1
                 next
             }
-            if tokens[field].kind == TOKEN_IDENT && field + 2 < body_close && tokens[field + 1].kind == TOKEN_COLON && (tokens[field + 2].kind == TOKEN_IDENT || tokens[field + 2].kind == TOKEN_TRUE || tokens[field + 2].kind == TOKEN_FALSE || tokens[field + 2].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[field + 2].kind)) {
+            if tokens[field].kind == TOKEN_IDENT && field + 2 < body_close && tokens[field + 1].kind == TOKEN_COLON && (tokens[field + 2].kind == TOKEN_IDENT || tokens[field + 2].kind == TOKEN_TRUE || tokens[field + 2].kind == TOKEN_FALSE || tokens[field + 2].kind == TOKEN_INT || tokens[field + 2].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[field + 2].kind)) {
                 kind: tokens[field + 2].kind
                 ^end: field + 3
                 value: if {
                     kind == TOKEN_TRUE -> "true"
                     kind == TOKEN_FALSE -> "false"
-                    // A Duration field: `action_timeout: 10min`.
+                    // A Duration or Size field: `action_timeout: 10min`, `temp_storage: 64KiB`.
                     kind == TOKEN_UNIT_NUMBER -> "{token_decoded(tables, tokens[field + 2])}{token_suffix(tables, tokens[field + 2])}"
                     // A word, or a Hook field's path: `link: tools.relink`.
                     kind == TOKEN_IDENT -> {
@@ -414,6 +419,84 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
         index = body_close + 1
     }
     profiles
+}
+
+// `policy: { build_options: { optimize: O2, bounds: .Forbid } }`: build-option
+// pins and forbids declared in a package manifest or inline package block.
+jet_cli_policy_build_options: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int, origin: String) -> [BuildOptionPolicyRule] Never! {
+    ^rules: [BuildOptionPolicyRule]{}
+    ^index: open + 1
+    loop index < close {
+        if tokens[index].kind == TOKEN_IDENT && index + 2 < close && tokens[index + 1].kind == TOKEN_COLON && token_decoded(tables, tokens[index]) == "build_options" && tokens[index + 2].kind == TOKEN_LBRACE {
+            body: index + 2
+            body_close: jet_cli_matching_close(tokens, body)
+            if body_close < 0 || body_close > close -> break
+            ^at: body + 1
+            loop at < body_close {
+                if tokens[at].kind != TOKEN_IDENT || at + 2 >= body_close || tokens[at + 1].kind != TOKEN_COLON {
+                    if tokens[at].kind == TOKEN_LBRACE || tokens[at].kind == TOKEN_LBRACKET || tokens[at].kind == TOKEN_LPAREN {
+                        skipped: jet_cli_matching_close(tokens, at)
+                        if skipped < 0 -> break
+                        at = skipped + 1
+                        next
+                    }
+                    at += 1
+                    next
+                }
+                opt_name: token_decoded(tables, tokens[at])
+                val_at: at + 2
+                if tokens[val_at].kind == TOKEN_DOT && val_at + 1 < body_close && tokens[val_at + 1].kind == TOKEN_IDENT && token_decoded(tables, tokens[val_at + 1]) == "Forbid" {
+                    rules.push(BuildOptionPolicyRule{name: opt_name, value: "", forbid: true, site: "in policy.build_options of {origin}"})
+                    at = val_at + 2
+                    next
+                }
+                if tokens[val_at].kind == TOKEN_LBRACKET {
+                    list_close: jet_cli_matching_close(tokens, val_at)
+                    if list_close < 0 || list_close > body_close -> break
+                    ^items: [String]{}
+                    ^item_at: val_at + 1
+                    loop item_at < list_close {
+                        if jet_cli_is_manifest_string(tokens[item_at].kind) {
+                            items.push(token_decoded(tables, tokens[item_at]))
+                        }
+                        item_at += 1
+                    }
+                    rules.push(BuildOptionPolicyRule{name: opt_name, value: build_option_list_value(items), forbid: false, site: "in policy.build_options of {origin}"})
+                    at = list_close + 1
+                    next
+                }
+                if tokens[val_at].kind == TOKEN_IDENT || tokens[val_at].kind == TOKEN_TRUE || tokens[val_at].kind == TOKEN_FALSE || tokens[val_at].kind == TOKEN_INT || tokens[val_at].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[val_at].kind) {
+                    kind: tokens[val_at].kind
+                    ^end: val_at + 1
+                    value: if {
+                        kind == TOKEN_TRUE -> "true"
+                        kind == TOKEN_FALSE -> "false"
+                        kind == TOKEN_UNIT_NUMBER -> "{token_decoded(tables, tokens[val_at])}{token_suffix(tables, tokens[val_at])}"
+                        kind == TOKEN_IDENT -> {
+                            path: jet_cli_manifest_path(tokens, tables, val_at, body_close)
+                            end = path.end
+                            path.text
+                        }
+                        else -> token_decoded(tables, tokens[val_at])
+                    }
+                    rules.push(BuildOptionPolicyRule{name: opt_name, value: value, forbid: false, site: "in policy.build_options of {origin}"})
+                    at = end
+                    next
+                }
+                at += 1
+            }
+            index = body_close + 1
+            next
+        }
+        if tokens[index].kind == TOKEN_LBRACE || tokens[index].kind == TOKEN_LBRACKET || tokens[index].kind == TOKEN_LPAREN {
+            skipped: jet_cli_matching_close(tokens, index)
+            if skipped < 0 -> break
+            index = skipped + 1
+            next
+        }
+        index += 1
+    }
+    rules
 }
 
 // The dotted name that starts at the word `at` (`tools.relink`, or one
@@ -502,6 +585,16 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                     close: jet_cli_matching_close(tokens, value)
                     if close > value {
                         facts.profiles = jet_cli_build_profiles(tokens, lexed.tables, value, close)
+                        index = close + 1
+                        next
+                    }
+                }
+            }
+            "policy" -> {
+                if tokens[value].kind == TOKEN_LBRACE {
+                    close: jet_cli_matching_close(tokens, value)
+                    if close > value {
+                        facts.option_policies = jet_cli_policy_build_options(tokens, lexed.tables, value, close, facts.origin)
                         index = close + 1
                         next
                     }
