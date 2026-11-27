@@ -1,0 +1,225 @@
+// Verifies generated struct codecs emit computed fields in Encode and preserve
+// unknown wire order on #Codable(published) structs without leaking synthetic
+// wire-order fields into schema snapshots, migrations, strict structs, or
+// default construction.
+use {
+    serde_files: core.files
+    jet_cli.[jet_cli_driver_request]
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        JetDriverCoreSource,
+        jet_driver_compile,
+        jet_driver_core_text,
+        jet_driver_has_errors,
+        jet_driver_runtime_interface_sources,
+    ]
+    jet_foundation.[CORE_SOURCE_OWNED_ROWS, Item]
+    jet_parser.[parse_source]
+    jet_sema.[
+        SchemaSnapshot,
+        SemaCodecNames,
+        SnapshotField,
+        check_schema_migrations,
+        sema_program_tables_snapshot,
+        sema_serde_expand_builtin_items,
+        snapshot_from_struct,
+    ]
+}
+
+serde_test_core_rows: fn() -> [JetDriverCoreSource] {
+    ^rows: [JetDriverCoreSource]{}
+    loop row in CORE_SOURCE_OWNED_ROWS {
+        text: serde_files.read(row.path) ?? panic("cannot read {row.path}: {err}")
+        rows.push(
+            JetDriverCoreSource{
+                module_name: row.module_name,
+                alias: row.alias,
+                path: row.path,
+                owner: row.owner,
+                owned_members: row.owned_members,
+                runtime: row.runtime,
+                text: jet_driver_core_text(text),
+            },
+        )
+    }
+    rows.extend(jet_driver_runtime_interface_sources())
+    rows
+}
+
+serde_compile_clean: fn(label: String, source: String) {
+    snapshot: JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/serde-fixture",
+                identity: "serde-root",
+                allow_hardlinks: false,
+                files: [JetDriverAuthorizedSourceFile]{
+                    JetDriverAuthorizedSourceFile{
+                        path: "/serde-fixture/main.jet",
+                        relative_path: "main.jet",
+                        identity: "serde-file",
+                        source: source,
+                    },
+                },
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "serde-root",
+        entry_path: "/serde-fixture/main.jet",
+    }
+    ^request: jet_cli_driver_request(snapshot, serde_test_core_rows(), Val(1), JetDriverCompileMode.Program)
+    request.schema_snapshots = Val([String:SchemaSnapshot]{})
+    result: jet_driver_compile(request)
+    if jet_driver_has_errors(result.diagnostics) || !result.complete || result.internal_problem != None {
+        problems: loop diagnostic in result.diagnostics -> "[sev={diagnostic.severity} span={diagnostic.span:Debug}] {diagnostic.code}: {diagnostic.what} (why: {diagnostic.why})"
+        panic("{label}: compile failed (complete={result.complete}, problem={result.internal_problem:Debug}):\n{problems.join("\n")}")
+    }
+}
+
+#Test("serde_computed_and_published_codecs_compile_cleanly") {
+    // Exact fixture for generated_struct_codecs_preserve_option_and_computed_fields
+    computed_source: [String]{
+        "use json: core.encoding.json",
+        "",
+        "#Codable",
+        "Record: struct {{",
+        "    base: Int,",
+        "    note: String?,",
+        "    doubled: Int -> base * 2,",
+        "}}",
+        "",
+        "run: fn() {{",
+        "    ^value: Record{{base: 4, note: None}}",
+        "    print(json.to_string(value))",
+        "    ^back: json.decode<Record>(\"{{{{\\\"base\\\":5,\\\"doubled\\\":999}}}}\") ?? panic(\"decode\")",
+        "    print(back.base)",
+        "    print(back.doubled)",
+        "}}",
+    }.join("\n")
+    serde_compile_clean("computed_fields", computed_source)
+
+    // Published-schema wire-order preservation fixture (without core.text
+    // embed_bytes asset host requirement) plus empty and computed published structs.
+    published_source: [String]{
+        "use json: core.encoding.json",
+        "",
+        "#Codable(published)",
+        "Published: struct {{",
+        "    known: Int,",
+        "}}",
+        "",
+        "#Codable(published)",
+        "EmptyPublished: struct {{}}",
+        "",
+        "#Codable(published)",
+        "PublishedComputed: struct {{",
+        "    base: Int,",
+        "    doubled: Int -> base * 2,",
+        "}}",
+        "",
+        "#Codable",
+        "Plain: struct {{",
+        "    known: Int,",
+        "}}",
+        "",
+        "#Codable(unknown: .Deny)",
+        "Strict: struct {{",
+        "    known: Int,",
+        "}}",
+        "",
+        "published: fn() -[]> String {{",
+        "    value: json.decode<Published>(\"{{{{\\\"middle\\\":2,\\\"known\\\":7,\\\"future\\\":1,\\\"tail\\\":3}}}}\") ?? panic(\"published decode\")",
+        "    return json.to_string(value)",
+        "}}",
+        "",
+        "plain: fn() -[]> String {{",
+        "    value: json.decode<Plain>(\"{{{{\\\"future\\\":1,\\\"known\\\":7,\\\"middle\\\":2}}}}\") ?? panic(\"plain decode\")",
+        "    return json.to_string(value)",
+        "}}",
+        "",
+        "strict: fn() -[]> String {{",
+        "    if json.decode<Strict>(\"{{{{\\\"known\\\":7,\\\"extra\\\":1}}}}\") == {{",
+        "        .Ok(_value) -> return \"strict accepted\"",
+        "        .Err(errors) -> return errors[0].reason",
+        "    }}",
+        "}}",
+        "",
+        "malformed: fn() -[]> String {{",
+        "    if json.decode<Published>(\"{{{{\\\"known\\\":7\") == {{",
+        "        .Ok(_value) -> return \"malformed accepted\"",
+        "        .Err(_error) -> return \"malformed rejected\"",
+        "    }}",
+        "}}",
+        "",
+        "run: fn() {{",
+        "    built: Published{{known: 7}}",
+        "    print(json.to_string(built))",
+        "    empty: json.decode<EmptyPublished>(\"{{{{\\\"x\\\":1}}}}\") ?? panic(\"empty\")",
+        "    print(json.to_string(empty))",
+        "    pc: json.decode<PublishedComputed>(\"{{{{\\\"extra\\\":9,\\\"base\\\":4,\\\"doubled\\\":999}}}}\") ?? panic(\"pc\")",
+        "    print(json.to_string(pc))",
+        "    print(published())",
+        "    print(plain())",
+        "    print(strict())",
+        "    print(malformed())",
+        "}}",
+    }.join("\n")
+    serde_compile_clean("published_wire_order", published_source)
+
+    // Published struct with #Secret and migration must stay clean and keep synthetic
+    // wire fields invisible to schema snapshots and migration checks.
+    migrated_source: [String]{
+        "use json: core.encoding.json",
+        "",
+        "#Codable(published)",
+        "Account: struct {{",
+        "    id: Int,",
+        "    title: String,",
+        "    active: Bool,",
+        "    token: #Secret String,",
+        "}}",
+        "migration Account {{",
+        "    rename name -> title",
+        "    add active: Bool = true",
+        "}}",
+        "run: fn() {{",
+        "    a: Account{{id: 1, title: \"ann\", active: true, token: \"s3cr3t\"}}",
+        "    print(json.to_string(a))",
+        "}}",
+    }.join("\n")
+    serde_compile_clean("published_secret_migration", migrated_source)
+
+    // Verify expanded published struct still snapshots only written fields and passes migration check.
+    ^parsed: parse_source(migrated_source.bytes())
+    assert(parsed.diagnostics.len() == 0, "migrated_source parsed")
+    ^items: parsed.program.items.move()
+    sema_serde_expand_builtin_items(items, SemaCodecNames{})
+    ^found_account: false
+    loop item in items {
+        if item == .Struct(definition) && definition.name == "Account" {
+            found_account = true
+            snap: snapshot_from_struct(definition, "1.0.0")
+            assert_eq(snap.fields.len(), 4)
+        }
+    }
+    assert(found_account, "expanded Account struct present")
+    baseline: [String:SchemaSnapshot]{
+        "Account": SchemaSnapshot{
+            schema_version: U32{1},
+            type_name: "Account",
+            published_version: "1.0.0",
+            squashed_before: None,
+            fields: [SnapshotField]{
+                SnapshotField{name: "id", ty: "Int"},
+                SnapshotField{name: "name", ty: "String"},
+                SnapshotField{name: "token", ty: "#Secret String"},
+            },
+        },
+    }
+    mig_diags: check_schema_migrations(items, baseline, None, sema_program_tables_snapshot())
+    mig_problems: loop d in mig_diags -> "{d.code}: {d.what}"
+    assert(mig_diags.len() == 0, "unexpected migration diagnostics: {mig_problems.join("; ")}")
+}

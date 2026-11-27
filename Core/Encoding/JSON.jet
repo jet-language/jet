@@ -2297,6 +2297,531 @@ patch_step: fn(doc: Dyn, op: PatchOp) -> Dyn EncodingError! {
     patch_edit(doc, op.path, 0, op.kind, op.value)?
 }
 
+// ---------------------------------------------------------------------------
+// RFC 7386 JSON Merge Patch, RFC 6902 Diff, Merge Diff, Selection, Update,
+// and Top-Level Exclusion (c22-c28).
+
+priv transform_validate_limits: fn(limits: EncodingLimits) EncodingError! {
+    if limits.buffer_bytes < 4096 || limits.buffer_bytes > 16777216 {
+        return Err(value_error(EncodingErrorKind.Limit, "", "buffer_bytes {limits.buffer_bytes} is outside 4096..16777216"))
+    }
+    if limits.max_depth < 1 || limits.max_depth > 4096 {
+        return Err(value_error(EncodingErrorKind.Limit, "", "max_depth {limits.max_depth} is outside 1..4096"))
+    }
+    if limits.max_item_bytes < 1 || limits.max_item_bytes > 1073741824 {
+        return Err(value_error(EncodingErrorKind.Limit, "", "max_item_bytes {limits.max_item_bytes} is outside 1..1073741824"))
+    }
+    if limits.max_total_bytes == .Val(total) && total < 0 {
+        return Err(value_error(EncodingErrorKind.Limit, "", "max_total_bytes {total} is outside 0..Int.max"))
+    }
+    if limits.max_expansion_depth < 0 || limits.max_expansion_depth > 256 {
+        return Err(value_error(EncodingErrorKind.Limit, "", "max_expansion_depth {limits.max_expansion_depth} is outside 0..256"))
+    }
+    if limits.max_expansion_bytes < 0 || limits.max_expansion_bytes > 1073741824 {
+        return Err(value_error(EncodingErrorKind.Limit, "", "max_expansion_bytes {limits.max_expansion_bytes} is outside 0..1073741824"))
+    }
+}
+
+priv check_finite_and_depth: fn(value: Dyn, depth: Int, max_depth: Int, path: String) EncodingError! {
+    if value == {
+        .Float(n) -> {
+            if !math.is_finite(n) {
+                return Err(value_error(EncodingErrorKind.Unsupported, path, "JSON cannot encode a non-finite Float"))
+            }
+        }
+        .Array(items) -> {
+            if depth + 1 > max_depth {
+                return Err(value_error(EncodingErrorKind.Limit, path, "JSON nesting exceeds max_depth ({max_depth})"))
+            }
+            loop i in 0..<items.len() {
+                check_finite_and_depth(items[i], depth + 1, max_depth, "{path}/{i}") ?? return Err(err)
+            }
+        }
+        .Object(entries) -> {
+            if depth + 1 > max_depth {
+                return Err(value_error(EncodingErrorKind.Limit, path, "JSON nesting exceeds max_depth ({max_depth})"))
+            }
+            loop pair in entries {
+                check_finite_and_depth(pair.value, depth + 1, max_depth, "{path}/{pointer_escape(pair.key)}") ?? return Err(err)
+            }
+        }
+        .Null | .Bool(_) | .Int(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
+    }
+}
+
+// Exact structural JSON equality for diff/merge_diff: preserves exact Number
+// lexemes so round-tripping reproduces exact numeric text.
+priv dyn_exact_equal: fn(left: Dyn, right: Dyn) -> Bool Never! {
+    if left == {
+        .Null -> return right == .Null
+        .Bool(a) -> {
+            if right == .Bool(b) -> return a == b
+            return false
+        }
+        .Int(a) -> {
+            if right == .Int(b) -> return a == b
+            return false
+        }
+        .Float(a) -> {
+            if right == .Float(b) -> return a == b
+            return false
+        }
+        .Number(a) -> {
+            if right == .Number(b) -> return a == b
+            return false
+        }
+        .Text(a) -> {
+            if right == .Text(b) -> return a == b
+            return false
+        }
+        .Bytes(a) -> {
+            if right == .Bytes(b) -> return a == b
+            return false
+        }
+        .DateTime(_) -> return left == right
+        .Array(a) -> {
+            if right == .Array(b) {
+                if a.len() != b.len() -> return false
+                loop i in 0..<a.len() {
+                    if !dyn_exact_equal(a[i], b[i]) -> return false
+                }
+                return true
+            }
+            return false
+        }
+        .Object(a) -> {
+            if right == .Object(b) {
+                if a.len() != b.len() -> return false
+                loop pair in a {
+                    other: object_member(b, pair.key) ?? return false
+                    if !dyn_exact_equal(pair.value, other) -> return false
+                }
+                return true
+            }
+            return false
+        }
+    }
+}
+
+/// Apply an RFC 7386 JSON Merge Patch to `target` under caller `limits`
+/// (defaulting to `EncodingLimits.safe()`).
+///
+/// - A non-object `patch_doc` replaces `target` whole (including root `null`
+///   and arrays).
+/// - An object `patch_doc` merges recursively into an object `target` (treating
+///   a non-object `target` as `{}`), deleting members mapped to `null` and
+///   replacing arrays whole.
+/// - `target` is never mutated and remains unchanged on failure.
+merge_patch: fn(target: Dyn, patch_doc: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    transform_validate_limits(limits) ?? return Err(err)
+    check_finite_and_depth(target, 0, limits.max_depth, "") ?? return Err(err)
+    check_finite_and_depth(patch_doc, 0, limits.max_depth, "") ?? return Err(err)
+    encoded_patch: render_json(patch_doc, false) ?? return Err(err)
+    if encoded_patch.bytes().len() > limits.max_item_bytes {
+        return Err(value_error(EncodingErrorKind.Limit, "", "JSON Merge Patch document exceeds max_item_bytes ({limits.max_item_bytes})"))
+    }
+    merged: merge_patch_step(target, patch_doc, 0, limits.max_depth, "") ?? return Err(err)
+    if tree_depth(merged) > limits.max_depth {
+        return Err(value_error(EncodingErrorKind.Limit, "", "merge-patched document nests deeper than max_depth ({limits.max_depth})"))
+    }
+    if limits.max_total_bytes == .Val(max) {
+        encoded_result: render_json(merged, false) ?? return Err(err)
+        if encoded_result.bytes().len() > max {
+            return Err(value_error(EncodingErrorKind.Limit, "", "merge-patched document exceeds max_total_bytes ({max})"))
+        }
+    }
+    Ok(merged)
+}
+
+priv merge_patch_step: fn(target: Dyn, patch_doc: Dyn, depth: Int, max_depth: Int, path: String) -> Dyn EncodingError! {
+    if patch_doc == .Object(patch_entries) {
+        if depth + 1 > max_depth {
+            return Err(value_error(EncodingErrorKind.Limit, path, "merge patch nesting exceeds max_depth ({max_depth})"))
+        }
+        ^out: [{key: String, value: Dyn}]{}
+        if target == .Object(base_entries) {
+            loop pair in base_entries -> out.push({key: pair.key.copy(), value: pair.value.copy()})
+        }
+        loop pair in patch_entries {
+            child_path: "{path}/{pointer_escape(pair.key)}"
+            ^pos: -1
+            loop i in 0..<out.len() {
+                if out[i].key == pair.key {
+                    pos = i
+                    break
+                }
+            }
+            if pair.value == .Null {
+                if pos >= 0 {
+                    ^kept: [{key: String, value: Dyn}]{}
+                    loop i in 0..<out.len() {
+                        if i != pos -> kept.push(out[i])
+                    }
+                    out = kept
+                }
+            } else if pos >= 0 {
+                updated: merge_patch_step(out[pos].value, pair.value, depth + 1, max_depth, child_path) ?? return Err(err)
+                out[pos] = {key: out[pos].key.copy(), value: updated}
+            } else {
+                // Applying against `{}` strips nested `null` keys per RFC 7386.
+                cleaned: merge_patch_step(Dyn.object(), pair.value, depth + 1, max_depth, child_path) ?? return Err(err)
+                out.push({key: pair.key.copy(), value: cleaned})
+            }
+        }
+        return Ok(stream.object_from_entries(out))
+    }
+    if depth + tree_depth(patch_doc) > max_depth {
+        return Err(value_error(EncodingErrorKind.Limit, path, "merge patch nesting exceeds max_depth ({max_depth})"))
+    }
+    Ok(patch_doc.copy())
+}
+
+/// Compute an RFC 6902 JSON Patch array `ops` such that `patch(before, ops)`
+/// equals `after`.
+///
+/// Ordering and array policy:
+/// - Object members emit removals first (in `before` order), then recursive
+///   changes on shared keys (in `before` order), then additions (in `after`
+///   order).
+/// - Arrays diff element-by-element over their common prefix, then remove
+///   trailing items from back to front or append new items at `/-`.
+/// - Non-finite `Float` values in `before` or `after` are rejected as
+///   `Unsupported`.
+/// - Nesting depth, visited node count, and compact patch size are bounded by
+///   `limits`.
+diff: fn(before: Dyn, after: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    transform_validate_limits(limits) ?? return Err(err)
+    check_finite_and_depth(before, 0, limits.max_depth, "") ?? return Err(err)
+    check_finite_and_depth(after, 0, limits.max_depth, "") ?? return Err(err)
+    ^ops: [Dyn]{}
+    ^visited: 0
+    max_nodes: limits.max_item_bytes
+    diff_collect(before, after, "", ops, visited, max_nodes) ?? return Err(err)
+    result: Dyn.Array(ops)
+    encoded: render_json(result, false) ?? return Err(err)
+    byte_cap: limits.max_total_bytes ?? limits.max_item_bytes
+    if encoded.bytes().len() > byte_cap {
+        return Err(value_error(EncodingErrorKind.Limit, "", "JSON diff exceeds byte limit ({byte_cap})"))
+    }
+    Ok(result)
+}
+
+priv diff_op_value: fn(op_name: ^^String, path: ^^String, value: ^^Dyn) -> Dyn Never! {
+    entries: [{key: String, value: Dyn}]{
+        {key: "op", value: Dyn.Text(op_name)},
+        {key: "path", value: Dyn.Text(path)},
+        {key: "value", value: value},
+    }
+    stream.object_from_entries(entries)
+}
+
+priv diff_op_remove: fn(path: ^^String) -> Dyn Never! {
+    entries: [{key: String, value: Dyn}]{
+        {key: "op", value: Dyn.Text("remove")},
+        {key: "path", value: Dyn.Text(path)},
+    }
+    stream.object_from_entries(entries)
+}
+
+priv diff_collect: fn(before: Dyn, after: Dyn, path: String, ops: ^[Dyn], visited: ^Int, max_nodes: Int) EncodingError! {
+    visited += 1
+    if visited > max_nodes {
+        return Err(value_error(EncodingErrorKind.Limit, path, "JSON diff exceeded bounded node budget ({max_nodes})"))
+    }
+    if dyn_exact_equal(before, after) -> return
+    if before == .Object(b_entries) {
+        if after == .Object(a_entries) {
+            // 1. Removals in `before` order.
+            loop pair in b_entries {
+                if object_member(a_entries, pair.key) == None {
+                    ops.push(diff_op_remove("{path}/{pointer_escape(pair.key)}"))
+                }
+            }
+            // 2. Updates on shared keys in `before` order.
+            loop pair in b_entries {
+                if object_member(a_entries, pair.key) == .Val(a_val) {
+                    diff_collect(pair.value, a_val, "{path}/{pointer_escape(pair.key)}", ops, visited, max_nodes) ?? return Err(err)
+                }
+            }
+            // 3. Additions in `after` order.
+            loop pair in a_entries {
+                if object_member(b_entries, pair.key) == None {
+                    ops.push(diff_op_value("add", "{path}/{pointer_escape(pair.key)}", pair.value.copy()))
+                }
+            }
+            return
+        }
+    }
+    if before == .Array(b_items) {
+        if after == .Array(a_items) {
+            common: if b_items.len() < a_items.len() -> b_items.len() else -> a_items.len()
+            loop i in 0..<common {
+                diff_collect(b_items[i], a_items[i], "{path}/{i}", ops, visited, max_nodes) ?? return Err(err)
+            }
+            if b_items.len() > a_items.len() {
+                ^i: b_items.len() - 1
+                loop i >= a_items.len() {
+                    ops.push(diff_op_remove("{path}/{i}"))
+                    i -= 1
+                }
+            } else if a_items.len() > b_items.len() {
+                loop i in b_items.len()..<a_items.len() {
+                    ops.push(diff_op_value("add", "{path}/-", a_items[i].copy()))
+                }
+            }
+            return
+        }
+    }
+    ops.push(diff_op_value("replace", path.copy(), after.copy()))
+}
+
+/// Compute an RFC 7386 JSON Merge Patch `patch_doc` such that
+/// `merge_patch(before, patch_doc)` equals `after`.
+///
+/// Because RFC 7386 uses `null` in an object patch to delete a member, any
+/// target object member that must be created or changed to `null` (including
+/// inside a newly added or replacing object) cannot be represented and fails
+/// with `EncodingErrorKind.Unsupported` naming that member's JSON Pointer path.
+merge_diff: fn(before: Dyn, after: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    transform_validate_limits(limits) ?? return Err(err)
+    check_finite_and_depth(before, 0, limits.max_depth, "") ?? return Err(err)
+    check_finite_and_depth(after, 0, limits.max_depth, "") ?? return Err(err)
+    patch_doc: merge_diff_step(before, after, "") ?? return Err(err)
+    encoded: render_json(patch_doc, false) ?? return Err(err)
+    byte_cap: limits.max_total_bytes ?? limits.max_item_bytes
+    if encoded.bytes().len() > byte_cap {
+        return Err(value_error(EncodingErrorKind.Limit, "", "JSON merge diff exceeds byte limit ({byte_cap})"))
+    }
+    Ok(patch_doc)
+}
+
+// Verify an object subtree being added or replacing a non-object contains no
+// object member whose value is `null` (which RFC 7386 merge_patch would strip).
+priv check_no_object_nulls: fn(value: Dyn, path: String) EncodingError! {
+    if value == .Object(entries) {
+        loop pair in entries {
+            child_path: "{path}/{pointer_escape(pair.key)}"
+            if pair.value == .Null {
+                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "RFC 7386 merge patch cannot represent null member `{pair.key}` at `{child_path}`"))
+            }
+            check_no_object_nulls(pair.value, child_path) ?? return Err(err)
+        }
+    }
+}
+
+priv merge_diff_step: fn(before: Dyn, after: Dyn, path: String) -> Dyn EncodingError! {
+    if after == .Object(a_entries) {
+        if before == .Object(b_entries) {
+            ^out: [{key: String, value: Dyn}]{}
+            // Deletions in `before` order.
+            loop pair in b_entries {
+                if object_member(a_entries, pair.key) == None {
+                    out.push({key: pair.key.copy(), value: Dyn.Null})
+                }
+            }
+            // Shared key updates in `before` order.
+            loop pair in b_entries {
+                if object_member(a_entries, pair.key) == .Val(a_val) {
+                    if dyn_exact_equal(pair.value, a_val) -> next
+                    child_path: "{path}/{pointer_escape(pair.key)}"
+                    if a_val == .Null {
+                        return Err(value_error(EncodingErrorKind.Unsupported, child_path, "RFC 7386 merge patch cannot set member `{pair.key}` to null at `{child_path}`"))
+                    }
+                    child_patch: merge_diff_step(pair.value, a_val, child_path) ?? return Err(err)
+                    out.push({key: pair.key.copy(), value: child_patch})
+                }
+            }
+            // Additions in `after` order.
+            loop pair in a_entries {
+                if object_member(b_entries, pair.key) == None {
+                    child_path: "{path}/{pointer_escape(pair.key)}"
+                    if pair.value == .Null {
+                        return Err(value_error(EncodingErrorKind.Unsupported, child_path, "RFC 7386 merge patch cannot add null member `{pair.key}` at `{child_path}`"))
+                    }
+                    check_no_object_nulls(pair.value, child_path) ?? return Err(err)
+                    out.push({key: pair.key.copy(), value: pair.value.copy()})
+                }
+            }
+            return Ok(stream.object_from_entries(out))
+        }
+        // Replacing a non-object with an object: RFC 7386 strips null members.
+        check_no_object_nulls(after, path) ?? return Err(err)
+        return Ok(after.copy())
+    }
+    Ok(after.copy())
+}
+
+priv select_path_segments: fn(raw: String) -> [String] EncodingError! {
+    if raw == "" {
+        return Err(value_error(EncodingErrorKind.Syntax, "", "selection field path cannot be empty"))
+    }
+    if raw.starts_with("/") {
+        segs: pointer_segments(raw) ?? return Err(err)
+        if segs.len() == 0 {
+            return Err(value_error(EncodingErrorKind.Syntax, raw, "selection field path cannot be empty"))
+        }
+        return Ok(segs)
+    }
+    sep: if raw.contains("/") -> "/" else -> "."
+    parts: raw.split(sep).to_list()
+    loop part in parts {
+        if part == "" {
+            return Err(value_error(EncodingErrorKind.Syntax, raw, "selection field path `{raw}` contains an empty segment"))
+        }
+    }
+    Ok(parts)
+}
+
+priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String) -> Dyn EncodingError! {
+    loop p in paths {
+        if p.len() == depth -> return Ok(tree.copy())
+    }
+    if tree == .Array(_) {
+        where: if prefix == "" -> "/" else -> prefix
+        return Err(value_error(EncodingErrorKind.Unsupported, where, "array-element projection is not supported at `{where}`"))
+    }
+    if tree == .Object(entries) {
+        ^out: [{key: String, value: Dyn}]{}
+        loop pair in entries {
+            ^child_paths: [[String]]{}
+            ^select_whole: false
+            loop p in paths {
+                if p[depth] == pair.key {
+                    if p.len() == depth + 1 {
+                        select_whole = true
+                        break
+                    }
+                    child_paths.push(p.copy())
+                }
+            }
+            if select_whole {
+                out.push({key: pair.key.copy(), value: pair.value.copy()})
+                next
+            }
+            if child_paths.len() == 0 -> next
+            child_path: "{prefix}/{pointer_escape(pair.key)}"
+            if pair.value == .Array(_) {
+                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
+            }
+            if pair.value == .Object(_) {
+                projected: select_project(pair.value, child_paths, depth + 1, child_path) ?? return Err(err)
+                if projected == .Object(sub) && sub.len() > 0 {
+                    out.push({key: pair.key.copy(), value: projected})
+                }
+            }
+        }
+        return Ok(stream.object_from_entries(out))
+    }
+    Ok(Dyn.object())
+}
+
+priv select_dyn: fn(tree: Dyn, fields: [String]) -> Dyn EncodingError! {
+    if fields.len() == 0 -> return Ok(Dyn.object())
+    ^paths: [[String]]{}
+    loop path_text in fields {
+        segs: select_path_segments(path_text) ?? return Err(err)
+        paths.push(segs)
+    }
+    select_project(tree, paths, 0, "")
+}
+
+/// Select a subset of fields from an `Encode` value at runtime (`"name"`,
+/// `"address.city"`, `"/address/city"`).
+///
+/// Honors `#Rename`, `#Codable(.Skip)`, `#Secret` (hidden fields are never
+/// emitted), and custom `Encode` implementations directly on `value.encode()`
+/// without a JSON text round trip. Empty, duplicate, overlapping, and unknown
+/// paths are handled cleanly; stepping into an array is refused as
+/// `Unsupported`.
+select: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
+    select_dyn(value.encode(), fields)
+}
+
+/// Serialize only the selected runtime field paths of `value` directly to
+/// compact JSON without a JSON text round trip.
+to_string_selected: fn<T: Encode>(value: T, fields: [String]) -> String EncodingError! {
+    selected: select_dyn(value.encode(), fields) ?? return Err(err)
+    render_json(selected, false)
+}
+
+/// Atomically apply an RFC 7386 JSON Merge Patch to `current` and re-decode
+/// through `T.decode`.
+///
+/// - `current` is never modified on success or failure.
+/// - Missing fields retain their value from `current`.
+/// - `null` deletes the member before re-decoding: optional fields become
+///   `None`, defaulted fields reset to their defaults, and required fields fail
+///   with `MissingRequiredField`.
+/// - Unknown fields follow `T`'s `Decode` policy (`#Codable(unknown: .Deny)`
+///   rejects them; default ignores them).
+/// - Validation blocks and custom `impl T.Decode` retain full precedence.
+update: fn<T: [Encode, Decode]>(current: T, patch_doc: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
+    merged: merge_patch(current.encode(), patch_doc, limits) ?? return Err([FieldError]{FieldError{path: err.path, reason: err.reason}})
+    decoded: merged.decode<T>() ?? return Err(err)
+    Ok(decoded)
+}
+
+priv is_excluded_key: fn(key: String, excluded: [String]) -> Bool Never! {
+    loop name in excluded {
+        if name == key -> return true
+    }
+    false
+}
+
+priv exclude_dyn: fn(tree: Dyn, fields: [String]) -> Dyn EncodingError! {
+    if tree == .Object(entries) {
+        ^kept: [{key: String, value: Dyn}]{}
+        loop pair in entries {
+            if !is_excluded_key(pair.key, fields) {
+                kept.push({key: pair.key.copy(), value: pair.value.copy()})
+            }
+        }
+        return Ok(stream.object_from_entries(kept))
+    }
+    Err(value_error(EncodingErrorKind.Unsupported, "", "top-level field exclusion requires a JSON object"))
+}
+
+priv to_string_excluding_dyn: fn(tree: Dyn, fields: [String]) -> String EncodingError! {
+    if tree == .Object(entries) {
+        ^out: [U8]{}
+        out.push(U8{123})
+        ^emitted: 0
+        loop pair in entries {
+            if is_excluded_key(pair.key, fields) -> next
+            if emitted > 0 -> out.push(U8{44})
+            write_json_string(out, pair.key)
+            out.push(U8{58})
+            write_json(out, pair.value, false, 0) ?? return Err(err)
+            emitted += 1
+        }
+        out.push(U8{125})
+        text: stream.text_from_bytes(out) ?? return Err(value_error(EncodingErrorKind.State, "", "JSON renderer produced invalid UTF-8"))
+        return Ok(text)
+    }
+    Err(value_error(EncodingErrorKind.Unsupported, "", "top-level field exclusion requires a JSON object"))
+}
+
+/// Return a `Dyn` object containing all top-level encoded fields of `value`
+/// except those named in `fields`, without a JSON text round trip.
+///
+/// Preserves field order, exact `Dyn.Number` lexemes, `#Rename` keys, custom
+/// `Encode` output, and newly added ordinary fields; fields omitted by `Encode`
+/// remain absent. Empty, duplicate, unknown, and all-field exclusions are
+/// handled cleanly. Fails with `Unsupported` if `value.encode()` is not an
+/// object.
+exclude: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
+    exclude_dyn(value.encode(), fields)
+}
+
+/// Serialize all top-level encoded fields of `value` except those named in
+/// `fields` directly to compact JSON, without a JSON parse round trip.
+///
+/// Keeps exact numbers (`Dyn.Number`, `Int`) and custom or renamed field
+/// meaning directly during serialization.
+to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String EncodingError! {
+    to_string_excluding_dyn(value.encode(), fields)
+}
+
 #Test("JSON ordered Object backing survives compact and pretty rendering") {
     tree: parse("{{\"z\":1,\"a\":2}}") ?? panic("JSON parse")
     assert_eq(to_string(tree) ?? panic("encode ordered tree"), "{{\"z\":1,\"a\":2}}")
@@ -2526,4 +3051,194 @@ patch_step: fn(doc: Dyn, op: PatchOp) -> Dyn EncodingError! {
         }
         if parse(text) == .Ok(_) -> panic("expected parse to reject `{text}`")
     }
+}
+
+#Test("RFC 7386 merge_patch passes all 15 Appendix A cases, typed re-entry, and limits") {
+    cases: [[String]]{
+        [String]{"{{\"a\":\"b\"}}", "{{\"a\":\"c\"}}", "{{\"a\":\"c\"}}"},
+        [String]{"{{\"a\":\"b\"}}", "{{\"b\":\"c\"}}", "{{\"a\":\"b\",\"b\":\"c\"}}"},
+        [String]{"{{\"a\":\"b\"}}", "{{\"a\":null}}", "{{}}"},
+        [String]{"{{\"a\":\"b\",\"b\":\"c\"}}", "{{\"a\":null}}", "{{\"b\":\"c\"}}"},
+        [String]{"{{\"a\":[\"b\"]}}", "{{\"a\":\"c\"}}", "{{\"a\":\"c\"}}"},
+        [String]{"{{\"a\":\"c\"}}", "{{\"a\":[\"b\"]}}", "{{\"a\":[\"b\"]}}"},
+        [String]{"{{\"a\":{{\"b\":\"c\"}}}}", "{{\"a\":{{\"b\":\"d\",\"c\":null}}}}", "{{\"a\":{{\"b\":\"d\"}}}}"},
+        [String]{"{{\"a\":[{{\"b\":\"c\"}}]}}", "{{\"a\":[1]}}", "{{\"a\":[1]}}"},
+        [String]{"[\"a\",\"b\"]", "[\"c\",\"d\"]", "[\"c\",\"d\"]"},
+        [String]{"{{\"a\":\"b\"}}", "[\"c\"]", "[\"c\"]"},
+        [String]{"{{\"a\":\"foo\"}}", "null", "null"},
+        [String]{"{{\"a\":\"foo\"}}", "\"bar\"", "\"bar\""},
+        [String]{"{{\"e\":null}}", "{{\"a\":1}}", "{{\"e\":null,\"a\":1}}"},
+        [String]{"[1,2]", "{{\"a\":\"b\",\"c\":null}}", "{{\"a\":\"b\"}}"},
+        [String]{"{{}}", "{{\"a\":{{\"bb\":{{\"ccc\":null}}}}}}", "{{\"a\":{{\"bb\":{{}}}}}}"},
+    }
+    loop row in cases {
+        target: parse(row[0]) ?? panic("target")
+        patch_doc: parse(row[1]) ?? panic("patch")
+        expected: parse(row[2]) ?? panic("expected")
+        actual: merge_patch(target, patch_doc) ?? panic("merge_patch: {err.reason}")
+        assert_eq(to_string(actual) ?? panic("render"), row[2])
+        assert_eq(canonical(actual) ?? panic("canon actual"), canonical(expected) ?? panic("canon expected"))
+    }
+    base: parse("{{\"a\":{{\"b\":1}}}}") ?? panic("base")
+    ^tight_depth: EncodingLimits.safe()
+    tight_depth.max_depth = 2
+    deep_patch: parse("{{\"a\":{{\"b\":{{\"c\":{{\"d\":2}}}}}}}}") ?? panic("deep")
+    if merge_patch(base, deep_patch, limits: tight_depth) == {
+        .Ok(_) -> panic("deep merge patch accepted")
+        .Err(error) -> assert_eq(error.kind, EncodingErrorKind.Limit)
+    }
+    ^tight_total: EncodingLimits.safe()
+    tight_total.max_total_bytes = Val(8)
+    if merge_patch(base, parse("{{\"extra\":\"long-value\"}}") ?? panic("extra"), limits: tight_total) == {
+        .Ok(_) -> panic("oversized merge patch accepted")
+        .Err(error) -> assert_eq(error.kind, EncodingErrorKind.Limit)
+    }
+    assert_eq(to_string(base) ?? panic("base unchanged"), "{{\"a\":{{\"b\":1}}}}")
+}
+
+#Test("JSON diff round-trips through patch, rejects non-finite Float, and enforces limits") {
+    pairs: [[String]]{
+        [String]{"{{\"a\":1,\"b\":[2,3]}}", "{{\"a\":1,\"b\":[2,3]}}"},
+        [String]{"{{\"drop\":1,\"keep\":2,\"edit\":3}}", "{{\"keep\":2,\"edit\":4,\"add\":5}}"},
+        [String]{"{{\"cfg\":{{\"host\":\"a\",\"port\":80}}}}", "{{\"cfg\":{{\"host\":\"a\",\"port\":443,\"tls\":true}}}}"},
+        [String]{"[1,2]", "[1,20,3,4]"},
+        [String]{"[10,20,30,40]", "[10,99]"},
+        [String]{"{{\"a/b\":1,\"m~n\":2}}", "{{\"a/b\":3,\"m~n\":2,\"x/y~z\":4}}"},
+        [String]{"{{\"a\":1}}", "[1,2,3]"},
+    }
+    loop pair in pairs {
+        before: parse(pair[0]) ?? panic("before")
+        after: parse(pair[1]) ?? panic("after")
+        ops: diff(before, after) ?? panic("diff: {err.reason}")
+        patched: patch(before, ops) ?? panic("patch: {err.reason}")
+        assert_eq(canonical(patched) ?? panic("canon patched"), canonical(after) ?? panic("canon after"))
+    }
+    if diff(Dyn.Array([Dyn]{Dyn.Int(1)}), Dyn.Array([Dyn]{Dyn.Float(math.NAN)})) == {
+        .Ok(_) -> panic("NaN diff accepted")
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/0")
+        }
+    }
+    ^tight_depth: EncodingLimits.safe()
+    tight_depth.max_depth = 1
+    if diff(parse("[[1]]") ?? panic("d1"), parse("[[2]]") ?? panic("d2"), limits: tight_depth) == {
+        .Ok(_) -> panic("deep diff accepted")
+        .Err(error) -> assert_eq(error.kind, EncodingErrorKind.Limit)
+    }
+    ^tight_bytes: EncodingLimits.safe()
+    tight_bytes.max_total_bytes = Val(12)
+    if diff(parse("{{\"a\":1}}") ?? panic("b"), parse("{{\"a\":2,\"b\":\"long\"}}") ?? panic("a"), limits: tight_bytes) == {
+        .Ok(_) -> panic("oversized diff accepted")
+        .Err(error) -> assert_eq(error.kind, EncodingErrorKind.Limit)
+    }
+}
+
+#Test("RFC 7386 merge_diff round-trips representable pairs and rejects null member updates with path") {
+    representable: [[String]]{
+        [String]{"{{\"a\":1,\"b\":2}}", "{{\"a\":1,\"c\":3}}"},
+        [String]{"{{\"cfg\":{{\"host\":\"a\",\"port\":80,\"debug\":true}}}}", "{{\"cfg\":{{\"host\":\"a\",\"port\":443}}}}"},
+        [String]{"{{\"keep\":null,\"a\":1}}", "{{\"keep\":null,\"a\":2}}"},
+        [String]{"{{\"items\":[1,2]}}", "{{\"items\":[1,null,3]}}"},
+        [String]{"{{\"a\":1}}", "null"},
+        [String]{"[1,2]", "{{\"a\":1,\"b\":2}}"},
+    }
+    loop pair in representable {
+        before: parse(pair[0]) ?? panic("before")
+        after: parse(pair[1]) ?? panic("after")
+        patch_doc: merge_diff(before, after) ?? panic("merge_diff: {err.reason}")
+        patched: merge_patch(before, patch_doc) ?? panic("merge_patch: {err.reason}")
+        assert_eq(canonical(patched) ?? panic("canon patched"), canonical(after) ?? panic("canon after"))
+    }
+    unrepresentable: [[String]]{
+        [String]{"{{\"a\":1}}", "{{\"a\":null}}", "/a"},
+        [String]{"{{\"a\":1}}", "{{\"a\":1,\"b\":null}}", "/b"},
+        [String]{"{{\"a\":1}}", "{{\"a\":1,\"sub\":{{\"x\":null}}}}", "/sub/x"},
+        [String]{"42", "{{\"k\":null}}", "/k"},
+    }
+    loop row in unrepresentable {
+        before: parse(row[0]) ?? panic("before")
+        after: parse(row[1]) ?? panic("after")
+        if merge_diff(before, after) == {
+            .Ok(_) -> panic("null member merge_diff accepted")
+            .Err(error) -> {
+                assert_eq(error.kind, EncodingErrorKind.Unsupported)
+                assert_eq(error.path, row[2])
+            }
+        }
+    }
+}
+
+#Test("runtime JSON select and exclude preserve order, exact numbers, and refuse array projection") {
+    doc: parse("{{\"account_id\":7,\"name\":\"Ada\",\"address\":{{\"city\":\"London\",\"zip\":\"SW1\"}},\"price\":1.50,\"exp\":1e400,\"roles\":[\"admin\",\"owner\"]}}") ?? panic("doc")
+    assert_eq(to_string_selected(doc, [String]{}) ?? panic("empty"), "{{}}")
+    assert_eq(to_string_selected(doc, [String]{"account_id", "price"}) ?? panic("top"), "{{\"account_id\":7,\"price\":1.50}}")
+    assert_eq(to_string_selected(doc, [String]{"name", "address.city"}) ?? panic("nested"), "{{\"name\":\"Ada\",\"address\":{{\"city\":\"London\"}}}}")
+    assert_eq(to_string_selected(doc, [String]{"name", "name", "address.city", "address.city"}) ?? panic("dup"), "{{\"name\":\"Ada\",\"address\":{{\"city\":\"London\"}}}}")
+    assert_eq(to_string_selected(doc, [String]{"address", "address.city"}) ?? panic("overlap1"), "{{\"address\":{{\"city\":\"London\",\"zip\":\"SW1\"}}}}")
+    assert_eq(to_string_selected(doc, [String]{"address.city", "address"}) ?? panic("overlap2"), "{{\"address\":{{\"city\":\"London\",\"zip\":\"SW1\"}}}}")
+    assert_eq(to_string_selected(doc, [String]{"missing", "name"}) ?? panic("unknown"), "{{\"name\":\"Ada\"}}")
+    assert_eq(to_string_selected(doc, [String]{"roles"}) ?? panic("roles"), "{{\"roles\":[\"admin\",\"owner\"]}}")
+    if to_string_selected(doc, [String]{"roles.0"}) == {
+        .Ok(_) -> panic("array element projection accepted")
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/roles")
+        }
+    }
+    assert_eq(to_string_excluding(doc, [String]{}) ?? panic("excl empty"), "{{\"account_id\":7,\"name\":\"Ada\",\"address\":{{\"city\":\"London\",\"zip\":\"SW1\"}},\"price\":1.50,\"exp\":1e400,\"roles\":[\"admin\",\"owner\"]}}")
+    assert_eq(to_string_excluding(doc, [String]{"name", "name", "missing", "address", "roles"}) ?? panic("excl some"), "{{\"account_id\":7,\"price\":1.50,\"exp\":1e400}}")
+    assert_eq(to_string_excluding(doc, [String]{"account_id", "name", "address", "price", "exp", "roles"}) ?? panic("excl all"), "{{}}")
+    if to_string_excluding(Dyn.Array([Dyn]{Dyn.Int(1)}), [String]{"a"}) == {
+        .Ok(_) -> panic("array exclusion accepted")
+        .Err(error) -> assert_eq(error.kind, EncodingErrorKind.Unsupported)
+    }
+}
+
+#Test("JSON transform exact error wording and ops match Examples/Serde goldens") {
+    // Verify JSONDiff ops & error strings.
+    b1: parse("{{\"drop\":1,\"keep\":2,\"edit\":3}}") ?? panic("b1")
+    a1: parse("{{\"keep\":2,\"edit\":4,\"add\":5}}") ?? panic("a1")
+    assert_eq(to_string(diff(b1, a1) ?? panic("d1")) ?? "", "[{{\"op\":\"remove\",\"path\":\"/drop\"}},{{\"op\":\"replace\",\"path\":\"/edit\",\"value\":4}},{{\"op\":\"add\",\"path\":\"/add\",\"value\":5}}]")
+    b2: parse("[10,20,30,40]") ?? panic("b2")
+    a2: parse("[10,99]") ?? panic("a2")
+    assert_eq(to_string(diff(b2, a2) ?? panic("d2")) ?? "", "[{{\"op\":\"replace\",\"path\":\"/1\",\"value\":99}},{{\"op\":\"remove\",\"path\":\"/3\"}},{{\"op\":\"remove\",\"path\":\"/2\"}}]")
+    b3: parse("{{\"a/b\":1,\"m~n\":2}}") ?? panic("b3")
+    a3: parse("{{\"a/b\":3,\"m~n\":2,\"x/y~z\":4}}") ?? panic("a3")
+    assert_eq(to_string(diff(b3, a3) ?? panic("d3")) ?? "", "[{{\"op\":\"replace\",\"path\":\"/a~1b\",\"value\":3}},{{\"op\":\"add\",\"path\":\"/x~1y~0z\",\"value\":4}}]")
+
+    // Verify JSONMergePatch limit error strings.
+    base: parse("{{\"a\":{{\"b\":1}}}}") ?? panic("base")
+    deep: parse("{{\"a\":{{\"b\":{{\"c\":{{\"d\":2}}}}}}}}") ?? panic("deep")
+    ^tight_depth: EncodingLimits.safe()
+    tight_depth.max_depth = 2
+    if merge_patch(base, deep, limits: tight_depth) == .Err(error) {
+        assert_eq(error.reason, "JSON nesting exceeds max_depth (2)")
+    } else { panic("expected depth limit") }
+    ^tight_total: EncodingLimits.safe()
+    tight_total.max_total_bytes = Val(8)
+    if merge_patch(base, parse("{{\"extra\":\"long-value\"}}") ?? panic("extra"), limits: tight_total) == .Err(error) {
+        assert_eq(error.reason, "merge-patched document exceeds max_total_bytes (8)")
+    } else { panic("expected total limit") }
+
+    // Verify JSONMergeDiff patch & Unsupported error strings.
+    assert_eq(to_string(merge_diff(parse("{{\"cfg\":{{\"host\":\"a\",\"port\":80,\"debug\":true}}}}") ?? panic("m1"), parse("{{\"cfg\":{{\"host\":\"a\",\"port\":443}}}}") ?? panic("m2")) ?? panic("md")) ?? "", "{{\"cfg\":{{\"debug\":null,\"port\":443}}}}")
+    if merge_diff(parse("{{\"a\":1}}") ?? panic("u1"), parse("{{\"a\":null}}") ?? panic("u2")) == .Err(error) {
+        assert_eq(error.path, "/a")
+        assert_eq(error.reason, "RFC 7386 merge patch cannot set member `a` to null at `/a`")
+    } else { panic("expected set_null error") }
+    if merge_diff(parse("{{\"a\":1}}") ?? panic("u3"), parse("{{\"a\":1,\"b\":null}}") ?? panic("u4")) == .Err(error) {
+        assert_eq(error.path, "/b")
+        assert_eq(error.reason, "RFC 7386 merge patch cannot add null member `b` at `/b`")
+    } else { panic("expected add_null error") }
+    if merge_diff(parse("{{\"a\":1}}") ?? panic("u5"), parse("{{\"a\":1,\"sub\":{{\"x\":null}}}}") ?? panic("u6")) == .Err(error) {
+        assert_eq(error.path, "/sub/x")
+        assert_eq(error.reason, "RFC 7386 merge patch cannot represent null member `x` at `/sub/x`")
+    } else { panic("expected nested_new_null error") }
+
+    // Verify json.update<Dyn> atomic semantics.
+    cur: parse("{{\"name\":\"Ada\",\"count\":1}}") ?? panic("cur")
+    upd: update<Dyn>(cur, parse("{{\"count\":2}}") ?? panic("patch")) ?? panic("update dyn")
+    assert_eq(to_string(upd) ?? "", "{{\"name\":\"Ada\",\"count\":2}}")
+    assert_eq(to_string(cur) ?? "", "{{\"name\":\"Ada\",\"count\":1}}")
 }

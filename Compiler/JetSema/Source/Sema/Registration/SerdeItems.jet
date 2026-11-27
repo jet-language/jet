@@ -114,13 +114,24 @@ sema_serde_expand_builtin_items: fn(items: ^[Item], foreign: SemaCodecNames) {
                 // (E2411/E2415) is not generated, so the body check does not
                 // repeat that problem at a generated span. (A non-constant
                 // default, E2414, is folded and reported after registration.)
-                if encode && !sema_serde_items_generated(encode_impls) && sema_serde_items_struct_valid(items, facts, definition, "Encode", auto_encode) {
-                    generated.push(sema_serde_items_struct_encode(definition, span))
+                encode_ok: encode && !sema_serde_items_generated(encode_impls) && sema_serde_items_struct_valid(items, facts, definition, "Encode", auto_encode)
+                decode_ok: decode && !sema_serde_items_generated(decode_impls) && sema_serde_items_struct_valid(items, facts, definition, "Decode", auto_decode)
+                if sema_schema_published(definition) && !sema_serde_items_denies_unknown(definition) && encode_ok && decode_ok && !sema_serde_items_has_wire_fields(definition) {
+                    if items[index].in_place() == .Struct(target_def) {
+                        loop wf in sema_serde_items_wire_fields(target_def.is_pub, target_def.is_package_pub, span) {
+                            target_def.fields.push(wf)
+                        }
+                    }
                 }
-                if decode && !sema_serde_items_generated(decode_impls) && sema_serde_items_struct_valid(items, facts, definition, "Decode", auto_decode) {
-                    generated.push(sema_serde_items_struct_decode(definition, items, span))
-                    loop helper in sema_serde_items_migration_helpers(definition, items, span) {
-                        generated.push(helper)
+                if items[index] == .Struct(expanded) {
+                    if encode_ok {
+                        generated.push(sema_serde_items_struct_encode(expanded, span))
+                    }
+                    if decode_ok {
+                        generated.push(sema_serde_items_struct_decode(expanded, items, span))
+                        loop helper in sema_serde_items_migration_helpers(expanded, items, span) {
+                            generated.push(helper)
+                        }
                     }
                 }
             }
@@ -328,16 +339,62 @@ sema_serde_items_derive_span: fn(derives: [NamedSpan], name_span: Span) -> Span 
     name_span.copy()
 }
 
+SEMA_SERDE_WIRE_ORDER_FIELD: "__jet_wire_order"
+SEMA_SERDE_WIRE_KNOWN_FIELD: "__jet_wire_known"
+
+sema_serde_items_is_wire_field: fn(name: String) -> Bool Never! {
+    name == SEMA_SERDE_WIRE_ORDER_FIELD || name == SEMA_SERDE_WIRE_KNOWN_FIELD
+}
+
+sema_serde_items_has_wire_fields: fn(definition: StructDef) -> Bool Never! {
+    loop field in definition.fields {
+        if field.name == SEMA_SERDE_WIRE_ORDER_FIELD -> return true
+    }
+    false
+}
+
+sema_serde_items_wire_fields: fn(is_pub: Bool, is_package_pub: Bool, span: Span) -> [Field] Never! {
+    [Field]{
+        Field{
+            is_pub: is_pub,
+            is_package_pub: is_package_pub,
+            name: SEMA_SERDE_WIRE_ORDER_FIELD,
+            name_span: span,
+            ty: sema_data_object_pairs_type(),
+            ty_span: span,
+            serde_markers: [Marker]{},
+            redact: false,
+            computed: None,
+            default: Val(Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}),
+            default_ct: None,
+        },
+        Field{
+            is_pub: is_pub,
+            is_package_pub: is_package_pub,
+            name: SEMA_SERDE_WIRE_KNOWN_FIELD,
+            name_span: span,
+            ty: Type.List{element: Type.Bool},
+            ty_span: span,
+            serde_markers: [Marker]{},
+            redact: false,
+            computed: None,
+            default: Val(Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}),
+            default_ct: None,
+        },
+    }
+}
+
 // A field `#Codable(.Skip)` leaves off the wire, and so does a `#Secret`
 // field: only the storage codec carries it (sema_serde_items_drops).
 sema_serde_items_skips: fn(field: Field) -> Bool Never! {
-    codable_skips(field.serde_markers) || sema_serde_items_secret(field)
+    sema_serde_items_is_wire_field(field.name) || codable_skips(field.serde_markers) || sema_serde_items_secret(field)
 }
 
 // A field the codec leaves out: the storage codec (`stored`) keeps `#Secret`
 // fields and leaves out only `#Codable(.Skip)` ones; the wire codec leaves
 // out both.
 sema_serde_items_drops: fn(field: Field, stored: Bool) -> Bool Never! {
+    if sema_serde_items_is_wire_field(field.name) -> return true
     if stored -> return codable_skips(field.serde_markers)
     sema_serde_items_skips(field)
 }
@@ -411,9 +468,10 @@ sema_serde_items_codec_params: fn(params: [TypeParam], wire_types: [Type], encod
 // The item builders make the header (owner, trait, signature, codec bounds);
 // sema_serde_items_codec_body makes the body when the codec is demanded.
 // A struct's codec types are its coded fields', `#Secret` ones included:
-// the storage codec carries them.
-sema_serde_items_struct_wire: fn(definition: StructDef) -> [Type] Never! {
-    wire: loop field in definition.fields if field.computed == None && !sema_serde_items_drops(field, true) -> field.ty.copy()
+// the storage codec carries them. Encode also emits non-dropped computed
+// fields.
+sema_serde_items_struct_wire: fn(definition: StructDef, include_computed: Bool{false}) -> [Type] Never! {
+    wire: loop field in definition.fields if (include_computed || field.computed == None) && !sema_serde_items_drops(field, true) -> field.ty.copy()
     wire
 }
 
@@ -421,7 +479,7 @@ sema_serde_items_struct_wire: fn(definition: StructDef) -> [Type] Never! {
 // `encode_stored`, its span two past the decode method's (the function memory
 // plan keys a method by module, owner and span).
 sema_serde_items_struct_encode: fn(definition: StructDef, span: Span) -> Item Never! {
-    params: sema_serde_items_codec_params(definition.type_params, sema_serde_items_struct_wire(definition), true, false)
+    params: sema_serde_items_codec_params(definition.type_params, sema_serde_items_struct_wire(definition, true), true, false)
     method: sema_serde_items_method("encode", params, [Param]{sema_serde_items_param("self", Type.Named{name: ""}, span)}, sema_dyn_type(), span)
     ^methods: [Func]{method}
     if sema_serde_items_has_secret(definition) {
@@ -430,14 +488,16 @@ sema_serde_items_struct_encode: fn(definition: StructDef, span: Span) -> Item Ne
     sema_serde_items_impl(definition.name, "Encode", methods, definition.is_pub, definition.is_package_pub, span)
 }
 
-// A struct with no `#Codable(.Flatten)` field, no `#Secret` field and no
-// migration chain reads its members in document order from a source, the
-// core.encoding trait filling the TypedDecodeSource role (`__read`), and its
-// `decode(tree)` reads the tree through the same body. Any other struct and
-// every enum decode from the value's tree, which the TypedDecodeRead read
-// captures for them; a `#Secret` field's struct holds its `decode_stored`
-// body where a streaming one holds its `__read` (SemaSerdeCodecBody).
+// A struct with no `#Codable(.Flatten)` field, no `#Secret` field, no
+// wire-order holder, and no migration chain reads its members in document
+// order from a source, the core.encoding trait filling the TypedDecodeSource
+// role (`__read`), and its `decode(tree)` reads the tree through the same
+// body. Any other struct and every enum decode from the value's tree, which
+// the TypedDecodeRead read captures for them; a `#Secret` field's struct holds
+// its `decode_stored` body where a streaming one holds its `__read`
+// (SemaSerdeCodecBody).
 sema_serde_items_struct_streams: fn(definition: StructDef, items: [Item]) -> Bool Never! {
+    if sema_serde_items_has_wire_fields(definition) -> return false
     loop field in definition.fields {
         if field.computed == None && (sema_serde_items_flattens(field) || sema_serde_items_secret(field)) {
             return false
@@ -447,7 +507,7 @@ sema_serde_items_struct_streams: fn(definition: StructDef, items: [Item]) -> Boo
 }
 
 sema_serde_items_struct_decode: fn(definition: StructDef, items: [Item], span: Span) -> Item Never! {
-    params: sema_serde_items_codec_params(definition.type_params, sema_serde_items_struct_wire(definition), false, true)
+    params: sema_serde_items_codec_params(definition.type_params, sema_serde_items_struct_wire(definition, false), false, true)
     target: sema_serde_items_target_type(definition.name, definition.type_params)
     method: sema_serde_items_method("decode", params, [Param]{sema_serde_items_param("tree", sema_dyn_type(), span)}, sema_data_result(target, sema_data_decode_error()), sema_serde_items_decode_span(span))
     ^methods: [Func]{method}
@@ -614,7 +674,7 @@ sema_serde_items_codec_body: fn(items: [Item], position: Int, trait_name: String
     encode: trait_name == "Encode"
     if items[position] == {
         .Struct(definition) -> {
-            wire: sema_serde_items_struct_wire(definition)
+            wire: sema_serde_items_struct_wire(definition, encode)
             secret: sema_serde_items_has_secret(definition)
             if encode {
                 stored: if secret -> sema_serde_items_struct_encode_body(definition, true, span) else -> [Stmt]{}
@@ -705,16 +765,19 @@ sema_serde_items_field_key: fn(definition: StructDef, field: Field) -> String Ne
     names.format_key("json") ?? names.text
 }
 
+// Both stored and computed fields read through `self.<field>` (computed fields
+// become getter methods before serde expansion runs).
 sema_serde_items_field_value: fn(field: Field, span: Span) -> Expr Never! {
-    if field.computed == .Val(computed) -> return computed.copy()
     sema_serde_items_field_read("self", field.name, span)
 }
 
 // One `(key, value)` row per emitted field, in declaration order, handed to
-// `Dyn.Object`; an absent optional field appends nothing, and a `#Codable(.Flatten)`
-// field's encoded entries are inlined at its position. Linear in the field
-// count. The storage codec (`stored`) keeps the `#Secret` fields and encodes
-// every field with `encode_stored`.
+// `Dyn.Object`; an absent optional field appends nothing, a computed field
+// reads its getter, and a `#Codable(.Flatten)` field's encoded entries are
+// inlined at its position. Linear in the field count. The storage codec
+// (`stored`) keeps the `#Secret` fields and encodes every field with
+// `encode_stored`. Published structs with preserved unknown wire order replay
+// their captured wire slots around the encoded known fields.
 sema_serde_items_struct_encode_body: fn(definition: StructDef, stored: Bool, span: Span) -> [Stmt] Never! {
     codec: if stored -> "encode_stored" else -> "encode"
     pairs: "jet_serde_pairs"
@@ -722,7 +785,7 @@ sema_serde_items_struct_encode_body: fn(definition: StructDef, stored: Bool, spa
     pair_type: sema_data_object_pair_type()
     ^body: [Stmt]{sema_serde_items_binding(pairs, Val(pairs_type), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span)}
     loop field in definition.fields {
-        if field.computed != None || sema_serde_items_drops(field, stored) -> next
+        if sema_serde_items_drops(field, stored) -> next
         key: sema_serde_items_field_key(definition, field)
         if sema_serde_items_flattens(field) {
             nested: "jet_serde_nested_{field.name}"
@@ -737,6 +800,37 @@ sema_serde_items_struct_encode_body: fn(definition: StructDef, stored: Bool, spa
         } else {
             body.push(sema_serde_items_push_pair(pairs, key, sema_serde_items_method_call(sema_serde_items_field_value(field, span), codec, [Expr]{}, span), pair_type, span))
         }
+    }
+    if sema_serde_items_has_wire_fields(definition) {
+        zero: Expr.Int{value: 0, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
+        one: Expr.Int{value: 1, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
+        wire_len: sema_serde_items_method_call(sema_serde_items_field_read("self", SEMA_SERDE_WIRE_ORDER_FIELD, span), "len", [Expr]{}, span)
+        empty_return: sema_serde_items_return(sema_serde_items_dyn_variant("Object", [Expr]{sema_serde_items_ident(pairs, span)}, span), span)
+        body.push(sema_serde_items_if(Expr.Binary{op: BinOp.Eq, left: wire_len, right: zero, span: span, id: AST_NODE_GENERATED}, [Stmt]{empty_return}, span))
+        ordered: "jet_serde_ordered"
+        emitted: "jet_serde_emitted"
+        wi: "jet_serde_wi"
+        body.push(sema_serde_items_binding(ordered, Val(sema_data_object_pairs_type()), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span))
+        body.push(sema_serde_items_binding(emitted, Val(Type.List{element: Type.String}), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span))
+        body.push(sema_serde_items_binding(wi, Val(Type.Int), Expr.Int{value: 0, span: span, width: None, raw: None, id: AST_NODE_GENERATED}, true, span))
+        wire_entry: Expr.Index{base: sema_serde_items_field_read("self", SEMA_SERDE_WIRE_ORDER_FIELD, span), index: sema_serde_items_ident(wi, span), span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}
+        wire_known: Expr.Index{base: sema_serde_items_field_read("self", SEMA_SERDE_WIRE_KNOWN_FIELD, span), index: sema_serde_items_ident(wi, span), span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}
+        wire_key_ref: Expr.Field{base: wire_entry, member: "key", span: span, id: AST_NODE_GENERATED}
+        kp_push_known: sema_serde_items_push_row(ordered, sema_serde_items_copy(sema_serde_items_field_read("jet_serde_kp", "key", span), span), sema_serde_items_copy(sema_serde_items_field_read("jet_serde_kp", "value", span), span), pair_type, span)
+        emitted_push: Stmt.Expr{expr: sema_serde_items_method_call(sema_serde_items_ident(emitted, span), "push", [Expr]{sema_serde_items_copy(sema_serde_items_field_read("jet_serde_kp", "key", span), span)}, span)}
+        match_known: sema_serde_items_if(Expr.Binary{op: BinOp.Eq, left: sema_serde_items_field_read("jet_serde_kp", "key", span), right: wire_key_ref, span: span, id: AST_NODE_GENERATED}, [Stmt]{kp_push_known, emitted_push}, span)
+        known_branch: [Stmt]{sema_serde_items_for_each("jet_serde_kp", sema_serde_items_ident(pairs, span), [Stmt]{match_known}, span)}
+        unknown_entry_key: Expr.Field{base: Expr.Index{base: sema_serde_items_field_read("self", SEMA_SERDE_WIRE_ORDER_FIELD, span), index: sema_serde_items_ident(wi, span), span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}, member: "key", span: span, id: AST_NODE_GENERATED}
+        unknown_entry_val: Expr.Field{base: Expr.Index{base: sema_serde_items_field_read("self", SEMA_SERDE_WIRE_ORDER_FIELD, span), index: sema_serde_items_ident(wi, span), span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}, member: "value", span: span, id: AST_NODE_GENERATED}
+        unknown_branch: [Stmt]{sema_serde_items_push_row(ordered, sema_serde_items_copy(unknown_entry_key, span), sema_serde_items_copy(unknown_entry_val, span), pair_type, span)}
+        step_wi: sema_serde_items_assign_local(wi, Expr.Binary{op: BinOp.Add, left: sema_serde_items_ident(wi, span), right: one, span: span, id: AST_NODE_GENERATED}, span)
+        while_cond: Expr.Binary{op: BinOp.Lt, left: sema_serde_items_ident(wi, span), right: sema_serde_items_method_call(sema_serde_items_field_read("self", SEMA_SERDE_WIRE_ORDER_FIELD, span), "len", [Expr]{}, span), span: span, id: AST_NODE_GENERATED}
+        body.push(Stmt.While{cond: while_cond, body: [Stmt]{sema_serde_items_if_else(wire_known, known_branch, unknown_branch, span), step_wi}, span: span, arrow_body: false, label: None})
+        rem_push: sema_serde_items_push_row(ordered, sema_serde_items_copy(sema_serde_items_field_read("jet_serde_rem", "key", span), span), sema_serde_items_copy(sema_serde_items_field_read("jet_serde_rem", "value", span), span), pair_type, span)
+        rem_check: sema_serde_items_if(sema_serde_items_not(sema_serde_items_method_call(sema_serde_items_ident(emitted, span), "contains", [Expr]{sema_serde_items_field_read("jet_serde_rem", "key", span)}, span), span), [Stmt]{rem_push}, span)
+        body.push(sema_serde_items_for_each("jet_serde_rem", sema_serde_items_ident(pairs, span), [Stmt]{rem_check}, span))
+        body.push(sema_serde_items_return(sema_serde_items_dyn_variant("Object", [Expr]{sema_serde_items_ident(ordered, span)}, span), span))
+        return body
     }
     body.push(sema_serde_items_return(sema_serde_items_dyn_variant("Object", [Expr]{sema_serde_items_ident(pairs, span)}, span), span))
     body
@@ -944,11 +1038,38 @@ sema_serde_items_struct_decode_body: fn(definition: StructDef, items: [Item], st
         presence: loop (index, name) in required_names -> sema_serde_items_if(Expr.Binary{op: BinOp.Eq, left: sema_serde_items_field_read("jet_serde_presence_pair", "key", span), right: sema_serde_items_string(required_keys[index], span), span: span, id: AST_NODE_GENERATED}, [Stmt]{sema_serde_items_assign_local(name, Expr.Bool{value: false, span: span, id: AST_NODE_GENERATED}, span)}, span)
         body.push(sema_serde_items_pattern_switch(sema_serde_items_copy(sema_serde_items_ident("tree", span), span), "Object", [String]{"jet_serde_presence_entries"}, [Stmt]{sema_serde_items_for_each("jet_serde_presence_pair", sema_serde_items_ident("jet_serde_presence_entries", span), presence, span)}, Val([Stmt]{}), span))
     }
+    has_wire: sema_serde_items_has_wire_fields(definition)
+    if has_wire {
+        pair_type: sema_data_object_pair_type()
+        body.push(sema_serde_items_binding("jet_serde_wire_order", Val(sema_data_object_pairs_type()), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span))
+        body.push(sema_serde_items_binding("jet_serde_wire_known", Val(Type.List{element: Type.Bool}), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span))
+        ^known_list: if sema_serde_items_allowed_keys(definition, items, true) == .Val(keys) -> (loop key in keys -> sema_serde_items_string(key, span)) else -> [Expr]{}
+        loop field in definition.fields {
+            if field.computed != None && !sema_serde_items_drops(field, true) {
+                known_list.push(sema_serde_items_string(sema_serde_items_field_key(definition, field), span))
+            }
+        }
+        known_test: if known_list.len() == 0 -> Expr.Bool{value: false, span: span, id: AST_NODE_GENERATED} else -> sema_serde_items_method_call(Expr.ListLit{elements: known_list, span: span, id: AST_NODE_GENERATED}, "contains", [Expr]{sema_serde_items_field_read("jet_serde_wire_pair", "key", span)}, span)
+        push_known_entry: sema_serde_items_push_row("jet_serde_wire_order", sema_serde_items_copy(sema_serde_items_field_read("jet_serde_wire_pair", "key", span), span), sema_serde_items_dyn_variant("Null", [Expr]{}, span), pair_type, span)
+        push_known_flag: Stmt.Expr{expr: sema_serde_items_method_call(sema_serde_items_ident("jet_serde_wire_known", span), "push", [Expr]{Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}}, span)}
+        push_unknown_entry: sema_serde_items_push_row("jet_serde_wire_order", sema_serde_items_copy(sema_serde_items_field_read("jet_serde_wire_pair", "key", span), span), sema_serde_items_copy(sema_serde_items_field_read("jet_serde_wire_pair", "value", span), span), pair_type, span)
+        push_unknown_flag: Stmt.Expr{expr: sema_serde_items_method_call(sema_serde_items_ident("jet_serde_wire_known", span), "push", [Expr]{Expr.Bool{value: false, span: span, id: AST_NODE_GENERATED}}, span)}
+        wire_step: sema_serde_items_if_else(known_test, [Stmt]{push_known_entry, push_known_flag}, [Stmt]{push_unknown_entry, push_unknown_flag}, span)
+        body.push(sema_serde_items_pattern_switch(sema_serde_items_copy(sema_serde_items_ident("tree", span), span), "Object", [String]{"jet_serde_wire_entries"}, [Stmt]{sema_serde_items_for_each("jet_serde_wire_pair", sema_serde_items_ident("jet_serde_wire_entries", span), [Stmt]{wire_step}, span)}, Val([Stmt]{}), span))
+    }
     ^field_values: [ExprField]{}
     ^decoded_slots: [String]{}
     ^decoded_values: [String]{}
     loop field in definition.fields {
         if field.computed != None -> next
+        if field.name == SEMA_SERDE_WIRE_ORDER_FIELD {
+            field_values.push(ExprField{name: field.name, name_span: span, value: sema_serde_items_take("jet_serde_wire_order", span)})
+            next
+        }
+        if field.name == SEMA_SERDE_WIRE_KNOWN_FIELD {
+            field_values.push(ExprField{name: field.name, name_span: span, value: sema_serde_items_take("jet_serde_wire_known", span)})
+            next
+        }
         ^value: Expr.Absent{span: span, id: AST_NODE_GENERATED}
         if sema_serde_items_drops(field, stored) {
             value = sema_serde_items_default_expr(field) ?? sema_serde_items_zero_expr(field.ty, span)

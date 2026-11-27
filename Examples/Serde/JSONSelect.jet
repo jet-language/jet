@@ -1,0 +1,58 @@
+// Runtime JSON field selection: top-level and nested paths, empty/duplicate/
+// overlapping/unknown paths, rename/skip/secret/custom Encode honored, and
+// array-element projection refused.
+use json: core.encoding.json
+
+#Codable
+Address: struct {
+    city: String,
+    zip: String,
+}
+
+#Codable
+CustomTag: struct {
+    raw: String,
+
+    impl Encode {
+        encode: fn(self) -> Dyn { Dyn.Text("tag:{self.raw}") }
+    }
+}
+
+#Codable
+Account: struct {
+    #Rename("account_id") id: Int,
+    name: String,
+    #Codable(.Skip) internal_cache: String,
+    api_token: #Secret String,
+    address: Address,
+    tag: CustomTag,
+    roles: [String],
+}
+
+run: fn() {
+    account: Account{
+        id: 7,
+        name: "Ada",
+        internal_cache: "never-wire",
+        api_token: "super-secret",
+        address: Address{city: "London", zip: "SW1"},
+        tag: CustomTag{raw: "vip"},
+        roles: [String]{"admin", "owner"},
+    }
+
+    print("empty: {json.to_string_selected(account, [String]{}) ?? panic("empty")}")
+    print("top: {json.to_string_selected(account, [String]{"account_id", "tag"}) ?? panic("top")}")
+    print("nested: {json.to_string_selected(account, [String]{"name", "address.city"}) ?? panic("nested")}")
+    print("duplicate: {json.to_string_selected(account, [String]{"name", "name", "address.city", "address.city"}) ?? panic("dup")}")
+    print("overlap_broad_first: {json.to_string_selected(account, [String]{"address", "address.city"}) ?? panic("overlap1")}")
+    print("overlap_narrow_first: {json.to_string_selected(account, [String]{"address.city", "address"}) ?? panic("overlap2")}")
+    print("unknown_and_hidden: {json.to_string_selected(account, [String]{"missing", "internal_cache", "api_token", "name"}) ?? panic("unknown")}")
+    print("whole_array_leaf: {json.to_string_selected(account, [String]{"roles"}) ?? panic("roles")}")
+
+    if json.to_string_selected(account, [String]{"roles.0"}) == {
+        .Ok(_) -> { panic("array element projection accepted") }
+        .Err(error) -> {
+            print("array_proj: unsupported={error.kind == .Unsupported} path={error.path} reason={error.reason}")
+        }
+    }
+}

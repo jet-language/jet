@@ -1,0 +1,37 @@
+// RFC 7386 JSON Merge Diff: representable pairs round-trip through merge_patch,
+// while unrepresentable null member updates return Unsupported with their path.
+use json: core.encoding.json
+
+check_roundtrip: fn(label: String, before_text: String, after_text: String) {
+    before: json.parse(before_text) ?? panic("parse before {label}")
+    after: json.parse(after_text) ?? panic("parse after {label}")
+    patch_doc: json.merge_diff(before, after) ?? panic("merge_diff {label}: {err.reason}")
+    patched: json.merge_patch(before, patch_doc) ?? panic("merge_patch {label}: {err.reason}")
+    assert_eq(json.canonical(patched) ?? panic("canonical patched"), json.canonical(after) ?? panic("canonical after"))
+    print("{label}: patch={json.to_string(patch_doc) ?? panic("render patch")} result={json.to_string(patched) ?? panic("render patched")}")
+}
+
+check_unrepresentable: fn(label: String, before_text: String, after_text: String) {
+    before: json.parse(before_text) ?? panic("parse before {label}")
+    after: json.parse(after_text) ?? panic("parse after {label}")
+    if json.merge_diff(before, after) == {
+        .Ok(p) -> { panic("{label} unexpectedly produced {json.to_string(p) ?? ""}") }
+        .Err(error) -> {
+            print("{label}: unsupported={error.kind == .Unsupported} path={error.path} reason={error.reason}")
+        }
+    }
+}
+
+run: fn() {
+    check_roundtrip("basic", "{{\"a\":1,\"b\":2}}", "{{\"a\":1,\"c\":3}}")
+    check_roundtrip("nested", "{{\"cfg\":{{\"host\":\"a\",\"port\":80,\"debug\":true}}}}", "{{\"cfg\":{{\"host\":\"a\",\"port\":443}}}}")
+    check_roundtrip("unchanged_null", "{{\"keep\":null,\"a\":1}}", "{{\"keep\":null,\"a\":2}}")
+    check_roundtrip("array_with_null", "{{\"items\":[1,2]}}", "{{\"items\":[1,null,3]}}")
+    check_roundtrip("root_null", "{{\"a\":1}}", "null")
+    check_roundtrip("nonobj_to_obj", "[1,2]", "{{\"a\":1,\"b\":2}}")
+
+    check_unrepresentable("set_null", "{{\"a\":1}}", "{{\"a\":null}}")
+    check_unrepresentable("add_null", "{{\"a\":1}}", "{{\"a\":1,\"b\":null}}")
+    check_unrepresentable("nested_new_null", "{{\"a\":1}}", "{{\"a\":1,\"sub\":{{\"x\":null}}}}")
+    check_unrepresentable("nonobj_to_null_member", "42", "{{\"k\":null}}")
+}

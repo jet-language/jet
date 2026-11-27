@@ -1,0 +1,49 @@
+// RFC 6902 JSON Diff & Patch round-trip proof: deterministic object ordering,
+// index-wise array policy, non-finite rejection, and bounded limits.
+use {
+    encoding: core.encoding
+    json: core.encoding.json
+    math: core.math
+}
+
+check_roundtrip: fn(label: String, before_text: String, after_text: String) {
+    before: json.parse(before_text) ?? panic("parse before {label}")
+    after: json.parse(after_text) ?? panic("parse after {label}")
+    ops: json.diff(before, after) ?? panic("diff {label}: {err.reason}")
+    patched: json.patch(before, ops) ?? panic("patch {label}: {err.reason}")
+    assert_eq(json.canonical(patched) ?? panic("canonical patched"), json.canonical(after) ?? panic("canonical after"))
+    print("{label}: ops={json.to_string(ops) ?? panic("render ops")} result={json.to_string(patched) ?? panic("render patched")}")
+}
+
+run: fn() {
+    check_roundtrip("identical", "{{\"a\":1,\"b\":[2,3]}}", "{{\"a\":1,\"b\":[2,3]}}")
+    check_roundtrip("object_crud", "{{\"drop\":1,\"keep\":2,\"edit\":3}}", "{{\"keep\":2,\"edit\":4,\"add\":5}}")
+    check_roundtrip("nested_obj", "{{\"cfg\":{{\"host\":\"a\",\"port\":80}}}}", "{{\"cfg\":{{\"host\":\"a\",\"port\":443,\"tls\":true}}}}")
+    check_roundtrip("array_grow", "[1,2]", "[1,20,3,4]")
+    check_roundtrip("array_shrink", "[10,20,30,40]", "[10,99]")
+    check_roundtrip("pointer_escape", "{{\"a/b\":1,\"m~n\":2}}", "{{\"a/b\":3,\"m~n\":2,\"x/y~z\":4}}")
+    check_roundtrip("root_replace", "{{\"a\":1}}", "[1,2,3]")
+
+    // Non-finite Float rejection.
+    bad: Dyn.Array([Dyn]{Dyn.Float(math.NAN)})
+    if json.diff(Dyn.Array([Dyn]{Dyn.Int(1)}), bad) == {
+        .Ok(_) -> { panic("NaN diff accepted") }
+        .Err(error) -> {
+            print("nonfinite: {error.kind == .Unsupported} path={error.path} {error.reason}")
+        }
+    }
+
+    // Bounded depth and byte limits.
+    ^tight_depth: encoding.EncodingLimits.safe()
+    tight_depth.max_depth = 1
+    if json.diff(json.parse("[[1]]") ?? panic("nested"), json.parse("[[2]]") ?? panic("nested2"), limits: tight_depth) == {
+        .Ok(_) -> { panic("deep diff accepted") }
+        .Err(error) -> print("limit depth: {error.kind == .Limit} {error.reason}")
+    }
+    ^tight_bytes: encoding.EncodingLimits.safe()
+    tight_bytes.max_total_bytes = Val(12)
+    if json.diff(json.parse("{{\"a\":1}}") ?? panic("b"), json.parse("{{\"a\":2,\"b\":\"long\"}}") ?? panic("a"), limits: tight_bytes) == {
+        .Ok(_) -> { panic("oversized diff accepted") }
+        .Err(error) -> print("limit bytes: {error.kind == .Limit} {error.reason}")
+    }
+}

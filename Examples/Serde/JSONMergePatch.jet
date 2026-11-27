@@ -1,0 +1,68 @@
+// RFC 7386 JSON Merge Patch: all 15 Appendix A cases, typed re-entry through
+// Decode, original unchanged on failure, and EncodingLimits enforcement.
+use {
+    encoding: core.encoding
+    json: core.encoding.json
+}
+
+#Codable
+ServiceConfig: struct {
+    host: String,
+    port: Int,
+    tls: Bool?,
+}
+
+check_case: fn(index: Int, target_text: String, patch_text: String, expected_text: String) {
+    target: json.parse(target_text) ?? panic("parse target {index}")
+    patch_doc: json.parse(patch_text) ?? panic("parse patch {index}")
+    expected: json.parse(expected_text) ?? panic("parse expected {index}")
+    actual: json.merge_patch(target, patch_doc) ?? panic("merge_patch {index}: {err.reason}")
+    actual_text: json.to_string(actual) ?? panic("render actual {index}")
+    expected_canonical: json.canonical(expected) ?? panic("canonical expected {index}")
+    actual_canonical: json.canonical(actual) ?? panic("canonical actual {index}")
+    assert_eq(actual_canonical, expected_canonical)
+    print("rfc7386[{index}]: {actual_text}")
+}
+
+run: fn() {
+    // All 15 RFC 7386 Appendix A test cases.
+    check_case(1, "{{\"a\":\"b\"}}", "{{\"a\":\"c\"}}", "{{\"a\":\"c\"}}")
+    check_case(2, "{{\"a\":\"b\"}}", "{{\"b\":\"c\"}}", "{{\"a\":\"b\",\"b\":\"c\"}}")
+    check_case(3, "{{\"a\":\"b\"}}", "{{\"a\":null}}", "{{}}")
+    check_case(4, "{{\"a\":\"b\",\"b\":\"c\"}}", "{{\"a\":null}}", "{{\"b\":\"c\"}}")
+    check_case(5, "{{\"a\":[\"b\"]}}", "{{\"a\":\"c\"}}", "{{\"a\":\"c\"}}")
+    check_case(6, "{{\"a\":\"c\"}}", "{{\"a\":[\"b\"]}}", "{{\"a\":[\"b\"]}}")
+    check_case(7, "{{\"a\":{{\"b\":\"c\"}}}}", "{{\"a\":{{\"b\":\"d\",\"c\":null}}}}", "{{\"a\":{{\"b\":\"d\"}}}}")
+    check_case(8, "{{\"a\":[{{\"b\":\"c\"}}]}}", "{{\"a\":[1]}}", "{{\"a\":[1]}}")
+    check_case(9, "[\"a\",\"b\"]", "[\"c\",\"d\"]", "[\"c\",\"d\"]")
+    check_case(10, "{{\"a\":\"b\"}}", "[\"c\"]", "[\"c\"]")
+    check_case(11, "{{\"a\":\"foo\"}}", "null", "null")
+    check_case(12, "{{\"a\":\"foo\"}}", "\"bar\"", "\"bar\"")
+    check_case(13, "{{\"e\":null}}", "{{\"a\":1}}", "{{\"e\":null,\"a\":1}}")
+    check_case(14, "[1,2]", "{{\"a\":\"b\",\"c\":null}}", "{{\"a\":\"b\"}}")
+    check_case(15, "{{}}", "{{\"a\":{{\"bb\":{{\"ccc\":null}}}}}}", "{{\"a\":{{\"bb\":{{}}}}}}")
+
+    // Typed re-entry through Decode.
+    original: ServiceConfig{host: "localhost", port: 8080, tls: Val(true)}
+    patch_doc: json.parse("{{\"port\":8443,\"tls\":null}}") ?? panic("parse typed patch")
+    merged: json.merge_patch(original.encode(), patch_doc) ?? panic("merge_patch typed")
+    redecoded: merged.decode<ServiceConfig>() ?? panic("decode merged")
+    print("typed: host={redecoded.host} port={redecoded.port} tls={redecoded.tls == None}")
+
+    // EncodingLimits enforcement and original left unchanged on failure.
+    base: json.parse("{{\"a\":{{\"b\":1}}}}") ?? panic("parse base")
+    deep_patch: json.parse("{{\"a\":{{\"b\":{{\"c\":{{\"d\":2}}}}}}}}") ?? panic("parse deep")
+    ^tight_depth: encoding.EncodingLimits.safe()
+    tight_depth.max_depth = 2
+    if json.merge_patch(base, deep_patch, limits: tight_depth) == {
+        .Ok(_) -> { panic("deep merge patch accepted") }
+        .Err(error) -> print("limit depth: {error.kind == .Limit} {error.reason}")
+    }
+    ^tight_total: encoding.EncodingLimits.safe()
+    tight_total.max_total_bytes = Val(8)
+    if json.merge_patch(base, json.parse("{{\"extra\":\"long-value\"}}") ?? panic("parse extra"), limits: tight_total) == {
+        .Ok(_) -> { panic("oversized result accepted") }
+        .Err(error) -> print("limit total: {error.kind == .Limit} {error.reason}")
+    }
+    print("original unchanged: {json.to_string(base) ?? panic("render base")}")
+}
