@@ -24,6 +24,7 @@ use {
         semindex_footprint_access_sigil,
         semindex_footprint_display_type,
         semindex_footprint_find_function,
+        semindex_footprint_function_span,
         semindex_footprint_select_stmts,
         semindex_footprint_stmt_span,
     ]
@@ -37,9 +38,6 @@ lsp_footprint_format_markdown: fn(footprint: SemBlockFootprint) -> String Never!
         kind: semindex_footprint_access_name(entry.access)
         ty: semindex_footprint_display_type(entry.ty)
         lines.push("- `{kind}` `{entry.path}: {ty}`")
-    }
-    if footprint.effects.len() > 0 {
-        lines.push("- `effects` `{footprint.effects.join(", ")}`")
     }
     lines.join("\n")
 }
@@ -290,16 +288,46 @@ lsp_extract_has_escaping_local: fn(fn_body: FnBody, selected: [Int], after_end: 
     false
 }
 
-// Pick a fresh local helper name `extracted` (or `extracted_N`).
+// Find the module-level line start immediately before the top-level item that
+// contains `fn_span`.
+lsp_extract_insert_offset: fn(doc_module: JetDriverDocModule, fn_span: Span) -> Int Never! {
+    bytes: doc_module.source.bytes()
+    ^anchor: fn_span.start
+    loop item in doc_module.items {
+        item_start: if item == {
+            .Func(f) -> f.span.start
+            .Struct(s) -> s.span.start
+            .Enum(e) -> e.span.start
+            .Impl(i) -> i.span.start
+            .Test(t) -> t.span.start
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> -1
+        }
+        item_end: if item == {
+            .Func(f) -> f.span.end
+            .Struct(s) -> s.span.end
+            .Enum(e) -> e.span.end
+            .Impl(i) -> i.span.end
+            .Test(t) -> t.span.end
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> -1
+        }
+        if item_start >= 0 && item_start <= fn_span.start && fn_span.start <= item_end {
+            anchor = item_start
+            break
+        }
+    }
+    lsp_footprint_line_bounds(bytes, anchor).start
+}
+
+// Pick a fresh module-private helper name `_extracted` (or `_extracted_N`).
 lsp_extract_helper_name: fn(source: String) -> String Never! {
-    if !source.contains("extracted") -> return "extracted"
+    if !source.contains("_extracted") -> return "_extracted"
     ^n: 1
     loop n < 100 {
-        candidate: "extracted_{n}"
+        candidate: "_extracted_{n}"
         if !source.contains(candidate) -> return candidate
         n += 1
     }
-    "extracted_fn"
+    "_extracted_fn"
 }
 
 // Compute the leading spaces of `line`.
@@ -310,10 +338,10 @@ lsp_extract_indent: fn(line: String) -> String Never! {
     foundation_byte_text(bytes, 0, i)
 }
 
-// Re-indent selected lines to `body_indent`.
+// Re-indent selected lines to 4-space top-level function body indentation.
 // When `strip_final_return` is true, strips a redundant `return ` prefix on
 // the last non-blank line so the extracted function compiles warning-free.
-lsp_extract_reindent_body: fn(raw: String, body_indent: String, strip_final_return: Bool{false}) -> String Never! {
+lsp_extract_reindent_body: fn(raw: String, strip_final_return: Bool{false}) -> String Never! {
     lines: raw.split("\n").to_list()
     ^min_indent: -1
     ^last_non_blank: -1
@@ -332,35 +360,31 @@ lsp_extract_reindent_body: fn(raw: String, body_indent: String, strip_final_retu
         }
         trimmed: if line.count_bytes() >= min_indent -> line.slice(min_indent..<line.count_bytes()) else -> line.trim_start()
         final_line: if strip_final_return && idx == last_non_blank && trimmed.starts_with("return ") -> trimmed.slice(7..<trimmed.count_bytes()) else -> trimmed
-        out.push("{body_indent}{final_line}")
+        out.push("    {final_line}")
     }
     out.join("\n")
 }
 
 // Format a checked return type as a clean Jet function signature suffix
 // (omitting redundant `Never!` and using unit-fallible ` Err!` without `->`).
-lsp_extract_return_suffix: fn(ret_ty: Type, effects: [String]) -> String Never! {
-    arrow: if effects.len() > 0 -> " -[{effects.join(", ")}]>" else -> " ->"
+lsp_extract_return_suffix: fn(ret_ty: Type) -> String Never! {
     if ret_ty == .Result(ok, err) {
         is_unit: ok == (Type.Named{name: "Unit"})
         is_never: err == (Type.Named{name: "Never"})
         if is_never {
-            if is_unit -> return if effects.len() > 0 -> "{arrow} Unit" else -> ""
-            return "{arrow} {semindex_footprint_display_type(ok)}"
+            if is_unit -> return ""
+            return " -> {semindex_footprint_display_type(ok)}"
         }
-        if is_unit {
-            if effects.len() > 0 -> return "{arrow} Unit {semindex_footprint_display_type(err)}!"
-            return " {semindex_footprint_display_type(err)}!"
-        }
-        return "{arrow} {semindex_footprint_display_type(ret_ty)}"
+        if is_unit -> return " {semindex_footprint_display_type(err)}!"
+        return " -> {semindex_footprint_display_type(ret_ty)}"
     }
-    if ret_ty == (Type.Named{name: "Unit"}) -> return if effects.len() > 0 -> "{arrow} Unit" else -> ""
-    "{arrow} {semindex_footprint_display_type(ret_ty)}"
+    if ret_ty == (Type.Named{name: "Unit"}) -> return ""
+    " -> {semindex_footprint_display_type(ret_ty)}"
 }
 
 // `Extract function` code action (`refactor.extract`): turns the selected
-// checked block or statement range into a local function inside the enclosing
-// function whose parameters and effects match the exact inferred footprint.
+// checked block or statement range into a module-local function whose
+// parameters carry the exact inferred footprint (`x: T`, `x: ^T`, `x: ^^T`).
 lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeAction? {
     if start >= end -> return None
     module_path: view.module_path ?? return None
@@ -421,21 +445,21 @@ lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeA
     ^ret_suffix: ""
     if returns_value {
         if fn_body.ret == .Val(ret_ty) {
-            ret_suffix = lsp_extract_return_suffix(ret_ty, footprint.effects)
+            ret_suffix = lsp_extract_return_suffix(ret_ty)
         }
-    } else if footprint.effects.len() > 0 {
-        ret_suffix = " -[{footprint.effects.join(", ")}]> Unit"
     }
-    body_text: lsp_extract_reindent_body(raw_block, "{base_indent}    ", strip_final_return: returns_value)
-    helper_def: "{base_indent}{helper_name}: fn({param_decls.join(", ")}){ret_suffix} {{\n{body_text}\n{base_indent}}}\n"
+    body_text: lsp_extract_reindent_body(raw_block, strip_final_return: returns_value)
+    helper_def: "{helper_name}: fn({param_decls.join(", ")}){ret_suffix} {{\n{body_text}\n}}\n\n"
     call_prefix: if returns_value -> "return " else -> ""
     call_line: "{base_indent}{call_prefix}{helper_name}({call_args.join(", ")})"
-    replace_edit: TextEdit{span: replace_span, new_text: "{helper_def}{call_line}"}
+    insert_at: lsp_extract_insert_offset(doc_module, semindex_footprint_function_span(fn_body))
+    insert_edit: TextEdit{span: Span{start: insert_at, end: insert_at}, new_text: helper_def}
+    replace_edit: TextEdit{span: replace_span, new_text: call_line}
     title: "Extract function ({semindex_block_footprint_summary(footprint)})"
     Val(LSPCodeAction{
         title: title,
         kind: "refactor.extract",
         preferred: false,
-        edits: [TextEdit]{replace_edit},
+        edits: [TextEdit]{insert_edit, replace_edit},
     })
 }
