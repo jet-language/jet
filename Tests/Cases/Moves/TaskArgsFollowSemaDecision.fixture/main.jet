@@ -26,6 +26,48 @@ borrowed_captures: fn(items: [U8], text: String) -> Int {
     total
 }
 
+// `task f(x)` with a `^^` parameter moves the owned name into the task: the box
+// takes the caller's value, and the caller's variable never drops it.
+call_form_moved: fn(items: ^^[U8], text: ^^String) -> Int {
+    t_bytes: task take_bytes(items)
+    t_text: task take_text(text)
+    (t_bytes.join() !! 0) + (t_text.join() !! 0)
+}
+
+// A task body that moves a captured name on (an unmarked last use into a
+// `^^` parameter) takes that name into its box the same way.
+body_moved: fn(text: ^^String) -> Int {
+    t: task { take_text(text) }
+    t.join() !! 0
+}
+
+// A task.group child called as `task f(x)` with read parameters borrows the
+// group's names: no copy.
+call_form_lent: fn(items: [U8], text: String) -> Int {
+    ^total: 0
+    task.group g {
+        t_bytes: task count_bytes(items)
+        t_text: task count_text(text)
+        total = (t_bytes.join() !! 0) + (t_text.join() !! 0)
+    }
+    total
+}
+
+// A detached task that reads a lent parameter needs its own copy: sema decides
+// the copy, and the IR clones there and nowhere else.
+call_form_copied: fn(text: String) -> Int {
+    t: task count_text(text)
+    (t.join() !! 0) + text.count_bytes()
+}
+
+count_bytes: fn(items: [U8]) -> Int {
+    items.len()
+}
+
+count_text: fn(text: String) -> Int {
+    text.count_bytes()
+}
+
 typed_task_lists: fn() -> String {
     ^nums: [Task<Int>]{}
     ^words: [Task<String>]{}
@@ -56,4 +98,13 @@ run: fn() {
     b: borrowed_captures(b2, s2)!
     lists: typed_task_lists()!
     print("{m} {b} {lists}")
+    b3: [U8]{1, 2}
+    s3: "abc"
+    calls: call_form_moved(b3, s3)!
+    body: body_moved("four")!
+    b4: [U8]{7}
+    s4: "xy"
+    lent: call_form_lent(b4, s4)!
+    copied: call_form_copied("12345")!
+    print("{calls} {body} {lent} {copied}")
 }

@@ -4862,9 +4862,13 @@ task { work() }
 
 Copyable captures are copied at closure creation; owned non-copyable captures
 move, so a later use of the owner, or another turn of a loop around the task,
-is **E0121**. A group child or a combinator branch borrows a non-copyable
-capture instead (see below). A task-boundary value must be sendable
-(**E1102**). Mutable or otherwise non-sendable captures report **E1101** or
+is **E0121**. A capture the task body moves on (an argument to a `^^`
+parameter, as in `task consume(x)`, a `.move()`, or an unmarked last use) is
+moved too, never copied: the owner already can't use it again (**E0121**), and
+the task frees it once the body moves or drops it. A group child or a
+combinator branch borrows a non-copyable capture instead (see below). A
+task-boundary value must be sendable (**E1102**). Mutable or otherwise
+non-sendable captures report **E1101** or
 **E1102**. A `view` borrow, a struct
 containing `ref` fields, a trait value, a value of a type declared `#Local`
 (or a value that holds one), or a closure with non-sendable captures

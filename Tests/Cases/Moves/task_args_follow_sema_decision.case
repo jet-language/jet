@@ -1,6 +1,7 @@
-# Task captures follow sema's move/borrow decisions without inserting unrequested
-# clones, and typed lists of tasks (`[Task<Int>]`, `[Task<String>]`) lower to
-# the right types and run identically across O0, O1 and O2.
+# Task captures and `task f(x)` arguments follow sema's move/borrow decisions
+# without inserting unrequested clones, a copy appears only where sema decided
+# one, and typed lists of tasks (`[Task<Int>]`, `[Task<String>]`) lower to the
+# right types and run identically across O0, O1 and O2.
 fixture: TaskArgsFollowSemaDecision.fixture
 env: NO_COLOR=1
 step check: jet check main.jet
@@ -13,12 +14,26 @@ step ir_borrowed: jet emit --ir main.jet --fn borrowed_captures
 exit: 0
 stdout: !~ "jet_rt_string_clone" # scoped lent String capture borrows without cloning
 stdout: !~ "jet_rt_block_retain" # scoped lent [U8] capture borrows without retaining
+step ir_call_form_moved: jet emit --ir main.jet --fn call_form_moved
+exit: 0
+stdout: !~ "jet_rt_string_clone" # `task take_text(text)` moves the String into the task
+stdout: !~ "jet_rt_block_retain" # `task take_bytes(items)` moves the [U8] into the task
+step ir_body_moved: jet emit --ir main.jet --fn body_moved
+exit: 0
+stdout: !~ "jet_rt_string_clone" # a task body that moves its capture on takes it, uncopied
+step ir_call_form_lent: jet emit --ir main.jet --fn call_form_lent
+exit: 0
+stdout: !~ "jet_rt_string_clone" # a group child's read argument borrows without cloning
+stdout: !~ "jet_rt_block_retain" # a group child's read [U8] argument borrows without retaining
+step ir_call_form_copied: jet emit --ir main.jet --fn call_form_copied
+exit: 0
+stdout: ~ "jet_rt_string_clone" # the copy sema decided for a detached task's lent read
 step o0: jet run -O0 main.jet
 exit: 0
-stdout: = "9 9 42:alpha,beta\n"
+stdout: = "9 9 42:alpha,beta\n5 4 3 10\n"
 step o1: jet run -O1 main.jet
 exit: 0
-stdout: = "9 9 42:alpha,beta\n"
+stdout: = "9 9 42:alpha,beta\n5 4 3 10\n"
 step o2: jet run -O2 main.jet
 exit: 0
-stdout: = "9 9 42:alpha,beta\n"
+stdout: = "9 9 42:alpha,beta\n5 4 3 10\n"

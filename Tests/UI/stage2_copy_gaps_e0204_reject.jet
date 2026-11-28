@@ -1,6 +1,8 @@
-// Stage-2 copy-work E0204 rejection repros: passing the same place as both a
-// live read/write and a conflicting move or read in one call is rejected with
-// Jet.UseWhileWriteActive (E0204).
+// Stage-2 copy-work E0204 repro, rejected: `look_text(ws[0], bump_text(^ws))`
+// lends the element `ws[0]` to `look_text` for the whole call, so the nested
+// call cannot change `ws` while that read is live (Jet.UseWhileWriteActive,
+// E0204). The same rule rejects one call that reads a value through one
+// argument and takes or writes it through another.
 Box: struct {
     items: [Int],
     count: Int,
@@ -10,15 +12,24 @@ Box: struct {
     }
 }
 
+look_text: fn(x: String, n: Int) -> Int { x.count_bytes() + n }
+
+bump_text: fn(ws: ^[String]) -> Int {
+    ws.push("z")
+    ws.len()
+}
+
 pair: fn(a: [Int], b: ^^[Int]) -> Int { a.len() + b.len() }
 
 mutate: fn(a: ^[Int], b: [Int]) { a.push(b.len()) }
 
 run: fn() {
+    ^ws: ["a", "b"]
+    print(look_text(ws[0], bump_text(^ws)))
     xs: [Int]{1, 2}
     print(pair(xs, xs))
     ^ys: [Int]{3, 4}
-    mutate(ys, ys)
+    mutate(^ys, ys)
     ^box: Box{items: [Int]{5, 6}, count: 0}
     box.absorb(box.items.move())
     print(box.count)

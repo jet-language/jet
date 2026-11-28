@@ -2546,13 +2546,17 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     }
     lambda_work.meta.effect_maximal = effect_maximal
 
-    // A `.move()` take of a captured name inside the body moves it into the
-    // lambda, and the lambda runs once. The capture is gone for the enclosing
-    // body too. An explicit `task ^^name` capture keeps its own capture move.
+    // A move of a captured name inside the body (`name.move()`, an argument
+    // to a `^^` parameter, or an unmarked last use) moves it into the lambda,
+    // and the lambda runs once. The capture is gone for the enclosing body
+    // too. An explicit `task ^^name` capture keeps its own capture move.
     // Only a task body, a lambda called where it is written, and a lambda bound
     // to a local that only direct calls reach are known to run once (the
     // binding's calls are counted); any other lambda is passed on or stored,
-    // may run again, and would move the capture again (E0121).
+    // may run again, and would move the capture again (E0121). A task or
+    // `#Once` body that moves a whole owned capture takes the owner's value
+    // into its box, never a copy of it: the body owns it from then on, so
+    // moving it on or dropping it frees it (ir_lambda_box).
     ^body_moved_captures: [String]{}
     if !inline_loop {
         loop moved in lambda_state.moved {
@@ -2574,7 +2578,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             if !task_body && !expected_once && !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
                 sema_expression_lambda_repeated_capture_move(^check, moved, lambda.span)
             }
-            if !outer_borrowed && (expected_once || (task_body && moved.origin.once_fn)) && moved.place.projections.len() == 0 {
+            if !outer_borrowed && (expected_once || task_body) && moved.place.projections.len() == 0 {
                 sema_expression_lambda_append_name(^body_moved_captures, moved.place.root)
             }
             sema_ownership_note_once_lambda(^check.state, lambda.span, moved.place.root)
