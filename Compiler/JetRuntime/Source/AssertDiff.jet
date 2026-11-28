@@ -4,8 +4,6 @@
 
 ASSERT_DIFF_LIMIT: I64{32}
 ASSERT_DIAGRAM_MAX_ENTRIES: I64{64}
-ASSERT_DIAGRAM_MAX_VALUE: I64{120}
-ASSERT_TEXT_MAX_LINES: I64{256}
 
 assert_diff_push_spaces: fn(builder: I64, count: I64) {
     ^i: I64{0}
@@ -24,18 +22,8 @@ assert_diff_push_gutter: fn(builder: I64, digits: I64) {
 assert_diff_push_single_line: fn(builder: I64, text: I64) {
     data_value: rt_text_data(text)
     length: rt_text_len(text)
-    limit: if (length > ASSERT_DIAGRAM_MAX_VALUE) -> ASSERT_DIAGRAM_MAX_VALUE else -> length
     ^at: I64{0}
-    ^cut: limit
-    if (length > ASSERT_DIAGRAM_MAX_VALUE) {
-        // Step back from UTF-8 continuation bytes (0x80..0xBF).
-        loop cut > (I64{0}) {
-            b: rt_text_byte(wrapping(data_value + cut))
-            if (b < I64{128} || b >= I64{192}) { break }
-            cut -= I64{1}
-        }
-    }
-    loop at < cut {
+    loop at < length {
         b: rt_text_byte(wrapping(data_value + at))
         if (b == I64{10} || b == I64{13}) {
             rt_text_push_word(builder, I64{32}, I64{1})
@@ -43,9 +31,6 @@ assert_diff_push_single_line: fn(builder: I64, text: I64) {
             rt_text_push_word(builder, b, I64{1})
         }
         at += I64{1}
-    }
-    if (length > ASSERT_DIAGRAM_MAX_VALUE) {
-        jet_rt_string_builder_push(builder, rt_static_text("..."))
     }
 }
 
@@ -166,11 +151,23 @@ assert_diff_has_newline: fn(data_value: I64, length: I64) -> Bool {
     false
 }
 
+// Line slots `assert_diff_split_lines` can fill: one per newline plus the
+// trailing segment, so the start/length arrays are sized to the whole text.
+assert_diff_line_slots: fn(data_value: I64, length: I64) -> I64 {
+    ^count: I64{1}
+    ^i: I64{0}
+    loop i < length {
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) { count += I64{1} }
+        i += I64{1}
+    }
+    count
+}
+
 assert_diff_split_lines: fn(data_value: I64, length: I64, starts: I64, lens: I64) -> I64 {
     ^count: I64{0}
     ^start: I64{0}
     ^i: I64{0}
-    loop i < length && count < ASSERT_TEXT_MAX_LINES {
+    loop i < length {
         if (rt_text_byte(wrapping(data_value + i)) == I64{10}) {
             rt_text_store(wrapping(starts + count * I64{8}), start)
             rt_text_store(wrapping(lens + count * I64{8}), i - start)
@@ -179,7 +176,7 @@ assert_diff_split_lines: fn(data_value: I64, length: I64, starts: I64, lens: I64
         }
         i += I64{1}
     }
-    if (start <= length && count < ASSERT_TEXT_MAX_LINES && (start < length || count == I64{0})) {
+    if (start <= length && (start < length || count == I64{0})) {
         rt_text_store(wrapping(starts + count * I64{8}), start)
         rt_text_store(wrapping(lens + count * I64{8}), length - start)
         count += I64{1}
@@ -208,6 +205,8 @@ assert_diff_bump_count: fn(builder: I64, count_addr: I64) -> Bool {
 assert_diff_compute_lcs: fn(r_data: I64, r_starts: I64, r_lens: I64, rn: I64, l_data: I64, l_starts: I64, l_lens: I64, ln: I64) -> I64 {
     rows: rn + I64{1}
     cols: ln + I64{1}
+    // Refuse a table whose byte size would overflow I64 (2^60 - 1 = I64 max / 8).
+    if (cols > I64{1152921504606846975} /% rows) { return I64{0} }
     dp_bytes: rows * cols * I64{8}
     dp: jet_rt_alloc_8(dp_bytes)
     if (dp == I64{0}) { return I64{0} }
@@ -256,7 +255,7 @@ assert_diff_split_lines_bounded: fn(data_value: I64, length: I64, starts: I64, l
     ^count: I64{0}
     ^start: I64{0}
     ^i: I64{0}
-    loop i < end && count < ASSERT_TEXT_MAX_LINES {
+    loop i < end {
         if (rt_text_byte(wrapping(data_value + i)) == I64{10}) {
             rt_text_store(wrapping(starts + count * I64{8}), start)
             rt_text_store(wrapping(lens + count * I64{8}), i - start)
@@ -265,12 +264,12 @@ assert_diff_split_lines_bounded: fn(data_value: I64, length: I64, starts: I64, l
         }
         i += I64{1}
     }
-    if (start < i && count < ASSERT_TEXT_MAX_LINES) {
+    if (start < i) {
         rt_text_store(wrapping(starts + count * I64{8}), start)
         rt_text_store(wrapping(lens + count * I64{8}), i - start)
         count += I64{1}
     }
-    rt_text_store(out_truncated, if (end < length || i < end) -> I64{1} else -> I64{0})
+    rt_text_store(out_truncated, if (end < length) -> I64{1} else -> I64{0})
     count
 }
 
@@ -348,17 +347,20 @@ assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I6
     e_len: rt_text_len(expected)
     a_data: rt_text_data(actual)
     a_len: rt_text_len(actual)
-    meta_bytes: (ASSERT_TEXT_MAX_LINES * I64{4} + I64{4}) * I64{8}
+    e_cap: assert_diff_line_slots(e_data, e_len)
+    a_cap: assert_diff_line_slots(a_data, a_len)
+    meta_bytes: ((e_cap + a_cap) * I64{2} + I64{4}) * I64{8}
     meta: jet_rt_alloc_8(meta_bytes)
     if (meta == I64{0}) { return rt_static_text("") }
     e_starts: meta
-    e_lens: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{8})
-    a_starts: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{16})
-    a_lens: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{24})
-    e_trunc: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{32})
-    a_trunc: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{32} + I64{8})
-    used_addr: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{32} + I64{16})
-    trunc_addr: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{32} + I64{24})
+    e_lens: wrapping(meta + e_cap * I64{8})
+    a_starts: wrapping(meta + e_cap * I64{16})
+    a_lens: wrapping(a_starts + a_cap * I64{8})
+    tail: wrapping(meta + (e_cap + a_cap) * I64{16})
+    e_trunc: tail
+    a_trunc: wrapping(tail + I64{8})
+    used_addr: wrapping(tail + I64{16})
+    trunc_addr: wrapping(tail + I64{24})
     rt_text_store(used_addr, I64{0})
     rt_text_store(trunc_addr, I64{0})
     en: assert_diff_split_lines_bounded(e_data, e_len, e_starts, e_lens, e_trunc)
@@ -423,13 +425,15 @@ assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I6
     if (l_len == r_len && rt_text_equal_bytes(l_data, r_data, l_len)) { return }
     path_len: if (path != I64{0}) -> rt_text_len(path) else -> I64{0}
     if (assert_diff_has_newline(l_data, l_len) || assert_diff_has_newline(r_data, r_len)) {
-        meta_bytes: ASSERT_TEXT_MAX_LINES * I64{8} * I64{4}
+        r_cap: assert_diff_line_slots(r_data, r_len)
+        l_cap: assert_diff_line_slots(l_data, l_len)
+        meta_bytes: (r_cap + l_cap) * I64{16}
         meta: jet_rt_alloc_8(meta_bytes)
         if (meta == I64{0}) { return }
         r_starts: meta
-        r_lens: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{8})
-        l_starts: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{16})
-        l_lens: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{24})
+        r_lens: wrapping(meta + r_cap * I64{8})
+        l_starts: wrapping(meta + r_cap * I64{16})
+        l_lens: wrapping(l_starts + l_cap * I64{8})
         rn: assert_diff_split_lines(r_data, r_len, r_starts, r_lens)
         ln: assert_diff_split_lines(l_data, l_len, l_starts, l_lens)
         cols: ln + I64{1}
