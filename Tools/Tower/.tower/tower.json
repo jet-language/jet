@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115539,
+    "rev": 115541,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64478,7 +64478,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T20:04:52.447Z",
-      "updated": "2026-11-28T04:33:53.420Z",
+      "updated": "2026-11-28T16:09:43.241Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 4
     },
@@ -64846,7 +64846,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:08.583Z",
-      "updated": "2026-11-28T11:34:27.337Z",
+      "updated": "2026-11-28T16:10:00.369Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 8
     },
@@ -123142,166 +123142,159 @@
       "id": "D-VIA-FATE1",
       "cardId": "c0fwmv7h",
       "group": "syntax",
-      "title": "-[via f]> leaves the language once callback pass-through is inferred",
-      "situation": "A function calling a callback can inherit that callback's effects. Jet has a `via` annotation, while the proposed callback analysis would infer that dependency and publish it in the lock. An optional annotation can still serve as a checked API ceiling, so inference alone does not make it meaningless. We recommend deleting `via`, provided lock diffs expose changes to the inferred contract.",
-      "gist": "Once callback pass-through is inferred, should `-[via f]>` be deleted, extended to several callbacks, or kept as it is?",
-      "lesson": "A removes the annotation and publishes inferred callback dependencies in the lock. B and C retain a checked public contract, not a second execution mechanism. That protects an API from accidental growth; A relies instead on visible lock diffs and ordinary ceilings.",
-      "explainer": "",
-      "story": "Raj writes `retry(f)`, which calls its callback up to three times. He wants callers to see the callback's effects without writing `via`.",
-      "inWild": "// documented Koka type:\nmap : (xs : list<a>, f : (a) -> e b) -> e list<b>",
-      "detail": "Compiler/JetFoundation/Data/Syntax/PackageFiles.jet, KW_VIA:248, registers via; Highlights.jet:173 highlights it. The callback dependency proposal would publish inference in the lock. The older executable baseline parsed `-[via f]>`; its initial probe needed explicit Never! callback results to isolate effects from failure marking. Baseline results are not implementation-parity claims about newer dev source.\n\nA removes only via entries, never other entries or denials in a mixed row. Regenerate published dependency facts and require reviewable lock diffs when inferred callback dependencies change. A body change can still change its API; inference does not freeze a contract.\n\nB explicitly proposes `-[via f, via g]>`, with repeated via entries in the existing row list. Each name must identify a function-valued parameter. The list asserts that the published row is the union of the listed callback dependencies plus any explicitly listed direct effects; unlisted callback effects or extra direct effects are errors. It uses the same inferred facts as A, not an independent effect solver. C keeps the single-name grammar and the same assertion meaning. No option defers its grammar to another vote.",
+      "title": "Delete -[via f]>: a parameter the helper only calls already passes its effects to the caller who chose it",
+      "situation": "A helper such as `apply(f, x)` runs code its caller chooses, and Jet marks that with `-[via f]>`. The dev compiler already charges a lambda or named function to the caller who passes it, so a helper behaves the same with or without the mark. Three holes remain: an unknown function value passes unchecked, a stored callback escapes its caller's limits, and limits written inside the helper do not bind the callback. We recommend deleting `via` and closing those holes with one rule: callers pay for what they pass, kept callbacks carry a written row, and the helper's own limits bind its callbacks.",
+      "gist": "Should `-[via f]>` be deleted because callers already pay for the callbacks they pass, or kept as the one required pass-through mark?",
+      "lesson": "A callback is a function you hand to a helper. If the helper only calls it or hands it on, the callback's effects belong to whoever chose it, so the plain `fn(...)` parameter already says 'chosen code runs here'. A callback the helper keeps for later is different, because by then nobody can see who chose it. It must carry a written row.",
+      "explainer": "An effect row is the list in an arrow, such as `-[IO]>`, naming what a function may do. A callback parameter has a function type, such as `f: fn(Int) -> Int Never!`.\n\nPass-through means each caller pays for the callback it passes, as if the callback's work were written at the call. A callback escapes when the helper keeps it after returning: in a field, a list, a task or a returned value.",
+      "story": "Mia writes `apply: fn(f: fn(Int) -> Int Never!, x: Int) -[]> Int Never! { f(x) }`. She calls it with a printing lambda from a function that may print. Today that already works with or without `-[via f]>`, so the mark tells readers nothing the parameter type does not.\n\nLater she passes `config.on_load`, a function stored in a struct field, from a function marked `-[]>`. Today that call is silently accepted and prints. Under A it is refused, and the error asks her to write a row on the field.",
+      "inWild": "Swift marks error pass-through with a required word: `func apply(_ f: (Int) throws -> Int) rethrows -> Int`.\nKoka writes an effect variable in the type: `fun apply(f : (int) -> e int, x : int) : e int`.\nEffekt infers pass-through for capabilities that are only called, because such values can never escape.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), with `jet run`. A `-[]>` helper that calls a printing lambda runs and prints, with `-[via f]>` or without it (probes p1 and p6). A `-[]>` caller that passes a printing lambda or a named printing function is refused there with Jet.ImpureCallInPureContext (p2, p8).\n\nThe holes. A `-[]>` function passes a rowless struct field's function to a rowless helper and prints (p10). A `#FX(Time) { f(1) }` block inside the helper runs a printing callback (p5b), and so does a helper written `-[!IO]>` (p5c). The spec says `via` holds even when the callback escapes (Docs/Spec/spec.md:3885-3889), which lets a stored callback run later under other limits.\n\nThe current parse. `via` is an exclusive row form: after `via f` the parser expects `]` (Compiler/JetParser/Source/Parser/Items.jet:1660-1684). A row cannot mix `via` with effects. Sema treats calls through the named parameter as caller-chosen (Compiler/JetSema/Source/Sema/Effects/Checks.jet:1567-1579, 5672-5683).\n\nA third spelling. Jet also parses an open row, as in `fn<E>(act: fn() -[..E]> Int) -[Log, ..E]> Int`, but checks no bound for it (Checks.jet:3911-3915). The stored-field ballot offers it as a visible effect parameter (its option C). Under A it is not needed for callbacks, so it stays only if that ballot keeps it.\n\nA in detail. A rowless function parameter the body only calls, or forwards to another such parameter, passes through. That includes a `^` parameter the body never reassigns, matching the closure-write ballot. Each caller pays for what it passes. A lambda or named function brings its own row, and the caller's own pass-through parameter passes on. Any other value brings its written bound, so p10 becomes an error with a fix that writes the field row.\n\nEscapes and limits under A. Storing, returning, capturing in an escaping lambda or sending to a task ends pass-through. The parameter then needs a written row, and the error offers the rows this package passes. Limits the helper writes, a `#FX(...)` block or a denial, bind the callback, checked at the call that passes it.\n\nWhat must be built for limits. The per-instance reach record (Checks.jet:505-512) holds a label, a target, a span and a node for type-parameter instances. It holds no restriction or parameter position today. Both options extend it with those two facts, so callbacks and type parameters share one report path.\n\nThe lock under A. The lock records pass-through positions by parameter index. A body change that starts storing a callback loses a position, which `jet build --locked` refuses as a widening (E3513).\n\nCutover under A, compiler. Delete the `via` branch at Items.jet:1673-1680 and `sema_effect_apply_via` (Checks.jet:1520-1587), with E0748's two builders at 1512-1519. Keep one charging path, `sema_effect_record_via_arguments` (Checks.jet:4595-4607), renamed for every pass-through position.\n\nCutover under A, the field. Remove `effect_via` from the syntax tree (Compiler/JetFoundation/Source/AST/Items.jet:986) and the facts codec (Compiler/JetFoundation/Source/Facts/SyntaxCodec.jet:728, 815). Remove it from the semantic index type (Compiler/JetSemIndex/Source/SemIndex/Types.jet:68). A `git grep effect_via` lists every site, in 17 files, including generated prelude rows.\n\nCutover under A, readers. The formatter (Compiler/JetParser/Source/Formatter/Items.jet:1930-1949) and the expand view (Compiler/JetCLI/Source/CLI/Expand.jet:391). The prove report (Compiler/JetCLI/Source/CLI/ProveReport.jet:756) and the index JSON (Compiler/JetCLI/Source/CLI/SemIndexJSON.jet:127). The canvas graph (Compiler/JetCanvas/Source/Projection/GraphJSON.jet:525-550) and its browser inspector (Compiler/JetCanvas/Source/CanvasAssets/JS/inspector-connections.js:565).\n\nCorpus under A. Two examples, Examples/ErrorsAndEffects/Effects/EffectLevers.jet and EffectBundles.jet. One reference file, Docs/Spec/Reference/syntax-surface.jet. Eight Tests/Cases fixtures, two Tests/UI pairs and one fuzz input. E0748 becomes the teaching error for the retired spelling, and its fix replaces `-[via f]>` with `-[]>`. The keyword row leaves when the migration clause retires too (Compiler/JetFoundation/Data/Syntax/PackageFiles.jet:236-248).\n\nB in detail. Keep `via` as the only pass-through mark, as Swift keeps `rethrows`. The proposed grammar lets `via` entries follow the helper's own effects: `-[IO, via f, via g]>`. A listed parameter that escapes is refused. An unlisted rowless parameter reaches every effect, as the spec text says, so p1 without `via` becomes an error.\n\nWith the row ballot. Under its A, rows list the helper's own work, and both answers here work. Under its B, a row caps every callback, so `via` has nothing left to mark. Choosing that B therefore means deleting `via`, and B here pairs only with its A.\n\nSources. Swift rethrows: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods. Koka: https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects. Effekt, Effects as Capabilities, OOPSLA 2020: https://dl.acm.org/doi/10.1145/3428194.",
       "options": [
         {
           "key": "A",
-          "name": "Delete via",
-          "detail": "Remove the via keyword and its parser branch. Inference publishes pass-through through the lock. A checked fix removes only resolved via entries, preserving other effects and denials, then regenerates dependency facts for review.",
-          "technical": "Deletes `KW_VIA` and the `-[via f]>` parse path; the lock row records inferred pass-through per function-valued parameter.",
-          "code": "apply: fn(f: fn(Int) -> Int, x: Int) -> Int {\n    f(x)   // pass-through of f is inferred\n}"
+          "name": "Delete via; callers pay for what they pass",
+          "detail": "Remove `via`. A rowless `fn` parameter the helper only calls or hands on passes through, and each caller pays for the function it passes. An unknown value, such as a stored field, brings its written row. A callback the helper keeps needs a row on its parameter. Limits the helper writes around a call still bind the callback.",
+          "technical": "Delete the via parse and sema_effect_apply_via. Decide pass-through from the existing ownership and escape facts, and charge every pass-through argument through one path. Check helper restrictions at the call via SemaEffectInstanceReach. Record pass-through positions in the lock. Reword E0748 as the teaching error with a fix to `-[]>`. UI cases for p1, p5b, p5c and p10.",
+          "code": "apply: fn(f: fn(Int) -> Int Never!, x: Int) -[]> Int Never! { f(x) }\n\nquiet: fn(c: Config) -[]> Int Never! {\n    apply(c.on_load, 1)    // error: on_load has no row; fix writes one\n}"
         },
         {
           "key": "B",
-          "name": "Keep checked multi-callback via",
-          "detail": "Proposed row syntax is `-[via f, via g]>`. Repeated via entries assert that the row contains only those callback dependencies plus written direct effects; check this against inference. Names must be function-valued parameters. This ballot authorizes the list grammar rather than deferring it.",
-          "code": "// proposed list grammar\napply2: fn(f: fn(Int) -> Int Never!, g: fn(Int) -> Int Never!, x: Int) -[via f, via g]> Int Never! { g(f(x)) }"
-        },
-        {
-          "key": "C",
-          "name": "Keep single-callback via",
-          "detail": "Keep today's single-parameter `via` beside inference.",
-          "code": "apply: fn(f: fn(Int) -> Int, x: Int) -[via f]> Int {\n    f(x)\n}"
+          "name": "Keep via as the required pass-through mark",
+          "detail": "Pass-through stays explicit, as Swift's `rethrows` is. A helper lists each callback it passes through after its own effects, as `-[IO, via f, via g]>`. A listed callback must be called or handed on only. An unlisted rowless callback reaches every effect, so a helper without `via` cannot be used under a limit. This pairs only with rows that list the helper's own work.",
+          "technical": "Proposed grammar: `via` entries may follow effect entries and repeat. Remove the escaping case (spec.md:3885-3889): a listed parameter that escapes is E0748. Charge unlisted rowless parameter calls to the helper as unbounded, which turns today's accepted p1 into an error. Helper restrictions bind listed callbacks as in A.",
+          "code": "apply2: fn(f: fn(Int) -> Int Never!, g: fn(Int) -> Int Never!) -[IO, via f, via g]> Int Never! {\n    print(\"apply2\")\n    g(f(1))\n}"
         }
       ],
       "comparisons": [
         {
+          "lang": "Swift",
+          "note": "A required word says a function throws only when its callback does; it covers errors only. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods",
+          "code": "func apply(_ f: (Int) throws -> Int, _ x: Int) rethrows -> Int {\n    try f(x)\n}"
+        },
+        {
           "lang": "Koka",
-          "note": "Koka documents map's effect-polymorphic type: callback effect e is also the map effect. This is a type-system comparison, not a claim that Jet's lock publishing follows from it. https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects",
-          "code": "// documented Koka type:\nmap : (xs : list<a>, f : (a) -> e b) -> e list<b>"
+          "note": "The callback's effect variable becomes the helper's effect. https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects",
+          "code": "fun apply(f : (int) -> e int, x : int) : e int\n  f(x)"
+        },
+        {
+          "lang": "Effekt",
+          "note": "Capabilities that are only called are inferred with no annotation. https://dl.acm.org/doi/10.1145/3428194",
+          "code": "def apply { f: Int => Int } : Int = f(1)"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A reduces annotation surface if inferred contract changes are visible in reviewed lock diffs. Checked explicit contracts are useful; this recommendation accepts losing that optional assertion.",
+        "why": "Dev already lets callers pay for the lambdas and functions they pass, so `via` adds a word without adding meaning. A closes the three real holes with one rule shared by every callback.",
         "gains": [
-          "One spelling for callback pass-through.",
-          "One keyword leaves the registry."
+          "One rule replaces an extra word.",
+          "Unknown and stored callbacks are checked.",
+          "Limits inside a helper bind its callbacks."
         ],
         "losses": [
           {
-            "loss": "Signatures no longer show pass-through.",
-            "mitigation": "Hover and the lock row show it, and a callback bound like `fn(Int) -[Net]> Int` still states a limit."
+            "loss": "Keeping a callback now needs a row on its parameter.",
+            "mitigation": "The error points at the parameter and offers the rows this package passes."
+          },
+          {
+            "loss": "Passing a stored rowless function under a limit fails.",
+            "mitigation": "The error's fix writes the field's row from the functions stored there."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B provides API stability assertions, but adds list grammar and contract maintenance beside inference."
-          },
-          {
-            "key": "C",
-            "reason": "C retains that assertion but cannot express a function depending on several callbacks."
+            "reason": "B refuses helpers that work today unless every one writes `via`, for the same meaning."
           }
         ],
-        "tradeoff": "Pass-through moves from the signature to hover and the lock."
+        "tradeoff": "One shared rule instead of a mark, and stored callbacks write their rows."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: BallotReview3. Verified via registration and baseline execution, and replaced an unsupported Koka example with its documented map type. A remains recommended; checked removal must preserve other row entries and published dependency facts."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotReview. I executed callback probes and checked parser, restriction records, serialization and editor consumers. The rewrite repairs the factual story, planned restriction facts and companion-row constraint; I agree with deletion and consider this proposed design ready."
       },
       "checkInstructions": null,
       "surface": {
-        "gist": "Once callback pass-through is inferred, should `-[via f]>` be deleted, extended to several callbacks, or kept as it is?",
-        "lesson": "A publishes callback dependencies by inference alone. B retains an explicit checked contract and permits several callbacks; it rejects a body that adds an effect outside that contract. That is a real stability benefit, not a second execution mechanism. A instead relies on visible lock changes and ordinary written effect ceilings.",
+        "gist": "Should `-[via f]>` be deleted because callers already pay for callbacks they pass, or kept as the required mark?",
+        "lesson": "If a helper only calls a callback, its effects belong to whoever chose it, so the plain `fn(...)` parameter already says so. A callback kept for later must carry a written row.",
         "trio": {
           "current": {
-            "note": "Today `via` publishes one callback's effects as the function's own.",
-            "code": "apply: fn(f: fn(Int) -> Int, x: Int) -[via f]> Int {\n    f(x)\n}"
+            "note": "Today a stored function passed through a helper escapes the caller's empty list.",
+            "code": "apply: fn(f: fn(Int) -> Int Never!) -> Int Never! { f(1) }\nquiet: fn(c: Config) -[]> Int Never! { apply(c.on_load) }    // accepted, prints"
           },
           "wild": {
-            "lang": "Koka",
-            "note": "Koka's documented map type returns the callback effect e; this is type polymorphism, not Jet lock publishing.",
-            "code": "// documented Koka type:\nmap : (xs : list<a>, f : (a) -> e b) -> e list<b>"
+            "lang": "Swift",
+            "note": "A required word marks pass-through for errors.",
+            "code": "func apply(_ f: (Int) throws -> Int) rethrows -> Int { try f(1) }"
           }
         },
         "options": [
           {
             "key": "A",
             "name": "Delete via",
-            "gist": "Pass-through is always inferred and recorded in the lock; `-[via f]>` is removed.",
+            "gist": "Callers pay for what they pass.",
             "gains": [
-              "One way to state pass-through.",
-              "One keyword fewer."
+              "No word to learn or forget.",
+              "Closes three dev holes."
             ],
             "losses": [
-              "Readers see pass-through in hover and the lock, not the signature."
+              "Kept callbacks need a row."
             ],
             "proposed": {
-              "code": "apply: fn(f: fn(Int) -> Int, x: Int) -> Int {\n    f(x)   // pass-through of f is inferred\n}"
+              "code": "apply: fn(f: fn(Int) -> Int Never!) -[]> Int Never! { f(1) }    // caller pays for f"
             }
           },
           {
             "key": "B",
-            "name": "Keep via for several callbacks",
-            "gist": "`via` stays as an asserted contract and may name several callbacks.",
+            "name": "Keep via, required",
+            "gist": "Each helper lists its pass-through callbacks.",
             "gains": [
-              "The signature states the pass-through.",
-              "Covers functions with two callbacks."
+              "Pass-through is spelled out."
             ],
             "losses": [
-              "Adds list grammar and an optional assertion to maintain."
+              "Unmarked helpers fail under limits.",
+              "Pairs only with own-work rows."
             ],
             "proposed": {
-              "code": "// proposed list grammar\napply2: fn(f: fn(Int) -> Int Never!, g: fn(Int) -> Int Never!, x: Int) -[via f, via g]> Int Never! { g(f(x)) }"
-            }
-          },
-          {
-            "key": "C",
-            "name": "Keep single-callback via",
-            "gist": "`via f` stays beside inference, for one callback only.",
-            "gains": [
-              "No migration for existing `via` code."
-            ],
-            "losses": [
-              "The checked assertion covers only one callback."
-            ],
-            "proposed": {
-              "code": "apply: fn(f: fn(Int) -> Int, x: Int) -[via f]> Int {\n    f(x)\n}"
+              "code": "apply: fn(f: fn(Int) -> Int Never!) -[via f]> Int Never! { f(1) }"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A reduces annotation surface if changes to inferred callback contracts remain visible in reviewed lock diffs. This accepts losing an optional checked assertion.",
+          "why": "Dev already charges callers for what they pass, so `via` adds no meaning. A closes the real holes with one rule.",
           "gains": [
-            "One spelling for callback pass-through.",
-            "One keyword leaves the registry."
+            "One rule replaces an extra word.",
+            "Stored callbacks are checked."
           ],
           "losses": [
             {
-              "loss": "Signatures no longer show pass-through.",
-              "mitigation": "Hover and the lock row show it, and a callback bound like `fn(Int) -[Net]> Int` still states a limit."
+              "loss": "Keeping a callback now needs a row on its parameter.",
+              "mitigation": "The error offers the rows this package passes."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B adds grammar and contract maintenance, but honestly provides an explicit API stability check."
-            },
-            {
-              "key": "C",
-              "reason": "C retains that useful assertion but only for one callback."
+              "reason": "B refuses helpers that work today unless they write `via`."
             }
           ],
-          "tradeoff": "Pass-through moves from the signature to hover and the lock."
+          "tradeoff": "One shared rule instead of a mark.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Large-scale effect ergonomics pre-build review",
           "path": "Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md",
-          "note": "Section 7, question B2."
+          "note": "Escape table, `#FX` blocks inside a helper, and question B2 on via."
+        },
+        {
+          "title": "Clause sublanguages and emit review",
+          "path": "Docs/Audits/2026-11-26-clause-sublanguages-and-emit-review.md",
+          "note": "Shows via's second use in migration blocks and when the keyword can leave."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -124910,164 +124903,141 @@
       "id": "D-FX-EMPTY1",
       "cardId": "c0mvk3ul",
       "group": "syntax",
-      "title": "An empty list #FX() marks pure blocks, types and modules once bare #FX goes",
-      "situation": "An effect ceiling limits which outside actions code may perform. Jet lets a bare `#FX` require pure work on blocks and declarations, but the proposed cleanup removes it. Functions can use an empty arrow row; blocks, types and modules cannot. We recommend permitting `#FX()` there, while acknowledging that empty marker parentheses currently fail and need a grammar change.",
-      "gist": "When bare `#FX` goes, should an empty list `#FX()` mark pure blocks, types and modules?",
-      "lesson": "An empty effect list excludes ambient actions such as IO, but does not prove no allocation or panic. Functions can write `-[]>`; other sites need a marker. Today empty marker parentheses are rejected. A permits `#FX()` at arrowless sites. Function-level FX contracts are already refused as a prohibited scope (E0355), so this ballot concerns only arrowless sites.",
-      "explainer": "",
-      "story": "Rosa marks a block that computes prices as pure. After the card, she needs to know what to write when there is no function arrow.",
-      "inWild": "// documented Koka signature:\nfun sqr : (int) -> total int",
-      "detail": "Compiler/Prelude/Markers.jet, FX, declares a list-valued grant. Compiler/JetSema/Source/Sema/Effects/Checks.jet, sema_effect_cap_ceiling, treats a bare cap as empty; PureRoot.jet, sema_pure_root_expr, strips deny-only effects before purity checks. Thus pure does not mean allocation-free or panic-free.\n\nExecuted on the older a0.0.46-dev baseline: `run: fn() { #FX { print(\"impure\") } }` fails Jet.EffectWithoutAuthority. Replacing the marker with `#FX()` fails Jet.StackedRuleLines, which says empty parentheses must be removed. These are baseline observations, not proof that the newer dev compiler behaves identically.\n\nA changes marker parsing to admit an empty effect list. At arrowless sites A uses #FX(), B retains bare #FX, and C removes empty ceilings. Ratify with FX placement: its A removes function FX contracts under all three answers here. Its B retains function FX contracts: this ballot's A uses #FX(), B uses bare #FX, and C permits only the empty arrow row while preserving nonempty FX contracts. Provider metadata keeps generic marker placement. All six combinations are defined.\n\nMigrate parsing, formatting, fixes, hover, cap facts and snapshots together. The landing proof must reject IO under the new empty cap on every applicable tier.",
+      "title": "An empty effect cap is written as the empty list #FX(), matching the empty arrow row -[]>",
+      "situation": "A function with no ordinary effects writes the empty arrow row `-[]>`, but blocks, types and modules have no arrow, so today they write a bare `#FX` to mean that nothing is allowed. A newcomer reads a bare `#FX` as 'effects happen here', the opposite of what it means. Today `#FX()` with empty parentheses is refused by the parser, whose fix deletes them. We recommend letting a marker whose only required argument is a list keep empty parentheses, so `#FX()` shows the empty list the way `-[]>` does.",
+      "gist": "Should a block, type or module with no ordinary effects write the empty list `#FX()`, matching `-[]>`, or keep the bare marker `#FX`?",
+      "lesson": "An effect list names what code may do. An empty list means it may do no ordinary effects. Functions show that as `-[]>`. Blocks, types and modules use the `#FX(...)` marker, so their empty list would be `#FX()`. Writing the parentheses keeps the list visible, so nobody mistakes a limited block for an effectful one.",
+      "explainer": "A ceiling is a written effect list that code must stay inside. Functions write it in the arrow, as in `-[IO]>`. Every other place writes the `#FX(...)` marker: above a module, struct, enum or trait, as an `#FX: (...)` line, or around a block as `#FX(...) { }`.\n\nA marker that takes no arguments is written without parentheses, such as `#Memo`. The `#FX` list is a case where the empty list is itself the meaning, so this ballot decides how to show it.",
+      "story": "Lin marks a pricing module with a bare `#FX` copied from an old example. A reviewer asks which effects the module uses, because `#FX` looks like a label for effects.\n\nUnder A, jet fix rewrites the line to `#FX()`. The reviewer sees an empty list, the same shape as the `-[]>` on the module's functions. When Lin later adds a `print` inside, the error says the module's list is empty and points at `#FX()`.",
+      "inWild": "Koka marks a function with no effects by the empty effect `total`: `fun sqr(x : int) : total int`.\nNim marks a procedure with an empty raises list: `proc f() {.raises: [].}`.\nRust has no effect lists; `const fn` is the nearest marker for code with restricted effects.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). `run: fn() { #FX() { print(1) } }` fails before effect checking with Jet.StackedRuleLines (E0999): `'#FX()' has empty parentheses`, fix `Write '#FX'` (probe fx2). `#Policy()` above `run` fails the same way (fx1). This is a grammar refusal, not an effect error.\n\nWhere it comes from. The parser calls parser_check_empty_marker_parens on every `#Name()` (Compiler/JetParser/Source/Parser/Items.jet:695-705). It refuses empty parentheses for any rule that accepts arguments, asking the registry (Compiler/JetFoundation/Source/Policy/MarkerSource.jet:488-491). The registry describes a last list field as the rule's variadic list (Compiler/JetFoundation/Source/Policy/AppliedRules.jet:21-27).\n\nLibrary markers today. The registry holds only prelude rules; markers declared in libraries are resolved later by sema (MarkerSource.jet:474-476). For a name the registry does not know, the parser skips the check (Items.jet:699-701), so `#LibMarker()` passes silently today, unlike a prelude marker.\n\nThe markers involved. Two prelude markers have a list as their only field: `Policy` with `settings: [PolicySetting]` and `FX` with `grant: [Effect]` (Compiler/Prelude/Markers.jet:30-31, 627-633). `Test` has a defaulted list, `faults: [Effect]{[]}`, and `Interrupt` also requires a `vector` (764-790).\n\nToday's meaning. sema_effect_cap_ceiling treats a cap with no entries as the empty ceiling, and a cap with only denials as no ceiling (Compiler/JetSema/Source/Sema/Effects/Checks.jet:3261-3272). The spec says a bare `#FX` is the empty ceiling (Docs/Spec/spec.md:3230, 3800-3801).\n\nThe audit finding. The effects and concurrency review (finding F1.2) shows the spelling cut removes bare `#FX` and points to `-[]>`. That covers only functions, so blocks, types and modules need a spelling. It requires `#FX()` to parse and keep its meaning everywhere.\n\nA in detail, the rule. `#Name()` is accepted and passes an empty list exactly when the marker has a variadic list and no required parameter. Every other `#Name()` gets E0999 and its fix.\n\nA in detail, where it is decided. The parser keeps a flag on each marker written with empty parentheses. For a prelude rule it decides at once, as today. For a library marker, sema decides when it resolves the declaration, with the same rule and fix. This closes today's silent pass for library markers.\n\nWho the rule touches. `#FX()` and `#Policy()` become legal; `#Test()` and `#Interrupt()` do not. `#Policy()` sets nothing, so it gets a no-effect warning with a fix that deletes it. A library marker whose only required field is a list behaves like `#Policy()`.\n\nA in detail, the cutover. Bare `#FX` becomes a teaching error whose fix writes `#FX()`, applied by jet fmt and jet fix. The cap reads an empty list exactly as it reads a bare cap now, so sema and generated code do not change. Formatting, hover, cap facts and snapshots move together.\n\nThe proof A owes. A refusal snapshot of `#FX() { print(1) }` and accepted pure forms: a block, an `#FX: ()` line, a struct, an enum, a trait and a module. Each runs on O0, O1 and O2, on the web target and in a compile-time block. A library marker case covers both outcomes.\n\nWhat empty means. Both options keep today's meaning, which is no ordinary effects. Deny-only cost effects such as allocation and panic stay outside the list (Compiler/JetSema/Source/Sema/Effects/PureRoot.jet:75-103). A denial such as `!Mem.Alloc` forbids them.\n\nB in detail. Bare `#FX` stays the empty list, which follows the rule that a marker with no arguments is written lone. It needs no grammar change. Its cost is the reading problem above: the one marker whose bare form means 'none' is the effect marker.\n\nWrong ways. Deleting the empty case leaves blocks, types and modules with no spelling. A separate `#Pure` marker gives one meaning two spellings beside `-[]>`. Allowing both `#FX` and `#FX()` keeps two forms.\n\nSources. Koka total effect: https://koka-lang.github.io/koka/doc/book.html#sec-effect-types. Nim raises lists: https://nim-lang.org/docs/manual.html#effect-system-exception-tracking.",
       "options": [
         {
           "key": "A",
-          "name": "Empty list #FX()",
-          "detail": "Replace bare #FX with an empty list at permitted marker-contract sites, subject to the paired function-placement decision.",
-          "code": "#FX() {\n    total: price * count\n}"
+          "name": "The empty list #FX()",
+          "detail": "A block, type or module with no ordinary effects writes `#FX()`. A marker whose only required argument is a list keeps empty parentheses, so `#FX()` and `-[]>` both show an empty list. Bare `#FX` becomes a teaching error, and jet fmt and jet fix rewrite it.",
+          "technical": "The parser flags markers written with empty parentheses. It decides prelude rules at once, and sema decides library markers on resolution. One rule serves both: accept an empty list when the marker has a variadic list and no required parameter, else E0999. Bare `#FX` gets a teaching error with a formatting-safe fix, and `#Policy()` a no-effect warning. Cap facts are unchanged.",
+          "code": "#FX()\nPricing: struct { rate: Int, }\n\nrun: fn() {\n    #FX() { print(\"hi\") }    // error: this block's effect list is empty\n}"
         },
         {
           "key": "B",
-          "name": "Keep bare #FX",
-          "detail": "Keep bare FX as the empty ceiling at arrowless sites. The paired placement ballot determines whether functions can also use it. Nonempty caps retain list form.",
-          "code": "#FX {\n    total: price * count\n}"
-        },
-        {
-          "key": "C",
-          "name": "Functions only",
-          "detail": "Delete bare `#FX` with no replacement for blocks, types and modules.",
-          "code": "price_total: fn(price: Int, count: Int) -[]> Int {\n    price * count\n}"
+          "name": "Keep the bare marker #FX",
+          "detail": "A block, type or module with no ordinary effects keeps writing a bare `#FX`. It follows the rule that a marker with no arguments is written lone. Nonempty ceilings keep the list form.",
+          "technical": "No grammar change. The spelling cut counts bare `#FX` as the marker with an empty list, not as a separate spelling. Hover and the error text explain that a bare `#FX` allows no ordinary effects.",
+          "code": "#FX\nPricing: struct { rate: Int, }"
         }
       ],
       "comparisons": [
         {
           "lang": "Koka",
-          "note": "Koka calls functions without effects total and separately tracks exceptions and divergence. This is stronger than Jet's empty positive ceiling, which excludes deny-only events from that check. https://koka-lang.github.io/koka/doc/book.html#sec-effect-types",
-          "code": "// documented Koka signature:\nfun sqr : (int) -> total int"
+          "note": "Koka names the empty effect `total`, written where an effect row goes. https://koka-lang.github.io/koka/doc/book.html#sec-effect-types",
+          "code": "fun sqr(x : int) : total int\n  x * x"
+        },
+        {
+          "lang": "Nim",
+          "note": "Nim writes an empty list to say a procedure raises nothing. https://nim-lang.org/docs/manual.html#effect-system-exception-tracking",
+          "code": "proc sqr(x: int): int {.raises: [].} =\n  x * x"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Use the same explicit list for empty and nonempty ceilings where no arrow exists. Functions keep their arrow row.",
+        "why": "A shows 'nothing allowed' as an empty list in both places it appears, so the marker can't be misread as an effect label. The grammar rule comes from the marker registry, and a fix rewrites old code.",
         "gains": [
-          "One ceiling form everywhere.",
-          "No purity marker lost."
+          "One look for 'no effects': an empty list.",
+          "Old bare markers are rewritten by jet fix."
         ],
         "losses": [
           {
-            "loss": "`#FX()` looks unusual to newcomers.",
-            "mitigation": "Hover and the docs explain it as the empty list, the same as `-[]>`."
+            "loss": "Two list markers keep empty parentheses that others drop.",
+            "mitigation": "The registry decides it, jet fmt applies it, and `#Policy()` warns as a no-op."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B avoids a grammar change but gives empty lists a special bare form."
-          },
-          {
-            "key": "C",
-            "reason": "C leaves pure blocks, types and modules with no way to say so."
+            "reason": "B keeps the one marker whose bare form means 'nothing', which newcomers read as 'effects here'."
           }
         ],
-        "tradeoff": "Two parentheses buy one ceiling form everywhere."
+        "tradeoff": "Two parentheses buy a marker that reads like the empty arrow."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: BallotReview3. Verified FX and purity source, reproduced both baseline diagnostics and checked Koka's stronger total-effect contract. A remains a proposed grammar change, not syntax claimed to work today."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotReview. I checked marker signatures, parser/semantic boundaries, cap behavior and primary comparisons, and executed the current FX/Policy refusals. The rewrite repairs the inventory, caveats, examples and tier proof, explicitly designs library resolution, and makes A ready as proposed work."
       },
       "checkInstructions": null,
       "surface": {
-        "gist": "When bare `#FX` goes, should an empty list `#FX()` mark pure blocks, types and modules?",
-        "lesson": "An empty effect list excludes ambient actions such as IO, but does not prove no allocation or panic. Functions can write `-[]>`; other sites need a marker. Today empty marker parentheses are rejected. A permits `#FX()` at arrowless sites. Function-level FX contracts are already refused as a prohibited scope (E0355), so this ballot concerns only arrowless sites.",
+        "gist": "Should a block, type or module with no ordinary effects write `#FX()`, matching `-[]>`, or keep bare `#FX`?",
+        "lesson": "An effect list names what code may do; an empty list means no ordinary effects. Functions show that as `-[]>`. Blocks, types and modules use `#FX(...)`, so their empty list would be `#FX()`.",
         "trio": {
           "current": {
-            "note": "The executable baseline rejects IO under bare #FX; empty #FX() instead fails marker syntax.",
-            "code": "run: fn() { #FX { print(\"impure\") } }\n// refused: IO is outside the empty ceiling"
+            "note": "Today the bare marker means 'nothing allowed', and `#FX()` is a parse error.",
+            "code": "#FX\nPricing: struct { rate: Int, }"
           },
           "wild": {
-            "lang": "Koka",
-            "note": "Koka documents total as an empty effect type, including termination; Jet's empty ceiling is weaker.",
-            "code": "// documented Koka signature:\nfun sqr : (int) -> total int"
+            "lang": "Nim",
+            "note": "An empty list says 'raises nothing'.",
+            "code": "proc sqr(x: int): int {.raises: [].} = x * x"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Empty list #FX()",
-            "gist": "`#FX()` marks pure blocks, types and modules; function spelling follows the placement ballot.",
+            "name": "Empty list",
+            "gist": "`#FX()` shows the empty list, like `-[]>`.",
             "gains": [
-              "One list form for every effect ceiling.",
-              "Blocks, types and modules keep a purity marker."
+              "Can't be read as 'effects here'."
             ],
             "losses": [
-              "`#FX()` looks odd at first."
+              "Two markers keep empty parentheses."
             ],
             "proposed": {
-              "code": "#FX() {\n    total: price * count\n}"
+              "code": "#FX()\nPricing: struct { rate: Int, }"
             }
           },
           {
             "key": "B",
-            "name": "Keep bare #FX",
-            "gist": "Bare #FX remains the empty ceiling at arrowless sites; function placement is decided separately.",
+            "name": "Bare marker",
+            "gist": "Keep `#FX` for the empty list.",
             "gains": [
-              "Shortest spelling, no migration."
+              "No grammar change."
             ],
             "losses": [
-              "Empty and nonempty lists have different forms."
+              "Bare `#FX` reads as 'effects here'."
             ],
             "proposed": {
-              "code": "#FX {\n    total: price * count\n}"
-            }
-          },
-          {
-            "key": "C",
-            "name": "Functions only",
-            "gist": "Delete bare `#FX`; only functions can be marked pure, with `-[]>`.",
-            "gains": [
-              "Fewest forms."
-            ],
-            "losses": [
-              "Pure blocks, types and modules lose their marker."
-            ],
-            "proposed": {
-              "code": "price_total: fn(price: Int, count: Int) -[]> Int {\n    price * count\n}"
+              "code": "#FX\nPricing: struct { rate: Int, }"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "Use the same explicit list for empty and nonempty ceilings where no arrow exists. Functions keep their arrow row.",
+          "why": "A shows 'nothing allowed' as an empty list everywhere, so the marker can't be misread.",
           "gains": [
-            "One ceiling form everywhere.",
-            "No purity marker lost."
+            "One look for 'no effects'."
           ],
           "losses": [
             {
-              "loss": "`#FX()` looks unusual to newcomers.",
-              "mitigation": "Hover and the docs explain it as the empty list, the same as `-[]>`."
+              "loss": "Two list markers keep empty parentheses.",
+              "mitigation": "The registry decides it and jet fmt applies it."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B avoids a grammar change but gives empty lists a special bare form."
-            },
-            {
-              "key": "C",
-              "reason": "C leaves pure blocks, types and modules with no way to say so."
+              "reason": "B's bare form reads as 'effects here'."
             }
           ],
-          "tradeoff": "Two parentheses buy one ceiling form everywhere."
+          "tradeoff": "Two parentheses buy a marker that reads like `-[]>`.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Effects, concurrency and Shared unification pre-build review",
           "path": "Docs/Audits/2026-11-27-effects-concurrency-shared-unification-review.md",
-          "note": "Finding F1.2."
+          "note": "Findings F1.1 and F1.2."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -133879,6 +133849,20 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:10:00.369Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-FX-EMPTY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:09:43.241Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-VIA-FATE1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T15:58:31.245Z",
       "by": "Orchestrator",
