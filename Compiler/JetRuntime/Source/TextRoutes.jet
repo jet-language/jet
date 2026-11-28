@@ -6,6 +6,28 @@
     jet_int_owned_from_i64(rt_text_len(value))
 }
 
+// `text.byte_slice(range)`: the UTF-8 bytes of `range` (a JetRange record,
+// ScalarReflectGlue.jet) clamped to 0..<count_bytes(); an empty or reversed
+// range is "". Cuts on scalar boundaries are a slice (rt_text_slice): long
+// text shares its bytes, and no cut scans the text. A cut inside a scalar
+// keeps U+FFFD for that scalar's broken bytes, as `String.from_bytes_lossy`
+// does, decoded from the text's own bytes with no copy of them first.
+#Export(c) jet_string_byte_slice: fn(value: I64, range: I64) -> I64 {
+    len: rt_text_len(value)
+    ^start: scalar_reflect_word(wrapping(range + SCALAR_RANGE_START))
+    ^end: scalar_reflect_word(wrapping(range + SCALAR_RANGE_END))
+    if (start < I64{0}) { start = I64{0} }
+    // An inclusive range takes its last byte too; past the text, it clamps.
+    if (end >= len) { end = len } else if !scalar_range_exclusive(range) { end += I64{1} }
+    if (start >= end) { return jet_rt_string_clone(rt_static_text("")) }
+    if (start == I64{0} && end == len) { return jet_rt_string_clone(value) }
+    data_value: rt_text_data(value)
+    starts_scalar: (rt_text_byte(wrapping(data_value + start)) & I64{192}) != I64{128}
+    ends_scalar: end == len || (rt_text_byte(wrapping(data_value + end)) & I64{192}) != I64{128}
+    if (starts_scalar && ends_scalar) { return rt_text_slice(value, start, end) }
+    rt_text_lossy(wrapping(data_value + start), end - start)
+}
+
 // `s.capacity()`: the bytes `s` holds before it must grow; a static text,
 // a slice or a frame view (no buffer of its own to grow) answers its length.
 #Export(c) jet_string_capacity: fn(value: I64) -> I64 {

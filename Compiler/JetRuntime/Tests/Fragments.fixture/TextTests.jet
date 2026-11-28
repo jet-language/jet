@@ -248,11 +248,77 @@ text_test_routes: fn() {
     jet_rt_string_drop(empty)
 }
 
+text_test_range: fn(start: I64, end: I64, exclusive: Bool) -> I64 {
+    jet_rt_record_new_jet_range(jet_int_owned_from_i64(start), jet_int_owned_from_i64(end), if exclusive -> U8{1} else -> U8{0})
+}
+
+// byte_slice cuts and frame-view clones over a root longer than
+// RT_TEXT_INLINE: a long cut on scalar boundaries and a long frame view's
+// clone are slices that retain the root, a short one copies, and a cut
+// inside a scalar decodes its broken bytes in place as U+FFFD.
+text_test_byte_slice: fn() {
+    // "é" then 80 "a": 82 bytes.
+    root: jet_rt_string_builder_new()
+    rt_text_push_scalar(root, I64{233})
+    ^at: I64{0}
+    loop at < (I64{80}) {
+        rt_text_push_scalar(root, I64{97})
+        at += I64{1}
+    }
+    data: rt_text_data(root)
+    whole: text_test_range(I64{0}, I64{81}, false)
+    same: jet_string_byte_slice(root, whole)
+    text_test_require(same == root)
+    long: text_test_range(I64{2}, I64{82}, true)
+    shared: jet_string_byte_slice(root, long)
+    text_test_require(rt_text_word(shared + I64{16}) == RT_TEXT_SLICE && rt_text_word(shared + I64{32}) == root)
+    text_test_require(rt_text_data(shared) == data + I64{2} && rt_text_len(shared) == I64{80})
+    // Byte 1 is the second byte of "é": U+FFFD, then "aaa".
+    broken: text_test_range(I64{1}, I64{4}, false)
+    lossy: jet_string_byte_slice(root, broken)
+    text_test_require(rt_text_len(lossy) == I64{6} && rt_text_decode(rt_text_data(lossy)) == I64{65533} && rt_text_byte(rt_text_data(lossy) + I64{3}) == I64{97})
+    reversed: text_test_range(I64{9}, I64{3}, false)
+    clamped: text_test_range(I64{-5}, I64{1}, false)
+    none: jet_string_byte_slice(root, reversed)
+    first: jet_string_byte_slice(root, clamped)
+    text_test_require(jet_string_is_empty(none) && rt_text_len(first) == I64{2} && rt_text_decode(rt_text_data(first)) == I64{233})
+    // A frame view of the slice names the slice's root.
+    cell: jet_rt_alloc(I64{40}, I64{8})
+    view: jet_rt_text_trim_frame(shared, cell)
+    text_test_require(rt_text_word(view + I64{16}) == RT_TEXT_FRAME && rt_text_data(view) == data + I64{2})
+    owned: jet_rt_string_clone(view)
+    text_test_require(rt_text_word(owned + I64{16}) == RT_TEXT_SLICE && rt_text_word(owned + I64{32}) == root && rt_text_data(owned) == data + I64{2})
+    short_cell: jet_rt_alloc(I64{40}, I64{8})
+    short_view: jet_rt_text_trim_frame(first, short_cell)
+    short_owned: jet_rt_string_clone(short_view)
+    text_test_require(rt_text_inline(short_owned, rt_text_data(short_owned)) && jet_rt_string_eq(short_owned, first))
+    // A frame view's drop frees nothing; the slices keep the root's bytes.
+    jet_rt_string_drop(view)
+    jet_rt_string_drop(short_view)
+    jet_rt_free(cell, I64{40}, I64{8})
+    jet_rt_free(short_cell, I64{40}, I64{8})
+    jet_rt_string_drop(same)
+    jet_rt_string_drop(root)
+    jet_rt_string_drop(shared)
+    text_test_require(rt_text_len(owned) == I64{80} && rt_text_byte(rt_text_data(owned) + I64{79}) == I64{97})
+    jet_rt_string_drop(owned)
+    jet_rt_string_drop(short_owned)
+    jet_rt_string_drop(first)
+    jet_rt_string_drop(none)
+    jet_rt_string_drop(lossy)
+    jet_rt_handle_drop_jet_range(clamped)
+    jet_rt_handle_drop_jet_range(reversed)
+    jet_rt_handle_drop_jet_range(broken)
+    jet_rt_handle_drop_jet_range(long)
+    jet_rt_handle_drop_jet_range(whole)
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
     text_test_search()
     text_test_routes()
+    text_test_byte_slice()
     empty: jet_rt_string_builder_new()
     text_test_require(rt_text_inline(empty, rt_text_data(empty)) && rt_text_word(empty + I64{16}) == RT_TEXT_INLINE)
     text_test_require(jet_string_is_empty(empty) && jet_char_len(empty) == I64{0})

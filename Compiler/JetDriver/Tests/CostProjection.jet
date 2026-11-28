@@ -340,9 +340,10 @@ cost_projection_view_receiver_source: fn() -> String {
 }
 
 // Hidden copies inside loops beside copies the source writes, copies that
-// allocate nothing (a struct of Ints, a Shared handle) and one outside any
-// loop: a plain check lists an L2511 tidy error for each hidden copy a loop
-// repeats that allocates, and nothing for the rest.
+// allocate nothing (a struct of Ints, a Shared handle), a String view made
+// owned (a slice sharing a long text's bytes) and one outside any loop: a
+// plain check lists an L2511 tidy error for each hidden copy a loop repeats
+// that allocates, and nothing for the rest.
 cost_projection_hidden_copy_source: fn() -> String {
     [String]{
         "Tag: struct {{ name: String, turn: Int }}",
@@ -391,7 +392,7 @@ cost_projection_hidden_copy_source: fn() -> String {
     }.join("\n")
 }
 
-#Test("a plain check lists an L2511 tidy error for each allocating hidden copy a loop repeats, and none for a written, bitwise or shared-handle copy or one outside a loop") {
+#Test("a plain check lists an L2511 tidy error for each allocating hidden copy a loop repeats, and none for a written, bitwise, shared-handle or String-view copy or one outside a loop") {
     ^compiled: jet_driver_compile(cost_projection_request(cost_projection_hidden_copy_source()))
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     if compiled.cost_report == .Val(_) -> panic("a plain check keeps no cost report")
@@ -400,13 +401,7 @@ cost_projection_hidden_copy_source: fn() -> String {
         if row.code == "L2511" -> tidy.push("{row.what} | {row.fix}")
         assert(row.code != "L2510", "a plain check lists no L2510 lint: {row.what}")
     }
-    assert_eq(
-        tidy,
-        [String]{
-            "This copy of `String` view into an owned slot inside a loop | To keep the copy out of the loop, keep the value in its view form, or make the copy explicit outside the loop.",
-            "Implicitly copying a `String` inside a loop | To keep the copy out of the loop, hand the value over with `.move()` at its last use, or make the copy explicit outside the loop.",
-        },
-    )
+    assert_eq(tidy, [String]{"Implicitly copying a `String` inside a loop | To keep the copy out of the loop, hand the value over with `.move()` at its last use, or make the copy explicit outside the loop."})
 }
 
 // Map edits inside loops: one whose loop snapshots the map each turn, so the

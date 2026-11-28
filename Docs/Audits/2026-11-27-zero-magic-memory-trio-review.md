@@ -447,3 +447,121 @@ Sweep before landing the stricter rules: every `.jet` in the repo for prefix
 - O2 IR/asm checks of §6.
 - Full collect-all suite on the batch compiler before closing (cross-cutting:
   runtime, codegen, sema, Core).
+
+## 10. Layout A cutover plan (2026-11-27, measured)
+
+Part 2 of criterion 2 landed the layout-independent pieces on the current
+one-word carrier: a frame view's clone is a slice of its root (no byte copy
+of a long text), `byte_slice` is a runtime route that slices on scalar
+boundaries and decodes a broken cut in place, and a String view made owned
+is no longer an L2511 hidden copy. Layout A (§2.1) is its own lane. This
+section is the measured cutover, in build order.
+
+### 10.1 Measured blast radius (dev tip of this date)
+
+| Surface | Count | Where |
+|---|---|---|
+| `#Export(c)` text entries taking or returning the 1-word String | 104 | `Text.jet` 40, `TextMethods.jet` 29, `TextRoutes.jet` 15, `Display.jet` 7, `TextBytes.jet` 4, `TextWidth.jet` 3, `CompilerNeededText.jet` 3, `NativeTextNormalize.jet` 2, `Scan.jet` 1 |
+| Runtime readers through `rt_text_data` / `rt_text_len` | 777 / 770 calls in 131 files | heaviest: `Text.jet` 50, `ServicesMessages.jet` 44, `CompilerNeededURL.jet` 30, `PerfSamples.jet` 28, `Trap.jet` 24, `RouteDNS.jet` 24 |
+| Runtime route rows with a `Text` carrier | 449 | `Compiler/JetIR/Source/RuntimeRoutes.jet` (plus 2 in `BuildRoutes.jet`, 1 in `BuildExpr.jet`) |
+| `ir_string_row` users | 97 in 22 files | `BuildTypes.jet` 17, `BuildRoutes.jet` 14, `BuildExpr.jet` 13, `BuildLazy.jet` 8, `BuildTests.jet` 7, `BuildAssert.jet` 7, `BuildDyn.jet` 5, `Build.jet` 5, `BuildMaps.jet` 4, `BuildForeign.jet` 4, 12 more with 1-2 |
+| Files naming `jet_rt_string_clone` / `_drop` directly | 15 | JetIR: `BuildAssert`, `BuildExpr`, `BuildLazy`, `BuildTests`, `BuildTypes`, `DropEarly`, `EntryOwned`, `Opt`, `OptGlue`, `OptSimplify`, `X64Module`, `X64Patch`, `X64Select`; `JetWeb/Source/Web/Select.jet`; `JetBackend/Source/Image/Object.jet` |
+| Hand-written String type rows (size 8) in tests | 3 | `JetIR/Tests/EvalPlace.jet:121`, `JetIR/Tests/Lint/LintPlanted.jet:86`, `JetIR/Tests/X64Programs.jet:78` |
+
+### 10.2 Carrier choice that keeps the runtime readers
+
+Pass the 24-byte value by address, as `[T]`'s 24-byte header already is
+(`IRTypeKind.Aggregate`, `IRClass.Pointer`, BuildTypes.jet list rows). The
+runtime's `value: I64` then names the value's own 24 bytes. Today's heap
+header is already `[data][len][cap]` at +0/+8/+16, so the 777 `rt_text_data`
+and 770 `rt_text_len` calls keep their offsets. Only `rt_text_data` learns
+the inline kind (word2's top byte >= 0xC0 → the bytes are the value itself).
+What changes is word2 (`cap` becomes `owner | tag`), the count's home (the
+owner block, not `value - 8`), and every place that makes or stores a value.
+
+### 10.3 Stage A: dual-layout bridge, built by the seed
+
+The IR still emits 1-word handles. The runtime reads both encodings, so a
+stage-A compiler runs every stage-B program's runtime calls.
+
+1. `Text.jet`: word2 tags. Old encodings: `cap > 0` heap, 0 static, -2 frame,
+   -3 slice. New: owner pointer with the low bit set means shared heap bytes,
+   and a top byte >= 0xC0 means inline. Then `rt_text_data`, `rt_text_root`,
+   `rt_text_immortal`, `rt_text_edit_in_place`, `rt_text_cacheable`, and
+   `jet_rt_string_clone` / `_drop` cover both. The cache word moves into the
+   owner block and is keyed to `(data, len) == whole buffer` (§2.2.5).
+2. `Refcount.jet`: retain and release take the owner address, not
+   `value - 8`.
+3. New `*_into(out, …)` twins of the 104 exports that write a 24-byte result
+   into a caller cell. The old entries become `out = alloc 24; *_into(out)`,
+   so both ABIs exist and stage B switches route rows one table at a time.
+4. Runtime column producers and readers (`jet_string_lines`, `_split`,
+   `_words`, `_chars`, `join`, `CodecCSV.jet`, `CodecEnv.jet`,
+   `TextRoutes.jet` columns) take the element stride as a parameter instead
+   of a literal `I64{8}`.
+5. The TextTests fragment covers both encodings.
+
+### 10.4 Stage B: flip, built by stage A
+
+1. `BuildTypes.jet:220`: `.String` becomes an Aggregate of size 24, align 8,
+   with drop and clone glue. The same flip goes into the three test rows of
+   §10.1.
+2. `RuntimeRoutes.jet`:
+   - A `Text` result becomes an sret cell (the `*_into` symbols).
+   - A `Text` parameter passes the value's address (unchanged bits).
+   - `BuildRoutes.jet` and `BuildExpr.jet` follow.
+3. The 22 `ir_string_row` files: each site that treats a String as a scalar
+   word moves to the aggregate path:
+   - copies use the list header's 24-byte move;
+   - literals become a static 24-byte rodata cell `[data, len, 0|static tag]`
+     (`JetBackend/Source/Image/Object.jet` static text emission);
+   - comparisons and hashes pass addresses.
+4. Strides: struct, enum-payload, tuple, `[String]`, `Map` keys and values,
+   and closure captures follow `size` from the row. Check the hard-coded 8s
+   in `BuildMaps.jet`, `BuildLazy.jet` and `BuildDyn.jet:398`, plus
+   `CoreLayoutABI.jet` and `CoreEnumABI.jet`.
+5. Niche: `Option<String>` is a box today (BuildTypes.jet `.Option` → boxed
+   pointer), so it stays correct. An inline niche (word2 tag 0xBF…) is a
+   follow-up measurement, not part of the flip.
+6. X64:
+   - `X64Select.jet` 2345-2404 and 3735, `X64Module.jet` 1326-1408 and
+     `X64Patch.jet:4114` hold the inline clone/drop. New sequence: test the
+     word2 tag; inline or static copies 24 bytes; heap loads the owner from
+     word2 and does `lock inc` / `dec` on `[owner]`.
+   - `OptGlue.jet`, `OptSimplify.jet`, `DropEarly.jet` and `EntryOwned.jet`
+     name the String drop/clone glue by symbol; keep the symbols, change the
+     operand to the address.
+7. Web:
+   - `JetWeb/Source/Web/Select.jet:677` calls `jet_rt_string_clone` in
+     rt.wasm, and the JS host reads a String as `[data, len]` at the handle.
+   - Under A the handle is the value's address: JS reads `data` from word0
+     unless word2 is inline, in which case the bytes start at the address.
+   - rt.wasm is rebuilt from the same runtime source, so only the JS reader
+     and the Select call change.
+8. C FFI (§2.2.6): a String argument always passes a NUL-terminated heap or
+   copied buffer (an inline value's bytes move with the value). A String
+   return is wrapped into a 24-byte value by `jet_rt_c_string_unpack`.
+9. Comptime: encode a String constant as the 24-byte static cell. Interpreted
+   O0 evaluation (JetEval) reads it through the same `rt_text_data`.
+10. Direct offset users: `CompilerFS.jet:130` (`RT_TEXT_INLINE` buffer
+    take-over) and `JetRuntime/Tests/Fragments.fixture/TextTests.jet`.
+
+### 10.5 Stage C and landing
+
+- Build stage C from stage B and require B == C (byte-identical compiler).
+  Then delete the old-encoding arms from stage A (`RT_TEXT_BLOCK`,
+  `RT_TEXT_INLINE`, cap -2/-3) and the non-`_into` exports, and rebuild
+  B == C.
+- Proofs: §9, plus `Examples/Text/*` on O0/O1/O2/web, `PreludeRows` and
+  `BodyCodec --check`, and the TextTests fragment on both encodings
+  mid-bridge.
+- Retention (§2.2.2) is unchanged: a cut of at most 23 bytes is inline (today
+  at most 64 bytes copies), so `big.before("\n")` never pins the big buffer.
+- Thread-local counts (D2) land after the flip, since the MT bit lives in the
+  owner block's count word either way. Census first: the nine
+  `SemaSendCrossing` kinds, fiber migration, `Shared` stores, plus every
+  runtime hand-off to another thread (log/observe writers, worker pools,
+  async file and DNS threads, globals initialised once and read by many
+  threads, and borrowed captures of `parallel` workers, which clone without
+  crossing a send).
+

@@ -228,9 +228,10 @@ rt_text_writable: fn(target: I64) -> Bool {
 // owners keep their bytes. A slice of at most RT_TEXT_INLINE bytes copies
 // them into its block's inline buffer, which is what sharing would cost
 // anyway (one block), so a short piece of a large text never keeps that
-// text alive. A frame view's bytes live no longer than its frame, and a
-// `#Context(allocator:)` block's texts no longer than the block, so both
-// are copied as before.
+// text alive. A frame view's root is the one its count word names
+// (rt_text_frame_view), so a slice of a frame view, its clone among them,
+// retains that root like any other. A `#Context(allocator:)` block's texts
+// live no longer than the block, so a slice made inside one copies.
 RT_TEXT_SLICE: I64{-3}
 
 rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
@@ -238,9 +239,9 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
     data_value: wrapping(rt_text_data(value) + start)
     if (len <= RT_TEXT_INLINE) { return rt_text_copy(data_value, len) }
     cap: rt_text_word(wrapping(value + I64{16}))
-    if (cap == RT_TEXT_FRAME || (cap != I64{0} && alloc_user_used())) { return rt_text_copy(data_value, len) }
-    if (start == I64{0} && len == rt_text_len(value)) { return jet_rt_string_clone(value) }
-    root: if (cap == RT_TEXT_SLICE) -> rt_text_word(wrapping(value + I64{32})) else if (cap == I64{0}) -> I64{0} else -> value
+    if (cap != I64{0} && alloc_user_used()) { return rt_text_copy(data_value, len) }
+    if (cap != RT_TEXT_FRAME && start == I64{0} && len == rt_text_len(value)) { return jet_rt_string_clone(value) }
+    root: rt_text_root(value, cap)
     block: jet_rt_alloc_8(RT_TEXT_BLOCK)
     if (block == I64{0}) { return I64{0} }
     rc_init(block)
@@ -252,6 +253,18 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
     rt_text_store(wrapping(header + I64{24}), I64{0})
     rt_text_store(wrapping(header + I64{32}), root)
     header
+}
+
+// The counted text whose bytes `value` (its cap word `cap`) reads, which a
+// slice of it retains: a slice's root, a frame view's (rt_text_frame_view),
+// 0 for a static text, and a heap text itself.
+rt_text_root: fn(value: I64, cap: I64) -> I64 {
+    if {
+        (cap == RT_TEXT_SLICE) -> rt_text_word(wrapping(value + I64{32}))
+        (cap == RT_TEXT_FRAME) -> wrapping(I64{-2} - rt_text_word(wrapping(value - I64{8})))
+        (cap == I64{0}) -> I64{0}
+        else -> value
+    }
 }
 
 rt_text_width: fn(ptr: I64) -> I64 {
@@ -504,11 +517,10 @@ rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
 // One load of the cap word tells the four kinds apart: a heap text (cap at
 // least RT_TEXT_INLINE) or a slice (RT_TEXT_SLICE) is retained, a static
 // one (cap 0) is its own clone, and a frame view (RT_TEXT_FRAME), which
-// lives no longer than its frame, is copied into a fresh owner. A heap text
-// pays what it paid before frame views. Nothing but `value` is live across
-// the allocation and nothing but the new owner across the byte copy, so the
-// copy path costs the fast path one more saved register, not one per value
-// of an inlined rt_text_copy.
+// lives no longer than its frame, becomes a slice of its root
+// (rt_text_slice): its bytes copied into a fresh owner when they fit
+// RT_TEXT_INLINE, shared otherwise. A heap text pays what it paid before
+// frame views.
 #Export(c) jet_rt_string_clone: fn(value: I64) -> I64 {
     cap: rt_text_word(wrapping(value + I64{16}))
     if (cap > I64{0} || cap == RT_TEXT_SLICE) {
@@ -521,13 +533,7 @@ rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
         return value
     }
     if (cap != RT_TEXT_FRAME) { return value }
-    len: rt_text_len(value)
-    owner: rt_text_builder_with_capacity(len)
-    if (owner != I64{0}) {
-        rt_text_store(wrapping(owner + I64{8}), len)
-        rt_text_bytes_copy(rt_text_data(owner), rt_text_data(value), len)
-    }
-    owner
+    rt_text_slice(value, I64{0}, rt_text_len(value))
 }
 
 // Borrow both carriers; publish one fresh owner (inline when it fits).
@@ -1488,20 +1494,23 @@ rt_text_trim: fn(value: I64) -> I64 {
 // Frame views (#6414). A text piece whose root sema proved unchanged, never
 // moved and never dropped while the piece lives (TLocal.place_borrow over a
 // string view or a diverging split pair; JetIR ir_text_piece) is a 40-byte
-// cell in its function's frame: [count -1][data, len, cap RT_TEXT_FRAME,
+// cell in its function's frame: [count][data, len, cap RT_TEXT_FRAME,
 // cache], its data a window into the root's bytes. No allocation, no copy.
-// The negative count makes every retain and release a no-op, as for any
-// immortal block, so a drop frees nothing and the X64 inline clone and drop
-// fall back to these routines. A clone copies the bytes into a fresh owner
-// (jet_rt_string_clone), so no holder outlives the frame. A writer finds it
-// shared: append and clear build a new owner, and rt_text_writable refuses.
+// Its count word is -2 - root, root the counted text a slice of it retains
+// (rt_text_root: 0 for a static root, else an address, so the word is at
+// most -2). The negative count makes every retain and release a no-op, as
+// for any immortal block, so a drop frees nothing and the X64 inline clone
+// and drop fall back to these routines. A clone is a slice of the root
+// (jet_rt_string_clone), which retains the root or copies a short text, so
+// no holder outlives the frame's bytes. A writer finds it shared: append
+// and clear build a new owner, and rt_text_writable refuses.
 RT_TEXT_FRAME: I64{-2}
 
 // Writes frame cell `cell` as a view of bytes start..<end of `value` and
 // returns the view. Every view lies inside `value` (0 <= start <= end <=
 // its length), so the arithmetic cannot overflow.
 rt_text_frame_view: fn(cell: I64, value: I64, start: I64, end: I64) -> I64 {
-    rt_text_store(cell, I64{-1})
+    rt_text_store(cell, wrapping(I64{-2} - rt_text_root(value, rt_text_word(wrapping(value + I64{16})))))
     header: wrapping(cell + I64{8})
     rt_text_store(header, wrapping(rt_text_data(value) + start))
     rt_text_store(wrapping(header + I64{8}), wrapping(end - start))
