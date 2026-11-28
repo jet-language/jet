@@ -829,12 +829,8 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
     local.integer_bounds = bounds
     ^let_ty: TLetTy.Inferred
     if binding.ty != None -> let_ty = TLetTy.Annotated{ty: init.ty, wrapper: TLetWrapper.Plain}
-    if binding.gc_promotion != None || binding.gc_transferred {
-        let_ty = TLetTy.Annotated{ty: init.ty, wrapper: TLetWrapper.AutomaticRoot}
-    }
     // The view is a borrowed `^str` place; its source type stays `String`.
     if string_view -> let_ty = TLetTy.StrView
-    gc_promotion: if binding.gc_promotion == .Val(promotion) -> Val(sema_function_memory_tree_promotion(promotion)) else -> None
     ^stored: view_init ?? init
     ^span: Span{start: binding.name_span.start, end: expr_span(binding.init).end}
     if folded == .Val(number) {
@@ -857,7 +853,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, check: ^Sem
         }
         local.run_time_reason = computed.reason
     }
-    Val(TStmt.Let{local: local, let_ty: let_ty, init: stored, gc_promotion: gc_promotion, gc_transferred: binding.gc_transferred, span: span})
+    Val(TStmt.Let{local: local, let_ty: let_ty, init: stored, span: span})
 }
 
 // A changeable binding, or a value `if` bound as a non-view, owns its value, so a
@@ -980,7 +976,7 @@ sema_stmt_check_uninit_binding: fn(binding: Binding, check: ^SemaBodyCheck) -> T
     local.uninit_scalar = !fixed
     local.uninit_fixed = fixed
     init: sema_node(^check.context, ty, NodeKind.Uninit, ty_span)
-    Val(TStmt.Let{local: local, let_ty: TLetTy.Annotated{ty: ty, wrapper: TLetWrapper.Plain}, init: init, gc_promotion: None, gc_transferred: false, span: Span{start: binding.name_span.start, end: ty_span.end}})
+    Val(TStmt.Let{local: local, let_ty: TLetTy.Annotated{ty: ty, wrapper: TLetWrapper.Plain}, init: init, span: Span{start: binding.name_span.start, end: ty_span.end}})
 }
 
 // Scalars, `Char`, `U8`, and fixed arrays of those.
@@ -1245,7 +1241,7 @@ sema_stmt_check_prepared_binding: fn(binding: Binding, check: ^SemaBodyCheck) ->
         read: sema_comptime_generic_site_read(^check, binding.name, binding.init, init.ty, params, init_span, binding.name_span)
         symbol: sema_stmt_declare_site_local(binding, init.ty, ^check) ?? return None
         local: checked_symbol_local(binding.name, binding.name_span, symbol.id, init.ty)
-        return Val(TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: read, gc_promotion: None, gc_transferred: false, span: Span{start: binding.name_span.start, end: init_span.end}})
+        return Val(TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: read, span: Span{start: binding.name_span.start, end: init_span.end}})
     }
     if value == None {
         // An initializer that reads a local still waiting for its value

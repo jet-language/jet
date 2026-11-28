@@ -291,23 +291,6 @@ sema_finalize_registration_graph: fn(graph: ^^SemaRegistrationGraph, resolved: ^
 // codecs, so waves repeat until no requirement is new; a program that reaches
 // no generated codec runs none. The counters compare the generated codec
 // impls registered (candidates) with those that got a body.
-sema_codec_wave_needs_memory_plan: fn(graph: SemaRegistrationGraph, affected: [Int]) -> Bool Never! {
-    ^packages: name_table()
-    loop module_index_value in affected {
-        loop decl in graph.modules[module_index_value].program.policy_declarations {
-            if decl.key == PolicyKey.ScopedGC -> return true
-        }
-        ^_: name_intern(^packages, graph.modules[module_index_value].package_identity)
-    }
-    loop graph_module in graph.modules {
-        if name_find(packages, graph_module.package_identity) == None -> skip
-        loop decl in graph_module.program.policy_declarations {
-            if decl.key == PolicyKey.ScopedGC && decl.scope == PolicyScope.Package -> return true
-        }
-    }
-    false
-}
-
 sema_codec_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph {
     ^graph: owned.move()
     candidates: graph.codec_method_rows.len()
@@ -318,9 +301,6 @@ sema_codec_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, val
         if affected.len() == 0 -> break
         generated += graph.codec_wave_rows.len()
         waves += 1
-        // Generated codec bodies never change boxed edges, copy facts, or
-        // fixed-length write params; only ScopedGC policies inspect method bodies.
-        if sema_codec_wave_needs_memory_plan(graph, affected) -> carried = [SemaPassFacts]{}
         checked: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, affected, true, host_hooks, threads, "sema.codecs", trace_sink, ^carried, ^modules)?
         graph = checked.move()
         graph.codec_wave_rows = [Int:Bool]{}

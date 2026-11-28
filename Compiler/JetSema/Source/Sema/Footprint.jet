@@ -825,7 +825,7 @@ sema_footprint_stmt_span: fn(tree: BodyTree, stmt: StmtKind) -> Span Never! {
     if stmt == {
         .Contract(contract) -> contract.span
         .ContractScope(_, body, _, _, span) -> sema_footprint_span_union(span, sema_footprint_block_span(tree, body))
-        .Let(_, _, _, _, _, span) -> span
+        .Let(_, _, _, span) -> span
         .RefutableBind(_, _, fallback, span) -> sema_footprint_span_union(span, sema_footprint_block_span(tree, fallback))
         .TupleDestructure(_, _, _, _, span) -> span
         .StructDestructure(_, _, _, _, span) -> span
@@ -887,7 +887,6 @@ sema_footprint_stmt_span: fn(tree: BodyTree, stmt: StmtKind) -> Span Never! {
         .Defer(body, span) -> sema_footprint_span_union(span, sema_footprint_block_span(tree, body))
         .ScopeMember(_, body, span) -> sema_footprint_span_union(span, sema_footprint_block_span(tree, body))
         .Transact(_, _, _, body, span) -> sema_footprint_span_union(span, sema_footprint_block_span(tree, body))
-        .GCEdit(_, _, _, _, _, _, span) -> span
     }
 }
 
@@ -959,7 +958,7 @@ sema_footprint_select_in_children: fn(tree: BodyTree, stmt: StmtKind, range: Spa
         .Defer(body, _) -> sema_footprint_select_stmts(tree, body, range, ^nested)
         .ScopeMember(_, body, _) -> sema_footprint_select_stmts(tree, body, range, ^nested)
         .Transact(_, _, _, body, _) -> sema_footprint_select_stmts(tree, body, range, ^nested)
-        .Contract(_) | .Let(_, _, _, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) | .GCEdit(_, _, _, _, _, _, _) -> return false
+        .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> return false
     }
     true
 }
@@ -1357,7 +1356,7 @@ sema_footprint_walk_expr: fn(tree: BodyTree, node_id: Int, access: SemaFootprint
 sema_footprint_walk_stmt: fn(tree: BodyTree, stmt_idx: Int, symbols: SymbolTable?, walk: ^SemaFootprintWalk) Never! {
     stmt: body_stmt(tree, stmt_idx)
     if stmt == {
-        .Let(local, _, init, _, _, _) -> {
+        .Let(local, _, init, _) -> {
             if local.generated && local.name.starts_with("binder_ref_") {
                 walk.pin_inits[sema_footprint_local_key(local)] = init
                 sema_footprint_note_internal_local(^walk, local)
@@ -1508,10 +1507,6 @@ sema_footprint_walk_stmt: fn(tree: BodyTree, stmt_idx: Int, symbols: SymbolTable
             loop idx in body -> sema_footprint_walk_stmt(tree, idx, symbols, ^walk)
         }
         .Reactive(executable, _) -> sema_footprint_walk_lambda(tree, executable, symbols, ^walk)
-        .GCEdit(_, _, _, _, index_temp, inner_stmt, _) -> {
-            if index_temp == .Val(t) -> sema_footprint_walk_expr(tree, t, SemaFootprintAccess.Read, symbols, ^walk)
-            sema_footprint_walk_stmt(tree, inner_stmt, symbols, ^walk)
-        }
         .Unsafe(_, body) | .UnsafeBlock(_, body, _) -> {
             sema_footprint_record_effect(^walk, "Unsafe")
             loop idx in body -> sema_footprint_walk_stmt(tree, idx, symbols, ^walk)

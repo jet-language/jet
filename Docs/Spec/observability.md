@@ -3,9 +3,9 @@
 Start here when a program is slow.
 
 This page is the terminal guide for package authors and toolchain maintainers.
-It covers live runtime facts, GC evidence, wall-clock traces, browser rows, and
+It covers live runtime facts, wall-clock traces, browser rows, and
 recorded runs. Executable truth is in `Compiler/JetFoundation/Source/Devtools/`,
-`Compiler/JetDevServer/Source/LiveInspect.jet`, `Compiler/JetCLI/Source/CLI/GCReport.jet`,
+`Compiler/JetDevServer/Source/LiveInspect.jet`,
 and `Compiler/JetCLI/Source/CLI/Perf/`. The observation terms follow `Docs/Spec/vocabulary.md`;
 an observation event is not a private payload channel.
 
@@ -15,7 +15,6 @@ question it answers.
 | Surface | Question answered | Start here | Flag or recorder | Artifact envelope and convergence |
 |---|---|---|---|---|
 | Live scheduler | What runs, waits, or queues now? | `jet run app.jet --observe`, then `jet inspect live --attach <pid>` (the task tree with each task's name, open log spans and arena allocations, channel depths and waiters, deadlines and effect counts, redrawn every second; `--once` prints one view), or `jet inspect structure --live <pid>` or another named inspect plane | `--observe` publishes bounded `jet.devtools.v1` facts. Use `--json` for a machine projection. Attaching to a process run without `--observe`, or owned by another user, is refused with `E2105` before anything of it is read. | The live snapshot is `jet-observe-<pid>.json` in the host temporary directory. Despite the `.json` name, it holds the runtime's raw records, which `jet inspect` decodes. It carries freshness and process identity and exposes no unpublished values. |
-| GC promotions | Which allocations enter automatic memory management, and what ownership rewrite helps? | `jet run app.jet --gc-trace`, then `jet gc report` | `--gc-trace` records promotion evidence. | `.jet/gc/trace-v1.json` uses `jet.gc.trace` v1. The separate `jet.gc.report` v1 projection requires complete promotion and identity evidence and rejects dropped rows. |
 | Wall-clock session | Which symbols consume wall time, CPU, task, lock, or I/O time? | `jet perf run app.jet`, then `jet perf view <trace.jettrace>` | `jet perf run`, `jet perf test`, and `jet perf attach <pid> --source app.jet` record sessions; `jet perf attach <pid>` alone samples which functions a process started without `--observe`, the jet CLI included, spends its CPU in. The ratified user-verb recorder is `--record=<name>` on `run`, `dev`, and `test`. | The default artifact is `.jet/perf/<stamp>-<short-id>.jettrace`, with schema `jet.trace` v3. |
 | Browser rows | Which browser, WebAssembly, or DOM rows consume time? | `jet dev --target=web`, then `jet perf attach <pid>` | The dev server sends bounded, payload-free relay rows; `jet perf attach` requests collection. | The request transport uses `jet.browser.request.v1`; `jet perf attach` merges rows into the canonical `.jettrace` rather than creating a second trace format. |
 | Log records | Which modules log, at which level, and who set it? | `jet explain log`, then `JET_LOG=warn,shop.db=debug jet run .` or `jet run --log=warn,shop.db=debug .` | `--log=<filter>` on `run` and `dev` sets the top `core.log` level filter, above `JET_LOG`, the code's `set_level` and the package's `log:` field. | Records go to the `core.log` sink; each carries its `module`. The ladder is in `Docs/Spec/Reference/core-library.md` under `core.log`. |
@@ -2011,7 +2010,7 @@ local or field, no bytes, no free debug register) is refused with E2237
 D-RUN-RECORD1=A ratifies `--record=<name>` on `run`, `dev`, and `test` as the
 user-verb recorder. The name is not a path, and the artifact is written under
 `.jet/replays/<name>.jetproof-replay`. This guide does not add a second
-recording flag; live snapshots, GC evidence, wall-clock sessions, and browser
+recording flag; live snapshots, wall-clock sessions, and browser
 transport remain distinct until their contracts can share an envelope without
 losing meaning.
 
@@ -2238,7 +2237,6 @@ is lost to it; choose another NAME or remove the old recording.
 ## Implementation homes
 
 - Live scheduler: `Compiler/JetFoundation/Source/Devtools/LiveSnapshot.jet` (codec and transport), viewed by `Compiler/JetCLI/Source/CLI/LiveReport.jet` and `Compiler/JetDevServer/Source/LiveInspect.jet`
-- GC promotions: `Compiler/JetCLI/Source/CLI/GCReport.jet`
 - Wall-clock session: `Compiler/JetCLI/Source/CLI/Perf/` and `Compiler/JetFoundation/Source/Trace/JetTrace.jet`
 - Browser rows: `Compiler/JetDevServer/Source/BrowserTrace.jet`, merged by `Compiler/JetCLI/Source/CLI/Perf/BrowserCapture.jet`
 - Devtools protocol and panel policy: `Compiler/JetFoundation/Source/Devtools/` and the panel catalog projection in `Compiler/JetDevServer/Source/Session.jet`

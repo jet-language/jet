@@ -2437,7 +2437,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
         statement: tree.stmts[offset]
         if statement == {
             .TaskGroup(_, _, _, _) -> skip
-            .Let(local, _, init_id, _, _, _) -> {
+            .Let(local, _, init_id, _) -> {
                 sema_effect_group_check_opener_expr(tree, group_name, init_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, Val(local.name), ^out)
             }
             .Assign(place, _, value, _, span) -> {
@@ -2491,7 +2491,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
             .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .SentryPolicy(_, body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) | .ContractScope(_, body, _, _, _) -> {
                 sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
             }
-            .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) | .GCEdit(_, _, _, _, _, _, _) -> {
+            .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) -> {
                 body_each_stmt_child(tree, statement, fn(child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
             }
         }
@@ -4496,7 +4496,7 @@ sema_effect_written_lambda: fn(tree: BodyTree, value: Int) -> Bool Never! {
     if node.kind == .Local(local) {
         if local.mutable || local.symbol_id == None -> return false
         loop statement in tree.stmts {
-            if statement == .Let(bound, _, init, _, _, _) {
+            if statement == .Let(bound, _, init, _) {
                 if bound.symbol_id != local.symbol_id -> skip
                 return sema_effect_written_lambda(tree, init)
             }
@@ -4577,7 +4577,7 @@ sema_effect_via_param_read: fn(tree: BodyTree, value: Int, via: SymbolID?) -> Bo
         symbol: local.symbol_id ?? return false
         if symbol == parameter -> return true
         loop statement in tree.stmts {
-            if statement == .Let(bound, _, init, _, _, _) {
+            if statement == .Let(bound, _, init, _) {
                 if bound.symbol_id != local.symbol_id -> skip
                 return sema_effect_via_param_read(tree, init, via)
             }
@@ -5982,7 +5982,7 @@ sema_effect_check_unsafe_statements_tree: fn(nodes: ^[SemaEffectNode], facts: Se
                 sema_effect_check_unsafe_statements_tree(^nodes, facts, module_facts, caller, tree, body, audited, ^diagnostics)
                 sema_effect_check_unsafe_contracts(^nodes, facts, module_facts, caller, tree, post, audited, ^diagnostics)
             }
-            .Let(_, _, init, _, _, _) | .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) | .ListDestructure(_, init, _, _, _, _) -> {
+            .Let(_, _, init, _) | .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) | .ListDestructure(_, init, _, _, _, _) -> {
                 sema_effect_check_unsafe_expr(^nodes, facts, module_facts, caller, tree, init, audited, ^diagnostics)
             }
             .RefutableBind(_, init, fallback, _) -> {
@@ -6127,12 +6127,6 @@ sema_effect_check_unsafe_statements_tree: fn(nodes: ^[SemaEffectNode], facts: Se
             }
             .Transact(_, _, _, body, _) -> {
                 sema_effect_check_unsafe_statements_tree(^nodes, facts, module_facts, caller, tree, body, audited, ^diagnostics)
-            }
-            .GCEdit(_, _, _, _, index_temp, nested, _) -> {
-                if index_temp == .Val(index_value) {
-                    sema_effect_check_unsafe_expr(^nodes, facts, module_facts, caller, tree, index_value, audited, ^diagnostics)
-                }
-                sema_effect_check_unsafe_statements_tree(^nodes, facts, module_facts, caller, tree, [Int]{nested}, audited, ^diagnostics)
             }
             .Return(_, _) | .Break(_, _) | .Continue(_, _) -> {
                 sema_effect_walk_stmt_children(SemaEffectWalk.Unsafe{audited: audited}, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.stmts[statement])
@@ -10110,7 +10104,7 @@ sema_effect_walk_stmt_children: fn(walk: SemaEffectWalk, nodes: ^[SemaEffectNode
                 sema_effect_walk_visit(walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, contract.message)
             }
         }
-        .Let(_, _, init, _, _, _) -> {
+        .Let(_, _, init, _) -> {
             sema_effect_walk_visit(walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, init)
         }
         .RefutableBind(pattern, init, fallback, _) -> {
@@ -10307,12 +10301,6 @@ sema_effect_walk_stmt_children: fn(walk: SemaEffectWalk, nodes: ^[SemaEffectNode
         }
         .Transact(_, _, _, body, _) -> {
             sema_effect_walk_stmt_list_children(walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
-        }
-        .GCEdit(_, _, _, _, index_temp, edited, _) -> {
-            if index_temp == .Val(index_value) {
-                sema_effect_walk_visit(walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, index_value)
-            }
-            sema_effect_walk_stmt_children(walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.stmts[edited])
         }
         .Break(_, _) | .Continue(_, _) -> {}
     }

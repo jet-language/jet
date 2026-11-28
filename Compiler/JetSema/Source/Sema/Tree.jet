@@ -44,7 +44,6 @@ use jet_foundation.[
     TForInMethod,
     TForeignProvenance,
     TFuncKind,
-    TGCPromotion,
     TGenericParam,
     TIndexKind,
     TIntegerWidth,
@@ -245,7 +244,7 @@ TContract: struct {
 TStmt: enum {
     Contract(contract: TContract),
     ContractScope(pre: [TContract], body: [TStmt], post: [TContract], result: TContractResult, span: Span),
-    Let(local: TLocal, let_ty: TLetTy, init: TExpr, gc_promotion: TGCPromotion?, gc_transferred: Bool, span: Span),
+    Let(local: TLocal, let_ty: TLetTy, init: TExpr, span: Span),
     RefutableBind(pattern: TPattern, init: TExpr, fallback: [TStmt], span: Span),
     TupleDestructure(temp: TLocal, init: TExpr, move_fields: Bool, binds: [TDestructureBinding], span: Span),
     StructDestructure(temp: TLocal, init: TExpr, move_fields: Bool, binds: [TDestructureBinding], span: Span),
@@ -285,7 +284,6 @@ TStmt: enum {
     Defer(body: [TStmt], span: Span),
     ScopeMember(kind: TScopeMemberKind, body: [TStmt], span: Span),
     Transact(handle: TLocal?, snapshots: [TTransactionSnapshot], stm: TLocal?, body: [TStmt], span: Span),
-    GCEdit(root: String, slot: String, edges: [String], replace_all: Bool, index_temp: TExpr?, statement: TStmt, span: Span),
 }
 
 // An `#On(.Deep)` body: emitted only in a function the compile's
@@ -608,8 +606,6 @@ TFunc: struct {
     params: [TParameter],
     web_param_reconstructions: [TWebParamReconstruction],
     ret: Type?,
-    gc_return: Bool,
-    gc_scope: Bool,
     return_view_provenance: ViewProvenanceMap?,
     generic_params: [TGenericParam],
     is_main: Bool,
@@ -773,7 +769,7 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
             }
             ^_: result
         }
-        .Let(_, _, init, _, _, _) -> { visit(init) }
+        .Let(_, _, init, _) -> { visit(init) }
         .RefutableBind(pattern, init, fallback, _) -> {
             tree_each_pattern_child(pattern, visit)
             visit(init)
@@ -878,10 +874,6 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
             tree_each_stmt_list_child(body, visit)
         }
         .Transact(_, _, _, body, _) -> { tree_each_stmt_list_child(body, visit) }
-        .GCEdit(_, _, _, _, index_temp, edited, _) -> {
-            if index_temp == Val(nested) -> visit(nested)
-            tree_each_stmt_child(edited, visit)
-        }
         .Break(_, _) | .Continue(_, _) -> {}
     }
 }

@@ -47,7 +47,6 @@ jet bind <header.h> --pkg <lib>      Resolve and record a checked foreign bindin
 jet lint [--a11y|--complexity|--cost] <file.jet> Run optional code-quality checks
 jet image [args]                     Build a declared container image
 jet status [<file.jet|dir>]          Show what the project has proved
-jet gc <command>                     Show values moved into automatic memory management
 jet merge [args]                     Merge Jet programs without losing code structure
 jet c++ [options] <sources>          Compile and link C++ with the pinned Jetpack toolchain
 jet version [args]                   Show the Jet version

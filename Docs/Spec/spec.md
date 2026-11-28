@@ -3006,9 +3006,6 @@ holds of the method, and a call through a function value may run any function
 the program takes as a value or lambda it writes that takes the call's
 arguments. A library build leaves both open, since its callers may pass any
 value or add implementations.
-`!Mem.Gc` forbids collection by the opt-in tracing collector (D-DENY-COST1); a
-row, a `#FX(…)` cap or an authority `deny:` names it like any other deny-only
-leaf, and the denial follows every reachable call.
 
 ```jet
 integrate: fn(e: ^Entity, dt: Float) -[!Mem.Alloc]> {
@@ -3456,7 +3453,7 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `FFI` | calls through a foreign-language boundary, one leaf per language |
 | `Browser` | browser or DOM provider operations |
 | `Panic` | deny-only: code that can stop with a panic |
-| `Mem` | deny-only: allocation, reference counting, stack use, and collection (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`, `Mem.Gc`) |
+| `Mem` | deny-only: allocation, reference counting, and stack use (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`) |
 | `Unsafe` | deny-only: reaching `#Unsafe` code outside Core |
 | `DB` | database operations; queries refine to `DB.Read`, mutations to `DB.Write`, and migrations/schema changes (`execute_schema`, `db.migrate`) to `DB.Schema` |
 | `Log` | `core.log` operations |
@@ -4267,7 +4264,7 @@ cannot prove those properties is rejected. The example and diagnostics are
 [`Tests/UI/arena_view_escape.stderr`](../../Tests/UI/arena_view_escape.stderr),
 and [`Tests/UI/arena_view_after_reset.stderr`](../../Tests/UI/arena_view_after_reset.stderr). (D-ALLOC2, D-REGION1)
 
-### Memory, pointer, sentry, context, and GC status
+### Memory, pointer, sentry, context, and cycle status
 
 What builds and passes goldens on `O0`, `O1`, and `O2` today, and what remains
 unbuilt:
@@ -4306,9 +4303,11 @@ unbuilt:
   and [`Examples/Concurrency/ContextTaskInherit.jet`](../../Examples/Concurrency/ContextTaskInherit.jet).
   Not built yet (`#5025`): library-wide allocator routing for every heap container inside `#Context(allocator:)` and `#Memo` context-keyed caching with `Context` removed from `EffectRoots`.
   Not built yet (`#3502`): extended `#Context` visibility and task/FFI edges.
-- **`#Policy(gc)`**: scoped cyclic promotion and `jet audit memory` exercised
-  ledgers are built and proven by
-  [`Examples/Memory/Allocation/GCCyclic.jet`](../../Examples/Memory/Allocation/GCCyclic.jet).
+- **Cycles**: Jet has no tracing collector. A write that can close a strong
+  `Shared` cycle is rejected (E0221); intentional cycles use `Shared.Weak`
+  back-edges, built and proven by
+  [`Examples/Memory/Shared/SharedWeakCycle.jet`](../../Examples/Memory/Shared/SharedWeakCycle.jet).
+- **Memory ledger**: `jet audit memory` reads exercised unsafe-sentry ledgers.
   Not built yet (`#6295`): `jet fix memory` exact repair and cross-run persisted memory ledger rows.
 
 ## Imports and visibility
@@ -5310,7 +5309,7 @@ Clock: trait {
   - An opaque trait-object handler preserves the trait's effect ceiling so a
     denied effect can never be laundered.
   - Non-swappable structural/deny-only effects (`Unsafe`, `Panic`, `FFI.*`,
-    `Meta.*`, `Mem.Rc`/`Stack`/`Gc`, or any `#Effect(swappable: false)` trait)
+    `Meta.*`, `Mem.Rc`/`Stack`, or any `#Effect(swappable: false)` trait)
     cannot be installed in `#Context` (**E0782**).
 - **Owned vs borrowed handlers and concurrency safety**:
   - `self`-only `#Effect` traits (including all `core.effects` service traits)
