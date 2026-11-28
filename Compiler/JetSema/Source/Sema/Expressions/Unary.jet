@@ -1,0 +1,195 @@
+// Checked unary expressions, `-` through the `Neg` operator trait included.
+use jet_foundation.[
+    AST_NODE_GENERATED,
+    AccessConvention,
+    ArithmeticOperation,
+    CallArg,
+    Expr,
+    Span,
+    TIntegerWidth,
+    TUnaryOp,
+    Type,
+    UnOp,
+    AST_EMPTY_CALL_ARG_FLAGS,
+    type_name,
+    TTryConvert,
+]
+
+// Unary `-` through the standard `Neg` operator trait: either a generic
+// parameter bounded by `Neg`, or a concrete `impl Neg` (`neg: fn(self) -> Self`).
+sema_expr_check_unary_neg_operator: fn(operand: Expr, value: TExpr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    graph: check.program.registration_graph
+    if value.ty == .Named(name) && sema_type_name_is_generic(check.environment.generic_params, name) {
+        bound: sema_type_bound_satisfied_at(graph, value.ty, "Neg", sema_scope_caller_row(check.environment.*, graph), check.environment.generic_params) ?? false
+        if bound {
+            return sema_expr_expected_owned(sema_tree_node(value.ty, TExprKind.Unary{op: TUnaryOp.Neg, operand: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+    }
+    if graph.mode == .Snapshot -> return None
+    candidates: sema_expr_registration_operator_candidates(graph, value.ty, value.ty, "Neg", "neg", false, span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics)
+    if candidates.len() > 1 {
+        check.diagnostics.push(sema_error("E0772", span, "this operator matches more than one callable body", "operator dispatch requires one exact registered trait implementation", "remove the duplicate `Neg` implementation"))
+        return None
+    }
+    if candidates.len() != 1 -> return None
+    resolved: candidates[0]
+    if (check.scopes.location_function ?? check.environment.function_name) == "neg" {
+        self_index: sema_scope_resolve_index(check.scopes, "self")
+        if self_index == .Val(index) {
+            if check.scopes.bindings[index].symbol.ty == .Val(self_ty) {
+                if sema_expression_nominal_identity(self_ty, value.ty, check) {
+                    check.diagnostics.push(sema_error("E0361", span, "`neg` calls itself through `-`", "the operator symbol dispatches back to this same hook, so evaluation would recurse forever", "negate the value's fields or call a different named helper inside the hook"))
+                    return None
+                }
+            }
+        }
+    }
+    check.scopes.ownership_call_depth += 1
+    checked: sema_call_check_method_candidate_from_value_owned(^check, operand, value, resolved.candidate, [CallArg]{}, [SemaCallDefaultValue]{}, span, None)
+    check.scopes.ownership_call_depth -= 1
+    value_checked: checked ?? return None
+    check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value_checked.return_view_facts})
+    if !sema_expr_record_call_fact(^check, span, value_checked) -> return None
+    ^result: value_checked.value
+    if sema_expr_unwrap_tag(result.ty) == .Result(_, error) && sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) {
+        result = sema_expression_propagated(result, TTryConvert.Never, span) ?? return None
+    }
+    sema_expr_expected(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
+sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, check: ^SemaBodyCheck) -> TExpr? {
+    if op == UnOp.Neg {
+        ^unwrapped_operand: operand
+        loop unwrapped_operand == .Paren(inner, _, _) {
+            unwrapped_operand = inner
+        }
+        if unwrapped_operand == .Int(value, literal_span, width, raw, _) {
+            return sema_expr_negative_integer(sema_expr_exact_integer_literal(value, raw), width, expected, span, literal_span, ^check)
+        }
+        // `-1.5` folds its sign into an exact Decimal literal when a Decimal
+        // carrier is expected; otherwise it defaults to machine Float.
+        // Transparent parentheses keep the same literal: `-(2.5)` is `-2.5`.
+        if sema_expr_paren_decimal_spelling(operand) == .Val(text) {
+            if sema_expr_expects_decimal(expected) {
+                return sema_expr_expected_owned(sema_expr_decimal_literal("-{text}", span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+            }
+        }
+    }
+    // The operand is checked under the surrounding expectation when a machine
+    // float or Decimal carrier governs how a decimal literal operand elaborates.
+    float_literal: op == UnOp.Neg && (sema_expr_expects_machine_float(expected) || sema_expr_expects_decimal(expected)) && sema_expr_decimal_literal_operand(operand, true)
+    // `~0` under a fixed width is that width's all-ones value, so the
+    // operand takes an integer expectation.
+    integer_complement: op == UnOp.Complement && (if expected == .Val(wanted) -> sema_expr_is_integer(wanted) else -> false)
+    // Under a Dyn expectation the literal operand is a Float that wraps after negation.
+    ^checked_operand: TExpr?{None}
+    if float_literal && expected == (Val(sema_dyn_type())) {
+        checked_operand = sema_check_expression(operand, Val(Type.Float), ^check)
+    } else if float_literal || integer_complement {
+        checked_operand = sema_check_expression(operand, expected, ^check)
+    } else {
+        checked_operand = sema_check_expression(operand, None, ^check)
+    }
+    value: checked_operand ?? return None
+    if sema_expr_fixed_unary_applies(op, value.ty, check) {
+        return sema_expr_check_fixed_unary(op, value, span, expected, ^check)
+    }
+    if op == UnOp.Neg {
+        if value.ty == {
+            .IntN(signed, bits) -> {
+                if !signed {
+                    check.diagnostics.push(sema_error("E0109", span, "`-` can't negate {type_name(value.ty)}, which is unsigned", "unsigned numbers have no negative values", "use a signed integer type if this value needs a negative result"))
+                    return None
+                }
+                if check.context.arithmetic_policy == .Val(policy) {
+                    line: sema_source_line_at(check.environment.source_segments, span) ?? return None
+                    zero: TExpr{ty: value.ty, kind: TExprKind.IntLit{value: 0, width: Val(TIntegerWidth{signed: true, bits: bits})}, span: span}
+                    negated: sema_expr_arithmetic_policy_value(policy, ArithmeticOperation.Neg, value.ty, span, line, zero, value)
+                    return sema_expr_expected_owned(negated, expected, check.environment.*, check.program.*, ^check.diagnostics)
+                }
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        }
+        // Decimal is exact, so `-d` is `0 - d` through the same Core subtraction.
+        if sema_expr_precise_name(value.ty) == (Val("Decimal")) {
+            negated: sema_tree_node(Type.Named{name: "Decimal"}, TExprKind.PreciseBuiltin{type_name: "Decimal", function: "sub", args: [TExpr]{sema_expr_decimal_literal("0", span), value}}, span)
+            return sema_expr_expected_owned(negated, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+        if sema_expr_precise_name(value.ty) == (Val("Complex")) {
+            negated: sema_tree_node(value.ty, TExprKind.PreciseBuiltin{type_name: "Complex", function: "neg", args: [TExpr]{value}}, span)
+            return sema_expr_expected_owned(negated, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+        if sema_expr_precise_name(value.ty) == (Val("Quaternion")) {
+            negated: sema_tree_node(value.ty, TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "neg", args: [TExpr]{value}}, span)
+            return sema_expr_expected_owned(negated, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+        if sema_expression_numeric_carrier_leaf(value.ty) == .Val(carrier_leaf) {
+            if carrier_leaf == "F16" {
+                as_float: sema_tree_node(Type.Float, TExprKind.PreciseBuiltin{type_name: "F16", function: "to_float", args: [TExpr]{value}}, span)
+                neg_float: sema_tree_node(Type.Float, TExprKind.Unary{op: TUnaryOp.Neg, operand: as_float}, span)
+                encoded: sema_tree_node(value.ty, TExprKind.PreciseBuiltin{type_name: "F16", function: "from_float", args: [TExpr]{neg_float}}, span)
+                return sema_expr_expected_owned(encoded, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            }
+            if carrier_leaf.starts_with("U") {
+                check.diagnostics.push(sema_error("E0109", span, "`-` can't negate {type_name(value.ty)}, which is unsigned", "unsigned numbers have no negative values", "use a signed integer type if this value needs a negative result"))
+                return None
+            }
+            getter: Expr.MethodCall{receiver: operand, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+            neg_expr: Expr.Unary{op: UnOp.Neg, operand: getter, span: span, id: AST_NODE_GENERATED}
+            call_arg: CallArg{convention: AccessConvention.Read, expr: neg_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+            wrapped: Expr.MethodCall{receiver: Expr.Ident{name: carrier_leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
+            return sema_check_expression(wrapped, expected, ^check)
+        }
+        if !sema_expr_is_numeric(value.ty) {
+            neg_diag_start: check.diagnostics.len()
+            if sema_expr_check_unary_neg_operator(operand, value, span, expected, ^check) == .Val(negated) {
+                return Val(negated)
+            }
+            if sema_has_error_since(check.diagnostics, neg_diag_start) {
+                return None
+            }
+            if value.ty == .Named(_) || value.ty == .Apply(_, _) {
+                check.diagnostics.push(sema_error("E0109", span, "`-` needs a number or a type implementing `Neg`, but this is {sema_type_show(value.ty)}", "unary `-` works on signed numbers and types implementing `Neg`", "implement `Neg` on this type, or use a signed numeric value"))
+            } else {
+                check.diagnostics.push(sema_error("E0109", span, "`-` needs a number, but this is {sema_type_show(value.ty)}", "only Int, Float and Decimal values can be negated", "use a number here"))
+            }
+            return None
+        }
+        result_ty: sema_expr_numeric_base(value.ty)
+        return sema_expr_expected_owned(sema_tree_node(result_ty, TExprKind.Unary{op: TUnaryOp.Neg, operand: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+    }
+    if op == UnOp.Complement {
+        if sema_expression_endian_leaf(value.ty) == .Val(endian_leaf) {
+            if endian_leaf.starts_with("U") || endian_leaf.starts_with("I") {
+                getter: Expr.MethodCall{receiver: operand, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+                flip_expr: Expr.Unary{op: UnOp.Complement, operand: getter, span: span, id: AST_NODE_GENERATED}
+                call_arg: CallArg{convention: AccessConvention.Read, expr: flip_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+                wrapped: Expr.MethodCall{receiver: Expr.Ident{name: endian_leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
+                return sema_check_expression(wrapped, expected, ^check)
+            }
+        }
+        if sema_expr_is_integer(value.ty) {
+            flipped: sema_tree_node(sema_expr_numeric_base(value.ty), TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span)
+            return sema_expr_expected_owned(flipped, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+        if value.ty == Type.Bool {
+            check.diagnostics.push(sema_error("E0398", span, "`~` flips integer bits; `!` negates a Bool", "`~value` is the bitwise complement of an integer, and a Bool has no bits to flip", "write `!flag` to negate the Bool"))
+            return None
+        }
+        check.diagnostics.push(sema_error("E0109", span, "`~` needs an integer, but this is {sema_type_show(value.ty)}", "`~value` flips the bits of an Int or a fixed-width integer", "use an integer here"))
+        return None
+    }
+    if sema_dyn_is_type(sema_expr_expected_type(value.ty, check.environment.*, check.program.*)) {
+        check.diagnostics.push(sema_dyn_condition_error(span))
+        return None
+    }
+    if value.ty == Type.Bool {
+        return sema_expr_expected_owned(sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+    }
+    if sema_expr_is_integer(value.ty) {
+        check.diagnostics.push(sema_error("E0398", span, "`!` negates a Bool; `~` flips integer bits", "`!value` needs a yes or no value, and an integer's bits flip with `~`", "write `~value` to flip the bits, or compare the value to produce Bool"))
+        return None
+    }
+    check.diagnostics.push(sema_error("E0109", span, "`!` needs Bool, but this is {sema_type_show(value.ty)}", "`!value` negates a yes or no value", "compare the value to produce Bool"))
+    None
+}

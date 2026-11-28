@@ -1,0 +1,52 @@
+// Speculative checks: an expression checked to decide a fallback, with its
+// diagnostics kept apart from the body's.
+use jet_foundation.[
+    Diagnostic,
+    Expr,
+    Type,
+]
+
+// sema_probe_expression_in reporting to `diagnostics`, a list of the caller's
+// own (a probe's findings decide a fallback and are mostly dropped).
+sema_probe_expression: fn(value: Expr, expected: Type?, check: ^SemaBodyCheck, diagnostics: ^[Diagnostic]) -> TExpr? {
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    probed: sema_probe_expression_in(value, expected, ^check)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    probed
+}
+
+// sema_probe_expression for a callback whose expected `fn` type leaves its
+// result open (`ret: None`): the callback keeps its own result, as
+// sema_expression_lambda_collection_callback checks it.
+sema_probe_callback: fn(value: Expr, expected: Type, check: ^SemaBodyCheck, diagnostics: ^[Diagnostic]) -> TExpr? {
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    probed: sema_probe_checked(value, Val(expected), true, ^check)
+    sema_body_check_swap_diagnostics(^check, ^diagnostics)
+    probed
+}
+
+sema_probe_expression_in: fn(value: Expr, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    sema_probe_checked(value, expected, false, ^check)
+}
+
+// Checks `value` for its own type only, on the live scope table, context and
+// ownership state: all three are rolled back afterwards (the ownership state
+// through a fork, which the probe runs in as on a whole-state copy), so the
+// probe leaves nothing behind except what it reports to `diagnostics` and the
+// share sites it found. A probed use after an unmarked move (an argument
+// probed for inference after `[a, b]` moved `b`) makes that move a share on
+// the next pass, as the real check of the use would; dropping the site would
+// fail the probe on every pass. This replaces whole-table and whole-state
+// snapshots, which copied every module binding and every row the function had
+// accumulated, per probe. A `callback` is checked as an open-result callback.
+sema_probe_checked: fn(value: Expr, expected: Type?, callback: Bool, check: ^SemaBodyCheck) -> TExpr? {
+    scope_mark: sema_scope_mark(^check.scopes)
+    context_mark: sema_check_context_mark(^check.context)
+    fork: sema_ownership_fork(^check.state)
+    checked: if callback -> sema_expression_lambda_collection_callback(value, expected, ^check) else -> sema_check_expression(value, expected, ^check)
+    found_sites: check.state.share_found
+    sema_ownership_fork_drop(^check.state, fork, found_sites, [SemaOwnershipShareSite]{})
+    sema_check_context_rollback(^check.context, context_mark.move())
+    sema_scope_rollback(^check.scopes, scope_mark)
+    checked
+}

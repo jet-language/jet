@@ -1,0 +1,459 @@
+// Module imports: the module or file an import names, the module edges and
+// cycles they form, and binding dependency imports to their aliases.
+use {
+    jet_foundation.[
+        builtin_carrier_declaration,
+        CORE_BUILTINS_MODULE,
+        Diagnostic,
+        ImportDecl,
+        ImportKind,
+        InlineVersion,
+        Item,
+        NameVisibility,
+        Program,
+        Span,
+        compiler_transfer_rows,
+        ModuleID,
+        ModuleTable,
+        module_text,
+    ]
+    jet_parser.[parse_source]
+    jet_sema.[SemaRegistrationImportEdge]
+    jet_pkg_model.[
+        pkg_inline_deps_version_matches,
+        pkg_lex_workspace_declaration,
+        pkg_workspace_head_possible,
+    ]
+}
+
+jet_driver_find_module_target: fn(index: JetDriverSourceIndex, source_units: [JetDriverSourceUnit], package_identity: String, module_name: String, span: Span, diagnostics: ^[Diagnostic]) -> Int? {
+    key: jet_driver_module_index_key(package_identity, module_name)
+    if index.ambiguous_module_names.get(key) != None {
+        ^matches: [String]{}
+        loop unit in source_units {
+            if unit.package_identity == package_identity && unit.module_name == module_name {
+                matches.push(unit.relative_path)
+            }
+        }
+        diagnostics.push(jet_driver_diagnostic("E0606", span, "the module name `{module_name}` matches more than one file", "module imports must name exactly one file under the project root", "pick one file and use a file import instead: {matches.join(", ")}"))
+        return None
+    }
+    index.by_module_name.get(key)
+}
+
+jet_driver_find_package_by_root: fn(packages: [JetDriverPackageInfo], root_index: Int) -> Int? {
+    loop index in 0..<packages.len() {
+        if packages[index].root_index == root_index -> return Val(index)
+    }
+    None
+}
+
+jet_driver_find_dependency: fn(package: JetDriverPackageInfo, dependency_name: String) -> JetDriverPackageDependency? {
+    loop dependency in package.dependencies {
+        if dependency.name == dependency_name -> return Val(dependency)
+    }
+    None
+}
+
+jet_driver_find_source_path: fn(source_units: [JetDriverSourceUnit], root_index: Int, relative_paths: [String], diagnostics: ^[Diagnostic], span: Span) -> Int? {
+    ^target: Int?{None}
+    loop relative_path in relative_paths {
+        loop (index, unit) in source_units {
+            if unit.root_index == root_index && unit.relative_path == relative_path {
+                // A capitalized module (`use Util`) yields the same candidate
+                // path twice ({m}.jet and {P}.jet), so a repeat of the unit
+                // already chosen is that one file, not a second match.
+                if target == .Val(first) {
+                    if first != index {
+                        first_path: source_units[first].relative_path
+                        diagnostics.push(jet_driver_diagnostic("E0105", span, "this module path matches both `{first_path}` and `{unit.relative_path}`", "a module path must bind exactly one package-relative source file", "remove or rename `{first_path}` or `{unit.relative_path}` so only one file matches"))
+                        return None
+                    }
+                }
+                target = Val(index)
+            }
+        }
+    }
+    target
+}
+
+jet_driver_find_module_import_target: fn(
+    source_unit: JetDriverSourceUnit,
+    module_name: String,
+    inline_version: InlineVersion?,
+    packages: [JetDriverPackageInfo],
+    source_units: [JetDriverSourceUnit],
+    index: JetDriverSourceIndex,
+    span: Span,
+    diagnostics: ^[Diagnostic],
+) -> Int? {
+    source_package_index: jet_driver_find_package_by_root(packages, source_unit.root_index) ?? return None
+    source_package: packages[source_package_index]
+    if module_name.len() == 0 {
+        diagnostics.push(jet_driver_diagnostic("E0603", span, "the module import has no package or module name", "module references resolve through one direct package binding or local module", "name a local module or a declared direct dependency"))
+        return None
+    }
+    dependency: jet_driver_find_dependency(source_package, module_name)
+    if dependency == .Val(selected_dependency) {
+        if selected_dependency.target_root_index < 0 {
+            // A version dependency resolves only to the toolchain's first-party
+            // battery of its name.
+            if selected_dependency.script_version == None && jet_driver_dependency_selector(selected_dependency.source, selected_dependency.name) == .Val(selector) {
+                diagnostics.push(jet_driver_diagnostic("E0603", span, "the version dependency `{selected_dependency.name}` (`{selector}`) has no matching first-party battery", "a version dependency resolves only to the toolchain's battery `Jetpack/Provider/Batteries/{selected_dependency.name}`, whose package.jet declares that name and a version the selector matches", "depend on a first-party battery by its name and version, or use a path dependency such as `./{selected_dependency.name}`"))
+                return None
+            }
+            diagnostics.push(jet_driver_diagnostic("E0603", span, "the declared package dependency has no matching authorized root", "dependency roots are selected only from the native source snapshot", "include exactly one matching package root in the authorized source request"))
+            return None
+        }
+        target_package_index: jet_driver_find_package_by_root(packages, selected_dependency.target_root_index) ?? return None
+        target_package: packages[target_package_index]
+        if inline_version == .Val(selected_version) {
+            matches_version: if selected_dependency.script_version == .Val(version) -> pkg_inline_deps_version_matches(selected_version.text, version) else -> jet_driver_version_selector_matches(selected_version.text, target_package.version ?? "")
+            if !matches_version {
+                diagnostics.push(jet_driver_diagnostic("E0603", selected_version.span, "the imported package version does not match its declared package root", "inline import versions must agree with the checked direct dependency version", "select a source root with the requested package version"))
+                return None
+            }
+        }
+        candidate_paths: [String]{"{selected_dependency.name}.jet", "{selected_dependency.name}/run.jet"}
+        // Only this lookup's own problems stop the fallbacks; earlier imports' errors don't.
+        lookup_start: diagnostics.len()
+        target: jet_driver_find_source_path(source_units, selected_dependency.target_root_index, candidate_paths, ^diagnostics, span)
+        if target != None -> return target
+        if diagnostics.len() == lookup_start {
+            root_entry: jet_driver_find_source_path(source_units, selected_dependency.target_root_index, [String]{"run.jet"}, ^diagnostics, span)
+            if root_entry != None -> return root_entry
+            // A dependency package is one namespace; any member
+            // file stands for it, and loading that member loads the whole package.
+            loop (member_index, member) in source_units {
+                if member.root_index == selected_dependency.target_root_index && jet_driver_unit_is_namespace_member(member) {
+                    return Val(member_index)
+                }
+            }
+        }
+        dependency_root: jet_driver_root_display(target_package.root_path)
+        dependency_searched: jet_driver_searched_paths("", [String]{"{selected_dependency.name}.jet", "{selected_dependency.name}/run.jet", "run.jet"})
+        diagnostics.push(jet_driver_diagnostic("E0603", span, "can't find module `{module_name}` in dependency `{selected_dependency.name}`", "searched the dependency root `{if dependency_root == "" -> "./" else -> dependency_root}` for {dependency_searched}, then for any member file of its namespace", "create `{dependency_root}{selected_dependency.name}.jet`, or point `{selected_dependency.name}` in `deps:` at the package that holds it"))
+        return None
+    }
+    if inline_version == .Val(selected_version) {
+        diagnostics.push(jet_driver_diagnostic("E0603", selected_version.span, "a local module import cannot select a package version", "inline versions bind only direct package dependencies", "remove the version selector or import a declared package dependency"))
+        return None
+    }
+    if module_name == "." || module_name == ".." || module_name.contains("/") || module_name.contains("\\") {
+        diagnostics.push(jet_driver_diagnostic("E0602", span, "the local module path contains an unsafe component", "module resolution stays within the current package root", "use module names without `.` or `..` path components"))
+        return None
+    }
+    pascal_path: jet_driver_pascal_segment(module_name)
+    candidate_paths: [String]{"{module_name}.jet", "{pascal_path}.jet", "{module_name}/run.jet", "{pascal_path}/run.jet"}
+    diagnostics_before: diagnostics.len()
+    ^target: jet_driver_find_source_path(source_units, source_unit.root_index, candidate_paths, ^diagnostics, span)
+    if target != None -> return target
+    if diagnostics.len() != diagnostics_before -> return None
+    target = jet_driver_find_module_target(index, source_units, source_unit.package_identity, module_name, span, ^diagnostics)
+    if target != None -> return target
+    root_prefix: if source_unit.path.ends_with(source_unit.relative_path) && source_unit.path != source_unit.relative_path -> source_unit.path.slice(0, source_unit.path.len() - source_unit.relative_path.len()) else -> jet_driver_root_display(source_package.root_path)
+    searched: jet_driver_searched_paths("", candidate_paths)
+    diagnostics.push(jet_driver_diagnostic("E0603", span, "can't find module `{module_name}`", "searched the package root `{if root_prefix == "" -> "./" else -> root_prefix}` for {searched}, then the package's declared modules, and `{module_name}` is not a declared dependency", "create `{root_prefix}{module_name}.jet`, or declare `{module_name}` as a dependency in `deps:`"))
+    None
+}
+
+// A package root as a module-lookup report shows it: "" for the current
+// directory, else the root with one trailing `/`.
+jet_driver_root_display: fn(root: String) -> String Never! {
+    if root == "" || root == "." -> return ""
+    if root.ends_with("/") -> root.copy() else -> "{root}/"
+}
+
+// The exact paths a module lookup searched, each under `root`, quoted and
+// comma-joined for an E0603 report.
+jet_driver_searched_paths: fn(root: String, candidates: [String]) -> String Never! {
+    ^shown: [String]{}
+    loop candidate in candidates -> shown.push("`{root}{candidate}`")
+    shown.join(", ")
+}
+
+jet_driver_import_is_module_edge: fn(kind: ImportKind) -> Bool Never! {
+    if kind == {
+        .File(_, _) | .Module(_, _) -> true
+        .Unqualified(_, _, _, _, _) -> false
+    }
+}
+
+jet_driver_is_foreign_provider_import: fn(declaration: ImportDecl) -> Bool Never! {
+    if declaration.kind == {
+        .File(path, _) -> return path.ends_with(".h") || path.ends_with(".hpp") || path.ends_with(".hxx")
+        .Module(name, _) -> {
+            parts: name.split(".").to_list()
+            return parts.len() >= 2 && jet_driver_active_foreign_language(parts[0])
+        }
+        .Unqualified(module_alias, _, _, _, _) -> return jet_driver_active_foreign_language(module_alias)
+    }
+}
+
+// The loader's module edges (file and module imports) by source module id,
+// kept beside its resolved edge list as edges land. The cycle check walks
+// only the reachable part of the graph through them; a scan of every edge per
+// visited module, deduplicated through a list, made loading quadratic or
+// worse in the number of imports.
+JetDriverModuleEdges: struct {
+    slots: [U32:Int],
+    targets: [[ModuleID]],
+}
+
+jet_driver_module_edges: fn() -> JetDriverModuleEdges Never! {
+    JetDriverModuleEdges{slots: [U32:Int]{}, targets: [[ModuleID]]{}}
+}
+
+jet_driver_module_edges_add: fn(edges: ^JetDriverModuleEdges, edge: SemaRegistrationImportEdge) Never! {
+    if !jet_driver_import_is_module_edge(edge.declaration.kind) {
+        return
+    }
+    ^slot: edges.slots.get(edge.source_module_identity.id) ?? -1
+    if slot < 0 {
+        slot = edges.targets.len()
+        edges.slots[edge.source_module_identity.id] = slot
+        edges.targets.push([ModuleID]{})
+    }
+    edges.targets[slot].push(edge.target_module_identity)
+}
+
+jet_driver_module_reaches: fn(edges: JetDriverModuleEdges, start: ModuleID, target: ModuleID) -> Bool Never! {
+    ^pending: [ModuleID]{start}
+    ^visited: [U32:Bool]{}
+    ^cursor: 0
+    loop cursor < pending.len() {
+        current: pending[cursor]
+        cursor += 1
+        if current == target -> return true
+        if visited.get(current.id) != None -> skip
+        visited[current.id] = true
+        slot: edges.slots.get(current.id) ?? skip
+        loop reached in edges.targets[slot] {
+            if visited.get(reached.id) == None -> pending.push(reached.copy())
+        }
+    }
+    false
+}
+
+// The module edge chain from `start` to `target` (both included), if one
+// exists: the circle an import that closes a cycle completes.
+jet_driver_module_path: fn(imports: [SemaRegistrationImportEdge], start: ModuleID, target: ModuleID) -> [ModuleID]? {
+    ^pending: [ModuleID]{start}
+    ^parents: [U32:ModuleID]{}
+    ^cursor: 0
+    loop cursor < pending.len() {
+        current: pending[cursor]
+        cursor += 1
+        if current == target {
+            ^reversed: [ModuleID]{current}
+            loop reversed[reversed.len() - 1] != start {
+                reversed.push(parents.get(reversed[reversed.len() - 1].id) ?? return None)
+            }
+            path: loop index in 0..<reversed.len() -> reversed[reversed.len() - 1 - index]
+            return Val(path)
+        }
+        loop edge in imports {
+            if edge.source_module_identity != current || !jet_driver_import_is_module_edge(edge.declaration.kind) {
+                skip
+            }
+            if edge.target_module_identity == start || parents.get(edge.target_module_identity.id) != None {
+                skip
+            }
+            parents[edge.target_module_identity.id] = current
+            pending.push(edge.target_module_identity)
+        }
+    }
+    None
+}
+
+jet_driver_cycle_member: fn(source_units: [JetDriverSourceUnit], module_identity: String) -> String {
+    loop unit in source_units {
+        if jet_driver_unit_module_identity(unit) == module_identity -> return unit.relative_path
+    }
+    // copy: the member path is a new owned String. Without a matching unit it is `module_identity`,
+    // a read parameter that the caller keeps in its cycle report.
+    module_identity.copy()
+}
+
+// A loose source root has no package manifest (`jet_driver_parse_package_root`
+// gives it a `source-root:` identity). Only loose files may import by a path
+// that walks up with `..`; inside a package, file imports stay in its tree.
+jet_driver_unit_is_loose: fn(unit: JetDriverSourceUnit) -> Bool Never! {
+    unit.package_identity.starts_with("source-root:")
+}
+
+// A package is one namespace. Every `.jet` source of a
+// manifest package belongs to it except the package's payload module and its
+// project configuration; loose files and embedded Core modules have no namespace.
+// A `package.jet` source unit is the package's `build: fn` (jet_driver_is_build_manifest).
+jet_driver_unit_is_namespace_member: fn(unit: JetDriverSourceUnit) -> Bool Never! {
+    if !unit.in_namespace -> return false
+    ^parts: unit.relative_path.split("/").to_list()
+    file_name: parts.pop() ?? ""
+    file_name != "pkg.jet" && (unit.relative_path == "package.jet" || !jet_driver_is_project_configuration(unit.relative_path))
+}
+
+// The project configuration files (spec "Project configuration"): a
+// `package.jet`, `workspace.jet` or `env.jet` at any depth configures its
+// project, never as package source.
+jet_driver_is_project_configuration: fn(relative_path: String) -> Bool Never! {
+    ^parts: relative_path.split("/").to_list()
+    file_name: parts.pop() ?? ""
+    file_name == "package.jet" || file_name == "workspace.jet" || file_name == "env.jet"
+}
+
+// A file with a top-level `workspace: module` declaration is workspace
+// authority (the index, or a policy boundary under another name), read by the
+// workspace evaluator rather than compiled into the package namespace. Only
+// a file where some `workspace` is followed by `:` or a comment can declare
+// one, so no other file is lexed (the gate workspace discovery reads with,
+// pkg_workspace_declaration_probe).
+jet_driver_declares_workspace: fn(source: String) -> Bool Never! {
+    pkg_workspace_head_possible(source) && pkg_lex_workspace_declaration(source.bytes()).declares_module
+}
+
+jet_driver_lookup_file_target: fn(source_units: [JetDriverSourceUnit], importing_unit: JetDriverSourceUnit, import_path: String, span: Span, diagnostics: ^[Diagnostic]) -> Int? {
+    walks_up: loop part in import_path.split("/") {
+        if part == ".." {
+            break true
+        }
+    } ?? false
+    if walks_up && !jet_driver_unit_is_loose(importing_unit) {
+        diagnostics.push(jet_driver_diagnostic("E0602", span, "this import path escapes the package", "inside a package, file imports stay in the package tree — `..` works only for loose files outside any package", "use a path without `..`, or move the file inside the package tree"))
+        return None
+    }
+    resolved: jet_driver_file_import_path(importing_unit.relative_path, import_path)
+    if !resolved.valid {
+        diagnostics.push(jet_driver_diagnostic("E0602", span, "this file import path escapes or is not relative to its authorized source root", "file imports may traverse parent directories only while remaining beneath the same pinned root", "use a relative file path contained by the source root"))
+        return None
+    }
+    jet_driver_find_source_path(source_units, importing_unit.root_index, [String]{resolved.path}, ^diagnostics, span)
+}
+
+// E0603 for a file import that names no checked file. The fix names the file
+// the import expects, as the importing file's own path shows it.
+jet_driver_missing_file_import: fn(unit: JetDriverSourceUnit, import_path: String, span: Span) -> Diagnostic {
+    resolved: jet_driver_file_import_path(unit.relative_path, import_path)
+    prefix: if unit.path.ends_with(unit.relative_path) -> unit.path.slice(0, unit.path.len() - unit.relative_path.len()) else -> ""
+    jet_driver_diagnostic("E0603", span, "can't find the file `{import_path}`", "a file import path must point at an existing `.jet` file next to this file's tree", "create `{import_path}.jet`, or fix the path in `use \"{import_path}\"` (authority path `{prefix}{resolved.path}` is missing)")
+}
+
+// The source unit a body-less `name: module` declares, `name.jet` beside the
+// declaring file, else `name/module.jet`; E0607 when neither is in the source
+// snapshot.
+jet_driver_code_module_file: fn(source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, name: String, name_span: Span, diagnostics: ^[Diagnostic]) -> Int? {
+    candidates: [String]{name, "{name}/module"}
+    root_prefix: if unit.path.ends_with(unit.relative_path) -> unit.path.slice(0, unit.path.len() - unit.relative_path.len()) else -> ""
+    ^searched: [String]{}
+    loop candidate in candidates {
+        resolved: jet_driver_file_import_path(unit.relative_path, candidate)
+        if !resolved.valid -> skip
+        searched.push(resolved.path.copy())
+        loop (index, source_unit) in source_units {
+            if source_unit.root_index == unit.root_index && source_unit.relative_path == resolved.path {
+                return Val(index)
+            }
+        }
+    }
+    diagnostics.push(jet_driver_diagnostic("E0607", name_span, "module `{name}` not found", "searched the package root `{if root_prefix == "" -> "./" else -> root_prefix}` for {jet_driver_searched_paths("", searched)}", "create `{name}.jet` next to this file"))
+    None
+}
+
+// E0604 for an import that closes a cycle. The entry's import chain down to the
+// file that is imported again, then the circle itself.
+jet_driver_import_cycle: fn(resolved_imports: [SemaRegistrationImportEdge], source_units: [JetDriverSourceUnit], table: ModuleTable, entry_identity: ModuleID, target_identity: ModuleID, module_identity: ModuleID) -> Diagnostic {
+    lead: jet_driver_module_path(resolved_imports, entry_identity, target_identity) ?? [ModuleID]{target_identity}
+    chain: jet_driver_module_path(resolved_imports, target_identity, module_identity) ?? [ModuleID]{module_identity}
+    ^circle: [String]{}
+    loop index in 0..<lead.len() - 1 {
+        circle.push(jet_driver_cycle_member(source_units, module_text(table, lead[index])))
+    }
+    loop identity in chain {
+        circle.push(jet_driver_cycle_member(source_units, module_text(table, identity)))
+    }
+    circle.push(jet_driver_cycle_member(source_units, module_text(table, target_identity)))
+    jet_driver_diagnostic_without_span("E0604", "these files import each other in a circle", "Jet loads every imported file before compiling, so imports can't loop", "break the cycle: {circle.join(" → ")}")
+}
+
+jet_driver_validate_alias: fn(alias: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    if alias.len() == 0 {
+        diagnostics.push(jet_driver_diagnostic("E0003", span, "an import has no module alias", "module references resolve through the alias introduced by a module or file import", "give this import a module alias"))
+        return false
+    }
+    true
+}
+
+// Whether a module or file import of `imports` binds `alias`.
+jet_driver_imports_bind_alias: fn(imports: [ImportDecl], alias: String) -> Bool Never! {
+    loop declaration in imports {
+        if jet_driver_import_is_module_edge(declaration.kind) && declaration.alias == alias {
+            return true
+        }
+    }
+    false
+}
+
+// `use dep.[names]` names members of a dependency package
+// directly; it binds the package itself, as `use dep` would. The binding is a
+// compiler-owned module import with a zero-width span at the package name.
+// A foreign provider import (`use c.[lib]` with a `c@system` dependency)
+// binds its generated cache instead, never the dependency.
+jet_driver_bind_dependency_imports: fn(program: ^Program, unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo]) {
+    package_index: jet_driver_find_package_by_root(packages, unit.root_index) ?? return
+    ^bindings: [ImportDecl]{}
+    loop declaration in program.imports {
+        if declaration.kind == {
+            .Unqualified(module_alias, module_alias_span, _, _, _) -> {
+                if jet_driver_is_foreign_provider_import(declaration) -> skip
+                if jet_driver_imports_bind_alias(program.imports, module_alias) || jet_driver_imports_bind_alias(bindings, module_alias) {
+                    skip
+                }
+                if jet_driver_find_dependency(packages[package_index], module_alias) == None -> skip
+                span: Span{start: module_alias_span.start, end: module_alias_span.start}
+                bindings.push(ImportDecl{kind: ImportKind.Module{name: module_alias.copy(), span: span}, alias: module_alias, alias_span: span, span: span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
+            }
+            .File(_, _) | .Module(_, _) -> {}
+        }
+    }
+    if bindings.len() == 0 {
+        return
+    }
+    compiler_transfer_rows<ImportDecl>(^bindings, ^program.imports)
+    program.imports = bindings.move()
+}
+
+// A carrier's declaration in Core's builtins door (`priv Sender: struct<T>
+// {}`) derives nothing: the checker types the carrier itself
+// (builtin_carrier_declaration), so the empty declaration gets no generated
+// codec or structural trait, and a type that holds the carrier never relies
+// on one.
+jet_driver_underive_builtin_carriers: fn(program: ^Program, module_name: String) {
+    loop index in 0..<program.items.len() {
+        if program.items[index] == .Struct(definition) {
+            visibility: if {
+                definition.is_pub -> NameVisibility.Public
+                definition.is_package_pub -> NameVisibility.Package
+                else -> NameVisibility.Private
+            }
+            if !builtin_carrier_declaration(module_name, visibility) -> skip
+            ^updated: definition
+            updated.auto_derive_default = false
+            program.items[index] = Item.Struct{value: updated}
+        }
+    }
+}
+
+#Test("a carrier's declaration in Core's builtins door derives nothing") {
+    source: "priv Handle: struct {{}}\n\nSent: struct {{\n    count: Int,\n}}\n"
+    ^derives: [Bool]{}
+    modules: [String]{CORE_BUILTINS_MODULE, "core.process"}
+    loop module_name in modules {
+        ^parsed: parse_source(source.bytes())
+        assert_eq(parsed.diagnostics.len(), 0)
+        jet_driver_underive_builtin_carriers(^parsed.program, module_name)
+        loop item in parsed.program.items {
+            if item == .Struct(definition) -> derives.push(definition.auto_derive_default)
+        }
+    }
+    assert_eq(derives, [Bool]{false, true, true, true})
+}

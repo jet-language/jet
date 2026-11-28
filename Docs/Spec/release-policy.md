@@ -280,7 +280,7 @@ or its inputs failed, while the latter means the `jet` invocation was wrong.
   `MANIFEST_FIELD_EDITION` (D-REL3).
 - Supported editions are `SUPPORTED_EDITIONS` in `Manifest.jet`; E2001 comes
   from `pkg_check_edition_support` there and from the compiler loader in
-  `Compiler/JetDriver/Source/Driver/Loader.jet`.
+  `Compiler/JetDriver/Source/Driver/Loader/PackageRoot.jet`.
 - The banner is `pkg_version_banner`; release status is
   `pkg_current_release_status` in `Manifest.jet`.
 - E2001, E2002, and L2001 are registered in

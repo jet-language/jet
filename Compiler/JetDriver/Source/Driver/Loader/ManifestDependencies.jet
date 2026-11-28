@@ -1,0 +1,713 @@
+// A manifest's dependencies and settings: dependency entries and versions,
+// the allocator budget, and resolving each dependency to its package.
+use {
+    jet_foundation.[
+        authority_parse_right,
+        Diagnostic,
+        AllocatorPolicy,
+        ByteSize,
+        Span,
+        diagnostic_with_source_path,
+        effect_scope_read_paths,
+    ]
+    jet_lexer.[
+        TOKEN_BLOCK_COMMENT,
+        TOKEN_COLON,
+        TOKEN_COMMA,
+        TOKEN_DOT,
+        TOKEN_EOF,
+        TOKEN_IDENT,
+        TOKEN_LBRACE,
+        TOKEN_LBRACKET,
+        TOKEN_LINE_COMMENT,
+        TOKEN_LPAREN,
+        TOKEN_RBRACE,
+        TOKEN_RBRACKET,
+        TOKEN_RPAREN,
+        TOKEN_SEMI,
+        Token,
+        TokenTables,
+        token_decoded,
+    ]
+    jet_sema.[sema_units_catalog_scale]
+    jet_pkg_model.[
+        pkg_dep_display,
+        pkg_manifest_parse_diagnostic,
+        pkg_parse_deps,
+    ]
+}
+
+jet_driver_valid_dependency_name: fn(name: String) -> Bool Never! {
+    name.len() > 0 && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":")
+}
+
+jet_driver_parse_dependency_entries: fn(source: String, source_path: String, tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, diagnostics: ^[Diagnostic]) -> [JetDriverPackageDependency] {
+    ^dependencies: [JetDriverPackageDependency]{}
+    source_bytes: source.bytes()
+    ^index: open_index + 1
+    loop index < close_index {
+        token: tokens[index]
+        if token.kind == TOKEN_COMMA || token.kind == TOKEN_SEMI || token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT {
+            index += 1
+            skip
+        }
+        if token.kind != TOKEN_IDENT && !jet_driver_is_manifest_string(token.kind) {
+            diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(token.span), source_path, 0, "a package dependency entry has no name", "deps: entries are named path or package references", "write `dependency: source` inside `deps`"))
+            index += 1
+            skip
+        }
+        name: token_decoded(tables, token)
+        if !jet_driver_valid_dependency_name(name) {
+            diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(token.span), source_path, 0, "a package dependency name is not a safe path component", "dependency names select one package root", "use a dependency name without path separators or `.`/`..`"))
+        }
+        if index + 1 >= close_index || tokens[index + 1].kind != TOKEN_COLON {
+            diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(token.span), source_path, 0, "a package dependency entry has no source value", "each deps: entry binds one name to one source reference", "add `: source` after the dependency name"))
+            index += 1
+            skip
+        }
+        value_index: index + 2
+        ^cursor: value_index
+        ^nesting: 0
+        ^value_end: 0
+        ^has_value: false
+        loop cursor < close_index {
+            kind: tokens[cursor].kind
+            if kind == TOKEN_COMMA || kind == TOKEN_SEMI {
+                if nesting == 0 -> break
+            }
+            if kind == TOKEN_LBRACE || kind == TOKEN_LBRACKET || kind == TOKEN_LPAREN {
+                nesting += 1
+            }
+            if kind == TOKEN_RBRACE || kind == TOKEN_RBRACKET || kind == TOKEN_RPAREN {
+                if nesting == 0 -> break
+                nesting -= 1
+            }
+            if kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT {
+                value_end = tokens[cursor].span.end
+                has_value = true
+            }
+            cursor += 1
+        }
+        if {
+            !has_value -> {
+                diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(token.span), source_path, 0, "a package dependency source is empty", "every declared dependency needs one source reference", "provide a path or package version reference"))
+            }
+            else -> {
+                value: if {
+                    cursor == value_index + 1 && jet_driver_is_manifest_string(tokens[value_index].kind) -> token_decoded(tables, tokens[value_index])
+                    else -> {
+                        value_start: tokens[value_index].span.start
+                        if value_start >= 0 && value_end >= value_start && value_end <= source_bytes.len() -> (String.from_bytes(source_bytes[value_start..<value_end]) !! "").trim() else -> ""
+                    }
+                }
+                duplicate: loop existing in dependencies {
+                    if existing.name == name {
+                        break true
+                    }
+                } ?? false
+                if {
+                    duplicate -> {
+                        diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(token.span), source_path, 0, "a package dependency is declared more than once", "each package dependency name selects exactly one source", "keep one declaration for this dependency"))
+                    }
+                    else -> {
+                        ^entry: JetDriverPackageDependency{name: name, source: value, source_path: source_path, span: Val(token.span), target_root_index: -1}
+                        if tokens[value_index].kind != TOKEN_LBRACE || jet_driver_read_dependency_record(^entry, source, tokens, tables, value_index, ^diagnostics) {
+                            dependencies.push(entry)
+                        }
+                    }
+                }
+            }
+        }
+        index = cursor
+        if index < close_index && (tokens[index].kind == TOKEN_COMMA || tokens[index].kind == TOKEN_SEMI) {
+            index += 1
+        }
+    }
+    dependencies
+}
+
+// A record entry (`tool: { path: ../tool, settings: { loud: true } }`): the
+// package model's dependency reader checks its fields (E1215 at the entry)
+// and names its source, which `entry` then carries in its short spelling.
+// The settings keep their manifest spans. False when the record is refused.
+jet_driver_read_dependency_record: fn(entry: ^JetDriverPackageDependency, source: String, tokens: [Token], tables: TokenTables, open: Int, diagnostics: ^[Diagnostic]) -> Bool {
+    record: jet_driver_manifest_field_value(source, tokens, open).text
+    parsed: if pkg_parse_deps("{entry.name}: {record}") == {
+        .Ok(value) -> value
+        .Err(error) -> {
+            ^refused: pkg_manifest_parse_diagnostic(entry.source_path, error)
+            refused.span = entry.span
+            diagnostics.push(diagnostic_with_source_path(refused, entry.source_path, 0))
+            return false
+        }
+    }
+    found: parsed.sources.get(entry.name) ?? return false
+    entry.source = if found == {
+        .Provider(_, target) -> target
+        .Version(selector) -> selector
+        .Git(_, _) | .CLib(_) | .Foreign(_, _) -> pkg_dep_display(found)
+    }
+    close: jet_driver_manifest_matching_brace(tokens, open) ?? return true
+    ^index: jet_driver_manifest_skip_separators(tokens, open + 1, close)
+    loop index + 2 < close && tokens[index + 1].kind == TOKEN_COLON {
+        if token_decoded(tables, tokens[index]) == "settings" && tokens[index + 2].kind == TOKEN_LBRACE {
+            settings_close: jet_driver_manifest_matching_brace(tokens, index + 2) ?? return true
+            jet_driver_parse_dependency_settings(source, tokens, tables, index + 2, settings_close, ^entry.settings)
+            return true
+        }
+        value: jet_driver_manifest_field_value(source, tokens, index + 2)
+        if value.next_index <= index + 2 -> return true
+        index = jet_driver_manifest_skip_separators(tokens, value.next_index, close)
+    }
+    true
+}
+
+// The `name: value` entries of a dependency entry's `settings: { … }` block
+// (between `open` and `close`), whose shape the package model has checked.
+jet_driver_parse_dependency_settings: fn(source: String, tokens: [Token], tables: TokenTables, open: Int, close: Int, settings: ^[JetDriverDependencySetting]) {
+    ^index: jet_driver_manifest_skip_separators(tokens, open + 1, close)
+    loop index + 2 < close && tokens[index + 1].kind == TOKEN_COLON {
+        name_token: tokens[index]
+        value: jet_driver_manifest_field_value(source, tokens, index + 2)
+        value_end: if value.next_index < close -> value.next_index else -> close
+        if value_end <= index + 2 {
+            return
+        }
+        settings.push(JetDriverDependencySetting{name: token_decoded(tables, name_token), value: jet_driver_manifest_tokens_text(source, tokens, tables, index + 2, value_end), span: Span{start: name_token.span.start, end: tokens[value_end - 1].span.end}})
+        index = jet_driver_manifest_skip_separators(tokens, value_end, close)
+    }
+}
+
+jet_driver_package_identity: fn(name: String, version: String) -> String Never! {
+    "package:{name.len()}:{name}:{version}"
+}
+
+JetDriverManifestFieldValue: struct {
+    text: String,
+    next_index: Int,
+}
+
+jet_driver_manifest_field_value: fn(source: String, tokens: [Token], start_index: Int) -> JetDriverManifestFieldValue Never! {
+    if start_index < 0 || start_index >= tokens.len() {
+        return JetDriverManifestFieldValue{text: "", next_index: tokens.len()}
+    }
+    source_bytes: source.bytes()
+    ^cursor: start_index
+    ^nesting: 0
+    loop cursor < tokens.len() {
+        token: tokens[cursor]
+        kind: token.kind
+        if nesting == 0 {
+            if kind == TOKEN_COMMA || kind == TOKEN_SEMI || kind == TOKEN_RBRACE || kind == TOKEN_RBRACKET || kind == TOKEN_RPAREN || kind == TOKEN_EOF {
+                break
+            }
+            if cursor > start_index && kind == TOKEN_IDENT && cursor + 1 < tokens.len() && tokens[cursor + 1].kind == TOKEN_COLON {
+                break
+            }
+        }
+        if kind == TOKEN_LBRACE || kind == TOKEN_LBRACKET || kind == TOKEN_LPAREN -> nesting += 1
+        if kind == TOKEN_RBRACE || kind == TOKEN_RBRACKET || kind == TOKEN_RPAREN {
+            if nesting > 0 -> nesting -= 1
+        }
+        cursor += 1
+    }
+    // The value's own text with comments dropped. The source between two
+    // tokens is whitespace and stays, so a record body keeps the newline
+    // that separates `harden: true` from the field after it (#6281 c140).
+    ^text: ""
+    ^previous_end: -1
+    loop token_index in start_index..<cursor {
+        token: tokens[token_index]
+        start: token.span.start
+        end: token.span.end
+        if start < 0 || end < start || end > source_bytes.len() -> skip
+        if previous_end >= 0 && start > previous_end {
+            text = "{text}{String.from_bytes(source_bytes[previous_end..<start]) !! ""}"
+        }
+        previous_end = end
+        if token.kind != TOKEN_LINE_COMMENT && token.kind != TOKEN_BLOCK_COMMENT {
+            text = "{text}{String.from_bytes(source_bytes[start..<end]) !! ""}"
+        }
+    }
+    JetDriverManifestFieldValue{text: text.trim(), next_index: cursor}
+}
+
+// `parse_allocator_bytes`: the unit suffix follows the last `.`
+// (`rsplit_once`), and the count is a `u64` spelling (one optional `+`).
+jet_driver_parse_allocator_bytes: fn(value: String, span: Span, diagnostics: ^[Diagnostic]) -> Int? {
+    value_bytes: value.bytes()
+    ^dot: -1
+    loop (index, byte) in value_bytes {
+        if (Int{byte}) == 46 -> dot = index
+    }
+    ^digits_text: value
+    ^multiplier: 1
+    if dot >= 0 {
+        digits_text = String.from_bytes(value_bytes[0..<dot]) !! ""
+        suffix: String.from_bytes(value_bytes[dot + 1..<value_bytes.len()]) !! ""
+        // `.bytes` is the base's manifest spelling. The DataSize family holds
+        // no `bytes` member: one would mint the unit type `Bytes`, which is
+        // Core's byte buffer.
+        scale: if suffix == "bytes" -> Val(1) else if suffix == suffix.to_lower() -> sema_units_catalog_scale("DataSize", suffix) else -> None
+        if scale == .Val(factor) -> multiplier = factor else {
+            diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`cap:` uses exact bytes or a `.kb`, `.mb`, or `.gb` byte quantity", "use a positive whole-byte quantity such as `2.gb`"))
+            return None
+        }
+    }
+    ^digits: digits_text.replace("_", "")
+    if digits.starts_with("+") -> digits = digits.slice(1, digits.len())
+    if digits.len() == 0 {
+        diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`cap:` must be a positive whole-byte quantity such as `2.gb`", "use a positive whole-byte quantity that fits in 64 bits"))
+        return None
+    }
+    ^count: 0
+    loop byte in digits.bytes() {
+        ^digit: Int{byte}
+        if digit < 48 || digit > 57 {
+            diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`cap:` must be a positive whole-byte quantity such as `2.gb`", "use a positive whole-byte quantity that fits in 64 bits"))
+            return None
+        }
+        digit -= 48
+        if count > 922337203685477580 || (count == 922337203685477580 && digit > 7) {
+            diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`cap:` must be a positive byte quantity that fits in 64 bits", "use a positive whole-byte quantity that fits in 64 bits"))
+            return None
+        }
+        count = count * 10 + digit
+    }
+    max_int: 922337203685477580 * 10 + 7
+    if count == 0 || count > max_int /% multiplier {
+        diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`cap:` must be a positive byte quantity that fits in 64 bits", "use a positive whole-byte quantity that fits in 64 bits"))
+        return None
+    }
+    Val(count * multiplier)
+}
+
+// `top_level_commas`: split on commas outside `()`/`[]`/`{}` and string
+// literals; a final blank component is dropped.
+jet_driver_top_level_commas: fn(body: String) -> [String] Never! {
+    ^parts: [String]{}
+    ^current: [U8]{}
+    ^depth: 0
+    ^quoted: false
+    ^escaped: false
+    loop byte in body.bytes() {
+        code: Int{byte}
+        if quoted {
+            current.push(byte)
+            if {
+                escaped -> escaped = false
+                code == 92 -> escaped = true
+                code == 34 -> quoted = false
+                else -> {}
+            }
+            skip
+        }
+        if {
+            code == 34 -> {
+                quoted = true
+                current.push(byte)
+            }
+            code == 40 || code == 91 || code == 123 -> {
+                depth += 1
+                current.push(byte)
+            }
+            code == 41 || code == 93 || code == 125 -> {
+                depth -= 1
+                current.push(byte)
+            }
+            code == 44 && depth == 0 -> {
+                parts.push(String.from_bytes(current) !! "")
+                current = [U8]{}
+            }
+            else -> current.push(byte)
+        }
+    }
+    last: String.from_bytes(current) !! ""
+    if last.trim() != "" -> parts.push(last)
+    parts
+}
+
+jet_driver_parse_program_allocator: fn(value: String, span: Span, diagnostics: ^[Diagnostic]) -> AllocatorPolicy? {
+    compact: value.trim().replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+    if compact == "mem.Heap" -> return Val(AllocatorPolicy.HostedDefault)
+    prefix: "mem.Counting.over("
+    if compact.starts_with(prefix) && compact.ends_with(")") {
+        bytes: compact.bytes()
+        prefix_len: prefix.bytes().len()
+        inner: String.from_bytes(bytes[prefix_len..<bytes.len() - 1]) !! ""
+        args: jet_driver_top_level_commas(inner)
+        if args.len() == 0 || args[0] != "mem.Heap" || args.len() > 2 {
+            diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`mem.Counting.over` wraps `mem.Heap` and accepts only the optional `cap:` argument", "use `allocator: mem.Heap` or wrap it with `allocator: mem.Counting.over(mem.Heap, cap: 2.gb)`"))
+            return None
+        }
+        ^cap: ByteSize?{None}
+        if args.len() == 2 {
+            if !args[1].starts_with("cap:") {
+                diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "the counting allocator's optional argument is spelled `cap:`", "use `cap:` for the counting allocator's optional limit"))
+                return None
+            }
+            bytes_value: jet_driver_parse_allocator_bytes(args[1].slice(4, args[1].len()), span, ^diagnostics) ?? return None
+            cap = Val(ByteSize{bytes: bytes_value})
+        }
+        return Val(AllocatorPolicy.Counting{cap: cap})
+    }
+    diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`allocator:` must be `mem.Heap` or `mem.Counting.over(mem.Heap, cap: <bytes>)`", "use `allocator: mem.Heap` or wrap it with `allocator: mem.Counting.over(mem.Heap, cap: 2.gb)`"))
+    None
+}
+
+JetDriverVersion: struct {
+    major: Int,
+    minor: Int,
+    patch: Int,
+    valid: Bool,
+}
+
+jet_driver_parse_decimal: fn(value: String) -> Int? {
+    if value.len() == 0 -> return None
+    ^result: 0
+    loop byte in value.bytes() {
+        ^digit: Int{byte}
+        if digit < 48 || digit > 57 -> return None
+        digit -= 48
+        if result > 214748364 -> return None
+        result = result * 10 + digit
+    }
+    Val(result)
+}
+
+jet_driver_parse_version: fn(value: String) -> JetDriverVersion {
+    core: value.split("-").to_list()[0].split("+").to_list()[0]
+    parts: core.split(".").to_list()
+    if parts.len() < 1 || parts.len() > 3 {
+        return JetDriverVersion{major: 0, minor: 0, patch: 0, valid: false}
+    }
+    major: jet_driver_parse_decimal(parts[0]) ?? return JetDriverVersion{major: 0, minor: 0, patch: 0, valid: false}
+    ^minor: 0
+    ^patch: 0
+    if parts.len() > 1 {
+        minor = jet_driver_parse_decimal(parts[1]) ?? return JetDriverVersion{major: 0, minor: 0, patch: 0, valid: false}
+    }
+    if parts.len() > 2 {
+        patch = jet_driver_parse_decimal(parts[2]) ?? return JetDriverVersion{major: 0, minor: 0, patch: 0, valid: false}
+    }
+    JetDriverVersion{major: major, minor: minor, patch: patch, valid: true}
+}
+
+jet_driver_version_at_least: fn(candidate: JetDriverVersion, minimum: JetDriverVersion) -> Bool Never! {
+    if {
+        candidate.major != minimum.major -> candidate.major > minimum.major
+        candidate.minor != minimum.minor -> candidate.minor > minimum.minor
+        else -> candidate.patch >= minimum.patch
+    }
+}
+
+jet_driver_version_selector_matches: fn(selector: String, version: String) -> Bool {
+    if selector == "*" -> return true
+    if selector == version -> return true
+    if selector.contains("-") || version.contains("-") -> return false
+    ^mode: ""
+    ^core: selector
+    bytes: selector.bytes()
+    if bytes.len() > 0 {
+        first: Int{bytes[0]}
+        if first == 94 || first == 126 || first == 61 {
+            mode = String.from_bytes([bytes[0]]) !! ""
+            core = String.from_bytes(bytes.slice(1, bytes.len())) !! ""
+        }
+    }
+    if mode == "" -> return false
+    required: jet_driver_parse_version(core)
+    candidate: jet_driver_parse_version(version)
+    if !required.valid || !candidate.valid || !jet_driver_version_at_least(candidate, required) {
+        return false
+    }
+    if {
+        mode == "=" -> candidate.major == required.major && candidate.minor == required.minor && candidate.patch == required.patch
+        mode == "~" -> candidate.major == required.major && candidate.minor == required.minor
+        required.major > 0 -> candidate.major == required.major
+        required.minor > 0 -> candidate.major == 0 && candidate.minor == required.minor
+        else -> candidate.major == 0 && candidate.minor == 0 && candidate.patch == required.patch
+    }
+}
+
+jet_driver_dependency_selector: fn(source: String, dependency_name: String) -> String? {
+    source_bytes: source.bytes()
+    starts_record: source_bytes.len() > 0 && source_bytes[0] == (U8{123})
+    if starts_record || source.starts_with("lib:") -> return None
+    target: source.split("@").to_list()[0]
+    if target.starts_with("./") || target.starts_with("../") || target.starts_with("/") {
+        return None
+    }
+    parts: target.split("#").to_list()
+    if parts.len() == 2 {
+        if parts[0] != dependency_name || parts[1].len() == 0 -> return None
+        return Val(parts[1])
+    }
+    if parts.len() != 1 || target.len() == 0 -> return None
+    Val(target)
+}
+
+jet_driver_dependency_path: fn(root: String, source: String) -> JetDriverFilePath Never! {
+    if source.starts_with("/") || source.contains("\\") {
+        return JetDriverFilePath{path: "", valid: false}
+    }
+    ^parts: [String]{}
+    absolute: root.starts_with("/")
+    loop part in root.split("/") {
+        if part.len() > 0 -> parts.push(part)
+    }
+    loop part in source.split("/") {
+        if part.len() == 0 || part == "." -> skip
+        if {
+            part == ".." -> {
+                if parts.len() == 0 -> return JetDriverFilePath{path: "", valid: false}
+                ^_: parts.pop()
+            }
+            else -> parts.push(part)
+        }
+    }
+    if parts.len() == 0 && !absolute -> return JetDriverFilePath{path: "", valid: false}
+    joined: parts.join("/")
+    path: if absolute -> "/{joined}" else -> joined
+    JetDriverFilePath{path: path, valid: true}
+}
+
+// Whether the root package reaches `path`: it declares that
+// directory, or the directory lies beside one it declares outside its tree.
+jet_driver_root_reaches: fn(declared: [String], sibling_dirs: [String], path: String) -> Bool Never! {
+    loop candidate in declared {
+        if candidate == path -> return true
+    }
+    loop directory in sibling_dirs {
+        if jet_driver_path_within(path, directory) -> return true
+    }
+    false
+}
+
+// Whether `path` is `directory` or lies beneath it.
+jet_driver_path_within: fn(path: String, directory: String) -> Bool Never! {
+    prefix: if directory.ends_with("/") -> directory else -> "{directory}/"
+    path == directory || path.starts_with(prefix)
+}
+
+jet_driver_parent_path: fn(path: String) -> String Never! {
+    ^parts: path.split("/").to_list()
+    ^_: parts.pop()
+    parent: parts.join("/")
+    if parent.len() == 0 -> "/" else -> parent
+}
+
+// The absolute paths a package's `FS.Read("<path>")` grants among `allow`
+// confine its runs' reads to (effect_scope_read_paths over the canonical
+// rights), each resolved against `directory`, the directory holding its
+// manifest, so the grant names the same files wherever a run starts. An
+// absolute path is kept as written.
+jet_driver_package_read_scope: fn(allow: [String]?, directory: String) -> [String] Never! {
+    written: allow ?? [String]{}
+    ^rights: [String]{}
+    loop name in written {
+        if authority_parse_right(name) == .Val(right) -> rights.push(right)
+    }
+    ^scope: [String]{}
+    loop path in effect_scope_read_paths(rights) {
+        resolved: jet_driver_dependency_path(directory, path)
+        if {
+            path.starts_with("/") -> scope.push(path)
+            resolved.valid -> scope.push(resolved.path)
+            // A `..` above the file-system root: the kernel resolves it.
+            else -> scope.push("{directory}/{path}")
+        }
+    }
+    scope
+}
+
+jet_driver_resolve_package_dependencies: fn(packages: ^[JetDriverPackageInfo], snapshot: JetDriverAuthorizedSourceSnapshot, diagnostics: ^[Diagnostic]) {
+    // A path dependency that a dependency declares stays below
+    // that dependency's directory (E1223) unless the root package reaches it:
+    // the root declares that directory itself, or the directory lies beside
+    // one the root declares outside its own tree (`Compiler/JetSema ->
+    // ../JetParser -> ../JetLexer`). The root already opened that sibling
+    // directory, so nothing beyond the root's own declarations is reached.
+    ^entry_root_index: -1
+    loop root_index in 0..<snapshot.roots.len() {
+        if snapshot.roots[root_index].identity == snapshot.entry_root_identity {
+            entry_root_index = root_index
+        }
+    }
+    ^reach_declared: [String]{}
+    ^reach_sibling_dirs: [String]{}
+    if entry_root_index >= 0 {
+        entry_root: snapshot.roots[entry_root_index].canonical_path
+        loop package in packages {
+            if package.root_index != entry_root_index -> skip
+            loop dependency in package.dependencies {
+                if !dependency.source.starts_with("./") && !dependency.source.starts_with("../") {
+                    skip
+                }
+                resolved: jet_driver_dependency_path(entry_root, dependency.source)
+                if !resolved.valid -> skip
+                reach_declared.push(resolved.path)
+                if !jet_driver_path_within(resolved.path, entry_root) {
+                    reach_sibling_dirs.push(jet_driver_parent_path(resolved.path))
+                }
+            }
+        }
+    }
+    loop package_index in 0..<packages.len() {
+        ^package: packages[package_index]
+        loop dependency_index in 0..<package.dependencies.len() {
+            ^dependency: package.dependencies[dependency_index]
+            if {
+                dependency.source.starts_with("./") || dependency.source.starts_with("../") -> {
+                    root: snapshot.roots[package.root_index]
+                    resolved: jet_driver_dependency_path(root.canonical_path, dependency.source)
+                    if resolved.valid && entry_root_index >= 0 && package.root_index != entry_root_index && !jet_driver_path_within(resolved.path, root.canonical_path) && !jet_driver_root_reaches(reach_declared, reach_sibling_dirs, resolved.path) {
+                        diagnostics.push(jet_driver_diagnostic_at_source("E1223", dependency.span, dependency.source_path, 0, "path dependency `{dependency.name}` escapes its parent package", "the path `{dependency.source}` resolves outside the declaring package directory `{root.canonical_path}`", "use a relative path below the declaring package directory"))
+                        skip
+                    }
+                    ^target_root: Int?{None}
+                    if resolved.valid {
+                        loop root_index in 0..<snapshot.roots.len() {
+                            if snapshot.roots[root_index].canonical_path == resolved.path {
+                                target_root = Val(root_index)
+                            }
+                        }
+                    }
+                    if target_root == {
+                        .Val(target_root_index) -> {
+                            dependency.target_root_index = target_root_index
+                        }
+                        .None -> {
+                            diagnostics.push(jet_driver_diagnostic_at_source("E0603", dependency.span, dependency.source_path, 0, "a path dependency has no matching authorized package root", "dependency paths are interpreted by Jet and may resolve only to a native-authorized root snapshot", "include the checked dependency root at its manifest-selected path"))
+                        }
+                    }
+                }
+                else -> {
+                    // A git dependency binds the authorized root of its name:
+                    // the host authorizes only the source-store entry the
+                    // project's lock pins for it (jet_cli_locked_git_root).
+                    if jet_driver_dependency_is_git(dependency.source) {
+                        loop candidate in packages {
+                            if candidate.name == dependency.name && candidate.root_index != package.root_index {
+                                dependency.target_root_index = candidate.root_index
+                            }
+                        }
+                    }
+                    if jet_driver_dependency_selector(dependency.source, dependency.name) == .Val(selector) {
+                        ^candidate_root: Int?{None}
+                        ^ambiguous: false
+                        loop candidate in packages {
+                            matches_name: candidate.name == dependency.name && jet_driver_version_selector_matches(selector, candidate.version ?? "")
+                            if matches_name {
+                                if {
+                                    candidate_root == None -> {
+                                        candidate_root = Val(candidate.root_index)
+                                    }
+                                    else -> ambiguous = true
+                                }
+                            }
+                        }
+                        if {
+                            ambiguous -> {
+                                diagnostics.push(jet_driver_diagnostic_at_source("E0105", dependency.span, dependency.source_path, 0, "a package dependency matches more than one authorized package root", "dependency identity and version selection must resolve to one checked root", "provide one matching package root or a more specific version selector"))
+                            }
+                            candidate_root != None -> {
+                                dependency.target_root_index = candidate_root ?? -1
+                            }
+                            else -> {}
+                        }
+                    }
+                }
+            }
+            package.dependencies[dependency_index] = dependency
+        }
+        packages[package_index] = package
+    }
+}
+
+// Each setting a dependency entry gives (`tool: { settings: { loud: true } }`)
+// is one the dependency declares, with a value of its declared type; else
+// E0302 at the entry, naming what the dependency declares.
+jet_driver_check_dependency_settings: fn(packages: [JetDriverPackageInfo], diagnostics: ^[Diagnostic]) {
+    loop package in packages {
+        loop dependency in package.dependencies {
+            if dependency.settings.len() == 0 -> skip
+            target: jet_driver_find_package_by_root(packages, dependency.target_root_index) ?? skip
+            declared: packages[target].settings
+            loop given in dependency.settings {
+                ^at: -1
+                loop (index, setting) in declared {
+                    if setting.name == given.name {
+                        at = index
+                        break
+                    }
+                }
+                if at < 0 {
+                    diagnostics.push(jet_driver_diagnostic_at_source("E0302", Val(given.span), dependency.source_path, 0, "`{dependency.name}` declares no setting `{given.name}`", "this entry gives `{given.name}` a value, and `{dependency.name}` declares {jet_driver_setting_names_text(declared)}", "write one of `{dependency.name}`'s settings, or drop this one"))
+                    skip
+                }
+                setting: declared[at]
+                if !jet_driver_setting_text_fits(setting.ty, given.value) {
+                    diagnostics.push(jet_driver_diagnostic_at_source("E0302", Val(given.span), dependency.source_path, 0, "`{dependency.name}.{given.name}` is a `{setting.ty}`, and this entry gives it `{given.value}`", "an entry gives a dependency's setting a value of the type the dependency declares", "write a `{setting.ty}` value, such as its default `{setting.default}`"))
+                }
+            }
+        }
+    }
+}
+
+// A `{ git: …, tag|branch|rev: … }` dependency record.
+jet_driver_dependency_is_git: fn(source: String) -> Bool {
+    source.starts_with("{{") && source.contains("git:")
+}
+
+// The package entry is the function a singular intent (`jet run`, `jet build`)
+// selects. Check Outputs always run together under `jet test`, so a Check
+// entry never competes for it.
+jet_driver_manifest_entry_function: fn(source_path: String, tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, diagnostics: ^[Diagnostic]) -> JetDriverPackageEntry? {
+    ^entry: JetDriverPackageEntry?{None}
+    ^index: open_index + 1
+    loop index < close_index {
+        token: tokens[index]
+        if token.kind == TOKEN_IDENT && token_decoded(tables, token) == "Check" && index + 1 < close_index && tokens[index + 1].kind == TOKEN_LBRACE {
+            index = (jet_driver_manifest_matching_brace(tokens, index + 1) ?? close_index) + 1
+            skip
+        }
+        if token.kind == TOKEN_IDENT && token_decoded(tables, token) == "entry" && index + 1 < close_index && tokens[index + 1].kind == TOKEN_COLON {
+            value_index: index + 2
+            if value_index >= close_index || (tokens[value_index].kind != TOKEN_IDENT && !jet_driver_is_manifest_string(tokens[value_index].kind)) {
+                diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(token.span), source_path, 0, "a package output entry must name a function", "the private driver binds the selected package entry to one checked function identity", "write `entry: function_name` or `entry: module_alias.function_name`"))
+                index += 1
+                skip
+            }
+            ^module_alias: String?{None}
+            ^function_index: value_index
+            if tokens[value_index].kind == TOKEN_IDENT && value_index + 2 < close_index && tokens[value_index + 1].kind == TOKEN_DOT && tokens[value_index + 2].kind == TOKEN_IDENT {
+                module_alias = Val(token_decoded(tables, tokens[value_index]))
+                function_index = value_index + 2
+            }
+            name: token_decoded(tables, tokens[function_index])
+            if !jet_driver_valid_dependency_name(name) {
+                diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(tokens[function_index].span), source_path, 0, "a package output entry is not a safe function name", "entry binding resolves within the selected package graph", "use one function name without path separators"))
+            }
+            if module_alias == .Val(alias) {
+                if !jet_driver_valid_dependency_name(alias) {
+                    diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(tokens[value_index].span), source_path, 0, "a package output entry has an unsafe module alias", "qualified entry bindings resolve through one checked import alias", "use one module alias without path separators"))
+                }
+            }
+            selected: JetDriverPackageEntry{module_alias: module_alias, function_name: name, source_path: source_path, span: Val(tokens[function_index].span)}
+            conflict: if entry == {
+                .Val(previous) -> previous.module_alias != selected.module_alias || previous.function_name != selected.function_name
+                .None -> false
+            }
+            if {
+                conflict -> {
+                    diagnostics.push(jet_driver_diagnostic_at_source("E0105", Val(tokens[function_index].span), source_path, 0, "package outputs select different entry functions", "the private compile request does not contain an output selector", "select one output or declare one shared entry binding"))
+                }
+                else -> entry = Val(selected)
+            }
+            index = function_index
+        }
+        index += 1
+    }
+    entry
+}

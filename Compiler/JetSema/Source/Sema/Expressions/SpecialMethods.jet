@@ -1,0 +1,235 @@
+// Methods checked by their own rule: unit `.to` and rounding, and
+// `Reader.take_pattern`.
+use jet_foundation.[
+    BodyHandleOp,
+    AccessConvention,
+    NodeKind,
+    CallArg,
+    Diagnostic,
+    Expr,
+    Span,
+    TCanonicalField,
+    TUnitRoundingMode,
+    Type,
+    TypeTupleField,
+    UnOp,
+    expr_source_start,
+    expr_span,
+    type_name,
+    IR_RUNTIME_HANDLES,
+    ir_runtime_handle_row,
+]
+
+sema_expr_unit_rounding_mode: fn(value: Expr) -> TUnitRoundingMode? {
+    if value == {
+        .EnumLit(type_name, variant, _, args, _, _, _) -> {
+            if type_name != "" || args.len() != 0 -> return None
+            if variant == "TowardZero" -> return Val(TUnitRoundingMode.TowardZero)
+            if variant == "Floor" -> return Val(TUnitRoundingMode.Floor)
+            if variant == "Ceiling" -> return Val(TUnitRoundingMode.Ceiling)
+            if variant == "NearestEven" -> return Val(TUnitRoundingMode.NearestEven)
+        }
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+    }
+    None
+}
+
+sema_expr_check_unit_conversion_source: fn(argument: Expr, method: String, rounded: Bool, check: ^SemaBodyCheck, rounded_allowed: ^Bool) -> TExpr? {
+    rounded_allowed = !rounded
+    if rounded {
+        gate: sema_call_method_gate(method) ?? SemaKnowledgeGate.RoundedConversion
+        gate_scope: sema_call_enter_gate(^check.scopes, gate)
+        rounded_allowed = sema_scope_knowledge_gate_allows(check.scopes, SemaKnowledgePlane.Unit, SemaKnowledgeGate.RoundedConversion)
+        check.scopes.ownership_call_depth += 1
+        checked: sema_check_expression(argument, None, ^check)
+        check.scopes.ownership_call_depth -= 1
+        sema_call_leave_gate(^check.scopes, gate_scope)
+        return checked
+    }
+    check.scopes.ownership_call_depth += 1
+    checked: sema_check_expression(argument, None, ^check)
+    check.scopes.ownership_call_depth -= 1
+    checked
+}
+
+sema_expr_try_explicit_unit_method: fn(receiver: Expr, method: String, method_span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    ^destination_name: ""
+    if receiver == {
+        .Ident(name, _, _) -> destination_name = name
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    if !method.starts_with("from_") -> return SemaMethodSpecialCheck{handled: false, value: None}
+    destination_fact: sema_expr_unit_fact(Type.Named{name: destination_name}, check.environment.*, check.program.*) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    rounded: sema_call_method_gate(method) != None
+    if {
+        rounded -> {
+            if args.len() != 3 -> return SemaMethodSpecialCheck{handled: false, value: None}
+            ^_: sema_expr_unit_rounding_mode(args[1].expr) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+            label: args[2].label ?? return SemaMethodSpecialCheck{handled: false, value: None}
+            if label.name != "digits" -> return SemaMethodSpecialCheck{handled: false, value: None}
+        }
+        else -> {
+            if args.len() != 1 -> return SemaMethodSpecialCheck{handled: false, value: None}
+        }
+    }
+
+    ^rounding_mode: TUnitRoundingMode?{None}
+    if rounded {
+        rounding_mode = Val(sema_expr_unit_rounding_mode(args[1].expr) ?? return SemaMethodSpecialCheck{handled: false, value: None})
+    }
+    probe_scope_mark: sema_scope_mark(^check.scopes)
+    probe_context_mark: sema_check_context_mark(^check.context)
+    probe_fork: sema_ownership_fork(^check.state)
+    ^probe_diagnostics: [Diagnostic]{}
+    // The probe shares the enclosing statement-tail store: the liveness
+    // frames in `context` index it.
+    ^probe_rounded_allowed: false
+    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    probe_source: sema_expr_check_unit_conversion_source(args[0].expr, method, rounded, ^check, ^probe_rounded_allowed)
+    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    sema_ownership_fork_rollback(^check.state, probe_fork)
+    sema_ownership_fork_close(^check.state, probe_fork)
+    sema_check_context_rollback(^check.context, probe_context_mark.move())
+    sema_scope_rollback(^check.scopes, probe_scope_mark)
+    source_probe: probe_source ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    source_fact: sema_expr_unit_fact(source_probe.ty, check.environment.*, check.program.*) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    expected_method: sema_expr_unit_conversion_method(source_fact)
+    if !rounded && method != expected_method {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    rounded_method: "{expected_method}_rounded"
+    if rounded && method != rounded_method {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    measured_crossing: sema_expr_unit_is_measured(source_fact) || sema_expr_unit_is_measured(destination_fact)
+    if rounded && !probe_rounded_allowed {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    if !rounded && measured_crossing -> return SemaMethodSpecialCheck{handled: false, value: None}
+    if source_fact.package != destination_fact.package || source_fact.family != destination_fact.family || source_fact.dimension != destination_fact.dimension || source_fact.kind != destination_fact.kind {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+
+    ^conversion_end: method_span.end
+    if args.len() > 0 -> conversion_end = args[args.len() - 1].span.end
+    conversion_span: Span{start: expr_source_start(receiver), end: conversion_end}
+
+    ^rounded_allowed: false
+    source_value: sema_expr_check_unit_conversion_source(args[0].expr, method, rounded, ^check, ^rounded_allowed) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if rounded && !rounded_allowed -> return SemaMethodSpecialCheck{handled: true, value: None}
+    if !sema_expr_unit_conversion_value_is_finite(source_fact, destination_fact) {
+        check.diagnostics.push(sema_error("E0127", conversion_span, "this unit conversion overflows its runtime representation", "the declared exact scale or offset is outside Float's finite range", "choose units with a finite conversion boundary"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    ^digits_value: TExpr?{None}
+    if rounded {
+        checked_digits: sema_check_expression(args[2].expr, Val(Type.Int), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        digits_value = Val(checked_digits)
+        if args[2].expr == {
+            .Unary(operator, inner, _, _) -> {
+                if operator == UnOp.Neg {
+                    if inner == {
+                        .Int(_, _, _, _, _) -> {
+                            check.diagnostics.push(sema_error("E0127", expr_span(args[2].expr), "rounded unit conversion needs nonnegative digits", "digits counts destination decimal places", "write `digits: 0` or another nonnegative Int"))
+                        }
+                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                    }
+                }
+            }
+            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        }
+    }
+    ^rounding: TUnitRounding?{None}
+    if rounded {
+        mode: rounding_mode ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        digits: digits_value ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        rounding = Val(TUnitRounding{mode: mode, digits: digits})
+    }
+    scale: sema_expr_unit_ratio_div(source_fact.scale, destination_fact.scale) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source_fact.offset, destination_fact.offset), destination_fact.scale) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    converted: if measured_crossing -> Type.Apply{name: "Measurement", args: [Type]{Type.Float}} else -> Type.Named{name: destination_name}
+    result_ty: Type.Result{ok: converted, err: Type.String}
+    relative_uncertainty: sema_expr_unit_relative_uncertainty(source_fact, destination_fact)
+    line: sema_source_line_at(check.environment.source_segments, conversion_span) ?? 0
+    scalar_ty: if measured_crossing -> Type.Result{ok: Type.Float, err: Type.String} else -> result_ty
+    ^value: sema_tree_node(scalar_ty, TExprKind.UnitConvert{argument: source_value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: rounding, fallible: true, relative_uncertainty: None, file: check.environment.source_file, line: line}, conversion_span)
+    if measured_crossing {
+        relative: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: relative_uncertainty ?? 0.0}, conversion_span)
+        value = sema_expression_measurement_source_call("MeasurementResult", [TExpr]{value, relative}, result_ty, conversion_span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    SemaMethodSpecialCheck{handled: true, value: checked}
+}
+
+// Whether a `take_pattern` receiver is the `Cursor` handle (Val(true)) or the
+// `Reader` handle (Val(false)), by the runtime handle its type names. A
+// constructor gives the bare `Reader`; a written `Reader` annotation names its
+// Core declaration `<corelib>/core.term.Reader`. Both are one handle.
+sema_expr_take_pattern_cursor: fn(ty: Type) -> Bool? {
+    if ty == .Named(name) {
+        row: ir_runtime_handle_row(name) ?? return None
+        if IR_RUNTIME_HANDLES[row].runtime == "JetCursor" -> return Val(true)
+        if IR_RUNTIME_HANDLES[row].runtime == "JetReader" -> return Val(false)
+    }
+    None
+}
+
+sema_expr_check_take_pattern_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if method != "take_pattern" -> return SemaMethodSpecialCheck{handled: false, value: None}
+    is_cursor: sema_expr_take_pattern_cursor(receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    // `take_pattern` resolves beside `Arena.alloc` with no receiver gate: the
+    // cursor's position is runtime-owned handle state, so the unmarked
+    // receiver of a `:` Cursor or Reader binding is read here.
+    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    if args.len() != 1 {
+        check.diagnostics.push(sema_error("E0104", span, "`take_pattern` expects one literal pattern, got {args.len()} arguments", "a pattern is a compile-time literal and is the whole argument list", "write exactly one string or `[U8]` pattern literal"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    if is_cursor {
+        if args[0].expr == {
+            .StrMatchLit(parts, lit_span, _) -> {
+                validation: sema_pattern_text(Type.String, parts, lit_span, ^check, false, false)
+                if !validation.complete -> return SemaMethodSpecialCheck{handled: true, value: None}
+                ^canonical: [TCanonicalField]{}
+                tuple_fields: loop binding in validation.bindings -> {
+                    canonical.push(TCanonicalField{name: binding.name, ty: binding.ty})
+                    TypeTupleField{name: binding.name, ty: binding.ty}
+                }
+                ok_ty: if tuple_fields.len() == 0 -> Type.Named{name: "Unit"} else -> Type.Tuple{fields: tuple_fields}
+                result_ty: Type.Result{ok: ok_ty, err: Type.String}
+                operation: BodyHandleOp.CursorTakePattern{parts: parts, canonical: canonical}
+                value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
+                checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+                return SemaMethodSpecialCheck{handled: true, value: checked}
+            }
+            .Str(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+                check.diagnostics.push(sema_error("E0112", args[0].span, "`Cursor.take_pattern` needs a literal text pattern", "Cursor patterns use string literals with typed capture holes", "write `cursor.take_pattern(\"prefix-{{{{name:Int}}}}-suffix\")`"))
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+        }
+    }
+    if args[0].expr == {
+        .BinMatchLit(parts, lit_span, _) -> {
+            byte_type: Type.List{element: Type.IntN{signed: false, bits: 8}}
+            validation: sema_pattern_binary(byte_type, parts, lit_span, ^check, false, false)
+            if !validation.complete -> return SemaMethodSpecialCheck{handled: true, value: None}
+            ^canonical: [TCanonicalField]{}
+            tuple_fields: loop binding in validation.bindings -> {
+                canonical.push(TCanonicalField{name: binding.name, ty: binding.ty})
+                TypeTupleField{name: binding.name, ty: binding.ty}
+            }
+            ok_ty: if tuple_fields.len() == 0 -> Type.Named{name: "Unit"} else -> Type.Tuple{fields: tuple_fields}
+            result_ty: Type.Result{ok: ok_ty, err: Type.String}
+            operation: BodyHandleOp.ReaderTakePattern{parts: parts, canonical: canonical}
+            value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
+            checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return SemaMethodSpecialCheck{handled: true, value: checked}
+        }
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+            check.diagnostics.push(sema_error("E0112", args[0].span, "`Reader.take_pattern` needs a literal binary pattern", "Reader patterns use `[U8]` literals with typed bit or rest captures", "write `reader.take_pattern([U8]{{\"prefix-{{{{name:U8}}}}-suffix\"}})`"))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+    }
+}

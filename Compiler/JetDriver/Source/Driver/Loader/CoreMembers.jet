@@ -1,0 +1,271 @@
+// Core import members: the runtime unit row an import path names, the
+// member imports it expands to, and where a member is declared.
+use jet_foundation.[
+    CORE_BUILTINS_MODULE,
+    Diagnostic,
+    ImportDecl,
+    ImportKind,
+    Item,
+    Program,
+    Span,
+    core_module_export,
+    core_module_has_member,
+    core_module_has_type,
+    ImportedItem,
+]
+
+// The runtime unit row (`core.<area>.runtime.<unit>`) a Core import path names,
+// itself or one member of it (`core.a.runtime.u.f`). The longest unit wins, so
+// nested `core.text.runtime.assets.x` is never member `x` of a sibling unit
+// `core.text.runtime.assets`.
+jet_driver_core_runtime_row: fn(core_sources: [JetDriverCoreSource], path: String) -> Int? {
+    ^best: Int?{None}
+    ^best_len: 0
+    loop (row_index, row) in core_sources {
+        if !row.runtime || !(path == row.module_name || path.starts_with("{row.module_name}.")) {
+            skip
+        }
+        length: row.module_name.count_bytes()
+        if length > best_len {
+            best = Val(row_index)
+            best_len = length
+        }
+    }
+    best
+}
+
+// In a Core source, `use core.a.runtime.u.f` or `use g: core.a.runtime.u.f` is
+// the one-member list `use core.a.runtime.u.[f]` (local name `g`), so the unit
+// resolves through the selective-import path like any member list.
+jet_driver_core_runtime_member_imports: fn(program: ^Program, core_sources: [JetDriverCoreSource]) Never! {
+    loop index in 0..<program.imports.len() {
+        declaration: program.imports[index]
+        if declaration.kind == .Module(name, span) {
+            if jet_driver_core_runtime_row(core_sources, name) == .Val(row_index) {
+                unit: core_sources[row_index].module_name
+                unit_parts: unit.split(".").to_list()
+                name_parts: name.split(".").to_list()
+                if name_parts.len() == unit_parts.len() + 1 {
+                    item: name_parts[name_parts.len() - 1]
+                    unit_span: Span{start: span.start, end: span.start + unit.count_bytes()}
+                    member_span: Span{start: unit_span.end + 1, end: span.end}
+                    local_span: declaration.alias_span
+                    local: if declaration.alias != item -> String?{Val(declaration.alias)} else -> String?{None}
+                    program.imports[index] = ImportDecl{kind: ImportKind.Unqualified{module_alias: unit, module_alias_span: unit_span, items: [ImportedItem]{ImportedItem{original: item, alias: local}}, items_span: member_span, span: declaration.span}, alias: declaration.alias, alias_span: declaration.alias_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span}
+                }
+            }
+        }
+    }
+}
+
+// #6542: `alias: owner.x` binds whatever the path names. When the path names
+// no module and its owner declares the member `x`, the row is that member, as
+// the member list `owner.[x]` bound to `alias` is. The owner can be a Core
+// module, an inline module of this file, the file a body-less `owner: module`
+// of this file declares, the alias of a file or module import of this scope,
+// or a package dependency. Any other path stays a module import and keeps its
+// own error.
+jet_driver_member_imports: fn(program: ^Program, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) {
+    jet_driver_member_rows_in_place(^program.imports, program.items, request, source_units, unit, packages, index)
+    loop item_index in 0..<program.items.len() {
+        if program.items[item_index] == .CodeModule(code_module) && code_module.body == .Val(body) {
+            ^indices: [Int]{}
+            ^members: [ImportDecl]{}
+            loop (row_index, declaration) in code_module.imports {
+                if jet_driver_member_import(declaration, code_module.imports, program.imports, body, program.items, request, source_units, unit, packages, index) == .Val(member) {
+                    indices.push(row_index)
+                    members.push(member)
+                }
+            }
+            if indices.len() == 0 -> skip
+            ^module_value: code_module.copy()
+            ^pos: indices.len()
+            loop pos > 0 {
+                pos -= 1
+                if members.pop() == .Val(member) -> module_value.imports[indices[pos]] = member
+            }
+            program.items[item_index] = Item.CodeModule{value: module_value}
+        }
+    }
+}
+
+jet_driver_member_rows_in_place: fn(imports: ^[ImportDecl], items: [Item], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) {
+    ^indices: [Int]{}
+    ^members: [ImportDecl]{}
+    loop (row_index, declaration) in imports {
+        if jet_driver_member_import(declaration, imports, imports, items, items, request, source_units, unit, packages, index) == .Val(member) {
+            indices.push(row_index)
+            members.push(member)
+        }
+    }
+    ^pos: indices.len()
+    loop pos > 0 {
+        pos -= 1
+        if members.pop() == .Val(member) -> imports[indices[pos]] = member
+    }
+}
+
+jet_driver_member_import: fn(declaration: ImportDecl, imports: [ImportDecl], outer_imports: [ImportDecl], scope: [Item], outer: [Item], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> ImportDecl? {
+    if declaration.kind == .Module(name, span) {
+        parts: name.split(".").to_list()
+        if parts.len() < 2 -> return None
+        member: parts[parts.len() - 1]
+        owner: name.slice(0, name.len() - member.len() - 1)
+        ^names_member: false
+        if parts[0] == "core" {
+            if parts.len() == 2 || jet_driver_core_module_named(request.core_sources, name) || jet_driver_core_private_unit(name, span) != None {
+                return None
+            }
+            names_member = core_module_has_member(owner, member) || core_module_has_type(owner, member)
+        } else if parts.len() == 2 {
+            names_member = jet_driver_inline_module_declares(scope, owner, member) || jet_driver_inline_module_declares(outer, owner, member) || jet_driver_file_module_declares(outer, owner, member, request, source_units, unit) || jet_driver_imported_owner_declares(declaration, imports, outer_imports, owner, member, request, source_units, unit, packages, index)
+        }
+        if !names_member -> return None
+        owner_span: Span{start: span.start, end: span.start + owner.count_bytes()}
+        member_span: Span{start: owner_span.end + 1, end: span.end}
+        local: if declaration.alias != member -> String?{Val(declaration.alias)} else -> String?{None}
+        local_span: declaration.alias_span
+        return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: owner, module_alias_span: owner_span, items: [ImportedItem]{ImportedItem{original: member, alias: local}}, items_span: member_span, span: declaration.span}, alias: owner, alias_span: owner_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span})
+    }
+    None
+}
+
+// Whether `module_name` is a Core module: a public export row or a source row.
+jet_driver_core_module_named: fn(core_sources: [JetDriverCoreSource], module_name: String) -> Bool Never! {
+    if core_module_export(module_name) != None -> return true
+    loop row in core_sources {
+        if row.module_name == module_name -> return true
+    }
+    false
+}
+
+// Whether `items` hold the inline module `owner` that declares `member`.
+jet_driver_inline_module_declares: fn(items: [Item], owner: String, member: String) -> Bool Never! {
+    loop item in items {
+        if item == .CodeModule(code_module) && code_module.name == owner && code_module.body == .Val(body) {
+            return jet_driver_items_declare(body, member)
+        }
+    }
+    false
+}
+
+// Whether `items`, a module's top level, declare `member`: an item, a
+// nested module, a module template or a module alias.
+jet_driver_items_declare: fn(items: [Item], member: String) -> Bool Never! {
+    loop named in jet_driver_namespace_item_names(items, 0) {
+        if named.name == member -> return true
+    }
+    loop item in items {
+        if item == .CodeModule(code_module) && code_module.name == member -> return true
+        if item == .GenericModule(template) && template.name == member -> return true
+        if item == .ModuleAlias(alias) && alias.name == member -> return true
+    }
+    false
+}
+
+// Whether `items` hold a body-less `owner: module` whose file declares `member`
+// at its top level.
+jet_driver_file_module_declares: fn(items: [Item], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit) -> Bool {
+    loop item in items {
+        if item == .CodeModule(code_module) && code_module.name == owner && code_module.body == None {
+            ^unresolved: [Diagnostic]{}
+            target: jet_driver_code_module_file(source_units, unit, owner, code_module.name_span, ^unresolved) ?? return false
+            return jet_driver_unit_text_declares(request, source_units[target], member)
+        }
+    }
+    false
+}
+
+// Whether `owner` is the alias of a file or module import of this scope (or
+// of the file, for an inline module's row), or else a dependency of this
+// package, whose target declares `member`, while the path `declaration`
+// names itself resolves to no module.
+jet_driver_imported_owner_declares: fn(declaration: ImportDecl, imports: [ImportDecl], outer_imports: [ImportDecl], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> Bool {
+    ^unresolved: [Diagnostic]{}
+    ^target: Int?{None}
+    ^owner_row: jet_driver_owner_import(imports, owner)
+    if owner_row == None -> owner_row = jet_driver_owner_import(outer_imports, owner)
+    if owner_row == .Val(row) {
+        if row.kind == {
+            .File(path, path_span) -> target = jet_driver_lookup_file_target(source_units, unit, path, path_span, ^unresolved)
+            .Module(module_name, module_span) -> {
+                if jet_driver_core_import_module(row) == .Val(core_name) {
+                    return core_module_has_member(core_name, member) || core_module_has_type(core_name, member)
+                }
+                target = jet_driver_find_module_import_target(unit, module_name, row.inline_version, packages, source_units, index, module_span, ^unresolved)
+            }
+            .Unqualified(_, _, _, _, _) -> return false
+        }
+    } else {
+        package_index: jet_driver_find_package_by_root(packages, unit.root_index) ?? return false
+        if jet_driver_find_dependency(packages[package_index], owner) == None -> return false
+        target = jet_driver_find_module_import_target(unit, owner, None, packages, source_units, index, declaration.span, ^unresolved)
+    }
+    target_index: target ?? return false
+    if declaration.kind == .Module(name, span) {
+        if jet_driver_find_module_import_target(unit, name, declaration.inline_version, packages, source_units, index, span, ^unresolved) != None {
+            return false
+        }
+    }
+    target_unit: source_units[target_index]
+    if jet_driver_unit_text_declares(request, target_unit, member) -> return true
+    // A package file stands for the package namespace: any file of it can
+    // declare the member.
+    if !jet_driver_unit_is_namespace_member(target_unit) -> return false
+    loop (unit_index, candidate) in source_units {
+        if unit_index == target_index || candidate.root_index != target_unit.root_index || !jet_driver_unit_is_namespace_member(candidate) {
+            skip
+        }
+        if jet_driver_unit_text_declares(request, candidate, member) -> return true
+    }
+    false
+}
+
+// The file or module import row of `imports` that `alias` names.
+jet_driver_owner_import: fn(imports: [ImportDecl], alias: String) -> ImportDecl? Never! {
+    loop row in imports {
+        if row.alias != alias || jet_driver_is_foreign_provider_import(row) -> skip
+        if row.kind == {
+            .File(_, _) | .Module(_, _) -> return Val(row)
+            .Unqualified(_, _, _, _, _) -> {}
+        }
+    }
+    None
+}
+
+// Whether the source of `unit` declares `member` at its top level. The file
+// is parsed here only for this question; the loader still parses and loads
+// it through its own import.
+jet_driver_unit_text_declares: fn(request: JetDriverCompileRequest, unit: JetDriverSourceUnit, member: String) -> Bool {
+    text: jet_driver_source_unit_text(request, unit) ?? return false
+    parsed: jet_driver_parse_user_unit(text, false)
+    jet_driver_items_declare(parsed.parsed.program.items, member)
+}
+
+// The runtime unit row a source file is when it sits at that unit's
+// `Core/<area>/runtime/<unit>.jet` path and is byte-identical to the embedded
+// unit. Only that exact text earns Core-source privileges, so `jet test` over a
+// unit runs its controls through the real loader path and grants nothing Core
+// does not already run.
+jet_driver_runtime_entry_row: fn(core_sources: [JetDriverCoreSource], unit: JetDriverSourceUnit, source: String) -> Int? {
+    loop (row_index, row) in core_sources {
+        if !row.runtime -> skip
+        if unit.relative_path == row.path || unit.path.ends_with("/{row.path}") {
+            if row.try_source() == .Val(text) && text == source -> return Val(row_index)
+        }
+    }
+    None
+}
+
+// E1001 for a program outside Core that names the Core-private
+// `core.<area>.runtime` namespace, and E1013 for one that names `jet_builtins`.
+jet_driver_core_private_unit: fn(module_name: String, span: Span) -> Diagnostic? {
+    if module_name == CORE_BUILTINS_MODULE || module_name.starts_with("{CORE_BUILTINS_MODULE}.") {
+        return Val(jet_driver_row_diagnostic("E1013", Val(span)))
+    }
+    parts: module_name.split(".").to_list()
+    if parts.len() < 3 || parts[0] != "core" || parts[2] != "runtime" -> return None
+    public: "core.{parts[1]}"
+    fix: if core_module_export(public) != None -> "use the public module `{public}` instead" else -> "use one of: {jet_driver_importable_core_modules()}"
+    Val(jet_driver_diagnostic("E1001", span, "`{module_name}` is private to Core", "`core.<area>.runtime` units implement the Core library; only Core sources import them", fix))
+}

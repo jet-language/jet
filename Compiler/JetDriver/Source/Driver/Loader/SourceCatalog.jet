@@ -1,0 +1,751 @@
+// The source catalog: the files a load may read, collected from the package
+// tree or an authorized snapshot, indexed by path and module alias.
+use {
+    jet_foundation.[
+        Diagnostic,
+        SourceFile,
+        NameTable,
+        diagnostic_with_source_path,
+        source_file_id,
+        name_find,
+        name_index,
+        name_intern,
+        name_table,
+    ]
+    jet_sema.[SemaSourceOrigin, SemaSourceSegment]
+    jet_pkg_model.[
+        pkg_inline_deps_collect,
+        pkg_inline_deps_is_pinned,
+        pkg_inline_deps_l0203_unpinned,
+        pkg_inline_deps_valid_package_name,
+        pkg_inline_deps_version_matches,
+    ]
+}
+
+jet_driver_default_module_alias: fn(relative_path: String) -> String Never! {
+    ^parts: relative_path.split("/").to_list()
+    file_name: parts.pop() ?? "module.jet"
+    ^name_parts: file_name.split(".").to_list()
+    if name_parts.len() > 1 -> ^_: name_parts.pop()
+    ^raw: name_parts.join(".")
+    if raw.len() == 0 -> raw = "module"
+    raw_bytes: raw.bytes()
+    ^alias: ""
+    ^index: 0
+    loop index < raw_bytes.len() {
+        byte: Int{raw_bytes[index]}
+        if {
+            (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 -> {
+                alias = "{alias}{String.from_bytes([raw_bytes[index]]) !! "_"}"
+                index += 1
+            }
+            byte >= 128 -> {
+                alias = "{alias}_"
+                width: if {
+                    byte >= 240 -> 4
+                    byte >= 224 -> 3
+                    byte >= 192 -> 2
+                    else -> 1
+                }
+                index += width
+            }
+            else -> {
+                alias = "{alias}_"
+                index += 1
+            }
+        }
+    }
+    if alias.len() == 0 -> alias = "module"
+    first: Int{alias.bytes()[0]}
+    if first >= 48 && first <= 57 -> alias = "_{alias}"
+    alias
+}
+
+// Script admissions are host-opened roots, not invented package manifests.
+// Only the manifestless entry's top-level refs may introduce these bindings.
+jet_driver_bind_script_dependencies: fn(packages: ^[JetDriverPackageInfo], snapshot: JetDriverAuthorizedSourceSnapshot, diagnostics: ^[Diagnostic]) {
+    if snapshot.script_dependencies.len() == 0 {
+        return
+    }
+    ^entry_index: -1
+    loop (entry_root_index, entry_root) in snapshot.roots {
+        if entry_root.identity == snapshot.entry_root_identity {
+            entry_index = entry_root_index
+            break
+        }
+    }
+    if entry_index < 0 {
+        return
+    }
+    ^package: packages[entry_index]
+    if package.manifest_path != None {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "script dependencies were supplied for a package entry", "inline dependency admission applies only to manifestless scripts", "use the package's declared dependency graph"))
+        return
+    }
+    ^entry_file_index: -1
+    loop (file_index, file) in snapshot.roots[entry_index].files {
+        if file.path == snapshot.entry_path {
+            entry_file_index = file_index
+            break
+        }
+    }
+    if entry_file_index < 0 {
+        return
+    }
+    entry: snapshot.roots[entry_index].files[entry_file_index]
+    parsed: jet_driver_parse_user_source(entry.source)
+    if jet_driver_has_errors(parsed.diagnostics) {
+        return
+    }
+    refs: pkg_inline_deps_collect(parsed.program)
+    source_path: jet_driver_display_path(jet_driver_entry_root_path(snapshot), entry.path)
+    loop admitted in snapshot.script_dependencies {
+        ^reference_index: -1
+        loop (ref_index, dependency_ref) in refs {
+            if dependency_ref.name == admitted.name && dependency_ref.selector == admitted.selector && dependency_ref.span == admitted.span {
+                reference_index = ref_index
+                break
+            }
+        }
+        if reference_index < 0 {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a script dependency has no matching top-level import", "admission must preserve the exact entry import and selector span", "supply only dependencies collected from the entry script"))
+            skip
+        }
+        reference: refs[reference_index]
+        target: loop (index, root) in snapshot.roots {
+            if root.identity == admitted.root_identity {
+                break index
+            }
+        } ?? -1
+        selected: pkg_inline_deps_version_matches(admitted.selector, admitted.resolved_version)
+        hash_bytes: admitted.content_hash.bytes()
+        ^valid_hash: admitted.content_hash.starts_with("sha256-") && hash_bytes.len() == 71
+        if hash_bytes.len() >= 7 {
+            loop byte in hash_bytes[7..<hash_bytes.len()] {
+                if !(byte >= (U8{48}) && byte <= (U8{57})) && !(byte >= (U8{97}) && byte <= (U8{102})) {
+                    valid_hash = false
+                }
+            }
+        }
+        if target < 0 || target == entry_index || !pkg_inline_deps_valid_package_name(admitted.name) || !selected || !valid_hash {
+            diagnostics.push(jet_driver_diagnostic_at_source("E0003", Val(admitted.span), source_path, 0, "a script dependency admission is not bound to a checked root and content identity", "offline admission retains a supported selector, selected version, tree hash, and distinct root identity", "provide the resolver's exact admitted dependency and authorized source root"))
+            skip
+        }
+        if !pkg_inline_deps_is_pinned(reference.selector) {
+            diagnostics.push(diagnostic_with_source_path(pkg_inline_deps_l0203_unpinned(reference), source_path, 0))
+        }
+        if jet_driver_find_dependency(package, admitted.name) != None -> skip
+        package.dependencies.push(JetDriverPackageDependency{name: admitted.name, source: "inline:{admitted.name}#{admitted.selector}", source_path: source_path.copy(), span: Val(admitted.span), target_root_index: target, script_version: Val(admitted.resolved_version)})
+    }
+    packages[entry_index] = package
+}
+
+jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriverSourceCatalogResult {
+    snapshot: request.authorized_sources
+    ^diagnostics: [Diagnostic]{}
+    jet_driver_validate_authorized_snapshot(snapshot, ^diagnostics)
+    ^packages: [JetDriverPackageInfo]{}
+    loop root_index in 0..<snapshot.roots.len() {
+        package: jet_driver_parse_package_root(snapshot, root_index, ^diagnostics)
+        loop existing in packages {
+            if existing.identity == package.identity {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0105", "two authority roots have the same package identity", "one package identity resolves to one checked source root", "remove the duplicate package root or give the package a distinct name and version"))
+            }
+        }
+        packages.push(package)
+    }
+    if packages.len() > 0 && packages[0].layers.len() == 0 {
+        if snapshot.workspace_manifest == .Val(ws_manifest) {
+            packages[0].layers = jet_driver_read_workspace_layers(ws_manifest.path, ws_manifest.source, ^diagnostics)
+        }
+    }
+    jet_driver_resolve_package_dependencies(^packages, snapshot, ^diagnostics)
+    jet_driver_check_dependency_settings(packages, ^diagnostics)
+    jet_driver_bind_script_dependencies(^packages, snapshot, ^diagnostics)
+
+    entry_root: jet_driver_entry_root_path(snapshot)
+    ^source_units: [JetDriverSourceUnit]{}
+    loop root_index in 0..<snapshot.roots.len() {
+        root: snapshot.roots[root_index]
+        package: packages[root_index]
+        loop (file_index, file) in root.files {
+            // The explicitly selected entry is a source whatever its name or
+            // suffix (the CLI authorizes it by name); every other file must be
+            // `.jet`. Project configuration (`package.jet`, `workspace.jet`,
+            // `env.jet`; spec "Project configuration") and a manifest-declared
+            // Config compose project facts and are never source units. A
+            // `package.jet` is manifest syntax, so it is no source even when
+            // selected, except that one declaring the package's `build: fn` is
+            // that entry's source unit (spec "Programmable builds"); its parse
+            // sees only the Jet declarations beside the manifest blocks
+            // (jet_driver_parse_job).
+            selected_entry: root.identity == snapshot.entry_root_identity && file.path == snapshot.entry_path
+            configuration: jet_driver_is_project_configuration(file.relative_path) && (!selected_entry || jet_driver_path_leaf(file.relative_path) == "package.jet")
+            build_manifest: configuration && jet_driver_is_build_manifest(file.relative_path, file.source)
+            if (configuration && !build_manifest) || file.relative_path == "jet.toml" || package.configs.contains(file.relative_path) || (!file.relative_path.ends_with(".jet") && !selected_entry) {
+                skip
+            }
+            unit_path: jet_driver_display_path(entry_root, file.path)
+            source_units.push(
+                JetDriverSourceUnit{
+                    root_index: root_index,
+                    file_index: file_index,
+                    root_identity: root.identity,
+                    package_identity: package.identity,
+                    module_name: jet_driver_default_module_alias(file.relative_path),
+                    path: unit_path.copy(),
+                    relative_path: file.relative_path,
+                    source_segments: jet_driver_unparsed_source_segments(unit_path, file.source.count_bytes(), SemaSourceOrigin.Snapshot),
+                    source_origin: SemaSourceOrigin.Snapshot,
+                    in_namespace: package.manifest_path != None && !package.inline_package && !jet_driver_declares_workspace(file.source),
+                },
+            )
+        }
+    }
+    loop generated in request.generated_modules {
+        ^root_index: Int?{None}
+        loop (index, package) in packages {
+            if package.identity == generated.package_identity {
+                root_index = Val(index)
+                break
+            }
+        }
+        if root_index == None || generated.name == "" || !jet_driver_valid_authority_relative_path(generated.relative_path) || !generated.relative_path.ends_with(".jet") {
+            diagnostics.push(jet_driver_diagnostic_without_span("E3502", "a generated module has no exact package, name or relative Jet path", "generated source belongs to one checked package and stays beneath its source root", "declare a named module with a package-relative .jet path"))
+            skip
+        }
+        owner: root_index ?? 0
+        collision: loop unit in source_units {
+            if unit.package_identity == generated.package_identity && unit.relative_path == generated.relative_path {
+                break true
+            }
+        } ?? false
+        if collision {
+            diagnostics.push(jet_driver_diagnostic_without_span("E3502", "generated module `{generated.relative_path}` aliases another source", "one source path names one immutable byte sequence", "choose a distinct generated module path"))
+            skip
+        }
+        path: jet_driver_generated_module_path(generated.package_identity, generated.relative_path)
+        source_units.push(
+            JetDriverSourceUnit{
+                root_index: owner,
+                file_index: -1,
+                root_identity: snapshot.roots[owner].identity,
+                package_identity: generated.package_identity,
+                module_name: generated.name,
+                path: path.copy(),
+                relative_path: generated.relative_path,
+                source_segments: jet_driver_unparsed_source_segments(path, generated.source.count_bytes(), SemaSourceOrigin.CompilerGenerated),
+                source_origin: SemaSourceOrigin.CompilerGenerated,
+                // A generated module shares its package's namespace; a package
+                // without a manifest (a lone build file) or with an inline one
+                // shares it with its entry file below.
+                in_namespace: true,
+            },
+        )
+    }
+
+    ^entry_package_identity: ""
+    ^entry_root_index: Int?{None}
+    loop root_index in 0..<snapshot.roots.len() {
+        if snapshot.roots[root_index].identity == snapshot.entry_root_identity {
+            entry_root_index = Val(root_index)
+        }
+    }
+    if {
+        entry_root_index == None -> {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the entry authority root has no parsed package identity", "the compilation package comes from the selected root manifest", "select the entry package root from the authorized source snapshot"))
+        }
+        else -> entry_package_identity = packages[entry_root_index ?? 0].identity
+    }
+    entry_display: jet_driver_display_path(entry_root, snapshot.entry_path)
+    entry_unit_found: loop unit in source_units {
+        if unit.path == entry_display && unit.root_identity == snapshot.entry_root_identity {
+            break true
+        }
+    } ?? false
+    if !entry_unit_found {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0603", "the entry file is not a Jet source in the selected package root", "compilation begins from one checked `.jet` file", "select a source file from the authorized package root"))
+    }
+    // Handwritten code uses what its `build: fn` generates by name (spec
+    // "Programmable builds"): in a package without a manifest, or whose
+    // manifest is its entry file's inline `package: { … }` block, the entry
+    // file joins the namespace of the modules generated for its package, and
+    // so does every other source a build target lists beside it.
+    entry_generates: loop generated in request.generated_modules {
+        if generated.package_identity == entry_package_identity {
+            break true
+        }
+    } ?? false
+    root_row: entry_root_index ?? -1
+    if (entry_generates || request.target_sources.len() > 0) && root_row >= 0 && (packages[root_row].manifest_path == None || packages[root_row].inline_package) {
+        loop index in 0..<source_units.len() {
+            if source_units[index].root_identity != snapshot.entry_root_identity || source_units[index].in_namespace {
+                skip
+            }
+            listed: source_units[index].source_origin == SemaSourceOrigin.Snapshot && request.target_sources.contains(source_units[index].relative_path)
+            if source_units[index].path != entry_display && !listed -> skip
+            ^unit: source_units[index]
+            unit.in_namespace = true
+            source_units[index] = unit
+        }
+    }
+    JetDriverSourceCatalogResult{
+        packages: packages,
+        source_units: source_units,
+        entry_package_identity: entry_package_identity,
+        diagnostics: diagnostics,
+        complete: !jet_driver_has_errors(diagnostics),
+    }
+}
+
+jet_driver_push_source_file: fn(files: ^[SourceFile], file: SourceFile) Never! {
+    files.push(file.copy())
+}
+
+jet_driver_add_source_file: fn(files: ^[SourceFile], file: SourceFile, diagnostics: ^[Diagnostic]) {
+    if file.id.value != source_file_id(file.path).value {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source-file identity does not match its canonical path", "source-file identities are stable functions of the path", "rebuild the source-file identity with source_file_id(path)"))
+        return
+    }
+    loop existing in files {
+        if existing.path == file.path {
+            if existing.id.value != file.id.value || existing.source != file.source {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "one canonical source path has conflicting source records", "a source-file identity must name one immutable byte sequence", "provide one source record for this canonical path"))
+            }
+            return
+        }
+        if existing.id.value == file.id.value {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two source paths have the same source-file identity", "source-file IDs must resolve to exactly one canonical path", "use distinct canonical source paths"))
+            return
+        }
+    }
+    jet_driver_push_source_file(^files, file)
+}
+
+jet_driver_add_source_file_indexed: fn(files: ^[SourceFile], added_paths: ^NameTable, added_row: ^[Int], added_ids: ^[U64:Int], file: SourceFile, diagnostics: ^[Diagnostic]) {
+    if file.id.value != source_file_id(file.path).value {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source-file identity does not match its canonical path", "source-file identities are stable functions of the path", "rebuild the source-file identity with source_file_id(path)"))
+        return
+    }
+    pid: name_index(name_intern(^added_paths, file.path))
+    loop added_row.len() <= pid -> added_row.push(-1)
+    if added_row[pid] >= 0 {
+        existing: files[added_row[pid]]
+        if existing.id.value != file.id.value || existing.source != file.source {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "one canonical source path has conflicting source records", "a source-file identity must name one immutable byte sequence", "provide one source record for this canonical path"))
+        }
+        return
+    }
+    if added_ids.get(file.id.value) != None {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two source paths have the same source-file identity", "source-file IDs must resolve to exactly one canonical path", "use distinct canonical source paths"))
+        return
+    }
+    row: files.len()
+    added_row[pid] = row
+    added_ids[file.id.value] = row
+    jet_driver_push_source_file(^files, file)
+}
+
+jet_driver_valid_authority_relative_path: fn(path: String) -> Bool Never! {
+    if path.len() == 0 || path.starts_with("/") || path.contains("\\") -> return false
+    loop part in path.split("/") {
+        if part.len() == 0 || part == "." || part == ".." -> return false
+    }
+    true
+}
+
+jet_driver_authority_path: fn(root: String, relative: String) -> String Never! {
+    if root == "/" -> return "/{relative}"
+    if root.ends_with("/") -> return "{root}{relative}"
+    "{root}/{relative}"
+}
+
+jet_driver_validate_authorized_snapshot: fn(snapshot: JetDriverAuthorizedSourceSnapshot, diagnostics: ^[Diagnostic]) -> Bool {
+    before: diagnostics.len()
+    if snapshot.roots.len() == 0 {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the native source snapshot has no authority roots", "every compiler source must come from a pinned native authority root", "supply the checked source roots selected for this compilation"))
+    }
+    if snapshot.entry_root_identity.len() == 0 || snapshot.entry_path.len() == 0 {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the native source snapshot has no entry identity", "compilation begins at one checked file beneath one pinned root", "select the entry path and root identity from AuthorityResolver"))
+    }
+    ^entry_root_count: 0
+    ^entry_found: false
+    ^seen_paths: name_table()
+    ^seen_count: [Int]{0}
+    loop (root_index, root) in snapshot.roots {
+        if root.identity.len() == 0 || root.canonical_path.len() == 0 || root.canonical_path.contains("\\") {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a native source root has no canonical path or pinned identity", "source authority is bound to one opened root object", "provide the root identity and canonical path from AuthorityResolver"))
+        }
+        if root.identity == snapshot.entry_root_identity -> entry_root_count += 1
+        loop previous_root_index in 0..<root_index {
+            previous: snapshot.roots[previous_root_index]
+            if previous.identity == root.identity || previous.canonical_path == root.canonical_path {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the native source snapshot repeats an authority root", "one checked root object has one identity and one canonical path", "provide each authority root once"))
+            }
+        }
+        loop (file_index, file) in root.files {
+            if file.identity.len() == 0 || !jet_driver_valid_authority_relative_path(file.relative_path) || file.path != jet_driver_authority_path(root.canonical_path, file.relative_path) {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a native source file is not bound to its canonical authority root", "file bytes and object identity must come from one checked relative open beneath the pinned root", "provide the canonical path, relative path, and file identity from the same checked handle"))
+            }
+            if file.path == snapshot.entry_path && root.identity == snapshot.entry_root_identity {
+                entry_found = true
+            }
+            pid: name_index(name_intern(^seen_paths, file.path))
+            loop seen_count.len() <= pid -> seen_count.push(0)
+            if seen_count[pid] > 0 {
+                loop previous_file_index in 0..<file_index {
+                    if root.files[previous_file_index].path == file.path {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the native source root repeats a canonical file path", "one canonical source path names one immutable byte sequence", "provide the checked file once"))
+                    }
+                }
+                loop previous_root in 0..<root_index {
+                    loop previous_file in snapshot.roots[previous_root].files {
+                        if previous_file.path == file.path {
+                            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two native roots claim the same canonical source path", "one path must have one authority owner", "remove the duplicate path from the source snapshot"))
+                        }
+                    }
+                    loop previous_cache in snapshot.roots[previous_root].foreign_cache_files {
+                        if previous_cache.path == file.path {
+                            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source file and foreign cache claim the same canonical path", "one path must have one authority owner and one immutable source record", "remove the duplicate path from the source snapshot"))
+                        }
+                    }
+                }
+            }
+            seen_count[pid] = seen_count[pid] + 1
+        }
+        loop (cache_index, cache_file) in root.foreign_cache_files {
+            if cache_file.identity.len() == 0 || !jet_driver_valid_authority_relative_path(cache_file.relative_path) || cache_file.path != jet_driver_authority_path(root.canonical_path, cache_file.relative_path) {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a foreign cache source is not bound to its canonical authority root", "cache bytes and object identity must come from one checked relative open beneath the pinned root", "provide the canonical path, relative path, and cache identity from the same checked handle"))
+            }
+            cid: name_index(name_intern(^seen_paths, cache_file.path))
+            loop seen_count.len() <= cid -> seen_count.push(0)
+            if seen_count[cid] > 0 {
+                loop source_file in root.files {
+                    if source_file.path == cache_file.path {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a foreign cache source collides with an authorized source path", "physical source and provider cache records have distinct immutable identities", "use one canonical source record for this path"))
+                    }
+                }
+                loop previous_cache_index in 0..<cache_index {
+                    if root.foreign_cache_files[previous_cache_index].path == cache_file.path {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the native source root repeats a foreign cache path", "one canonical cache path names one immutable byte sequence", "provide the checked cache file once"))
+                    }
+                }
+                loop previous_root in 0..<root_index {
+                    previous: snapshot.roots[previous_root]
+                    loop previous_file in previous.files {
+                        if previous_file.path == cache_file.path {
+                            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two native records claim the same canonical cache path", "one path must have one authority owner and one immutable source record", "remove the duplicate cache path"))
+                        }
+                    }
+                    loop previous_file in previous.foreign_cache_files {
+                        if previous_file.path == cache_file.path {
+                            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two native roots claim the same canonical cache path", "one path must have one authority owner and one immutable source record", "remove the duplicate cache path"))
+                        }
+                    }
+                }
+            }
+            seen_count[cid] = seen_count[cid] + 1
+        }
+    }
+    if entry_root_count != 1 || !entry_found {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the entry source is not present beneath exactly one selected authority root", "the entry path and root identity must come from the native source authority", "select the checked entry file from its pinned root"))
+    }
+    diagnostics.len() == before
+}
+
+// `path` is a source's display path (`jet_driver_display_path`); the lookup
+// compares the canonical path it names.
+jet_driver_find_snapshot_source_file: fn(snapshot: JetDriverAuthorizedSourceSnapshot, root_index: Int, path: String, diagnostics: ^[Diagnostic]) -> JetDriverAuthorizedSourceFile? {
+    if root_index < 0 || root_index >= snapshot.roots.len() -> return None
+    root: snapshot.roots[root_index]
+    physical: jet_driver_physical_path(jet_driver_entry_root_path(snapshot), path)
+    ^found: JetDriverAuthorizedSourceFile?{None}
+    loop file in root.files {
+        if file.path == physical {
+            if found != None {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source provenance path resolves to multiple authorized records", "one source path must name one immutable physical file", "remove the duplicate authorized source record"))
+                return None
+            }
+            found = Val(file)
+        }
+    }
+    loop file in root.foreign_cache_files {
+        if file.path == physical {
+            if found != None {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source provenance path resolves to both source and cache records", "one source path must name one immutable physical file", "use distinct canonical paths for source and cache records"))
+                return None
+            }
+            found = Val(file)
+        }
+    }
+    found
+}
+
+// Whether a display path names an authorized disk source, so that no
+// compiler-generated identity can alias one.
+jet_driver_source_path_is_authorized: fn(snapshot: JetDriverAuthorizedSourceSnapshot, path: String) -> Bool Never! {
+    physical: jet_driver_physical_path(jet_driver_entry_root_path(snapshot), path)
+    loop root in snapshot.roots {
+        loop file in root.files {
+            if file.path == physical -> return true
+        }
+        loop file in root.foreign_cache_files {
+            if file.path == physical -> return true
+        }
+    }
+    false
+}
+
+jet_driver_find_generated_source_file: fn(generated_sources: [SourceFile], path: String, diagnostics: ^[Diagnostic]) -> SourceFile? {
+    ^found: SourceFile?{None}
+    loop file in generated_sources {
+        if file.path == path {
+            if found != None {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source path has multiple exact text records", "generated source identities are unique and retain one immutable byte sequence", "give each generated source a unique identity"))
+                return None
+            }
+            found = Val(file)
+        }
+    }
+    found
+}
+
+jet_driver_find_generated_source_indexed: fn(generated_sources: [SourceFile], gen_paths: NameTable, gen_slot: [Int], path: String, diagnostics: ^[Diagnostic]) -> SourceFile? {
+    found_name: name_find(gen_paths, path) ?? return None
+    slot: gen_slot[name_index(found_name)]
+    if slot == -2 {
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source path has multiple exact text records", "generated source identities are unique and retain one immutable byte sequence", "give each generated source a unique identity"))
+        return None
+    }
+    if slot < 0 -> return None
+    Val(generated_sources[slot])
+}
+
+jet_driver_source_segment_bytes_match: fn(aggregate_bytes: [U8], segment: SemaSourceSegment, source_bytes: [U8]) -> Bool Never! {
+    if segment.generated.start < 0 || segment.generated.end < segment.generated.start || segment.generated.end > aggregate_bytes.len() || segment.source_start < 0 {
+        return false
+    }
+    length: segment.generated.end - segment.generated.start
+    if segment.source_start > source_bytes.len() || length > source_bytes.len() - segment.source_start {
+        return false
+    }
+    ^index: 0
+    loop index < length {
+        if aggregate_bytes[segment.generated.start + index] != source_bytes[segment.source_start + index] {
+            return false
+        }
+        index += 1
+    }
+    true
+}
+
+// Whether `segment` maps its aggregate bytes onto the same bytes of `source`
+// (jet_driver_source_segment_bytes_match). A segment that covers a whole
+// aggregate with a whole source, as an ordinary file's does, compares the
+// two texts, without copying either out as bytes.
+jet_driver_source_segment_matches: fn(aggregate: String, segment: SemaSourceSegment, source: String) -> Bool Never! {
+    length: source.count_bytes()
+    if segment.generated.start == 0 && segment.source_start == 0 && segment.generated.end == aggregate.count_bytes() && segment.generated.end == length {
+        return aggregate == source
+    }
+    jet_driver_source_segment_bytes_match(aggregate.bytes(), segment, source.bytes())
+}
+
+jet_driver_collect_source_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot, source_units: [JetDriverSourceUnit], modules: [JetDriverLoadedModule], generated_sources: [SourceFile]) -> JetDriverSourceFileCollection {
+    entry_root: jet_driver_entry_root_path(snapshot)
+    // Index authorized snapshot files once in O(N) so provenance checks avoid
+    // quadratic scans over roots and files.
+    ^auth_paths: name_table()
+    ^auth_root: [Int]{-1}
+    ^auth_slot: [Int]{-1}
+    ^auth_ambiguous: [Bool]{false}
+    loop (root_index, root) in snapshot.roots {
+        loop (file_index, file) in root.files {
+            id: name_index(name_intern(^auth_paths, file.path))
+            loop auth_root.len() <= id {
+                auth_root.push(-1)
+                auth_slot.push(-1)
+                auth_ambiguous.push(false)
+            }
+            if auth_root[id] == -1 {
+                auth_root[id] = root_index
+                auth_slot[id] = file_index
+            } else { auth_ambiguous[id] = true }
+        }
+        loop (cache_index, file) in root.foreign_cache_files {
+            id: name_index(name_intern(^auth_paths, file.path))
+            loop auth_root.len() <= id {
+                auth_root.push(-1)
+                auth_slot.push(-1)
+                auth_ambiguous.push(false)
+            }
+            if auth_root[id] == -1 {
+                auth_root[id] = root_index
+                auth_slot[id] = -2 - cache_index
+            } else { auth_ambiguous[id] = true }
+        }
+    }
+    ^gen_paths: name_table()
+    ^gen_slot: [Int]{-1}
+    loop (generated_index, generated) in generated_sources {
+        id: name_index(name_intern(^gen_paths, generated.path))
+        loop gen_slot.len() <= id -> gen_slot.push(-1)
+        if gen_slot[id] == -1 -> gen_slot[id] = generated_index else -> gen_slot[id] = -2
+    }
+    ^files: [SourceFile]{}
+    ^added_paths: name_table()
+    ^added_row: [Int]{-1}
+    ^added_ids: [U64:Int]{}
+    ^diagnostics: [Diagnostic]{}
+    loop loaded_module in modules {
+        if loaded_module.source_unit_index < 0 || loaded_module.source_unit_index >= source_units.len() {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a loaded module names no cataloged source unit", "module source bytes must be read from the exact authorized source snapshot or its explicit generated origin", "retain the catalog source-unit index returned by JetDriver"))
+            skip
+        }
+        unit: source_units[loaded_module.source_unit_index]
+        // Embedded Core modules have no authority root: their exact text is
+        // the compiler-generated record the loader retained for them.
+        if jet_driver_unit_is_embedded(unit) {
+            if name_find(auth_paths, jet_driver_physical_path(entry_root, unit.path)) != None {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "an embedded Core module aliases an authorized physical source", "Core library identities are distinct from immutable disk snapshots", "keep the embedded library origin for embedded Core sources"))
+                skip
+            }
+            core_file: jet_driver_find_generated_source_indexed(generated_sources, gen_paths, gen_slot, unit.path, ^diagnostics) ?? {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "an embedded Core module has no exact source text record", "Core source bytes are retained beside the loaded module", "retain the loader's Core source record"))
+                skip
+            }
+            jet_driver_add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, core_file, ^diagnostics)
+            skip
+        }
+        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a loaded module names no authorized source root", "module provenance remains attached to one pinned source root", "retain the catalog authority-root index"))
+            skip
+        }
+        root: snapshot.roots[unit.root_index]
+        if root.identity != unit.root_identity || loaded_module.package_identity != unit.package_identity {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a loaded module's provenance does not match its pinned source root and package", "source-unit identity, package identity, and bytes stay attached to one root", "rebuild the loaded module from its catalog source unit"))
+            skip
+        }
+        ^aggregate_file: SourceFile?{None}
+        if unit.source_origin == {
+            .Snapshot -> {
+                if unit.file_index < 0 || unit.file_index >= root.files.len() {
+                    diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a snapshot source unit names no authorized source file", "physical source bytes must come from the exact checked file record", "retain the catalog file index"))
+                    skip
+                }
+                file: root.files[unit.file_index]
+                if jet_driver_display_path(entry_root, file.path) != unit.path {
+                    diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a snapshot source unit's path differs from its authorized file", "physical bytes and source identity remain attached to one checked file", "rebuild the source unit from its exact authorized file"))
+                    skip
+                }
+                aggregate_file = Val(SourceFile{id: source_file_id(unit.path), path: unit.path, source: file.source})
+            }
+            .CompilerGenerated -> {
+                if unit.file_index != -1 || name_find(auth_paths, jet_driver_physical_path(entry_root, unit.path)) != None {
+                    diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source unit aliases an authorized physical source", "generated source identities are distinct from immutable disk snapshots", "use a unique compiler-generated origin path"))
+                    skip
+                }
+                aggregate_file = jet_driver_find_generated_source_indexed(generated_sources, gen_paths, gen_slot, unit.path, ^diagnostics)
+                if aggregate_file == None {
+                    diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source unit has no exact generated text record", "generated source bytes must be preserved separately from authorized disk files", "retain the unique generated source record"))
+                    skip
+                }
+            }
+        }
+        aggregate: aggregate_file ?? skip
+        jet_driver_add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, aggregate, ^diagnostics)
+        aggregate_length: aggregate.source.count_bytes()
+        ^previous_generated_end: -1
+        loop segment in unit.source_segments {
+            segment_length: segment.generated.end - segment.generated.start
+            if segment.generated.start < 0 || segment.generated.end < segment.generated.start || segment.generated.end > aggregate_length || segment.source_start < 0 || segment.source_file == "" {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "source provenance is outside its aggregate source span or has no source origin", "generated spans and raw byte anchors are checked independently", "regenerate the source segment from its exact aggregate and origin bytes"))
+                skip
+            }
+            if segment.generated.start < previous_generated_end {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "source provenance spans overlap or are out of order", "each generated byte maps to at most one source segment", "sort the source segments and remove overlapping ranges"))
+            }
+            if segment.generated.end >= previous_generated_end {
+                previous_generated_end = segment.generated.end
+            }
+            if segment.line_starts.len() == 0 || segment.line_starts[0] != 0 {
+                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "source provenance has no line-zero byte offset", "line starts are fragment-local UTF-8 byte offsets", "provide line_starts beginning with zero"))
+            }
+            // One pass over the starts (indexing `segment.line_starts[i]` copied
+            // the whole list per index in emitted code: quadratic per segment).
+            // Every start after the first is checked against its predecessor,
+            // whatever the first value is.
+            ^previous_line_start: 0
+            ^first_line_start: true
+            loop line_start in segment.line_starts {
+                if !first_line_start && (line_start <= previous_line_start || line_start > segment_length) {
+                    diagnostics.push(jet_driver_diagnostic_without_span("E0003", "source provenance line starts are outside the exact generated fragment", "line starts are increasing fragment-local UTF-8 byte offsets", "regenerate line_starts from the exact source fragment"))
+                    break
+                }
+                first_line_start = false
+                previous_line_start = line_start
+            }
+            if segment.origin == {
+                .Snapshot -> {
+                    ^raw_found: JetDriverAuthorizedSourceFile?{None}
+                    physical: jet_driver_physical_path(entry_root, segment.source_file)
+                    if name_find(auth_paths, physical) == .Val(found_name) {
+                        aid: name_index(found_name)
+                        if auth_ambiguous[aid] {
+                            raw_found = jet_driver_find_snapshot_source_file(snapshot, unit.root_index, segment.source_file, ^diagnostics)
+                        } else if auth_root[aid] == unit.root_index {
+                            slot: auth_slot[aid]
+                            raw_found = if slot >= 0 -> Val(root.files[slot]) else -> Val(root.foreign_cache_files[-2 - slot])
+                        }
+                    }
+                    raw: raw_found ?? {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a snapshot source segment is absent from the authorized root or foreign cache snapshot", "physical source lookup uses only exact checked source records", "provide the matching immutable source or cache file"))
+                        skip
+                    }
+                    if raw.identity.len() == 0 || !jet_driver_valid_authority_relative_path(raw.relative_path) || raw.path != jet_driver_authority_path(root.canonical_path, raw.relative_path) {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source segment's physical origin is not bound to its canonical root", "source bytes and path identity come from the same checked open", "provide the exact authorized source record"))
+                        skip
+                    }
+                    raw_length: raw.source.count_bytes()
+                    if segment.source_start > raw_length || segment_length > raw_length - segment.source_start || !jet_driver_source_segment_matches(aggregate.source, segment, raw.source) {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a snapshot source segment does not match its exact raw source bytes", "provenance maps aggregate bytes to an in-bounds immutable physical source slice", "regenerate the aggregate from the authorized source fragment"))
+                        skip
+                    }
+                    raw_path: jet_driver_display_path(entry_root, raw.path)
+                    jet_driver_add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, SourceFile{id: source_file_id(raw_path), path: raw_path, source: raw.source}, ^diagnostics)
+                }
+                .CompilerGenerated -> {
+                    if name_find(auth_paths, jet_driver_physical_path(entry_root, segment.source_file)) != None {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated segment claims an authorized disk path", "compiler-produced text has a distinct non-disk identity", "give the generated segment a unique virtual origin"))
+                        skip
+                    }
+                    raw: jet_driver_find_generated_source_indexed(generated_sources, gen_paths, gen_slot, segment.source_file, ^diagnostics) ?? {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source segment has no exact generated text record", "generated source text and identity are retained explicitly", "retain the unique generated source record"))
+                        skip
+                    }
+                    raw_length: raw.source.count_bytes()
+                    if segment.source_start > raw_length || segment_length > raw_length - segment.source_start || !jet_driver_source_segment_matches(aggregate.source, segment, raw.source) {
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source segment does not match its exact generated bytes", "generated provenance remains bounded by its retained compiler output", "regenerate the segment from its exact compiler-generated source"))
+                        skip
+                    }
+                    jet_driver_add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, raw, ^diagnostics)
+                }
+            }
+        }
+    }
+    ^seen_generated: name_table()
+    ^seen_generated_count: [Int]{0}
+    loop generated in generated_sources {
+        gid: name_index(name_intern(^seen_generated, generated.path))
+        loop seen_generated_count.len() <= gid -> seen_generated_count.push(0)
+        loop _ in 0..<seen_generated_count[gid] {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two compiler-generated source records share one virtual identity", "generated source identity maps to one exact text payload", "give each generated source a unique identity"))
+        }
+        seen_generated_count[gid] = seen_generated_count[gid] + 1
+        if name_find(auth_paths, jet_driver_physical_path(entry_root, generated.path)) != None {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source record aliases an authorized disk path", "compiler output is never substituted for an authorized source record", "use a distinct generated-source identity"))
+        }
+        jet_driver_add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, generated, ^diagnostics)
+    }
+    JetDriverSourceFileCollection{files: files, diagnostics: diagnostics, complete: !jet_driver_has_errors(diagnostics)}
+}

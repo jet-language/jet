@@ -1,0 +1,432 @@
+// The static and special routes a method call takes before an ordinary
+// method: owner statics, callable fields, and allocator views.
+use jet_foundation.[
+    TASK_FORM_RECEIVER,
+    CallArg,
+    Diagnostic,
+    Expr,
+    Span,
+    SymbolKind,
+    Type,
+    expr_span,
+    type_name,
+    core_module_has_type,
+]
+
+sema_expr_try_method_static_routes: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck Never! {
+    // Resolve an identifier receiver once: a local or parameter binding never
+    // names a Core module, type owner, or static handle unless `.origin()` or
+    // closure `.reflect()` applies.
+    if receiver == .Ident(name, _, _) {
+        if sema_scope_resolve_index(check.scopes, name) == .Val(index) {
+            kind: check.scopes.bindings[index].symbol.kind
+            if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
+                // `.origin()` is retired: a `#Track` binding's origin is the compile-time
+                // fact `value.reflect().origin`, ahead of any method or root function `origin`.
+                if method == "origin" && args.len() == 0 && check.scopes.bindings[index].origin != None {
+                    check.diagnostics.push(sema_error("E0311", method_span, "`.origin()` is retired for tracked values", "a `#Track` binding's origin is a compile-time fact, not a method", "read `value.reflect().origin` in comptime code"))
+                    return SemaMethodSpecialCheck{handled: true, value: None}
+                }
+                if name != TASK_FORM_RECEIVER && name != "FieldError" && method != "reflect" {
+                    return SemaMethodSpecialCheck{handled: false, value: None}
+                }
+            } else if method == "origin" && args.len() == 0 && check.scopes.bindings[index].origin != None {
+                check.diagnostics.push(sema_error("E0311", method_span, "`.origin()` is retired for tracked values", "a `#Track` binding's origin is a compile-time fact, not a method", "read `value.reflect().origin` in comptime code"))
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+        }
+    }
+    task_surface: sema_taskgroup_check_surface_method(receiver, method, args, method_span, expected, ^check)
+    if task_surface.handled -> return task_surface
+
+    module_alias: if receiver == {
+        .Field(base, _, _, _) -> if base == {
+            .Ident(name, _, _) -> Val(name)
+            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        }
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+    }
+    alias: module_alias ?? ""
+
+    ^owner: if receiver == {
+        .Ident(name, _, _) -> name
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+    }
+    // `alias.Type.method(...)` names the same Core owner as bare `Type` when the
+    // aliased Core module exports that type.
+    ^qualified_owner: false
+    if alias != "" && sema_expr_core_module_alias_visible(alias, check.scopes) && receiver == .Field(_, leaf, _, _) {
+        if sema_call_core_import_module(check.environment.*, check.program.*, alias) == .Val(module_name) && core_module_has_type(module_name, leaf) {
+            owner = leaf
+            qualified_owner = true
+        }
+    }
+    // The Prelude `FieldError.under` framing helper.
+    if owner == "FieldError" && method == "under" {
+        return sema_data_check_field_error_under(args, method_span, expected, ^check)
+    }
+    // A prelude core type (`Reader`, `Dyn`, …) needs no `use`, so an unbound
+    // owner reaches the reserved constructors too; each route matches only its
+    // own owner names.
+    if owner != "" && (qualified_owner || sema_scope_resolve_index(check.scopes, owner) == None || sema_expr_canonical_type_binding(owner, check)) {
+        stream: sema_call_try_builtin_stream_static(owner, method, args, method_span, expected, ^check)
+        if stream.handled -> return stream
+        time: sema_call_try_clock_static_method(owner, method, args, method_span, expected, ^check)
+        if time.handled -> return time
+        if owner == "Dyn" && !sema_data_check_explicit_type_args("Dyn.{method}", type_args, 0, method_span, ^check.diagnostics) {
+            sema_data_check_discarded_arguments(args, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        data: sema_call_try_data_literal(Type.Named{name: owner}, method, args, method_span, expected, ^check)
+        if data.handled -> return data
+    }
+
+    game: sema_call_try_game_static(receiver, method, args, method_span, expected, ^check)
+    if game.handled -> return game
+
+    static: sema_call_try_static_method(receiver, method, method_span, owner_type_args, type_args, args, method_span, expected, ^check)
+    if static.handled -> return static
+
+    core: sema_expr_try_core_module_method(receiver, method, method_span, type_args, args, expected, ^check)
+    if core.handled -> return core
+    if receiver == .Ident(alias_name, alias_span, _) {
+        if sema_expr_core_module_alias_visible(alias_name, check.scopes) {
+            return sema_call_try_source_module_call(alias_name, alias_span, method, method, type_args, args, method_span, expected, ^check)
+        }
+        if sema_call_taken_over_file_member(alias_name, method, method_span, check) == .Val(taken) {
+            check.diagnostics.push(taken)
+            loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+    }
+    // `helper.internal.secret()`: a member of an inline module of an imported
+    // file module, lifted beside it under its member identity.
+    if receiver == .Field(base, submodule, _, _) && base == .Ident(alias_name, alias_span, _) {
+        if sema_expr_core_module_alias_visible(alias_name, check.scopes) && sema_call_source_import_inline_module(check, alias_name, submodule) {
+            return sema_call_try_source_module_call(alias_name, alias_span, sema_inline_member_name(submodule, method), "{submodule}.{method}", type_args, args, method_span, expected, ^check)
+        }
+        // `text.wrap.decorate()`: `text.wrap` is a function the module
+        // publishes, and a function has no methods.
+        if sema_expr_core_module_alias_visible(alias_name, check.scopes) && sema_call_module_member_is_function(check, alias_name, submodule) {
+            check.diagnostics.push(sema_error("E0311", method_span, "`{method}` isn't a method on this value", "`{alias_name}.{submodule}` is a function, and a function has no methods", "call `{alias_name}.{submodule}(…)` itself, or call an item that `{alias_name}` publishes"))
+            loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+    }
+    SemaMethodSpecialCheck{handled: false, value: None}
+}
+
+sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, method: String, owner_type_args: [Type], type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    // A secret-bearing crypto value is move-only and exposes no clone, encode,
+    // hash, debug or display method.
+    if (method == "clone" || method == "encode" || method == "hash" || method == "debug" || method == "display") && sema_call_reflection_secret_bearing(receiver_value.ty) {
+        check.diagnostics.push(sema_error("E0311", span, "`{method}` is forbidden on secret-bearing `{type_name(receiver_value.ty)}`", "secret-bearing cryptographic values are move-only and expose no clone, hash, serialization, Debug, or Display operation", "move the value to its next owner; use only a named `core.crypto.expert` exposure inside an audited `#Unsafe` region when raw bytes are required"))
+        sema_data_check_discarded_arguments(args, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    if method == "debug" && args.len() == 0 && type_args.len() == 0 {
+        debug: sema_call_try_debug_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+        if debug.handled -> return debug
+    }
+
+    // Dispatch on receiver type shape: List/Map/FixedList and primitive/structural
+    // types cannot match the 27 Named/Apply domain and handle routes.
+    if receiver_value.ty == {
+        .List(_) | .Map(_, _, _) | .FixedList(_, _) -> {
+            if method == "encode" || method == "encode_stored" || (method == "query" && receiver_value.ty == .List(_)) {
+                data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+                if data.handled -> return data
+            }
+            if method == "swizzle" && receiver_value.ty == .FixedList(_, _) {
+                swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+                if swizzle.handled -> return swizzle
+            }
+            collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, ^check)
+            if collections.handled -> return collections
+            if method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
+                concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, ^check)
+                if concurrency.handled -> return concurrency
+            }
+            value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+            if value_method.handled -> return value_method
+            builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+            if builtin.handled -> return builtin
+            return SemaMethodSpecialCheck{handled: false, value: None}
+        }
+        .String | .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Option(_) | .Result(_, _) | .Tuple(_) | .InlineRange(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> {
+            if method == "encode" || method == "encode_stored" {
+                data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+                if data.handled -> return data
+            }
+            if method == "abs" && receiver_value.ty == Type.Int {
+                int_abs: sema_call_try_int_abs_source(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+                if int_abs.handled -> return int_abs
+            }
+            // A child's optional `terminal` names its unwrap (E0311).
+            if method == "resize" && receiver_value.ty == .Option(inner) && sema_builtin_stream_receiver_leaf(inner) == "TerminalSession" {
+                check.diagnostics.push(sema_error("E0311", span, "`.resize()` needs `TerminalSession`, not `TerminalSession?`", "a child has a terminal session only when a terminal-backed launch succeeds", "unwrap the optional handle first, then call `session.resize(size)`"))
+                sema_handle_infer_args(args, ^check)
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+            value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+            if value_method.handled -> return value_method
+            builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+            if builtin.handled -> return builtin
+            return SemaMethodSpecialCheck{handled: false, value: None}
+        }
+        .Named(name) -> {
+            graph: check.program.registration_graph
+            if sema_registration_is_ordinary_user_type(graph, name) {
+                if method == "encode" || method == "encode_stored" {
+                    data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+                    if data.handled -> return data
+                }
+                if method == "as" {
+                    err_as: sema_expr_try_err_as(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+                    if err_as.handled -> return err_as
+                }
+                if method != "cast" && method != "swizzle" && method != "wait" && method != "start" && method != "read" && method != "write" && method != "set" && method != "clear" && method != "send" && method != "try_send" && method != "join" && method != "detach" && method != "para_map" && method != "para_filter" && method != "para_partition" && method != "para_fold" {
+                    value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+                    if value_method.handled -> return value_method
+                    builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+                    if builtin.handled -> return builtin
+                    return SemaMethodSpecialCheck{handled: false, value: None}
+                }
+            }
+        }
+        .Apply(_, _) | .Shared(_) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+
+    data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+    if data.handled -> return data
+
+    if sema_call_http_nominal_leaf(receiver_value.ty) == "HTTPRouter" {
+        route: sema_call_try_http_router(receiver, receiver_value, method, args, span, expected, ^check)
+        if route.handled -> return route
+    }
+    layout: sema_call_try_layout_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if layout.handled -> return layout
+    channel_value: sema_call_try_channel_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if channel_value.handled -> return channel_value
+    stream: sema_call_try_builtin_stream_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if stream.handled -> return stream
+    duration: sema_call_try_duration_source(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+    if duration.handled -> return duration
+    time: sema_call_try_clock_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if time.handled -> return time
+    app: sema_call_try_app_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if app.handled -> return app
+    reflection: sema_call_try_reflection_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if reflection.handled -> return reflection
+    compiler_value: sema_call_try_compiler_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if compiler_value.handled -> return compiler_value
+
+    reactive: sema_call_try_reactive_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if reactive.handled -> return reactive
+    event_handle: sema_call_try_event_handle_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if event_handle.handled -> return event_handle
+    if method == "cast" {
+        pointer_cast: sema_expr_try_pointer_cast(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+        if pointer_cast.handled -> return pointer_cast
+    }
+    if method == "add" {
+        pointer_add: sema_expr_try_pointer_add(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+        if pointer_add.handled -> return pointer_add
+    }
+    if method == "as" {
+        err_as: sema_expr_try_err_as(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+        if err_as.handled -> return err_as
+    }
+    // Complex is not Numeric; its magnitude is its own
+    // `abs` method (a Float), lowered to the MathBuiltin route `math.abs` uses.
+    if method == "abs" && receiver_value.ty == (Type.Named{name: "Complex"}) && args.len() == 0 {
+        magnitude: sema_tree_node(Type.Float, TExprKind.MathBuiltin{type_name: "Complex", function: "abs", args: [TExpr]{receiver_value}}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    }
+    game: sema_call_try_game_method(receiver, receiver_value, method, args, type_args, span, expected, ^check)
+    if game == .Val(game_check) {
+        if game_check.handled -> return game_check
+    }
+    if method == "swizzle" {
+        swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, ^check)
+        if swizzle.handled -> return swizzle
+    }
+    memory: sema_call_try_memory_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if memory.handled -> return memory
+    collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, ^check)
+    if collections.handled -> return collections
+    if method == "send" || method == "try_send" || method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
+        concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, ^check)
+        if concurrency.handled -> return concurrency
+    }
+    if receiver_value.ty == (Type.Named{name: "Group"}) {
+        task_group: sema_taskgroup_check_group_method(receiver, receiver_value.ty, method, args, span, ^check)
+        if task_group.handled -> return task_group
+    }
+    if method == "join" || method == "detach" {
+        task_handle: sema_taskgroup_check_task_method(receiver, receiver_value, method, args, span, expected, ^check)
+        if task_handle.handled -> return task_handle
+    }
+
+    value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if value_method.handled -> return value_method
+    builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, ^check)
+    if builtin.handled -> return builtin
+    SemaMethodSpecialCheck{handled: false, value: None}
+}
+
+// This rule a=A: the receiver type `.new(...)` takes from its expected type.
+sema_expr_inferred_new_owner: fn(expected: Type?) -> Type? {
+    ty: expected ?? return None
+    if ty == {
+        .Named(_) | .Apply(_, _) -> Val(ty)
+        .Shared(inner) -> Val(Type.Apply{name: "Shared", args: [Type]{inner}})
+        .List(inner) -> Val(Type.Apply{name: "List", args: [Type]{inner}})
+        .Map(key, _, value) -> Val(Type.Apply{name: "Map", args: [Type]{key, value}})
+        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> Val(Type.Named{name: type_name(ty)})
+        .Tagged(_, inner) -> if inner == {
+            .Named(_) | .Apply(_, _) -> Val(inner)
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        }
+        .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+// A callable field is the direct-call route only in the absence of a method.
+// Query declaration identity before visibility, inference, or argument shape:
+// a rejected method call must never become a successful field call.
+sema_expr_function_field: fn(receiver: Type, name: String, method_name: String, check: SemaBodyCheck) -> Bool {
+    // `run.pull(seed)` calls the run's Fn-typed `pull` field; `VJPRun` declares
+    // no methods.
+    if sema_expr_unwrap_tag(receiver) == .Apply(run_name, run_args) {
+        if run_name == "VJPRun" && run_args.len() == 1 {
+            run_field: sema_expression_vjp_run_field(run_args[0], name) ?? return false
+            return sema_call_type_is_function(run_field)
+        }
+    }
+    if !sema_expr_struct_field_callable(receiver, name, check) -> return false
+    if sema_expr_declares_nominal_method(check, sema_expr_unwrap_tag(receiver), method_name, false) {
+        return false
+    }
+    // Snapshot: a lone program's methods are its own declarations'.
+    if check.program.registration_graph.mode == .Snapshot {
+        type_name: sema_type_graph_base_name(sema_expr_unwrap_tag(receiver)) ?? return false
+        definition: sema_serde_type_definition(check.environment.*, check.program.*, type_name) ?? return false
+        loop declaration_index in 0..<check.environment.declarations.len() {
+            if check.environment.declarations[declaration_index].item == {
+                .Struct(value) -> {
+                    if value.name != definition.name -> skip
+                    loop method in value.methods {
+                        if method.name == method_name -> return false
+                    }
+                    loop block in value.trait_impls {
+                        loop method in block.methods {
+                            if method.name == method_name -> return false
+                        }
+                    }
+                }
+                .Impl(value) -> {
+                    if value.type_name != definition.name -> skip
+                    loop method in value.methods {
+                        if method.name == method_name -> return false
+                    }
+                }
+                .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            }
+        }
+        return true
+    }
+    graph: check.program.registration_graph
+    if sema_type_resolve_nominal_row_at(graph, receiver, sema_scope_caller_row(check.environment.*, graph)) == .Val(row) {
+        nominal: graph.modules[row.module_index].nominals[row.row]
+        loop method in nominal.methods {
+            if method.symbol.name == method_name -> return false
+        }
+        loop implementation_row in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
+            implementation: graph.modules[implementation_row.module_index].impls[implementation_row.row]
+            if implementation.target_identity_key != nominal.identity_key -> skip
+            loop method in implementation.methods {
+                if method.symbol.name == method_name -> return false
+            }
+            trait_symbol: implementation.trait_symbol ?? skip
+            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
+            trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
+            loop method in trait_nominal.trait_methods {
+                if method.declaration.name == method_name && (implementation.delegation_field != None || method.declaration.default_body != None) {
+                    return false
+                }
+            }
+        }
+        if nominal.source == .SourceAST(item) {
+            loop block in sema_registration_item_trait_blocks(item) {
+                trait_row: sema_checked_trait_nominal_row(graph, graph.modules[row.module_index].module_identity, block.trait_name) ?? skip
+                trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
+                loop method in trait_nominal.trait_methods {
+                    if method.declaration.name == method_name && (block.delegation_field != None || method.declaration.default_body != None) {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+// Whether `receiver`'s struct declares a field `name` of function type.
+sema_expr_struct_field_callable: fn(receiver: Type, name: String, check: SemaBodyCheck) -> Bool {
+    type_name_value: sema_type_graph_base_name(sema_expr_unwrap_tag(receiver)) ?? return false
+    definition: sema_serde_type_definition(check.environment.*, check.program.*, type_name_value) ?? return false
+    if definition.kind == .Struct(fields, _) {
+        loop field in fields {
+            if field.name == name {
+                return sema_call_type_is_function(sema_call_resolved_type(field.ty, check.environment.*, check.program.*))
+            }
+        }
+    }
+    false
+}
+
+// `value.field` written as a `.call(…)` receiver, where `value`'s type
+// declares both a callable field and a method named `field`: plain
+// parentheses would select the method, so `.call` selects the field.
+sema_expr_names_shadowed_callable_field: fn(receiver: Expr, receiver_value: TExpr, check: SemaBodyCheck) -> Bool {
+    if receiver == .Field(_, member, _, _) {
+        if receiver_value.kind == .Field(base, _) {
+            return sema_expr_struct_field_callable(base.ty, member, check) && !sema_expr_function_field(base.ty, member, member, check)
+        }
+    }
+    false
+}
+
+// Whether `receiver.method(…)` is an allocator's `alloc`, `try_alloc` or
+// `reset` on a name: those keep the arena's views.
+sema_expr_allocator_view_receiver: fn(receiver: Expr, method: String, check: SemaBodyCheck) -> Bool {
+    if method != "alloc" && method != "try_alloc" && method != "reset" -> return false
+    if receiver == .Ident(name, span, _) {
+        index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return false
+        ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return false
+        return sema_call_memory_allocator_name(ty) != None
+    }
+    false
+}
+
+sema_expr_receiver_has_method_footprint: fn(receiver: Expr, method: String, check: SemaBodyCheck) -> Bool {
+    ty: sema_stmt_return_known_type(receiver, check.environment.*, check.scopes) ?? return false
+    // Snapshot: a lone program's methods are its own declarations' (sema_call_local_method_candidates).
+    if check.program.registration_graph.mode == .Snapshot {
+        candidates: sema_call_local_method_candidates(check.environment.*, check.program.*, method, [Type]{}, [Type]{})
+        loop candidate in candidates {
+            if candidate.method.name == method && candidate.receiver_footprint != None {
+                return true
+            }
+        }
+        return false
+    }
+    graph: check.program.registration_graph
+    ^dummy_diags: [Diagnostic]{}
+    candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, ty, method, [Type]{}, [Type]{}, expr_span(receiver), check.environment.*, check.program.*, ^dummy_diags)
+    loop candidate in candidates {
+        if candidate.receiver_footprint != None -> return true
+    }
+    false
+}

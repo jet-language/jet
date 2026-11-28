@@ -1,0 +1,741 @@
+// Package namespaces: the members each module exposes, declared defaults,
+// the auto-derive policy, reserved roots, and package languages.
+use {
+    jet_foundation.[
+        CORE_BUILTINS_MODULE,
+        DeriveBodyItem,
+        Diagnostic,
+        Func,
+        ImportDecl,
+        Item,
+        NamedSpan,
+        NameTable,
+        Param,
+        Program,
+        compiler_threads_admit,
+        compiler_threads_joined,
+        compiler_threads_partition,
+        lint_auto_derive_name,
+        diagnostic_with_source_path,
+        name_count,
+        name_find,
+        name_index,
+        name_intern,
+        name_table,
+        name_table_sized,
+        TraitImplBlock,
+    ]
+    jet_sema.[
+        sema_registration_unit_family_type_names,
+        sema_source_words,
+        sema_source_wanted_words,
+        sema_module_meta_field_lines,
+    ]
+}
+
+// `policy: { lints: { deny: [auto_derive] } }` turns the package default off
+// for every struct, enum and distinct type its own files declare: only a
+// signed marker (`#Debug`, `#Codable`) or a handwritten implementation then
+// supplies a structural trait or a codec. A dependency keeps its own
+// package's default.
+jet_driver_apply_auto_derive_policy: fn(program: ^Program, unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo]) {
+    package_index: jet_driver_find_package_by_root(packages, unit.root_index) ?? return
+    if !packages[package_index].policy_lints_deny.contains(lint_auto_derive_name()) {
+        return
+    }
+    loop index in 0..<program.items.len() {
+        if program.items[index] == {
+            .Struct(definition) -> {
+                ^updated: definition
+                updated.auto_derive_default = false
+                program.items[index] = Item.Struct{value: updated}
+            }
+            .Enum(definition) -> {
+                ^updated: definition
+                updated.auto_derive_default = false
+                program.items[index] = Item.Enum{value: updated}
+            }
+            .Distinct(definition) -> {
+                ^updated: definition
+                updated.auto_derive_default = false
+                program.items[index] = Item.Distinct{value: updated}
+            }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+// The top-level names one package file contributes to its
+// package namespace, with their declaring spans, from item `from` on.
+jet_driver_namespace_item_names: fn(items: [Item], from: Int) -> [NamedSpan] Never! {
+    ^names: [NamedSpan]{}
+    loop (index, item) in items {
+        if index < from -> skip
+        if item == {
+            .Func(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .Struct(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .Enum(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .Distinct(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .TypeAlias(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .UnitFamily(value) -> {
+                loop member in sema_registration_unit_family_type_names(value) -> names.push(member)
+            }
+            .Trait(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .Tag(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .Const(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .ProtocolDecl(value) -> names.push(NamedSpan{name: value.name, span: value.name_span})
+            .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    names
+}
+
+// Whether `program` adds to its package more than the top-level names
+// jet_driver_namespace_item_names lists, which no spelling of a name shows
+// a use of: an impl, a conversion, a template, a module, a marker or fact,
+// an effect, a foreign block, a policy, a rule or a script body.
+jet_driver_program_adds_unnamed: fn(program: Program) -> Bool Never! {
+    if program.script_body.len() > 0 || program.policy_declarations.len() > 0 || program.user_policy_declarations.len() > 0 || program.applied_rules.len() > 0 || program.rule_facts.len() > 0 {
+        return true
+    }
+    loop item in program.items {
+        if item == {
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Const(_) | .ProtocolDecl(_) | .Test(_) -> {}
+            .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> return true
+        }
+    }
+    false
+}
+
+// The members of the entry's package that the build plan's staging compile
+// loads (JetDriverCompileRequest.build_entry_reach), by source-unit index:
+// the entry, which spells `entry_words`, then each member that declares a
+// top-level name a reached member spells, to a fixed point. A member that
+// adds to the package without a name (jet_driver_program_adds_unnamed),
+// that fails to parse, or that is the package's `package.jet` is always
+// reached. The other members parse here, as one wave, for their names and
+// words; the load parses the reached ones again. None (the entry's parse
+// spelled nothing): every member loads.
+jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], entry: Int, entry_words: JetDriverUnitWords?) -> [Bool]? {
+    entry_spelled: entry_words ?? return None
+    root: source_units[entry].root_index
+    ^members: [Int]{}
+    loop (index, unit) in source_units {
+        if index != entry && unit.root_index == root && jet_driver_unit_is_namespace_member(unit) {
+            members.push(index)
+        }
+    }
+    ^reached: [Bool]{}
+    loop _ in source_units -> reached.push(false)
+    reached[entry] = true
+    ^spelled: [String:Bool]{}
+    loop word in entry_spelled.words -> spelled[word] = true
+    // The members not reached yet, each with its top-level names and the
+    // words it spells.
+    ^waiting: [Int]{}
+    ^waiting_names: [[String]]{}
+    ^waiting_words: [[String]]{}
+    // The wave's results come back last-first: each pop is the next member.
+    ^interface: jet_driver_core_interface_index(false)
+    wave: jet_driver_parse_wave(request, source_units, members, 0, -1, -1, ^interface, name_table()) !! return None
+    ^parsed: wave.units.move()
+    loop index in members {
+        member: parsed.pop() ?? return None
+        found: member.words.move() ?? {
+            reached[index] = true
+            skip
+        }
+        if source_units[index].relative_path == "package.jet" || jet_driver_has_errors(member.parsed.diagnostics) || jet_driver_program_adds_unnamed(member.parsed.program) {
+            reached[index] = true
+            loop word in found.words -> spelled[word] = true
+            skip
+        }
+        ^names: [String]{}
+        loop named in jet_driver_namespace_item_names(member.parsed.program.items, 0) {
+            names.push(named.name)
+        }
+        waiting.push(index)
+        waiting_names.push(names.move())
+        waiting_words.push(found.words.move())
+    }
+    ^grew: true
+    loop grew {
+        grew = false
+        loop position in 0..<waiting.len() {
+            if reached[waiting[position]] -> skip
+            named: loop name in waiting_names[position] {
+                if spelled.get(name) != None {
+                    break true
+                }
+            } ?? false
+            if !named -> skip
+            reached[waiting[position]] = true
+            loop word in waiting_words[position] -> spelled[word] = true
+            grew = true
+        }
+    }
+    Val(reached.move())
+}
+
+// The first item of `module_row` that declares a name: a file module's
+// leading field lines set its Module record (sema_module_meta_field_lines).
+jet_driver_namespace_first_item: fn(module_row: JetDriverLoadedModule) -> Int Never! {
+    if module_row.declared_module == "" -> return 0
+    sema_module_meta_field_lines(module_row.program.items)
+}
+
+// The source bytes of one default (a parameter default or
+// precondition, or a field default or computed value) that a call or struct
+// literal splices into the calling module's body, where its names resolve.
+// `key` is the name the caller spells (function or method); "" marks a
+// default reached from every module: a field default (a literal or derived
+// `Default` may not spell its struct), a trait method's (dispatch may be
+// implicit), or one inside a template body (its generated owner may carry a
+// name no source spells). A default's range runs from the declared type to
+// the next declaration, so it covers the whole default expression.
+JetDriverDefaultRegion: struct {
+    key: String,
+    module_index: Int,
+    start: Int,
+    end: Int,
+}
+
+jet_driver_param_default_regions: fn(key: String, params: [Param], last_end: Int, module_index: Int, regions: ^[JetDriverDefaultRegion]) Never! {
+    loop index in 0..<params.len() {
+        if params[index].default == None -> skip
+        end: if index + 1 < params.len() -> params[index + 1].name_span.start else -> last_end
+        regions.push(JetDriverDefaultRegion{key: key, module_index: module_index, start: params[index].ty_span.end, end: end})
+    }
+}
+
+jet_driver_default_key: fn(template: Bool, name: String) -> String Never! {
+    if template -> return ""
+    // copy: the default key is a new owned String equal to `name`, the caller's declared name (a
+    // read parameter), which the caller keeps.
+    name.copy()
+}
+
+jet_driver_func_default_regions: fn(function: Func, template: Bool, module_index: Int, regions: ^[JetDriverDefaultRegion]) Never! {
+    key: jet_driver_default_key(template, function.name)
+    ^last_end: function.span.end
+    if function.return_type_span == .Val(span) -> last_end = span.start
+    jet_driver_param_default_regions(key, function.params, last_end, module_index, ^regions)
+    // A precondition is checked at each call site, in the caller's scope.
+    loop clause in function.pre {
+        end: if clause.message_span.end > clause.span.end -> clause.message_span.end else -> clause.span.end
+        regions.push(JetDriverDefaultRegion{key: key.copy(), module_index: module_index, start: clause.span.start, end: end})
+    }
+}
+
+jet_driver_default_regions: fn(items: [Item], template: Bool, module_index: Int, regions: ^[JetDriverDefaultRegion]) Never! {
+    loop item in items {
+        if item == {
+            .Func(function) -> {
+                jet_driver_func_default_regions(function, template, module_index, ^regions)
+            }
+            .Struct(definition) -> {
+                loop index in 0..<definition.fields.len() {
+                    field: definition.fields[index]
+                    if field.default == None && field.computed == None -> skip
+                    ^end: definition.span.end
+                    if index + 1 < definition.fields.len() {
+                        end = definition.fields[index + 1].name_span.start
+                    }
+                    loop method in definition.methods {
+                        if method.span.start > field.ty_span.end && method.span.start < end {
+                            end = method.span.start
+                        }
+                    }
+                    regions.push(JetDriverDefaultRegion{key: "", module_index: module_index, start: field.ty_span.end, end: end})
+                }
+                loop method in definition.methods {
+                    jet_driver_func_default_regions(method, template, module_index, ^regions)
+                }
+            }
+            .Enum(definition) -> {
+                loop method in definition.methods {
+                    jet_driver_func_default_regions(method, template, module_index, ^regions)
+                }
+            }
+            .Impl(definition) -> {
+                loop method in definition.methods {
+                    jet_driver_func_default_regions(method, template || definition.trait_name != None, module_index, ^regions)
+                }
+            }
+            .Trait(definition) -> {
+                loop method in definition.methods {
+                    jet_driver_param_default_regions("", method.params, method.span.end, module_index, ^regions)
+                }
+            }
+            .ExternRust(block) -> {
+                loop function in block.functions {
+                    jet_driver_param_default_regions(jet_driver_default_key(template, function.name), function.params, function.span.end, module_index, ^regions)
+                }
+            }
+            .CModule(block) -> {
+                loop function in block.functions {
+                    jet_driver_param_default_regions(jet_driver_default_key(template, function.name), function.params, function.span.end, module_index, ^regions)
+                }
+            }
+            .CodeModule(definition) -> {
+                jet_driver_default_regions(definition.body ?? [Item]{}, template, module_index, ^regions)
+            }
+            .GenericModule(definition) -> {
+                jet_driver_default_regions(definition.body, template, module_index, ^regions)
+            }
+            .TemplateLoop(definition) -> {
+                jet_driver_template_default_regions(definition.body, module_index, ^regions)
+            }
+            .MarkerDecl(definition) -> {
+                if definition.body == .Val(body) {
+                    jet_driver_template_default_regions(body, module_index, ^regions)
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .ModuleAlias(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+jet_driver_template_default_regions: fn(body: [DeriveBodyItem], module_index: Int, regions: ^[JetDriverDefaultRegion]) Never! {
+    loop entry in body {
+        if entry == {
+            .Item(item) -> { jet_driver_default_regions([Item]{item}, true, module_index, ^regions) }
+            .Loop(_, _, _, nested, _) -> {
+                jet_driver_template_default_regions(nested, module_index, ^regions)
+            }
+            .If(_, _, then_body, else_body, _) -> {
+                jet_driver_template_default_regions(then_body, module_index, ^regions)
+                if else_body == .Val(branch) {
+                    jet_driver_template_default_regions(branch, module_index, ^regions)
+                }
+            }
+            .Stmt(_) -> {}
+        }
+    }
+}
+
+// The names of other members each package member can reach,
+// stored as its `namespace_refs`. Semantic registration binds only these in
+// the member's module scope, so a module scope holds the names its body can
+// spell rather than every name of the package (M files x N names). A member
+// reaches a sibling name its source spells, or one spelled by a default that
+// a call or literal in it can splice in (closed over defaults of defaults);
+// registration adds the Prelude derive vocabulary and falls back to the whole
+// namespace for a module whose items come from a template elsewhere.
+// `members` and `owners` hold each package of two or more members: its
+// module positions and its name -> member position table.
+jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest, members: [[Int]], owners: [[String:Int]]) {
+    ^regions: [JetDriverDefaultRegion]{}
+    loop module_index in 0..<modules.len() {
+        jet_driver_default_regions(modules[module_index].program.items, false, module_index, ^regions)
+    }
+    // Default key -> slot of its words; each default keeps the words that
+    // name a namespace member or another default.
+    ^default_table: name_table()
+    ^default_has: [Bool]{false}
+    ^default_entries: [{key: String, slot: Int}]{}
+    ^default_words: [[String]]{}
+    ^default_seen: [NameTable]{}
+    loop region in regions {
+        id: name_index(name_intern(^default_table, region.key))
+        loop default_has.len() <= id -> default_has.push(false)
+        if default_has[id] -> skip
+        default_has[id] = true
+        slot: default_words.len()
+        default_entries.push({key: region.key, slot: slot})
+        default_words.push([String]{})
+        default_seen.push(name_table_sized(64))
+    }
+    default_entries.sort_by(fn(left: {key: String, slot: Int}, right: {key: String, slot: Int}) { left.key <=> right.key })
+    ^default_slots: [String:Int]{}
+    loop entry in default_entries -> default_slots[entry.key] = entry.slot
+    ^namespace_names: name_table()
+    loop table_index in 0..<members.len() {
+        loop module_index in members[table_index] {
+            loop name in modules[module_index].namespace_names {
+                ^_: name_intern(^namespace_names, name)
+            }
+        }
+    }
+    ^bytes: [U8]{}
+    ^bytes_module: -1
+    loop region in regions {
+        if region.module_index != bytes_module {
+            bytes = (jet_driver_source_unit_text(request, source_units[modules[region.module_index].source_unit_index]) ?? "").bytes()
+            bytes_module = region.module_index
+        }
+        slot: default_slots.get(region.key) ?? skip
+        ^words: [String]{}
+        sema_source_words(bytes, region.start, region.end, ^default_seen[slot], ^words)
+        loop word in words {
+            if name_find(namespace_names, word) != None || default_slots.get(word) != None {
+                default_words[slot].push(word)
+            }
+        }
+    }
+    ^always: [String]{}
+    if default_slots.get("") == .Val(slot) -> always = default_words[slot]
+    // Only a word a member of this package declares or that keys a default
+    // adds a ref or splices words in, so a member's source is read for those
+    // words alone; its refs, in order, are unchanged.
+    ^wanted: [NameTable]{}
+    loop table_index in 0..<members.len() {
+        ^table: name_table()
+        loop (name, _) in owners[table_index] -> ^_: name_intern(^table, name)
+        loop (name, _) in default_slots -> ^_: name_intern(^table, name)
+        wanted.push(table)
+    }
+    // One job per member, in table then member order; each reads only its
+    // own source, so the jobs run on the compiler threads.
+    ^jobs: [JetDriverReachJob]{}
+    ^targets: [Int]{}
+    ^weights: [Int]{}
+    ^total: 0
+    loop table_index in 0..<members.len() {
+        loop (position, module_index) in members[table_index] {
+            source: jet_driver_source_unit_text(request, source_units[modules[module_index].source_unit_index]) ?? ""
+            size: source.count_bytes()
+            weights.push(size)
+            total += size
+            jobs.push(JetDriverReachJob{table_index: table_index, position: position, source: source})
+            targets.push(module_index)
+        }
+    }
+    inputs: JetDriverReachShared{wanted: wanted.move(), owners: owners, default_slots: default_slots.move(), default_words: default_words.move(), always: always.move()}
+    workers: compiler_threads_admit(request.compiler_threads, jobs.len(), total, JET_DRIVER_REACH_MIN_BYTES, 0, 0)
+    ^refs: [[String]]{}
+    if workers <= 1 {
+        loop job in jobs -> refs.push(jet_driver_member_reach(inputs, job))
+    } else {
+        bounds: compiler_threads_partition(weights, workers)
+        ^parts: [Shared<JetDriverReachPart>]{}
+        loop part in 0..<workers {
+            ^part_jobs: [JetDriverReachJob]{}
+            loop index in bounds[part]..<bounds[part + 1] -> part_jobs.push(jobs[index])
+            parts.push(Shared{JetDriverReachPart{jobs: part_jobs.move(), refs: [[String]]{}}})
+        }
+        ^_: jet_driver_reach_parts(Shared{inputs}, parts, 0)!
+        loop part in parts {
+            permit: part.guard_edit()
+            loop row in permit.value.refs -> refs.push(row)
+        }
+    }
+    loop (index, module_index) in targets -> modules[module_index].namespace_refs = refs[index]
+}
+
+// A namespace reach thread is admitted for at least this many source bytes.
+JET_DRIVER_REACH_MIN_BYTES: 262144
+
+// What every namespace reach thread reads: per package table its wanted
+// words and name -> member position table, and the defaults' words.
+JetDriverReachShared: struct {
+    wanted: [NameTable],
+    owners: [[String:Int]],
+    default_slots: [String:Int],
+    default_words: [[String]],
+    always: [String],
+}
+
+// One member's reach: its package table, its position in it, its source.
+JetDriverReachJob: struct {
+    table_index: Int,
+    position: Int,
+    source: String,
+}
+
+// One thread's consecutive jobs and, after the scan, their refs in order.
+JetDriverReachPart: struct {
+    jobs: [JetDriverReachJob],
+    refs: [[String]],
+}
+
+// Reaches `parts[from..]`, one task per part and the last part on this
+// thread; returns how many parts ran.
+jet_driver_reach_parts: fn(inputs: Shared<JetDriverReachShared>, parts: [Shared<JetDriverReachPart>], from: Int) -> Int {
+    if from >= parts.len() - 1 -> return jet_driver_reach_part(inputs, parts[from])
+    ^reached: 0
+    task.group reach_threads {
+        head: task jet_driver_reach_part(inputs, parts[from])
+        reached = jet_driver_reach_parts(inputs, parts, from + 1)!
+        reached += compiler_threads_joined(head)
+    }
+    reached
+}
+
+// One thread: the refs of its part's members, in order.
+jet_driver_reach_part: fn(inputs: Shared<JetDriverReachShared>, part: Shared<JetDriverReachPart>) -> Int {
+    ^permit: part.guard_edit()
+    reads: inputs.guard_read()
+    ^out: [[String]]{}
+    loop job in permit.value.jobs -> out.push(jet_driver_member_reach(reads.value, job))
+    permit.value.refs = out.move()
+    1
+}
+
+// The sibling names one member reaches: the wanted words its source spells,
+// then those the defaults they key splice in, closed over defaults of
+// defaults; a word another member of its package declares is a ref.
+jet_driver_member_reach: fn(inputs: JetDriverReachShared, job: JetDriverReachJob) -> [String] Never! {
+    // Source words are never empty, so the table's id 0 never answers.
+    ^seen: name_table_sized(256)
+    ^words: [String]{}
+    sema_source_wanted_words(job.source.bytes(), inputs.wanted[job.table_index], ^seen, ^words)
+    loop word in inputs.always {
+        known: name_count(seen)
+        if name_index(name_intern(^seen, word)) < known -> skip
+        words.push(word.copy())
+    }
+    ^refs: [String]{}
+    ^cursor: 0
+    loop cursor < words.len() {
+        word: words[cursor]
+        cursor += 1
+        if inputs.owners[job.table_index].get(word) == .Val(owner) {
+            if owner != job.position -> refs.push(word.copy())
+        }
+        slot: inputs.default_slots.get(word) ?? skip
+        loop extra in inputs.default_words[slot] {
+            known_extra: name_count(seen)
+            if name_index(name_intern(^seen, extra)) < known_extra -> skip
+            words.push(extra.copy())
+        }
+    }
+    refs
+}
+
+jet_driver_path_leaf: fn(path: String) -> String Never! {
+    ^parts: path.split("/").to_list()
+    parts.pop() ?? path
+}
+
+// Make every package one namespace. A name declared in two member files is
+// E0624 and a library package declaring `run: fn` is E0625. Each member records
+// its package (`namespace`), the names it contributes (`namespace_names`) and
+// the command functions it keeps to itself (`namespace_private`, which sema
+// doesn't refuse as E0105 against a sibling's same name); semantic registration
+// keeps ONE name -> declaring member table per package and consults it after a
+// module's own declarations and imports. No member receives import rows or
+// edges for its siblings.
+jet_driver_bind_package_namespaces: fn(
+    modules: ^[JetDriverLoadedModule],
+    source_units: [JetDriverSourceUnit],
+    packages: [JetDriverPackageInfo],
+    request: JetDriverCompileRequest,
+    diagnostics: ^[Diagnostic],
+) -> Bool {
+    // Packages of two or more members, for jet_driver_namespace_reach.
+    ^shared_members: [[Int]]{}
+    ^shared_owners: [[String:Int]]{}
+    loop package in packages {
+        ^members: [Int]{}
+        loop module_index in 0..<modules.len() {
+            unit: source_units[modules[module_index].source_unit_index]
+            if unit.root_index == package.root_index && jet_driver_unit_is_namespace_member(unit) {
+                members.push(module_index)
+            }
+        }
+        if members.len() == 0 -> skip
+        // One `run: fn` per package, unless the manifest names each entry
+        // (owner ruling B, like Cargo `[[bin]]`): `.Executable{ entry:
+        // tool.run }` keeps `tool.jet`'s `run` its own. A package-root command
+        // home (`run.jet`, `build.jet`, `dev.jet`, `test.jet`) keeps its
+        // command function too, and so does any file's build entry
+        // `build: fn(b: Build)`: the build query reports two of them (E3520).
+        // The `run: fn` an entry file's top-level statements become, whose
+        // name is zero-width, stays its file's own: beside another `run` in
+        // the package it is E0621 (sema_check_script_entries). A page file
+        // under one of the package's `.routes(from:)` roots keeps its
+        // `page: fn` too: file routing gives every such file its own page.
+        ^names: [[NamedSpan]]{}
+        route_directories: jet_driver_package_route_directories(modules, source_units, members, request.authorized_sources)
+        loop module_index in members {
+            unit: source_units[modules[module_index].source_unit_index]
+            named_entry: loop entry_module in package.outputs.entry_modules {
+                if entry_module == unit.module_name {
+                    break true
+                }
+            } ?? false
+            role_command: if unit.relative_path == {
+                "run.jet" -> "run"
+                "build.jet" -> "build"
+                "dev.jet" -> "dev"
+                "test.jet" -> "test"
+                else -> ""
+            }
+            route_page: jet_driver_unit_is_route_page(unit, request.authorized_sources, route_directories)
+            ^member_names: [NamedSpan]{}
+            ^member_private: [String]{}
+            build_entry: loop item in modules[module_index].program.items {
+                if jet_driver_item_is_build_entry(item) {
+                    break true
+                }
+            } ?? false
+            loop declared in jet_driver_namespace_item_names(modules[module_index].program.items, jet_driver_namespace_first_item(modules[module_index])) {
+                if (named_entry && declared.name == "run") || declared.name == role_command || (build_entry && declared.name == "build") || (declared.name == "run" && declared.span.start == declared.span.end) || (route_page && declared.name == "page") {
+                    member_private.push(declared.name)
+                    skip
+                }
+                member_names.push(declared)
+            }
+            names.push(member_names)
+            modules[module_index].namespace_private = member_private
+        }
+        ^owner_table: name_table()
+        ^owner_first: [Int]{-1}
+        ^owner_entries: [{name: String, pos: Int}]{}
+        loop position in 0..<names.len() {
+            loop declared in names[position] {
+                id: name_index(name_intern(^owner_table, declared.name))
+                loop owner_first.len() <= id -> owner_first.push(-1)
+                first: owner_first[id]
+                if first >= 0 {
+                    if first == position -> skip
+                    unit: source_units[modules[members[position]].source_unit_index]
+                    other: source_units[modules[members[first]].source_unit_index]
+                    package_name: jet_driver_path_leaf(request.authorized_sources.roots[package.root_index].canonical_path)
+                    diagnostics.push(jet_driver_diagnostic_at_source("E0624", Val(declared.span), unit.path, 0, "`{declared.name}` is declared in two files of package `{package_name}`", "the files of one package share one namespace, so each top-level name belongs to exactly one file; the other declaration is in `{other.relative_path}`.", "rename one of the declarations, or keep only one of them."))
+                    return false
+                }
+                owner_first[id] = position
+                owner_entries.push({name: declared.name, pos: position})
+            }
+        }
+        owner_entries.sort_by(fn(left: {name: String, pos: Int}, right: {name: String, pos: Int}) { left.name <=> right.name })
+        ^owners: [String:Int]{}
+        loop entry in owner_entries -> ^_: owners.add(entry.name, entry.pos)
+        // A library package has no `run: fn`, not even in a `run.jet` home.
+        if package.outputs.library && !package.outputs.executable {
+            loop module_index in members {
+                loop declared in jet_driver_namespace_item_names(modules[module_index].program.items, jet_driver_namespace_first_item(modules[module_index])) {
+                    if declared.name != "run" -> skip
+                    unit: source_units[modules[module_index].source_unit_index]
+                    diagnostics.push(jet_driver_diagnostic_at_source("E0625", Val(declared.span), unit.path, 0, "a library package can't declare `run: fn`", "a package is one namespace: an executable package has one `run: fn`, or one in each entry file its `outputs` name, and a library package, which other code imports, has none.", "move the program into its own package or a loose file that uses this library, or make this package an executable."))
+                    return false
+                }
+            }
+        }
+        namespace: source_units[modules[members[0]].source_unit_index].package_identity
+        loop position in 0..<members.len() {
+            modules[members[position]].namespace = namespace.copy()
+            modules[members[position]].namespace_names = loop declared in names[position] -> declared.name
+        }
+        if members.len() > 1 {
+            shared_members.push(members)
+            shared_owners.push(owners)
+        }
+    }
+    if shared_members.len() > 0 {
+        jet_driver_namespace_reach(^modules, source_units, request, shared_members, shared_owners)!
+    }
+    true
+}
+
+// An embedded library source module's identity is its module name under the
+// embedded library root, so renaming or moving its source file changes no
+// nominal identity and no runtime symbol.
+jet_driver_unit_module_identity: fn(unit: JetDriverSourceUnit) -> String Never! {
+    if !jet_driver_unit_is_embedded(unit) {
+        return jet_driver_module_identity(unit.package_identity, unit.path)
+    }
+    if unit.file_index < 0 -> return unit.path
+    jet_driver_core_source_owner_key(unit.module_name)
+}
+
+jet_driver_core_source_owner_key: fn(module_name: String) -> String Never! {
+    "{JET_DRIVER_CORE_SOURCE_ROOT}/{module_name}"
+}
+
+// The Core module an import names, including a selective `use core.x.[T]`
+// import. A `jet.runtime.<m>` interface module loads through the same Core unit
+// lookup (RuntimeInterface.jet).
+jet_driver_core_import_module: fn(declaration: ImportDecl) -> String? {
+    ^name: ""
+    if declaration.kind == {
+        .Module(module_name, _) -> name = module_name
+        .Unqualified(module_alias, _, _, _, _) -> name = module_alias
+        .File(_, _) -> return None
+    }
+    if name == "core" || name == "app" || name == CORE_BUILTINS_MODULE || name.starts_with("core.") || name.starts_with("{CORE_BUILTINS_MODULE}.") || jet_driver_runtime_interface_module(name) {
+        return Val(name)
+    }
+    None
+}
+
+// A file or local module import may not bind a root of `reserved` (E1002):
+// JET_DRIVER_RESERVED_ROOTS as each unit loads, then the roots of the languages the
+// loaded packages declare (jet_driver_check_package_languages). Selective imports
+// load nothing, Core paths are resolved by the Core unit lookup (E1001), and target
+// profiles are compiler-owned namespaces.
+jet_driver_check_reserved_import: fn(declaration: ImportDecl, reserved: [String], diagnostics: ^[Diagnostic]) -> Bool {
+    if declaration.kind == .Unqualified(_, _, _, _, _) -> return true
+    if jet_driver_core_import_module(declaration) != None -> return true
+    if declaration.kind == .Module(profile, _) {
+        if profile == "board.sensor_v1" || profile == "board.virt_aarch64" -> return true
+    }
+    alias: declaration.alias
+    if reserved.contains(alias) {
+        diagnostics.push(jet_driver_diagnostic("E1002", declaration.alias_span, "`{alias}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "rename the module, or import it as `other_name: …`"))
+        return false
+    }
+    if declaration.kind == .Module(name, span) {
+        root: name.split(".").to_list()[0]
+        if reserved.contains(root) {
+            diagnostics.push(jet_driver_diagnostic("E1002", span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
+            return false
+        }
+    }
+    true
+}
+
+// A language a package declares (a top-level type's `impl Language` block)
+// reserves its root as Core's do: once every unit is loaded, the roots
+// JET_DRIVER_RESERVED_ROOTS does not already hold, then E1002 for each import of a
+// package's module that binds one, wherever the declaring package loaded.
+// Returns whether no import took one.
+jet_driver_check_package_languages: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], diagnostics: ^[Diagnostic]) -> Bool {
+    ^languages: [String]{}
+    loop loaded in modules {
+        if loaded.source_unit_index < 0 || jet_driver_unit_is_embedded(source_units[loaded.source_unit_index]) {
+            skip
+        }
+        loop item in loaded.program.items {
+            if item == .Struct(definition) {
+                loop block in definition.trait_impls {
+                    root: jet_driver_language_root(block) ?? skip
+                    if !JET_DRIVER_RESERVED_ROOTS.contains(root) && !languages.contains(root) {
+                        languages.push(root)
+                    }
+                }
+            }
+        }
+    }
+    if languages.len() == 0 -> return true
+    ^clean: true
+    loop loaded in modules {
+        if loaded.source_unit_index < 0 -> skip
+        unit: source_units[loaded.source_unit_index]
+        if jet_driver_unit_is_embedded(unit) -> skip
+        ^scoped_imports: [JetDriverScopedImport]{}
+        jet_driver_scoped_imports(loaded.program.imports, loaded.program.items, "", true, ^scoped_imports)
+        loop scoped in scoped_imports {
+            if jet_driver_is_foreign_provider_import(scoped.declaration) -> skip
+            start: diagnostics.len()
+            if !jet_driver_check_reserved_import(scoped.declaration, languages, ^diagnostics) {
+                diagnostics[start] = diagnostic_with_source_path(diagnostics[start], unit.path, 0)
+                clean = false
+            }
+        }
+    }
+    clean
+}
+
+// The root an `impl Language` block supplies as one plain string, else None.
+jet_driver_language_root: fn(block: TraitImplBlock) -> String? {
+    if block.trait_name != "Language" -> return None
+    loop constant in block.constants {
+        if constant.name == "root" && constant.value == .Str(parts, _, _) {
+            if parts.len() == 1 && parts[0] == .Lit(text) -> return Val(text)
+        }
+    }
+    None
+}

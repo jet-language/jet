@@ -1,0 +1,471 @@
+// Parsing one source unit: user units with their inline carrier and Core
+// demand, generated and replaced files, and Core and prelude sources.
+use {
+    jet_foundation.[
+        DIAGNOSTIC_LINT,
+        CompilerThreads,
+        Diagnostic,
+        Item,
+        Marker,
+        NameTable,
+        ParseResult,
+        Program,
+        Span,
+        ast_program,
+        compiler_take_rows,
+        core_module_has_member,
+        owned_trait,
+        name_table,
+        name_pool_adopt,
+    ]
+    jet_lexer.[
+        lex,
+        lex_generated_threads,
+        lex_threads,
+    ]
+    jet_parser.[
+        parse_lexed_with_source,
+        parse_lexed_with_source_threads,
+        parser_line_starts,
+    ]
+    jet_sema.[
+        SemaSourceOrigin,
+        SemaUnitSourceMentions,
+        sema_cli_entry_expand,
+        sema_marker_rules_applied_row,
+        sema_core_error_family_member,
+    ]
+    jet_pkg_model.[pkg_build_entry_source]
+}
+
+// One thread; the entry the `Never!` source queries call (no thread spawn).
+jet_driver_parse_user_unit: fn(text: String, retain_demand: Bool) -> JetDriverParsedUnit {
+    carrier: jet_driver_inline_package(text)
+    if carrier.error == .Val(diagnostic) {
+        return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{diagnostic}}, demand: jet_driver_empty_core_identifier_demand()}
+    }
+    source: if carrier.found -> jet_driver_mask_inline_package(text, carrier).bytes() else -> text.bytes()
+    lexed: lex(source)
+    ^demand: jet_driver_empty_core_identifier_demand()
+    if retain_demand {
+        jet_driver_collect_core_identifier_demand(lexed.tokens, lexed.tables, ^demand, true)
+    }
+    tokens: lexed.tokens.len()
+    line_starts: parser_line_starts(source)
+    lines: line_starts.len() - 1
+    // A lexer error ends the frontend before the parse, so a broken token never
+    // cascades into parse errors.
+    if jet_driver_has_errors(lexed.diagnostics) {
+        return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: lexed.diagnostics}, demand: demand.move(), lines: lines, tokens: tokens, line_starts: line_starts.move()}
+    }
+    parsed: parse_lexed_with_source(lexed, source, line_starts)
+    JetDriverParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: lines, tokens: tokens, line_starts: line_starts.move()}
+}
+
+// jet_driver_parse_user_unit on the compiler threads: a large unit lexes in
+// source chunks (lex_threads, which also yields the newline table) and its
+// parse splits at item boundaries (parse_lexed_with_source_threads).
+// Fallible like every thread-spawning step of the parse wave.
+jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
+    // The one copy of the file's bytes: the carrier scan reads it, the mask
+    // blanks it in place, the lexer and parser read it.
+    ^source: text.bytes()
+    carrier: jet_driver_inline_package_threads(text, source, threads)!
+    if carrier.error == .Val(diagnostic) {
+        return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{diagnostic}}, demand: jet_driver_empty_core_identifier_demand()}
+    }
+    if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
+    ^lexed: lex_threads(source, threads)!
+    tokens: lexed.lexed.tokens.len()
+    lines: lexed.line_starts.len() - 1
+    // A lexer error ends the frontend before the parse.
+    if jet_driver_has_errors(lexed.lexed.diagnostics) {
+        return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: lexed.lexed.diagnostics}, demand: jet_driver_empty_core_identifier_demand(), lines: lines, tokens: tokens, line_starts: lexed.line_starts.move()}
+    }
+    name_pool_adopt(^lexed.lexed.tables.names, shared, ^own)
+    spellings: jet_driver_unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
+    scanned: jet_driver_collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, retain_demand, true, threads)!
+    demand: scanned.demand.move()
+    ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, lexed.runs, threads)!
+    // A typed `run: fn(args: T)` or typed Output entry gets its generated argv entry.
+    if !jet_driver_has_errors(parsed.diagnostics) -> sema_cli_entry_expand(^parsed.program)
+    words: jet_driver_unit_words(spellings.move(), [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
+    JetDriverParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: lines, tokens: tokens, line_starts: lexed.line_starts.move(), words: Val(words.move())}
+}
+
+// A user source parse: the inline carrier is masked; a structure failure
+// replaces the parse.
+jet_driver_parse_user_source: fn(text: String) -> ParseResult {
+    unit: jet_driver_parse_user_unit(text, false)
+    unit.parsed.move()
+}
+
+// One unit's parse input, resolved before any parse runs so a parse thread
+// reads only its own source text, never the request.
+JetDriverParseJob: enum {
+    Source(text: String),
+    RuntimeEntry(text: String),
+    Prelude(text: String),
+    Core(text: String, module_name: String, owned_members: [String], runtime: Bool, tested: Bool),
+    CoreInterfaced(text: String, module_name: String, owned_members: [String], runtime: Bool, path: String, interface: [U8], fragments_at: Int),
+    Missing,
+}
+
+// A user source file.
+// A byte-identical installed runtime entry; keeps its own test controls.
+// A Compiler/Prelude source checked as the compiler embeds it
+// (`jet check --prelude`).
+// An embedded Core module; runtime units retain every function. A
+// `tested` unit is the Core source a `jet test` of that file runs
+// (JetDriverCompileRequest.core_tests): it keeps its #Test controls.
+// An embedded Core module of a load that reaches Core by use, with the
+// block of the host's interface for its `path` (CoreInterface.jet) and
+// where the unit's ready parses start in it.
+// A Core unit whose row is out of range: an empty program.
+
+jet_driver_generated_module_path: fn(package_identity: String, relative_path: String) -> String Never! {
+    "<build-generated>/{package_identity}/{relative_path}"
+}
+
+jet_driver_source_unit_text: fn(request: JetDriverCompileRequest, unit: JetDriverSourceUnit) -> String? Never! {
+    if unit.embedded {
+        if unit.file_index < 0 || unit.file_index >= request.core_sources.len() -> return None
+        return request.core_sources[unit.file_index].try_source()
+    }
+    if unit.source_origin == SemaSourceOrigin.CompilerGenerated {
+        loop generated in request.generated_modules {
+            if generated.package_identity == unit.package_identity && generated.relative_path == unit.relative_path && jet_driver_generated_module_path(generated.package_identity, generated.relative_path) == unit.path {
+                return Val(generated.source)
+            }
+        }
+        return None
+    }
+    if unit.root_index < 0 || unit.root_index >= request.authorized_sources.roots.len() {
+        return None
+    }
+    files: request.authorized_sources.roots[unit.root_index].files
+    if unit.file_index < 0 || unit.file_index >= files.len() -> return None
+    if jet_driver_file_has_replaced(request, files[unit.file_index].path) {
+        return Val(jet_driver_withdraw_replaced(request, files[unit.file_index].path, files[unit.file_index].source))
+    }
+    Val(files[unit.file_index].source)
+}
+
+// Whether a `meta.rewrite_body` module replaces a function of the
+// authorized file at `path` (JetDriverReplacedFunction).
+jet_driver_file_has_replaced: fn(request: JetDriverCompileRequest, path: String) -> Bool Never! {
+    loop generated in request.generated_modules {
+        if generated.replaces == .Val(replaced) && replaced.path == path -> return true
+    }
+    false
+}
+
+// `source`, the authorized file at `path`, with each function a
+// `meta.rewrite_body` module replaces blanked.
+jet_driver_withdraw_replaced: fn(request: JetDriverCompileRequest, path: String, source: String) -> String Never! {
+    ^bytes: source.bytes()
+    loop generated in request.generated_modules {
+        replaced: generated.replaces ?? skip
+        if replaced.path != path || replaced.start < 0 || replaced.end > bytes.len() || replaced.start >= replaced.end {
+            skip
+        }
+        jet_driver_blank_bytes(^bytes, replaced.start, replaced.end)
+    }
+    // A replaced function starts and ends at ASCII bytes, and every byte
+    // between becomes a space or keeps its line ending, so the text stays UTF-8.
+    String.from_bytes(bytes) !! source.copy()
+}
+
+// Whether `relative_path` is a package's `package.jet` whose `source` declares
+// a top-level `build: fn` beside its manifest blocks.
+jet_driver_is_build_manifest: fn(relative_path: String, source: String) -> Bool Never! {
+    relative_path == "package.jet" && pkg_build_entry_source(source) != None
+}
+
+// `interface` is what the load has read of the host's Core interface: an
+// embedded library unit of a load that reads it takes its block along.
+jet_driver_parse_job: fn(request: JetDriverCompileRequest, unit: JetDriverSourceUnit, runtime_entry: Bool, prelude_entry: Bool, interface: ^JetDriverCoreInterfaceIndex) -> JetDriverParseJob {
+    if !unit.embedded {
+        text: jet_driver_source_unit_text(request, unit) ?? return JetDriverParseJob.Missing
+        // A `package.jet` unit parses as its `build: fn` declarations alone, at
+        // their own byte offsets (the manifest blocks are blanked).
+        parsed_text: if unit.source_origin == SemaSourceOrigin.Snapshot && jet_driver_is_build_manifest(unit.relative_path, text) -> pkg_build_entry_source(text) ?? text else -> text
+        if prelude_entry -> return JetDriverParseJob.Prelude{text: parsed_text}
+        if runtime_entry -> return JetDriverParseJob.RuntimeEntry{text: parsed_text}
+        return JetDriverParseJob.Source{text: parsed_text}
+    }
+    if unit.file_index < 0 || unit.file_index >= request.core_sources.len() {
+        return JetDriverParseJob.Missing
+    }
+    row: request.core_sources[unit.file_index]
+    text: row.try_source() ?? return JetDriverParseJob.Missing
+    tested: request.core_tests != "" && row.path == request.core_tests
+    if interface.on && !tested && request.core_interface == .Val(reader) {
+        block: jet_driver_core_interface_block(reader, ^interface, unit.file_index, row.path)
+        if block.len() > 0 {
+            return JetDriverParseJob.CoreInterfaced{text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, path: row.path, interface: block, fragments_at: jet_driver_core_interface_fragments_at(interface, unit.file_index)}
+        }
+    }
+    JetDriverParseJob.Core{text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: tested}
+}
+
+jet_driver_parse_job_bytes: fn(job: JetDriverParseJob) -> Int Never! {
+    if job == {
+        .Source(text) -> text.len()
+        .RuntimeEntry(text) -> text.len()
+        .Prelude(text) -> text.len()
+        .Core(text, _, _, _, _) -> text.len()
+        .CoreInterfaced(text, _, _, _, _, _, _) -> text.len()
+        .Missing -> 0
+    }
+}
+
+// `threads` are the compiler threads a parse may split one unit across
+// (parse_lexed_with_source_threads); a wave that already runs its
+// units on several threads parses each unit on one.
+jet_driver_parse_one: fn(job: JetDriverParseJob, threads: CompilerThreads) -> JetDriverParsedUnit {
+    ^own: name_table()
+    jet_driver_parse_unit(job, threads, name_table(), ^own)!
+}
+
+// jet_driver_parse_one for one unit of a wave: its spellings' Strings come
+// from the load's spelling pool (name_pool_adopt): `shared`, and `own`,
+// which gains the ones it met first.
+jet_driver_parse_unit: fn(job: JetDriverParseJob, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
+    if job == {
+        .Source(text) -> jet_driver_parse_user_unit_threads(text, true, threads, shared, ^own)!
+        .RuntimeEntry(text) -> jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)!
+        .Prelude(text) -> jet_driver_parse_prelude_source(text, threads, shared, ^own)!
+        .Core(text, module_name, owned_members, runtime, tested) -> jet_driver_parse_core_source(text, module_name, owned_members, runtime, tested, None, threads, shared, ^own)!
+        .CoreInterfaced(text, module_name, owned_members, runtime, path, interface, fragments_at) -> jet_driver_parse_core_source(text, module_name, owned_members, runtime, false, jet_driver_core_interface_block_unit(interface, path, fragments_at), threads, shared, ^own)!
+        .Missing -> JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
+    }
+}
+
+// Parse one embedded Core module. Source metadata selects the public members
+// that have crossed the Core cutover: private helpers and declarations stay,
+// but a public function outside `owned_members` is dropped so its calls keep
+// the compiler-owned route. Parser lints never reach user output. An `entry`
+// is the unit a `jet test` runs (an exact runtime entry, or the tested Core
+// source): it keeps its `#Test` controls and is reached whole. Any other
+// unit holds back the declarations the load parses only once it reaches
+// them (jet_driver_reach_hold). A unit whose `interface` rows are its
+// text's (jet_driver_core_interface_matches) takes its words, demand, line
+// count and the import names its text spells from them and parses only its
+// declaration heads: it reads their program from the rows when they hold
+// one, lexing nothing; else each body's interior is blanked, so its token
+// count is the heads' it lexed. The load takes the bodies it keeps from the
+// unit's ready parses (jet_driver_core_restore_bodies). Should its heads
+// hold other declarations than its rows do, it parses whole. A whole parse
+// with `keep_dropped` hands back the items it leaves out
+// (jet_driver_parse_core_text).
+jet_driver_parse_core_source: fn(text: String, module_name: String, owned_members: [String], runtime: Bool, entry: Bool, interface: JetDriverCoreInterfaceUnit?, threads: CompilerThreads, shared: NameTable, own: ^NameTable, keep_dropped: Bool{false}) -> JetDriverParsedUnit {
+    source: text.bytes()
+    rows: interface ?? jet_driver_core_interface_none()
+    lazy: !entry && jet_driver_core_interface_matches(rows, module_name, source)
+    decoded: if lazy && rows.heads.len() > 0 -> jet_driver_core_heads_program(rows.heads) else -> None
+    if decoded == {
+        .Val(program) -> jet_driver_core_heads_unit(program, rows.move(), source)
+        None -> jet_driver_parse_core_text(text, source.move(), module_name, owned_members, rows.move(), threads, shared, ^own, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped)!
+    }
+}
+
+// A lazy unit whose interface `rows` hold its heads' `program`: what its
+// heads parse gives, but that it lexed no token.
+jet_driver_core_heads_unit: fn(program: Program, rows: ^^JetDriverCoreInterfaceUnit, source: [U8]) -> JetDriverParsedUnit {
+    item_ends: jet_driver_core_item_ends(program.items)
+    ^unit: JetDriverParsedUnit{parsed: ParseResult{program: program, diagnostics: [Diagnostic]{}}, demand: rows.demand.move(), lines: rows.lines, line_starts: parser_line_starts(source), words: Val(rows.words.move()), lazy: rows.bodies.move(), item_ends: item_ends, holds: rows.holds, from_heads: true, decoded: true}
+    unit.parsed.program.used_import_names = rows.used_import_names.move()
+    unit.ready_regions = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.regions.move()})
+    unit.ready_held = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.held_parses.move()})
+    unit.mentions = rows.mentions.move()
+    unit
+}
+
+// jet_driver_parse_core_source's parse of the bytes `text_bytes` of `text`,
+// from its declaration heads when `lazy`. With `keep_dropped`, the items the
+// unit leaves out of its program (a public function it doesn't own, a `#Test`
+// outside an entry) come back as `dropped`, each at its place among the
+// parsed items (`dropped_at`), so the Core interface rebuilds the whole
+// parse from them (jet_driver_core_interface_rows).
+jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows: ^^JetDriverCoreInterfaceUnit, threads: CompilerThreads, shared: NameTable, own: ^NameTable, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}) -> JetDriverParsedUnit {
+    ^source: text_bytes.move()
+    carrier: jet_driver_inline_package_threads(text, source, threads)!
+    if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
+    if lazy {
+        loop body in rows.bodies -> jet_driver_blank_bytes(^source, body.start + 1, body.end - 1)
+    }
+    ^lexed: lex_generated_threads(source, threads)!
+    name_pool_adopt(^lexed.lexed.tables.names, shared, ^own)
+    tokens: lexed.lexed.tokens.len()
+    lines: if lazy -> rows.lines else -> lexed.line_starts.len() - 1
+    ^spellings: JetDriverSpellings{table: name_table(), starts: [Int]{}, keys: [Int]{}}
+    if !lazy {
+        spellings = jet_driver_unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
+    }
+    ^scanned: jet_driver_collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, !lazy, entry, threads)!
+    ^demand: scanned.demand.move()
+    if lazy -> demand = rows.demand.move()
+    part_members: if module_name.starts_with("__") -> owned_members else -> [String]{}
+    routes: jet_driver_core_routes(module_name)
+    ^held: JetDriverReachHeld{declarations: [JetDriverReachDeclaration]{}, dropped: [Span]{}}
+    if !entry && !no_hold {
+        held = jet_driver_reach_hold(^scanned.lexed, if runtime -> "" else -> module_name, owned_members, part_members, routes)
+    }
+    // The lexer's runs index the tokens before the hold took any out.
+    ^runs: lexed.runs
+    if held.declarations.len() > 0 || held.dropped.len() > 0 {
+        runs = [Int]{0, scanned.lexed.tokens.len()}
+    }
+    ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, runs, threads)!
+    ^kept: [Item]{}
+    // What the imports and the dropped declarations spell names nothing the
+    // program keeps: reach takes what an import selects from the import.
+    // copy: each span stays in the parsed import or item it is read from.
+    ^quiet: [Span]{}
+    loop declaration in parsed.program.imports -> quiet.push(declaration.span.copy())
+    loop span in held.dropped -> quiet.push(span)
+    ^next_held: 0
+    ^dropped: [Item]{}
+    ^dropped_at: [Int]{}
+    ^at: -1
+    loop item in parsed.program.items {
+        at += 1
+        // A held declaration's stub keeps its place for the declaration.
+        if next_held < held.declarations.len() && item == .Func(value) && value.name_span.start == held.declarations[next_held].name_start {
+            held.declarations[next_held].position = kept.len()
+            next_held += 1
+            kept.push(item)
+            skip
+        }
+        ^left_out: false
+        if item == {
+            // A runtime unit keeps every item; `#Test` controls run only
+            // when the unit is the entry a `jet test` runs.
+            .Func(value) -> {
+                if !runtime && core_module_has_member(module_name, value.name) && !owned_members.contains(value.name) {
+                    quiet.push(value.span.copy())
+                    left_out = true
+                }
+            }
+            .Test(value) -> {
+                if !entry {
+                    quiet.push(value.span.copy())
+                    left_out = true
+                }
+            }
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+        if !left_out -> kept.push(item) else if keep_dropped {
+            dropped_at.push(at)
+            dropped.push(item)
+        }
+    }
+    if !no_hold && next_held < held.declarations.len() && !jet_driver_has_errors(parsed.diagnostics) {
+        return jet_driver_parse_core_text(text, text.bytes(), module_name, owned_members, jet_driver_core_interface_none(), threads, shared, ^own, runtime: runtime, entry: entry, lazy: false, keep_dropped: keep_dropped, no_hold: true)!
+    }
+    // A lazy declaration of a Core module (public module, private part or
+    // runtime unit) counts once the program reaches it; an entry is reached
+    // whole (CoreReach.jet).
+    ^words: rows.words.move()
+    if !lazy {
+        words = jet_driver_unit_words(spellings.move(), kept, held.declarations, quiet, !entry, part_members, routes)
+    } else if !jet_driver_core_interface_same_held(words.held, held.declarations) {
+        return jet_driver_parse_core_source(text, module_name, owned_members, runtime, entry, None, threads, shared, ^own)!
+    }
+    item_ends: if lazy -> jet_driver_core_item_ends(kept) else -> [Int]{}
+    parsed.program.items = kept
+    ^diagnostics: [Diagnostic]{}
+    loop diagnostic in parsed.diagnostics {
+        if diagnostic.severity != DIAGNOSTIC_LINT -> diagnostics.push(diagnostic)
+    }
+    ^bodies: [Span]{}
+    ^ready_regions: JetDriverCoreReady?{None}
+    ^ready_held: JetDriverCoreReady?{None}
+    ^mentions: SemaUnitSourceMentions?{None}
+    if lazy {
+        bodies = rows.bodies.move()
+        parsed.program.used_import_names = rows.used_import_names.move()
+        ready_regions = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.regions.move()})
+        ready_held = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.held_parses.move()})
+        mentions = rows.mentions.move()
+    }
+    JetDriverParsedUnit{parsed: ParseResult{program: parsed.program.move(), diagnostics: diagnostics.move()}, demand: demand.move(), lines: lines, tokens: tokens, line_starts: lexed.line_starts.move(), words: Val(words.move()), lazy: bodies.move(), item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: lazy, ready_regions: ready_regions.move(), ready_held: ready_held.move(), mentions: mentions.move(), dropped: dropped.move(), dropped_at: dropped_at.move()}
+}
+
+// `jet check --prelude`: a Compiler/Prelude source parsed as the compiler
+// parses its embedded texts (generated lexing, so `__` names are its own) and
+// checked as the compiler embeds it. An item the compiler embeds as a row is
+// checked as that row and leaves the program; every other item is checked as
+// the entry module's own:
+// - a marker declaration must build its marker rule row (MarkerModules.jet
+//   drops one that does not), and its declaring struct leaves;
+// - effect declarations and effect implementations are the canonical effect
+//   module, whose compiler copy CoreSourceRows.jet --check holds equal;
+// - a trait with an OWNED_TRAITS row is that row (OwnedTraitRows.jet --check);
+// - a struct with an `impl Diagnostic` block is a DIAGNOSTICS row
+//   (DiagnosticRows.jet --check);
+// - the default `Err` struct is the marked declaration of the compiler's
+//   original error module (Items.jet sema_registration_original_error_module,
+//   whose copy `jet build Compiler` regenerates: Toolchain/PreludeSources.jet);
+// - an `impl X -> Err` conversion is a Core error family row: the compiler
+//   injects the routine for a family member (FailureLaw.jet
+//   sema_prelude_error_conversion), so X must be one and the target `Err`.
+jet_driver_parse_prelude_source: fn(text: String, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
+    ^unit: jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)!
+    unit.parsed.program.items = jet_driver_prelude_checked_items(compiler_take_rows<Item>(^unit.parsed.program.items), "", text, ^unit.parsed.diagnostics)
+    unit
+}
+
+// The items of one Prelude module body that are not embedded rows, with an
+// error for each marker declaration that builds no rule. `prefix` qualifies
+// a nested module's trait names (`Literal.Int`).
+jet_driver_prelude_checked_items: fn(items: ^^[Item], prefix: String, text: String, diagnostics: ^[Diagnostic]) -> [Item] {
+    ^kept: [Item]{}
+    ^pending: items.move()
+    pending.reverse()
+    loop pending.len() > 0 {
+        item: pending.pop() ?? break
+        if item == {
+            .MarkerDecl(declaration) -> {
+                if sema_marker_rules_applied_row(declaration, text) == .Val(_) -> skip
+                diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{declaration.name}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
+                skip
+            }
+            .EffectDecl(_) -> { skip }
+            .Struct(definition) -> {
+                if definition.marker == .Val(_) || definition.effect_impl == .Val(_) || definition.trait_impls.any(fn(block) { block.trait_name == "Diagnostic" }) {
+                    skip
+                }
+                if prefix == "" && definition.name == "Err" -> skip
+            }
+            .ErrorConv(definition) -> {
+                if definition.to_ty == "Err" && sema_core_error_family_member(definition.from_ty) {
+                    skip
+                }
+                diagnostics.push(jet_driver_diagnostic("E0003", definition.from_span, "`impl {definition.from_ty} -> {definition.to_ty}` is no Core error family conversion", "the compiler injects each Prelude conversion as the `return Err(\"{{self}}\")` routine of a JET_CORE_ERROR_FAMILY member (FailureLaw.jet) into the default `Err`", "convert a family member into `Err`, or add the type to JET_CORE_ERROR_FAMILY"))
+                skip
+            }
+            .Enum(definition) -> {
+                if definition.effect_impl == .Val(_) -> skip
+            }
+            .Trait(definition) -> {
+                if owned_trait("{prefix}{definition.name}") != None -> skip
+            }
+            .CodeModule(code_module) -> {
+                if code_module.body != None {
+                    ^rebuilt: code_module.copy()
+                    body: rebuilt.body.move() ?? skip
+                    nested: jet_driver_prelude_checked_items(body, "{prefix}{rebuilt.name}.", text, ^diagnostics)
+                    if nested.len() == 0 -> skip
+                    rebuilt.body = Val(nested)
+                    kept.push(Item.CodeModule{value: rebuilt.move()})
+                    skip
+                }
+            }
+            .Const(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .FactDecl(_) -> {}
+        }
+        kept.push(item)
+    }
+    kept
+}

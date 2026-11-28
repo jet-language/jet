@@ -1,0 +1,585 @@
+// Unit arithmetic: unit facts and ratios, conversions between units,
+// dimensions, and the binary operators on quantities.
+use {
+    math: core.math
+    jet_foundation.[
+        BinOp,
+        Diagnostic,
+        Dimension,
+        DimensionAxis,
+        QuantityKind,
+        Span,
+        TUnaryOp,
+        Type,
+        UnitRatio,
+        dimension_display_name,
+        dimension_divide,
+        dimension_identity,
+        dimension_multiply,
+        type_identity_equal,
+        type_name,
+    ]
+}
+
+sema_expr_unit_fact: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaRegistrationUnitFact? {
+    graph: program.registration_graph
+    sema_registration_unit_fact_for_type(graph, ty)
+}
+
+sema_expr_unit_ratio_sub: fn(left: UnitRatio, right: UnitRatio) -> UnitRatio Never! {
+    UnitRatio{numerator: left.numerator * right.denominator - right.numerator * left.denominator, denominator: left.denominator * right.denominator}
+}
+
+sema_expr_unit_ratio_div: fn(left: UnitRatio, right: UnitRatio) -> UnitRatio? {
+    if right.numerator == 0 -> return None
+    Val(UnitRatio{numerator: left.numerator * right.denominator, denominator: left.denominator * right.numerator})
+}
+
+sema_expr_unit_ratio_abs: fn(value: UnitRatio) -> UnitRatio Never! {
+    ^numerator: value.numerator
+    ^denominator: value.denominator
+    if numerator < 0 -> numerator = -numerator
+    if denominator < 0 -> denominator = -denominator
+    UnitRatio{numerator: numerator, denominator: denominator}
+}
+
+sema_expr_unit_ratio_le: fn(left: UnitRatio, right: UnitRatio) -> Bool Never! {
+    left_abs: sema_expr_unit_ratio_abs(left)
+    right_abs: sema_expr_unit_ratio_abs(right)
+    left_abs.numerator * right_abs.denominator <= right_abs.numerator * left_abs.denominator
+}
+
+sema_expr_unit_ratio_text: fn(value: UnitRatio) -> String Never! {
+    "{value.numerator}/{value.denominator}"
+}
+
+sema_expr_unit_ratio_equal: fn(left: UnitRatio, right: UnitRatio) -> Bool Never! {
+    left.numerator * right.denominator == right.numerator * left.denominator
+}
+
+sema_expr_unit_is_measured: fn(fact: SemaRegistrationUnitFact) -> Bool Never! {
+    if fact.scale_provenance == {
+        .Measured(_, _, _) -> true
+        .Rational | .SymbolicPi(_, _) | .Conventional(_, _) -> false
+    }
+}
+
+sema_expr_unit_is_symbolic: fn(fact: SemaRegistrationUnitFact) -> Bool Never! {
+    if fact.scale_provenance == {
+        .SymbolicPi(_, _) -> true
+        .Rational | .Conventional(_, _) | .Measured(_, _, _) -> false
+    }
+}
+
+sema_expr_unit_conversion_total: fn(source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact) -> Bool Never! {
+    sema_expr_unit_ratio_equal(source.scale, destination.scale) && sema_expr_unit_ratio_equal(source.offset, destination.offset)
+}
+
+sema_expr_unit_conversion_method: fn(fact: SemaRegistrationUnitFact) -> String Never! {
+    parts: fact.name.split(".").to_list()
+    leaf: if parts.len() > 0 -> parts[parts.len() - 1] else -> fact.name
+    bytes: leaf.bytes()
+    ^output: [U8]{}
+    ^index: 0
+    loop index < bytes.len() {
+        code: Int{bytes[index]}
+        previous: if index > 0 -> (Int{bytes[index - 1]}) else -> 0
+        next: if index + 1 < bytes.len() -> (Int{bytes[index + 1]}) else -> 0
+        uppercase: code >= 65 && code <= 90
+        boundary: uppercase && index > 0 && ((previous >= 97 && previous <= 122) || (previous >= 65 && previous <= 90 && next >= 97 && next <= 122))
+        if boundary -> output.push(U8{95})
+        if uppercase -> output.push(U8{code + 32}) else -> output.push(bytes[index])
+        index += 1
+    }
+    snake: String.from_bytes(output) !! leaf
+    "from_{snake}"
+}
+
+// The literal magnitude `value` carries, when its check proves one: a number
+// literal, its negation, a unit or distinct conversion of one, or a `:` name
+// bound to one (SemaScopeBinding.unit_magnitude).
+sema_expr_unit_concrete_value: fn(value: TExpr, scopes: SemaScopeTable, context: SemaCheckContext) -> Float? {
+    if value.kind == {
+        .IntLit(number, _) -> return Val(approx(number))
+        .Flat(index) -> return sema_expr_unit_concrete_node(index, scopes, context)
+        .Local(local) -> return sema_expr_unit_local_magnitude(local.name, scopes)
+        .CtLit(comptime_value) -> {
+            if comptime_value == {
+                .Int(number) -> return Val(approx(number))
+                .Float(number, _) -> return Val(number)
+                .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {}
+            }
+        }
+        .Unary(op, operand) -> {
+            if op == TUnaryOp.Neg {
+                concrete: sema_expr_unit_concrete_value(operand, scopes, context) ?? return None
+                return Val(-concrete)
+            }
+        }
+        .UnitConvert(argument, _, _, _, _, _, _, _) | .DistinctCtor(argument) -> return sema_expr_unit_concrete_value(argument, scopes, context)
+        .MethodCall(_, method, _, args) -> {
+            if method.name == "from_float" && args.len() == 1 {
+                return sema_expr_unit_concrete_value(args[0].value, scopes, context)
+            }
+        }
+        .StrLit(_) | .InlineBlock(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .TraitBox(_, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> {}
+    }
+    None
+}
+
+// The literal value behind arena row `index`: a numeric literal, its negation,
+// a distinct conversion (`Double.from_float(-1.0)`) of one, or a `:` name
+// bound to one.
+sema_expr_unit_concrete_node: fn(index: Int, scopes: SemaScopeTable, context: SemaCheckContext) -> Float? {
+    if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == {
+        .FloatLit(number) -> return Val(number)
+        .IntLit(number, _) -> return Val(approx(number))
+        .Local(local) -> return sema_expr_unit_local_magnitude(local.name, scopes)
+        .Unary(op, operand) -> {
+            if op == TUnaryOp.Neg {
+                concrete: sema_expr_unit_concrete_node(operand, scopes, context) ?? return None
+                return Val(-concrete)
+            }
+        }
+        .DistinctConvert(_, argument, _, _, _) | .DistinctCtor(argument) -> return sema_expr_unit_concrete_node(argument, scopes, context)
+        .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+    }
+    None
+}
+
+sema_expr_unit_local_magnitude: fn(name: String, scopes: SemaScopeTable) -> Float? Never! {
+    index: sema_scope_resolve_index(scopes, name) ?? return None
+    scopes.bindings[index].unit_magnitude
+}
+
+sema_expr_unit_exact_proof: fn(concrete: Float, source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext) -> Bool? {
+    // Snapshot: a unit conversion is proved only between registered units.
+    if program.registration_graph.mode == .Snapshot -> return None
+    scale: sema_expr_unit_ratio_div(source.scale, destination.scale) ?? return Val(false)
+    offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? return Val(false)
+    proof: sema_numeric_unit_conversion_exact(context.host_hooks, concrete, scale, offset)
+    if proof == {
+        .Exact(_) -> return Val(true)
+        .Inexact -> return Val(false)
+        .Unavailable -> return None
+    }
+}
+
+sema_expr_unit_conversion_gate: fn(value: TExpr, source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
+    if source.name == destination.name -> return true
+    if sema_expr_unit_is_measured(source) || sema_expr_unit_is_measured(destination) {
+        measured: if sema_expr_unit_is_measured(source) -> source else -> destination
+        if measured.scale_provenance == {
+            .Measured(central_value, standard_uncertainty, provenance_source) -> {
+                diagnostics.push(sema_error("E0127", span, "`{source.name}` to `{destination.name}` crosses a measured scale", "the pinned central value is {central_value} with standard uncertainty {standard_uncertainty} ({provenance_source})", "write an explicit rounded conversion to `{destination.name}` and audit the pinned source"))
+            }
+            .Rational | .SymbolicPi(_, _) | .Conventional(_, _) -> {}
+        }
+        return false
+    }
+    if !sema_expr_unit_conversion_is_finite(source, destination) {
+        diagnostics.push(sema_error("E0127", span, "this unit conversion overflows its runtime representation", "the declared exact scale or offset is outside Float's finite range", "choose units with a finite conversion boundary"))
+        return false
+    }
+    if !sema_expr_unit_is_symbolic(source) && !sema_expr_unit_is_symbolic(destination) && !sema_expr_unit_conversion_total(source, destination) {
+        ^exact: false
+        concrete: sema_expr_unit_concrete_value(value, scopes, context)
+        if concrete != None {
+            exact = sema_expr_unit_exact_proof(concrete, source, destination, environment, program, context) ?? return false
+        }
+        if !exact && !sema_scope_knowledge_gate_allows(scopes, SemaKnowledgePlane.Unit, SemaKnowledgeGate.RoundedConversion) {
+            method: sema_expr_unit_conversion_method(source)
+            diagnostics.push(sema_error("E0127", span, "this implicit unit conversion would round", "the exact scale or offset cannot be represented as an integer conversion at this boundary", "write `{destination.name}.{method}_rounded(expr, .NearestEven, digits: 0) ?? fallback` (the rounded conversion returns a Result) or choose another rounding policy"))
+            return false
+        }
+    }
+    if sema_scope_unit_explicit_units(scopes) {
+        method: sema_expr_unit_conversion_method(source)
+        diagnostics.push(sema_error("E0127", span, "`explicit_units` requires a written conversion", "this scope does not convert `{source.name}` to `{destination.name}` implicitly", "write `{destination.name}.{method}(expr)`"))
+        return false
+    }
+    true
+}
+
+sema_expr_unit_conversion_pair_allowed: fn(left_value: TExpr, left: SemaRegistrationUnitFact, left_destination: SemaRegistrationUnitFact, right_value: TExpr, right: SemaRegistrationUnitFact, right_destination: SemaRegistrationUnitFact, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
+    if !sema_expr_unit_conversion_gate(left_value, left, left_destination, span, environment, program, scopes, context, ^diagnostics) {
+        return false
+    }
+    sema_expr_unit_conversion_gate(right_value, right, right_destination, span, environment, program, scopes, context, ^diagnostics)
+}
+
+// A unit value offered where another unit of the same family, dimension and
+// kind is required converts implicitly.
+sema_expr_unit_implicit_applies: fn(required: Type, offered: Type, check: SemaBodyCheck) -> Bool {
+    destination: sema_expr_unit_fact(required, check.environment.*, check.program.*) ?? return false
+    source: sema_expr_unit_fact(offered, check.environment.*, check.program.*) ?? return false
+    source.name != destination.name && source.package == destination.package && source.family == destination.family && source.kind == destination.kind && sema_expr_unit_dimensions_equal(source.dimension, destination.dimension)
+}
+
+// The converted value, or None once the conversion gate has reported why the
+// implicit conversion is refused (E0127).
+sema_expr_unit_implicit_conversion: fn(value: TExpr, required: Type, check: ^SemaBodyCheck) -> TExpr? {
+    destination: sema_expr_unit_fact(required, check.environment.*, check.program.*) ?? return None
+    source: sema_expr_unit_fact(value.ty, check.environment.*, check.program.*) ?? return None
+    span: value.span
+    if !sema_expr_unit_conversion_gate(value, source, destination, span, check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics) {
+        return None
+    }
+    line: sema_source_line_at(check.environment.source_segments, span) ?? 0
+    Val(sema_expr_unit_conversion(value, source, destination, span, line, check.environment.*, check.program.*))
+}
+
+// A structural quantity (`distance / elapsed`) is
+// the value of its dimension's coherent unit, the scale-one member a family
+// claims for that dimension, so it fills that unit's slot. A scaled, affine
+// or provenance-bearing member keeps the explicit conversion.
+sema_expr_unit_coherent_value: fn(value: TExpr, required: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr? {
+    dimension: if value.ty == {
+        .Quantity(base, quantity_dimension) -> {
+            if base != Type.Float -> return None
+            quantity_dimension
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {
+            return None
+        }
+    }
+    fact: sema_expr_unit_fact(required, environment, program) ?? return None
+    // Time's base member is the nanosecond, while quantity arithmetic reads a
+    // Duration in seconds (IR jet_duration_seconds_value): no coherent member.
+    if fact.kind == QuantityKind.Point || sema_expr_unit_is_time(fact) || sema_expr_unit_is_measured(fact) || sema_expr_unit_is_symbolic(fact) {
+        return None
+    }
+    if !sema_expr_unit_ratio_equal(fact.scale, UnitRatio{numerator: 1, denominator: 1}) || !sema_expr_unit_ratio_equal(fact.offset, UnitRatio{numerator: 0, denominator: 1}) {
+        return None
+    }
+    if !sema_expr_unit_dimensions_equal(Val(dimension), fact.dimension) -> return None
+    span: value.span
+    line: sema_source_line_at(environment.source_segments, span) ?? 0
+    ^raw: value.copy()
+    tree_expr_retype(^raw, Type.Float)
+    Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
+}
+
+sema_expr_unit_ratio_is_finite: fn(value: UnitRatio) -> Bool {
+    numerator: approx(value.numerator)
+    denominator: approx(value.denominator)
+    math.is_finite(numerator) && math.is_finite(denominator) && denominator != 0.0
+}
+
+sema_expr_unit_conversion_is_finite: fn(source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact) -> Bool {
+    scale: sema_expr_unit_ratio_div(source.scale, destination.scale) ?? return false
+    offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? return false
+    sema_expr_unit_ratio_is_finite(scale) && sema_expr_unit_ratio_is_finite(offset)
+}
+
+// The largest finite Float, (2^53 - 1) * 2^971, as an exact Int.
+sema_expr_unit_float_max: fn() -> Int Never! { 9007199254740991 << 971 }
+
+// An explicit conversion runs on its exact "numerator/denominator" scale and
+// offset (the Core exact and rounded helpers compare the exact rational), so
+// any digit count is representable there: it overflows only when the scale or
+// offset value itself lies outside Float's finite range. An implicit
+// conversion multiplies by each part as a Float (sema_expr_unit_conversion_is_finite).
+sema_expr_unit_conversion_value_is_finite: fn(source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact) -> Bool {
+    scale: sema_expr_unit_ratio_div(source.scale, destination.scale) ?? return false
+    offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? return false
+    limit: UnitRatio{numerator: sema_expr_unit_float_max(), denominator: 1}
+    sema_expr_unit_ratio_le(scale, limit) && sema_expr_unit_ratio_le(offset, limit)
+}
+
+sema_expr_unit_quantity_base_is_float: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool Never! {
+    if ty == {
+        .Quantity(base, _) -> return base == Type.Float
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {}
+    }
+    if sema_expr_unit_fact(ty, environment, program) != None -> return true
+    ty == Type.Float
+}
+
+sema_expr_dimension_combine: fn(left: Dimension, right: Dimension, multiply: Bool) -> Dimension? {
+    if multiply -> dimension_multiply(left, right) else -> dimension_divide(left, right)
+}
+
+sema_expr_unit_dimension: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Dimension? {
+    if ty == {
+        // copy: `dimension` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
+        .Quantity(_, dimension) -> return Val(dimension.copy())
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {}
+    }
+    fact: sema_expr_unit_fact(ty, environment, program) ?? return None
+    fact.dimension
+}
+
+sema_expr_unit_counterpart: fn(fact: SemaRegistrationUnitFact, kind: QuantityKind, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaRegistrationUnitFact? {
+    graph: program.registration_graph
+    loop candidate_index in 0..<graph.unit_facts.len() {
+        if graph.unit_facts[candidate_index].package == fact.package && graph.unit_facts[candidate_index].family == fact.family && graph.unit_facts[candidate_index].member == fact.member && graph.unit_facts[candidate_index].kind == kind {
+            return Val(graph.unit_facts[candidate_index])
+        }
+    }
+    None
+}
+
+sema_expr_unit_raw: fn(value: TExpr, span: Span) -> TExpr Never! {
+    sema_tree_node(Type.Float, TExprKind.DistinctRaw{value: value}, span)
+}
+
+sema_expr_unit_measured_relative_uncertainty: fn(fact: SemaRegistrationUnitFact) -> Float? {
+    if fact.scale_provenance == {
+        .Measured(_, standard_uncertainty, _) -> {
+            uncertainty: Float.parse(standard_uncertainty) !! return None
+            numerator: approx(fact.scale.numerator)
+            denominator: approx(fact.scale.denominator)
+            scale: math.fabs(numerator / denominator)
+            if !math.is_finite(scale) || scale <= 0.0 -> return None
+            return Val(math.fabs(uncertainty) / scale)
+        }
+        .Rational | .SymbolicPi(_, _) | .Conventional(_, _) -> None
+    }
+}
+
+sema_expr_unit_relative_uncertainty: fn(source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact) -> Float? {
+    source_value: sema_expr_unit_measured_relative_uncertainty(source)
+    destination_value: sema_expr_unit_measured_relative_uncertainty(destination)
+    if source_value == None && destination_value == None -> return None
+    left: source_value ?? 0.0
+    right: destination_value ?? 0.0
+    Val(math.hypot(left, right))
+}
+
+sema_expr_unit_conversion: fn(value: TExpr, source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr Never! {
+    // copy: the converted value is a new owned TExpr. Between equal units it equals `value`, the
+    // caller's checked operand (a read parameter), which the caller keeps.
+    if source.name == destination.name -> return value.copy()
+    scale: sema_expr_unit_ratio_div(source.scale, destination.scale) ?? UnitRatio{numerator: 1, denominator: 1}
+    offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? UnitRatio{numerator: 0, denominator: 1}
+    relative_uncertainty: sema_expr_unit_relative_uncertainty(source, destination)
+    sema_tree_node(Type.Named{name: destination.name}, TExprKind.UnitConvert{argument: value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
+}
+
+sema_expr_unit_arithmetic_mismatch: fn(op: BinOp, lhs: Type, rhs: Type, span: Span, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs)}` and `{type_name(rhs)}`", "unit-family arithmetic only defines scalar scaling and physical dimension algebra; nominal units and affine points do not multiply or divide", "scale a linear unit or delta by a plain numeric scalar, or use a dimensioned linear/delta family for physical products"))
+}
+
+sema_expr_unit_dimension_mismatch: fn(op: BinOp, left: Dimension, right: Dimension, span: Span, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0359", span, "`{sema_expr_binary_name(op)}` can't combine {dimension_display_name(left)} with {dimension_display_name(right)}", "physical quantities must have compatible dimensions before they can be added, subtracted, or compared", "use matching dimensions, or use `*` or `/` to derive a new dimension"))
+}
+
+// Addition, subtraction and comparison need equal dimensions.
+sema_expr_unit_needs_equal_dimensions: fn(op: BinOp) -> Bool Never! {
+    op == BinOp.Add || op == BinOp.Sub || op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge || op == BinOp.Compare
+}
+
+sema_expr_unit_is_time: fn(fact: SemaRegistrationUnitFact) -> Bool Never! {
+    fact.family == "Time" && fact.package == "core.units"
+}
+
+sema_expr_unit_is_scalable: fn(fact: SemaRegistrationUnitFact) -> Bool Never! {
+    !sema_expr_unit_is_time(fact) && (fact.kind == QuantityKind.Linear || fact.kind == QuantityKind.Delta)
+}
+
+sema_expr_unit_binary_result: fn(op: BinOp, lhs: TExpr, rhs: TExpr, left_fact: SemaRegistrationUnitFact, right_fact: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr Never! {
+    left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_fact, destination, span, line, environment, program), span)
+    right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_fact, destination, span, line, environment, program), span)
+    raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+    if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge {
+        return sema_tree_node(Type.Bool, raw.kind.move(), span)
+    }
+    if op == BinOp.Compare {
+        return sema_tree_node(Type.Named{name: "Ordering"}, raw.kind.move(), span)
+    }
+    sema_expr_unit_wrap_raw(raw, destination, span, line, environment, program)
+}
+
+sema_expr_unit_wrap_raw: fn(value: TExpr, fact: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr Never! {
+    relative_uncertainty: sema_expr_unit_measured_relative_uncertainty(fact)
+    sema_tree_node(Type.Named{name: fact.name}, TExprKind.UnitConvert{argument: value, scale: "1/1", offset: "0/1", rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
+}
+
+sema_expr_unit_dimensions_equal: fn(left: Dimension?, right: Dimension?) -> Bool Never! {
+    if left == None || right == None -> return left == None && right == None
+    dimension_identity(left ?? Dimension{axes: [DimensionAxis]{}}) == dimension_identity(right ?? Dimension{axes: [DimensionAxis]{}})
+}
+
+sema_expr_unit_dimension_overflow: fn(op: BinOp, span: Span, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0359", span, "{sema_expr_binary_name(op)} makes the physical dimension too large", "physical dimension exponents are checked compiler facts and cannot overflow", "simplify the repeated physical multiplication or division"))
+}
+
+sema_expr_unit_mixed_result: fn(op: BinOp, lhs: TExpr, rhs: TExpr, left_source: SemaRegistrationUnitFact, left_destination: SemaRegistrationUnitFact, right_source: SemaRegistrationUnitFact, right_destination: SemaRegistrationUnitFact, result_ty: Type, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr Never! {
+    left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_source, left_destination, span, line, environment, program), span)
+    right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_source, right_destination, span, line, environment, program), span)
+    raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+    result_fact: sema_expr_unit_fact(result_ty, environment, program) ?? left_destination
+    sema_expr_unit_wrap_raw(raw, result_fact, span, line, environment, program)
+}
+
+sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
+    left_fact: sema_expr_unit_fact(lhs.ty, environment, program)
+    right_fact: sema_expr_unit_fact(rhs.ty, environment, program)
+    left_dimension: sema_expr_unit_dimension(lhs.ty, environment, program)
+    right_dimension: sema_expr_unit_dimension(rhs.ty, environment, program)
+    if left_fact == None && right_fact == None && left_dimension == None && right_dimension == None {
+        return None
+    }
+
+    if op == BinOp.Mul || op == BinOp.Div {
+        if left_fact != None && right_fact == None && sema_expr_is_numeric(rhs.ty) {
+            fact: left_fact
+            if !sema_expr_unit_is_scalable(fact) {
+                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                return None
+            }
+            scalar: sema_expr_numeric_conversion(rhs, Type.Float, span, line) ?? return None
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: sema_expr_unit_raw(lhs, span), rhs: scalar}, span)
+            return Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
+        }
+        if right_fact != None && left_fact == None && sema_expr_is_numeric(lhs.ty) {
+            fact: right_fact
+            if op != BinOp.Mul || !sema_expr_unit_is_scalable(fact) {
+                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                return None
+            }
+            scalar: sema_expr_numeric_conversion(lhs, Type.Float, span, line) ?? return None
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: scalar, rhs: sema_expr_unit_raw(rhs, span)}, span)
+            return Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
+        }
+        if left_fact != None && right_fact != None {
+            left: left_fact
+            right: right_fact
+            if left.kind == QuantityKind.Point || right.kind == QuantityKind.Point || left.dimension == None || right.dimension == None {
+                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                return None
+            }
+            dimensions: sema_expr_dimension_combine(left.dimension ?? Dimension{axes: [DimensionAxis]{}}, right.dimension ?? Dimension{axes: [DimensionAxis]{}}, op == BinOp.Mul) ?? {
+                sema_expr_unit_dimension_overflow(op, span, ^diagnostics)
+                return None
+            }
+            raw_lhs: sema_expr_unit_raw(lhs, span)
+            raw_rhs: sema_expr_unit_raw(rhs, span)
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: raw_lhs, rhs: raw_rhs}, span)
+            if dimensions.axes.len() == 0 -> return Val(raw)
+            return Val(sema_tree_node(Type.Quantity{base: Type.Float, dimension: dimensions}, raw.kind.move(), span))
+        }
+        if left_dimension != None || right_dimension != None {
+            ^left_point: false
+            if left_fact != None {
+                left_unit: left_fact
+                left_point = left_unit.kind == QuantityKind.Point
+            }
+            ^right_point: false
+            if right_fact != None {
+                right_unit: right_fact
+                right_point = right_unit.kind == QuantityKind.Point
+            }
+            if left_point || right_point {
+                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                return None
+            }
+            if !sema_expr_unit_quantity_base_is_float(lhs.ty, environment, program) || !sema_expr_unit_quantity_base_is_float(rhs.ty, environment, program) {
+                diagnostics.push(sema_error("E0109", span, "{sema_expr_binary_name(op)} can't compare or combine {type_name(lhs.ty)} and {type_name(rhs.ty)}", "the operator has no built-in rule and no user-defined `impl Type.Trait` hook for this operand pair", "use a supported operand pair, call a named method, or implement the operator's hook trait on your own type for this pair"))
+                return None
+            }
+            left_dim: left_dimension ?? Dimension{axes: [DimensionAxis]{}}
+            right_dim: right_dimension ?? Dimension{axes: [DimensionAxis]{}}
+            dimensions: sema_expr_dimension_combine(left_dim, right_dim, op == BinOp.Mul) ?? {
+                sema_expr_unit_dimension_overflow(op, span, ^diagnostics)
+                return None
+            }
+            left_value: if sema_expr_unit_fact(lhs.ty, environment, program) != None -> sema_expr_unit_raw(lhs, span) else -> lhs
+            right_value: if sema_expr_unit_fact(rhs.ty, environment, program) != None -> sema_expr_unit_raw(rhs, span) else -> rhs
+            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+            if dimensions.axes.len() == 0 -> return Val(raw)
+            return Val(sema_tree_node(Type.Quantity{base: Type.Float, dimension: dimensions}, raw.kind.move(), span))
+        }
+    }
+
+    if left_fact != None && right_fact != None {
+        left: left_fact
+        right: right_fact
+        same_family: left.package == right.package && left.family == right.family
+        if !same_family {
+            // Different dimensions are E0359 before the family check (spec
+            // "Physical dimensions"); same-dimension nominal families stay E0127.
+            if sema_expr_unit_needs_equal_dimensions(op) && left.dimension != None && right.dimension != None && !sema_expr_unit_dimensions_equal(left.dimension, right.dimension) {
+                sema_expr_unit_dimension_mismatch(op, left.dimension ?? Dimension{axes: [DimensionAxis]{}}, right.dimension ?? Dimension{axes: [DimensionAxis]{}}, span, ^diagnostics)
+                return None
+            }
+            sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+            return None
+        }
+        if !sema_expr_unit_dimensions_equal(left.dimension, right.dimension) {
+            if left.dimension != None || right.dimension != None {
+                sema_expr_unit_dimension_mismatch(op, left.dimension ?? Dimension{axes: [DimensionAxis]{}}, right.dimension ?? Dimension{axes: [DimensionAxis]{}}, span, ^diagnostics)
+            }
+            return None
+        }
+        comparisons: op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge || op == BinOp.Compare
+        if comparisons && left.kind == right.kind {
+            destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
+            if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
+                return None
+            }
+            return Val(sema_expr_unit_binary_result(op, lhs, rhs, left, right, destination, span, line, environment, program))
+        }
+        if op == BinOp.Add || op == BinOp.Sub {
+            if left.kind == QuantityKind.Point && right.kind == QuantityKind.Delta {
+                delta_destination: sema_expr_unit_counterpart(left, QuantityKind.Delta, environment, program) ?? return None
+                if !sema_expr_unit_conversion_pair_allowed(lhs, left, left, rhs, right, delta_destination, span, environment, program, scopes, context, ^diagnostics) {
+                    return None
+                }
+                return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, left, right, delta_destination, Type.Named{name: left.name}, span, line, environment, program))
+            }
+            if left.kind == QuantityKind.Delta && right.kind == QuantityKind.Point && op == BinOp.Add {
+                delta_destination: sema_expr_unit_counterpart(right, QuantityKind.Delta, environment, program) ?? return None
+                if !sema_expr_unit_conversion_pair_allowed(lhs, left, delta_destination, rhs, right, right, span, environment, program, scopes, context, ^diagnostics) {
+                    return None
+                }
+                return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, delta_destination, right, right, Type.Named{name: right.name}, span, line, environment, program))
+            }
+            if left.kind == QuantityKind.Point && right.kind == QuantityKind.Point && op == BinOp.Sub {
+                destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
+                delta_destination: sema_expr_unit_counterpart(destination, QuantityKind.Delta, environment, program) ?? return None
+                if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
+                    return None
+                }
+                return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, destination, right, destination, Type.Named{name: delta_destination.name}, span, line, environment, program))
+            }
+            if (left.kind == QuantityKind.Linear && right.kind == QuantityKind.Linear) || (left.kind == QuantityKind.Delta && right.kind == QuantityKind.Delta) {
+                destination: if sema_expr_unit_ratio_le(left.scale, right.scale) -> left else -> right
+                if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
+                    return None
+                }
+                return Val(sema_expr_unit_binary_result(op, lhs, rhs, left, right, destination, span, line, environment, program))
+            }
+            if (left.kind == QuantityKind.Point && right.kind == QuantityKind.Point) || (left.kind == QuantityKind.Delta && right.kind == QuantityKind.Point) {
+                diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs.ty)}` and `{type_name(rhs.ty)}`", "affine points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two points for a delta, or add a matching Delta to a point"))
+                return None
+            }
+        }
+        sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+        return None
+    }
+
+    if left_dimension != None || right_dimension != None {
+        if sema_expr_unit_needs_equal_dimensions(op) {
+            if left_dimension != None && right_dimension != None && !sema_expr_unit_dimensions_equal(left_dimension, right_dimension) {
+                sema_expr_unit_dimension_mismatch(op, left_dimension, right_dimension, span, ^diagnostics)
+                return None
+            }
+            // A plain number has the Scalar dimension: `1meter < 1.0` compares
+            // Length with Scalar.
+            plain: if left_dimension == None -> lhs.ty else -> rhs.ty
+            if (left_dimension == None) != (right_dimension == None) && (sema_expr_is_numeric(plain) || sema_expr_precise_name(plain) != None) {
+                sema_expr_unit_dimension_mismatch(op, left_dimension ?? Dimension{axes: [DimensionAxis]{}}, right_dimension ?? Dimension{axes: [DimensionAxis]{}}, span, ^diagnostics)
+                return None
+            }
+            if type_identity_equal(lhs.ty, rhs.ty) {
+                result_ty: if op == BinOp.Compare -> Type.Named{name: "Ordering"} else if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge -> Type.Bool else -> lhs.ty
+                return Val(sema_tree_node(result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span))
+            }
+            sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+            return None
+        }
+    }
+    None
+}

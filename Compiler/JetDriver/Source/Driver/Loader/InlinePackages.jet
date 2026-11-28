@@ -1,0 +1,438 @@
+// Inline package carriers: the one leading `package: { … }` of a source,
+// found by a byte scan (split across threads for large sources) and masked
+// out of the text the parser reads.
+use {
+    jet_foundation.[
+        CompilerThreads,
+        Diagnostic,
+        Span,
+        compiler_threads_admit,
+        compiler_threads_joined,
+        compiler_threads_taken,
+    ]
+    jet_lexer.[lexer_chunk_cut]
+}
+
+// The one leading `package: { … }` carrier of a source. Offsets index the
+// original text; `error` is the E1360/E1361/E1362 structure failure.
+JetDriverInlinePackage: struct {
+    found: Bool,
+    start: Int,
+    end: Int,
+    body_start: Int,
+    body_end: Int,
+    error: Diagnostic?,
+}
+
+jet_driver_inline_byte: fn(bytes: [U8], at: Int) -> Int Never! {
+    if at < 0 || at >= bytes.len() -> return -1
+    Int{bytes[at]}
+}
+
+jet_driver_inline_space: fn(byte: Int) -> Bool Never! {
+    byte == 32 || byte == 9 || byte == 10 || byte == 12 || byte == 13
+}
+
+jet_driver_inline_ident_byte: fn(byte: Int) -> Bool Never! {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+
+// The end of the `//` comment (or byte-zero launch header) at `at`.
+jet_driver_inline_line_end: fn(bytes: [U8], at: Int) -> Int Never! {
+    ^cursor: at + 2
+    loop cursor < bytes.len() && jet_driver_inline_byte(bytes, cursor) != 10 -> cursor += 1
+    if cursor > bytes.len() -> return bytes.len()
+    cursor
+}
+
+jet_driver_inline_block_comment_end: fn(bytes: [U8], start: Int) -> Int Never! {
+    ^depth: 1
+    ^cursor: start + 2
+    loop cursor < bytes.len() {
+        byte: jet_driver_inline_byte(bytes, cursor)
+        following: jet_driver_inline_byte(bytes, cursor + 1)
+        if byte == 47 && following == 42 {
+            depth += 1
+            cursor += 2
+            skip
+        }
+        if byte == 42 && following == 47 {
+            if depth > 0 -> depth -= 1
+            cursor += 2
+            if depth == 0 -> return cursor
+            skip
+        }
+        cursor += 1
+    }
+    bytes.len()
+}
+
+// The end of the quoted (or `"""` triple-quoted) string at `start`.
+jet_driver_inline_string_end: fn(bytes: [U8], start: Int) -> Int Never! {
+    quote: jet_driver_inline_byte(bytes, start)
+    triple: quote == 34 && jet_driver_inline_byte(bytes, start + 1) == 34 && jet_driver_inline_byte(bytes, start + 2) == 34
+    ^cursor: if triple -> start + 3 else -> start + 1
+    ^escaped: false
+    loop cursor < bytes.len() {
+        byte: jet_driver_inline_byte(bytes, cursor)
+        if escaped {
+            escaped = false
+            cursor += 1
+            skip
+        }
+        if byte == 92 {
+            escaped = true
+            cursor += 1
+            skip
+        }
+        if triple && byte == 34 && jet_driver_inline_byte(bytes, cursor + 1) == 34 && jet_driver_inline_byte(bytes, cursor + 2) == 34 {
+            return cursor + 3
+        }
+        if !triple && byte == quote -> return cursor + 1
+        cursor += 1
+    }
+    bytes.len()
+}
+
+// Skip whitespace, comments, and the byte-zero `#!/` launch header.
+jet_driver_inline_trivia_end: fn(bytes: [U8], from: Int) -> Int Never! {
+    ^at: from
+    loop {
+        if at == 0 && jet_driver_inline_byte(bytes, 0) == 35 && jet_driver_inline_byte(bytes, 1) == 33 && jet_driver_inline_byte(bytes, 2) == 47 {
+            at = jet_driver_inline_line_end(bytes, 0)
+            skip
+        }
+        loop jet_driver_inline_space(jet_driver_inline_byte(bytes, at)) -> at += 1
+        if jet_driver_inline_byte(bytes, at) == 47 && jet_driver_inline_byte(bytes, at + 1) == 47 {
+            at = jet_driver_inline_line_end(bytes, at)
+            skip
+        }
+        if jet_driver_inline_byte(bytes, at) == 47 && jet_driver_inline_byte(bytes, at + 1) == 42 {
+            following: jet_driver_inline_block_comment_end(bytes, at)
+            if following == at -> return at
+            at = following
+            skip
+        }
+        return at
+    }
+}
+
+// The opening brace of a `package: {` carrier starting at `at`, or -1.
+jet_driver_inline_package_open: fn(bytes: [U8], at: Int) -> Int Never! {
+    keyword: "package".bytes()
+    if at < 0 || at + keyword.len() > bytes.len() -> return -1
+    loop (offset, expected) in keyword {
+        if bytes[at + offset] != expected -> return -1
+    }
+    if jet_driver_inline_ident_byte(jet_driver_inline_byte(bytes, at - 1)) || jet_driver_inline_ident_byte(jet_driver_inline_byte(bytes, at + keyword.len())) {
+        return -1
+    }
+    ^open: jet_driver_inline_trivia_end(bytes, at + keyword.len())
+    if jet_driver_inline_byte(bytes, open) != 58 || jet_driver_inline_byte(bytes, open + 1) == 58 || jet_driver_inline_byte(bytes, open + 1) == 61 {
+        return -1
+    }
+    open = jet_driver_inline_trivia_end(bytes, open + 1)
+    if jet_driver_inline_byte(bytes, open) == 123 -> open else -> -1
+}
+
+// One past the brace that closes the block opened at `open`, or -1.
+jet_driver_inline_block_end: fn(bytes: [U8], open: Int) -> Int Never! {
+    if open < 0 -> return -1
+    ^depth: 0
+    ^cursor: open
+    loop cursor < bytes.len() {
+        byte: jet_driver_inline_byte(bytes, cursor)
+        following: jet_driver_inline_byte(bytes, cursor + 1)
+        if byte == 34 || byte == 39 {
+            cursor = jet_driver_inline_string_end(bytes, cursor)
+            skip
+        }
+        if byte == 47 && following == 47 {
+            cursor = jet_driver_inline_line_end(bytes, cursor)
+            skip
+        }
+        if byte == 47 && following == 42 {
+            cursor = jet_driver_inline_block_comment_end(bytes, cursor)
+            skip
+        }
+        if byte == 123 -> depth += 1
+        if byte == 125 {
+            if depth == 0 -> return -1
+            depth -= 1
+            if depth == 0 -> return cursor + 1
+        }
+        cursor += 1
+    }
+    -1
+}
+
+// The start of a `package: {` carrier in top-level item position at or after
+// `from`, or -1.
+jet_driver_inline_top_level_package: fn(bytes: [U8], from: Int) -> Int Never! {
+    if !jet_driver_inline_package_spot(bytes, from) -> return -1
+    jet_driver_inline_item_scan(bytes, from, bytes.len()).found
+}
+
+// Whether `package: {` opens anywhere at or after `from`. The item scan finds
+// a carrier only where jet_driver_inline_package_open does, so a source with
+// no such spot (most sources that spell `package` at all) skips the scan.
+jet_driver_inline_package_spot: fn(bytes: [U8], from: Int) -> Bool Never! {
+    count: bytes.len()
+    ^cursor: if from > 0 -> from else -> 0
+    loop cursor + 7 <= count {
+        if bytes[cursor] == (U8{112}) && bytes[cursor + 1] == (U8{97}) && jet_driver_inline_package_open(bytes, cursor) >= 0 {
+            return true
+        }
+        cursor += 1
+    }
+    false
+}
+
+// A top-level item scan of one byte range: the first carrier start in it,
+// or -1; and `clean` when the range, scanned from item position with every
+// delimiter closed, ended there as well — between tokens exactly at its
+// end, no close without its open and every open closed — so the scan of
+// the bytes after it starts from that state too.
+JetDriverInlineScan: struct {
+    found: Int,
+    clean: Bool,
+}
+
+jet_driver_inline_item_scan: fn(bytes: [U8], from: Int, to: Int) -> JetDriverInlineScan Never! {
+    ^cursor: from
+    ^braces: 0
+    ^brackets: 0
+    ^parens: 0
+    ^item_position: true
+    ^clean: true
+    loop cursor < to {
+        byte: jet_driver_inline_byte(bytes, cursor)
+        following: jet_driver_inline_byte(bytes, cursor + 1)
+        if byte == 34 || byte == 39 {
+            cursor = jet_driver_inline_string_end(bytes, cursor)
+            skip
+        }
+        if byte == 47 && following == 47 {
+            cursor = jet_driver_inline_line_end(bytes, cursor)
+            skip
+        }
+        if byte == 47 && following == 42 {
+            cursor = jet_driver_inline_block_comment_end(bytes, cursor)
+            skip
+        }
+        top: braces == 0 && brackets == 0 && parens == 0
+        if top && item_position && jet_driver_inline_package_open(bytes, cursor) >= 0 {
+            return JetDriverInlineScan{found: cursor, clean: clean}
+        }
+        if {
+            byte == 123 -> {
+                braces += 1
+                item_position = false
+            }
+            byte == 125 -> {
+                if braces > 0 -> braces -= 1 else -> clean = false
+                if braces == 0 && brackets == 0 && parens == 0 -> item_position = true
+            }
+            byte == 91 -> {
+                brackets += 1
+                item_position = false
+            }
+            byte == 93 -> {
+                if brackets > 0 -> brackets -= 1 else -> clean = false
+            }
+            byte == 40 -> {
+                parens += 1
+                item_position = false
+            }
+            byte == 41 -> {
+                if parens > 0 -> parens -= 1 else -> clean = false
+            }
+            byte == 59 && top -> item_position = true
+            top && !jet_driver_inline_space(byte) -> item_position = false
+            else -> {}
+        }
+        cursor += 1
+    }
+    JetDriverInlineScan{found: -1, clean: clean && cursor == to && braces == 0 && brackets == 0 && parens == 0}
+}
+
+jet_driver_inline_package_failure: fn(code: String, start: Int, end: Int) -> JetDriverInlinePackage {
+    JetDriverInlinePackage{found: false, start: start, end: end, body_start: start, body_end: start, error: Val(jet_driver_row_diagnostic(code, Val(Span{start: start, end: end})))}
+}
+
+// The carrier at `start` whose body opens at `open`.
+jet_driver_inline_package_found: fn(start: Int, open: Int, end: Int) -> JetDriverInlinePackage Never! {
+    JetDriverInlinePackage{found: true, start: start, end: end, body_start: open + 1, body_end: end - 1, error: None}
+}
+
+// One thread: this entry spawns nothing, so it stays infallible for its
+// `Never!` callers.
+jet_driver_inline_package: fn(source: String) -> JetDriverInlinePackage {
+    none: JetDriverInlinePackage{found: false, start: 0, end: 0, body_start: 0, body_end: 0, error: None}
+    if !source.contains("package") -> return none
+    bytes: source.bytes()
+    first: jet_driver_inline_trivia_end(bytes, 0)
+    open: jet_driver_inline_package_open(bytes, first)
+    if open >= 0 {
+        end: jet_driver_inline_block_end(bytes, open)
+        if end < 0 -> return jet_driver_inline_package_failure("E1362", first, bytes.len())
+        duplicate: jet_driver_inline_top_level_package(bytes, end)
+        if duplicate >= 0 {
+            duplicate_end: jet_driver_inline_block_end(bytes, jet_driver_inline_package_open(bytes, duplicate))
+            return jet_driver_inline_package_failure("E1361", duplicate, if duplicate_end < 0 -> bytes.len() else -> duplicate_end)
+        }
+        return jet_driver_inline_package_found(first, open, end)
+    }
+    stray: jet_driver_inline_top_level_package(bytes, first)
+    if stray < 0 -> return none
+    stray_end: jet_driver_inline_block_end(bytes, jet_driver_inline_package_open(bytes, stray))
+    jet_driver_inline_package_failure("E1360", stray, if stray_end < 0 -> bytes.len() else -> stray_end)
+}
+
+// jet_driver_inline_package with the top-level item scan of a large source
+// on the compiler threads (jet_driver_inline_top_level_package_threads).
+// `bytes` are `source.bytes()`, which the caller lexes after the scan.
+// A thread spawn can fail, so this entry is fallible like the threaded
+// parse entries that call it.
+jet_driver_inline_package_threads: fn(source: String, bytes: [U8], threads: CompilerThreads) -> JetDriverInlinePackage {
+    none: JetDriverInlinePackage{found: false, start: 0, end: 0, body_start: 0, body_end: 0, error: None}
+    if !source.contains("package") -> return none
+    first: jet_driver_inline_trivia_end(bytes, 0)
+    open: jet_driver_inline_package_open(bytes, first)
+    if open >= 0 {
+        end: jet_driver_inline_block_end(bytes, open)
+        if end < 0 -> return jet_driver_inline_package_failure("E1362", first, bytes.len())
+        duplicate: jet_driver_inline_top_level_package_threads(bytes, end, threads)!
+        if duplicate >= 0 {
+            duplicate_end: jet_driver_inline_block_end(bytes, jet_driver_inline_package_open(bytes, duplicate))
+            return jet_driver_inline_package_failure("E1361", duplicate, if duplicate_end < 0 -> bytes.len() else -> duplicate_end)
+        }
+        return jet_driver_inline_package_found(first, open, end)
+    }
+    stray: jet_driver_inline_top_level_package_threads(bytes, first, threads)!
+    if stray < 0 -> return none
+    stray_end: jet_driver_inline_block_end(bytes, jet_driver_inline_package_open(bytes, stray))
+    jet_driver_inline_package_failure("E1360", stray, if stray_end < 0 -> bytes.len() else -> stray_end)
+}
+
+// A top-level item scan thread is admitted for at least this many bytes.
+JET_DRIVER_INLINE_SCAN_MIN_BYTES: 262144
+
+// What every item scan thread reads.
+JetDriverInlineShared: struct {
+    bytes: [U8],
+}
+
+// One thread's byte range and, after the scan, its one output row.
+JetDriverInlinePart: struct {
+    start: Int,
+    end: Int,
+    outputs: [JetDriverInlineScan],
+}
+
+// jet_driver_inline_top_level_package on the compiler threads: the bytes
+// from `from` are cut at item lines (lexer_chunk_cut: `\n}\n` then an item
+// word, where a one-thread scan that is between tokens with every
+// delimiter closed stands at item position) and each range scans from
+// that state on its thread. The ranges join in order: the first carrier
+// of the first range that finds one is the one-thread scan's, provided
+// every range before it proved that state at its end (`clean`); a range
+// that did not hands the rest of the bytes to the one-thread scan from
+// its start, where the state is proven by the ranges before it.
+jet_driver_inline_top_level_package_threads: fn(bytes: [U8], from: Int, threads: CompilerThreads) -> Int {
+    if !jet_driver_inline_package_spot(bytes, from) -> return -1
+    work: bytes.len() - from
+    workers: compiler_threads_admit(threads, work, work, JET_DRIVER_INLINE_SCAN_MIN_BYTES, 0, 0)
+    if workers <= 1 -> return jet_driver_inline_top_level_package(bytes, from)
+    ^bounds: [Int]{from}
+    loop share in 1..<workers {
+        ^target: from + share * work /% workers
+        if target <= bounds[bounds.len() - 1] -> target = bounds[bounds.len() - 1] + 1
+        if target < 3 -> target = 3
+        cut: lexer_chunk_cut(bytes, target)
+        if cut < 0 -> break
+        bounds.push(cut)
+    }
+    bounds.push(bytes.len())
+    if bounds.len() <= 2 -> return jet_driver_inline_top_level_package(bytes, from)
+    inputs: Shared{JetDriverInlineShared{bytes: bytes}}
+    parts: loop part in 0..<(bounds.len() - 1) -> Shared{JetDriverInlinePart{start: bounds[part], end: bounds[part + 1], outputs: [JetDriverInlineScan]{}}}
+    ^_: jet_driver_inline_scan_parts(inputs, parts, 0)!
+    loop part in 0..<parts.len() {
+        output: jet_driver_inline_part_take(parts[part])
+        if output.found >= 0 -> return output.found
+        if !output.clean -> return jet_driver_inline_top_level_package(bytes, bounds[part])
+    }
+    -1
+}
+
+// A part's output row, after its thread joined.
+jet_driver_inline_part_take: fn(part: Shared<JetDriverInlinePart>) -> JetDriverInlineScan {
+    permit: part.guard_edit()
+    // Unreachable: the one caller takes each part once, after
+    // jet_driver_inline_scan_parts joined it, and its thread pushed one output
+    // (a thread that stops stops that join first).
+    compiler_threads_taken(^permit.value.outputs)
+}
+
+// Scans `parts[from..]`, one task per part and the last part on this
+// thread; returns how many parts scanned.
+jet_driver_inline_scan_parts: fn(inputs: Shared<JetDriverInlineShared>, parts: [Shared<JetDriverInlinePart>], from: Int) -> Int {
+    if from >= parts.len() - 1 -> return jet_driver_inline_scan_part(inputs, parts[from])
+    ^scanned: 0
+    task.group inline_scan_threads {
+        head: task jet_driver_inline_scan_part(inputs, parts[from])
+        scanned = jet_driver_inline_scan_parts(inputs, parts, from + 1)!
+        scanned += compiler_threads_joined(head)
+    }
+    scanned
+}
+
+// One thread: the item scan of its byte range.
+jet_driver_inline_scan_part: fn(inputs: Shared<JetDriverInlineShared>, part: Shared<JetDriverInlinePart>) -> Int {
+    ^permit: part.guard_edit()
+    reads: inputs.guard_read()
+    scan: jet_driver_inline_item_scan(reads.value.bytes, permit.value.start, permit.value.end)
+    permit.value.outputs.push(scan)
+    1
+}
+
+// Blank `start..<end` with spaces, keeping line endings, so every span stays an
+// offset into the original text.
+jet_driver_blank_source_range: fn(source: String, start: Int, end: Int) -> String {
+    ^bytes: source.bytes()
+    jet_driver_blank_bytes(^bytes, start, end)
+    // copy: the blanked source is a new owned String. On a UTF-8 failure it falls back to `source`,
+    // the caller's file text (a read parameter), which stays with the caller.
+    String.from_bytes(bytes) !! source.copy()
+}
+
+// jet_driver_blank_source_range in place on the source bytes. A carrier
+// range starts and ends at ASCII bytes, so the blanked bytes stay UTF-8.
+jet_driver_blank_bytes: fn(bytes: ^[U8], start: Int, end: Int) Never! {
+    loop offset in start..<end {
+        if bytes[offset] != (U8{10}) && bytes[offset] != (U8{13}) -> bytes[offset] = U8{32}
+    }
+}
+
+// The source an ordinary parse reads: the inline carrier masked away.
+jet_driver_mask_inline_package: fn(source: String, carrier: JetDriverInlinePackage) -> String {
+    // copy: the masked source is a new owned String. Without an inline carrier it equals `source`,
+    // the caller's file text (a read parameter), which stays with the caller.
+    if !carrier.found -> return source.copy()
+    jet_driver_blank_source_range(source, carrier.start, carrier.end)
+}
+
+// Only the carrier's body, at its original offsets, for the manifest field
+// parser. Every byte outside the body is blanked, so text after the carrier
+// never reaches the field lexer.
+jet_driver_inline_package_body: fn(source: String, carrier: JetDriverInlinePackage) -> String {
+    ^bytes: source.bytes()
+    loop offset in 0..<bytes.len() {
+        if offset >= carrier.body_start && offset < carrier.body_end -> skip
+        if bytes[offset] != (U8{10}) && bytes[offset] != (U8{13}) -> bytes[offset] = U8{32}
+    }
+    // copy: the blanked source is a new owned String. On a UTF-8 failure it falls back to `source`,
+    // the caller's file text (a read parameter), which stays with the caller.
+    String.from_bytes(bytes) !! source.copy()
+}

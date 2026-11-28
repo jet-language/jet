@@ -1,4 +1,5 @@
-// E0438, a pipe step that never reads `<>`, and its fix: the fix writes `<>`
+// Pipe expressions (`value |> step`), and E0438, a pipe step that never
+// reads `<>`, with its fix: the fix writes `<>`
 // in the one place it fits. A bare function name gets `(<>)`,
 // a call one argument short gets `<>` in each argument slot, and a name that
 // fits no function form, only a method of the value, gets `<>.name(…)`. Each
@@ -9,20 +10,25 @@
 use jet_foundation.[
     AST_NODE_GENERATED,
     AccessConvention,
+    Binding,
     Call,
     CallArg,
     Diagnostic,
     DiagnosticFixApplicability,
     DiagnosticFixSafety,
     Expr,
+    Marker,
     PipeStep,
     Span,
+    Stmt,
+    SymbolID,
     TextEdit,
     Type,
     AST_EMPTY_CALL_ARG_FLAGS,
     diagnostic_with_alternative_edit,
     diagnostic_with_edit,
     diagnostic_with_edit_grade,
+    expr_span,
 ]
 
 // One place `<>` can go: the step as rewritten, the edit that writes it, the
@@ -162,4 +168,94 @@ sema_expr_pipe_argument_text: fn(arg: CallArg) -> String Never! {
     if arg.expr == .Bool(value, _, _) -> text = "{value}"
     if arg.label == .Val(label) -> return "{label.name}: {text}"
     text
+}
+
+// A pipe `head |> s1 |> … |> sN` is the hand-named form `p0: head`,
+// `p1: s1`, …, `sN` run in a frame of its own, where each step reads the
+// value before it through its hidden name (`<>`). A head that is a name has
+// no binding: the parser gave the first step that name, so it reads the head
+// in place, as `f(raw)` does. The bindings go through the ordinary statement
+// checker, so the pipe and the named form check, own and lower the same way.
+// A step that never reads `<>` is E0438: the steps before it are checked, so
+// its fix can probe where the value it receives fits (Expressions/Pipes.jet).
+sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    // Step k reads its hidden name, bound to the head (k = 0) or to step k - 1.
+    ^bindings: [Stmt]{}
+    in_place: if head == .Ident(name, _, _) -> name == steps[0].name else -> false
+    ^pipe_symbol: SymbolID?{None}
+    if in_place {
+        if sema_scope_resolve(check.scopes, steps[0].name) == .Val(symbol) {
+            pipe_symbol = Val(symbol.id)
+        }
+    }
+    if !in_place -> bindings.push(sema_expr_pipe_binding(steps[0].name, head, steps[0].span))
+    loop index in 1..<steps.len() {
+        bindings.push(sema_expr_pipe_binding(steps[index].name, steps[index - 1].value, steps[index].span))
+    }
+    unread: sema_expr_pipe_unread_step(steps)
+    // The bindings up to the one an unread step receives.
+    if unread == .Val(index) {
+        bound: if in_place -> index else -> index + 1
+        loop bindings.len() > bound -> ^_: bindings.pop()
+    }
+    last: steps[steps.len() - 1]
+    return_type: check.scopes.return_type
+    previous_pipe_symbol: check.scopes.pipe_in_place_symbol
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "pipe@{span.start}")
+    ^checked_bindings_complete: true
+    ^checked_bindings_stmts: [TStmt]{}
+    if in_place && bindings.len() > 0 {
+        check.scopes.pipe_in_place_symbol = pipe_symbol
+        first_checked: sema_check_statements([Stmt]{bindings[0]}, return_type, ^check, check.scopes.loop_depth)
+        check.scopes.pipe_in_place_symbol = previous_pipe_symbol
+        checked_bindings_complete = first_checked.complete
+        loop stmt in first_checked.value -> checked_bindings_stmts.push(stmt)
+        if checked_bindings_complete && bindings.len() > 1 {
+            ^rest: [Stmt]{}
+            loop index in 1..<bindings.len() -> rest.push(bindings[index])
+            rest_checked: sema_check_statements(rest, return_type, ^check, check.scopes.loop_depth)
+            checked_bindings_complete = rest_checked.complete
+            loop stmt in rest_checked.value -> checked_bindings_stmts.push(stmt)
+        }
+    } else {
+        check.scopes.pipe_in_place_symbol = previous_pipe_symbol
+        checked_bindings: sema_check_statements(bindings, return_type, ^check, check.scopes.loop_depth)
+        checked_bindings_complete = checked_bindings.complete
+        checked_bindings_stmts = checked_bindings.value
+    }
+    if unread == .Val(index) {
+        if checked_bindings_complete {
+            check.diagnostics.push(sema_expr_pipe_step_without_value(steps[index], ^check))
+        } else {
+            check.diagnostics.push(sema_error("E0438", steps[index].span, "This pipe step doesn't use `<>`", "Each `|>` step receives the value of the line above as `<>`; a step that never reads it drops that value", "Write `<>` where the value goes, such as `|> f(<>)`, or end the pipe before this step"))
+        }
+        check.scopes.pipe_in_place_symbol = previous_pipe_symbol
+        sema_scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    if !checked_bindings_complete {
+        check.scopes.pipe_in_place_symbol = previous_pipe_symbol
+        sema_scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    if in_place && steps.len() == 1 -> check.scopes.pipe_in_place_symbol = pipe_symbol else {
+        check.scopes.pipe_in_place_symbol = previous_pipe_symbol
+    }
+    checked_last: sema_check_expression(last.value, expected, ^check)
+    check.scopes.pipe_in_place_symbol = previous_pipe_symbol
+    value: checked_last ?? {
+        sema_scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    sema_single_use_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
+    ^body: checked_bindings_stmts
+    body.push(TStmt.ExprStmt{value: value, span: expr_span(last.value)})
+    Val(sema_tree_node(value.ty, TExprKind.InlineBlock{body: body}, span))
+}
+
+sema_expr_pipe_binding: fn(name: String, init: Expr, span: Span) -> Stmt Never! {
+    // copy: the binding owns its initializer; the pipe's AST keeps its own.
+    Stmt.Val{binding: Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}}
 }

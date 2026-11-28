@@ -1,0 +1,414 @@
+// A manifest's authority fields: the effects, grants, and bounds a package
+// declares it needs, parsed from the manifest's tokens and validated.
+use {
+    jet_foundation.[
+        authority_package_effect,
+        core_module_enum_cases,
+        Diagnostic,
+        Span,
+        effect_scope_argument_valid,
+        effect_scope_is_scoped,
+        effect_scope_name,
+        effect_scope_split,
+        TextEdit,
+        diagnostic_with_migration_edit,
+        effect_list_entry_removal,
+        effect_root_removed,
+    ]
+    jet_lexer.[
+        TOKEN_BLOCK_COMMENT,
+        TOKEN_COLON,
+        TOKEN_COMMA,
+        TOKEN_DOT,
+        TOKEN_IDENT,
+        TOKEN_LBRACE,
+        TOKEN_LBRACKET,
+        TOKEN_LINE_COMMENT,
+        TOKEN_LPAREN,
+        TOKEN_RAW_STRING,
+        TOKEN_RBRACE,
+        TOKEN_RBRACKET,
+        TOKEN_RPAREN,
+        TOKEN_SEMI,
+        TOKEN_STRING,
+        Token,
+        TokenTables,
+        token_decoded,
+    ]
+    jet_sema.[
+        sema_effect_builtin_leaf_diagnostic,
+        sema_effect_parse_name,
+        sema_effect_root,
+    ]
+    jet_pkg_model.[PackageGrant]
+}
+
+jet_driver_is_manifest_string: fn(kind: Int) -> Bool Never! {
+    kind == TOKEN_STRING || kind == TOKEN_RAW_STRING
+}
+
+jet_driver_manifest_matching_brace: fn(tokens: [Token], start: Int) -> Int? {
+    if start < 0 || start >= tokens.len() || tokens[start].kind != TOKEN_LBRACE -> return None
+    ^depth: 1
+    ^index: start + 1
+    loop index < tokens.len() {
+        if tokens[index].kind == TOKEN_LBRACE -> depth += 1
+        if tokens[index].kind == TOKEN_RBRACE -> depth -= 1
+        if depth == 0 -> return Val(index)
+        index += 1
+    }
+    None
+}
+
+jet_driver_manifest_matching_bracket: fn(tokens: [Token], start: Int, limit: Int) -> Int? {
+    if start < 0 || start >= limit || tokens[start].kind != TOKEN_LBRACKET -> return None
+    ^depth: 1
+    ^index: start + 1
+    loop index < limit {
+        if tokens[index].kind == TOKEN_LBRACKET -> depth += 1
+        if tokens[index].kind == TOKEN_RBRACKET -> depth -= 1
+        if depth == 0 -> return Val(index)
+        index += 1
+    }
+    None
+}
+
+jet_driver_authority_diagnostic: fn(span: Span, detail: String) -> Diagnostic {
+    jet_driver_diagnostic("E1221", span, "the package's `authority:` block is malformed", detail, "`authority:` declares `allow`, `deny`, `needs`, `grants`, `trust`, and `providers` using canonical rights")
+}
+
+// E1221's reason for a right written with an argument in `authority.needs`:
+// needs name a right alone (#6281 c144). `FFI.C("c")` is the foreign-call
+// effect naming a library, `FS.Read("data/")` a right with a scope, and only
+// a `Mem` argument is a memory denial.
+jet_driver_authority_needs_argument: fn(name: String) -> String {
+    right: String.from_bytes_lossy(name.bytes()[0..<name.find("(")])
+    root: sema_effect_root(name)
+    if root == "FFI" {
+        return "`{name}` is the foreign-call effect `{right}` with a library argument; `authority.needs` names a right without an argument, so write `{right}`"
+    }
+    if root == "Mem" {
+        return "`{name}` is a parameterized memory denial and cannot be declared in `authority.needs`"
+    }
+    "`{name}` is the right `{right}` with a scope argument; `authority.needs` names a right without an argument, so write `{right}`"
+}
+
+// E1221's reason for an `FFI` right written with an argument that is no
+// library grant (#6281 c181); None for every other right and for a grant
+// like `FFI.C("c")`, the calls into the one C library the package's key `c`
+// names. The bare root names no language, so it can't name a library of
+// one, and the library is one quoted name.
+jet_driver_authority_ffi_library: fn(name: String) -> String? {
+    if sema_effect_root(name) != "FFI" || !name.contains("(") -> return None
+    split: effect_scope_split(name)
+    library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI.C(\"c\")`")
+    if split.base == "FFI" {
+        return Val("`{name}` names the library `{library}` without its language; a library belongs to one language, so write `FFI.C(\"{library}\")` for a C library")
+    }
+    if !effect_scope_argument_valid(library) {
+        return Val("`{name}` has an invalid library argument; name one library key, like `FFI.C(\"c\")`")
+    }
+    None
+}
+
+// Whether `name` is a UI capability: `UI.` and a case of core.ui.host's
+// UICapability (`UI.Clipboard`).
+jet_driver_is_ui_capability: fn(name: String) -> Bool {
+    if !name.starts_with("UI.") -> return false
+    cases: core_module_enum_cases("core.ui.host", "UICapability") ?? return false
+    cases.contains(name.slice(3, name.len()))
+}
+
+jet_driver_parse_authority_needs: fn(source: String, tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, span: Span, diagnostics: ^[Diagnostic]) -> [String] {
+    ^needs: [String]{}
+    ^needs_seen: false
+    ^index: open_index + 1
+    loop index < close_index {
+        if tokens[index].kind == TOKEN_IDENT && token_decoded(tables, tokens[index]) == "needs" && index + 1 < close_index && tokens[index + 1].kind == TOKEN_COLON {
+            if needs_seen {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.needs` is declared more than once"))
+            }
+            needs_seen = true
+            ^list_open_index: index + 2
+            if list_open_index < close_index && tokens[list_open_index].kind == TOKEN_DOT {
+                list_open_index += 1
+            }
+            list_close: jet_driver_manifest_matching_bracket(tokens, list_open_index, close_index) ?? {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.needs:` must be a list like `[DB, Net, UI.Clipboard]`"))
+                index += 1
+                skip
+            }
+            ^item_index: list_open_index + 1
+            loop item_index < list_close {
+                if tokens[item_index].kind == TOKEN_COMMA || tokens[item_index].kind == TOKEN_SEMI || tokens[item_index].kind == TOKEN_LINE_COMMENT || tokens[item_index].kind == TOKEN_BLOCK_COMMENT {
+                    item_index += 1
+                    skip
+                }
+                item: jet_driver_manifest_field_value(source, tokens, item_index)
+                ^name: item.text.trim().replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+                if item.next_index == item_index + 1 && jet_driver_is_manifest_string(tokens[item_index].kind) {
+                    name = token_decoded(tables, tokens[item_index])
+                }
+                if name.starts_with(".") -> name = name.slice(1, name.len())
+                if {
+                    name.len() == 0 -> {
+                        diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.needs:` must be a list like `[DB, Net, UI.Clipboard]`"))
+                    }
+                    else -> {
+                        root: sema_effect_root(name)
+                        if {
+                            !jet_driver_is_ui_capability(name) && sema_effect_parse_name(root) == None -> {
+                                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` isn't a known effect or UI capability"))
+                            }
+                            name.contains("(") -> {
+                                diagnostics.push(jet_driver_authority_diagnostic(span, jet_driver_authority_needs_argument(name)))
+                            }
+                            root == "Panic" || root == "Mem" || root == "Unsafe" -> {
+                                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only and cannot be declared in `authority.needs`"))
+                            }
+                            else -> needs.push(name)
+                        }
+                    }
+                }
+                item_index = item.next_index
+                if item_index < list_close && (tokens[item_index].kind == TOKEN_COMMA || tokens[item_index].kind == TOKEN_SEMI) {
+                    item_index += 1
+                }
+            }
+            index = list_close
+        }
+        index += 1
+    }
+    needs
+}
+
+JetDriverAuthorityBound: struct {
+    allow: [String]?,
+    deny: [String]?,
+    grants: [PackageGrant],
+}
+
+JetDriverParsedAuthorityList: struct {
+    values: [String]?,
+    next_index: Int,
+}
+
+// The source span of one list entry, from its first token through its last
+// non-comment token.
+jet_driver_manifest_item_span: fn(tokens: [Token], start_index: Int, next_index: Int) -> Span Never! {
+    ^end: tokens[start_index].span.end
+    loop index in start_index..<next_index {
+        if tokens[index].kind != TOKEN_LINE_COMMENT && tokens[index].kind != TOKEN_BLOCK_COMMENT {
+            end = tokens[index].span.end
+        }
+    }
+    Span{start: tokens[start_index].span.start, end: end}
+}
+
+jet_driver_manifest_panic_grant: fn(field: String, span: Span) -> Diagnostic {
+    jet_driver_diagnostic("E0751", span, "`Panic` can't be granted, only denied", "`Panic` is a deny-only effect row; no positive effect bound or authority can grant it", "drop `Panic` from `{field}`; to forbid stops, list it in `authority.deny`")
+}
+
+jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tables: TokenTables, start_index: Int, close_index: Int, span: Span, field: String, diagnostics: ^[Diagnostic]) -> JetDriverParsedAuthorityList {
+    ^list_open_index: start_index
+    if list_open_index < close_index && tokens[list_open_index].kind == TOKEN_DOT {
+        list_open_index += 1
+    }
+    list_close: jet_driver_manifest_matching_bracket(tokens, list_open_index, close_index) ?? {
+        diagnostics.push(jet_driver_authority_diagnostic(span, "`{field}:` must be a list like `[DB, Net]`"))
+        return JetDriverParsedAuthorityList{values: None, next_index: list_open_index + 1}
+    }
+    ^names: [String]{}
+    items: jet_driver_manifest_list_items(source, tokens, list_open_index + 1, list_close)
+    loop position in 0..<items.len() {
+        item_index: items[position]
+        item: jet_driver_manifest_field_value(source, tokens, item_index)
+        // Layout whitespace goes; a scope argument (`FS.Read("my data/")`) keeps its text.
+        written: effect_scope_split(item.text)
+        ^name: written.base.replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+        if written.scope == .Val(scope) -> name = effect_scope_name(name, scope)
+        if item.next_index == item_index + 1 && jet_driver_is_manifest_string(tokens[item_index].kind) {
+            name = token_decoded(tables, tokens[item_index])
+        }
+        // A positive `Panic` entry is one E0751 at that entry and grants nothing.
+        if {
+            name.len() == 0 -> {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`{field}:` must be a list like `[DB, Net]`"))
+            }
+            sema_effect_parse_name(sema_effect_root(name)) == None && !authority_package_effect(name) -> {
+                diagnostics.push(jet_driver_authority_unknown_effect(name, span, (loop entry in items -> jet_driver_manifest_item_span(tokens, entry, jet_driver_manifest_field_value(source, tokens, entry).next_index)), position))
+            }
+            sema_effect_builtin_leaf_diagnostic(name, jet_driver_manifest_item_span(tokens, item_index, item.next_index)) == .Val(leaf_diagnostic) -> {
+                diagnostics.push(leaf_diagnostic)
+            }
+            !field.ends_with("deny") && sema_effect_root(name) == "Panic" -> {
+                diagnostics.push(jet_driver_manifest_panic_grant(field, jet_driver_manifest_item_span(tokens, item_index, item.next_index)))
+            }
+            jet_driver_authority_ffi_library(name) == .Val(ffi_library) -> {
+                diagnostics.push(jet_driver_authority_diagnostic(span, ffi_library))
+            }
+            effect_scope_is_scoped(name) && sema_effect_parse_name(name) == None -> {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` has an invalid scope argument - name a folder, host or device, like `FS.Read(\"data/\")` or `Net(\"api.example.com\")`"))
+            }
+            name.contains("(") && !effect_scope_is_scoped(name) && sema_effect_root(name) != "Mem" -> {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` names its scope without quotes - write the scope as a string, like `FS.Read(\"data/\")` or `Net(\"api.example.com\")`"))
+            }
+            name.contains("(") && !effect_scope_is_scoped(name) && !field.ends_with("deny") -> {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is a parameterized memory denial and belongs only in an `authority.deny` list - use `Mem.Alloc(above: 65536)` there"))
+            }
+            name.contains("(") && sema_effect_parse_name(name) == None -> {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` has an invalid parameterized rights entry - use `Mem.Alloc(above: 65536)`"))
+            }
+            else -> names.push(name)
+        }
+        after: item.next_index
+        if after < list_close && tokens[after].kind != TOKEN_COMMA && tokens[after].kind != TOKEN_SEMI {
+            diagnostics.push(jet_driver_authority_diagnostic(span, "`{field}:` must be a comma-separated effect list"))
+        }
+    }
+    JetDriverParsedAuthorityList{values: Val(names), next_index: list_close + 1}
+}
+
+// The first token of each entry of the list whose entries run from
+// `first_index` to `close_index`: a comma or semicolon ends an entry, and a
+// token that follows an entry without one starts no entry.
+jet_driver_manifest_list_items: fn(source: String, tokens: [Token], first_index: Int, close_index: Int) -> [Int] Never! {
+    ^items: [Int]{}
+    ^index: first_index
+    loop index < close_index {
+        kind: tokens[index].kind
+        if kind == TOKEN_COMMA || kind == TOKEN_SEMI || kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
+            index += 1
+            skip
+        }
+        items.push(index)
+        index = jet_driver_manifest_field_value(source, tokens, index).next_index
+        if index < close_index -> index += 1
+    }
+    items
+}
+
+// E1221 for an authority list entry that names no effect, the entry at
+// `position` of a list whose entries were written at `sources`. An entry
+// naming a root a language change removed carries the edit that drops it
+// from the list, which `jet fix` applies.
+jet_driver_authority_unknown_effect: fn(name: String, span: Span, sources: [Span], position: Int) -> Diagnostic {
+    diagnostic: jet_driver_authority_diagnostic(span, "`{name}` isn't a known effect (see the closed vocabulary in Prelude/Effects.jet)")
+    if !effect_root_removed(name) -> return diagnostic
+    diagnostic_with_migration_edit(diagnostic, TextEdit{span: effect_list_entry_removal(sources, position), new_text: ""})
+}
+
+// `allow:`, `deny:` and `grants:` sit directly in the `authority:` record.
+jet_driver_parse_authority_bound: fn(source: String, tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, span: Span, diagnostics: ^[Diagnostic]) -> JetDriverAuthorityBound {
+    ^result: JetDriverAuthorityBound{allow: None, deny: None, grants: [PackageGrant]{}}
+    ^grants_seen: false
+    ^allow_seen: false
+    ^deny_seen: false
+    ^nesting: 0
+    ^index: open_index + 1
+    loop index < close_index {
+        token: tokens[index]
+        if nesting == 0 && token.kind == TOKEN_IDENT && index + 1 < close_index && tokens[index + 1].kind == TOKEN_COLON {
+            field: token_decoded(tables, token)
+            if field == "grants" {
+                if grants_seen {
+                    diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.grants` is declared more than once"))
+                }
+                grants_seen = true
+                index = jet_driver_parse_authority_grants(source, tokens, tables, index + 2, close_index, span, ^result.grants, ^diagnostics)
+                skip
+            }
+            if field == "allow" || field == "deny" {
+                if field == "allow" {
+                    if allow_seen {
+                        diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.allow` is declared more than once"))
+                    }
+                    allow_seen = true
+                } else {
+                    if deny_seen {
+                        diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.deny` is declared more than once"))
+                    }
+                    deny_seen = true
+                }
+                parsed: jet_driver_parse_authority_effect_list(source, tokens, tables, index + 2, close_index, span, "authority.{field}", ^diagnostics)
+                if field == "allow" -> result.allow = parsed.values else {
+                    result.deny = parsed.values
+                }
+                index = parsed.next_index
+                skip
+            }
+        }
+        if token.kind == TOKEN_LBRACE || token.kind == TOKEN_LBRACKET || token.kind == TOKEN_LPAREN {
+            nesting += 1
+        }
+        if token.kind == TOKEN_RBRACE || token.kind == TOKEN_RBRACKET || token.kind == TOKEN_RPAREN {
+            if nesting > 0 -> nesting -= 1
+        }
+        index += 1
+    }
+    result
+}
+
+// `grants: { "dep": [FS.Read] }`: one audited right list per dependency
+// name, each validated exactly like `allow:`. Returns the index after the
+// record.
+jet_driver_parse_authority_grants: fn(source: String, tokens: [Token], tables: TokenTables, start_index: Int, close_index: Int, span: Span, grants: ^[PackageGrant], diagnostics: ^[Diagnostic]) -> Int {
+    ^open_index: start_index
+    if open_index < close_index && tokens[open_index].kind == TOKEN_DOT -> open_index += 1
+    record_close: jet_driver_manifest_matching_brace(tokens, open_index) ?? {
+        diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.grants:` must be a record like `{{ \"image-codec\": [FS.Read] }}`"))
+        return open_index + 1
+    }
+    ^index: open_index + 1
+    loop index < record_close {
+        token: tokens[index]
+        if token.kind == TOKEN_COMMA || token.kind == TOKEN_SEMI || token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT {
+            index += 1
+            skip
+        }
+        if !(jet_driver_is_manifest_string(token.kind) || token.kind == TOKEN_IDENT) || index + 1 >= record_close || tokens[index + 1].kind != TOKEN_COLON {
+            diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.grants:` must be a record like `{{ \"image-codec\": [FS.Read] }}`"))
+            return record_close + 1
+        }
+        package: token_decoded(tables, token)
+        ^repeated: false
+        loop grant in grants {
+            if grant.package == package -> repeated = true
+        }
+        if repeated {
+            diagnostics.push(jet_driver_authority_diagnostic(span, "grant `{package}` is declared more than once"))
+        }
+        parsed: jet_driver_parse_authority_effect_list(source, tokens, tables, index + 2, record_close, span, "authority.grants", ^diagnostics)
+        if !repeated && parsed.values == .Val(rights) {
+            grants.push(PackageGrant{package: package, rights: rights})
+        }
+        index = parsed.next_index
+    }
+    record_close + 1
+}
+
+jet_driver_validate_authority_fields: fn(tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, span: Span, diagnostics: ^[Diagnostic]) {
+    ^nesting: 0
+    loop index in open_index + 1..<close_index {
+        token: tokens[index]
+        if nesting == 0 && token.kind == TOKEN_IDENT && index + 1 < close_index && tokens[index + 1].kind == TOKEN_COLON {
+            field: token_decoded(tables, token)
+            // `trust` (with its `require:` posture) and `providers` are
+            // Jetpack's: fetch, verified reuse and the lock enforce them, so
+            // the compiler accepts the records. `grants` feeds the dependency
+            // effect budget.
+            if field == {
+                "allow" | "deny" | "needs" | "grants" | "trust" | "providers" -> {}
+                else -> {
+                    diagnostics.push(jet_driver_authority_diagnostic(span, "unknown `authority` field `{field}` - allowed: `allow`, `deny`, `needs`, `grants`, `trust`, `providers`"))
+                }
+            }
+        }
+        if token.kind == TOKEN_LBRACE || token.kind == TOKEN_LBRACKET || token.kind == TOKEN_LPAREN {
+            nesting += 1
+        }
+        if token.kind == TOKEN_RBRACE || token.kind == TOKEN_RBRACKET || token.kind == TOKEN_RPAREN {
+            if nesting > 0 -> nesting -= 1
+        }
+    }
+}

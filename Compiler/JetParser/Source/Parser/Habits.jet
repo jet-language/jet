@@ -14,6 +14,7 @@ use {
         core_module_for_alias,
         diagnostic_from_registry,
         diagnostic_with_edit,
+        name_index,
     ]
     jet_lexer.[
         TOKEN_AND_AND,
@@ -26,6 +27,11 @@ use {
         TOKEN_GT,
         TOKEN_HASH,
         TOKEN_IDENT,
+        TOKEN_KW_ENUM,
+        TOKEN_KW_FN,
+        TOKEN_KW_MODULE,
+        TOKEN_KW_STRUCT,
+        TOKEN_KW_TRAIT,
         TOKEN_LPAREN,
         TOKEN_MINUS_MINUS,
         TOKEN_NOT_EQ,
@@ -208,6 +214,42 @@ parser_report_keyword_slip: fn(state: ^JetParserState) -> Bool {
         }
     }
     false
+}
+
+// A declaration keyword the colon pre-pass read from a slip of it
+// (parser_colon_read_keyword_slip): `Shape: strcut {` declares the struct,
+// and this reports the slip at the word written, with the edit that spells
+// the keyword. The declaration's keyword sits zero-width at its name; the
+// word is the first one after the name's `:`.
+parser_report_head_keyword_slip: fn(state: ^JetParserState) {
+    token: parser_current(^state)
+    keyword: parser_head_keyword_spelling(token.kind)
+    if keyword == "" -> return
+    // The lexer's own keyword tokens share one spelling id per kind, and a
+    // keyword a load or pre-pass makes has no spelling.
+    if name_index(token.text) == state.tables[0].spellings[token.kind] -> return
+    word: parser_text(state, token)
+    if word == "" || word == keyword -> return
+    ^span: parser_lookahead(^state, 1).span
+    ^at: token.span.start
+    end: parser_source_end_offset(state)
+    loop at < end && parser_source_byte(state, at) != 58 -> at += 1
+    at += 1
+    loop at < end && (parser_source_byte(state, at) == 32 || parser_source_byte(state, at) == 9) -> at += 1
+    if parser_source_slice(state, at, at + word.bytes().len()) == word -> span = Span{start: at, end: at + word.bytes().len()}
+    parser_add_habit(^state, span, "`{word}` is not a Jet word", "a declaration is written `name: {keyword} …`", "did you mean `{keyword}`?", TextEdit{span: span, new_text: keyword}, [TextEdit]{})
+}
+
+// The spelling of a declaration keyword a colon head carries, or "".
+parser_head_keyword_spelling: fn(kind: Int) -> String Never! {
+    if {
+        kind == TOKEN_KW_FN -> "fn"
+        kind == TOKEN_KW_STRUCT -> "struct"
+        kind == TOKEN_KW_ENUM -> "enum"
+        kind == TOKEN_KW_TRAIT -> "trait"
+        kind == TOKEN_KW_MODULE -> "module"
+        else -> ""
+    }
 }
 
 // Whether `word` is `keyword` with one slip; words under four letters are

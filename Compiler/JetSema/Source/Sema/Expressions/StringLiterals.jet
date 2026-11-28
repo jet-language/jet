@@ -1,0 +1,130 @@
+// Checked string literals and the raw multi-line HTML lint.
+use jet_foundation.[
+    EffectRowEntry,
+    Span,
+    StrPart,
+    Type,
+]
+
+sema_expr_check_string: fn(parts: [StrPart], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    sema_expr_lint_raw_multiline_html(parts, span, expected, ^check)
+    triple: sema_expr_parts_may_indent(parts) && sema_expr_is_triple_quoted(span, check)
+    ^indent_state: SemaStringIndentState{indent: "", leading_ws: true}
+    ^tree_parts: [TStrPart]{}
+    ^failed: false
+    ^index: 0
+    loop index < parts.len() {
+        if parts[index] == {
+            .Lit(text) -> {
+                if triple -> sema_expr_track_line_indent(text, ^indent_state)
+                tree_parts.push(TStrPart.Literal{text: text})
+            }
+            .Byte(value) -> {
+                text: sema_expr_byte_text(value)
+                if triple -> sema_expr_track_line_indent(text, ^indent_state)
+                tree_parts.push(TStrPart.Literal{text: text})
+            }
+            .Interp(value, format) -> {
+                // Any hole ends the leading-whitespace prefix of its line, while
+                // keeping `indent_state.indent` intact for later holes on the same line.
+                indent_state.leading_ws = false
+                // Interpolation reads a string view through Display.
+                previous_string_view_read: check.context.allow_string_view_read
+                check.context.allow_string_view_read = true
+                checked_value: sema_check_expression(value, None, ^check)
+                check.context.allow_string_view_read = previous_string_view_read
+                // The selector's computed arguments are the parts after the
+                // value; the selector takes them with it.
+                taken: sema_expr_selector_taken(format)
+                if checked_value == None {
+                    // A part that doesn't check leaves the rest of the string
+                    // to check, so each unknown name in it is reported.
+                    failed = true
+                    index += 1 + taken
+                    skip
+                }
+                checked: checked_value
+                // Formatting a value that holds an observable Clock reads ambient
+                // time (E3403 `Clock formatting` in a pure body).
+                if sema_copy_observable_clock(checked.ty, check, check.context.generic_params) {
+                    ^_: sema_effect_record_intrinsic_effects(^check, "Clock formatting", checked.span, [EffectRowEntry]{EffectRowEntry{name: "Time", span: checked.span}})
+                }
+                if format == .Val(selector) {
+                    selected: sema_expr_check_selected(value, checked, selector, parts, index + 1, ^check) ?? return None
+                    emitted: if triple && indent_state.indent != "" -> sema_expr_indent_selected_parts(selected, indent_state.indent, span, index, ^check.context) else -> selected
+                    loop part in emitted -> tree_parts.push(part)
+                    index += 1 + taken
+                    skip
+                }
+                if !sema_expression_interpolation_display(checked, ^check) -> return None
+                shown_span: checked.span
+                formatted: if sema_expr_measurement_type(checked.ty) -> sema_expression_measurement_source_call("MeasurementShow", [TExpr]{checked.move()}, Type.String, shown_span, ^check) ?? return None else -> checked
+                if triple && indent_state.indent != "" {
+                    tree_parts.push(sema_expr_indent_plain_part(formatted, indent_state.indent, shown_span, index, ^check.context))
+                } else { tree_parts.push(TStrPart.Interpolation{value: formatted, debug: false}) }
+            }
+        }
+        index += 1
+    }
+    if failed -> return None
+    sema_expr_expected_owned(sema_tree_node(Type.String, TExprKind.StrLit{parts: tree_parts}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
+// L0524: a multiline literal that holds an HTML tag and stays a plain String.
+// The AST keeps no quote form, so the literal whose span crosses a line is the
+// triple-quoted one; the report points at its opening `"""`.
+sema_expr_lint_raw_multiline_html: fn(parts: [StrPart], span: Span, expected: Type?, check: ^SemaBodyCheck) {
+    if check.context.compiler_generated {
+        return
+    }
+    if expected == .Val(wanted) {
+        if wanted != Type.String {
+            return
+        }
+    }
+    ^tagged: false
+    loop part in parts {
+        if part == .Lit(text) {
+            if sema_expr_text_has_html_tag(text) -> tagged = true
+        }
+    }
+    if !tagged {
+        return
+    }
+    loop segment in check.environment.source_segments {
+        if span.start >= segment.generated.start && span.end <= segment.generated.end && span.end > span.start {
+            first: sema_source_segment_line(segment, span.start - segment.generated.start) ?? return
+            last: sema_source_segment_line(segment, span.end - 1 - segment.generated.start) ?? return
+            if first != last {
+                check.diagnostics.push(sema_lint("L0524", Span{start: span.start, end: span.start + 3}, "This multiline HTML fragment is still a plain `String`", "Plain String interpolation cannot distinguish trusted HTML fragments from text that must be escaped", "Wrap the literal in `HTML{{…}}` and type any trusted fragment holes as `HTML`"))
+            }
+            return
+        }
+    }
+}
+
+// `<` then a letter or `/` and a letter, closed by a later `>`.
+sema_expr_text_has_html_tag: fn(text: String) -> Bool Never! {
+    bytes: text.bytes()
+    ^index: 0
+    loop index + 2 < bytes.len() {
+        if bytes[index] == (U8{60}) {
+            ^at: index + 1
+            if bytes[at] == (U8{47}) -> at += 1
+            if at < bytes.len() && sema_expr_ascii_letter(bytes[at]) {
+                ^close: at + 1
+                loop close < bytes.len() {
+                    if bytes[close] == (U8{62}) -> return true
+                    if bytes[close] == (U8{60}) -> break
+                    close += 1
+                }
+            }
+        }
+        index += 1
+    }
+    false
+}
+
+sema_expr_ascii_letter: fn(byte: U8) -> Bool Never! {
+    (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
+}

@@ -1,0 +1,585 @@
+// Operator traits and hooks: the trait and method a binary operator calls,
+// its candidates, and its resolution.
+use jet_foundation.[
+    AccessConvention,
+    BinOp,
+    ModuleID,
+    module_is_none,
+    CallArg,
+    Diagnostic,
+    Expr,
+    Item,
+    OperatorMarker,
+    Span,
+    Symbol,
+    SymbolID,
+    SymbolKind,
+    TGenericParam,
+    TMethodRef,
+    TUnaryOp,
+    TraitImplBlock,
+    Type,
+    AST_EMPTY_CALL_ARG_FLAGS,
+    expr_span,
+    owned_operator_role,
+    owned_trait_for_role,
+    type_identity_equal,
+    type_name,
+    TTryConvert,
+]
+
+// The owned operator trait a binary operator calls (`Equatable` for `!=`):
+// the trait that fills the operator's role.
+sema_expr_operator_trait: fn(op: BinOp) -> String? {
+    owned: owned_trait_for_role(owned_operator_role(sema_expr_binary_name(op))) ?? return None
+    Val(owned.name.move())
+}
+
+// The hook method of that trait: `equal` for `!=`.
+sema_expr_operator_method: fn(op: BinOp) -> String? {
+    owned: owned_trait_for_role(owned_operator_role(sema_expr_binary_name(op))) ?? return None
+    if owned.contract == .Operator(hook, _) -> return Val(hook.copy())
+    None
+}
+
+sema_expr_operator_commutative: fn(op: BinOp) -> Bool Never! { op == BinOp.Add || op == BinOp.Mul }
+
+// Whether `rhs` has the type of the hook's right-hand parameter: the
+// parameter declared right after `self` (FunctionCheck declares a function's
+// parameters in order). A hook without one keeps the receiver-only reading.
+sema_expr_operator_hook_rhs_matches: fn(check: SemaBodyCheck, self_index: Int, rhs: Type) -> Bool Never! {
+    next: self_index + 1
+    if next >= check.scopes.bindings.len() || check.scopes.bindings[next].symbol.kind != SymbolKind.Parameter {
+        return true
+    }
+    if check.scopes.bindings[next].symbol.ty == .Val(declared) {
+        return sema_expression_nominal_identity(declared, rhs, check)
+    }
+    true
+}
+
+SemaExprOperatorResolution: struct {
+    candidate: SemaCallMethodCandidate,
+    receiver_is_left: Bool,
+    // The hook is compiler-generated (a derive), not authored.
+    derived: Bool,
+}
+
+// The `equal` or `compare` hook `==`/`!=` (and `assert_eq`) dispatch to.
+// `==` is Equatable's operator, so an authored `equal` wins (S55: a
+// hand-written implementation wins). `compare`, tested against
+// `Ordering.Equal`, answers beside a derived `equal`, or alone when authored:
+// a derived order never gives `==` to a type that refused `Equatable`.
+sema_expr_equality_resolution: fn(graph: SemaRegistrationGraph, op: BinOp, lhs: Type, rhs: Type, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaExprOperatorResolution? {
+    // Snapshot: equality resolves through registered impls, and a lone program registers none.
+    if graph.mode == .Snapshot -> return None
+    comparable: sema_expr_registration_operator_candidates(graph, lhs, rhs, "Comparable", "compare", false, span, environment, program, ^scopes, ^diagnostics)
+    equatable: sema_expr_registration_operator_candidates(graph, lhs, rhs, "Equatable", "equal", false, span, environment, program, ^scopes, ^diagnostics)
+    if equatable.len() == 1 && !equatable[0].derived -> return Val(equatable[0])
+    if comparable.len() == 1 && (equatable.len() == 1 || (equatable.len() == 0 && !comparable[0].derived)) {
+        return Val(comparable[0])
+    }
+    sema_expr_operator_resolution(op, lhs, rhs, span, environment, program, ^scopes, ^diagnostics)
+}
+
+// `signature` is `function`'s signature specialized to the receiver; the
+// registered row itself is only read. `receiver_type` is the owner as its own
+// module names it, while the operator identity keeps the declared owner.
+sema_expr_operator_candidate_from_function: fn(function: SemaRegistrationFunction, signature: Type, graph: SemaRegistrationGraph, owner_type: Type, receiver_type: Type, trait_symbol: Symbol?, trait_name: String, method: String, rhs: Type, span: Span, caller_module: ModuleID, caller_package: String, lexical_generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> SemaCallMethodCandidate? {
+    if function.symbol.name != method || function.parameters.len() == 0 -> return None
+    // The arithmetic hook traits (`Add`, `Sub`, `Mul`, `Div`) are
+    // compiler-owned and no source module declares them, so a hook's trait
+    // owner is the builtin trait identity when no visible declaration names it.
+    // A missing owner silently dropped every user operator hook (E0360 on
+    // `impl R.Mul(Int)`, Core `impl Float.Mul(Vec3)`).
+    trait_symbol_value: trait_symbol ?? sema_type_builtin_trait_symbol(trait_name) ?? return None
+    method_ref: TMethodRef{symbol: function.symbol.id, name: method, mangled: false, trait_owner: Val(trait_symbol_value.id), operator_identity: Val("{type_name(owner_type)}.{trait_name}.{method}<{type_name(rhs)}>")}
+    ^candidate: sema_call_method_candidate_from_registration(signature, function.generic_params, graph, caller_module, caller_package, lexical_generic_params, Val(receiver_type), function.parameters[0].convention, 1, method_ref, [Type]{}, span, ^diagnostics) ?? return None
+    candidate.receiver_footprint = function.receiver_footprint
+    Val(candidate)
+}
+
+// A hook's owner and signature name types as the owner's module sees them, with
+// the owner's and the method's type parameters kept, so a receiver from another
+// module that carries the canonical `module.Name` identity matches its own
+// declaration.
+sema_expr_operator_reader_type: fn(graph: SemaRegistrationGraph, ty: Type, owner_module: ModuleID, owner_generics: [SemaRegistrationGenericParam], function_generics: [SemaRegistrationGenericParam]) -> Type Never! {
+    ^generics: [TGenericParam]{}
+    loop param in owner_generics {
+        generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
+    }
+    loop param in function_generics {
+        generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
+    }
+    sema_type_resolve_declared_with_generics(graph, ty, owner_module, generics)
+}
+
+sema_expr_operator_resolution: fn(op: BinOp, lhs: Type, rhs: Type, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaExprOperatorResolution? {
+    trait_name: sema_expr_operator_trait(op) ?? return None
+    method: sema_expr_operator_method(op) ?? return None
+    graph: program.registration_graph
+    direct: sema_expr_registration_operator_candidates(graph, lhs, rhs, trait_name, method, false, span, environment, program, ^scopes, ^diagnostics)
+    if direct.len() > 1 {
+        diagnostics.push(sema_error("E0772", span, "this operator matches more than one callable body", "operator dispatch requires one exact registered trait implementation", "remove the duplicate operator implementation or make the right-hand type unambiguous"))
+        return None
+    }
+    if direct.len() == 1 -> return Val(direct[0])
+    if sema_expr_operator_commutative(op) {
+        reverse: sema_expr_registration_operator_candidates(graph, rhs, lhs, trait_name, method, true, span, environment, program, ^scopes, ^diagnostics)
+        if reverse.len() > 1 {
+            diagnostics.push(sema_error("E0772", span, "this operator matches more than one callable body", "commutative operator dispatch requires one exact registered trait implementation", "remove the duplicate operator implementation or make the right-hand type unambiguous"))
+            return None
+        }
+        if reverse.len() == 1 {
+            ^result: reverse[0]
+            result.receiver_is_left = false
+            return Val(result)
+        }
+    }
+    None
+}
+
+// `<` is `== Less`, `<=` is `!= Greater`, `>` is `== Greater`, `>=` is `!=
+// Less`; `==`/`!=` test Equal.
+sema_expr_operator_ordering_variant: fn(op: BinOp) -> String Never! {
+    if op == BinOp.Lt || op == BinOp.Ge -> return "Less"
+    if op == BinOp.Gt || op == BinOp.Le -> return "Greater"
+    "Equal"
+}
+
+sema_expr_operator_ordering_test: fn(op: BinOp, comparison: TExpr, span: Span, line: Int) -> TExpr Never! {
+    variant: sema_expr_operator_ordering_variant(op)
+    ordering: sema_tree_node(Type.Named{name: "Ordering"}, TExprKind.EnumLit{enum_type: "Ordering", variant: variant, payload: TEnumPayload.Unit}, span)
+    ^test_op: BinOp.Eq
+    if op == BinOp.Le || op == BinOp.Ge || op == BinOp.Ne -> test_op = BinOp.Ne
+    sema_tree_node(Type.Bool, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: comparison, rhs: ordering}, span)
+}
+
+sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, check: ^SemaBodyCheck, line: Int) -> TExpr? {
+    ^resolution: SemaExprOperatorResolution?{None}
+    if {
+        op == BinOp.Eq || op == BinOp.Ne -> {
+            resolution = sema_expr_equality_resolution(check.program.registration_graph, op, lhs.ty, rhs.ty, span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics)
+        }
+        else -> {
+            resolution = sema_expr_operator_resolution(op, lhs.ty, rhs.ty, span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics)
+        }
+    }
+    resolved: resolution ?? return None
+    // E0361 (operator hooks and relational chains): inside the hook itself, the
+    // operator on values of the hook's own receiver and right-hand types
+    // dispatches back to the same hook. Another right-hand type picks another
+    // hook (`impl Add(F32)` adding a `Complex32` calls `impl Add`).
+    relational: op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge
+    hook_method: sema_expr_operator_method(op) ?? ""
+    if (relational || op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (check.scopes.location_function ?? check.environment.function_name) == hook_method {
+        self_index: sema_scope_resolve_index(check.scopes, "self")
+        if self_index == .Val(index) {
+            if check.scopes.bindings[index].symbol.ty == .Val(self_ty) {
+                if sema_expression_nominal_identity(self_ty, lhs.ty, check) && sema_expr_operator_hook_rhs_matches(check, index, rhs.ty) {
+                    fix: if relational -> "compare the value's fields or call a different named helper inside the hook" else -> "combine the value's fields or call a different named helper inside the hook"
+                    check.diagnostics.push(sema_error("E0361", span, "`{hook_method}` calls itself through `{sema_expr_binary_name(op)}`", "the operator symbol dispatches back to this same hook, so evaluation would recurse forever", fix))
+                    return None
+                }
+            }
+        }
+    }
+    ^receiver_expr: left
+    ^receiver_value: lhs
+    ^argument_expr: right
+    if !resolved.receiver_is_left {
+        receiver_expr = right
+        receiver_value = rhs
+        argument_expr = left
+    }
+    site: SemaOperatorSite{negated: op == BinOp.Ne, receiver: expr_span(receiver_expr), argument: expr_span(argument_expr), bare: sema_expr_operand_bare(receiver_expr)}
+    argument: CallArg{convention: AccessConvention.Read, expr: argument_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    check.scopes.ownership_call_depth += 1
+    checked: sema_call_check_method_candidate_from_value_owned(^check, receiver_expr, receiver_value, resolved.candidate, [CallArg]{argument}, [SemaCallDefaultValue]{}, span, None)
+    check.scopes.ownership_call_depth -= 1
+    value_checked: checked ?? return None
+    check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value_checked.return_view_facts})
+    if !sema_expr_record_call_fact(^check, span, value_checked) -> return None
+    if op == BinOp.Eq || op == BinOp.Ne {
+        last: check.context.call_facts.len() - 1
+        ^detail: sema_call_site_detail(check.context.call_facts[last])
+        detail.operator = Val(site)
+        check.context.call_facts[last].detail = sema_call_site_detail_of(detail)
+    }
+    ^value: value_checked.value
+    // A hook declared `-> T Never!` yields its success value: the uninhabited
+    // failure is erased exactly as the automatic propagation of any other
+    // `Never!` call (`TTryConvert.Never`), so `rhs * self` is a plain `T`.
+    if sema_expr_unwrap_tag(value.ty) == .Result(_, error) && sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) {
+        value = sema_expression_propagated(value, TTryConvert.Never, span) ?? return None
+    }
+    if op == BinOp.Compare {
+        return sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    }
+    if op == BinOp.Eq || op == BinOp.Ne {
+        if resolved.candidate.method.name == "compare" {
+            result: sema_expr_operator_ordering_test(op, value, span, line)
+            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+        if op == BinOp.Ne {
+            result: sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span)
+            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        }
+    }
+    if op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge {
+        return sema_expr_expected_owned(sema_expr_operator_ordering_test(op, value, span, line), expected, check.environment.*, check.program.*, ^check.diagnostics)
+    }
+    sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
+// Whether `.method(...)` can follow `expr`'s text with no parentheses
+// around it: a name, literal, call, field, index or bracketed form.
+sema_expr_operand_bare: fn(expr: Expr) -> Bool Never! {
+    if expr == .Ident(_, _, _) || expr == .Call(_, _) || expr == .MethodCall(_, _, _, _, _, _, _) || expr == .Field(_, _, _, _) || expr == .Index(_, _, _, _, _) || expr == .Paren(_, _, _) {
+        return true
+    }
+    expr == .TupleLit(_, _, _, _) || expr == .ListLit(_, _, _) || expr == .MapLit(_, _, _) || expr == .Str(_, _, _) || expr == .Int(_, _, _, _, _) || expr == .Bool(_, _, _) || expr == .CallValue(_, _, _, _)
+}
+
+// Whether `implementation` targets `nominal`, registered in `nominal_module`.
+sema_expr_operator_target_matches: fn(implementation: SemaRegistrationImpl, nominal: SemaRegistrationNominal, nominal_module: ModuleID) -> Bool Never! {
+    if implementation.target_identity_key == nominal.identity_key -> return true
+    !module_is_none(implementation.target_module_identity) && implementation.target_module_identity == nominal_module && implementation.target_type_name == nominal.symbol.name
+}
+
+sema_expr_operator_rhs_matches: fn(rhs: Type?, expected: Type) -> Bool Never! {
+    if rhs == None -> return false
+    type_identity_equal(rhs, expected)
+}
+
+sema_expr_operator_row_name: fn(name: String) -> String Never! {
+    parts: name.split(".").to_list()
+    parts[parts.len() - 1]
+}
+
+sema_expr_registration_operator_candidates: fn(graph: SemaRegistrationGraph, receiver_type: Type, rhs_type: Type, trait_name: String, method: String, require_commutative: Bool, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) -> [SemaExprOperatorResolution] Never! {
+    ^candidates: [SemaExprOperatorResolution]{}
+    ^receiver_name: sema_expr_type_base_name(receiver_type) ?? ""
+    if receiver_name == "" {
+        // A built-in scalar receiver reaches its `impl Int.Mul(Price)`
+        // hooks through the impl rows registered under the scalar's name.
+        scalar_name: type_name(receiver_type)
+        if sema_registration_builtin_scalar(scalar_name) != (Val(receiver_type)) {
+            return candidates
+        }
+        receiver_name = scalar_name
+    }
+    caller_module: scopes.module_identity
+    caller_package: environment.package_identity
+    // Only the nominals and impls registered under the receiver's base name,
+    // in the module/row order of the whole-graph scans these rows replace.
+    // The rows are keyed by the declared spelling (`Vec2`); a resolved
+    // receiver carries its canonical identity (`module.Vec2`), so the row key
+    // is the canonical leaf. Owner inference below still checks the identity.
+    receiver_canonical: receiver_name.contains(".")
+    receiver_name = sema_expr_operator_row_name(receiver_name)
+    nominal_rows: sema_registration_nominal_rows_named(graph, receiver_name)
+    // Each registered row is passed as a place to a read parameter, which
+    // borrows it; binding the row (or looping over the row lists) copied
+    // whole nominals, impls and functions natively, once per operator.
+    loop nominal_row in nominal_rows {
+        sema_expr_operator_nominal_candidates(graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], nominal_row.module_index, receiver_canonical, receiver_type, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+    }
+    impl_rows: sema_registration_impl_rows_named(graph, receiver_name)
+    loop impl_row in impl_rows {
+        sema_expr_operator_impl_row_candidates(graph, graph.modules[impl_row.module_index].impls[impl_row.row], impl_row.module_index, receiver_type, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+    }
+    candidates
+}
+
+// The operator candidates one registered nominal declares: its matching impl
+// rows, then the trait blocks of its source declaration.
+sema_expr_operator_nominal_candidates: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, module_index: Int, receiver_canonical: Bool, receiver_type: Type, rhs_type: Type, trait_name: String, method: String, require_commutative: Bool, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    // A resolved receiver carries the canonical identity (`module.Vec2`)
+    // while the registered row keeps the declared spelling; infer such a
+    // receiver against the declaration resolved in its own module, where its
+    // parameters shadow same-named types (`Pair<T>` beside a struct `T`).
+    owner_module: graph.modules[module_index].module_identity
+    ^inference_ty: nominal.ty
+    if receiver_canonical {
+        inference_ty = sema_type_resolve_member_type(graph, nominal, nominal.ty)
+    }
+    // Every registered nominal of the receiver's name is a candidate owner
+    // (a user `Transform` beside `core.math`'s `Transform<From, To>`); one
+    // whose declaration cannot own the receiver is skipped, not reported.
+    ^probe_diagnostics: [Diagnostic]{}
+    owner_inference: sema_infer_registered_nominal(nominal, inference_ty, program.registration_graph, caller_module, caller_package, environment.generic_params, receiver_type, [Type]{}, None, span, ^probe_diagnostics) ?? return
+    if !owner_inference.complete || !owner_inference.compatible {
+        return
+    }
+    owner_type: sema_inference_substitute_type_bindings(nominal.ty, owner_inference.substitutions)
+    receiver_owner: sema_inference_substitute_type_bindings(sema_expr_operator_reader_type(graph, nominal.ty, owner_module, nominal.generic_params, [SemaRegistrationGenericParam]{}), owner_inference.substitutions)
+    // An impl with no authored right-hand type takes the owner itself as the
+    // receiver spells it: a canonical receiver (`core.math.Point2<Float,
+    // World>`) meets the owner resolved in its module, like an authored
+    // `Delta2<T, Space>`.
+    self_rhs: sema_inference_substitute_type_bindings(inference_ty, owner_inference.substitutions)
+    // Only this module's impls declaring `trait_name` can pass
+    // sema_expr_operator_nominal_impl_candidates: with the registration
+    // index built they are read from the trait-name rows (module/row order,
+    // so the candidates land in the order the module scan produced them).
+    if graph.impl_traits_indexed {
+        if sema_registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
+            loop impl_row in graph.impl_trait_name_buckets[found] {
+                if impl_row.module_index != module_index -> skip
+                sema_expr_operator_nominal_impl_candidates(graph, graph.modules[module_index].impls[impl_row.row], nominal, module_index, owner_inference.substitutions, owner_type, self_rhs, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+            }
+        }
+    } else {
+        loop impl_index in 0..<graph.modules[module_index].impls.len() {
+            sema_expr_operator_nominal_impl_candidates(graph, graph.modules[module_index].impls[impl_index], nominal, module_index, owner_inference.substitutions, owner_type, self_rhs, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+        }
+    }
+    if nominal.source == .SourceAST(item) {
+        sema_expr_operator_source_candidates(graph, nominal, item, module_index, owner_module, owner_inference.substitutions, owner_type, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+    }
+}
+
+sema_expr_operator_nominal_impl_candidates: fn(graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, nominal: SemaRegistrationNominal, module_index: Int, substitutions: [SemaInferenceBinding], owner_type: Type, self_rhs: Type, receiver_owner: Type, rhs_type: Type, trait_name: String, method: String, require_commutative: Bool, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    if !sema_expr_operator_target_matches(implementation, nominal, graph.modules[module_index].module_identity) {
+        return
+    }
+    if implementation.trait_name != (Val(trait_name)) {
+        return
+    }
+    if require_commutative && implementation.operator_marker != (Val(OperatorMarker.Commutative)) {
+        return
+    }
+    // The authored right-hand type resolves in the impl's module, like the
+    // source blocks' (`impl Point2.Add(Delta2<T, Space>)` matched against a
+    // canonical `core.math.Delta2<Float, World>` operand).
+    qualified_rhs: if implementation.operator_rhs == .Val(authored) -> sema_inference_substitute_type_bindings(sema_type_resolve_declared(graph, authored, implementation.source_module_identity), substitutions) else -> self_rhs
+    if !sema_expr_operator_rhs_matches(Val(qualified_rhs), rhs_type) {
+        return
+    }
+    ^trait_symbol: implementation.trait_symbol
+    if trait_symbol == None {
+        trait_symbol = sema_type_graph_trait_symbol(graph, implementation.source_module_identity, trait_name)
+    }
+    loop function_index in 0..<implementation.methods.len() {
+        sema_expr_operator_function_candidate(graph, implementation.methods[function_index], module_index, implementation.source_module_identity, nominal.generic_params, Val(substitutions), owner_type, receiver_owner, trait_symbol, trait_name, method, qualified_rhs, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+    }
+}
+
+sema_expr_operator_source_candidates: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, item: Item, module_index: Int, owner_module: ModuleID, substitutions: [SemaInferenceBinding], owner_type: Type, receiver_owner: Type, rhs_type: Type, trait_name: String, method: String, require_commutative: Bool, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    if item == {
+        .Struct(definition) -> {
+            sema_expr_operator_block_candidates(graph, nominal, definition.trait_impls, module_index, owner_module, substitutions, owner_type, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+        }
+        .Enum(definition) -> {
+            sema_expr_operator_block_candidates(graph, nominal, definition.trait_impls, module_index, owner_module, substitutions, owner_type, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+        }
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+    }
+}
+
+sema_expr_operator_block_candidates: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, blocks: [TraitImplBlock], module_index: Int, owner_module: ModuleID, substitutions: [SemaInferenceBinding], owner_type: Type, receiver_owner: Type, rhs_type: Type, trait_name: String, method: String, require_commutative: Bool, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    loop block_index in 0..<blocks.len() {
+        sema_expr_operator_block_methods(graph, nominal, blocks[block_index], module_index, owner_module, substitutions, owner_type, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+    }
+}
+
+sema_expr_operator_block_methods: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, block: TraitImplBlock, module_index: Int, owner_module: ModuleID, substitutions: [SemaInferenceBinding], owner_type: Type, receiver_owner: Type, rhs_type: Type, trait_name: String, method: String, require_commutative: Bool, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    if block.trait_name != trait_name {
+        return
+    }
+    if require_commutative && block.operator_marker != (Val(OperatorMarker.Commutative)) {
+        return
+    }
+    // The authored right-hand type resolves in the owner's module, like the
+    // impl rows, with the owner's parameters kept.
+    block_rhs: sema_inference_substitute_type_bindings(sema_type_resolve_member_type(graph, nominal, block.operator_rhs ?? nominal.ty), substitutions)
+    if !sema_expr_operator_rhs_matches(Val(block_rhs), rhs_type) {
+        return
+    }
+    trait_symbol: sema_type_graph_trait_symbol(graph, graph.modules[module_index].module_identity, trait_name)
+    loop source_index in 0..<block.methods.len() {
+        if block.methods[source_index].name != method -> skip
+        ^registered: -1
+        loop index in 0..<nominal.methods.len() {
+            if nominal.methods[index].declaration.span == block.methods[source_index].span {
+                registered = index
+            }
+        }
+        if registered < 0 -> skip
+        sema_expr_operator_function_candidate(graph, nominal.methods[registered], module_index, owner_module, nominal.generic_params, Val(substitutions), owner_type, receiver_owner, trait_symbol, trait_name, method, block_rhs, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+    }
+}
+
+// The impls registered under the receiver's name (hooks such as
+// `impl Int.Mul(Price)`), whose target resolves to the receiver's own type.
+sema_expr_operator_impl_row_candidates: fn(graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, module_index: Int, receiver_type: Type, rhs_type: Type, trait_name: String, method: String, require_commutative: Bool, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    if implementation.trait_name != (Val(trait_name)) {
+        return
+    }
+    if require_commutative && implementation.operator_marker != (Val(OperatorMarker.Commutative)) {
+        return
+    }
+    // The leaf row key admits same-named owners of other modules; only an
+    // impl whose resolved target is the receiver's own type applies.
+    if sema_expr_type_base_name(sema_type_resolve_declared(graph, implementation.target_type, implementation.source_module_identity)) != sema_expr_type_base_name(sema_type_resolve_declared(graph, receiver_type, caller_module)) {
+        return
+    }
+    // The authored right-hand type resolves in the impl's module, like the
+    // canonical operand type it is matched against (`Int.Mul(Price)`).
+    implementation_rhs: sema_type_resolve_declared(graph, implementation.operator_rhs ?? implementation.target_type, implementation.source_module_identity)
+    if !sema_expr_operator_rhs_matches(Val(implementation_rhs), rhs_type) {
+        return
+    }
+    if sema_type_resolve_nominal_row(graph, implementation.target_type, implementation.source_module_identity) == .Val(owner_row) {
+        sema_expr_operator_impl_row_methods(graph, implementation, module_index, graph.modules[owner_row.module_index].nominals[owner_row.row].generic_params, implementation_rhs, trait_name, method, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+        return
+    }
+    sema_expr_operator_impl_row_methods(graph, implementation, module_index, [SemaRegistrationGenericParam]{}, implementation_rhs, trait_name, method, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+}
+
+sema_expr_operator_impl_row_methods: fn(graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, module_index: Int, owner_generics: [SemaRegistrationGenericParam], implementation_rhs: Type, trait_name: String, method: String, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    receiver_owner: sema_expr_operator_reader_type(graph, implementation.target_type, implementation.source_module_identity, owner_generics, [SemaRegistrationGenericParam]{})
+    ^trait_symbol: implementation.trait_symbol
+    if trait_symbol == None {
+        trait_symbol = sema_type_graph_trait_symbol(graph, implementation.source_module_identity, trait_name)
+    }
+    loop function_index in 0..<implementation.methods.len() {
+        sema_expr_operator_function_candidate(graph, implementation.methods[function_index], module_index, implementation.source_module_identity, owner_generics, None, implementation.target_type, receiver_owner, trait_symbol, trait_name, method, implementation_rhs, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
+    }
+}
+
+// One registered method as an operator candidate: visible to the caller,
+// its signature read as the owner's module names it (and specialized by
+// `substitutions` when the owner was inferred), added once per method
+// identity.
+sema_expr_operator_function_candidate: fn(graph: SemaRegistrationGraph, function: SemaRegistrationFunction, module_index: Int, signature_module: ModuleID, owner_generics: [SemaRegistrationGenericParam], substitutions: [SemaInferenceBinding]?, owner_type: Type, receiver_owner: Type, trait_symbol: Symbol?, trait_name: String, method: String, rhs: Type, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) Never! {
+    if !sema_registration_visible(function.symbol.visibility, caller_module, caller_package, graph.modules[module_index].module_identity, graph.modules[module_index].package_identity) {
+        return
+    }
+    reader: sema_expr_operator_reader_type(graph, function.signature, signature_module, owner_generics, function.generic_params)
+    specialized: if substitutions == .Val(bindings) -> sema_inference_substitute_type_bindings(reader, bindings) else -> reader
+    candidate: sema_expr_operator_candidate_from_function(function, specialized, program.registration_graph, owner_type, receiver_owner, trait_symbol, trait_name, method, rhs, span, caller_module, caller_package, environment.generic_params, ^diagnostics) ?? return
+    loop existing in candidates {
+        if existing.candidate.method.symbol == candidate.method.symbol && existing.candidate.method.operator_identity == candidate.method.operator_identity {
+            return
+        }
+    }
+    candidates.push(SemaExprOperatorResolution{candidate: candidate, receiver_is_left: true, derived: function.declaration.compiler_generated})
+}
+
+sema_expr_binary_name: fn(op: BinOp) -> String Never! {
+    if op == {
+        .Add -> "+"
+        .Sub -> "-"
+        .Mul -> "*"
+        .Div -> "/"
+        .FloorDiv -> "/%"
+        .Mod -> "%"
+        .Rem -> "rem"
+        .Pow -> "pow"
+        .BitAnd -> "&"
+        .BitOr -> "|"
+        .BitXor -> "~"
+        .Shl -> "<<"
+        .Shr -> ">>"
+        .Eq -> "=="
+        .Ne -> "!="
+        .Lt -> "<"
+        .Gt -> ">"
+        .Le -> "<="
+        .Ge -> ">="
+        .Compare -> "<=>"
+        .And -> "&&"
+        .Or -> "||"
+    }
+}
+
+sema_expr_binary_type: fn(op: BinOp, lhs: Type, rhs: Type, span: Span, diagnostics: ^[Diagnostic]) -> Type? {
+    if op == BinOp.And || op == BinOp.Or {
+        if lhs == Type.Bool && rhs == Type.Bool -> return Val(Type.Bool)
+        diagnostics.push(sema_error("E0110", span, "logical operators need Bool values", "a logical condition must have a clear yes or no value", "compare each value to produce Bool"))
+        return None
+    }
+    if op == BinOp.Eq || op == BinOp.Ne {
+        if !type_identity_equal(lhs, rhs) {
+            if sema_expr_numeric_join(lhs, rhs) != None -> return Val(Type.Bool)
+            diagnostics.push(sema_error("E0109", span, "both sides of this comparison must have the same type", "equality compares values of one type", "convert one side or compare values with matching types"))
+            return None
+        }
+        // Eq/Ne: float `==` is almost always a bug (L0502).
+        if lhs == Type.Float || lhs == Type.Float32 {
+            diagnostics.push(sema_lint("L0502", span, "Comparing floats with `{sema_expr_binary_name(op)}` is unreliable", "Floating-point arithmetic is inexact; two values computed differently may not be bit-identical even when mathematically equal", "Compare within a tolerance: `(a - b).abs() < 1e-9`"))
+        }
+        if (lhs == Type.Int || lhs == Type.Float || lhs == Type.Float32 || lhs == Type.Bool || lhs == Type.String || lhs == Type.Char) || sema_expr_is_integer(lhs) || sema_expr_precise_name(lhs) != None {
+            return Val(Type.Bool)
+        }
+        return None
+    }
+    if op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge {
+        if !type_identity_equal(lhs, rhs) {
+            if sema_expr_numeric_join(lhs, rhs) != None -> return Val(Type.Bool)
+            diagnostics.push(sema_error("E0109", span, "both sides of this comparison must have the same type", "an ordered comparison needs matching numeric operands", "make both sides the same number type"))
+            return None
+        }
+        if sema_expr_is_numeric(lhs) || sema_expr_precise_name(lhs) != None -> return Val(Type.Bool)
+        diagnostics.push(sema_error("E0109", span, "ordered comparisons need numeric operands", "this operator is defined for numbers", "use a numeric value here"))
+        return None
+    }
+    if op == BinOp.Compare {
+        if type_identity_equal(lhs, rhs) && (sema_expr_is_numeric(lhs) || sema_expr_precise_name(lhs) != None) {
+            return Val(Type.Named{name: "Ordering"})
+        }
+        if sema_expr_numeric_join(lhs, rhs) != None -> return Val(Type.Named{name: "Ordering"})
+        return None
+    }
+    if op == BinOp.Shl || op == BinOp.Shr {
+        if sema_expr_is_integer(lhs) && sema_expr_is_integer(rhs) -> return Val(lhs)
+        diagnostics.push(sema_error("E0109", span, "shift operators work on integer values only", "the left side is the value being shifted and the right side is its bit count", "use whole-number operands"))
+        return None
+    }
+    if op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor {
+        if type_identity_equal(lhs, rhs) && sema_expr_is_integer(lhs) -> return Val(lhs)
+        if {
+            !sema_expr_is_integer(lhs) || !sema_expr_is_integer(rhs) -> {
+                diagnostics.push(sema_error("E0109", span, "this operator works on integer values only", "remainder and bitwise operations preserve an integer width", "use whole-number operands"))
+            }
+            else -> {
+                diagnostics.push(sema_error("E0109", span, "both sides of this operator need the same integer type", "bitwise and remainder operations preserve one width", "make both operands the same integer type"))
+            }
+        }
+        return None
+    }
+    if op == BinOp.Div && lhs == Type.Int && rhs == Type.Int {
+        return Val(Type.Named{name: "Fraction"})
+    }
+    if op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.FloorDiv || op == BinOp.Pow {
+        if type_identity_equal(lhs, rhs) && sema_expr_is_numeric(lhs) -> return Val(lhs)
+        if sema_expr_precise_name(lhs) != None && type_identity_equal(lhs, rhs) -> return Val(lhs)
+        // Two numbers with no widening join (`U8` and `I8`): neither side
+        // holds every value of the other, so no result type is implied.
+        if sema_expr_is_numeric(lhs) && sema_expr_is_numeric(rhs) {
+            diagnostics.push(sema_error("E0109", span, "{sema_expr_operator_label(op)} can't compare or combine {sema_type_show(lhs)} and {sema_type_show(rhs)}", "Neither {type_name(lhs)} contains every value of {type_name(rhs)}, nor {type_name(rhs)} every value of {type_name(lhs)}", "Choose the result type and convert the other side into it"))
+            return None
+        }
+        if op == BinOp.FloorDiv || (op == BinOp.Add && lhs == Type.String) {
+            diagnostics.push(sema_error("E0109", span, "arithmetic needs matching number types", "arithmetic operands must share a supported numeric type", "make both operands the same number type"))
+            return None
+        }
+        diagnostics.push(sema_expr_op_mismatch(op, lhs, rhs, span))
+        return None
+    }
+    None
+}
+
+// The operator as written, in backticks.
+sema_expr_operator_label: fn(op: BinOp) -> String Never! { "`{sema_expr_binary_name(op)}`" }
+
+// An operator with no rule for this operand pair.
+sema_expr_op_mismatch: fn(op: BinOp, lhs: Type, rhs: Type, span: Span) -> Diagnostic Never! {
+    label: sema_expr_operator_label(op)
+    if type_identity_equal(lhs, rhs) {
+        return sema_error("E0109", span, "{label} can't compare or combine {sema_type_show(lhs)} and {sema_type_show(rhs)}", "{label} is not defined for {sema_type_show(lhs)}", "use an operation supported by {sema_type_show(lhs)}, or call a named method")
+    }
+    sema_error("E0109", span, "{label} can't compare or combine {sema_type_show(lhs)} and {sema_type_show(rhs)}", "the operator has no built-in rule and no user-defined `impl Type.Trait` hook for this operand pair", "use a supported operand pair, call a named method, or implement the operator's hook trait on your own type for this pair")
+}

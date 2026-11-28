@@ -1,0 +1,124 @@
+// Bare member chains: a lower-case `.member` chain with no written subject
+// reads its subject from the expected type.
+use jet_foundation.[
+    AST_NODE_GENERATED,
+    AccessConvention,
+    INTERNAL_LOOP_ITEM,
+    Expr,
+    Span,
+    Type,
+    expr_source_start,
+    expr_span,
+    type_name,
+    Lambda,
+    LambdaBody,
+    LambdaParam,
+    NamedSpan,
+    ast_empty_lambda_meta,
+]
+
+// The parser's empty receiver `Ident("")` of a lower-case `.member` chain.
+sema_expr_is_bare_subject: fn(expr: Expr) -> Bool Never! {
+    if expr == .Ident(name, _, _) -> return name == ""
+    false
+}
+
+// `.a.b(x)` rooted in the parser's empty receiver.
+sema_expr_is_bare_member_chain: fn(expr: Expr) -> Bool Never! {
+    if expr == {
+        .Field(base, _, _, _) -> sema_expr_is_bare_subject(base) || sema_expr_is_bare_member_chain(base)
+        .MethodCall(receiver, _, _, _, _, _, _) -> sema_expr_is_bare_subject(receiver) || sema_expr_is_bare_member_chain(receiver)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    }
+}
+
+// This rule a=A: `.new(...)` is inferred construction, never subject shorthand.
+sema_expr_is_inferred_constructor: fn(expr: Expr) -> Bool Never! {
+    if expr == .MethodCall(receiver, method, _, _, _, _, _) {
+        return method == "new" && sema_expr_is_bare_subject(receiver)
+    }
+    false
+}
+
+sema_expr_bare_member_chain_text: fn(expr: Expr) -> String Never! {
+    if expr == {
+        .Ident(name, _, _) -> if name == "" -> "" else -> ".member"
+        .Field(base, member, _, _) -> "{sema_expr_bare_member_chain_text(base)}.{member}"
+        .MethodCall(receiver, method, _, _, _, _, _) -> "{sema_expr_bare_member_chain_text(receiver)}.{method}(…)"
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ".member"
+    }
+}
+
+// The chain with its empty receiver named `subject`.
+sema_expr_replace_bare_subject: fn(expr: Expr, subject: String) -> Expr Never! {
+    if expr == {
+        // copy: the rewritten guard is a new owned Expr. A named identifier stays as written, and
+        // `expr` is the caller's AST node (a read parameter), which the caller keeps.
+        .Ident(name, span, node) -> if name == "" -> Expr.Ident{name: subject, span: span, id: node} else -> expr.copy()
+        .Field(base, member, span, node) -> Expr.Field{base: sema_expr_replace_bare_subject(base, subject), member: member, span: span, id: node}
+        .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, node) -> Expr.MethodCall{receiver: sema_expr_replace_bare_subject(receiver, subject), method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: args, id: node}
+        // copy: the rewritten guard is a new owned Expr. Other kinds stay as written, and `expr` is
+        // the caller's AST node (a read parameter), which the caller keeps.
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> expr.copy()
+    }
+}
+
+// Where a one-parameter callable is expected, a bare member chain is that
+// callable's subject shorthand, the ordinary lambda
+// `(__jet_subject: T) -> __jet_subject.chain`. None when the expectation is no
+// unary callable or a bindingless loop owns the subject.
+sema_expr_subject_shorthand: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> Lambda? {
+    if check.context.implicit_loop_subject_depth > 0 || !sema_expr_is_bare_member_chain(expr) {
+        return None
+    }
+    required: expected ?? return None
+    if required == .Fn(params, _, _, _, _, _) {
+        if params.len() != 1 -> return None
+        span: expr_span(expr)
+        chain: sema_expr_bare_member_chain_text(expr)
+        if check.context.subject_shorthand_depth > 0 {
+            check.diagnostics.push(sema_lint("L0512", span, "subject shorthand `{chain}` is nested inside another subject shorthand", "implicit subjects become hard to track when shorthand scopes nest", "rewrite it with a named binding: `fn(item) {{ item{chain} }}`"))
+        }
+        // A nested shorthand's subject is its own parameter: Jet names never
+        // shadow, so each nesting depth spells a distinct generated name.
+        subject: if check.context.subject_shorthand_depth == 0 -> "__jet_subject" else -> "__jet_subject_{check.context.subject_shorthand_depth}"
+        // The reference spans the parameter at the chain's node (its last
+        // member); the subject the chain reads is spanned at its leading `.`,
+        // and a name resolves only at or after its declaration, so the
+        // parameter starts at the chain's first byte.
+        param_span: Span{start: expr_source_start(expr), end: span.end}
+        return Val(Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{LambdaParam{name: subject, name_span: param_span, ty: Val(params[0]), ty_span: None, convention: AccessConvention.Read}}, effects: None, body: LambdaBody.Expr{value: sema_expr_replace_bare_subject(expr, subject)}, span: span, meta: ast_empty_lambda_meta()})
+    }
+    None
+}
+
+// Inside a bindingless loop a bare member chain reads the internal loop item;
+// where a one-parameter callable is expected it is subject shorthand; elsewhere
+// it is no value. Unhandled when `expr` is not a bare member chain.
+sema_expr_check_bare_member_chain: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if !sema_expr_is_bare_member_chain(expr) {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    if check.context.implicit_loop_subject_depth > 0 {
+        return SemaMethodSpecialCheck{handled: true, value: sema_check_expression(sema_expr_replace_bare_subject(expr, INTERNAL_LOOP_ITEM), expected, ^check)}
+    }
+    required: expected ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    span: expr_span(expr)
+    chain: sema_expr_bare_member_chain_text(expr)
+    shorthand: sema_expr_subject_shorthand(expr, expected, ^check)
+    if shorthand == .Val(lambda) {
+        check.context.subject_shorthand_depth += 1
+        value: sema_check_expression(Expr.Lambda{lambda: lambda, id: AST_NODE_GENERATED}, expected, ^check)
+        check.context.subject_shorthand_depth -= 1
+        return SemaMethodSpecialCheck{handled: true, value: value}
+    }
+    if required == .Fn(params, _, _, _, _, _) {
+        check.diagnostics.push(sema_error("E-SUBJECT-CALL-ARITY", span, "a bare member chain cannot supply a {params.len()}-parameter callable here", "lower-case `.member` shorthand supplies exactly one subject; a callable with {params.len()} parameters needs all parameters named", "write the full lambda, for example `fn(first, second) {{ first{chain} }}`"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    if sema_expr_is_inferred_constructor(expr) {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    check.diagnostics.push(sema_error("E-SUBJECT-CALL", span, "a bare member chain cannot be used as a value of type {type_name(required)} here", "lower-case `.member` is shorthand only for a one-parameter callable; this argument expects an ordinary value", "write a value of type {type_name(required)}, or use `fn(subject: {type_name(required)}) {{ subject{chain} }}`"))
+    SemaMethodSpecialCheck{handled: true, value: None}
+}
