@@ -13,7 +13,7 @@ read_text: fn(stream: ^net.TCPStream) -> String {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     address: net.socket_to_string(net.listener_local_socket_addr(listener) !! panic("address"))
     peer: task {
-        ^stream: net.tcp_accept(listener) !! panic("accept")
+        stream: net.tcp_accept(listener) !! panic("accept")
         loop at in 0..<5 {
             time.sleep(2ms)
             net.tcp_write_all_bytes(stream, "{at};".bytes()) !! panic("write")
@@ -22,7 +22,7 @@ read_text: fn(stream: ^net.TCPStream) -> String {
     }
     ^stream: net.tcp_connect(address) !! panic("connect")
     ^seen: ""
-    loop seen.len() < "0;1;2;3;4;".len() -> seen = "{seen}{read_text(stream)}"
+    loop seen.len() < "0;1;2;3;4;".len() -> seen = "{seen}{read_text(^stream)}"
     assert(seen == "0;1;2;3;4;", "every chunk arrives through a fresh wait")
     net.tcp_close(stream) !! panic("close")
     peer.join() !! panic("peer")
@@ -37,7 +37,7 @@ read_text: fn(stream: ^net.TCPStream) -> String {
     budget: Duration.seconds(5) !! panic("budget")
     { sender: parked_tx, receiver: parked_rx }: channel<Int>()
     waiter: task {
-        parked_tx.send(1)
+        parked_tx.send(1)!
         if socket.ready(NetReadyInterest.Read, deadline: budget) == {
             .Ok(_) -> { panic("the canceled wait saw a datagram") }
             .Err(_) -> {}
@@ -76,7 +76,7 @@ read_text: fn(stream: ^net.TCPStream) -> String {
     rounds: 64
     peer: task {
         loop at in 0..<rounds {
-            ^stream: net.tcp_accept(listener) !! panic("accept")
+            stream: net.tcp_accept(listener) !! panic("accept")
             time.sleep(1ms)
             net.tcp_write_all_bytes(stream, "{at}".bytes()) !! panic("write")
             net.tcp_close(stream) !! panic("close peer")
@@ -84,7 +84,7 @@ read_text: fn(stream: ^net.TCPStream) -> String {
     }
     loop at in 0..<rounds {
         ^stream: net.tcp_connect(address) !! panic("connect")
-        assert(read_text(stream) == ("{at}"), "round {at} reads its own peer")
+        assert(read_text(^stream) == ("{at}"), "round {at} reads its own peer")
         if at % 2 == 0 -> net.tcp_close(stream) !! panic("close")
     }
     peer.join() !! panic("peer")

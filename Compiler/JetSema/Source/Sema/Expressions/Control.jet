@@ -906,13 +906,24 @@ sema_failure_callee_of: fn(expr: Expr?, checked: SemaFailureCallee?, environment
 // solve may infer an inherent method's contract (sema_failure_row_candidate).
 // A trait method's return is its trait's, so it names no inferable callee.
 sema_failure_method_callee: fn(checked: TExpr, check: SemaBodyCheck) -> SemaFailureCallee? {
-    if checked.kind == .MethodCall(_, reference, _, _) {
-        if reference.trait_owner != None -> return None
-        graph: check.program.registration_graph
-        key: sema_failure_method_key(graph, sema_symbol_key(check.program.*, check.context, reference.symbol)) ?? return None
-        row: sema_registration_callable_row(graph, key) ?? return None
-        if row == .Foreign(_, _) -> return None
-        return Val(SemaFailureCallee{key: key, inferable: sema_failure_row_candidate(graph, row)})
+    symbol: sema_failure_method_symbol(checked) ?? return None
+    graph: check.program.registration_graph
+    key: sema_failure_method_key(graph, sema_symbol_key(check.program.*, check.context, symbol)) ?? return None
+    row: sema_registration_callable_row(graph, key) ?? return None
+    if row == .Foreign(_, _) -> return None
+    Val(SemaFailureCallee{key: key, inferable: sema_failure_row_candidate(graph, row)})
+}
+
+// The method a checked method call or static call (`Type.method()`) names;
+// None for a trait method or any other expression.
+sema_failure_method_symbol: fn(checked: TExpr) -> SymbolID? Never! {
+    if checked.kind == .MethodCall(_, method, _, _) {
+        if method.trait_owner != None -> return None
+        return Val(method.symbol)
+    }
+    if checked.kind == .StaticCall(_, _, method, _, _) {
+        if method.trait_owner != None -> return None
+        return Val(method.symbol)
     }
     None
 }
@@ -1489,11 +1500,13 @@ sema_expression_bang_on_optional: fn(operator: String, ty: Type, span: Span) -> 
 // E0403 for the Optional rail's `?` or `??` on a fallible `T E!` value (or a
 // call that can fail, as `subject` names it), which propagates or recovers a
 // failure with `!` or `!!`. The report carries the rail split's migration
-// edit swapping the written mark at or past `from` for the bang mark.
-sema_expression_question_on_fallible: fn(operator: String, subject: String, span: Span, from: Int, check: ^SemaBodyCheck) {
+// edit swapping the mark written after `value` for the bang mark. A call's
+// span ends at its head, so the mark is searched past its closing `)`.
+sema_expression_question_on_fallible: fn(operator: String, subject: String, span: Span, value: Expr, check: ^SemaBodyCheck) {
     bang: if operator == "??" -> "!!" else -> "!"
     fix: if operator == "??" -> "write `!!` to recover the failure (`!! value`, `!! {{ … err … }}` or `!! return`)" else -> "write `!` to pass the failure up, or `!(text)` to add a context frame"
     reported: sema_error("E0403", span, "`{operator}` only works on an optional value, not {subject}", "`?` and `??` handle an absent optional value; a `T E!` failure is propagated with `!` and recovered with `!!`", fix)
+    from: sema_failure_marks_call_end(value, check.environment.*, check.program.*) ?? expr_span(value).end
     edit: sema_failure_marks_rail_edit(from, operator, bang, check.environment.*, check.program.*) ?? {
         check.diagnostics.push(reported)
         return
@@ -1538,7 +1551,7 @@ sema_expression_try: fn(value: Expr, span: Span, conversion: TryConvert, context
         return None
     }
     if is_option && try_id != AST_NODE_GENERATED && sema_expression_can_fail(inner.ty) {
-        sema_expression_question_on_fallible("?", "the fallible {sema_type_show(inner.ty)}", span, expr_span(value).end, ^check)
+        sema_expression_question_on_fallible("?", "the fallible {sema_type_show(inner.ty)}", span, value, ^check)
     }
     try_conversion: if conversion == {
         .NoConversion -> sema_expression_propagation_conversion(inner.ty, Val(value), sema_failure_method_callee(inner, check), span, false, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
@@ -1748,7 +1761,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
     }
     // `??` handles an absent optional; a `T E!` failure takes `!!`.
     if option_spelled && sema_expression_can_fail(subject.ty) {
-        sema_expression_question_on_fallible("??", "the fallible {sema_type_show(subject.ty)}", span, expr_span(value).end, ^check)
+        sema_expression_question_on_fallible("??", "the fallible {sema_type_show(subject.ty)}", span, value, ^check)
     }
     // The fallback route runs in its own frame on the live scope table and on
     // the live ownership state, both rolled back (sema_ownership_fork),

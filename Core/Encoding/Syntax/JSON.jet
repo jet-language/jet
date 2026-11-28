@@ -72,6 +72,20 @@ priv truncated_at: fn(bytes: [U8], offset: Int, path: [String]) -> EncodingError
     }
 }
 
+priv limit_at: fn(bytes: [U8], offset: Int, path: [String], reason: String) -> EncodingError Never! {
+    place: byte_place(bytes, offset)
+    EncodingError{
+        format: EncodingFormat.JSON,
+        kind: EncodingErrorKind.Limit,
+        byte_offset: offset,
+        line: Val(place.line),
+        column: Val(place.column),
+        path: "/{path.join("/")}",
+        reason: reason,
+        cause: None,
+    }
+}
+
 priv hex_nibble: fn(b: U8) -> Int Never! {
     c: Int{b}
     if {
@@ -194,6 +208,8 @@ priv JSONDynSink: struct {
     bytes: [U8],
     allow_duplicates: Bool,
     max_depth: Int,
+    // The most bytes one decoded string or key may hold; 0 is no bound.
+    max_item_bytes: Int,
     depth: Int,
     frames: [JSONFrame],
     path: [String],
@@ -229,7 +245,17 @@ priv JSONDynSink: struct {
         } else { self.frames[top].items.push(val) }
     }
 
-    open_container: fn(^self, is_object: Bool, end_offset: Int) Never! {
+    // The string token at `start` decoded to `text`: a Limit error when it
+    // holds more than max_item_bytes bytes.
+    item_within: fn(^self, text: String, start: Int) -> Bool Never! {
+        if self.max_item_bytes > 0 && text.count_bytes() > self.max_item_bytes {
+            self.error = Val(limit_at(self.bytes, start, self.path, "JSON string exceeds max_item_bytes ({self.max_item_bytes})"))
+            return false
+        }
+        true
+    }
+
+    open_container: fn(^self, is_object: Bool, start: Int) Never! {
         ^pushed: false
         if self.frames.len() > 0 {
             parent: self.frames.len() - 1
@@ -240,7 +266,7 @@ priv JSONDynSink: struct {
         }
         self.depth += 1
         if self.depth > self.max_depth {
-            self.error = Val(syntax_at(self.bytes, end_offset, self.path, "nesting exceeds max_depth ({self.max_depth})"))
+            self.error = Val(limit_at(self.bytes, start, self.path, "nesting exceeds max_depth ({self.max_depth})"))
             if pushed -> ^_: self.path.pop()
             return
         }
@@ -292,14 +318,14 @@ priv JSONDynSink: struct {
                 self.last_num_is_zero = false
             }
             if tok == {
-                .LeftBrace -> { self.open_container(true, end) }
+                .LeftBrace -> { self.open_container(true, start) }
                 .RightBrace -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
                     if frame.pushed_path -> ^_: self.path.pop()
                     self.finish_value(stream.object_from_entries(frame.entries))
                 }
-                .LeftBracket -> { self.open_container(false, end) }
+                .LeftBracket -> { self.open_container(false, start) }
                 .RightBracket -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
@@ -346,6 +372,7 @@ priv JSONDynSink: struct {
                             self.error = Val(err)
                             return
                         }
+                        if !self.item_within(key, start) -> return
                         top: self.frames.len() - 1
                         if top < 0 {
                             return
@@ -366,6 +393,10 @@ priv JSONDynSink: struct {
                     }
                     text: unescape_json_span(self.bytes, start, end, self.path) !! {
                         self.error = Val(err)
+                        if pushed_elem -> ^_: self.path.pop()
+                        return
+                    }
+                    if !self.item_within(text, start) {
                         if pushed_elem -> ^_: self.path.pop()
                         return
                     }
@@ -511,13 +542,15 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
 
 /// Parses `text` directly through the RFC 8259 `Document` grammar into a
 /// streaming `GrammarSink` that builds `Dyn` while enforcing `max_depth`,
-/// duplicate-key policy, and UTF-16 surrogate validity.
-json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, typed_rail: Bool) -> Dyn EncodingError! {
+/// `max_item_bytes` per decoded string or key (0 is no bound), duplicate-key
+/// policy, and UTF-16 surrogate validity.
+json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int, typed_rail: Bool) -> Dyn EncodingError! {
     bytes: text.bytes()
     ^sink: JSONDynSink{
         bytes: bytes.copy(),
         allow_duplicates: allow_duplicates,
         max_depth: max_depth,
+        max_item_bytes: max_item_bytes,
         depth: 0,
         frames: [JSONFrame]{},
         path: [String]{},
@@ -543,10 +576,10 @@ json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, typed_
 }
 
 /// Parses `text` using the RFC 8259 `Document` grammar sink and lowers
-/// directly to `Dyn`, returning `None` on any syntax, surrogate, depth, or
-/// disallowed duplicate-key error.
-json_parse_dyn: fn(text: String, allow_duplicates: Bool, max_depth: Int) -> Dyn? Never! {
-    if json_parse_into(text, allow_duplicates, max_depth, false) == {
+/// directly to `Dyn`, returning `None` on any syntax, surrogate, depth,
+/// item-size, or disallowed duplicate-key error.
+json_parse_dyn: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int{16777216}) -> Dyn? Never! {
+    if json_parse_into(text, allow_duplicates, max_depth, max_item_bytes, false) == {
         .Ok(value) -> Val(value)
         .Err(_) -> None
     }

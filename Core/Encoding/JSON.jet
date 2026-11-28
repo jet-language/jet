@@ -376,11 +376,40 @@ patch_with_limits: fn(doc: Dyn, ops: Dyn, limits: EncodingLimits) -> Dyn Encodin
 /// Convert a parsed tree to the canonical streaming event sequence.
 events: fn(value: Dyn) -> [DataEvent] Never! { append_events(value) }
 
+// The caller's limits are checked first. With `max_total_bytes` set it bounds
+// the whole input; without it the input is one item. Each decoded string or
+// key is an item either way.
 priv parse_json: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
-    if text.bytes().len() > limits.max_item_bytes {
+    validate_parse_limits(limits)!
+    if limits.max_total_bytes == .Val(total) {
+        if text.bytes().len() > total {
+            return Err(limit_error(EncodingFormat.JSON, 0, "input exceeds max_total_bytes {total}"))
+        }
+    } else if text.bytes().len() > limits.max_item_bytes {
         return Err(limit_error(EncodingFormat.JSON, 0, "JSON input exceeds max_item_bytes ({limits.max_item_bytes})"))
     }
-    json_syntax.json_parse_into(text, allow_duplicates, limits.max_depth, false)!
+    json_syntax.json_parse_into(text, allow_duplicates, limits.max_depth, limits.max_item_bytes, false)!
+}
+
+priv validate_parse_limits: fn(limits: EncodingLimits) EncodingError! {
+    if limits.buffer_bytes < 4096 || limits.buffer_bytes > 16777216 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "buffer_bytes {limits.buffer_bytes} is outside 4096..16777216"))
+    }
+    if limits.max_depth < 1 || limits.max_depth > 4096 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_depth {limits.max_depth} is outside 1..4096"))
+    }
+    if limits.max_item_bytes < 1 || limits.max_item_bytes > 1073741824 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_item_bytes {limits.max_item_bytes} is outside 1..1073741824"))
+    }
+    if limits.max_total_bytes == .Val(total) && total < 0 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_total_bytes {total} is outside 0..Int.max"))
+    }
+    if limits.max_expansion_depth < 0 || limits.max_expansion_depth > 256 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_expansion_depth {limits.max_expansion_depth} is outside 0..256"))
+    }
+    if limits.max_expansion_bytes < 0 || limits.max_expansion_bytes > 1073741824 {
+        return Err(limit_error(EncodingFormat.JSON, 0, "max_expansion_bytes {limits.max_expansion_bytes} is outside 0..1073741824"))
+    }
 }
 
 // Typed `json.decode<T>(text)`: the checker forwards the typed call here
@@ -398,7 +427,7 @@ priv parse_json: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits
 // `__decode_typed` of `text` that starts on line `first_line` of its input:
 // a syntax error names the input's line.
 priv decode_typed_from: fn<Target: Decode>(text: String, first_line: Int) -> Target [FieldError]! {
-    tree: json_syntax.json_parse_into(text, false, safe_limits().max_depth, true) !! {
+    tree: json_syntax.json_parse_into(text, false, safe_limits().max_depth, 0, true) !! {
         return Err(typed_parse_error(err, first_line))
     }
     value: tree.decode<Target>() !! return Err(err)
@@ -687,7 +716,7 @@ priv write_json_float: fn(out: ^[U8], n: Float) EncodingError! {
 ///
 /// ```jet
 /// ^out: [U8]{}
-/// write_stringify(out, Dyn.Array([Dyn]{Dyn.Bool(true), Dyn.Null, Dyn.Int(3)}), 0, 0)
+/// write_stringify(^out, Dyn.Array([Dyn]{Dyn.Bool(true), Dyn.Null, Dyn.Int(3)}), 0, 0)
 /// String.from_bytes_lossy(out) == "[true,null,3]" // => true
 /// ```
 priv write_stringify: fn(out: ^[U8], value: Dyn, step: Int, depth: Int) Never! {
@@ -735,8 +764,8 @@ priv write_stringify: fn(out: ^[U8], value: Dyn, step: Int, depth: Int) Never! {
 ///
 /// ```jet
 /// ^out: [U8]{}
-/// write_stringify_number(out, 1e21)
-/// write_stringify_number(out, math.NAN)
+/// write_stringify_number(^out, 1e21)
+/// write_stringify_number(^out, math.NAN)
 /// String.from_bytes_lossy(out) == "1e+21null" // => true
 /// ```
 priv write_stringify_number: fn(out: ^[U8], n: Float) Never! {
@@ -747,9 +776,9 @@ priv write_stringify_number: fn(out: ^[U8], n: Float) Never! {
 ///
 /// ```jet
 /// ^out: [U8]{}
-/// write_stringify_break(out, 2, 2)
+/// write_stringify_break(^out, 2, 2)
 /// out.len() // => 5
-/// write_stringify_break(out, 0, 3)
+/// write_stringify_break(^out, 0, 3)
 /// out.len() // => 5
 /// ```
 priv write_stringify_break: fn(out: ^[U8], step: Int, depth: Int) Never! {

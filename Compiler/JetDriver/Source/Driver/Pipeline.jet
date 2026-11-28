@@ -2962,9 +2962,10 @@ jet_driver_comptime_type_land: fn(program: ^SemaProgramTables, available: ^SemaC
 // (jet_driver_comptime_type_land) and is otherwise complete: its request
 // reads them by calling their item functions in the batch's program
 // (TConstantDef.item_function), so it joins the batch instead of waiting
-// for them to land.
+// for them to land. A pending failure-solve obligation (a call of an
+// unannotated function) blocks nothing here, as it blocks no evaluation.
 jet_driver_comptime_computed_waits: fn(batch: JetDriverComptimeBatch, checked: SemaComptimeItemCheck) -> Bool Never! {
-    if checked.waiting_dependencies.len() == 0 || checked.request == None || !checked.complete || jet_driver_has_errors(checked.diagnostics) {
+    if checked.waiting_dependencies.len() == 0 || checked.request == None || !checked.complete || jet_driver_first_blocking_error_since(checked.diagnostics, 0) != None {
         return false
     }
     jet_driver_comptime_batch_computes(batch, checked.waiting_dependencies)
@@ -3185,9 +3186,13 @@ jet_driver_module_value_refused: fn(
     runtime.module_value = false
     runtime.runtime_check = true
     ^checked: sema_check_comptime_item(^environment, program, ^comptime_scopes, available, runtime)
-    has_errors: jet_driver_has_errors(checked.diagnostics)
+    // An obligation against an unannotated callee waits for the bundle
+    // failure solve, which this refused item never reaches: it is no error
+    // of the item, and E0643 stands in its place.
+    has_errors: jet_driver_first_blocking_error_since(checked.diagnostics, 0) != None
     loop diagnostic in compiler_take_rows<Diagnostic>(^checked.diagnostics) {
         if reported && diagnostic.severity != DIAGNOSTIC_ERROR -> skip
+        if !has_errors && jet_driver_is_pending_failure_obligation(diagnostic) -> skip
         diagnostics.push(jet_driver_attach_program_source_location(diagnostic, program, source.module_identity))
     }
     if has_errors {
@@ -4458,8 +4463,9 @@ jet_driver_comptime_run: fn(
                     batch_deps = checked_item.waiting_dependencies.move()
                     checked_item.waiting_dependencies = [String]{}
                 }
-                // A settled check that waits on a batch key waits below.
-                if batch.entries.len() > 0 && !jet_driver_comptime_settled(source.local_value, jet_driver_has_errors(checked_item.diagnostics), checked_item.complete, checked_item.waiting_dependencies) {
+                // A settled check that waits on a batch key waits below. A
+                // pending failure-solve obligation does not unsettle it.
+                if batch.entries.len() > 0 && !jet_driver_comptime_settled(source.local_value, jet_driver_first_blocking_error_since(checked_item.diagnostics, 0) != None, checked_item.complete, checked_item.waiting_dependencies) {
                     flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
                     batch = jet_driver_comptime_batch_new()
                     batch_deps = [String]{}

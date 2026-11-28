@@ -216,7 +216,7 @@ instance: fn(c: ^Check, f: Int, pattern: String) -> Int Never! {
 /// `module.name` of a function key: the `function:<corelib>/` or
 /// `function:` prefix and any generic arguments dropped.
 key_base: fn(key: String) -> String Never! {
-    ^plain: key.removeprefix("function:").removeprefix("<corelib>/")
+    plain: key.removeprefix("function:").removeprefix("<corelib>/")
     plain.partition("<").head
 }
 
@@ -338,7 +338,7 @@ read_log: fn(c: ^Check, text: String) -> [String] Never! {
             problems.push("unread line `{line}`")
             skip
         }
-        read_op(c, numbered.tail, body)
+        read_op(^c, numbered.tail, body)
     }
     problems
 }
@@ -372,12 +372,15 @@ read_op: fn(c: ^Check, text: String, whole: String) Never! {
     ^a: -1
     ^b: -1
     ^cc: -1
-    if op == "call_runtime" {
-        if at < tokens.len() -> callee = tokens[at].copy()
-    } else {
-        if at < tokens.len() -> a = number(tokens[at])
-        if at + 1 < tokens.len() -> b = number(tokens[at + 1])
-        if at + 2 < tokens.len() -> cc = number(tokens[at + 2])
+    if {
+        op == "call_runtime" -> {
+            if at < tokens.len() -> callee = tokens[at].copy()
+        }
+        else -> {
+            if at < tokens.len() -> a = number(tokens[at])
+            if at + 1 < tokens.len() -> b = number(tokens[at + 1])
+            if at + 2 < tokens.len() -> cc = number(tokens[at + 2])
+        }
     }
     c.op_name.push(op.copy())
     c.op_dst.push(dst)
@@ -551,7 +554,7 @@ find_addresses: fn(c: ^Check, spec: Spec) Never! {
     ^returns: loop _ in 0..<count -> false
     loop f in 0..<count {
         if called[f] -> skip
-        loop p in 0..<c.fn_params[f] -> mark_address(c, c.fn_slot[f] + p)
+        loop p in 0..<c.fn_params[f] -> mark_address(^c, c.fn_slot[f] + p)
     }
     loop {
         ^changed: false
@@ -569,14 +572,17 @@ find_addresses: fn(c: ^Check, spec: Spec) Never! {
                     "load" -> is = loads_address(c, spec, a, c.op_b[k])
                     "call" -> {
                         callee: c.by_key.get(c.op_callee[k]) ?? -1
-                        if callee >= 0 && c.fn_params[callee] == c.op_args[k].len() {
-                            is = returns[callee]
-                            loop (p, arg) in c.op_args[k] {
-                                if arg >= 0 && c.slot_addr[base + arg] && mark_address(c, c.fn_slot[callee] + p) {
-                                    changed = true
+                        if {
+                            callee >= 0 && c.fn_params[callee] == c.op_args[k].len() -> {
+                                is = returns[callee]
+                                loop (p, arg) in c.op_args[k] {
+                                    if arg >= 0 && c.slot_addr[base + arg] && mark_address(^c, c.fn_slot[callee] + p) {
+                                        changed = true
+                                    }
                                 }
                             }
-                        } else { is = true }
+                            else -> { is = true }
+                        }
                     }
                     "return" -> {
                         if a >= 0 && c.slot_addr[a] && !returns[f] {
@@ -589,7 +595,7 @@ find_addresses: fn(c: ^Check, spec: Spec) Never! {
                     }
                     else -> is = true
                 }
-                if is && c.op_dst[k] >= 0 && mark_address(c, base + c.op_dst[k]) -> changed = true
+                if is && c.op_dst[k] >= 0 && mark_address(^c, base + c.op_dst[k]) -> changed = true
             }
         }
         if !changed -> break
@@ -678,14 +684,14 @@ find_elements: fn(c: ^Check, spec: Spec) Never! {
             if into >= 0 && op == "copy_bytes" && c.op_b[k] >= 0 && c.slot_type[into] == "Pointer" {
                 source: c.slot_type[base + c.op_b[k]]
                 if {
-                    aggregate_type(source) -> place_payload(c, into, source.copy(), 0)
+                    aggregate_type(source) -> place_payload(^c, into, source.copy(), 0)
                     else -> whole[into] = c.op_c[k]
                 }
             }
             if into >= 0 && op != "copy_bytes" && whole.get(into) != None {
                 glue: copy_glue(c, f, k)
                 if glue != "" && glue_size(glue) == whole[into] {
-                    place_payload(c, into, glue_type(glue), 0)
+                    place_payload(^c, into, glue_type(glue), 0)
                 }
             }
             if c.op_dst[k] < 0 -> skip
@@ -707,7 +713,7 @@ find_elements: fn(c: ^Check, spec: Spec) Never! {
                 skip
             }
             if !is_struct(enum_ty) || c.members.get(key_base(enum_ty)) != None -> skip
-            place_payload(c, a, c.slot_type[d].copy(), c.op_b[k])
+            place_payload(^c, a, c.slot_type[d].copy(), c.op_b[k])
         }
         loop (slot, ty) in pointed {
             if ty != "?" && c.slot_payload[slot] == "" {
@@ -739,11 +745,15 @@ find_elements: fn(c: ^Check, spec: Spec) Never! {
                         b: if c.op_b[k] < 0 -> -1 else -> base + c.op_b[k]
                         ea: c.slot_elem[a]
                         eb: if b < 0 -> "" else -> c.slot_elem[b]
-                        if ea != "" && ea != "?" && eb == "" {
-                            elem = if scaled(c, base, c.op_b[k], type_size(c, ea), 0) -> ea.copy() else -> "?"
-                        } else if op == "add" && eb != "" && eb != "?" && ea == "" {
-                            elem = if scaled(c, base, c.op_a[k], type_size(c, eb), 0) -> eb.copy() else -> "?"
-                        } else if ea != "" || eb != "" { elem = "?" }
+                        if {
+                            ea != "" && ea != "?" && eb == "" -> {
+                                elem = if scaled(c, base, c.op_b[k], type_size(c, ea), 0) -> ea.copy() else -> "?"
+                            }
+                            op == "add" && eb != "" && eb != "?" && ea == "" -> {
+                                elem = if scaled(c, base, c.op_a[k], type_size(c, eb), 0) -> eb.copy() else -> "?"
+                            }
+                            ea != "" || eb != "" -> { elem = "?" }
+                        }
                     }
                     else -> {}
                 }
@@ -851,8 +861,8 @@ holds_word: fn(c: Check, slot: Int) -> Bool Never! {
 /// holds a word, else what it points to.
 taint_result: fn(c: ^Check, slot: Int, secret: Bool) -> Bool Never! {
     if slot < 0 -> return false
-    if holds_word(c, slot) -> return set_value(c, slot, secret)
-    set_contents(c, slot, secret)
+    if holds_word(c, slot) -> return set_value(^c, slot, secret)
+    set_contents(^c, slot, secret)
 }
 
 /// Whether access `at` lands on an exact Int or Bool member of a struct
@@ -908,35 +918,39 @@ field_at: fn(c: Check, spec: Spec, ty: String, offset: Int) -> FieldAt Never! {
         }
         ^inner: ""
         ^start: -1
-        if is_tuple(at) {
-            ^from: 0
-            loop element in tuple_elements(at) {
-                size: type_size(c, element)
-                if size < 0 -> break
-                align: if size >= 8 -> 8 else -> size
-                from = (from + align - 1) /% align * align
-                if off >= from && off < from + size {
-                    inner = element.copy()
+        if {
+            is_tuple(at) -> {
+                ^from: 0
+                loop element in tuple_elements(at) {
+                    size: type_size(c, element)
+                    if size < 0 -> break
+                    align: if size >= 8 -> 8 else -> size
+                    from = (from + align - 1) /% align * align
+                    if off >= from && off < from + size {
+                        inner = element.copy()
+                        start = from
+                        break
+                    }
+                    from += size
+                }
+            }
+            is_tagged(at) -> {
+                payload: if at.starts_with("?") -> at.removeprefix("?") else -> at.partition(" ! ").head
+                // A word-wide payload sits after the tag word as a struct does.
+                if off >= 8 && (is_struct(payload) || is_list(payload) || type_size(c, payload) == 8) {
+                    inner = payload.copy()
+                    start = 8
+                }
+            }
+            is_struct(at) -> {
+                keys: member_keys(c, at)
+                loop key in keys {
+                    from: c.field_offset.get(key) ?? -1
+                    if from < 0 || off < from || off >= from + (c.field_size.get(key) ?? 0) -> skip
+                    inner = (c.field_type.get(key) ?? "").copy()
                     start = from
                     break
                 }
-                from += size
-            }
-        } else if is_tagged(at) {
-            payload: if at.starts_with("?") -> at.removeprefix("?") else -> at.partition(" ! ").head
-            // A word-wide payload sits after the tag word as a struct does.
-            if off >= 8 && (is_struct(payload) || is_list(payload) || type_size(c, payload) == 8) {
-                inner = payload.copy()
-                start = 8
-            }
-        } else if is_struct(at) {
-            keys: member_keys(c, at)
-            loop key in keys {
-                from: c.field_offset.get(key) ?? -1
-                if from < 0 || off < from || off >= from + (c.field_size.get(key) ?? 0) -> skip
-                inner = (c.field_type.get(key) ?? "").copy()
-                start = from
-                break
             }
         }
         leaf = inner.copy()
@@ -1020,7 +1034,11 @@ flow: fn(c: ^Check, spec: Spec, i: Int, k: Int) -> Bool Never! {
     a: if op == "call_runtime" -> -1 else -> slot_of(c, i, c.op_a[k])
     // A declassified copy or store writes the verdict's storage (its address
     // `a`); any other declassified instruction writes the verdict `d`.
-    c.at_declassified = if !c.op_declassified[k] -> -1 else if c.op_dst[k] >= 0 -> d else -> a
+    c.at_declassified = if {
+        !c.op_declassified[k] -> -1
+        c.op_dst[k] >= 0 -> d
+        else -> a
+    }
     ^changed: false
     if op == {
         "copy" | "move" | "offset" -> {
@@ -1031,49 +1049,49 @@ flow: fn(c: ^Check, spec: Spec, i: Int, k: Int) -> Bool Never! {
                 // Bool member (`^ctx.iv_off`) points at no secret; what is
                 // stored through it still reaches the struct.
                 if c.op_b[k] != 0 && type_of(c, d) == "Pointer" && exact_member(c, spec, at, -1) {
-                    return set_contents(c, a, c.contents[d])
+                    return set_contents(^c, a, c.contents[d])
                 }
             }
-            changed = set_value(c, d, c.value[a]) || changed
-            changed = set_contents(c, d, c.contents[a]) || changed
-            changed = set_contents(c, a, c.contents[d]) || changed
+            changed = set_value(^c, d, c.value[a]) || changed
+            changed = set_contents(^c, d, c.contents[a]) || changed
+            changed = set_contents(^c, a, c.contents[d]) || changed
         }
         "add" | "sub" -> {
             b: slot_of(c, i, c.op_b[k])
-            changed = set_value(c, d, c.value[a] || c.value[b]) || changed
-            changed = set_contents(c, d, c.contents[a] || c.contents[b]) || changed
-            changed = set_contents(c, a, c.contents[d]) || changed
-            changed = set_contents(c, b, c.contents[d]) || changed
+            changed = set_value(^c, d, c.value[a] || c.value[b]) || changed
+            changed = set_contents(^c, d, c.contents[a] || c.contents[b]) || changed
+            changed = set_contents(^c, a, c.contents[d]) || changed
+            changed = set_contents(^c, b, c.contents[d]) || changed
         }
         "mul" | "div" | "rem" | "floordiv" | "mod" | "bitand" | "bitor" | "bitxor" | "shl" | "shr" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" -> {
             b: slot_of(c, i, c.op_b[k])
-            changed = set_value(c, d, c.value[a] || c.value[b]) || changed
+            changed = set_value(^c, d, c.value[a] || c.value[b]) || changed
         }
         "concat" -> {
             b: slot_of(c, i, c.op_b[k])
-            changed = set_value(c, d, c.value[a] || c.value[b]) || changed
-            changed = set_contents(c, d, c.contents[a] || c.contents[b]) || changed
+            changed = set_value(^c, d, c.value[a] || c.value[b]) || changed
+            changed = set_contents(^c, d, c.contents[a] || c.contents[b]) || changed
         }
         "neg" | "not" | "sqrt" | "convert" | "int_big" -> {
-            changed = set_value(c, d, c.value[a]) || changed
+            changed = set_value(^c, d, c.value[a]) || changed
         }
         "load" -> {
             at: access(c, spec, c.state_static[a], c.op_b[k])
             if at.public -> return false
             ty: at.ty
             offset: at.offset
-            changed = set_value(c, d, c.value[a]) || changed
+            changed = set_value(^c, d, c.value[a]) || changed
             if is_list(ty) && (offset == 0 || offset == 8) -> return changed
             if is_tagged(ty) && offset == 0 -> return changed
             if offset == 0 && spec.public_tags.get(key_base(ty)) != None -> return changed
             if exact_member(c, spec, at, d) -> return changed
             if is_list(ty) && offset == 16 {
-                changed = set_contents(c, d, c.contents[a]) || changed
-                changed = set_contents(c, a, c.contents[d]) || changed
+                changed = set_contents(^c, d, c.contents[a]) || changed
+                changed = set_contents(^c, a, c.contents[d]) || changed
                 return changed
             }
-            changed = taint_result(c, d, c.contents[a]) || changed
-            if !holds_word(c, d) -> changed = set_contents(c, a, c.contents[d]) || changed
+            changed = taint_result(^c, d, c.contents[a]) || changed
+            if !holds_word(c, d) -> changed = set_contents(^c, a, c.contents[d]) || changed
         }
         "store" | "stream_store" -> {
             v: slot_of(c, i, c.op_c[k])
@@ -1082,11 +1100,11 @@ flow: fn(c: ^Check, spec: Spec, i: Int, k: Int) -> Bool Never! {
             if exact_member(c, spec, access(c, spec, c.state_static[a], c.op_b[k]), v) {
                 return false
             }
-            changed = set_contents(c, a, c.value[v] || c.contents[v]) || changed
+            changed = set_contents(^c, a, c.value[v] || c.contents[v]) || changed
         }
         "copy_bytes" -> {
             b: slot_of(c, i, c.op_b[k])
-            changed = set_contents(c, a, c.contents[b]) || changed
+            changed = set_contents(^c, a, c.contents[b]) || changed
         }
         "return" -> {
             if a >= 0 {
@@ -1103,38 +1121,41 @@ flow: fn(c: ^Check, spec: Spec, i: Int, k: Int) -> Bool Never! {
         "call" -> {
             args: loop local in c.op_args[k] -> slot_of(c, i, local)
             callee: c.by_key.get(c.op_callee[k]) ?? -1
-            if callee >= 0 && c.fn_params[callee] == args.len() {
-                // The callee walked with this pattern of secret arguments;
-                // none secret, it computes nothing secret.
-                ^pattern: ""
-                loop arg in args {
-                    v: if c.value[arg] -> "v" else -> "-"
-                    m: if c.contents[arg] -> "c" else -> "-"
-                    pattern = "{pattern}{v}{m}"
+            if {
+                callee >= 0 && c.fn_params[callee] == args.len() -> {
+                    // The callee walked with this pattern of secret arguments;
+                    // none secret, it computes nothing secret.
+                    ^pattern: ""
+                    loop arg in args {
+                        v: if c.value[arg] -> "v" else -> "-"
+                        m: if c.contents[arg] -> "c" else -> "-"
+                        pattern = "{pattern}{v}{m}"
+                    }
+                    if !pattern.contains("v") && !pattern.contains("c") -> return changed
+                    known: c.inst_fn.len()
+                    j: instance(^c, callee, pattern)
+                    if j == known -> changed = true
+                    loop (p, arg) in args {
+                        param: c.inst_base[j] + p
+                        changed = set_value(^c, param, c.value[arg]) || changed
+                        changed = set_contents(^c, param, c.contents[arg]) || changed
+                        changed = set_contents(^c, arg, c.contents[param]) || changed
+                    }
+                    if spec.public.get(c.fn_base[callee]) == None {
+                        changed = set_value(^c, d, c.inst_ret_value[j]) || changed
+                        changed = set_contents(^c, d, c.inst_ret_contents[j]) || changed
+                    }
                 }
-                if !pattern.contains("v") && !pattern.contains("c") -> return changed
-                known: c.inst_fn.len()
-                j: instance(c, callee, pattern)
-                if j == known -> changed = true
-                loop (p, arg) in args {
-                    param: c.inst_base[j] + p
-                    changed = set_value(c, param, c.value[arg]) || changed
-                    changed = set_contents(c, param, c.contents[arg]) || changed
-                    changed = set_contents(c, arg, c.contents[param]) || changed
-                }
-                if spec.public.get(c.fn_base[callee]) == None {
-                    changed = set_value(c, d, c.inst_ret_value[j]) || changed
-                    changed = set_contents(c, d, c.inst_ret_contents[j]) || changed
-                }
-            } else {
-                secret: any_value(c, args) || any_contents(c, args)
-                // A callee cleared as a routine (`runtime`: an inline-asm
-                // fill the optimizer made of a store loop) returns nothing
-                // secret.
-                cleared: spec.runtime.get(key_base(c.op_callee[k])) != None
-                changed = taint_result(c, d, secret && !cleared) || changed
-                loop arg in args {
-                    if !holds_word(c, arg) -> changed = set_contents(c, arg, secret) || changed
+                else -> {
+                    secret: any_value(c, args) || any_contents(c, args)
+                    // A callee cleared as a routine (`runtime`: an inline-asm
+                    // fill the optimizer made of a store loop) returns nothing
+                    // secret.
+                    cleared: spec.runtime.get(key_base(c.op_callee[k])) != None
+                    changed = taint_result(^c, d, secret && !cleared) || changed
+                    loop arg in args {
+                        if !holds_word(c, arg) -> changed = set_contents(^c, arg, secret) || changed
+                    }
                 }
             }
         }
@@ -1145,9 +1166,9 @@ flow: fn(c: ^Check, spec: Spec, i: Int, k: Int) -> Bool Never! {
             // its bytes whole: what it returns is public. One handed a
             // secret word is a finding of its own.
             cleared: op == "call_runtime" && spec.runtime.get(c.op_callee[k]) != None
-            changed = taint_result(c, d, secret && !cleared) || changed
+            changed = taint_result(^c, d, secret && !cleared) || changed
             loop arg in args {
-                if !holds_word(c, arg) -> changed = set_contents(c, arg, secret) || changed
+                if !holds_word(c, arg) -> changed = set_contents(^c, arg, secret) || changed
             }
         }
         else -> {}
@@ -1251,25 +1272,32 @@ findings_of: fn(c: Check, spec: Spec, i: Int, seen: ^[String:Bool]) -> [String] 
                 words: c.row_text[r].split(" ").to_list()
                 stop: words.len() >= 3 && words[2] == "stop"
                 tested: if words.len() == 4 -> slot_ref(words[3]) else -> -1
-                if tested >= 0 {
-                    if c.value[slot_of(c, i, tested)] -> problem = "stop on a secret"
-                } else if secret {
-                    problem = if stop -> "stop on a secret" else -> "branch on a secret"
+                if {
+                    tested >= 0 -> {
+                        if c.value[slot_of(c, i, tested)] -> problem = "stop on a secret"
+                    }
+                    secret -> {
+                        problem = if stop -> "stop on a secret" else -> "branch on a secret"
+                    }
                 }
             }
             "memory" -> {
                 regs: c.row_text[r].removeprefix("memory ").partition(" ")
                 if !(frame_register(regs.head) && frame_register(regs.tail)) {
-                    if op == "load" || op == "store" || op == "stream_store" {
-                        if c.value[slot_of(c, i, c.op_a[k])] {
-                            problem = "memory access at a secret address"
+                    if {
+                        op == "load" || op == "store" || op == "stream_store" -> {
+                            if c.value[slot_of(c, i, c.op_a[k])] {
+                                problem = "memory access at a secret address"
+                            }
                         }
-                    } else if op == "copy_bytes" {
-                        if c.value[slot_of(c, i, c.op_a[k])] || c.value[slot_of(c, i, c.op_b[k])] {
-                            problem = "memory copy at a secret address"
+                        op == "copy_bytes" -> {
+                            if c.value[slot_of(c, i, c.op_a[k])] || c.value[slot_of(c, i, c.op_b[k])] {
+                                problem = "memory copy at a secret address"
+                            }
                         }
-                    } else if secret {
-                        problem = "memory operand of an instruction with a secret input"
+                        secret -> {
+                            problem = "memory operand of an instruction with a secret input"
+                        }
                     }
                 }
             }
@@ -1324,15 +1352,19 @@ findings_of: fn(c: Check, spec: Spec, i: Int, seen: ^[String:Bool]) -> [String] 
         // A cleared callee or routine takes secret memory, never a secret word.
         word: any_value(c, ins)
         ^line: ""
-        if op == "call" {
-            base: key_base(c.op_callee[k])
-            if c.by_key.get(c.op_callee[k]) != None -> skip
-            if (spec.callees.get(base) != None || spec.runtime.get(base) != None) && !word -> skip
-            line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches `{base}`, which the log does not hold"
-        } else if op == "call_runtime" {
-            if spec.runtime.get(c.op_callee[k]) != None && !word -> skip
-            line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches the runtime routine `{c.op_callee[k]}`"
-        } else { line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches an indirect call" }
+        if {
+            op == "call" -> {
+                base: key_base(c.op_callee[k])
+                if c.by_key.get(c.op_callee[k]) != None -> skip
+                if (spec.callees.get(base) != None || spec.runtime.get(base) != None) && !word -> skip
+                line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches `{base}`, which the log does not hold"
+            }
+            op == "call_runtime" -> {
+                if spec.runtime.get(c.op_callee[k]) != None && !word -> skip
+                line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches the runtime routine `{c.op_callee[k]}`"
+            }
+            else -> { line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches an indirect call" }
+        }
         if seen.get(line) != None -> skip
         seen[line.copy()] = true
         out.push(marked(c, spec, f, k, "{line}, from {trail(c, ins)}"))
@@ -1432,11 +1464,11 @@ run: fn() {
             skip
         }
         ^c: check_new()
-        problems: read_log(c, text)
+        problems: read_log(^c, text)
         loop ty in c.slot_type -> c.slot_public.push(spec.public_types.get(key_base(ty)) != None)
-        declassify_inlined(c, spec)
-        find_elements(c, spec)
-        find_addresses(c, spec)
+        declassify_inlined(^c, spec)
+        find_elements(^c, spec)
+        find_addresses(^c, spec)
         loop problem in problems -> print("{path}: {problem}")
         failed += problems.len()
         // A public member the log does not lay out, or lays out apart in
@@ -1456,7 +1488,7 @@ run: fn() {
             loop g in 0..<c.fn_base.len() {
                 if !root_matches(root, c.fn_base[g]) -> skip
                 matched += 1
-                inst: instance(c, g, "root")
+                inst: instance(^c, g, "root")
                 loop local in 0..<slot_count(c, g) {
                     name: c.slot_name[c.fn_slot[g] + local]
                     if !names.contains(name) -> skip
@@ -1488,7 +1520,7 @@ run: fn() {
                 f: c.inst_fn[at]
                 last: if f + 1 < c.fn_op.len() -> c.fn_op[f + 1] else -> c.op_name.len()
                 loop k in c.fn_op[f]..<last {
-                    if flow(c, spec, at, k) -> changed = true
+                    if flow(^c, spec, at, k) -> changed = true
                 }
                 at += 1
             }
@@ -1502,12 +1534,15 @@ run: fn() {
             f: c.inst_fn[inst]
             if spec.checked.len() > 0 && !judged(spec, c.fn_file[f], c.fn_base[f]) -> skip
             reached[c.fn_key[f].copy()] = true
-            loop line in findings_of(c, spec, inst, seen) {
+            loop line in findings_of(c, spec, inst, ^seen) {
                 print("{path}: {line}")
-                if line.starts_with("expected `") {
-                    expected += 1
-                    hit[line.removeprefix("expected `").partition("`").head.copy()] = true
-                } else { findings += 1 }
+                if {
+                    line.starts_with("expected `") -> {
+                        expected += 1
+                        hit[line.removeprefix("expected `").partition("`").head.copy()] = true
+                    }
+                    else -> { findings += 1 }
+                }
             }
         }
         failed += findings

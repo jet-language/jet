@@ -3949,6 +3949,11 @@ jet_cli_mentions_word: fn(source: String, word: String) -> Bool Never! {
 // (jet_cli_core_test_source) from a scratch directory, which holds the test
 // build and goes when the run ends.
 jet_cli_compile_core_test: fn(file: String, source: String, path: String, color: Bool, verbose: Bool, threads: Int?, options: JetCLITestOptions, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
+    // The compile collects the Core unit's tests alone, and the snapshot's
+    // entry is the scratch import, which declares none: `only_file`
+    // (jet_cli_test_entry_tests) would drop every one of them.
+    ^unit_options: options
+    unit_options.only_file = false
     scratch: cli_files.temp_dir("jet-test-core") !! return JetDriverVerbOutput{stdout: "", stderr: "jet test: couldn't create a scratch directory for the Core entry: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
     entry: "{scratch.path}/core_test.jet"
     cli_files.write(entry, jet_cli_core_test_source(file, path)) !! return JetDriverVerbOutput{stdout: "", stderr: "jet test: couldn't write the Core entry `{entry}`: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
@@ -3974,7 +3979,7 @@ jet_cli_compile_core_test: fn(file: String, source: String, path: String, color:
     compiled: jet_cli_compile_executable(prepared, None, options.build, None, trace_sink, color)!
     if compiled.move() == {
         .Refused(refusal) -> refusal
-        .Checked(result, inputs, snapshot) -> jet_cli_test_result(file, tested ?? source, doctests, measure, color, verbose, options, result, inputs, snapshot)
+        .Checked(result, inputs, snapshot) -> jet_cli_test_result(file, tested ?? source, doctests, measure, color, verbose, unit_options, result, inputs, snapshot)
     }
 }
 
@@ -3985,7 +3990,7 @@ jet_cli_new_run_source: fn(template: String) -> String Never! {
     if template == {
         "cli" -> "#CLI\nGreetingArgs: struct {{\n    #Doc(\"name to greet\") name: String{{\"world\"}},\n}}\n\ngreeting: fn(name: String) -> String {{ \"hello, {{name}}\" }}\n\nrun: fn(args: GreetingArgs) {{\n    print(greeting(args.name))\n}}\n\n#Test(\"the greeting stays stable\") {{\n    assert_eq(greeting(\"world\"), \"hello, world\")\n}}\n"
         "ui" -> "use ui: core.ui\n\n#CLI\nGreetingArgs: struct {{\n    #Doc(\"name to greet\") name: String{{\"world\"}},\n}}\n\ngreeting: fn(name: String) -> String {{ \"hello, {{name}}\" }}\n\nrun: fn(args: GreetingArgs) {{\n    message: greeting(args.name)\n    print(message)\n    backend: ui.null_backend()\n    ui.reactive_render(fn() {{\n        tree: ui.text(message)\n        ui.mount(backend, tree, ui.constraint(0.0, 0.0, 320.0, 80.0))\n    }})\n}}\n\n#Test(\"the greeting stays stable\") {{\n    assert_eq(greeting(\"world\"), \"hello, world\")\n}}\n"
-        "web" -> "// Start the live browser app: `jet dev`\n// Run the scaffold test: `jet test`\n// Build static browser files: `jet build --target web`\nuse {{\n    ui: core.ui\n    reactive: core.reactive\n    core.color.[Color]\n}}\n#Target(Web)\n\nrun: fn() {{\n    count: reactive.signal(0)\n    ui.reactive_render(fn() {{\n        ^n: count.get()\n        tree: ui.box([\n            ui.node_color(\"Clicks: {{n}}\", 240.0, 40.0, Color{{r: 51, g: 102, b: 255, a: 255}}),\n            ui.button(\"Add one\", fn() {{\n                count.set(count.get() + 1)\n            }})\n        ])\n        backend: ui.null_backend()\n        ui.mount(backend, tree, ui.constraint(0.0, 0.0, 320.0, 120.0))\n    }})\n}}\n\n#Test(\"the counter increments\") {{\n    count: reactive.signal(0)\n    count.set(count.get() + 1)\n    assert_eq(count.get(), 1)\n}}\n"
+        "web" -> "// Start the live browser app: `jet dev`\n// Run the scaffold test: `jet test`\n// Build static browser files: `jet build --target web`\nuse {{\n    ui: core.ui\n    reactive: core.reactive\n    core.color.[Color]\n}}\n#Target(Web)\n\nrun: fn() {{\n    count: reactive.signal(0)\n    ui.reactive_render(fn() {{\n        n: count.get()\n        tree: ui.box([\n            ui.node_color(\"Clicks: {{n}}\", 240.0, 40.0, Color{{r: 51, g: 102, b: 255, a: 255}}),\n            ui.button(\"Add one\", fn() {{\n                count.set(count.get() + 1)\n            }})\n        ])\n        backend: ui.null_backend()\n        ui.mount(backend, tree, ui.constraint(0.0, 0.0, 320.0, 120.0))\n    }})\n}}\n\n#Test(\"the counter increments\") {{\n    count: reactive.signal(0)\n    count.set(count.get() + 1)\n    assert_eq(count.get(), 1)\n}}\n"
         "browser-test" -> "// The app the browser tests open: `jet dev` serves it at\n// http://127.0.0.1:4173/ and reloads it on every edit.\nuse web: core.web\n\nhome: fn() -> WebPage {{\n    web.page(\"Hello\", \"<p id=\\\"greeting\\\">Your first browser test passes.</p>\")\n}}\n\nrun: fn() {{ web.app().route(\"/\", home).serve(4173) }}\n"
         else -> "greeting: fn(name: String) -> String {{ \"hello, {{name}}\" }}\n\nrun: fn() {{\n    print(greeting(\"world\"))\n}}\n\n#Test(\"the greeting stays stable\") {{\n    assert_eq(greeting(\"world\"), \"hello, world\")\n}}\n"
     }

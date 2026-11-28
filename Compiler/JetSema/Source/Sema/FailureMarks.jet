@@ -110,7 +110,7 @@ sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, b
     check.context.failure_mark_written_span = previous_written_span
     check.context.failure_mark_consumed = previous_consumed
     if checked != None && consumed && !bang && span.end > span.start {
-        sema_expression_question_on_fallible("?", "a call that can fail", span, expr_span(value).end, ^check)
+        sema_expression_question_on_fallible("?", "a call that can fail", span, value, ^check)
     }
     if checked != None && !consumed && span.end > span.start {
         if bang && sema_expr_unwrap_tag(checked.ty) == .Option(_) {
@@ -133,7 +133,7 @@ sema_failure_marks_rail_edit: fn(from: Int, from_mark: String, to_mark: String, 
     at: sema_failure_marks_skip_space(raw, from)
     width: from_mark.len()
     if at + width > raw.len() -> return None
-    loop index in 0..width {
+    loop index in 0..<width {
         if raw[at + index] != (U8{63}) -> return None
     }
     // A `?` touching another `?` or `.` is a different token (`??`, `?.`).
@@ -286,6 +286,8 @@ sema_failure_marks_at_loop_keyword: fn(raw: [U8], at: Int) -> Bool Never! {
 // comments, and optional `<…>` type arguments, then matches the call's own
 // `(` to its balanced `)` across nested delimiters, strings (with `{…}`
 // interpolations), raw backtick strings, char literals, and `//` comments.
+// A call whose last argument is an item block written after the list
+// (`b.generate("name") { items }`) ends past that block's `}`.
 // Returns None when the source has no parenthesized call list at that site.
 sema_failure_marks_call_end: fn(expr: Expr, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Int? {
     graph: program.registration_graph
@@ -302,7 +304,21 @@ sema_failure_marks_call_end: fn(expr: Expr, environment: SemaScopeEnvironment, p
     ^at: sema_failure_marks_skip_space(raw, from)
     at = sema_failure_marks_skip_type_args(raw, at)
     if at >= raw.len() || raw[at] != (U8{40}) -> return None
-    sema_failure_marks_skip_parens(raw, at)
+    end: sema_failure_marks_skip_parens(raw, at) ?? return None
+    if !sema_failure_marks_has_item_block(expr) -> return Val(end)
+    block: sema_failure_marks_skip_space(raw, end)
+    if block >= raw.len() || raw[block] != (U8{123}) -> return Val(end)
+    Val(sema_failure_marks_skip_braces(raw, block))
+}
+
+// Whether a method call takes an item block (`b.generate("name") { items }`).
+sema_failure_marks_has_item_block: fn(expr: Expr) -> Bool Never! {
+    if expr == .MethodCall(_, _, _, _, _, args, _) {
+        loop argument in args {
+            if argument.flags.template_items != None -> return true
+        }
+    }
+    false
 }
 
 // The first byte at or past `at` that is not ASCII whitespace or part of a

@@ -6511,8 +6511,10 @@ reports files that would change and exits nonzero without writing them;
 `--diff` adds unified diffs and is itself a check, so it never writes either.
 `jet fmt -` reads source from stdin
 and writes formatted source to stdout; `--stdin-path=<label>` supplies the
-reported source name. These commands run the lexer, parser, and printer, not
-sema. (S44)
+reported source name. These commands lay source out with the lexer, parser,
+and printer, and insert the required marks from a checked compile of the
+file's package, so a file that does not check keeps its text and reports why.
+(S44)
 
 The formatter also accepts `--lang`, `--simplify`, `--changed`, and
 `--explicit-copies`. `--simplify` opts into the

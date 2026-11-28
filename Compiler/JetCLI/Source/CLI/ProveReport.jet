@@ -840,7 +840,7 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         scratch: cli_files.temp_dir("jet-prove") !! return Err(jet_cli_prove_evidence_refusal("couldn't create a test producer directory: {jet_cli_io_error_text(err)}"))
         report_path: jet_cli_rooted_join(scratch.path, "evidence.bin")
         short: String.from_bytes(entry.sha256.bytes().slice(0, 16)) !! entry.sha256.copy()
-        argv: [String]{cli_sys.executable(), "test", entry.path, "--serial", "--show-default"}
+        argv: [String]{cli_sys.executable(), "test", jet_cli_prove_test_target(members, group), "--serial", "--show-default"}
         ^spec: cli_process.cmd(argv)
             .env(EVIDENCE_REPORT_ENV, report_path)
             .env(EVIDENCE_REPORT_ID_ENV, "prove:{short}")
@@ -892,6 +892,21 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         }
     }
     Ok(JetCLIProveTests{items: items, contracts: jet_cli_prove_contracts_settle(declared, observed), consumed: consumed, exit_code: exit_code, errors: errors})
+}
+
+// The child's `jet test` target for `group`. `jet test <file.jet>` runs only
+// the #Tests that file declares (Front.jet jet_cli_test), so a group whose
+// compile covered other members tests the package folder it compiled, which
+// runs every #Test of every package file.
+jet_cli_prove_test_target: fn(members: [JetCLIProveMember], group: JetCLIProveGroup) -[FS]> String Never! {
+    entry: members[group.entry]
+    ^covers_others: false
+    loop (index, member) in members {
+        if index != group.entry && group.files.contains(member.absolute) -> covers_others = true
+    }
+    if !covers_others -> return entry.path.copy()
+    folder: jet_cli_parent(entry.absolute) ?? return entry.path.copy()
+    jet_cli_manifest_root(folder) ?? entry.path.copy()
 }
 
 // A child's exit class: a code `jet test` never ends with is Jet's defect.
