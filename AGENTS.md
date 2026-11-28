@@ -202,14 +202,22 @@ A violation stops the affected work until fixed at the root.
   review for structural/cutover claims (copies deleted, one source, rule matches
   approved text); a targeted test/case for behavior; per-tier runs for tier
   claims ("every tier" includes web and comptime where applicable, or states
-  explicitly why not); and a full suite for cross-cutting changes (sema rules,
-  codegen, runtime, Core-wide cutovers, ledger removals). Record exact command,
-  compiler identity, and result. A proof that silently skips on a missing tool
-  or file proves nothing on that host.
-- **Full suite cadence:** Land batches after a build and targeted proofs, but
-  run the full suite (collect-all, compared with the last run) at least every
-  few batches, and cleanly before any `a0.0.N` release. A card with a
-  cross-cutting change closes only after a full suite that includes it. Local
+  explicitly why not); and the targeted close gate below for cross-cutting
+  changes (sema rules, codegen, runtime, Core-wide cutovers, ledger removals).
+  Record exact command, compiler identity, and result. A proof that silently
+  skips on a missing tool or file proves nothing on that host.
+- **Targeted close gate:** A card closes on (a) feature proof: the cases, UI
+  snapshots and goldens that exercise each criterion, on every tier it names;
+  (b) a repo-wide `jet check --keep-going` sweep of every Jet package; and (c)
+  `jet test Compiler --profile guards`. All three run on the batch compiler,
+  with zero new failures against the last full-suite baseline and at most 5
+  minutes of test time. Full-suite health is owned by the "all suites green"
+  card that gates G7, not by each feature card.
+- **Full suite cadence:** Land batches after a build and the targeted close
+  gate, but run the full suite (collect-all, compared with the last run) at
+  least every few batches, and cleanly before any `a0.0.N` release. Each
+  regression a cadence run finds becomes a criterion on the open card owning
+  that area (or the all-suites-green card), naming the cause commit. Local
   gates: `Tools/Agent/LaneCheck.jet` and `Tools/Agent/VerifyFull.jet`.
 - **Honest evidence and known-failing ledger:** Evidence states what was proven,
   nothing more: compute metrics as defined (a sweep where every hit was correct
