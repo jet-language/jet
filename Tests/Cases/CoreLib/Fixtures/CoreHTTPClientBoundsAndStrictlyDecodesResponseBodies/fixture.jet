@@ -29,26 +29,37 @@ http_bounds_original: fn() {
     address: net.socket_to_string(net.listener_local_socket_addr(listener) !! panic("address"))
     peer: task {
         loop i in 0..<10 {
-            ^stream: net.tcp_accept(listener) !! panic("accept")
+            stream: net.tcp_accept(listener) !! panic("accept")
             _request: stream.read_bytes(4096, deadline: 5s) !! panic("read")
-            if i >= 8 {
-                bytes: files.read_bytes("case-{i}.response") !! panic("response")
-                net.tcp_write_all_bytes(stream, bytes) !! panic("write response")
-            } else {
-                header: files.read_bytes("case-{i}.header") !! panic("header")
-                net.tcp_write_all_bytes(stream, header) !! panic("write header")
-                ^body: [U8]{}
-                if i == 0 -> body = http_body_bytes(U8{97}, 8388608) else if i == 1 {
-                    body = [U8]{255}
-                } else if i == 2 { body = "missing".bytes() } else if i == 3 {
-                    body = http_body_bytes(U8{98}, 8388609)
-                } else if i == 4 { body = http_body_bytes(U8{99}, 8388608) } else if i == 5 {
-                    body = http_body_bytes(U8{100}, 8388609)
-                } else { body = "no".bytes() }
-                _body_write_result: net.tcp_write_all_bytes(stream, body)
-                if i == 4 || i == 5 || i == 7 {
-                    tail: files.read_bytes(if i == 7 -> "partial-chunk-end.bin" else -> "chunk-end.bin") !! panic("chunk tail")
-                    _tail_write_result: net.tcp_write_all_bytes(stream, tail)
+            if {
+                i >= 8 -> {
+                    bytes: files.read_bytes("case-{i}.response") !! panic("response")
+                    net.tcp_write_all_bytes(stream, bytes) !! panic("write response")
+                }
+                else -> {
+                    header: files.read_bytes("case-{i}.header") !! panic("header")
+                    net.tcp_write_all_bytes(stream, header) !! panic("write header")
+                    ^body: [U8]{}
+                    if {
+                        i == 0 -> body = http_body_bytes(U8{97}, 8388608)
+                        i == 1 -> {
+                            body = [U8]{255}
+                        }
+                        i == 2 -> { body = "missing".bytes() }
+                        i == 3 -> {
+                            body = http_body_bytes(U8{98}, 8388609)
+                        }
+                        i == 4 -> { body = http_body_bytes(U8{99}, 8388608) }
+                        i == 5 -> {
+                            body = http_body_bytes(U8{100}, 8388609)
+                        }
+                        else -> { body = "no".bytes() }
+                    }
+                    _body_write_result: net.tcp_write_all_bytes(stream, body)!
+                    if i == 4 || i == 5 || i == 7 {
+                        tail: files.read_bytes(if i == 7 -> "partial-chunk-end.bin" else -> "chunk-end.bin") !! panic("chunk tail")
+                        _tail_write_result: net.tcp_write_all_bytes(stream, tail)!
+                    }
                 }
             }
             net.tcp_close(stream) !! panic("drop peer stream")

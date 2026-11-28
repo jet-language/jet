@@ -30,7 +30,7 @@ label: fn(error: TaskFailure) -> String {
 }
 
 wait_lease: fn(pool: DBPool, started: Sender<Int>) -[DB, Time.Wait]> String {
-    started.send(1)
+    started.send(1)!
     lease: pool.acquire(deadline: 60000ms) !! return "waiter: {err.message()}"
     lease.close() !! return "waiter release: {err.message()}"
     "waiter: acquired"
@@ -39,17 +39,17 @@ wait_lease: fn(pool: DBPool, started: Sender<Int>) -[DB, Time.Wait]> String {
 // The waiter inherits the 40ms deadline in force where it is spawned. The
 // block returns, so the last line is never reached.
 waiter_under_deadline: fn(pool: DBPool, started: Sender<Int>) -> Task<String> {
-    #Deadline(40ms) { return task wait_lease(pool, started) }
-    task wait_lease(pool, started)
+    #Deadline(40ms) { return task wait_lease(pool, started)! }
+    task wait_lease(pool, started)!
 }
 
 try_lease: fn(pool: DBPool) -[DB, Time.Wait]> String {
     if pool.acquire(deadline: 30ms) == {
         .Ok(lease) -> {
             lease.close() !! return "release failed"
-            return "acquired"
+            "acquired"
         }
-        .Err(error) -> return "refused: {error.message()}"
+        .Err(error) -> "refused: {error.message()}"
     }
 }
 
@@ -59,7 +59,7 @@ slow_tx: fn(scope: DBScope, started: Sender<Int>) -[DB, Time.Wait]> String {
         tx.rollback() !! return "insert and rollback failed"
         return "insert failed"
     }
-    started.send(1)
+    started.send(1)!
     time.sleep(5000ms)
     tx.commit() !! return "commit: {err.message()}"
     "committed"
@@ -75,7 +75,7 @@ run: fn() {
 
     held: pool.acquire(deadline: 100ms) !! panic("held")
     { sender: s1, receiver: r1 }: channel<Int>(capacity: 1)
-    waiter: waiter_under_deadline(pool, s1)
+    waiter: waiter_under_deadline(pool, s1)!
     _: r1.receive() !! panic("no start")
     if waiter.join() == {
         .Ok(outcome) -> { print("waiter under a 40ms task deadline: {outcome}") }
@@ -96,7 +96,7 @@ run: fn() {
     scope: conn.with_policy(policy, "owner")
     _: db.migrate(scope, "t-v1", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
     { sender: s3, receiver: r3 }: channel<Int>(capacity: 1)
-    writer: task slow_tx(scope, s3)
+    writer: task slow_tx(scope, s3)!
     _: r3.receive() !! panic("no writer")
     writer.cancel()
     if writer.join() == {

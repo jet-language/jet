@@ -47,14 +47,14 @@ notes_in: fn(store: db.Store) -> db.Table<Int, Note> {
 
 // The guarded notes table.
 notes_now: fn() -> db.Table<Int, Note> {
-    ^notes: NOTES.guard_edit()
+    notes: NOTES.guard_edit()
     store: notes.value.store ?? panic("the notes store is open")
     notes_in(store)
 }
 
 // A note is its owner's alone: an account reads and writes only its own,
 // and a caller with no account touches none.
-note_policy: fn(row: Note, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+note_policy: fn(row: Note, _op: db.Op, who: db.Who, _store: db.Store) -[DB.Read]> Bool db.DBError! {
     if who == {
         .Account(account) -> Ok(row.owner == account)
         .System -> Ok(true)
@@ -65,7 +65,7 @@ note_policy: fn(row: Note, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> 
 // The texts of the notes the caller may read, a query function an app binds
 // with app.live.
 note_texts: fn() -[DB.Read]> [String] NoteError! {
-    ^notes: NOTES.guard_edit()
+    notes: NOTES.guard_edit()
     store: notes.value.store ?? return Err(NoteError.Unopened)
     rows: (notes_in(store).query() !! return Err(NoteError.Read)).collect() !! return Err(NoteError.Read)
     ^texts: [String]{}
@@ -185,8 +185,8 @@ signed_in_call: fn(desk: app.Remote<Desk>) -> String Never! {
 deliver: fn(addr: String, project: String, key: String, body: String) -> String HTTPError! {
     mac: hex.encode(crypto.hmac_sha256(key.bytes(), body.bytes()))
     fields: http.headers_set(http.headers(), "X-Hub-Signature-256", "sha256={mac}")
-    answer: http.send_request(http.request_with(.Post, "http://{addr}/api/hooks/notes/{project}", fields, http.body_text(body)))
-    Ok("{answer.status} {answer.text()}")
+    answer: http.send_request(http.request_with(.Post, "http://{addr}/api/hooks/notes/{project}", fields, http.body_text(body)))!
+    Ok("{answer.status} {answer.text()!}")
 }
 
 step: fn(label: String, outcome: String) { print("{label}: {outcome}") }
@@ -231,8 +231,8 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     // A request that carries no session acts for no one, whoever serves it
     // and whoever sends it.
     served: web.app().mount("/api", Desk{secret: "only the desk knows"})
-    listener: net.tcp_listen("127.0.0.1:0")
-    addr: listener.local_addr()
+    listener: net.tcp_listen("127.0.0.1:0")!
+    addr: listener.local_addr()!
     serving: task {
         app.as_caller<Int, Never>(ann(), fn() {
             ^answered: 0
@@ -247,9 +247,9 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     signed_in_api: "http://{addr}/api"
     step("eve's public request acts for", app.as_caller(eve(), fn() { public_call(app.remote_at<Desk>(public_api)) }))
     step("eve's signed-in request", app.as_caller(eve(), fn() { signed_in_call(app.remote_at<Desk>(signed_in_api)) }))
-    step("a delivery under a guessed key", deliver(addr, "jet", "a guess", "{{\"action\":\"opened\"}}"))
-    step("a delivery under the desk's key", deliver(addr, "jet", "only the desk knows", "{{\"action\":\"opened\"}}"))
-    answered: serving.join()
+    step("a delivery under a guessed key", deliver(addr, "jet", "a guess", "{{\"action\":\"opened\"}}")!)
+    step("a delivery under the desk's key", deliver(addr, "jet", "only the desk knows", "{{\"action\":\"opened\"}}")!)
+    answered: serving.join()!
     step("the server, serving in ann's run, answered", "{answered} requests")
 
     step("the system reads every note", app.as_system(fn() { texts_now() }))

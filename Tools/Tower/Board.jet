@@ -385,10 +385,13 @@ with: fn(tree: Dyn, name: String, value: Dyn) -> Dyn Never! {
     ^found: false
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name {
-                found = true
-                kept.push({key: entry.key.copy(), value: value.copy()})
-            } else { kept.push({key: entry.key.copy(), value: entry.value.copy()}) }
+            if {
+                entry.key == name -> {
+                    found = true
+                    kept.push({key: entry.key.copy(), value: value.copy()})
+                }
+                else -> { kept.push({key: entry.key.copy(), value: entry.value.copy()}) }
+            }
         }
     }
     if !found -> kept.push({key: name.copy(), value: value.copy()})
@@ -406,7 +409,7 @@ without: fn(tree: Dyn, name: String) -> Dyn Never! {
 }
 
 object: fn(pairs: [{key: String, value: Dyn}]) -> Dyn Never! {
-    ^owned: pairs.copy()
+    owned: pairs.copy()
     Dyn.Object(owned)
 }
 
@@ -482,7 +485,7 @@ read_source: fn(path: String, label: String) -[FS]> String Failure! {
 parse_file: fn(path: String, label: String) -[FS]> Dyn Failure! {
     if !files.exists(path) -> return Ok(Dyn.Null)
     source: read_source(path, label) !! return Err(err)
-    tree: json.parse_with_limits(source, limits()) ?? return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
+    tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
     Ok(tree)
 }
 
@@ -493,7 +496,7 @@ read_board: fn(path: String, label: String) -[FS]> BoardFile Failure! {
     source: read_source(path, label) !! return Err(err)
     if json.decode<BoardFile>(source) == .Ok(board) -> return Ok(board)
     // Only a file the typed read refuses is parsed whole, to say why.
-    tree: json.parse_with_limits(source, limits()) ?? return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
+    tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
     if tree == .Null -> return Ok(empty)
     if !(tree == .Object(_)) -> return Err(fail("E_INVALID", "{label} must be an object"))
     ^reasons: [String]{}
@@ -530,26 +533,26 @@ ArchiveKeep: enum {
     Decision(String),
 }
 
-load_archive: fn(place: Place, keep: ArchiveKeep) -[FS]> Archive Failure! {
+load_archive: fn(place: Place, keep_value: ArchiveKeep) -[FS]> Archive Failure! {
     path: "{place.dir}/history.json"
     if !files.exists(path) -> return Ok(Archive{cards: [CardRow]{}, decisions: [DecisionRow]{}})
     size: files.stat(path) !! return Err(fail("E_IO", "cannot read history store: {path}: {err}"))
     if size.size <= MANIFEST_BYTES {
         manifest: parse_file(path, "history store") !! return Err(err)
-        if has(manifest, "layout") -> return load_shards(place, manifest, keep)
+        if has(manifest, "layout") -> return load_shards(place, manifest, keep_value)!
     }
     history: read_board(path, "history store") !! return Err(err)
     ^cards: history.cards ?? [CardRow]{}
     ^decisions: history.decisions ?? [DecisionRow]{}
-    kept_cards(cards, keep)
-    kept_decisions(decisions, keep)
+    kept_cards(^cards, keep_value)
+    kept_decisions(^decisions, keep_value)
     Ok(Archive{cards: cards, decisions: decisions})
 }
 
 // Every row `find_by_ref` could pick for the asked ref keeps its text.
-kept_cards: fn(rows: ^[CardRow], keep: ArchiveKeep) Never! {
+kept_cards: fn(rows: ^[CardRow], keep_value: ArchiveKeep) Never! {
     ^ref: ""
-    if keep == .Card(asked) -> ref = asked.copy()
+    if keep_value == .Card(asked) -> ref = asked.copy()
     wanted: if ref == "" -> None else -> ref_number(ref)
     loop at in 0..<rows.len() {
         if ref != "" && (rows[at].id == ref || (wanted != None && rows[at].num == wanted)) -> skip
@@ -557,16 +560,16 @@ kept_cards: fn(rows: ^[CardRow], keep: ArchiveKeep) Never! {
     }
 }
 
-kept_decisions: fn(rows: ^[DecisionRow], keep: ArchiveKeep) Never! {
+kept_decisions: fn(rows: ^[DecisionRow], keep_value: ArchiveKeep) Never! {
     ^ref: ""
-    if keep == .Decision(asked) -> ref = asked.copy()
+    if keep_value == .Decision(asked) -> ref = asked.copy()
     loop at in 0..<rows.len() {
         if ref != "" && rows[at].id == ref -> skip
         rows[at].record = ""
     }
 }
 
-load_shards: fn(place: Place, manifest: Dyn, keep: ArchiveKeep) -[FS]> Archive Failure! {
+load_shards: fn(place: Place, manifest: Dyn, keep_value: ArchiveKeep) -[FS]> Archive Failure! {
     if !is_text(field(manifest, "layout"), HISTORY_LAYOUT) {
         return Err(fail("E_INVALID", "history.json (sharded archive manifest): unknown layout {json.to_string(field(manifest, "layout")) !! ""}"))
     }
@@ -589,13 +592,13 @@ load_shards: fn(place: Place, manifest: Dyn, keep: ArchiveKeep) -[FS]> Archive F
                 "cards" -> {
                     ^listed: rows.cards ?? [CardRow]{}
                     count = listed.len()
-                    kept_cards(listed, keep)
+                    kept_cards(^listed, keep_value)
                     loop row in listed -> cards.push(row)
                 }
                 "decisions" -> {
                     ^listed: rows.decisions ?? [DecisionRow]{}
                     count = listed.len()
-                    kept_decisions(listed, keep)
+                    kept_decisions(^listed, keep_value)
                     loop row in listed -> decisions.push(row)
                 }
                 else -> count = (rows.events ?? [EventRow]{}).len()
@@ -608,7 +611,7 @@ load_shards: fn(place: Place, manifest: Dyn, keep: ArchiveKeep) -[FS]> Archive F
 
 // A printed record parsed back from its row.
 record_tree: fn(record: String) -> Dyn Failure! {
-    tree: json.parse_with_limits(record, limits()) ?? return Err(fail("E_INVALID", "a board record does not read back: {err}"))
+    tree: json.parse(record, limits()) !! return Err(fail("E_INVALID", "a board record does not read back: {err}"))
     Ok(tree)
 }
 
@@ -814,8 +817,8 @@ Linked: struct {
 // its archived copy in place (store.mjs cardsByMilestone).
 cards_by_milestone: fn(cards: [CardRow], archived: [CardRow]) -> [String:[Linked]] Never! {
     ^index: [String:[Linked]]{}
-    link_cards(index, archived)
-    link_cards(index, cards)
+    link_cards(^index, archived)
+    link_cards(^index, cards)
     index
 }
 
@@ -984,7 +987,11 @@ project_card: fn(live: Live, at: Int, hidden: [String]) -> Dyn Failure! {
         questions.push(record_tree(question.record) !! return Err(err))
         if question.kind != "message" && question.status == "open" -> open_questions += 1
     }
-    state: if linked.len() == 0 -> "none" else if open.len() > 0 -> "pending" else -> "cleared"
+    state: if {
+        linked.len() == 0 -> "none"
+        open.len() > 0 -> "pending"
+        else -> "cleared"
+    }
     ratified: linked.len() - open.len()
     total: linked.len()
     clearance: object(
@@ -1005,15 +1012,15 @@ project_card: fn(live: Live, at: Int, hidden: [String]) -> Dyn Failure! {
 // --- Verbs -------------------------------------------------------------------
 
 pretty: fn(value: Dyn) -> String Failure! {
-    text: json.to_string_pretty(value) !! return Err(fail("E_INVALID", "the answer cannot be encoded: {err}"))
-    Ok(text)
+    text_value: json.to_string_pretty(value) !! return Err(fail("E_INVALID", "the answer cannot be encoded: {err}"))
+    Ok(text_value)
 }
 
 // What `pretty` prints for an array of the already pretty `items`: a list
 // answer is printed one record at a time, never as one tree of them all.
-pretty_list: fn(items: [String]) -> String Never! {
-    if items.len() == 0 -> return "[]"
-    ^nested: loop item in items -> "  {item.replace("\n", "\n  ")}"
+pretty_list: fn(items_value: [String]) -> String Never! {
+    if items_value.len() == 0 -> return "[]"
+    nested: loop item in items_value -> "  {item.replace("\n", "\n  ")}"
     "[\n{nested.join(",\n")}\n]"
 }
 
@@ -1028,11 +1035,11 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
     if verb == "card show" {
         live: load_live(place) !! return Err(err)
         if find_by_ref(live.cards, ref) == .Val(at) {
-            return pretty(project_card(live, at, hidden_ids(live)) !! return Err(err))
+            return pretty(project_card(live, at, hidden_ids(live)) !! return Err(err))!
         }
         archive: load_archive(place, ArchiveKeep.Card(ref.copy())) !! return Err(err)
         if find_by_ref(archive.cards, ref) == .Val(at) {
-            return pretty(archived_card(archive.cards[at]) !! return Err(err))
+            return pretty(archived_card(archive.cards[at]) !! return Err(err))!
         }
         return Err(fail("E_NOT_FOUND", "no card {ref}"))
     }
@@ -1048,11 +1055,11 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
     if verb == "decision show" {
         live: load_live(place) !! return Err(err)
         loop decision in live.decisions {
-            if decision.id == ref -> return pretty(live_decision(decision, live) !! return Err(err))
+            if decision.id == ref -> return pretty(live_decision(decision, live) !! return Err(err))!
         }
         archive: load_archive(place, ArchiveKeep.Decision(ref.copy())) !! return Err(err)
         loop decision in archive.decisions {
-            if decision.id == ref -> return pretty(archived_decision(decision) !! return Err(err))
+            if decision.id == ref -> return pretty(archived_decision(decision) !! return Err(err))!
         }
         return Err(fail("E_NOT_FOUND", "no decision {ref}"))
     }
@@ -1091,7 +1098,7 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
             }
             list.push(with(synced, "progress", milestone_progress(synced, linked)))
         }
-        return pretty(Dyn.Array(list))
+        return pretty(Dyn.Array(list))!
     }
     Err(fail("E_USAGE", "Tools/Tower/Board.jet reads `card show|list`, `decision show|list` and `milestone list`, and lints `--docs`; other Tower commands stay in Tools/Tower/tower.mjs"))
 }
@@ -1119,7 +1126,7 @@ lint_request: fn(request: Request, place: Place) -[FS]> {shown: String, findings
         return Ok({shown: shown, findings: found.len()})
     }
     if found.len() == 0 -> return Ok({shown: "(clean)", findings: 0})
-    ^lines: loop item in found -> "{text(field(item, "rule"))}  {text(field(item, "ref"))}  {text(field(item, "msg"))}"
+    lines: loop item in found -> "{text(field(item, "rule"))}  {text(field(item, "ref"))}  {text(field(item, "msg"))}"
     Ok({shown: lines.join("\n"), findings: found.len()})
 }
 
@@ -1140,7 +1147,7 @@ docs_findings: fn(place: Place, docs: String) -[FS]> [Dyn] Failure! {
     loop decision in archive.decisions -> known_decisions[decision.id.copy()] = true
     spec: "{docs}/Spec"
     ^paths: [String]{}
-    if files.is_dir(spec) -> spec_files(spec, paths) !! return Err(err)
+    if files.is_dir(spec) -> spec_files(spec, ^paths) !! return Err(err)
     ^cards: Citations{order: [String]{}, slots: [String:Int]{}, locations: [[String]]{}}
     ^decisions: Citations{order: [String]{}, slots: [String:Int]{}, locations: [[String]]{}}
     loop path in paths {
@@ -1151,12 +1158,12 @@ docs_findings: fn(place: Place, docs: String) -[FS]> [Dyn] Failure! {
             at: "{shown}:{index + 1}"
             if card_context(bytes) {
                 loop ref in card_refs(bytes) {
-                    if !known_cards.has_key(card_key(ref)) -> cite(cards, ref, at)
+                    if !known_cards.has_key(card_key(ref)) -> cite(^cards, ref, at)
                 }
             }
             loop id in decision_ids(bytes) {
                 if !placeholder_decision(id) && !known_decisions.has_key(id) {
-                    cite(decisions, id, at)
+                    cite(^decisions, id, at)
                 }
             }
         }
@@ -1206,7 +1213,7 @@ spec_files: fn(dir: String, out: ^[String]) -[FS]> Failure! {
     loop entry in listed {
         if entry.name.starts_with(".") -> skip
         path: "{dir}/{entry.name}"
-        if entry.is_dir && !files.is_symlink(path) -> spec_files(path, out) !! return Err(err) else {
+        if entry.is_dir && !files.is_symlink(path) -> spec_files(path, ^out) !! return Err(err) else {
             folded: entry.name.lower()
             if SPEC_EXTENSIONS.any(fn(extension) { folded.ends_with(extension) }) -> out.push(path)
         }
@@ -1392,8 +1399,8 @@ refusal: fn(place: Place, args: [String]) -[FS]> String Never! {
     lists: [[String]]{[String]{"card", "list", "--json"}, [String]{"decision", "list", "--json", "--drafts"}}
     loop args in lists {
         listed: answer_request(parse_request(args) !! panic("request"), place) !! panic("answer: {err.message}")
-        whole: json.parse_with_limits(listed, limits()) ?? panic("answer is not JSON: {err}")
-        assert_eq(listed, pretty(whole) ?? panic("pretty"))
+        whole: json.parse(listed, limits()) !! panic("answer is not JSON: {err}")
+        assert_eq(listed, pretty(whole) !! panic("pretty"))
     }
     files.remove_all(place.dir) !! ()
 }

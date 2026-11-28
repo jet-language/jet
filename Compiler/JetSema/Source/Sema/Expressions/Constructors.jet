@@ -2297,9 +2297,11 @@ sema_expression_dsl_raw: fn(target: SemaExpressionDSLTarget, type_name_value: St
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(constructed, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
-// Whether `fields` all name real fields of the struct type `head` (so e.g.
-// `Complex{real: 3.0, imaginary: 4.0}` stays a struct literal even though
-// `Complex` also implements `DSL`).
+// Whether `fields` all name real fields of the struct type `head` that this
+// site may write (so e.g. `Complex{real: 3.0, imaginary: 4.0}` stays a struct
+// literal even though `Complex` also implements `DSL`). A `priv` field the
+// site can't write never makes a struct literal: `Regex{needle}` outside
+// `core.regex` is the pattern `needle`, not the shorthand for a hidden field.
 sema_dsl_fields_match_struct: fn(head: Type, fields: [ExprField], check: ^SemaBodyCheck) -> Bool {
     name: if head == .Named(n) -> n else -> return false
     symbol: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) ?? return false
@@ -2315,6 +2317,7 @@ sema_dsl_fields_match_struct: fn(head: Type, fields: [ExprField], check: ^SemaBo
             ^found: false
             loop declared in def.fields {
                 if declared.name == field.name {
+                    if !sema_expression_field_visible(declared.is_pub, declared.is_package_pub, symbol.module_identity, def.inline_module, field.name_span, sema_expr_sees_private_fields(check.context), check.environment.*, check.program.*) -> return false
                     found = true
                     break
                 }

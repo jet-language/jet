@@ -1741,6 +1741,15 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
     }
     // `??` owns its subject's carrier; the call root must not auto-propagate.
     subject: sema_check_expression_carrier(value, None, ^check) ?? return None
+    // `??` belongs to an optional value. A `T Never!` value cannot fail and is
+    // handled as the `T` it holds (spec "The two rails never share a mark"), so
+    // `??` on one whose `T` is not optional has no absent case to fall back from.
+    if option_spelled && !sema_expression_can_fail(subject.ty) && subject.ty == .Result(held, _) {
+        if !(sema_expr_unwrap_tag(held) == .Option(_)) {
+            check.diagnostics.push(sema_error("E0405", span, "`??` only works on a fallible value, not {sema_type_show(held)}", "the left side must be a `Result` or optional value", "call something that can fail, then write `... ?? fallback`"))
+            return None
+        }
+    }
     payload_ty: if subject.ty == {
         .Result(ok, _) -> if ok == {
             .Option(inner) -> Val(inner)

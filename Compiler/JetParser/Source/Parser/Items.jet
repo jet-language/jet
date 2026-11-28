@@ -436,7 +436,8 @@ parser_report_error_decl: fn(state: ^JetParserState) Never! {
 
 // Detects `Name<T>: struct|enum|trait|fn` where type parameters were written on
 // the declaration name instead of after the kind keyword (`Name: struct<T>`,
-// `name: fn<T>(...)`).
+// `name: fn<T>(...) { ... }`). A bodiless file-level `Name<T>: fn(...)` names a
+// generic function type, so its parameters stay on the name.
 parser_misplaced_generics_decl_ahead: fn(state: ^JetParserState) -> Bool Never! {
     if parser_current_kind(^state) != TOKEN_IDENT -> return false
     if parser_kind_at(^state, 1) != TOKEN_LT -> return false
@@ -451,7 +452,25 @@ parser_misplaced_generics_decl_ahead: fn(state: ^JetParserState) -> Bool Never! 
     }
     if parser_kind_at(^state, offset) != TOKEN_COLON -> return false
     kw: parser_kind_at(^state, offset + 1)
-    kw == TOKEN_KW_STRUCT || kw == TOKEN_KW_ENUM || kw == TOKEN_KW_TRAIT || kw == TOKEN_KW_FN
+    if kw == TOKEN_KW_FN -> return parser_fn_signature_has_body(^state, offset + 2)
+    kw == TOKEN_KW_STRUCT || kw == TOKEN_KW_ENUM || kw == TOKEN_KW_TRAIT
+}
+
+// Whether the `fn` signature starting `start` tokens ahead reaches a `{` body
+// before its line ends; brackets inside the signature are skipped whole.
+parser_fn_signature_has_body: fn(state: ^JetParserState, start: Int) -> Bool Never! {
+    ^offset: start
+    ^depth: 0
+    loop parser_kind_at(^state, offset) != TOKEN_EOF {
+        kind: parser_kind_at(^state, offset)
+        if kind == TOKEN_RBRACE -> return false
+        if depth == 0 && kind == TOKEN_SEMI -> return false
+        if depth == 0 && kind == TOKEN_LBRACE -> return true
+        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET -> depth += 1
+        if (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET) && depth > 0 -> depth -= 1
+        offset += 1
+    }
+    false
 }
 
 parser_report_misplaced_generics_decl: fn(state: ^JetParserState) Never! {
