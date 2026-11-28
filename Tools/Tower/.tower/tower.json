@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115556,
+    "rev": 115557,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -65125,7 +65125,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-28T01:52:46.426Z",
-      "updated": "2026-11-28T16:29:19.515Z",
+      "updated": "2026-11-28T16:38:29.608Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 5
     },
@@ -126921,65 +126921,73 @@
       "id": "D-POOL-STALE-GET1",
       "cardId": "c0tcufgj",
       "group": "library",
-      "title": "pool[id] stops on a stale ID, and pool.get(id) is the optional form",
+      "title": "slots[id] stops on a stale ID; slots.get(id) is the one optional lookup on every keyed collection, for reads and for writes",
       "situation": "",
-      "gist": "Should `pool[id]` keep stopping on a stale ID, with `pool.get(id)` returning an optional for code that expects removal?",
-      "lesson": "Plain indexing stops on a removed entry. An optional lookup could use an explicit get method or the card's shorter guarded-index form. A keeps optional lookup independent of the following projection; B is shorter but makes lookup depend on that context.",
-      "explainer": "",
-      "story": "Sam stores a monster ID in a quest, and the monster may die first. He wants one short read that gives `None` when it is gone.",
-      "inWild": "let name = sm.get(bob).map(|p| &p.name); // None if removed\nlet hp = sm[bob].hp;                     // panics if removed",
-      "detail": "Compiler/JetIR/Source/BuildPools.jet, ir_pool_slot_address:274-307, stops on stale lookup; ir_pool_find:181-198 checks bounds and generation. MathLayout.jet, OP_OPTIONAL_CHAIN:769-771, defines optional members. The older baseline's PoolStaleID example stopped as expected, but its has probe failed UnknownFunction even though dev ir_pool_method:87-89 implements has. A proposes get, not an already implemented method.\n\nThe ratified store is Slots<T>; mem.Pool is the allocator. Capacity-sized indices, no append-only removal generation and removal of bounds checks proved unnecessary apply to index, get and has. Provenance follows its companion ballot independently of generations. Missing, removed or foreign runtime-tagged IDs give None under get; statically foreign branded IDs are errors. Plain indexing stops on invalid runtime IDs. Capacity alone does not make an uninitialized entry readable.\n\nUnder A, get returns an optional owner-backed place, not an owned T copy. Projections retain ordinary authority and lifetime checks; writes mutate stored entries, never temporaries. The owner cannot grow, remove or invalidate an outstanding window. Optional writes follow guarded-write evaluation, including one lookup and stale-side-effect suppression. No raw reference escapes. B uses these same place and evaluation laws with its guarded-index surface.\n\nA has-then-index fix needs proof that no mutation, concurrency or intervening effect invalidates the check. Preserve evaluation count. C remains useful where stability is guaranteed; it is not inherently racy. B's guarded-index spelling is distinguishable, not inherently an I8 violation. A is preferred because optional lookup is explicit and composable. No answer changes plain indexing.",
+      "gist": "How should code read or write a `Slots` entry that may have been removed, without checking first?",
+      "lesson": "`slots[id]` stops the program when the entry was removed. Code that expects removal checks `has` first, then indexes again. A one-step optional form could be the `get` that lists and maps already have, or the card's `slots[id]?.hp`. The question is which form, and whether it can write.",
+      "explainer": "`Slots<T>` stores values and hands out `ID<T>` keys; removing an entry makes its old ID stale. `?.` reads through something that may be missing. Lists, maps and views already pair a stopping index `xs[i]` with an optional `xs.get(i)`.",
+      "story": "Sam's quest stores a monster's ID, and the monster may die first. He writes `print(world.get(boss)?.name ?? \"gone\")` to show its name or \"gone\", and `world.get(boss)?.hp -= 10` to hit it only if it lives. A plain `world[boss].hp -= 10` still stops, so a boss that must be alive stays checked.",
+      "inWild": "Rust's slotmap panics when indexing with a stale key; `get` and `get_mut` return an `Option`.\nSwift's optional chaining skips a member read or assignment when a link is nil.\nC# 14 allows `a?.b = c` and skips the right-hand side when `a` is null.",
+      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), probe sl1 prints true then false for `world.has(bob)` around `world.remove(bob)`. `xs.get(4)?.name ?? \"gone\"` on a one-item list prints gone. `world.get(bob)` is UnknownFunction: `Slots` has no `get`. Probe sl2: `xs[0]?.name` on a `[P]` is Jet.OptionalChainOnNonOptional. Probe sl4: `a?.hp -= 1` on a `P?` is Jet.CompoundAssignNotPlace.\n\nMore receipts. Probe pg3: `m: xs.get(0)` binds a value, and `m?.v ?? 0` prints 1. Probe pg1: on a `[P?]`, `get` of a stored `None` is not `None`, `get(5)` is, and `(xs.get(0) ?? None)?.v ?? 0` prints 1. Probe pg2: `xs[0] = bump(^xs)`, where bump pushes, runs the call first and prints 1, then length 3.\n\nPlanned work. The memory card's first criterion, which is planned work and not a ratified ruling, names `people[bob]?.name` and `people[bob]?.hp -= 1`. Writes through `?.` exist nowhere yet. The weak-handle ballot decides their law for every optional place, and this ballot uses it.\n\nPairing. Under that ballot's A or B, writes through `get` skip a missing entry by the same law as weak links. If that ballot chooses C and refuses such writes, every option here keeps only optional reads, and writes check `has`.\n\nToday's lowering. `slots[id]` finds the entry, compares its generation and stops on a mismatch (Compiler/JetIR/Source/BuildPools.jet:274-299). The lookup itself, `ir_pool_find` (BuildPools.jet:181-198), already returns a live flag. Lists, maps, views and deques register `get` (Compiler/JetFoundation/Source/Collections.jet:476, 509, 610).\n\nA, the rule. `c.get(k)` is the one optional lookup on every keyed collection, and `Slots` gains it. Its type is always `T?` for an element type `T`. Used as a value, it is that optional. Written directly in an assignment target before `?.`, it is an optional place: one lookup, then the stored entry is written in place, or nothing happens.\n\nA, authority and lifetime. Writing through `get` needs the same write access as writing `c[k]`: a `^` binding or `^` parameter. On a read-only receiver it is the same error `c[k]` gets. The place lives only until its statement ends. It is never stored, returned or bound: `m: world.get(boss)` binds a copy, so writing `m?.hp` changes only `m`.\n\nA, invalidation. Receiver and key run first, then the lookup, then the right-hand side, by the weak-handle law. Unlike pg2's plain index, the right-hand side must wait, since it is skipped when the entry is missing. The proposed rule: the lookup holds write access to the collection until the write lands, so a right-hand side that writes it, like a call taking `^world`, is refused.\n\nA, nested optionals. On a collection of optionals, `get` gives `T??`, so a missing entry differs from a stored `None`, as pg1 shows. `?.` peels one layer, so a read through the stored optional writes `(xs.get(i) ?? None)?.f`. A guarded write into a stored optional's field is refused with today's error; code matches the stored optional instead.\n\nA and the card. A foreign or removed ID counts as missing. Plain `c[k]` keeps stopping. `slots[id]?.name` stays today's error, with a fix rewriting it to `slots.get(id)?.name`, safe because the old form never compiled. The card's first criterion is amended to `get` by this vote. Goldens on O0, O1, O2 and web cover live, removed and foreign IDs, a refused self-writing right-hand side, a bound copy, a read-only receiver and nested optionals.\n\nB is the card's spelling. `c[k]?.` on a non-optional element becomes the optional lookup, and `get` stays for standalone values. It adds a second optional-lookup spelling, and `xs[i]?.f` on a list of optionals must keep today's stopping meaning, so `?.` after an index means two things.\n\nC keeps today: every expected removal is a `has` check followed by an index, two lookups with the check apart from the use.\n\nSources. slotmap: https://docs.rs/slotmap/latest/slotmap/struct.SlotMap.html#method.get. Swift: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/optionalchaining/. C# 14: https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/member-access-operators#null-conditional-operators--and-.",
       "options": [
         {
           "key": "A",
-          "name": "Index stops; get is optional",
-          "detail": "Indexing stops on an invalid runtime ID. get returns an optional owner-backed place with normal read/write authority and lifetime checking, not an owning T copy. Missing and stale IDs give None; statically foreign branded IDs are errors.",
-          "code": "print(pool[bob].name)                // stops if bob was removed\nprint(pool.get(bob)?.name ?? \"gone\")"
+          "name": "One get, for reads and writes",
+          "detail": "`c.get(k)` is the one optional lookup on lists, maps, views and `Slots`. It is a place: `?.` reads through it, and on a writable collection writes through it after one lookup. Plain `c[k]` still stops. The card's `slots[id]?.` gets a fix to `get`.",
+          "technical": "Add the `Slots.get` row; make `get` an optional place on writable receivers; lower on `ir_pool_find`'s live flag, a bounds test or map presence. Fix on OptionalChainOnNonOptional after an index. Goldens on every tier.",
+          "code": "print(world.get(boss)?.name ?? \"gone\")   // proposed\nworld.get(boss)?.hp -= 10                // proposed: only if alive\nworld[boss].hp -= 10                     // stops if removed\nscores.get(\"ann\")?.wins += 1             // proposed: same on maps"
         },
         {
           "key": "B",
-          "name": "Index turns optional before ?.",
-          "detail": "A guarded projection immediately after indexing requests optional lookup, under A's same authority, lifetime and evaluation laws. Plain indexing still stops. The shorter surface trades away an independently named optional lookup.",
-          "code": "print(people[bob]?.name ?? \"gone\")"
+          "name": "The card's optional index",
+          "detail": "`c[k]?.f` on a non-optional element looks up once and reads or writes only a live entry. `get` stays for standalone optional values. On a collection of optionals, `xs[i]?.f` keeps today's stopping index.",
+          "technical": "Sema: an index followed by `?.` on a non-optional element becomes an optional lookup place. Add the `Slots.get` row. Goldens on every tier.",
+          "code": "print(world[boss]?.name ?? \"gone\")   // proposed\nworld[boss]?.hp -= 10                // proposed"
         },
         {
           "key": "C",
-          "name": "Keep today",
-          "detail": "No optional form. Code that expects removal checks `has` and then indexes.",
-          "code": "if pool.has(bob) -> print(pool[bob].name)"
+          "name": "Keep checking with has",
+          "detail": "No optional form for `Slots`. Code that expects removal checks `has` and then indexes, as today.",
+          "technical": "No change.",
+          "code": "if world.has(boss) -> print(world[boss].name)\nif world.has(boss) -> world[boss].hp -= 10"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "slotmap indexing panics on a stale key, and `get` returns an `Option`; see https://docs.rs/slotmap/latest/slotmap/struct.SlotMap.html#method.get.",
-          "code": "let name = sm.get(bob).map(|p| &p.name); // None if removed\nlet hp = sm[bob].hp;                     // panics if removed"
+          "note": "slotmap indexing panics on a stale key; `get` and `get_mut` return an `Option`. https://docs.rs/slotmap/latest/slotmap/struct.SlotMap.html#method.get",
+          "code": "let name = sm.get(boss).map(|m| &m.name);   // None if removed\nif let Some(m) = sm.get_mut(boss) { m.hp -= 10; }"
+        },
+        {
+          "lang": "Swift",
+          "note": "Optional chaining reads or assigns only when every link exists. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/optionalchaining/",
+          "code": "world[boss]?.hp -= 10   // skipped when nil"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "An explicit get makes optional lookup usable on its own, without changing indexing according to the next operator. It borrows the entry rather than copying T.",
+        "why": "A gives one optional lookup with one meaning on every keyed collection, whatever the element type. It reads and writes in one lookup, and plain indexing still stops where the entry must exist.",
         "gains": [
-          "One meaning per spelling.",
-          "No new operator rule."
+          "One optional lookup, `get`, for reads and writes.",
+          "Same meaning on lists, maps, views and `Slots`."
         ],
         "losses": [
           {
-            "loss": "Optional reads are a few characters longer.",
-            "mitigation": "Offer get fixes only when ownership facts prove equivalent evaluation and no intervening invalidation."
+            "loss": "The card's shorter `slots[id]?.` spelling is not adopted.",
+            "mitigation": "It stays an error whose fix rewrites it to `get`, safe since it never compiled."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B is shorter, but ties optional lookup to guarded projection instead of exposing an independent optional result."
+            "reason": "B adds a second optional-lookup spelling, and its meaning after an index depends on whether the element is optional."
           },
           {
             "key": "C",
-            "reason": "C adds no API but usually checks twice and separates the check from use; it is valid when stability is proved."
+            "reason": "C looks every expected removal up twice and keeps the check apart from its use."
           }
         ],
-        "tradeoff": "Slightly longer optional reads buy one meaning per spelling."
+        "tradeoff": "Five more characters than the card's form buy one lookup spelling with one meaning."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -126988,89 +126996,87 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should `pool[id]` keep stopping on a stale ID, with `pool.get(id)` returning an optional for code that expects removal?",
-        "lesson": "Plain indexing stops on a removed entry. An optional lookup could use an explicit get method or the card's shorter guarded-index form. A keeps optional lookup independent of the following projection; B is shorter but makes lookup depend on that context.",
+        "gist": "How should code read or write a `Slots` entry that may have been removed, without checking first?",
+        "lesson": "`slots[id]` stops when the entry was removed, so code expecting removal checks `has`, then indexes again. The one-step form could be `get`, as lists and maps have, or the card's `slots[id]?.hp`. Writes follow the weak-handle ballot's skip law; if it refuses such writes, only reads remain.",
         "trio": {
           "current": {
-            "note": "A stale index stops today; the ratified `pool.has(id)` checks first.",
-            "code": "if pool.has(bob) -> print(pool[bob].name)"
+            "note": "Today an expected removal means checking, then indexing again.",
+            "code": "if world.has(boss) -> world[boss].hp -= 10"
           },
           "wild": {
             "lang": "Rust",
-            "note": "slotmap indexing panics on an invalid key; get returns an optional borrowed value.",
-            "code": "let name = sm.get(bob).map(|p| &p.name); // None if removed\nlet hp = sm[bob].hp;                     // panics if removed"
+            "note": "slotmap's `get_mut` gives an optional entry to write through.",
+            "code": "if let Some(m) = sm.get_mut(boss) { m.hp -= 10; }"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Index stops; get is optional",
-            "gist": "`pool[id]` stops on a stale ID; `pool.get(id)` returns an optional owner-backed place, not an owning T copy.",
+            "name": "One get, for reads and writes",
+            "gist": "`c.get(k)?.f` reads or writes a live entry, on every keyed collection.",
             "gains": [
-              "Each meaning has one spelling.",
-              "Reuses `?.` and `??` from optionals."
+              "One lookup spelling, one meaning.",
+              "Writes take one lookup."
             ],
             "losses": [
-              "`.get(id)` is longer than an index."
+              "Longer than the card's form."
             ],
             "proposed": {
-              "code": "print(pool[bob].name)                // stops if bob was removed\nprint(pool.get(bob)?.name ?? \"gone\")"
+              "code": "print(world.get(boss)?.name ?? \"gone\")\nworld.get(boss)?.hp -= 10   // only if alive\nworld[boss].hp -= 10        // stops if removed"
             }
           },
           {
             "key": "B",
-            "name": "Index turns optional before ?.",
-            "gist": "`people[bob]?.name` skips when stale, while plain `people[bob]` still stops.",
+            "name": "The card's optional index",
+            "gist": "`c[k]?.f` looks up optionally; `get` stays too.",
             "gains": [
-              "Shortest spelling, as the card wrote it."
+              "Shortest spelling."
             ],
             "losses": [
-              "Lookup behavior depends on the following projection.",
-              "Needs a new rule for `?.` on a non-optional."
+              "Two lookup spellings; meaning depends on element type."
             ],
             "proposed": {
-              "code": "print(people[bob]?.name ?? \"gone\")"
+              "code": "world[boss]?.hp -= 10"
             }
           },
           {
             "key": "C",
-            "name": "Keep today",
-            "gist": "Indexing stops, and code checks `pool.has(id)` first.",
+            "name": "Keep checking with has",
+            "gist": "Check `has`, then index, as today.",
             "gains": [
-              "No new API."
+              "No change."
             ],
             "losses": [
-              "Usually checks twice unless reuse is proved safe."
+              "Two lookups; check apart from use."
             ],
             "proposed": {
-              "code": "if pool.has(bob) -> print(pool[bob].name)"
+              "code": "if world.has(boss) -> world[boss].hp -= 10"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "An explicit get makes optional lookup usable on its own, without changing indexing according to the next operator. It borrows the entry rather than copying T.",
+          "why": "A gives one optional lookup with one meaning everywhere, for reads and writes, while plain indexing still stops.",
           "gains": [
-            "One meaning per spelling.",
-            "No new operator rule."
+            "One-step reads and writes, one spelling."
           ],
           "losses": [
             {
-              "loss": "Optional reads are a few characters longer.",
-              "mitigation": "Offer get fixes only when ownership facts prove equivalent evaluation and no intervening invalidation."
+              "loss": "The card's `slots[id]?.` spelling is not adopted.",
+              "mitigation": "It stays an error with a fix to `get`."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B is shorter, but ties optional lookup to guarded projection instead of exposing an independent optional result."
+              "reason": "B's index form means two things."
             },
             {
               "key": "C",
-              "reason": "C adds no API but usually checks twice and separates the check from use; it is valid when stability is proved."
+              "reason": "C looks up twice and splits check from use."
             }
           ],
-          "tradeoff": "Slightly longer optional reads buy one meaning per spelling."
+          "tradeoff": "A few characters buy one lookup spelling.",
+          "rec": "A"
         }
       },
       "reports": [
@@ -134042,6 +134048,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:38:29.608Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-POOL-STALE-GET1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:34:53.712Z",
       "by": "Orchestrator",
