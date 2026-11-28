@@ -575,6 +575,9 @@ SemaEffectNode: struct {
     // port's env reads the driver leaves out: the function that fills the
     // AppPortEnv or AppDevEnv role (sema_effect_platform_env_read).
     platform_env: Bool{false},
+    // Whether this is the function that fills the AppEnqueue role, the
+    // deferred job-enqueue boundary (sema_effect_is_deferred_enqueue).
+    app_enqueue: Bool{false},
     source_display: String{""},
     // The name a denial's call chain shows for this function: `name`, or
     // `Owner.name` for a method (its effect key, dotted).
@@ -3860,6 +3863,7 @@ sema_effect_node_from_source: fn(function: FnBody, sources: [SemaEffectFunctionS
     }
     node.display_key = "{function.module_name}.{function.name}"
     node.platform_env = sema_effect_platform_env_read(function.role)
+    node.app_enqueue = function.role == "AppEnqueue"
     node.source_display = sema_effect_source_display(function.source_file)
     node.chain_name = sema_effect_chain_name(function).replace(".", ".")
     node.owner_params = sema_effect_owner_params(function.kind)
@@ -10594,10 +10598,11 @@ sema_effect_walk_core_closure_children: fn(walk: SemaEffectWalk, nodes: ^[SemaEf
     }
 }
 
-// Whether `key` is a deferred job-enqueue boundary (`app.enqueue` /
-// `app.__enqueue`), which hands work to the outbox rather than running it inline.
-sema_effect_is_deferred_enqueue: fn(key: String) -> Bool Never! {
-    symbol_key_names(key, "__enqueue") || symbol_key_names(key, "enqueue")
+// Whether node `target` is a deferred job-enqueue boundary (the AppEnqueue
+// role's filler, or an `enqueue`), which hands work to the outbox rather than
+// running it inline.
+sema_effect_is_deferred_enqueue: fn(nodes: [SemaEffectNode], target: Int) -> Bool Never! {
+    nodes[target].app_enqueue || symbol_key_names(nodes[target].key, "enqueue")
 }
 
 // Whether node `index` is repeatable: explicitly marked `#Repeatable` (trusted
@@ -10830,7 +10835,7 @@ sema_effect_find_unkeyed_irreversible: fn(nodes: [SemaEffectNode], inputs: [Sema
     ^has_guarded_callee: false
     loop target in node.call_targets {
         if target < 0 -> skip
-        if sema_effect_is_deferred_enqueue(nodes[target].key) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
+        if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
             has_guarded_callee = true
             skip
         }
@@ -10894,8 +10899,8 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                 }
                 ^checked_targets: [Int]{}
                 loop call in node.memory_calls {
-                    if sema_effect_is_deferred_enqueue(call.callee) -> skip
                     target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+                    if sema_effect_is_deferred_enqueue(nodes, target) -> skip
                     checked_targets.push(target)
                     if !sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
                         callee_label: nodes[target].name
@@ -10913,7 +10918,7 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                 }
                 loop target in node.call_targets {
                     if target < 0 || checked_targets.contains(target) -> skip
-                    if sema_effect_is_deferred_enqueue(nodes[target].key) -> skip
+                    if sema_effect_is_deferred_enqueue(nodes, target) -> skip
                     if !sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
                         callee_label: nodes[target].name
                         node_diagnostics.push(
@@ -10950,8 +10955,8 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
             if !sema_effect_node_is_repeatable(nodes, inputs, solved, node_index) {
                 ^reported_retry: false
                 loop call in node.memory_calls {
-                    if sema_effect_is_deferred_enqueue(call.callee) -> skip
                     target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+                    if sema_effect_is_deferred_enqueue(nodes, target) -> skip
                     if sema_effect_node_is_repeatable(nodes, inputs, solved, target) -> skip
                     found: sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited)
                     loop row in visited -> seen[row] = false
@@ -10972,7 +10977,7 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                 }
                 if !reported_retry {
                     loop target in node.call_targets {
-                        if target < 0 || sema_effect_is_deferred_enqueue(nodes[target].key) -> skip
+                        if target < 0 || sema_effect_is_deferred_enqueue(nodes, target) -> skip
                         if sema_effect_node_is_repeatable(nodes, inputs, solved, target) -> skip
                         found: sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited)
                         loop row in visited -> seen[row] = false

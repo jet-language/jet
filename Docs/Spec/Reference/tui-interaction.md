@@ -11,6 +11,9 @@ interactive help implementation in
 surface-specific checks belong beside their implementation; this document
 states the shared behavior they must exercise.
 
+Terms such as stream, reader and event are used as
+[Jet vocabulary](../vocabulary.md) defines them.
+
 ## Responsiveness and cancellation
 
 Show a first paint quickly. Long work emits semantic progress events. A TTY may

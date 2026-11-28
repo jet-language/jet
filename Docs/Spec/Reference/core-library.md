@@ -6,6 +6,9 @@ contracts, generated collection/module indexes, and non-obvious invariants.
 (Full historical per-module prose lives in git history:
 `git show 20be9d938a5:Docs/Spec/Reference/core-library.md`.)
 
+Terms such as stream, reader and event are used as
+[Jet vocabulary](../vocabulary.md) defines them.
+
 <!-- FEATURE_CLAIMS:BEGIN -->
 <!-- FEATURE_CLAIM: claim.core-foundation | Core foundations are reachable Jet software. -->
 <!-- FEATURE_CLAIM: claim.core-concurrency | Tasks and events share one runtime. -->

@@ -542,7 +542,7 @@ priv jet_driver_import_failed_names: fn(declaration: ImportDecl, names: ^[String
 }
 
 priv jet_driver_is_import_cascade_code: fn(code: String) -> Bool Never! {
-    code == "E0107" || code == "E0102" || code == "E0605" || code == "E0629"
+    code == "E0107" || code == "E0102" || code == "E0119" || code == "E0603" || code == "E0605" || code == "E0629"
 }
 
 priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, diagnostics: ^[Diagnostic]) Never! {
@@ -575,6 +575,10 @@ priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, diagnostics:
                 code: diagnostics[idx].code
                 if !jet_driver_is_import_cascade_code(code) -> skip
                 ^matched: wildcard && (code == "E0107" || code == "E0102")
+                // The import's own target that the failed import can't find.
+                if !matched && code == "E0603" && diagnostics[idx].span == .Val(span) {
+                    matched = span.start <= declaration.span.end && declaration.span.start <= span.end
+                }
                 if !matched {
                     what: diagnostics[idx].what
                     loop name in names {
@@ -592,6 +596,204 @@ priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, diagnostics:
     }
 }
 
+// I47 (#7056 c4): a top-level declaration (its column-0 `name:` line with
+// the `#Marker` lines written right above it, up to the next one) whose own
+// text holds an error is poisoned. The collect-all check (`keep_going`)
+// still checks the rest of the file, so a later report that names the
+// poisoned declaration as unknown, or as lacking a method or label it would
+// have had, is that error's follow-on, and so is a report of one of those
+// kinds inside an earlier error's span. A declaration that an earlier
+// unclosed delimiter swallowed holds no error of its own: the delimiter's
+// report is why its name is unknown.
+priv JetDriverDeclarationChunk: struct {
+    start: Int,
+    end: Int,
+    name: String,
+    // The first error report inside the declaration, or -1.
+    root: Int,
+}
+
+priv jet_driver_is_declaration_cascade_code: fn(code: String) -> Bool Never! {
+    jet_driver_is_declaration_unknown_code(code) || code == "E0108" || code == "E0311" || code == "E0603" || code == "E0617" || code == "E0629" || code == "E0764"
+}
+
+// The reports whose own subject is a name nothing declares.
+priv jet_driver_is_declaration_unknown_code: fn(code: String) -> Bool Never! {
+    code == "E0102" || code == "E0107" || code == "E0119"
+}
+
+priv jet_driver_declaration_name_byte: fn(byte: Int) -> Bool Never! {
+    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95
+}
+
+// The name the column-0 line `start..<end` declares (`name:`, `pub name:`,
+// `priv name:`), or "" for any other line (`use`, `impl`, `name {`).
+priv jet_driver_declaration_line_name: fn(bytes: [U8], start: Int, end: Int) -> String Never! {
+    ^at: start
+    loop at < end && jet_driver_declaration_name_byte(Int{bytes[at]}) -> at += 1
+    ^word: foundation_byte_text(bytes, start, at)
+    if (word == "pub" || word == "priv") && at < end && (Int{bytes[at]}) == 32 {
+        loop at < end && (Int{bytes[at]}) == 32 -> at += 1
+        named: at
+        loop at < end && jet_driver_declaration_name_byte(Int{bytes[at]}) -> at += 1
+        word = foundation_byte_text(bytes, named, at)
+    }
+    if word == "" -> return ""
+    loop at < end && (Int{bytes[at]}) == 32 -> at += 1
+    if at < end && (Int{bytes[at]}) == 58 && !(at + 1 < end && (Int{bytes[at + 1]}) == 58) -> return word
+    ""
+}
+
+priv jet_driver_declaration_chunks: fn(source: String) -> [JetDriverDeclarationChunk] Never! {
+    bytes: source.bytes()
+    ^chunks: [JetDriverDeclarationChunk]{}
+    ^markers: -1
+    ^at: 0
+    loop at < bytes.len() {
+        line: at
+        loop at < bytes.len() && (Int{bytes[at]}) != 10 -> at += 1
+        end: at
+        at += 1
+        if line == end -> skip
+        first: Int{bytes[line]}
+        if first == 35 {
+            if markers < 0 -> markers = line
+            skip
+        }
+        if !jet_driver_declaration_name_byte(first) {
+            // A comment line between a marker and its declaration keeps the marker.
+            if first != 47 -> markers = -1
+            skip
+        }
+        start: if markers >= 0 -> markers else -> line
+        markers = -1
+        if chunks.len() > 0 -> chunks[chunks.len() - 1].end = start
+        chunks.push(JetDriverDeclarationChunk{start: start, end: bytes.len(), name: jet_driver_declaration_line_name(bytes, line, end), root: -1})
+    }
+    chunks
+}
+
+// The report's span in its own file's bytes (jet_driver_present_diagnostic's
+// shift), or None when it has no span.
+priv jet_driver_diagnostic_file_span: fn(diagnostic: Diagnostic) -> Span? Never! {
+    span: diagnostic.span ?? return None
+    shift: (diagnostic.source_start ?? 0) - (diagnostic.source_offset ?? 0)
+    Val(Span{start: span.start + shift, end: span.end + shift})
+}
+
+priv jet_driver_declaration_chunk_at: fn(chunks: [JetDriverDeclarationChunk], offset: Int) -> Int Never! {
+    loop (index, chunk) in chunks {
+        if chunk.start <= offset && offset < chunk.end -> return index
+    }
+    -1
+}
+
+priv jet_driver_link_declaration_cascades: fn(load: JetDriverLoadResult, diagnostics: ^[Diagnostic]) Never! {
+    if diagnostics.len() < 2 -> return
+    positions: jet_driver_source_file_positions(load.source_files)
+    ^paths: [String]{}
+    loop diagnostic in diagnostics {
+        if diagnostic.severity != DIAGNOSTIC_ERROR -> skip
+        path: diagnostic.source_path ?? skip
+        if !paths.contains(path) -> paths.push(path.copy())
+    }
+    loop path in paths {
+        source: jet_driver_source_text_at(load.source_files, positions, path)
+        if source == "" -> skip
+        bytes: source.bytes()
+        ^chunks: jet_driver_declaration_chunks(source)
+        // The first report of an unclosed delimiter, and where it is.
+        ^unclosed: -1
+        ^unclosed_at: -1
+        loop idx in 0..<diagnostics.len() {
+            if diagnostics[idx].severity != DIAGNOSTIC_ERROR || diagnostics[idx].source_path != Val(path) -> skip
+            span: jet_driver_diagnostic_file_span(diagnostics[idx]) ?? skip
+            at: jet_driver_declaration_chunk_at(chunks, span.start)
+            if at >= 0 && chunks[at].root < 0 -> chunks[at].root = idx
+            if unclosed < 0 && diagnostics[idx].code == "E0083" {
+                unclosed = idx
+                unclosed_at = span.start
+            }
+        }
+        loop idx in 0..<diagnostics.len() {
+            if diagnostics[idx].severity != DIAGNOSTIC_ERROR || diagnostics[idx].cause.len() > 0 || diagnostics[idx].source_path != Val(path) -> skip
+            code: diagnostics[idx].code
+            // A value's type mismatch is a follow-on when its own text calls
+            // or reads the poisoned declaration, whose type it was given.
+            typed: code == "E0112" || code == "E0405"
+            if !typed && !jet_driver_is_declaration_cascade_code(code) -> skip
+            span: jet_driver_diagnostic_file_span(diagnostics[idx]) ?? skip
+            own: jet_driver_declaration_chunk_at(chunks, span.start)
+            what: diagnostics[idx].what
+            ^root: -1
+            loop (index, chunk) in chunks {
+                if index == own || chunk.name == "" -> skip
+                named: if typed -> jet_driver_text_names(bytes, span, chunk.name) else -> what.contains("`{chunk.name}`")
+                if !named -> skip
+                if chunk.root >= 0 {
+                    root = chunk.root
+                    break
+                }
+                if unclosed >= 0 && unclosed_at < chunk.start && jet_driver_is_declaration_unknown_code(code) {
+                    root = unclosed
+                    break
+                }
+            }
+            if root < 0 && !typed {
+                loop prior in 0..<idx {
+                    if diagnostics[prior].severity != DIAGNOSTIC_ERROR || diagnostics[prior].source_path != Val(path) || diagnostics[prior].code == code -> skip
+                    outer: jet_driver_diagnostic_file_span(diagnostics[prior]) ?? skip
+                    if outer.start <= span.start && span.end <= outer.end {
+                        root = prior
+                        break
+                    }
+                }
+            }
+            if root >= 0 {
+                cause: diagnostics[root]
+                diagnostics[idx] = diagnostic_caused_by(diagnostics[idx], cause)
+            }
+        }
+        // A type mismatch inside a follow-on mismatch's span, such as the
+        // fallback of a call to a poisoned declaration, follows on from it.
+        loop idx in 0..<diagnostics.len() {
+            code: diagnostics[idx].code
+            if diagnostics[idx].severity != DIAGNOSTIC_ERROR || diagnostics[idx].cause.len() > 0 || diagnostics[idx].source_path != Val(path) || !(code == "E0112" || code == "E0405") -> skip
+            span: jet_driver_diagnostic_file_span(diagnostics[idx]) ?? skip
+            loop outer_idx in 0..<diagnostics.len() {
+                if outer_idx == idx || diagnostics[outer_idx].cause.len() == 0 || diagnostics[outer_idx].source_path != Val(path) -> skip
+                outer: jet_driver_diagnostic_file_span(diagnostics[outer_idx]) ?? skip
+                if outer.start <= span.start && span.end <= outer.end {
+                    cause: diagnostics[outer_idx]
+                    diagnostics[idx] = diagnostic_caused_by(diagnostics[idx], cause)
+                    break
+                }
+            }
+        }
+    }
+}
+
+// Whether `bytes[span]` holds `name` as a whole word.
+priv jet_driver_text_names: fn(bytes: [U8], span: Span, name: String) -> Bool Never! {
+    word: name.bytes()
+    end: if span.end < bytes.len() -> span.end else -> bytes.len()
+    ^at: if span.start > 0 -> span.start else -> 0
+    loop at + word.len() <= end {
+        ^same: true
+        loop offset in 0..<word.len() {
+            if bytes[at + offset] != word[offset] {
+                same = false
+                break
+            }
+        }
+        before: at > 0 && jet_driver_declaration_name_byte(Int{bytes[at - 1]})
+        after: at + word.len() < bytes.len() && jet_driver_declaration_name_byte(Int{bytes[at + word.len()]})
+        if same && !before && !after -> return true
+        at += 1
+    }
+    false
+}
+
 jet_driver_compile_result: fn(
     load: ^JetDriverLoadResult,
     failed_stage: JetDriverStage?,
@@ -602,6 +804,7 @@ jet_driver_compile_result: fn(
     // entry package denies is an E1293 error by now and stays.
     ^raw_diagnostics: compiler_take_rows<Diagnostic>(^load.diagnostics)
     jet_driver_link_import_cascades(load, ^raw_diagnostics)
+    jet_driver_link_declaration_cascades(load, ^raw_diagnostics)
     summarized: jet_driver_summarize_dependency_reports(load, raw_diagnostics.move())
     ^shown: [Diagnostic]{}
     ^advice: [Diagnostic]{}

@@ -2785,11 +2785,11 @@ merge under the lattice `read < write < take`:
 - Bindings declared inside the selected block or range are excluded as internal
   locals; explicit copies and compiler-materialized copies stay `read`, while
   moves, `drop`, and `close` report `take`.
-- Capability effects (`IO`, `FS`, `Net`, `Unsafe`, etc.) are scoped to the
+- Effects (`IO`, `FS`, `Net`, `Unsafe`, etc.) are scoped to the
   selected statements from direct effect spans and transitive solved callee
   effects, so pure blocks inside an impure function report no effects.
 - `jet inspect footprint FILE:LINE[-LINE] [--json]` prints the inferred reads,
-  writes, takes, capability effects, and aggregated root parameter signatures
+  writes, takes, effects, and aggregated root parameter signatures
   for any checked line or range, failing closed on non-checking files.
 - JetLSP displays the exact same inferred footprint in hover (on compound block
   headers and selected ranges) and in code lenses on compound blocks, and offers
@@ -3100,8 +3100,9 @@ ratified narrow teaching diagnostic.
 Access markers are prefix sigils on the type, not on the binding name. The
 unmarked type is the enforced read default; the only explicit access sigils are
 `^` for exclusive write and `^^` for take (D-MOVE-SIGIL1=A). They appear on
-parameters; calls stay plain, because the signature decides
-(D-CALLSITE-MARK2=A).
+parameters, and a call writes `^` before each named argument it changes
+(`damage(^player, 3)`) while method receivers stay unmarked (`xs.push(4)`); a
+`^^` on a whole-name take argument is optional and checked when written.
 
 | Written type | Meaning | Native lowering of a non-scalar parameter |
 | --- | --- | --- |
@@ -3122,7 +3123,7 @@ consume: fn(resource: ^^String) { print(resource) }
 
 run: fn() {
     ^player: Player{hp: 10}
-    damage(player, 3)
+    damage(^player, 3)
     consume("resource")
 }
 ```
@@ -3865,7 +3866,7 @@ a returned, stored, or otherwise unknown function value contributes the
 maximal set, which is conservative and sound.
 
 ```jet
-apply: fn(f: fn(Int) -[IO]> Int, x: Int) -[IO]> Int { f(x) }
+apply: fn(f: fn(Int) -[IO]> Int, x: Int) -[IO]> Int { f(x)! }
 
 log_it: fn(n: Int) -[IO]> Int {
     print(n)
@@ -3873,7 +3874,7 @@ log_it: fn(n: Int) -[IO]> Int {
 }
 
 run: fn() -[IO]> {
-    print(apply(log_it, 1))
+    print(apply(log_it, 1)!)
 }
 ```
 
@@ -8603,15 +8604,15 @@ it after the graph runs.
 ```jet
 build: fn(b: Build) -[Exec, FS]> {
     #Impure("run declared toolchain probe and step") {
-        shell: b.probe("shell", "find_program", "sh")
-        native: b.toolchain("native", "x86_64-linux")
-        stamp: b.run("stamp", b.found(shell), ["Exec", "FS"])
+        shell: b.probe("shell", "find_program", "sh")!
+        native: b.toolchain("native", "x86_64-linux")!
+        stamp: b.run("stamp", b.found(shell), ["Exec", "FS"])!
         stamp.arg("-c")
         stamp.arg("cp assets/version.txt build/version.txt")
         stamp.reads("assets/version.txt")
         stamp.writes("build/version.txt")
         stamp.toolchain(native)
-        app: b.add_executable("app", ["main.jet"], [stamp])
+        app: b.add_executable("app", ["main.jet"], [stamp])!
         b.default(app)
     }
 }

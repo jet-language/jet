@@ -418,6 +418,15 @@ jfmt_decode_named_shapes: fn(items: [Item], name: String, args: [Type], seen: ^[
     result
 }
 
+// Whether a type's own `impl Decode` decodes it by hand: its wire shape is
+// that code's, which the compiler doesn't know.
+jfmt_decodes_by_hand: fn(impls: [TraitImplBlock]) -> Bool Never! {
+    loop block in impls {
+        if block.trait_name == "Decode" && !block.compiler_generated -> return true
+    }
+    false
+}
+
 // Whether a type decodes by its own words: a `Decode` derive, or the last
 // marker that names the codec. None leaves it to the package's auto-derive
 // default; a type that default picks but can't derive is reported by the
@@ -432,6 +441,7 @@ jfmt_decode_named_shapes_inner: fn(items: [Item], name: String, args: [Type], se
         if item == {
             .Struct(def) -> {
                 if def.name == name {
+                    if jfmt_decodes_by_hand(def.trait_impls) -> return None
                     if jfmt_decode_asked(def.derives, def.type_markers) ?? def.auto_derive_default {
                         return Val([SerdeWireShape]{SerdeWireShape.Object})
                     }
@@ -440,6 +450,7 @@ jfmt_decode_named_shapes_inner: fn(items: [Item], name: String, args: [Type], se
             }
             .Enum(def) -> {
                 if def.name == name {
+                    if jfmt_decodes_by_hand(def.trait_impls) -> return None
                     if !(jfmt_decode_asked(def.derives, def.type_markers) ?? def.auto_derive_default) {
                         return None
                     }

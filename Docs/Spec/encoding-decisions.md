@@ -750,7 +750,7 @@ run: fn() (XMLError | [FieldError])! {
     root: xml.root(document) !! return
     name: xml.expanded_name(root) !! return
     print(name.local)
-    print((xml.attribute(root, "id") !! None) ?? "missing")
+    print(xml.attribute(root, "id")! ?? "missing")
     children: xml.content(root) !! return
     loop child in children {
         child_name: xml.expanded_name(child) !! return

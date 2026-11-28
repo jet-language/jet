@@ -37,7 +37,7 @@ ballot (§6).
 None of the 12 words is reserved by the lexer. There is no `TOKEN_KW_` token for
 any of them; a search for
 `TOKEN_KW_(MIGRATION|RENAME|ADD|REMOVE|CHANGE|VIA|PROTOCOL|CLIENT|SERVER|STATE|VALIDATE|CHECK)`
-in `Compiler/` returns 0 matches. Each word is recognised contextually as
+in `Compiler/` returns 0 matches. Each word is recognized contextually as
 `TOKEN_IDENT` plus lookahead:
 
 - `migration`: `Parser/Declarations/Migrations.jet:38-40` (`migration <Ident> {`).
@@ -103,9 +103,9 @@ The pipeline has five layers, not one "IR check":
 | Sema rules E0737, E0738, E0739; interprocedural callee walk; the derived `equal`/`compare` rule | `JetSema/Source/Sema/Taint.jet` (shared with `Secret`/`Credential`/`PII`/`Input`) | 3474 lines | **User diagnostics.** I3 requires them to stay in sema. |
 | Masked-branch and masked early-return lowering | `JetIR/Source/BuildMask.jet` | 338 | **Code transform.** It changes the generated code. |
 | Fixed-bit marking and flow | `JetIR/Source/IR.jet:401-405` (`slot_fixed`), `Timing.jet` `ir_timing_marked` and `ir_timing_fixed` | — | Core IR data |
-| IR Lint fixed rule, run after every optimiser pass | `JetIR/Source/Lint.jet:877-890` `ir_lint_fixed`; called at `:798` | rule within 1785 | ICE only |
+| IR Lint fixed rule, run after every optimizer pass | `JetIR/Source/Lint.jet:877-890` `ir_lint_fixed`; called at `:798` | rule within 1785 | ICE only |
 | Selected-instruction validator | x86-64: `JetIR/Source/Timing.jet` `ir_timing_x64_row`/`ir_timing_x64_check`, 234 lines, called from `X64Select.jet:6573`. wasm32: `JetWeb/Source/Web/Timing.jet`, 212 lines, `web_timing_check`. | 446 | ICE only |
-| Selection gating | `X64Select.jet:5564` and `:6158` gate the fast path and the emission log on `ir_timing_marked(f)`; `JetWeb/Source/Web/Select.jet:120-131` does the same | — | **Selection behaviour** |
+| Selection gating | `X64Select.jet:5564` and `:6158` gate the fast path and the emission log on `ir_timing_marked(f)`; `JetWeb/Source/Web/Select.jet:120-131` does the same | — | **Selection behavior** |
 | Host admission | `JetRuntime/Source/HostTiming.jet` (66), `IR/Build.jet:2439-2450` (`jet_rt_timing_admit`), E0744 | — | Runtime plus a user diagnostic |
 
 `Core/` lines that use `#Secret` or `#Scrub`: Core/Crypto 80 lines in 8 files;
@@ -360,9 +360,9 @@ is a new mechanism under I8 and deletes no user-facing one.
    forbids. The fix: the core decides activation from the presence of any fixed
    slot, and a missing validator is a hard error. But then the core still knows
    the whole feature, which defeats the extraction.
-2. **The optimiser contract stays in core.** IR Lint must run "after each of its
+2. **The optimizer contract stays in core.** IR Lint must run "after each of its
    passes" (`spec.md:1467`). Any core pass that turns a masked select back into
-   a branch breaks the guarantee. The core optimiser must keep respecting
+   a branch breaks the guarantee. The core optimizer must keep respecting
    `slot_fixed` regardless of the plugin. The plugin can detect a violation; it
    cannot prevent one.
 3. **ABI freeze.** A pass-level hook exposes `IROp`, the slot columns and the
@@ -374,7 +374,7 @@ is a new mechanism under I8 and deletes no user-facing one.
 4. **Cold-compile cost.** Today an unmarked function costs one `ir_timing_marked`
    scan (`Timing.jet:31-36`) and allocates nothing (`Timing.jet:10-11`). The only
    live plugin host is a WebAssembly component runtime (`JetPlugin`). Calling it
-   per function, per pass, with IR serialised across the component boundary,
+   per function, per pass, with IR serialized across the component boundary,
    works against the 30M LOC/s target. Any hook must short-circuit in core on
    `!ir_timing_marked(f)` before crossing into a plugin.
 5. **I9 across targets.** The x86-64 and wasm32 tables live in different
@@ -388,7 +388,7 @@ preserves today's guarantees:
 
 ```
 TimingValidator: trait {            // proposed; name subject to ballot
-    // After every optimiser pass in verify mode, and once before selection.
+    // After every optimizer pass in verify mode, and once before selection.
     // Called only for f with ir_timing_marked(f) == true (core short-circuits).
     check_ir: fn(self, f: IRFunctionView, fixed: [Bool], pass: String) -> [IRLintFinding] Never!
     // After selection, per target, with that target's emission log.
@@ -476,7 +476,7 @@ mechanism. This goes on the ballot.
      library can only *refine*, never *erase*.
    - Spelling: the card's `c.FFI` inverts today's `FFI.C("<lib>")` and drops the
      per-library key that grants depend on. `allow: [FFI.C("c")]` refusing `m`
-     is live, specified behaviour. The library-keyed grant must survive the
+     is live, specified behavior. The library-keyed grant must survive the
      cutover.
 2. **The vetted-gate boundary moves.**
    - `Effects.jet:145-149`: "Core's gates are vetted and sealed, so calling Core
@@ -514,14 +514,14 @@ mechanism. This goes on the ballot.
    - **GIL × Jet tasks.** A GIL-holding call blocks every Jet task that touches
      Python. PyO3 models this with a `Python<'py>` token. Jet needs an
      equivalent capability parameter (`^PyGIL`), or every Python call becomes
-     serialising and process-global.
+     serializing and process-global.
    - **Refcounts × I1.** Every `PyObject*` must be a non-Copy handle with
      `impl Close` (decref). Borrowed versus new references
      (`PyList_GetItem` versus `PyList_GetSlice`) must be distinguished in the
      binding's types, or the result is leaks (an I1 violation) or a
      use-after-free.
    - **Free-threaded CPython (3.13t)** removes the GIL assumption completely.
-   - **Interpreter finalisation order** at process exit, and crash isolation: a
+   - **Interpreter finalization order** at process exit, and crash isolation: a
      segfault in an extension module kills the Jet process. Today's worker
      contains it.
 
@@ -685,7 +685,7 @@ The card cannot close while any item below remains open.
 
 ## 7. What this review did not do
 
-- It did not build or run any compiler, test or benchmark. No tier behaviour is
+- It did not build or run any compiler, test or benchmark. No tier behavior is
   claimed from execution.
 - It did not re-read peer sources this session: Django/Alembic, Serde,
   `session_types`/Ferrite, Scribble, CT-Wasm, GCC/LLVM plugins, Zig `@cImport`,

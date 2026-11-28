@@ -46,7 +46,7 @@ count_words: fn(text: String) -> [String:Int] {
 }
 
 run: fn(args: Args) {
-    text: fs.read(args.path)
+    text: fs.read(args.path)!
     ^rows: [{word: String, n: Int}]{}
     loop (word, n) in count_words(text) -> rows.push({word: word, n: n})
     rows.sort_by(fn(a, b) { (b.n <=> a.n).then(a.word <=> b.word) })
@@ -96,7 +96,7 @@ What that one file shows:
   Error: not found during read `missing.txt`: No such file or directory (os error 2) (type: IOError)
     conversion: IOError -> Err
     failed here: run (wordfreq.jet:24)
-        text: fs.read(args.path)
+        text: fs.read(args.path)!
   ```
 
 ## Mistakes, explained

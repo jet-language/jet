@@ -75,7 +75,7 @@ interact, one of the forms is defective. The test matrix for each law is
    (point 4).
 2. **Labels.** `outer: loop … { … }` names a loop. `break(outer)` and `skip(outer)`
    target it.
-3. **Label vs value.** `break(ident)` with no space means "break the loop labelled
+3. **Label vs value.** `break(ident)` with no space means "break the loop labeled
    `ident`". `break (expr)` with a space, or `break expr`, means "break with this
    value". The lexer distinguishes the two by adjacency, the same rule already used
    for calls.

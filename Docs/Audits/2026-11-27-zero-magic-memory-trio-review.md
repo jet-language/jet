@@ -44,7 +44,7 @@ Consequences the card must absorb:
   drives COW in stdlib collections]. Swift RC is atomic in shipped runtimes.
   The brief's premise that "Swift shipped per-object lazy biased RC and it had
   subtle races" is **[unverified]**: biased RC (Choi, Shull, Torrellas, PACT 2018)
-  was prototyped *on* Swift, not shipped, and its cost centre was the slow-path
+  was prototyped *on* Swift, not shipped, and its cost center was the slow-path
   merge queue and owner-thread exit. The compiler flag `-assume-single-threaded`
   (non-atomic RC everywhere) is unsound once any thread exists. Use the PACT
   paper as the citation, not a shipped-race story.
@@ -102,7 +102,7 @@ measured to be prohibitive; record the trade-off on the card.
    one `I64`; 22 files in `Compiler/JetIR/Source/` use `ir_string_row`; every
    struct/enum/list stride containing `String`, `CoreLayoutABI.jet`,
    `CoreEnumABI.jet`, runtime routes (`IRRouteCarrier.Word/Handle` in
-   `Compiler/JetIR/Source/RuntimeRoutes.jet`), the C ABI, web marshalling, and
+   `Compiler/JetIR/Source/RuntimeRoutes.jet`), the C ABI, web marshaling, and
    comptime value encoding change. This is the single largest item on the card
    and must be ranked first; it is not a "Part B" polish.
 2. **Retention (Java 7u6).** `big.before("\n")` keeps a 1 GiB buffer alive.
@@ -185,7 +185,7 @@ this bit.
    threads and prove each marks.
 3. **Store into an MT container.** Writing an ST value into an MT `Shared<T>`
    cell, MT list, or MT map must mark it at the store (Lean's
-   `lean_st_ref_set` behaviour). Today's `Shared` write paths
+   `lean_st_ref_set` behavior). Today's `Shared` write paths
    (`jet_rt_native_shared_edit`, `try_replace`, `#Transact` commit) all need it.
 4. **Weak upgrade race during promotion (owner requirement).** Hazard: MT cell
    X holds `Weak<Y>` where Y is ST; thread B reads X, upgrades → B owns a strong
@@ -232,7 +232,7 @@ deletion.
    produce the **same failure and report** (I9 across tiers and across ST/MT
    modes): e.g. `a.x = f(a)` where `f` edits `a`. Use the Links.jet dynamic
    exclusivity word and raise the same stop the MT path's cycle stop raises.
-   A behaviour that differs by whether a cell happened to be promoted is a
+   A behavior that differs by whether a cell happened to be promoted is a
    defect.
 3. **Promotion while an elided guard is held.** `guard_edit()` then
    `task { … cell … }` in the same scope promotes a cell whose ST guard is
@@ -561,7 +561,7 @@ stage-A compiler runs every stage-B program's runtime calls.
   owner block's count word either way. Census first: the nine
   `SemaSendCrossing` kinds, fiber migration, `Shared` stores, plus every
   runtime hand-off to another thread (log/observe writers, worker pools,
-  async file and DNS threads, globals initialised once and read by many
+  async file and DNS threads, globals initialized once and read by many
   threads, and borrowed captures of `parallel` workers, which clone without
   crossing a send).
 

@@ -397,7 +397,7 @@ type and compiles like any static method.
 
 ### 2.6 Guard that makes c3 checkable
 
-Add a `Tools/Agent/` Jet ratchet modelled on the existing `UnsafeRatchet.jet` and
+Add a `Tools/Agent/` Jet ratchet modeled on the existing `UnsafeRatchet.jet` and
 `PanicRatchet.jet`:
 
 - It scans `Compiler/JetSema/Source/**/*.jet`.

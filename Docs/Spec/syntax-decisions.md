@@ -7,6 +7,9 @@ slates remain in git history (`git show 20be9d938a5:Docs/Spec/syntax-decisions.m
 
 This file holds only the generated lookup tables and guard-pinned tombstones.
 
+Terms such as stream, reader and event are used as
+[Jet vocabulary](vocabulary.md) defines them.
+
 ## Ratified
 
 <!-- BEGIN GENERATED LEXICAL LEDGER -->
@@ -137,6 +140,59 @@ heads (`parse_parts` and `check_parts`). Core surfaces that define a grammar
 under `Syntax/` (such as `Core/Net/Syntax/URL.jet` and
 `Core/Regex/Syntax/Regex.jet`) use that grammar directly as both parser and
 checked-head validator without hand-written parser fallbacks.
+
+### Guard-pinned rulings
+
+`Tests/Guards/syntax_reconciliation.jet` pins these rulings as they were
+ratified. Tower holds each decision; where the generated ledger above or a later
+ruling says otherwise, that later law wins.
+
+**D-SHAPE-PIPE1=C — Bars mean alternatives, not general flow** *(ratified
+2026-07-15, card #552; amended by D-SIGIL-ALGEBRA1=B, D-PIPE1=A and
+D-BIT-SIGILS1=A)*: single `|` belongs to alternative-list grammar, including
+structural or-patterns and choice arms. A bar has no general flow meaning; the
+one flow form is the `|>` pipe step. **D-BITOREXPR1=A** *(2026-08-28, card
+#2299)*: value-position `|` is bitwise OR, above comparisons and separate from
+the type-position union separator.
+
+**D-VERDICT-732-1 — Marker plane reconciliation** *(ratified 2026-07-23, card
+#732)*, as ratified: "`#` is the sole prefix for attributes, instructions, and
+properties. Prefix `@` is now the compile-time and fact-read mark; infix `@`
+still separates a package target from its source. A leading `@Rule` in marker
+position produces E0063 with the canonical `#Rule` fix." Its `#` half stands;
+its `@` half is superseded: the ledger above gives `@` as the live link and
+`#run` as the compile-time request.
+
+**U3 / D-SHAPE-MODULEINTERNAL1=A — Module declarations and internal discovery**
+*(ratified 2026-07-15, card #602)*: automatic discovery skips a module whose
+declared name begins with one underscore. An explicit
+`use project._name` remains allowed under ordinary visibility rules: the
+underscore changes discovery, not access, and tools report it as skipped rather
+than disabled.
+
+**D-SHAPE8=A — Effects inside the arrow** *(ratified 2026-07-14,
+owner-amended by D-ARROW-CONTROL1 on 2026-07-26; card #543)*: every explicit
+function effect row is written inside the arrow, `-[Effects]>`, in
+declarations, trait methods, function values and callback types; `-[]>` bounds
+the row empty.
+
+**Marker families** *(card #511 census)*: D-MARKER-FAMILY1 and its D-MARKERMOVE
+moves are tombstoned below. D-UNSAFE2 makes the reason the argument of the
+`#Unsafe("reason")` gate. D-TESTPAREN1 spells a test `#Test("name") { … }`.
+D-BENCH1, the region benchmark marker, is superseded by D-CLAIM-BENCH1=A and
+retired. D-CAPBUNDLE1 / D-CAPPLANE1=A *(card #762)* give each derived rule one
+concept on every type. D-MARK-META1=B *(ratified 2026-07-12, card #509)* folds
+the maturity trio into a `#Meta(maturity: …)` field. D-DET1: a
+`#Nondeterministic("reason") { … }` block is the reason-gated escape from
+determinism. D-REPLAY1: `#Replayable` rejects any reachable `Time`, `Rand`,
+`Net` or `IO` effect not routed through a deterministic handle (E0725).
+
+**D-CHOOSE-TEST1=A** *(card #1651)*: a refutable test statement gives the
+subject, its expected shape and the route for a miss. This
+retires S74's pattern-left refutable binding; no pattern-left parser path
+exists. **D-ONCE-UITREE1=C**: the
+ratified-but-unbuilt `.Button{ }` UI-tree spelling stays unbuilt; the spelling
+decision reopens with card #1588's architecture result.
 
 ### Superseded IDs (tombstones)
 

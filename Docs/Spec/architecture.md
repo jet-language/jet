@@ -6,6 +6,9 @@ concurrency/plugin laws, Core module classification, and stable CLI exit codes.
 (Historical package maps and Rust-transpiler rationale remain in git history:
 `git show 20be9d938a5:Docs/Spec/architecture.md`.)
 
+Terms such as stream, reader and event are used as
+[Jet vocabulary](vocabulary.md) defines them.
+
 ## Pipeline and execution tiers
 
 ```text
@@ -64,6 +67,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.data line renderers need options` | Kernel | `Core/Data/Plot.jet` owns line-renderer option validation. |
 | `core.data: argument must be `[DataGroup]`` | Kernel | `Core/Data/Plot.jet` owns `DataGroup` validation. |
 | `core.data: argument must be `[Float]`` | Kernel | `Core/Math/Stats.jet` owns numeric input validation. |
+| `core.effects` | Jet | `Core/Effects/Providers.jet` declares each service's `#Effect` provider trait, its host default (which calls the owning Core module) and its in-memory test fake. |
 | `core.encoding` | Kernel | Encoding dispatch and value validation use the shared encoding Prelude/Core kernels. |
 | `core.encoding.jsonl.to_string: expected a list` | Kernel | JSONL value validation stays with the encoding kernel. |
 | `core.encoding.base32` | Kernel | `Core/Encoding/Base32.jet` owns encode and edition-aware decode; comptime marshals values. |

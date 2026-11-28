@@ -630,7 +630,10 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     loop (slot, input) in root {
         names.push(sema_cli_entry_text(input.name))
         if input.short.bytes().len() > 0 -> shorts = true
-        if input.flag -> lines.push("    ^__f{slot}: false") else {
+        // A flag field on the reserved `--help` (or `--version`) is E1306;
+        // its long arm would repeat the reserved arm and never run, so the
+        // parser writes it only through a short name, if it has one.
+        if input.flag -> lines.push(if sema_cli_entry_reserved_flag(spec, input) && input.short.bytes().len() == 0 -> "    __f{slot}: false" else -> "    ^__f{slot}: false") else {
             lines.push("    ^__v{slot}: String?{{None}}")
             if input.env.bytes().len() > 0 {
                 lines.push("    __e{slot}: __jet_cli_process.env_get({sema_cli_entry_text(input.env)})")
@@ -640,7 +643,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
             positionals = true
             if input.default == None -> missable = true
         }
-        if marks -> lines.push("    ^__x{slot}: false")
+        if marks -> lines.push(if input.flag && sema_cli_entry_reserved_flag(spec, input) && input.short.bytes().len() == 0 -> "    __x{slot}: false" else -> "    ^__x{slot}: false")
     }
     known: "[String]{{{names.join(", ")}}}"
     lines.push("    ^__asked: false")
@@ -697,7 +700,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
         long.push(SemaCLIArm{patterns: ["\"version\""], body: version})
     }
     loop (slot, input) in root {
-        if !input.flag -> skip
+        if !input.flag || sema_cli_entry_reserved_flag(spec, input) -> skip
         ^body: [String]{"    __f{slot} = true"}
         if marks -> body.push("    __x{slot} = true")
         sema_cli_entry_next(^body)
@@ -856,6 +859,12 @@ sema_cli_entry_fail: fn(lines: ^[String], condition: String, message: String, pr
         lines.push("    __jet_cli_process.exit(2)")
     }
     if guarded -> lines.push("    }}")
+}
+
+// A flag field whose long name is one the written parser reserves:
+// `--help` always, `--version` in a standard spec. E1306 refuses the field.
+sema_cli_entry_reserved_flag: fn(spec: SemaCLIEntrySpec, input: SemaCLIInput) -> Bool Never! {
+    input.flag && (input.name == "help" || (spec.standard && input.name == "version"))
 }
 
 // Ends an argv arm: the next word is the next argument.
