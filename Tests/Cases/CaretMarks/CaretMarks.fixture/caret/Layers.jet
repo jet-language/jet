@@ -26,11 +26,11 @@ Outbox: struct<T> {
 
     push: fn(^self, item: ^^T) { self.items.push(item) }
 
-    count_where: fn(^self, keep: fn(^T) -> Bool) -> Int {
+    count_where: fn(^self, keep_value: fn(^T) -> Bool) -> Int {
         ^hits: 0
         loop i in 0..<self.items.len() {
             slot: self.items[i].in_place()
-            if keep(slot) && self.seen >= 0 -> hits += 1
+            if keep_value(^slot)! && self.seen >= 0 -> hits += 1
         }
         self.seen += hits
         hits
@@ -59,7 +59,7 @@ retry: fn(packets: ^[Packet], extra: Int) {
 apply_all: fn(stages: ^^[Stage], outbox: ^Outbox<Packet>, log: ^[String]) -> Int {
     ^total: 0
     loop stage in stages {
-        hits: outbox.count_where(fn(packet: ^Packet) -> Bool { (stage.edit)(packet) && packet.flags & 2 == 2 })
+        hits: outbox.count_where(fn(packet: ^Packet) -> Bool { (stage.edit)(^packet) && packet.flags & 2 == 2 })!
         log.push("{stage.name}: {hits}")
         total += hits
     }
@@ -79,7 +79,7 @@ run: fn() {
     outbox.push(Packet{flags: 11, body: [5, 6], retries: Val(3)})
 
     ^stages: [Stage]{}
-    stages.push(Stage{name: "mask", edit: fn(packet: ^Packet) -> Bool { masked(packet, 3) }, finish: seal})
+    stages.push(Stage{name: "mask", edit: fn(packet: ^Packet) -> Bool { masked(^packet, 3) }, finish: seal})
     grow: fn(packet: ^Packet) -> Bool {
         packet.body.push(0)
         packet.body.len() > 1 && packet.flags & 4 == 0
@@ -88,11 +88,11 @@ run: fn() {
 
     print("finish {(stages[0].finish)(Packet{flags: 5, body: [1], retries: None})}")
     ^log: [String]{}
-    total: apply_all(stages, outbox, log)
+    total: apply_all(stages, ^outbox, ^log)!
     loop line in log -> print(line)
     print("total {total}")
 
-    retry(outbox.items, 1)
+    retry(^outbox.items, 1)
     edit: outbox.items[0..<outbox.items.len()].in_place()
     middle: edit[1..<3].in_place()
     first: middle[0].in_place()

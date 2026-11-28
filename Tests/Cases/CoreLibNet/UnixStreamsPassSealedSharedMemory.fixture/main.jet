@@ -14,13 +14,13 @@ run: fn() {
     listener: net.unix_listen(path) !! panic("listen: {err}")
     ^client: net.unix_connect(path) !! panic("connect: {err}")
     ^server: net.unix_accept(listener) !! panic("accept: {err}")
-    print(net.unix_wait(server, 0) !! panic("idle wait: {err}"))
+    print(net.unix_wait(^server, 0) !! panic("idle wait: {err}"))
     // A wait that also watches a wake pipe: 0 while neither has bytes, then
     // bit 2 once the pipe has one.
     wake: sys.open_pipe() !! panic("pipe: {err}")
-    print(net.unix_wait_wake(server, wake[0], 0) !! panic("idle wake wait: {err}"))
+    print(net.unix_wait_wake(^server, wake[0], 0) !! panic("idle wake wait: {err}"))
     _: wake[1].write([U8]{1}, 1000000000) !! panic("wake: {err}")
-    print(net.unix_wait_wake(server, wake[0], 1000000000) !! panic("woken wait: {err}"))
+    print(net.unix_wait_wake(^server, wake[0], 1000000000) !! panic("woken wait: {err}"))
 
     ^memory: sys.shared_memory(4096) !! panic("shared memory: {err}")
     memory.write(8, "jet".bytes()) !! panic("write: {err}")
@@ -31,22 +31,22 @@ run: fn() {
     print(memory.len())
     print(filled)
     descriptor: memory.descriptor() !! panic("descriptor: {err}")
-    net.unix_send(client, [U8]{42}, [sys.Fd]{descriptor}) !! panic("send: {err}")
+    net.unix_send(^client, [U8]{42}, [sys.Fd]{descriptor}) !! panic("send: {err}")
 
-    print(net.unix_wait(server, 1000000000) !! panic("ready wait: {err}"))
-    ^message: net.unix_receive(server, 16) !! panic("receive: {err}")
+    print(net.unix_wait(^server, 1000000000) !! panic("ready wait: {err}"))
+    ^message: net.unix_receive(^server, 16) !! panic("receive: {err}")
     print("{message.bytes} {message.fds.len()}")
     received: message.fds.remove(0, .Slot) ?? panic("no descriptor arrived")
-    inspect(received)
+    inspect(received)!
     if memory.write(4094, "jet".bytes()) == {
         .Ok(_) -> { print("out-of-bounds write accepted") }
         .Err(_) -> print("out-of-bounds write refused")
     }
 
     net.unix_close(client) !! panic("close: {err}")
-    closed: net.unix_receive(server, 16) !! panic("receive after close: {err}")
+    closed: net.unix_receive(^server, 16) !! panic("receive after close: {err}")
     print("{closed.bytes.len()} {closed.fds.len()}")
-    memory.close()
+    memory.close()!
 }
 
 // The received descriptor, read where it lies: its size, bytes by pread, and
@@ -55,10 +55,10 @@ inspect: fn(received: sys.Fd) {
     print(received.size() !! panic("size: {err}"))
     print(String.from_bytes(received.read_at(8, 3) !! panic("read_at: {err}")) !! "")
     print(received.read_at(16, 8) !! panic("read pixels: {err}"))
-    retire(received.duplicate() !! panic("duplicate: {err}"))
+    retire(received.duplicate() !! panic("duplicate: {err}"))!
 }
 
 retire: fn(fd: ^^sys.Fd) {
     print(fd.size() !! panic("duplicate size: {err}"))
-    fd.close()
+    fd.close()!
 }
