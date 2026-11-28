@@ -151,7 +151,9 @@ vocabulary](vocabulary.md).
   `build: fn(shape: Shape, holes: [Hole]) -[]> Owner`, which keeps its holes
   as values: `Owner{a {x} b}` is `Owner.build(shape,
   [Owner.encode_hole(x, slot)])` with the shape and slot `parse` returned for
-  `a {x} b`, so `build` never parses again at run time. For a
+  `a {x} b`, so `build` never parses again at run time. A literal in code
+  that runs while building (a module value, a `#run` operand) builds its holes
+  the same way, from values known while building. For a
   type without `build` (a `distinct String`), `Owner.from(text)` runs `parse(text)` at run time
   and returns `Owner String!`, failing with the first error's message (a
   `parse` that itself fails stops the program at the call), and
@@ -160,7 +162,7 @@ vocabulary](vocabulary.md).
   `encode_hole` or `build` stops the program at the literal, as a rejected
   run-time check does. A type that declares
   `accepts: fn(slot: Slot, hole: TypeId) -[]> String?` judges each hole of
-  run-time code's literals before the program runs, given the slot the hole
+  every literal before the program runs, given the slot the hole
   sits in and its type's TypeId; a reason it gives is E2715 at the hole, and
   a type without `accepts` accepts every hole. A `DSL` method whose
   signature does not match the trait is E0907, and a missing required method
@@ -179,8 +181,12 @@ vocabulary](vocabulary.md).
   `GrammarSink`, and `print()` / `print_into(^out)` formatting values back
   through the grammar's checked printer plan. A grammar that declares
   interpolation holes via `HOLE<slot=SlotName>` also generates a `NameSlot`
-  enum plus `parse_parts(parts)` and `check_parts(parts)` returning
-  `Checked<[String], NameSlot> [GrammarError]!` for `DSL` heads.
+  enum plus `parse_parts(parts)` and `check_parts(parts)`; `check_parts`
+  returns the `DSL` handshake's own `DSLParseResult<[String], NameSlot>`
+  (one error per resync point, each hole's slot, the parts as the shape) for
+  `DSL` impls to read. A `DSL` impl that declares `grammar()` instead of
+  `parse` is checked by that grammar: its first parser rule must take the
+  whole body, a `{expr}` hole only where the grammar has a `HOLE`.
   Grammar analysis refuses notation errors, undefined rules, start-rule
   mismatches, non-operator left recursion, ambiguity within three tokens,
   empty repeats, token clashes, invalid field shapes, and unprintable token

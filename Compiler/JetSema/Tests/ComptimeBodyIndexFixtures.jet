@@ -36,8 +36,8 @@ use {
         sema_comptime_body_sources_truncate,
         sema_comptime_body_value_find,
         sema_comptime_body_values_append_items,
+        sema_comptime_body_values_dsl_view,
         sema_comptime_body_values_freeze,
-        sema_comptime_body_values_prefix,
         sema_comptime_body_values_replace,
         sema_comptime_body_values_truncate,
         sema_comptime_environment,
@@ -402,12 +402,12 @@ body_index_publication_lifecycle: fn() {
     ^trail: sema_graph_trail_init()
     ^program: sema_comptime_environment_tables(graph, [SemaComptimeItemValue]{initial}, None)
     ^environment: sema_comptime_environment(^program, [SemaComptimeItemValue]{initial}, None)
-    empty: sema_comptime_body_values_prefix(environment.comptime_body_publication, 0)
-    body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), empty), "an item check retargets the registered module")
+    item_view: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
+    body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), item_view), "an item check retargets the registered module")
     ^context: sema_check_context_init()
     context.comptime_body_values = environment.comptime_body_values.copy()
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, site) == None, "the item check intentionally sees no body values")
-    body_index_require(body_index_values_debug(environment.comptime_body_values) == "{[SemaComptimeBodyValue]{}:Debug}", "an empty selected view sees the original empty ordered row list")
+    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, site) == None, "an item check sees no body site's value, only DSL rows")
+    body_index_require(environment.comptime_body_values.dsl_only && environment.comptime_body_values.length == environment.comptime_body_publication.length, "a DSL view keeps the publication's rows and narrows only what it reads")
     full: environment.comptime_body_publication.copy()
     body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), full), "the next function restores the publication")
     context.comptime_body_values = environment.comptime_body_values.copy()
@@ -437,6 +437,19 @@ body_index_publication_lifecycle: fn() {
     next_item: body_index_item(third, SemaComptimeItemKind.BodyExpression)
     jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial, landed, nonbody, next_item}, 3, ^trail, None)
     body_index_require(environment.comptime_body_publication.item_frontier == 4 && environment.comptime_body_publication.length == 3 && environment.comptime_body_values.length == 2, "the next body batch projects only its new row after a mixed-kind frontier")
+    // A DSL literal's staged run joins the publication under its DSL key:
+    // an item check reads it there, and still no body site's value.
+    dsl_key: "mod.one.dsl.Complex.5:9"
+    dsl_row: body_index_value("mod.one", dsl_key, span, site, 13)
+    dsl_item: body_index_item(dsl_row, SemaComptimeItemKind.DSL)
+    jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial, landed, nonbody, next_item, dsl_item}, 4, ^trail, None)
+    body_index_require(environment.comptime_body_publication.item_frontier == 5 && environment.comptime_body_publication.length == 4, "a DSL batch publishes its row")
+    dsl_view: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
+    body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), dsl_view), "the next item check selects the DSL view")
+    context.comptime_body_values = environment.comptime_body_values.copy()
+    dsl_found: sema_comptime_body_value_find(context, body_index_module("mod.one"), dsl_key, span, site) ?? panic("ComptimeBodyIndexFixtures: an item check reads a landed DSL row")
+    body_index_require(dsl_found.dsl && dsl_found.value == dsl_row.value, "the DSL row an item check reads is the landed one")
+    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, next_site) == None, "an item check still sees no body site's value beside a DSL row")
 }
 
 body_index_item: fn(value: SemaComptimeBodyValue, kind: SemaComptimeItemKind) -> SemaComptimeItemValue {

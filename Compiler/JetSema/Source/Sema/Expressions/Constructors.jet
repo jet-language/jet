@@ -2411,7 +2411,10 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
     source_bytes: extracted.source_bytes
     // Step 1: Build compile-time `Type.parse(raw)` call (or `grammar()`-derived parse).
     parse_call: sema_dsl_parse_call(type_name_value, target, raw_text, span)
-    runtime_owner: sema_expr_runtime_body_owner(check)
+    // A function a compile-time run calls is checked while building
+    // (SemaScopeEnvironment.while_building), where its literals stage DSL
+    // runs as a module value's do: its run reads their built values.
+    runtime_owner: if check.environment.while_building -> None else -> sema_expr_runtime_body_owner(check)
     fact_start: check.context.call_facts.len()
     reference_start: check.context.name_references.len()
     staged: runtime_owner != None
@@ -2431,81 +2434,31 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
             sema_dsl_mark_hole_reads(raw_text, ^check)
             return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)}
         }
-        // Step 2: Unpack `DSLParseResult{shape, holes, tokens, errors}` and report exact errors.
-        parsed_result: sema_dsl_unpack_landed(type_name_value, landed.value.move(), raw_span, span, ^check) ?? return SemaExpressionDSLLiteral{handled: true, value: None}
-        // Step 3: Sub-parse and typecheck every embedded Jet hole in the enclosing scope.
-        ^holes: [Expr]{}
-        ^hole_slots: [TComptimeValue]{}
-        ^hole_failed: false
-        loop spec in parsed_result.holes {
-            h_start: raw_span.start + spec.start
-            h_end: raw_span.start + spec.end
-            if h_start < raw_span.start || h_end > raw_span.end || h_end < h_start {
-                check.diagnostics.push(sema_error("E2712", span, "`{type_name_value}.parse` returned an out-of-bounds hole span", "every `DSLHoleSpec.span` must lie within `0..raw.len()`", "fix the byte offsets returned by `{type_name_value}.parse`"))
-                hole_failed = true
-                skip
-            }
-            sub: if source_bytes.len() >= h_end -> {
-                parse_dsl_hole_expr(source_bytes, h_start, h_end)
-            } else -> {
-                hole_slice: foundation_byte_text(raw_text.bytes(), spec.start, spec.end)
-                parse_dsl_hole_expr(hole_slice.bytes(), 0, hole_slice.count_bytes())
-            }
-            if sub.diagnostics.len() > 0 {
-                loop d in sub.diagnostics -> check.diagnostics.push(d)
-                hole_failed = true
-                skip
-            }
-            if sub.expr == .Val(hole_expr) {
-                holes.push(hole_expr)
-                hole_slots.push(spec.slot)
-            } else {
-                hole_failed = true
-            }
-        }
-        if hole_failed -> return SemaExpressionDSLLiteral{handled: true, value: None}
-        if holes.len() > 0 && target.encode_hole == None {
-            check.diagnostics.push(sema_error("E0906", span, "`impl {type_name_value}.DSL` emitted holes without defining `encode_hole`", "every DSL literal that yields embedded Jet holes must define `encode_hole` to convert each hole value", "add `encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole` to `impl {type_name_value}.DSL`"))
-            return SemaExpressionDSLLiteral{handled: true, value: None}
-        }
-        if sema_expression_dsl_refused(type_name_value, target, holes, hole_slots, Val(types[1]), owner_key, span, ^check) {
-            return SemaExpressionDSLLiteral{handled: true, value: None}
-        }
-        // Step 4: Lower to `Type.build(CONST_SHAPE, holes)` (or `DistinctCtor` for `distinct String`).
-        if target.build != None {
-            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_build(type_name_value, parsed_result.shape, hole_slots, types, holes, owner_key, span, expected, ^check)}
-        }
-        return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_distinct(head, type_name_value, parsed_result.shape, raw_text, parsed_result.holes, holes, hole_slots, types[1], owner_key, span, expected, ^check)}
+        return sema_expression_dsl_landed(head, type_name_value, target, landed.value.move(), parse_call, raw_text, raw_span, source_bytes, types, owner_key, false, span, expected, ^check) ?? SemaExpressionDSLLiteral{handled: true, value: None}
     }
-    // Comptime / module-level constant context (`Z: Complex{3 + 4i}`, `RE: Regex{\d+}`,
-    // `G: Grammar{...}`): register staged validation item and emit inline build so
-    // the comptime evaluator checks errors cleanly and folds the result to a constant.
-    functions: sema_comptime_reachable_function_keys(graph, check.context.call_facts)
-    ^reachable: [String]{}
-    loop key in functions {
-        id: symbol_find(graph.symbols, key) ?? skip
-        ^fact_index: fact_start
-        loop fact_index < check.context.call_facts.len() {
-            callee: check.context.call_facts[fact_index].callee
-            if callee == .Val(symbol) && symbol == id {
-                reachable.push(key)
-                break
-            }
-            fact_index += 1
+    // Code that runs while building (a module value, a `#run` operand, a
+    // function a compile-time run calls): the literal stages `Type.parse(raw)`
+    // as a DSL run, and its inline `parse` stands in for its value until the
+    // run lands. A check that stages a run is one that stands in: its item
+    // or function waits for the run, then is checked again.
+    key: "{module_text(graph.module_table, check.environment.module_identity)}.dsl.{symbol_table_key(graph.symbols, target.owner.id)}.{span.start}:{span.end}:{type_identity_key(head)}"
+    // Checked again once that staged `parse` lands, the literal's holes are
+    // checked where it sits and built as a runtime body's are.
+    landed_at_build: sema_comptime_body_value_find(check.context, check.environment.module_identity, key, raw_span, span)
+    if landed_at_build == .Val(landed) {
+        accepts_start: check.context.comptime_requests.len()
+        if sema_expression_dsl_landed(head, type_name_value, target, landed.value.copy(), parse_call, raw_text, raw_span, source_bytes, types, key, true, span, expected, ^check) == .Val(done) -> return done
+        // Its holes' `accepts` runs are staged, not landed: the inline
+        // `parse` stands in while they run.
+        if check.context.comptime_requests.len() > accepts_start {
+            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)}
         }
     }
-    if target.parse == .Val(p) {
-        pkey: symbol_table_key(graph.symbols, p.symbol.id)
-        if !reachable.contains(pkey) -> reachable.push(pkey)
-    }
-    if target.grammar == .Val(g) {
-        gkey: symbol_table_key(graph.symbols, g.symbol.id)
-        if !reachable.contains(gkey) -> reachable.push(gkey)
-    }
-    if target.encode_hole == .Val(eh) {
-        ehkey: symbol_table_key(graph.symbols, eh.symbol.id)
-        if !reachable.contains(ehkey) -> reachable.push(ehkey)
-    }
+    ^staged_keys: [String]{}
+    if target.parse == .Val(p) -> staged_keys.push(symbol_table_key(graph.symbols, p.symbol.id))
+    if target.grammar == .Val(g) -> staged_keys.push(symbol_table_key(graph.symbols, g.symbol.id))
+    if target.encode_hole == .Val(eh) -> staged_keys.push(symbol_table_key(graph.symbols, eh.symbol.id))
+    reachable: sema_dsl_reachable_keys(graph, check.context.call_facts, fact_start, staged_keys)
     ^dependencies: [String]{}
     loop reference_index in reference_start..<check.context.name_references.len() {
         reference: check.context.name_references[reference_index]
@@ -2516,7 +2469,6 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
         }
     }
     source_file: sema_source_file_at(check.environment.source_segments, check.environment.source_file, check.environment.source_origin, span)
-    key: "{module_text(graph.module_table, check.environment.module_identity)}.dsl.{symbol_table_key(graph.symbols, target.owner.id)}.{span.start}:{span.end}:{type_identity_key(head)}"
     dsl_source_expr: Expr.TypedLit{head: source_head, body: typed_lit_body_dsl(raw_text, raw_span, false), span: span, id: AST_NODE_GENERATED}
     callee_key: if target.parse == .Val(p) -> symbol_table_key(graph.symbols, p.symbol.id) else -> if target.grammar == .Val(g) -> symbol_table_key(graph.symbols, g.symbol.id) else -> ""
     evaluation: SemaDSLEvaluation{
@@ -2544,6 +2496,176 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
         },
     )
     SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)}
+}
+
+// Steps 2-4 of a DSL literal whose staged `Type.parse(raw)` value landed
+// under `owner_key`: unpack it, check each hole as a Jet expression where the
+// literal sits, ask `accepts`, then lower to `build` (or the distinct text).
+// At build time a body without holes folds through its inline `parse_call`,
+// and the staged runs report a rejected body and a refused hole themselves:
+// None leaves the literal on its inline `parse`, waiting on them.
+sema_expression_dsl_landed: fn(head: Type, type_name_value: String, target: SemaExpressionDSLTarget, value: ^^TComptimeValue, parse_call: Expr, raw_text: String, raw_span: Span, source_bytes: [U8], types: [Type], owner_key: String, build_time: Bool, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaExpressionDSLLiteral? {
+    diagnostic_mark: check.diagnostics.len()
+    // Step 2: Unpack `DSLParseResult{shape, holes, tokens, errors}` and report exact errors.
+    parsed_result: sema_dsl_unpack_landed(type_name_value, value.move(), raw_span, span, ^check) ?? {
+        if !build_time -> return Val(SemaExpressionDSLLiteral{handled: true, value: None})
+        loop check.diagnostics.len() > diagnostic_mark -> ^_: check.diagnostics.pop()
+        return None
+    }
+    if build_time && parsed_result.holes.len() == 0 {
+        return Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, ^check)})
+    }
+    // Step 3: Sub-parse and typecheck every embedded Jet hole in the enclosing scope.
+    ^holes: [Expr]{}
+    ^hole_slots: [TComptimeValue]{}
+    ^hole_failed: false
+    loop spec in parsed_result.holes {
+        h_start: raw_span.start + spec.start
+        h_end: raw_span.start + spec.end
+        if h_start < raw_span.start || h_end > raw_span.end || h_end < h_start {
+            check.diagnostics.push(sema_error("E2712", span, "`{type_name_value}.parse` returned an out-of-bounds hole span", "every `DSLHoleSpec.span` must lie within `0..raw.len()`", "fix the byte offsets returned by `{type_name_value}.parse`"))
+            hole_failed = true
+            skip
+        }
+        sub: if source_bytes.len() >= h_end -> {
+            parse_dsl_hole_expr(source_bytes, h_start, h_end)
+        } else -> {
+            hole_slice: foundation_byte_text(raw_text.bytes(), spec.start, spec.end)
+            parse_dsl_hole_expr(hole_slice.bytes(), 0, hole_slice.count_bytes())
+        }
+        if sub.diagnostics.len() > 0 {
+            loop d in sub.diagnostics -> check.diagnostics.push(d)
+            hole_failed = true
+            skip
+        }
+        if sub.expr == .Val(hole_expr) {
+            holes.push(hole_expr)
+            hole_slots.push(spec.slot)
+        } else {
+            hole_failed = true
+        }
+    }
+    if hole_failed -> return Val(SemaExpressionDSLLiteral{handled: true, value: None})
+    if holes.len() > 0 && target.encode_hole == None {
+        check.diagnostics.push(sema_error("E0906", span, "`impl {type_name_value}.DSL` emitted holes without defining `encode_hole`", "every DSL literal that yields embedded Jet holes must define `encode_hole` to convert each hole value", "add `encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole` to `impl {type_name_value}.DSL`"))
+        return Val(SemaExpressionDSLLiteral{handled: true, value: None})
+    }
+    if build_time {
+        if !sema_expression_dsl_accepted_at_build(type_name_value, target, holes, hole_slots, types[1], owner_key, ^check) -> return None
+    } else if sema_expression_dsl_refused(type_name_value, target, holes, hole_slots, Val(types[1]), owner_key, span, ^check) {
+        sema_dsl_mark_refused_hole_reads(raw_text, parsed_result.holes, ^check)
+        return Val(SemaExpressionDSLLiteral{handled: true, value: None})
+    }
+    // Step 4: Lower to `Type.build(CONST_SHAPE, holes)` (or `DistinctCtor` for `distinct String`).
+    if target.build != None {
+        return Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_build(type_name_value, parsed_result.shape, hole_slots, types, holes, owner_key, span, expected, ^check)})
+    }
+    Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_distinct(head, type_name_value, parsed_result.shape, raw_text, parsed_result.holes, holes, hole_slots, types[1], owner_key, span, expected, ^check)})
+}
+
+// The functions a staged DSL run reaches: those called by the code checked
+// since `fact_start`, then `staged` (the `DSL` methods it calls itself).
+sema_dsl_reachable_keys: fn(graph: SemaRegistrationGraph, call_facts: [SemaCallSiteFact], fact_start: Int, staged: [String]) -> [String] Never! {
+    ^reachable: [String]{}
+    loop key in sema_comptime_reachable_function_keys(graph, call_facts) {
+        id: symbol_find(graph.symbols, key) ?? skip
+        loop fact_index in fact_start..<call_facts.len() {
+            if call_facts[fact_index].callee == .Val(symbol) && symbol == id {
+                reachable.push(key)
+                break
+            }
+        }
+    }
+    loop key in staged {
+        if !reachable.contains(key) -> reachable.push(key.copy())
+    }
+    reachable
+}
+
+// The reason a landed `accepts` verdict refuses its hole, or None when it
+// accepts it: `accepts` returning None lands as a clean absence.
+sema_dsl_hole_refusal: fn(value: TComptimeValue) -> String? Never! {
+    if value == .String(reason) -> return Val(reason)
+    if value == .Present(inner) && inner == .String(reason) -> return Val(reason)
+    if value == .Failed(report) {
+        if report == .Clean(_) -> return None
+        return Val(SEMA_DSL_REJECTED_WHY)
+    }
+    None
+}
+
+// Whether a staged DSL run's failed `value` is an Option's None (an `accepts`
+// verdict that accepts its hole), which lands as the run's value.
+sema_dsl_run_absent: fn(evaluation: SemaDSLEvaluation, value: TComptimeValue) -> Bool Never! {
+    if value == .Failed(report) && report == .Clean(_) -> return sema_expr_unwrap_tag(evaluation.ty) == .Option(_)
+    false
+}
+
+// A build-time literal's `accepts` verdicts: each hole's is a staged pure run
+// of `Type.accepts(slot, TypeId)`, which reports a refusal (E2715) as a
+// rejected body is reported. True once every verdict landed and accepts its
+// hole; otherwise the literal waits on the runs staged here.
+sema_expression_dsl_accepted_at_build: fn(type_name_value: String, target: SemaExpressionDSLTarget, holes: [Expr], slots: [TComptimeValue], slot_type: Type, owner_key: String, check: ^SemaBodyCheck) -> Bool {
+    accepts: target.accepts ?? return true
+    graph: check.program.registration_graph
+    module_name: sema_scope_environment_module_text(check.environment.*, check.program.*)
+    caller: sema_scope_caller_row(check.environment.*, graph)
+    accepts_key: symbol_table_key(graph.symbols, accepts.symbol.id)
+    ^accepted: true
+    loop (index, hole) in holes {
+        hole_span: expr_span(hole)
+        key: "{owner_key}.accepts@{hole_span.start}:{hole_span.end}"
+        // The verdict lands where the run's source expression, the hole, sits:
+        // at its raw body when the hole is itself a DSL literal.
+        ^verdict_source: hole_span
+        if hole == .TypedLit(_, body, _, _) {
+            if typed_lit_body_as_dsl(body) == .Val(dsl) -> verdict_source = dsl.raw_span
+        }
+        verdict: sema_comptime_body_value_find(check.context, check.environment.module_identity, key, verdict_source, hole_span)
+        if verdict == .Val(landed) && sema_dsl_hole_refusal(landed.value) == None -> skip
+        // A hole that fails its own check stages no verdict: lowering checks
+        // it as a Jet expression and reports why.
+        ^probe_diagnostics: [Diagnostic]{}
+        probed: sema_probe_expression(hole, None, ^check, ^probe_diagnostics) ?? skip
+        accepted = false
+        owner: "{owner_key}/dsl-accepts@{hole_span.start}"
+        mark: sema_scope_mark(^check.scopes)
+        sema_scope_enter(^check.scopes, ^check.state, owner)
+        type_id: sema_comptime_reflection_type_id(graph, ^check.context.type_delta, caller, probed.ty)
+        fact_start: check.context.call_facts.len()
+        if sema_expression_dsl_prepare(SEMA_DSL_ACCEPTS_HOLE_LOCAL, Type.Named{name: "TypeId"}, type_id, owner, module_name, hole_span, ^check) && sema_expression_dsl_prepare(SEMA_DSL_ACCEPTS_SLOT_LOCAL, slot_type, slots[index], owner, module_name, hole_span, ^check) {
+            call: Expr.MethodCall{
+                receiver: Expr.Ident{name: type_name_value, span: hole_span, id: AST_NODE_GENERATED},
+                method: "accepts",
+                method_span: hole_span,
+                owner_type_args: [Type]{},
+                type_args: [Type]{},
+                args: [CallArg]{sema_expression_dsl_arg(Expr.Ident{name: SEMA_DSL_ACCEPTS_SLOT_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span), sema_expression_dsl_arg(Expr.Ident{name: SEMA_DSL_ACCEPTS_HOLE_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span)},
+                id: AST_NODE_GENERATED,
+            }
+            if sema_check_expression(call, Val(Type.Option{inner: Type.String}), ^check) == .Val(checked) {
+                evaluation: SemaDSLEvaluation{
+                    module_identity: check.environment.module_identity,
+                    key: key,
+                    type_name: type_name_value,
+                    source_file: sema_source_file_at(check.environment.source_segments, check.environment.source_file, check.environment.source_origin, hole_span),
+                    source_expression: hole,
+                    expression: sema_publish_expression(checked, check.program.*, ^check.context),
+                    ty: checked.ty,
+                    reachable_function_keys: sema_dsl_reachable_keys(graph, check.context.call_facts, fact_start, [String]{accepts_key}),
+                    dependencies: [String]{},
+                    span: hole_span,
+                    code: "E2715",
+                    what: "`{type_name_value}` refuses this hole's type where it sits",
+                    fix: SEMA_DSL_HOLE_SLOT_FIX,
+                }
+                check.context.comptime_requests.push(SemaComptimeRequest{callee_key: accepts_key, module_identity: target.implementation_module_identity, args: [TComptimeValue]{}, span: hole_span, dsl: Val(evaluation)})
+            }
+        }
+        sema_scope_leave(^check.scopes, ^check.state)
+        sema_scope_rollback(^check.scopes, mark)
+    }
+    accepted
 }
 
 // Whether `raw` opens with a field label: a name, then `:` after any spaces.
@@ -2696,7 +2818,8 @@ sema_dsl_error_diagnostic: fn(item: TComptimeValue, raw_span: Span, fallback_spa
 }
 
 // Extracts diagnostics from a staged `SemaComptimeItemKind.DSL` evaluation
-// (module constants & `#run` bodies) when `DSLParseResult.errors` is non-empty.
+// (module constants & `#run` bodies) when `DSLParseResult.errors` is non-empty,
+// or when a staged `accepts` verdict refuses its hole with a reason.
 sema_dsl_parse_result_errors: fn(literal: Expr, value: TComptimeValue, span: Span, code: String, what: String, fix: String) -> [Diagnostic] Never! {
     ^raw_span: span
     if literal == .TypedLit(_, body, _, _) {
@@ -2707,6 +2830,9 @@ sema_dsl_parse_result_errors: fn(literal: Expr, value: TComptimeValue, span: Spa
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Failed(_) | .Unit | .Function(_) -> value
     }
     ^reports: [Diagnostic]{}
+    if unwrapped == .String(reason) {
+        reports.push(sema_error(code, span, what, reason, fix))
+    }
     if unwrapped == .Struct(_, fields) {
         loop field in fields {
             if field.name == "errors" && field.value == .List(items) {
@@ -2744,6 +2870,9 @@ sema_dsl_result_types: fn(ty: Type) -> [Type]? Never! {
 }
 
 // Calls `Type.accepts(slot, TypeId)` at compile time for each hole; returns true if any refused.
+// Each call is staged at the literal's span as its source and the hole as its
+// site: the literal's own `parse` sits at its raw body, which a body that is one
+// hole (`Complex{x}`) shares with that hole.
 sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionDSLTarget, holes: [Expr], slots: [TComptimeValue], slot_type: Type?, owner_key: String, span: Span, check: ^SemaBodyCheck) -> Bool {
     if target.accepts == None -> return false
     graph: check.program.registration_graph
@@ -2752,7 +2881,7 @@ sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionD
     ^refused: false
     loop (index, hole) in holes {
         hole_span: expr_span(hole)
-        if sema_comptime_body_value_find(check.context, check.environment.module_identity, owner_key, hole_span, span) == .Val(landed) {
+        if sema_comptime_body_value_find(check.context, check.environment.module_identity, owner_key, span, hole_span) == .Val(landed) {
             if landed.value == .Present(answer) && answer == .String(reason) {
                 check.diagnostics.push(sema_error("E2715", hole_span, "`{type_name_value}` refuses this hole's type where it sits", reason, SEMA_DSL_HOLE_SLOT_FIX))
                 refused = true
@@ -2782,7 +2911,7 @@ sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionD
                 args: [CallArg]{sema_expression_dsl_arg(slot, hole_span), sema_expression_dsl_arg(Expr.Ident{name: SEMA_DSL_ACCEPTS_HOLE_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span)},
                 id: AST_NODE_GENERATED,
             }
-            _: sema_comptime_body_capture(^check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} hole accepts", call, Type.Option{inner: Type.String}, hole_span, span)
+            _: sema_comptime_body_capture(^check.context, check.environment.*, check.program.*, check.scopes, "{type_name_value} hole accepts", call, Type.Option{inner: Type.String}, span, hole_span)
         }
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, mark)
@@ -2897,13 +3026,15 @@ sema_expression_dsl_prepare: fn(name: String, ty: Type, value: TComptimeValue, o
 
 // Before a runtime body's staged `DSL.parse(raw)` lands, its literal's holes
 // are not yet known, so the first pass counts every name written inside a
-// single `{…}` of the body as read; the recheck then checks the real holes.
-// Without this, a local read only through a hole would be reported unused by
-// the first pass.
+// single `{…}` of the body as read, and every name of a body with no `{…}`
+// (one hole, or holes the DSL finds unbraced: `Complex{x + 1i}`); the recheck
+// then checks the real holes. Without this, a local read only through a hole
+// would be reported unused by the first pass.
 sema_dsl_mark_hole_reads: fn(raw_text: String, check: ^SemaBodyCheck) {
     bytes: raw_text.bytes()
     n: bytes.len()
     ^names: [String]{}
+    ^braced: false
     ^depth: 0
     ^i: 0
     loop i < n {
@@ -2914,6 +3045,7 @@ sema_dsl_mark_hole_reads: fn(raw_text: String, check: ^SemaBodyCheck) {
             skip
         }
         if b == 123 {
+            braced = true
             depth += 1
             i += 1
             skip
@@ -2923,25 +3055,63 @@ sema_dsl_mark_hole_reads: fn(raw_text: String, check: ^SemaBodyCheck) {
             i += 1
             skip
         }
-        word_start: (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-        if depth > 0 && word_start {
-            start: i
-            loop i < n {
-                c: Int{bytes[i]}
-                if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) -> break
-                i += 1
-            }
-            names.push(foundation_byte_text(bytes, start, i))
+        if depth > 0 && sema_dsl_word_start(b) {
+            end: sema_dsl_word_end(bytes, i, n)
+            names.push(foundation_byte_text(bytes, i, end))
+            i = end
             skip
         }
         i += 1
     }
+    if !braced -> sema_dsl_push_words(bytes, 0, n, ^names)
     if names.len() > 0 -> sema_expr_mark_named_reads(names, check.scopes, ^check.state)
 }
 
-// Inline lowering used in comptime/constant contexts (`Z: Complex{3 + 4i}`,
-// `RE: Regex{\d+}`, `G: Grammar{...}`) and as pass-1 stand-in before the staged
-// `DSL.parse(raw)` value lands.
+// A refused literal's holes still read their names: E2715 is its report,
+// not an unused binding. Each hole is its landed span, a whole body too.
+sema_dsl_mark_refused_hole_reads: fn(raw_text: String, holes: [SemaDSLLandedHole], check: ^SemaBodyCheck) {
+    bytes: raw_text.bytes()
+    ^names: [String]{}
+    loop hole in holes {
+        end: if hole.end < bytes.len() -> hole.end else -> bytes.len()
+        sema_dsl_push_words(bytes, hole.start, end, ^names)
+    }
+    if names.len() > 0 -> sema_expr_mark_named_reads(names, check.scopes, ^check.state)
+}
+
+// Pushes each name written in `bytes[start..<end]` onto `names`.
+sema_dsl_push_words: fn(bytes: [U8], start: Int, end: Int, names: ^[String]) {
+    ^i: start
+    loop i < end {
+        if sema_dsl_word_start(Int{bytes[i]}) {
+            word_end: sema_dsl_word_end(bytes, i, end)
+            names.push(foundation_byte_text(bytes, i, word_end))
+            i = word_end
+            skip
+        }
+        i += 1
+    }
+}
+
+sema_dsl_word_start: fn(b: Int) -> Bool Never! {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// The end of the name starting at `bytes[start]`, before `end`.
+sema_dsl_word_end: fn(bytes: [U8], start: Int, end: Int) -> Int Never! {
+    ^i: start
+    loop i < end {
+        c: Int{bytes[i]}
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) -> break
+        i += 1
+    }
+    i
+}
+
+// The stand-in for a literal whose staged `DSL.parse(raw)` (or its holes'
+// `accepts`) has not landed: it builds from the inline `parse` with no hole,
+// and the check holding it waits for the runs, then is checked again. It is
+// also the value of a build-time literal whose landed body has no hole.
 sema_dsl_inline_placeholder: fn(head: Type, type_name_value: String, target: SemaExpressionDSLTarget, parse_call: Expr, raw_text: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     if target.build == None {
         lit: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: raw_text}}}, span)

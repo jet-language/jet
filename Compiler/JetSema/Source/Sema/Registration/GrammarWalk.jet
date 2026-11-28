@@ -1,7 +1,7 @@
 // The walks of a grammar's rules that build no value (GrammarItems.jet).
 // Each parser rule's type gets `parse_into(text, sink) -> Int
 // GrammarError!` and, when the grammar has holes, `check_parts(parts) ->
-// Checked<[String], <Start>Slot> [GrammarError]!`, each run by a private
+// DSLParseResult<[String], <Start>Slot>`, each run by a private
 // function per parser rule. That function walks the rule body as the
 // parser does (GrammarParse.jet), deciding by the same plan decisions.
 //
@@ -15,10 +15,13 @@
 // does not end at EOF parses a prefix. The parse stops at its first error.
 //
 // Checking a literal's parts, it takes the hole between two parts where
-// the grammar has a `HOLE<slot=…>` and records that slot. A refusal inside
-// a repeat with a separator or a closing token resynchronizes there
-// (`check_resync`) and the walk goes on, so a literal reports one error per
-// resync point; the check is refused when any error was recorded.
+// the grammar has a `HOLE<slot=…>` and records that slot at the hole's
+// byte. A refusal inside a repeat with a separator or a closing token
+// resynchronizes there (`check_resync`) and the walk goes on, so a literal
+// reports one error per resync point; the result has no shape when any
+// error was recorded. Nothing a check runs is generic over the slot type:
+// a compile-time closure queues the codecs of a generic call's type
+// arguments, and a slot type's generic streaming read checks alone.
 use {
     jet_foundation.[
         AST_NODE_GENERATED,
@@ -43,7 +46,8 @@ SEMA_GRAMMAR_SINK: "__jet_sink"
 
 SEMA_GRAMMAR_SINK_TYPE: "__JetSink"
 
-// The slots a check records, and the depth of the rule a check is in.
+// The holes a check records, each slot at its byte, and the depth of the
+// rule a check is in.
 SEMA_GRAMMAR_SLOTS: "__jet_slots"
 
 SEMA_GRAMMAR_DEPTH: "__jet_depth"
@@ -103,12 +107,17 @@ sema_grammar_into_sink_param: fn(name: String, span: Span) -> Param Never! {
 }
 
 // The walk's own parameter: `^__jet_sink: __JetSink`, or
-// `^__jet_slots: [<Start>Slot]`.
+// `^__jet_slots: [DSLHoleSpec<<Start>Slot>]`.
 sema_grammar_walk_param: fn(gen: SemaGrammarGen, walk: SemaGrammarWalk, span: Span) -> Param Never! {
     if !walk.check -> return sema_grammar_into_sink_param(SEMA_GRAMMAR_SINK, span)
-    ^param: sema_serde_items_param(SEMA_GRAMMAR_SLOTS, Type.List{element: Type.Named{name: sema_grammar_slot_type(gen)}}, span)
+    ^param: sema_serde_items_param(SEMA_GRAMMAR_SLOTS, sema_grammar_holes_type(gen), span)
     param.convention = AccessConvention.Write
     param
+}
+
+// `[DSLHoleSpec<<Start>Slot>]`, the holes a check records.
+sema_grammar_holes_type: fn(gen: SemaGrammarGen) -> Type Never! {
+    Type.List{element: Type.Apply{name: "DSLHoleSpec", args: [Type]{Type.Named{name: sema_grammar_slot_type(gen)}}}}
 }
 
 // `return false`, or `break(try)` out of the try of the nearest repeat that
@@ -161,7 +170,7 @@ sema_grammar_walk_enter: fn(walk: SemaGrammarWalk, body: ^[Stmt], span: Span) Ne
 }
 
 // Takes token kind `kind`: into the sink, or, checking, recording its slot
-// when it is a hole.
+// at the hole's byte when it is a hole.
 sema_grammar_walk_token: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, kind: Int, body: ^[Stmt]) Never! {
     span: gen.span
     if !walk.check {
@@ -172,7 +181,9 @@ sema_grammar_walk_token: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, wal
     body.push(sema_grammar_walk_check(walk, sema_grammar_runtime_call("parse_token", [Expr]{sema_grammar_number(kind, span)}, span), span))
     if kind >= plan.holes.len() || !plan.holes[kind] -> return
     slot: Expr.EnumLit{type_name: sema_grammar_slot_type(gen), variant: sema_grammar_slot_name(plan, kind), variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
-    body.push(Stmt.Expr{expr: sema_serde_items_method_call(sema_serde_items_ident(SEMA_GRAMMAR_SLOTS, span), "push", [Expr]{slot}, span)})
+    at: sema_grammar_core_call(SEMA_GRAMMAR_RUNTIME_MODULE, "check_hole_span", [Expr]{sema_serde_items_ident(SEMA_GRAMMAR_CURSOR, span)}, span)
+    hole: sema_serde_items_struct_literal("DSLHoleSpec", [Type]{Type.Named{name: sema_grammar_slot_type(gen)}}, [ExprField]{ExprField{name: "span", name_span: span, value: at}, ExprField{name: "slot", name_span: span, value: slot}}, span)
+    body.push(Stmt.Expr{expr: sema_serde_items_method_call(sema_serde_items_ident(SEMA_GRAMMAR_SLOTS, span), "push", [Expr]{hole}, span)})
 }
 
 // ---------------------------------------------------------------------------
@@ -481,40 +492,44 @@ sema_grammar_into_method: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, sh
     method
 }
 
-sema_grammar_checked_type_args: fn(gen: SemaGrammarGen) -> [Type] Never! {
-    [Type]{Type.List{element: Type.String}, Type.Named{name: sema_grammar_slot_type(gen)}}
-}
-
-// `check_parts(parts) -> Checked<[String], <Start>Slot> [GrammarError]!` of
-// rule `shape.rule`'s type: its check function over the parts joined with
-// a hole between each two, then every error recorded, or the parts and the
-// slot of each hole.
+// `check_parts(parts) -> DSLParseResult<[String], <Start>Slot>` of rule
+// `shape.rule`'s type: its check function over the parts joined with a
+// hole between each two, read back as the `DSL` handshake reads a parse:
+// every error recorded (core.grammar.runtime `check_dsl_errors`), each
+// hole taken with its slot, and the parts as the shape when nothing was
+// refused (`check_shape`).
 sema_grammar_check_method: fn(gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, is_pub: Bool, is_package_pub: Bool) -> Func Never! {
     span: gen.span
     walk: SemaGrammarWalk{check: true, refuse_node: -1}
     scanner: sema_grammar_scanner_constant(gen)
     errors: "__jet_errors"
+    tokens: "__jet_tokens"
+    shape_name: "__jet_shape"
     start: sema_grammar_core_call(SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_of_parts", [Expr]{sema_serde_items_ident("parts", span)}, span)
     run: sema_serde_items_free_call(sema_grammar_walk_function(gen, plan, walk, shape.rule), [Expr]{sema_serde_items_ident(SEMA_GRAMMAR_CURSOR, span), sema_serde_items_ident(scanner, span), sema_serde_items_ident(SEMA_GRAMMAR_SLOTS, span)}, span)
-    recorded: sema_grammar_core_call(SEMA_GRAMMAR_RUNTIME_MODULE, "check_errors", [Expr]{sema_serde_items_ident(SEMA_GRAMMAR_CURSOR, span), sema_serde_items_ident(scanner, span), sema_serde_items_ident(SEMA_GRAMMAR_RAN, span)}, span)
-    refused: sema_grammar_compare(.Gt, sema_serde_items_method_call(sema_serde_items_ident(errors, span), "len", [Expr]{}, span), sema_grammar_number(0, span), span)
-    failed: Expr.Err{value: sema_serde_items_ident(errors, span), span: span, id: AST_NODE_GENERATED}
-    slots: Type.List{element: Type.Named{name: sema_grammar_slot_type(gen)}}
-    // copy: the shape keeps the parts apart from the caller's
-    checked_fields: [ExprField]{ExprField{name: "shape", name_span: span, value: sema_serde_items_copy(sema_serde_items_ident("parts", span), span)}, ExprField{name: "slots", name_span: span, value: sema_serde_items_take(SEMA_GRAMMAR_SLOTS, span)}}
-    checked: Expr.Ok{value: sema_serde_items_struct_literal("Checked", sema_grammar_checked_type_args(gen), checked_fields, span), span: span, id: AST_NODE_GENERATED}
-    returned: Type.Result{ok: Type.Apply{name: "Checked", args: sema_grammar_checked_type_args(gen)}, err: Type.List{element: Type.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_ERROR_MODULE)}.GrammarError"}}}
+    recorded: sema_grammar_core_call(SEMA_GRAMMAR_RUNTIME_MODULE, "check_dsl_errors", [Expr]{sema_serde_items_ident(SEMA_GRAMMAR_CURSOR, span), sema_serde_items_ident(scanner, span), sema_serde_items_ident(SEMA_GRAMMAR_RAN, span)}, span)
+    shaped: sema_grammar_core_call(SEMA_GRAMMAR_RUNTIME_MODULE, "check_shape", [Expr]{sema_serde_items_ident("parts", span), sema_serde_items_ident(errors, span)}, span)
+    slot_type: Type.Named{name: sema_grammar_slot_type(gen)}
+    result_fields: [ExprField]{
+        ExprField{name: "shape", name_span: span, value: sema_serde_items_take(shape_name, span)},
+        ExprField{name: "holes", name_span: span, value: sema_serde_items_take(SEMA_GRAMMAR_SLOTS, span)},
+        ExprField{name: "tokens", name_span: span, value: sema_serde_items_take(tokens, span)},
+        ExprField{name: "errors", name_span: span, value: sema_serde_items_take(errors, span)},
+    }
+    result: sema_serde_items_struct_literal("DSLParseResult", [Type]{Type.List{element: Type.String}, slot_type.copy()}, result_fields, span)
+    returned: Type.Result{ok: Type.Apply{name: "DSLParseResult", args: [Type]{Type.List{element: Type.String}, slot_type}}, err: Type.Named{name: "Never"}}
     params: [Param]{sema_serde_items_param("parts", Type.List{element: Type.String}, span)}
     ^method: sema_serde_items_method("check_parts", [TypeParam]{}, params, returned, Span{start: span.start + 4, end: span.start + 4})
     method.is_pub = is_pub
     method.is_package_pub = is_package_pub
     method.body = [Stmt]{
         sema_serde_items_binding(SEMA_GRAMMAR_CURSOR, None, start, true, span),
-        sema_serde_items_binding(SEMA_GRAMMAR_SLOTS, Val(slots), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span),
+        sema_serde_items_binding(SEMA_GRAMMAR_SLOTS, Val(sema_grammar_holes_type(gen)), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span),
         sema_serde_items_binding(SEMA_GRAMMAR_RAN, None, run, false, span),
         sema_serde_items_binding(errors, None, recorded, false, span),
-        sema_serde_items_if(refused, [Stmt]{sema_serde_items_return(failed, span)}, span),
-        sema_serde_items_return(checked, span),
+        sema_serde_items_binding(shape_name, None, shaped, false, span),
+        sema_serde_items_binding(tokens, Val(Type.List{element: Type.Named{name: "DSLToken"}}), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, false, span),
+        sema_serde_items_return(result, span),
     }
     method
 }

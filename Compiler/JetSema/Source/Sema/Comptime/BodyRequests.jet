@@ -291,7 +291,7 @@ sema_comptime_body_facts_append_items: fn(facts: Shared<SemaComptimeBodyFacts>, 
     ^appended: 0
     ^key_utf8_bytes: 0
     loop index in from..<values.len() {
-        if values[index].kind != SemaComptimeItemKind.BodyExpression -> skip
+        if !sema_comptime_body_publishes(values[index].kind) -> skip
         row: permit.value.values.len()
         if values[index].place == .Val(place) {
             sema_comptime_body_value_index_row(^permit.value.modules, ^permit.value.first_rows, ^permit.value.second_rows, values[index].module_identity, place, row)
@@ -333,12 +333,14 @@ sema_comptime_body_values_truncate: fn(context: ^SemaCheckContext, length: Int) 
     if context.comptime_body_values.length > length -> context.comptime_body_values.length = length
 }
 
-sema_comptime_body_values_prefix: fn(values: SemaComptimeBodyValues, length: Int) -> SemaComptimeBodyValues Never! {
-    // copy: a handle copy (Shared facts plus ints): the prefix narrows its own `length`, while
-    // `values` (the caller's publication) keeps its full length.
-    ^prefix: values.copy()
-    if prefix.length > length -> prefix.length = length
-    prefix.move()
+// An item check's view of the publication: the DSL literals' staged runs
+// landed so far, and no body site's value.
+sema_comptime_body_values_dsl_view: fn(values: SemaComptimeBodyValues) -> SemaComptimeBodyValues Never! {
+    // copy: a handle copy (Shared facts plus ints): the view narrows its own rows, while
+    // `values` (the caller's publication) keeps every row.
+    ^view: values.copy()
+    view.dsl_only = true
+    view.move()
 }
 
 // Only the existing function-detail mode owns a diagnostic slot. The slot is
@@ -668,6 +670,7 @@ sema_comptime_body_value_find: fn(
     key: sema_comptime_place_find(permit.value.first_rows[slot], owner, source_span, site_span) ?? return None
     row: permit.value.first_rows[slot].rows.get(key) ?? return None
     if row >= context.comptime_body_values.length -> return None
+    if context.comptime_body_values.dsl_only && !permit.value.values[row].dsl -> return None
     sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.SecondRowProbe)
     second: permit.value.second_rows[slot].get(key) ?? -1
     if second >= 0 && second < context.comptime_body_values.length -> return None

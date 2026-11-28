@@ -571,8 +571,8 @@ sema_statement_tail_store_add_body: fn(store: ^SemaStatementTailStore, statement
 // A body's live-after queries name few locals: its name table starts small.
 SEMA_STATEMENT_TAIL_NAME_SLOTS: 16
 
-// A pure check staged at a call site: a checked text literal's
-// `CheckedText.check`, or a static HTTP route method token's core.http
+// A pure check staged at a call site: a DSL literal's `DSL.parse`
+// handshake, or a static HTTP route method token's core.http
 // check. A Result error refuses the site as `code` with `what` and `fix`;
 // the error's reason is the Why.
 SemaDSLEvaluation: struct {
@@ -706,6 +706,9 @@ SemaComptimeBodyValue: struct {
     // Where a body-level site's value lands; None for one no body check
     // reads (a value computed ahead, a rule batch).
     place: SemaComptimeBodyPlace?{None},
+    // A DSL literal's staged run (`parse` or a hole's `accepts`), placed under
+    // the literal's DSL key: the only row an item check reads.
+    dsl: Bool{false},
 }
 
 // Where a body-level staged value sits in its module: the key its site is
@@ -758,6 +761,8 @@ SemaComptimeBodyValues: struct {
     // Only the staging producer advances this authenticated item frontier.
     // Context views retain it as metadata, never use it to publish.
     item_frontier: Int{0},
+    // An item check's view: it reads only the DSL rows (SemaComptimeBodyValue.dsl).
+    dsl_only: Bool{false},
     // Numeric diagnosis is a separate phase-owned slot, never a fact mutation
     // or a retained CompilerTraceSink. None on every ordinary/cold trace path.
     work: Shared<SemaComptimeBodyWork>?{None},
@@ -836,6 +841,9 @@ SemaScopeEnvironment: struct {
     // (sema_scope_light_copy) and reads the function types that copy leaves
     // out from here (sema_scope_binding_type). None outside such a pass.
     module_scope: SemaScopeTable?{None},
+    // The checks run while the program builds: a compile-time run's item
+    // and function checks (sema_scope_environment_enter_comptime_module).
+    while_building: Bool{false},
 }
 
 // E3301 and `#Live` refuse what the program's own code (its package's
@@ -1676,6 +1684,7 @@ sema_scope_environment_enter_module: fn(environment: ^SemaScopeEnvironment, prog
     environment.else_arms = graph.modules[module_index].program.else_arms
     environment.debug_sites = graph.modules[module_index].program.debug_sites
     environment.tables = graph.modules[module_index].program.tables
+    environment.while_building = false
     environment.function_name = ""
 }
 
@@ -1701,6 +1710,7 @@ sema_scope_environment_enter_comptime_module: fn(environment: ^SemaScopeEnvironm
     environment.else_arms = [ElseArmSpan]{}
     environment.debug_sites = graph.modules[module_index].program.debug_sites
     environment.tables = graph.modules[module_index].program.tables
+    environment.while_building = true
     environment.function_name = ""
     true
 }

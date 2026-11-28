@@ -786,15 +786,13 @@ sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
         return Err(SQLSyntaxError{reason: "SQL literal cannot be empty", part: 0, offset: 0})
     }
     scan: sql_scan_string_holes(parts)
-    checked: Script.check_parts(scan.sanitized) !! {
-        if err.len() == 0 {
-            return Err(SQLSyntaxError{reason: "malformed SQL literal", part: 0, offset: 0})
-        }
-        first: err[0]
-        spot: sql_spot_of_offset(scan.sanitized, first.offset)
+    checked: Script.check_parts(scan.sanitized)
+    if checked.errors.len() > 0 {
+        first: checked.errors[0]
+        spot: sql_spot_of_offset(scan.sanitized, first.span.start)
         word: if spot.part >= 0 && spot.part < scan.sanitized.len() -> sql_word_at(scan.sanitized[spot.part], spot.offset) else -> ""
-        detail: "{first}"
-        reason: if word != "" && sql_is_reserved_keyword(word.upper()) -> "\"{word}\" is a reserved SQL word here; quote it as \"{word}\" if you meant an identifier ({detail})" else -> detail
+        detail: first.message
+        reason: if word != "" && sql_is_reserved_keyword(word.upper()) -> "\"{word}\" is a reserved SQL word here; quote it as \"{word}\" if you meant an identifier ({detail})" else -> detail.copy()
         return Err(SQLSyntaxError{reason: reason, part: spot.part, offset: spot.offset})
     }
 
@@ -810,8 +808,8 @@ sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
         part_lens.push(plen)
         flat_pieces.push(scan.sanitized[p].copy())
         cursor += plen
-        if p < checked.slots.len() {
-            placeholder: if checked.slots[p] == .Name -> " __jet_name " else -> " 0 "
+        if p < checked.holes.len() {
+            placeholder: if checked.holes[p].slot == .Name -> " __jet_name " else -> " 0 "
             cursor += placeholder.bytes().len()
             flat_pieces.push(placeholder)
         }
@@ -824,12 +822,12 @@ sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
     }
 
     ^out: [Int]{}
-    loop i in 0..<checked.slots.len() {
+    loop i in 0..<checked.holes.len() {
         if i < scan.in_string.len() && scan.in_string[i] {
             out.push(SQL_SLOT_IN_STRING)
             skip
         }
-        if checked.slots[i] == .Name -> out.push(SQL_SLOT_NAME) else -> out.push(SQL_SLOT_OPERAND)
+        if checked.holes[i].slot == .Name -> out.push(SQL_SLOT_NAME) else -> out.push(SQL_SLOT_OPERAND)
     }
     Ok(out)
 }

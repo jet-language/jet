@@ -1322,17 +1322,17 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
         module_index_value += 1
     }
     ^sources: sema_comptime_collect_all_module_sources(pass_program, module_count, threads)!
-    ^has_checked_text: false
+    ^has_dsl: false
     loop checked_module_index in 0..<modules.len() {
         loop request in modules[checked_module_index].comptime_requests {
             if request.dsl != None {
-                has_checked_text = true
+                has_dsl = true
                 break
             }
         }
-        if has_checked_text -> break
+        if has_dsl -> break
     }
-    if has_checked_text {
+    if has_dsl {
         ^source_keys: SemaComptimeKeySet{}
         loop source in sources {
             ^_: sema_comptime_key_set_add(^source_keys, source.module_identity, source.key)
@@ -1662,8 +1662,8 @@ sema_check_comptime_item: fn(environment: ^SemaScopeEnvironment, program: SemaPr
         }
         return SemaComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: [Diagnostic]{}, complete: true}
     }
-    empty: sema_comptime_body_values_prefix(environment.comptime_body_publication, 0)
-    entered: sema_scope_environment_enter_comptime_module(^environment, program, source.module_identity, empty)
+    dsl_values: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
+    entered: sema_scope_environment_enter_comptime_module(^environment, program, source.module_identity, dsl_values)
     if !entered {
         return SemaComptimeItemCheck{request: None, dependencies: source.dependencies, waiting_dependencies: source.dependencies, diagnostics: [Diagnostic]{}, complete: false}
     }
@@ -1727,6 +1727,9 @@ sema_check_comptime_item_in: fn(environment: SemaScopeEnvironment, program: Sema
     ^check: sema_body_check_init(@program, @environment)
     check.context.host_hooks = comptime_scopes.host_hooks
     check.context.compiler_records = sema_call_rule_batch_item(source)
+    // The item reads the DSL runs landed so far (its environment's DSL view,
+    // sema_check_comptime_item). copy: a shared-facts handle and its frontier.
+    check.context.comptime_body_values = environment.comptime_body_values.copy()
     // A module value's checks run inside its own owner frame, so its
     // intrinsic call sites are recorded (sema_effect_record_intrinsic_fact
     // records only under an owner) and its purity can be read.

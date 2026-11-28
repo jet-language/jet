@@ -8,9 +8,9 @@
 // `Grammar` is the checked head: `Grammar{…}` runs `analyze` while
 // building and keeps the plan.
 use {
-    core.grammar.error.[GrammarFault, GrammarFaultKind, GrammarFaults, GrammarReport, TextSpot, grammar_fault_code, grammar_faults, grammar_report]
+    core.grammar.error.[GrammarFault, GrammarFaultKind, GrammarFaults, GrammarReport, TextSpot, grammar_error_text, grammar_fault_code, grammar_faults, grammar_report]
     core.grammar.plan.[GrammarKeywords, GrammarPlan, GrammarScanner, GrammarSource]
-    core.grammar.runtime.[GRAMMAR_MAX_DEPTH, NO_HOLE, NO_TOKEN, bounds_column, check_errors, check_resync, code_point_width, cursor_depth, cursor_enter, cursor_expect, cursor_fail, cursor_leave, cursor_of, cursor_of_parts, cursor_resync, cursor_take, grammar_scanner, into_result, into_token, keyword_find, keyword_next, lexer_column, lexer_match, lexer_match_to, literal_end, parse_decide, parse_end, parse_error, parse_text, parse_token, pen_of, print_error, print_extra, print_missing, print_result, print_text, print_text_in, print_token, print_ungrouped, scan, scan_after, skip_at, word_end, word_shaped]
+    core.grammar.runtime.[GRAMMAR_MAX_DEPTH, GrammarCursor, NO_HOLE, NO_TOKEN, bounds_column, check_dsl_errors, check_errors, check_hole_span, check_resync, check_shape, code_point_width, cursor_depth, cursor_enter, cursor_expect, cursor_fail, cursor_leave, cursor_of, cursor_of_parts, cursor_resync, cursor_take, grammar_scanner, into_result, into_token, keyword_find, keyword_next, lexer_column, lexer_match, lexer_match_to, literal_end, parse_decide, parse_end, parse_error, parse_text, parse_token, pen_of, print_error, print_extra, print_missing, print_result, print_text, print_text_in, print_token, print_ungrouped, scan, scan_after, skip_at, word_end, word_shaped]
     core.grammar.sink.[GrammarSink]
     __core_grammar_analyze.[mark_nullable, mark_parents, report_left_recursion, resolve, split_operators]
     __core_grammar_keywords.[plan_keywords]
@@ -429,13 +429,16 @@ priv grammar_dsl_tokens: fn(plan: GrammarPlan, raw: String) -[]> [DSLToken] Neve
 }
 
 /// Auto-derives `DSL.parse(raw)` from a `GrammarPlan` for grammar-backed DSLs:
-/// extracts `{expr}` holes, runs DFA token validation across every literal piece,
-/// and returns semantic `DSLToken`s alongside exact-span `DSLError`s.
+/// extracts `{expr}` holes between tokens, then checks the parts against the
+/// grammar's first parser rule (or its start rule) as a generated
+/// `check_parts` does, the holes taken where the grammar has a `HOLE`, and
+/// returns semantic `DSLToken`s alongside exact-span `DSLError`s.
 priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[String], DSLSlot> Never! {
     scanner: grammar_scanner(plan)
     bytes: raw.bytes()
     n: bytes.len()
     ^parts: [String]{}
+    ^part_starts: [Int]{0}
     ^holes: [DSLHoleSpec<DSLSlot>]{}
     ^tokens: [DSLToken]{}
     ^errors: [DSLError]{}
@@ -464,6 +467,7 @@ priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[
                 parts.push(DSLSpan.byte_slice(bytes, part_from, pos))
                 holes.push(DSLHoleSpec{span: DSLSpan{start: pos + 1, end: j}, slot: DSLSlot.Text})
                 part_from = j + 1
+                part_starts.push(part_from)
                 pos = j + 1
                 skip
             }
@@ -505,10 +509,149 @@ priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[
         }
     }
     parts.push(DSLSpan.byte_slice(bytes, part_from, n))
+    start: grammar_dsl_start(plan)
+    if errors.len() == 0 && start >= 0 {
+        ^cursor: cursor_of_parts(parts)
+        ran: grammar_check_rule(plan, scanner, ^cursor, start)
+        loop error in check_errors(^cursor, scanner, ran) {
+            at: grammar_dsl_raw_offset(parts, part_starts, error.offset)
+            end: if at < n -> at + 1 else -> at
+            errors.push(DSLError{span: DSLSpan{start: at, end: end}, message: grammar_error_text(error.expected, error.found)})
+        }
+    }
     if errors.len() > 0 {
         return DSLParseResult{shape: [String]?{None}, holes: holes, tokens: tokens, errors: errors}
     }
     DSLParseResult{shape: Val(parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+}
+
+/// Where a `DSL` body's check starts: the plan's start rule, else its own
+/// first parser rule (-1 for none).
+priv grammar_dsl_start: fn(plan: GrammarPlan) -> Int Never! {
+    if plan.start >= 0 -> return plan.start
+    loop (r, rule) in plan.tree.rules {
+        if rule.kind == .Parser && rule.source == "" -> return r
+    }
+    -1
+}
+
+/// The byte of a `DSL` body at byte `flat` of its parts joined; part `p`
+/// starts at `part_starts[p]` in the body.
+priv grammar_dsl_raw_offset: fn(parts: [String], part_starts: [Int], flat: Int) -> Int Never! {
+    ^base: 0
+    loop (p, part) in parts {
+        len: part.count_bytes()
+        if flat <= base + len -> return part_starts[p] + flat - base
+        base += len
+    }
+    flat
+}
+
+// The check of a plan at run time: rule `rule`, element `n`, or operator
+// rule `plan.operators[op]` at a precedence `level`, each walked as a
+// grammar's generated check walks it (GrammarWalk.jet), deciding by the
+// same plan decisions. Each returns whether it ran to its end; the check
+// stops at its first error, which the cursor records.
+priv grammar_check_rule: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, rule: Int) -> Bool Never! {
+    loop (op, op_rule) in plan.operators {
+        if op_rule.rule == rule -> return grammar_check_level(plan, scanner, ^cursor, op, 0)
+    }
+    if !cursor_enter(^cursor) -> return false
+    if !grammar_check_node(plan, scanner, ^cursor, plan.tree.rules[rule].body) -> return false
+    cursor_leave(^cursor)
+    true
+}
+
+priv grammar_check_node: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, n: Int) -> Bool Never! {
+    node: plan.tree.nodes[n]
+    if node.kind == .Alt {
+        loop child in node.children {
+            if !grammar_check_node(plan, scanner, ^cursor, child) -> return false
+        }
+        return true
+    }
+    if node.kind == .Choice {
+        if node.children.len() == 1 -> return grammar_check_node(plan, scanner, ^cursor, node.children[0])
+        branch: parse_decide(^cursor, scanner, plan.decision_of[n])
+        if branch < 0 || branch >= node.children.len() -> return false
+        return grammar_check_node(plan, scanner, ^cursor, node.children[branch])
+    }
+    if node.kind == .Optional {
+        branch: parse_decide(^cursor, scanner, plan.decision_of[n])
+        if branch < 0 -> return false
+        return branch != 0 || grammar_check_node(plan, scanner, ^cursor, node.children[0])
+    }
+    if node.kind == .Star || node.kind == .Plus {
+        ^first: node.kind == .Plus
+        loop {
+            if !first {
+                branch: parse_decide(^cursor, scanner, plan.decision_of[n])
+                if branch < 0 -> return false
+                if branch == 1 -> return true
+            }
+            first = false
+            if !grammar_check_node(plan, scanner, ^cursor, node.children[0]) -> return false
+        }
+    }
+    if node.kind == .Ref && node.token < 0 -> return grammar_check_rule(plan, scanner, ^cursor, node.rule)
+    if node.kind == .Ref || node.kind == .Literal || node.kind == .Hole || node.kind == .End -> return parse_token(^cursor, scanner, node.token)
+    // A class or `.` is a token rule's alone: no parser rule holds one.
+    true
+}
+
+priv grammar_check_level: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, op: Int, level: Int) -> Bool Never! {
+    if !cursor_enter(^cursor) -> return false
+    op_rule: plan.operators[op]
+    primary: plan.tree.nodes[op_rule.primary]
+    ^alt: primary.children[0]
+    if primary.children.len() > 1 {
+        branch: parse_decide(^cursor, scanner, plan.decision_of[op_rule.primary])
+        if branch < 0 || branch >= primary.children.len() -> return false
+        alt = primary.children[branch]
+    }
+    ^operands: [Int]{}
+    loop operator in op_rule.operators {
+        // copy: the operands outlive the loop over the plan's operators
+        if operator.alt == alt -> operands = operator.operands.copy()
+    }
+    if !grammar_check_alt(plan, scanner, ^cursor, op, alt, operands, 0) -> return false
+    tails_node: plan.tree.nodes[op_rule.repeat].children[0]
+    tails: plan.tree.nodes[tails_node].children
+    loop {
+        if parse_decide(^cursor, scanner, plan.decision_of[op_rule.repeat]) != 0 -> break
+        ^tail: tails[0]
+        if tails.len() > 1 {
+            branch: parse_decide(^cursor, scanner, plan.decision_of[tails_node])
+            if branch < 0 || branch >= tails.len() -> return false
+            tail = tails[branch]
+        }
+        ^looser: false
+        loop operator in op_rule.operators {
+            if operator.tail != tail -> skip
+            if operator.level < level {
+                looser = true
+                break
+            }
+            if !grammar_check_alt(plan, scanner, ^cursor, op, operator.alt, operator.operands, 1) -> return false
+        }
+        if looser -> break
+    }
+    cursor_leave(^cursor)
+    true
+}
+
+// The elements of alternative `alt` from element `from` on; an operand of
+// the operator rule `op` at the level `operands` gives it.
+priv grammar_check_alt: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, op: Int, alt: Int, operands: [Int], from: Int) -> Bool Never! {
+    kids: plan.tree.nodes[alt].children
+    loop k in from..<kids.len() {
+        if k < operands.len() && operands[k] >= 0 {
+            if !grammar_check_level(plan, scanner, ^cursor, op, operands[k]) -> return false
+            skip
+        }
+        if !grammar_check_node(plan, scanner, ^cursor, kids[k]) -> return false
+    }
+    true
 }
 
 // The run-time support over analyzed plans: keyword lookup, the class
@@ -595,6 +738,23 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int Never! {
     only: keyword_find(keywords, lower, 0, lower.len())
     assert(only >= 0)
     assert_eq(keyword_next(keywords, only, lower, 0, lower.len()), -1)
+}
+
+#Test("a grammar-backed DSL body is checked by the grammar, a hole only at a HOLE") {
+    plan: plan_of("doc : items+=entry+ EOF ;\nentry : key=IDENT '=' item=value ';' ;\nvalue : text=NUM # Number | HOLE<slot=Value> # Spliced ;\nIDENT : [a-z]+ ;\nNUM : [0-9]+ ;\nWS : ' '+ -> skip ;")
+    good: grammar_dsl_parse(plan, "a = {n}; b = 2;")
+    assert_eq(good.errors.len(), 0)
+    assert_eq(good.holes.len(), 1)
+    assert_eq(good.holes[0].span.start, 5)
+    assert_eq(good.holes[0].span.end, 6)
+    assert(good.shape == Val([String]{"a = ", "; b = 2;"}))
+    missing: grammar_dsl_parse(plan, "a = ;")
+    assert_eq(missing.errors.len(), 1)
+    assert_eq(missing.errors[0].span.start, 4)
+    assert(missing.shape == None)
+    misplaced: grammar_dsl_parse(plan, "{n} = 1;")
+    assert_eq(misplaced.errors.len(), 1)
+    assert_eq(misplaced.errors[0].span.start, 0)
 }
 
 #Test("three hundred keywords each find their own slot") {
@@ -857,6 +1017,23 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     _: cursor_expect(whole, scanner, [name])
     _: cursor_expect(whole, scanner, [close])
     assert_eq(check_errors(whole, scanner, true).len(), 0)
+}
+
+#Test("a check's hole and errors sit at their bytes, and a refused check has no shape") {
+    plan: plan_of("s : name=NAME HOLE<slot=Value> ';' ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
+    scanner: grammar_scanner(plan)
+    ^cursor: cursor_of_parts(["ab ", ";"])
+    ran: grammar_check_rule(plan, scanner, cursor, grammar_dsl_start(plan))
+    assert_eq(check_hole_span(cursor).start, 3)
+    taken: check_dsl_errors(cursor, scanner, ran)
+    assert_eq(taken.len(), 0)
+    assert(check_shape(["ab ", ";"], taken) == Val([String]{"ab ", ";"}))
+    ^refused: cursor_of_parts(["ab ;"])
+    stopped: grammar_check_rule(plan, scanner, refused, grammar_dsl_start(plan))
+    missing: check_dsl_errors(refused, scanner, stopped)
+    assert_eq(missing.len(), 1)
+    assert_eq(missing[0].span.start, 3)
+    assert(check_shape(["ab ;"], missing) == None)
 }
 
 #Test("a hole sits between parts, and no token runs across it") {

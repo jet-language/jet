@@ -297,9 +297,9 @@ semindex_symbol_type_leaf: fn(name: String) -> String Never! {
     parts[parts.len() - 1]
 }
 
-// `checked_text_error`: the `Error` an `impl owner.DSL` names (when declared),
+// `dsl_error`: the `Error` an `impl owner.DSL` names (when declared),
 // searched through inline and generic module bodies.
-semindex_symbol_checked_text_error: fn(items: [Item], owner: String) -> String? Never! {
+semindex_symbol_dsl_error: fn(items: [Item], owner: String) -> String? Never! {
     loop item in items {
         if item == {
             .Impl(implementation) -> {
@@ -311,13 +311,13 @@ semindex_symbol_checked_text_error: fn(items: [Item], owner: String) -> String? 
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
-                    if semindex_symbol_checked_text_error(body, owner) == .Val(error) {
+                    if semindex_symbol_dsl_error(body, owner) == .Val(error) {
                         return Val(error)
                     }
                 }
             }
             .GenericModule(generic) -> {
-                if semindex_symbol_checked_text_error(generic.body, owner) == .Val(error) {
+                if semindex_symbol_dsl_error(generic.body, owner) == .Val(error) {
                     return Val(error)
                 }
             }
@@ -333,7 +333,7 @@ SemSymbolConversion: struct {
     source: String,
 }
 
-semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool, checked_text_error: String?, module_path: String, scope_identity: String, span: Span, lexical_scope: SemSymbolScope?, symbols: ^[SemSymbol]) Never! {
+semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool, dsl_error: String?, module_path: String, scope_identity: String, span: Span, lexical_scope: SemSymbolScope?, symbols: ^[SemSymbol]) Never! {
     ^conversions: [SemSymbolConversion]{}
     base_name: type_name(base)
     if semindex_symbol_is_numeric(base) {
@@ -348,12 +348,12 @@ semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool
         conversions.push(SemSymbolConversion{method: semindex_symbol_conversion_method(base_name), source: base_name})
     }
     loop conversion in conversions {
-        fallible: checked_text_error != None || ranged || semindex_symbol_is_result(semindex_symbol_distinct_conversion_return(base_name, conversion.method))
+        fallible: dsl_error != None || ranged || semindex_symbol_is_result(semindex_symbol_distinct_conversion_return(base_name, conversion.method))
         qualified_name: "{owner}.{conversion.method}"
         failure: if fallible -> " String!" else -> ""
         ^signature: "{owner}.{conversion.method}(value: {conversion.source}) -> {owner}{failure}"
         ^summary: "Converts {conversion.source} to {owner}."
-        if checked_text_error == .Val(error) {
+        if dsl_error == .Val(error) {
             signature = "{owner}.{conversion.method}(value: {conversion.source}) -> {owner} {error}!"
             summary = "Validates {conversion.source} through {owner}.DSL."
         }
@@ -405,7 +405,7 @@ semindex_symbol_collect_conversions: fn(index: SemIndex, items: [Item], module_p
     loop item in items {
         if item == {
             .Distinct(definition) -> {
-                semindex_symbol_distinct_conversions(definition.name, definition.base, definition.range != None, semindex_symbol_checked_text_error(items, definition.name), module_path, scope_identity, definition.name_span, lexical_scope, ^symbols)
+                semindex_symbol_distinct_conversions(definition.name, definition.base, definition.range != None, semindex_symbol_dsl_error(items, definition.name), module_path, scope_identity, definition.name_span, lexical_scope, ^symbols)
             }
             .UnitFamily(family) -> {
                 // Canonical Time is the one fixed-carrier family that mints no

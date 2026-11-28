@@ -94,6 +94,7 @@ use {
         sema_comptime_available_constants,
         sema_comptime_available_constants_add,
         sema_comptime_available_version,
+        sema_comptime_body_publishes,
         sema_comptime_body_work_flush,
         sema_comptime_dsl_source,
         sema_comptime_key_set_add,
@@ -173,6 +174,7 @@ use {
         SEMA_PRELUDE_RULE_SOURCE_PATH,
         sema_dsl_reports,
         sema_dsl_parse_result_errors,
+        sema_dsl_run_absent,
         sema_cli_command_record,
         sema_marker_is_guest_export,
         sema_guest_runtime_binding,
@@ -1632,6 +1634,11 @@ JetDriverComptimeFunctionClosure: struct {
     // yet to land, and the closure waits on it
     // (jet_driver_comptime_site_waits).
     site_waits: Bool{false},
+    // The DSL literals a fresh function check of the closure stood in for,
+    // their staged runs (`parse`, `accepts`) not landed yet: the closure
+    // waits on each as on a site, and the item stages them
+    // (jet_driver_comptime_dsl_waits).
+    dsl_waits: [SemaDSLEvaluation]{[SemaDSLEvaluation]{}},
 }
 
 JetDriverComptimeWaitRow: struct {
@@ -2046,6 +2053,9 @@ jet_driver_comptime_function_closure: fn(
     local_value: Bool,
     diagnostics: ^[Diagnostic],
     item_diagnostic_start: Int,
+    // The DSL runs rejected so far: a literal that stages one reported, and
+    // its check waits on nothing (jet_driver_comptime_dsl_waits).
+    rejected_dsl: SemaComptimeKeySet,
     // Each breadth-first level of the queue is checked ahead on these
     // (jet_driver_comptime_closure_prefetch).
     threads: CompilerThreads,
@@ -2064,6 +2074,7 @@ jet_driver_comptime_function_closure: fn(
     ^foreign: [SemaCheckedForeignFunction]{}
     ^waiting: [String]{}
     ^site_waits: false
+    ^dsl_waits: [SemaDSLEvaluation]{}
     ^complete: true
     ^incomplete: [SemaTotalityRow]{}
     ^impurity: seeded.impurity
@@ -2090,10 +2101,18 @@ jet_driver_comptime_function_closure: fn(
         ^successors: [Int]{}
         obligation_mark: failure_closure.obligations.len()
         ^reused_row: -1
+        ^stale_row: -1
         checked_row: index.checked_at[node]
         if !settled_foreign && checked_row >= 0 {
             if checked_functions[checked_row].complete || checked_functions[checked_row].obligations_pending {
-                reused_row = checked_row
+                // A row whose DSL literal stood in for a run's value is
+                // stale: the function is checked again, and that check
+                // replaces the row once it waits on no run.
+                if jet_driver_comptime_holds_dsl_run(checked_functions[checked_row], rejected_dsl) {
+                    stale_row = checked_row
+                } else {
+                    reused_row = checked_row
+                }
             }
         }
         ^waiting_row: -1
@@ -2137,9 +2156,11 @@ jet_driver_comptime_function_closure: fn(
         // ran before that site's value did, so its body holds no binding for
         // the site's local: the closure waits on the site, and this check is
         // neither kept nor settled, so the function is checked again once
-        // the site has landed. The closure's other checks are kept for that
-        // next check of the item.
-        unlanded: fresh && jet_driver_comptime_site_waits(index, checked, request.key, ^waiting)
+        // the site has landed. A fresh check whose DSL literal stood in for
+        // its value waits on that literal's staged runs the same way. The
+        // closure's other checks are kept for that next check of the item.
+        ^unlanded: fresh && jet_driver_comptime_site_waits(index, checked, request.key, ^waiting)
+        if fresh && jet_driver_comptime_dsl_waits(checked, rejected_dsl, ^waiting, ^dsl_waits) -> unlanded = true
         if unlanded -> site_waits = true
         // A fresh check of a function with no row yet adds its row below,
         // which every later visit reuses.
@@ -2199,7 +2220,7 @@ jet_driver_comptime_function_closure: fn(
                 functions.push(function)
                 functions.extend(checked.conversions)
                 sema_comptime_failure_closure_add(graph, ^failure_closure, checked)
-                if index.checked_at[node] < 0 && !unlanded -> store = true
+                if (index.checked_at[node] < 0 || stale_row >= 0) && !unlanded -> store = true
             }
         }
         loop call in checked.calls {
@@ -2223,8 +2244,13 @@ jet_driver_comptime_function_closure: fn(
             }
         }
         if store {
-            index.checked_at[node] = checked_functions.len()
-            checked_functions.push(checked.move())
+            if stale_row >= 0 {
+                ^_: index.closure_rows.remove(stale_row)
+                checked_functions[stale_row] = checked.move()
+            } else {
+                index.checked_at[node] = checked_functions.len()
+                checked_functions.push(checked.move())
+            }
         }
         if settles {
             index.nodes[node] = JetDriverComptimeClosureNode{settled: true, row: index.checked_at[node], successors: successors, obligations: failure_closure.obligations.len() > obligation_mark}
@@ -2238,7 +2264,7 @@ jet_driver_comptime_function_closure: fn(
             complete = false
         }
     }
-    JetDriverComptimeFunctionClosure{functions: functions, waiting_dependencies: waiting, complete: complete, incomplete: incomplete, impurity: impurity, foreign: foreign, site_waits: site_waits}
+    JetDriverComptimeFunctionClosure{functions: functions, waiting_dependencies: waiting, complete: complete, incomplete: incomplete, impurity: impurity, foreign: foreign, site_waits: site_waits, dsl_waits: dsl_waits}
 }
 
 // The check jet_driver_comptime_prefetch made of node `node`'s function
@@ -2863,16 +2889,26 @@ jet_driver_comptime_run_result: fn(
 // is the check the run would make now: none of its dependencies has a value
 // in `available`, which counts every value landed so far (a check reads only
 // the constants it references, and each referenced constant without a value
-// then is a dependency, so one with a value now landed since), and no
+// then is a dependency, so one with a value now landed since), no
 // dependency's type has landed since, which leaves it one the batch computes
-// (jet_driver_comptime_type_land). Taken once: the caller moves its precheck
-// in and leaves it None, so a retried item checks again.
-jet_driver_comptime_prechecked: fn(precheck: ^^SemaComptimeItemCheck?, available: SemaComptimeAvailableConstants, batch: JetDriverComptimeBatch, typed_from: Int) -> SemaComptimeItemCheck? {
+// (jet_driver_comptime_type_land), and no DSL run it stages is in
+// `accepted_dsl` (its literal reads the landed run, for which a precheck
+// made before the landing stood in). Taken once: the caller
+// moves its precheck in and leaves it None, so a retried item checks again.
+jet_driver_comptime_prechecked: fn(precheck: ^^SemaComptimeItemCheck?, available: SemaComptimeAvailableConstants, batch: JetDriverComptimeBatch, typed_from: Int, accepted_dsl: SemaComptimeKeySet) -> SemaComptimeItemCheck? {
     check: precheck.move() ?? return None
     if jet_driver_comptime_any_available(available, check.dependencies) -> return None
     if available.typed > typed_from {
         loop dependency in check.dependencies {
             if jet_driver_comptime_batch_computed(batch, dependency) -> return None
+        }
+    }
+    if check.request == .Val(request) {
+        loop call in request.calls {
+            if call.dsl == .Val(evaluation) {
+                staged: sema_comptime_dsl_source(evaluation)
+                if sema_comptime_key_set_has(accepted_dsl, staged.module_identity, staged.key) -> return None
+            }
         }
     }
     Val(check.move())
@@ -2892,7 +2928,7 @@ jet_driver_comptime_apply_landed: fn(environment: ^SemaScopeEnvironment, program
         if values[value_index].kind == SemaComptimeItemKind.Constant {
             landed.push(values[value_index])
         }
-        if values[value_index].kind == SemaComptimeItemKind.BodyExpression {
+        if sema_comptime_body_publishes(values[value_index].kind) {
             body_values_changed = true
         }
     }
@@ -3234,6 +3270,37 @@ jet_driver_comptime_site_waits: fn(index: JetDriverComptimeRunIndex, checked: Se
         }
     }
     found
+}
+
+// Adds to `waiting` the key of each DSL run the function check `checked`
+// stages, and to `dsl` its evaluation; true when it added one. A literal
+// stages a run only while it stands in for its value, whose run has not
+// landed in the check's publication (sema_expression_dsl_literal), so the
+// check waits for it, unless the run was rejected, which reported already.
+jet_driver_comptime_dsl_waits: fn(checked: SemaComptimeFunctionResult, rejected_dsl: SemaComptimeKeySet, waiting: ^[String], dsl: ^[SemaDSLEvaluation]) -> Bool Never! {
+    ^found: false
+    loop call in checked.calls {
+        evaluation: call.dsl ?? skip
+        staged: sema_comptime_dsl_source(evaluation)
+        if sema_comptime_key_set_has(rejected_dsl, staged.module_identity, staged.key) -> skip
+        jet_driver_comptime_wait_add(^waiting, staged.key)
+        // copy: the closure stages the run while the check keeps its request.
+        dsl.push(evaluation.copy())
+        found = true
+    }
+    found
+}
+
+// Whether the function check `checked` stages a DSL run that was not
+// rejected: its literal stood in for the run's value, so the check is stale
+// once the run lands (jet_driver_comptime_dsl_waits).
+jet_driver_comptime_holds_dsl_run: fn(checked: SemaComptimeFunctionResult, rejected_dsl: SemaComptimeKeySet) -> Bool Never! {
+    loop call in checked.calls {
+        evaluation: call.dsl ?? skip
+        staged: sema_comptime_dsl_source(evaluation)
+        if !sema_comptime_key_set_has(rejected_dsl, staged.module_identity, staged.key) -> return true
+    }
+    false
 }
 
 // Whether a function check recorded since row `mark` of `checked_functions`
@@ -3685,7 +3752,9 @@ jet_driver_comptime_flush: fn(
                 flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
                 return flushed
             }
-            if value == .Failed(report) {
+            // An `accepts` verdict that accepts its hole is a clean None: it
+            // lands as the run's value, as a refusal's reason does.
+            if value == .Failed(report) && !sema_dsl_run_absent(evaluation, value) {
                 diagnostics.extend(loop diagnostic in sema_dsl_reports(graph, source.module_identity, evaluation.ty, evaluation.source_expression, report, evaluation.span, evaluation.code, evaluation.what, evaluation.fix) -> jet_driver_attach_registration_source_location(diagnostic, graph, source.module_identity))
                 flushed.rejected = true
                 skip
@@ -4376,7 +4445,7 @@ jet_driver_comptime_run: fn(
                 if request.trace_sink == .Val(sink) {
                     sink.begin_item("comptime.check", source.source_file, source.name)
                 }
-                ^checked_item: jet_driver_comptime_prechecked(precheck, available, batch, prechecked_typed) ?? sema_check_comptime_item(^environments[0], programs[0], ^comptime_scopes, available, source)
+                ^checked_item: jet_driver_comptime_prechecked(precheck, available, batch, prechecked_typed, accepted_dsl) ?? sema_check_comptime_item(^environments[0], programs[0], ^comptime_scopes, available, source)
                 jet_driver_comptime_merge_item_delta(^programs[0], ^checked_item)
                 jet_driver_trace_step_end(request.trace_sink, "comptime.check", 1)
                 precheck = None
@@ -4592,7 +4661,7 @@ jet_driver_comptime_run: fn(
                 if request.trace_sink == .Val(sink) {
                     sink.begin_item("comptime.closure", source.source_file, source.name)
                 }
-                ^closure: jet_driver_comptime_function_closure(^environments[0], ^programs[0], ^comptime_scopes, available, ^run_index, ^memory_plan, values, ^checked_functions, comptime_request, source.module_value || source.local_value, source.local_value, ^diagnostics, item_diagnostic_start, request.compiler_threads)!
+                ^closure: jet_driver_comptime_function_closure(^environments[0], ^programs[0], ^comptime_scopes, available, ^run_index, ^memory_plan, values, ^checked_functions, comptime_request, source.module_value || source.local_value, source.local_value, ^diagnostics, item_diagnostic_start, rejected_dsl, request.compiler_threads)!
                 jet_driver_trace_step_end(request.trace_sink, "comptime.closure", closure.functions.len() + closure.rows.len())
                 // A value computed ahead whose closure checked a function
                 // holding a `#run` site of a body is not computed ahead: no
@@ -4712,6 +4781,13 @@ jet_driver_comptime_run: fn(
                     }
                     loop dependency in closure.waiting_dependencies {
                         jet_driver_comptime_wait_add(^dependencies, dependency)
+                    }
+                    // The DSL runs its functions' literals wait on run ahead
+                    // of its next check.
+                    loop evaluation in closure.dsl_waits {
+                        if jet_driver_comptime_dsl_source_add(^next_pending, ^known_sources, evaluation) {
+                            made_progress = true
+                        }
                     }
                     // A wait on a body site is checked again next pass: a
                     // site's value never joins the available constants.

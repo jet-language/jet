@@ -80,19 +80,27 @@ priv expand_items: fn(with_hole: Bool, is_enum: Bool) -> [Item] {
     program.items
 }
 
-#Test("hole-bearing grammar generates parse_parts and check_parts while hole-free grammar omits both") {
+#Test("hole-bearing grammar generates parse_parts and a DSLParseResult check_parts while hole-free grammar omits both") {
     with_holes_items: expand_items(true, false)
     ^with_holes_parse: false
     ^with_holes_parse_parts: false
     ^with_holes_check_parts: false
     ^checked_helpers: 0
+    ^check_parts_result: ""
     bool_never: Val(Type.Result{ok: Type.Bool, err: Type.Named{name: "Never"}})
+    never: Type.Named{name: "Never"}
     loop item in with_holes_items {
         if item == .Struct(def) && def.name == "Item" {
             loop method in def.methods {
                 if method.name == "parse" -> with_holes_parse = true
                 if method.name == "parse_parts" -> with_holes_parse_parts = true
-                if method.name == "check_parts" -> with_holes_check_parts = true
+                if method.name == "check_parts" {
+                    with_holes_check_parts = true
+                    if method.return_type == .Val(.Result(ok, err)) {
+                        if ok == .Apply(name, _) -> check_parts_result = name.copy()
+                        assert_eq("{err:Debug}", "{never:Debug}")
+                    }
+                }
             }
         }
         if item == .Func(func) {
@@ -105,6 +113,7 @@ priv expand_items: fn(with_hole: Bool, is_enum: Bool) -> [Item] {
     assert(with_holes_parse)
     assert(with_holes_parse_parts)
     assert(with_holes_check_parts)
+    assert_eq(check_parts_result, "DSLParseResult")
     assert_eq(checked_helpers, 3)
 
     without_holes_items: expand_items(false, true)
