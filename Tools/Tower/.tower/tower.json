@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115614,
+    "rev": 115620,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -63502,7 +63502,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T16:06:40.188Z",
-      "updated": "2026-11-28T20:03:14.574Z",
+      "updated": "2026-11-28T21:11:59.510Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 8
     },
@@ -64128,7 +64128,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T18:45:49.293Z",
-      "updated": "2026-11-28T16:45:09.990Z",
+      "updated": "2026-11-28T21:12:00.576Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 3
     },
@@ -64480,7 +64480,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T19:19:25.407Z",
-      "updated": "2026-11-28T16:34:53.712Z",
+      "updated": "2026-11-28T21:12:01.683Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
@@ -64841,7 +64841,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:06.305Z",
-      "updated": "2026-11-28T20:42:44.779Z",
+      "updated": "2026-11-28T21:12:03.647Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
@@ -122344,177 +122344,210 @@
       "id": "D-STRING-ONE1",
       "cardId": "c0gtkt1o",
       "group": "library",
-      "title": "Text is built in one String, grown in place with += and a proposed push; kept versions, failures and streaming follow one set of rules",
-      "situation": "Programs often build text by appending pieces in a loop. Jet can already grow a String, but callers need clear append methods and a warning when retained copies make growth expensive. The owner chose one String type rather than a separate builder or a rename. We recommend that choice while preserving recoverable allocation failures; byte validation below is a separate proposal.",
-      "gist": "Should programs build text by growing one String in place, with a separate builder type, or by joining pieces?",
-      "lesson": "Building text means appending pieces, often in a loop. Jet grows a String in place with `+=` today. Java and Go use a separate builder type; Python joins a list. The owner settled on one String. This ballot proposes its methods, failure rules, and fixes for slow kept versions.",
-      "explainer": "A String is UTF-8 text. `+=` appends to a changeable String in place, growing its buffer when needed. A builder is a separate type that only appends, then turns into a String at the end. A Writer is anything bytes can be written to: the screen, a file or a socket.",
-      "story": "Mina writes a report line by line: `^out: \"\"`, then `out += \"{name}: {score}\\n\"` in a loop. She also keeps each partial report in a history list for an undo view, and wants that loop to stay fast.\n\nIf the report is only printed, the same render code should write straight to the screen instead of building text at all.",
-      "inWild": "Rust grows `String` in place with `push_str`, and `String` implements `fmt::Write`.\nGo's `strings.Builder` and Java's `StringBuilder` are separate builder types.\nPython strings are immutable; `''.join(parts)` builds text from a list.",
-      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), probe st1 builds `[[[]` with `out.reserve(5)` and `out += \"[\"`, and `try_push(\"x\")!` appends. Probe st2: `push` and `push_byte` are UnknownMethod. Probe st4: `a + b` on text is Jet.OperatorTypeMismatch. Probe st3 keeps each version with `history.push(log.copy())` and prints 3 and 012; without `.copy()` it is Jet.MoveWithoutMarker.\n\nSettled by the owner. On 2026-11-27 the owner chose one String type, still named String, built in place, with no builder. Owed with it were a warning for quadratic growth and a streaming Writer. Everything else below is this ballot's proposal: the method names, the ASCII rule, appending at a shared end, and the Writer details.\n\nToday's runtime. A String value carries its own data pointer and length, plus the counted block it holds (Compiler/JetRuntime/Source/Text.jet:17-32). An append writes in place only when the value is the block's sole owner with spare room (Text.jet:702-722); otherwise it copies into a new buffer. So a loop that keeps `log.copy()` copies the whole text on every append.\n\nA, appending, proposed. `+=` stays the operator form; text is joined by interpolation, and `+` stays refused. `push(text)` is the method form, as on lists, and takes any text, so `out.push(\"é\")` appends two bytes. `push_byte(b)` appends one ASCII byte; a byte of 128 or more fails with the String unchanged, and a constant one is a compile error.\n\nFailures, ratified by D-ALLOC-FAIL1=C. Every allocating text form, including `+=`, `reserve`, `push` and interpolation, returns a recoverable AllocError through ordinary propagation, leaving the String unchanged. The mark an operator like `+=` carries follows that ruling's cutover for lists too; text adds no rule of its own. `try_push` merges into `push`.\n\nA, appending at a shared end, proposed. A heap block's length word becomes its committed end; bytes before it never change. A holder whose own length equals that end, with spare room, claims the new bytes by compare-and-swap on the word, then writes them. No other holder can see them: each reads only up to its own length, and a longer copy exists only after the append returns.\n\nLosers and growth. A holder that loses the swap, or is not at the end, copies its own bytes into a new buffer, as today. With no room, the appender moves to a new block twice as large, as sole owner; older holders keep the old block, so no live text moves. Along one chain of appends, total copying stays linear; a second chain grown from a kept copy copies whenever it loses. Self-append reads only below the end; slices and views always copy.\n\nThe cache. The block's cache word holds facts about its whole committed text, used only by a holder whose length equals the end (Text.jet:406-427). After a shared append, the appender swaps in a reserved value meaning no cache, and cache writers store only by compare-and-swap from empty. So a stale fact never lands later.\n\nThe cost. A block grown while shared stops caching, so `len()` on any of its holders, the growing text included, recounts the scalars each time. Code that needs a length in such a loop keeps a count instead, adding each piece's `len()` as it appends. The warning also flags `len()` inside a loop that keeps copies of a growing String.\n\nObligations. A claim happens only when room exists, so no allocation follows a claim. Goldens on O0, O1, O2 and web, plus a threaded stress test, cover kept-version content, two holders appending at one end and appends racing reads. They also cover growth with kept versions, the no-cache value, self-append and allocation failure. Until these pass, kept versions cost what they cost today.\n\nThe warning, owed. It flags a loop that grows both a kept copy and its original, and a loop that rebuilds text around itself, such as `s = \"{piece}{s}\"`. Until the obligations pass, it also flags any loop that keeps copies of a growing String. Its fixes are for review: a list join, a Writer, or the history below.\n\nHistory without copies, today. Keep one log plus each version's end, adding each piece's byte count, and cut a version with `byte_slice` when needed. Probe st5 grows `log` by `\"{i}é\"` three times, and `log.byte_slice(0..<ends[1])` prints `0é1é`. A slice over 23 bytes shares the log's bytes; a shorter one is copied inline (Text.jet:516-527). It works under every option.\n\nString as a Writer, proposed. String implements the ratified Writer trait as a text sink. `write_bytes` appends only whole, valid UTF-8; a character split across two calls fails at the first, with the String unchanged. Invalid bytes give `IOError.InvalidInput` and a refused allocation `IOError.ResourceLimit`, both with static context text, so reporting allocates nothing. `flush` does nothing. Byte encoders write into `[U8]` and convert once.\n\nB adds `StringBuilder.new()`, appends, and `finish()`, which moves the buffer into a String. A kept version is `b.to_string()`, which shares the built prefix as Go's `String()` does, using A's shared-end rule. B shares A's failures and Writer, so it differs only by type: a function taking String needs `to_string()` at each boundary, and the owner rejected the second type.\n\nC keeps String immutable. Text known at once is one interpolation or a stream, with no list. Incremental text collects pieces and joins once. Each of Mina's kept versions is a new string, quadratic as in Python, and the end-and-slice history applies here too. C drops the in-place `+=` that works today.\n\nSources. Rust String: https://doc.rust-lang.org/std/string/struct.String.html. Go strings.Builder: https://pkg.go.dev/strings#Builder. Java StringBuilder: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/StringBuilder.html. Python str.join: https://docs.python.org/3/library/stdtypes.html#str.join.",
+      "title": "One String: engineer fast two-ended growth and snapshots, or change its internal representation?",
+      "situation": "The owner chose one String grown in place, no builder, plus a growth warning and streaming Writer. A makes one continuing append/prepend history efficient, including retained versions and scalar lengths. It does not make arbitrary branching histories cheap. D is the missing alternative: one public String with persistent segmented storage internally.",
+      "gist": "Keep String flat and make common growth fast, or allow segmented storage to make arbitrary histories cheaper?",
+      "lesson": "A warning does not remove copying. A can remove repeated copying for a single history growing at either end. Arbitrary edits and branching histories still force copies if each String must remain contiguous. That is a representation choice, not an impossibility for every one-String design.",
+      "explainer": "A retained version is a String copied into an undo history. Today copying can share storage; the next edit then copies the bytes. A keeps published bytes immutable and grows only outside them. D instead shares tree segments, flattening when contiguous bytes are requested.",
+      "story": "Mina appends report lines, keeps each version, then prepends headers while keeping those versions too. A supports both growing edges without copying each old report. If she repeatedly edits the middle or branches from old reports, A copies; D can share unchanged segments.",
+      "inWild": "These are different trade-offs, not proof of a winner. A contiguous representation favors direct byte access. Persistent segmented storage favors branching histories and edits, but may need allocation and copying when a contiguous view is requested.",
+      "detail": "Verified baseline: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch1/C/jet, jet a0.0.46-dev, sha256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443; JET_TOOLCHAIN_ROOT=<dev-worktree>. Source paths below are relative to that root, not the main checkout. Independently run fixtures/logs: $TMPDIR/solrev/string/{t,prepend,hist,len,st1,st2,st3,st4,st5}.jet/.log. Successful fixtures exercise append, prepend, retained versions and slicing; st2 rejects String push/push_byte; st4 rejects text +. len prints 5 6 for héllo. No old timing or foreign-compiler receipt is carried forward.\n\nToday's mechanism: Compiler/JetIR/Source/BuildExpr.jet:4222-4279 recognizes restricted owned self-append, not the mirror prepend. Compiler/JetRuntime/Source/Text.jet:880-945 concatenates by copying and appends in place only when eligible; :1016-1018 requires uniqueness. Copy itself is not a full-text copy: :860-873 increments a reference count or creates a view. Repeated retained growth incurs copying at the edit. The representation is 24 bytes (:16-32); long slices can share storage (:516-533). Current whole-text caches apply only to a matching whole range (:406-426). These mechanisms, not timings, explain the copying costs.\n\nOwner receipt: $JET_SCRATCH_ROOT$TMPDIR/orch/ballots/7055-one-string.owner.txt, 2026-11-27, selects one String with push/+=/push_byte, no builder, warning and streaming Writer. It does not forbid a segmented implementation behind that same type. Every option keeps that public choice.\n\nA is proposed, not implemented. A block owns a capacity, an immutable published interval and a private writer lock. Each String stores its own start and length. An append/prepend whose endpoint matches the block's corresponding frontier may extend outside the published interval even with retained readers.\n\nWriters serialize both edges, prepare bytes and metadata, then publish the enlarged interval before returning the new holder. Existing holders read only their own immutable range. A non-frontier edit, conflicting branch or exhausted capacity copies to a new block. Allocation and validation happen before publication; failure leaves the original String unchanged. Do not call a CAS reservation a committed end before its bytes exist.\n\nGrowth reserves capacity geometrically on either side. Reallocation copies the current range and leaves proportional spare room on the edge that grew; alternating edges must obey the same geometric budget. Total copied/allocated bytes are amortized linear in bytes added along one continuing two-ended history, even when earlier versions are kept. This is not a guarantee for all forks or interior edits. Inline values remain inline when possible. Block metadata may grow; the 24-byte value need not.\n\nScalar lengths: extensible blocks use a separate rank table, not the old whole-block cache. At fixed allocation-relative 4096-byte boundaries it records the signed count of UTF-8 leading bytes relative to an origin. A holder's scalar length is rank(end)-rank(start), with at most 4095 residual bytes scanned at each endpoint (8190 total), or the whole range if shorter. Endpoints must be scalar boundaries.\n\nThe writer initializes newly covered entries before publishing a longer holder; published entries are immutable. Preallocated table slots cover headroom too. Never read an entry outside the published interval. This handles shifted starts, slices and prepend histories, unlike checkpoints indexed only by holder length. Table payload is 8 bytes per 4096 bytes of capacity; headers, padding and unused capacity also cost space.\n\nLowering extends the existing self-append path to prepend and both-ended interpolation. Evaluate all interpolated expressions once in source order before mutation, including expressions reading s. Preserve aliases, error propagation and cleanup. If a shape cannot use the fast path it retains ordinary interpolation semantics; the complexity promise is only for qualifying end growth, not arbitrary formatting work.\n\nPublic push(text) appends text. push_byte(b) means one raw ASCII byte, not a Latin-1 scalar: non-ASCII input fails validation without mutation. Compile-time known invalid input is diagnosed under the ordinary constant-validation rule, not a second method. This raw-byte interpretation is an owner choice; allocation can still fail for an ASCII constant. No try_push alias is added.\n\nAll allocating forms follow D-ALLOC-FAIL1=C, including implicit interpolation allocation, clone/growth and new APIs: recoverable allocation errors, unchanged original on failed mutation, and the same failure-mark cutover as lists. D-FAIL-VISIBLE2 and D-FAIL-INFER-MARK1 govern call marks; no text-only exception. String's direct D-BYTE-TRAITS2 Writer accepts only complete valid UTF-8 chunks, fails invalid input, and has a no-work flush because it retains no partial sequence.\n\nThis deliberately rejects a character split across calls. A buffering Writer adapter could instead retain up to three pending bytes outside String and report truncation on flush; the 24-byte value does not make that impossible. Choosing direct whole-chunk validation avoids hidden pending text but costs chunking flexibility. Error payloads must fit the existing ratified error contracts without allocating while reporting allocation failure; new variant names are not silently introduced here.\n\nB shares append-frontier histories but omits prepend headroom and rank tables. It accepts repeated prepend copies and repeated scalar scans in exchange for less runtime state. C keeps today's runtime and adds the owner's methods/Writer/warning. It accepts retained-growth and prepend copies to avoid representation work. Warnings explain these costs; they do not eliminate them.\n\nD uses one public String with adaptive flat/segmented persistent storage and cached byte/scalar subtree counts. Path-copying balanced nodes makes arbitrary edits and branches proportional to changed bytes plus tree height; snapshots share nodes. Flat leaves retain the small/flat fast path. Byte iteration need not flatten. A contiguous view or foreign pointer request materializes and caches flat storage, with recoverable allocation failure and lifetime-safe pinning.\n\nAll callers assuming direct storage must migrate; the carrier can remain 24 bytes but its old internal interpretation is not promised. This is a real alternative, not a forbidden builder. It trades flat access latency, metadata, retained flattened copies and flatten allocation effects for cheaper arbitrary histories. Repeated flattening after every edit can still copy quadratic total bytes.\n\nNew surface: String push/push_byte and its Writer conformance are proposed APIs, not current methods or new punctuation. String, +=, interpolation, ^, copy, byte_slice, len and count_bytes use existing syntax. Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:267 registers String; the registry has no String push/push_byte contract. Register new API contracts under I7 before implementation. No builder, try_push alias, new join operator or second failure-mark rule (I8).\n\nAcceptance, not claimed results: O0/O1/O2/web tests for two-ended retained histories, shifted slices, UTF-8 boundaries crossing checkpoints, aliases and self-referential interpolation, races on both edges, allocation failure and cleanup. Measure synchronization/headroom/table costs against B/C, and edit/flatten workloads against D. No temporary copy fallback may be advertised as meeting A's complexity contract. The warning remains advice for the chosen flat representation's costly patterns, not a proof that D is impossible.",
       "options": [
         {
           "key": "A",
-          "name": "One String, grown in place",
-          "detail": "Build text in a changeable String with `+=`, and the proposed `push` and ASCII-only `push_byte`. Proposed: a holder at the end of a shared block appends in place, String is a text Writer, and a warning flags quadratic loops.",
-          "technical": "Merge `try_push` into `push`; add `push_byte`; committed-end compare-and-swap; a no-cache value after shared growth; Writer impl; the warning. Goldens on every tier plus a threaded stress test.",
-          "code": "^out: \"\"\nloop p in players -> out += \"{p.name}: {p.score}\\n\"\nout.push(\"é\")       // proposed\nout.push_byte(10)   // proposed: ASCII only\nprint(out)"
+          "name": "Flat String, two-ended shared growth",
+          "detail": "Make one continuing append/prepend history amortized linear in added bytes, with retained versions and bounded scalar-length work. Accept copies for conflicting forks and middle edits.",
+          "technical": "Proposed two-ended immutable intervals, serialized writers, geometric capacity, endpoint rank tables and semantics-preserving interpolation lowering; owner's APIs and Writer.",
+          "code": "// proposed; one continuing history, including retained prepends\nout = \"{header}{out}\"\nhistory.push(out.copy())"
         },
         {
           "key": "B",
-          "name": "A separate builder",
-          "detail": "A `StringBuilder` appends, then `finish()` moves its buffer into a String. A kept version is `b.to_string()`, sharing the built prefix as Go does. Same failure, Writer and shared-end rules as A.",
-          "technical": "New builder type sharing String's growth code; finish moves the buffer; to_string shares the prefix by A's shared-end rule.",
-          "code": "^b: StringBuilder.new()   // proposed\nloop p in players -> b.push(\"{p.name}\\n\")\nout: b.finish()"
+          "name": "Shared append frontier only",
+          "detail": "Share retained append growth. Accept prepend copying and scalar rescans to avoid headroom and rank metadata.",
+          "technical": "Proposed serialized append-frontier publication, plus owner's APIs/Writer/warning; no claim that warning removes the costs.",
+          "code": "// proposed: prepend still copies\nout = \"{header}{out}\""
         },
         {
           "key": "C",
-          "name": "Immutable text, joined",
-          "detail": "String stays immutable. Text known at once is one interpolation or a stream; incremental text collects pieces and joins once.",
-          "technical": "Retire `+=` on text and `try_push`; `join` stays.",
-          "code": "^parts: [String]{}\nloop p in players -> parts.push(\"{p.name}\\n\")\nout: parts.join(\"\")"
-        }
-      ],
-      "comparisons": [
-        {
-          "lang": "Rust",
-          "note": "String grows in place and implements fmt::Write, so formatting code can target it. https://doc.rust-lang.org/std/string/struct.String.html",
-          "code": "let mut out = String::new();\nfor p in &players { out.push_str(&p.name); }\nwrite!(out, \"end\")?;"
+          "name": "Keep runtime, add the owner's APIs",
+          "detail": "Least representation work; callers pay copying costs for prepend and retained growth.",
+          "technical": "Proposed push/push_byte, Writer and warning; current storage behavior.",
+          "code": "// proposed API; retained growth can copy\nout.push(piece)\nhistory.push(out.copy())"
         },
         {
-          "lang": "Go",
-          "note": "strings.Builder is a separate type with a final String call. https://pkg.go.dev/strings#Builder",
-          "code": "var b strings.Builder\nfor _, p := range players { b.WriteString(p.Name) }\nout := b.String()"
+          "key": "D",
+          "name": "One String, adaptive persistent segments",
+          "detail": "Share arbitrary edits and branches internally; flatten only for a contiguous view. No builder or second public text type.",
+          "technical": "Proposed balanced persistent nodes, cached lengths, flat leaves and cached fallible materialization; migrate all direct-storage callers.",
+          "code": "// proposed representation; unchanged public syntax\nout = \"{header}{out}\"\nhistory.push(out.copy())"
         }
       ],
+      "comparisons": [],
       "rec": "A",
       "recommendation": {
-        "why": "The owner settled on one String. A keeps today's `+=`, gives one failure rule with lists, can make kept versions linear, and lets render code stream through Writer.",
+        "why": "Prefer predictable contiguous reads and shared slices while fixing both ends of a continuing history. D is stronger for arbitrary branching edits; it loses only if flat access and avoiding flatten effects matter more.",
         "gains": [
-          "One text type for building and passing text.",
-          "Kept versions can append without copying."
+          "Retained append and prepend histories avoid copying every version.",
+          "Scalar lengths work for shifted ranges, not only prefixes.",
+          "One String, owner's APIs, and no new join syntax."
         ],
         "losses": [
           {
-            "loss": "Growth not at the end, like prepending, stays quadratic.",
-            "mitigation": "The warning flags those loops and offers a list join or a Writer."
+            "loss": "Middle edits and conflicting forks still copy.",
+            "mitigation": "OWNER CHOICE: keep contiguous storage rather than D. Conditional lower bound only: inserting at offset 0 into a full n-byte flat buffer moves n bytes; P+a and P+b cannot both occupy the same flat bytes at offset |P|. This does not rule out segmented String. A warning is advice, not elimination."
           },
           {
-            "loss": "After shared growth, `len()` recounts the text each time.",
-            "mitigation": "Keep a count by adding each piece's `len()`; the warning flags `len()` in such loops."
+            "loss": "Raw push_byte rejects non-ASCII input.",
+            "mitigation": "OWNER CHOICE: raw byte identity plus always-valid UTF-8 rather than encoding the byte as a Latin-1 scalar. Under that contract success for 0xFF alone is impossible. Ordinary failure inference handles validation; allocation may fail even for constants."
+          },
+          {
+            "loss": "Direct String Writer rejects UTF-8 split across calls.",
+            "mitigation": "OWNER CHOICE: immediately valid text without hidden pending data. A buffering adapter can retain a partial sequence outside String; direct whole-chunk semantics are not forced by the value layout."
+          },
+          {
+            "loss": "More metadata, spare capacity and writer synchronization than B/C.",
+            "mitigation": "OWNER CHOICE: spend runtime space and synchronization to avoid caller-side history encodings and quadratic copies. No assertion that A is fastest for every workload."
+          },
+          {
+            "loss": "Allocating text forms remain fallible.",
+            "mitigation": "IMPOSSIBLE to promise success under the unchanged recoverable-allocation contract: a request exceeding available memory cannot both succeed and preserve its result. D-ALLOC-FAIL1=C applies uniformly, not via a text-only mark."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B splits text into a second type the owner rejected, adding `to_string()` at every boundary."
+            "reason": "Less state, but repeated prepend and scalar scans remain a real owner-chosen cost."
           },
           {
             "key": "C",
-            "reason": "C drops today's in-place `+=`, so incremental text needs a list and kept versions copy."
+            "reason": "Least runtime work, but retained growth still copies. End-offset histories shift bookkeeping to users."
+          },
+          {
+            "key": "D",
+            "reason": "Best for arbitrary editing histories; contiguous views introduce materialization latency, memory and allocation effects. Prefer A only if those flat-read properties outweigh branching-edit efficiency."
           }
         ],
-        "tradeoff": "One text type, with proposed fast kept versions and warnings where growth cannot be linear."
+        "tradeoff": "A favors flat reads and continuing histories; D favors arbitrary edits. Neither dominates."
       },
       "hybrid": null,
-      "ballotMode": "short",
+      "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
-      "reviewPasses": null,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired shared-copy and linearity overclaims, the prepend, publication and checkpoint protocols, false UTF-8 and layout impossibilities, and stale receipts, and added a segmented option D."
+      },
       "checkInstructions": null,
       "surface": {
-        "gist": "Should programs build text by growing one String in place, with a separate builder type, or by joining pieces?",
-        "lesson": "Building text means appending pieces, often in a loop. Jet grows a String in place with `+=` today. The owner settled on one String; its new methods, kept-version speedup and Writer support are proposals here.",
+        "gist": "Keep String flat with fast shared growth at both ends, or use persistent segments internally?",
+        "lesson": "A warning does not remove copies. Fix continuing histories in the runtime, and state the remaining representation trade-off.",
         "trio": {
           "current": {
-            "note": "Today `+=` grows a String in place.",
-            "code": "^out: \"\"\nloop _ in 0..<3 -> out += \"[\"\nprint(out)"
+            "note": "Verified current program. Prepend is not the self-append fast path; concatenation copies bytes. No timing claim.",
+            "code": "run: fn() {\n    ^out: \"\"\n    loop _ in 0..<400000 {\n        out = \"x{out}\"\n    }\n    print(out.count_bytes())\n}"
           },
           "wild": {
-            "lang": "Go",
-            "note": "Go builds text with a separate builder type.",
-            "code": "var b strings.Builder\nb.WriteString(\"[\")\nout := b.String()"
+            "lang": "Representation trade-off",
+            "note": "Persistent segments are a proposed alternative inside the same String type, not a second builder.",
+            "code": "// proposed D: unchanged source; share unchanged segments\nout = \"{header}{out}\""
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "One String, grown in place",
-            "gist": "`+=` plus proposed `push`; String is a Writer.",
+            "name": "Flat, shared at both ends",
+            "gist": "Fast continuing histories and bounded scalar-length work.",
             "gains": [
-              "One text type.",
-              "Kept versions can stay linear."
+              "Retained appends and prepends share bytes."
             ],
             "losses": [
-              "Prepend loops stay quadratic, with a warning."
+              "Middle edits/forks copy; metadata and synchronization."
             ],
             "proposed": {
-              "code": "^out: \"\"\nloop p in players -> out += \"{p.name}\\n\"\nout.push(\"é\")   // proposed"
+              "code": "// proposed\nout = \"{header}{out}\"\nhistory.push(out.copy())"
             }
           },
           {
             "key": "B",
-            "name": "A separate builder",
-            "gist": "Append to a builder, then `finish()` into a String.",
+            "name": "Share append frontier only",
+            "gist": "Less runtime state; prepend and length costs remain.",
             "gains": [
-              "Builder and finished text are distinct."
+              "Retained append histories share bytes."
             ],
             "losses": [
-              "A second type; `to_string()` at boundaries."
+              "Prepend copies; lengths can rescan."
             ],
             "proposed": {
-              "code": "^b: StringBuilder.new()   // proposed\nb.push(\"[\")\nout: b.finish()"
+              "code": "// proposed\nout += piece"
             }
           },
           {
             "key": "C",
-            "name": "Immutable text, joined",
-            "gist": "Interpolate, stream, or collect pieces and `join`.",
+            "name": "Keep runtime",
+            "gist": "Add owner's methods and Writer without storage work.",
             "gains": [
-              "No in-place text writes."
+              "Least representation work."
             ],
             "losses": [
-              "No `+=`; kept versions copy."
+              "Retained growth and prepend copy."
             ],
             "proposed": {
-              "code": "out: parts.join(\"\")"
+              "code": "// proposed\nout.push(piece)"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Persistent segments inside String",
+            "gist": "Cheap arbitrary histories; flatten for contiguous views.",
+            "gains": [
+              "Share unchanged parts across edits and branches."
+            ],
+            "losses": [
+              "Tree metadata and fallible flattening."
+            ],
+            "proposed": {
+              "code": "// proposed; same public String\nhistory.push(out.copy())"
             }
           }
         ],
         "recommendation": {
-          "why": "The owner settled on one String. A keeps today's `+=`, can make kept versions linear, and streams through Writer.",
+          "rec": "A",
+          "why": "Prefer flat reads while fixing both ends of a continuing history. D remains a strong alternative.",
           "gains": [
-            "One text type, one failure rule."
+            "Fast retained two-ended growth.",
+            "Bounded length queries on shifted ranges."
           ],
           "losses": [
             {
-              "loss": "Prepend loops stay quadratic.",
-              "mitigation": "A warning offers a list join or a Writer."
+              "loss": "Middle edits and conflicting forks copy.",
+              "mitigation": "OWNER CHOICE: flat storage over D's segmented storage; not impossible for all String designs."
             },
             {
-              "loss": "After shared growth, `len()` recounts.",
-              "mitigation": "Add up each piece's `len()`; a warning flags it."
+              "loss": "Writer chunking, raw-byte validation and runtime state have costs.",
+              "mitigation": "OWNER CHOICE: immediately valid text and shared growth, not layout-forced restrictions. Allocation stays fallible uniformly."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B adds a second text type."
+              "reason": "Leaves prepend and scalar rescans."
             },
             {
               "key": "C",
-              "reason": "C drops `+=`; kept versions copy."
+              "reason": "Leaves retained-growth copies."
+            },
+            {
+              "key": "D",
+              "reason": "Contiguous views may allocate and flatten; choose D if arbitrary edits matter more."
             }
           ],
-          "tradeoff": "One text type; warnings where growth can't be linear.",
-          "rec": "A"
+          "tradeoff": "Flat-read predictability versus arbitrary-edit sharing; neither dominates."
         }
       },
       "reports": [
         {
           "title": "Zero-magic memory trio review",
           "path": "Docs/Audits/2026-11-27-zero-magic-memory-trio-review.md",
-          "note": "Section 2.2(3): unique growth, kept snapshots, and the owed warning."
+          "note": "Historical report only; independently verified baseline and owner receipt are in this ballot."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -123460,144 +123493,147 @@
       "id": "D-WEAK-STALE-WRITE1",
       "cardId": "c0nnf642",
       "group": "syntax",
-      "title": "A write through ?. skips silently when its target is missing, on optionals, weak handles and optional lookups alike; a lint flags only a skipped part with effects",
-      "situation": "The memory work lets a write go through `?.`, as in `bob.parent?.hp -= 1` on a weak link and an optional store lookup; no Jet version accepts either yet. One law must say what happens when the target is gone, for these and for a plain optional. Nobody can read a freed or removed target again, but a skip still changes control flow: the right-hand side never runs, and the program's own expectations may break. The choice is a silent skip, a warning at every site, or no such writes.",
-      "gist": "When a write through `?.` finds its target gone, should it skip silently, warn at every site, or not be allowed?",
-      "lesson": "`?.` already reads through a link that may be missing and gives `None`. The card extends it to writes on weak links and store lookups. When the target is gone, nothing can be written. The question is whether that skip is silent, like reads, warns everywhere, or whether such writes are refused.",
-      "explainer": "`Shared<T>` is a shared value; `.downgrade()` makes a `Shared.Weak<T>` that does not keep it alive, and `.upgrade()` gives the value back if it still exists. `?.` reads through something that may be missing. A guarded write is an assignment or compound update with `?.` in its target.",
-      "story": "Ivy's tree nodes keep a weak link to their parent. `node.parent?.hp -= 1` damages the parent if it still exists. If the parent was freed, nobody can read its `hp` again, so the skipped write itself is lost to no one.\n\nOne line is different: `node.parent?.hp -= log_hit(node)`. If the parent is gone, `log_hit` never runs, so Jet flags that line. Ivy keeps the skip by rewriting it as an explicit branch, or chooses to run the call first.",
-      "inWild": "Swift and Kotlin skip an optional-chained assignment and its right-hand side when a link is nil or null.\nC# 14 adds `a?.b = c` with the same skip.\nJavaScript refuses `a?.b = c` as a syntax error.\nRust has no such write; code upgrades and branches with `if let`.",
-      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), probe wk2 runs `if w.upgrade() == .Val(p) -> p.hp -= 1` on a live parent of hp 5 and prints 4. Probe wk1: `w?.hp` on a `Shared.Weak<Peer>` is Jet.OptionalChainOnNonOptional, and `w.upgrade()?.hp` is Jet.UnknownField. Probe sl4: `a?.hp -= 1` on an optional is Jet.CompoundAssignNotPlace. Probe rw1: `k.upgrade() ?? panic(\"gone\")` binds a live value.\n\nWhat exists. Weak handles and explicit upgrade exist (Examples/Memory/Expert/WeakBackEdge.jet). Writes through `?.` exist nowhere, and `?.` does not accept a weak handle. The card names `bob.parent?.hp -= 1` as planned work. The store ballot's optional lookup, `people.get(bob)?.hp -= 1`, uses this ballot's law.\n\nThe shared law, for A and B. The receiver and any keys before `?.` run once, left to right. Then presence is decided: an optional holds a value, a weak upgrade succeeds, or a lookup finds a live entry. If absent, the rest of the statement never runs: later keys, the right-hand side and the operator.\n\nThe shared law, when present. The upgraded handle pins the target until the statement ends. The write lands in the stored place, never a copy. A compound update holds one write lock across read and write, as every `Shared` update does (Docs/Spec/spec.md:2828-2830). Failures inside the right-hand side propagate as usual. The law is the same on O0, O1, O2, web and comptime.\n\nWhat a skip does and does not lose. A freed weak target has no strong holder left, and a removed entry is gone, so the skipped store is lost to no reader. Control flow still differs. The right-hand side does not run, so its effects, failures, traps or endless loops do not happen, and a program that expected the write may break its own rules.\n\nA, what it flags. A proposed lint flags a guarded write whose skipped part has an effect, using the effect facts the checker already computes. A pure right-hand side, such as `- 1` or `- damage`, is not flagged. A skipped pure failure or trap is silent, as in Swift and Kotlin.\n\nA, the fixes, both for review. The first rewrites the line as an explicit branch, `if node.parent.upgrade() == .Val(p) -> p.hp -= log_hit(node)`, keeping the upgrade, pin and order, and making the skip visible. The second binds the call before the line; it changes behavior, because the call then runs when the target is gone. Neither is marked safe.\n\nA, when the target must exist. A program whose rules need the write uses a stopping form: `people[bob].hp -= 1`, or `p: node.parent.upgrade() ?? panic(\"parent gone\")`. Those stop loudly instead of skipping.\n\nA, the cutover. `?.` accepts a weak handle for reads and writes, and fixes the upgrade-then-field gap that wk1 shows. Goldens on every tier: a freed target, an empty optional, a removed key, a live compound update, a right-hand side with an effect, and a failure in the right-hand side.\n\nB uses the same law with a lint on every guarded write, at warning level by default under the ratified lint tiers. A project can lower or deny it like any lint. By default the card's spelling warns at every site, including sites whose skip is intended.\n\nC refuses guarded writes: `?.` stays read-only, and writes use `if w.upgrade() == .Val(p) -> p.hp -= 1`, which works today. That misses the card's spelling.\n\nSources. Swift: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/optionalchaining/. Kotlin: https://kotlinlang.org/docs/null-safety.html#safe-call-operator. C# 14: https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/member-access-operators#null-conditional-operators--and-. JavaScript: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Optional_chaining.",
+      "title": "Guarded writes: keep value-first assignment order, or make the right side part of the guard?",
+      "situation": "Writes through ?. are proposed for optionals, weak links and optional get places. Current ordinary assignments evaluate the right side before locating the place. A keeps that rule. B deliberately makes the right side lazy, like work inside an optional read chain. Both are coherent choices; neither makes unexpected absence harmless.",
+      "gist": "Should a missing guarded target skip the assignment's right side?",
+      "lesson": "A runs the right side even when the target is absent. B skips it. A matches ordinary assignment order; B matches optional-chain laziness. A removes skipped right-side effects, not every skipped operation in the target chain.",
+      "explainer": "A weak link does not keep its target alive. A guarded place can be absent. A compound update needs a present value to read, apply its operator and store. Code after an absent link in the place chain cannot run normally.",
+      "story": "Ivy writes node.parent?.hp -= log_hit(node). A always runs log_hit, then upgrades the parent. B upgrades first and runs log_hit only when present. If log_hit removes the parent, the choices can select different targets or perform different writes. This is observable behavior, not just a performance question.",
+      "inWild": "Kotlin documents that a safe-call assignment skips its right side on null: https://kotlinlang.org/docs/null-safety.html#safe-call-operator . JavaScript does not allow an optional chain as an assignment target: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Optional_chaining#invalid_optional_chaining . The previous draft's JavaScript skip claim was false.",
+      "detail": "Verified baseline: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch1/C/jet, jet a0.0.46-dev, sha256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443; toolchain <dev-worktree>. All source references are relative to that root. Six independent fixtures and logs in $TMPDIR/solrev/weak/: order, order2, wk1, wk2, sl4, rw1. order/order2 also ran at -O0 and -O2.\n\norder prints value, key, xs=5, value, r=-1: RHS before the indexed place, and an absent optional read skips its method argument. order2 prints value, key, m=3 for a compound map update. wk2 prints 4 after explicit weak upgrade and branch. wk1 rejects direct weak ?. and upgrade()?.hp; sl4 rejects guarded compound writes; rw1 prints 30,30,5. No guarded-write sample is claimed implemented.\n\nSources: Compiler/JetParser/Source/Parser/Statements.jet:2536-2556 accepts local/field/index targets and rejects OptField; :2550 is E0165. Compiler/JetSema/Source/Sema/Expressions/Places.jet:1920-1942 and :1945-1968 check optional fields/methods and reject non-optional weak receivers. Compiler/JetIR/Source/BuildExpr.jet:1678-1755 evaluates the RHS before field-place resolution and compound read/operator; emptying literals may be reordered only as unobservable. The current Shared atomic-step contract is Docs/Spec/spec.md:2825-2832; new guarded lowering must preserve it, not claim it is already implemented.\n\nA proposed law: evaluate RHS exactly once first. A failure/stop there prevents target evaluation. Then evaluate the place left-to-right, once, testing presence at each guarded link. An absent link skips the rest of the place chain and the read/operator/store, not the already evaluated RHS. Thus o?.items[key()] += value() still skips key() if o is absent.\n\nA does not eliminate all skipped effects, failures or traps. If present, pin upgraded handles through use and update the original place under the ordinary Shared compound-update lock. Do not hold a target lock while evaluating arbitrary RHS code. Drop an unused RHS exactly once on absence; its cleanup still runs and follows D-CLEANUP-FAIL1. The static effect/failure row includes potentially reached work as usual; no new purity exception.\n\nA uses fresh post-RHS lookup: RHS code can remove an entry or change an optional before resolution. No address or reference survives from before that code. D-POOL-STALE-GET1=A delegates the skip law to this ballot, but its invalidation paragraph currently describes lookup-before-RHS and refusal of a RHS writing the collection.\n\nChoosing A explicitly updates that paragraph to RHS-first, fresh lookup and ordinary access/alias checking; this consequence must be ratified with A, not silently treated as already settled. get remains the one optional keyed lookup. A bound get result is a value, not a retained place; write authority and statement-scoped place lifetime stay as ratified. Foreign/stale IDs are absent under D-POOL-CROSS-ID1; plain indexing remains stopping. No optional-index alias is added.\n\nB is the stronger lazy alternative, without the old effect lint: resolve the guarded target first, pin it, and evaluate RHS only when present. Retain ordinary write-access checks across that RHS so it cannot invalidate the held collection place; reentrant writes of that place are refused. B accepts skipped RHS work as explicit ?.\n\ncontrol flow, just as optional read arguments are skipped. This differs from ordinary assignment order but not across tiers. An effect lint merely calls attention to the cost; it does not remove it and is not part of the recommendation. Linting every site is a real diagnostic-policy choice, not semantically dominated merely because it is noisier.\n\nC keeps guarded writes refused and uses explicit upgrade/branch. The weak branch in the current surface is executed; a get result bound by value is not a substitute for in-place collection mutation. C follows the conditional read-only fallback explicitly allowed by D-POOL-STALE-GET1. All options can extend weak reads separately, but that is proposed too: the weak field-forwarding gap is not current support.\n\nAbsence is observable as control flow and in application invariants. It can be reported by a status, error or mandatory branch; that changes the chosen API contract, not soundness. A freed object cannot be read, but this is no proof that a silently missed update is harmless. A chooses no extra absence result/diagnostic because ?. already opts into absence. Plain index and explicit upgrade-or-stop remain alternatives, not an eliminated loss.\n\nWider space: a uniform target-first change to every Jet assignment could match lazy guarded writes without two assignment orders, but would change existing order/order2 programs. It is an owner trade-off with a language-wide migration, not forbidden by I9 (which is tier consistency).\n\nA library update callback can express laziness and inline without mandatory heap allocation; it adds a callable boundary and does not settle assignment semantics. Effect inference cannot soundly sink arbitrary failing/diverging work; only proven unobservable work may move under the as-if rule. No claim that all pure work is total.\n\nSyntax: Compiler/JetFoundation/Data/Syntax/MathLayout.jet:772 registers ?. . Assignment-target use and weak forwarding are new grammar/type rules needing I7 review even though the token exists. Reuse get, optional matching, ordinary marks, ^ write authority and existing lock lowering. I8 is not a proof that RHS laziness is forbidden: the owner must choose whether ?. guards only its chain or also the RHS. All tiers/comptime use the selected law (I9). D-STATE-EFFECT1 supplies ordinary state-effect facts, not a special guarded-write lint.\n\nAcceptance, not delivered checks: O0/O1/O2/web/comptime, all absence kinds, multi-link chains and later effectful keys, RHS failure/divergence, and RHS removing/replacing a target. Also owned RHS cleanup, read-only receivers, bound get copies, nested optionals, upgrade lifetime races and live compound atomicity. Do not post without the explicit D-POOL-STALE-GET1 consequence.",
       "options": [
         {
           "key": "A",
-          "name": "Skip silently; flag skipped effects",
-          "detail": "A write through `?.` writes the live target in place, or skips the whole statement when the target is gone. The same law holds for optionals, weak handles and optional lookups. A proposed lint flags only a skipped part that has an effect, with two review-required fixes.",
-          "technical": "Sema: guarded-write places for optional, weak and lookup receivers; the lint reads the effect facts of the skipped part. IR: presence branch, upgrade pin, one write lock per compound update. Goldens on every tier.",
-          "code": "node.parent?.hp -= 1              // proposed: skipped if freed\npeople.get(bob)?.hp -= 1          // proposed: skipped if removed\nnode.parent?.hp -= log_hit(node)  // proposed lint: call skipped\np: node.parent.upgrade() ?? panic(\"parent gone\")"
+          "name": "Value first, then guarded place",
+          "detail": "Always evaluate RHS first. An absent link skips later target-chain work and the update. No extra absence report.",
+          "technical": "Proposed guarded places in Parser/Statements.jet and Sema/Expressions/Places.jet; RHS-first IR with fresh get lookup, upgrade pins, ordinary compound lock and cleanup of unused RHS. Explicitly update the delegated pool invalidation paragraph.",
+          "code": "// proposed\nnode.parent?.hp -= log_hit(node)  // RHS always runs\npeople.get(bob)?.hp -= 1          // fresh lookup after RHS"
         },
         {
           "key": "B",
-          "name": "Lint every guarded write",
-          "detail": "The same law as A, with a lint on every guarded write, at warning level by default. A project can lower or deny it under the lint tiers.",
-          "technical": "A's lowering plus a default-warning lint on every guarded-write site.",
-          "code": "node.parent?.hp -= 1   // proposed warning: skipped if freed\nif node.parent.upgrade() == .Val(p) -> p.hp -= 1"
+          "name": "Lazy guarded assignment, no mandatory lint",
+          "detail": "Resolve and pin the target first; absence skips RHS too. Prefer optional-chain laziness over ordinary assignment order.",
+          "technical": "Proposed presence branch before RHS; hold stable place authority through RHS and reject invalidating reentrant writes. No warning is counted as removing the skipped-work cost.",
+          "code": "// proposed\nnode.parent?.hp -= log_hit(node)  // RHS only when present"
         },
         {
           "key": "C",
-          "name": "No writes through ?.",
-          "detail": "`?.` stays read-only. A write to a target that may be gone upgrades or looks up and branches, as Rust does and as works today.",
-          "technical": "No write law. `?.` gains weak reads only; writes keep CompoundAssignNotPlace.",
-          "code": "if node.parent.upgrade() == .Val(p) -> p.hp -= 1\nif people.has(bob) -> people[bob].hp -= 1"
+          "name": "Explicit branch only",
+          "detail": "No guarded writes. Spell out whether RHS belongs inside or outside the branch.",
+          "technical": "Retain target refusal. The ratified get decision explicitly permits this read-only fallback.",
+          "code": "// explicit weak update; complete current program below\nif node.parent.upgrade() == .Val(p) -> p.hp -= 1"
         }
       ],
       "comparisons": [
         {
           "lang": "Kotlin",
-          "note": "A safe-call assignment is skipped, and its right-hand side not evaluated, when a receiver is null. https://kotlinlang.org/docs/null-safety.html#safe-call-operator",
+          "note": "Documentation checked; no Kotlin compiler run. Safe-call assignment skips RHS on null.",
           "code": "person?.department?.head = managersPool.getManager()"
         },
         {
-          "lang": "Swift",
-          "note": "An optional-chained assignment does not evaluate its right-hand side when a link is nil. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/optionalchaining/",
-          "code": "john.residence?.address = createAddress()   // not called if nil"
-        },
-        {
-          "lang": "Rust",
-          "note": "No guarded write; code upgrades the weak pointer and branches. https://doc.rust-lang.org/std/rc/struct.Weak.html#method.upgrade",
-          "code": "if let Some(p) = node.parent.upgrade() {\n    p.borrow_mut().hp -= 1;\n}"
+          "lang": "JavaScript",
+          "note": "MDN checked; optional-chain assignment is invalid, not a lazy assignment precedent.",
+          "code": "object?.property = 1; // SyntaxError"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A gives `?.` one meaning for reads and writes, as Swift and Kotlin do. The skipped store is lost to no reader. The skip's control-flow hazard, a skipped effect, is what the lint flags.",
+        "why": "Prefer today's ordinary value-first assignment order and fresh lookup after arbitrary RHS code. B is coherent if optional-chain laziness matters more. A is not cost-free and does not eliminate skips inside the target chain.",
         "gains": [
-          "One `?.` meaning: missing means skip, for reads and writes.",
-          "Warnings only where a skip hides an effect."
+          "RHS effects/failures are not skipped by target absence.",
+          "No pre-RHS collection reference can be invalidated by RHS code.",
+          "One ordinary assignment order across tiers."
         ],
         "losses": [
           {
-            "loss": "A target freed too early skips its writes quietly.",
-            "mitigation": "Code needing the target writes `people[bob]` or `upgrade() ?? panic(...)`, which stop loudly."
+            "loss": "RHS work runs even when no target exists.",
+            "mitigation": "OWNER CHOICE: value-first order versus B's lazy work. An explicit branch is more code, not elimination. Proven unobservable work may move; no promised optimization of arbitrary pure code."
           },
           {
-            "loss": "A skipped pure failure or trap stays silent.",
-            "mitigation": "As in Swift and Kotlin; the explicit branch shows the skip where it matters."
+            "loss": "A missed update and later target-chain work can be skipped silently.",
+            "mitigation": "OWNER CHOICE: absence-tolerant ?. versus an explicit status/error/branch. Example: absent o in o?.items[key()] += value() skips key(); application invariants can still depend on the missed update. A only eliminates skipped RHS work."
+          },
+          {
+            "loss": "Ported lazy-chain code has different timing and target selection.",
+            "mitigation": "OWNER CHOICE: keep Jet's ordinary order rather than match Kotlin. Uniform target-first assignment everywhere is possible but changes existing programs; I9 does not forbid it."
+          },
+          {
+            "loss": "The ratified pool ballot's old invalidation paragraph changes.",
+            "mitigation": "OWNER CHOICE: A expressly ratifies RHS-first fresh lookup in place of lookup-before-RHS and its conservative self-write refusal. get identity, write authority and statement lifetime remain unchanged."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B warns by default at every intended skip, so projects either live with the noise or switch the lint off."
+            "reason": "Good lazy-chain design; accepts conditional RHS effects/failures and more restrictions while holding a place. No lint can remove those costs."
           },
           {
             "key": "C",
-            "reason": "C keeps every such write as a manual upgrade and branch and misses the card's spelling."
+            "reason": "Makes the control-flow choice explicit, but requires a branch at each write and declines the card's convenience."
           }
         ],
-        "tradeoff": "Quiet skips by default, flagged where effects are skipped, and loud forms where the target must exist."
+        "tradeoff": "Ordinary assignment order versus lazy optional-chain assignment, with explicit pool-law consequences."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotReview. I executed weak upgrade/rejection and pure failure/panic probes and checked guarded-access precedents, locking and planned criteria. The rewrite removes the unsafe Safe-hoist claim, discloses control-flow losses and restores normal lint policy; I agree with A."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired the claim that A skips nothing observable, false impossibilities and precedents, the omitted pool invalidation amendment, unfair B and C losses, and stale receipts."
       },
       "checkInstructions": null,
       "surface": {
-        "gist": "When a write through `?.` finds its target gone, should it skip silently, warn at every site, or not be allowed?",
-        "lesson": "`?.` reads through a link that may be missing. The card extends it to writes on weak links and store lookups. No one can read a gone target, but a skip also skips the right-hand side. The store ballot's optional lookup uses this same law.",
+        "gist": "Should absence skip the RHS, or only the guarded target update?",
+        "lesson": "A keeps value-first assignment. B treats RHS as lazy chain work. Neither makes missed updates unobservable.",
         "trio": {
           "current": {
-            "note": "Today a write to a weak target upgrades and branches by hand.",
-            "code": "if node.parent.upgrade() == .Val(p) -> p.hp -= 1"
+            "note": "Verified current weak update: explicit upgrade and branch prints 4. Guarded writes are rejected in separate diagnostic fixtures.",
+            "code": "Peer: struct { label: String, hp: Int }\nrun: fn() {\n    parent: Shared{Peer{label: \"parent\", hp: 5}}\n    w: parent.downgrade()\n    if w.upgrade() == .Val(p) -> p.hp -= 1\n    print(parent.hp)\n}"
           },
           "wild": {
             "lang": "Kotlin",
-            "note": "A safe-call assignment skips itself and its right-hand side on null.",
+            "note": "Documented lazy RHS on null; source only.",
             "code": "person?.department?.head = managersPool.getManager()"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Skip silently; flag skipped effects",
-            "gist": "Gone target: skip. Only a skipped effect warns.",
+            "name": "Value first",
+            "gist": "RHS runs before presence is tested.",
             "gains": [
-              "Same meaning as `?.` reads.",
-              "Warns only where effects are skipped."
+              "Matches ordinary assignment order."
             ],
             "losses": [
-              "An early free skips writes quietly."
+              "Runs unnecessary RHS work; chain suffix still skips."
             ],
             "proposed": {
-              "code": "node.parent?.hp -= 1              // skipped if freed\nnode.parent?.hp -= log_hit(node)  // lint: call skipped"
+              "code": "// proposed\nnode.parent?.hp -= log_hit(node) // log always runs"
             }
           },
           {
             "key": "B",
-            "name": "Lint every guarded write",
-            "gist": "Same skip; a default warning at every site.",
+            "name": "Lazy guarded assignment",
+            "gist": "RHS only runs for a present target.",
             "gains": [
-              "No skip goes unseen by default."
+              "Optional-chain laziness."
             ],
             "losses": [
-              "Intended skips warn too."
+              "Conditional RHS effects; stable-place restrictions."
             ],
             "proposed": {
-              "code": "node.parent?.hp -= 1   // warning: may skip"
+              "code": "// proposed\nnode.parent?.hp -= log_hit(node) // log may skip"
             }
           },
           {
             "key": "C",
-            "name": "No writes through ?.",
-            "gist": "`?.` stays read-only; writes branch by hand.",
+            "name": "Explicit branch only",
+            "gist": "Put RHS inside or outside a branch deliberately.",
             "gains": [
-              "Works today."
+              "Explicit control flow."
             ],
             "losses": [
-              "Misses the card's spelling."
+              "More code at each update."
             ],
             "proposed": {
               "code": "if node.parent.upgrade() == .Val(p) -> p.hp -= 1"
@@ -123605,39 +123641,39 @@
           }
         ],
         "recommendation": {
-          "why": "A gives `?.` one meaning for reads and writes; the lint flags skips that hide an effect.",
+          "rec": "A",
+          "why": "Keep ordinary assignment order and resolve the target after RHS work. Explicitly update the pool invalidation rule with this vote.",
           "gains": [
-            "One `?.` meaning for reads and writes."
+            "RHS work is not skipped by target absence."
           ],
           "losses": [
             {
-              "loss": "An early free skips writes quietly.",
-              "mitigation": "Where the target must exist, `people[bob]` or `upgrade() ?? panic(...)` stops."
+              "loss": "Unneeded RHS work and silent missed updates remain.",
+              "mitigation": "OWNER CHOICE: ordinary order and absence-tolerant ?. over lazy RHS or a mandatory status/branch. Later target-chain work can still skip."
             },
             {
-              "loss": "A skipped pure failure stays silent.",
-              "mitigation": "As in Swift and Kotlin; branch explicitly where it matters."
+              "loss": "Lazy-language ports and the pool invalidation paragraph change.",
+              "mitigation": "OWNER CHOICE: explicit RHS-first cutover, not an impossibility or an already-ratified law."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B warns at intended skips by default."
+              "reason": "Coherent laziness, but RHS effects become conditional."
             },
             {
               "key": "C",
-              "reason": "C keeps manual branches and misses the card."
+              "reason": "Explicit but more repetitive."
             }
           ],
-          "tradeoff": "Quiet skips, flagged effects, loud forms where needed.",
-          "rec": "A"
+          "tradeoff": "Value-first order versus lazy guarded work."
         }
       },
       "reports": [
         {
           "title": "Zero-magic memory trio pre-build review",
           "path": "Docs/Audits/2026-11-27-zero-magic-memory-trio-review.md",
-          "note": "Section 4.2 item 5 and verdict ballot (vii)."
+          "note": "Historical context only; current receipts and ratified-law consequence are stated above."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -128968,140 +129004,144 @@
       "id": "D-TAKE-AUTOCOPY1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "A read value passed where ownership is taken copies like any owning destination; the ratified hidden-copy lint and !Mem.Copy show or forbid it",
-      "situation": "",
-      "gist": "When a read-only value fills a take parameter, field or return, should Jet copy it unwritten by default, or require `.copy()`?",
-      "lesson": "A function that keeps its input takes ownership of it. If you pass something you may only read, Jet copies it, as it already does when that value fills a field or is returned. A call follows the same rule as those places. The question is whether that one rule copies quietly by default, or always wants `.copy()` written.",
-      "explainer": "An owning destination is a place that keeps a value: a field, a list item, an enum payload, a return value or a take parameter `^^T`. A read value entering one is copied automatically. A bare binding such as `saved: rows[0]` is not one; it is a read window onto the place.\n\nThe ratified hidden-copy lint and the `!Mem.Copy(above: N)` denial make these copies visible or forbidden; neither is built yet.",
-      "story": "Kai's `show` reads a list of rows and calls `remember(rows[0])`, which keeps its input. Under A, Jet copies the row, exactly as `Memo{first: rows[0]}` or `return rows[0]` would.\n\nKai's team denies the hidden-copy lint, so for them all three are errors whose fix writes `rows[0].copy()`. Their frame loop also denies `!Mem.Copy(above: 0)`, so no implicit copy can hide on its call path.",
-      "inWild": "Rust copies `Copy` types implicitly, but a `Vec` is not `Copy`, so passing a borrowed one by value needs `.clone()`.\nSwift copies values into owning parameters automatically, with copy-on-write.\nC++ copies a named value into a by-value parameter; a temporary moves, and `std::move` lets a named value move.",
-      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe ac1 passes `rows[0]` to `remember: fn(x: ^^[String]) Never!`, returns it from a `-> [String]` function, and stores it in `Memo{first: rows[0]}`. All three run and print `[x]`.\n\nThe explicit receipt. Probe ac2 adds today's `#Policy(copies: .Explicit)`. It refuses the return, the field and the call alike, each with Jet.ReadOnlyValueNotOwned and the fix `.copy()`. So today a take parameter already follows the one owning-destination rule.\n\nToday's rule. A cloneable read value entering an owning destination is materialized as though `.copy()` were written (Docs/Spec/spec.md:2476-2477, 2675-2680). A bare `:` binding of a place stays a read window (spec.md:2477-2478, 2688-2690). The gate is sema_copy_site_refuse_in_place_copy (Compiler/JetSema/Source/Sema/Ownership/CopySites.jet:484-501), which still reads the old `copies_explicit` setting.\n\nWhat is ratified but not built. The copies ruling removes the `copies` policy key; the hidden-copy check becomes a lint with a `.copy()` fix, deniable like any lint and off by default. The cost ruling adds `!Mem.Copy(above: N)`, which forbids implicit copies above N bytes on every reachable call. These are companion cutovers both options depend on, not tools that exist today.\n\nThe question left. The audit (gap B3) asks whether a call should copy unwritten. A call-only refusal would split one rule, so both options keep calls, fields and returns together. They differ in the default: A keeps the ratified quiet default, and B makes the copy written everywhere.\n\nA in detail. A take parameter is one more owning destination. When the source is an owned name at its last use there is no copy; it moves. Values that cannot copy, such as resource owners and `Unique` callbacks, still need `^^` or an owning contract (spec.md:2478-2480).\n\nWhat the cutover must share. One copy-site fact feeds four readers: the lint and its `.copy()` fix, the `!Mem.Copy` solver, hover ghost text and the lock's cost summary. Take parameters go through the same CopySites gate as fields and returns, as ac2 shows today.\n\nWhat each tool rejects. A package that writes `policy: { lints: { deny: [hidden_copy] } }` (proposed lint name) gets an error at every implicit materialization, calls included. `!Mem.Copy(above: N)` rejects only copies larger than N bytes on the reachable path; `above: 0` rejects all of them.\n\nUnknown sizes. A copy whose size is not known, in generic or dynamic code, is refused by `!Mem.Copy` unless a sealed target set or signed summary bounds it, as the cost ruling says. Today's gate skips type parameters (CopySites.jet:485); the lint cutover must report them.\n\nB in detail. The hidden-copy lint is denied by default, so every read value entering any owning destination needs a written `.copy()`, as ac2's policy does today. This amends the copies ruling's off-by-default choice. jet fix writes `.copy()` at every existing site, and a package may allow the lint to get today's quiet copies.\n\nB's cost. Every field fill, return and call from a read value gains `.copy()`, including small strings and lists in ordinary code. Swift and Jet's ratified default chose quiet copies for that reason. Rust writes `.clone()` only for non-Copy values such as `Vec`.\n\nSources. Rust Copy versus Clone: https://doc.rust-lang.org/std/marker/trait.Copy.html#whats-the-difference-between-copy-and-clone. Swift parameter ownership: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md.",
+      "title": "Keep one owning-destination rule; account for both materialization and later copy-on-write",
+      "situation": "A cloneable read value can fill a take parameter, field or return today. For a heap list this can retain a shared buffer instead of duplicating its elements. That is not free, does not describe every type, and can cause copying on a later write. The ownership default and the cost proof are separate choices.",
+      "gist": "Keep quiet materialization into every owning destination, or require a written copy by default?",
+      "lesson": "A semantic copy gives the destination its own value. Its implementation may copy bits, retain shared storage, call clone glue, or allocate. Later mutation may copy again. Writing .copy() does not by itself remove any of these costs.",
+      "explainer": "A take parameter ^^T owns its input. A read place still belongs to its source, so filling an owner requires a legal copy rather than stealing the source. Copy-on-write preserves value semantics by separating shared storage before a change that would affect another holder.",
+      "story": "Kai passes rows[0] to remember, which takes ownership. A uses the same rule as storing rows[0] in a field or returning it. If remember only reads a heap list, the buffer can be shared. If it changes the list while Kai retains it, it may duplicate the buffer. Cost checks must see both events; neither event becomes free because a spelling is quiet or explicit.",
+      "inWild": "The important distinction is semantic copying versus physical work. Cheap sharing can still retain memory and perform reference counting. Explicit copying makes ownership intent visible but is not a cost bound.",
+      "detail": "Verified baseline: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch1/C/jet, jet a0.0.46-dev, sha256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443; toolchain <dev-worktree>. Source references are relative to that root. Independently executed at O2: $TMPDIR/solrev/take/{ac1,ac2,cost,explicit,cow}.jet, with adjacent logs. ac1 prints [x] three times for call/return/field; ac2 rejects all three under today's copies policy; cost and explicit print 2000000000; cow prints 2000002000. Timing is not proof of sharing: inlining and dead-copy elimination can remove work. Old timings and compiler receipts are removed.\n\nSource establishes the implementation: Compiler/JetIR/Source/BuildOwn.jet:47-85 performs aggregate byte-copy fixup and retains counted buffers; :717-736 retains supported box/trait/closure/link clones or calls their runtime clone. This is not a proof that every read value is an O(1) share. A large aggregate copies its representation and processes its fields; clone glue may do more.\n\nString's heap clone retains or creates a view (Compiler/JetRuntime/Source/Text.jet:860-873), while small inline bytes are copied. BuildOwn.jet:923-1000 checks uniqueness, allocates a replica, moves bytes and fixes up elements when needed. Even an unshared growing buffer can relocate. Do not infer that every first write necessarily copies the entire logical value.\n\nToday's gate is Compiler/JetSema/Source/Sema/Ownership/CopySites.jet:478-501. It reads copies_explicit and skips Copy types and type parameters. :434-462 separately refuses borrowed resource duplication. These are semantic-copy checks, not the implemented D-DENY-COST1 solver. D-COPIES-LINT1=A replaces the policy with an off-by-default package-deniable lint; D-DENY-COST1=A ratifies transitive cost denials. They are companion cutovers, not current probe behavior. Mem.Copy(above: N) is ratified surface whose complete accounting is still work, not a proof already delivered by this ballot.\n\nA: keep one owning-destination rule. Eligible cloneable reads materialize as if copied explicitly at calls, fields, returns and other owners. Owned last uses may move according to ordinary ownership facts. A bare read window is not silently stolen. Non-cloneable/resource-bearing values remain subject to the existing ownership rules; ^^ is not a way to steal from a borrowed field. D-TAKE-MARK-COPY1=A remains exact: ^^name ends the whole name even for Copy types. No annotation or optimization here may turn that mark into a non-consuming copy.\n\nCommon engineering in A and B: keep the existing implicit-materialization event and add implicit detach/relocation events where physical writes can copy bytes. Do not delete or reprice existing Mem.Copy events on the claim that a share is free. Sema CopySites supplies provenance; IR BuildOwn/Text and collection growth lowering supply operation and byte-bound facts.\n\nTrack carrier/aggregate work, clone glue, retain/release, allocation and payload copying in their existing cost families, not one invented text/list-only mechanism. A written .copy() acknowledges that explicit operation; it does not exempt later implicit detach/relocation. The cost rule's current implicit-versus-explicit scope is not silently broadened to ban all explicit copies.\n\nSound analysis requires interprocedural summaries, not merely local last use. Summaries identify retained/returned/escaped inputs, mutations and alias relations by parameter/field path, plus byte bounds. Propagate through calls, joins, loops, aggregates, nested buffers, callbacks, globals and tasks. A local name dying does not prove no holder survives in a field or task.\n\nFor generic instances solve with concrete clone/layout facts; for open dynamic calls require the ratified sealed target set or signed summary. Unknown aliasing/size remains a possible event and can refuse a budget. A runtime uniqueness test alone is not a static proof of no copying.\n\nWhen a write is provably unique and non-relocating, remove its detach event; when ownership/copy elision proves a retain/materialization unnecessary, lower without it while preserving cleanup and ^^ consumption. Otherwise retain conservative events and report the full call path. Use the same facts for denial, hover and lock summaries.\n\nDo not promise that cost.jet passes !Mem.Copy(above: 0): remaining implicit fixed-size work or uncertainty may still violate it. Keep ordinary Mem.Rc/Mem.Alloc accounting and D-ALLOC-FAIL1=C recoverable allocation/unchanged-failed-mutation law. No allocation/error cost is hidden by a sharing claim.\n\nB is the fair strong alternative: the same analysis and lowering, but the hidden-copy lint ships denied by default for all eligible owning destinations. This explicitly amends D-COPIES-LINT1's off-by-default choice. Existing Copy exclusions remain unless separately changed; not literally every Int copy gains a method call. Both choices can use the same conservative or precise solver. B buys visible ownership materialization, not smaller physical cost. jet fix may preserve a legal copy's evaluation count/order, but extra .copy() text remains a user cost, not eliminated by that fix.\n\nWider space: borrow a call internally when analysis proves the take does not escape or mutate and no ownership/cleanup observation changes. That can eliminate a retain/copy without changing the public take contract; use it under either default. Persistent/chunked collections can avoid full-buffer detach but trade contiguous access/layout/FFI costs; distinct logical contents do not prove a full copy unavoidable. Small fixed-size values use existing Copy rules. No extra call-only rule, policy switch, copy alias or explicit cost marker is needed (I8).\n\nSyntax: ^^ and .move() are registered in Compiler/JetFoundation/Data/Syntax/Spellings.jet:74-75; .copy(), fn rows and existing marks use current grammar. The copies policy is current but ratified for removal. The hidden-copy lint's public identifier is still proposed, so no invented identifier is presented as usable today. Mem.Copy threshold syntax comes from D-DENY-COST1 and needs its complete registry/solver cutover under I7; no second denial mechanism.\n\nAcceptance, not observed results: all tiers, implicit/explicit call/field/return copies, aggregate/inline/heap/resource cases, retained alias in a task, hidden nested aliases. Also last-use elision, ^^ consumption, failed detach/growth, generic/dynamic unknown bounds, and denial of later implicit detach even after an explicit .copy(). Denial fixtures must distinguish proven absence, a conservative refusal and actual runtime work.",
       "options": [
         {
           "key": "A",
-          "name": "Copy like any owning destination",
-          "detail": "A read value passed to a take parameter copies, as it does into a field or return. The ratified hidden-copy lint, when denied, makes it an error with a `.copy()` fix, and `!Mem.Copy(above: N)` forbids copies above N bytes.",
-          "technical": "No new rule. The lint and denial cutovers read one copy-site fact covering take parameters, fields and returns, plus type parameters. The fix applies only when the copy is evaluated once, in order.",
-          "code": "remember: fn(x: ^^[String]) Never! { print(x) }\nshow: fn(rows: [[String]]) Never! {\n    remember(rows[0])          // copies, as Memo{first: rows[0]} does\n}\n// hidden_copy denied (proposed name): fix remember(rows[0].copy())"
+          "name": "Quiet default, complete cost accounting",
+          "detail": "Eligible read values copy into any owner without extra spelling. Retain semantic-copy events and add implicit detach/relocation accounting. Quiet does not mean free.",
+          "technical": "Proposed shared semantic/cost facts from CopySites and concrete clone/growth lowering, interprocedural escape/alias summaries, conservative unknowns and legal copy elision. Keep ratified lint default.",
+          "code": "// proposed accounting; current ownership rule\nremember(rows[0])\n// possible share now, implicit detach/relocation on a later write"
         },
         {
           "key": "B",
-          "name": "Written copies everywhere",
-          "detail": "The hidden-copy lint is denied by default. A read value filling a take parameter, field or return needs a written `.copy()`, with a fix. A package may allow the lint to get quiet copies back.",
-          "technical": "Amend the copies ruling's default: the lint row ships denied. Same copy-site fact and readers as A. jet fix writes `.copy()` at every existing site, calls, fields and returns alike.",
-          "code": "show: fn(rows: [[String]]) -> Memo Never! {\n    remember(rows[0])          // error: write rows[0].copy()\n    Memo{first: rows[0]}       // error: write rows[0].copy()\n}"
+          "name": "Written copies by default, same accounting",
+          "detail": "Deny the hidden-copy lint by default across eligible owning destinations; the same cost analysis still checks later writes.",
+          "technical": "Explicit amendment to D-COPIES-LINT1's default only. Same copy elision, summaries and cost events as A; preserve Copy exclusions and ordinary ownership semantics.",
+          "code": "// proposed default requirement for eligible non-Copy read places\nremember(rows[0].copy())"
         }
       ],
-      "comparisons": [
-        {
-          "lang": "Rust",
-          "note": "Copy types copy implicitly; a Vec is not Copy, so it needs clone. https://doc.rust-lang.org/std/marker/trait.Copy.html#whats-the-difference-between-copy-and-clone",
-          "code": "fn show(rows: &Vec<Vec<String>>) {\n    remember(rows[0].clone());\n}"
-        },
-        {
-          "lang": "Swift",
-          "note": "Values copy into owning parameters, with copy-on-write. https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md",
-          "code": "func show(_ rows: [[String]]) {\n    remember(rows[0])\n}"
-        }
-      ],
+      "comparisons": [],
       "rec": "A",
       "recommendation": {
-        "why": "A keeps one rule for every owning destination, as the ratified lint ruling set. Teams that want copies written out deny the lint, and hot code bounds copy size with `!Mem.Copy`.",
+        "why": "Keep the ratified quiet default and one rule across owning destinations. Engineer complete cost facts and safe copy elision without pretending all materialization is free. B is equally capable of cost proof; its gain is visible intent.",
         "gains": [
-          "No `.copy()` noise in ordinary calls, fields and returns.",
-          "Opt-in strictness through the ratified lint and denial."
+          "No mandatory extra copy spelling in ordinary eligible calls/fields/returns.",
+          "Cost accounting includes later implicit detach and relocation.",
+          "Same ownership and cost rules for every destination."
         ],
         "losses": [
           {
-            "loss": "By default a call can copy without a written `.copy()`.",
-            "mitigation": "Hover shows it; denying the lint makes every such copy an error with a fix."
+            "loss": "Unwritten materialization can copy bits, retain memory or perform clone work.",
+            "mitigation": "OWNER CHOICE: concise value semantics versus B's visible copy intent. Not eliminated by cheap list sharing, hover, lint or fix-it; runtime cost remains when elision is unproved."
+          },
+          {
+            "loss": "Mutating shared flat storage can allocate and duplicate bytes.",
+            "mitigation": "OWNER CHOICE: current flat copy-on-write representation versus persistent/chunked storage. Counterexample only for in-place overwrite: old [1] and new [2] cannot share the same mutable element while both values remain readable. That does not prove a full-buffer copy or a source mark impossible to avoid."
+          },
+          {
+            "loss": "Conservative budgets may reject code whose runtime path would not copy.",
+            "mitigation": "OWNER CHOICE: static proof with conservative unknown aliases/sizes versus runtime checking or weaker assurance. Concrete summaries and per-instance solving improve precision but do not decide arbitrary program behavior."
+          },
+          {
+            "loss": "Precise transitive cost facts require substantial compiler/summary work.",
+            "mitigation": "OWNER CHOICE: stronger proofs versus smaller implementation scope. A and B pay this equally; error text is not the mechanism."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B adds `.copy()` to ordinary field fills, returns and calls, reversing the ratified quiet default."
+            "reason": "Makes copy intent visible but adds text and reverses the ratified default. It can use the same cost solver, so A does not dominate it on proof quality."
           }
         ],
-        "tradeoff": "Default convenience, with strictness one lint setting away."
+        "tradeoff": "Concise default versus explicit ownership intent; both need the same honest cost accounting."
       },
       "hybrid": null,
-      "ballotMode": "short",
+      "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
-      "reviewPasses": null,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired claims that every share is free and the loss eliminated, timing used as proof, a false full-copy impossibility, the old policy gate posed as a cost solver, and stale receipts."
+      },
       "checkInstructions": null,
       "surface": {
-        "gist": "When a read-only value fills a take parameter, field or return, should Jet copy it quietly, or require `.copy()`?",
-        "lesson": "A function that keeps its input takes ownership. Passing something you may only read makes Jet copy it, as filling a field or returning it already does. One rule covers all three; should it copy quietly or want `.copy()` written?",
+        "gist": "Quiet or written copies by default, with complete cost accounting in either case?",
+        "lesson": "A semantic copy may share a buffer, but it is not universally free. Later writes can allocate and copy too.",
         "trio": {
           "current": {
-            "note": "Today a read value copies into a call, field or return alike.",
-            "code": "remember(rows[0])     // copies\nMemo{first: rows[0]}  // copies"
+            "note": "Verified current complete program: call, return and field each print [x].",
+            "code": "Memo: struct { first: [String] }\nremember: fn(x: ^^[String]) Never! { print(x) }\nfirst_row: fn(rows: [[String]]) -> [String] Never! { rows[0] }\nkeep: fn(rows: [[String]]) -> Memo Never! { Memo{first: rows[0]} }\nshow: fn(rows: [[String]]) Never! {\n    remember(rows[0])\n    print(first_row(rows))\n    print(keep(rows).first)\n}\nrun: fn() { show([[String]{\"x\"}]) }"
           },
           "wild": {
-            "lang": "Rust",
-            "note": "A non-Copy Vec needs an explicit clone.",
-            "code": "remember(rows[0].clone());"
+            "lang": "Implementation distinction",
+            "note": "Proposed cost accounting distinguishes materialization, sharing and later writes.",
+            "code": "// explicit intent is not a physical-cost bound\nremember(rows[0].copy())"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Copy like a field",
-            "gist": "Quiet copies everywhere; the ratified lint makes them strict.",
+            "name": "Quiet default",
+            "gist": "One owning-destination rule, full cost facts.",
             "gains": [
-              "One copy rule.",
-              "Strictness is opt-in."
+              "No mandatory copy spelling."
             ],
             "losses": [
-              "Default calls can copy unwritten."
+              "Materialization/retention remains implicit."
             ],
             "proposed": {
-              "code": "remember(rows[0])     // copies, like Memo{first: rows[0]}\n// lint denied: fix writes rows[0].copy()"
+              "code": "remember(rows[0])"
             }
           },
           {
             "key": "B",
-            "name": "Written copies",
-            "gist": "Every owning destination needs `.copy()` by default.",
+            "name": "Written default",
+            "gist": "Visible copy intent, same full cost facts.",
             "gains": [
-              "Every copy is written."
+              "Eligible copy sites are explicit."
             ],
             "losses": [
-              "`.copy()` in ordinary code."
+              "Extra spelling; changes ratified default."
             ],
             "proposed": {
-              "code": "remember(rows[0])     // error: write .copy()\nMemo{first: rows[0]}  // error: write .copy()"
+              "code": "remember(rows[0].copy())"
             }
           }
         ],
         "recommendation": {
-          "why": "A keeps one quiet rule for every owning destination, as the lint ruling set. Teams that want written copies deny the lint.",
+          "rec": "A",
+          "why": "Keep concise ownership semantics, but account for materialization and later implicit copying honestly.",
           "gains": [
-            "No `.copy()` noise in ordinary code."
+            "One default across calls, fields and returns.",
+            "Later detach/relocation included in cost proof."
           ],
           "losses": [
             {
-              "loss": "By default a call can copy unwritten.",
-              "mitigation": "Hover shows it; denying the lint makes it an error."
+              "loss": "Implicit work and conservative budget refusals remain.",
+              "mitigation": "OWNER CHOICE: concise defaults and static assurance versus visible copy intent or runtime checks. Shares are not free; full-buffer copies are sometimes avoidable."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B puts `.copy()` in ordinary code, reversing the ratified default."
+              "reason": "Same proof capability; adds copy intent text and reverses the default."
             }
           ],
-          "tradeoff": "Default convenience, with strictness one lint setting away.",
-          "rec": "A"
+          "tradeoff": "Convenience versus explicit intent, not weak versus strong cost proof."
         }
       },
       "reports": [
         {
           "title": "Marks, conversions and type unification pre-build review",
           "path": "Docs/Audits/2026-11-27-marks-conversions-type-unification-review.md",
-          "note": "Section 1.2 attack 2 and gap B3."
+          "note": "Historical context; independent current receipts and concrete accounting obligations above."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -129258,168 +129298,211 @@
       "id": "D-CLOSURE-WRITE-ACCESS1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "A function value that writes its captures carries a write mark in its type and is called through ^ access; serial callbacks accept it, and the hidden call lock goes",
-      "situation": "",
-      "gist": "Should a lambda that writes captured state carry that fact in its type and need `^` access to call, so the hidden lock goes?",
-      "lesson": "A lambda that changes a captured variable, such as a counter, must not run twice at once. Today Jet guarantees that with a hidden lock taken on every call, even in single-threaded code. Jet's write mark `^` already means 'one user at a time'. Recording the write in the lambda's type lets the compiler prove the same safety, so no lock is needed.",
-      "explainer": "`^` before a parameter means the function gets exclusive write access for the call. A `^` parameter of function type may hold a lambda that changes its captures. To store or return such a lambda, its type says so with a mark, proposed as `#Mut fn(Int)`, beside the ratified `#Once fn`. A plain `fn(Int)` never writes its captures. `Shared` is Jet's visible shared state with its own guard.",
-      "story": "Mia counts items with `xs.each(fn(x) { count += x })`. Today each call quietly takes a lock. Under A her code does not change, because `each` calls its callback one at a time through `^` access. The lock is gone.\n\nLater she starts two group tasks that both call one counting lambda. Today the lock makes them take turns. Under A the compiler refuses the second and suggests keeping the count in `Shared`.",
-      "inWild": "Rust's `Iterator::map` takes `FnMut`, so a closure that changes captured state needs exclusive access, and `Fn` fits where `FnMut` is asked.\nSwift's `@Sendable` closures may copy a `var` in by value, but may not capture a changeable variable by reference.\nKotlin lambdas may change captured variables, with no compile-time protection across threads.",
-      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe cw1 runs `xs.each(fn(x) { count += x })` and a stored `bump: fn() { hits += 1 }` called twice, printing 6 and 2. `jet emit --ir` shows both lambda bodies calling `jet_rt_memo_lock` before the write and `jet_rt_memo_unlock` after, in single-threaded code.\n\nA blocked case. A counting `xs.map(...)` fails today with an internal error, `ir.build unlowered ... closure method MapMut` (Compiler/JetIR/Source/BuildRoutes.jet:2998). Sema already picks a writing variant when the callback writes (Compiler/JetFoundation/Source/Collections.jet:1097-1124), but list lowering for MapMut is missing. A needs it built either way.\n\nThe lock today. A lambda whose captures need write access is locked (Compiler/JetIR/Source/BuildExpr.jet:9048, ir_lambda_locked), except task and once bodies. The lock word sits in its box (Compiler/JetIR/Source/BuildCoreClosures.jet:138). The spec says group children calling one function value take turns (Docs/Spec/spec.md:2097-2100).\n\nWhy deletion alone is unsound. The marks review (section 1.3) shows a writing lambda passed as a read `fn` can be called by two group children at once. The type hides the write, so the lock is the only guard. Its rules R1 to R5 replace the lock.\n\nA, the type. Writing captures is a capability of the function type, the proposed mark `#Mut fn(…)`. It joins the ratified callable family beside `#Once fn` and `Unique<fn>`, with the same law: assignment may add the mark, never remove it. A plain `fn` fits a `#Mut fn` slot; a `#Mut fn` never fits a plain `fn` slot, whatever the ownership mark.\n\nA, the spellings. A lent writer is `f: ^fn(Int)`: the `^` convention lends the holder exclusively, so it may hold a writer without the mark. An owned writer is `f: ^^#Mut fn(Int)`, a stored one a `#Mut fn()` field, a returned one `-> #Mut fn()`. A `#Once fn` takes its holder on the call, so it may always write.\n\nA, no laundering. `id: fn(f: ^^fn()) -> fn() { f }` is sound, because a plain `^^fn()` slot refuses writers. With `f: ^^#Mut fn()` the body is refused, since returning it as `fn()` drops the mark. A `^fn` parameter is a lend, so it can be forwarded only to another `^fn` parameter, never stored or returned.\n\nA, the calls (R1 to R3). Calling a possible writer is a write of its holder: an owned local, a `^` parameter, or a field through `^self`. Two group children cannot both hold that access (E0204). A call holds it for its duration, so passing the lambda into itself is a borrow conflict. Self-recursion through the binding stays E0804.\n\nA, the rest (R4, R5). State shared across tasks goes in `Shared`; the lambda then only reads the handle and stays a plain `fn`. A detached task takes the value (E0121). `Unique<#Mut fn()>` is a noncopyable writer; copying a `#Mut fn` copies its captures under the ratified copy rule.\n\nA, the census. Built-in serial methods, such as `each`, `map`, `filter`, `fold` and `sort_by`, take `^fn`. Lazy serial adapters that keep a callback store it in a `#Mut fn` field and advance through a `^self` method, so being kept alone never forces `Shared`. `para` adapters keep plain `fn`.\n\nA, the census rule. A Core callback called one at a time, during the call or from a `^self` method, moves to `^fn` or `#Mut fn`. The sort helpers' `^^fn` parameters (Core/Collections/Collections.jet:182-188) become `^^#Mut fn`. A callback that may run concurrently, such as a web handler, stays plain, and a writer gets a `Shared` fix. The full census is A's cutover (audit C1-4).\n\nWho pays under A. A struct that stores a writing callback declares the field `#Mut fn`, and a method calling it takes `^self`. A public API keeping plain `fn` refuses writing lambdas, with a fix naming `Shared` or the mark. The marker row, like `#Once`, is registered at function-type sites.\n\nEffects under A. A `^fn` parameter that is only called or forwarded is pass-through, under the shared chosen-code law for parameters never reassigned. Reassigning it, directly or through an alias, makes it reach every effect as today (Compiler/JetSema/Source/Sema/Effects/Checks.jet:1567-1579). An `#FX` block around the call inside the callee still bounds the chosen lambda.\n\nCost denial. The ratified `!Lock` denial is not built. Once it is, A's counting `each` has no lock to refuse; under C it does.\n\nB adds the same type rule and deletes the lock, but keeps every Core and built-in callback plain. A counting `each` or `map` is then refused, and counting moves to a `loop`. C keeps the lock.\n\nSources. Rust FnMut: https://doc.rust-lang.org/std/ops/trait.FnMut.html. Swift Sendable closures: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0302-concurrent-value-and-concurrent-closures.md.",
+      "title": "Writing callbacks carry an invocation capability; serial APIs accept them without an invocation lock",
+      "situation": "The old rework treated field annotations, whole-record write access and concurrent-call restrictions as impossible to avoid. Those proofs were too broad. It also hid a writer in ^fn, conflated effect charging with callable-type inference, and omitted two different callbacks borrowing the same cell. A now states one invocation capability, tracks capture paths and uses existing field footprints. D makes the strongest guarded alternative explicit.",
+      "gist": "Should writing callbacks need exclusive access, with serial APIs accepting them and no hidden invocation lock?",
+      "lesson": "A callback can change data it captures. Today repeatable writing callbacks take an invocation lock, even in a serial loop. A puts the invocation requirement in the function type. Serial calls borrow it exclusively; overlapping calls to ordinary captured data are refused.",
+      "explainer": "Proposed #Mut fn means calling this value needs exclusive access. Ordinary fn means read access suffices; it can still write explicitly guarded Shared state. Ownership mode and invocation capability are separate: a lent writer is f: ^#Mut fn(), a kept writer f: ^^#Mut fn(). No special ^fn exception hides the capability. Locals and lambda literals infer it; written field and public contracts carry it.",
+      "story": "Mia counts with xs.each(fn(x) { count += x }). A keeps that source and removes its invocation lock. If two tasks might call the same counter together, she can order the calls, give each task an independent counter, or deliberately share guarded state. These are different program meanings, not interchangeable fixes.",
+      "inWild": "Rust's FnMut call takes &mut self; Fn also satisfies FnMut. This is an invocation-access comparison, not a claim that Rust and Jet capture, copy or crossing rules are identical. Primary source: https://doc.rust-lang.org/std/ops/trait.FnMut.html.",
+      "detail": "Verified baseline: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch1/C/jet, jet a0.0.46-dev, sha256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443; toolchain <dev-worktree>. Source references are relative to that root. $TMPDIR/solrev/closure/cw1.jet at O2 prints 6 and 2. Its emitted IR has jet_rt_memo_lock/unlock in both lambda bodies (cw1.ir:254,263,280,290). readonly-callback.jet passes a writing lambda through a read fn parameter and prints 1.\n\nshared-writer.jet calls one writer from two group branches, then the owner: this run prints [1, 2], then 3; branch acquisition order is not promised. capture-alias.jet has two different callbacks write one borrowed Int from group branches and prints [1, 2], then 2 on this run. That result is not a race-freedom proof. copy-writer.jet refuses .copy() with CopyNotSupported today. map.jet fails with the MapMut backend internal error, not a user error. Thus A enables counting map; it does not keep an already working counting map working.\n\nCurrent lowering: Compiler/JetIR/Source/BuildExpr.jet:9044-9050 selects locks for needs_fn_mut, excluding task/once bodies. :8930-8946 reserves the lock word; :8984-8987 initializes it. BuildCoreClosures.jet:131-138 describes the per-box lock. It is not one global lock for every closure touching the same place.\n\nBuildExpr.jet:8892-8905 and :8952-8959 distinguish borrowed capture addresses from owned captures; two closure holders can therefore refer to one ordinary cell. Merely requiring exclusive access to each holder does not establish exclusive access to that cell. Today's internal clone retains a closure box (BuildCoreClosures.jet:69-77; BuildOwn.jet:717-736); source .copy() is still refused. Neither is the ratified future capture-wise copy implementation.\n\nMapMut selection is Compiler/JetFoundation/Source/Collections.jet:1097-1102; the missing route is Compiler/JetIR/Source/BuildRoutes.jet:2998. Docs/Spec/spec.md:2076-2103 records capture lifetimes, invocation serialization and self-recursion. These citations and the executed probes, not an audit's conclusion, establish the baseline.\n\nA's uniform type law: infer a writer capability when invocation needs ordinary exclusive access to the environment or a borrowed capture. It survives fields, returns, containers, generics and erasure. A read-callable fn can weaken to #Mut fn, never the reverse. Ownership marks do not erase it: ^^fn is not a laundering route.\n\nUse ^#Mut fn for a lent writer and ^^#Mut fn for a kept one. Forwarding, copying, storing and returning follow ordinary ownership/lifetime rules; do not impose a blanket no-copy-on-any-lent-function rule that conflicts with D-FNVAL-COPY1 or the owning-destination ballot. A borrowed capture cannot acquire an owned lifetime by copying a handle.\n\nSoundness requires capture provenance as well as the holder type. In Sema ownership/capture facts, retain the root and field/index footprint of every borrowed ordinary capture and nested callback. Propagate it through forwarding, fields and per-instance summaries; imported/dynamic contracts must preserve lifetime/exclusivity obligations rather than erase them. Acquire a call-duration loan on the writer environment AND those borrowed paths. Task-group child loans last through the join where required.\n\nTwo different writer holders borrowing n conflict just as two aliases of one holder do. Reentrant access and overlap with an explicit write argument conflict too. Unknown provenance is not permission. Reuse ordinary argument/alias/crossing checks; the removed invocation lock is not their replacement. Sema/Ownership/TaskGroups.jet:581-683 is the current capture/crossing reader to extend; BuildExpr capture lowering must consume the same facts. Prove these cases before deleting the guard.\n\nCapture copies obey ratified D-FNVAL-COPY1=A: ordinary owned mutable contents separate when written; Shared retains its shared meaning, and hidden Cell/nested callback/cycle edges retain crossing checks. Unique<#Mut fn()> is repeatable but noncopyable; Unique is a ratified callable capability, not a new generic ownership box.\n\nDo not implement copy as a retained alias of a mutable environment and then independently lend both aliases. #Once uses D-CALLBACK-ONCE1=A's consuming invocation, call-scoped versus kept distinction and exactly-once cleanup. A writer may weaken to an at-most-once callable, but a once value never becomes repeatable; #Mut is redundant on a consuming invocation. No stacked competing wrappers or recovered capability.\n\nCensus: serial each/map/filter/fold/sort callbacks accept the writer bound, borrowed during an eager call. Retained serial adapters own that bound and advance through exclusive access. Retention alone does not require Shared. Parallel/shared callback positions keep a read-callable bound unless the API supplies independent owned instances or proves nonoverlapping use.\n\nPreserve D-PAR-FOLD1's para_ names and seed/step/merge shape; do not silently make a shared parallel callback exclusive. Retype every Core/builtin/public callback slot consistently, not just each. This includes sort helpers and lazy adapters; no finished census is claimed here.\n\nField access need not lock out a whole record. Use existing inferred/stated receiver field footprints (Spellings.jet:78; Examples/Memory/MethodFootprint.jet:1-24): calling one writer field borrows that field and its captured paths, leaving proved-disjoint siblings available. A method needs write authority over that path, not inevitably the whole ^self. A read-only public contract cannot silently acquire a writer.\n\nD-FNFIELD-ROW1, D-DYN-CEILING1 and D-VIA-FATE1 govern effects and chosen-code charging, not permission to erase an invocation capability. The old draft's claim that they already allow an explicitly plain fn field to hold an inferred writer was unjustified. Infer lambdas, local types and generic instances without marks; explicit stored/public function contracts remain explicit. A broader implicit kind-polymorphic field design would change those contracts and needs its own fully specified type rule.\n\nFor effects, retain the ratified pass-through law even for a write parameter never reassigned; any reassignment/alias invalidates that proof. Today's Checks.jet:1570-1582 instead makes the write convention maximal in the via path. This is companion cutover work, not working reassignment analysis. Preserve D-STATE-EFFECT1 charging independently of invocation access and all callback-local limits.\n\nLowering/cleanup: remove IR_CLOSURE_LOCK, ir_lambda_locked, invocation lock/unlock and its unwind-frame path only after the type, provenance, copy and census cutover. Keep loans correct on return/failure/panic/cancel; retain D-DEFER-CAPTURE1 and D-CLEANUP-FAIL1 duties. Closure allocation, refcounts, captured-data copies and explicit Shared guards remain. D-ALLOC-FAIL1's recoverable allocation and unchanged failed mutation still apply. D-DENY-COST1 sees remaining costs; A removes this invocation Lock event, not every Lock in user code. No tier or comptime exception.\n\nWider space: explicit fn(^State, Item) callbacks reuse ordinary argument access and avoid a writer marker, but spread state types through APIs. Binding-only inference cannot survive separate storage/erasure without preserving a bound. Module/whole-program or per-instance specialization can remove annotations only where the callable kind really remains inferred; it cannot silently widen a written read-only contract.\n\nAn effect row alone describes permitted work, not exclusive access. D below keeps serialized semantics and elides proven redundant locks using escape/alias/reentrancy proofs; it is a strong alternative, not ruled out by a two-task race. It retains guards for unknown cases and must amend card #7062's owner-ratified delete-lock goal. A is preferred for that static contract, not because every alternative is unsound.\n\nI7/I8: Markers.jet:4-6 delegates marker names to the prelude registry. Once already has .FunctionType in Compiler/JetFoundation/Source/Policy/PreludeMarkers.jet:436-442; #Mut is NEW and requires owner ratification, a corresponding prelude/MarkerNames entry and complete callable-type/formatter/tooling registration. ^/^^ and receiver footprints are registered in Spellings.jet:75-78.\n\nUnique callable syntax is ratified in D-FNVAL-COPY1 but needs its complete callable-registry cutover, not a claim of current support. #Mut is non-erased like #Once, not a value tag removable by #Scrub. It replaces the hidden invocation guard with one invocation-access fact; it does not add a second meaning of ^fn or another callback policy.",
       "options": [
         {
           "key": "A",
-          "name": "Writers marked in the type; serial callbacks accept them",
-          "detail": "A lambda that writes captures is a writer: a `^` parameter may lend one, and an owned, stored or returned one has the proposed `#Mut fn` type. Calling it needs `^` access to its holder. Serial callbacks such as `each` accept writers. Plain `fn` fits a writer slot, never the reverse. The lock goes.",
-          "technical": "Register `#Mut` at function-type sites with the #Once assignability law, R1 to R5 and a diagnostic naming the written capture. Retype serial built-ins, lazy adapters and census Core callbacks; build MapMut list lowering. Delete IR_CLOSURE_LOCK, ir_lambda_locked and IRTxFrame.closure_lock. Goldens: group children sharing a writer are refused; the Shared version passes on O0, O1, O2 and web.",
-          "code": "^count: 0\nxs.each(fn(x) { count += x })       // no lock: each takes f: ^fn(Int)\nTicker: struct { on_tick: #Mut fn() } // proposed mark\ntick: fn(t: ^Ticker) { t.on_tick() }   // the call needs ^ access\nid: fn(f: ^^#Mut fn()) -> fn() { f }   // error: drops #Mut"
+          "name": "Writer capability; serial APIs accept it",
+          "detail": "Infer writer kinds locally, preserve them in stored/public types, and lend serial callbacks exclusively. Track borrowed captured places, not only callback holders. Remove the invocation lock.",
+          "technical": "NEW #Mut callable-type marker. Normalize lent writers to ^#Mut fn and kept writers to ^^#Mut fn; no ^fn exception. Extend callable relations, ownership/capture-path summaries, TaskGroups, all serial builtin/Core callback contracts, receiver footprints, MapMut lowering and copy capabilities as one cutover. Delete lock/unwind machinery only once these proofs replace it. Preserve effects, labels, ownership, lifetimes and copyability at every conversion.",
+          "code": "// PROPOSED; #Mut is a new marker\n// Serial each infers/lends the writer: no invocation lock\n// xs.each(fn(x) { count += x })\nTicker: struct {\n    on_tick: #Mut fn(),\n    tick: fn(^self.[on_tick]) { self.on_tick() }\n}\nlend: fn(f: ^#Mut fn()) { f() }\n// ^^#Mut fn() -> fn() is refused: capability erasure"
         },
         {
           "key": "B",
-          "name": "Writers marked; callbacks stay plain fn",
-          "detail": "Same type rule and no lock, but Core and built-in callbacks keep plain `fn`. A writing lambda passed to `each` or `map` is refused, and counting moves to a loop or `Shared`.",
-          "technical": "The mark, R1 to R5 and the lock deletion, with no Core or built-in signature changes.",
-          "code": "^count: 0\nxs.each(fn(x) { count += x })      // error: each's callback can't write count\nloop x in xs -> count += x         // the rewrite"
+          "name": "Same capability; existing callbacks stay read-only",
+          "detail": "Same sound invocation/capture/copy rules and no invocation lock, but do not widen existing serial APIs to accept writers.",
+          "technical": "Same type/provenance engineering as A. Keeps narrower public callback contracts, so counting each is refused; use a loop or an explicit-state API. MapMut's existing lowering defect remains independently owed. No claim that diagnostics remove the source/API migration burden.",
+          "code": "// PROPOSED under B\n// xs.each(fn(x) { count += x }) is refused\n// loop x in xs -> count += x"
         },
         {
           "key": "C",
-          "name": "Keep the hidden lock",
-          "detail": "Keep today's lock on every call of a writing lambda.",
-          "technical": "No change.",
-          "code": "^count: 0\nxs.each(fn(x) { count += x })      // each call takes a lock"
+          "name": "Keep today's invocation locks",
+          "detail": "Keep serialization for writing closures. Ordinary serial calls still take their invocation lock.",
+          "technical": "No new invocation capability or signature census. Ordinary capture lifetime/argument/crossing checks and independent compiler defects remain owed. Explicitly reverses card #7062's delete-lock goal; not a compliant implementation of that goal.",
+          "code": "// STATUS-QUO OPTION, fragment of current program below\n// xs.each(fn(x) { count += x }) retains invocation locking"
+        },
+        {
+          "key": "D",
+          "name": "Keep serialization; prove away redundant locks",
+          "detail": "Preserve callback signatures and serialized-call behavior. Specialize calls/environments when the compiler proves no concurrent or reentrant access; retain the existing lock otherwise.",
+          "technical": "Use escape/alias/call-graph and capture-provenance summaries, per generic instance and closed target set. An exclusive local nonescaping serial each needs no invocation guard; unknown separately compiled/shared values keep it. ABI/export summaries must prevent an unguarded specialization escaping into a concurrent caller. No optimistic runtime uniqueness test stands in for alias/reentrancy proof. One existing invocation guard, not a new lock mechanism. Explicit amendment of the owner delete-lock goal; denial sees every remaining possible lock.",
+          "code": "// PROPOSED D: same counting source, no new marker\n// xs.each(fn(x) { count += x }) // proven serial: no invocation lock\n// Unknown concurrent callback: existing guard remains"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "FnMut needs exclusive access; Fn fits where FnMut is asked. https://doc.rust-lang.org/std/ops/trait.FnMut.html",
-          "code": "let mut count = 0;\nxs.iter().for_each(|x| count += x);"
+          "note": "Primary documentation: FnMut::call_mut takes &mut self; Fn satisfies FnMut. No foreign executable or performance claim. https://doc.rust-lang.org/std/ops/trait.FnMut.html",
+          "code": ""
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A proves at compile time what the lock checked on every call, using Jet's write mark and the ratified callable-family law. Counting in `each` and `map` keeps working, and concurrent misuse becomes a compile error.",
+        "why": "A meets the owner's delete-lock goal with a visible invocation contract, while keeping serial callback source concise. It needs capture-path and callable-copy proofs, not just a holder mark.",
         "gains": [
-          "No hidden lock on any call.",
-          "Counting inside serial callbacks keeps working."
+          "Serial counting each keeps its source without an invocation lock.",
+          "Stored writers keep their access requirement; disjoint fields need not block each other."
         ],
         "losses": [
           {
-            "loss": "Two tasks can no longer share one writing lambda.",
-            "mitigation": "The error offers `Shared` for the state, which makes the guard visible."
+            "loss": "Unordered tasks cannot invoke one ordinary writer concurrently.",
+            "mitigation": "OWNER CHOICE: static exclusivity and no invocation guard versus C/D's automatic serialization. Ordered calls, independent capture-wise copies, and explicit guarded shared state have different semantics; a fix-it is not elimination. The conditional soundness counterexample is two reads of n=0 followed by two writes of 1 instead of the serialized result 2."
           },
           {
-            "loss": "A stored writing callback needs a `#Mut fn` field and `^self`.",
-            "mitigation": "The error names the field and offers both edits; callbacks that only read are unchanged."
+            "loss": "Explicit stored/public writer types need #Mut, and callers need write authority over their footprint.",
+            "mitigation": "OWNER CHOICE: stable separate contracts versus broader implicit callable-kind polymorphism or guarded interior mutation. Lambda/local/generic inference avoids marks there; field footprints eliminate whole-record over-borrowing. An fn()->fn() identity does not prove storage inference impossible; refusing writers at its input already prevents laundering."
+          },
+          {
+            "loss": "A new marker and a substantial type/provenance/API cutover.",
+            "mitigation": "OWNER CHOICE: predictable static invocation versus C's smaller change or D's specialization and remaining guards. #Mut replaces the hidden guard but is still a user-visible type concept; no claim that registering one row makes it free."
+          },
+          {
+            "loss": "Unknown capture alias/provenance can cause conservative refusals.",
+            "mitigation": "OWNER CHOICE: static proof versus runtime serialization/checking or weaker safety. Preserve complete summaries through storage/crossings; better analysis reduces false positives but does not make every unknown alias disjoint."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B refuses ordinary counting inside `each` and `map`, which Rust and today's Jet allow."
+            "reason": "Sound and narrower, but rejects the useful serial counting idiom despite doing the same capability/provenance work."
           },
           {
             "key": "C",
-            "reason": "C keeps a lock on every call, even single-threaded ones."
+            "reason": "Smallest change and keeps serialization; retains redundant serial invocation locks and reverses the owner goal."
+          },
+          {
+            "key": "D",
+            "reason": "Strong compatibility option with lock-free proved serial cases. Unknown cases still carry invocation guards; choosing it explicitly revises the delete-lock goal."
           }
         ],
-        "tradeoff": "Shared writing lambdas need `Shared` state; every other call loses its lock."
+        "tradeoff": "Static invocation/capture contracts and migration, versus preserving implicit serialization with some remaining guards."
       },
       "hybrid": null,
-      "ballotMode": "short",
+      "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
-      "reviewPasses": null,
-      "checkInstructions": null,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired the holder-only soundness proof, the inferred field-kind and universal no-lock claims, false impossibilities, the unflagged marker cost and stale receipts, and added option D."
+      },
+      "checkInstructions": "Acceptance, not observed results: O0/O1/O2/web and comptime use one invocation/copy/borrow law. Prove serial each/map/filter/fold/sort and retained serial adapters; complete the callback census and MapMut lowering. Refuse overlapping calls through the same writer, two different closures borrowing one ordinary cell, and writer capture overlapping an explicit argument. Also refuse reentrant forwarding, capability erasure through fields/returns/generics/dynamic calls, and expired capture loans.\n\nAccept disjoint fields, ordered nonoverlapping calls, owned capture-wise copies and Shared-backed plain callbacks. Include Unique, #Once, copied nested callbacks, task crossings, allocation failures, cancellation and exactly-once cleanup. Inspect emitted IR for absence of invocation lock/unlock and its unwind frame; do not claim all user locks or closure allocations disappear.",
       "surface": {
-        "gist": "Should a lambda that writes captured state carry that in its type and need `^` access to call, removing the hidden lock?",
-        "lesson": "A lambda that changes a captured counter must not run twice at once. Today a hidden lock guards every call. Jet's `^` already means 'one user at a time', so recording the write in the type proves it at compile time instead.",
+        "gist": "Should writing callbacks require exclusive invocation access instead of a hidden lock?",
+        "lesson": "A removes invocation locks by preserving writer kinds and borrowed-capture footprints. Serial callbacks stay concise. Explicit Shared guards and ordinary closure allocation costs remain.",
         "trio": {
           "current": {
-            "note": "Today every call of a writing lambda takes a hidden lock.",
-            "code": "xs.each(fn(x) { count += x })      // locks each call"
+            "note": "Complete program executed at O2: 6, then 2. IR confirms lock/unlock in both repeatable writing lambdas. Task/once bodies are excluded from this lock rule.",
+            "code": "run: fn() {\n    ^count: 0\n    xs: [1, 2, 3]\n    xs.each(fn(x) { count += x })\n    print(count)\n    ^hits: 0\n    bump: fn() { hits += 1 }\n    bump()\n    bump()\n    print(hits)\n}"
           },
           "wild": {
             "lang": "Rust",
-            "note": "A writing closure is FnMut; no lock.",
-            "code": "xs.iter().for_each(|x| count += x);"
+            "note": "FnMut requires mutable receiver access; this is a documented comparison, not a locally executed foreign sample.",
+            "code": "fn call_twice<F: FnMut()>(mut f: F) {\n    f();\n    f();\n}\nlet mut hits = 0;\ncall_twice(|| hits += 1);"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Marked writers, each accepts",
-            "gist": "No lock; counting in `each` still works.",
+            "name": "Static writer capability; serial APIs accept",
+            "gist": "No invocation lock; preserve capture-path exclusivity too.",
             "gains": [
-              "No hidden lock.",
-              "Everyday counting unchanged."
+              "Counting each keeps its source.",
+              "Disjoint fields remain usable."
             ],
             "losses": [
-              "Stored writers need `#Mut fn` fields."
+              "OWNER CHOICE: explicit writer contracts, conservative refusals and migration."
             ],
             "proposed": {
-              "code": "xs.each(fn(x) { count += x })      // no lock"
+              "code": "// PROPOSED NEW marker\non_tick: #Mut fn()\n// lent writer parameter: f: ^#Mut fn()"
             }
           },
           {
             "key": "B",
-            "name": "Marked writers, each refuses",
-            "gist": "No lock; counting in `each` is refused.",
+            "name": "Static capability; old APIs stay read-only",
+            "gist": "Same sound static rule; counting each is refused.",
             "gains": [
-              "No Core signature changes."
+              "No widening of old serial callback contracts."
             ],
             "losses": [
-              "Counting in callbacks breaks."
+              "OWNER CHOICE: loop/explicit-state rewrites instead of serial callbacks."
             ],
             "proposed": {
-              "code": "xs.each(fn(x) { count += x })      // error"
+              "code": "// PROPOSED B\n// loop x in xs -> count += x"
             }
           },
           {
             "key": "C",
-            "name": "Keep the lock",
-            "gist": "Every writing-lambda call locks.",
+            "name": "Keep locks",
+            "gist": "Keep implicit serialization, including serial-call guards.",
             "gains": [
-              "No change."
+              "No invocation-contract migration."
             ],
             "losses": [
-              "Hidden cost on every call."
+              "OWNER CHOICE: hidden cost and reversal of the delete-lock goal."
             ],
             "proposed": {
-              "code": "xs.each(fn(x) { count += x })      // locks"
+              "code": "// STATUS QUO: writing each callback retains its invocation lock"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Elide proved redundant locks",
+            "gist": "Same source; guards remain for uncertain cases.",
+            "gains": [
+              "No new marker; proved serial cases lose their lock."
+            ],
+            "losses": [
+              "OWNER CHOICE: compiler analysis and remaining guards; amend owner goal."
+            ],
+            "proposed": {
+              "code": "// PROPOSED: specialize serial each; retain guards for unknown callers"
             }
           }
         ],
         "recommendation": {
-          "why": "A proves at compile time what the lock checked on every call, and counting in serial callbacks keeps working.",
+          "rec": "A",
+          "why": "Meets the delete-lock goal without sacrificing serial counting, provided both holder and captured-place exclusivity survive erasure.",
           "gains": [
-            "No hidden lock on any call."
+            "No hidden invocation lock; ordinary explicit guards remain."
           ],
           "losses": [
             {
-              "loss": "Two tasks can't share one writing lambda.",
-              "mitigation": "The error offers `Shared`, a visible guard."
+              "loss": "Static writer contracts and stricter overlapping-call checks.",
+              "mitigation": "OWNER CHOICE: stable contracts, no invocation guard, versus C/D's serialization. Inference and footprints remove needless marks and loans, not every interface cost."
+            },
+            {
+              "loss": "New marker, provenance analysis and API migration.",
+              "mitigation": "OWNER CHOICE: static predictability versus smaller scope or guarded specialization. Error text does not remove this burden."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B refuses counting inside `each`."
+              "reason": "Loses the serial callback idiom."
             },
             {
               "key": "C",
-              "reason": "C keeps a lock on every call."
+              "reason": "Keeps redundant invocation guards."
+            },
+            {
+              "key": "D",
+              "reason": "Strong compatible alternative, but retains guards and must amend the owner goal."
             }
           ],
-          "tradeoff": "Shared writing lambdas need `Shared`; every other call loses its lock.",
-          "rec": "A"
+          "tradeoff": "Static contracts versus compatible serialization; neither dominates every dimension."
         }
       },
       "reports": [
         {
           "title": "Marks, conversions and type unification pre-build review",
           "path": "Docs/Audits/2026-11-27-marks-conversions-type-unification-review.md",
-          "note": "Section 1.3, rules R1 to R5, census C1-4 and gap B2."
+          "note": "Section 1.3 identifies the holder-erasure problem; its R1-R5 conclusion is not a proof for two distinct borrowed-capture aliases. Extend the proof and C1-4 census as specified here."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -132500,40 +132583,47 @@
       "id": "D-LOOP-SELECTOR-MARK1",
       "cardId": "c0o31o03",
       "group": "language",
-      "title": "A failing loop is written `loop!`; a failing format selector keeps its sugar and is marked `{gauge:Hex(4)!}`",
-      "situation": "Jet marks a failure that passes up to the caller with `!` and keeps `?` for a missing value, yet two forms still use `?` for failure. Existing decisions settle the first: a loop whose next step can fail keeps one header mark, so `loop?` becomes `loop!`. The open choice is the format selector, the `:Hex(4)` in `\"{gauge:Hex(4)}\"`, whose method can fail for some types. We recommend keeping selectors and marking a failing one `{gauge:Hex(4)!}`, rather than requiring the method call `{gauge.hex(4)!}`.",
-      "gist": "Should a failing format selector keep its sugar with a `!` mark, or become a plain method call?",
-      "lesson": "A format selector such as `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls a method, here `gauge.hex(4)`. For some types that method can fail. Failures are marked `!`, and `?` is only for a missing value. Whichever option wins, a loop whose next step can fail is written `loop! row in batch`, and `jet fix` rewrites old code.",
+      "title": "A failing loop is written `loop!`; a format selector is a call, so `!`, `!(…)` and `!!` follow it like any call",
+      "situation": "Two forms still mark a failure with `?`, which card #7047 reserves for a missing value. A loop whose next step can fail becomes `loop!`; ratified decisions fix that. The open part is the format selector, the `:Hex(4)` in `\"{gauge:Hex(4)}\"`. It calls `gauge.hex(4)`, which can fail for some types. The old ballot offered a selector-only `!` slot, or retiring failing selectors. Neither let a selector recover from its failure. We now recommend treating the selector as the call it is: `!`, `!(context)` and `!!` follow it exactly as they follow `gauge.hex(4)`.",
+      "gist": "Should a format selector take every failure form a call takes, or only a mark, or be retired when it can fail?",
+      "lesson": "A format selector such as `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls a method, here `gauge.hex(4)`. That method can fail for some types. A failing call is passed up with `!`, passed up with a note with `!(text)`, or recovered with `!! fallback`. `?` is only for a missing value. Whichever option wins, a loop whose next step can fail is written `loop! row in batch`.",
       "explainer": "A format selector is the part after `:` inside a string's braces. It picks a text style and calls that style's method on the value: `{gauge:Hex(4)}` calls `gauge.hex(4)`. A type gets a style by implementing its trait, and that implementation may fail. A loop's next step can fail when its source reads a file or parses each item. A negated loop condition is the other loop that starts with `!`: `loop !done { … }` repeats while `done` is false.",
-      "story": "Priya maintains a meter library. Her `Gauge` type formats itself in hex, and its formatting can fail when memory runs out. Callers write `\"{gauge:Hex(4)}\"` and get an error asking for a failure mark.\n\nUnder A they add one character: `{gauge:Hex(4)!}`, the same mark as any failing call. Under B they must rewrite to `{gauge.hex(4)!}`. Built-in numbers keep `{255:Hex(4)}` in both options, because their formatting cannot fail.",
-      "inWild": "Rust keeps its format specs and marks a failing write once: `write!(out, \"{:04x}\", gauge)?;`. The `{:04x}` spec calls the type's `LowerHex` impl, which may return an error (https://doc.rust-lang.org/std/fmt/trait.LowerHex.html).\nPython keeps `f\"{gauge:x}\"`; the spec calls `__format__`, which may raise (https://docs.python.org/3/reference/datamodel.html#object.__format__).\nSwift marks a failing loop at its head: `for try await line in url.lines { … }` (SE-0298, https://github.com/swiftlang/swift-evolution/blob/main/proposals/0298-asyncsequence.md).",
-      "detail": "Receipts. Compiler: `jet a0.0.46-dev` at $JET_SCRATCH_ROOT/tmp/orch/land-suite2/B/jet, sha256 acbc9dadf77501131f8b3d8716b63e4d6745405f49bf6a12695d5bb54015589c. Its toolchain root is the dev worktree at 0325ceaab28. Author probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/probes/b7047/; reviewer probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/review/SolReview7047-probes/.\n\nWhat existing decisions settle. Card #7047 criteria 1, 2 and 4 reserve `?`, `?.` and `??` for Optional, with no failure `?` left behind. So keeping `?` in either form is not an option. D-ITERATOR-FAIL1=A propagates a failing `next` from the loop header, and D-FAIL-VISIBLE2=A requires a visible mark there. The loop therefore keeps one header mark, now `!`.\n\nWhy the selector is a real choice. D-FORMAT-TRAIT1=A maps each selector to an ordinary style trait whose contract permits failure, such as allocation failure under D-ALLOC-FAIL1. A type's impl may therefore fail, and its selector inherits that. A keeps the selector and marks it. B refuses a failing selector and requires the method call; a selector that cannot fail stays.\n\nThe I8 case for A. The selector is syntax for one trait call, not a second mechanism, and `!` is the one failure mark for any expression. B adds a rule that allows the selector only when the impl cannot fail. That is a special case where two features meet, which the pairwise orthogonality gate in I8 counts as a defect.\n\nB's further cost. Under B, making an impl fallible forces every caller to change spelling, not just add a mark. The same style then has two spellings, chosen by the type rather than by the writer.\n\nLoop receipts, `jet run`. l1_loopq.jet: `loop? n in Batch{items: items}` over a `next` returning `Int? ParseError!` prints `ok=12 err=-1`. Its collecting form prints `collect=2 collect_err=0`. Reviewer loop_forms.jet runs a bindingless collecting loop, a braced result loop with a `?? 0` exhaustion fallback, and a source built by a failing call. It prints `bindingless=[JET]` and `result=3 construct=3`.\n\nl3_bare.jet: an unmarked header is E0434 Jet.FailureMarkRequired; `jet fix` writes `loop?` at both sites. l2_loopbang.jet and l5_loopbang_space.jet: `loop! n in …` and `loop ! n in …` are parse errors today. The `!` starts a negated condition and `in` is then refused. w1_while_not.jet: `loop !done` and `loop !(a)` run as negated-condition loops and print `n=3 m=2`.\n\nw2_in_expr.jet: `b: 1 in xs` is a parse error, so `in` is not an expression operator. o1 and o2: an optional `[Int]?` is not a loop source with or without `?`, so `?` there has no Optional meaning. o3_loopq_infallible.jet: `jet run` succeeds, while `jet check` reports L0537 \"This `!` is unnecessary\" pointing at the `?`.\n\nSelector and rail receipts. s1_sel_q.jet: `{g:Hex(4)?}` prints `hex<00ff>`, and `{g.hex(2)!}` already works inside braces. s2_sel_bang.jet: `{g:Hex(4)!}` is refused today, \"Unexpected `!` inside this interpolated `{ }`\". s3_sel_bare.jet: an unmarked failing selector is E0434. Its `jet fix` edit lands before `(4)` and is rolled back.\n\ne1_wrong_rail.jet: `parse_positive(raw)?` is E0403 Jet.FailureDomainMismatch, \"`?` only works on an optional value\", and `jet fix` rewrites it to `!`. Formatter: f4.jet formats the statement form. f2.jet, with a collecting `loop? n in … -> …`, makes `jet fmt` exit 2 with \"would change the syntax tree\": it drops the mark.\n\nProposed loop grammar, statement form. After `loop`, `!` is the mark only when a source head follows: `name in`, `^name in`, `(name, name) in` (either name may carry `^`), or a pattern head `{…} in` or `Type{…} in`. The retired `name, name;` head takes no mark. Any other `!` starts a negated condition as today: `loop !done`, `loop !(a)`, `loop !ready(x)`.\n\nWhy no program changes meaning. No condition can start `!name in` or `!(…) in`, because `in` is not an operator (w2). Every such header is a parse error today (l2). A label sits before the keyword, so `outer: loop! row in batch { … }` reads the same. A stride stays after the source: `loop! n in xs, 2`.\n\nProposed loop grammar, value form. A value loop has no negated-condition form, because a condition-only header is already E0072. So `!` after `loop` there is always the mark. It covers bindingless collecting loops (`loop! rows if .ok -> .name`), heads with bindings (`loop! n in xs -> n * 2`), and braced result loops over a source (`loop! w in words { break w }`).\n\nMarks on loops without a source. Today a `?` before a sourceless braced loop or a state head is read and silently dropped (Loops.jet:369-378, 393-395). Proposed: `!` before a loop with no source is refused with a registered parse error. In statement form, `!` before `{` or `->` still starts a condition, as today.\n\nSeveral clauses. Today the mark attaches only to the first clause (Loops.jet:401-407). Proposed: one `!` covers every clause whose step can fail, so `loop! a in xs, b in ys -> …` needs one mark. L0537 reports it only when no clause can fail. A guard is an ordinary expression; a failing call inside it takes its own `!`.\n\nTwo failures, two marks. Building the source and taking each step fail separately: `loop! line in open(path)!.lines() { … }`. The call mark covers `open`, and the header mark covers each step. Reviewer loop_forms.jet shows the first alone running today. Whitespace never decides, per D-FAIL-INFER-MARK1: `loop ! n in xs` means `loop! n in xs`, and `jet fmt` writes `loop! n in xs` and `loop !done`.\n\nProposed selector grammar. Under A, the mark follows the selector and its arguments, just before `}`: `{x:Hex(4)!}`, `{x:Bin!}`. Only `}` follows a selector, so `!` there has no other meaning (s2). Under B, a failing selector is E0434 with a Safe edit to its method form, and a selector takes no mark.\n\nOld `?` in both places. A `?` after `loop` or after a selector becomes E0403, with a Safe edit to `!` under A. Under B, the selector `?` edit rewrites to the method form instead. This is the same rule and edit `call()?` already gets (e1).\n\nCutover inventory, proposed edits. Parser: the mark token and the head lookahead at Parser/Statements.jet:1612-1617 and 1641-1642, ExpressionForms/Loops.jet:366-378 and 401-407, and the selector at Parser/Expressions.jet:1569-1573. The AST keeps its `failure_mark` spans. Formatter: the `loop? ` strings at Formatter/Statements.jet:1330 and Formatter/Expressions.jet:2191, the selector at 3296 and 3318, and the f2 round trip.\n\nCutover inventory, continued. Sema: the E0434 and L0537 text and edits at Sema/FailureMarks.jet:192-240, with the selector edit placed after `)`. Registry: E0434 rows at DiagnosticRows.jet:6669-6685 and the generated Prelude/Diagnostics.jet:7611, the Spellings.jet `!` and `?` rows, and Data/Syntax/EffectsSurface.jet:178-180. Spec: spec.md:2263-2268.\n\nEditor tokens. The tree-sitter grammar and the TextMate grammar read `loop`, `!` and `?` as separate tokens, and an interpolation as a flat run of elements (grammar.js:498-503, jet.tmLanguage.json:229-245). Neither needs a rule change; regeneration belongs to #7047 criterion 4.\n\nMigration counts at 0325ceaab28. Executable sources needing edits are FailureMarks.jet:71 (one loop header) and LanguageFormTraits.jet:111-123 (ten selectors on five lines). `jet fix` rewrites those through E0403. Fixture strings at FailureMarksFixtures.jet:123 and 189, compiler strings, comments and the spec are edited by hand. The dated audit stays as history.",
+      "story": "Priya maintains a meter library. Her `Gauge` type formats itself in hex, and that can fail. Callers write `\"{gauge:Hex(4)}\"` and are told to mark the failure.\n\nUnder A they write `{gauge:Hex(4)!}` to pass it up, or `{gauge:Hex(4) !! \"----\"}` to show dashes instead. Those are the same forms `gauge.hex(4)` takes. Under B they can pass it up but must rewrite to `{gauge.hex(4) !! \"----\"}` to recover. Under C every failing selector becomes a method call. Built-in numbers keep `{255:Hex(4)}` with no mark in every option.",
+      "inWild": "Rust keeps format specs, but LowerHex::fmt may return an error only when its destination does. It is not a general user-domain formatting failure (https://doc.rust-lang.org/std/fmt/trait.LowerHex.html). Python calls __format__ and exceptions can be caught around the f-string. Swift SE-0298 places try in the loop header. These are comparisons, not identical failure contracts.",
+      "detail": "Verified baseline: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch1/C/jet, a0.0.46-dev, sha256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443. Toolchain root: <dev-worktree>. All source paths below are relative to that root, not the main checkout. Independent run logs and copied probes: $TMPDIR/solrev/loop/.\n\nRatified constraints read: D-ITERATOR-FAIL1=A propagates next failure at the header; D-FAIL-VISIBLE2=A requires visibility; D-FORMAT-TRAIT1=A preserves ordinary style traits returning String, permitting failure. D-FAIL-INFER-MARK1=A requires whitespace-independent signature semantics. Card #7047 reserves ? for Optional. Current Tower ballot remains open with no recorded owner questions.\n\nToday's behavior, independently executed: cur.jet runs the loop? and selector ? forms, printing 3 -1, hex<00ff> hex<00ff>, and failed: Negative(-1). p1 rejects an unmarked failing selector; p2 rejects selector !!; p3 permits a concrete Never! style unmarked. p9 executes ordinary method-call !, !(text), and !!\n\ninside a hole, printing a handled failure and ----. l2_loopbang rejects loop!; l3_bare requires loop?; w1_while_not runs negated conditions; w2_in_expr rejects in as an expression operator. e1_wrong_rail rejects ? on a failing call. These are baseline facts, not proposed syntax support.\n\nGeneric failure checking is defective today: p4 accepts a Never! generic body; p6 and p7 fault with SIGILL through a failing generic selector and method call; p8 silently propagates. A must fix ordinary generic trait-call checking, not merely selectors. This is not proof that stronger generic bounds or per-instantiation checking are impossible. A uses the broad bound's declared contract, as ordinary modular checking should.\n\nA's proposed mechanism: preserve the resolved style-trait identity, argument defaults, validation, and evaluation order; create an ordinary checked call expression, then feed its failure suffix through the ordinary Try/OrFallback path. Do not replace trait dispatch with unqualified method-name lookup. Runtime fallback and context expressions remain lazy under the ordinary failure laws. Preserve the original source expression for debug labels, evaluate receiver and each computed selector argument exactly once, and keep computed arguments inside the call so a failed argument skips the style call. Preserve String cleanup on early exit.\n\nCutover: AST/Expressions.jet:54-55 has Try/OrFallback; :335 has StrSelector.failure_mark to remove. Parser/Expressions.jet:1543-1574 reads selectors and the old mark. Sema/FailureMarks.jet:244-262 contains the selector-only checker to delete after all selector calls use ordinary checking. Formatter/Expressions.jet:3294-3320 prints the old selector mark; it must retain selector source form while formatting ordinary suffix nodes.\n\nParser/Statements.jet:1613-1617 and Parser/ExpressionForms/Loops.jet:368-398 read loop marks; Formatter/Statements.jet:1330 and Formatter/Expressions.jet:2193 print them. Update loop diagnostics, syntax registry, spec, migrations and snapshots together. Existing parser and formatter code is evidence of edit sites, not proof of future lowering correctness.\n\nLoop grammar proposal: after loop, ! is the header failure mark only before a source head (binding, tuple or pattern followed by in); otherwise it remains condition negation. Value loops also include bindingless source forms. Reject a mark on a sourceless loop. One mark covers the header's implicit next calls; source construction remains a separate call.\n\nKeep labels before loop and stride after the source. Format loop! x in xs versus loop !done, without whitespace-dependent parsing. loop! and selector suffixes are NEW grammatical uses of registered tokens; this ballot must ratify and register them. I8 justification: they replace loop?/selector ? and collapse selector-only failure semantics into ordinary call semantics.\n\nAcceptance: exercise all header shapes, bindingless/multiple-clause loops, labels, stride, negation, nested interpolation, debug labels, computed arguments, generic style bounds, late-hole early exit cleanup, and lazy context/fallback evaluation. Run feature goldens across applicable I9 tiers before claiming implementation. The separate ice_errconv.jet probe exits 101 on an error-conversion defect; this ballot does not claim to solve it. No migration counts or cross-tier success are asserted.",
       "options": [
         {
           "key": "A",
-          "name": "Keep selectors, mark with `!`",
-          "detail": "A failing selector is written `{gauge:Hex(4)!}`, and a loop whose next step can fail is written `loop! row in batch`. A selector that cannot fail, such as `{255:Hex(4)}`, takes no mark. An old `?` in either place is E0403 with a Safe edit to `!`.",
-          "technical": "Proposed edits, not yet made: the selector parser at Parser/Expressions.jet:1569-1573 would take `!` in place of `?` after the selector and its arguments. The formatter at Formatter/Expressions.jet:3296 and 3318 would print `!`. The selector E0434 edit would insert `!` after `)`. The loop edits in detail apply.",
-          "code": "show: fn(gauge: Gauge) -> String {\n    \"{gauge:Hex(4)!} {gauge:Bin!}\"\n}\nloop! row in batch -> total += row\nloop !done { step() }       // unchanged: a negated condition"
+          "name": "A selector is a call",
+          "detail": "A failing selector takes the same forms as a failing call: `{gauge:Hex(4)!}` passes the failure up, `{gauge:Hex(4)!(\"gauge\")}` adds a note, and `{gauge:Hex(4) !! \"----\"}` shows dashes instead. A selector that cannot fail takes nothing. A loop whose next step can fail is written `loop! row in batch`.",
+          "technical": "Proposed new grammatical uses of existing ! and !!. Preserve the style-trait identity and existing selector validation/defaults; create a checked call and ordinary Try/OrFallback nodes. Remove StrSelector.failure_mark and the selector-only failure checker. Fix ordinary generic trait-call checking, including method syntax. Preserve receiver/argument order, lazy fallback/context and early-exit cleanup. See detail for source sites and acceptance.",
+          "code": "// proposed syntax\nshow: fn(gauge: Gauge) -> String Err! {\n    Ok(\"{gauge:Hex(4)!} {gauge:Bin !! \"--\"}\")\n}\nloop! row in batch -> total += row\nloop !done { step() }       // unchanged: a negated condition"
         },
         {
           "key": "B",
+          "name": "A mark slot only",
+          "detail": "The old recommendation. A failing selector is written `{gauge:Hex(4)!}`, but it cannot recover or add a note. To show dashes instead, the writer rewrites it as `{gauge.hex(4) !! \"----\"}`. The loop is written `loop! row in batch`, as in A.",
+          "technical": "Proposed edits. The selector parser takes `!` in place of `?` after the selector and its arguments (Parser/Expressions.jet:1569-1574), and the formatter prints it (Formatter/Expressions.jet:3298, 3320). The selector checker stays as a separate path. The generic check is fixed as in A.",
+          "code": "// proposed syntax\nshow: fn(gauge: Gauge) -> String Err! {\n    Ok(\"{gauge:Hex(4)!} {gauge.bin() !! \"--\"}\")\n}\nloop! row in batch -> total += row"
+        },
+        {
+          "key": "C",
           "name": "Retire failing selectors",
-          "detail": "A selector whose method can fail is refused; the writer uses the method call `{gauge.hex(4)!}`. A selector that cannot fail stays. The loop is written `loop! row in batch`, as in A.",
-          "technical": "Proposed edit: the selector parser drops its mark slot, and E0434 for a failing selector becomes a refusal with a Safe edit to the method form. The edit takes the method name from the existing selector-to-trait registry. The loop edits in detail apply. Ten example selectors become method calls.",
-          "code": "show: fn(gauge: Gauge) -> String {\n    \"{gauge.hex(4)!} {gauge.bin()!}\"\n}\nlabel: \"{255:Hex(4)}\"     // cannot fail: selector stays\nloop! row in batch -> total += row"
+          "detail": "A selector whose method can fail is refused, and the writer uses the method call: `{gauge.hex(4)!}`. A selector that cannot fail stays. Generic code bounded by a style trait cannot use selectors, because the trait permits failure. The loop is written `loop! row in batch`.",
+          "technical": "Proposed selector retirement when its contract permits failure. Remove the selector mark slot and check generic contracts soundly. A method-form migration is tooling, not elimination of the user's loss of selector syntax. This option also needs explicit owner approval to narrow the selector support ratified by D-FORMAT-TRAIT1.",
+          "code": "// proposed syntax\nshow: fn(gauge: Gauge) -> String Err! {\n    Ok(\"{gauge.hex(4)!} {gauge.bin() !! \"--\"}\")\n}\nlabel: \"{255:Hex(4)}\"     // cannot fail: selector stays\nloop! row in batch -> total += row"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "The format spec stays; the failing write is marked once. Source: https://doc.rust-lang.org/std/fmt/trait.LowerHex.html; the reviewer ran this with rustc 1.99.0.",
+          "note": "LowerHex returns fmt::Result for destination failures, not arbitrary domain failures. Source checked: https://doc.rust-lang.org/std/fmt/trait.LowerHex.html. No Rust execution claimed in this pass.",
           "code": "for line in reader.lines() {\n    let line = line?;\n}\nwrite!(f, \"{:x}\", v)?;"
         },
         {
           "lang": "Python",
-          "note": "The format spec calls `__format__`, which may raise. Source only. https://docs.python.org/3/reference/datamodel.html#object.__format__",
-          "code": "label = f\"{gauge:x}\"   # may raise"
+          "note": "Python's __format__ returns text; an f-string can raise and be caught outside the expression. This comparison is not evidence of local per-hole recovery in Python.",
+          "code": "try:\n    label = f\"{gauge:x}\"\nexcept ValueError:\n    label = \"----\""
         },
         {
           "lang": "Swift",
@@ -132543,106 +132633,140 @@
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Selectors are the ratified way to pick a style, and `!` already composes with any expression. Refusing a selector only when its method can fail adds a rule that depends on the type.",
+        "why": "A selector already is a call, so A gives it every failure form a call has, and drops the selector-only mark path. One spelling per style serves every type, generic code included, and a failing style can recover in place.",
         "gains": [
-          "One selector spelling for every type, marked like any failing call.",
-          "Making an impl fallible adds marks, never rewrites."
+          "A failing selector can pass up, add a note, or recover, with the call forms.",
+          "One spelling per style for every type, generic code included.",
+          "No selector-only mark rule: sema checks the selector as a call.",
+          "Fix ordinary generic style-call failure checking as part of the cutover."
         ],
         "losses": [
           {
-            "loss": "The selector keeps a mark slot of its own.",
-            "mitigation": "It holds the same `!` a call takes; the error shows `:Hex(4)!`, and `jet fix` adds it."
+            "loss": "Generic code bounded by a style trait marks every selector `!`.",
+            "mitigation": "IMPOSSIBLE under the unchanged broad contract: a T: HexFormat may be instantiated by a failing implementation. Accepting its unhandled failure inside Never! is unsound (p6/p7). Stronger no-failure bounds would be a separate contract, not evidence that this broad bound cannot fail."
           },
           {
-            "loss": "`loop! row in batch` resembles `loop !done`.",
-            "mitigation": "Only a source loop has `in`; the formatter writes `loop! row` and `loop !done` apart."
+            "loss": "`loop! row in batch` starts like `loop !done`.",
+            "mitigation": "OWNER CHOICE: reuse the registered failure token at the loop head, or introduce a visually distinct header marker with new syntax and migration cost. Head lookahead keeps the proposed grammar unambiguous; visual resemblance remains."
+          },
+          {
+            "loss": "`loop! line in open(path)!.lines()` carries two marks.",
+            "mitigation": "IMPOSSIBLE while retaining per-call visibility: opening can fail before any iteration, and next can fail after earlier items ran. Hiding either exit violates D-FAIL-VISIBLE2. Diagnostics and automatic edits do not remove the two failure points."
+          },
+          {
+            "loss": "The hole grammar grows, and old failure ? spellings must migrate.",
+            "mitigation": "OWNER CHOICE: preserve selector sugar with ordinary recovery/context suffixes versus B's narrower grammar or C's method-only failures. The new uses need ratification; automatic migration does not erase compatibility cost."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B makes a style's spelling depend on whether a type's method can fail."
+            "reason": "B keeps a selector-only mark path and still forces a rewrite to a method call whenever the writer wants to recover."
+          },
+          {
+            "key": "C",
+            "reason": "C gives a style two spellings chosen by the type, and shuts generic code out of selectors entirely."
           }
         ],
-        "tradeoff": "One more spot for the familiar `!` buys one selector spelling for every type."
+        "tradeoff": "A grows the hole grammar by the call's failure forms, and in return a selector never has to be rewritten."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolReview7047. I agree with A: preserve ordinary selector sugar and use the single failure mark, while retaining method-call-only formatting as a real alternative. The repaired full-profile draft removes the contradictory option, completes the proposed grammar and separates current receipts from future implementation."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired false impossibility proofs, incomplete B and C dispositions, unflagged grammar costs, a misused generic crash, a misleading Rust analogy and stale receipts."
       },
       "checkInstructions": null,
       "surface": {
-        "gist": "Should a failing format selector keep its sugar with a `!` mark, or become a plain method call?",
-        "lesson": "A selector like `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls `gauge.hex(4)`, which can fail for some types. Failures are marked `!`; `?` means missing. Whichever wins, a loop whose next step can fail becomes `loop! row in batch`, and `jet fix` rewrites old code.",
+        "gist": "Should a format selector take every failure form a call takes, or only a mark, or be retired?",
+        "lesson": "A selector like `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls `gauge.hex(4)`, which can fail for some types. A failing call takes `!` to pass it up or `!! fallback` to recover; `?` means missing. Whichever wins, a loop whose next step can fail becomes `loop! row in batch`.",
         "trio": {
           "current": {
-            "note": "Both forms still mark failure with the missing-value mark.",
-            "code": "loop? row in batch { total += row }\nprint(\"{gauge:Hex(4)?}\")\nn: parse(raw)?\n// error: `?` only works on an optional value"
+            "note": "Complete current program, compiled and run as $TMPDIR/solrev/loop/cur.jet: 3 -1; hex<00ff> hex<00ff>; failed: Negative(-1).",
+            "code": "#Error\nParseError: enum { Negative(Int) }\ncheck: fn(level: Int) -> Int ParseError! {\n    if level < 0 -> return Err(ParseError.Negative(level))\n    Ok(level)\n}\nBatchIter: struct {\n    items: [Int],\n    cursor: Int,\n    impl Iterator {\n        Item: Int,\n        Error: ParseError,\n        next: fn(^self) -> Int? ParseError! {\n            if self.cursor >= self.items.len() -> return Ok(None)\n            raw: self.items[self.cursor]\n            self.cursor += 1\n            Ok(Val(check(raw)!))\n        }\n    }\n}\nBatch: struct {\n    items: [Int],\n    impl Iterable {\n        Iter: BatchIter,\n        iter: fn(^^self) -> BatchIter Never! { BatchIter{items: self.items, cursor: 0} }\n    }\n}\nGauge: struct {\n    level: Int,\n    impl HexFormat {\n        hex: fn(self, digits: Int) -> String {\n            n: check(self.level)!\n            \"hex<{n:Hex(digits)}>\"\n        }\n    }\n}\nsum_rows: fn(batch: Batch) -> Int ParseError! {\n    ^total: 0\n    loop? row in batch { total += row }\n    Ok(total)\n}\nshow: fn(gauge: Gauge) -> String {\n    \"{gauge:Hex(4)?} {gauge.hex(4) !! \"----\"}\"\n}\nrun: fn() {\n    print(\"{sum_rows(Batch{items: [Int]{1, 2}}) !! -1} {sum_rows(Batch{items: [Int]{1, -2}}) !! -1}\")\n    print(show(Gauge{level: 255}) !! \"failed: {err}\")\n    print(show(Gauge{level: -1}) !! \"failed: {err}\")\n}"
           },
           "wild": {
             "lang": "Rust",
-            "note": "The format spec stays; the failing write is marked once (run with rustc 1.99.0).",
+            "note": "LowerHex errors follow destination failure; they are not arbitrary formatting-domain errors. Source checked; not executed in this pass.",
             "code": "// {:x} calls LowerHex::fmt, which can fail\nwrite!(f, \"{:x}\", v)?;"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Keep selectors, mark with `!`",
-            "gist": "A failing selector is written `{gauge:Hex(4)!}`, like any failing call.",
+            "name": "A selector is a call",
+            "gist": "A failing selector takes `!`, `!(note)` or `!! fallback`, like any call.",
             "gains": [
-              "One spelling per style for every type.",
-              "A newly failing impl only adds marks."
+              "Recover a selector in place.",
+              "One spelling per style, generic code included."
             ],
             "losses": [
-              "The selector keeps its own mark slot."
+              "Generic style code marks every selector."
             ],
             "proposed": {
-              "code": "// Before\nprint(\"{gauge:Hex(4)?} {gauge:Bin?}\")\n// After\nprint(\"{gauge:Hex(4)!} {gauge:Bin!}\")\nloop! row in batch { total += row }"
+              "code": "// Before\n\"{gauge:Hex(4)?} {gauge.hex(4) !! \"----\"}\"\n// After\n\"{gauge:Hex(4)!} {gauge:Hex(4) !! \"----\"}\"\nloop! row in batch { total += row }"
             }
           },
           {
             "key": "B",
+            "name": "A mark slot only",
+            "gist": "A failing selector takes `!`; to recover, rewrite it as a call.",
+            "gains": [
+              "Smallest grammar change."
+            ],
+            "losses": [
+              "Recovering forces a rewrite.",
+              "A selector-only mark rule stays."
+            ],
+            "proposed": {
+              "code": "// Before\n\"{gauge:Hex(4)?}\"\n// After\n\"{gauge:Hex(4)!} {gauge.hex(4) !! \"----\"}\""
+            }
+          },
+          {
+            "key": "C",
             "name": "Retire failing selectors",
             "gist": "A selector that can fail is refused; write the method call.",
             "gains": [
-              "No selector-specific mark slot."
+              "No mark inside a selector."
             ],
             "losses": [
-              "A newly failing impl forces rewrites.",
-              "A style's spelling depends on the type."
+              "A style's spelling depends on the type.",
+              "Generic code loses selectors."
             ],
             "proposed": {
-              "code": "// Before\nprint(\"{gauge:Hex(4)?} {gauge:Bin?}\")\n// After\nprint(\"{gauge.hex(4)!} {gauge.bin()!}\")\nprint(\"{255:Hex(4)}\")      // cannot fail: stays"
+              "code": "// Before\n\"{gauge:Hex(4)?}\"\n// After\n\"{gauge.hex(4)!}\"\n\"{255:Hex(4)}\"      // cannot fail: stays"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Selectors are the agreed way to pick a style, and `!` works after any expression. Refusing failing ones adds a rule that depends on the type.",
+          "why": "A selector is a call, so it gets every failure form a call has. One spelling per style serves every type, and recovery needs no rewrite.",
           "gains": [
-            "Same selector for every type."
+            "Selectors recover in place.",
+            "One spelling per style."
           ],
           "losses": [
             {
-              "loss": "The selector keeps its own mark slot.",
-              "mitigation": "It holds a call's `!`; the error shows `:Hex(4)!`, and `jet fix` adds it."
+              "loss": "Generic style code marks every selector.",
+              "mitigation": "IMPOSSIBLE under the unchanged broad bound: inside Never!, a T whose impl fails is unsound. A narrower bound is a different contract."
             },
             {
-              "loss": "`loop! row in batch` resembles `loop !done`.",
-              "mitigation": "Only a source loop has `in`; the formatter spaces them apart."
+              "loss": "`loop! row in` starts like `loop !done`.",
+              "mitigation": "OWNER CHOICE: familiar ! with contextual head parsing versus a new, visually distinct header token. The resemblance remains; it is not an impossibility theorem."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B ties a style's spelling to whether a method can fail."
+              "reason": "B forces a rewrite to recover."
+            },
+            {
+              "key": "C",
+              "reason": "C splits spellings and shuts out generic code."
             }
           ],
-          "tradeoff": "One more spot for `!` buys one selector spelling."
+          "tradeoff": "The hole grammar grows by the call's failure forms; selectors never need a rewrite."
         }
       },
       "draftedBy": "Orchestrator",
@@ -132655,176 +132779,181 @@
       "id": "D-RECOVER-UNIT1",
       "cardId": "c0o31o03",
       "group": "language",
-      "title": "A `!!` or `??` recovery block has its ordinary type: a block ending in a statement, or an empty one, gives nothing, which fits a call that returns nothing",
-      "situation": "When a call can fail, `!!` handles the failure on the spot, and a block after it sees the failure as `err`. Today a block for a call that returns nothing is refused when it ends with `print(…)` or an assignment, yet accepted when it ends with your own function. Programmers coming from Go hit this with their first logging handler. We recommend the type rule every function body already uses: a block ending in a statement gives nothing, which is exactly what such a call owes.",
-      "gist": "When a failing call returns nothing, may its `!!` block end with `print(…)`, an assignment, or nothing?",
-      "lesson": "`!!` recovers a failure, and the block after it sees the failure as `err`. The block stands in for the call's result, or leaves with `return` or `skip`. A call that returns nothing owes nothing, yet today a block ending in `print` or an assignment is refused. Whichever option wins, `print` and your own functions are treated alike.",
-      "explainer": "A call that returns nothing has the result type `Unit`, whose one value is written `()`. A function body that ends in a statement, such as `count += 1`, gives `()`. The block after `!!` stands in for the call's result: for `save(path)` it owes `()`, and for `parse(text)` it owes an Int. `??` does the same job for a missing value.",
-      "story": "Sam ports a Go service. Go's `if err := save(path); err != nil { log.Print(err) }` becomes `save(path) !! { print(\"save failed: {err}\") }`. Jet refuses it: \"`print` doesn't hand back a value\". Ending the block with `failures += 1` gives a different error, and ending it with his own `log_failure()` works.\n\nUnder A every one of those blocks runs. A call with a result, such as `n: parse(text) !! { … }`, still needs its block to end with a number, `return` or `skip`.",
-      "inWild": "Zig: `save(path) catch |err| { std.debug.print(\"save failed: {}\\n\", .{err}); };` compiles when `save` returns nothing (`!void`), and `save(\"\") catch {};` drops a failure. The same block on a `!u32` call is an error. Tested on Zig 0.16.0. https://ziglang.org/documentation/master/#catch\nRust: on `Result<(), E>`, `failed.unwrap_or_else(|err| eprintln!(\"save failed: {err}\"))` and `unwrap_or_else(|_| {})` both compile; the reviewer ran them with rustc 1.99.0. https://doc.rust-lang.org/std/result/enum.Result.html#method.unwrap_or_else\nGo: `if err := save(path); err != nil { log.Print(err) }`.",
-      "detail": "Receipts. Compiler: `jet a0.0.46-dev` at $JET_SCRATCH_ROOT/tmp/orch/land-suite2/B/jet, sha256 acbc9dadf77501131f8b3d8716b63e4d6745405f49bf6a12695d5bb54015589c. Its toolchain root is the dev worktree at 0325ceaab28. Author probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/probes/b7047/; reviewer probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/review/SolReview7047-probes/. They use `save: fn(path: String) SaveError!` and `parse: fn(text: String) -> Int SaveError!`.\n\nRefused today, `jet run`. q1_unit_tail.jet: a block ending in `print(…)` is E0116 Jet.ValuelessCallUsedAsValue, \"`print` doesn't hand back a value\", with the fix \"End the block with `()` after the call\". This matches Tests/UI/qq_unit_call_tail.stderr. q3_stmt_tail.jet: a block ending in `failures += 1` is E0114 Jet.MissingBlockValue.\n\nq5_positions.jet: the print-ending block gives four E0116 reports at four sites: a function, a lambda, a task, and an `if` arm inside a loop. q5b_with_unit.jet adds a `()` line to each and prints four lines.\n\nAccepted today, `jet run`. q2_forms.jet prints five lines: the bare `save(\"\") !! print(…)`, a block ending in `()`, `n: parse(\"\") !! { print(…); 0 }`, and an `if` block ending in `print`. q6_user_unit_tail.jet: a block ending in the user function `log_failure(…)`, which returns nothing, runs and prints `logged: save failed`.\n\nq9a_unit_drop.jet: `save(\"\") !! ()` runs alone and prints `dropped on purpose`. q9_swallow.jet: `save(\"\") !! {}` is E0003, \"A `??` or `!!` fallback block needs a final value or exit\". Reviewer unit_accepted.jet runs `!! ()`, `!! {()}`, a bare `{err}` rendering, and shows no handler runs on success.\n\nThe builtin exception. E0116 targets only `print`, `assert`, `assert_eq`, `consume` and `close`, through `sema_fallback_unit_call_name` (Compiler/JetSema/Source/Sema/Expressions/Control.jet:1859-1873). It is called at Control.jet:1980 and Sema/Statements.jet:163, plus its own recursion, and listed in Compiler/JetCLI/hot-text.list:7728. Control.jet:1941-1962 requires a block without a final value line to end in an exit (E0003 when empty, E0114 for a statement).\n\nValued calls today. q4_value_mismatch.jet: `n: parse(\"\") !! { print(\"parse failed\") }` is E0116 under `jet check`. Its fix suggests appending `()`, which cannot supply an Int. q7_value_stmt.jet and q8_discard.jet under `jet check`: `parse(\"1\") !! 0` mid-body is accepted with its value unused. An Int-valued `!!` on the last line of `run` is ValueThrownAway, and so is a pure `square(3)` mid-body; `jet run` succeeds on both.\n\nZig and Rust receipts. zig_catch.zig prints `save failed: error.Denied`, `parse failed: error.Denied` and `n=0`. zig_catch_mismatch.zig fails with \"incompatible types: 'u32' and 'void'\". zig_catch_empty.zig prints `dropped`, and reviewer zig_empty.zig prints `empty handler recovered`. Reviewer rust_comparisons.rs compiles both `unwrap_or_else` handlers with rustc 1.99.0.\n\nThe owner gate. Docs/Spec/spec.md:2297-2302 says the right side must produce the success type. For a call that returns nothing, that type is Unit. A applies that contract with ordinary block typing, so today's E0116, E0114 and E0003 on Unit blocks are implementation rules stricter than the spec. B relaxes the contract where a result is unused, and C narrows it to blocks ending in an expression; each changes the spec text.\n\nA, the law. The block after `!!` or `??` is typed like any body. Its type is its last line's when that line is an expression. It is Unit when the block ends in a statement or is empty. That type must match the left side's success type, or every path must leave with `return`, `skip`, `break` or `panic`.\n\nA, the cases. A Unit success type accepts a `print` tail, a user Unit call, an assignment, `()` and `{}`. An Int success type accepts an Int tail or an exit. `??` on `Unit?` follows the same rule when the value is `None`. The rule reads only the left side's type, so a call and a named value behave alike.\n\nMixed values. On a `T? E!` value, `!!` handles only the failure, so its block owes `T?`. A `Unit? E!` call therefore owes `Unit?`, and a statement-only block does not fit it. Today `Int? E! !! 7` also replaces a missing value: reviewer mixed_recovery.jet prints `absent=7 failed=7 present=3` (Control.jet:1753-1756, 1825-1835). That is an existing defect, filed as #7047 criterion 8, not an option here.\n\nA, diagnostics. A non-Unit mismatch reports E0405 Jet.FallbackTypeMismatch with the payload in the message: \"This block gives nothing, but `parse` gives Int\". The fix suggests a value of that type, `return` or `skip`, never `()`. Builtin and user tails get the same message. The builtin-name predicate is deleted: its two call sites switch to ordinary typing and effect checks, and its hot-text entry goes. Fallback blocks no longer raise E0116, E0114 or E0003.\n\nA, tests owed. Extend Examples/ErrorsAndEffects/Errors/FallibleAndOptionalSplit.jet on O0, O1 and O2 with Unit blocks at the four q5 sites. Add UI cases for: an assignment tail, an empty block, a Unit expression, a wrong valued tail, a diverging block, a `Unit? E!` statement block, and a nested `!!` whose own `err` shadows the outer one. Turn qq_unit_call_tail into a passing case. The existing golden at lines 116-147 already covers valued and exiting blocks.\n\nB, the law. B is A, plus one rule for unused results. When a `!!` or `??` is a statement whose value is discarded, its block is checked as a Unit block, whatever the call returns. The success value is then discarded under the ordinary rules: a pure call raises ValueThrownAway, and a call with effects does not (q7, q8).\n\nB, where a value is used. The last line of a function with a declared non-Unit result is a value line. So is the last line of a lambda or task whose result is inferred, and of any block whose value is used. There the block owes the success type exactly as in A: `job: task { write(bytes) !! { print(\"x\") } }` infers Int and reports E0405.\n\nB, its cost. The same block is checked two ways, depending on whether its result is used. That is a second checking mode for one construct, which the I8 one-mechanism rule asks us to avoid. Its gain is real: a write whose byte count is ignored needs no default value.\n\nC, the law. Every recovery block must end with an expression line or an exit. Any expression counts, including builtin and user calls that return nothing. A block ending in an assignment, or an empty block, must add a `()` line. The expression's type must match the success type, with the E0405 message from A.\n\nC, its cost. C accepts everything today's code accepts, plus `print` tails, so nothing breaks. It keeps `()` after a final assignment, a line no function body needs, and keeps `{}` an error. `jet fix` can add the `()` line with a Safe edit.\n\nPhilosophy. Pillar 3 (friction inversely proportional to commonality): logging a failed save is the most common recovery. Pillar 8 (explicit where quality depends on it): `!!` already marks every recovery, and `!! ()` already drops a failure on purpose. I8: A has one typing rule shared with function bodies, with no name list and no position mode.",
+      "title": "A `!!` or `??` recovery follows the `if` rule: its block must match the call's type only where the value is used",
+      "situation": "When a call can fail, `!!` handles the failure on the spot, and the block after it sees the failure as `err`. Today that block is refused when it ends with `print(…)` or an assignment, even when nothing uses the result. Programmers coming from Go hit this with their first logging handler. The old ballot fixed calls that return nothing, but still made `write(bytes) !! { print(…) }` invent a byte count nobody reads. We now recommend the rule `if` already follows: both sides must agree only where the value is used.",
+      "gist": "Must a `!!` block produce the call's value even when nothing uses that value?",
+      "lesson": "`!!` recovers a failure, and the block after it sees the failure as `err`. An `if` used as a statement may have arms of different types; an `if` whose value is used may not. A recovery is the same kind of branch: the success side gives the call's value, the block gives the other side. Whichever option wins, `print` and your own functions are treated alike.",
+      "explainer": "A call that returns nothing has the result type `Unit`, whose one value is written `()`. A block that ends in a statement, such as `count += 1`, gives `()`. A value is used when it is named, passed, returned, or ends a block whose value is used. `??` does the same job as `!!` for a missing value.",
+      "story": "Sam ports a Go service. Go's `if err := save(path); err != nil { log.Print(err) }` becomes `save(path) !! { print(\"save failed: {err}\") }`. Jet refuses it today: \"`print` doesn't hand back a value\". The same happens with `write(bytes) !! { print(…) }`, though nobody reads the byte count.\n\nUnder B both blocks run, exactly as an `if` used as a statement does. When Sam writes `n: parse(text) !! { … }`, the value is used, so the block must end with a number, `return` or `skip`.",
+      "inWild": "Go's if handler is a statement and may discard a write count (https://go.dev/ref/spec#If_statements). Rust offers both a statement if-let and a value-producing unwrap_or_else whose closure returns T (https://doc.rust-lang.org/std/result/enum.Result.html#method.unwrap_or_else). These show both expression-stable and statement-oriented designs; they do not settle Jet's choice.",
+      "detail": "Independent baseline: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch1/C/jet (a0.0.46-dev, SHA-256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443), JET_TOOLCHAIN_ROOT=<dev-worktree>. Source paths below are relative to that root. Copied probes and logs: $TMPDIR/solrev/recover/.\n\nRan r1 and q1: assignment-ending and builtin Unit-ending blocks are refused (MissingBlockValue / ValuelessCallUsedAsValue). r3 refuses a Unit-ending ?? block. q9 refuses {}; q2 runs explicit () and bare Unit fallbacks; q6 runs a user Unit-ending block; q9a runs !! (). b1 runs mixed-type statement if arms, b2 and r5 reject the corresponding used/inferred-task values. q7/q8 check reports ValueThrownAway. mixed_recovery prints absent=7 failed=7 present=3: today's !! wrongly handles absence too; card #7047's split remains binding.\n\nSource checked: Sema/Expressions/Control.jet:1925-1935 contains the builtin-name helper, :2003-2072 checks fallback block tails, and :2042-2045 rejects builtin Unit tails. Sema/Statements.jet:163 is its other call site; :124-139 tracks used tails and :1224-1225 dispatches statement if. The old draft's Control line citations were stale.\n\nB's proposed mechanism: pass the existing used/discarded demand through parentheses, nested branches and fallback chains. In discarded demand, check both success and fallback routes as statement arms; in used demand, use the ordinary expected-type/assignability rule and retain the success payload type. Apply this to bare fallback expressions as well as blocks: braces must not choose typing semantics. Inferred task/lambda/function tails are used where their enclosing result is used; an explicit Unit body is not an inferred value tail.\n\nAll options remove the builtin-name exception. B permits empty or statement-ending handlers by ordinary Unit/block typing; no fabricated byte count is introduced in discarded demand. Use the existing ownership fork/join, region cleanup, effect accounting, and exits. A dropped owned success value still runs its destructor exactly once; no added copy, allocation or callback. A statement branch needs no result merge, but that is proposed lowering, not an all-tier result observed today. Keep normal ValueThrownAway obligations; do not use statement demand to suppress pure-value or resource-use checks.\n\nFailure is still explicit at !!, but explicit spelling does not prove intent: an accidentally empty handler can swallow an important failure. Allowing this uniformly versus requiring an extra discard acknowledgement is OWNER CHOICE. A used Int result cannot be supplied by Unit under the unchanged Int contract; allowing an inferred union or Optional would change the result/API, not fill the missing Int.\n\nMixed T? E!: !! handles only Err and leaves Ok(None) intact. A used handler owes T?, a discarded one owes no result. ?? must handle only absence. Test this with both new block rules; the existing rail defect is not solved merely by changing block typing.\n\nI7: no new token; !!/?? and blocks are registered. B is a semantic extension needing this ballot's approval. I8: one contextual branch-demand law for if, decision tables and both recovery forms, including expression fallbacks. The concrete cutover touches Control.jet, Statements.jet, generated hot-text registrations, specs, diagnostic snapshots and the affected golden. Preserve D-FAIL-INFER-MARK1's inferred-tail rule and #7047's two-rail law.\n\nAcceptance: Unit and valued subjects, success and failure, ?? absence, empty/assignment/builtin/user tails, bare and braced fallback parity, parentheses, nested chains, used arguments/bindings/returns, inferred task/lambda tails, divergences and permitted loop exits, moved resources and destructor counts. Prove applicable I9 tiers after implementation. Live Tower ballot read: open, no recorded owner questions.",
       "options": [
         {
           "key": "A",
-          "name": "Ordinary block type",
-          "detail": "A recovery block is typed like a function body. It gives its last expression, or nothing when it ends in a statement or is empty. For a call that returns nothing, any ending fits, including `{}`. A call with a result needs a matching value or an exit, and the error names the type.",
-          "technical": "Proposed edits: type fallback blocks with the ordinary body rule in Control.jet:1941-2002, for `!!` and `??`. Delete `sema_fallback_unit_call_name`: its two call sites switch to ordinary typing and effect checks, and its hot-text entry goes. Report non-Unit mismatches as E0405 with the payload type and no `()` fix. Update spec.md:2297-2302 and the Spellings.jet `!!` and `??` rows. Tests as listed in detail.",
-          "code": "save(path) !! {\n    print(\"save failed: {err}\")\n    failures += 1\n}\nn: parse(text) !! { print(\"bad input\") }\n// error: this block gives nothing, but `parse` gives Int"
+          "name": "Always match the call's type",
+          "detail": "The old recommendation. A recovery block is typed like a function body and must always give the call's success type, used or not. For a call that returns nothing, any ending fits, including `{}`. A call with a value needs a value or an exit, even when nothing reads it.",
+          "technical": "Proposed: always type recovery against the success payload under ordinary assignability. Remove the builtin helper at Control.jet:1925-1935 and both call sites (Control.jet:2042; Statements.jet:163). Empty/statement-ending blocks give Unit. Remaining unused-value synthesis is a real loss; diagnostics do not eliminate it.",
+          "code": "// proposed: accepted\nsave(path) !! { print(\"save failed: {err}\") }\n// proposed: still refused, though the count is unused\nwrite(bytes) !! { print(\"write failed: {err}\") }"
         },
         {
           "key": "B",
-          "name": "Unused result owes nothing",
-          "detail": "Everything in A holds. In addition, a `!!` or `??` whose result is unused never owes a value from its block. On a value line, such as the last line of a task with an inferred result, the block owes the success type exactly as in A.",
-          "technical": "Proposed edits: A's edits, plus a discarded-result flag passed into the fallback check from statement position. Value lines follow the existing body-tail rules. The discarded success value goes through the existing ValueThrownAway check.",
-          "code": "write(bytes) !! {                  // byte count unused\n    print(\"write failed: {err}\")\n}\njob: task { write(bytes) !! { print(\"x\") } }\n// error: this block gives nothing, but `write` gives Int"
+          "name": "A recovery is a branch, like `if`",
+          "detail": "A recovery follows the `if` rule. Used as a statement, its block may end any way, as an `if` arm may. Where its value is used, the block must give the call's type or leave. Every block in the story runs.",
+          "technical": "Proposed: generalize existing branch demand, not a braced-block special case. Statements.jet:1224-1225 provides the statement-if route; propagate discarded/used demand through parentheses, nested recoveries and bare expression fallbacks. Use ordinary payload assignability in used demand; preserve ownership joins, cleanup, effects and ValueThrownAway. Remove the builtin helper and both call sites. See detail for acceptance and current source lines.",
+          "code": "// proposed: all accepted as statements\nsave(path) !! { failures += 1 }\nwrite(bytes) !! { print(\"write failed: {err}\") }\ncache.remove(key) ?? { print(\"absent\") }\n// proposed: value used, so the block owes an Int\nn: parse(text) !! { print(\"bad input\") }   // error"
         },
         {
           "key": "C",
           "name": "Must end in an expression",
-          "detail": "Every recovery block ends with an expression or an exit. Builtin and user calls that return nothing both count. A block ending in an assignment, or an empty one, needs a `()` line, which `jet fix` adds.",
-          "technical": "Proposed edits: delete `sema_fallback_unit_call_name`, switch its two call sites to ordinary typing and effect checks, and drop its hot-text entry. Keep E0114 and E0003 for fallback blocks, with a Safe edit adding `()` when the success type is Unit. Report valued mismatches as E0405 with the payload type.",
-          "code": "save(path) !! { print(\"save failed: {err}\") }   // accepted\nsave(path) !! {\n    failures += 1\n    ()                    // needed after an assignment\n}"
+          "detail": "Every recovery block ends with an expression or an exit. Builtin and user calls that return nothing both count. A block ending in an assignment, or an empty one, needs a `()` line. A call with a value owes a value as in A.",
+          "technical": "Proposed: remove the builtin helper, but retain the explicit-expression/exit requirement for fallback blocks. Assignments and empty blocks therefore require a Unit tail. This is a genuine owner choice for explicit expression boundaries, not a cost eliminated by a Safe fix-it.",
+          "code": "// proposed\nsave(path) !! { print(\"save failed: {err}\") }   // accepted\nsave(path) !! {\n    failures += 1\n    ()                    // needed after an assignment\n}"
         }
       ],
       "comparisons": [
         {
-          "lang": "Zig",
-          "note": "A `catch` block for a call with no result may end with a statement or be empty; on a `u32` result it is an error. Tested on Zig 0.16.0. https://ziglang.org/documentation/master/#catch",
-          "code": "save(path) catch |err| {\n    std.debug.print(\"save failed: {}\\n\", .{err});\n};\nsave(path) catch {};"
+          "lang": "Go",
+          "note": "Source checked: Go if is a statement with an optional initializer; its handler need not return the write count. No Go execution claimed in this pass. https://go.dev/ref/spec#If_statements",
+          "code": "if _, err := w.Write(buf); err != nil {\n    log.Print(err)\n}"
         },
         {
           "lang": "Rust",
-          "note": "On `Result<(), E>`, a handler ending in a statement or empty fits. Run by the reviewer with rustc 1.99.0.",
-          "code": "failed.unwrap_or_else(|err| eprintln!(\"save failed: {err}\"));\nfailed_empty.unwrap_or_else(|_| {});"
+          "note": "Source checked: unwrap_or_else takes FnOnce(E) -> T. Statement if-let is an alternative, not evidence that Rust's recovery expression is context-sensitive. No Rust execution claimed in this pass.",
+          "code": "if let Err(e) = file.write(&buf) {\n    eprintln!(\"{e}\");\n}\nlet n = parse(text).unwrap_or_else(|_| 0);"
         },
         {
-          "lang": "Go",
-          "note": "The handler is an ordinary statement block. Source only.",
-          "code": "if err := save(path); err != nil {\n    log.Print(err)\n}"
+          "lang": "Zig",
+          "note": "Source comparison only: catch is an expression yielding the success value or the fallback, which may be noreturn. This pass does not claim an executed Zig diagnostic. https://ziglang.org/documentation/master/#catch",
+          "code": "const n = parse(text) catch 0;"
         }
       ],
-      "rec": "A",
+      "rec": "B",
       "recommendation": {
-        "why": "A uses the rule every function body uses: a block ending in a statement gives nothing, which is what a call returning nothing owes. Zig and Rust accept the same handlers.",
+        "why": "A recovery is a branch, and Jet already has one rule for branches: the sides must agree only where the value is used. B applies that rule, so every logging handler in the story runs, and a used value still has exactly one type.",
         "gains": [
-          "One rule for `!!` and `??`, for builtins and your own functions.",
-          "A wrong ending on a valued call gets an error naming the type."
+          "Any ending works for a recovery used as a statement, valued calls included.",
+          "One branch rule for `if`, decision tables, `!!` and `??`.",
+          "Builtins and your own functions are treated alike; the name list goes.",
+          "No fabricated result is needed in discarded demand; used results retain their payload contract."
         ],
         "losses": [
           {
-            "loss": "An empty `!! {}` drops a failure.",
-            "mitigation": "`!!` still marks the spot, exactly like today's accepted `!! ()`."
+            "loss": "`save(path) !! {}` drops a failure in four characters.",
+            "mitigation": "OWNER CHOICE: uniform empty/Unit branches and concise explicit recovery versus an additional acknowledgement before discarding failures. An explicit !! is visible but can still be written accidentally; I8 does not prove mistakes impossible."
           },
           {
-            "loss": "A valued call used as a statement still owes a value.",
-            "mitigation": "The error names the missing type and suggests a value, `return` or `skip`."
+            "loss": "Moving a recovery onto a used line can make its block owe a value.",
+            "mitigation": "IMPOSSIBLE under the unchanged Int contract: on failure, print yields Unit, not the Int that later arithmetic requires. Inferring a union or Optional changes the contract. This rule must follow used demand through parentheses and inferred tails."
           }
         ],
         "whyNot": [
           {
-            "key": "B",
-            "reason": "B checks the same block two ways, depending on whether its result is used."
+            "key": "A",
+            "reason": "A makes a recovery stricter than `if`: an unused byte count must still be invented."
           },
           {
             "key": "C",
-            "reason": "C keeps a `()` line after a final assignment, which no function body needs."
+            "reason": "C keeps a `()` line after a final assignment, which no `if` arm needs, and keeps A's invented values."
           }
         ],
-        "tradeoff": "A valued call still owes a value, so one type rule covers every block."
+        "tradeoff": "A used value still has one type, so whether a recovery is used decides what its block owes, exactly as for `if`."
       },
       "hybrid": null,
-      "ballotMode": "short",
+      "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
-      "reviewPasses": null,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired the empty-handler impossibility claim into an owner choice, completed A and C dispositions, extended B to bare fallbacks and nested demand, and refreshed stale receipts."
+      },
       "checkInstructions": null,
       "surface": {
-        "gist": "When a failing call returns nothing, may its `!!` block end with `print(…)`, an assignment, or nothing?",
-        "lesson": "`!!` recovers a failure; its block sees `err` and stands in for the call's result, or leaves. A call returning nothing owes nothing, yet today a `print` or assignment ending is refused. Whichever wins, `print` and your functions act alike.",
+        "gist": "Must a `!!` block produce the call's value even when nothing uses that value?",
+        "lesson": "`!!` recovers a failure; the block after it sees it as `err`. An `if` used as a statement may have arms of different types, but not when its value is used. A recovery is the same kind of branch. Whichever wins, `print` and your own functions are treated alike.",
         "trio": {
           "current": {
-            "note": "Refused, though `save` returns nothing; your own function there passes.",
-            "code": "save(path) !! {\n    print(\"save failed: {err}\")\n}\n// error: `print` doesn't hand back a value\n// fix: add a `()` line"
+            "note": "Complete accepted current program, run as q2_forms.jet. It prints five lines; the explicit () tail is today's workaround for a builtin logging block.",
+            "code": "#Error\nSaveError: enum { Denied }\nsave: fn(path: String) SaveError! {\n    if path == \"\" -> return Err(SaveError.Denied)\n}\nparse: fn(text: String) -> Int SaveError! {\n    if text == \"\" -> return Err(SaveError.Denied)\n    Ok(1)\n}\nrun: fn() {\n    save(\"\") !! print(\"bare form: save failed\")\n    save(\"\") !! {\n        print(\"unit literal form: save failed\")\n        ()\n    }\n    n: parse(\"\") !! {\n        print(\"value form: parse failed\")\n        0\n    }\n    print(\"n={n}\")\n    if n == 0 {\n        print(\"if block with unit tail\")\n    }\n}"
           },
           "wild": {
-            "lang": "Zig",
-            "note": "Zig accepts a statement or empty handler for a call with no result (tested, 0.16.0).",
-            "code": "save(path) catch |err| {\n    std.debug.print(\"save failed: {}\\n\", .{err});\n};\nsave(path) catch {};   // empty also fits"
+            "lang": "Go",
+            "note": "The handler is a statement; the unused count is dropped.",
+            "code": "if _, err := w.Write(buf); err != nil {\n    log.Print(err)\n}"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Ordinary block type",
-            "gist": "A block gives its last value or nothing, matching the call.",
+            "name": "Always match the call's type",
+            "gist": "Every block gives the call's type, even when unused.",
             "gains": [
-              "Go's `if err != nil { log }` becomes one block.",
-              "Builtins, your functions and assignments act alike."
+              "A logging block works on calls that return nothing."
             ],
             "losses": [
-              "An empty `!! {}` drops a failure."
+              "An unused count must still be invented."
             ],
             "proposed": {
-              "code": "save(path) !! {\n    print(\"save failed: {err}\")\n    failures += 1\n}\nn: parse(text) !! { print(\"bad\") }\n// error: block gives nothing, `parse` gives Int"
+              "code": "save(path) !! { print(\"failed\") }    // ok\nwrite(bytes) !! { print(\"failed\") }  // error"
             }
           },
           {
             "key": "B",
-            "name": "Unused result owes nothing",
-            "gist": "As A, and a `!!` whose result is unused never owes a value.",
+            "name": "A recovery is a branch, like `if`",
+            "gist": "The block matches the call's type only where the value is used.",
             "gains": [
-              "An ignored byte count needs no default."
+              "Every logging block runs.",
+              "One branch rule, shared with `if`."
             ],
             "losses": [
-              "One block is checked two ways, by use."
+              "`!! {}` drops a failure on purpose."
             ],
             "proposed": {
-              "code": "write(bytes) !! {            // count unused\n    print(\"write failed: {err}\")\n}\njob: task { write(bytes) !! { print(\"x\") } }\n// error: block gives nothing, `write` gives Int"
+              "code": "save(path) !! { failures += 1 }\nwrite(bytes) !! { print(\"failed\") }\nn: parse(text) !! { print(\"x\") }    // error: owes Int"
             }
           },
           {
             "key": "C",
             "name": "Must end in an expression",
-            "gist": "Blocks end with an expression or exit; `()` after assignments.",
+            "gist": "Every block ends with an expression or an exit.",
             "gains": [
-              "Every block's last line shows its result."
+              "`print` endings work."
             ],
             "losses": [
-              "A `()` line after a final assignment.",
-              "An empty block stays an error."
+              "A `()` line after assignments.",
+              "An unused count must still be invented."
             ],
             "proposed": {
-              "code": "save(path) !! { print(\"save failed: {err}\") }\nsave(path) !! {\n    failures += 1\n    ()               // needed after an assignment\n}"
+              "code": "save(path) !! {\n    failures += 1\n    ()\n}"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "Function bodies already work this way: ending in a statement gives nothing, which such a call owes. Zig and Rust agree.",
+          "rec": "B",
+          "why": "Jet already checks `if` this way: the sides agree only where the value is used. Recovery is a branch, so it follows the same rule.",
           "gains": [
-            "One rule for builtins and your functions."
+            "Every logging block runs.",
+            "One rule for all branches."
           ],
           "losses": [
             {
-              "loss": "An empty `!! {}` drops a failure.",
-              "mitigation": "`!!` still marks it, like today's accepted `!! ()`."
+              "loss": "`!! {}` drops a failure on purpose.",
+              "mitigation": "OWNER CHOICE: ordinary empty branches and concise recovery versus an extra discard acknowledgement. Visible !! does not rule out accidental swallowing."
             },
             {
-              "loss": "A valued call still owes a value.",
-              "mitigation": "The error names the type and suggests a value, `return` or `skip`."
+              "loss": "A used recovery's block owes a value.",
+              "mitigation": "IMPOSSIBLE under the unchanged Int contract: Unit cannot supply the Int later arithmetic requires. Union inference changes that contract rather than satisfying it."
             }
           ],
           "whyNot": [
             {
-              "key": "B",
-              "reason": "B checks one block two ways, by use."
+              "key": "A",
+              "reason": "A invents values nobody reads."
             },
             {
               "key": "C",
-              "reason": "C needs `()` after assignments; no function body does."
+              "reason": "C adds `()` lines and invents values."
             }
           ],
-          "tradeoff": "A valued call still owes a value; one type rule covers every block."
+          "tradeoff": "Whether a recovery is used decides what its block owes, as for `if`."
         }
       },
       "draftedBy": "Orchestrator",
@@ -134983,6 +135112,48 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T21:12:03.647Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-CLOSURE-WRITE-ACCESS1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T21:12:02.765Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TAKE-AUTOCOPY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T21:12:01.683Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-WEAK-STALE-WRITE1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T21:12:00.576Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-STRING-ONE1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T21:11:59.510Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-RECOVER-UNIT1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T21:11:58.491Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-LOOP-SELECTOR-MARK1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T20:42:44.779Z",
       "by": "Orchestrator",
