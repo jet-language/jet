@@ -30,6 +30,7 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [MemberSpread](MemberSpread.jet) — Member spread expands a shared prefix into field reads.
 - [NamedTupleOrder](NamedTupleOrder.jet) — Named tuples order member by member in written order.
 - [OperationContract](OperationContract.jet) — Each collection operation follows its checked row in the operation contract (Docs/Spec/Reference/core-library.md).
+- [PoolHandles](PoolHandles.jet) — A `Slots<T>` store's `ID<T>`s go stale on removal and never reach another store's values; `has` asks first.
 - [PopTable](PopTable.jet) — Pop removes and returns from each collection.
 - [Queue](Queue.jet) — Queue<T> — ring-buffer double-ended queue.
 - [ReceiverMethodSurface](ReceiverMethodSurface.jet) — Map, Set, List, View and Iter receiver methods from the canonical collection table.

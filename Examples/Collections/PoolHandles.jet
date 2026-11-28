@@ -1,0 +1,47 @@
+// Slots handles: every `ID<T>` names one slot of the one store that handed it
+// out. A removed slot's ID goes stale, and an ID from another store of the
+// same element type never matches here: `has` answers false, `remove` gives
+// None, and nothing reads or writes another value.
+Person: struct {
+    name: String,
+    hp: Int,
+}
+
+// Hits the person `id` names when it is still live in `people`, else nothing.
+hit: fn(people: ^Slots<Person>, id: ID<Person>) -> String {
+    if people.has(id) {
+        people[id].hp -= 1
+        return "{people[id].name} hp={people[id].hp}"
+    }
+    "no live person"
+}
+
+run: fn() {
+    ^people: Slots<Person>.new()
+    bob: people.add(Person{name: "Bob", hp: 10})
+    ada: people.add(Person{name: "Ada", hp: 7})
+    print("bob live: {people.has(bob)}, ada live: {people.has(ada)}")
+    print(hit(^people, bob))
+
+    // Removing Bob makes his ID stale: asking, hitting and removing again all
+    // see no value, while Ada's ID still works.
+    gone: people.remove(bob)
+    print("removed {gone?.name ?? "nobody"}")
+    print("bob live: {people.has(bob)}")
+    print(hit(^people, bob))
+    again: people.remove(bob)
+    print("removed again: {again?.name ?? "nobody"}")
+    print(hit(^people, ada))
+
+    // A second store of the same element type: its slots sit at the same
+    // indexes as `bob`'s and `ada`'s, yet neither of their IDs reaches them,
+    // and its own IDs reach nothing in `people`.
+    ^guests: Slots<Person>.new()
+    eve: guests.add(Person{name: "Eve", hp: 3})
+    _: guests.add(Person{name: "Kai", hp: 4})
+    print("ada in guests: {guests.has(ada)}, eve in people: {people.has(eve)}")
+    print(hit(^guests, ada))
+    print(hit(^people, eve))
+    print(hit(^guests, eve))
+    print("people live: {people.ids().len()}, guests live: {guests.ids().len()}")
+}

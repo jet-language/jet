@@ -2941,12 +2941,15 @@ synchronized cross-boundary state (D-LOCALCELL1=A).
 
 `Slots<T>` is a generational value store and `ID<T>` is copyable index-plus-generation
 data. The store owns each `T`; an `ID<T>` never accesses `T` by itself. `add`
-returns an ID, `slots[id]` indexes for read or write, and `ids()` walks live
-entries. Removing an entry bumps its generation and returns `T?`. Indexing a
-stale ID panics, like an array bounds failure, rather than silently reading old
-storage. `add`, `remove` and `slots[id] = v` change the store, so they need a
-writable binding: a changeable binding or a `^` parameter. Through an unmarked
-parameter, `add` and `remove` are **E0205**.
+returns an ID, `slots[id]` indexes for read or write, `has(id)` answers whether
+the ID still names a live entry of this store, and `ids()` walks live entries.
+Removing an entry bumps its generation and returns `T?`. Each store tags the
+generations it hands out, so an ID from another store of the same element type
+reads as stale: `has` is false, `remove` returns `None`, and indexing stops.
+Indexing a stale ID panics, like an array bounds failure, rather than silently
+reading old storage. `add`, `remove` and `slots[id] = v` change the store, so
+they need a writable binding: a changeable binding or a `^` parameter. Through
+an unmarked parameter, `add` and `remove` are **E0205**.
 
 ```jet
 Player: struct {
