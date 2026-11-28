@@ -10,6 +10,7 @@
 // client hop through the test harness's journal (JetRuntime
 // ProveJournal.jet), and replay serves them back in order.
 use {
+    textparse: core.text.parse
     cli_files: core.files
     cli_term: core.term
     cli_time: core.time
@@ -372,9 +373,8 @@ jet_cli_replay_capture_roots: fn(sites: [JetCLIReplaySite], sensitive: Bool) -> 
 jet_cli_replay_is_http_client: fn(site: JetCLIReplaySite) -> Bool Never! {
     authority: site.authority ?? return false
     if authority != "Net" -> return false
-    dot: site.operation.rfind(".")
     bytes: site.operation.bytes()
-    member: if dot < 0 -> site.operation else -> foundation_byte_text(bytes, dot + 1, bytes.len())
+    member: if textparse.rfind(site.operation, ".") == .Val(dot) -> foundation_byte_text(bytes, dot + 1, bytes.len()) else -> site.operation
     if site.owner == "core.http.client" {
         return !member.starts_with("jet_http_build_") && !member.starts_with("__")
     }
@@ -3298,8 +3298,7 @@ jet_cli_replay_slot: fn(tables: ASTTables, slot: PatSlot, aliases: [String:Strin
 // builtin, or an imported Core member; a dotted name is `module.member`
 // through an import alias. Anything else is opaque to the replay authority.
 jet_cli_replay_call: fn(name: String, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
-    dot: name.rfind(".")
-    if dot < 0 {
+    dot: textparse.rfind(name, ".") ?? {
         if locals.contains(name) {
             return
         }
@@ -3312,10 +3311,7 @@ jet_cli_replay_call: fn(name: String, aliases: [String:String], locals: [String]
             return
         }
         target: aliases.get(name) ?? return
-        member_dot: target.rfind(".")
-        if member_dot < 0 {
-            return
-        }
+        member_dot: textparse.rfind(target, ".") ?? return
         sites.push(JetCLIReplaySite{operation: target, authority: None, owner: foundation_byte_text(target.bytes(), 0, member_dot), pending: true})
         return
     }
@@ -3338,11 +3334,9 @@ jet_cli_replay_method: fn(tables: ASTTables, receiver: ExprNode, method: String,
 
 // `a.b.c` with `a` an import alias: the aliased module with `.b.c` appended.
 jet_cli_replay_module: fn(path: String, aliases: [String:String]) -> String? Never! {
-    dot: path.find(".")
+    dot: textparse.find(path, ".") ?? return aliases.get(path)
     bytes: path.bytes()
-    head: if dot < 0 -> path else -> foundation_byte_text(bytes, 0, dot)
-    target: aliases.get(head) ?? return None
-    if dot < 0 -> return Val(target)
+    target: aliases.get(foundation_byte_text(bytes, 0, dot)) ?? return None
     Val("{target}{foundation_byte_text(bytes, dot, bytes.len())}")
 }
 

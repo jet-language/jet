@@ -1177,11 +1177,9 @@ memory_inventory_json: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Dyn {
 // The outside-kernel count recorded in the baseline `text`, or None when it
 // has no such line.
 memory_baseline: fn(text: String) -> Int? {
-    at: text.find(MEMORY_BASELINE)
-    if at < 0 -> return None
+    at: text.find(MEMORY_BASELINE) ?? return None
     rest: byte_tail(text, at + byte_len(MEMORY_BASELINE))
-    close: rest.find(" -->")
-    if close < 0 -> return None
+    close: rest.find(" -->") ?? return None
     count: Int.parse(byte_slice(rest, 0, close)) !! return None
     Val(count)
 }
@@ -1190,13 +1188,10 @@ memory_baseline: fn(text: String) -> Int? {
 // line goes just before the unsafe-ratchet section.
 with_memory_baseline: fn(text: String, count: Int) -> String {
     line: "{MEMORY_BASELINE}{count} -->"
-    at: text.find(MEMORY_BASELINE)
-    if at >= 0 {
-        close: byte_tail(text, at).find("-->")
-        if close >= 0 -> return "{byte_slice(text, 0, at)}{line}{byte_tail(text, at + close + 3)}"
+    if text.find(MEMORY_BASELINE) == .Val(at) {
+        if byte_tail(text, at).find("-->") == .Val(close) -> return "{byte_slice(text, 0, at)}{line}{byte_tail(text, at + close + 3)}"
     }
-    begin: text.find(BEGIN)
-    if begin < 0 -> return "{text.trim_end()}\n\n{line}\n"
+    begin: text.find(BEGIN) ?? return "{text.trim_end()}\n\n{line}\n"
     "{byte_slice(text, 0, begin)}{line}\n{byte_tail(text, begin)}"
 }
 
@@ -1582,16 +1577,15 @@ utf16_length: fn(text: String) -> Int {
 read_abstractions: fn(text: String) -> [AbstractionRow] RatchetError! {
     begin: text.find(ABSTRACTIONS_BEGIN)
     end: text.find(ABSTRACTIONS_END)
-    if begin < 0 && end < 0 -> return Ok([AbstractionRow]{})
-    if begin < 0 || end < begin {
-        return Err(ratchet_fail("safe-abstraction registry markers are unbalanced"))
-    }
-    registry: byte_slice(text, begin + byte_len(ABSTRACTIONS_BEGIN), end)
-    fence: registry.find("```json\n")
-    if fence < 0 -> return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
+    if begin == None && end == None -> return Ok([AbstractionRow]{})
+    unbalanced: "safe-abstraction registry markers are unbalanced"
+    from: begin ?? return Err(ratchet_fail(unbalanced))
+    to: end ?? return Err(ratchet_fail(unbalanced))
+    if to < from -> return Err(ratchet_fail(unbalanced))
+    registry: byte_slice(text, from + byte_len(ABSTRACTIONS_BEGIN), to)
+    fence: registry.find("```json\n") ?? return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
     body: byte_tail(registry, fence + byte_len("```json\n"))
-    close: body.find("\n```")
-    if close < 0 -> return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
+    close: body.find("\n```") ?? return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
     parsed: json.parse(byte_slice(body, 0, close)) !! return Err(ratchet_fail("safe-abstraction registry has invalid JSON: {err}"))
     ^items: [Dyn]{}
     if parsed == {
@@ -1746,9 +1740,9 @@ render_section: fn(census: Census) -> String RatchetError! {
 
 // Byte offsets of the generated section's markers, or None.
 section_bounds: fn(text: String) -> {begin: Int, end: Int}? {
-    begin: text.find(BEGIN)
-    end: text.find(END)
-    if begin < 0 || end < 0 || end < begin -> return None
+    begin: text.find(BEGIN) ?? return None
+    end: text.find(END) ?? return None
+    if end < begin -> return None
     Val({begin: begin, end: end})
 }
 
@@ -1768,8 +1762,7 @@ parse_baseline: fn(path: String, text: String) -> Baseline RatchetError! {
         return Err(ratchet_fail("baseline {path} has no unsafe-ratchet data"))
     }
     rest: byte_tail(body, byte_len(header))
-    close: rest.find("\n{DATA_END}")
-    if close < 0 -> return Err(ratchet_fail("baseline {path} has no unsafe-ratchet data"))
+    close: rest.find("\n{DATA_END}") ?? return Err(ratchet_fail("baseline {path} has no unsafe-ratchet data"))
     parsed: json.parse(byte_slice(rest, 0, close)) !! return Err(ratchet_fail("baseline {path} has invalid JSON: {err}"))
     census: census_from_json(parsed) !! return Err(err)
     rendered: render_section(census) !! return Err(err)

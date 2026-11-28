@@ -13,6 +13,8 @@
 // declarations name (core_declarations_source_problems) run on every commit
 // in the guard Tests/Guards/core_declarations.
 
+use textparse: core.text.parse
+
 CORE_DECLARATIONS_CORE_PATH: "Compiler/Prelude/Core.rows"
 
 CORE_DECLARATIONS_PARTS_PATH: "Compiler/Prelude/CoreSourceParts.tsv"
@@ -240,8 +242,8 @@ core_decl_syntax_constants: fn(syntax: [CoreDeclarationFile]) -> CoreDeclTexts C
     loop file in syntax {
         loop line in file.text.split("\n") {
             bytes: line.bytes()
-            colon: line.find(": ")
-            if colon <= 0 || !core_decl_is_constant(foundation_byte_text(bytes, 0, colon)) -> skip
+            colon: textparse.find(line, ": ") ?? skip
+            if colon == 0 || !core_decl_is_constant(foundation_byte_text(bytes, 0, colon)) -> skip
             name: foundation_byte_text(bytes, 0, colon)
             open: colon + 2
             if open < bytes.len() && (Int{bytes[open]}) == 34 {
@@ -664,8 +666,7 @@ core_decl_lang_type_problem: fn(declared: CoreDeclarations, type_name_value: Str
 // The `{ … }` body of the Jet list literal declared at `anchor`: the first
 // `{` outside the list type's `[ … ]`, which may hold a record type's braces.
 core_decl_list_body: fn(source: String, anchor: String, path: String) -> String CoreDeclarationError! {
-    start: source.find(anchor)
-    if start < 0 -> return Err(core_decl_fail("{path} has no `{anchor}`"))
+    start: textparse.find(source, anchor) ?? return Err(core_decl_fail("{path} has no `{anchor}`"))
     bytes: source.bytes()
     ^open: -1
     ^brackets: 0
@@ -767,7 +768,7 @@ core_decl_mem_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarationFi
 // Audit are exactly core.mem's `#Unsafe` functions but its reserved `__` ones.
 core_decl_mem_tier_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarationFile], sources: [CoreDeclarationFile]) -> String CoreDeclarationError! {
     body: core_decl_mem_tiers_body(syntax) !! return Err(err)
-    audit_entries: loop entry in body.split("{{field_0:") if entry.find("CoreMemGate.Audit") >= 0 -> entry
+    audit_entries: loop entry in body.split("{{field_0:") if entry.contains("CoreMemGate.Audit") -> entry
     tiered: core_decl_resolve_items(audit_entries.join("\n"), core_decl_syntax_constants(syntax) !! return Err(err))
     ^text: ""
     loop row in declared.source_rows {
@@ -792,7 +793,7 @@ core_decl_mem_tier_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarat
         // A reserved `__` function is Core's own, never a core.mem item, so
         // it takes no tier; the checker still asks for `#Unsafe` at its calls.
         if name.starts_with("__") -> skip
-        if written.find("#Unsafe(\"") >= 0 || (written.find("#[") >= 0 && written.find("Unsafe(\"") >= 0) {
+        if written.contains("#Unsafe(\"") || (written.contains("#[") && written.contains("Unsafe(\"")) {
             marked.push(name)
         }
     }

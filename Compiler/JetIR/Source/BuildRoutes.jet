@@ -4879,8 +4879,8 @@ ir_list_replace: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: I
 // the first / last occurrence of `sep` as an Option of a String pair, None
 // when there is none. The Text adapters make the cut:
 // jet_text_parse_split_once reports whether it found one;
-// jet_text_parse_rfind's -1 is the miss, and jet_text_parse_rpartition then
-// cuts at that same last occurrence.
+// jet_text_parse_rfind's flag reports the last one, and
+// jet_text_parse_rpartition then cuts at that same last occurrence.
 ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, inputs: [Int], result: Type, span: Span) -> Int Never! {
     last: name == "jet_unicode_cut_last"
     member: if last -> "string_cut_last" else -> "string_split_once"
@@ -4915,8 +4915,10 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     zero: ir_word_const(^m, ^b, 0)
     if last {
         finder: ir_runtime_route("jet_text_parse_rfind") ?? return ir_fail_slot(^b, span, unsupported)
-        at: ir_runtime(^m, ^b, finder.export, [Int]{text, separator}, word_row)
-        hit: ir_bool_op(^m, ^b, IROp.Ge, at, zero)
+        // The offset lands in the slot's first word, which the cut overwrites.
+        offset_word: ir_address_at(^m, ^b, slot, 0)
+        found_flag: ir_runtime(^m, ^b, finder.export, [Int]{text, separator, offset_word}, word_row)
+        hit: ir_bool_op(^m, ^b, IROp.Ne, found_flag, zero)
         ir_open_if(^b.f, hit, b.line)
         _: ir_runtime(^m, ^b, cut.export, cut_args, -1)
         rest: ir_load_at(m, ^b, slot, 8, string_row)

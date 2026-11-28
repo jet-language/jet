@@ -180,11 +180,9 @@ status_text: fn(name: String) -> String Never! {
 marked_lines: fn(source: String, table: String) -> [String] CoreRowsError! {
     begin: "// BEGIN {table}"
     end: "// END {table}"
-    start: source.find(begin)
-    finish: if start < 0 -> -1 else -> byte_tail(source, start).find(end)
-    if start < 0 || finish < 0 {
-        return Err(rows_fail("{OPERATIONS_SOURCE_PATH}: generated section markers are missing or out of order"))
-    }
+    missing: "{OPERATIONS_SOURCE_PATH}: generated section markers are missing or out of order"
+    start: source.find(begin) ?? return Err(rows_fail(missing))
+    finish: byte_tail(source, start).find(end) ?? return Err(rows_fail(missing))
     ^out: [String]{}
     loop line in byte_slice(source, start, start + finish).split("\n") {
         row: line.trim()
@@ -288,10 +286,11 @@ replace_operation_section: fn(doc: String, section: String) -> String CoreRowsEr
     if doc.split(OPERATIONS_BEGIN).to_list().len() != 2 || doc.split(OPERATIONS_END).to_list().len() != 2 {
         return Err(rows_fail("{OPERATIONS_DOC_PATH}: expected exactly one generated section ({OPERATIONS_BEGIN}, {OPERATIONS_END})"))
     }
-    start: doc.find(OPERATIONS_BEGIN)
-    finish: doc.find(OPERATIONS_END)
+    out_of_order: "{OPERATIONS_DOC_PATH}: generated section markers are out of order"
+    start: doc.find(OPERATIONS_BEGIN) ?? return Err(rows_fail(out_of_order))
+    finish: doc.find(OPERATIONS_END) ?? return Err(rows_fail(out_of_order))
     if finish < start {
-        return Err(rows_fail("{OPERATIONS_DOC_PATH}: generated section markers are out of order"))
+        return Err(rows_fail(out_of_order))
     }
     Ok("{byte_slice(doc, 0, start)}{section}{byte_tail(doc, finish + byte_len(OPERATIONS_END))}")
 }
@@ -325,8 +324,7 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
     ^listed: false
     loop index in 0..<lines.len() {
         raw: lines[index]
-        comment: raw.find("//")
-        line: (if comment < 0 -> raw else -> byte_slice(raw, 0, comment)).trim()
+        line: (if raw.find("//") == .Val(comment) -> byte_slice(raw, 0, comment) else -> raw).trim()
         if line == "" -> skip
         fields: line.words()
         place: "{path}:{index + 1}"
@@ -543,13 +541,9 @@ render_lang_block: fn(roots: [String]) -> String Never! {
 // through LANG_BLOCK_END, replaced whole by `block`, so any byte edited
 // inside it is rewritten and `--check` reports the drift.
 generated_block_text: fn(text: String, path: String, block: String) -> String CoreRowsError! {
-    start: text.find(LANG_BLOCK_BEGIN)
-    if start < 0 -> return Err(rows_fail("{path} has no `{LANG_BLOCK_BEGIN}` line"))
+    start: text.find(LANG_BLOCK_BEGIN) ?? return Err(rows_fail("{path} has no `{LANG_BLOCK_BEGIN}` line"))
     rest: byte_tail(text, start)
-    end: rest.find(LANG_BLOCK_END)
-    if end < 0 {
-        return Err(rows_fail("{path}: the generated block has no `{LANG_BLOCK_END}` line"))
-    }
+    end: rest.find(LANG_BLOCK_END) ?? return Err(rows_fail("{path}: the generated block has no `{LANG_BLOCK_END}` line"))
     Ok("{byte_slice(text, 0, start)}{block}{byte_tail(rest, end + byte_len(LANG_BLOCK_END))}")
 }
 

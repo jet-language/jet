@@ -1642,10 +1642,7 @@ receiver_source_methods: fn(root: String, tables: ReceiverTables, item: String, 
     if kind == "numeric" && key == "conversions" -> methods = tables.numeric.copy()
     if kind == "source" && key == "Duration" -> methods = tables.duration.copy()
     if kind == "type" {
-        dot: key.rfind(".")
-        if dot < 0 {
-            return Err(fail("{context} names a type outside any Core source module: {item}"))
-        }
+        dot: key.rfind(".") ?? return Err(fail("{context} names a type outside any Core source module: {item}"))
         paths: tables.module_paths.get(byte_slice(key, 0, dot)) ?? return Err(fail("{context} names a type outside any Core source module: {item}"))
         methods = core_type_methods(root, paths, byte_tail(key, dot + 1)) !! return Err(err)
     }
@@ -1889,7 +1886,7 @@ python_surface: fn(root: String) -[FS]> Dyn LedgerError! {
     ^operations: [[String]]{}
     loop entry in PYTHON_SOURCE_CONTAINER {
         key: entry.source
-        name: byte_tail(key, key.find(":") + 1)
+        name: if key.find(":") == .Val(colon) -> byte_tail(key, colon + 1) else -> key
         ^members: [String]{}
         if key.starts_with("type:") {
             found: field(field(snapshot, "builtinTypes"), name)
@@ -2052,8 +2049,8 @@ container_prefixes: fn(members: [String]) -> [String] Never! {
     ^heads: [String]{}
     ^counts: [String:Int]{}
     loop member in members {
-        cut: member.find("_")
-        if cut <= 0 -> skip
+        cut: member.find("_") ?? skip
+        if cut == 0 -> skip
         head: byte_slice(member, 0, cut)
         if counts.get(head) == None -> heads.push(head.copy())
         counts[head] = (counts.get(head) ?? 0) + 1
@@ -2067,7 +2064,8 @@ container_prefixes: fn(members: [String]) -> [String] Never! {
 
 keys_for_member: fn(names: Synonyms, member: String, prefixes: [String], container: String) -> [String] Never! {
     ^keys: synonyms_for(names, member, container)
-    cut: member.find("_")
+    // No `_`, or one leading the member, names no prefix.
+    cut: member.find("_") ?? 0
     if cut > 0 && prefixes.contains(byte_slice(member, 0, cut)) {
         loop key in synonyms_for(names, byte_tail(member, cut + 1), container) {
             if !keys.contains(key) -> keys.push(key.copy())
@@ -2345,7 +2343,7 @@ build_rows: fn(root: String, names: Synonyms, modules: [ModuleFact], inventory: 
     }
     loop pair in inventory.fixed_pairs {
         if module_keys.get(pair) != None -> skip
-        split: pair.rfind(".")
+        split: pair.rfind(".") ?? skip
         add_member(^side, container_for(byte_slice(pair, 0, split)), byte_tail(pair, split + 1))
     }
     loop entry in inventory.collections {
@@ -2362,7 +2360,7 @@ build_rows: fn(root: String, names: Synonyms, modules: [ModuleFact], inventory: 
     }
     loop pair in inventory.fixed_pairs {
         if module_keys.get(pair) != None -> skip
-        split: pair.rfind(".")
+        split: pair.rfind(".") ?? skip
         owner_name: byte_slice(pair, 0, split)
         member: byte_tail(pair, split + 1)
         entry: module_fact_named(modules, owner_name) ?? return Err(fail("fixed signature module missing from inventory: {owner_name}"))
@@ -3020,7 +3018,8 @@ fixture_input_digest: fn(root: String, relative_path: String) -[FS]> String Ledg
             return Err(fail("unsupported Core API fixture input: {relative_path}"))
         }
         digest: file_digest(path) !! return Err(err)
-        found.push("{byte_tail(relative_path, relative_path.rfind("/") + 1)}\t{digest}\n")
+        base: if relative_path.rfind("/") == .Val(slash) -> byte_tail(relative_path, slash + 1) else -> relative_path
+        found.push("{base}\t{digest}\n")
     }
     Ok(sha_hex(found.join("")))
 }

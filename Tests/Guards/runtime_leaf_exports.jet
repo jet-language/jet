@@ -683,12 +683,12 @@ rl_functions: fn(source: String, out: ^[String:RLFunction]) Never! {
         }
         at = end + 1
         text: parts.join("\n")
-        open: text.find(": fn(") + ": fn".len()
+        open: (text.find(": fn(") ?? skip) + ": fn".len()
         close: rl_close(text, open)
         if close < 0 -> skip
-        brace: text.slice(close, text.len()).find("{{")
-        last: text.rfind("}}")
-        if brace < 0 || last <= close + brace -> skip
+        brace: text.slice(close, text.len()).find("{{") ?? skip
+        last: text.rfind("}}") ?? skip
+        if last <= close + brace -> skip
         ^params: [String]{}
         loop param in rl_split(text.slice(open + 1, close), 44) {
             params.push((param.split_once(":") ?? skip).before.trim())
@@ -704,8 +704,7 @@ rl_occurrences: fn(body: String, name: String) -> [Int] Never! {
     ^found: [Int]{}
     ^from: 0
     loop from < bytes.len() {
-        hit: body.slice(from, body.len()).find(name)
-        if hit < 0 -> break
+        hit: body.slice(from, body.len()).find(name) ?? break
         at: from + hit
         end: at + name.len()
         clear_before: at == 0 || (!rl_ident(bytes[at - 1]) && bytes[at - 1] != 46)
@@ -751,10 +750,9 @@ rl_call_of: fn(body: String, at: Int, end: Int) -> RLCall? Never! {
 
 // The trimmed line of `body` around offset `at`.
 rl_line_at: fn(body: String, at: Int) -> String Never! {
-    start: body.slice(0, at).rfind("\n") + 1
+    start: if body.slice(0, at).rfind("\n") == .Val(newline) -> newline + 1 else -> 0
     rest: body.slice(at, body.len())
-    stop: rest.find("\n")
-    body.slice(start, if stop < 0 -> body.len() else -> at + stop).trim()
+    body.slice(start, if rest.find("\n") == .Val(stop) -> at + stop else -> body.len()).trim()
 }
 
 // Why the `index`th parameter of the runtime function `name`, a lent
@@ -893,7 +891,8 @@ rl_classify: fn(functions: [String:RLFunction], text: String, name: String, dept
         return [String]{"{name}: `{expr}` is beyond the inline range"}
     }
     if expr.starts_with("if ") -> return rl_arms(functions, expr, name, depth)
-    open: expr.find("(")
+    // No `(` is no call.
+    open: expr.find("(") ?? 0
     if open > 0 && rl_close(expr, open) == expr.len() - 1 && rl_name(expr.slice(0, open)) {
         callee: expr.slice(0, open)
         if RL_INT_MAKERS.contains(callee) -> return [String]{}
@@ -929,11 +928,10 @@ rl_returns: fn(functions: [String:RLFunction], name: String, depth: Int) -> [Str
     ^reasons: [String]{}
     loop at in rl_occurrences(body, "return") {
         rest: body.slice(at + "return".len(), body.len())
-        stop: rest.find("\n")
-        ^line: if stop < 0 -> rest else -> rest.slice(0, stop)
+        ^line: if rest.find("\n") == .Val(stop) -> rest.slice(0, stop) else -> rest
         // `if c { return v }`: the block's brace closes after the value.
         loop line.bytes().count(U8{125}) > line.bytes().count(U8{123}) {
-            line = line.slice(0, line.rfind("}}"))
+            line = line.slice(0, line.rfind("}}") ?? break)
         }
         value: line.trim()
         if value == "" -> skip

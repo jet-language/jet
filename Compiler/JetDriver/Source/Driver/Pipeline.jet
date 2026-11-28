@@ -1,5 +1,6 @@
 // Checked Jet front-end pipeline: parse, check, lower, and assemble the package IR.
 use {
+    textparse: core.text.parse
     jet_sema.[
         JET_CANONICAL_EFFECT_MODULE_PATH,
         JET_CANONICAL_EFFECT_PACKAGE_IDENTITY,
@@ -1516,8 +1517,8 @@ jet_driver_build_settings: fn(load: JetDriverLoadResult, package: JetDriverPacka
 // `Bool(true)` `true`, `Char('c')` `'c'`, `Text("a")` `"a"` and
 // `Enum("Fast")` `Fast`. Any other value is no setting value (None).
 jet_driver_locked_setting_text: fn(value: String) -> String? Never! {
-    open: value.find("(")
-    if open < 0 || !value.ends_with(")") -> return None
+    open: textparse.find(value, "(") ?? return None
+    if !value.ends_with(")") -> return None
     bytes: value.bytes()
     kind: String.from_bytes_lossy(bytes[0..<open])
     body: String.from_bytes_lossy(bytes[open + 1..<bytes.len() - 1])
@@ -3841,8 +3842,7 @@ jet_driver_comptime_flush: fn(
         // fault, one ICE row per refused function of the item's closure.
         ^census: [JetDriverIceRow]{}
         loop line in built.build_failures {
-            at: line.find("]: ")
-            if at < 0 {
+            at: textparse.find(line, "]: ") ?? {
                 jet_driver_ice_record(^census, item_name, "comptime.build", "unlowered", line)
                 skip
             }
@@ -4223,7 +4223,7 @@ jet_driver_comptime_trail_text: fn(
         entry_root_identity: "entry",
         entry_path: "/proj/trail.jet",
     }
-    use_start: source_text.find("top(1)")
+    use_start: textparse.find(source_text, "top(1)") ?? panic("expected `top(1)` in the trail source")
     use_span: Span{start: use_start, end: use_start + 3}
     // 1-deep #run panic: primary on panic line, secondary label on #run, no Trail.
     one_diag: jet_driver_diagnostic("E3010", use_span, "`bad leaf`", "why", "fix")
@@ -6181,7 +6181,7 @@ jet_driver_keep_going_traps: fn(skip: [String]) -> JetDriverKeepGoingTraps Never
     loop entry in skip {
         if !entry.starts_with("lower:") -> skip
         // `rfind` counts bytes, so the name and position are cut from the bytes.
-        at: entry.rfind("@")
+        at: textparse.rfind(entry, "@") ?? skip
         if at <= 6 -> skip
         bytes: entry.bytes()
         digits: foundation_byte_text(bytes, at + 1, bytes.len())

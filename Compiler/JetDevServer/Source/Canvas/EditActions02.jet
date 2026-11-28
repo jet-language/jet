@@ -2,6 +2,7 @@
 // lists and execution convergence. Each one finds its target in the checked
 // AST of the file's own module, then writes through write_checked_formatted.
 use {
+    textparse: core.text.parse
     jet_canvas.[is_space_byte, line_after, line_start, lvalue_span, pattern_arm_edit_span, snippet, stmt_execution_anchor, stmt_is_terminal, switch_was_classic_if]
     jet_driver.[JetDriverDocModule, JetDriverSourceDocument, jet_driver_apply_edits, jet_driver_has_errors]
     jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_expr, ast_expr_span, ast_stmt, ast_visit_body, foundation_byte_text, type_name]
@@ -654,8 +655,7 @@ dispatch_body_insert_offset: fn(src: String, span: Span) -> Int Never! {
     bytes: src.bytes()
     end: if span.end < bytes.len() -> span.end else -> bytes.len()
     if span.start > end -> return span.end
-    open: foundation_byte_text(bytes, span.start, end).find("{{")
-    if open >= 0 -> return line_after(src, span.start + open)
+    if textparse.find(foundation_byte_text(bytes, span.start, end), "{{") == .Val(open) -> return line_after(src, span.start + open)
     span.end
 }
 
@@ -772,10 +772,7 @@ apply_append_multi_input: fn(checker: LSPChecker, path: String, src: String, nod
     }
     ^insert: 0
     if list.items.len() > 0 -> insert = list.items[list.items.len() - 1].end else {
-        close: foundation_byte_text(src.bytes(), node_span.start, node_span.end).rfind("]")
-        if close < 0 {
-            return Err(edit_error("bad_request", "Canvas multi-input source span is stale"))
-        }
+        close: textparse.rfind(foundation_byte_text(src.bytes(), node_span.start, node_span.end), "]") ?? return Err(edit_error("bad_request", "Canvas multi-input source span is stale"))
         insert = node_span.start + close
     }
     prefix: if list.items.len() == 0 -> "" else -> ", "
@@ -832,13 +829,11 @@ comma_separated_remove_span: fn(src: String, container: Span, element: Span) -> 
     text: foundation_byte_text(bytes, container.start, container.end).bytes()
     rel_start: clamp_offset(element.start - container.start, text.len())
     rel_end: clamp_offset(element.end - container.start, text.len())
-    comma_after: foundation_byte_text(text, rel_end, text.len()).find(",")
-    if comma_after >= 0 {
+    if textparse.find(foundation_byte_text(text, rel_end, text.len()), ",") == .Val(comma_after) {
         return Ok(Span{start: element.start, end: consume_trailing_space(src, element.end + comma_after + 1, container.end)})
     }
     before: foundation_byte_text(text, 0, rel_start)
-    comma_before: before.rfind(",")
-    if comma_before >= 0 {
+    if textparse.rfind(before, ",") == .Val(comma_before) {
         return Ok(Span{start: container.start + consume_leading_space_back(before, comma_before), end: element.end})
     }
     Ok(Span{start: element.start, end: element.end})
@@ -1172,8 +1167,7 @@ find_word: fn(src: String, start: Int, word: String) -> Int? Never! {
     bytes: src.bytes()
     ^cursor: if start < 0 -> 0 else -> start
     loop cursor < bytes.len() {
-        relative: foundation_byte_text(bytes, cursor, bytes.len()).find(word)
-        if relative < 0 -> return None
+        relative: textparse.find(foundation_byte_text(bytes, cursor, bytes.len()), word) ?? return None
         found: cursor + relative
         after: found + word.count_bytes()
         before_ok: found == 0 || !ident_byte(Int{bytes[found - 1]}, false)

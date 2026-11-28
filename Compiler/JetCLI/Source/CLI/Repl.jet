@@ -7,6 +7,7 @@
 // The session fixes its authority rows and its deep checks when it starts
 // (JetCLIReplOptions); a different selection is a new session.
 use {
+    textparse: core.text.parse
     repl_files: core.files
     repl_process: core.process
     repl_rt: jet.runtime.term
@@ -254,8 +255,7 @@ jet_cli_repl_bytes: fn(text: String, start: Int, end: Int) -> String Never! {
 }
 
 jet_cli_repl_after: fn(text: String, needle: String) -> String? Never! {
-    at: text.find(needle)
-    if at < 0 -> return None
+    at: textparse.find(text, needle) ?? return None
     Val(jet_cli_repl_bytes(text, at + needle.count_bytes(), text.count_bytes()))
 }
 
@@ -865,18 +865,18 @@ jet_cli_repl_parse_outcome: fn(session: JetCLIReplSession, stdout: String, stder
         return JetCLIReplOutcome.Stopped{stdout: "", report: "{stdout}{stderr}"}
     }
     value_header: "{mark}value "
-    ^records_at: -1
-    if turn_out.starts_with(value_header) -> records_at = 0 else {
-        found: turn_out.find("\n{value_header}")
-        if found >= 0 -> records_at = found + 1
+    ^records_at: Int?{None}
+    if turn_out.starts_with(value_header) {
+        records_at = Val(0)
+    } else if textparse.find(turn_out, "\n{value_header}") == .Val(found) {
+        records_at = Val(found + 1)
     }
-    user_out: if records_at < 0 -> turn_out.copy() else -> jet_cli_repl_bytes(turn_out, 0, records_at)
-    ^records: if records_at < 0 -> "" else -> jet_cli_repl_bytes(turn_out, records_at, turn_out.count_bytes())
+    user_out: if records_at == .Val(at) -> jet_cli_repl_bytes(turn_out, 0, at) else -> turn_out.copy()
+    ^records: if records_at == .Val(at) -> jet_cli_repl_bytes(turn_out, at, turn_out.count_bytes()) else -> ""
     ^values: [JetCLIReplValue]{}
     loop records.starts_with(value_header) {
         rest: jet_cli_repl_bytes(records, value_header.count_bytes(), records.count_bytes())
-        newline: rest.find("\n")
-        if newline < 0 -> break
+        newline: textparse.find(rest, "\n") ?? break
         fields: jet_cli_repl_bytes(rest, 0, newline).split(" ").to_list()
         if fields.len() != 2 -> break
         index: Int.parse(fields[0]) !! break
@@ -903,8 +903,8 @@ jet_cli_repl_parse_outcome: fn(session: JetCLIReplSession, stdout: String, stder
 // rows (a read grant confines it). Returns only when it can't.
 jet_cli_repl_child: fn(invocation: JetCLIInvocationAuthority?) -> JetDriverVerbOutput {
     framed: repl_term.read_all_input() !! return jet_cli_repl_child_failed("couldn't read the turn binary's path: {err}")
-    newline: framed.find("\n")
-    length: if newline < 0 -> -1 else -> Int.parse(jet_cli_repl_bytes(framed, 0, newline)) !! -1
+    newline: textparse.find(framed, "\n") ?? framed.count_bytes()
+    length: Int.parse(jet_cli_repl_bytes(framed, 0, newline)) !! -1
     if length < 0 || newline + 1 + length > framed.count_bytes() {
         return jet_cli_repl_child_failed("the turn binary's path is not framed as `<byte length>\\n<path>`")
     }
@@ -1505,8 +1505,8 @@ jet_cli_repl_language_docs: fn(name: String) -> String? Never! {
 // name, and `member` is a function that module exports: its declaration from
 // the Core source and the `///` lines above it.
 jet_cli_repl_core_docs: fn(session: JetCLIReplSession, name: String) -> String? {
-    dot: name.rfind(".")
-    if dot <= 0 -> return None
+    dot: textparse.rfind(name, ".") ?? return None
+    if dot == 0 -> return None
     // `rfind` counts bytes, so the module and member are cut from the bytes.
     bytes: name.bytes()
     prefix: foundation_byte_text(bytes, 0, dot)

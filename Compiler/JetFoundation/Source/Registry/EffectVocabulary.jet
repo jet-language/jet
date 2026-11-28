@@ -19,6 +19,8 @@
 // roots of EFFECT_VOCABULARY_ROOTS. Both checks read the authored enum with
 // effect_vocabulary_enum_cases.
 
+use textparse: core.text.parse
+
 EffectVocabularyRow: struct {
     name: String,
     irreversible: Bool,
@@ -343,8 +345,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         // The byte where the line's first word starts.
         start: offset + raw.bytes().len() - raw.trim_start().bytes().len()
         offset += raw.bytes().len() + 1
-        comment: raw.find(COMMENT_PREFIX)
-        line: if comment < 0 -> raw.trim() else -> foundation_byte_text(raw.bytes(), 0, comment).trim()
+        line: if textparse.find(raw, COMMENT_PREFIX) == .Val(comment) -> foundation_byte_text(raw.bytes(), 0, comment).trim() else -> raw.trim()
         if line == "" -> skip
         fields: effect_vocabulary_words(line)
         place: "{path}:{index + 1}"
@@ -588,8 +589,7 @@ effect_vocabulary_access_fact: fn(body: String?, cases: [String], member: String
         loop raw_arm in inner.split("\n") {
             arm: raw_arm.trim()
             if arm == "" -> skip
-            arrow: arm.find(" -> ")
-            if arrow < 0 -> return None
+            arrow: textparse.find(arm, " -> ") ?? return None
             cond_text: foundation_byte_text(arm.bytes(), 0, arrow).trim()
             val_text: foundation_byte_text(arm.bytes(), arrow + 4, arm.bytes().len()).trim()
             parsed: effect_access_parse(val_text) ?? return None
@@ -607,23 +607,24 @@ effect_vocabulary_access_fact: fn(body: String?, cases: [String], member: String
     ^rest: written.removeprefix("if ")
     ^matched: EffectAccess?{None}
     loop {
-        arrow: rest.find(" -> ")
-        if arrow < 0 -> return None
+        arrow: textparse.find(rest, " -> ") ?? return None
         cond_text: foundation_byte_text(rest.bytes(), 0, arrow).trim()
         cond: effect_vocabulary_fact(Val(cond_text), cases, member) ?? return None
         after_arrow: foundation_byte_text(rest.bytes(), arrow + 4, rest.bytes().len()).trim()
-        else_if: after_arrow.find(" else if ")
-        else_at: after_arrow.find(" else -> ")
-        if else_if >= 0 && (else_at < 0 || else_if < else_at) {
-            branch_text: foundation_byte_text(after_arrow.bytes(), 0, else_if).trim()
-            branch: effect_access_parse(branch_text) ?? return None
-            if matched == None && cond -> matched = Val(branch)
-            rest = foundation_byte_text(after_arrow.bytes(), else_if + 9, after_arrow.bytes().len()).trim()
-            skip
+        else_at: textparse.find(after_arrow, " else -> ")
+        // An `else if` with no final `else` after it, or before it, opens the next arm.
+        if textparse.find(after_arrow, " else if ") == .Val(else_if) {
+            if (else_at ?? else_if + 1) > else_if {
+                branch_text: foundation_byte_text(after_arrow.bytes(), 0, else_if).trim()
+                branch: effect_access_parse(branch_text) ?? return None
+                if matched == None && cond -> matched = Val(branch)
+                rest = foundation_byte_text(after_arrow.bytes(), else_if + 9, after_arrow.bytes().len()).trim()
+                skip
+            }
         }
-        if else_at < 0 -> return None
-        then_text: foundation_byte_text(after_arrow.bytes(), 0, else_at).trim()
-        else_text: foundation_byte_text(after_arrow.bytes(), else_at + 9, after_arrow.bytes().len()).trim()
+        final_at: else_at ?? return None
+        then_text: foundation_byte_text(after_arrow.bytes(), 0, final_at).trim()
+        else_text: foundation_byte_text(after_arrow.bytes(), final_at + 9, after_arrow.bytes().len()).trim()
         then_val: effect_access_parse(then_text) ?? return None
         else_val: effect_access_parse(else_text) ?? return None
         if matched == .Val(found) -> return Val(found)
@@ -648,23 +649,24 @@ effect_vocabulary_action_fact: fn(body: String?, cases: [String], member: String
     ^rest: written.removeprefix("if ")
     ^matched: String?{None}
     loop {
-        arrow: rest.find(" -> ")
-        if arrow < 0 -> return None
+        arrow: textparse.find(rest, " -> ") ?? return None
         cond_text: foundation_byte_text(rest.bytes(), 0, arrow).trim()
         cond: effect_vocabulary_fact(Val(cond_text), cases, member) ?? return None
         after_arrow: foundation_byte_text(rest.bytes(), arrow + 4, rest.bytes().len()).trim()
-        else_if: after_arrow.find(" else if ")
-        else_at: after_arrow.find(" else -> ")
-        if else_if >= 0 && (else_at < 0 || else_if < else_at) {
-            branch_text: foundation_byte_text(after_arrow.bytes(), 0, else_if).trim()
-            branch: effect_vocabulary_unquote(branch_text) ?? return None
-            if matched == None && cond -> matched = Val(branch)
-            rest = foundation_byte_text(after_arrow.bytes(), else_if + 9, after_arrow.bytes().len()).trim()
-            skip
+        else_at: textparse.find(after_arrow, " else -> ")
+        // An `else if` with no final `else` after it, or before it, opens the next arm.
+        if textparse.find(after_arrow, " else if ") == .Val(else_if) {
+            if (else_at ?? else_if + 1) > else_if {
+                branch_text: foundation_byte_text(after_arrow.bytes(), 0, else_if).trim()
+                branch: effect_vocabulary_unquote(branch_text) ?? return None
+                if matched == None && cond -> matched = Val(branch)
+                rest = foundation_byte_text(after_arrow.bytes(), else_if + 9, after_arrow.bytes().len()).trim()
+                skip
+            }
         }
-        if else_at < 0 -> return None
-        then_text: foundation_byte_text(after_arrow.bytes(), 0, else_at).trim()
-        else_text: foundation_byte_text(after_arrow.bytes(), else_at + 9, after_arrow.bytes().len()).trim()
+        final_at: else_at ?? return None
+        then_text: foundation_byte_text(after_arrow.bytes(), 0, final_at).trim()
+        else_text: foundation_byte_text(after_arrow.bytes(), final_at + 9, after_arrow.bytes().len()).trim()
         then_val: effect_vocabulary_unquote(then_text) ?? return None
         else_val: effect_vocabulary_unquote(else_text) ?? return None
         if matched == .Val(found) -> return Val(found)

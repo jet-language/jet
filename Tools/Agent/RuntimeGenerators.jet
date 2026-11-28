@@ -342,18 +342,19 @@ quoted_literal: fn(text: String) -> QuotedLiteral? Never! {
 // The text of the registry row for `code`, from its first field to its end.
 registry_row: fn(registry: String, code: String) -> String GeneratorError! {
     marker: "\n        code: \"{code}\","
-    start: registry.find(marker)
-    if start < 0 -> return Err(generator_fail("missing runtime row {code}"))
+    start: registry.find(marker) ?? return Err(generator_fail("missing runtime row {code}"))
     before: byte_slice(registry, 0, start)
     if !before.ends_with("DiagnosticRegistryRow{{") && !before.ends_with("\n    {{") {
         return Err(generator_fail("missing runtime row {code}"))
     }
     rest: byte_tail(registry, start + byte_len(marker))
     ^end: byte_len(rest)
-    next_named: rest.find("DiagnosticRegistryRow{{")
-    if next_named >= 0 && next_named < end -> end = next_named
-    next_plain: rest.find("\n    {{\n        code:")
-    if next_plain >= 0 && next_plain < end -> end = next_plain
+    if rest.find("DiagnosticRegistryRow{{") == .Val(next_named) {
+        if next_named < end -> end = next_named
+    }
+    if rest.find("\n    {{\n        code:") == .Val(next_plain) {
+        if next_plain < end -> end = next_plain
+    }
     Ok(byte_slice(rest, 0, end))
 }
 
@@ -361,8 +362,7 @@ registry_row: fn(registry: String, code: String) -> String GeneratorError! {
 registry_field_raw: fn(registry: String, code: String, name: String) -> String GeneratorError! {
     row: registry_row(registry, code) !! return Err(err)
     field_marker: "\n        {name}: "
-    at: row.find(field_marker)
-    if at < 0 -> return Err(generator_fail("missing {code}.{name}"))
+    at: row.find(field_marker) ?? return Err(generator_fail("missing {code}.{name}"))
     after: byte_tail(row, at + byte_len(field_marker))
     literal: quoted_literal(after) ?? return Err(generator_fail("missing {code}.{name}"))
     if !byte_tail(after, literal.spelling_len).starts_with(",") {
@@ -376,11 +376,9 @@ registry_field_raw: fn(registry: String, code: String, name: String) -> String G
 registry_label: fn(registry: String, code: String) -> String GeneratorError! {
     row: registry_row(registry, code) !! return Err(err)
     marker: "\n        tier: DiagnosticTier."
-    at: row.find(marker)
-    if at < 0 -> return Err(generator_fail("missing {code}.tier"))
+    at: row.find(marker) ?? return Err(generator_fail("missing {code}.tier"))
     after: byte_tail(row, at + byte_len(marker))
-    end: after.find(",")
-    if end < 0 -> return Err(generator_fail("missing {code}.tier"))
+    end: after.find(",") ?? return Err(generator_fail("missing {code}.tier"))
     label: byte_slice(after, 0, end)
     if label != "Error" {
         return Err(generator_fail("runtime row {code} is a {label} row; a runtime fault reports an error"))
@@ -396,13 +394,11 @@ registry_field: fn(registry: String, code: String, name: String) -> String Gener
 
 // Text before / after the first `{msg}` hole of an unescaped template.
 before_hole: fn(text: String) -> String Never! {
-    at: text.find("{{msg}}")
-    if at < 0 -> text else -> byte_slice(text, 0, at)
+    if text.find("{{msg}}") == .Val(at) -> byte_slice(text, 0, at) else -> text
 }
 
 after_hole: fn(text: String) -> String Never! {
-    at: text.find("{{msg}}")
-    if at < 0 -> "" else -> byte_tail(text, at + byte_len("{{msg}}"))
+    if text.find("{{msg}}") == .Val(at) -> byte_tail(text, at + byte_len("{{msg}}")) else -> ""
 }
 
 // The runtime's fixed message tables: scheduler, observe, test-reporter and
@@ -430,7 +426,7 @@ FMT_WIDTH: 100
 // four spaces past it and ended by a newline, as `jet fmt` writes it: a body
 // of one line stays on the head's line when that line fits FMT_WIDTH.
 fmt_block: fn(indent: String, head: String, body: String) -[]> String {
-    if byte_len(body) > 0 && body.find("\n") == byte_len(body) - 1 {
+    if body.ends_with("\n") && !byte_slice(body, 0, byte_len(body) - 1).contains("\n") {
         line: "{indent}{head} {{ {body.trim()} }}"
         if line.chars().len() <= FMT_WIDTH -> return "{line}\n"
     }
@@ -517,8 +513,7 @@ render_scheduler_messages: fn(registry: String) -> String GeneratorError! {
     why: registry_field_raw(registry, "E3003", "why") !! return Err(err)
     fix: registry_field_raw(registry, "E3003", "fix") !! return Err(err)
     hole: "{{wait_kind}}"
-    at: what.find(hole)
-    if at < 0 -> return Err(generator_fail("E3003's What has no {hole} hole"))
+    at: what.find(hole) ?? return Err(generator_fail("E3003's What has no {hole} hole"))
     name: registry_field(registry, "E3003", "name") !! return Err(err)
     head: "Error: {name}: {byte_slice(what, 0, at)}"
     tail: "{byte_tail(what, at + byte_len(hole))}\n Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}"
@@ -642,7 +637,7 @@ test_scope_name_appender: fn(registry: String) -> String GeneratorError! {
     ^seen: [String]{}
     loop (index, segment) in registry.split("\n        code: \"").to_list() {
         if index == 0 -> skip
-        code: byte_slice(segment, 0, segment.find("\""))
+        code: byte_slice(segment, 0, segment.find("\"") ?? skip)
         if seen.contains(code) || (!segment.contains("\n        stage: \"runtime\",") && !coded.contains(code)) {
             skip
         }
@@ -795,10 +790,7 @@ DEBUG_PATH: "Compiler/JetFoundation/Source/Text/RustDebug.jet"
 // compile time; the runtime's stop and String-error leaves use this projection.
 native_tls_refusal: fn(routes: String) -> String GeneratorError! {
     marker: "\nir_tls_transport_message: fn() -> String Never! {{\n    "
-    at: routes.find(marker)
-    if at < 0 {
-        return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
-    }
+    at: routes.find(marker) ?? return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
     rest: byte_slice(routes, at + byte_len(marker), byte_len(routes))
     literal: quoted_literal(rest) ?? return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
     if !String.from_bytes_lossy(rest.bytes()[literal.spelling_len..<rest.bytes().len()]).starts_with("\n}}") {
@@ -847,15 +839,13 @@ emit: fn(name: String, text: String, sink: String) -> String GeneratorError! {
 
 // The canonical Rust Debug escaped-interval table, as numbers.
 debug_intervals: fn(debug: String) -> [Int] GeneratorError! {
-    open: debug.find("[Int]{{")
-    if open < 0 -> return Err(generator_fail("missing Rust Debug scalar interval table"))
+    open: debug.find("[Int]{{") ?? return Err(generator_fail("missing Rust Debug scalar interval table"))
     rest: byte_slice(debug, open + byte_len("[Int]{{"), byte_len(debug))
     // The body runs to the first `}` followed by optional space and `}`.
     ^body_end: -1
     ^search: 0
     loop {
-        close: byte_slice(rest, search, byte_len(rest)).find("}}")
-        if close < 0 -> break
+        close: byte_slice(rest, search, byte_len(rest)).find("}}") ?? break
         at: search + close
         after: byte_slice(rest, at + 1, byte_len(rest)).trim_start()
         if after.starts_with("}}") {
@@ -930,8 +920,7 @@ render_trap_messages: fn(registry: String, routes: String, debug: String) -> Tra
     contract_name: registry_field(registry, "E3005", "name") !! return Err(err)
     contract_why: registry_field(registry, "E3005", "why") !! return Err(err)
     contract_fix: registry_field(registry, "E3005", "fix") !! return Err(err)
-    hole: contract_why.find("{{msg}}")
-    if hole < 0 || after_hole(contract_why).find("{{msg}}") >= 0 {
+    if !contract_why.contains("{{msg}}") || after_hole(contract_why).contains("{{msg}}") {
         return Err(generator_fail("E3005.why must quote {{msg}} exactly once"))
     }
     source = "{source}// E3005 Why: {contract_why}\n// Fix: {contract_fix}\n"
@@ -945,7 +934,7 @@ render_trap_messages: fn(registry: String, routes: String, debug: String) -> Tra
     e3001_what: registry_field(registry, "E3001", "what") !! return Err(err)
     e3010_what: registry_field(registry, "E3010", "what") !! return Err(err)
     e0128_what: registry_field(registry, "E0128", "what") !! return Err(err)
-    layout_what: if e3001_what.find("{{msg}}") < 0 -> e3001_what else -> "{before_hole(e3001_what)}invalid box layout{after_hole(e3001_what)}"
+    layout_what: if !e3001_what.contains("{{msg}}") -> e3001_what else -> "{before_hole(e3001_what)}invalid box layout{after_hole(e3001_what)}"
     layout: emit("trap_invalid_layout_head", "Stop: {e3001_name}: {layout_what}\n  --> <core.prelude>:0\n", "trap_write_word") !! return Err(err)
     source = "{source}{layout}"
     tls: native_tls_refusal(routes) !! return Err(err)
@@ -2632,18 +2621,14 @@ DynKind: struct {
 // The `.Variant -> "word"` arms of __dyn_kind in `source`, in order.
 dyn_kind_rows: fn(source: String) -> [DynKind] GeneratorError! {
     marker: "\npriv __dyn_kind: fn(tree: Dyn) -> String Never! {{\n    if tree == {{\n"
-    open: source.find(marker)
-    if open < 0 -> return Err(generator_fail("{DYN_KIND_SOURCE_PATH} has no __dyn_kind table"))
+    open: source.find(marker) ?? return Err(generator_fail("{DYN_KIND_SOURCE_PATH} has no __dyn_kind table"))
     body: byte_tail(source, open + byte_len(marker))
-    close: body.find("\n    }}\n}}")
-    if close < 0 {
-        return Err(generator_fail("{DYN_KIND_SOURCE_PATH}: the __dyn_kind table is not closed"))
-    }
+    close: body.find("\n    }}\n}}") ?? return Err(generator_fail("{DYN_KIND_SOURCE_PATH}: the __dyn_kind table is not closed"))
     ^rows: [DynKind]{}
     loop line in byte_slice(body, 0, close).split("\n") {
         arm: line.trim().copy()
-        arrow: arm.find(" -> ")
-        if !arm.starts_with(".") || arrow < 0 {
+        arrow: arm.find(" -> ") ?? return Err(generator_fail("unsupported __dyn_kind arm: {arm}"))
+        if !arm.starts_with(".") {
             return Err(generator_fail("unsupported __dyn_kind arm: {arm}"))
         }
         pattern: byte_slice(arm, 1, arrow)
@@ -2706,13 +2691,11 @@ render_dyn_kind_runtime: fn(rows: [DynKind]) -> String GeneratorError! {
 // `text` (the file at `path`) with its one generated `name` region, the
 // `begin_line` line through the `end_line` line, replaced by `region`.
 splice_region: fn(path: String, text: String, begin_line: String, end_line: String, name: String, region: String) -> String GeneratorError! {
-    begin: text.find("{begin_line}\n")
-    if begin < 0 -> return Err(generator_fail("{path} has no generated {name} region"))
+    begin: text.find("{begin_line}\n") ?? return Err(generator_fail("{path} has no generated {name} region"))
     rest: byte_tail(text, begin)
-    end: rest.find("{end_line}\n")
-    if end < 0 -> return Err(generator_fail("{path}: the generated {name} region is not closed"))
+    end: rest.find("{end_line}\n") ?? return Err(generator_fail("{path}: the generated {name} region is not closed"))
     after: byte_tail(rest, end + byte_len(end_line) + 1)
-    if after.find("{begin_line}\n") >= 0 {
+    if after.contains("{begin_line}\n") {
         return Err(generator_fail("{path} has more than one generated {name} region"))
     }
     Ok("{byte_slice(text, 0, begin)}{region}\n{after}")
@@ -2939,7 +2922,8 @@ exit_code_rows: fn(source: String) -> [ExitCode] GeneratorError! {
             doc = [String]{}
             skip
         }
-        colon: line.find(": ")
+        // No `: ` reads as a line with no name.
+        colon: line.find(": ") ?? 0
         name: if colon > 0 -> byte_slice(line, 0, colon) else -> ""
         value: if colon > 0 -> byte_tail(line, colon + 2) else -> ""
         if !name.starts_with("EXIT_") || leading_name(name) != name || value == "" || !value.bytes().all(fn(byte) { is_digit_byte(Int{byte}) }) {
@@ -3197,8 +3181,7 @@ ProcessGrant: struct {
 
 // The text of `row`'s `key: "..."` field with its escapes kept, if any.
 grant_text_field: fn(row: String, key: String) -> String? Never! {
-    at: row.find("{key}: \"")
-    if at < 0 -> return None
+    at: row.find("{key}: \"") ?? return None
     bytes: row.bytes()
     start: at + byte_len(key) + 3
     ^end: start

@@ -4,6 +4,7 @@
 // through the symlink-refusing source model, and puts back what it already
 // wrote when a later write fails.
 use {
+    textparse: core.text.parse
     tx_files: core.files
     jet_canvas.[
         CanvasSourceError,
@@ -234,8 +235,7 @@ game_field_edit: fn(source: String, source_span: Span, field: String, value: Str
 game_source_context_contains: fn(source: String, span: Span, needles: [String]) -> Bool Never! {
     prefix: foundation_byte_text(source.bytes(), 0, span.start)
     loop needle in needles {
-        position: prefix.rfind(needle)
-        if position < 0 -> skip
+        position: textparse.rfind(prefix, needle) ?? skip
         if foundation_byte_text(prefix.bytes(), position + needle.count_bytes(), prefix.count_bytes()).trim() == "" {
             return true
         }
@@ -246,18 +246,17 @@ game_source_context_contains: fn(source: String, span: Span, needles: [String]) 
 // The span of the first argument of the earliest `.image(`/`.sound(` call in
 // `selected`, offset into the whole source.
 game_call_argument_span: fn(selected: String, offset: Int, methods: [String]) -> Span? Never! {
-    ^method_at: -1
+    ^method_at: Int?{None}
     ^method_len: 0
     loop method in methods {
-        position: selected.find(".{method}(")
-        if position < 0 -> skip
-        if method_at < 0 || position < method_at {
-            method_at = position
-            method_len = method.count_bytes()
+        position: textparse.find(selected, ".{method}(") ?? skip
+        if method_at == .Val(earlier) {
+            if earlier <= position -> skip
         }
+        method_at = Val(position)
+        method_len = method.count_bytes()
     }
-    if method_at < 0 -> return None
-    open: method_at + method_len + 1
+    open: (method_at ?? return None) + method_len + 1
     bytes: selected.bytes()
     ^depth: 0
     ^in_string: false
@@ -285,17 +284,13 @@ game_call_argument_span: fn(selected: String, offset: Int, methods: [String]) ->
 
 // The span of the type argument of the `.component<…>` call in `selected`.
 game_component_type_span: fn(selected: String, offset: Int) -> Span? Never! {
-    method: selected.find(".component")
-    if method < 0 -> return None
+    method: textparse.find(selected, ".component") ?? return None
     bytes: selected.bytes()
     tail: foundation_byte_text(bytes, method, bytes.len())
-    open_rel: tail.find("(")
-    if open_rel < 0 -> return None
-    generic_rel: foundation_byte_text(tail.bytes(), 0, open_rel).find("<")
-    if generic_rel < 0 -> return None
+    open_rel: textparse.find(tail, "(") ?? return None
+    generic_rel: textparse.find(foundation_byte_text(tail.bytes(), 0, open_rel), "<") ?? return None
     generic_start: method + generic_rel
-    close_rel: foundation_byte_text(bytes, generic_start + 1, method + open_rel).find(">")
-    if close_rel < 0 -> return None
+    close_rel: textparse.find(foundation_byte_text(bytes, generic_start + 1, method + open_rel), ">") ?? return None
     generic_end: generic_start + 1 + close_rel
     range: trim_byte_range(bytes, generic_start + 1, generic_end) ?? return None
     value: foundation_byte_text(bytes, range.start, range.end)
@@ -350,8 +345,7 @@ json_key_present: fn(text: String, key: String) -> Bool Never! {
     needle: "\"{key}\""
     ^rest: text
     loop {
-        at: rest.find(needle)
-        if at < 0 -> break
+        at: textparse.find(rest, needle) ?? break
         rest = foundation_byte_text(rest.bytes(), at + needle.count_bytes(), rest.count_bytes())
         if rest.trim_start().starts_with(":") -> return true
     }
@@ -361,11 +355,9 @@ json_key_present: fn(text: String, key: String) -> Bool Never! {
 // The bytes between the braces of the JSON object at `"key":`.
 json_object_body: fn(text: String, key: String) -> String? Never! {
     needle: "\"{key}\""
-    key_at: text.find(needle)
-    if key_at < 0 -> return None
+    key_at: textparse.find(text, needle) ?? return None
     after_key: foundation_byte_text(text.bytes(), key_at + needle.count_bytes(), text.count_bytes())
-    colon: after_key.find(":")
-    if colon < 0 -> return None
+    colon: textparse.find(after_key, ":") ?? return None
     rest: foundation_byte_text(after_key.bytes(), colon + 1, after_key.count_bytes()).trim_start()
     if !rest.starts_with("{{") -> return None
     bytes: rest.bytes()
@@ -1022,16 +1014,14 @@ field_entry_range: fn(src: String, start: Int, end: Int, field: String) -> ByteR
     entry: foundation_byte_text(src.bytes(), start, end)
     leading: entry.count_bytes() - entry.trim_start().count_bytes()
     trimmed: entry.trim()
-    colon: trimmed.find(":")
-    if colon < 0 -> return None
+    colon: textparse.find(trimmed, ":") ?? return None
     if foundation_byte_text(trimmed.bytes(), 0, colon).trim() != field -> return None
     Val(ByteRange{start: start + leading, end: start + leading + trimmed.count_bytes()})
 }
 
 // The byte range inside the braces of the block after `label`.
 block_body_range: fn(src: String, label: String) -> ByteRange? Never! {
-    label_at: src.find(label)
-    if label_at < 0 -> return None
+    label_at: textparse.find(src, label) ?? return None
     bytes: src.bytes()
     ^open: label_at
     loop open < bytes.len() && bytes[open] != (U8{123}) -> open += 1
@@ -1063,10 +1053,7 @@ add_workspace_member_to_source: fn(src: String, member_path: String) -> String E
     }
     // Offsets are bytes: `find` counts bytes, and the text is cut from the bytes.
     bytes: src.bytes()
-    members_at: src.find("members")
-    if members_at < 0 {
-        return Err(project_edit_error("unsupported", "Canvas can add workspace members only to a `members: [...]` list"))
-    }
+    members_at: textparse.find(src, "members") ?? return Err(project_edit_error("unsupported", "Canvas can add workspace members only to a `members: [...]` list"))
     ^list_start: members_at
     loop list_start < bytes.len() && bytes[list_start] != (U8{91}) -> list_start += 1
     if list_start == bytes.len() {
@@ -1085,8 +1072,7 @@ add_workspace_member_to_source: fn(src: String, member_path: String) -> String E
 // Whether the workspace's `find("dir")` already covers `member_path`.
 workspace_find_covers: fn(src: String, member_path: String) -> Bool Never! {
     bytes: src.bytes()
-    find_at: src.find("find(")
-    if find_at < 0 -> return false
+    find_at: textparse.find(src, "find(") ?? return false
     ^open: find_at + 5
     loop open < bytes.len() && bytes[open] != (U8{34}) -> open += 1
     if open == bytes.len() -> return false
@@ -1141,10 +1127,7 @@ add_env_service_to_source: fn(src: String, name: String, service: String) -> Str
         addition: if inner == "" -> service else -> ", {service}"
         return Ok("{foundation_byte_text(bytes, 0, body.end)}{addition}{foundation_byte_text(bytes, body.end, bytes.len())}")
     }
-    close: src.rfind("}}")
-    if close < 0 {
-        return Err(project_edit_error("diagnostic", "env.jet module is missing its closing brace"))
-    }
+    close: textparse.rfind(src, "}}") ?? return Err(project_edit_error("diagnostic", "env.jet module is missing its closing brace"))
     head: foundation_byte_text(bytes, 0, close)
     separator: if head.ends_with("\n") -> "" else -> "\n"
     Ok("{head}{separator}    services: {{ {service} }}\n{foundation_byte_text(bytes, close, bytes.len())}")

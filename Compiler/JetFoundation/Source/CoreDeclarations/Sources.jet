@@ -11,6 +11,8 @@
 // jet_cli, not in jet_foundation, so a Core source edit rebuilds only the
 // package that embeds the sources.
 
+use textparse: core.text.parse
+
 CORE_DECLARATIONS_ENCODING_PATH: "Core/Encoding/Encoding.jet"
 
 // One name an owned wrapper may call a runtime unit through: `alias.` for a
@@ -195,8 +197,8 @@ core_decl_use_at: fn(text: String, start: Int) -> CoreDeclUse? Never! {
     if (Int{bytes[path_end]}) != 91 || path_end - at < 2 || (Int{bytes[path_end - 1]}) != 46 {
         return None
     }
-    close: core_decl_tail(text, path_end + 1).find("]")
-    if close < 0 || core_decl_skip_space(bytes, path_end + 2 + close) < bytes.len() -> return None
+    close: textparse.find(core_decl_tail(text, path_end + 1), "]") ?? return None
+    if core_decl_skip_space(bytes, path_end + 2 + close) < bytes.len() -> return None
     Val(CoreDeclUse{alias: alias, target: foundation_byte_text(bytes, at, path_end - 1), items: Val(foundation_byte_text(bytes, path_end + 1, path_end + 1 + close))})
 }
 
@@ -205,8 +207,7 @@ core_decl_calls_local: fn(body: String, local: String) -> Bool Never! {
     bytes: body.bytes()
     ^start: 0
     loop {
-        found: core_decl_tail(body, start).find(local)
-        if found < 0 -> return false
+        found: textparse.find(core_decl_tail(body, start), local) ?? return false
         at: start + found
         if at == 0 -> return true
         before: Int{bytes[at - 1]}
@@ -291,11 +292,10 @@ core_decl_wrapper_unit: fn(lines: [String], locals: [CoreDeclRuntimeLocal], modu
 // What is wrong with the EncodingFormat enum of `encoding`, or "".
 core_decl_encoding_problem: fn(encoding: String, formats: [CoreDeclarationFormat]) -> String Never! {
     head: "EncodingFormat: enum {{\n"
-    open: if encoding.starts_with(head) -> 0 else -> encoding.find("\n{head}")
-    if open < 0 -> return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
+    found: if encoding.starts_with(head) -> Val(0) else -> textparse.find(encoding, "\n{head}")
+    open: found ?? return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
     body_start: if open == 0 -> core_decl_len(head) else -> open + 1 + core_decl_len(head)
-    close: core_decl_tail(encoding, body_start).find("\n}}")
-    if close < 0 -> return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
+    close: textparse.find(core_decl_tail(encoding, body_start), "\n}}") ?? return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
     // The cases are the body's first lines; a blank line ends them, and the
     // enum's own methods and impls follow it.
     ^cases: [String]{}
@@ -324,8 +324,7 @@ core_decl_enum_body_start: fn(text: String, name: String) -> Int Never! {
     needle: "{name}:"
     ^start: 0
     loop {
-        found: core_decl_tail(text, start).find(needle)
-        if found < 0 -> return -1
+        found: textparse.find(core_decl_tail(text, start), needle) ?? return -1
         at: start + found
         start = at + 1
         ^back: at
@@ -366,7 +365,7 @@ core_decl_enum_variants: fn(text: String, open: Int) -> [String] Never! {
         }
         end += 1
     }
-    kept: loop line in foundation_byte_text(bytes, open, end - 1).split("\n") -> if line.find(COMMENT_PREFIX) < 0 -> line else -> foundation_byte_text(line.bytes(), 0, line.find(COMMENT_PREFIX))
+    kept: loop line in foundation_byte_text(bytes, open, end - 1).split("\n") -> if textparse.find(line, COMMENT_PREFIX) == .Val(comment) -> foundation_byte_text(line.bytes(), 0, comment) else -> line
     body: kept.join("\n")
     code_bytes: body.bytes()
     ^variants: [String]{}
