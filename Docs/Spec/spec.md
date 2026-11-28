@@ -7003,6 +7003,17 @@ state around the check are still E0517. Examples:
 [`Tests/UI/deep_check_break`](../../Tests/UI/deep_check_break.jet),
 [`Tests/UI/deep_check_try`](../../Tests/UI/deep_check_try.jet).
 
+An `#Off` body and a `#run { … }` block are sealed the same way: an `#Off`
+body is in some builds and not others, and a `#run` block runs while
+building, so a `return`, or a `break` or `next` steering a loop outside the
+body, is E0519 whether the body is kept or erased. A lambda made in the body
+leaves only itself. A pattern test that binds names is a condition, never a
+stored value: `ok: x == .Val(v)` is E0520, while `ok: x == .Val(_)` binds
+nothing and is a plain `Bool`. Examples:
+[`Tests/UI/sealed_off_break`](../../Tests/UI/sealed_off_break.jet),
+[`Tests/UI/sealed_run_return`](../../Tests/UI/sealed_run_return.jet),
+[`Tests/UI/binding_test_not_condition`](../../Tests/UI/binding_test_not_condition.jet).
+
 ### Size-oriented builds
 
 `small` (stock `false`) favors a smaller binary: with `true` the optimizer

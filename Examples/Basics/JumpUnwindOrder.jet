@@ -1,0 +1,37 @@
+// A jump may leave an unwinding block (`#Transact`, `task.group`): every scope
+// it leaves runs its cleanup, innermost first, before control moves, and a
+// transaction left by a jump rolls back.
+run: fn() {
+    ^total: 0
+    loop i in 0..<3 {
+        defer { print("loop body {i} ends") }
+        #Transact {
+            defer { print("transaction {i} ends") }
+            total += 10
+            if i == 1 -> break
+        }
+        print("after transaction {i}")
+    }
+    // The second transaction was left by `break`, so its write rolled back.
+    print(total)
+    loop round in 0..<2 {
+        task.group g {
+            defer { print("group {round} ends") }
+            print("in group {round}")
+            if round == 0 -> next
+        }
+        print("after group {round}")
+    }
+}
+// --- expected output --------------------------------------------------
+// transaction 0 ends
+// after transaction 0
+// loop body 0 ends
+// transaction 1 ends
+// loop body 1 ends
+// 10
+// in group 0
+// group 0 ends
+// in group 1
+// group 1 ends
+// after group 1

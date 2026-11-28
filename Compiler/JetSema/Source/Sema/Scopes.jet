@@ -927,6 +927,15 @@ SemaDeepFrame: struct {
     exits: Bool,
 }
 
+// A sealed body no jump may leave (`#Off`, `#run`): `construct` names it as
+// its reports do, and `loop_depth` and `labels` are the loop depth and loop
+// label count outside the body.
+SemaSealedFrame: struct {
+    construct: String,
+    loop_depth: Int,
+    labels: Int,
+}
+
 SemaCheckContext: struct {
     exact_int_reachable: Bool,
     unsafe_depth: Int,
@@ -1328,6 +1337,8 @@ SemaScopeTable: struct {
     comptime_runtime_locals: [String]{[String]{}},
     // The innermost `#On(.Deep)` body being checked (SemaDeepFrame).
     deep_check: SemaDeepFrame?{None},
+    // The innermost sealed `#Off` or `#run` body being checked.
+    sealed_body: SemaSealedFrame?{None},
     // Worker-local zero-copy InternerDelta moved into SemaCheckContext for
     // each function body pass and returned afterward (never copied by marks or
     // snapshots).
@@ -1371,6 +1382,7 @@ SemaScopeMark: struct {
     context_allocation: Int,
     open_marks: Int,
     deep_check: SemaDeepFrame?,
+    sealed_body: SemaSealedFrame?,
 }
 
 // The program half of a check's environment (FRONTEND-300X §3.1 J): the
@@ -2463,6 +2475,7 @@ sema_scope_mark: fn(table: ^SemaScopeTable) -> SemaScopeMark Never! {
         context_allocation: table.context_allocation,
         open_marks: table.open_marks,
         deep_check: table.deep_check,
+        sealed_body: table.sealed_body,
     }
     table.open_marks += 1
     mark
@@ -2505,6 +2518,7 @@ sema_scope_rollback: fn(table: ^SemaScopeTable, mark: SemaScopeMark) Never! {
     table.pipe_in_place_symbol = mark.pipe_in_place_symbol
     table.context_allocation = mark.context_allocation
     table.deep_check = mark.deep_check
+    table.sealed_body = mark.sealed_body
     // Exact even when a nested mark was abandoned by an early return.
     table.open_marks = mark.open_marks
 }

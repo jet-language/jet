@@ -22,11 +22,13 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [IfExpression](IfExpression.jet) — `if` as a value: ordered arm tables, distributed comparison markers and one-line branches.
 - [IfUniversal](IfUniversal.jet) — `if` is the one branching keyword.
 - [InterpDebugLabel](InterpDebugLabel.jet) — Trailing `=` reprints the expression text, then " = ", then the value.
+- [JumpUnwindOrder](JumpUnwindOrder.jet) — A jump may leave an unwinding block (`#Transact`, `task.group`): every scope it leaves runs its cleanup, innermost first, before control moves, and a transaction left by a jump rolls back.
 - [LabeledLoops](LabeledLoops.jet) — a loop can carry a compile-time name, `break(name)` and `next(name)` target it from inside a nested loop.
 - [LoopForms](LoopForms.jet) — the shapes of the single `loop` keyword.
 - [LoopPatternTest](LoopPatternTest.jet) — A pattern test in a `loop` condition binds its names for each pass, as in an `if` condition: `loop cur == .Val(c) { … }` runs once per `Val` and stops at the first `None`.
 - [MethodChain](MethodChain.jet) — A broken dot-chain keeps one step per line, each freely commented.
 - [MultilineString](MultilineString.jet) — `"""…"""` spans many lines.
+- [NeverIsNotLifted](NeverIsNotLifted.jet) — A branch that leaves (`return`, `next`, `break`) has type `Never`.
 - [Numbers](Numbers.jet)
 - [Onboarding](Onboarding/) — First-hour lesson 3: the `run.jet` that `jet new` creates, edited to read a typed `#CLI` argument.
 - [PatternMatching](PatternMatching.jet)
