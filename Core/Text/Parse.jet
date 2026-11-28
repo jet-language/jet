@@ -889,6 +889,23 @@ ascii_case: fn(b: U8, upper: Bool) -> U8 {
     assert_eq(records[2], [String]{"lone"})
 }
 
+// `text.byte_slice(a..<b)`: the UTF-8 bytes `a` up to, not including, `b`
+// (`a..b` includes `b`) as a String. Bounds clamp to `0..<count_bytes()`, an
+// empty or reversed range is "", and a cut inside a scalar keeps U+FFFD for
+// that scalar's broken bytes, as `String.from_bytes_lossy` does.
+#Builtin.Role(.StringByteSlice) priv __string_byte_slice: fn(text: String, range: Range) -> String Never! {
+    raw: text.bytes()
+    ^start: range.start
+    ^end: if range.contains(range.end) -> range.end + 1 else -> range.end
+    if start < 0 -> start = 0
+    if end > raw.len() -> end = raw.len()
+    if start >= end -> return ""
+    if start == 0 && end == raw.len() -> return text.copy()
+    ^kept: [U8]{}
+    loop at in start..<end -> kept.push(raw[at])
+    String.from_bytes_lossy(kept)
+}
+
 // `text.compare_version(other)`: the order of GNU `sort -V` in the C locale
 // (gnulib filevercmp, then sort's byte-order last resort). Digit runs compare
 // as numbers, leading zeros aside; outside them a letter sorts by itself, `~`
