@@ -5455,6 +5455,35 @@ lambda parameter, alias, or aggregate. A lambda cannot capture the group
 handle. A method receiver does not retain the group, and a spawn through a
 `Group` parameter still owns its captures (D-CONC-GROUP1=A).
 
+#### The `#Task` marker
+
+`#Task` writes the same structured concurrency as one marker. `#Task { … }`
+(mode `.All`, the default, also written `#Task(.All) { … }`),
+`#Task(.Race) { … }` and `#Task(.Any) { … }` run their branches exactly as
+`task.all`, `task.race` and `task.any` do, with the same results, failures
+and **E1117** rule for named branches. Branches are separated by commas or
+by lines. `#Task(.Group) { … }` opens a task group exactly as `task.group`
+does, with `limit:` and `stack:` after the mode
+(`#Task(.Group, limit: 4) { … }`); `g: #Task(.Group) { … }` names the
+handle for a `Group` parameter. Inside a group body, or in a function that
+takes a `Group` parameter, a bare `#Task { … }`, `#Task value` or
+`#Task ^^name { … }` spawns one child exactly as `task` does; an explicit
+mode there still opens branches. Elsewhere a bare `#Task` opens branches, so
+a `#Task value` or `#Task ^^name` spawn with no enclosing group, and any mode
+other than `.All`, `.Race`, `.Any` or `.Group`, is **E0003**.
+
+```jet
+both: #Task { square(3), square(4) } ?? panic("#Task failed")
+winner: #Task(.Race) { fast(), slow() } ?? 0
+#Task(.Group, limit: 2) {
+    a: #Task square(11)
+    print(a.join() ?? 0)
+}
+g: #Task(.Group) {
+    add_work(g, 41)
+}
+```
+
 `join()` is `Task<T>.join() -> T TaskFailure!`; its failures are `.Canceled`,
 `.DeadlineBlown`, and `.Panicked(reason)`. `TaskOutcome`, `TaskStatus`,
 `.trace()`, and `.exception()` are not part of this interface.

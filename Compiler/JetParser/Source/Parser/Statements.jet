@@ -623,7 +623,13 @@ parser_parse_statement: fn(state: ^JetParserState) -> Stmt {
         // `#Todo`, the one marker allowed only as an expression, and the
         // `#code { ... }` value a helper ends with start an ordinary
         // expression statement, not a statement marker.
-        TOKEN_HASH -> if parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_value_at(^state, 1) == "Todo" || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)) -> parser_parse_assignment_or_expression(^state) else -> parser_parse_marked_statement(^state)
+        TOKEN_HASH -> {
+            // `#Task(.Group) { … }` opens a task group; any other `#Task`
+            // form is a value.
+            if parser_task_marker_group_ahead(^state, 0) -> return parser_parse_task_marker_group(^state, "", Span{start: token.span.start, end: token.span.start}, token.span)
+            if parser_task_marker_ahead(^state) -> return parser_parse_assignment_or_expression(^state)
+            if parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_value_at(^state, 1) == "Todo" || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)) -> parser_parse_assignment_or_expression(^state) else -> parser_parse_marked_statement(^state)
+        }
         TOKEN_PREP -> {
             if parser_prep_verb_ahead(^state, 0, TOKEN_KW_IF) -> return parser_parse_prep_if(^state)
             if parser_prep_verb_ahead(^state, 0, TOKEN_KW_LOOP) {
@@ -649,6 +655,12 @@ parser_parse_statement: fn(state: ^JetParserState) -> Stmt {
             defer_named: parser_kind_at(^state, 1) == TOKEN_COLON || parser_kind_at(^state, 1) == TOKEN_EQ
             if word == "defer" && !defer_named -> return parser_parse_defer_statement(^state)
             if parser_task_group_ahead(^state) -> return parser_parse_task_group(^state)
+            // `g: #Task(.Group) { … }` names the group handle `g`.
+            if parser_kind_at(^state, 1) == TOKEN_COLON && parser_task_marker_group_ahead(^state, 2) {
+                name_token: parser_bump(^state)
+                parser_bump(^state)
+                return parser_parse_task_marker_group(^state, word, name_token.span, name_token.span)
+            }
             if word == "assert" && parser_kind_at(^state, 1) == TOKEN_IDENT {
                 return parser_parse_assert_names(^state)
             }
@@ -759,8 +771,64 @@ parser_parse_task_group: fn(state: ^JetParserState) -> Stmt {
         }
         parser_expect(^state, TOKEN_RPAREN, "after the task-group arguments")
     }
+    state.task_group_depth += 1
     body: parser_parse_block(^state)
+    state.task_group_depth -= 1
     Stmt.TaskGroup{name: group_name, name_span: group_span, args: args, body: body.statements, span: parser_cover(start.span, body.span)}
+}
+
+// `#Task(.Group) { … }`, with optional `limit:` and `stack:` arguments after
+// the mode, opens a structured task group exactly as `task.group` does. A
+// binding `g: #Task(.Group) { … }` names the group handle; `name` is empty
+// otherwise. `start` is where the statement begins.
+parser_parse_task_marker_group: fn(state: ^JetParserState, name: String, name_span: Span, start: Span) -> Stmt {
+    parser_bump(^state)
+    parser_bump(^state)
+    parser_bump(^state)
+    parser_bump(^state)
+    parser_bump(^state)
+    ^args: TaskGroupArgs{}
+    loop parser_current_kind(^state) == TOKEN_COMMA {
+        parser_bump(^state)
+        if parser_current_kind(^state) == TOKEN_RPAREN -> break
+        at: state.position
+        if parser_current_kind(^state) == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT {
+            parser_bump(^state)
+            option: parser_bump(^state)
+            option_name: parser_value(state, option)
+            if option_name != "All" {
+                parser_add_error_code(^state, "E0003", option.span, "`#Task(.Group)` takes no second mode `.{option_name}`", "a task group joins every child at its closing brace; race and any are branch modes, `#Task(.Race) {{ … }}` and `#Task(.Any) {{ … }}`", "write `#Task(.Group) {{ … }}`, or race the branches with `#Task(.Race) {{ … }}`")
+            }
+            skip
+        }
+        label: parser_expect_name(^state, "for a task-group argument label")
+        label_name: parser_value(state, label)
+        parser_expect(^state, TOKEN_COLON, "after `{label_name}`")
+        value: parser_parse_expression(^state, 1, 0)
+        if {
+            label_name == "limit" && args.limit == None -> args.limit = Val(value.expr)
+            label_name == "stack" && args.stack == None -> args.stack = Val(value.expr)
+            label_name == "limit" || label_name == "stack" -> {
+                parser_add_error_code(^state, "E0003", label.span, "task-group argument `{label_name}` is given twice", "each task-group argument is given at most once", "keep one `{label_name}:`")
+            }
+            else -> {
+                parser_add_error_code(^state, "E0003", label.span, "task-group parameter `{label_name}` is not supported", "a task group takes `limit:`, the most children running at once, and `stack:`, the least stack in bytes each child runs on", "write `limit: n` or `stack: bytes`")
+            }
+        }
+        if state.position == at -> break
+    }
+    parser_expect(^state, TOKEN_RPAREN, "after the `#Task(.Group)` arguments")
+    state.task_group_depth += 1
+    body: parser_parse_block(^state)
+    state.task_group_depth -= 1
+    Stmt.TaskGroup{name: name, name_span: name_span, args: args, body: body.statements, span: parser_cover(start, body.span)}
+}
+
+// Whether the tokens ahead open `#Task(.Group …)`, the marker's group form.
+parser_task_marker_group_ahead: fn(state: ^JetParserState, offset: Int) -> Bool Never! {
+    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_IDENT || parser_value_at(^state, offset + 1) != "Task" -> return false
+    if parser_kind_at(^state, offset + 2) != TOKEN_LPAREN || parser_kind_at(^state, offset + 3) != TOKEN_DOT || parser_kind_at(^state, offset + 4) != TOKEN_IDENT -> return false
+    parser_value_at(^state, offset + 4) == "Group"
 }
 
 parser_parse_scope_member: fn(state: ^JetParserState) -> Stmt {

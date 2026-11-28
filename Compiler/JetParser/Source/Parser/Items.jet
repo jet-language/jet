@@ -1271,6 +1271,14 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
     Param{convention: convention, root: root, name: parser_value(state, name), name_span: name.span, public_label: public_label, zone: zone, ty: ty, ty_span: ty_span, default: default, variadic: variadic, variadic_bound_list: variadic_bounds, declared_view_from_names: declared_from, declared_footprint: declared_footprint, default_run: default_run}
 }
 
+// Whether a parameter is a `Group`, the caller's live task group.
+parser_params_take_group: fn(params: [Param]) -> Bool Never! {
+    loop param in params {
+        if param.ty == (Type.Named{name: "Group"}) -> return true
+    }
+    false
+}
+
 parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, body_required: Bool) -> ParsedFunction {
     start: parser_bump(^state)
     // Callable declarations share the contextual `.copy(...)` spelling; a
@@ -1440,7 +1448,13 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
             outer_depth: state.inbody_marker_depth
             outer_len: state.inbody_markers.len()
             state.inbody_marker_depth = state.block_depth + 1
+            // A `group: Group` parameter is the caller's live group: a bare
+            // `#Task` in this body spawns into it. No enclosing group reaches
+            // into a function's own frame.
+            outer_group_depth: state.task_group_depth
+            state.task_group_depth = if parser_params_take_group(params) -> 1 else -> 0
             body: parser_parse_callable_body(^state, parser_return_type_has_value(return_type), parser_return_type_has_value(return_type))
+            state.task_group_depth = outer_group_depth
             state.inbody_marker_depth = outer_depth
             ^reversed_inside: [Marker]{}
             loop state.inbody_markers.len() > outer_len {
