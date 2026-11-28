@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115555,
+    "rev": 115556,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64426,7 +64426,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T19:19:25.407Z",
-      "updated": "2026-11-28T15:58:31.245Z",
+      "updated": "2026-11-28T16:34:53.712Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
@@ -123022,135 +123022,177 @@
       "id": "D-WEAK-STALE-WRITE1",
       "cardId": "c0nnf642",
       "group": "syntax",
-      "title": "A write through ?. on a freed weak handle is skipped silently, the same on every tier",
-      "situation": "A weak handle does not keep its target alive. The proposed write `bob.parent?.hp -= 1` cannot update a target that has gone away. We recommend silently skipping the whole guarded operation, with the same semantics on every tier. This adds write semantics to optional chaining; an inspection listing is proposed tooling, not an existing compiler feature.",
-      "gist": "When `bob.parent?.hp -= 1` finds the parent already freed, should the skipped write stay silent or warn?",
-      "lesson": "Card #7059 lets a write go through `?.` on a weak handle. If the target is gone, nothing is written. The question is whether that skip is silent, as `?.` reads already are, or whether each such write warns until its skip is handled.",
-      "explainer": "",
-      "story": "Ivy keeps a weak link from each node to its parent. When a parent is freed early, she wants to know what `node.parent?.hp -= 1` does.",
-      "inWild": "john.residence?.address = someAddress // skipped when residence is nil",
-      "detail": "Compiler/JetFoundation/Data/Syntax/MathLayout.jet, OP_OPTIONAL_CHAIN:769-771, defines optional member access and a T? result, not the new guarded-write law. Examples/Memory/Expert/WeakBackEdge.jet demonstrates downgrade and upgrade. A standalone Shared<Peer> baseline probe upgraded a weak handle and printed hp=2. This was the older a0.0.46-dev executable, not proof that newer dev already supports guarded writes.\n\nFor either option, evaluate the receiver once. Upgrade before evaluating the guarded member, index, RHS or compound-operation read. A stale or absent target skips all those expressions. A successful upgrade pins the strong target through the complete write, obtains normal write authority, and releases it afterwards. Compound updates obey the same synchronization rules as explicit Shared writes; optional chaining must not introduce an unsynchronized read-modify-write. Upgrade failure is absence, not an authority-denial fallback. Actual arithmetic, RHS and authority errors still propagate.\n\nA proposes an inspect listing of guarded write sites. B warns at every syntactic guarded write; explicit upgrade-and-branch code is the way to handle absence and avoid the warning. No undocumented warning-suppression syntax is implied. Tests must cover a stale target, an absent optional, RHS/index side effects and successful compound updates on each tier.",
+      "title": "A write through ?. skips silently when its target is missing, on optionals, weak handles and optional lookups alike; a lint flags only a skipped part with effects",
+      "situation": "The memory work lets a write go through `?.`, as in `bob.parent?.hp -= 1` on a weak link and an optional store lookup; no Jet version accepts either yet. One law must say what happens when the target is gone, for these and for a plain optional. Nobody can read a freed or removed target again, but a skip still changes control flow: the right-hand side never runs, and the program's own expectations may break. The choice is a silent skip, a warning at every site, or no such writes.",
+      "gist": "When a write through `?.` finds its target gone, should it skip silently, warn at every site, or not be allowed?",
+      "lesson": "`?.` already reads through a link that may be missing and gives `None`. The card extends it to writes on weak links and store lookups. When the target is gone, nothing can be written. The question is whether that skip is silent, like reads, warns everywhere, or whether such writes are refused.",
+      "explainer": "`Shared<T>` is a shared value; `.downgrade()` makes a `Shared.Weak<T>` that does not keep it alive, and `.upgrade()` gives the value back if it still exists. `?.` reads through something that may be missing. A guarded write is an assignment or compound update with `?.` in its target.",
+      "story": "Ivy's tree nodes keep a weak link to their parent. `node.parent?.hp -= 1` damages the parent if it still exists. If the parent was freed, nobody can read its `hp` again, so the skipped write itself is lost to no one.\n\nOne line is different: `node.parent?.hp -= log_hit(node)`. If the parent is gone, `log_hit` never runs, so Jet flags that line. Ivy keeps the skip by rewriting it as an explicit branch, or chooses to run the call first.",
+      "inWild": "Swift and Kotlin skip an optional-chained assignment and its right-hand side when a link is nil or null.\nC# 14 adds `a?.b = c` with the same skip.\nJavaScript refuses `a?.b = c` as a syntax error.\nRust has no such write; code upgrades and branches with `if let`.",
+      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), probe wk2 runs `if w.upgrade() == .Val(p) -> p.hp -= 1` on a live parent of hp 5 and prints 4. Probe wk1: `w?.hp` on a `Shared.Weak<Peer>` is Jet.OptionalChainOnNonOptional, and `w.upgrade()?.hp` is Jet.UnknownField. Probe sl4: `a?.hp -= 1` on an optional is Jet.CompoundAssignNotPlace. Probe rw1: `k.upgrade() ?? panic(\"gone\")` binds a live value.\n\nWhat exists. Weak handles and explicit upgrade exist (Examples/Memory/Expert/WeakBackEdge.jet). Writes through `?.` exist nowhere, and `?.` does not accept a weak handle. The card names `bob.parent?.hp -= 1` as planned work. The store ballot's optional lookup, `people.get(bob)?.hp -= 1`, uses this ballot's law.\n\nThe shared law, for A and B. The receiver and any keys before `?.` run once, left to right. Then presence is decided: an optional holds a value, a weak upgrade succeeds, or a lookup finds a live entry. If absent, the rest of the statement never runs: later keys, the right-hand side and the operator.\n\nThe shared law, when present. The upgraded handle pins the target until the statement ends. The write lands in the stored place, never a copy. A compound update holds one write lock across read and write, as every `Shared` update does (Docs/Spec/spec.md:2828-2830). Failures inside the right-hand side propagate as usual. The law is the same on O0, O1, O2, web and comptime.\n\nWhat a skip does and does not lose. A freed weak target has no strong holder left, and a removed entry is gone, so the skipped store is lost to no reader. Control flow still differs. The right-hand side does not run, so its effects, failures, traps or endless loops do not happen, and a program that expected the write may break its own rules.\n\nA, what it flags. A proposed lint flags a guarded write whose skipped part has an effect, using the effect facts the checker already computes. A pure right-hand side, such as `- 1` or `- damage`, is not flagged. A skipped pure failure or trap is silent, as in Swift and Kotlin.\n\nA, the fixes, both for review. The first rewrites the line as an explicit branch, `if node.parent.upgrade() == .Val(p) -> p.hp -= log_hit(node)`, keeping the upgrade, pin and order, and making the skip visible. The second binds the call before the line; it changes behavior, because the call then runs when the target is gone. Neither is marked safe.\n\nA, when the target must exist. A program whose rules need the write uses a stopping form: `people[bob].hp -= 1`, or `p: node.parent.upgrade() ?? panic(\"parent gone\")`. Those stop loudly instead of skipping.\n\nA, the cutover. `?.` accepts a weak handle for reads and writes, and fixes the upgrade-then-field gap that wk1 shows. Goldens on every tier: a freed target, an empty optional, a removed key, a live compound update, a right-hand side with an effect, and a failure in the right-hand side.\n\nB uses the same law with a lint on every guarded write, at warning level by default under the ratified lint tiers. A project can lower or deny it like any lint. By default the card's spelling warns at every site, including sites whose skip is intended.\n\nC refuses guarded writes: `?.` stays read-only, and writes use `if w.upgrade() == .Val(p) -> p.hp -= 1`, which works today. That misses the card's spelling.\n\nSources. Swift: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/optionalchaining/. Kotlin: https://kotlinlang.org/docs/null-safety.html#safe-call-operator. C# 14: https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/member-access-operators#null-conditional-operators--and-. JavaScript: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Optional_chaining.",
       "options": [
         {
           "key": "A",
-          "name": "Skip silently, listed by inspect",
-          "detail": "A write through `?.` upgrades, writes and releases when the target lives, and does nothing when it is gone. The behavior is identical on O0, O1, O2, web and comptime. `jet inspect` lists each `?.` write so reviewers can find them.",
-          "code": "bob.parent?.hp -= 1   // parent gone: nothing happens"
+          "name": "Skip silently; flag skipped effects",
+          "detail": "A write through `?.` writes the live target in place, or skips the whole statement when the target is gone. The same law holds for optionals, weak handles and optional lookups. A proposed lint flags only a skipped part that has an effect, with two review-required fixes.",
+          "technical": "Sema: guarded-write places for optional, weak and lookup receivers; the lint reads the effect facts of the skipped part. IR: presence branch, upgrade pin, one write lock per compound update. Goldens on every tier.",
+          "code": "node.parent?.hp -= 1              // proposed: skipped if freed\npeople.get(bob)?.hp -= 1          // proposed: skipped if removed\nnode.parent?.hp -= log_hit(node)  // proposed lint: call skipped\np: node.parent.upgrade() ?? panic(\"parent gone\")"
         },
         {
           "key": "B",
-          "name": "Warn on each ?. write",
-          "detail": "Use the same runtime law as A, but warn on every guarded-write expression. To handle absence without the warning, write an explicit upgrade and branch; the stale branch must be visible. CI may deny warnings. No new suppression marker is introduced.",
-          "code": "bob.parent?.hp -= 1   // warning: skipped when parent is gone"
+          "name": "Lint every guarded write",
+          "detail": "The same law as A, with a lint on every guarded write, at warning level by default. A project can lower or deny it under the lint tiers.",
+          "technical": "A's lowering plus a default-warning lint on every guarded-write site.",
+          "code": "node.parent?.hp -= 1   // proposed warning: skipped if freed\nif node.parent.upgrade() == .Val(p) -> p.hp -= 1"
+        },
+        {
+          "key": "C",
+          "name": "No writes through ?.",
+          "detail": "`?.` stays read-only. A write to a target that may be gone upgrades or looks up and branches, as Rust does and as works today.",
+          "technical": "No write law. `?.` gains weak reads only; writes keep CompoundAssignNotPlace.",
+          "code": "if node.parent.upgrade() == .Val(p) -> p.hp -= 1\nif people.has(bob) -> people[bob].hp -= 1"
         }
       ],
       "comparisons": [
         {
-          "lang": "Swift",
-          "note": "Swift documents that optional-chained assignment does not evaluate its right-hand side when the link is nil. The manual does not establish the old draft's blanket no-warning claim. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/optionalchaining/",
-          "code": "john.residence?.address = someAddress // skipped when residence is nil"
+          "lang": "Kotlin",
+          "note": "A safe-call assignment is skipped, and its right-hand side not evaluated, when a receiver is null. https://kotlinlang.org/docs/null-safety.html#safe-call-operator",
+          "code": "person?.department?.head = managersPool.getManager()"
         },
         {
-          "lang": "Kotlin",
-          "note": "Kotlin documents skipping safe-call assignment and its right-hand side when a receiver is null; this is not a claim about all compiler warning settings. https://kotlinlang.org/docs/null-safety.html#safe-call-operator",
-          "code": "person?.department?.head = manager // skipped if any link is null"
+          "lang": "Swift",
+          "note": "An optional-chained assignment does not evaluate its right-hand side when a link is nil. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/optionalchaining/",
+          "code": "john.residence?.address = createAddress()   // not called if nil"
+        },
+        {
+          "lang": "Rust",
+          "note": "No guarded write; code upgrades the weak pointer and branches. https://doc.rust-lang.org/std/rc/struct.Weak.html#method.upgrade",
+          "code": "if let Some(p) = node.parent.upgrade() {\n    p.borrow_mut().hp -= 1;\n}"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A `?.` already means skip when missing for reads. Writes should mean the same, as in Swift and Kotlin. Listing write sites in `jet inspect` gives reviewers visibility without warning on intended skips.",
+        "why": "A gives `?.` one meaning for reads and writes, as Swift and Kotlin do. The skipped store is lost to no reader. The skip's control-flow hazard, a skipped effect, is what the lint flags.",
         "gains": [
-          "One meaning for `?.`: missing means skip.",
-          "Intended skips stay quiet."
+          "One `?.` meaning: missing means skip, for reads and writes.",
+          "Warnings only where a skip hides an effect."
         ],
         "losses": [
           {
-            "loss": "An early free skips a write quietly.",
-            "mitigation": "`jet inspect` lists every `?.` write, and tests can read the same place and see `None`."
+            "loss": "A target freed too early skips its writes quietly.",
+            "mitigation": "Code needing the target writes `people[bob]` or `upgrade() ?? panic(...)`, which stop loudly."
+          },
+          {
+            "loss": "A skipped pure failure or trap stays silent.",
+            "mitigation": "As in Swift and Kotlin; the explicit branch shows the skip where it matters."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B warns on `?.` writes where `?.` reads never warn, adding noise to every intended skip."
+            "reason": "B warns by default at every intended skip, so projects either live with the noise or switch the lint off."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps every such write as a manual upgrade and branch and misses the card's spelling."
           }
         ],
-        "tradeoff": "Quiet skips buy one meaning for `?.`, with inspect for review."
+        "tradeoff": "Quiet skips by default, flagged where effects are skipped, and loud forms where the target must exist."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: BallotReview3. Verified optional-access source, weak-upgrade execution and primary Swift/Kotlin assignment rules; removed unsupported warning comparisons. A remains recommended with the existing pin, evaluation-order and synchronization requirements."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotReview. I executed weak upgrade/rejection and pure failure/panic probes and checked guarded-access precedents, locking and planned criteria. The rewrite removes the unsafe Safe-hoist claim, discloses control-flow losses and restores normal lint policy; I agree with A."
       },
       "checkInstructions": null,
       "surface": {
-        "gist": "When `bob.parent?.hp -= 1` finds the parent already freed, should the skipped write stay silent or warn?",
-        "lesson": "Card #7059 lets a write go through `?.` on a weak handle. If the target is gone, nothing is written. The question is whether that skip is silent, as `?.` reads already are, or whether each such write warns until its skip is handled.",
+        "gist": "When a write through `?.` finds its target gone, should it skip silently, warn at every site, or not be allowed?",
+        "lesson": "`?.` reads through a link that may be missing. The card extends it to writes on weak links and store lookups. No one can read a gone target, but a skip also skips the right-hand side. The store ballot's optional lookup uses this same law.",
         "trio": {
           "current": {
-            "note": "The weak-back-edge example upgrades the weak handle explicitly before accessing its live target.",
-            "code": "back: cell.downgrade()\n// inside a stored callback:\nback.upgrade()"
+            "note": "Today a write to a weak target upgrades and branches by hand.",
+            "code": "if node.parent.upgrade() == .Val(p) -> p.hp -= 1"
           },
           "wild": {
-            "lang": "Swift",
-            "note": "Swift documents skipping optional-chained assignment, including its right-hand side, when the optional link is nil.",
-            "code": "john.residence?.address = someAddress // skipped when residence is nil"
+            "lang": "Kotlin",
+            "note": "A safe-call assignment skips itself and its right-hand side on null.",
+            "code": "person?.department?.head = managersPool.getManager()"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Skip silently, listed by inspect",
-            "gist": "A stale `?.` write does nothing on every tier; `jet inspect` lists each `?.` write.",
+            "name": "Skip silently; flag skipped effects",
+            "gist": "Gone target: skip. Only a skipped effect warns.",
             "gains": [
-              "Same meaning as `?.` reads: missing means skip.",
-              "Intended skips stay quiet."
+              "Same meaning as `?.` reads.",
+              "Warns only where effects are skipped."
             ],
             "losses": [
-              "A parent freed too early skips a write quietly."
+              "An early free skips writes quietly."
             ],
             "proposed": {
-              "code": "bob.parent?.hp -= 1   // parent gone: nothing happens"
+              "code": "node.parent?.hp -= 1              // skipped if freed\nnode.parent?.hp -= log_hit(node)  // lint: call skipped"
             }
           },
           {
             "key": "B",
-            "name": "Warn on each ?. write",
-            "gist": "Each `?.` write warns unless its skip is handled; `--deny-warnings` refuses it.",
+            "name": "Lint every guarded write",
+            "gist": "Same skip; a default warning at every site.",
             "gains": [
-              "An early free cannot hide behind a quiet skip."
+              "No skip goes unseen by default."
             ],
             "losses": [
-              "Every intended skip carries a warning or extra code.",
-              "Reads and writes through `?.` behave differently."
+              "Intended skips warn too."
             ],
             "proposed": {
-              "code": "bob.parent?.hp -= 1   // warning: skipped when parent is gone"
+              "code": "node.parent?.hp -= 1   // warning: may skip"
+            }
+          },
+          {
+            "key": "C",
+            "name": "No writes through ?.",
+            "gist": "`?.` stays read-only; writes branch by hand.",
+            "gains": [
+              "Works today."
+            ],
+            "losses": [
+              "Misses the card's spelling."
+            ],
+            "proposed": {
+              "code": "if node.parent.upgrade() == .Val(p) -> p.hp -= 1"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A `?.` already means skip when missing for reads. Writes should mean the same, as in Swift and Kotlin. Listing write sites in `jet inspect` gives reviewers visibility without warning on intended skips.",
+          "why": "A gives `?.` one meaning for reads and writes; the lint flags skips that hide an effect.",
           "gains": [
-            "One meaning for `?.`: missing means skip.",
-            "Intended skips stay quiet."
+            "One `?.` meaning for reads and writes."
           ],
           "losses": [
             {
-              "loss": "An early free skips a write quietly.",
-              "mitigation": "`jet inspect` lists every `?.` write, and tests can read the same place and see `None`."
+              "loss": "An early free skips writes quietly.",
+              "mitigation": "Where the target must exist, `people[bob]` or `upgrade() ?? panic(...)` stops."
+            },
+            {
+              "loss": "A skipped pure failure stays silent.",
+              "mitigation": "As in Swift and Kotlin; branch explicitly where it matters."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B warns on `?.` writes where `?.` reads never warn, adding noise to every intended skip."
+              "reason": "B warns at intended skips by default."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps manual branches and misses the card."
             }
           ],
-          "tradeoff": "Quiet skips buy one meaning for `?.`, with inspect for review."
+          "tradeoff": "Quiet skips, flagged effects, loud forms where needed.",
+          "rec": "A"
         }
       },
       "reports": [
@@ -134000,6 +134042,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:34:53.712Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-WEAK-STALE-WRITE1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:29:19.515Z",
       "by": "Orchestrator",
