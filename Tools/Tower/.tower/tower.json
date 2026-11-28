@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115541,
+    "rev": 115547,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64478,7 +64478,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T20:04:52.447Z",
-      "updated": "2026-11-28T16:09:43.241Z",
+      "updated": "2026-11-28T16:10:24.618Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 4
     },
@@ -64624,7 +64624,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:06.305Z",
-      "updated": "2026-11-28T11:34:02.774Z",
+      "updated": "2026-11-28T16:10:26.461Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 4
     },
@@ -64846,7 +64846,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:08.583Z",
-      "updated": "2026-11-28T16:10:00.369Z",
+      "updated": "2026-11-28T16:10:23.064Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 8
     },
@@ -127011,55 +127011,62 @@
       "id": "D-DEBUG-DENY1",
       "cardId": "c0fwmv7h",
       "group": "diagnostics",
-      "title": "A debug trace raises a dev warning, so --deny-warnings refuses it; E3405 stays for artifacts and release",
+      "title": "A leftover debug trace becomes a cleanup warning that check, build and test refuse under --deny-warnings; the run loop stays quiet, and shipped builds keep E3405",
       "situation": "",
-      "gist": "Should a leftover `debug` trace also warn, so `--deny-warnings` refuses it, or only fail artifact and release builds?",
-      "lesson": "A debug trace prints during development without a warning. Dev source rejects leftover traces in artifacts or release builds. A adds a development warning so the existing deny-warnings flag can reject traces in CI. B keeps trace checks separate from warning policy.",
-      "explainer": "",
-      "story": "Tom leaves a `debug(total)` call in a pull request. He wants CI, which runs with `--deny-warnings`, to catch it before merge.",
-      "inWild": "let total = dbg!(a + b); // warning: the `dbg!` macro is intended as a debugging tool",
-      "detail": "Compiler/JetSema/Source/Sema/Calls/Direct.jet handles debug traces and rejects them for artifact/release contexts. Compiler/JetCLI/Source/CLI/Front.jet parses deny-warnings. The baseline debug(1 + 2) returns 3 and prints its development trace; silent meant no warning, not no output.\n\nA adds a warning at each source trace while keeping artifact/release rejection. The unwrap fix must preserve one evaluation and the expression's value. B keeps development traces warning-free and removes the card's deny-warnings requirement. Neither option changes trace evaluation or treats the older executable as proof of parity with current dev.",
+      "gist": "Should a leftover `debug(...)` trace be a warning that `--deny-warnings` refuses in check and test, quiet while you trace?",
+      "lesson": "`debug(value)` prints a value and hands it back, so you can trace code while it runs. A trace left behind should never reach a shared branch. Shipped builds already refuse it. The open gap is a CI job that only checks or tests. A warning closes that gap, if it stays out of the way while you are still tracing.",
+      "explainer": "A warning does not stop a command unless `--deny-warnings` is passed. The quick loop is `jet run`, `jet dev` and `jet test`, the commands you repeat while working. A shipped artifact is what `jet build` writes, and a release profile is the optimized build setting.\n\nE3405 is today's error for a trace left in a shipped artifact or a release-profile build.",
+      "story": "Joe writes `price: fn(count: Int) -> Int Never! { debug(count * 3) }` while chasing a bug and runs `jet run` many times. He sees `6` and his trace line, and no warning.\n\nHe forgets the trace and pushes. Under A, CI's `jet check --deny-warnings` fails with the trace's place and a fix that keeps `count * 3`. Today that job passes, and only a later `jet build` catches it.",
+      "inWild": "Rust's `dbg!` has no warning by default; Clippy's `dbg_macro` lint is off until CI turns it on.\nGo's built-in `print` and `println` are for bootstrapping and debugging; neither the compiler nor `go vet` flags them.\nZig's `std.debug.print` compiles in every build mode with no warning.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). With probe dbg.jet, `price: fn(n: Int) -> Int Never! { debug(n * 3) }` called from `run`: `jet check` and `jet check --deny-warnings` both pass. `jet run` prints `6` and `[debug] dbg.jet:1 n * 3 = 6`. `jet build` refuses with Jet.DebugTraceInRelease (E3405).\n\nThe flag today. `jet test --deny-warnings` and `jet run --deny-warnings` fail with Jet.InvalidCommandInput: the flag is only valid with `jet check` or `jet build`. That comes from the command registry (Compiler/JetFoundation/Source/Registry/CLICommands.jet:1288) through jet_cli_misplaced_flag (Compiler/JetCLI/Source/CLI/Front.jet:895-903).\n\nThe trace today. `debug(value)` evaluates the value once, prints to stderr and returns it, with no effect (Compiler/JetSema/Source/Sema/Calls/Direct.jet:262-268). E3405 fires only in a shipped artifact or release-profile build, with an unwrap fix (Direct.jet:299-306). A lone program's check has no build to refuse it.\n\nThe card. The planned effect card asks for a dev-only probe that fails under `--release` and `--deny-warnings`. E3405 covers the first. This ballot decides the second.\n\nThe ratified tidy split. Unused imports and private functions become warnings, run, dev and test keep their quick-loop behavior, and warnings fail a command only with `--deny-warnings`. It is ratified, not built: dev prints no warning for an unused private function (probe warn1). A puts a trace in that same frame and that same registry-driven command gate.\n\nA in detail, the warning. A new registry row, proposed lint name `debug_trace`, carries E3405's unwrap fix, so `jet fix` clears every trace in one pass. `jet check` prints it. Run, dev and test do not display it, because tracing is the point there.\n\nA in detail, the flag. `jet check --deny-warnings` and `jet build --deny-warnings` refuse a trace. A adds `--deny-warnings` to `jet test`'s registry row and help text, so a test-only CI job can deny too. Denial counts every warning before any test runs, including the ones the quick loop hides; hiding is display only.\n\nA in detail, the policy. A project can deny the one lint through the existing package policy, `policy: { lints: { deny: [debug_trace] } }`. That refuses traces on every command, including `jet run`, so it suits a library that never traces. Most projects use the flag in CI instead.\n\nThe boundary. The warning covers the checked package's own source files, reachable or not, since every body is checked. A trace written in source and passed through generated code is reported at its written `debug(` span. Traces inside dependencies are their authors' to fix.\n\nPublishing. `jet registry publish` (CLICommands.jet:142-150) has a pre-publish gate that `--force` bypasses with a warning (CLICommands.jet:1076). A adds a trace check to publishing that `--force` does not bypass, since a forced trace would break every consumer's build. `jet fix` removes all traces in one pass.\n\nDependencies. The audit reports that a consumer's `jet build` refuses a dependency's trace with E3405 in the dependency's file. No dependency-bearing probe was run for this ballot, so A owes that test with its publish test.\n\nNothing changes in how a trace evaluates, prints or lowers. B keeps today: only shipped and release builds refuse, and the card's `--deny-warnings` clause is dropped. A CI pipeline that only checks or tests lets traces merge.\n\nWrong way. Printing the warning on every command, an earlier draft's answer, buries the trace output under one warning per trace while debugging.\n\nSources. Rust dbg!: https://doc.rust-lang.org/std/macro.dbg.html. Clippy dbg_macro: https://rust-lang.github.io/rust-clippy/master/index.html#dbg_macro. Go builtins: https://pkg.go.dev/builtin#println.",
       "options": [
         {
           "key": "A",
-          "name": "Dev warning plus E3405",
-          "detail": "Add a warning for every `debug` trace with the same unwrap fix. Artifact and release builds keep E3405.",
-          "code": "total: debug(a + b)   // warning in dev; E3405 in jet build"
+          "name": "Cleanup warning, quiet in the quick loop",
+          "detail": "`jet check` warns about each trace with a fix that removes the wrapper. Run, dev and test do not display it. `--deny-warnings` refuses a trace in check, build and, newly, test; shipped and release builds keep E3405; `jet registry publish` refuses a trace.",
+          "technical": "Add a warning row with the proposed lint name `debug_trace` and E3405's unwrap edit, emitted where Direct.jet skips today, for the checked package's own files. Add `--deny-warnings` to `jet test`'s registry row and help; denial reads the unfiltered list. `jet registry publish` refuses a trace even with `--force`. No change to trace lowering.",
+          "code": "price: fn(count: Int) -> Int Never! { debug(count * 3) }\nrun: fn() { print(price(2)) }\n// jet run: 6 and [debug] shop.jet:1 count * 3 = 6\n// jet check --deny-warnings: fails; jet fix keeps count * 3\n// jet test --deny-warnings: fails before any test runs"
         },
         {
           "key": "B",
-          "name": "Only artifacts and release refuse",
-          "detail": "Keep today's behavior and reword card criterion 4 to drop `--deny-warnings`.",
-          "code": "total: debug(a + b)   // jet run: prints; jet build: E3405"
+          "name": "Only shipped and release builds refuse",
+          "detail": "Keep today's behavior. A trace is silent everywhere except shipped and release builds, which refuse it with E3405. The card's `--deny-warnings` clause is dropped.",
+          "technical": "No compiler change; the card's criterion is reworded.",
+          "code": "price: fn(count: Int) -> Int Never! { debug(count * 3) }\nrun: fn() { print(price(2)) }\n// jet check --deny-warnings: passes\n// jet build: E3405"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "Clippy's `dbg_macro` lint is off by default and warns once enabled, so `-D warnings` refuses it. See https://rust-lang.github.io/rust-clippy/master/index.html#dbg_macro.",
-          "code": "let total = dbg!(a + b); // warning: the `dbg!` macro is intended as a debugging tool"
+          "note": "dbg! never warns by default; CI opts in with Clippy's dbg_macro lint. https://rust-lang.github.io/rust-clippy/master/index.html#dbg_macro",
+          "code": "let total = dbg!(price * count);\n// cargo clippy -- -D clippy::dbg_macro: error"
+        },
+        {
+          "lang": "Go",
+          "note": "The built-in println is meant for debugging and is never flagged. https://pkg.go.dev/builtin#println",
+          "code": "println(price * count) // no compiler or vet warning"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "CI already runs with `--deny-warnings`, and a trace left in a pull request is exactly what it should catch. One dev warning per trace is a small cost while tracing.",
+        "why": "A catches a leftover trace in check, build and test CI jobs with the flag teams already use, while the run loop stays quiet. It follows the ratified split between tidy errors and warnings.",
         "gains": [
-          "Traces never reach a merge unnoticed.",
-          "No new flag or command."
+          "Traces cannot merge past a denying CI job.",
+          "No noise while tracing."
         ],
         "losses": [
           {
-            "loss": "Each trace adds a warning to dev output.",
-            "mitigation": "The warning carries the same unwrap fix, so `jet fix` clears every trace at once."
+            "loss": "A dependency's trace is reported only by its own checks.",
+            "mitigation": "`jet registry publish` refuses a package with a trace, even with `--force`."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B lets a trace pass any CI job that does not build the release profile."
+            "reason": "B lets a trace pass every CI job that does not build a shipped or release artifact."
           }
         ],
-        "tradeoff": "A warning per trace while debugging buys CI that refuses leftovers."
+        "tradeoff": "One more warning row and one more flag-taking command buy CI that refuses leftovers without noise while debugging."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -127068,77 +127075,76 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should a leftover `debug` trace also warn, so `--deny-warnings` refuses it, or only fail artifact and release builds?",
-        "lesson": "A debug trace prints during development without a warning. Dev source rejects leftover traces in artifacts or release builds. A adds a development warning so the existing deny-warnings flag can reject traces in CI. B keeps trace checks separate from warning policy.",
+        "gist": "Should a leftover `debug(...)` trace warn, so `--deny-warnings` refuses it in check and test, quiet while tracing?",
+        "lesson": "`debug(value)` prints a value and hands it back. Shipped builds already refuse a leftover trace. The gap is a CI job that only checks or tests. A warning closes it, if it stays quiet while you trace.",
         "trio": {
           "current": {
-            "note": "Development traces print without a warning; dev source rejects them in artifacts or release builds.",
-            "code": "total: debug(a + b)   // jet run: prints; jet build: E3405"
+            "note": "Today only `jet build` and release builds refuse a trace.",
+            "code": "price: fn(count: Int) -> Int Never! { debug(count * 3) }\n// jet check --deny-warnings: passes"
           },
           "wild": {
             "lang": "Rust",
-            "note": "Clippy's `dbg_macro` lint is off by default and warns once enabled, so `-D warnings` refuses it. See https://rust-lang.github.io/rust-clippy/master/index.html#dbg_macro.",
-            "code": "let total = dbg!(a + b); // warning: the `dbg!` macro is intended as a debugging tool"
+            "note": "CI turns on Clippy's dbg_macro lint to refuse leftovers.",
+            "code": "let total = dbg!(price * count);\n// cargo clippy -- -D clippy::dbg_macro"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Dev warning plus E3405",
-            "gist": "Each trace warns in dev, so `--deny-warnings` refuses it; E3405 stays for artifacts and release.",
+            "name": "Quiet cleanup warning",
+            "gist": "Check warns; the run loop stays quiet; test gains the flag.",
             "gains": [
-              "CI catches traces with the flag it already uses.",
-              "Matches the card as written."
+              "Check, build and test CI catch a trace.",
+              "No noise while tracing."
             ],
             "losses": [
-              "Dev runs show one warning per trace."
+              "Dependency traces need their own checks."
             ],
             "proposed": {
-              "code": "total: debug(a + b)   // warning in dev; E3405 in jet build"
+              "code": "price: fn(count: Int) -> Int Never! { debug(count * 3) }\n// jet check --deny-warnings: fails (proposed)"
             }
           },
           {
             "key": "B",
-            "name": "Only artifacts and release refuse",
-            "gist": "Traces stay silent in dev; `--deny-warnings` ignores them.",
+            "name": "Shipped builds only",
+            "gist": "Keep today; drop the card's flag clause.",
             "gains": [
-              "Dev output stays quiet while tracing."
+              "No change."
             ],
             "losses": [
-              "A trace passes CI that builds without the release profile."
+              "Check-only CI lets traces merge."
             ],
             "proposed": {
-              "code": "total: debug(a + b)   // jet run: prints; jet build: E3405"
+              "code": "price: fn(count: Int) -> Int Never! { debug(count * 3) }\n// jet build: E3405"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "CI already runs with `--deny-warnings`, and a trace left in a pull request is exactly what it should catch. One dev warning per trace is a small cost while tracing.",
+          "why": "A catches leftover traces in check, build and test CI with the usual flag, while the run loop stays quiet.",
           "gains": [
-            "Traces never reach a merge unnoticed.",
-            "No new flag or command."
+            "Traces cannot merge past a denying CI job."
           ],
           "losses": [
             {
-              "loss": "Each trace adds a warning to dev output.",
-              "mitigation": "The warning carries the same unwrap fix, so `jet fix` clears every trace at once."
+              "loss": "A dependency's trace is reported only by its own checks.",
+              "mitigation": "Publishing refuses traces, even with `--force`."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B lets a trace pass any CI job that does not build the release profile."
+              "reason": "B lets traces pass CI jobs that only check or test."
             }
           ],
-          "tradeoff": "A warning per trace while debugging buys CI that refuses leftovers."
+          "tradeoff": "One warning row buys CI that refuses leftovers quietly.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Large-scale effect ergonomics pre-build review",
           "path": "Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md",
-          "note": "Section 7, question B6."
+          "note": "Question B6 and the dependency gap on the dev-only probe."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -127151,59 +127157,77 @@
       "id": "D-DYN-CEILING1",
       "cardId": "c0fwmv7h",
       "group": "effects",
-      "title": "Dynamic calls are bounded by a written method row or trait cap, not by the implementations a build happens to load",
+      "title": "A trait value follows the callback rule: charged where a known type is boxed while it is only passed and called, its written bound once it comes from storage",
       "situation": "",
-      "gist": "Should a call through a trait value need a written effect bound, or may Jet infer it from known implementations?",
-      "lesson": "A trait value can hold any implementation, chosen at run time. Today, when the method and trait write no bound, Jet adds up the effects of every implementation it can see. A later package's implementation can then widen an earlier function's effects. A requires a written method row or trait cap. B still infers, but only for a sealed set of implementations.",
-      "explainer": "",
-      "story": "Lena's library calls `source.text()` on any Source. A new Source in a downstream app prints to the screen, and her library's recorded effects change without any edit to her code.",
-      "inWild": "interface Source { String text() throws IOException; }\n// an implementation may not throw more checked exceptions",
-      "detail": "Current law. In Compiler/JetSema/Source/Sema/Effects/Checks.jet, sema_effect_record_dispatch (lines 4810-4849) first uses the method's declared row. Next it uses the trait's #FX cap. Otherwise it takes the union of every implementation of the method in the program. With no implementation it records an open dispatch, which is E0743 under a ceiling (sema_error at line 6592).\n\nTrait caps are current surface: Docs/Spec/spec.md line 3210 lists a trait among #FX sites, and Tests/UI/Effects/trait_value_call_takes_trait_cap_ceiling_ok.jet exercises one.\n\nBaseline probes on the older supplied executable: with no row or cap, a `-[]>` function calling `source.text()` failed Jet.ImpureCallInPureContext only because the one implementation printed. With a bare #FX cap above the trait, or a `-[]>` row on the method, the same call passed the effect check. These runs show the baseline union and bounds; they do not show newer dev parity.\n\nWhy a ballot. The large-scale effect ergonomics review (Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md, section 2 and question B5) shows that the union depends on which packages are loaded. A downstream implementation can therefore widen an upstream function's recorded row. Its B5 lists method row or trait cap only (A), a new row on the trait-object type checked at boxing (B), and a visible-implementation union (C).\n\nChanges from the audit. The audit's B needs a new spelling that it explicitly does not propose, so it is not a complete option here; any consumer-written trait-object bound needs its own syntax ballot. The audit's C is unsound under separate compilation and is replaced by B, which allows a union only for an enforced sealed set. The audit gave a GO only if a consumer spelling were ratified. This ballot instead recommends A with wrapping as the consumer's fix, and says so openly.\n\nShared work under either answer: remove the fallbacks that union in generic and associated-type paths, and route a trait-object type argument to the dynamic bound. Then sweep every unbounded trait-value call in the repository in one batch.",
+      "gist": "When code calls through a trait value, is it charged where the value was boxed, always bounded by the trait's written bound, or bounded by its holder?",
+      "lesson": "A trait value, such as an item of `[Source]`, can hold any type that implements the trait. Today a call through it is charged with every implementation the build loads, so an unused one can break a pure function. Jet can instead charge the type where it was boxed, and use a written bound once nobody can see that type.",
+      "explainer": "A trait value is a trait name used as a type, such as `s: Source`. A value is boxed when a known type, such as `Fixed{…}`, becomes a trait value. A trait's written bound is a row on its method or an `#FX(...)` cap above it. A type parameter, as in `fn<S: Source>(s: S)`, is not a trait value.",
+      "story": "Kai writes `count: fn(s: Source) -[]> Int`, and the program's only `Source` is pure. Then a teammate adds a `Loud` source that prints, used nowhere near `count`. Today `count` stops checking.\n\nUnder A, `count` only calls `s`, so each caller pays for the type it boxes, and `count` keeps checking. When Kai later reads sources from a `[Source]` list under `-[]>`, the error asks for `text: fn(self) -[]> String` on the trait.",
+      "inWild": "Java checks an interface method's throws clause against every implementation, wherever it is written.\nRust lets a trait-object type carry extra bounds, such as `dyn Source + Send`, checked where a value is converted.\nEffekt checks a boxed capability's captures where it is boxed.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), with `jet run`. A program whose only `Source` is pure runs `count`, a `-[]>` function, and prints 3 (probe d1). Adding an unused printing `Loud` implementation makes `count` fail with Jet.ImpureCallInPureContext, naming `text` (d2).\n\nWritten bounds already work. A method row `text: fn(self) -[]> String` refuses `Loud` at its impl with Jet.ImplEffectBoundExceeded (d3). A bare `#FX` above the trait refuses it with Jet.TraitCapExceeded (d4). Both reports land where the implementation is written.\n\nWhy d2 fails. The dispatch uses the method row, then the trait cap, then the union of every loaded implementation (Compiler/JetSema/Source/Sema/Effects/Checks.jet:4816-4845). Across packages, a consumer's implementation can widen a library function's recorded row. The audit calls this action at a distance.\n\nThe union sites. The dynamic dispatch (Checks.jet:4843-4845) and the value reads of a trait method (4882-4893). The static fallbacks through sema_effect_add_dispatch_union (4929, 5099, 5115). The trait row in Compiler/JetSema/Source/Sema/Effects/TypeRows.jet, which is the union of implementing types. Each option replaces all of them.\n\nA in detail. A trait-value parameter the body only calls or hands on passes through, as callback parameters do. A caller that boxes a known type pays that type's method rows. The lock records the parameter index and method name. Under A, d2 checks.\n\nStorage under A. A trait value from a list, a field, a global or a result uses the method row, else the trait cap. With neither, storing is legal, and a call under a limit is E0743, reworded to that one meaning. The narrowest fix is a row on the method, not a trait-wide cap.\n\nThe fix under A and B. It writes the method row automatically only when the trait and every implementation are local and private. Otherwise it offers the choice: a method row, a trait cap, or a local trait for the types you hold. It never presents a public contract change as safe.\n\nOther paths under A. A type parameter given a trait value, `T := Source`, uses this rule and never the union. A trait value inside a generic struct is storage. A type that only inherits a default body is charged that body's row. An `#Effect` handler of a known type is boxed where `#Context` installs it, so it is charged there (Compiler/JetSema/Source/Sema/Statements/ContextBlocks.jet:394).\n\nHandlers that are trait values. The effect-trait decision allows installing a handler that is already a trait value. It is storage, so it uses the effect trait's method rows or cap. Comptime guards keep pruning per instance.\n\nB in detail. Every call through a trait value under a limit uses the written bound, with no pass-through, as the stored-field ballot's B does for fields. It is simple and always visible. Its cost is d1: a pure `count` fails until the trait's author writes a row, which a consumer of a third-party trait cannot do.\n\nC in detail. The holder writes a bound on the trait-value type, checked where a known type is boxed. The spelling is not registered; it is shown here as the proposed `[Source -[]>]`. It lets a consumer bound a third-party trait with no row. Like Rust's `dyn Source + Send`, it cannot bound a value someone else already boxed.\n\nNot offered. A cap inferred from the trait's own package and frozen in the lock needs no writing. But an interface package with no implementation gets an empty cap and refuses every effectful plugin, and editing one implementation silently changes a public contract.\n\nSpec cleanup under any answer. The cap-sites list at Docs/Spec/spec.md:3781 omits traits, while 3227-3228 and 3914-3923 include them, as the source does (Checks.jet:3242). The union text at spec.md:3236, 3838 and 3908-3909 is replaced. The executable's sealed implementation set stays only where it is used today, for stack bounds (sema_effect_stack_dynamic in Checks.jet).\n\nSources. Java overriding and throws: https://docs.oracle.com/javase/specs/jls/se21/html/jls-8.html#jls-8.4.8.3. Rust trait objects: https://doc.rust-lang.org/reference/types/trait-object.html. Effekt, Effects as Capabilities: https://dl.acm.org/doi/10.1145/3428194.",
       "options": [
         {
           "key": "A",
-          "name": "Written bound required",
-          "detail": "A call through a trait value is bounded by the trait method's declared row, else by an #FX cap above the trait. Both spellings exist today. With neither, the call is an error under any ceiling, and the program-wide implementation union is removed. E0743 is reworded to this one meaning rather than kept beside a new code. Implementations are checked against the bound before they are boxed. An already-boxed value of an unbounded trait cannot be given a bound after the fact.",
-          "code": "#FX(Net)\nSource: trait { text: fn(self) -> String }"
+          "name": "Charged where boxed, bounded once stored",
+          "detail": "A trait-value parameter the body only calls or hands on passes through, so each caller pays for the type it boxes. A trait value read from storage uses the method row, else the trait cap. With neither, a call under a limit is an error whose fix proposes a method row.",
+          "technical": "Extend pass-through positions to trait-value parameters, recorded by parameter index and method name. Charge a boxed known type at the call. Replace every union site with the written bound. Reword E0743 to one meaning. Its fix writes a method row only when the trait and all implementations are local and private; otherwise it offers choices. UI cases for d1 to d4.",
+          "code": "Source: trait { text: fn(self) -> String }\ncount: fn(s: Source) -[]> Int Never! { s.text().len() }    // caller pays\n\nall: fn(xs: [Source]) -[]> Int Never! { xs[0].text().len() }    // asks for a method row"
         },
         {
           "key": "B",
-          "name": "Sealed-set inference",
-          "detail": "Permit the union only when the implementation set is complete and recorded, and the compiler and linker reject any implementation outside it. Merely visible implementations are not enough. Open traits still need A's written bound.",
-          "code": "// union only over a recorded, sealed implementation set"
+          "name": "Every call uses the written bound",
+          "detail": "Every call through a trait value under a limit uses the method row, else the trait cap, with no pass-through. With neither, it is an error with the same fix as A. It matches the stored-field ballot's B.",
+          "technical": "Replace every union site with the written bound. Reword E0743 to one meaning, with the same fix policy as A. No pass-through positions are recorded for trait-value parameters.",
+          "code": "Source: trait { text: fn(self) -[]> String }    // needed before d1's count checks\ncount: fn(s: Source) -[]> Int Never! { s.text().len() }"
+        },
+        {
+          "key": "C",
+          "name": "The holder bounds the trait-value type",
+          "detail": "A trait-value type may carry its own bound, checked where a known type is boxed into it. A consumer can bound a third-party trait without editing it. A value that is already boxed with no bound cannot be narrowed.",
+          "technical": "Register a bounded trait-value type (spelling proposed, not registered). Check the boxed type's method rows at each boxing site. Calls through the value use that bound. Replace the union sites with the trait's written bound, else the holder's.",
+          "code": "all: fn(xs: [Source -[]>]) -[]> Int Never! { xs[0].text().len() }    // proposed spelling"
         }
       ],
       "comparisons": [
         {
           "lang": "Java",
-          "note": "Java checks a method's throws clause against the method it overrides or implements: the implementation may not throw a checked exception the interface method does not allow. The interface method's clause is the written bound, as in A. See https://docs.oracle.com/javase/specs/jls/se21/html/jls-8.html#jls-8.4.8.3.",
-          "code": "interface Source {\n    String text() throws IOException;\n}"
+          "note": "An interface method's throws clause binds every implementation in any package. https://docs.oracle.com/javase/specs/jls/se21/html/jls-8.html#jls-8.4.8.3",
+          "code": "interface Source { String text(); }\n// an implementation may not add IOException"
         },
         {
           "lang": "Rust",
-          "note": "Rust trait objects are bounded by the trait's written method signatures, and a sealed-trait pattern is a library convention, not a compiler guarantee the effect checker could rely on. See https://rust-lang.github.io/api-guidelines/future-proofing.html#sealed-traits-protect-against-downstream-implementations-c-sealed.",
-          "code": "pub trait Source: private::Sealed {\n    fn text(&self) -> String;\n}"
+          "note": "A trait object carries the bounds written on its type, checked where a value is converted. https://doc.rust-lang.org/reference/types/trait-object.html",
+          "code": "fn count(s: &(dyn Source + Send)) -> usize { s.text().len() }"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A bounds every trait-value call by text the trait author wrote, so a downstream implementation cannot change an upstream function's effects.",
+        "why": "A gives trait values the same rule as callbacks and function fields. Code passed straight through is charged where its type is known, and stored values use text someone wrote, so no unused implementation breaks a distant function.",
         "gains": [
-          "Modular, stable effect rows for dynamic calls."
+          "One rule for callbacks, fields and trait values.",
+          "Adding an implementation never breaks unrelated code."
         ],
         "losses": [
           {
-            "loss": "More wrapping for unbounded third-party traits.",
-            "mitigation": "Wrap known concrete types in a local bounded trait before boxing; the diagnostic points at the missing method row."
+            "loss": "Stored trait values under a limit need a written bound.",
+            "mitigation": "The fix proposes a method row, and applies it itself when every fact is local and private."
+          },
+          {
+            "loss": "A third-party trait with no bound needs a local trait.",
+            "mitigation": "Type parameters avoid it when one type is held; a local trait with a row covers mixes."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Sound sealed-set inference needs new compiler and linker enforcement for a narrow gain."
+            "reason": "B refuses a pure value passed straight through until the trait's author writes a bound."
+          },
+          {
+            "key": "C",
+            "reason": "C adds a bound to types, yet cannot narrow a value someone else boxed."
           }
         ],
-        "tradeoff": "Written bounds cost a row or cap; effects stop drifting."
+        "tradeoff": "One rule everywhere; stored values carry one written line."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -127212,77 +127236,94 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should a call through a trait value need a written effect bound?",
-        "lesson": "Today an unbounded trait call takes the effects of every implementation in the build. A requires a method row or a trait cap. B allows inference only for a sealed implementation set.",
+        "gist": "Is a trait-value call charged where the value was boxed, always bounded by written text, or bounded by its holder?",
+        "lesson": "A trait value can hold any implementing type. Today every loaded implementation is charged, so an unused one can break a pure function. Jet can charge the type where it was boxed, and use a written bound once stored.",
         "trio": {
           "current": {
-            "note": "With no row or cap, the older executable judged this call by the implementations it saw.",
-            "code": "Source: trait { text: fn(self) -> String }\nshow: fn(source: Source) -[]> String {\n    source.text() // error only if some impl prints\n}"
+            "note": "Today an unused printing `Loud` breaks `count`.",
+            "code": "count: fn(s: Source) -[]> Int Never! { s.text().len() }    // fails once Loud exists"
           },
           "wild": {
-            "lang": "Java",
-            "note": "An implementing method may not throw checked exceptions the interface method does not allow.",
-            "code": "interface Source {\n    String text() throws IOException;\n}"
+            "lang": "Rust",
+            "note": "The holder writes extra bounds on the trait object.",
+            "code": "fn count(s: &(dyn Source + Send)) -> usize { s.text().len() }"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Written bound required",
-            "gist": "A trait-value call needs a method row or a trait cap.",
+            "name": "Charged where boxed",
+            "gist": "Passed through: caller pays. Stored: written bound.",
             "gains": [
-              "Effects never change because of another package.",
-              "Uses spellings Jet already has."
+              "Same rule as callbacks.",
+              "Unused impls change nothing."
             ],
             "losses": [
-              "Users of an unbounded third-party trait wrap known types."
+              "Stored values need a bound."
             ],
             "proposed": {
-              "code": "Source: trait { text: fn(self) -[]> String }\n// or: #FX above the trait\nshow: fn(source: Source) -[]> String {\n    source.text()\n}"
+              "code": "Source: trait { text: fn(self) -[]> String }    // bound for stored values"
             }
           },
           {
             "key": "B",
-            "name": "Sealed-set inference",
-            "gist": "Infer only when no other implementation can ever be added.",
+            "name": "Always written",
+            "gist": "Every trait-value call needs a written bound.",
             "gains": [
-              "Closed programs write fewer rows."
+              "Bounds always visible."
             ],
             "losses": [
-              "Compiler and linker must enforce the seal.",
-              "Open traits still need A's bound."
+              "Refuses pure values passed through."
             ],
             "proposed": {
-              "code": "Source: trait { text: fn(self) -> String }\n// allowed only if Source is sealed;\n// any outside impl is an error"
+              "code": "Source: trait { text: fn(self) -[]> String }    // required under any limit"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Holder's bound",
+            "gist": "The trait-value type carries a bound.",
+            "gains": [
+              "Bounds third-party traits."
+            ],
+            "losses": [
+              "New type syntax."
+            ],
+            "proposed": {
+              "code": "all: fn(xs: [Source -[]>]) -[]> Int Never!    // proposed spelling"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A makes each library's effects depend only on its own code, using row and cap spellings that already work.",
+          "why": "A gives trait values the callback rule: passed code is charged where its type is known, and stored values use written text.",
           "gains": [
-            "Stable effects under separate compilation."
+            "Adding an implementation never breaks unrelated code."
           ],
           "losses": [
             {
-              "loss": "A consumer of an unbounded third-party trait cannot add the bound itself.",
-              "mitigation": "The error names the method; the consumer wraps known concrete types in its own bounded trait before boxing."
+              "loss": "Stored trait values under a limit need a written bound.",
+              "mitigation": "The fix proposes a method row."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B needs a new sealing guarantee and still leaves open traits with A's rule."
+              "reason": "B refuses pure values passed straight through."
+            },
+            {
+              "key": "C",
+              "reason": "C adds type syntax yet cannot narrow boxed values."
             }
           ],
-          "tradeoff": "Written bounds in exchange for effects that never drift."
+          "tradeoff": "One rule everywhere; stored values carry one line.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Large-scale effect ergonomics pre-build review",
           "path": "Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md",
-          "note": "Section 2 and B5; this ballot recommends method row or trait cap and replaces the unsound visible-union option."
+          "note": "Section 2: the union fallbacks, generic and dynamic composition, and question B5."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -127295,55 +127336,73 @@
       "id": "D-FNFIELD-ROW1",
       "cardId": "c0fwmv7h",
       "group": "effects",
-      "title": "A stored function field writes its effect row, and jet fix inserts it",
+      "title": "A function in a struct field follows the callback rule: charged where the value is built while it is only passed and called, its written bound once it comes from storage",
       "situation": "",
-      "gist": "Should a stored `fn` field state its effect row in writing, filled in by `jet fix`, instead of a hidden per-instance row?",
-      "lesson": "A writes a stable callback bound on the field. B tracks effects per immutable instance. Neither can soundly infer a closed row from only the constructors visible in one package.",
-      "explainer": "",
-      "story": "Ben stores a render callback in a widget struct. He wants calls through it to report the right effects without learning a hidden rule.",
-      "inWild": "struct widget<e>\n  render: (int) -> e string",
-      "detail": "Compiler/JetSema/Source/Sema/Effects/Checks.jet, sema_effect_check_callback_bounds:4769-4808, checks written function bounds against callback facts. Examples/ErrorsAndEffects/Effects/EffectLevers.jet uses a written pure callback type in transform. A retains rowless fields as unbounded; it does not ban declarations that never need a bound.\n\nThe audit recommends written bounds over hidden per-instance rows. Review agrees with A but rejects its automatic-fix promise for open-world fields. A fix may insert a row only when analysis has a complete set of possible stored values and a finite justified bound. Public, mutable, imported or escaping construction may prevent that proof. Then show known effects and request a declared contract; never assume unseen constructors are pure. Check every future store against the field's contract.\n\nB infers per immutable instance, joins rows at merges and falls back to unbounded when mutation, sharing or erasure loses facts. It must publish those facts across package boundaries rather than depending on the current program's implementations. Explicit generic row syntax is not yet specified and is not implied by the existing open-row floor notation.",
+      "gist": "When a struct field holds a function with no row, is a call through it charged where the value was built, bounded by a written row, or typed by an effect parameter?",
+      "lesson": "A struct can hold a function, such as a widget's `render`. Calling it runs code someone else chose. Jet can charge that code where the widget was built, as it does for callbacks. Or it can require a written row on the field. Or it can give the struct an effect parameter in its type, as Koka does.",
+      "explainer": "A row such as `-[IO]>` lists what a function may do. A struct value is built at a struct literal, such as `Widget{render: f}`. A value comes from storage when it is read from a list, a field, a global or a function's result. A pass-through parameter is one the body only calls or hands on.",
+      "story": "Ana builds `Widget{render: fn(n) { \"{n}\" }}` and passes it to `draw`, which is marked `-[]>`. Today that call is refused, because a call through a rowless field may do anything. Under A it works: the lambda is pure, and it is charged where Ana wrote it.\n\nLater Ana keeps widgets in a list and draws them from a `-[]>` function. Now nobody can see who built each one. The error asks for a row on `render`, and its fix offers the rows of the functions her package stores there.",
+      "inWild": "Rust usually gives a closure field a type parameter, so each value's type names its own closure.\nKoka writes an effect parameter on the type, so a widget's type says what its function does.\nScala 3 capture checking infers which capabilities an object holds from its constructor arguments.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), with `jet run`. A `-[]>` function that calls a rowless field of a parameter is refused with Jet.ImpureCallInPureContext, even for a pure lambda (probe p7). A `-[]>` function that passes such a field's function to a rowless helper is accepted and prints (probe p10).\n\nThe callback rule this ballot extends. Code is charged where it is chosen. A parameter the body only calls or hands on passes through, and each caller pays for what it passes. A value from storage brings its nearest written bound. The callback ballots apply this to function parameters; this ballot applies it to function fields.\n\nA in detail. A lambda in a struct literal is charged where the literal is written, like any lambda. A parameter of struct type passes through when the body only calls its fields or hands the value on. The lock records the parameter index and field name, so a caller pays only for the fields actually called. Reassigning the parameter, writing one of its fields or storing it ends pass-through.\n\nStorage under A. A widget read from a list, a field, a global, a `Shared` value or a function's result brings the field's written row, else the type's `#FX` cap. With neither, storing it is still legal; a call under a limit is E0743 at the call. Its fix writes the field row from every store in the package when the type is private. Otherwise it lists the rows it saw.\n\nThe constructor case under A. `make_widget() -> Widget` returns a value from storage, so a private `draw(make_widget())` under `-[]>` needs a row on `render`. The receipt for this loss is honest: a constructor does not carry its lambda's row out. Writing `render: fn(Int) -[]> String` once restores it for every caller.\n\nOther paths under A. A list of widgets is storage, so it uses the bound. A value reached through a type parameter follows the existing type-parameter rule (Docs/Spec/spec.md:3925-3930). A trait value follows the dynamic-call ballot. Nothing changes in generated code.\n\nB in detail. Every call through a rowless field needs the field row or the type cap, which is today's p7 behavior, plus the same fix. Both a pure and a logging widget fit a field row of `-[IO]>`. What B loses is precision: a pure widget behind that row cannot be used under `-[]>`.\n\nC in detail. Give the struct an effect parameter with Jet's open row, `Widget: struct<E> { render: fn(Int) -[..E]> String, }`. Functions taking a widget write `fn<E>(w: Widget<E>) -[..E]>`. Open rows already parse but check no bound (Compiler/JetSema/Source/Sema/Effects/Checks.jet:3911-3915), so C must build real row-variable solving.\n\nSources. Koka effect types: https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects. Rust closures: https://doc.rust-lang.org/book/ch13-01-closures.html. Scala 3 capture checking: https://docs.scala-lang.org/scala3/reference/experimental/cc.html.",
       "options": [
         {
           "key": "A",
-          "name": "Written row on the field",
-          "detail": "Rowless fields remain unbounded. Check bound-requiring calls against a written field row. Suggest an inferred fix only with complete stored-value facts; otherwise require an author-selected contract.",
-          "code": "Widget: struct {\n    render: fn(Int) -[IO]> String,\n}"
+          "name": "Charged where built, bounded once stored",
+          "detail": "A lambda in a struct literal is charged where it is written. A struct parameter the body only calls or hands on passes through, so callers pay for the fields it calls. A widget read from storage brings its field's written row, else its type's cap.",
+          "technical": "Extend pass-through positions to struct parameters, recorded by parameter index and field path, from the existing escape facts. Charge a struct argument at the call by its literal's lambdas, else by its field bound. E0743 gets one meaning and a fix that writes the field row when every store is local and private. UI cases for p7, p10 and the constructor case.",
+          "code": "Widget: struct { render: fn(Int) -> String Never!, }\ndraw: fn(w: Widget) -[]> String Never! { w.render(1) }\n\nscreen: fn() -[]> String Never! { draw(Widget{render: fn(n) { \"{n}\" }}) }    // fits\nwall: fn(ws: [Widget]) -[]> String Never! { draw(ws[0]) }    // asks for a row on render"
         },
         {
           "key": "B",
-          "name": "Hidden per-instance row",
-          "detail": "As the card wrote it: the compiler tracks a hidden row per instance. It is limited to immutable, unshared, non-dynamic values, and other instances fall back to unbounded.",
-          "code": "Widget: struct {\n    render: fn(Int) -> String,   // row inferred per instance\n}"
+          "name": "Every called field writes its bound",
+          "detail": "A rowless function field may do anything. A call through it under a limit needs a written field row or a type cap. The fix writes the row when every store is known.",
+          "technical": "Keep today's refusal for calls through rowless fields (p7). Add the fix that writes the field row from every store when the type is private. Charge p10's passed field value as unbounded.",
+          "code": "Widget: struct { render: fn(Int) -[IO]> String Never!, }    // fits pure and logging widgets\ndraw: fn(w: Widget) -[IO]> String Never! { w.render(1) }"
+        },
+        {
+          "key": "C",
+          "name": "An effect parameter in the type",
+          "detail": "The struct names its function's effects as a parameter, with Jet's open row `..E`. Each widget's type says what its function does, and every function that takes a widget repeats the parameter.",
+          "technical": "Complete open rows: solve `..E` at each use instead of erasing it, and allow it on struct type parameters. Every signature that mentions the type gains `<E>` and `-[..E]>`.",
+          "code": "Widget: struct<E> { render: fn(Int) -[..E]> String Never!, }\ndraw: fn<E>(w: Widget<E>) -[..E]> String Never! { w.render(1) }"
         }
       ],
       "comparisons": [
         {
           "lang": "Koka",
-          "note": "Koka writes an effect parameter on a data type whose field holds an effectful function. See https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects.",
-          "code": "struct widget<e>\n  render: (int) -> e string"
+          "note": "A type carries an effect parameter, so a value's type says what its function does. https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects",
+          "code": "struct widget<e>\n  render : int -> e string"
+        },
+        {
+          "lang": "Rust",
+          "note": "A closure field is usually a type parameter, so each value names its own closure type. https://doc.rust-lang.org/book/ch13-01-closures.html",
+          "code": "struct Widget<F: Fn(i32) -> String> {\n    render: F,\n}"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A written field row is a stable public contract. A complete stored-value proof can suggest it; open-world usage cannot justify an automatic ceiling.",
+        "why": "A gives function fields the exact rule callbacks follow, with no new type syntax. Widgets built where they are used just work, and stored widgets use a written row.",
         "gains": [
-          "Field types state their limits.",
-          "No hidden generic parameters."
+          "One rule for callbacks and function fields.",
+          "Closes the dev hole where stored functions pass unchecked."
         ],
         "losses": [
           {
-            "loss": "Field types grow by one row.",
-            "mitigation": "Offer fixes only with a complete stored-value proof; otherwise show candidates for an author-selected contract."
+            "loss": "A widget returned by a constructor needs a field row.",
+            "mitigation": "One row on the field fixes every caller; the fix writes it from known stores."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B hides a type parameter on the struct and covers only immutable, unshared instances."
+            "reason": "B refuses pure widgets used where they are built, and one broad row hides each widget's purity."
+          },
+          {
+            "key": "C",
+            "reason": "C makes every signature that takes a widget repeat an effect parameter."
           }
         ],
-        "tradeoff": "A longer field type buys a struct whose limits are visible."
+        "tradeoff": "No type syntax while widgets move; one written row once they are stored."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -127352,78 +127411,94 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should a stored `fn` field state its effect row in writing, filled in by `jet fix`, instead of a hidden per-instance row?",
-        "lesson": "A stored callback needs a bound wherever callers require one. A writes that bound on the field. B tracks effects per immutable instance and loses precision when values merge or escape. An inferred fix is safe only when every possible stored callback is known; otherwise the author must choose the contract.",
+        "gist": "Is a call through a rowless function field charged where the value was built, bounded by a written row, or typed?",
+        "lesson": "A struct can hold a function, such as a widget's `render`. Jet can charge it where the widget was built, as for callbacks. Or it can require a row on the field, or an effect parameter in the type.",
         "trio": {
           "current": {
-            "note": "Today a rowless function value reaches every effect, so a call through the field is unbounded.",
-            "code": "Widget: struct {\n    render: fn(Int) -> String,\n}"
+            "note": "Today a pure widget is refused under `-[]>`.",
+            "code": "Widget: struct { render: fn(Int) -> String Never!, }\ndraw: fn(w: Widget) -[]> String Never! { w.render(1) }    // refused"
           },
           "wild": {
             "lang": "Koka",
-            "note": "Koka writes an effect parameter on a data type whose field holds an effectful function. See https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects.",
-            "code": "struct widget<e>\n  render: (int) -> e string"
+            "note": "The type carries an effect parameter.",
+            "code": "struct widget<e>\n  render : int -> e string"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Written row on the field",
-            "gist": "A stored `fn` field writes its row; `jet fix` inserts the inferred one.",
+            "name": "Charged where built",
+            "gist": "Built here: charged here. Stored: written row.",
             "gains": [
-              "No new concept.",
-              "The struct type says what calls through it may do."
+              "Same rule as callbacks.",
+              "No new type syntax."
             ],
             "losses": [
-              "Field types get longer."
+              "Constructor results need a row."
             ],
             "proposed": {
-              "code": "Widget: struct {\n    render: fn(Int) -[IO]> String,\n}"
+              "code": "screen: fn() -[]> String Never! { draw(Widget{render: fn(n) { \"{n}\" }}) }    // fits"
             }
           },
           {
             "key": "B",
-            "name": "Hidden per-instance row",
-            "gist": "Each instance gets an inferred row parameter, for immutable, unshared, non-dynamic instances.",
+            "name": "Always a written row",
+            "gist": "Every called field writes its bound.",
             "gains": [
-              "No row to write."
+              "Bounds always visible."
             ],
             "losses": [
-              "A hidden generic parameter on the struct.",
-              "Works only for immutable, unshared instances."
+              "A broad row hides purity."
             ],
             "proposed": {
-              "code": "Widget: struct {\n    render: fn(Int) -> String,   // row inferred per instance\n}"
+              "code": "Widget: struct { render: fn(Int) -[IO]> String Never!, }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Effect parameter",
+            "gist": "The type names its function's effects.",
+            "gains": [
+              "Precise and visible."
+            ],
+            "losses": [
+              "Every signature repeats it."
+            ],
+            "proposed": {
+              "code": "Widget: struct<E> { render: fn(Int) -[..E]> String Never!, }"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A written field row is a stable contract without hidden instance parameters. Fixes can propose it only when complete stored-value facts justify the bound.",
+          "why": "A gives function fields the rule callbacks follow, with no new syntax; stored widgets use a written row.",
           "gains": [
-            "Field types state their limits.",
-            "No hidden generic parameters."
+            "One rule for callbacks and fields."
           ],
           "losses": [
             {
-              "loss": "Field types grow by one row.",
-              "mitigation": "Offer a fix when all stored callbacks are bounded; otherwise show candidates and ask the author to choose."
+              "loss": "A widget returned by a constructor needs a field row.",
+              "mitigation": "One row on the field fixes every caller."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B hides a type parameter on the struct and covers only immutable, unshared instances."
+              "reason": "B refuses pure widgets used where built."
+            },
+            {
+              "key": "C",
+              "reason": "C repeats an effect parameter everywhere."
             }
           ],
-          "tradeoff": "A longer field type buys a struct whose limits are visible."
+          "tradeoff": "No type syntax while widgets move; one row once stored.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Large-scale effect ergonomics pre-build review",
           "path": "Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md",
-          "note": "Section 7, question B4."
+          "note": "Escape table and the per-instantiation rows on structs with function fields."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -127436,60 +127511,62 @@
       "id": "D-ROW-CALLBACK1",
       "cardId": "c0fwmv7h",
       "group": "effects",
-      "title": "A declared row covers the function's own work; a rowless callback's effects are charged where it is passed",
+      "title": "A helper's written row lists its own work; callbacks add theirs at the call, and the helper's restrictions still bind them",
       "situation": "",
-      "gist": "When a function writes an effect row and takes a callback with no row, does the row also limit the callback?",
-      "lesson": "An effect row lists the outside actions a function may take, such as printing. A callback is a function passed in by the caller. A lets the row cover the function's own work, while each caller pays for the callback it passes. B makes the row a total limit, so the callback parameter must carry its own row.",
-      "explainer": "",
-      "story": "Mei writes `twice`, marked `-[IO]>`, which runs a callback two times. One caller passes a pure step, another passes one that writes a file. Mei wants both to work without an extra contract.",
-      "inWild": "fun twice(f : int -> e int) : <console|e> int\n  println(\"twice\")\n  f(f(1))",
-      "detail": "Review change. The earlier draft recommended the total limit, now B. Review found three facts against it, so the recommended pass-through answer is now A.\n\nFirst, the older supplied executable already behaves like A. `twice: fn(f: fn(Int) -> Int Never!) -[]> Int Never! { f(f(1)) }` compiled and printed 3 with a pure lambda, although the function is marked pure. With `-[IO]>`, a lambda that printed also ran. When a `-[]>` caller passed a printing lambda, the error named that caller (Jet.ImpureCallInPureContext). These are baseline observations; newer dev may differ.\n\nThe audit (Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md, lines 123-128 and question B3) says today's rowless callback under a declared row is Maximal, giving E0740. The baseline did not show that error, and dev was not built for this review, so that status-quo claim is unconfirmed.\n\nSecond, the open via-fate ballot recommends deleting `-[via f]>`, and its fix removes via entries while keeping other entries. A mixed `-[via f, IO]>` becomes `-[IO]>`. Under B that result is rejected; under A it keeps its meaning. B pairs coherently only with that ballot's keep-via answers.\n\nThird, a total limit makes every helper with a written row effect-specific. Java's checked exceptions show the cost: functional interfaces cannot pass exceptions through, so callback-heavy code avoids checked exceptions.\n\nSource. Compiler/JetSema/Source/Sema/Effects/Checks.jet: the IndirectCall arm (lines 5672-5685) marks via callbacks so each caller pays for what it passes. sema_effect_callback_row (lines 4637-4664) separates closed rows from absent or open ones. sema_effect_check_callback_bounds (lines 4769-4808) checks arguments against written callback rows.\n\nEscape rule. Under A, pass-through covers only callbacks that are called or forwarded, per the audit's escape table (lines 108-119). Stored, returned and escaping callbacks are not inferred; calling them under a written row needs a callback row. A module, type or trait cap above the helper is re-checked at each instantiation, as the audit notes.",
+      "gist": "Does a helper's written effect row list only its own work, or does it also cap the callbacks its callers pass?",
+      "lesson": "A helper like `twice(f)` runs code its caller chooses. Its written row can list only what the helper itself does, with each callback's effects added where the callback is chosen. Or the row can cap the callbacks too. Either way, a restriction the helper writes around a call, such as a `#FX(...)` block or a denial, must hold for the callback.",
+      "explainer": "A row such as `-[IO]>` lists the effects a function may have. A callback is a function value passed in. A restriction is a `#FX(...) { }` block inside a body, or a denial such as `!IO`, which forbids an effect. A pass-through parameter is one the helper only calls or hands on, never stores.",
+      "story": "Ravi writes `twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never!`, which logs once and calls `f` twice. Sam passes a pure lambda from a `-[IO]>` function. Lee passes a lambda that reads a file from a `-[FS, IO]>` function.\n\nUnder A both calls work, and each lambda is checked against the function that writes it. Under B, Lee's call is refused because `FS` is outside the helper's `-[IO]>`. Ravi can widen his row to `-[FS, IO]>`, but then Sam's pure caller can no longer promise to be pure-plus-logging.",
+      "inWild": "Koka writes one effect variable, `e`, on the callback and on the helper, so the helper's row is its own effects plus the callback's.\nSwift's `rethrows` lets a helper throw only what its closure argument throws.\nJava's functional interfaces fix one `throws` list, so a lambda that throws a checked exception cannot use them.",
+      "detail": "Today. With the dev compiler (jet a0.0.46-dev, sha256 68ae0126b192), a `-[]>` helper that calls a printing callback is accepted and prints (probe p1). A printing lambda is charged where it is written: a `-[]>` caller that passes one is refused with Jet.ImpureCallInPureContext (probe p2). The spec text still says a parameter's call reaches every effect (Docs/Spec/spec.md:3863-3865), so dev and spec disagree.\n\nThe holes. A `#FX(Time) { f(1) }` block inside a helper runs a printing callback (probe p5b), and so does a helper written `-[!IO]>` (probe p5c). A `-[]>` function also prints when it passes a rowless field value to a rowless helper (probe p10). Both options close all three.\n\nThe shared law. Code is charged where it is chosen. A parameter the body only calls or forwards is a pass-through position, decided by the existing escape facts. A value whose origin is unknown, such as a field, brings its written bound. Restrictions written in the helper bind chosen code, checked at the call that chooses it.\n\nWhat must be built. The per-instance reach record (Compiler/JetSema/Source/Sema/Effects/Checks.jet:505-512) holds only a label, a target, a span and a node for type-parameter instances. It does not hold a restriction or a parameter position today. Both options extend it with the helper's restriction and the pass-through position, so one report path serves callbacks and type parameters.\n\nA in detail. A helper's positive row lists its own work only. Hover reads `IO, plus what f does`. Ravi's `-[IO]>` stays true for both callers, and each lambda meets its own function's row. A `-[]>` helper means the helper itself does nothing. A helper that must keep callbacks pure writes the bound where it belongs, on the parameter: `f: fn(Int) -[]> Int`.\n\nB in detail. The helper's positive row also caps chosen code, checked at the call that passes it. Checks.jet:4769-4808 already checks arguments by subset, so both callbacks fit a wide enough row. The cost is precision: one broad row lets callers pass more, but tells them less.\n\nWith the via ballot. Under A, both via answers work. Deleting `via` infers pass-through. Keeping it marks pass-through positions beside the helper's own row, in the proposed form `-[IO, via f]>`. Under B, a row caps every callback, so `via` has nothing left to mark: choosing B here means deleting `via`.\n\nSources. Koka: https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects. Swift rethrows: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods.",
       "options": [
         {
           "key": "A",
-          "name": "Row plus the callback",
-          "detail": "A written row bounds the function's own direct effects and calls. A rowless callback parameter that is only called or forwarded contributes its argument's effects at each call site. The caller's own row, cap or denial is checked there. A callback that is stored, returned or captured by an escaping lambda is not passed through. Calling it under a written row needs a callback row, as today's escape rule requires.",
-          "code": "twice: fn(f: fn(Int) -> Int) -[IO]> Int { f(f(1)) }"
+          "name": "The row lists the helper's own work",
+          "detail": "A written row bounds the helper's body and the functions it names. A callback the helper only calls or hands on adds its effects at the call that passes it. Restrictions the helper writes around the call, a `#FX(...)` block or a denial, still bind the callback there.",
+          "technical": "Split each function's facts into its own row and its pass-through positions, from existing escape facts. Charge each argument at the call: written lambda or named function by its row, an unknown value by its written bound. Extend SemaEffectInstanceReach with the helper restriction and parameter position, then check restrictions at the call. Record pass-through positions in the lock. UI cases for p1, p2, p5b, p5c and p10.",
+          "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! {\n    print(\"twice\")\n    f(f(1))\n}\nshow: fn() -[FS, IO]> Never! { print(twice(fn(x) { x + count_lines(\"n.txt\") })) }"
         },
         {
           "key": "B",
-          "name": "Row is a total limit",
-          "detail": "A written row bounds everything the body reaches. A call through a rowless callback parameter is unbounded and is an error at the definition. The author adds a row to the callback parameter type.",
-          "code": "twice: fn(f: fn(Int) -[IO]> Int) -[IO]> Int { f(f(1)) }"
+          "name": "The row also caps callbacks",
+          "detail": "A written row bounds everything the helper runs, callbacks included. Each callback is checked against the helper's row at the call that passes it. A helper that wants any callback leaves its row unwritten, so its own work is inferred.",
+          "technical": "Same pass-through and restriction machinery as A, but the helper's positive row joins its restrictions in the instance check. The argument subset check at Checks.jet:4769-4808 reports the mismatch at the passed callback.",
+          "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! { f(f(1)) }\nshow: fn() -[FS, IO]> Never! {\n    print(twice(fn(x) { x + count_lines(\"n.txt\") }))    // FS is outside twice's IO\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Koka",
-          "note": "Koka types a higher-order function with its own effects plus the callback's effect variable, so one function accepts callbacks with any effect and callers see the combined row. See https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects.",
-          "code": "fun twice(f : int -> e int) : <console|e> int"
+          "note": "One effect variable covers the helper and its callback, so the row is open. https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects",
+          "code": "fun twice(f : (int) -> <console|e> int) : <console|e> int\n  println(\"twice\")\n  f(f(1))"
         },
         {
-          "lang": "Java",
-          "note": "Java checks a lambda body against its functional interface's throws clause, so a Runnable cannot throw IOException. Methods that take callbacks therefore cannot pass checked exceptions through, a long-standing complaint about streams. See https://docs.oracle.com/javase/specs/jls/se21/html/jls-11.html#jls-11.2.3.",
-          "code": "void each(Runnable f) throws IOException {\n    f.run(); // run() cannot throw IOException\n}"
+          "lang": "Swift",
+          "note": "A rethrowing helper throws only what its closure throws. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods",
+          "code": "func twice(_ f: (Int) throws -> Int) rethrows -> Int {\n    try f(try f(1))\n}"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Review reverses the draft's recommendation. Pass-through keeps written rows usable on effect-generic helpers, matches the observed baseline, and is the only answer that stays valid after the recommended via removal.",
+        "why": "A keeps a helper's row true for every caller and checks each callback where it is chosen, as type parameters already are. The helper's restrictions still bind callbacks, so nothing escapes a written limit.",
         "gains": [
-          "Written rows on helpers stay possible.",
-          "Via removal keeps working code."
+          "One helper serves pure and effectful callers precisely.",
+          "Restrictions bind callbacks, closing three dev holes."
         ],
         "losses": [
           {
-            "loss": "Some errors appear at the caller, not the definition.",
-            "mitigation": "The diagnostic names the helper, the argument and the forbidden effect; hover shows the helper's own row and the passed-through part."
+            "loss": "A `-[]>` helper can run effects its caller passes in.",
+            "mitigation": "Hover reads 'pure, plus what f does'; a row on `f` or a denial caps callbacks."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B makes every rowed helper effect-specific and breaks rows that drop via under the recommended via answer."
+            "reason": "B makes a helper's row a cap on callers, so one wide row tells every caller less."
           }
         ],
-        "tradeoff": "Caller-side errors in exchange for effect-generic helpers with honest rows."
+        "tradeoff": "Rows describe the helper itself; caps on callbacks are written where callbacks are typed."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -127498,78 +127575,77 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Does a function's written effect row also limit a callback that has no row?",
-        "lesson": "A: the row covers the function's own work, and each caller pays for its callback. B: the row is a total limit, so the callback parameter needs its own row.",
+        "gist": "Does a helper's effect row list only its own work, or also cap the callbacks callers pass?",
+        "lesson": "A helper like `twice(f)` runs code its caller chooses. Its row can list only its own work, with callbacks charged where chosen, or cap callbacks too. Either way, restrictions the helper writes must bind the callback.",
         "trio": {
           "current": {
-            "note": "The older executable accepted this pure-marked function and charged the lambda's printing to the caller.",
-            "code": "twice: fn(f: fn(Int) -> Int Never!) -[]> Int Never! { f(f(1)) }\nrun: fn() { print(twice(fn(x) { x + 1 })) } // 3"
+            "note": "Today a helper's block limit does not bind the callback: this prints.",
+            "code": "apply: fn(f: fn(Int) -> Int Never!) -> Int Never! {\n    #FX(Time) { return f(1) }\n}\nrun: fn() { print(apply(fn(n) { print(n); n })) }"
           },
           "wild": {
             "lang": "Koka",
-            "note": "Koka writes the function's own effect plus the callback's effect variable.",
-            "code": "fun twice(f : int -> e int) : <console|e> int"
+            "note": "The helper's row is its own effects plus the callback's.",
+            "code": "fun twice(f : (int) -> <console|e> int) : <console|e> int"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Row plus the callback",
-            "gist": "The row covers the body; callers pay for their callbacks.",
+            "name": "Own work",
+            "gist": "The row lists what the helper itself does.",
             "gains": [
-              "One helper serves pure and effectful callbacks.",
-              "Matches the older executable."
+              "One helper fits every caller.",
+              "Restrictions still bind callbacks."
             ],
             "losses": [
-              "A too-strong callback is reported at the caller."
+              "`-[]>` can run passed-in effects."
             ],
             "proposed": {
-              "code": "twice: fn(f: fn(Int) -> Int) -[IO]> Int {\n    f(f(1))\n}\n// caller pays IO plus its callback's effects"
+              "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never!    // IO, plus what f does"
             }
           },
           {
             "key": "B",
-            "name": "Row is a total limit",
-            "gist": "The row bounds everything, so the callback needs a row.",
+            "name": "Caps callbacks",
+            "gist": "The row bounds callbacks too.",
             "gains": [
-              "The row states the whole limit.",
-              "Errors appear at the definition."
+              "The row is a total limit."
             ],
             "losses": [
-              "Helpers with a row cannot accept other callback effects."
+              "A wide row tells callers less.",
+              "Pairs only with deleting via."
             ],
             "proposed": {
-              "code": "twice: fn(f: fn(Int) -[IO]> Int) -[IO]> Int {\n    f(f(1))\n}"
+              "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never!    // f must fit IO"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A keeps one helper useful for every callback and keeps the row honest about the helper's own work. It is also what removing the via spelling needs.",
+          "why": "A keeps a helper's row true for every caller and checks each callback where it is chosen, while restrictions still bind callbacks.",
           "gains": [
-            "Effect-generic helpers can still write a row.",
-            "No extra contract to learn."
+            "One helper serves every caller precisely."
           ],
           "losses": [
             {
-              "loss": "A caller's error mentions a callback it chose.",
-              "mitigation": "The error names the helper, the argument and the effect the caller's own row forbids."
+              "loss": "A `-[]>` helper can run effects its caller passes in.",
+              "mitigation": "Hover says so; a row on `f` or a denial caps callbacks."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B forces every helper with a row to fix its callback's effects, the known Java checked-exception trap."
+              "reason": "B makes one wide row tell every caller less."
             }
           ],
-          "tradeoff": "Errors move to the caller who chose the callback."
+          "tradeoff": "Rows describe the helper; callback caps go on the callback's type.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Large-scale effect ergonomics pre-build review",
           "path": "Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md",
-          "note": "Section 7, question B3; review reverses the original recommendation."
+          "note": "Declared rows with callbacks, caps above the helper, and `#FX` blocks inside it."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -128045,64 +128121,73 @@
       "id": "D-TAKE-MARK-COPY1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "A ^^ mark on a value that copies structurally is accepted as a copy",
+      "title": "A ^^ take mark always ends the name, whether or not its type copies",
       "situation": "",
-      "gist": "Should `^^p` on a value whose type copies structurally be accepted as a plain copy, instead of an error?",
-      "lesson": "The ratified call-mark rule rejects a take mark when the argument copies rather than moves. A explicitly amends that clause and accepts the mark as a copy. B keeps marks truthful to the current transfer. C gives the mark a uniform consuming meaning even for Copy values. None makes arbitrary layout changes API-neutral.",
-      "explainer": "",
-      "story": "Ken adds a field to a small `Point` struct. It stops copying structurally, and he wonders why unrelated call sites changed.",
-      "inWild": "#[derive(Copy, Clone)] struct Point { x: i32 }\nfn send(_: Point) {}\nlet p = Point { x: 1 }; send(p); let _ = p;",
-      "detail": "The ratified call-mark ruling (mark every changed named argument) makes whole-name takes optional but checked. It makes `^^` on a name whose type copies E0225 with a Safe removal, so a visible mark reports actual source invalidation. This is B's rationale, not resistance to layout changes. Compiler/JetFoundation/Data/Syntax/Spellings.jet lines 75-76 record optional whole-name takes. Compiler/JetSema/Source/Sema/Ownership/CallMarks.jet, sema_call_marks_unused (line 208, MoveCopyType arm at 223), emits E0225 and supplies a behavior-preserving deletion.\n\nBaseline send(^^p) with p:Int was rejected with Jet.UnusedPlaceMark, explaining that Int copies and p stays usable. This older executable is not implementation parity with dev. In Compiler/JetSema/Source/Sema/Ownership/Copy.jet, sema_copy_nominal_combine (lines 918-978) derives structural copying from field facts and a size cap (line 961). Adding a field can therefore change whether a struct copies. The illustrative Point need not be Copy in the older binary.\n\nA amends only copied-take rejection. Receiver, read-input, fresh-value and field/index restrictions remain. It avoids errors when a marked type becomes Copy, but not later-use errors when Copy becomes moving. Allocation and cleanup may also change across layout changes. B retains the ratified truthfulness rule.\n\nC is a new alternative: an explicit whole-name take invalidates the binding even if lowering copies bits. Unmarked Copy passing still leaves it usable. This changes ownership analysis, not stored-byte erasure. Rust's ordinary passing copies Copy types and has no equivalent explicit take operator.",
+      "gist": "When `^^p` marks a value whose type copies, should it still end `p`, quietly copy, or stay an error?",
+      "lesson": "`^^p` at a call says 'I am giving `p` away; it is done here.' Small structs copy automatically, and whether one copies depends on its fields. If the mark's meaning depends on that, adding a field can break or change calls far away. A mark that always ends the name means the same thing for every type.",
+      "explainer": "A take mark `^^` goes before a whole name passed to a parameter that takes ownership. It is optional, and the compiler checks it. A type copies when its fields all copy and it is small enough. `#!Copy` opts a type out. A copy leaves the original usable, and a move ends it.",
+      "story": "Ana writes `send(^^p)` because she is finished with `p`. Later a teammate removes a field from `Packet`, and it becomes small enough to copy.\n\nToday every `send(^^p)` turns into an error that asks to remove the mark. Under A nothing changes: `^^p` still ends `p`, the bits are copied as before, and a later `print(p)` is still refused. That refusal comes with a fix to drop the mark if she wants to keep `p`.",
+      "inWild": "Swift's `consume x` ends a local binding even when its type is copyable.\nMojo's transfer mark `x^` ends a value's lifetime for copyable types too.\nRust has no take mark; passing a Copy value always leaves it usable.",
+      "detail": "Receipt. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), `send: fn(p: ^^Int) Never! { print(p) }` with `p: 1; send(^^p); print(p)` fails with Jet.UnusedPlaceMark: `p` is copied, stays usable, and the fix removes the mark.\n\nToday. The ratified call-mark ruling makes `^^` on a whole-name take optional and checked. The registered spelling row says a take parameter accepts the plain name or `^^name` (Compiler/JetFoundation/Data/Syntax/Spellings.jet:75-77). The Copy exception refuses the mark with a safe removal (Compiler/JetSema/Source/Sema/Ownership/CallMarks.jet:150-161, 223-237, `MoveCopyType`).\n\nThe hazard. Copy is worked out from the fields and a 32-byte cap (Sema/Ownership/Copy.jet:89-106). The marks review (section 1.2, attack 2) shows that a field change can flip a type between copying and moving. Under today's rule that turns every `^^p` call site of that type into an error.\n\nA in detail. `^^name` always ends the name in ownership analysis, whatever the type's Copy fact. Lowering does not change: a Copy value copies its bits and records no cleanup (Copy.jet:89-106), and a moving value moves. A amends only the copied-take clause of the call-mark ruling. Receiver, read, fresh-value and field-take refusals stay.\n\nThe fix after a take. A later use is the ordinary use-after-take error, naming the mark. When the type is proven Copy, the error also offers removing `^^` as a safe fix. That is behavior-preserving, since the call copies the bits either way. A moving type keeps today's move diagnostics, with no removal fix, because `send(p)` would still move `p`.\n\nWhat A protects, exactly. When a type gains or loses Copy, a marked call keeps its meaning for the marked name: the name ends there. A changed signature, a type that gains a resource, or a lost trait can still break a call, as for unmarked calls.\n\nThe fact cutover. Every reader of the moved state honors a marked Copy take. They are the transfer record (Checks.jet:4090-4102) and the last-use pass (Ownership/LastUse.jet). They also include the flow join (Sema/Flow.jet:136, Checks.jet:7377) and reassignment that clears the take (Checks.jet:3809). The call-mark check stops passing the Copy fact as a reason to refuse (Checks.jet:4335).\n\nThe proof A owes. A test where a Copy `p` is refused after `send(^^p)` but legal again after `p = 2`. The same holds in a generic function instantiated at a Copy and a moving type, and across an `if` join. A lowering snapshot shows no allocation and no drop for the Copy take.\n\nWhat A does not do. Plain `send(p)` keeps today's meaning: a copy if the type copies, a move otherwise. A type meant to move should say so with `#!Copy`, which the ratified opt-out ruling strengthens. Then no field change can make it copy.\n\nB is the review's suggestion (gap B4): accept `^^p` as a quiet copy and leave `p` usable. The mark then means 'take' for some types and nothing for others, and that depends on layout. C keeps today's refusal and its layout-dependent errors.\n\nSources. Swift consume operator: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0366-move-function.md. Mojo transfer: https://docs.modular.com/mojo/manual/values/ownership.",
       "options": [
         {
           "key": "A",
-          "name": "Accept ^^ as a copy",
-          "detail": "Remove only MoveCopyType rejection: a take mark on Copy copies and leaves the source usable. This explicitly amends the ratified copied-take clause.",
-          "code": "send(^^p) // copies\nprint(p) // allowed"
+          "name": "^^ always ends the name",
+          "detail": "A take mark ends the marked name for every type. A type that copies still just copies bits. A later use is refused; when the type copies, the error offers removing the mark.",
+          "technical": "Delete the MoveCopyType refusal. Record a marked whole-name argument as taken whatever its Copy fact, in the transfer, last-use, flow-join and reassignment readers. Lowering is unchanged. The use-after-take error names the mark, and offers its removal as a safe edit only for a proven Copy type.",
+          "code": "// Packet copies (two Int fields)\nsend(^^p)     // p ends here, for any type\nprint(p)      // error: p was taken by ^^ above\n              // safe fix, Copy types only: send(p)"
         },
         {
           "key": "B",
-          "name": "Keep copied-take rejection",
-          "detail": "Retain the ratified guarantee that a visible take mark describes a real move; remove redundant marks when a type becomes Copy.",
-          "code": "send(^^p) // Copy: rejected\nsend(p) // copies"
+          "name": "^^ on a copying type is a quiet copy",
+          "detail": "A take mark on a copying value is accepted and copies. The name stays usable.",
+          "technical": "Delete the MoveCopyType refusal and treat the mark as no mark for a Copy value. Hover shows copy versus move.",
+          "code": "send(^^p)     // copies when Packet copies\nprint(p)      // allowed when Packet copies"
         },
         {
           "key": "C",
-          "name": "Explicit take always consumes",
-          "detail": "A marked whole-name Copy argument invalidates its source binding in ownership analysis. Unmarked Copy passing remains nonconsuming. Keep all other call-mark restrictions.",
-          "code": "send(^^p) // consumes p\nprint(p) // rejected"
+          "name": "Keep the refusal",
+          "detail": "Keep today's rule: a take mark on a copying value is an error with a fix that removes it.",
+          "technical": "No change to E0225.",
+          "code": "send(^^p)     // error when Packet copies\nsend(p)       // copies"
         }
       ],
       "comparisons": [
         {
-          "lang": "Rust",
-          "note": "Rust has no Jet-style explicit take mark: ordinary by-value passing copies a Copy type. Copy and Clone are separate. See https://doc.rust-lang.org/std/marker/trait.Copy.html.",
-          "code": "#[derive(Copy, Clone)] struct Point { x: i32 }\nfn send(_: Point) {}\nlet p = Point { x: 1 }; send(p); let _ = p;"
+          "lang": "Swift",
+          "note": "consume ends a copyable local binding too. https://github.com/swiftlang/swift-evolution/blob/main/proposals/0366-move-function.md",
+          "code": "let p = Packet(id: 1)\nsend(consume p)\nprint(p)   // error: used after consume"
+        },
+        {
+          "lang": "Mojo",
+          "note": "The transfer mark ends the value's lifetime for copyable types. https://docs.modular.com/mojo/manual/values/ownership",
+          "code": "send(p^)\nprint(p)   # error: p is uninitialized"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Accept a redundant take mark without forcing edits when a type becomes Copy. This sacrifices a visible invalidation guarantee, not all ownership-related migration.",
+        "why": "A keeps the mark truthful whatever the layout. `^^p` always means `p` is done, so a type gaining or losing Copy never changes or breaks a marked call's meaning for that name.",
         "gains": [
-          "No redundant-mark edit when a type becomes Copy."
+          "A Copy flip never touches marked calls.",
+          "The mark means the same for every type."
         ],
         "losses": [
           {
-            "loss": "A marked Copy argument leaves the source usable.",
-            "mitigation": "Hover and ownership facts must state copy versus move; use C if source invalidation is the desired guarantee."
+            "loss": "A marked copyable name can't be used after the call.",
+            "mitigation": "For a Copy type the error offers a safe fix that removes the mark and keeps the name."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B preserves the ratified ownership signal, but rejects a harmless redundant mark after Copy eligibility changes."
+            "reason": "B makes `^^` mean 'take' or nothing depending on the type's size."
           },
           {
             "key": "C",
-            "reason": "C gives the clearest consuming intent, but rejects safe later uses of a Copy binding."
+            "reason": "C turns every marked call into an error when a type starts copying."
           }
         ],
-        "tradeoff": "A permits redundant marks; it does not make changes to Copy eligibility nonbreaking."
+        "tradeoff": "Marks keep one meaning; keeping a name means not marking it."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -128111,93 +128196,91 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should `^^p` on a value whose type copies structurally be accepted as a plain copy, instead of an error?",
-        "lesson": "The ratified call-mark rule rejects a take mark when the argument copies rather than moves. A explicitly amends that clause and accepts the mark as a copy. B keeps marks truthful to the current transfer. C gives the mark a uniform consuming meaning even for Copy values. None makes arbitrary layout changes API-neutral.",
+        "gist": "When `^^p` marks a value whose type copies, should it still end `p`, quietly copy, or stay an error?",
+        "lesson": "`^^p` says 'I am giving `p` away.' Small structs copy automatically, depending on their fields. If the mark's meaning depends on that, a field change breaks distant calls. A mark that always ends the name means the same for every type.",
         "trio": {
           "current": {
-            "note": "The older executable baseline rejects a take mark on Int; dev source retains that diagnostic branch.",
-            "code": "send: fn(p: ^^Int) { print(p) }\nrun: fn() { p: 2; send(^^p); print(p) }\n// rejected: Jet.UnusedPlaceMark"
+            "note": "Today a take mark on a copying value is an error.",
+            "code": "send(^^p)     // error when Packet copies"
           },
           "wild": {
-            "lang": "Rust",
-            "note": "Rust has no Jet-style explicit take mark: ordinary by-value passing copies a Copy type. Copy and Clone are separate. See https://doc.rust-lang.org/std/marker/trait.Copy.html.",
-            "code": "#[derive(Copy, Clone)] struct Point { x: i32 }\nfn send(_: Point) {}\nlet p = Point { x: 1 }; send(p); let _ = p;"
+            "lang": "Swift",
+            "note": "consume ends a copyable binding too.",
+            "code": "send(consume p)\nprint(p)   // error: used after consume"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Accept ^^ as a copy",
-            "gist": "A take mark is accepted on a Copy value and leaves the name usable.",
+            "name": "Always ends the name",
+            "gist": "`^^p` ends `p` for every type.",
             "gains": [
-              "Removes redundant-mark errors when a type becomes Copy."
+              "A Copy flip never changes a marked call."
             ],
-            "losses": [
-              "A visible take mark no longer promises source invalidation."
-            ],
+            "losses": [],
             "proposed": {
-              "code": "send(^^p) // Copy: accepted\nprint(p) // still usable"
+              "code": "send(^^p)     // p ends here (Packet copies)\nprint(p)      // error; safe fix: send(p)"
             }
           },
           {
             "key": "B",
-            "name": "Keep copied-take rejection",
-            "gist": "Keep the ratified rule that a take mark must describe a real move.",
+            "name": "Quiet copy",
+            "gist": "`^^p` copies when the type copies.",
             "gains": [
-              "The mark remains a trustworthy ownership signal."
+              "No errors when a type starts copying."
             ],
             "losses": [
-              "Changing Copy eligibility may require removing existing marks."
+              "The mark's meaning depends on size."
             ],
             "proposed": {
-              "code": "send(^^p) // Copy: rejected\nsend(p) // copies"
+              "code": "send(^^p)     // copies\nprint(p)      // allowed"
             }
           },
           {
             "key": "C",
-            "name": "Explicit take always consumes",
-            "gist": "Accept a marked Copy argument but invalidate that source binding.",
+            "name": "Keep the refusal",
+            "gist": "`^^p` on a copying type is an error.",
             "gains": [
-              "Uniform meaning for explicit take across layouts."
+              "No change."
             ],
             "losses": [
-              "A harmless later use becomes an ownership error."
+              "A field change breaks marked calls."
             ],
             "proposed": {
-              "code": "send(^^p) // Copy: accepted, p consumed\nprint(p) // rejected"
+              "code": "send(^^p)     // error when Packet copies"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "Accept a redundant take mark without forcing edits when a type becomes Copy. This sacrifices a visible invalidation guarantee, not all ownership-related migration.",
+          "why": "A keeps `^^` truthful whatever the layout, so a type gaining or losing Copy never changes a marked call's meaning.",
           "gains": [
-            "No redundant-mark edit when a type becomes Copy."
+            "One meaning for every type."
           ],
           "losses": [
             {
-              "loss": "A marked Copy argument leaves the source usable.",
-              "mitigation": "Hover and ownership facts must state copy versus move; use C if source invalidation is the desired guarantee."
+              "loss": "A marked copyable name can't be used after the call.",
+              "mitigation": "For a Copy type, the error's safe fix removes the mark."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B preserves the ratified ownership signal, but rejects a harmless redundant mark after Copy eligibility changes."
+              "reason": "B's mark means 'take' or nothing by size."
             },
             {
               "key": "C",
-              "reason": "C gives the clearest consuming intent, but rejects safe later uses of a Copy binding."
+              "reason": "C breaks marked calls when a type starts copying."
             }
           ],
-          "tradeoff": "A permits redundant marks; it does not make changes to Copy eligibility nonbreaking."
+          "tradeoff": "Marks keep one meaning; keeping a name means not marking it.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Marks, conversions and type unification pre-build review",
           "path": "Docs/Audits/2026-11-27-marks-conversions-type-unification-review.md",
-          "note": "Section 1.2 attack 2 and gaps ballot B4."
+          "note": "Section 1.2 attack 2 and gap B4."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -129872,65 +129955,73 @@
       "id": "D-STATE-EFFECT1",
       "cardId": "c0mvk3ul",
       "group": "effects",
-      "title": "Module state becomes the State.Read and State.Write effects, replacing E3401's module branch",
+      "title": "Reading and changing module state become the State.Read and State.Replace effects, replacing the separate purity rule",
       "situation": "",
-      "gist": "Should module-state access become `State.Read` and `State.Write` effects, or should only reads become an effect?",
-      "lesson": "Today reading or writing changeable module state is not an effect, but pure code may do neither; E3401 refuses it. The card adds `State.Read` only, which would leave writes on the special rule. Making both an effect lets ordinary ceilings handle module state and retires that branch of E3401.",
-      "explainer": "",
-      "story": "Max counts calls in a module variable. He wants the function's row to say it touches module state, as it says it touches files.",
-      "inWild": "fun bump(r : ref<h,int>) : <read<h>,write<h>> ()\n  r := !r + 1",
-      "detail": "Current law. Docs/Spec/spec.md lines 3407-3417: reading or writing changeable module state is not an effect, but a -[]> function may do neither (E3401). Locals, cells the function builds and lent ^ parameters stay free. Debugger and --pure probes refuse only writes. Compiler/JetSema/Source/Sema/Effects/PureRoot.jet, sema_pure_root_expr (line 46), tracks module-place access separately from the ordinary row. Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet line 11583 names E3401 Jet.ImpureCallInPureContext.\n\nThe older executable checked HITS: Shared{Counter{value: 0}} with count: fn() -[]> { HITS.value += 1 }. It failed Jet.ImpureCallInPureContext: count writes module state HITS. Raw module-global assignment instead fails ImmutableAssignment before that check. Ratified D-MODULE-WRITE1=A makes plain module bindings unwritable and routes changeable module state through links; this ballot does not revisit that.\n\nCompiler/JetIR/Source/BuildTransact.jet, ir_tx_unwind:750-774, restores recorded snapshots on an early transaction exit. This does not prove every possible module write is automatically transactional.\n\nA makes State a provider trait with Read and Write provider subtraits, following the ratified provider model. It must not introduce the draft's second enum-based declaration mechanism. Read requires Read, replacement requires Write, and read-modify-write requires both. Locals and caller-lent places are not module state merely because they mutate. Delete only the corresponding module-state purity branch after direct and transitive facts reach the ordinary row checker. Effects do not grant ownership or synchronization authority.\n\nState.Write records replacement. A write is reversible only with a valid snapshot/restore or buffered-write path for that place; being inside a transaction is insufficient. Otherwise retain ordinary irreversibility restrictions. The debugger and --pure probe rule keeps its current read allowance under every option. B adds only a Read provider identity. C keeps the separate purity rule.",
+      "gist": "Should touching changeable module state become the proposed `State.Read` and `State.Replace` effects, only reads, or stay a separate purity rule?",
+      "lesson": "A global such as `^score: 0` can change between calls, so code that reads or changes it depends on more than its arguments. Today Jet tracks that with a special rule outside effect rows. Reading the task context is now the `Context.Read` effect. Making module state an effect too puts both 'depends on the outside' facts in one list.",
+      "explainer": "Module state is a changeable global: a `^name` binding, a `#Persist` binding, or a module-level `Shared` holder or `Cell`. A constant such as `LIMIT: 3` is not state. The root `State` covers both leaves, as `FS` covers `FS.Read`.\n\nNo grant is needed to use `State`, the same as `Context.Read`. It shows in rows, ceilings and denials only.",
+      "story": "Ola writes `bonus: fn() -[]> Int Never! { score / 10 }`, where `score` is a global. Today she gets a purity error that never shows in any row.\n\nUnder A, hover on a function that reads `score` shows `-[State.Read]>`, and her `-[]>` row is refused like any other ceiling. She can write `-[State]>` to allow reading and changing. The debugger's probe now runs under an ordinary list.",
+      "inWild": "Koka tracks heap reads and writes as the effects `read<h>` and `write<h>`.\nNim's `func` forbids touching globals through a separate no-side-effect rule.\nHaskell puts changeable references behind the `IO` or `ST` type.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), with `jet run`. With `^total: 0`, `peek: fn() -[]> Int Never! { total + 1 }` fails with Jet.ImpureCallInPureContext: `peek` reads module state `total` (probe g2). With the constant `LIMIT: 3` the same function runs (g3).\n\nHeld cells today. The existing case is Tests/Cases/Pure/pure_fn_cannot_write_held_state_on_every_tier.case. Its alias.jet, `write: fn(c: Shared<Count>) -[]> Int` doing `c.value += 1`, fails: `write` writes a cell through `c`, because `c` may hold a module cell. Probe ok2.jet prints 6, 5 and 5 for a cell built locally, a `^` parameter called as `lent(^held)` and a reader through a read parameter. The case's ok.jet fails with Jet.CallMarkRequired, as it calls `lent(held)` without the `^` mark.\n\nThe rule today. Module state is not an effect, but a `-[]>` function may neither read nor write it, directly or through a call (E3401, Docs/Spec/spec.md:3425-3434). A write through a cell reached by a read parameter, `self`, an alias or a capture counts too. `#Memo` functions may not touch it (E0938, spec.md:1395-1396).\n\nThe probes today. Debugger and `jet eval --pure` probes refuse only writes (spec.md:3434-3435, Compiler/JetSema/Source/Sema/EvalProbe.jet:442, 506). Context reads are free there, as spec.md:3422 still says.\n\nWhat is ratified but not built. The context ruling made source reads of the task context the `Context.Read` effect, with no grant. The globals ruling lets `^score: 0` be written like a local. Dev still refuses that write outside `#Persist` or `#Unsafe` (E0111, Compiler/JetSema/Source/Sema/Statements/Bindings.jet:1356-1365). A depends on that cutover for plain module writes.\n\nA in detail. `State` is declared like every other effect, with two proposed leaves. `State.Read` has the `.Reads` class. `State.Replace` has the `.Replaces` class, matching the ratified leaf names such as `FS.Replace`. A read-modify-write such as `score += 1` reaches both.\n\nWhere the facts come from under A. Exactly today's E3401 places. Reading module state by name, or through a function that does, is `State.Read`. Reading through a read parameter is an input, not state, as ok2.jet shows. Writing module state by name, or a cell reached by a read parameter, `self`, an alias or a capture, is `State.Replace`.\n\nWhat stays free under A. A cell the function builds, its own locals and a `^` parameter its caller lends stay free. Lending module state to a `^` parameter is the caller's `State.Replace`. The checker already carries this provenance (Compiler/JetSema/Source/Sema/Effects/Checks.jet:615-617, 1711-1786).\n\nThe probes under A. A probe runs under the list `State.Read, Context.Read` and keeps its `Unsafe` denial (EvalProbe.jet:526-534). That keeps today's free reads of globals and context and refuses state changes. Deny-only cost effects stay outside the list as everywhere (Compiler/JetSema/Source/Sema/Effects/PureRoot.jet:75-103).\n\nCutover under A. E3401's module branch goes; a `-[]>` function that touches a global gets the ordinary ceiling error E0740 naming the leaf. E0938 keeps its code but reads the two leaves. The debugger probe (EvalProbe.jet), the `--pure` path (Compiler/JetCLI/Source/CLI/Front.jet:263) and the script probe (Compiler/JetSema/Source/Sema/ScriptHelpers.jet:423) read rows.\n\nMore cutover under A. E3401 stays for general effects in pure code, such as `Shared.capture` (Compiler/JetSema/Source/Sema/Calls/SharedOwner.jet:109) and eval's effect error (Compiler/JetEval/Source/EvalValues.jet:166). Compile-time code uses the same facts. The GlobalStatePurityFixtures, PureRoot and TransactOnCommitFixtures tests move to rows, and the case's ok.jet gains its `^` mark. Transactions keep their snapshots; their classification reads the `.Replaces` class.\n\nB keeps changes on E3401 and adds only `State.Read`, the card's text. One fact would then live half in rows and half in a special rule. C keeps today's rule. Module state then stays invisible in rows, while context reads, its closest neighbor, are visible.\n\nSources. Koka heap effects: https://koka-lang.github.io/koka/doc/book.html#sec-effect-types. Nim func: https://nim-lang.org/docs/manual.html#procedures-func.",
       "options": [
         {
           "key": "A",
-          "name": "State.Read and State.Write",
-          "detail": "Add State.Read and State.Write as provider subtraits, not enum cases. Compound updates require both; preserve authority, synchronization and transactional reversibility checks.",
-          "code": "count: fn() -[State.Read, State.Write]> { HITS.value += 1 }"
+          "name": "State.Read and State.Replace",
+          "detail": "Reading a global reaches `State.Read`; changing one, or a cell that may be one, reaches `State.Replace`; `State` covers both. They need no grant and appear in rows, ceilings and denials. The separate rule goes, and probes run under `State.Read, Context.Read`.",
+          "technical": "Declare State with two leaves of classes `.Reads` and `.Replaces`. Feed the existing module read and write facts, provenance included, into the row. Delete E3401's module branch; E0740 reports the leaf. E0938 and every probe read the leaves. Depends on the ratified globals cutover for plain module writes. Proposed names.",
+          "code": "^score: 0\nbonus: fn() -[State.Read]> Int Never! { score / 10 }\nhit: fn(points: Int) -[State]> Never! { score += points }\nshown: fn() -[]> Int Never! { score }    // E0740: reaches State.Read"
         },
         {
           "key": "B",
           "name": "State.Read only",
-          "detail": "As the card wrote it. Writes keep the E3401 rule.",
-          "code": "peek: fn() -[State.Read]> Int { HITS.value }\n// writes retain the separate purity rule"
+          "detail": "Reads become `State.Read`, as the card wrote. Writes stay on the separate purity rule.",
+          "technical": "Add State.Read to the effect walk. Keep E3401's module branch for writes and the probes' writes-only rule.",
+          "code": "bonus: fn() -[State.Read]> Int Never! { score / 10 }\nhit: fn(points: Int) -[]> Never! { score += points }    // E3401, not a row"
         },
         {
           "key": "C",
-          "name": "Keep today",
-          "detail": "Keep E3401 for both reads and writes and drop the card clause.",
-          "code": "count: fn() -[]> { HITS.value += 1 }\n// rejected: module-state write under empty ceiling"
+          "name": "Keep the separate rule",
+          "detail": "Module state stays out of effect rows. A `-[]>` function still may not read or write it, through E3401.",
+          "technical": "No change. The spec text on context reads still has to change for the ratified context ruling.",
+          "code": "bonus: fn() -[]> Int Never! { score / 10 }    // E3401"
         }
       ],
       "comparisons": [
         {
           "lang": "Koka",
-          "note": "Koka splits heap access into `read` and `write` effects. See https://koka-lang.github.io/koka/doc/book.html#sec-effect-types.",
+          "note": "Heap reads and writes are effects in the row. https://koka-lang.github.io/koka/doc/book.html#sec-effect-types",
           "code": "fun bump(r : ref<h,int>) : <read<h>,write<h>> ()\n  r := !r + 1"
+        },
+        {
+          "lang": "Nim",
+          "note": "A func may not touch globals, through a separate rule rather than an effect list. https://nim-lang.org/docs/manual.html#procedures-func",
+          "code": "var score = 0\nfunc bonus(): int = score div 10  # error: accesses global"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Module state is one idea, so it should be one mechanism. Making both reads and writes effects lets the ordinary ceiling check handle it and removes a special rule.",
+        "why": "Module state is one fact, so it gets one mechanism, the one context reads now use. Rows show it, ceilings check it, and the separate rule and the probes' special case go.",
         "gains": [
-          "One rule for module state.",
-          "Visible in rows and hover."
+          "Hover shows which functions touch globals.",
+          "Probes and pure functions use the ordinary ceiling."
         ],
         "losses": [
           {
-            "loss": "Rows grow for functions that touch globals.",
-            "mitigation": "Inference fills unwritten rows, and `jet fix` adds them where a row is written."
+            "loss": "A written row on a global-touching function grows.",
+            "mitigation": "`State` covers both leaves, and jet fix adds it where a row is written."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B splits module state between an effect and a special rule."
+            "reason": "B puts reads in rows and changes in a special rule, one fact in two places."
           },
           {
             "key": "C",
-            "reason": "C keeps module state invisible in rows."
+            "reason": "C hides module state from rows while context reads already show in them."
           }
         ],
-        "tradeoff": "Longer rows for global users buy one module-state rule."
+        "tradeoff": "One more effect name buys one rule for outside dependencies."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -129939,95 +130030,94 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should module-state access become `State.Read` and `State.Write` effects, or should only reads become an effect?",
-        "lesson": "Today reading or writing changeable module state is not an effect, but pure code may do neither; E3401 refuses it. The card adds `State.Read` only, which would leave writes on the special rule. Making both an effect lets ordinary ceilings handle module state and retires that branch of E3401.",
+        "gist": "Should touching a changeable global become the proposed `State.Read` and `State.Replace` effects, only reads, or stay separate?",
+        "lesson": "A global such as `^score: 0` can change between calls, so code that uses it depends on more than its arguments. Today a special rule tracks that outside rows. Context reads are now an effect; globals could join them.",
         "trio": {
           "current": {
-            "note": "Today pure code may not read or write module state, by a separate rule.",
-            "code": "Counter: struct { value: Int }\nHITS: Shared{Counter{value: 0}}\ncount: fn() -[]> { HITS.value += 1 }\n// baseline: ImpureCallInPureContext"
+            "note": "Today a purity error that no row shows.",
+            "code": "^total: 0\npeek: fn() -[]> Int Never! { total + 1 }    // reads module state `total`"
           },
           "wild": {
             "lang": "Koka",
-            "note": "Koka splits heap access into `read` and `write` effects. See https://koka-lang.github.io/koka/doc/book.html#sec-effect-types.",
-            "code": "fun bump(r : ref<h,int>) : <read<h>,write<h>> ()\n  r := !r + 1"
+            "note": "Heap reads and writes are effects.",
+            "code": "fun bump(r : ref<h,int>) : <read<h>,write<h>> ()"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "State.Read and State.Write",
-            "gist": "Both reads and writes of module state are effects; E3401's module branch goes.",
+            "name": "Two leaves",
+            "gist": "Reads and changes both show in rows.",
             "gains": [
-              "One mechanism for module state.",
-              "Rows say exactly what a function touches."
+              "One rule with context reads.",
+              "Probes use an ordinary list."
             ],
             "losses": [
-              "Functions that touch module state list it."
+              "Written rows grow by `State`."
             ],
             "proposed": {
-              "code": "// proposed provider-trait identities; ownership checks remain\ncount: fn() -[State.Read, State.Write]> { HITS.value += 1 }"
+              "code": "bonus: fn() -[State.Read]> Int Never! { score / 10 }"
             }
           },
           {
             "key": "B",
-            "name": "State.Read only",
-            "gist": "Reads become an effect; writes stay on E3401.",
+            "name": "Reads only",
+            "gist": "Reads in rows; changes stay special.",
             "gains": [
               "Smaller change."
             ],
             "losses": [
-              "Module state is half effect, half special rule."
+              "One fact in two places."
             ],
             "proposed": {
-              "code": "peek: fn() -[State.Read]> Int { HITS.value }\n// writes retain the separate purity rule"
+              "code": "hit: fn(points: Int) -[]> Never! { score += points }    // still E3401"
             }
           },
           {
             "key": "C",
-            "name": "Keep today",
-            "gist": "Module state stays outside effects, guarded by E3401.",
+            "name": "Keep the rule",
+            "gist": "Module state stays out of rows.",
             "gains": [
-              "No migration."
+              "No change."
             ],
             "losses": [
-              "Rows cannot show module-state use."
+              "Invisible beside context reads."
             ],
             "proposed": {
-              "code": "count: fn() -[]> { HITS.value += 1 }\n// rejected: module-state write under empty ceiling"
+              "code": "bonus: fn() -[]> Int Never! { score / 10 }    // E3401"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "Module state is one idea, so it should be one mechanism. Making both reads and writes effects lets the ordinary ceiling check handle it and removes a special rule.",
+          "why": "Module state gets the one mechanism context reads use: rows show it and ceilings check it.",
           "gains": [
-            "One rule for module state.",
-            "Visible in rows and hover."
+            "Hover shows which functions touch globals."
           ],
           "losses": [
             {
-              "loss": "Rows grow for functions that touch globals.",
-              "mitigation": "Inference fills unwritten rows, and `jet fix` adds them where a row is written."
+              "loss": "A written row on a global-touching function grows.",
+              "mitigation": "`State` covers both leaves; jet fix adds it."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B splits module state between an effect and a special rule."
+              "reason": "B splits one fact across two rules."
             },
             {
               "key": "C",
-              "reason": "C keeps module state invisible in rows."
+              "reason": "C hides state that context reads show."
             }
           ],
-          "tradeoff": "Longer rows for global users buy one module-state rule."
+          "tradeoff": "One more effect name; one rule for outside dependencies.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Effects, concurrency and Shared unification pre-build review",
           "path": "Docs/Audits/2026-11-27-effects-concurrency-shared-unification-review.md",
-          "note": "Finding F1.4 and section 5, ballot 2."
+          "note": "Finding F1.4."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -133849,6 +133939,48 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:10:26.461Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TAKE-MARK-COPY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:10:24.618Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-DEBUG-DENY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:10:23.064Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-STATE-EFFECT1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:10:21.138Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-DYN-CEILING1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:10:19.289Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-FNFIELD-ROW1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:10:17.525Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-ROW-CALLBACK1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:10:00.369Z",
       "by": "Orchestrator",
