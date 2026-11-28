@@ -134,14 +134,14 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values -> fake_put(^out, value)
     out
 }
 
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
+    fake_put(^out, bytes.len() + 1)
     loop b in bytes -> out.push(b)
     out.push(U8{0})
     loop out.len() %% 4 != 0 -> out.push(U8{0})
@@ -165,8 +165,8 @@ fake_string: fn(bytes: [U8], at: Int) -> String {
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
     loop b in args -> f.out.push(b)
 }
 
@@ -174,7 +174,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     if f.out.len() == 0 {
         return
     }
-    net.unix_send(f.stream, f.out, [sys.Fd]{}) !! {
+    net.unix_send(^f.stream, f.out, [sys.Fd]{}) !! {
         if !f.closing -> f.failures.push("send failed: {err}")
         return
     }
@@ -220,9 +220,9 @@ fake_configure: fn(f: ^Fake, states: [Int]) {
     toplevel: f.toplevel
     xdg_surface: f.xdg_surface
     ^args: fake_words([Int]{400, 300, states.len() * 4})
-    loop state in states -> fake_put(args, state)
-    fake_event(f, toplevel, 0, args)
-    fake_event(f, xdg_surface, 0, fake_words([Int]{serial}))
+    loop state in states -> fake_put(^args, state)
+    fake_event(^f, toplevel, 0, args)
+    fake_event(^f, xdg_surface, 0, fake_words([Int]{serial}))
 }
 
 fake_buffer: fn(f: Fake, id: Int) -> FakeBuffer? {
@@ -242,15 +242,15 @@ fake_pool: fn(f: Fake, object: Int) -> Int {
 // The four bytes of pixel (x, y) of `buffer` as stored.
 fake_pixel: fn(f: ^Fake, buffer: FakeBuffer, x: Int, y: Int) -> [U8] {
     if buffer.pool >= f.fds.len() || x < 0 || y < 0 || x >= buffer.width || y >= buffer.height {
-        fake_fail(f, "pixel {x},{y} is outside buffer {buffer.id}")
+        fake_fail(^f, "pixel {x},{y} is outside buffer {buffer.id}")
         return [U8]{}
     }
     at: Int(0..9223372036854775807).from_int(buffer.offset + (y * buffer.width + x) * 4) !! {
-        fake_fail(f, "pixel {x},{y} lies before the start of its pool")
+        fake_fail(^f, "pixel {x},{y} lies before the start of its pool")
         return [U8]{}
     }
     f.fds[buffer.pool].read_at(at, 4) !! {
-        fake_fail(f, "reading a pool failed: {err}")
+        fake_fail(^f, "reading a pool failed: {err}")
         [U8]{}
     }
 }
@@ -266,7 +266,7 @@ fake_commit: fn(f: ^Fake) {
         loop k in 0..<f.configures.len() {
             if f.configures[k] == acked -> index = k
         }
-        if index < 0 -> fake_fail(f, "acked serial {acked}, which no unacked configure carries") else {
+        if index < 0 -> fake_fail(^f, "acked serial {acked}, which no unacked configure carries") else {
             f.configures = f.configures[(index + 1)..<f.configures.len()].copy()
         }
     }
@@ -274,19 +274,19 @@ fake_commit: fn(f: ^Fake) {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current -> fake_event(^f, previous, 0, [U8]{})
     }
     if f.chrome_dirty {
         previous: f.chrome_shown.buffer
         f.chrome_shown = f.chrome_cached.copy()
         f.chrome_dirty = false
-        if previous != 0 && previous != f.chrome_shown.buffer -> fake_event(f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.chrome_shown.buffer -> fake_event(^f, previous, 0, [U8]{})
     }
     f.shown_x = f.position_x
     f.shown_y = f.position_y
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks -> fake_event(^f, id, 0, fake_words([Int]{f.commits}))
     if f.configures.len() > 0 || f.current == 0 {
         return
     }
@@ -295,26 +295,26 @@ fake_commit: fn(f: ^Fake) {
         return
     }
     f.settled = 0
-    fake_phase(f)
+    fake_phase(^f)
 }
 
 // What the window shows now.
 fake_report: fn(f: ^Fake) {
     buffer: fake_buffer(f, f.current) ?? {
-        fake_fail(f, "no content buffer")
+        fake_fail(^f, "no content buffer")
         return
     }
     mapping: if f.viewport != 0 -> "on {f.destination_w}x{f.destination_h}" else -> "at buffer scale {f.buffer_scale}"
     f.report.push("content {buffer.width}x{buffer.height} {fake_format(buffer.format)} {mapping}, geometry {f.geometry}")
-    center: fake_pixel(f, buffer, buffer.width /% 2, buffer.height /% 2)
-    corner: fake_pixel(f, buffer, 0, buffer.height - 1)
+    center: fake_pixel(^f, buffer, buffer.width /% 2, buffer.height /% 2)
+    corner: fake_pixel(^f, buffer, 0, buffer.height - 1)
     f.report.push("  content center {center}, bottom-left {corner}")
     if f.chrome_shown.buffer == 0 {
         f.report.push("  chrome none")
         return
     }
     chrome: fake_buffer(f, f.chrome_shown.buffer) ?? {
-        fake_fail(f, "the chrome shows no wl_buffer")
+        fake_fail(^f, "the chrome shows no wl_buffer")
         return
     }
     shown: f.chrome_shown.copy()
@@ -324,10 +324,10 @@ fake_report: fn(f: ^Fake) {
     // probe is 20 units down the 34-unit bar, clear of the title and buttons.
     m: 0 - f.shown_x
     s: f.scale120
-    bar: fake_pixel(f, chrome, fake_pixels(m + 120, s), fake_pixels(m + 20, s))
+    bar: fake_pixel(^f, chrome, fake_pixels(m + 120, s), fake_pixels(m + 20, s))
     f.report.push("  title bar {bar}")
     if m > 0 {
-        shadow: fake_pixel(f, chrome, fake_pixels(m /% 2, s), fake_pixels(m + 100, s))
+        shadow: fake_pixel(^f, chrome, fake_pixels(m /% 2, s), fake_pixels(m + 100, s))
         alpha: if shadow.len() == 4 -> (Int{shadow[3]}) else -> -1
         soft: alpha > 0 && alpha < 255
         f.report.push("  shadow soft {soft}")
@@ -336,7 +336,7 @@ fake_report: fn(f: ^Fake) {
 
 fake_close: fn(f: ^Fake) {
     toplevel: f.toplevel
-    fake_event(f, toplevel, 1, [U8]{})
+    fake_event(^f, toplevel, 1, [U8]{})
 }
 
 // The pointer enters the chrome at window (x, y) logical units, title bar
@@ -346,38 +346,38 @@ fake_enter: fn(f: ^Fake, serial: Int, x: Int, y: Int) {
     m: 0 - f.shown_x
     pointer: f.pointer
     chrome: f.chrome
-    fake_event(f, pointer, 0, fake_words([Int]{serial, chrome, (x + m) * 256, (y + m) * 256}))
+    fake_event(^f, pointer, 0, fake_words([Int]{serial, chrome, (x + m) * 256, (y + m) * 256}))
 }
 
 fake_motion: fn(f: ^Fake, time: Int, x: Int, y: Int) {
     m: 0 - f.shown_x
     pointer: f.pointer
-    fake_event(f, pointer, 2, fake_words([Int]{time, (x + m) * 256, (y + m) * 256}))
+    fake_event(^f, pointer, 2, fake_words([Int]{time, (x + m) * 256, (y + m) * 256}))
 }
 
 // A press and release of `button` (272 primary, 273 secondary).
 fake_click: fn(f: ^Fake, serial: Int, time: Int, button: Int) {
     pointer: f.pointer
-    fake_event(f, pointer, 3, fake_words([Int]{serial, time, button, 1}))
-    fake_event(f, pointer, 3, fake_words([Int]{serial + 1, time + 50, button, 0}))
+    fake_event(^f, pointer, 3, fake_words([Int]{serial, time, button, 1}))
+    fake_event(^f, pointer, 3, fake_words([Int]{serial + 1, time + 50, button, 0}))
 }
 
 // Each settled state: report it, then the next stimulus.
 fake_phase: fn(f: ^Fake) {
-    fake_report(f)
+    fake_report(^f)
     phase: f.phase
     f.phase += 1
     if f.mode == .Framed {
         if phase == 0 {
             // The title: the default cursor, and a press moves the window.
-            fake_enter(f, 201, 100, 20)
-            fake_click(f, 202, 1000, 272)
+            fake_enter(^f, 201, 100, 20)
+            fake_click(^f, 202, 1000, 272)
         }
         if phase == 1 {
             // The secondary button on the title, then the bottom-right grip.
-            fake_click(f, 204, 2000, 273)
-            fake_motion(f, 2100, 403, 303)
-            fake_click(f, 206, 2200, 272)
+            fake_click(^f, 204, 2000, 273)
+            fake_motion(^f, 2100, 403, 303)
+            fake_click(^f, 206, 2200, 272)
         }
         if phase == 2 {
             // The pointer leaves; a finger taps where a pointer's minimize
@@ -385,25 +385,25 @@ fake_phase: fn(f: ^Fake) {
             pointer: f.pointer
             chrome: f.chrome
             touch: f.touch
-            fake_event(f, pointer, 1, fake_words([Int]{208, chrome}))
+            fake_event(^f, pointer, 1, fake_words([Int]{208, chrome}))
             m: 0 - f.shown_x
-            fake_event(f, touch, 0, fake_words([Int]{209, 3000, chrome, 7, (315 + m) * 256, (20 + m) * 256}))
-            fake_event(f, touch, 1, fake_words([Int]{210, 3050, 7}))
+            fake_event(^f, touch, 0, fake_words([Int]{209, 3000, chrome, 7, (315 + m) * 256, (20 + m) * 256}))
+            fake_event(^f, touch, 1, fake_words([Int]{210, 3050, 7}))
         }
         if phase == 3 {
             // Maximized: the close button closes.
             f.closing = true
-            fake_enter(f, 301, 376, 23)
-            fake_click(f, 302, 5000, 272)
+            fake_enter(^f, 301, 376, 23)
+            fake_click(^f, 302, 5000, 272)
         }
-        if phase > 3 -> fake_close(f)
+        if phase > 3 -> fake_close(^f)
         return
     }
     if f.mode == .Fullscreen && phase == 0 {
-        fake_configure(f, [Int]{4})
+        fake_configure(^f, [Int]{4})
         return
     }
-    fake_close(f)
+    fake_close(^f)
 }
 
 fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
@@ -415,13 +415,13 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
             names += 1
             ^args: fake_words([Int]{names})
             loop b in fake_text(interface) -> args.push(b)
-            fake_put(args, fake_version(interface))
-            fake_event(f, registry, 0, args)
+            fake_put(^args, fake_version(interface))
+            fake_event(^f, registry, 0, args)
         }
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -430,15 +430,15 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > f.globals.len() || f.globals[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
         if interface == "wl_compositor" -> f.compositor = id
         if interface == "wl_subcompositor" -> f.subcompositor = id
         if interface == "wl_shm" {
             f.shm = id
-            fake_event(f, id, 0, fake_words([Int]{1}))
-            fake_event(f, id, 0, fake_words([Int]{0}))
-            if f.mode != .Fractional -> fake_event(f, id, 0, fake_words([Int]{875708993}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{0}))
+            if f.mode != .Fractional -> fake_event(^f, id, 0, fake_words([Int]{875708993}))
         }
         if interface == "xdg_wm_base" -> f.wm_base = id
         if interface == "zxdg_decoration_manager_v1" -> f.decoration_manager = id
@@ -448,7 +448,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a pointer and touch.
-            fake_event(f, id, 0, fake_words([Int]{5}))
+            fake_event(^f, id, 0, fake_words([Int]{5}))
         }
         return
     }
@@ -468,7 +468,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
     if object == f.subcompositor && opcode == 1 {
         f.subsurface = fake_u32(body, 0)
         if fake_u32(body, 4) != f.chrome || fake_u32(body, 8) != f.surface {
-            fake_fail(f, "a subsurface of {fake_u32(body, 4)} on {fake_u32(body, 8)}")
+            fake_fail(^f, "a subsurface of {fake_u32(body, 4)} on {fake_u32(body, 8)}")
         }
         return
     }
@@ -485,7 +485,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
     if object == f.decoration_manager && opcode == 1 {
         f.decoration = fake_u32(body, 0)
         if fake_u32(body, 4) != f.toplevel {
-            fake_fail(f, "a decoration for object {fake_u32(body, 4)}")
+            fake_fail(^f, "a decoration for object {fake_u32(body, 4)}")
         }
         return
     }
@@ -494,7 +494,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         f.report.push("decoration asked {if asked == 1 -> "client_side" else -> "server_side"}")
         mode: if f.mode == .ServerSide -> 2 else -> asked
         decoration: f.decoration
-        fake_event(f, decoration, 0, fake_words([Int]{mode}))
+        fake_event(^f, decoration, 0, fake_words([Int]{mode}))
         return
     }
     if object == f.shm && opcode == 0 {
@@ -531,7 +531,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         if opcode == 8 -> f.report.push("min size {fake_u32(body, 0)}x{fake_u32(body, 4)}")
         if opcode == 9 {
             f.report.push("maximize")
-            fake_configure(f, [Int]{1, 4})
+            fake_configure(^f, [Int]{1, 4})
         }
         if opcode == 10 -> f.report.push("unmaximize")
         if opcode == 13 -> f.report.push("minimize")
@@ -541,7 +541,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         f.fractional = fake_u32(body, 0)
         f.scale120 = 180
         fractional: f.fractional
-        fake_event(f, fractional, 0, fake_words([Int]{180}))
+        fake_event(^f, fractional, 0, fake_words([Int]{180}))
         return
     }
     if object == f.viewporter && opcode == 1 {
@@ -573,7 +573,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         serial: fake_u32(body, 0)
         f.report.push("cursor shape {fake_u32(body, 4)}")
         if serial != f.enter_serial {
-            fake_fail(f, "cursor set at serial {serial}, the latest enter is {f.enter_serial}")
+            fake_fail(^f, "cursor set at serial {serial}, the latest enter is {f.enter_serial}")
         }
         return
     }
@@ -596,10 +596,10 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
                 // The initial commit: the first configure.
                 f.commits += 1
                 states: if f.mode == .Fullscreen -> [Int]{2, 4} else -> [Int]{4}
-                fake_configure(f, states)
+                fake_configure(^f, states)
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
         return
     }
@@ -613,13 +613,13 @@ fake_dispatch: fn(f: ^Fake) -[Env]> {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
         if f.inbox.len() - at < size -> break
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
     if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
@@ -694,7 +694,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode) -[Env, Net, Time, IO]
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) !! {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -703,19 +703,19 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode) -[Env, Net, Time, IO]
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) !! {
+        message: net.unix_receive(^f.stream, 65536) !! {
             if !f.closing -> f.failures.push("receive failed: {err}")
-            fake_hung_up(f)
+            fake_hung_up(^f)
             return f
         }
         if message.bytes.len() == 0 {
-            fake_hung_up(f)
+            fake_hung_up(^f)
             return f
         }
         loop fd in message.fds.move() -> f.fds.push(fd)
         loop b in message.bytes -> f.inbox.push(b)
-        fake_dispatch(f)
-        fake_flush(f)
+        fake_dispatch(^f)
+        fake_flush(^f)
     }
     f.failures.push("the window went quiet")
     f

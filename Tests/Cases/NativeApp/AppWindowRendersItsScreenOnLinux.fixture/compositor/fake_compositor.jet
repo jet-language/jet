@@ -88,7 +88,7 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values -> fake_put(^out, value)
     out
 }
 
@@ -100,7 +100,7 @@ fake_u32: fn(bytes: [U8], at: Int) -> Int {
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
+    fake_put(^out, bytes.len() + 1)
     loop b in bytes -> out.push(b)
     out.push(U8{0})
     loop out.len() %% 4 != 0 -> out.push(U8{0})
@@ -114,8 +114,8 @@ fake_string: fn(bytes: [U8], at: Int) -> String {
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
     loop b in args -> f.out.push(b)
 }
 
@@ -125,7 +125,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
+    net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
         if f.phase < 2 -> f.failures.push("send failed: {err}")
         return
     }
@@ -153,19 +153,19 @@ fake_pool: fn(f: Fake, object: Int) -> Int {
 // the format the window gave the buffer.
 fake_pixel: fn(f: ^Fake, buffer: FakeBuffer, x: Int, y: Int) -> [U8] {
     if buffer.pool >= f.fds.len() || x >= buffer.width || y >= buffer.height {
-        fake_fail(f, "pixel {x},{y} is outside buffer {buffer.id}")
+        fake_fail(^f, "pixel {x},{y} is outside buffer {buffer.id}")
         return [U8]{}
     }
     if buffer.format != FORMAT_ARGB8888 && buffer.format != FORMAT_XRGB8888 {
-        fake_fail(f, "buffer {buffer.id} has format {buffer.format}, which the fake never offered")
+        fake_fail(^f, "buffer {buffer.id} has format {buffer.format}, which the fake never offered")
         return [U8]{}
     }
     at: Int(0..9223372036854775807).from_int(buffer.offset + (y * buffer.width + x) * 4) !! {
-        fake_fail(f, "pixel {x},{y} lies before the start of its pool")
+        fake_fail(^f, "pixel {x},{y} lies before the start of its pool")
         return [U8]{}
     }
     stored: f.fds[buffer.pool].read_at(at, 4) !! {
-        fake_fail(f, "reading a pool failed: {err}")
+        fake_fail(^f, "reading a pool failed: {err}")
         return [U8]{}
     }
     [U8]{stored[2], stored[1], stored[0], stored[3]}
@@ -177,11 +177,11 @@ fake_click: fn(f: ^Fake, x: Int, y: Int) {
     pointer: f.pointer
     surface: f.surface
     f.serial += 1
-    fake_event(f, pointer, 0, fake_words([Int]{f.serial, surface, x * 256, y * 256}))
+    fake_event(^f, pointer, 0, fake_words([Int]{f.serial, surface, x * 256, y * 256}))
     f.serial += 1
-    fake_event(f, pointer, 3, fake_words([Int]{f.serial, 1000, 272, 1}))
+    fake_event(^f, pointer, 3, fake_words([Int]{f.serial, 1000, 272, 1}))
     f.serial += 1
-    fake_event(f, pointer, 3, fake_words([Int]{f.serial, 1050, 272, 0}))
+    fake_event(^f, pointer, 3, fake_words([Int]{f.serial, 1050, 272, 0}))
 }
 
 // A commit of the window's surface: its frame callbacks are done, and a
@@ -190,27 +190,27 @@ fake_commit: fn(f: ^Fake) -[Env]> {
     f.commits += 1
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks -> fake_event(^f, id, 0, fake_words([Int]{f.commits}))
     if f.attached == 0 {
         return
     }
     previous: f.current
     f.current = f.attached
     f.attached = 0
-    if previous != 0 && previous != f.current -> fake_event(f, previous, 0, [U8]{})
+    if previous != 0 && previous != f.current -> fake_event(^f, previous, 0, [U8]{})
     buffer: fake_buffer(f, f.current) ?? {
-        fake_fail(f, "committed buffer {f.current}, which no pool made")
+        fake_fail(^f, "committed buffer {f.current}, which no pool made")
         return
     }
-    panel: fake_pixel(f, buffer, PANEL_X, PANEL_Y)
+    panel: fake_pixel(^f, buffer, PANEL_X, PANEL_Y)
     if f.phase == 0 {
         f.board = panel.copy()
         f.records.push("board: {buffer.width}x{buffer.height}, panel {panel}")
         if f.pointer == 0 {
-            fake_fail(f, "the window took no pointer")
+            fake_fail(^f, "the window took no pointer")
             return
         }
-        fake_click(f, BUTTON_X, BUTTON_Y)
+        fake_click(^f, BUTTON_X, BUTTON_Y)
         f.records.push("clicked at {BUTTON_X},{BUTTON_Y}")
         f.phase = 1
         return
@@ -223,11 +223,11 @@ fake_commit: fn(f: ^Fake) -[Env]> {
         if f.boards_after_click < BOARD_AFTER_CLICK {
             return
         }
-        fake_fail(f, "the window still shows the board")
+        fake_fail(^f, "the window still shows the board")
     }
     if panel != f.board -> f.records.push("inbox: {buffer.width}x{buffer.height}, panel {panel}")
     toplevel: f.toplevel
-    fake_event(f, toplevel, 1, [U8]{})
+    fake_event(^f, toplevel, 1, [U8]{})
     f.records.push("closed the window")
     f.phase = 2
 }
@@ -246,7 +246,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -255,20 +255,20 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
         if interface == "wl_compositor" -> f.compositor = id
         if interface == "wl_shm" {
             f.shm = id
             // wl_shm.format: ARGB8888 and XRGB8888, as every compositor.
-            fake_event(f, id, 0, fake_words([Int]{FORMAT_ARGB8888}))
-            fake_event(f, id, 0, fake_words([Int]{FORMAT_XRGB8888}))
+            fake_event(^f, id, 0, fake_words([Int]{FORMAT_ARGB8888}))
+            fake_event(^f, id, 0, fake_words([Int]{FORMAT_XRGB8888}))
         }
         if interface == "xdg_wm_base" -> f.wm_base = id
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a pointer.
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
         return
     }
@@ -309,11 +309,11 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
                 f.serial += 1
                 toplevel: f.toplevel
                 xdg_surface: f.xdg_surface
-                fake_event(f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
-                fake_event(f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
+                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
     }
 }
@@ -325,13 +325,13 @@ fake_dispatch: fn(f: ^Fake) -[Env]> {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
         if f.inbox.len() - at < size -> break
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
     if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
@@ -371,7 +371,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time]> Fake {
     }
     ^idle: 0
     loop idle < 1200 {
-        ready: net.unix_wait(f.stream, 50000000) !! {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -380,15 +380,15 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time]> Fake {
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) !! {
+        message: net.unix_receive(^f.stream, 65536) !! {
             if f.phase < 2 -> f.failures.push("receive failed: {err}")
             return f
         }
         if message.bytes.len() == 0 -> return f
         loop fd in message.fds.move() -> f.fds.push(fd)
         loop b in message.bytes -> f.inbox.push(b)
-        fake_dispatch(f)
-        fake_flush(f)
+        fake_dispatch(^f)
+        fake_flush(^f)
     }
     f.failures.push("the window went quiet")
     f

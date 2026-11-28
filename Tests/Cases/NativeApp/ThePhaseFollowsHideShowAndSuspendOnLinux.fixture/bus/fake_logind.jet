@@ -31,17 +31,17 @@ run: fn() -[FS, Net, Time]> {
     loop idle < 6000 {
         if !slept && rules.len() > 0 && files.exists("sleep.go") {
             slept = true
-            net.unix_write_all_bytes(stream, prepare_for_sleep(sent + 1, true)) !! panic("write to the app: {err}")
-            net.unix_write_all_bytes(stream, prepare_for_sleep(sent + 2, false)) !! panic("write to the app: {err}")
+            net.unix_write_all_bytes(^stream, prepare_for_sleep(sent + 1, true)) !! panic("write to the app: {err}")
+            net.unix_write_all_bytes(^stream, prepare_for_sleep(sent + 2, false)) !! panic("write to the app: {err}")
             sent += 2
         }
-        ready: net.unix_wait(stream, 10000000) !! break
+        ready: net.unix_wait(^stream, 10000000) !! break
         if !ready {
             idle += 1
             skip
         }
         idle = 0
-        got: net.unix_receive(stream, 4096) !! break
+        got: net.unix_receive(^stream, 4096) !! break
         if got.bytes.len() == 0 -> break
         loop b in got.bytes -> said.push(b)
         if !authenticated {
@@ -49,7 +49,7 @@ run: fn() -[FS, Net, Time]> {
             // BEGIN and the calls.
             line_end: crlf_at(said, 0)
             if line_end < 0 -> skip
-            net.unix_write_all_bytes(stream, "OK 0123456789abcdef0123456789abcdef\r\n".bytes()) !! panic("answer AUTH: {err}")
+            net.unix_write_all_bytes(^stream, "OK 0123456789abcdef0123456789abcdef\r\n".bytes()) !! panic("answer AUTH: {err}")
             said = said[line_end..<said.len()].copy()
             authenticated = true
         }
@@ -68,14 +68,14 @@ run: fn() -[FS, Net, Time]> {
             ^body: [U8]{}
             ^signature: ""
             if member == "Hello" {
-                put_text(body, APP)
+                put_text(^body, APP)
                 signature = "s"
             }
             if member == "AddMatch" {
                 asked: body_of(m)
                 rules.push(String.from_bytes_lossy(asked[4..<(4 + word(asked, 0))].copy()))
             }
-            net.unix_write_all_bytes(stream, reply(sent, word(m, 8), signature, body)) !! panic("answer the app: {err}")
+            net.unix_write_all_bytes(^stream, reply(sent, word(m, 8), signature, body)) !! panic("answer the app: {err}")
         }
     }
     files.write("heard.txt", "{members.join(" ")}\n{rules.join("\n")}\n") !! panic("write heard.txt: {err}")
@@ -84,11 +84,11 @@ run: fn() -[FS, Net, Time]> {
 // The bus's answer `serial` to the app's call `to`.
 reply: fn(serial: Int, to: Int, signature: String, body: [U8]) -> [U8] {
     ^out: start(2, serial)
-    field_word(out, 5, to)
-    field_text(out, 6, 115, APP)
-    field_text(out, 7, 115, "org.freedesktop.DBus")
-    if signature != "" -> field_signature(out, 8, signature)
-    finish(out, body)
+    field_word(^out, 5, to)
+    field_text(^out, 6, 115, APP)
+    field_text(^out, 7, 115, "org.freedesktop.DBus")
+    if signature != "" -> field_signature(^out, 8, signature)
+    finish(^out, body)
     out
 }
 
@@ -96,14 +96,14 @@ reply: fn(serial: Int, to: Int, signature: String, body: [U8]) -> [U8] {
 // woke.
 prepare_for_sleep: fn(serial: Int, sleeping: Bool) -> [U8] {
     ^out: start(4, serial)
-    field_text(out, 1, 111, "/org/freedesktop/login1")
-    field_text(out, 2, 115, "org.freedesktop.login1.Manager")
-    field_text(out, 3, 115, "PrepareForSleep")
-    field_text(out, 7, 115, LOGIND)
-    field_signature(out, 8, "b")
+    field_text(^out, 1, 111, "/org/freedesktop/login1")
+    field_text(^out, 2, 115, "org.freedesktop.login1.Manager")
+    field_text(^out, 3, 115, "PrepareForSleep")
+    field_text(^out, 7, 115, LOGIND)
+    field_signature(^out, 8, "b")
     ^body: [U8]{}
-    put_word(body, if sleeping -> 1 else -> 0)
-    finish(out, body)
+    put_word(^body, if sleeping -> 1 else -> 0)
+    finish(^out, body)
     out
 }
 
@@ -111,35 +111,35 @@ prepare_for_sleep: fn(serial: Int, sleeping: Bool) -> [U8] {
 // `finish` fills in the lengths.
 start: fn(kind: Int, serial: Int) -> [U8] {
     ^out: [U8]{U8{108}, U8{kind}, U8{0}, U8{1}}
-    put_word(out, 0)
-    put_word(out, serial)
-    put_word(out, 0)
+    put_word(^out, 0)
+    put_word(^out, serial)
+    put_word(^out, 0)
     out
 }
 
 // Ends the header fields of `out` and adds `body`.
 finish: fn(out: ^[U8], body: [U8]) {
-    set_word(out, 12, out.len() - 16)
-    pad(out, 8)
-    set_word(out, 4, body.len())
+    set_word(^out, 12, out.len() - 16)
+    pad(^out, 8)
+    set_word(^out, 4, body.len())
     loop b in body -> out.push(b)
 }
 
 // A header field `code` holding a string (115) or an object path (111).
 field_text: fn(out: ^[U8], code: Int, kind: Int, text: String) {
-    field_head(out, code, kind)
-    put_text(out, text)
+    field_head(^out, code, kind)
+    put_text(^out, text)
 }
 
 // A header field `code` holding a number.
 field_word: fn(out: ^[U8], code: Int, n: Int) {
-    field_head(out, code, 117)
-    put_word(out, n)
+    field_head(^out, code, 117)
+    put_word(^out, n)
 }
 
 // A header field `code` holding a signature.
 field_signature: fn(out: ^[U8], code: Int, signature: String) {
-    field_head(out, code, 103)
+    field_head(^out, code, 103)
     out.push(U8{signature.len()})
     loop b in signature.bytes() -> out.push(b)
     out.push(U8{0})
@@ -148,7 +148,7 @@ field_signature: fn(out: ^[U8], code: Int, signature: String) {
 // A header field's code and the signature of its value, the one type
 // `kind`, from an 8-byte boundary.
 field_head: fn(out: ^[U8], code: Int, kind: Int) {
-    pad(out, 8)
+    pad(^out, 8)
     out.push(U8{code})
     out.push(U8{1})
     out.push(U8{kind})
@@ -157,8 +157,8 @@ field_head: fn(out: ^[U8], code: Int, kind: Int) {
 
 // A string: its length, its bytes and a NUL, from a 4-byte boundary.
 put_text: fn(out: ^[U8], text: String) {
-    pad(out, 4)
-    put_word(out, text.len())
+    pad(^out, 4)
+    put_word(^out, text.len())
     loop b in text.bytes() -> out.push(b)
     out.push(U8{0})
 }

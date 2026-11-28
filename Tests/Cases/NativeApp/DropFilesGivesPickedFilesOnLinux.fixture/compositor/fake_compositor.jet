@@ -67,7 +67,7 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values -> fake_put(^out, value)
     out
 }
 
@@ -79,7 +79,7 @@ fake_u32: fn(bytes: [U8], at: Int) -> Int {
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
+    fake_put(^out, bytes.len() + 1)
     loop b in bytes -> out.push(b)
     out.push(U8{0})
     loop out.len() %% 4 != 0 -> out.push(U8{0})
@@ -93,8 +93,8 @@ fake_string: fn(bytes: [U8], at: Int) -> String {
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
     loop b in args -> f.out.push(b)
 }
 
@@ -104,7 +104,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
+    net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
         if f.phase < 2 -> f.failures.push("send failed: {err}")
         return
     }
@@ -120,7 +120,7 @@ fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
     ^at: 0
     loop at < bytes.len() {
         wrote: fd.write(bytes[at..<bytes.len()].copy(), WAIT_NS) !! {
-            fake_fail(f, "pipe write failed: {err}")
+            fake_fail(^f, "pipe write failed: {err}")
             return
         }
         at += wrote
@@ -132,13 +132,13 @@ fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
 fake_drag: fn(f: ^Fake) {
     device: f.device
     surface: f.surface
-    fake_event(f, device, 0, fake_words([Int]{OFFER}))
-    fake_event(f, OFFER, 0, fake_text("text/uri-list"))
+    fake_event(^f, device, 0, fake_words([Int]{OFFER}))
+    fake_event(^f, OFFER, 0, fake_text("text/uri-list"))
     f.serial += 1
     f.enter_serial = f.serial
-    fake_event(f, device, 1, fake_words([Int]{f.serial, surface, 10 * 256, 20 * 256, OFFER}))
-    fake_event(f, device, 3, fake_words([Int]{1000, DROP_X * 256, DROP_Y * 256}))
-    fake_event(f, device, 4, [U8]{})
+    fake_event(^f, device, 1, fake_words([Int]{f.serial, surface, 10 * 256, 20 * 256, OFFER}))
+    fake_event(^f, device, 3, fake_words([Int]{1000, DROP_X * 256, DROP_Y * 256}))
+    fake_event(^f, device, 4, [U8]{})
 }
 
 // A commit of the window's surface: its frame callbacks are done, and the
@@ -149,20 +149,20 @@ fake_commit: fn(f: ^Fake) {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current -> fake_event(^f, previous, 0, [U8]{})
     }
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks -> fake_event(^f, id, 0, fake_words([Int]{f.commits}))
     if f.current == 0 || f.phase != 0 {
         return
     }
     if f.device == 0 {
-        fake_fail(f, "the window took no data device")
+        fake_fail(^f, "the window took no data device")
         return
     }
     f.records.push("the window shows its first frame")
-    fake_drag(f)
+    fake_drag(^f)
     f.records.push("dropped 4 URIs at {DROP_X},{DROP_Y}")
     f.phase = 1
 }
@@ -174,7 +174,7 @@ fake_commit: fn(f: ^Fake) {
 fake_offer: fn(f: ^Fake, opcode: Int, body: [U8]) -[Env]> {
     if opcode == 0 {
         if fake_u32(body, 0) != f.enter_serial {
-            fake_fail(f, "the offer accepted at serial {fake_u32(body, 0)}, not its enter's {f.enter_serial}")
+            fake_fail(^f, "the offer accepted at serial {fake_u32(body, 0)}, not its enter's {f.enter_serial}")
         }
         kind: fake_string(body, 4)
         f.records.push("the offer accepted as {if kind == "" -> "nothing" else -> kind}")
@@ -182,16 +182,16 @@ fake_offer: fn(f: ^Fake, opcode: Int, body: [U8]) -[Env]> {
     if opcode == 1 {
         f.records.push("the offer received as {fake_string(body, 0)}")
         fd: f.fds.pop() ?? {
-            fake_fail(f, "receive without a descriptor")
+            fake_fail(^f, "receive without a descriptor")
             return
         }
-        fake_write_all(f, fd, f.uris.bytes())
+        fake_write_all(^f, fd, f.uris.bytes())
     }
     if opcode == 2 -> f.records.push("the offer destroyed")
     if opcode == 3 {
         f.records.push("the offer finished")
         toplevel: f.toplevel
-        fake_event(f, toplevel, 1, [U8]{})
+        fake_event(^f, toplevel, 1, [U8]{})
         f.records.push("closed the window")
         f.phase = 2
     }
@@ -214,7 +214,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -223,18 +223,18 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
         if interface == "wl_compositor" -> f.compositor = id
         if interface == "wl_shm" {
             f.shm = id
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
         if interface == "xdg_wm_base" -> f.wm_base = id
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a pointer.
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
         if interface == "wl_data_device_manager" -> f.manager = id
         return
@@ -245,7 +245,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
     }
     if object == f.shm && opcode == 0 {
         fd: f.fds.pop() ?? {
-            fake_fail(f, "create_pool without a descriptor")
+            fake_fail(^f, "create_pool without a descriptor")
             return
         }
         f.pool_fds.push(fd)
@@ -263,12 +263,12 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         // get_data_device(id, seat).
         f.device = fake_u32(body, 0)
         if fake_u32(body, 4) != f.seat {
-            fake_fail(f, "a data device for object {fake_u32(body, 4)}, not the seat")
+            fake_fail(^f, "a data device for object {fake_u32(body, 4)}, not the seat")
         }
         return
     }
     if object == OFFER {
-        fake_offer(f, opcode, body)
+        fake_offer(^f, opcode, body)
         return
     }
     if object == f.surface {
@@ -281,11 +281,11 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
                 f.serial += 1
                 toplevel: f.toplevel
                 xdg_surface: f.xdg_surface
-                fake_event(f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
-                fake_event(f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
+                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
     }
 }
@@ -297,13 +297,13 @@ fake_dispatch: fn(f: ^Fake) -[Env]> {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
         if f.inbox.len() - at < size -> break
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
     if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
@@ -343,7 +343,7 @@ fake_serve: fn(listener: net.UnixListener, uris: String) -[Env, Net, Time]> Fake
     }
     ^idle: 0
     loop idle < 1200 {
-        ready: net.unix_wait(f.stream, 50000000) !! {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -352,15 +352,15 @@ fake_serve: fn(listener: net.UnixListener, uris: String) -[Env, Net, Time]> Fake
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) !! {
+        message: net.unix_receive(^f.stream, 65536) !! {
             if f.phase < 2 -> f.failures.push("receive failed: {err}")
             return f
         }
         if message.bytes.len() == 0 -> return f
         loop fd in message.fds.move() -> f.fds.insert(0, fd)
         loop b in message.bytes -> f.inbox.push(b)
-        fake_dispatch(f)
-        fake_flush(f)
+        fake_dispatch(^f)
+        fake_flush(^f)
     }
     f.failures.push("the window went quiet")
     f

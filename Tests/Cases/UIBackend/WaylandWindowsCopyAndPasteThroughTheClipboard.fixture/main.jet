@@ -75,7 +75,7 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values -> fake_put(^out, value)
     out
 }
 
@@ -87,7 +87,7 @@ fake_u32: fn(bytes: [U8], at: Int) -> Int {
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
+    fake_put(^out, bytes.len() + 1)
     loop b in bytes -> out.push(b)
     out.push(U8{0})
     loop out.len() %% 4 != 0 -> out.push(U8{0})
@@ -101,8 +101,8 @@ fake_string: fn(bytes: [U8], at: Int) -> String {
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
     loop b in args -> f.out.push(b)
 }
 
@@ -112,7 +112,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
+    net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
         if !f.closed -> f.failures.push("send failed: {err}")
         return
     }
@@ -136,7 +136,7 @@ fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
     loop at < bytes.len() {
         end: if at + 4096 < bytes.len() -> at + 4096 else -> bytes.len()
         wrote: fd.write(bytes[at..<end].copy(), WAIT_NS) !! {
-            fake_fail(f, "pipe write failed: {err}")
+            fake_fail(^f, "pipe write failed: {err}")
             return
         }
         at += wrote
@@ -148,7 +148,7 @@ fake_read_all: fn(f: ^Fake, fd: sys.Fd) -[Env]> [U8] {
     ^bytes: [U8]{}
     loop {
         chunk: fd.read(65536, WAIT_NS) !! {
-            fake_fail(f, "pipe read failed: {err}")
+            fake_fail(^f, "pipe read failed: {err}")
             return bytes
         }
         if chunk.len() == 0 -> break
@@ -161,8 +161,8 @@ fake_read_all: fn(f: ^Fake, fd: sys.Fd) -[Env]> [U8] {
 fake_send_fd: fn(f: ^Fake, fd: ^^sys.Fd) -[Net, Time]> {
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{fd}) !! {
-        fake_fail(f, "send with a descriptor failed: {err}")
+    net.unix_send(^f.stream, out, [sys.Fd]{fd}) !! {
+        fake_fail(^f, "send with a descriptor failed: {err}")
         return
     }
 }
@@ -172,20 +172,20 @@ fake_send_fd: fn(f: ^Fake, fd: ^^sys.Fd) -[Net, Time]> {
 // wl_data_source.send, and reads it to its end.
 fake_paste_copy: fn(f: ^Fake, source: Int, serial: Int) -[Env, Net, Time]> {
     if serial != f.focus_serial {
-        fake_fail(f, "set_selection at serial {serial}, not the focus serial {f.focus_serial}")
+        fake_fail(^f, "set_selection at serial {serial}, not the focus serial {f.focus_serial}")
     }
     f.source = source
     f.records.push("copy offers {f.source_types.join(",")}")
-    fake_flush(f)
+    fake_flush(^f)
     ^ends: sys.open_pipe() !! {
-        fake_fail(f, "pipe: {err}")
+        fake_fail(^f, "pipe: {err}")
         return
     }
     writer: ends.pop() ?? return
     reader: ends.pop() ?? return
-    fake_event(f, source, 1, fake_text("UTF8_STRING"))
-    fake_send_fd(f, writer)
-    bytes: fake_read_all(f, reader)
+    fake_event(^f, source, 1, fake_text("UTF8_STRING"))
+    fake_send_fd(^f, writer)
+    bytes: fake_read_all(^f, reader)
     text: String.from_bytes(bytes) !! "not UTF-8"
     f.records.push("copied {bytes.len()} bytes, as sent: {text == "copied:{digits(900)}"}")
     f.phase = 2
@@ -198,11 +198,11 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current -> fake_event(^f, previous, 0, [U8]{})
     }
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks -> fake_event(^f, id, 0, fake_words([Int]{f.commits}))
     if f.current == 0 || f.commits < f.due_commit {
         return
     }
@@ -213,26 +213,26 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
         f.serial += 1
         f.focus_serial = f.serial
         surface: f.surface
-        fake_event(f, keyboard, 1, fake_words([Int]{f.serial, surface, 0}))
-        fake_event(f, device, 0, fake_words([Int]{FIRST_OFFER}))
-        fake_event(f, FIRST_OFFER, 0, fake_text("text/html"))
-        fake_event(f, FIRST_OFFER, 0, fake_text("UTF8_STRING"))
-        fake_event(f, FIRST_OFFER, 0, fake_text("text/plain;charset=utf-8"))
-        fake_event(f, device, 5, fake_words([Int]{FIRST_OFFER}))
+        fake_event(^f, keyboard, 1, fake_words([Int]{f.serial, surface, 0}))
+        fake_event(^f, device, 0, fake_words([Int]{FIRST_OFFER}))
+        fake_event(^f, FIRST_OFFER, 0, fake_text("text/html"))
+        fake_event(^f, FIRST_OFFER, 0, fake_text("UTF8_STRING"))
+        fake_event(^f, FIRST_OFFER, 0, fake_text("text/plain;charset=utf-8"))
+        fake_event(^f, device, 5, fake_words([Int]{FIRST_OFFER}))
         f.phase = 1
         return
     }
     if f.phase == 2 {
         // Another client copies an image; a key asks the window to look.
         source: f.source
-        fake_event(f, source, 2, [U8]{})
-        fake_event(f, device, 0, fake_words([Int]{SECOND_OFFER}))
-        fake_event(f, SECOND_OFFER, 0, fake_text("image/png"))
-        fake_event(f, device, 5, fake_words([Int]{SECOND_OFFER}))
+        fake_event(^f, source, 2, [U8]{})
+        fake_event(^f, device, 0, fake_words([Int]{SECOND_OFFER}))
+        fake_event(^f, SECOND_OFFER, 0, fake_text("image/png"))
+        fake_event(^f, device, 5, fake_words([Int]{SECOND_OFFER}))
         f.serial += 1
-        fake_event(f, keyboard, 3, fake_words([Int]{f.serial, 1000, 30, 1}))
+        fake_event(^f, keyboard, 3, fake_words([Int]{f.serial, 1000, 30, 1}))
         f.serial += 1
-        fake_event(f, keyboard, 3, fake_words([Int]{f.serial, 1001, 30, 0}))
+        fake_event(^f, keyboard, 3, fake_words([Int]{f.serial, 1001, 30, 0}))
         f.phase = 3
         f.due_commit = f.commits + 2
         return
@@ -240,7 +240,7 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
     if f.phase == 3 {
         toplevel: f.toplevel
         f.closed = true
-        fake_event(f, toplevel, 1, [U8]{})
+        fake_event(^f, toplevel, 1, [U8]{})
         f.phase = 4
     }
 }
@@ -259,7 +259,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -268,18 +268,18 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
         if interface == "wl_compositor" -> f.compositor = id
         if interface == "wl_shm" {
             f.shm = id
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
         if interface == "xdg_wm_base" -> f.wm_base = id
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a keyboard.
-            fake_event(f, id, 0, fake_words([Int]{2}))
+            fake_event(^f, id, 0, fake_words([Int]{2}))
         }
         if interface == "wl_data_device_manager" -> f.manager = id
         return
@@ -290,7 +290,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
     }
     if object == f.shm && opcode == 0 {
         fd: f.fds.pop() ?? {
-            fake_fail(f, "create_pool without a descriptor")
+            fake_fail(^f, "create_pool without a descriptor")
             return
         }
         f.pool_fds.push(fd)
@@ -313,7 +313,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         if opcode == 1 {
             f.device = fake_u32(body, 0)
             if fake_u32(body, 4) != f.seat {
-                fake_fail(f, "a data device for object {fake_u32(body, 4)}, not the seat")
+                fake_fail(^f, "a data device for object {fake_u32(body, 4)}, not the seat")
             }
         }
         if opcode == 0 {
@@ -323,7 +323,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         return
     }
     if object == f.device && opcode == 1 {
-        fake_paste_copy(f, fake_u32(body, 0), fake_u32(body, 4))
+        fake_paste_copy(^f, fake_u32(body, 0), fake_u32(body, 4))
         return
     }
     if object == f.source && f.source != 0 {
@@ -338,10 +338,10 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
             kind: fake_string(body, 0)
             f.records.push("{which} offer received as {kind}")
             fd: f.fds.pop() ?? {
-                fake_fail(f, "receive without a descriptor")
+                fake_fail(^f, "receive without a descriptor")
                 return
             }
-            fake_write_all(f, fd, "pasted:{digits(600)}".bytes())
+            fake_write_all(^f, fd, "pasted:{digits(600)}".bytes())
         }
         if opcode == 2 -> f.records.push("{which} offer destroyed")
         return
@@ -356,11 +356,11 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
                 f.serial += 1
                 toplevel: f.toplevel
                 xdg_surface: f.xdg_surface
-                fake_event(f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
-                fake_event(f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
+                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
     }
 }
@@ -372,13 +372,13 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
         if f.inbox.len() - at < size -> break
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
     if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
@@ -421,7 +421,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) !! {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -430,15 +430,15 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) !! {
+        message: net.unix_receive(^f.stream, 65536) !! {
             if !f.closed -> f.failures.push("receive failed: {err}")
             return f
         }
         if message.bytes.len() == 0 -> return f
         loop fd in message.fds.move() { f.fds.insert(0, fd) }
         loop b in message.bytes -> f.inbox.push(b)
-        fake_dispatch(f)
-        fake_flush(f)
+        fake_dispatch(^f)
+        fake_flush(^f)
     }
     f.failures.push("the window went quiet")
     f

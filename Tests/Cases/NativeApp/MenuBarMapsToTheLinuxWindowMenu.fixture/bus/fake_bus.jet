@@ -35,15 +35,15 @@ run: fn() -[FS, Net, Time]> {
     loop idle < 6000 {
         if clicking && files.exists("first.frame") {
             clicking = false
-            net.unix_write_all_bytes(stream, click(CLICK, id_of(heard, "New Task"))) !! panic("write to the app: {err}")
+            net.unix_write_all_bytes(^stream, click(CLICK, id_of(heard, "New Task"))) !! panic("write to the app: {err}")
         }
-        ready: net.unix_wait(stream, 10000000) !! break
+        ready: net.unix_wait(^stream, 10000000) !! break
         if !ready {
             idle += 1
             skip
         }
         idle = 0
-        got: net.unix_receive(stream, 4096) !! break
+        got: net.unix_receive(^stream, 4096) !! break
         if got.bytes.len() == 0 -> break
         loop b in got.bytes -> said.push(b)
         if !authenticated {
@@ -51,7 +51,7 @@ run: fn() -[FS, Net, Time]> {
             // BEGIN and the calls.
             line_end: crlf_at(said, 0)
             if line_end < 0 -> skip
-            net.unix_write_all_bytes(stream, "OK 0123456789abcdef0123456789abcdef\r\n".bytes()) !! panic("answer AUTH: {err}")
+            net.unix_write_all_bytes(^stream, "OK 0123456789abcdef0123456789abcdef\r\n".bytes()) !! panic("answer AUTH: {err}")
             said = said[line_end..<said.len()].copy()
             authenticated = true
         }
@@ -82,7 +82,7 @@ run: fn() -[FS, Net, Time]> {
                 clicking = true
             }
             if out.len() > 0 {
-                net.unix_write_all_bytes(stream, out) !! panic("write to the app: {err}")
+                net.unix_write_all_bytes(^stream, out) !! panic("write to the app: {err}")
             }
         }
     }
@@ -110,14 +110,14 @@ Reader: struct {
 align: fn(r: ^Reader, to: Int) { r.at = aligned(r.at, to) }
 
 read_word: fn(r: ^Reader) -> Int {
-    align(r, 4)
+    align(^r, 4)
     n: word(r.bytes, r.at)
     r.at += 4
     n
 }
 
 read_text: fn(r: ^Reader) -> String {
-    length: read_word(r)
+    length: read_word(^r)
     text: String.from_bytes_lossy(r.bytes[r.at..<(r.at + length)].copy())
     r.at += length + 1
     text
@@ -133,12 +133,12 @@ read_signature: fn(r: ^Reader) -> String {
 // A `(ia{sv}av)` menu entry: its label, or `-` for a separator, then its
 // keys in brackets; and its submenu.
 entry_of: fn(r: ^Reader) -> {head: String, below: String} {
-    align(r, 8)
-    _: read_word(r)
+    align(^r, 8)
+    _: read_word(^r)
     ^label: ""
     ^keys: ""
-    length: read_word(r)
-    align(r, 8)
+    length: read_word(^r)
+    align(^r, 8)
     end: r.at + length
     loop r.at < end {
         align(r, 8)
@@ -166,7 +166,7 @@ entry_of: fn(r: ^Reader) -> {head: String, below: String} {
             _: read_word(r)
         }
     }
-    {head: "{label}{keys}", below: children_of(r)}
+    {head: "{label}{keys}", below: children_of(^r)}
 }
 
 // An entry as heard.txt shows it: its submenu in parentheses after it.
@@ -178,12 +178,12 @@ shown: fn(entry: {head: String, below: String}) -> String {
 // The `av` children of a menu entry, each a `(ia{sv}av)` entry in a
 // variant, separated by ` | `.
 children_of: fn(r: ^Reader) -> String {
-    length: read_word(r)
+    length: read_word(^r)
     end: r.at + length
     ^parts: [String]{}
     loop r.at < end {
-        _: read_signature(r)
-        parts.push(shown(entry_of(r)))
+        _: read_signature(^r)
+        parts.push(shown(entry_of(^r)))
     }
     parts.join(" | ")
 }
@@ -191,24 +191,24 @@ children_of: fn(r: ^Reader) -> String {
 // The bus's answer `serial` to the app's call `to`.
 reply: fn(serial: Int, to: Int, signature: String, body: [U8]) -> [U8] {
     ^out: start(2, serial)
-    field_word(out, 5, to)
-    field_text(out, 6, 115, APP)
-    field_text(out, 7, 115, "org.freedesktop.DBus")
-    if signature != "" -> field_signature(out, 8, signature)
-    finish(out, body)
+    field_word(^out, 5, to)
+    field_text(^out, 6, 115, APP)
+    field_text(^out, 7, 115, "org.freedesktop.DBus")
+    if signature != "" -> field_signature(^out, 8, signature)
+    finish(^out, body)
     out
 }
 
 // The desktop's call `serial` to the app's menu.
 menu_call: fn(serial: Int, member: String, signature: String, body: [U8]) -> [U8] {
     ^out: start(1, serial)
-    field_text(out, 1, 111, "/MenuBar")
-    field_text(out, 2, 115, "com.canonical.dbusmenu")
-    field_text(out, 3, 115, member)
-    field_text(out, 6, 115, APP)
-    field_text(out, 7, 115, ":1.7")
-    field_signature(out, 8, signature)
-    finish(out, body)
+    field_text(^out, 1, 111, "/MenuBar")
+    field_text(^out, 2, 115, "com.canonical.dbusmenu")
+    field_text(^out, 3, 115, member)
+    field_text(^out, 6, 115, APP)
+    field_text(^out, 7, 115, ":1.7")
+    field_signature(^out, 8, signature)
+    finish(^out, body)
     out
 }
 
@@ -216,24 +216,24 @@ menu_call: fn(serial: Int, member: String, signature: String, body: [U8]) -> [U8
 // property (none named).
 get_layout: fn(serial: Int) -> [U8] {
     ^body: [U8]{}
-    put_word(body, 0)
-    put_word(body, -1)
-    put_word(body, 0)
+    put_word(^body, 0)
+    put_word(^body, -1)
+    put_word(^body, 0)
     menu_call(serial, "GetLayout", "iias", body)
 }
 
 // A click on the menu item `id`: an Event "clicked" with data 0 at time 0.
 click: fn(serial: Int, id: Int) -> [U8] {
     ^body: [U8]{}
-    put_word(body, id)
-    put_text(body, "clicked")
+    put_word(^body, id)
+    put_text(^body, "clicked")
     // A variant holding an int32: its signature "i", then the number.
     body.push(U8{1})
     body.push(U8{105})
     body.push(U8{0})
-    pad(body, 4)
-    put_word(body, 0)
-    put_word(body, 0)
+    pad(^body, 4)
+    put_word(^body, 0)
+    put_word(^body, 0)
     menu_call(serial, "Event", "isvu", body)
 }
 
@@ -241,35 +241,35 @@ click: fn(serial: Int, id: Int) -> [U8] {
 // `finish` fills in the lengths.
 start: fn(kind: Int, serial: Int) -> [U8] {
     ^out: [U8]{U8{108}, U8{kind}, U8{0}, U8{1}}
-    put_word(out, 0)
-    put_word(out, serial)
-    put_word(out, 0)
+    put_word(^out, 0)
+    put_word(^out, serial)
+    put_word(^out, 0)
     out
 }
 
 // Ends the header fields of `out` and adds `body`.
 finish: fn(out: ^[U8], body: [U8]) {
-    set_word(out, 12, out.len() - 16)
-    pad(out, 8)
-    set_word(out, 4, body.len())
+    set_word(^out, 12, out.len() - 16)
+    pad(^out, 8)
+    set_word(^out, 4, body.len())
     loop b in body -> out.push(b)
 }
 
 // A header field `code` holding a string (115) or an object path (111).
 field_text: fn(out: ^[U8], code: Int, kind: Int, text: String) {
-    field_head(out, code, kind)
-    put_text(out, text)
+    field_head(^out, code, kind)
+    put_text(^out, text)
 }
 
 // A header field `code` holding a number.
 field_word: fn(out: ^[U8], code: Int, n: Int) {
-    field_head(out, code, 117)
-    put_word(out, n)
+    field_head(^out, code, 117)
+    put_word(^out, n)
 }
 
 // A header field `code` holding a signature.
 field_signature: fn(out: ^[U8], code: Int, signature: String) {
-    field_head(out, code, 103)
+    field_head(^out, code, 103)
     out.push(U8{signature.len()})
     loop b in signature.bytes() -> out.push(b)
     out.push(U8{0})
@@ -278,7 +278,7 @@ field_signature: fn(out: ^[U8], code: Int, signature: String) {
 // A header field's code and the signature of its value, the one type
 // `kind`, from an 8-byte boundary.
 field_head: fn(out: ^[U8], code: Int, kind: Int) {
-    pad(out, 8)
+    pad(^out, 8)
     out.push(U8{code})
     out.push(U8{1})
     out.push(U8{kind})
@@ -287,8 +287,8 @@ field_head: fn(out: ^[U8], code: Int, kind: Int) {
 
 // A string: its length, its bytes and a NUL, from a 4-byte boundary.
 put_text: fn(out: ^[U8], text: String) {
-    pad(out, 4)
-    put_word(out, text.len())
+    pad(^out, 4)
+    put_word(^out, text.len())
     loop b in text.bytes() -> out.push(b)
     out.push(U8{0})
 }

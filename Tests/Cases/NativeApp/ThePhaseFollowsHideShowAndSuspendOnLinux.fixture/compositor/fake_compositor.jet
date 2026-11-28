@@ -62,7 +62,7 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values -> fake_put(^out, value)
     out
 }
 
@@ -74,7 +74,7 @@ fake_u32: fn(bytes: [U8], at: Int) -> Int {
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
+    fake_put(^out, bytes.len() + 1)
     loop b in bytes -> out.push(b)
     out.push(U8{0})
     loop out.len() %% 4 != 0 -> out.push(U8{0})
@@ -88,8 +88,8 @@ fake_string: fn(bytes: [U8], at: Int) -> String {
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
     loop b in args -> f.out.push(b)
 }
 
@@ -99,7 +99,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
+    net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
         if f.phase < 4 -> f.failures.push("send failed: {err}")
         return
     }
@@ -116,14 +116,14 @@ fake_configure: fn(f: ^Fake, states: [Int]) {
     toplevel: f.toplevel
     xdg_surface: f.xdg_surface
     ^args: fake_words([Int]{200, 100, states.len() * 4})
-    loop state in states -> fake_put(args, state)
-    fake_event(f, toplevel, 0, args)
-    fake_event(f, xdg_surface, 0, fake_words([Int]{f.serial}))
+    loop state in states -> fake_put(^args, state)
+    fake_event(^f, toplevel, 0, args)
+    fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
 }
 
 fake_close: fn(f: ^Fake) {
     toplevel: f.toplevel
-    fake_event(f, toplevel, 1, [U8]{})
+    fake_event(^f, toplevel, 1, [U8]{})
     f.records.push("closed the window")
     f.phase = 4
 }
@@ -134,18 +134,18 @@ fake_commit: fn(f: ^Fake) {
     f.commits += 1
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks -> fake_event(^f, id, 0, fake_words([Int]{f.commits}))
     if f.attached == 0 {
         return
     }
     attached: f.attached
     f.attached = 0
-    fake_event(f, attached, 0, [U8]{})
+    fake_event(^f, attached, 0, [U8]{})
     if f.phase != 0 {
         return
     }
     f.records.push("the window showed its first frame")
-    fake_configure(f, [Int]{ACTIVATED, SUSPENDED})
+    fake_configure(^f, [Int]{ACTIVATED, SUSPENDED})
     f.records.push("suspended the window")
     f.phase = 1
     f.checked = 0
@@ -161,29 +161,29 @@ fake_heard: fn(f: ^Fake, heard: String) -[FS.Read]> Bool {
     }
     f.checked += 1
     if f.checked < CHECKS_PER_STEP -> return false
-    fake_fail(f, "the app never heard `{heard}`")
-    fake_close(f)
+    fake_fail(^f, "the app never heard `{heard}`")
+    fake_close(^f)
     false
 }
 
 fake_step: fn(f: ^Fake) -[FS]> {
-    if f.phase == 1 && fake_heard(f, "\n2 VisibilityChanged:") {
-        fake_configure(f, [Int]{ACTIVATED})
+    if f.phase == 1 && fake_heard(^f, "\n2 VisibilityChanged:") {
+        fake_configure(^f, [Int]{ACTIVATED})
         f.records.push("showed the window again")
         f.phase = 2
         return
     }
-    if f.phase == 2 && fake_heard(f, "\n3 VisibilityChanged:") {
+    if f.phase == 2 && fake_heard(^f, "\n3 VisibilityChanged:") {
         files.write("sleep.go", "") !! {
-            fake_fail(f, "writing sleep.go failed: {err}")
-            fake_close(f)
+            fake_fail(^f, "writing sleep.go failed: {err}")
+            fake_close(^f)
             return
         }
         f.records.push("wrote sleep.go")
         f.phase = 3
         return
     }
-    if f.phase == 3 && fake_heard(f, "\n5 Woke:") -> fake_close(f)
+    if f.phase == 3 && fake_heard(^f, "\n5 Woke:") -> fake_close(^f)
 }
 
 fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
@@ -200,7 +200,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -209,17 +209,17 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
         if interface == "wl_compositor" -> f.compositor = id
         // wl_shm.format: ARGB8888 and XRGB8888, as every compositor.
         if interface == "wl_shm" {
-            fake_event(f, id, 0, fake_words([Int]{0}))
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{0}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
         if interface == "xdg_wm_base" -> f.wm_base = id
         // wl_seat.capabilities: none, so the focus never moves.
-        if interface == "wl_seat" -> fake_event(f, id, 0, fake_words([Int]{0}))
+        if interface == "wl_seat" -> fake_event(^f, id, 0, fake_words([Int]{0}))
         return
     }
     if object == f.compositor && opcode == 0 {
@@ -241,10 +241,10 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
             if !f.configured {
                 // The initial commit: the first configure, activated.
                 f.configured = true
-                fake_configure(f, [Int]{ACTIVATED})
+                fake_configure(^f, [Int]{ACTIVATED})
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
     }
 }
@@ -256,13 +256,13 @@ fake_dispatch: fn(f: ^Fake) {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
         if f.inbox.len() - at < size -> break
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
     if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
@@ -294,7 +294,7 @@ fake_serve: fn(listener: net.UnixListener) -[FS, Net, Time]> Fake {
     }
     ^idle: 0
     loop idle < 1200 {
-        ready: net.unix_wait(f.stream, 50000000) !! {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
