@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115560,
+    "rev": 115561,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -65037,8 +65037,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:10.503Z",
-      "updated": "2026-11-28T15:06:27.088Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-28T17:01:46.206Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 4
     },
     {
@@ -126523,54 +126523,77 @@
       "id": "D-VALIDATE-NAME1",
       "cardId": "c0im9zg7",
       "group": "library",
-      "title": "The outside-context check builder becomes FieldErrors.collect so the trait can be Validate",
+      "title": "The outside-context check builder is renamed FieldChecks, so Validate names only the trait",
       "situation": "",
-      "gist": "Should the external check builder become FieldErrors.collect, or remain a factory on Validate?",
-      "lesson": "A trait and a builder need not be the same type to share an entry point. A names the factory FieldErrors.collect and reserves Validate for the trait. B keeps Validate.over as a trait-level factory returning a separate builder. Both preserve field checks and accumulated errors.",
-      "explainer": "",
-      "story": "Hana wants to collect external form checks without confusing the builder value with the trait implemented by her form.",
-      "inWild": "// form.validate() returns a Result with ValidationErrors",
-      "detail": "Compiler/JetFoundation/Data/Syntax/PackageFiles.jet, TYPE_VALIDATE and TYPE_VALIDATE_BUILDER, distinguishes the public factory name Validate from the internal builder type __JetValidate. Docs/Spec/spec.md:1355-1363 defines accumulated checks and field paths. The baseline rejected at: missing on Signup with Jet.UnknownValidateField, confirming the field-name check. Its rejection is not evidence that the proposed new factory exists.\n\nB is corrected to a real trait-level factory returning a distinct builder, not a merger of trait and builder types. It must use the existing generic/static-member rules and preserve the same builder semantics. Under both options checks retain their order, pure-condition restrictions, real-field path checking and finish result: the validated T or accumulated [FieldError] failure. The trait extraction cannot silently remove those guarantees. A migrates resolved builtin references, including imports and qualified calls; it does not replace arbitrary text named Validate.over. No compatibility alias remains after cutover.",
+      "gist": "When validation becomes a trait named Validate, what should today's builder, also called Validate, be named?",
+      "lesson": "Today `Validate.over(form)` starts a builder for checks that need outside context. Planned work turns a struct's `validate` block into a trait, also named `Validate`, beside `Encode` and `Decode`. One name cannot be both. A renames the builder `FieldChecks`, beside `FieldError`.",
+      "explainer": "A trait is a contract a type implements, such as `Encode`. A builder is a value that collects steps and then produces a result. `check(condition, at: field, message)` records a `FieldError` for the named field when the condition fails.",
+      "story": "Hana's signup form has its own rules, such as a nonempty email. One rule needs outside context: an invite code allows a short password. She writes that rule at the call site with the builder, and gets every failure back at once.",
+      "inWild": "Rust's validator crate has a `Validate` trait and a separate `ValidationErrors` collection.\nC#'s FluentValidation writes rules in a separate validator class.\nRust's `Default::default()` builds the implementing type.",
+      "detail": "Today. Core defines the builder as the struct `Validate<T>` with `over`, `check` and `finish` (Core/Encoding/Validate.jet:11-31). `over` copies the value, and `finish` returns it or every `FieldError`. Sema checks that `at:` names a real field of any struct (Compiler/JetSema/Source/Sema/Registration/Validate.jet:184-230). The bare name loads the module on demand (Validate.jet:9-10).\n\nReceipt. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), probe vn2 runs this on an empty email. `Validate.over(s).check(s.email.len() > 0, at: email, \"required\").finish()` prints `1 email`.\n\nPlanned. Card c0im9zg7 moves the `validate` block into a library trait, `impl T.Validate { validate: fn(self) ValidationError! }`. D-VALIDATE-ERRLIST1=B ratified the error as `ValidationError{fields: [FieldError]}`, shared by decode and validation, keeping every failure. The extraction audit found the clash with the builder's name (Compiler/JetFoundation/Data/Syntax/PackageFiles.jet:203-205). It asks this ballot to settle it before callers migrate.\n\nThe trait's name. Its neighbors are verbs named after their one method: `Encode` with `encode`, `Decode` with `decode`, `Close` with `close` (Compiler/Prelude/Traits.jet:161, 173, 260). `Validate` with `validate` fits that set, and decode dispatches on it the same way.\n\nA, proposed. The builder struct is renamed `FieldChecks<T>`. `over`, `check` and `finish` keep their names, checks and order, and still work on any struct. Once the ratified error lands, `finish` returns `T ValidationError!`. Sema's field check moves with the type. A trait impl that wants a builder uses `FieldChecks` too, so there is one way to collect checks.\n\nA, migration, proposed. `Validate.over` gets a teaching error naming `FieldChecks.over`, with no alias period. `jet fix` gains a behavior-preserving rewrite, offered only for calls that resolved to the Core builder, so a user type named `Validate` is untouched. The repo has two callers to migrate: the example (Examples/Data/Validate.jet:31) and a negative fixture with its expected output (Tests/UI/validate_over_unknown_field.jet:7).\n\nA, finding the builder. The trait's documentation, the hover on `check`, and the error for the old spelling all point to `FieldChecks`. A search for `Validate` in the docs lands on both.\n\nB, proposed. The trait gains a provided function that never mentions `Self`: `over: fn<T>(value: T) -> Checks<T>`, where `Checks<T>` is today's builder under a hidden name. `T` is inferred from the argument, as for any generic function. B needs two new rules: generic provided functions on a trait, and calls through the trait name.\n\nB, the bound and receipts. `over` carries no `T: Validate` bound, so outside checks keep working on any struct, as today. A plain provided function runs through an implementing type (probe vn3 prints `cm`). Through the trait name, probe vn1 passes `jet check` but stops with an internal compiler error when run. A review probe of a generic provided function fails with UnknownType.\n\nB's cost. `Validate` then names both a contract and a factory unrelated to it. Because provided functions reach implementers, as vn3 shows, `Signup.over(other)` would also resolve. In Rust, `Default::default()` builds the implementing type; B's factory builds a checker for an unrelated type.\n\nC, proposed. The trait takes another verb name, `ValidateFields`, and the builder keeps `Validate.over`, so no caller changes. This amends the card's requested trait name `Validate`, and that amendment would travel with ratification. The trait's method stays `validate`.\n\nC's cost. The contract users write most, `impl Signup.ValidateFields`, gets the longer name, while the rarer outside-context builder keeps the short one. The trait name also stops matching its method, unlike `Encode` and `encode`.\n\nSources. Rust validator: https://docs.rs/validator/latest/validator/trait.Validate.html. FluentValidation: https://docs.fluentvalidation.net/en/latest/. Rust Default: https://doc.rust-lang.org/std/default/trait.Default.html.",
       "options": [
         {
           "key": "A",
-          "name": "Separate factory name",
-          "detail": "Move the builtin entry point to FieldErrors.collect. Preserve the separate builder and all check/finish behavior; migrate resolved calls without touching user-defined names.",
-          "code": "// proposed\nFieldErrors.collect(form).check(true, at: email, \"invalid\").finish()"
+          "name": "Rename the builder FieldChecks",
+          "detail": "The builder becomes `FieldChecks`, beside `FieldError`; `Validate` names only the trait. Checks, order and results are unchanged.",
+          "technical": "Rename Core's `Validate<T>` to `FieldChecks<T>` and move sema's field check with it. Teaching error for `Validate.over`; a `jet fix` rewrite for resolved calls only.",
+          "code": "// proposed\nFieldChecks.over(form).check(invite || form.password.len() >= 12, at: password, \"too short\").finish()"
         },
         {
           "key": "B",
-          "name": "Trait factory, separate builder",
-          "detail": "Let Validate.over be a trait-level factory using existing member rules and returning a distinct builder. Preserve the same accumulated checks; do not turn the trait itself into builder state.",
-          "code": "// proposed trait factory, separate returned builder\nValidate.over(form).check(true, at: email, \"invalid\").finish()"
+          "name": "The trait owns the factory",
+          "detail": "`Validate.over` stays, as a generic function on the trait that returns a separate builder for any struct.",
+          "technical": "Add `over: fn<T>(value: T) -> Checks<T>` to the trait with no `T: Validate` bound. Needs generic provided functions and calls through a trait name.",
+          "code": "// proposed: a function on the trait\nValidate.over(form).check(invite || form.password.len() >= 12, at: password, \"too short\").finish()"
+        },
+        {
+          "key": "C",
+          "name": "Name the trait ValidateFields",
+          "detail": "The builder keeps `Validate.over`; the trait takes the verb name `ValidateFields`. Amends the card's requested trait name.",
+          "technical": "Name the extracted trait `ValidateFields` with method `validate`; the builder is unchanged.",
+          "code": "// proposed\nimpl Signup.ValidateFields {\n    validate: fn(self) ValidationError! { … }\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "validator documents a Validate trait, ValidationError and ValidationErrors. It illustrates separate roles, not Jet's factory syntax. https://docs.rs/validator/latest/validator/",
-          "code": "// form.validate() returns a Result with ValidationErrors"
+          "note": "The validator crate keeps the `Validate` trait apart from its `ValidationErrors` collection. https://docs.rs/validator/latest/validator/trait.Validate.html",
+          "code": "signup.validate()?;  // Result<(), ValidationErrors>"
+        },
+        {
+          "lang": "C#",
+          "note": "FluentValidation writes rules in a validator class separate from the model. https://docs.fluentvalidation.net/en/latest/",
+          "code": "RuleFor(x => x.Email).NotEmpty();"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A distinct builder entry name separates collecting checks from implementing a type contract.",
+        "why": "A keeps `Validate` a verb-named contract like `Encode` and `Decode`. The builder gets a name that says what it collects, and nothing about checking changes.",
         "gains": [
-          "Clearer roles without another validation mechanism."
+          "Each name means one thing: a contract, or a builder.",
+          "Checks, field paths and results are unchanged."
         ],
         "losses": [
           {
-            "loss": "Renaming calls requires name-resolution-aware migration.",
-            "mitigation": "Rewrite only references resolved to the builtin factory, preserving checks, field paths and finish results; leave user names alone."
+            "loss": "`Validate.over` calls change.",
+            "mitigation": "A teaching error names `FieldChecks.over`; `jet fix` rewrites only calls resolved to the Core builder."
+          },
+          {
+            "loss": "The builder and the trait sit under different names.",
+            "mitigation": "The trait's docs, the hover on `check` and the old spelling's error all point to `FieldChecks`."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B is viable and does not merge types, but puts builder discovery into the trait namespace."
+            "reason": "B makes `Validate` name both a contract and a builder factory every implementer carries."
+          },
+          {
+            "key": "C",
+            "reason": "C gives the contract users write most the longer name, and the trait stops matching its method `validate`."
           }
         ],
-        "tradeoff": "A factory rename makes the role distinction visible."
+        "tradeoff": "One renamed builder for a trait name that matches its siblings."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -126579,76 +126602,97 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should the external check builder become FieldErrors.collect, or remain a factory on Validate?",
-        "lesson": "A trait and a builder need not be the same type to share an entry point. A names the factory FieldErrors.collect and reserves Validate for the trait. B keeps Validate.over as a trait-level factory returning a separate builder. Both preserve field checks and accumulated errors.",
+        "gist": "When validation becomes a trait named Validate, what should today's builder, also called Validate, be named?",
+        "lesson": "Today `Validate.over(form)` starts a builder for checks needing outside context. Planned work makes `Validate` a trait, like `Encode` and `Decode`. One name cannot be both. A renames the builder `FieldChecks`.",
         "trio": {
           "current": {
-            "note": "Validate.over starts an external check builder with checked field names.",
-            "code": "Validate.over(form).check(true, at: email, \"invalid\").finish()"
+            "note": "Today the builder is named `Validate`.",
+            "code": "Validate.over(form).check(form.email.len() > 0, at: email, \"required\").finish()"
           },
           "wild": {
             "lang": "Rust",
-            "note": "validator exposes a Validate trait and a distinct ValidationErrors collection.",
-            "code": "// form.validate() returns a Result with ValidationErrors"
+            "note": "validator keeps the trait and its error collection apart.",
+            "code": "signup.validate()?;  // Result<(), ValidationErrors>"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Separate factory name",
-            "gist": "Rename the entry point to FieldErrors.collect; keep Validate as the trait.",
+            "name": "Rename the builder FieldChecks",
+            "gist": "`Validate` names only the trait.",
             "gains": [
-              "The builder and type contract have distinct entry names."
+              "One meaning per name."
             ],
             "losses": [
-              "Existing resolved builder calls change."
+              "Old calls change, with an exact fix."
             ],
             "proposed": {
-              "code": "// proposed\nFieldErrors.collect(form).check(true, at: email, \"invalid\").finish()"
+              "code": "FieldChecks.over(form).check(form.email.len() > 0, at: email, \"required\").finish()"
             }
           },
           {
             "key": "B",
-            "name": "Trait factory, separate builder",
-            "gist": "Validate.over returns a separate builder; the trait itself is not the builder.",
+            "name": "The trait owns the factory",
+            "gist": "`Validate.over` becomes a trait function.",
             "gains": [
-              "One discoverable validation namespace.",
-              "No factory call-site rename."
+              "No call changes."
             ],
             "losses": [
-              "The trait API also owns a builder factory."
+              "One name for contract and builder."
             ],
             "proposed": {
-              "code": "// proposed trait factory, separate returned builder\nValidate.over(form).check(true, at: email, \"invalid\").finish()"
+              "code": "Validate.over(form).check(form.email.len() > 0, at: email, \"required\").finish()"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Name the trait ValidateFields",
+            "gist": "The builder keeps its name; the card's trait name changes.",
+            "gains": [
+              "No call changes."
+            ],
+            "losses": [
+              "The common contract gets the longer name."
+            ],
+            "proposed": {
+              "code": "impl Signup.ValidateFields { … }"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A distinct builder entry name separates collecting checks from implementing a type contract.",
+          "why": "A keeps `Validate` a contract named like `Encode`, and gives the builder its own name.",
           "gains": [
-            "Clearer roles without another validation mechanism."
+            "One meaning per name; checks unchanged."
           ],
           "losses": [
             {
-              "loss": "Renaming calls requires name-resolution-aware migration.",
-              "mitigation": "Rewrite only references resolved to the builtin factory, preserving checks, field paths and finish results; leave user names alone."
+              "loss": "`Validate.over` calls change.",
+              "mitigation": "`jet fix` rewrites resolved calls exactly."
+            },
+            {
+              "loss": "Builder and trait have different names.",
+              "mitigation": "Docs and errors point to `FieldChecks`."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B is viable and does not merge types, but puts builder discovery into the trait namespace."
+              "reason": "B gives one name two jobs."
+            },
+            {
+              "key": "C",
+              "reason": "C gives the common contract the longer name."
             }
           ],
-          "tradeoff": "A factory rename makes the role distinction visible."
+          "tradeoff": "One renamed builder, one clear trait.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "DSL, library and FFI extraction pre-build review",
           "path": "Docs/Audits/2026-11-27-dsl-library-ffi-extraction-review.md",
-          "note": "Section 2.1, attack 1, and ballot B1."
+          "note": "Section 2.1, attack 1; section 6, ballot B1."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -134137,6 +134181,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T17:01:46.206Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-VALIDATE-NAME1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:52:41.942Z",
       "by": "Orchestrator",
