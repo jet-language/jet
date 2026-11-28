@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115553,
+    "rev": 115555,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64865,7 +64865,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:08.583Z",
-      "updated": "2026-11-28T16:10:23.064Z",
+      "updated": "2026-11-28T16:29:11.839Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 8
     },
@@ -65107,6 +65107,15 @@
           "verifiedBy": null,
           "evidence": "",
           "at": "2026-11-28T01:52:53.545Z"
+        },
+        {
+          "n": 5,
+          "text": "Copying a pool (Slots) never lets two copies mint the same fresh ID for different values: after copying a pool and adding a different value to each copy, an ID minted by one copy is refused or reported stale by the other (has(id) is false and the IDs compare unequal), on O0, O1 and O2. Found by the ballot review: today both has(otherID) and ai == ci are true. Proof: a case that forks a pool, adds in each branch and checks both directions.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-11-28T16:29:19.515Z"
         }
       ],
       "refs": [
@@ -65116,9 +65125,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-28T01:52:46.426Z",
-      "updated": "2026-11-28T15:06:27.088Z",
-      "updatedBy": "owner",
-      "criteriaLastN": 4
+      "updated": "2026-11-28T16:29:19.515Z",
+      "updatedBy": "Orchestrator",
+      "criteriaLastN": 5
     },
     {
       "id": "c08b7fdg",
@@ -125069,64 +125078,73 @@
       "id": "D-PAR-FOLD1",
       "cardId": "c0mvk3ul",
       "group": "concurrency",
-      "title": "xs.par() replaces para_*, and par().fold keeps its seed, step and merge arguments",
+      "title": "The parallel fold keeps its para_ name and its three parts: a per-chunk seed function, a step and a merge, with a teaching error for a plain seed",
       "situation": "",
-      "gist": "Should the proposed par adapter keep an explicit seed factory, step and merge?",
-      "lesson": "Parallel folding makes partial results before merging them. A keeps the three callbacks at the call site. B supplies the seed factory and merge through a reducer trait. C keeps the existing para methods. All must preserve chunking, failures and effects; a parallel fold is not a promise of serial-fold equality.",
-      "explainer": "",
-      "story": "Sam needs the same reduction tree when worker count changes, while allowing callback effects to interleave.",
-      "inWild": "let total: i32 = xs.par_iter().fold(|| 0, |a, x| a + x).sum();",
-      "detail": "Compiler/JetIR/Source/BuildParallel.jet, ir_para_fold_body and ir_para_fold_try, creates one fresh seed for each nonempty 64-item chunk. It steps in ascending item order within each chunk and merges adjacent chunk results in a fixed tree. Empty input calls the seed once; a single chunk never calls merge. Compiler/JetRuntime/Source/Parallel.jet, parallel_chunk_size, uses the fixed fold chunk size.\n\nThe baseline single-chunk probe returned 11 for seed 1, steps over 1..4 and merge a*100+b, confirming that merge was not called. This is not implementation-parity evidence for the adapter.\n\nPreserve these laws under every option. Source order of results and per-chunk steps does not imply global order of callback effects; concurrent effects are not rolled back. Lowest source-index step failure wins. Seed/merge failure precedence follows the fixed chunk/tree traversal, not wall-clock completion. Preserve that precedence explicitly, including left failure before right failure at a merge node.\n\nFor partition-independent mathematical reduction, the seed must be a merge identity and merge associative; the type checker cannot prove those laws for arbitrary callbacks. Fixed grouping stabilizes worker-count changes, not serial floating-point equality or all-machine bit equality. Do not rewrite a seed factory as one shared scalar seed.",
+      "gist": "Should the parallel fold keep a seed function per chunk, take one seed value copied per chunk, or return chunk results to combine?",
+      "lesson": "`fold` walks a list once, carrying a running total from a starting value, the seed. A parallel fold splits the list into chunks, folds each on its own, then joins the chunk totals. Each chunk needs its own starting value, and something must join the results. The question is how a program supplies those two things.",
+      "explainer": "`para_fold`, `para_map`, `para_filter` and `para_partition` are Jet's parallel list methods; the owner ruled that every parallel method keeps the `para_` prefix. Chunks run on worker threads, and results keep source order. Merge must be associative and agree with the step; grouping may change, but left-to-right order never does.",
+      "story": "Noor sums prices with `prices.fold(0, fn(sum, p) { sum + p })`. To use every core she writes `prices.para_fold(fn() { 0 }, fn(sum, p) { sum + p }, fn(a, b) { a + b })`. The first argument makes each chunk's fresh start, and the last joins two chunk totals.\n\nIf she writes a plain `0` first, the error explains that each chunk needs its own start and rewrites it as `fn() { 0 }`.",
+      "inWild": "Rust's Rayon `fold` takes an identity function per chunk, then a separate `reduce` merges the partials.\nJava streams use `reduce(identity, accumulator, combiner)`, one identity value plus a combiner.\nHaskell's `foldMap` takes the merge from the result type's `Monoid` instance.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe pf1 uses 130 items, so three chunks. Subtraction as merge gives `para_fold` 4353 against a sequential -8385. Joining digit text, which is associative but not commutative, equals the sequential result. Empty input with seed function `fn() { 7 }` returns 7. Probe pf2 fails at items 70 and 10 and reports 'at 10'.\n\nMore receipts. Probe pf3 folds 70 numbers into a list of evens with `[Int]{}` as the seed and prints 35 and 70. `jet build --target web pf1.jet` succeeds. Two gaps exist today. A step with a written `-> [Int]` return is refused with a type mismatch. A Unit accumulator, as in `[Int]{1, 2}.para_fold(fn() {}, fn(a, x) {}, fn(a, b) {})`, is an internal error.\n\nToday's contract. `para_fold(seed_factory, step, merge)` makes a fresh accumulator per chunk, steps each chunk in source order, and merges partials in a fixed adjacent-pair tree (Docs/Spec/spec.md:5389-5394). Folds use exactly 64-item chunks; the other methods use at most 64 (Compiler/JetRuntime/Source/Parallel.jet:27-35). The lowest failing source index wins (spec.md:5396-5398).\n\nThe naming. The effects review (finding F3.2) proposed `xs.par()`. The owner's capture ruling said every parallel method keeps `para_`, because `par` is too short to be clear. So this ballot keeps `para_fold` and decides only its arguments.\n\nThe laws, for every option. The result equals the sequential fold when three things hold. Merge is associative. Every seed is an identity for merge. And step agrees with merge: `merge(a, step(b, x))` equals `step(merge(a, b), x)`. The seed function and callbacks must also be deterministic.\n\nWhy the third law matters. The reviewer ran 130 ones with step `(a + n) % 3`, merge `a + b` and seed 0. Merge is associative and 0 is its identity, yet the sequential fold gives 1 and `para_fold` gives 4, because the step's remainder does not agree with plain addition.\n\nWhat is not needed. Commutativity is not needed, as the text probe shows. Chunk boundaries depend on length alone, so a float sum is the same on any worker count, but may round differently from the sequential fold. When the laws fail, the result is still deterministic for a given length.\n\nA in detail. The shape stays as it is today. The seed function runs once per nonempty chunk, or once for empty input, so the seed is never copied. Copyable accumulators work today. Resource and noncopyable accumulators are unprobed, and the Unit case above is a known lowering failure. A's cutover makes all three work, each with a golden, as lowering work rather than a change of shape.\n\nA, the teaching errors. A plain value as the first argument is an error that explains why each chunk needs its own start. The fix wraps it as `fn() { 0 }`, marked safe only for a constant; other expressions are offered for the author to check. A missing merge is an error that asks for one; no fix is guessed from the step's type, since subtraction fits that type.\n\nA on the web target. pf1 builds for web on dev. The browser has one thread, so the chunks run in turn on the caller with the same boundaries and tree [INFERENCE from Parallel.jet:121, where available parallelism caps workers]. A web golden is owed.\n\nB takes one seed value, as Java does. Each nonempty chunk starts from `seed.copy()`, and the last reuses the original. A deep copy of a heap-backed value allocates; a `Shared` handle only retains (Compiler/JetSema/Source/Sema/Ownership/Copy.jet:1204-1207). The seed is built once before the fold, and noncopyable accumulators are excluded.\n\nC returns the chunk results, as Rayon's `fold` does, and the program joins them with an ordinary `fold`. Empty input returns an empty list of partials, so the join yields its own seed. The same laws decide whether that join equals the sequential fold. The 64-item chunking becomes visible in the result, and a list of partials is allocated.\n\nSources. Rayon fold: https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html#method.fold. Java reduce: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Stream.html.",
       "options": [
         {
           "key": "A",
-          "name": "Explicit three-callback fold",
-          "detail": "Move seed factory, step and merge to the adapter without changing the chunk, effect or failure laws.",
-          "code": "// proposed\nxs.par().fold(seed_factory, step, merge)"
+          "name": "Seed function, step and merge",
+          "detail": "`para_fold` keeps today's three parts: a function that makes each chunk's start, a step, and a merge. The seed is never copied. A plain seed value or a missing merge gets a teaching error. Resource and Unit accumulators are cutover work with goldens.",
+          "technical": "Keep the lowering. Add the two teaching errors: the wrap fix is safe only for a constant seed, and a missing merge gets no type-guessed fix. Goldens: pf1 and pf2 on O0, O1, O2 and web, plus a float sum across worker counts.",
+          "code": "total: prices.para_fold(fn() { 0 }, fn(sum, p) { sum + p }, fn(a, b) { a + b })\ntext: digits.para_fold(fn() { \"\" }, fn(s, d) { \"{s}{d}\" }, fn(a, b) { \"{a}{b}\" })"
         },
         {
           "key": "B",
-          "name": "Reducer trait",
-          "detail": "Specify a reducer with a fresh-seed factory, step and merge. It must retain per-chunk initialization and the same deterministic tree, not silently substitute a scalar initial value.",
-          "code": "// proposed\nxs.par().fold(reducer)"
+          "name": "One seed value, copied per chunk",
+          "detail": "`para_fold` takes a seed value like the sequential fold. Each chunk starts from a copy of it, so the seed type must be copyable.",
+          "technical": "Replace the seed function with a value; lower it as `seed.copy()` for every nonempty chunk except the last, which reuses the original.",
+          "code": "total: prices.para_fold(0, fn(sum, p) { sum + p }, fn(a, b) { a + b })"
         },
         {
           "key": "C",
-          "name": "Keep para methods",
-          "detail": "Keep the current names and the same laws; do not add an adapter alias alongside them.",
-          "code": "xs.para_fold(seed_factory, step, merge)"
+          "name": "Return the chunk results",
+          "detail": "`para_fold` takes a seed function and a step, and returns each chunk's result in source order. The program joins them with an ordinary `fold`.",
+          "technical": "Drop merge; return the partials as a list.",
+          "code": "parts: prices.para_fold(fn() { 0 }, fn(sum, p) { sum + p })\ntotal: parts.fold(0, fn(a, b) { a + b })"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "Rayon's ParallelIterator exposes fold(identity, fold_op) and separate sum/reduce combinators. This is not evidence for Jet's fixed grouping. https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html#method.fold",
-          "code": "let total: i32 = xs.par_iter().fold(|| 0, |a, x| a + x).sum();"
+          "note": "Rayon folds per chunk from an identity function, then reduces the partials. https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html#method.fold",
+          "code": "let total: i64 = prices.par_iter()\n    .fold(|| 0, |sum, p| sum + p)\n    .reduce(|| 0, |a, b| a + b);"
+        },
+        {
+          "lang": "Java",
+          "note": "One identity value, an accumulator and a combiner. https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Stream.html",
+          "code": "int total = prices.parallelStream()\n    .reduce(0, (sum, p) -> sum + p, Integer::sum);"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Explicit callbacks preserve local reducer choice without a second reduction mechanism.",
+        "why": "A keeps today's fold, which never copies the seed and keeps chunking out of sight. The teaching errors cover the one difference from the sequential fold; the Unit and resource gaps close in its cutover.",
         "gains": [
-          "A direct API migration."
+          "No seed copies.",
+          "Chunk boundaries stay hidden and results deterministic."
         ],
         "losses": [
           {
-            "loss": "The merge callback remains extra syntax.",
-            "mitigation": "Show all three roles in signature help and document seed and merge laws."
+            "loss": "The seed is written as `fn() { 0 }`, not `0`.",
+            "mitigation": "Writing `0` gives an error that explains why and wraps it for you."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Reusable reducers are useful, but an ordinary helper can package callbacks without requiring a new trait."
+            "reason": "B copies the seed per chunk and refuses noncopyable accumulators."
           },
           {
             "key": "C",
-            "reason": "C is viable but gives up a shared adapter surface."
+            "reason": "C exposes 64-item chunking in results and moves the join into every caller."
           }
         ],
-        "tradeoff": "More explicit arguments avoid another required abstraction."
+        "tradeoff": "One `fn() { }` buys a fold for every accumulator with no copies."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -125135,93 +125153,93 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should the proposed par adapter keep an explicit seed factory, step and merge?",
-        "lesson": "Parallel folding makes partial results before merging them. A keeps the three callbacks at the call site. B supplies the seed factory and merge through a reducer trait. C keeps the existing para methods. All must preserve chunking, failures and effects; a parallel fold is not a promise of serial-fold equality.",
+        "gist": "Should the parallel fold keep a per-chunk seed function, copy one seed value, or return chunk results?",
+        "lesson": "A parallel fold splits a list into chunks, folds each from its own start, then joins the results. Each chunk needs a fresh start, and something must join the results.",
         "trio": {
           "current": {
-            "note": "The baseline's single-chunk fold uses one seed and no merge.",
-            "code": "[1, 2, 3, 4].para_fold(fn() { 1 }, fn(acc: Int, n: Int) { acc + n }, fn(a: Int, b: Int) { a * 100 + b }) // 11"
+            "note": "Today: a seed function, a step and a merge.",
+            "code": "prices.para_fold(fn() { 0 }, fn(s, p) { s + p }, fn(a, b) { a + b })"
           },
           "wild": {
             "lang": "Rust",
-            "note": "Rayon separates partial folding from the later reduction.",
-            "code": "let total: i32 = xs.par_iter().fold(|| 0, |a, x| a + x).sum();"
+            "note": "Rayon folds from an identity function, then reduces.",
+            "code": "prices.par_iter().fold(|| 0, |s, p| s + p).reduce(|| 0, |a, b| a + b)"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Explicit three-callback fold",
-            "gist": "par().fold takes a seed factory, step and merge.",
+            "name": "Seed function",
+            "gist": "Today's shape, plus teaching errors.",
             "gains": [
-              "Local merge choice; no new trait."
+              "No seed copies."
             ],
             "losses": [
-              "Different arity from serial fold."
+              "`fn() { 0 }`, not `0`."
             ],
             "proposed": {
-              "code": "// proposed\nxs.par().fold(seed_factory, step, merge)"
+              "code": "prices.para_fold(fn() { 0 }, fn(s, p) { s + p }, fn(a, b) { a + b })"
             }
           },
           {
             "key": "B",
-            "name": "Reducer trait",
-            "gist": "par().fold takes a reducer carrying a seed factory, step and merge.",
+            "name": "Seed value copied",
+            "gist": "One seed, copied per chunk.",
             "gains": [
-              "Reusable named reduction contract."
+              "Same first argument as `fold`."
             ],
             "losses": [
-              "A trait and reducer value for simple folds."
+              "Copies the seed per chunk; copyable seeds only."
             ],
             "proposed": {
-              "code": "// proposed\nxs.par().fold(reducer)"
+              "code": "prices.para_fold(0, fn(s, p) { s + p }, fn(a, b) { a + b })"
             }
           },
           {
             "key": "C",
-            "name": "Keep para methods",
-            "gist": "Retain the existing parallel method names and callback contract.",
+            "name": "Chunk results",
+            "gist": "Returns partials to join yourself.",
             "gains": [
-              "No adapter migration."
+              "No merge argument."
             ],
             "losses": [
-              "Separate parallel combinator names."
+              "Chunking shows in results."
             ],
             "proposed": {
-              "code": "xs.para_fold(seed_factory, step, merge)"
+              "code": "parts: prices.para_fold(fn() { 0 }, fn(s, p) { s + p })"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "Explicit callbacks preserve local reducer choice without a second reduction mechanism.",
+          "why": "A never copies the seed and hides chunking; a teaching error covers a plain seed, and the cutover closes the Unit and resource gaps.",
           "gains": [
-            "A direct API migration."
+            "Seeds are never copied."
           ],
           "losses": [
             {
-              "loss": "The merge callback remains extra syntax.",
-              "mitigation": "Show all three roles in signature help and document seed and merge laws."
+              "loss": "The seed is written `fn() { 0 }`.",
+              "mitigation": "Writing `0` gives an error that wraps it."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Reusable reducers are useful, but an ordinary helper can package callbacks without requiring a new trait."
+              "reason": "B copies per chunk and refuses resources."
             },
             {
               "key": "C",
-              "reason": "C is viable but gives up a shared adapter surface."
+              "reason": "C exposes chunking in results."
             }
           ],
-          "tradeoff": "More explicit arguments avoid another required abstraction."
+          "tradeoff": "One `fn() { }` buys a fold for every accumulator.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Effects, concurrency and Shared unification pre-build review",
           "path": "Docs/Audits/2026-11-27-effects-concurrency-shared-unification-review.md",
-          "note": "Finding F3.2 and section 5, ballot 8."
+          "note": "Finding F3.2."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -133982,6 +134000,20 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:29:19.515Z",
+      "by": "Orchestrator",
+      "action": "card.criteria-add",
+      "ref": "c0tcufgj",
+      "note": "#5 Copying a pool (Slots) never lets two copies mint the same f"
+    },
+    {
+      "at": "2026-11-28T16:29:11.840Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PAR-FOLD1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:21:11.467Z",
       "by": "Orchestrator",
