@@ -3406,7 +3406,8 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
             jet_driver_ice_record(^law_faults, "{test.name} [{test.key}]", "sema.laws", "reparse", "{fault}")
         }
     }
-    selected: jet_cli_native_test_selection(plan.tests, plan.functions, options.filter, options.shuffle_seed) ?? return jet_cli_ice("The test harness of `{file}` can't build:\n{err.message}")
+    ^selected: jet_cli_native_test_selection(plan.tests, plan.functions, options.filter, options.shuffle_seed) ?? return jet_cli_ice("The test harness of `{file}` can't build:\n{err.message}")
+    if options.only_file -> selected = jet_cli_test_entry_tests(selected, plan.functions, snapshot)
     // `--docs` runs the doctest claims alone and `--measure` the measured
     // claims alone, without the output checks. A code suite's child
     // (JET_TEST_SUITE, TestProfile.jet) runs `test: fn` for that suite's rows
@@ -3877,6 +3878,31 @@ jet_cli_test_focus_snapshot: fn(snapshot: ^JetDriverAuthorizedSourceSnapshot) Ne
         snapshot.roots[root_index].files = focused
         return
     }
+}
+
+// `jet test <file.jet>` (JetCLITestOptions.only_file): the selected tests
+// whose function the entry file declares, in their selected order. A checked
+// function names its file by the snapshot path, root-relative path or
+// root-joined path, so each spelling of the entry counts.
+jet_cli_test_entry_tests: fn(selected: [JetNativeTestCase], functions: [FnBody], snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetNativeTestCase] Never! {
+    ^spellings: [String]{snapshot.entry_path.copy()}
+    loop root in snapshot.roots {
+        if root.identity != snapshot.entry_root_identity -> skip
+        loop file in root.files {
+            if file.path != snapshot.entry_path -> skip
+            spellings.push(file.relative_path.copy())
+            spellings.push("{root.canonical_path}/{file.relative_path}")
+        }
+    }
+    ^entry_keys: [String:Bool]{}
+    loop function in functions {
+        if spellings.contains(function.source_file) -> entry_keys[function.key] = true
+    }
+    ^kept: [JetNativeTestCase]{}
+    loop test in selected {
+        if entry_keys.get(test.key) != None -> kept.push(test.copy())  // copy: `selected` keeps its rows.
+    }
+    kept
 }
 
 // The names a source declares at top level: each line that starts with a
