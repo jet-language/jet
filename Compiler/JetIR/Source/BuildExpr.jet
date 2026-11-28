@@ -583,6 +583,14 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                     return
                 }
             }
+            // `s += "…{x}…"` pushes its pieces straight into `s`.
+            if op == .Val(binary) {
+                if binary == .Add {
+                    if ir_body_node(p, b, value).kind == .StrLit(parts) {
+                        if ir_append_parts(^m, p, ^b, binding, parts, span) -> return
+                    }
+                }
+            }
             ^right: ir_expr(^m, p, ^b, value)
             if ir_failed(b) {
                 return
@@ -4254,6 +4262,7 @@ ir_self_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, binding: IRBinding
         }
         rest.push(part.copy())
     }
+    if ir_append_parts(^m, p, ^b, binding, rest, span) -> return true
     text: ir_string(^m, p, ^b, rest, span)
     if ir_failed(b) || text < 0 -> return true
     current: ir_read_binding(m, ^b, binding)
@@ -4264,6 +4273,51 @@ ir_self_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, binding: IRBinding
     ir_store(^m, p, ^b, binding.slot, appended)
     ir_move_binding(^m, p, ^b, binding.slot)
     if binding.owned -> ir_reown(^b, binding)
+    true
+}
+
+// `s += "…{x}…"` (and `s = "{s}…{x}…"`, ir_self_append) on a String place
+// that always holds its value (a variable that still owns it, or a write
+// parameter's place): every part's value is made in order (ir_string_part),
+// as a print's are, before `s` is touched; then JetRuntime Text.jet
+// jet_rt_string_reopen consumes the old value and answers a sole heap owner
+// of its bytes (itself when it is one), which is stored back and the pieces
+// written straight into it (ir_string_write). No temporary text is built,
+// copied in and dropped per step. The parts must not read `s`. False,
+// emitting nothing, for a literal with no interpolation or any other place.
+ir_append_parts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, binding: IRBinding, parts: [BodyStrPart], span: Span) -> Bool Never! {
+    if binding.indirect < 0 && (binding.write || !ir_owned_binding(b, binding.slot) || ir_live_flag(b, binding.slot) >= 0) -> return false
+    row: if binding.indirect >= 0 -> binding.indirect else -> b.f.slot_type[binding.slot]
+    if m.types[row].kind != .String -> return false
+    ^interpolated: false
+    loop part in parts {
+        if part == .Interpolation(part_value, _) {
+            if ir_mentions_slot(p, b, part_value, binding.slot) -> return false
+            interpolated = true
+        }
+    }
+    if !interpolated -> return false
+    ^pieces: [IRStringPiece]{}
+    ^releases: [Int]{}
+    loop index in 0..<parts.len() {
+        if !ir_string_part(^m, p, ^b, parts, index, ^pieces, ^releases, span) -> return true
+    }
+    current: ir_read_binding(m, ^b, binding)
+    symbol: if m.user_values -> "jet_rt_string_reopen_value" else -> "jet_rt_string_reopen"
+    reopened: ir_runtime(^m, ^b, symbol, [Int]{current}, row)
+    if ir_failed(b) -> return true
+    if binding.indirect >= 0 {
+        ir_emit(^b.f, IROp.Store, -1, binding.slot, 0, reopened, b.line)
+        b.fresh[reopened] = false
+        ir_move_stored(^m, p, ^b, row, binding.slot, 0)
+    } else {
+        ir_store(^m, p, ^b, binding.slot, reopened)
+        ir_move_binding(^m, p, ^b, binding.slot)
+        if binding.owned -> ir_reown(^b, binding)
+    }
+    sink: ir_read_binding(m, ^b, binding)
+    ir_string_write(^m, ^b, sink, pieces, true)
+    loop slot in releases -> ir_release(m, ^b, slot)
     true
 }
 

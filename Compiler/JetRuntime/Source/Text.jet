@@ -379,12 +379,33 @@ rt_text_reserve_extra: fn(target: I64, old: I64, used: I64, extra: I64) -> I64 {
     data_value
 }
 
+// Whether `target`, a text of `used` bytes, is a sole heap owner whose
+// spare capacity already holds `extra` (> 0) more bytes, which a writer
+// then puts in place with no growth call (rt_text_reserve_extra). Spare
+// capacity rules out a static text (cap 0), a slice and a frame view
+// (negative caps), so the count is read only for a heap block, and a sole
+// count is what rt_text_writable requires.
+rt_text_room: fn(target: I64, used: I64, extra: I64) -> Bool {
+    if (extra <= I64{0} || extra > rt_text_word(wrapping(target + I64{16})) - used) { return false }
+    count: rc_load(wrapping(target - I64{8}))
+    count >= I64{0} && count & RC_OWNER_BITS == I64{1}
+}
+
 rt_text_append: fn(target: I64, ptr: I64, len: I64) {
     if (len == I64{0}) {
         return
     }
     old: rt_text_data(target)
     used: rt_text_len(target)
+    // A buffer with room stays put: a borrowed window of its own bytes lies
+    // before `used` and needs no fixup. The writer clears the cache word
+    // first, as rt_text_writable does.
+    if rt_text_room(target, used, len) {
+        rt_text_store(wrapping(target + I64{24}), I64{0})
+        rt_text_bytes_copy(wrapping(old + used), ptr, len)
+        rt_text_store(wrapping(target + I64{8}), used + len)
+        return
+    }
     aliases: ptr >= old && ptr < old + used
     data_value: rt_text_reserve_extra(target, old, used, len)
     if (data_value == I64{0}) {
@@ -585,20 +606,16 @@ rt_text_concat: fn(left: I64, right: I64, carrier: I64) -> I64 {
 }
 
 // Fast path (ScriptBench w12, #6080): a sole heap owner whose spare capacity
-// already holds `right` is written here with one count load and no further
-// call but the copy. Spare capacity rules out a static text (cap 0), and the
-// buffer stays put, so a borrowed window of `left` needs no alias fixup.
+// already holds `right` (rt_text_room) is written here with one count load
+// and no further call but the copy.
 rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
     extra: rt_text_len(right)
     used: rt_text_len(left)
-    if (extra > I64{0} && extra <= rt_text_word(wrapping(left + I64{16})) - used) {
-        count: rc_load(wrapping(left - I64{8}))
-        if (count >= I64{0} && count & RC_OWNER_BITS == I64{1}) {
-            rt_text_store(wrapping(left + I64{24}), I64{0})
-            rt_text_bytes_copy(wrapping(rt_text_data(left) + used), rt_text_data(right), extra)
-            rt_text_store(wrapping(left + I64{8}), used + extra)
-            return left
-        }
+    if rt_text_room(left, used, extra) {
+        rt_text_store(wrapping(left + I64{24}), I64{0})
+        rt_text_bytes_copy(wrapping(rt_text_data(left) + used), rt_text_data(right), extra)
+        rt_text_store(wrapping(left + I64{8}), used + extra)
+        return left
     }
     if !rt_text_edit_in_place(left) {
         joined: rt_text_concat(left, right, if served -> alloc_user_current(I64{8}) else -> I64{0})
@@ -610,6 +627,37 @@ rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
     rt_text_append(left, rt_text_data(right), rt_text_len(right))
     if (rt_text_len(left) == before && rt_text_len(right) != I64{0}) { return I64{0} }
     left
+}
+
+// `s += "…{x}…"` on a variable that owns `s` (JetIR BuildExpr.jet
+// ir_append_parts): this owner is consumed, and the result is a sole heap
+// owner of the same bytes, which the interpolation's pieces are then pushed
+// into as a builder's are. A sole heap owner is its own result, so a text
+// built by repeated `+=` grows in place; a shared, static, slice or frame
+// text keeps its bytes, the result is a fresh owner of a copy (as
+// jet_rt_string_append's) and this owner is released. On a stop `value` is
+// still owned by the variable and the result is 0.
+#Export(c) jet_rt_string_reopen: fn(value: I64) -> I64 {
+    if rt_text_edit_in_place(value) -> return value
+    rt_text_reopen_copy(value, I64{0})
+}
+
+// jet_rt_string_reopen for a program's own text (JetIR BuildExpr.jet): the
+// fresh owner comes from the allocator a `#Context(allocator:)` block serves
+// values from, as jet_rt_string_append_value's does.
+#Export(c) jet_rt_string_reopen_value: fn(value: I64) -> I64 {
+    if rt_text_edit_in_place(value) -> return value
+    rt_text_reopen_copy(value, alloc_user_current(I64{8}))
+}
+
+rt_text_reopen_copy: fn(value: I64, carrier: I64) -> I64 {
+    len: rt_text_len(value)
+    fresh: rt_text_builder_from(len, carrier)
+    if (fresh == I64{0}) { return I64{0} }
+    rt_text_bytes_copy(rt_text_data(fresh), rt_text_data(value), len)
+    rt_text_store(wrapping(fresh + I64{8}), len)
+    jet_rt_string_drop(value)
+    fresh
 }
 
 // `s = ""` on a place that always holds a value: this owner is consumed. A
@@ -1415,6 +1463,10 @@ rt_sink_reserve: fn(sink: I64, count: I64) -> I64 {
     if (sink == HOST_STDOUT_SINK) { return host_stdout_reserve_locked(count) }
     if (sink == I64{0}) { return I64{0} }
     used: rt_text_len(sink)
+    if rt_text_room(sink, used, count) {
+        rt_text_store(wrapping(sink + I64{24}), I64{0})
+        return wrapping(rt_text_data(sink) + used)
+    }
     data_value: rt_text_reserve_extra(sink, rt_text_data(sink), used, count)
     if (data_value == I64{0}) { return I64{0} }
     wrapping(data_value + used)
