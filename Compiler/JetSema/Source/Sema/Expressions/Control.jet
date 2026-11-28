@@ -1339,10 +1339,21 @@ sema_expression_propagation_conversion: fn(operand_ty: Type, source_expr: Expr?,
             return None
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            diagnostics.push(sema_error("E0403", span, "`?` only works on a fallible value, not {sema_type_show(operand_ty)}", "`?` unwraps success or returns early with the failure", "call something that returns `T E!` or an optional value, or remove `?`"))
+            // A written `?` or `!` on a plain value is reported by
+            // sema_expression_try; only the `!` rail's propagation gets here.
+            diagnostics.push(sema_expression_mark_on_plain("!", operand_ty, span))
             return None
         }
     }
+}
+
+// E0403 for `?` or `!` (`operator`) on a plain value, which can neither be
+// absent nor fail, so it takes no mark.
+sema_expression_mark_on_plain: fn(operator: String, ty: Type, span: Span) -> Diagnostic {
+    if operator == "?" {
+        return sema_error("E0403", span, "`?` only works on an optional value, not {sema_type_show(ty)}", "`?` returns `None` early when an optional value is absent; a plain value is never absent", "remove `?`, or call something that returns an optional `T?`")
+    }
+    sema_error("E0403", span, "`!` only works on a fallible `T E!` value, not {sema_type_show(ty)}", "`!` passes a failure up to the caller; a plain value cannot fail", "remove `!`, or call something that returns `T E!`")
 }
 
 // A failure that leaves this body through the enclosing carrier. A lambda
@@ -1436,7 +1447,7 @@ sema_expression_propagated: fn(inner: TExpr, conversion: TTryConvert, span: Span
 
 // Automatic propagation of a call root. Only a
 // Result carrier propagates; an optional result is an ordinary value. The
-// propagation site joins the failure journey like an explicit `?(text)` hop,
+// propagation site joins the failure journey like an explicit `!(text)` hop,
 // without a note (#3713).
 sema_expression_auto_propagate: fn(expr: Expr, value: ^^TExpr, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     // Own only the checked tree, never the READ source AST. Carrier metadata
@@ -1491,10 +1502,37 @@ sema_expression_rejected_call_propagation: fn(result_type: Type, source: Expr?, 
 }
 
 // E0403 for the Fallible rail's `!` or `!!` on a plain optional value, which
-// has no failure to propagate or recover, only an absent `None`.
-sema_expression_bang_on_optional: fn(operator: String, ty: Type, span: Span) -> Diagnostic {
+// has no failure to propagate or recover, only an absent `None`. The report
+// carries the rail split's migration edit swapping the bang mark written after
+// `value` for the optional mark where that mark does the same job: `?` in a
+// body that returns the same optional (sema_expression_propagation_conversion),
+// `??` before a route, ending at byte `route_end`, that reads no `err`.
+sema_expression_bang_on_optional: fn(operator: String, ty: Type, span: Span, value: Expr, route_end: Int, check: ^SemaBodyCheck) {
+    optional_mark: if operator == "!!" -> "??" else -> "?"
     fix: if operator == "!!" -> "write `??` to supply a value when it is `None`" else -> "write `?` to return `None` early from a function that returns an optional"
-    sema_error("E0403", span, "`{operator}` only works on a fallible `T E!` value, not the optional {sema_type_show(ty)}", "`!` and `!!` propagate and recover a failure; an optional value is absent, not failed, and takes `?` and `??`", fix)
+    reported: sema_error("E0403", span, "`{operator}` only works on a fallible `T E!` value, not the optional {sema_type_show(ty)}", "`!` and `!!` propagate and recover a failure; an optional value is absent, not failed, and takes `?` and `??`", fix)
+    from: sema_failure_marks_call_end(value, check.environment.*, check.program.*) ?? expr_span(value).end
+    edit: sema_failure_marks_rail_edit(from, operator, optional_mark, check.environment.*, check.program.*) ?? {
+        check.diagnostics.push(reported)
+        return
+    }
+    fits: if operator == "!!" -> !sema_failure_marks_reads_err(edit.span.end, route_end, check.environment.*, check.program.*) else -> sema_expression_question_returns_none(ty, check.scopes)
+    if !fits {
+        check.diagnostics.push(reported)
+        return
+    }
+    check.diagnostics.push(diagnostic_with_migration_edit(reported, edit))
+}
+
+// Whether `?` on the optional `ty` returns `None` early from this body: the
+// body returns the same optional (sema_expression_propagation_conversion).
+sema_expression_question_returns_none: fn(ty: Type, scopes: SemaScopeTable) -> Bool Never! {
+    if sema_expr_unwrap_tag(ty) == .Option(value) {
+        if scopes.failure_carrier == .Val(parent) {
+            if parent == .Optional(target_value) -> return type_identity_equal(value, target_value)
+        }
+    }
+    false
 }
 
 // E0403 for the Optional rail's `?` or `??` on a fallible `T E!` value (or a
@@ -1547,14 +1585,20 @@ sema_expression_try: fn(value: Expr, span: Span, conversion: TryConvert, context
     // propagate a second time before this check sees it.
     inner: sema_check_expression_carrier(value, None, ^check) ?? return None
     if !is_option && try_id != AST_NODE_GENERATED && sema_expr_unwrap_tag(inner.ty) == .Option(_) {
-        check.diagnostics.push(sema_expression_bang_on_optional("!", inner.ty, span))
+        sema_expression_bang_on_optional("!", inner.ty, span, value, span.end, ^check)
         return None
     }
     if is_option && try_id != AST_NODE_GENERATED && sema_expression_can_fail(inner.ty) {
         sema_expression_question_on_fallible("?", "the fallible {sema_type_show(inner.ty)}", span, value, ^check)
     }
     try_conversion: if conversion == {
-        .NoConversion -> sema_expression_propagation_conversion(inner.ty, Val(value), sema_failure_method_callee(inner, check), span, false, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
+        .NoConversion -> {
+            if sema_expression_carrier_payload(inner.ty) == None {
+                check.diagnostics.push(sema_expression_mark_on_plain(if is_option -> "?" else -> "!", inner.ty, span))
+                return None
+            }
+            sema_expression_propagation_conversion(inner.ty, Val(value), sema_failure_method_callee(inner, check), span, false, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
+        }
         .Never | .DefaultErr | .Typed(_, _, _) | .WidenUnion(_, _) -> {
             unreachable_route: if conversion == {
                 .Never -> true
@@ -1734,6 +1778,24 @@ sema_or_fallback_mismatch: fn(payload: Type, offered: Type, span: Span, operator
     sema_error("E0405", span, "the fallback is {sema_type_show(offered)}, but the success value is {sema_type_show(payload)}", "both sides of `{operator}` must be the same type", sema_type_fix_hint(payload, offered))
 }
 
+// E0405 for `??` or `!!` (`operator`) on a plain value, which has no absent or
+// failed case to fall back from.
+sema_or_fallback_on_plain: fn(operator: String, ty: Type, span: Span) -> Diagnostic {
+    if operator == "??" {
+        return sema_error("E0405", span, "`??` only works on an optional value, not {sema_type_show(ty)}", "`??` supplies a value when an optional value is absent; a plain value is never absent", "remove `?? fallback`, or call something that returns an optional `T?`")
+    }
+    sema_error("E0405", span, "`!!` only works on a fallible `T E!` value, not {sema_type_show(ty)}", "`!!` recovers a failure; a plain value cannot fail", "remove `!! fallback`, or call something that returns `T E!`")
+}
+
+// Where `fallback`'s route ends in the source: the `??`/`!!` span stops at a
+// `panic` route's name (parser_fallback_span), so its last argument ends it.
+sema_or_fallback_route_end: fn(fallback: OrFallback, span: Span) -> Int Never! {
+    if fallback == .Panic(_, args) {
+        if args.len() > 0 -> return args[args.len() - 1].span.end
+    }
+    span.end
+}
+
 sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, expected: Type?, check: ^SemaBodyCheck, fallible_spelled: Bool, option_spelled: Bool) -> TExpr? {
     if sema_control_value_loop_requires_route(value) {
         routed: sema_control_value_loop_attach_fallback(value, fallback, ^check) ?? return None
@@ -1746,7 +1808,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
     // `??` on one whose `T` is not optional has no absent case to fall back from.
     if option_spelled && !sema_expression_can_fail(subject.ty) && subject.ty == .Result(held, _) {
         if !(sema_expr_unwrap_tag(held) == .Option(_)) {
-            check.diagnostics.push(sema_error("E0405", span, "`??` only works on a fallible value, not {sema_type_show(held)}", "the left side must be a `Result` or optional value", "call something that can fail, then write `... ?? fallback`"))
+            check.diagnostics.push(sema_or_fallback_on_plain("??", held, span))
             return None
         }
     }
@@ -1760,12 +1822,12 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
     }
     payload: payload_ty ?? {
         operator: if fallible_spelled -> "!!" else -> "??"
-        check.diagnostics.push(sema_error("E0405", span, "`{operator}` only works on a fallible value, not {sema_type_show(subject.ty)}", "the left side must be a `Result` or optional value", "call something that can fail, then write `... {operator} fallback`"))
+        check.diagnostics.push(sema_or_fallback_on_plain(operator, subject.ty, span))
         return None
     }
     // `!!` recovers a `T E!` failure; a plain optional takes `??`.
     if fallible_spelled && subject.ty == .Option(_) {
-        check.diagnostics.push(sema_expression_bang_on_optional("!!", subject.ty, span))
+        sema_expression_bang_on_optional("!!", subject.ty, span, value, sema_or_fallback_route_end(fallback, span), ^check)
         return None
     }
     // `??` handles an absent optional; a `T E!` failure takes `!!`.

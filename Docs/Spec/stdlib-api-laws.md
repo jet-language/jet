@@ -166,7 +166,7 @@ must be able to observe or bound the allocation.
 
 Every fallible API writes an explicit success/error contract (`T E!`, or `E!`
 for a no-value success path) or deliberately uses the language's implicit
-`Err` contract. Contextual propagation uses `?(text)` where a call-site reason
+`Err` contract. Contextual propagation uses `!(text)` where a call-site reason
 is needed. Each expected misuse has a corresponding UI snapshot showing the
 message a user sees (I4).
 
@@ -266,7 +266,7 @@ receipts.
 | D2 | Every magic default has one row here and an explicit override. |
 | D3 | Defaulted labeled options replace option-only overloads. |
 | D4 | Every policy option is a dedicated enum; no Boolean or bare-string flag remains. |
-| F1 | Expected failure is `T E!`, and contextual propagation is `?(text)`. |
+| F1 | Expected failure is `T E!`, and contextual propagation is `!(text)`. |
 | F2 | Every lookup returns `T?`; no sentinel, empty-status, or follow-up status check remains. |
 | F3 | Every failure says what happened, why, and how to fix it. |
 | T1 | Domain values use domain types while obvious beginner literals work at the boundary. |
@@ -358,7 +358,7 @@ laws above.
 | D2 | Every magic default appears in the defaults table and has an explicit override. |
 | D3 | Defaulted options replace overload families. |
 | D4 | Options use dedicated enums; Core does not use Boolean or bare-string policy flags. |
-| F1 | Expected failure is `T E!`; contextual propagation uses `?(text)`. |
+| F1 | Expected failure is `T E!`; contextual propagation uses `!(text)`. |
 | F2 | A lookup returns `T?`; sentinel values are not an API contract. |
 | F3 | Every failure message states what happened, why, and how to fix it. |
 | T1 | Domain values use domain types while beginner literals remain accepted at the boundary. |

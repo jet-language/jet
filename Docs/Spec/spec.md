@@ -957,7 +957,7 @@ the braces a head.
 
 A source loop may use `-> expression` or a braced value body. Each accepted
 iteration yields one non-unit value. The eager result is a `List` in iteration
-order; a guard or `next` omits an item. Multiple source clauses produce one flat
+order; a guard or `skip` omits an item. Multiple source clauses produce one flat
 list. An explicitly nested collecting loop preserves nesting. A bare loop stays
 a `List` whatever type is expected; a typed set or map head holding one loop in
 place of its items builds that collection, a map loop yielding `key: value`
@@ -5358,9 +5358,9 @@ the task's context chain for the lexical duration of the block and pops it on
 every exit path (normal exit, `return`, `?`, or panic). One shared frame stack
 feeds all four observability surfaces:
 
-- **Errors (`Err` and `?("note")`)**: fresh `Err` values automatically
+- **Errors (`Err` and `!("note")`)**: fresh `Err` values automatically
   snapshot active `#Frame` entries (with file and line) into their context
-  frames; call-site `?("note")` annotations remain supported alongside them.
+  frames; call-site `!("note")` annotations remain supported alongside them.
 - **Structured logs (`core.log`)**: text log lines append
   `frames=[outer > inner]` whenever frames are active, and JSON lines record
   `"spans":["outer","inner"]`. Explicit `core.log.span(name)` scopes push and
@@ -7069,7 +7069,7 @@ state around the check are still E0517. Examples:
 An `#Off` body, a `#run { … }` block, and a `#Pre` or `#Post` condition are
 sealed the same way: an `#Off` body is in some builds and not others, a `#run`
 block runs while building, and a contract condition is a claim checked around
-a call, so a `return`, a `break` or `next` steering a loop outside the body,
+a call, so a `return`, a `break` or `skip` steering a loop outside the body,
 or a failure passing out of it (a fallible call with no `!!` or `or`) is E0519
 whether the body is kept or erased. A lambda made in the body leaves only
 itself. A pattern test that binds names is a condition, never a value: as a
@@ -7083,7 +7083,7 @@ see the left side's names. `!p` binds nothing in its own branch: its names
 hold in its `else`, as if the test were `p` with the two branches exchanged
 (`if !(x == .Val(v)) -> 0 else -> v + 1`). A guard
 `if !(x == .Val(v)) { … }` with no `else` whose body always leaves
-(`return`, `break`, `next`, `panic`) binds `v` for the rest of the block,
+(`return`, `break`, `skip`, `panic`) binds `v` for the rest of the block,
 exactly as `x == .Val(v) ?? { … }` does. Examples:
 [`Tests/UI/sealed_off_break`](../../Tests/UI/sealed_off_break.jet),
 [`Tests/UI/sealed_run_return`](../../Tests/UI/sealed_run_return.jet),

@@ -207,7 +207,7 @@ Control flow).
 **S43 — `test` blocks**: superseded by `#Test("name")` (see Testing).
 **S53 — concurrency**: superseded as a deferral. Concurrency is live ratified
 law; see the D-CONC entries above.
-**S81 — `?continue`**: superseded by `expr ?? next` (D-LOOP-CONTROLWORD1=B).
+**S81 — `?continue`**: superseded by `expr ?? next` (D-LOOP-CONTROLWORD1=B), now spelled `expr ?? skip` (#7048 A8).
 **D-MARKER-FAMILY1 / D-MARKERMOVE1/2/3 — two-plane `@`/`#` sigil law**:
 superseded by D-VERDICT-732-1; every marker is back on `#`, `@` is reserved
 for locations/sources.

@@ -110,9 +110,10 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
 - **Checked formatting (`jet fmt`):** `jet fmt` (and `jet fmt --check`) runs
   layout plus a shared per-package checked-insertion pass that inserts every
   required `^` call mark from E0228 Safe edits (leaving method receivers plain
-  and optional `^^` take marks as written), and shares the same per-package
-  pass with `--explicit-copies` and `--explicit-failures`. A file that fails to
-  parse or check keeps its text untouched and reports why.
+  and optional `^^` take marks as written) and every required `!` failure mark
+  from E0434 Safe edits, and shares the same per-package pass with
+  `--explicit-copies`. A file that fails to parse or check keeps its text
+  untouched and reports why.
 - **Agent primer:** `jet primer [--json] [--check] [--list-sections] [--section <name>]`
   prints the compact (~12,000-token) syntax, semantics, effect, marker, and
   Core library primer generated directly from `Compiler/JetFoundation/Data/Syntax/`,

@@ -114,7 +114,7 @@ sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, b
     }
     if checked != None && !consumed && span.end > span.start {
         if bang && sema_expr_unwrap_tag(checked.ty) == .Option(_) {
-            check.diagnostics.push(sema_expression_bang_on_optional("!", checked.ty, span))
+            sema_expression_bang_on_optional("!", checked.ty, span, value, span.end, ^check)
             return None
         }
         sema_failure_marks_warn_unused(mark, check.scopes, check.context, ^check.diagnostics)
@@ -122,23 +122,45 @@ sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, b
     checked
 }
 
-// The Safe edit swapping the rail mark `from_mark` (`?` or `??`) written at
-// or past byte `from` (after space and `//` comments) for `to_mark`; None
-// when the source holds another spelling there.
+// The Safe edit swapping the rail mark `from_mark` (`?`, `??`, `!` or `!!`)
+// written at or past byte `from` (after space and `//` comments) for
+// `to_mark`; None when the source holds another spelling there.
 sema_failure_marks_rail_edit: fn(from: Int, from_mark: String, to_mark: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TextEdit? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     if from < 0 || from > raw.len() -> return None
     at: sema_failure_marks_skip_space(raw, from)
-    width: from_mark.len()
+    mark: from_mark.bytes()
+    width: mark.len()
     if at + width > raw.len() -> return None
     loop index in 0..<width {
-        if raw[at + index] != (U8{63}) -> return None
+        if raw[at + index] != mark[index] -> return None
     }
-    // A `?` touching another `?` or `.` is a different token (`??`, `?.`).
-    if at + width < raw.len() && (raw[at + width] == (U8{63}) || (width == 1 && raw[at + width] == (U8{46}))) -> return None
+    // A mark touching another of its kind or a `.` is a different token
+    // (`??`, `?.`, `!!`, `!.`), and `!(` opens a context frame.
+    if at + width < raw.len() {
+        after: raw[at + width]
+        if after == mark[0] || (width == 1 && after == (U8{46})) || (from_mark == "!" && after == (U8{40})) -> return None
+    }
     Val(TextEdit{span: Span{start: at, end: at + width}, new_text: to_mark})
+}
+
+// Whether the source in bytes `from`..<`to` holds the word `err`: a `!!` route
+// that reads the failure has no `??` spelling, since `??` binds no `err`.
+sema_failure_marks_reads_err: fn(from: Int, to: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool Never! {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return true
+    raw: graph.modules[caller].source_bytes
+    end: if to > raw.len() -> raw.len() else -> to
+    if from < 0 || end - from < 3 -> return false
+    loop at in from..<(end - 2) {
+        if raw[at] != (U8{101}) || raw[at + 1] != (U8{114}) || raw[at + 2] != (U8{114}) -> skip
+        if at > 0 && sema_source_word_byte(raw[at - 1]) -> skip
+        if at + 3 < raw.len() && sema_source_word_byte(raw[at + 3]) -> skip
+        return true
+    }
+    false
 }
 
 // E0434 for a call that passes a failure up without `!`. The report is an
