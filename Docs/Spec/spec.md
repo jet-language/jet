@@ -1117,7 +1117,7 @@ body, an inherent `impl`, or as `Type.new: fn`. `Type.new(…)` gives a `Type`,
 so the result of `new` is the owner type or one of its states (`Gate.Closed`),
 and may sit behind `?` or a failure contract (`Type?`, `Type E!`). Any other
 result is **E0181**. A struct with no fields whose body declares only static
-functions, none of which takes or returns the struct, is the tidy error
+functions, none of which takes or returns the struct, is the warning
 **L0309** unless the struct has states, derives or an impl anywhere. No value
 of such a struct carries anything, so the fix is a `name: module { … }`
 holding the same functions.
@@ -2236,9 +2236,10 @@ needs a declared conversion (E2402). A catch-all `.Err(e)` arm over a union
 that holds `Err` binds `e` the same way, as an `Err`; over a union without
 `Err`, `e` is the union. An arm `.Err(.T(…))` for a type `T` that is not
 a member of the union can never match, since nothing that fails with `T`
-reaches the value any more. It is the tidy error L0304, which fails
-`jet check` and `jet build` but never `jet run`; the table is checked without
-it, and its edit deletes the arm. A name that is no type stays E0305.
+reaches the value any more. It is the warning L0304, which `jet check` reports
+and which fails `jet check` or `jet build` only under `--deny-warnings`; the
+table is checked without it, and its Safe edit (`jet fix`) deletes the arm. A
+name that is no type stays E0305.
 
 A conversion from a generic error type names the type bare, as an impl of a
 generic type does (`impl Err.From(Unsent)`), and applies to every instantiation:
@@ -4796,11 +4797,13 @@ build-attestation facts; present evidence is labeled `verified` or `recorded`,
 and integrity failures remain **E1204**. Lints warn by default, while
 `package.jet` policy can deny named lints and produce **E1293**; a tidy error
 (an unused local, an unreachable arm) never stops `jet run`, `jet dev` or
-`jet test`, and fails `jet check` and `jet build`. An unused import (L0103)
-and an unused private function (L0104) are warnings that `jet fix` prunes and
-that `--deny-warnings` refuses; a `--release` build keeps them advisory. Host policy
-can narrow but not widen that rule
-(I1, I8, D-BOUND-PROV1, D-LINTPOLICY1=A, D-NO-WARNINGS1=A, D-JPK-POLICYSURFACE1).
+`jet test`, and fails `jet check` and `jet build`. An unused import (L0103),
+an unused private function (L0104) and the other cleanup, style and cost lints
+(Docs/Spec/diagnostics.md) are warnings that `jet fix` prunes where a Safe edit
+exists and that `--deny-warnings` refuses; a `--release` build keeps them
+advisory. Host policy can narrow but not widen that rule
+(I1, I8, D-BOUND-PROV1, D-LINTPOLICY1=A, D-NO-WARNINGS1=A as amended by
+D-LINT-TIERS1=A, D-JPK-POLICYSURFACE1).
 
 Once a package is realized, realize-class operations can reuse it with
 `--offline`. Network-class operations reject `--offline`; a missing local

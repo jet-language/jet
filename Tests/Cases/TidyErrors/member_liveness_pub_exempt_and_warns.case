@@ -1,0 +1,41 @@
+# Claim: a field nothing reads (L0106) and a case nothing builds (L0107) are
+# warnings: they never stop `jet run` or `jet dev`, `jet check` lists them
+# and succeeds, `--deny-warnings` fails check and build on them, and a
+# `--release` build keeps them advisory. A library's public members stay
+# exempt, since readers outside the package may use them; its private
+# members are judged, and so is every member of an application, public or
+# not.
+fixture: MemberLivenessPubExempt.fixture
+env: NO_COLOR=1
+step: jet run app/main.jet
+exit: 0
+stdout: = "shapes\n3\non\n" # run runs the program
+stdout+stderr: !~ "Jet.UnreadField" # run hides warnings
+stdout+stderr: !~ "Jet.UnbuiltCase" # run hides warnings
+step: jet dev app/main.jet --watch=off
+exit: 0
+stdout: ~ "shapes" # dev runs the program
+stdout+stderr: !~ "Jet.UnreadField" # dev hides warnings
+stdout+stderr: !~ "Jet.UnbuiltCase" # dev hides warnings
+step: jet check shapes
+exit: 0
+stderr: ~ "Warning: Jet.UnreadField: Field `Shape.tag` is never read" # a library's private field is judged
+stderr: ~ "Warning: Jet.UnbuiltCase: Case `Mode.Off` is never built" # a library's private type is judged
+stderr: !~ "Shape.width" # a library's pub field is exempt
+stderr: !~ "Tone." # a library's pub enum is exempt
+stderr: ~ "has no errors (2 warnings)" # only the private members are reported, and the check passes
+step: jet check --deny-warnings shapes
+exit: 1
+stderr: ~ "2 warnings denied by `--deny-warnings`" # the flag fails the check on both
+step: jet check app/main.jet
+exit: 0
+stderr: ~ "Warning: Jet.UnreadField: Field `Report.draft` is never read" # an application's pub field is judged
+stderr: !~ "Report.title" # a read field is never reported
+stderr: !~ "Shape.width" # the library's pub field stays exempt from the application
+step: jet build --deny-warnings app/main.jet
+exit: 1
+stderr: ~ "Field `Report.draft` is never read" # the flag fails the build on it
+stderr: ~ "denied by `--deny-warnings`" # the summary names the flag
+step: jet build --release app/main.jet
+exit: 0
+stderr: !~ "denied by" # a release keeps the warning advisory

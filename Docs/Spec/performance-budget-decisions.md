@@ -954,8 +954,10 @@ optimizer-proven removals, so a missing lint row is explainable rather than
 silent. A hidden copy that a loop repeats is the one exception: a view made
 owned or an allocating implicit copy (a `String`, `List`, `Map` or a value
 holding one) inside a loop, which the source does not write, is the L2511
-(`HiddenCopyInLoop`) tidy error that `jet check` and `jet build` list and
-fail on; `jet run` and `jet dev` never stop for it. A bitwise copy, a
+(`HiddenCopyInLoop`) warning that `jet check` reports by default, like any
+other warning: it fails `jet check` and `jet build` only under
+`--deny-warnings`, a `--release` build keeps it advisory, and `jet run` and
+`jet dev` never stop for it. A bitwise copy, a
 `Shared` share, a copy written as `.copy()`, a `String` view made owned (a
 slice that shares a long text's bytes and copies at most 64 bytes of a short
 one, so its cost doesn't grow with the text), or one outside any loop, is no

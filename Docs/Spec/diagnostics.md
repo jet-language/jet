@@ -130,13 +130,26 @@ stands alone; a member of a `.[…]` list naming several members is renamed
 `_name` when aliased and otherwise left to the author) and a removable unused
 private function (one it cannot remove whole is renamed `_name`). `jet fmt`
 only lays out source and prunes nothing. Every correctness and safety
-diagnostic stays an error on every verb and profile.
+diagnostic stays an error on every verb and profile. The `.Tidy` tier holds
+only the lints that can hide a bug: an unused local (L0101), a name that
+silently wins over another (L0538, the prelude alias L0510, the fallback's
+`err` L0511), an arm an earlier arm already covers (L0301), recursion with no
+way out (L0305), a Float seeded with infinity that only ever holds Ints
+(L0306), a look-alike name (L0307) and a thrown-away value (L0508). Cleanup,
+style and cost lints are warnings like L0103 and L0104: a struct field no
+code reads (L0106), an enum case no code builds (L0107), an arm for a failure
+type that can no longer arrive (L0304), a query run once per row (L0308), a
+struct that only groups static functions (L0309), a `!` on a site that
+cannot fail (L0537) and a hidden copy a loop repeats (L2511). `jet check`
+reports them and succeeds, `jet build` succeeds, `--deny-warnings` refuses them, a
+`--release` build keeps them advisory, and `jet fix` applies the Safe edit of
+each one that has one (L0304 deletes the arm, L0537 removes the mark).
 A dependency's lints are not reported. A binding whose
 value acts when it goes (a resource, a guard, a child process, a temporary
 directory, a task handle, the handle a scope head names) is used by being
 held, so it is no unused local (L0101); nor is a binding read only in a call
 that fails to check or in a `.skip` reason. A struct field no code reads is
-the tidy error L0106 and an enum case no code builds is L0107
+the warning L0106 and an enum case no code builds is the warning L0107
 (D-MEMBER-LIVE1=A): writing a field never reads it and matching a case never
 builds it, while printing the value (`print`, an interpolation, `display`,
 `debug`, `to_string`) reads every field it shows, and encoding or decoding,
