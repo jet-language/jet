@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115561,
+    "rev": 115562,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -65037,7 +65037,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:10.503Z",
-      "updated": "2026-11-28T17:01:46.206Z",
+      "updated": "2026-11-28T17:08:28.350Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 4
     },
@@ -126247,54 +126247,82 @@
       "id": "D-PYTHON-MODE1",
       "cardId": "c0im9zg7",
       "group": "ffi",
-      "title": "Does opt-in in-process Python embedding count as Unsafe reachability?",
+      "title": "In-process Python reaches Unsafe like any package gate, so an Unsafe denial refuses it and the worker stays plain",
       "situation": "",
-      "gist": "Should checked in-process Python embedding count as Unsafe reachability?",
-      "lesson": "Worker-default and opt-in embedding are already settled. The new question is narrower: must even a checked embedding wrapper expose Unsafe reachability? A changes that boundary. B keeps checked wrappers safe and reserves Unsafe for raw access. Neither changes host modes or makes Unsafe positively grantable.",
-      "explainer": "",
-      "story": "Leo accepts checked Python values but wants the decision to load a native extension into his server to be explicit.",
-      "inWild": "// Python<'py> witnesses interpreter attachment, not process isolation.",
-      "detail": "The ratified Python binder choice fixes worker-default and opt-in embedding. Its checked-wrapper rule needs Unsafe only for raw symbol access outside binding. A explicitly amends that boundary; it is not a fresh vote on hosting. Compiler/JetFoundation/Source/Policy/Authority.jet, authority_is_deny_only, makes Unsafe deny-only. A therefore exposes Unsafe reachability to denial, not a positive grant. Checked calls retain their value and lifetime contracts; no embedding marker is added.\n\nJetpack/PackageModel/Source/Foreign/Binders/Python.jet, pkg_python_bind and its parser, implements scalar worker binding. Docs/Spec/spec.md:5884-5906 records worker provenance and failure handling. Those sources do not establish an implemented embedding mode, blanket crash immunity or relative speed.\n\nInterpreter attachment, reference ownership and thread safety remain required under both choices; Unsafe does not excuse a broken wrapper. Free-threaded CPython must not be described as always having a GIL. Neither choice relaxes the existing performance acceptance criteria or introduces a worker exemption.",
+      "gist": "Once Python can run inside the Jet process, should those calls reach Unsafe so an Unsafe denial refuses them?",
+      "lesson": "Today each Python call runs in a separate Python process. A ratified opt-in will run Python inside the Jet process, where any imported native module or `ctypes` can touch Jet's memory. A lets that mode reach `Unsafe`, as any package's `#Unsafe` gate does. This amends the ratified promise that checked wrappers are safe; out-of-process calls stay plain.",
+      "explainer": "`#Unsafe(\"reason\") { }` marks code whose memory safety Jet cannot check. `Unsafe` is the fact that a function can reach such code; a policy can deny it, and it never needs granting. Out of process, Python runs in its own process: today one per call, later a supervised worker. Embedding loads the interpreter into the Jet process.",
+      "story": "Leo's web service calls a small Python scoring library. He accepts checked Python values, but loading native code into his server process must be a choice his policy can refuse. His request handlers already deny Unsafe.",
+      "inWild": "PostgreSQL offers PL/Python only as the untrusted language plpython3u, so only superusers create functions in it.\nRust's PyO3 wraps CPython's C API in safe functions; callers never see its unsafe code.\nDeno puts native libraries behind its own --allow-ffi permission and warns that they run outside its sandbox.",
+      "detail": "Today. The generated Python adapter starts a fresh `python3` process for every call and carries scalars only. Its C archive builds the command per function (Jetpack/PackageModel/Source/Foreign/Bridge/ScalarSidecar.jet:300-304) and runs it through `popen`/`pclose` (:268-275). Calls carry `-[FFI.Py]>`, and no CPython code runs inside the Jet process (Docs/Spec/spec.md:5906-5920).\n\nEnd to end. `jet inspect bind py` generates a binding today. A review run of Examples/Interop/Languages/Python/run.jet still fails, on the generated wrapper's syntax, a missing import edge and an unknown `ops` name. So only binding generation is claimed to work, not end-to-end calls.\n\nSettled, not built. D-FFI-PY1=A makes a supervised persistent worker the default and adds an opt-in in-process mode, spelled `py@embed` on the dependency or `#Embed` on the import. Neither is built. D-FFI-PY1=A and D-FFI-UNIFY1=A also promise that generated wrappers are safe by construction. D-FFI-FIRSTPARTY1=B and D-FFI-BINDER1=A make every language reader, Python's included, an ordinary package. The extraction audit's cutover item 23 plans embedding behind `#Unsafe` (Docs/Audits/2026-11-27-dsl-library-ffi-extraction-review.md:649-651).\n\nThe Unsafe rule today. `Unsafe` is the deny-only fact that a function reaches `#Unsafe` code (Docs/Spec/spec.md:3441-3451; Compiler/JetFoundation/Source/Policy/Authority.jet:36-43). A function outside Core that opens a gate records it, and its callers inherit it. Only Core's gates are sealed (Compiler/JetSema/Source/Sema/Effects/Checks.jet:3486-3492). `-[!Unsafe]>` and `authority: { deny: [Unsafe] }` refuse such paths, and naming Unsafe in a positive row grants nothing.\n\nReceipt. On jet a0.0.46-dev (sha256 68ae0126b192), probe pm1 has `gate` open `#Unsafe(\"in-process native code\") { … }`, and `safe_only: fn() -[!Unsafe]> Int Never!` calls it. `jet check` stops with Jet.ProhibitedEffectReached. It names the call chain `safe_only → gate` and the gate's line.\n\nWhy embedding has a gate. An embedded binding must hold borrowed and new object references and the interpreter's thread state. D-FFI-VOUCH1=A keeps such ownership-bearing foreign calls in an audited `#Unsafe` region, so the gate exists under today's rules. This ballot decides only whether callers see it. Embedding loads the interpreter and every module it imports, including `ctypes`, which reads and writes raw addresses from plain Python.\n\nThe same trust in C. A checked C header verifies ABI rows, not the library's memory safety. C code can also load more code, call arbitrary addresses and corrupt memory. So A does not claim Python is uniquely risky. It argues from the ownership gate embedding needs, and from a conservative policy: code that denies Unsafe should not silently host an interpreter.\n\nWorker separation. Out-of-process Python separates memory, so a crash or corruption stays in that process. It is not an OS sandbox: the Python code can still do whatever its user account can.\n\nObligations under every option. The binding must type borrowed and new references, hold the interpreter's thread state, and support free-threaded CPython builds, which have no GIL to rely on. No option, and no seal, relaxes these.\n\nA, proposed. The embedded binding's gate stays unsealed, as every non-Core gate is today. Each embedded library's calls reach `Unsafe`, so `-[!Unsafe]>` and `deny: [Unsafe]` refuse them. Calls stay plain: nobody writes `#Unsafe` at a call. Out-of-process bindings, today's adapter and the planned worker, open no gate because their scalar rows are checked. Their calls stay as today.\n\nA's amendment. A amends D-FFI-PY1=A and D-FFI-UNIFY1=A. Their promise that checked wrappers are safe no longer covers embedded bindings: code that denies Unsafe loses embedding. The amendment is limited to embedded Python bindings and travels with ratification.\n\nA, the refusal and its fix, proposed. When the gate sits in an embedded Python binding, the refusal names that dependency and offers the worker. Removing the embed flag moves the library to the worker with no call-site change, as D-FFI-PY1 promises. `jet audit` lists each embedded library once, as a gate with its reason. A project can deny Unsafe per function, for example on its request path, and embed in a batch job.\n\nA's cost. Code that denies Unsafe cannot use a sound embedded binding, and Unsafe cannot be allowed for one library alone. One request function cannot use embedded numpy while still denying every other Unsafe path. A offers only the worker, which copies values per call, or dropping that function's denial.\n\nThe seal, for B and C, proposed. Only the root application may seal, through a seal record in its `authority.trust`. That record names the reader package by its locked hash, as `jet trust` grants already record hashes (Docs/Spec/spec.md:4785-4793). A seal covers only the ownership gates in bindings that reader generates, never its other `#Unsafe` gates. A package cannot seal itself, a dependency's record lends nothing, and a new version needs a new record.\n\nB, proposed. The root seals the Python reader, so its embedded bindings never reach Unsafe, as Core's gates never do. Under B, code that denies Unsafe still hosts the interpreter and every module it imports, with no other refusal. PyO3 works this way in Rust: its safe API hides the C calls.\n\nC, proposed. B's seal, and the compiler records a Python embedding effect on every call into a dependency whose manifest entry selects embedding. The record comes from the manifest the compiler reads, not from the reader. It uses the ratified effect mechanism: under D-FFI-EFFECT-NAME1=B and D-EFFECT-PARAM1=A it would be spelled `py.FFI.Embed(\"numpy\")`. A policy then denies or grants embedding per library.\n\nC's winning case. A request function can allow `py.FFI.Embed(\"numpy\")` and still deny every other Unsafe path, keeping zero-copy speed. A cannot express that. C's cost is a new seal rule, letting the root vouch for a third-party reader's generated gates, plus a new effect identity. A is recommended because it needs no third-party sealing, not because it matches C's control.\n\nSources. PostgreSQL PL/Python: https://www.postgresql.org/docs/current/plpython.html. PyO3: https://pyo3.rs/v0.30.1/. Deno permissions: https://docs.deno.com/runtime/fundamentals/security/. Python ctypes: https://docs.python.org/3/library/ctypes.html.",
       "options": [
         {
           "key": "A",
-          "name": "Expose Unsafe reachability",
-          "detail": "Amend the checked-wrapper rule only at selection of embedding: contribute Unsafe so denial rejects it. Keep deny-only authority, worker-default, opt-in hosting and checked handle contracts.",
-          "code": "// proposed: embedding selection contributes Unsafe; worker calls do not."
+          "name": "Embedding reaches Unsafe",
+          "detail": "The embedded binding's ownership gate stays unsealed, like every non-Core gate, so its calls reach `Unsafe`. Amends the ratified safe-wrapper promise for embedded bindings only. Worker calls stay plain.",
+          "technical": "No seal for embedded Python bindings; callers inherit the Unsafe fact. Worker bindings open no gate. The refusal's fix names the embed flag and offers the worker.",
+          "code": "// proposed; the embed flag is ratified, not built\nscore: fn(a: Int, b: Int) -[!Unsafe]> Int Never! {\n    ops.add(a, b) ?? 0   // refused while ops is embedded\n}"
         },
         {
           "key": "B",
-          "name": "Keep checked embedding safe",
-          "detail": "Retain the existing boundary: a sound checked embedding wrapper is safe; raw access and unchecked internals require Unsafe. Document that sound wrapping is not process isolation.",
-          "code": "// checked wrapper remains safe; its raw internals require Unsafe."
+          "name": "The root seals the reader",
+          "detail": "The root application seals the Python reader by its locked hash, so embedded calls never reach `Unsafe`, as Core's gates never do.",
+          "technical": "Add a root-only seal record in `authority.trust` covering only the reader's generated ownership gates; a package cannot seal itself. Embedded bindings carry only the Python foreign effect.",
+          "code": "// proposed\nscore: fn(a: Int, b: Int) -[!Unsafe]> Int Never! {\n    ops.add(a, b) ?? 0   // allowed, though ops runs in-process\n}"
+        },
+        {
+          "key": "C",
+          "name": "Seal it and record an embed effect",
+          "detail": "B's seal, plus a library-keyed embedding effect the compiler records from the manifest. One function can allow embedded numpy while denying every other Unsafe path.",
+          "technical": "Add B's seal and an effect identity under the ratified effect mechanism, such as `py.FFI.Embed(\"numpy\")`, recorded for every call into a dependency whose manifest selects embedding.",
+          "code": "// proposed spelling\nscore: fn(a: Int, b: Int) -[py.FFI.Embed(\"numpy\"), !Unsafe]> Int Never! {\n    np.add(a, b) ?? 0   // allowed; other Unsafe paths refused\n}"
         }
       ],
       "comparisons": [
         {
+          "lang": "PostgreSQL",
+          "note": "PL/Python exists only as the untrusted language plpython3u, because nothing restricts what its code can do. https://www.postgresql.org/docs/current/plpython.html",
+          "code": "CREATE FUNCTION f() RETURNS int AS $$ return 1 $$ LANGUAGE plpython3u;  -- superuser only"
+        },
+        {
           "lang": "Rust",
-          "note": "PyO3 documents Python<'py> as proof of thread attachment and distinguishes GIL and free-threaded builds. This supports B's checked-wrapper model, not process isolation. https://pyo3.rs/v0.27.0/python-from-rust",
-          "code": "// Python<'py> witnesses attachment."
+          "note": "PyO3 wraps the CPython C API in safe functions, so callers never see its unsafe code. https://pyo3.rs/v0.30.1/",
+          "code": "fn load() -> PyResult<()> {\n    Python::attach(|py| { py.import(\"sys\")?; Ok(()) })\n}"
+        },
+        {
+          "lang": "Deno",
+          "note": "Loading native libraries needs its own --allow-ffi permission; Deno warns they run outside its sandbox. https://docs.deno.com/runtime/fundamentals/security/",
+          "code": "deno run --allow-ffi main.ts"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Expose the choice to run native extensions in the host process to deny-Unsafe policy.",
+        "why": "A applies today's rule: a gate outside Core reaches its callers. In-process Python can touch Jet's memory, so code that denies Unsafe should refuse it. The worker keeps the same calls.",
         "gains": [
-          "One visible embedding trust boundary."
+          "One rule for every package gate; nothing new to trust.",
+          "Worker calls and every call site are unchanged."
         ],
         "losses": [
           {
-            "loss": "This tightens a previously safe checked-wrapper boundary.",
-            "mitigation": "Expose reachability at embedding selection, not a new marker on every call; preserve deny-only authority."
+            "loss": "Amends the safe-wrapper promise; Unsafe-denying code loses embedding.",
+            "mitigation": "Only embedded bindings change. The refusal names the embed flag, and the worker keeps every call unchanged."
+          },
+          {
+            "loss": "Unsafe cannot be allowed for one library alone.",
+            "mitigation": "Functions needing embedded numpy drop the denial or use the worker; every other function keeps it."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B fairly separates sound wrapping from isolation, but deny-Unsafe cannot reject checked embedding."
+            "reason": "B needs a new root-granted seal, and then nothing refuses in-process native code in Unsafe-denying code."
+          },
+          {
+            "key": "C",
+            "reason": "C gives finer control, but needs a new seal rule letting the root vouch for a third-party reader, plus a new effect identity."
           }
         ],
-        "tradeoff": "Visible trust changes the checked-wrapper boundary."
+        "tradeoff": "Embedding becomes refusable, at the cost of the safe-wrapper promise for embedded bindings."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -126303,75 +126331,97 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should checked in-process Python embedding count as Unsafe reachability?",
-        "lesson": "Worker-default and opt-in embedding are already settled. The new question is narrower: must even a checked embedding wrapper expose Unsafe reachability? A changes that boundary. B keeps checked wrappers safe and reserves Unsafe for raw access. Neither changes host modes or makes Unsafe positively grantable.",
+        "gist": "Once Python can run inside the Jet process, should those calls reach Unsafe so an Unsafe denial refuses them?",
+        "lesson": "Today each Python call runs in a separate process. A ratified opt-in will run Python inside the Jet process, where any imported native module can touch Jet's memory. A lets that mode reach `Unsafe`, as any package's gate does, amending the promise that checked wrappers are safe. Out-of-process calls stay plain.",
         "trio": {
           "current": {
-            "note": "The settled design treats checked binder wrappers as safe; raw access is unsafe.",
-            "code": "// settled: worker default; checked embedding is an opt-in mode."
+            "note": "Today a package's `#Unsafe` gate reaches its callers, and a denial names the gate.",
+            "code": "gate: fn() -> Int Never! {\n    #Unsafe(\"in-process native code\") { print(\"raw\") }\n    1\n}\nsafe_only: fn() -[!Unsafe]> Int Never! { gate() }  // refused"
           },
           "wild": {
-            "lang": "Rust",
-            "note": "PyO3 uses a Python token to prove interpreter attachment, including free-threaded builds.",
-            "code": "// Python<'py> witnesses attachment; it is not a crash sandbox."
+            "lang": "PostgreSQL",
+            "note": "In-process Python exists only as an untrusted language.",
+            "code": "CREATE FUNCTION f() RETURNS int AS $$ return 1 $$ LANGUAGE plpython3u;"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Expose Unsafe reachability",
-            "gist": "Amend the checked-wrapper boundary: selecting in-process embedding contributes Unsafe.",
+            "name": "Embedding reaches Unsafe",
+            "gist": "The embedded binding's gate stays unsealed, like every gate outside Core.",
             "gains": [
-              "A deny-Unsafe policy can reject embedding."
+              "An Unsafe denial refuses in-process Python."
             ],
             "losses": [
-              "Checked embedding no longer hides Unsafe reachability."
+              "Amends the safe-wrapper promise for embedding."
             ],
             "proposed": {
-              "code": "// proposed: embedding selection contributes Unsafe; worker calls do not."
+              "code": "// embed flag ratified, not built\nscore: fn(a: Int, b: Int) -[!Unsafe]> Int Never! {\n    ops.add(a, b) ?? 0   // refused while embedded\n}"
             }
           },
           {
             "key": "B",
-            "name": "Keep checked embedding safe",
-            "gist": "Keep the settled safe-wrapper rule; only raw access contributes Unsafe.",
+            "name": "The root seals the reader",
+            "gist": "Only the root application may seal a reader, by its locked hash.",
             "gains": [
-              "Encapsulation can make checked interop safe to call."
+              "Embedded calls pass any Unsafe denial."
             ],
             "losses": [
-              "Safe calls can still run native extensions in the host process."
+              "Nothing refuses in-process native code then."
             ],
             "proposed": {
-              "code": "// checked wrapper remains safe; its raw internals require Unsafe."
+              "code": "ops.add(a, b) ?? 0   // allowed under -[!Unsafe]>"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Seal it and record an embed effect",
+            "gist": "The compiler records a per-library embedding effect from the manifest.",
+            "gains": [
+              "Deny or grant embedding per library."
+            ],
+            "losses": [
+              "A new seal rule and effect identity."
+            ],
+            "proposed": {
+              "code": "score: fn(a: Int, b: Int) -[py.FFI.Embed(\"numpy\"), !Unsafe]> Int Never! {\n    np.add(a, b) ?? 0\n}"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "Expose the choice to run native extensions in the host process to deny-Unsafe policy.",
+          "why": "A applies today's rule: a gate outside Core reaches its callers. In-process Python can touch Jet's memory, so denying Unsafe should refuse it.",
           "gains": [
-            "One visible embedding trust boundary."
+            "One rule for every gate; call sites unchanged."
           ],
           "losses": [
             {
-              "loss": "This tightens a previously safe checked-wrapper boundary.",
-              "mitigation": "Expose reachability at embedding selection, not a new marker on every call; preserve deny-only authority."
+              "loss": "Unsafe-denying code loses embedding.",
+              "mitigation": "The refusal names the embed flag; the worker needs no call changes."
+            },
+            {
+              "loss": "Unsafe cannot be allowed per library.",
+              "mitigation": "Only functions needing embedding drop the denial or use the worker."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B fairly separates sound wrapping from isolation, but deny-Unsafe cannot reject checked embedding."
+              "reason": "B adds a seal, and nothing then refuses in-process native code."
+            },
+            {
+              "key": "C",
+              "reason": "C is finer, but needs third-party sealing and a new effect identity."
             }
           ],
-          "tradeoff": "Visible trust changes the checked-wrapper boundary."
+          "tradeoff": "Embedding becomes refusable; embedded wrappers lose the safe promise.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "DSL, library and FFI extraction pre-build review",
           "path": "Docs/Audits/2026-11-27-dsl-library-ffi-extraction-review.md",
-          "note": "Section 1.4 and section 4.3, attack 4, and ballot B8."
+          "note": "Section 1.4; section 4.2; section 4.3, attack 4; cutover item 23; section 6, B8 and B9."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -134181,6 +134231,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T17:08:28.350Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PYTHON-MODE1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T17:01:46.206Z",
       "by": "Orchestrator",
