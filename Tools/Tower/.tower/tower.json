@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115550,
+    "rev": 115553,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -63683,7 +63683,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T17:33:24.075Z",
-      "updated": "2026-11-28T11:34:07.855Z",
+      "updated": "2026-11-28T16:21:11.467Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 10
     },
@@ -64753,8 +64753,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:07.686Z",
-      "updated": "2026-11-28T15:06:27.088Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-28T16:21:09.461Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 9
     },
     {
@@ -128776,55 +128776,62 @@
       "id": "D-CLEANUP-FAIL1",
       "cardId": "c08123r9",
       "group": "language",
-      "title": "A failure inside any cleanup is masked, deadlined and reported, and the remaining cleanup runs",
+      "title": "A failing cleanup never hides another failure or skips later cleanup: the program still stops, with every failure reported",
       "situation": "",
-      "gist": "When a cleanup body itself fails during unwinding, should Jet report it and keep cleaning up, or stop the process?",
-      "lesson": "The baseline continues after a rollback-hook panic and reports it beside the original panic. A plain deferred panic instead prevents later cleanup and reports the second panic. A would contain cleanup failures during unwinding, while keeping the first failure primary.",
-      "explainer": "",
-      "story": "Fay's cleanup closes a socket and the close panics while another panic is unwinding. She wants the rest of her cleanup to still run.",
-      "inWild": "defer cleanupA() // still runs\ndefer cleanupB() // panics",
-      "detail": "Current law. Compiler/JetIR/Source/BuildTransact.jet, ir_transaction_walk (line 123), guards rollback callbacks and continues the hook walk. Compiler/JetRuntime/Source/SharedTransactions.jet gives each hook its own deadline, TRANSACTION_HOOK_DEADLINE_MS of 5000 (lines 319-332), and appends a hook's failure as a secondary failure (line 347). This is not evidence that all cleanup always succeeds.\n\nBaseline probes on the older executable. Inside #Transact, an on_rollback hook that panicked after `panic(\"primary\")` was followed by the remaining hook, which printed. The stop report showed the primary panic, then \"while rolling back, this also failed\" with the hook's panic. With two plain defers, the panicking defer stopped the run: the remaining defer did not print, and the report named only the cleanup panic. The primary panic was not reported. These runs show the baseline, not dev parity.\n\nThe unified defer review (Docs/Audits/2026-11-27-unified-defer-marker-review.md, section 5, lines 279-288) frames this as ballot B2 and recommends adopting the rollback-hook law everywhere.\n\nA preserves an existing primary failure while attempting the remaining cleanup. If cleanup is the first failure on a normal exit, it begins the primary stop; later cleanup failures are secondary. Each protected attempt has its own five-second budget. Uncatchable aborts, host termination and failures outside the supported stop boundary remain excluded. A changes normal-exit failure handling explicitly rather than silently swallowing its first failure.\n\nB stops at a cleanup failure during unwinding and may leave later rollback steps unattempted. Neither spelling choice nor containment can promise that user rollback code restores a valid value. Reject any claim that masking is free on all normal cleanup paths.",
+      "gist": "When a cleanup body itself panics, should Jet run the remaining cleanup and report both failures, or end the process at once?",
+      "lesson": "Cleanup code such as `#Defer { … }` can fail too, for example by panicking while a file is flushed. Rollback cleanup in a transaction already handles this: the failure is reported and the rest of the cleanup still runs. Ordinary cleanup instead ends the process at once and loses the first failure. Now that rollback is ordinary `#Defer(when: .Err)` cleanup, Jet needs one rule for both.",
+      "explainer": "A stop is how a panic, trap, cancel or deadline unwinds: cleanup runs on the way out, and a panic is never turned into a recoverable error. A transaction's rollback steps were once separate hooks. The ratified cleanup-order ruling makes them `#Defer(when: .Err)` cleanup, which runs in the same reverse order as every other cleanup.",
+      "story": "Sam's request handler panics on bad input. While unwinding, a `#Defer` that flushes a log also panics. Today the process ends at once, the later cleanup that releases a lock never runs, and the report names only the flush panic.\n\nUnder A the lock is released, the program still stops, and the report shows the bad-input panic first. The flush panic follows it under 'while cleaning up, this also failed'.",
+      "inWild": "Go runs the remaining deferred calls after a deferred call panics, and prints both panics.\nJava's try-with-resources closes every resource and attaches later failures to the first as suppressed.\nRust unwinds on a first panic, even one in a destructor, and aborts if a destructor panics during unwinding.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe ce2 has two defers, one printing 'remaining' and one panicking, under a primary panic. It reports only `panic: cleanup`, exit 70, and 'remaining' never prints. Probe ce1 has the same defers on a normal return. It prints 'body done', then dies with SIGILL, exit 132, and 'remaining' never prints.\n\nToday's rollback law. A rollback hook runs under a root control of its own, masked from the stop that is unwinding (Compiler/JetRuntime/Source/SharedTransactions.jet:313-345). A failure inside it stops only the hook. With a primary report, it is appended as secondary. With none, after an error return, it prints and the program goes on (lines 347-350).\n\nToday's cleanup law. A second panic during stopped cleanup is process-fatal and runs no further cleanup (Docs/Spec/spec.md:2398-2400). A defer body is built with stop points switched off (Compiler/JetIR/Source/BuildTransact.jet:264-277), so its own panic has no edge to the remaining cleanup, as ce1 shows.\n\nWhy one law is owed. The ratified cleanup-order ruling turns rollback hooks into `#Defer(when: .Err)`. One marker cannot follow both laws. The defer review (section 5) recommends the hook law everywhere.\n\nA, the stop path. While a stop unwinds, each cleanup body runs inside today's hook enter and leave calls: masked, with a root control and a 56-byte frame (SharedTransactions.jet:324-334). A failure inside it is appended under the primary report, and the remaining cleanup runs. That cost is paid only while a stop is unwinding.\n\nA, the ordinary path. A cleanup body's own panic or trap gets a stop edge, like any other body, while outside cancellation still cannot interrupt it. On a normal exit, that panic becomes the primary stop. The scope's remaining cleanup then runs on the stop path above, and enclosing scopes unwind as for any stop. The normal path adds no runtime call or allocation.\n\nA, outcomes. Each scope's outcome is fixed before its cleanup starts, as ratified. In ce1 under A, the scope keeps `.Ok`, so 'remaining' prints, then the panic stops the program. Enclosing scopes are left by that stop, so their `.Err` cleanup and transaction rollback run.\n\nA, the hook change. A rollback step that panics after an error return no longer prints and continues; it starts a stop. Jet never recovers a panic, and today's hook rule was the one place a panic was swallowed.\n\nA, failing softly. A failure cannot leave a cleanup body (E0512, Compiler/JetSema/Source/Sema/Statements/Assignments.jet:888-889), so a step that may fail handles it inside with `!!`. For example, `#Defer(when: .Err) { restore(path) !! print(\"restore failed\") }` reports and goes on without a stop.\n\nA, the budget. Each masked cleanup keeps today's 5-second hook deadline. Like every Jet deadline it is cooperative, checked at wait points (SharedTransactions.jet:319-320). A cleanup that waits is cut at its next wait after 5 seconds. A loop that never waits is not interrupted, under A, B or today.\n\nA, total time. Several waiting cleanups can cost 5 seconds each; non-waiting ones such as an unlock finish at once. A `#Deadline` inside a cleanup takes the earlier deadline. A leaves the ratified one-second exit grace for background tasks unchanged, so their cleanup may still be cut at process exit.\n\nWhat stays excluded. Host kills, aborts and failures outside the supported stop boundary promise no cleanup (spec.md:2389-2390).\n\nB follows Rust. A cleanup panic on a normal exit is an ordinary first panic: it unwinds, and the scope's remaining cleanup runs. A cleanup panic while a stop already unwinds ends the process at once, printing both reports. B needs the same stop edge as A, but no hook frame.\n\nB's cost. Rollback steps lose their masking, so a step that panics during a rollback ends the process and skips the remaining steps. The first failure is kept in the report, but the transaction's promised rollback is not finished.\n\nSources. Go defer and panic: https://go.dev/blog/defer-panic-and-recover. Java suppressed exceptions: https://docs.oracle.com/javase/tutorial/essential/exceptions/tryResourceClose.html. Rust drop panics: https://doc.rust-lang.org/std/ops/trait.Drop.html#panics.",
       "options": [
         {
           "key": "A",
-          "name": "Report and continue",
-          "detail": "During unwinding, preserve the primary failure, protect each cleanup attempt with its own five-second budget, report secondary failures and continue. A first cleanup failure on normal exit becomes the primary stop. Host aborts remain excluded.",
-          "code": "#Defer { flush_log() }   // a panic here is reported\n// later cleanup still runs"
+          "name": "Report and keep cleaning up",
+          "detail": "A failing cleanup is reported under the first failure, and the remaining cleanup still runs. The program still stops. During a stop each cleanup is masked, with a cooperative 5-second deadline. On a normal exit, a cleanup panic becomes the stop, and the scope's other cleanup runs.",
+          "technical": "Give defer bodies a stop edge for their own failures; wrap each body in the hook enter and leave calls on the stop path only. Rewrite spec.md:2398-2400 and the hook's no-primary rule. Goldens on O0, O1, O2 and web: ce1 and ce2, a later failing cleanup, and an outer transaction rolling back.",
+          "code": "handle: fn(req: Request) {\n    #Defer { unlock(req) }\n    #Defer { flush_log() }     // panics while unwinding\n    parse(req)                 // panics first\n}\n// both cleanups run; report: parse panic, then flush panic"
         },
         {
           "key": "B",
-          "name": "Process-fatal everywhere",
-          "detail": "Stop at a cleanup failure during unwinding and do not promise that later cleanup or rollback steps run. Preserve this as an explicit reduction of transaction cleanup guarantees, not an implementation-only change.",
-          "code": "#Defer { flush_log() }   // second panic: process ends"
+          "name": "First panic unwinds; a panic during unwinding ends the process",
+          "detail": "As in Rust: a cleanup panic on a normal exit unwinds like any panic, and the remaining cleanup runs. A cleanup panic while a stop already unwinds ends the process at once with both reports. This becomes the rule for `#Defer(when: .Err)` rollback too.",
+          "technical": "Give defer bodies the same stop edge as A, with no hook frame. Delete the hook masking and budget, and apply the second-panic rule to every cleanup, rollback included. State the reduced transaction guarantee in the spec.",
+          "code": "handle: fn(req: Request) {\n    #Defer { unlock(req) }     // never runs\n    #Defer { flush_log() }     // panics while unwinding: process ends\n    parse(req)                 // panics first\n}"
         }
       ],
       "comparisons": [
         {
-          "lang": "Go",
-          "note": "Go runs deferred functions while panicking; recover in a directly deferred function can stop that sequence. This does not establish Jet's primary/secondary reporting law. See https://go.dev/ref/spec#Handling_panics.",
-          "code": "defer cleanupA() // still runs\ndefer cleanupB() // panics"
+          "lang": "Java",
+          "note": "Every resource closes; later failures attach to the first as suppressed. https://docs.oracle.com/javase/tutorial/essential/exceptions/tryResourceClose.html",
+          "code": "try (Lock l = lock(); Log g = log()) {\n    parse(req);   // first failure; close failures suppressed\n}"
+        },
+        {
+          "lang": "Rust",
+          "note": "A panic in a destructor during unwinding aborts the process. https://doc.rust-lang.org/std/ops/trait.Drop.html#panics",
+          "code": "impl Drop for Log {\n    fn drop(&mut self) { flush().unwrap(); }   // abort if unwinding\n}"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A preserves the original failure and attempts remaining cleanup, without claiming rollback always succeeds or protected boundaries are free.",
+        "why": "A keeps the first failure, runs the remaining cleanup, and still stops the program. It is the rule rollback already ships, extended to the one cleanup marker, at no cost on normal exits.",
         "gains": [
-          "One cleanup law.",
-          "Remaining rollback steps are attempted."
+          "The first failure is never lost.",
+          "Unlock and rollback steps after a failing cleanup still run."
         ],
         "losses": [
           {
-            "loss": "Protected cleanup needs a budget and secondary reporting.",
-            "mitigation": "Use a separate five-second budget per attempt and retain the primary failure."
+            "loss": "A rollback step's panic after an error return now stops the program.",
+            "mitigation": "A step that may fail handles it inside with `!!`, such as `restore(path) !! print(\"restore failed\")`."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B lets one failing cleanup cut rollback short, breaking the transaction promise."
+            "reason": "B ends the process on a second panic, skipping unlock and the rollback steps the transaction promised."
           }
         ],
-        "tradeoff": "Reported, not fatal, cleanup failures buy complete rollback."
+        "tradeoff": "Masked cleanup during a stop buys complete cleanup and complete reports."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -128833,77 +128840,76 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "When a cleanup body itself fails during unwinding, should Jet report it and keep cleaning up, or stop the process?",
-        "lesson": "The baseline continues after a rollback-hook panic and reports it beside the original panic. A plain deferred panic instead prevents later cleanup and reports the second panic. A would contain cleanup failures during unwinding, while keeping the first failure primary.",
+        "gist": "When cleanup code itself panics, should Jet finish the remaining cleanup and report both failures, or end at once?",
+        "lesson": "Cleanup such as `#Defer { … }` can fail too. Rollback already reports the failure and keeps cleaning up. Ordinary cleanup ends the process and loses the first failure. Rollback is now ordinary cleanup, so Jet needs one rule.",
         "trio": {
           "current": {
-            "note": "In the older executable, a panicking defer skipped the later defer and only its own panic was reported; the first panic was lost.",
-            "code": "defer { print(\"remaining\") }\ndefer { panic(\"cleanup\") }\npanic(\"primary\")\n// reported: panic: cleanup only"
+            "note": "Today a second panic ends the process; unlock never runs.",
+            "code": "#Defer { unlock(req) }\n#Defer { flush_log() }     // panics: process ends\nparse(req)                 // first panic lost"
           },
           "wild": {
-            "lang": "Go",
-            "note": "In Go, a panic inside a deferred call replaces the current panic, and the remaining deferred calls still run. See https://go.dev/ref/spec#Handling_panics.",
-            "code": "defer cleanupA() // still runs\ndefer cleanupB() // panics"
+            "lang": "Java",
+            "note": "Every resource closes; later failures are suppressed.",
+            "code": "try (Lock l = lock(); Log g = log()) {\n    parse(req);\n}"
           }
         },
         "options": [
           {
             "key": "A",
             "name": "Report and continue",
-            "gist": "Preserve the primary failure and report cleanup failures while attempting the remaining cleanup.",
+            "gist": "Remaining cleanup runs; both failures are reported.",
             "gains": [
-              "Remaining cleanup is attempted despite a recoverable cleanup failure.",
-              "A failing hook need not prevent later rollback attempts."
+              "First failure kept.",
+              "Unlock still runs."
             ],
             "losses": [
-              "Unwinding needs protected cleanup boundaries."
+              "Rollback panics now stop."
             ],
             "proposed": {
-              "code": "#Defer { flush_log() }   // a panic here is reported\n// later cleanup still runs"
+              "code": "#Defer { unlock(req) }     // runs\n#Defer { flush_log() }     // reported second\nparse(req)                 // reported first"
             }
           },
           {
             "key": "B",
-            "name": "Process-fatal everywhere",
-            "gist": "A failure inside any cleanup during a stop ends the process.",
+            "name": "Rust's rule",
+            "gist": "A first panic unwinds; a panic during unwinding ends the process.",
             "gains": [
-              "A broken cleanup is impossible to miss."
+              "Matches Rust; no masking."
             ],
             "losses": [
-              "Rollback cleanup can be cut short."
+              "Rollback steps can be skipped."
             ],
             "proposed": {
-              "code": "#Defer { flush_log() }   // second panic: process ends"
+              "code": "#Defer { unlock(req) }     // never runs\n#Defer { flush_log() }     // second panic: process ends"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A preserves the original failure and attempts remaining cleanup. Protection has a cost; it does not make rollback infallible or recover host aborts.",
+          "why": "A keeps the first failure, runs the remaining cleanup, and still stops. It is rollback's shipped rule, for one marker.",
           "gains": [
-            "One cleanup law.",
-            "Remaining rollback steps are attempted."
+            "Unlock and rollback steps still run."
           ],
           "losses": [
             {
-              "loss": "Unwind-time cleanup needs protected boundaries and diagnostics.",
-              "mitigation": "Use a separate five-second cleanup budget; report failure or expiry without replacing the primary failure."
+              "loss": "A rollback panic after an error return now stops.",
+              "mitigation": "A step that may fail handles it inside with `!!`."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B is simpler, but one failing cleanup can prevent later rollback steps."
+              "reason": "B ends the process on a second panic, skipping rollback."
             }
           ],
-          "tradeoff": "Containment attempts more cleanup; it cannot guarantee successful rollback."
+          "tradeoff": "Masked cleanup during a stop buys complete cleanup and reports.",
+          "rec": "A"
         }
       },
       "reports": [
         {
-          "title": "Unified #Defer marker pre-build review",
+          "title": "Unified defer marker review",
           "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
-          "note": "Section 5 and section 9, ballot B2."
+          "note": "Section 5, stops and masking, and section 9."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -129209,70 +129215,73 @@
       "id": "D-DEFER-CAPTURE1",
       "cardId": "c08123r9",
       "group": "memory",
-      "title": "One lifetime-based capture law for every cleanup target",
+      "title": "A cleanup aimed past a local's block takes that local into one owned slot when its block ends; every other name is read live at the target's exit",
       "situation": "",
-      "gist": "When cleanup is aimed at the end of the function, what happens to a local from an inner block that dies first?",
-      "lesson": "Today's block cleanup reads its locals when the block ends, and those locals are still alive then. Function-end cleanup written inside an inner block can name a local that dies earlier. A hands an owned local to the cleanup when its own block ends. B rejects such names. C captures them at the moment cleanup is registered.",
-      "explainer": "",
-      "story": "Maya opens a log file inside an if block, reads from it, and wants it closed only when the whole function finishes.",
-      "inWild": "for _, p := range paths {\n    f, _ := os.Open(p)\n    defer f.Close() // f saved now, runs at function return\n}",
-      "detail": "Current law. Compiler/JetIR/Source/BuildTransact.jet, ir_defer (comment and body at lines 251-262), records the deferred body as a binding entry. That entry runs where the block's bindings drop, and each exit reads the variables as they are there. A probe on the older supplied executable ran `^n: 1`, `defer { print(n) }`, `n = 2` and printed 2. This shows baseline live reads only; it does not show that newer dev matches it.\n\nWhy a ballot. The unified marker review (Docs/Audits/2026-11-27-unified-defer-marker-review.md, section 4) shows that a function-target cleanup written in an inner block can name locals that are dead at function exit. It proposes the lifetime-partitioned hand-over in A. No ratified ruling decides capture timing for outer targets; the ratified general-defer ruling covers block cleanup, which always runs before its locals die.\n\nA in full. Names declared in the target scope or outside it are read by place at the target's exit; writes are checked at that exit. Owned names declared strictly inside the target move into the cleanup record when their own block ends. Reject borrowed views, lock guards, region- or arena-bound values, writes to a handed-over name, and a later explicit or automatic move of it in its block. A record never crosses a task. With a block target the hand-over set is empty, so A equals today's block cleanup.\n\nB and C. B accepts only names that survive until the target exits. C snapshots owned inner names at the cleanup line, as Go does, but keeps live reads for surviving names; the audit calls this two capture laws in one marker.\n\nCompanions. The `#Defer(scope: .Fn)` spelling shown is proposed, from the open spelling ballot. The loop-defer ballot separately decides whether a function-target cleanup may sit inside an unbounded loop; the examples here use an if block so they do not depend on that answer. Cleanup ordering is the cleanup-order ballot.",
+      "gist": "When `#Defer(scope: .Fn)` names a local that dies before the function ends, should the cleanup take it over then?",
+      "lesson": "`#Defer` runs cleanup when a scope ends. The ratified `scope:` argument can aim past the current block, for example to the end of the function, even from inside a loop. A local made inside that loop dies each pass, long before the function ends. The cleanup still needs it. This ballot decides how the cleanup keeps it, without changing how ordinary cleanup reads names.",
+      "explainer": "`#Defer { … }` runs at the end of its block. Under the ratified spelling, `scope: .Fn` aims it at the function's end, `scope: .Transact` at the transaction, and a loop label at that loop; dev does not accept `scope:` yet. Today a cleanup reads names live where it runs. `close(w)` is Jet's universal resource close, and it takes `w`.",
+      "story": "Raj opens one report writer per path inside a loop and wants every writer flushed and closed only when the whole function ends. He writes two cleanups aimed at the function and keeps using `w` for the rest of the pass.\n\nUnder A, when each pass ends, its `w` moves into one slot that both cleanups share. At the function's exit, the flush runs, then the close, newest pass first.",
+      "inWild": "Go evaluates a deferred call's arguments when the defer line runs, and runs it at function exit.\nRust's scopeguard captures values when the guard is made, like any closure.\nSwift and Zig `defer` run only at block end, so names are always alive.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe df1, `^n: 1`, `#Defer { print(n) }`, `n = 2`, prints 2: cleanup reads names live. Probe df2, `#Defer(scope: .Fn)` inside a loop, fails with Jet.MarkerArgumentMismatch against `Defer()`. The outward spelling is ratified, not built.\n\nToday's lowering. A defer body is a binding entry that runs where the block's bindings drop, reading names as they are there (Compiler/JetIR/Source/BuildTransact.jet:252-262). Block cleanup is always safe, because its names outlive it.\n\nWhat was ratified. The marker is `#Defer(when:, scope: .Block | .Fn | label)` plus `.Transact`. A cleanup aimed outward from an unbounded loop is allowed, charged to `Mem.Alloc` with a retention lint. All cleanup runs in one reverse order. So a loop-local name under `.Fn` is ratified usage, and this ballot gives it a capture rule.\n\nA, the two sets (the defer review's law C). Names declared in the target scope or outside it are read live at the target's exit, exactly as today. An owned name declared in a block strictly inside the target is handed over when its own block ends, so it stays usable until then. For `.Block` that second set is empty, and A is today's defer unchanged.\n\nA, one owner. Each handed-over local instance moves into one slot, one per pass. The slot lives in the frame of the outermost target among the cleanups naming it, and every such cleanup shares it. Naming a field such as `w.file` hands over the whole `w`. The hand-over always happens at the local's own block end.\n\nA, access inside cleanups. A cleanup uses the slot by the ordinary conventions: it may read `w`, call a `^self` method such as `w.flush()`, rebind it, or take it with `close(w)`. The slot's automatic close runs once, after the last cleanup naming it, unless a cleanup took it.\n\nA, run order. Cleanups run at their targets' exits, nearest target first, and within one target newest first. So a `.Transact` cleanup runs before a `.Fn` cleanup, whatever their line order. Taking `w` is legal only in a cleanup that runs last, on every path, among those naming it.\n\nA, the order check. Inside one target, `close(w)` registered before `w.flush()` is legal: the flush runs first, then the close. `close(w)` registered after the flush is refused at the close line, because it would run first. A `.Transact` cleanup taking `w` while a `.Fn` cleanup still reads it is refused the same way.\n\nA, outcomes. `#Defer(when: .Ok)` and `#Defer(when: .Err)` cleanups on one target never both run, so each may take `w`. On each exit the slot is closed exactly once: by the cleanup that took it, or automatically through a drop flag.\n\nA, conditional cleanup. A `#Defer` inside an `if` hands over only on paths that reach it. On other paths the local drops at its block end as usual, through the drop flag every conditional move already uses. So no value is closed twice or leaked.\n\nA, refusals with site fixes. A value that cannot outlive its block, such as a borrowed view, a guard or a region value, is refused. The fix copies it when it is cloneable and not a resource, or aims at `.Block`. A later take in the block, such as `send(w)`, conflicts with the hand-over. The fixes remove the cleanup when it only closes `w`, or pass `w.copy()` when that is legal; neither is marked behavior-preserving.\n\nA, the cutover. The `Defer` marker row gains `scope:` and `when:` (Compiler/Prelude/Markers.jet). Ownership extends the deferred-move facts (Compiler/JetSema/Source/Sema/Ownership/Checks.jet:158, 1222) with hand-over slots and the order check. IR moves outward records into the target frame. Fixtures cover reverse-order closes, an outer counter's final value, flush then close, refused close before flush, `.Transact` with `.Fn`, and conditional hand-over, on O0, O1, O2 and web.\n\nB makes the cleanup a lambda made at its line, so every name is captured then, as Rust's scopeguard does. That is one law, but today's live reads change: probe df1 would print 1, not 2. C allows only names alive at the target, which refuses the ratified loop example.\n\nSources. Go defer: https://go.dev/ref/spec#Defer_statements. Rust scopeguard: https://docs.rs/scopeguard.",
       "options": [
         {
           "key": "A",
-          "name": "Hand over at block end",
-          "detail": "Use the audit's lifetime-partitioned law. Locals declared in the target scope or outside it stay live places read at the target's exit, as today. An owned local declared in a block strictly inside the target moves into the cleanup record when its own block ends. It stays usable until then.\n\nReject borrowed views, lock guards and arena-bound values that cannot outlive their block. Also reject writes to a handed-over local and any later move of it in its block. A record never crosses a task.",
-          "code": "if verbose {\n    f: open(path)\n    #Defer(scope: .Fn) { close(f) }\n    f.read()\n}"
+          "name": "Hand over into one slot at the local's block end",
+          "detail": "Names that live to the target are read live at its exit, as today. An owned local from an inner block moves into one shared slot when its own block ends, so it stays usable until then. Cleanups use the slot in reverse order; only the last may take it.",
+          "technical": "Add `scope:` and `when:` to the Defer marker row. Extend the deferred-move facts with one hand-over slot per local instance, a conditional drop flag, and an order check for taking cleanups. Add registered refusals for unmovable values and later takes, with site fixes. IR records live in the target frame.",
+          "code": "loop path in paths {\n    w: start(path)\n    #Defer(scope: .Fn) { close(w) }    // registered first, runs last\n    #Defer(scope: .Fn) { w.flush() }   // runs first\n    w.add(\"ok\")                        // w is usable until the pass ends\n}"
         },
         {
           "key": "B",
-          "name": "Only long-lived locals",
-          "detail": "Permit only names that stay alive until the selected target exits. A name from a shorter-lived inner block is an error whose fix moves the value to the target scope or uses block cleanup.",
-          "code": "if verbose {\n    f: open(path)\n    #Defer { close(f) } // block cleanup instead\n    f.read()\n}"
+          "name": "Capture every name at the #Defer line",
+          "detail": "The cleanup captures like a lambda made on its line. Inner owned names move then, so they can't be used later in the block. Outer names are captured then too, so later changes are not seen.",
+          "technical": "Lower each `#Defer` as a lambda record and check it with the lambda capture law. Rewrite the existing block defers whose reads see later writes.",
+          "code": "loop path in paths {\n    w: start(path)\n    #Defer(scope: .Fn) { close(w) }\n    w.add(\"ok\")          // error: w moved into the cleanup\n}"
         },
         {
           "key": "C",
-          "name": "Take it at registration",
-          "detail": "Snapshot owned inner locals when the cleanup line runs, as Go evaluates deferred arguments. Copyable values are copied; owned resources move, so later use in the block is an error. Locals alive until the target keep live reads, so one marker has two capture times depending on where a name was declared.",
-          "code": "if verbose {\n    f: open(path)\n    #Defer(scope: .Fn) { close(f) }\n}"
+          "name": "Only names alive at the target",
+          "detail": "A cleanup may name only locals that live until its target ends. A loop local under `scope: .Fn` is an error whose fix declares it outside or aims at `.Block`.",
+          "technical": "Add one refusal for inner-lifetime names. No hand-over facts.",
+          "code": "loop path in paths {\n    w: start(path)\n    #Defer(scope: .Fn) { close(w) }   // error: w dies first\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Go",
-          "note": "The Go specification says each time a defer statement executes, the function value and parameters are evaluated and saved, and the call runs just before the surrounding function returns. That is option C's capture time. See https://go.dev/ref/spec#Defer_statements.",
-          "code": "for _, p := range paths {\n    f, _ := os.Open(p)\n    defer f.Close()\n}"
+          "note": "Deferred call arguments are evaluated at the defer line; the call runs at function exit. https://go.dev/ref/spec#Defer_statements",
+          "code": "for _, p := range paths {\n    w := start(p)\n    defer finish(w)\n}"
         },
         {
-          "lang": "Zig",
-          "note": "Zig defer and errdefer always run at the end of the current block, so they never outlive a local; Zig avoids this question by offering no outer target. See https://ziglang.org/documentation/master/#defer.",
-          "code": "const f = try open(p);\ndefer f.close();"
+          "lang": "Swift",
+          "note": "defer runs at block end only, so its names are always alive. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/statements/#Defer-Statement",
+          "code": "for p in paths {\n    let w = start(p)\n    defer { finish(w) }\n}"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A is the audit's single lifetime law. It keeps today's live reads for every local that survives to the target, and adds only a safe hand-over for owned locals that die first.",
+        "why": "A gives the ratified outward cleanup one owner per local and leaves every existing block cleanup exactly as it is. A local stays usable for its whole block.",
         "gains": [
-          "One capture law for every target.",
-          "No dangling reads and no early loss of the resource."
+          "Today's block cleanup is unchanged.",
+          "Loop-local cleanup to the function end is safe, closed exactly once."
         ],
         "losses": [
           {
-            "loss": "A later move of a handed-over local is rejected.",
-            "mitigation": "The diagnostic names the conflicting move and the cleanup and offers block cleanup or an explicit earlier hand-over."
+            "loss": "A handed-over local can't be taken later in its block.",
+            "mitigation": "The error names the cleanup and offers removing it or passing a copy, from the site's facts."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B forces authors to restructure ownership for a case the compiler can handle safely."
+            "reason": "B changes every existing cleanup's live reads and ends locals at the cleanup line."
           },
           {
             "key": "C",
-            "reason": "C gives one marker two capture times and makes the resource unusable after its cleanup line."
+            "reason": "C refuses the ratified loop cleanup example."
           }
         ],
-        "tradeoff": "A hand-over rule at block end in exchange for keeping resources usable."
+        "tradeoff": "One hand-over point at block end buys safe outer cleanup with unchanged block cleanup."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -129281,95 +129290,94 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "When function-end cleanup names a local from an inner block, what happens to that local?",
-        "lesson": "Cleanup reads living locals when it runs. A local from an inner block dies before the function ends. A hands it over when its block ends. B forbids naming it. C takes it at registration.",
+        "gist": "When a cleanup aimed at the function's end names a loop local, should it take the local over when its pass ends?",
+        "lesson": "The ratified `#Defer(scope: .Fn)` runs cleanup when the function ends, even from inside a loop. A loop local dies each pass, long before that. The cleanup still needs it, without changing how ordinary cleanup reads names.",
         "trio": {
           "current": {
-            "note": "Today's block cleanup sees the latest value; this ran on the older executable.",
-            "code": "^n: 1\ndefer { print(n) }\nn = 2 // prints 2 at exit"
+            "note": "Today a cleanup reads names live where it runs.",
+            "code": "^n: 1\n#Defer { print(n) }\nn = 2                 // prints 2"
           },
           "wild": {
             "lang": "Go",
-            "note": "Go evaluates a deferred call's arguments when the defer runs, then calls it at function return.",
-            "code": "f, _ := os.Open(p)\ndefer f.Close() // f saved now"
+            "note": "Go evaluates deferred arguments at the defer line.",
+            "code": "for _, p := range paths {\n    w := start(p)\n    defer finish(w)\n}"
           }
         },
         "options": [
           {
             "key": "A",
             "name": "Hand over at block end",
-            "gist": "An owned inner local moves into the cleanup when its block ends.",
+            "gist": "A loop local moves into one cleanup slot when its pass ends.",
             "gains": [
-              "The local stays usable until its block ends.",
-              "Nothing can dangle."
+              "Block cleanup unchanged.",
+              "Local usable all pass."
             ],
             "losses": [
-              "Moving the local away later in its block is an error."
+              "No later take in the block."
             ],
             "proposed": {
-              "code": "if verbose {\n    f: open(path)\n    #Defer(scope: .Fn) { close(f) }\n    f.read() // still fine\n} // f hands over here"
+              "code": "w: start(path)\n#Defer(scope: .Fn) { close(w) }\nw.add(\"ok\")          // still usable"
             }
           },
           {
             "key": "B",
-            "name": "Only long-lived locals",
-            "gist": "Cleanup may name only locals alive until its target ends.",
+            "name": "Capture at the line",
+            "gist": "Every name is captured when `#Defer` runs.",
             "gains": [
-              "No hand-over rule to learn."
+              "Matches lambda capture."
             ],
             "losses": [
-              "Authors move resources outward by hand."
+              "Changes today's live reads."
             ],
             "proposed": {
-              "code": "if verbose {\n    f: open(path)\n    #Defer(scope: .Fn) { close(f) }\n    // error: f dies before the function ends\n}"
+              "code": "#Defer(scope: .Fn) { close(w) }\nw.add(\"ok\")              // error: w moved"
             }
           },
           {
             "key": "C",
-            "name": "Take it at registration",
-            "gist": "An inner local is captured when the cleanup line runs.",
+            "name": "Long-lived names only",
+            "gist": "Loop locals can't be named.",
             "gains": [
-              "Capture time is visible at the line."
+              "No hand-over rule."
             ],
             "losses": [
-              "The local is unusable after the line.",
-              "Later changes are not seen."
+              "Refuses the ratified loop cleanup."
             ],
             "proposed": {
-              "code": "if verbose {\n    f: open(path)\n    #Defer(scope: .Fn) { close(f) } // f taken now\n    f.read() // error: f already taken\n}"
+              "code": "#Defer(scope: .Fn) { close(w) }   // error: w dies first"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A keeps the resource usable for its whole block, frees nothing early, and never leaves cleanup pointing at a dead local.",
+          "why": "A gives loop cleanup one owner per local and leaves block cleanup exactly as it is.",
           "gains": [
-            "Owned resources outlive their inner block safely."
+            "Loop-local cleanup to the function end is safe."
           ],
           "losses": [
             {
-              "loss": "A later move of a handed-over local is an error.",
-              "mitigation": "The error names the move and the cleanup and offers block cleanup or an earlier hand-over."
+              "loss": "A handed-over local can't be taken later in its block.",
+              "mitigation": "The error offers removing the cleanup or passing a copy."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B is safe but pushes resource juggling onto every author."
+              "reason": "B changes existing cleanups' live reads."
             },
             {
               "key": "C",
-              "reason": "C makes a resource unusable right after its cleanup line, the opposite of today's defer."
+              "reason": "C refuses the ratified loop cleanup."
             }
           ],
-          "tradeoff": "One hand-over rule buys full use of the resource until its block ends."
+          "tradeoff": "One hand-over point buys safe outer cleanup.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Unified defer marker review",
           "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
-          "note": "Section 4, capture safety across iterations."
+          "note": "Section 4, capture safety across iterations, law C."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -131431,72 +131439,73 @@
       "id": "D-GROUP-JUMP1",
       "cardId": "c0aularf",
       "group": "concurrency",
-      "title": "A jump out of a task group cancels its unfinished children, joins them, then jumps",
+      "title": "Leaving a task group follows the group's own cleanup outcome: a failed exit cancels unfinished children, an ordinary exit waits, and a named group can cancel all its children",
       "situation": "A task group owns the child tasks started in its body and waits for them at its closing brace. When `break`, `skip`, `return`, or error propagation leaves the body early, the language must say what happens to children that are still running. Today they are waited for, not stopped. The composition-laws audit asks for a defined rule and recommends cancelling them first. We recommend cancel, then join, then jump.",
-      "gist": "When a jump leaves a `task.group` body early, should still-running children be cancelled before the group waits for them?",
-      "lesson": "A jump that leaves a group runs the body's cleanups first. Then the closing brace waits for every child, and then control moves. The open question is whether children still running at that moment are cancelled or allowed to finish.",
-      "explainer": "",
-      "story": "Ana starts two searches in a group and returns as soon as she finds a cached answer. She needs to know whether the return waits for both searches to finish.",
-      "inWild": "async with asyncio.TaskGroup() as tg:\n    tg.create_task(slow())\n    raise Found(item)  # remaining tasks are cancelled, then awaited",
-      "detail": "`Docs/Spec/spec.md:5431-5434` says the group owns and joins every child, and that a cancel of the opening task reaches unfinished children. It does not say what an early jump does to them. `Docs/Spec/composition-laws.md` G8.2 asks for a rule: \"Recommended: cancel the siblings, join them, then jump.\"\n\nThe seed compiler was run once per case. A `break` out of a group, with a child that sleeps 50ms, printed `group 1 cleanup`, `child 1 done`, `child 1 cleanup`, `loop over`. After `return 1`, the child printed before the caller saw 1. After error propagation, the child printed before the caller saw the error. So today every jump joins without cancelling (B). `Examples/Basics/JumpUnwindOrder` covers only already-joined children until this is ratified.\n\nUnder A or C the jump lowering must request cancel of the group's unfinished children before its join, on O0, O1 and O2. A golden must then show the cleanup order with a child that is still running.",
+      "gist": "When code leaves a task group early, should unfinished children be cancelled on failure only, on every early exit, or never?",
+      "lesson": "A task group waits at its closing brace for every task it started. Code can also leave the group early with `return`, `break` or a failure. Jet's cleanup already sorts every exit of a scope into ok or failed. Using that same split for groups means a failure cancels the group's work, while an ordinary exit waits for it unless asked to cancel.",
+      "explainer": "`g: #Task(.Group) { … }` opens a group named `g`; `#Task value` inside it starts a child. `#Defer(when: .Ok)` cleanup runs when its scope is left by fallthrough, `return`, `break` or `skip`; `#Defer(when: .Err)` runs when it is left by a failure or a stop. Cancelling a task stops it at its next wait point or check and runs its cleanup.",
+      "story": "Eva's group uploads two files, then checks a manifest with `check(m)!`. Today, if the check fails, the error waits for both uploads to finish. Under A the failure cancels the unfinished uploads, their cleanup runs, and then the error reaches her caller.\n\nIn another group she returns early once a cached answer turns up. Under A the `return` still waits for the running search. To stop every child first, she names the group and calls `g.cancel()`.",
+      "inWild": "Trio and Python's TaskGroup wait for children on a normal or early exit and cancel them when the body raises.\nSwift's throwing task group cancels its children when the body throws.\nRust's tokio JoinSet aborts every remaining task when it is dropped, whatever the exit.",
+      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), the reviewer ran a `task.group` whose child sleeps 10 ms and then prints. An early `return` and a propagated `Err(\"bad\")` both print the child's line first. Today neither exit cancels. Cancelling on failure is proposed, not observed.\n\nToday's lowering. The group's closing brace calls the runtime close, and an early exit drops the group handle, which joins (Compiler/JetIR/Source/BuildExpr.jet:1384-1424). The close cancels children only when the opener itself is cancelled or past its deadline (Compiler/JetRuntime/Source/TaskGroup.jet:244-257). The spec says the group joins every child (Docs/Spec/spec.md:5453-5456).\n\nThe ratified spelling. `#Task(.Group) { … }` and a child started with `#Task value` inside it are the ratified forms (spec.md:5486-5494). Dev still rejects a bare child `#Task` statement as InvalidStatement, so the examples need that migration.\n\nThe rule Jet already has. The ratified cleanup-order ruling gives each scope one outcome, fixed when it is left. A block is left ok by fallthrough, `return`, `break` or `skip`. It is left failed by a failure raised or propagated out of it, or by a stop: panic, trap, cancel or deadline.\n\nA, per scope. A group reads its own block's outcome, not an enclosing scope's. A failure caught inside the group, or kept as a value and returned, is an ok exit. A labelled `break` crossing several groups leaves each ok. A group inside a `#Transact` left by `return` waits, even though the transaction rolls back.\n\nA, failed exits. Leaving failed, the group requests cancel of every unfinished child, then joins them. A failure crossing nested groups cancels the inner group's children first, then the outer's. A stop already cancels children for cancel and deadline; A extends that to panics, traps and raised failures.\n\nA, the cost of a cancel. Cancellation is cooperative. A child stops at its next wait point or check, which every loop iteration and call has (spec.md:4976-4978). A child inside `#Shield`, or inside a long native call, finishes that first. So a failure waits for each child to reach its next check, not for its whole work.\n\nA, cancelling on purpose. A named group gets a proposed `g.cancel()`, which requests cancel of every unfinished child, including children helpers added through `add_work(g, …)` (spec.md:5457-5462). The supervised group in Core already has this method (Core/Tasks/Tasks.jet:384). A single child's handle keeps `.cancel()`.\n\nA, the cutover. The IR passes the exit kind to the close: failure edges call it with a cancel request, ok edges as today. The runtime ORs that request into its existing cancel_children decision. Goldens on O0, O1 and O2 use a sleeping child: a raised failure, a caught failure, an early `return`, a labelled `break` across two groups, `g.cancel()` and `#Shield`.\n\nB cancels on every early exit, as the audit suggested and as tokio's JoinSet does on drop. An early `return` then throws away started work without a written cancel, and groups get a rule cleanup does not use. C keeps today's behavior: a failure waits for all remaining work before anyone hears about it.\n\nSources. Trio nurseries: https://trio.readthedocs.io/en/stable/reference-core.html#nurseries-and-spawning. Python TaskGroup: https://docs.python.org/3/library/asyncio-task.html#task-groups. tokio JoinSet: https://docs.rs/tokio/latest/tokio/task/struct.JoinSet.html.",
       "options": [
         {
           "key": "A",
-          "name": "Cancel, join, jump",
-          "detail": "Any jump that leaves a group body (`break`, `skip`, `return`, error propagation) runs the body's cleanups, cancels every unfinished child, waits for all children, then transfers control. A normal fall-through to the closing brace is unchanged: it waits without cancelling.",
-          "technical": "Lower each exit edge out of a group body to cancel the group's children before the join, reusing the existing cancel delivery of D-GROUP-CANCEL1. The golden shows a sleeping child observing cancel before the jump completes.",
-          "code": "task.group g {\n    task { search(left) }\n    task { search(right) }\n    if cached == .Val(hit) -> return hit\n}"
+          "name": "Failure cancels; ordinary exits wait",
+          "detail": "Leaving a group by a failure or a stop cancels its unfinished children, joins them, then continues. Leaving by fallthrough, `return`, `break` or `skip` waits without cancelling. The group reads its own exit outcome, as cleanup does. A named group's proposed `g.cancel()` cancels every child on purpose.",
+          "technical": "Pass the exit kind from the IR's group close and drop to the runtime close, ORed into cancel_children. Add `Group.cancel()`. Spec text in the group section and composition-laws G8.2; goldens for each outcome on O0, O1 and O2.",
+          "code": "g: #Task(.Group) {\n    a: #Task upload(x)\n    check(m)!                     // failure: cancels a, joins, then fails\n    if cached == .Val(hit) -> return hit   // waits for a\n    if stale -> { g.cancel(); return 0 }   // proposed: cancels all\n}"
         },
         {
           "key": "B",
-          "name": "Join without cancelling",
-          "detail": "Any jump that leaves a group body runs the body's cleanups, waits for every child to finish, then transfers control. This is the live behaviour; the ballot would ratify it in spec.md and composition-laws G8.2.",
-          "technical": "No lowering change. Spec text and a golden with a still-running child.",
-          "code": "task.group g {\n    task { search(left) }\n    if cached == .Val(hit) -> return hit\n}"
+          "name": "Every early exit cancels",
+          "detail": "Any jump out of the group body, including `return`, `break` and `skip`, requests cancel of unfinished children, joins them, then jumps. Only the closing brace waits without cancelling.",
+          "technical": "Request cancel before the join on every exit edge except fallthrough.",
+          "code": "#Task(.Group) {\n    a: #Task upload(x)\n    if cached == .Val(hit) -> return hit   // cancels a\n}"
         },
         {
           "key": "C",
-          "name": "Cancel only on failure",
-          "detail": "Error propagation out of a group cancels, joins, then propagates. `break`, `skip`, and `return` join without cancelling.",
-          "technical": "Cancel only on the propagation exit edges. Goldens for both kinds of jump.",
-          "code": "task.group g {\n    task { upload(a) }\n    check(b)!\n    if done -> break\n}"
+          "name": "Always wait",
+          "detail": "Every exit waits for all children without cancelling, as today. Only a cancel or deadline of the opening task cancels them.",
+          "technical": "No lowering change; spec text and goldens only.",
+          "code": "#Task(.Group) {\n    a: #Task upload(x)\n    check(m)!             // waits for a, then fails\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Python",
-          "note": "asyncio.TaskGroup and Trio nurseries cancel on an exception and wait on a normal exit.",
-          "code": "async with asyncio.TaskGroup() as tg:\n    tg.create_task(slow())\n    return item  # waits for slow()"
+          "note": "TaskGroup waits on a normal exit and cancels the rest when the body raises. https://docs.python.org/3/library/asyncio-task.html#task-groups",
+          "code": "async with asyncio.TaskGroup() as tg:\n    tg.create_task(upload(x))\n    check(m)   # raises: upload is cancelled"
         },
         {
-          "lang": "Swift",
-          "note": "withThrowingTaskGroup cancels the remaining children when the body throws; a returning body awaits them.",
-          "code": "try await withThrowingTaskGroup(of: Int.self) { group in\n    group.addTask { await slow() }\n    throw Found()\n}"
+          "lang": "Rust",
+          "note": "Dropping a JoinSet aborts every remaining task. https://docs.rs/tokio/latest/tokio/task/struct.JoinSet.html",
+          "code": "let mut set = JoinSet::new();\nset.spawn(upload(x));\nif let Some(hit) = cached { return hit; }   // aborts upload"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "The group is the lifetime of its children. Leaving it early ends that lifetime, so the children are cancelled and joined before control moves, like a cancel of the opening task.",
+        "why": "A gives groups the same ok-or-failed exit rule cleanup already uses. A failure cancels doomed work, an ordinary exit never loses started work, and cancelling everything on purpose is one call.",
         "gains": [
-          "One unwinding rule for every jump out of a group."
+          "One exit rule for cleanup and groups.",
+          "A failure waits only for children to reach their next check."
         ],
         "losses": [
           {
-            "loss": "A jump out while a child has useful work loses that work.",
-            "mitigation": "Join the child (`child.join()`) before the jump, or start it in an outer group."
+            "loss": "An early `return` still waits for running children.",
+            "mitigation": "Name the group and call `g.cancel()` before returning; it reaches every child, helpers' too."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "An early exit would still wait for all remaining work, so leaving the block does not leave its cost."
+            "reason": "B discards started work on an ordinary `return` without a written cancel, and adds a second exit rule."
           },
           {
             "key": "C",
-            "reason": "Two exit rules for one block, chosen by jump kind, is harder to read than one."
+            "reason": "C makes a failure wait for all remaining work before anyone hears of it."
           }
         ],
-        "tradeoff": "Early exit stops the group's remaining work."
+        "tradeoff": "Stopping work on an ordinary exit is written, never implied."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -131505,88 +131514,87 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "When a jump leaves a `task.group` body early, should still-running children be cancelled before the group waits for them?",
-        "lesson": "A jump that leaves a group runs the body's cleanups first. Then the closing brace waits for every child, and then control moves. The open question is whether children still running at that moment are cancelled or allowed to finish.",
+        "gist": "When code leaves a task group early, should unfinished children be cancelled on failure only, on every early exit, or never?",
+        "lesson": "A task group waits at its closing brace for every task it started. Cleanup already sorts every exit into ok or failed. Using the same split, a failure cancels the group's work and an ordinary exit waits for it.",
         "trio": {
           "current": {
-            "note": "Seed compiler: the `break` waits for the sleeping child, which finishes normally.",
-            "code": "task.group g {\n    defer { print(\"group cleanup\") }\n    task {\n        time.sleep(50ms)\n        print(\"child done\")\n    }\n    if round == 1 -> break\n}\n// prints: group cleanup, child done"
+            "note": "Today every exit waits, even a failure.",
+            "code": "#Task(.Group) {\n    a: #Task upload(x)\n    check(m)!     // waits for a, then fails\n}"
           },
           "wild": {
             "lang": "Python",
-            "note": "asyncio.TaskGroup cancels the remaining tasks when the body raises, but waits for them when the body exits by `break` or `return`.",
-            "code": "async with asyncio.TaskGroup() as tg:\n    tg.create_task(slow())\n    raise Found(item)  # remaining tasks are cancelled, then awaited"
+            "note": "TaskGroup cancels the rest when the body raises.",
+            "code": "async with asyncio.TaskGroup() as tg:\n    tg.create_task(upload(x))\n    check(m)   # cancels upload"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Cancel, join, jump",
-            "gist": "Every early exit cancels unfinished children, waits for them, then jumps.",
+            "name": "Failure cancels",
+            "gist": "Failed exits cancel; ordinary exits wait or call `g.cancel()`.",
             "gains": [
-              "An early `return` does not wait for the other searches.",
-              "One rule, matching a cancel of the task that opened the group."
+              "Same rule as cleanup.",
+              "Failures surface sooner."
             ],
             "losses": [
-              "Work that a child would have finished is lost when the body jumps out."
+              "Early return waits unless cancelled."
             ],
             "proposed": {
-              "code": "task.group g {\n    task { search(left) }\n    task { search(right) }\n    if cached == .Val(hit) -> return hit\n}\n// the jump cancels both searches, waits for them, then returns"
+              "code": "g: #Task(.Group) {\n    a: #Task upload(x)\n    check(m)!     // cancels a, then fails\n}"
             }
           },
           {
             "key": "B",
-            "name": "Join without cancelling",
-            "gist": "Every early exit waits for every child to finish, then jumps (today's behaviour).",
+            "name": "Every early exit cancels",
+            "gist": "`return` and `break` cancel too.",
             "gains": [
-              "No change to running programs.",
-              "A child's work is never cut short by the body's control flow."
+              "Early exits stop work."
             ],
             "losses": [
-              "An early exit waits for the slowest child unless cancelled explicitly."
+              "Discards work without a written cancel."
             ],
             "proposed": {
-              "code": "task.group g {\n    task { search(left) }\n    if cached == .Val(hit) -> return hit\n}\n// the jump waits for the search to finish, then returns"
+              "code": "if cached == .Val(hit) -> return hit   // cancels a"
             }
           },
           {
             "key": "C",
-            "name": "Cancel only on failure",
-            "gist": "Error propagation cancels, joins, then propagates; `break`, `skip`, and `return` join without cancelling.",
+            "name": "Always wait",
+            "gist": "Every exit waits, as today.",
             "gains": [
-              "Matches Python, Trio, Swift and Kotlin: failure stops siblings, normal exit waits."
+              "No change."
             ],
             "losses": [
-              "Two rules for the same block, chosen by which kind of jump left it."
+              "Failures wait for doomed work."
             ],
             "proposed": {
-              "code": "task.group g {\n    task { upload(a) }\n    check(b)!   // fails: upload(a) is cancelled, joined, then the error leaves\n    if done -> break   // upload(a) finishes, then the loop ends\n}"
+              "code": "check(m)!     // waits for a, then fails"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "The group is the lifetime of its children. Leaving it early ends that lifetime, so the children are cancelled and joined before control moves, like a cancel of the opening task.",
+          "why": "A gives groups cleanup's ok-or-failed exit rule: failures cancel doomed work, ordinary exits keep started work.",
           "gains": [
-            "One unwinding rule for every jump out of a group."
+            "One exit rule for cleanup and groups."
           ],
           "losses": [
             {
-              "loss": "A jump out while a child has useful work loses that work.",
-              "mitigation": "Join the child (`child.join()`) before the jump, or start it in an outer group."
+              "loss": "An early `return` still waits for running children.",
+              "mitigation": "Call `g.cancel()` first; it reaches every child."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "An early exit would still wait for all remaining work, so leaving the block does not leave its cost."
+              "reason": "B discards work on a plain `return`."
             },
             {
               "key": "C",
-              "reason": "Two exit rules for one block, chosen by jump kind, is harder to read than one."
+              "reason": "C makes failures wait for doomed work."
             }
           ],
-          "tradeoff": "Early exit stops the group's remaining work."
+          "tradeoff": "Stopping work on an ordinary exit is written, never implied.",
+          "rec": "A"
         }
       },
       "reports": [
@@ -131594,6 +131602,11 @@
           "title": "Composition laws audit",
           "path": "Docs/Spec/composition-laws.md",
           "note": "Law 8, gap G8.2."
+        },
+        {
+          "title": "Unified defer marker review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 5, the outcome law per scope."
         }
       ],
       "draftedBy": "Slot4Laws7049",
@@ -133969,6 +133982,27 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:21:11.467Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-GROUP-JUMP1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:21:09.461Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-CLEANUP-FAIL1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:21:07.778Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-DEFER-CAPTURE1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:21:05.731Z",
       "by": "Orchestrator",
