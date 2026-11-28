@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115557,
+    "rev": 115558,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -65125,7 +65125,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-28T01:52:46.426Z",
-      "updated": "2026-11-28T16:38:29.608Z",
+      "updated": "2026-11-28T16:39:49.103Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 5
     },
@@ -126755,64 +126755,72 @@
       "id": "D-POOL-CROSS-ID1",
       "cardId": "c0tcufgj",
       "group": "library",
-      "title": "Store provenance is checked independently of index width and removal generations",
+      "title": "Every store and every copy mints its own tag lineage, so an ID from another lineage reads as missing. Tag bytes are carried only when a type has several lineages",
       "situation": "",
-      "gist": "How should IDs reject use with the wrong store while allowing narrow, generation-free layouts?",
-      "lesson": "Index width follows capacity. Removal generations detect reused slots, not store identity. Append-only stores omit generations. A proves store identity statically where possible and checks a nonreused tag otherwise. B always carries that tag. C permits safe but wrong cross-store reads.",
-      "explainer": "",
-      "story": "Two levels contain the same entity type. Their equal-sized indices must not make an ID from one level select an entity in the other.",
-      "inWild": "new_key_type! { struct PlayerKey; }",
-      "detail": "Compiler/JetIR/Source/BuildPools.jet, ir_pool_id_carrier:50-56, uses two I64 words. ir_pool_fresh_generation:117-142 embeds a store tag in the generation word's high 32 bits; ir_pool_add uses it. The all-zero-generation claim was stale for dev. Minting has no explicit exhaustion guard, so no unbounded guarantee is claimed.\n\nThe older baseline's two-store probe printed 10, 20, then 20 when the final lookup used the first store's ID on the second. That wrong-entry observation is not dev parity: dev's lowering compares the embedded tag. No newer compiler was built.\n\nThe owner's criteria require a capacity-sized unsigned index: capacity 1024 uses U16. Append-only stores have no removal generation. Drop bounds checks only when the ID range fits capacity. Keep separate live-entry or initialization checks unless also proved unnecessary; bounds and liveness are different facts.\n\nA strengthens the audit's seed proposal: prove store-dependent provenance without new written syntax, rejecting statically foreign IDs. Erased provenance or several possible owners require a checked tag. Append-only alone does not permit dropping it. Escaping IDs retain either their owning-store relation or that tag, never silently becoming unbranded integers.\n\nA/B mint tags uniquely across threads and never reuse one while any ID could survive. Stop before tag wrap; retire a slot before generation wrap. Moves preserve identity; independent copies mint a new identity, leaving existing IDs tied to the original, without implicit graph remapping. Persisted or transferred IDs need verified store rebinding or rejection; a process-local tag alone is not durable identity.\n\nReport index, optional generation, optional tag and alignment separately. Fully proved append-only access may need only address computation and a load. The ratified store is Slots<T>; mem.Pool remains the allocator. B always carries a tag, simplifying escaping-ID rules at a byte/comparison cost. C drops cross-store identity guarantees but retains memory safety and removal stale checks. No collision estimate is a guarantee.",
+      "gist": "Once IDs shrink to a small index with no generation, how does a foreign or forked ID still read as missing?",
+      "lesson": "An ID is an index into one store. Today each ID also carries a store tag, so an ID used on another store of the same type reads as missing. The card shrinks IDs to an index sized by capacity, with no generation when nothing is removed. The question is where store identity goes then.",
+      "explainer": "`Slots<T>` hands out `ID<T>` keys; `Rows<T>` is an add-only table with `Row<T>` handles. A tag is a number unique to one minting lineage: a store made by `new`, or a copy. A generation counts removals of one slot, so an old ID to a reused slot reads as missing.",
+      "story": "Lin's game keeps a `Slots<Monster>` per level and copies a level to undo a move. An ID from level one, or from a monster added after the copy, must never hit an unrelated monster elsewhere. Her single global `Slots<Item>` should shrink to a two-byte index, because no other store can mint an item ID.",
+      "inWild": "Rust's slotmap documents that a key used with another map of the same key type gives an unspecified, though memory-safe, result.\nslotmap's `new_key_type!` lets each map get its own key type, so mixing them is a compile error.\nBevy's `Entity` pairs an index with a generation and has no world identity.",
+      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), probe sl3 builds two `Slots<P>`. With x from a, `b.has(x)` is false, and `b[x]` stops with the removed-slot message. A copy keeps the tag, so `c[x]` reads a's entry. The reviewer then added one entry to a and one to its copy c: `a.has(ci)`, `c.has(ai)` and `ai == ci` all print true. Probe rw1: a row of one `Rows<N>` used on another prints the other's value, 30.\n\nToday's layout. An ID is two 64-bit words, index and generation (Compiler/JetIR/Source/BuildPools.jet:50-56). A store mints a tag into the generation's high 32 bits, and later entries inherit entry 0's tag (BuildPools.jet:117-142). The spec says a foreign ID reads as stale (Docs/Spec/spec.md:2963-2966). `Rows` has no tag (spec.md:2992-3002).\n\nThe card's criteria. A store with a compile-time capacity narrows its index, so capacity 1024 gives two bytes. A store never removed from has no generation. A read whose index range fits the capacity drops its bounds check, leaving one address computation and load. These criteria are planned work.\n\nThe law, for every option. Each `new` and each copy starts a lineage with a fresh tag. A copy's existing entries keep their tags, so IDs from before the copy work in both. Each entry added afterwards takes its own lineage's tag, per slot, so the fork's colliding IDs read as missing.\n\nThe law, minting and reuse. Tags come from one program-wide counter, bumped atomically, so stores made on different threads never share a tag. The counter stops with a named error before it wraps. A removed slot whose generation would wrap is retired and never reused, so an old ID can never match again.\n\nA, the tag's bytes. The tag is carried only when an element type can have more than one lineage over the whole run, at once or one after another. Counting is conservative: a `new` or copy inside a loop, or in a function that may run twice, counts as many. A module global or a `run` local outside loops counts once.\n\nA, index width. An `ID<T>` flows through lists, fields and calls that do not know its store, so all IDs of one element type share one layout. A small store beside a larger one of the same type therefore gets the larger index and keeps its bounds check. That misses the card's per-store second criterion, and A amends it to per element type.\n\nA, recovering per-store size. A store that needs its own width uses its own element type, such as a one-field struct around the shared one. A proposed layout report names each type's index width, tag bytes and the stores that set them, so the cost is visible, not hidden.\n\nA, the rest. A removable store keeps tag and generation in one word, one compare. In a single-lineage add-only store, a read whose index range fits the capacity is one address computation and load; other reads keep the bounds check. The stop for a foreign ID names another store, by comparing the tag on the stop path only. `Rows` joins the law. Goldens pin each layout, including a fork that adds on both sides.\n\nB always carries the tag, so a second lineage never changes a type's layout; index width still follows capacity, as in A. It drops the compare where one lineage is proven, so a single store's in-range read is one load, but every ID keeps four tag bytes.\n\nC proves which store an explicit receiver's ID came from, by following it through locals, fields, lists and calls. A provably foreign use is a compile error, and proven IDs can take their own store's width. An unproven ID carries a checked tag. Each ID's size and checks then follow a flow proof that any edit to how that ID moves can change.\n\nA against C. A's layout is also whole-program. It changes when a type's lineage count, any store's capacity, or whether any store of the type removes changes, even with no store added. It does not change with how IDs move through code, and the layout report names the fact that set it.\n\nSources. slotmap: https://docs.rs/slotmap/latest/slotmap/. Bevy Entity: https://docs.rs/bevy/latest/bevy/ecs/entity/struct.Entity.html.",
       "options": [
         {
           "key": "A",
-          "name": "Prove or check provenance",
-          "detail": "Track the owning store statically; use a checked nonreused tag on erased provenance. Stop before tag exhaustion. Omit generations only for append-only stores.",
-          "code": "// narrow index + only the unproved identity/removal facts"
+          "name": "Tag bytes only with several lineages",
+          "detail": "Every store and copy mints a lineage; a foreign lineage's ID reads as missing. The tag's bytes are carried only when an element type can have more than one lineage. One lineage means no tag, no compare and the card's smallest ID.",
+          "technical": "Per-slot tags; copies re-tag new entries. Conservative whole-program lineage count per element type picks the layout. Index width per element type. Stop path names a foreign store. Goldens include a fork that adds on both sides.",
+          "code": "^items: Slots<Item>.new()       // one lineage: index only\n^level: Slots<Monster>.new()\n^undo: level.copy()            // two lineages: tagged\nm: level.add(imp)\nprint(undo.has(m))             // false"
         },
         {
           "key": "B",
-          "name": "Always carry a tag",
-          "detail": "Use a capacity-sized index plus a nonreused tag, and a generation only for removal. Stop before either namespace wraps.",
-          "code": "// index + store tag + optional removal generation"
+          "name": "Always carry the tag",
+          "detail": "Every ID carries a tag, so a second lineage never changes a type's layout; index width still follows capacity. The compare is dropped wherever one lineage is proven, so a single store's in-range read is one load, but its IDs keep four tag bytes.",
+          "technical": "A's lineage law and compare elision; the tag stays in every layout.",
+          "code": "^items: Slots<Item>.new()   // index plus four tag bytes\nprint(items[i].name)        // one load if i is in range"
         },
         {
           "key": "C",
-          "name": "No store-identity guarantee",
-          "detail": "Retain memory-safe indexing but document that a foreign same-type ID may select an unrelated live entry.",
-          "code": "// no cross-store identity guarantee"
+          "name": "Prove each ID's store",
+          "detail": "The compiler follows each ID from its store through locals, fields, lists and calls. A provably foreign use is a compile error, and a proven ID gets its store's own width. An unproven ID carries a checked tag.",
+          "technical": "Whole-program provenance analysis on ID values for explicit receivers, per-store widths where proven, and a checked-tag fallback where it fails.",
+          "code": "m: level1.add(imp)\nprint(level2[m].name)   // proposed error: m comes from level1"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "slotmap documents unspecified cross-map use and offers distinct key types. See https://docs.rs/slotmap/latest/slotmap/.",
-          "code": "new_key_type! { struct PlayerKey; }"
+          "note": "slotmap: a key used with another map gives an unspecified but safe result; `new_key_type!` separates maps by type. https://docs.rs/slotmap/latest/slotmap/",
+          "code": "new_key_type! { struct Level1Key; }\nlet m = level1.insert(imp);\nlevel2.get(m);   // unspecified for a same-type map"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Reviewed A strengthens the audit's seed idea to a guarantee and accommodates the owner's capacity and append-only requirements.",
+        "why": "A keeps the spec's promise that a foreign ID reads as missing, now including copies that add entries. It still gives a single-lineage store the card's two-byte, one-load ID, without inferring which store an ID came from.",
         "gains": [
-          "Small proven IDs and checked identity."
+          "Foreign and forked IDs never read a wrong entry.",
+          "Single-lineage stores get the smallest IDs."
         ],
         "losses": [
           {
-            "loss": "Provenance analysis is required.",
-            "mitigation": "Use runtime tags when static provenance cannot be retained; never silently erase both."
+            "loss": "A small store beside a bigger same-type store gets wider, bounds-checked IDs.",
+            "mitigation": "Give it its own element type for its own width; a proposed layout report names each type's width and cause."
+          },
+          {
+            "loss": "A second lineage of a type grows its IDs by a tag.",
+            "mitigation": "`T.reflect().layout` and the layout goldens show the size."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Always pays runtime tag cost."
+            "reason": "B keeps four tag bytes in every single-store ID that no foreign ID can need."
           },
           {
             "key": "C",
-            "reason": "Allows silent wrong-entry selection."
+            "reason": "C's ID sizes and checks change with any edit to how an ID flows; A's follow only lineage count, capacity and removal per type."
           }
         ],
-        "tradeoff": "Static proofs eliminate only checks they actually establish."
+        "tradeoff": "ID size follows how many lineages a type has, in exchange for identity everywhere."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -126821,94 +126829,98 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "How should IDs reject wrong-store use while allowing narrow, generation-free layouts?",
-        "lesson": "Capacity controls index width. Removal controls generations. Store identity is a separate fact. Prove it statically or check a nonreused tag; append-only alone does not prove it.",
+        "gist": "Once IDs shrink to a small index with no generation, how does a foreign or forked ID still read as missing?",
+        "lesson": "Today every ID carries a store tag, but a copy shares it, so IDs added after a copy collide. The card shrinks IDs to a capacity-sized index and drops unused generations. Store identity must live somewhere.",
         "trio": {
           "current": {
-            "note": "Dev already embeds a store tag in its generation word.",
-            "code": "// BuildPools.ir_pool_fresh_generation:\n// generation = store_tag << 32"
+            "note": "Today entries added to a store and its copy get the same ID.",
+            "code": "c: a.copy()\nai: a.add(P{v: 10})\nci: c.add(P{v: 20})\nprint(ai == ci)   // true"
           },
           "wild": {
             "lang": "Rust",
-            "note": "slotmap supports distinct key types; using a key with a different same-key-type map is safe but unspecified.",
-            "code": "new_key_type! { struct PlayerKey; }"
+            "note": "slotmap leaves cross-map use unspecified unless each map gets its own key type.",
+            "code": "new_key_type! { struct Level1Key; }"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Prove or check provenance",
-            "gist": "Use a static store relation, otherwise a checked tag.",
+            "name": "Tag bytes only with several lineages",
+            "gist": "Each store and copy mints a lineage; one lineage needs no tag.",
             "gains": [
-              "No silent cross-store reads.",
-              "Proven IDs omit tag bytes."
+              "Foreign and forked IDs read as missing.",
+              "Single stores get the smallest IDs."
             ],
             "losses": [
-              "Escaping IDs need provenance tracking."
+              "A small same-type store gets wider IDs."
             ],
             "proposed": {
-              "code": "// proposed: foreign known owner is a type error\n// erased owner requires a checked store tag"
+              "code": "^items: Slots<Item>.new()   // index only\n^undo: level.copy()        // tagged\nprint(undo.has(m))         // false"
             }
           },
           {
             "key": "B",
-            "name": "Always carry a tag",
-            "gist": "Every ID carries a nonreused runtime store tag.",
+            "name": "Always carry the tag",
+            "gist": "Tag always kept; compares dropped where proven.",
             "gains": [
-              "Simple runtime identity rule."
+              "A new lineage never changes the layout."
             ],
             "losses": [
-              "Extra bytes even for proven owners."
+              "Single stores keep unused tag bytes."
             ],
             "proposed": {
-              "code": "// ID layout: index + store tag\n// + removal generation only when needed"
+              "code": "print(items[i].name)   // in range: one load, tag kept"
             }
           },
           {
             "key": "C",
-            "name": "No store-identity guarantee",
-            "gist": "Allow same-type cross-store IDs with documented unspecified selection.",
+            "name": "Prove each ID's store",
+            "gist": "Track each ID's store; tag where unproven.",
             "gains": [
-              "No provenance overhead."
+              "Foreign uses fail at compile time; per-store widths."
             ],
             "losses": [
-              "May select the wrong entry."
+              "A distant edit can resize IDs."
             ],
             "proposed": {
-              "code": "// foreign same-type ID may select an unrelated entry"
+              "code": "print(level2[m].name)   // error: m is level1's"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A preserves the small proven layout without treating identity collisions as acceptable.",
+          "why": "A makes foreign and forked IDs read as missing on every layout, while a single store keeps the card's smallest ID.",
           "gains": [
-            "Narrow layouts with checked identity."
+            "Identity everywhere, bytes only where needed."
           ],
           "losses": [
             {
-              "loss": "Escaping IDs need provenance tracking.",
-              "mitigation": "Retain the owner relation, or carry a checked tag; reject erasure that does neither."
+              "loss": "A small same-type store gets wider, checked IDs.",
+              "mitigation": "Give it its own element type; a proposed layout report shows each width."
+            },
+            {
+              "loss": "A second lineage adds tag bytes.",
+              "mitigation": "Layout goldens and `T.reflect().layout` show the size."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B pays tag cost even when the owner is statically known."
+              "reason": "B keeps tag bytes no single store needs."
             },
             {
               "key": "C",
-              "reason": "C permits silent wrong-entry selection."
+              "reason": "C's ID sizes change with how each ID flows; A's only with per-type store facts."
             }
           ],
-          "tradeoff": "Stronger provenance analysis buys smaller proven IDs."
+          "tradeoff": "ID size follows lineage count; identity holds everywhere.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Zero-magic memory trio pre-build review",
           "path": "Docs/Audits/2026-11-27-zero-magic-memory-trio-review.md",
-          "note": "Section 5.2 item 2; reviewed against the later capacity criteria and dev store tags."
+          "note": "Section 5.2 item 2."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -134048,6 +134060,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:39:49.103Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-POOL-CROSS-ID1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:38:29.608Z",
       "by": "Orchestrator",
