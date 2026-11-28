@@ -7011,16 +7011,28 @@ state around the check are still E0517. Examples:
 [`Tests/UI/deep_check_break`](../../Tests/UI/deep_check_break.jet),
 [`Tests/UI/deep_check_try`](../../Tests/UI/deep_check_try.jet).
 
-An `#Off` body and a `#run { … }` block are sealed the same way: an `#Off`
-body is in some builds and not others, and a `#run` block runs while
-building, so a `return`, or a `break` or `next` steering a loop outside the
-body, is E0519 whether the body is kept or erased. A lambda made in the body
-leaves only itself. A pattern test that binds names is a condition, never a
-stored value: `ok: x == .Val(v)` is E0520, while `ok: x == .Val(_)` binds
-nothing and is a plain `Bool`. Examples:
+An `#Off` body, a `#run { … }` block, and a `#Pre` or `#Post` condition are
+sealed the same way: an `#Off` body is in some builds and not others, a `#run`
+block runs while building, and a contract condition is a claim checked around
+a call, so a `return`, a `break` or `next` steering a loop outside the body,
+or a failure passing out of it (a fallible call with no `??` or `or`) is E0519
+whether the body is kept or erased. A lambda made in the body leaves only
+itself. A pattern test that binds names is a condition, never a value: as a
+stored value, an argument, a field, or a returned value, `x == .Val(v)` is
+E0520, while `x == .Val(_)` binds nothing and is a plain `Bool`. Across `&&`
+the right side and the branch see the left side's names. Across `||` both
+sides must bind the same names (E0521 otherwise). A guard
+`if !(x == .Val(v)) { … }` with no `else` whose body always leaves
+(`return`, `break`, `next`, `panic`) binds `v` for the rest of the block,
+exactly as `x == .Val(v) ?? { … }` does. Examples:
 [`Tests/UI/sealed_off_break`](../../Tests/UI/sealed_off_break.jet),
 [`Tests/UI/sealed_run_return`](../../Tests/UI/sealed_run_return.jet),
-[`Tests/UI/binding_test_not_condition`](../../Tests/UI/binding_test_not_condition.jet).
+[`Tests/UI/sealed_pre_return`](../../Tests/UI/sealed_pre_return.jet),
+[`Tests/UI/sealed_off_propagate`](../../Tests/UI/sealed_off_propagate.jet),
+[`Tests/UI/binding_test_not_condition`](../../Tests/UI/binding_test_not_condition.jet),
+[`Tests/UI/binding_test_argument`](../../Tests/UI/binding_test_argument.jet),
+[`Tests/UI/or_binding_mismatch`](../../Tests/UI/or_binding_mismatch.jet),
+[`Examples/Basics/FlowBindingAlgebra`](../../Examples/Basics/FlowBindingAlgebra.jet).
 
 ### Size-oriented builds
 

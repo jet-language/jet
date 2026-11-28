@@ -16,6 +16,7 @@ use {
         ArithmeticOperation,
         ArithmeticPolicyFact,
         Binding,
+        BindName,
         BinOp,
         BodyNode,
         NodeKind,
@@ -8436,10 +8437,21 @@ sema_expr_check_err_literal: fn(value: Expr, span: Span, expected: Type?, check:
     sema_expression_result_payload(value, false, false, span, expected, ^check)
 }
 
+// A pattern test checked as a value (a stored `Bool`, an argument, a field, a
+// returned value, an operand outside a condition's `&&`/`||` chain). One that
+// binds names is no value (E0520): its names flow only into the branch a
+// condition's test makes true, and here there is none.
 sema_expr_check_pattern_test: fn(subject: Expr, pattern: Pattern, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     subject_value: sema_check_pattern_subject(subject, pattern, None, ^check)
     checked_subject: subject_value ?? return None
     if sema_pattern_test_reused_payload_name(pattern, ^check) -> return None
+    ^names: [BindName]{}
+    sema_pattern_test_binding_names(pattern, ^names)
+    if names.len() > 0 {
+        first: names[0].name
+        check.diagnostics.push(sema_error("E0520", names[0].span, "A pattern test that binds `{first}` isn't a condition here", "A binding test's names flow only into the branch the test makes true, so a stored `Bool` would leave them nowhere to go.", "Write the test in an `if` or `loop` header, or test with `_` in place of `{first}`."))
+        return None
+    }
     if sema_pattern_tests_absence(pattern) {
         if sema_expr_none_comparison_refused(checked_subject.ty, true, span, check) == .Val(refused) {
             check.diagnostics.push(refused)

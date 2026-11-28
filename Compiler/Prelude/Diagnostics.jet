@@ -8009,24 +8009,24 @@ DeepCheckPropagatesFailure: struct {
 }
 
 SealedBodyJump: struct {
-    word: String,
+    jump: String,
     construct: String,
 
     impl Diagnostic {
         code: "E0519",
         safety_class: .Soundness,
-        safety_reason: "An `#Off` body is in some builds and not others and a `#run` body runs while building, so an exit from either would make the program take a path its run-time code never chose.",
-        expert_path: "none: take the exit out of the sealed body",
-        meaning: "A jump tries to leave an `#Off` or `#run` body",
+        safety_reason: "An `#Off` body is in some builds and not others, a `#run` body runs while building, and a `#Pre` or `#Post` condition is checked around a call, so an exit or failure from any of them would make the program take a path its run-time code never chose.",
+        expert_path: "none: choose the exit outside the sealed body and handle failures inside it",
+        meaning: "A jump or failure tries to leave an `#Off`, `#run`, `#Pre` or `#Post` body",
         detail: true,
 
-        what: fn(self) -> String { "`{self.word}` can't leave a `{self.construct}` body" }
+        what: fn(self) -> String { "{self.jump} can't leave a `{self.construct}` body" }
 
         why: fn(self) -> String {
-            "A sealed body is not the code around it: `#Off` is in some builds and not others, and `#run` runs while building, so neither can choose how that code goes on."
+            "A sealed body is not the code around it: `#Off` is in some builds and not others, `#run` runs while building, and a `#Pre` or `#Post` condition is a claim checked around a call, so none of them can choose how that code goes on."
         }
 
-        fix: fn(self) -> String { "Take the `{self.word}` out of the `{self.construct}` body." }
+        fix: fn(self) -> String { "Choose the exit outside the `{self.construct}` body, and handle a failure inside it with `??` or `or`." }
     }
 }
 
@@ -8038,7 +8038,7 @@ BindingTestNotCondition: struct {
         safety_class: .Soundness,
         safety_reason: "A binding test's names exist only in the branch the test makes true; stored as a `Bool`, the names would be readable where the test may have failed.",
         expert_path: "none: write the test in an `if` or `loop` header",
-        meaning: "A pattern test that binds names is stored as a value",
+        meaning: "A pattern test that binds names is used as a value",
         detail: true,
 
         what: fn(self) -> String { "A pattern test that binds `{self.name}` isn't a condition here" }
@@ -8048,6 +8048,28 @@ BindingTestNotCondition: struct {
         }
 
         fix: fn(self) -> String { "Write the test in an `if` or `loop` header, or test with `_` in place of `{self.name}`." }
+    }
+}
+
+OrBindingMismatch: struct {
+    left: String,
+    right: String,
+
+    impl Diagnostic {
+        code: "E0521",
+        safety_class: .Soundness,
+        safety_reason: "The branch after `||` runs when either side matched; a name only one side binds would be readable there with no value when the other side matched.",
+        expert_path: "none: bind the same name on both sides of `||`",
+        meaning: "The sides of `||` bind different names",
+        detail: true,
+
+        what: fn(self) -> String { "The sides of `||` bind different names: {self.left} on the left, {self.right} on the right" }
+
+        why: fn(self) -> String {
+            "The branch after `||` runs when either side matched, so a name only one side binds would have no value when the other side matched."
+        }
+
+        fix: fn(self) -> String { "Bind the same name on both sides, or test with `_` where the name isn't needed." }
     }
 }
 

@@ -18,11 +18,12 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [FirstHour](FirstHour.jet) — First-hour tour: one small command-line tool that also builds as a native binary.
 - [FirstHourExpert](FirstHourExpert.jet) — Expert variant of FirstHour.jet.
 - [FizzBuzz](FizzBuzz.jet)
+- [FlowBindingAlgebra](FlowBindingAlgebra.jet) — A pattern test that binds names is a condition: its names flow into the branch the test makes true.
 - [Hello](Hello.jet) — Your first program: `run: fn` is the explicit entry.
 - [IfExpression](IfExpression.jet) — `if` as a value: ordered arm tables, distributed comparison markers and one-line branches.
 - [IfUniversal](IfUniversal.jet) — `if` is the one branching keyword.
 - [InterpDebugLabel](InterpDebugLabel.jet) — Trailing `=` reprints the expression text, then " = ", then the value.
-- [JumpUnwindOrder](JumpUnwindOrder.jet) — A jump may leave an unwinding block (`#Transact`, `task.group`): every scope it leaves runs its cleanup, innermost first, before control moves, and a transaction left by a jump rolls back.
+- [JumpUnwindOrder](JumpUnwindOrder.jet) — A jump may leave an unwinding block (`#Transact`, `task.group`, `#Context`, `#Frame`): every scope it leaves runs its cleanup, innermost first, before control moves, a transaction left by a jump rolls back, and a context or frame left by a jump is popped.
 - [LabeledLoops](LabeledLoops.jet) — a loop can carry a compile-time name, `break(name)` and `skip(name)` target it from inside a nested loop.
 - [LoopForms](LoopForms.jet) — the shapes of the single `loop` keyword.
 - [LoopSkip](LoopSkip.jet) — `skip`, `skip(name)`, `?? skip` and `!! skip` start a loop's next pass; `next` is an ordinary name.

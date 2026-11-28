@@ -33,6 +33,8 @@ use jet_foundation.[
     TPatternBindingFact,
     TPatternPosition,
     Type,
+    UnOp,
+    ast_binding,
     ast_expr,
     ast_stmt,
     ast_visit_statement,
@@ -1424,6 +1426,39 @@ sema_stmt_optional_exit_guard_name: fn(subject: Expr, arms: [SwitchArm], else_bo
     test: sema_expression_absent_optional_test(arms[0].cond) ?? return None
     if sema_expression_flow_optional_payload(scopes, test.name.name) == None -> return None
     Val(test.name)
+}
+
+// The refutable binding a statement guard `if !(x == .Val(v)) { … }` stands
+// for when it has one arm, no `else`, a directly exiting body, and a negated
+// test that binds names: the names hold for the rest of the block, as after
+// `x == .Val(v) ?? { … }`.
+SemaStmtNegatedTest: struct {
+    binding: Binding,
+    pattern: Pattern,
+    names: [BindName],
+}
+
+sema_stmt_negated_test_guard: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span) -> SemaStmtNegatedTest? {
+    if else_body != None || arms.len() != 1 || !sema_stmt_refutable_is_subjectless_guard(subject, span) {
+        return None
+    }
+    if !sema_stmt_refutable_block_exits(arms[0].body) -> return None
+    if arms[0].cond == .Unary(op, operand, _, _) {
+        if op == UnOp.Not -> return sema_stmt_negated_test_of(operand)
+    }
+    None
+}
+
+sema_stmt_negated_test_of: fn(operand: Expr) -> SemaStmtNegatedTest? {
+    if operand == .Paren(inner, _, _) -> return sema_stmt_negated_test_of(inner)
+    if operand == .PatternTest(tested, pattern, pattern_span, _) {
+        ^names: [BindName]{}
+        sema_pattern_test_binding_names(pattern, ^names)
+        if names.len() == 0 -> return None
+        // copy: `tested` and `pattern` are payloads of read parameter `operand`, which keeps the originals; the guard owns these
+        return Val(SemaStmtNegatedTest{binding: ast_binding("", pattern_span, false, tested.copy(), None), pattern: pattern.copy(), names: names})
+    }
+    None
 }
 
 // The stable Optionals the `x == None` arms of a guard table test, in arm order

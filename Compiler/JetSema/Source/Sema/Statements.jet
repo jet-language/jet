@@ -252,9 +252,6 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             index += 1
             skip
         }
-        // The binding is still checked, so its name is declared and later
-        // reads of it report nothing more.
-        if sema_stmt_binding_test_value(statements[index], ^check) -> complete = false
         sema_ownership_release_dead_views(^check, statements[index])
         sema_local_obligation_record_stmt(^check, statements[index], "before", true)
         if check.context.eval_walk.rows.len() > 0 {
@@ -308,39 +305,45 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             .Switch(subject, arms, else_body, span) -> {
-                exit_guard: if index + 1 < statements.len() -> sema_stmt_optional_exit_guard_name(subject, arms, else_body, span, check.scopes) else -> None
-                if exit_guard == {
-                    .Val(guarded_name) -> {
-                        refined: sema_stmt_check_optional_refinement(guarded_name, OrFallback.Block{body: arms[0].body, value: None, span: span}, span, ^check)
-                        if refined == {
-                            .Val(refined_statement) -> { output.push(refined_statement) }
-                            .None -> complete = false
-                        }
+                negated_guard: sema_stmt_negated_test_guard(subject, arms, else_body, span)
+                exit_guard: if negated_guard == None && index + 1 < statements.len() -> sema_stmt_optional_exit_guard_name(subject, arms, else_body, span, check.scopes) else -> None
+                if negated_guard == .Val(guard) {
+                    // `if !(x == .Val(v)) { exit }` binds `v` for the rest of
+                    // the block, as `x == .Val(v) ?? { exit }` does.
+                    refuted: sema_stmt_check_refutable_binding(guard.binding, guard.pattern, OrFallback.Block{body: arms[0].body, value: None, span: span}, guard.names, span, ^check)
+                    if refuted == {
+                        .Val(refuted_statement) -> { output.push(refuted_statement) }
+                        .None -> complete = false
                     }
-                    .None -> {
-                        // A guard table that ends a value block with no `else`
-                        // can skip every arm (E0114).
-                        value_guard: index + 1 == statements.len() && check.context.value_tail_span == (Val(span)) && else_body == None && sema_stmt_refutable_is_subjectless_guard(subject, span)
-                        checked: sema_stmt_check_switch(subject, arms, else_body, span, return_type, ^check, loop_depth)
-                        if value_guard {
-                            check.diagnostics.push(sema_stmt_missing_value(return_type, sema_stmt_uncovered_guard_path(statements), check.context.function_name, span))
-                            complete = false
-                        }
-                        if {
-                            !checked.complete -> complete = false
-                            else -> {
-                                loop checked_statement in checked.value {
-                                    output.push(checked_statement)
-                                }
-                                if index + 1 < statements.len() {
-                                    loop refinement in sema_stmt_exit_guard_bound_refinements(subject, arms, else_body, span, check) {
-                                        refined: sema_stmt_check_bounds_refinement(refinement, span, ^check)
-                                        if refined == {
-                                            .Val(refined_statement) -> {
-                                                output.push(refined_statement)
-                                            }
-                                            .None -> complete = false
+                } else if exit_guard == .Val(guarded_name) {
+                    refined: sema_stmt_check_optional_refinement(guarded_name, OrFallback.Block{body: arms[0].body, value: None, span: span}, span, ^check)
+                    if refined == {
+                        .Val(refined_statement) -> { output.push(refined_statement) }
+                        .None -> complete = false
+                    }
+                } else {
+                    // A guard table that ends a value block with no `else`
+                    // can skip every arm (E0114).
+                    value_guard: index + 1 == statements.len() && check.context.value_tail_span == (Val(span)) && else_body == None && sema_stmt_refutable_is_subjectless_guard(subject, span)
+                    checked: sema_stmt_check_switch(subject, arms, else_body, span, return_type, ^check, loop_depth)
+                    if value_guard {
+                        check.diagnostics.push(sema_stmt_missing_value(return_type, sema_stmt_uncovered_guard_path(statements), check.context.function_name, span))
+                        complete = false
+                    }
+                    if {
+                        !checked.complete -> complete = false
+                        else -> {
+                            loop checked_statement in checked.value {
+                                output.push(checked_statement)
+                            }
+                            if index + 1 < statements.len() {
+                                loop refinement in sema_stmt_exit_guard_bound_refinements(subject, arms, else_body, span, check) {
+                                    refined: sema_stmt_check_bounds_refinement(refinement, span, ^check)
+                                    if refined == {
+                                        .Val(refined_statement) -> {
+                                            output.push(refined_statement)
                                         }
+                                        .None -> complete = false
                                     }
                                 }
                             }

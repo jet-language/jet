@@ -6,7 +6,6 @@ use jet_foundation.[
     AccessConvention,
     ArithmeticOperation,
     BinOp,
-    BindName,
     BodyHandleOp,
     CallArg,
     Diagnostic,
@@ -799,10 +798,10 @@ sema_stmt_check_defer_close: fn(close: Expr, span: Span, check: ^SemaBodyCheck) 
     }
 }
 
-// An exit statement in the `defer`, `#On(.Deep)`, `#Off` or `#run` body being
-// checked that leaves it: a `return`, or a `break` or `skip` that steers a
-// loop outside the body. Reports it (E0509, E0515, E0519) and says whether it
-// did.
+// An exit statement in the `defer`, `#On(.Deep)` or sealed (`#Off`, `#run`,
+// `#Pre`, `#Post`) body being checked that leaves it: a `return`, or a `break`
+// or `skip` that steers a loop outside the body. Reports it (E0509, E0515, E0519)
+// and says whether it did.
 sema_stmt_body_exit: fn(statement: Stmt, check: ^SemaBodyCheck) -> Bool Never! {
     if check.context.defer_frame == .None && check.scopes.deep_check == .None && check.scopes.sealed_body == .None -> return false
     if statement == .Return(_, span) {
@@ -842,7 +841,7 @@ sema_body_fallback_exit: fn(fallback: OrFallback, check: ^SemaBodyCheck) -> Bool
 }
 
 // Whether exit `word` (to the loop named `label`, if any) leaves the
-// `#On(.Deep)` or `defer` body being checked; reports it when it does. A
+// `#On(.Deep)`, sealed or `defer` body being checked; reports it when it does. A
 // `break` or `skip` with no loop at all, or naming no loop, is left to its own
 // error.
 sema_body_exit_leaves: fn(context: SemaCheckContext, scopes: SemaScopeTable, word: String, label: String?, span: Span, diagnostics: ^[Diagnostic]) -> Bool Never! {
@@ -854,8 +853,7 @@ sema_body_exit_leaves: fn(context: SemaCheckContext, scopes: SemaScopeTable, wor
     }
     if scopes.sealed_body == .Val(sealed) {
         if sema_body_frame_left(scopes, word, label, sealed.loop_depth, sealed.labels) {
-            construct: sealed.construct
-            diagnostics.push(sema_error("E0519", span, "`{word}` can't leave a `{construct}` body", "A sealed body is not the code around it: `#Off` is in some builds and not others, and `#run` runs while building, so neither can choose how that code goes on.", "Take the `{word}` out of the `{construct}` body."))
+            diagnostics.push(sema_body_sealed_error("`{word}`", sealed.construct, span))
             return true
         }
     }
@@ -887,8 +885,8 @@ sema_body_label_outside: fn(scopes: SemaScopeTable, name: String, labels: Int) -
     false
 }
 
-// A `?` or a propagating call in the `#On(.Deep)` or `defer` body being
-// checked: its failure would leave the body (E0516, E0512).
+// A `?` or a propagating call in the `#On(.Deep)`, sealed or `defer` body
+// being checked: its failure would leave the body (E0516, E0519, E0512).
 sema_body_propagates: fn(context: SemaCheckContext, scopes: SemaScopeTable, span: Span, diagnostics: ^[Diagnostic]) -> Bool Never! {
     if scopes.deep_check == .Val(deep) {
         if deep.exits {
@@ -896,37 +894,19 @@ sema_body_propagates: fn(context: SemaCheckContext, scopes: SemaScopeTable, span
             return true
         }
     }
+    if scopes.sealed_body == .Val(sealed) {
+        diagnostics.push(sema_body_sealed_error("a failure", sealed.construct, span))
+        return true
+    }
     if context.defer_frame == .None -> return false
     diagnostics.push(sema_error("E0512", span, "A failure can't pass out of a `defer` body", "A `defer` body runs as its block ends, after the block's own exit was chosen, so a failure can't leave through it.", "Handle the failure inside the body, with `??` or `or`."))
     true
 }
 
-// A binding whose value is a pattern test that binds names (`ok: x ==
-// .Val(v)`): a binding test is a condition, never a stored `Bool`, so its
-// names would have no branch to flow into. Reports it (E0520) and says
-// whether it did.
-sema_stmt_binding_test_value: fn(statement: Stmt, check: ^SemaBodyCheck) -> Bool Never! {
-    if statement == .Val(binding) {
-        ^names: [BindName]{}
-        sema_stmt_value_test_names(binding.init, ^names)
-        if names.len() == 0 -> return false
-        first: names[0].name
-        check.diagnostics.push(sema_error("E0520", names[0].span, "A pattern test that binds `{first}` isn't a condition here", "A binding test's names flow only into the branch the test makes true, so a stored `Bool` would leave them nowhere to go.", "Write the test in an `if` or `loop` header, or test with `_` in place of `{first}`."))
-        return true
-    }
-    false
-}
-
-// The names the pattern tests in `value` bind, through parentheses, `!` and
-// binary operators.
-sema_stmt_value_test_names: fn(value: Expr, names: ^[BindName]) Never! {
-    if value == .PatternTest(_, pattern, _, _) -> return sema_pattern_test_binding_names(pattern, ^names)
-    if value == .Paren(inner, _, _) -> return sema_stmt_value_test_names(inner, ^names)
-    if value == .Unary(_, inner, _, _) -> return sema_stmt_value_test_names(inner, ^names)
-    if value == .Binary(_, left, right, _, _) {
-        sema_stmt_value_test_names(left, ^names)
-        sema_stmt_value_test_names(right, ^names)
-    }
+// E0519: `jump` (a `return`, `break` or `next`, or a failure) would leave the
+// sealed body `construct`.
+sema_body_sealed_error: fn(jump: String, construct: String, span: Span) -> Diagnostic {
+    sema_error("E0519", span, "{jump} can't leave a `{construct}` body", "A sealed body is not the code around it: `#Off` is in some builds and not others, `#run` runs while building, and a `#Pre` or `#Post` condition is a claim checked around a call, so none of them can choose how that code goes on.", "Choose the exit outside the `{construct}` body, and handle a failure inside it with `??` or `or`.")
 }
 
 sema_stmt_check_reactive: fn(body: [Stmt], span: Span, check: ^SemaBodyCheck) -> TLambda? {

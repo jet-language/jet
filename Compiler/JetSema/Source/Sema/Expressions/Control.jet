@@ -2241,13 +2241,13 @@ sema_expression_condition_failed: fn(bindings: [SemaConditionBinding]) -> SemaCo
     SemaConditionCheck{checked: None, bindings: bindings}
 }
 
-// Whether a condition tests a pattern at its top level or along a `&&` chain,
-// so its success branch may see pattern bindings.
+// Whether a condition tests a pattern at its top level or along a `&&` or
+// `||` chain, so its success branch may see pattern bindings.
 sema_expression_condition_binds: fn(condition: Expr) -> Bool Never! {
     return if condition == {
         .PatternTest(_, _, _, _) -> true
         .Paren(inner, _, _) -> sema_expression_condition_binds(inner)
-        .Binary(op, left, right, _, _) -> op == BinOp.And && (sema_expression_condition_binds(left) || sema_expression_condition_binds(right))
+        .Binary(op, left, right, _, _) -> (op == BinOp.And || op == BinOp.Or) && (sema_expression_condition_binds(left) || sema_expression_condition_binds(right))
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
 }
@@ -2547,6 +2547,9 @@ sema_expression_check_condition_inner: fn(condition: Expr, check: ^SemaBodyCheck
         }
         .PatternTest(subject, pattern, span, _) -> return sema_expression_check_pattern_condition(subject, pattern, span, ^check)
         .Binary(op, left, right, span, _) -> {
+            if op == BinOp.Or && sema_expression_condition_binds(condition) {
+                if sema_expression_check_or_condition(left, right, span, ^check) == .Val(or_checked) -> return or_checked
+            }
             if op == BinOp.And && sema_expression_condition_binds(condition) {
                 left_check: sema_expression_check_condition_inner(left, ^check)
                 left_checked: left_check.checked ?? {
@@ -2575,6 +2578,60 @@ sema_expression_check_condition_inner: fn(condition: Expr, check: ^SemaBodyCheck
         return sema_expression_condition_failed([SemaConditionBinding]{})
     }
     sema_expression_condition_checked(SemaCheckedCondition{condition: TIfCond.Plain{value: value}, value: value, bindings: [SemaConditionBinding]{}})
+}
+
+// `a || b` where a side binds names: its success branch runs when either side
+// matched, so both sides must bind the same names (E0521). None leaves the
+// condition to the plain checks, where a side that binds is no value (E0520):
+// neither side binds, or both bind the same names.
+sema_expression_check_or_condition: fn(left: Expr, right: Expr, span: Span, check: ^SemaBodyCheck) -> SemaConditionCheck? {
+    ^left_names: [BindName]{}
+    sema_expression_condition_binding_names(left, ^left_names)
+    ^right_names: [BindName]{}
+    sema_expression_condition_binding_names(right, ^right_names)
+    if !sema_expression_same_binding_names(left_names, right_names) {
+        shown_left: sema_expression_binding_names_shown(left_names)
+        shown_right: sema_expression_binding_names_shown(right_names)
+        check.diagnostics.push(sema_error("E0521", span, "The sides of `||` bind different names: {shown_left} on the left, {shown_right} on the right", "The branch after `||` runs when either side matched, so a name only one side binds would have no value when the other side matched.", "Bind the same name on both sides, or test with `_` where the name isn't needed."))
+        // Each side is still checked, so its reads count and its own errors
+        // show, and every name either side binds is declared once, so reads
+        // of it in the branch report nothing more.
+        left_check: sema_expression_check_condition_inner(left, ^check)
+        right_check: sema_expression_check_condition_inner(right, ^check)
+        ^bindings: left_check.bindings
+        loop binding in right_check.bindings {
+            if !sema_expression_binding_names_have(left_names, binding.symbol.name) -> bindings.push(binding)
+        }
+        return Val(sema_expression_condition_failed(bindings))
+    }
+    None
+}
+
+// Whether two sides of `||` bind the same names, in any order.
+sema_expression_same_binding_names: fn(left: [BindName], right: [BindName]) -> Bool Never! {
+    if left.len() != right.len() -> return false
+    loop name in left {
+        if !sema_expression_binding_names_have(right, name.name) -> return false
+    }
+    true
+}
+
+sema_expression_binding_names_have: fn(names: [BindName], name: String) -> Bool Never! {
+    loop bound in names {
+        if bound.name == name -> return true
+    }
+    false
+}
+
+// The names one side of `||` binds, as a report shows them.
+sema_expression_binding_names_shown: fn(names: [BindName]) -> String {
+    if names.len() == 0 -> return "nothing"
+    ^shown: ""
+    loop (index, name) in names {
+        if index > 0 -> shown = "{shown}, "
+        shown = "{shown}`{name.name}`"
+    }
+    shown
 }
 
 // A condition is inferred with Bool as its target, and one of another type is
@@ -2845,7 +2902,8 @@ sema_expression_if_next_word: fn(value: Expr, scopes: SemaScopeTable, condition:
 }
 
 // The names a condition's pattern tests bind for its success branch: the
-// top-level test and every test along a `&&` chain.
+// top-level test, every test along a `&&` chain, and the names both sides of
+// a `||` bind (its left side's, which E0521 holds equal to its right's).
 sema_expression_condition_binding_names: fn(condition: Expr, names: ^[BindName]) Never! {
     if condition == {
         .PatternTest(_, pattern, _, _) -> { sema_pattern_test_binding_names(pattern, ^names) }
@@ -2855,6 +2913,7 @@ sema_expression_condition_binding_names: fn(condition: Expr, names: ^[BindName])
                 sema_expression_condition_binding_names(left, ^names)
                 sema_expression_condition_binding_names(right, ^names)
             }
+            if op == BinOp.Or -> sema_expression_condition_binding_names(left, ^names)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }

@@ -129,9 +129,18 @@ interact, one of the forms is defective. The test matrix for each law is
      live afterward).
 
 **Live baseline.** `MarkerRules.jet:149` (`if ty == .Named(name) { … name … }`) and
-`:158`/`:161` show header binding. The `!`-guard flow and the `||` same-binding rule
-were not verified in this session. The build must add negative UI snapshots for
-each connective.
+`:158`/`:161` show header binding. Sema checks a binding test as a value in every
+non-condition position (binding, argument, field, return) as E0520
+([`Tests/UI/binding_test_not_condition`](../../Tests/UI/binding_test_not_condition.jet),
+[`Tests/UI/binding_test_argument`](../../Tests/UI/binding_test_argument.jet)).
+`||` whose sides bind different names is E0521
+([`Tests/UI/or_binding_mismatch`](../../Tests/UI/or_binding_mismatch.jet)). An
+exiting guard `if !(x == .Val(v)) { return/break/next/panic }` binds `v` to the
+end of the enclosing block, as `x == .Val(v) ?? { … }` does
+([`Examples/Basics/FlowBindingAlgebra`](../../Examples/Basics/FlowBindingAlgebra.jet)).
+Not yet live: `||` whose sides bind the same names does not bind them in the
+true branch (each binding side is E0520), and `!p` bindings flowing into an
+`else` branch.
 
 **Adversarial gaps.**
 - **G3.1.** Name the scope of a guard binding for `if !p { return }` exactly:
