@@ -1917,11 +1917,11 @@ type_identity_equal: fn(left: Type, right: Type) -> Bool Never! {
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .Named(name) -> if right == {
-            .Named(other) -> name == other
+            .Named(other) -> type_nominal_heads_equal(name, other)
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .Apply(name, args) -> if right == {
-            .Apply(other_name, other_args) -> name == other_name && type_array_identity_equal(args, other_args)
+            .Apply(other_name, other_args) -> type_nominal_heads_equal(name, other_name) && type_array_identity_equal(args, other_args)
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .TraitObject(bounds) -> if right == {
@@ -1963,6 +1963,45 @@ type_identity_equal: fn(left: Type, right: Type) -> Bool Never! {
         .Tagged(_, _) -> false
     }
     same
+}
+
+// One nominal identity per Core declaration. A Core type reaches the checker
+// spelled by its module identity (`<corelib>/core.math.Complex`, how Core's own
+// sources resolve it) or by its bare export leaf (`Complex`, how the prelude and
+// compiler-built types spell it); both name the one declaration the Core
+// module exports, so they are one identity. A user identity (`module:…`) or a
+// written module path never matches a Core spelling. Equal text answers first,
+// so the common path stays allocation-free.
+type_nominal_heads_equal: fn(left: String, right: String) -> Bool Never! {
+    if left == right -> return true
+    left_core: left.starts_with(MODULE_CORE_PREFIX)
+    if left_core == right.starts_with(MODULE_CORE_PREFIX) -> return false
+    if left_core -> return core_identity_names_bare_export(left, right)
+    core_identity_names_bare_export(right, left)
+}
+
+// Whether Core declaration key `identity` (`<corelib>/core.math.Complex`) and
+// the bare spelling `bare` (`Complex`) name one declaration: `bare` is the
+// key's leaf and the key's Core module exports it.
+core_identity_names_bare_export: fn(identity: String, bare: String) -> Bool Never! {
+    if bare.len() == 0 || bare.contains(".") || bare.contains(":") || bare.starts_with("<") -> return false
+    prefix: MODULE_CORE_PREFIX.len()
+    if identity.len() < prefix + bare.len() + 2 || !identity.ends_with(bare) -> return false
+    dot: identity.len() - bare.len() - 1
+    if identity.bytes()[dot] != (U8{46}) -> return false
+    module_name: identity.slice(prefix, dot)
+    core_module_has_type(module_name, bare) || core_module_has_member(module_name, bare)
+}
+
+#Test("a Core declaration spelled by its module identity and by its bare export is one nominal") {
+    assert(type_identity_equal(Type.Named{name: "Complex"}, Type.Named{name: "<corelib>/core.math.Complex"}))
+    assert(type_identity_equal(Type.Named{name: "<corelib>/core.math.Decimal"}, Type.Named{name: "Decimal"}))
+    assert(type_identity_equal(Type.List{element: Type.Named{name: "<corelib>/core.compute.Tensor"}}, Type.List{element: Type.Named{name: "Tensor"}}))
+    assert(is_compute_tensor_family(Type.Named{name: "<corelib>/core.compute.Tensor"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "Decimal"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "module:3:app:src/geo.jet.Complex"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "<corelib>/core.time.Complex"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.NotAnExport"}, Type.Named{name: "NotAnExport"}))
 }
 
 tag_is_identity_bearing: fn(marker: TagMarker) -> Bool Never! {
@@ -2165,7 +2204,7 @@ compute_shape_dimensions: fn(ty: Type) -> [Int]? {
 is_compute_tensor_family: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Tagged(_, inner) -> is_compute_tensor_family(inner)
-        .Named(name) -> name == "Tensor" || name == "<corelib>/core.compute.Tensor"
+        .Named(name) -> type_nominal_heads_equal(name, "Tensor")
         .Apply(name, args) -> is_compute_tensor_application(name, args)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }

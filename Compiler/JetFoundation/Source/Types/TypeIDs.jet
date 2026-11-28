@@ -515,11 +515,25 @@ type_canonical_word: fn(table: Interner, word: U32) -> U32 Never! {
     table.types.canonical[Int{word}]
 }
 
+// The bare export leaf a Core declaration key names (`<corelib>/core.math.Complex`
+// -> `Complex`) when its Core module exports that leaf: the one canonical
+// nominal head both spellings share (type_nominal_heads_equal).
+type_core_identity_bare_head: fn(text: String) -> String? Never! {
+    if !text.starts_with(MODULE_CORE_PREFIX) -> return None
+    leaf: symbol_key_leaf(text)
+    if leaf == text || !core_identity_names_bare_export(text, leaf) -> return None
+    Val(leaf)
+}
+
 // Canonical identity TypeID for a newly inserted row `row`.
 type_compute_canonical: fn(table: ^Interner, row: Int, kind: TypeKind, a: U32, b: U32, side: U32) -> U32 Never! {
     none: U32{0}
     if kind == {
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Named | .Measure | .TraitObject -> U32{row}
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject -> U32{row}
+        .Named -> {
+            leaf: type_core_identity_bare_head(name_text(table.names, Name{id: a})) ?? return U32{row}
+            type_id_named(^table, leaf).id
+        }
         .List | .Shared | .Option -> {
             ca: type_canonical_word(table, a)
             if ca == a -> return U32{row}
@@ -556,8 +570,15 @@ type_compute_canonical: fn(table: ^Interner, row: Int, kind: TypeKind, a: U32, b
         .Apply | .Union -> {
             first: table.types.first[row]
             count: table.types.count[row]
-            ^changed: false
+            ^head: a
+            if kind == TypeKind.Apply {
+                if type_core_identity_bare_head(name_text(table.names, Name{id: a})) == .Val(leaf) {
+                    head = name_intern(^table.names, leaf).id
+                }
+            }
+            ^changed: head != a
             loop index in 0..<count {
+                if changed -> break
                 child: table.types.children[first + index]
                 if type_canonical_word(table, child) != child {
                     changed = true
@@ -569,7 +590,7 @@ type_compute_canonical: fn(table: ^Interner, row: Int, kind: TypeKind, a: U32, b
             loop index in 0..<count {
                 children.push(type_canonical_word(table, table.types.children[first + index]))
             }
-            type_intern(^table, kind, a, none, none, children).id
+            type_intern(^table, kind, head, none, none, children).id
         }
         .Tuple -> {
             first: table.types.first[row]
@@ -1347,7 +1368,12 @@ delta_a_in_shared: fn(kind: TypeKind, a: U32, base: InternerMarks) -> Bool Never
 delta_compute_canonical: fn(shared: Interner, delta: ^InternerDelta, own_row: Int, full_id: U32, kind: TypeKind, a: U32, b: U32, side: U32) -> U32 Never! {
     none: U32{0}
     if kind == {
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Named | .Measure | .TraitObject -> full_id
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject -> full_id
+        .Named -> {
+            leaf: type_core_identity_bare_head(delta_name_text(shared, delta, Name{id: a})) ?? return full_id
+            name_id: delta_name_intern(shared, ^delta, leaf)
+            delta_type_intern_scalar(shared, ^delta, TypeKind.Named, name_id.id, none, none).id
+        }
         .List | .Shared | .Option -> {
             ca: delta_type_canonical_word(shared, delta, a)
             if ca == a -> return full_id
@@ -1386,8 +1412,15 @@ delta_compute_canonical: fn(shared: Interner, delta: ^InternerDelta, own_row: In
         .Apply | .Union -> {
             first: delta.types.first[own_row]
             count: delta.types.count[own_row]
-            ^changed: false
+            ^head: a
+            if kind == TypeKind.Apply {
+                if type_core_identity_bare_head(delta_name_text(shared, delta, Name{id: a})) == .Val(leaf) {
+                    head = delta_name_intern(shared, ^delta, leaf).id
+                }
+            }
+            ^changed: head != a
             loop index in 0..<count {
+                if changed -> break
                 child: delta.types.children[first + index]
                 if delta_type_canonical_word(shared, delta, child) != child {
                     changed = true
@@ -1399,7 +1432,7 @@ delta_compute_canonical: fn(shared: Interner, delta: ^InternerDelta, own_row: In
             loop index in 0..<count {
                 children.push(delta_type_canonical_word(shared, delta, delta.types.children[first + index]))
             }
-            delta_type_intern(shared, ^delta, kind, a, none, none, children).id
+            delta_type_intern(shared, ^delta, kind, head, none, none, children).id
         }
         .Tuple -> {
             first: delta.types.first[own_row]
@@ -1855,4 +1888,22 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
     _: type_intern_syntax(^serial, Type.Named{name: "Point"})
     assert_eq(type_intern_syntax(^serial, nested), merged)
     assert_eq(interner_remap_type(remap, point), point)
+}
+
+#Test("a Core declaration's module identity and bare export intern to one canonical identity") {
+    ^table: interner()
+    keyed: type_intern_syntax(^table, Type.List{element: Type.Named{name: "<corelib>/core.math.Complex"}})
+    bare: type_intern_syntax(^table, Type.List{element: Type.Named{name: "Complex"}})
+    assert(keyed != bare)
+    assert(type_id_identity_equal(table, keyed, bare))
+    applied: type_intern_syntax(^table, Type.Apply{name: "<corelib>/core.compute.Tensor", args: [Type]{Type.Float}})
+    assert(type_id_identity_equal(table, applied, type_intern_syntax(^table, Type.Apply{name: "Tensor", args: [Type]{Type.Float}})))
+    assert(type_id_is_compute_tensor_family(table, type_intern_syntax(^table, Type.Named{name: "<corelib>/core.compute.Tensor"})))
+    user: type_intern_syntax(^table, Type.Named{name: "module:3:app:src/geo.jet.Complex"})
+    assert(!type_id_identity_equal(table, user, type_intern_syntax(^table, Type.Named{name: "Complex"})))
+    assert(!type_id_identity_equal(table, type_intern_syntax(^table, Type.Named{name: "<corelib>/core.math.NotAnExport"}), type_intern_syntax(^table, Type.Named{name: "NotAnExport"})))
+    ^delta: interner_fork_delta(table)
+    own_keyed: delta_type_intern_syntax(table, ^delta, Type.Named{name: "<corelib>/core.math.Decimal"})
+    own_bare: delta_type_intern_syntax(table, ^delta, Type.Named{name: "Decimal"})
+    assert(delta_type_id_identity_equal(table, delta, own_keyed, own_bare))
 }
