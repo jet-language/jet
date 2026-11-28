@@ -134,13 +134,16 @@ non-condition position (binding, argument, field, return) as E0520
 ([`Tests/UI/binding_test_not_condition`](../../Tests/UI/binding_test_not_condition.jet),
 [`Tests/UI/binding_test_argument`](../../Tests/UI/binding_test_argument.jet)).
 `||` whose sides bind different names is E0521
-([`Tests/UI/or_binding_mismatch`](../../Tests/UI/or_binding_mismatch.jet)). An
-exiting guard `if !(x == .Val(v)) { return/break/next/panic }` binds `v` to the
-end of the enclosing block, as `x == .Val(v) ?? { … }` does
+([`Tests/UI/or_binding_mismatch`](../../Tests/UI/or_binding_mismatch.jet)).
+`||` whose sides bind the same names binds them in the true branch from the
+side that matched; the right side does not see the left side's names. Each
+name has one type on both sides, or the test is E0522
+([`Tests/UI/or_binding_type_mismatch`](../../Tests/UI/or_binding_type_mismatch.jet)). `!p`
+binds nothing in its own branch, and its names hold in its `else` (value and
+statement `if`, including an `else if` arm), as `if p` with the branches
+exchanged. An exiting guard `if !(x == .Val(v)) { return/break/next/panic }`
+binds `v` to the end of the enclosing block, as `x == .Val(v) ?? { … }` does
 ([`Examples/Basics/FlowBindingAlgebra`](../../Examples/Basics/FlowBindingAlgebra.jet)).
-Not yet live: `||` whose sides bind the same names does not bind them in the
-true branch (each binding side is E0520), and `!p` bindings flowing into an
-`else` branch.
 
 **Adversarial gaps.**
 - **G3.1.** Name the scope of a guard binding for `if !p { return }` exactly:

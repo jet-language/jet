@@ -9,6 +9,7 @@ use jet_foundation.[
     Diagnostic,
     DiagnosticFixApplicability,
     DiagnosticFixSafety,
+    EnumLitArg,
     Expr,
     ExprField,
     Func,
@@ -38,6 +39,7 @@ use jet_foundation.[
     TextEdit,
     TryConvert,
     Type,
+    UnOp,
     module_is_core,
     module_text,
     AST_EMPTY_CALL_ARG_FLAGS,
@@ -2581,9 +2583,10 @@ sema_expression_check_condition_inner: fn(condition: Expr, check: ^SemaBodyCheck
 }
 
 // `a || b` where a side binds names: its success branch runs when either side
-// matched, so both sides must bind the same names (E0521). None leaves the
-// condition to the plain checks, where a side that binds is no value (E0520):
-// neither side binds, or both bind the same names.
+// matched, so both sides must bind the same names (E0521) at the same types
+// (E0522). When they do, the branch reads the names from whichever side
+// matched (sema_expression_or_binding_test). None leaves the condition to the
+// plain checks: neither side binds.
 sema_expression_check_or_condition: fn(left: Expr, right: Expr, span: Span, check: ^SemaBodyCheck) -> SemaConditionCheck? {
     ^left_names: [BindName]{}
     sema_expression_condition_binding_names(left, ^left_names)
@@ -2593,18 +2596,127 @@ sema_expression_check_or_condition: fn(left: Expr, right: Expr, span: Span, chec
         shown_left: sema_expression_binding_names_shown(left_names)
         shown_right: sema_expression_binding_names_shown(right_names)
         check.diagnostics.push(sema_error("E0521", span, "The sides of `||` bind different names: {shown_left} on the left, {shown_right} on the right", "The branch after `||` runs when either side matched, so a name only one side binds would have no value when the other side matched.", "Bind the same name on both sides, or test with `_` where the name isn't needed."))
-        // Each side is still checked, so its reads count and its own errors
-        // show, and every name either side binds is declared once, so reads
-        // of it in the branch report nothing more.
-        left_check: sema_expression_check_condition_inner(left, ^check)
-        right_check: sema_expression_check_condition_inner(right, ^check)
-        ^bindings: left_check.bindings
-        loop binding in right_check.bindings {
-            if !sema_expression_binding_names_have(left_names, binding.symbol.name) -> bindings.push(binding)
-        }
-        return Val(sema_expression_condition_failed(bindings))
+        return Val(sema_expression_or_sides_failed(left, right, left_names, ^check))
     }
+    if left_names.len() == 0 -> return None
+    loop name in left_names {
+        right_span: sema_expression_or_binding_span(right_names, name)
+        left_ty: sema_expression_or_side_type(left, name.name, name.span, ^check) ?? skip
+        right_ty: sema_expression_or_side_type(right, name.name, right_span, ^check) ?? skip
+        if left_ty != right_ty {
+            shown_left: sema_type_show(left_ty)
+            shown_right: sema_type_show(right_ty)
+            check.diagnostics.push(sema_error("E0522", right_span, "`{name.name}` is {shown_left} on the left of `||` and {shown_right} on the right", "The branch after `||` runs when either side matched, so `{name.name}` there must have one type whichever side bound it.", "Bind `{name.name}` to values of one type on both sides, or split the test into two branches."))
+            return Val(sema_expression_or_sides_failed(left, right, left_names, ^check))
+        }
+    }
+    Val(sema_expression_check_condition_inner(sema_expression_or_binding_test(left, right, left_names, right_names, span), ^check))
+}
+
+// A binding `||` that failed (E0521, E0522): each side is still checked, so
+// its reads count and its own errors show, and every name either side binds
+// is declared once, so reads of it in the branch report nothing more.
+sema_expression_or_sides_failed: fn(left: Expr, right: Expr, left_names: [BindName], check: ^SemaBodyCheck) -> SemaConditionCheck {
+    left_check: sema_expression_check_condition_inner(left, ^check)
+    right_check: sema_expression_check_condition_inner(right, ^check)
+    ^bindings: left_check.bindings
+    loop binding in right_check.bindings {
+        if !sema_expression_binding_names_have(left_names, binding.symbol.name) -> bindings.push(binding)
+    }
+    sema_expression_condition_failed(bindings)
+}
+
+// The type one side of a binding `||` gives `name`, probed as
+// `if side -> Val(name) else -> None`; None when the side does not check.
+sema_expression_or_side_type: fn(side: Expr, name: String, read: Span, check: ^SemaBodyCheck) -> Type? {
+    side_span: expr_span(side)
+    probe: Expr.If{
+        cond: side.copy(),
+        then_body: [Stmt]{},
+        then_value: sema_expression_or_binding_val(Expr.Ident{name: name, span: read, id: AST_NODE_GENERATED}, side_span),
+        else_body: [Stmt]{},
+        else_value: Expr.EnumLit{type_name: "", variant: "None", variant_span: Val(side_span), args: [EnumLitArg]{}, leading_dot: false, span: side_span, id: AST_NODE_GENERATED},
+        span: side_span,
+        id: AST_NODE_GENERATED,
+    }
+    ^discarded: [Diagnostic]{}
+    probed: sema_probe_expression(probe, None, ^check, ^discarded) ?? return None
+    if sema_expr_unwrap_tag(probed.ty) == .Option(payload) -> return Val(payload)
     None
+}
+
+// The hidden record a binding `||` with several names hands to its branch,
+// named by the `||` (sema_expression_or_binding_test).
+SEMA_OR_BINDING_PREFIX: "__jet_or_"
+
+// `a || b` whose sides bind the same names reads as one test of the side that
+// matched: `(if a -> Val(n) else if b -> Val(n) else -> None) == .Val(n)`, so
+// the success branch binds `n` from either side and each side's names stay
+// inside its own test. Several names travel as one record under a generated
+// name, `… == .Val(__jet_or_S) && Val(__jet_or_S.n) == .Val(n) && …`. A name
+// both sides bind holds a copy of the matched value. A name is visible from
+// its binding on, so each side reads its names at their binding spans, and
+// the branch's names are bound at the left side's.
+sema_expression_or_binding_test: fn(left: Expr, right: Expr, names: [BindName], right_names: [BindName], span: Span) -> Expr {
+    carrier_name: if names.len() == 1 -> names[0].name.copy() else -> "{SEMA_OR_BINDING_PREFIX}{span.start}"
+    carrier_span: if names.len() == 1 -> names[0].span else -> span
+    left_span: expr_span(left)
+    right_span: expr_span(right)
+    taken: Expr.If{
+        cond: left.copy(),
+        then_body: [Stmt]{},
+        then_value: sema_expression_or_binding_val(sema_expression_or_binding_carrier(names, names, left_span), left_span),
+        else_body: [Stmt]{},
+        else_value: Expr.If{
+            cond: right.copy(),
+            then_body: [Stmt]{},
+            then_value: sema_expression_or_binding_val(sema_expression_or_binding_carrier(names, right_names, right_span), right_span),
+            else_body: [Stmt]{},
+            else_value: Expr.EnumLit{type_name: "", variant: "None", variant_span: Val(right_span), args: [EnumLitArg]{}, leading_dot: false, span: right_span, id: AST_NODE_GENERATED},
+            span: right_span,
+            id: AST_NODE_GENERATED,
+        },
+        span: span,
+        id: AST_NODE_GENERATED,
+    }
+    ^test: Expr.PatternTest{subject: Expr.Paren{value: taken, span: span, id: AST_NODE_GENERATED}, pattern: sema_expression_or_binding_pattern(carrier_name.copy(), carrier_span, span), span: span, id: AST_NODE_GENERATED}
+    if names.len() == 1 -> return test
+    loop name in names {
+        field: Expr.Field{base: Expr.Ident{name: carrier_name.copy(), span: name.span, id: AST_NODE_GENERATED}, member: name.name.copy(), span: name.span, id: AST_NODE_GENERATED}
+        unpack: Expr.PatternTest{subject: sema_expression_or_binding_val(field, name.span), pattern: sema_expression_or_binding_pattern(name.name.copy(), name.span, name.span), span: name.span, id: AST_NODE_GENERATED}
+        test = Expr.Binary{op: BinOp.And, left: test, right: unpack, span: span, id: AST_NODE_GENERATED}
+    }
+    test
+}
+
+// `Val(value)` and `.Val(name)`, as the parser writes them.
+sema_expression_or_binding_val: fn(value: Expr, span: Span) -> Expr {
+    Expr.EnumLit{type_name: "", variant: "Val", variant_span: Val(span), args: [EnumLitArg]{EnumLitArg.Positional{value: value}}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
+}
+
+sema_expression_or_binding_pattern: fn(name: String, name_span: Span, span: Span) -> Pattern {
+    Pattern.Variant{variant: "Val", bindings: [PatSlot]{PatSlot.Bind{name: name, span: name_span}}, leading_dot: true, span: span}
+}
+
+// The value one side of a binding `||` hands to its success branch: the one
+// name it binds, or a record of all of them, each read where `side` binds it.
+sema_expression_or_binding_carrier: fn(names: [BindName], side: [BindName], span: Span) -> Expr {
+    if names.len() == 1 -> return Expr.Ident{name: names[0].name.copy(), span: sema_expression_or_binding_span(side, names[0]), id: AST_NODE_GENERATED}
+    ^fields: [ExprField]{}
+    loop name in names {
+        read: sema_expression_or_binding_span(side, name)
+        fields.push(ExprField{name: name.name.copy(), name_span: read, value: Expr.Ident{name: name.name.copy(), span: read, id: AST_NODE_GENERATED}})
+    }
+    Expr.StructLit{type_name: "", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields, inferred: true, span: span, id: AST_NODE_GENERATED}
+}
+
+// Where `side` binds `name`. The sides bind the same names, so the fallback
+// to `name`'s own span is never taken.
+sema_expression_or_binding_span: fn(side: [BindName], name: BindName) -> Span Never! {
+    loop bound in side {
+        if bound.name == name.name -> return bound.span
+    }
+    name.span
 }
 
 // Whether two sides of `||` bind the same names, in any order.
@@ -2881,6 +2993,31 @@ sema_expression_if_absent_test_swaps: fn(else_value: Expr, name: String) -> Bool
     !sema_expression_if_continues_dispatch(else_value, name)
 }
 
+// Law 3: `!p` binds nothing for its success branch, and the names `p` binds
+// hold in its failure branch, where `p` matched. `if !(x == .Val(v)) -> a
+// else -> b` therefore reads as `if x == .Val(v) -> b else -> a`: the test is
+// evaluated once at the same point, and only the mutually exclusive branches
+// change places. The tested `p` when `condition` is `!p` over a test that
+// binds a name and there is an else branch for the names to hold in.
+sema_expression_negated_binding_test: fn(condition: Expr, else_body: [Stmt], else_value: Expr) -> Expr? {
+    if else_body.len() == 0 && else_value == .NoElse(_, _) -> return None
+    sema_expression_negated_binding_operand(condition)
+}
+
+// The `p` of a condition `!p` whose test `p` binds a name.
+sema_expression_negated_binding_operand: fn(condition: Expr) -> Expr? {
+    if condition == .Paren(inner, _, _) -> return sema_expression_negated_binding_operand(inner)
+    if condition == .Unary(op, operand, _, _) {
+        if op != UnOp.Not -> return None
+        ^names: [BindName]{}
+        sema_expression_condition_binding_names(operand, ^names)
+        // copy: `operand` is a payload of read parameter `condition`; the
+        // swapped `if` owns its test.
+        if names.len() > 0 -> return Val(operand.copy())
+    }
+    None
+}
+
 // A value arm written `-> skip` is the loop-control word unless a name `skip`
 // is in scope (the parser cannot tell the two apart): the arm runs `skip` and
 // has no value, as the braced `-> { skip }` does. A name the arm's own pattern
@@ -2977,6 +3114,12 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         if sema_expression_flow_optional_payload(check.scopes, test.name.name) != None && sema_expression_if_absent_test_swaps(else_value, test.name.name) {
             return sema_expression_if(sema_expression_presence_test(test.name, test.span), then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, expected: expected, check: ^check)
         }
+    }
+    // `!p` over a test that binds names reads as `p` with the branches
+    // swapped, so the names hold in the branch where `p` matched
+    // (sema_expression_negated_binding_test).
+    if sema_expression_negated_binding_test(condition, else_body, else_value) == .Val(tested) {
+        return sema_expression_if(tested, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, expected: expected, check: ^check)
     }
     // Card #1440 / E0307: the outermost level of an else-less dispatch chain
     // proves coverage once, after every nested level has been checked.

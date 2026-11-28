@@ -7052,7 +7052,12 @@ itself. A pattern test that binds names is a condition, never a value: as a
 stored value, an argument, a field, or a returned value, `x == .Val(v)` is
 E0520, while `x == .Val(_)` binds nothing and is a plain `Bool`. Across `&&`
 the right side and the branch see the left side's names. Across `||` both
-sides must bind the same names (E0521 otherwise). A guard
+sides must bind the same names (E0521 otherwise), each at one type (E0522
+otherwise); the branch then holds a
+copy of each name from the side that matched, and the right side does not
+see the left side's names. `!p` binds nothing in its own branch: its names
+hold in its `else`, as if the test were `p` with the two branches exchanged
+(`if !(x == .Val(v)) -> 0 else -> v + 1`). A guard
 `if !(x == .Val(v)) { … }` with no `else` whose body always leaves
 (`return`, `break`, `next`, `panic`) binds `v` for the rest of the block,
 exactly as `x == .Val(v) ?? { … }` does. Examples:

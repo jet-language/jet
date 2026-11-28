@@ -1461,6 +1461,44 @@ sema_stmt_negated_test_of: fn(operand: Expr) -> SemaStmtNegatedTest? {
     None
 }
 
+// A guard table whose arm `!p` tests a name-binding `p` and has something
+// after it (a later arm or an `else`) reads as the arms before it, then an
+// `else` holding `if p { rest } else { arm body }`, where `rest` is the
+// table's later arms and `else`: the names `p` binds hold where `p` matched
+// (sema_expression_negated_binding_test). The tests run in the same order.
+// None when no arm swaps, or when an arm runs on with `#Through`, whose order
+// the swap would break.
+SemaStmtSwappedArms: struct {
+    arms: [SwitchArm],
+    else_body: [Stmt]?,
+}
+
+sema_stmt_negated_arm_swap: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span) -> SemaStmtSwappedArms? {
+    loop arm in arms {
+        if arm.through != None -> return None
+    }
+    loop (index, arm) in arms {
+        tested: sema_expression_negated_binding_operand(arm.cond) ?? skip
+        ^rest: [Stmt]{}
+        if index + 1 < arms.len() {
+            ^later: [SwitchArm]{}
+            loop later_index in index + 1..<arms.len() -> later.push(arms[later_index].copy())
+            rest.push(Stmt.Switch{subject: subject.copy(), arms: later, else_body: else_body.copy(), span: span})
+        } else if else_body == .Val(body) {
+            rest = body.copy()
+        } else {
+            return None
+        }
+        swapped_arm: SwitchArm{cond: tested, body: rest, span: arm.span}
+        if index == 0 -> return Val(SemaStmtSwappedArms{arms: [SwitchArm]{swapped_arm}, else_body: Val(arm.body.copy())})
+        ^before: [SwitchArm]{}
+        loop before_index in 0..<index -> before.push(arms[before_index].copy())
+        swapped: Stmt.Switch{subject: subject.copy(), arms: [SwitchArm]{swapped_arm}, else_body: Val(arm.body.copy()), span: span}
+        return Val(SemaStmtSwappedArms{arms: before, else_body: Val([Stmt]{swapped})})
+    }
+    None
+}
+
 // The stable Optionals the `x == None` arms of a guard table test, in arm order
 // without repeats. The table's `else` holds each payload.
 sema_stmt_else_presence_names: fn(arms: [SwitchArm], scopes: SemaScopeTable) -> [BindName] {

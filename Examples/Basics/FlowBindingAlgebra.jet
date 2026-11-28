@@ -1,7 +1,15 @@
 // A pattern test that binds names is a condition: its names flow into the
 // branch the test makes true. Across `&&` the right side and the branch see
-// the left side's names, and after an exiting guard `if !(x == .Val(v))` the
-// name holds for the rest of the block.
+// the left side's names. Across `||` both sides bind the same names, and the
+// branch reads them from the side that matched. `!p` binds nothing in its own
+// branch; the names `p` binds hold in its `else`, and after an exiting guard
+// `if !(x == .Val(v))` the name holds for the rest of the block.
+Shape: enum {
+    Circle(r: Int, label: String),
+    Square(side: Int, label: String),
+    Dot,
+}
+
 both_positive: fn(a: Int?, b: Int?) -> Bool {
     if a == .Val(x) && b == .Val(y) && x > 0 && y > 0 -> return true
     false
@@ -14,11 +22,72 @@ doubled: fn(a: Int?) -> Int {
     v * 2
 }
 
+// One name, bound by either arm of `||`.
+size: fn(s: Shape) -> Int {
+    if s == .Circle(n, _) || s == .Square(n, _) -> return n
+    0
+}
+
+// Two names, from two different subjects; the left side is tested first.
+first_tag: fn(a: Shape, b: Shape) -> String {
+    if a == .Circle(k, name) || b == .Square(k, name) {
+        return "{name}:{k}"
+    }
+    "none"
+}
+
+// The names of a negated test hold in its `else`, in an arm table and in a
+// value `if`.
+described: fn(a: Int?) -> String {
+    if {
+        !(a == .Val(v)) -> "nothing"
+        else -> "value {v}"
+    }
+}
+
+bumped: fn(a: Int?) -> Int {
+    r: if !(a == .Val(v)) -> 0 else -> v + 1
+    r
+}
+
+// A negated arm after another arm: its names hold in the arms after it.
+picked: fn(first: Bool, b: Int?) -> String {
+    if {
+        first -> "first"
+        !(b == .Val(w)) -> "no b"
+        else -> "b is {w}"
+    }
+}
+
+// The statement form: the `else` block holds the name.
+report: fn(a: Int?) {
+    if !(a == .Val(v)) {
+        print("no report")
+    } else {
+        print("report {v}")
+    }
+}
+
 run: fn() {
     print(both_positive(Val(1), Val(2)))
     print(both_positive(Val(1), None))
     print(doubled(Val(21)))
     print(doubled(None))
+    print(size(Shape.Circle{r: 2, label: "c"}))
+    print(size(Shape.Square{side: 3, label: "s"}))
+    print(size(.Dot))
+    print(first_tag(Shape.Circle{r: 4, label: "left"}, Shape.Square{side: 5, label: "right"}))
+    print(first_tag(.Dot, Shape.Square{side: 5, label: "right"}))
+    print(first_tag(.Dot, .Dot))
+    print(described(Val(7)))
+    print(described(None))
+    print(bumped(Val(7)))
+    print(bumped(None))
+    print(picked(true, Val(1)))
+    print(picked(false, None))
+    print(picked(false, Val(9)))
+    report(Val(3))
+    report(None)
     ^sum: 0
     loop item in [Int?]{Val(1), None, Val(3)} {
         if !(item == .Val(n)) {
@@ -39,6 +108,21 @@ run: fn() {
 // false
 // 42
 // 0
+// 2
+// 3
+// 0
+// left:4
+// right:5
+// none
+// value 7
+// nothing
+// 8
+// 0
+// first
+// no b
+// b is 9
+// report 3
+// no report
 // 4
 // saw 5
 // saw 6
