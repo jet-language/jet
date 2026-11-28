@@ -201,9 +201,11 @@ rt_text_from_word: fn(word: I64, len: I64) -> I64 {
 // Every in-place writer starts here: a builder is written only while its
 // creator holds the sole reference (clone before finish would share it).
 // The writer is about to change the bytes, so the cache word is cleared.
-// A shared target is the compiler's defect, which ends the process.
+// A shared target, or one whose bytes are not its own buffer (a static
+// text, a slice, a frame view), is the compiler's defect, which ends the
+// process.
 rt_text_writable: fn(target: I64) -> Bool {
-    if jet_rt_rc_unique(wrapping(target - I64{8})) {
+    if rt_text_edit_in_place(target) {
         rt_text_store(wrapping(target + I64{24}), I64{0})
         return true
     }
@@ -212,8 +214,44 @@ rt_text_writable: fn(target: I64) -> Bool {
     false
 }
 
+// Slices (`trim`, `before`, `after`, `byte_slice`, `slice`, split pieces,
+// lines). A slice is a String like any other, but one longer than
+// RT_TEXT_INLINE shares its root's bytes instead of copying them: its block
+// is [count][data, len, cap RT_TEXT_SLICE][cache][root], data a window into
+// the root's bytes, root the counted heap text it retains (0 for a static
+// root, which is immortal). Its own count makes it an ordinary owner: clone
+// retains the slice block, the last drop frees it and releases the root.
+// The root is never itself a slice (a slice of a slice retains the first
+// slice's root), so a drop releases at most one more block. A slice owns no
+// buffer, so no writer edits it in place (rt_text_edit_in_place): append,
+// clear and every edit build a fresh owner first, and the root's other
+// owners keep their bytes. A slice of at most RT_TEXT_INLINE bytes copies
+// them into its block's inline buffer, which is what sharing would cost
+// anyway (one block), so a short piece of a large text never keeps that
+// text alive. A frame view's bytes live no longer than its frame, and a
+// `#Context(allocator:)` block's texts no longer than the block, so both
+// are copied as before.
+RT_TEXT_SLICE: I64{-3}
+
 rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
-    rt_text_copy(wrapping(rt_text_data(value) + start), end - start)
+    len: end - start
+    data_value: wrapping(rt_text_data(value) + start)
+    if (len <= RT_TEXT_INLINE) { return rt_text_copy(data_value, len) }
+    cap: rt_text_word(wrapping(value + I64{16}))
+    if (cap == RT_TEXT_FRAME || (cap != I64{0} && alloc_user_used())) { return rt_text_copy(data_value, len) }
+    if (start == I64{0} && len == rt_text_len(value)) { return jet_rt_string_clone(value) }
+    root: if (cap == RT_TEXT_SLICE) -> rt_text_word(wrapping(value + I64{32})) else if (cap == I64{0}) -> I64{0} else -> value
+    block: jet_rt_alloc_8(RT_TEXT_BLOCK)
+    if (block == I64{0}) { return I64{0} }
+    rc_init(block)
+    if (root != I64{0}) { jet_rt_rc_retain(wrapping(root - I64{8})) }
+    header: wrapping(block + I64{8})
+    rt_text_store(header, data_value)
+    rt_text_store(wrapping(header + I64{8}), len)
+    rt_text_store(wrapping(header + I64{16}), RT_TEXT_SLICE)
+    rt_text_store(wrapping(header + I64{24}), I64{0})
+    rt_text_store(wrapping(header + I64{32}), root)
+    header
 }
 
 rt_text_width: fn(ptr: I64) -> I64 {
@@ -463,16 +501,17 @@ rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
 
 #Export(c) jet_rt_string_byte_len: fn(value: I64) -> I64 { rt_text_len(value) }
 
-// One load of the cap word tells the three kinds apart: a heap text (cap at
-// least RT_TEXT_INLINE) is retained, a static one (cap 0) is its own clone,
-// and a frame view (RT_TEXT_FRAME), which lives no longer than its frame,
-// is copied into a fresh owner. A heap text pays what it paid before frame
-// views. Nothing but `value` is live across the allocation and nothing but
-// the new owner across the byte copy, so the copy path costs the fast path
-// one more saved register, not one per value of an inlined rt_text_copy.
+// One load of the cap word tells the four kinds apart: a heap text (cap at
+// least RT_TEXT_INLINE) or a slice (RT_TEXT_SLICE) is retained, a static
+// one (cap 0) is its own clone, and a frame view (RT_TEXT_FRAME), which
+// lives no longer than its frame, is copied into a fresh owner. A heap text
+// pays what it paid before frame views. Nothing but `value` is live across
+// the allocation and nothing but the new owner across the byte copy, so the
+// copy path costs the fast path one more saved register, not one per value
+// of an inlined rt_text_copy.
 #Export(c) jet_rt_string_clone: fn(value: I64) -> I64 {
     cap: rt_text_word(wrapping(value + I64{16}))
-    if (cap > I64{0}) {
+    if (cap > I64{0} || cap == RT_TEXT_SLICE) {
         count: wrapping(value - I64{8})
         if (rc_load(count) >= I64{0}) {
             if (rc_add(count, I64{1}) == I64{9223372036854775807}) {
@@ -555,7 +594,7 @@ rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
             return left
         }
     }
-    if (rt_text_immortal(left) || !jet_rt_rc_unique(wrapping(left - I64{8}))) {
+    if !rt_text_edit_in_place(left) {
         joined: rt_text_concat(left, right, if served -> alloc_user_current(I64{8}) else -> I64{0})
         if (joined == I64{0}) { return I64{0} }
         jet_rt_string_drop(left)
@@ -575,7 +614,7 @@ rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
 // zero word (ir_zero_drops), which has no owner to consume.
 #Export(c) jet_rt_string_clear: fn(value: I64) -> I64 {
     if (value == I64{0}) { return rt_static_text("") }
-    if (!rt_text_immortal(value) && jet_rt_rc_unique(wrapping(value - I64{8}))) {
+    if rt_text_edit_in_place(value) {
         rt_text_store(wrapping(value + I64{8}), I64{0})
         rt_text_store(wrapping(value + I64{24}), I64{0})
         return value
@@ -588,8 +627,8 @@ rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
 // `s.remove(from, to)`, `s.truncate(n)` and `s.reserve(n)` (JetIR
 // ir_string_edit). Each consumes the place's owner and returns the edited
 // text, which the caller stores back. A sole heap owner is edited in its own
-// buffer (its cache word cleared by rt_text_writable); a shared, static or
-// frame text keeps its bytes, and the result is a fresh owner while this
+// buffer (its cache word cleared by rt_text_writable); a shared, static,
+// slice or frame text keeps its bytes, and the result is a fresh owner while this
 // owner is released (as jet_rt_string_append). Positions count characters,
 // as `slice` does. A position outside the text is the call's stop, reported
 // at `file`:`line`; on a stop the place's owner is not released and the
@@ -602,9 +641,11 @@ rt_text_char_offset: fn(value: I64, at: I64) -> I64 {
     rt_text_skip(rt_text_data(value), rt_text_len(value), I64{0}, at)
 }
 
-// Whether `value` is a sole heap owner, which may be written in place.
+// Whether `value` is a sole heap owner of its own buffer, which may be
+// written in place: a static text (cap 0), a slice (RT_TEXT_SLICE) and a
+// frame view (RT_TEXT_FRAME) share bytes they do not own.
 rt_text_edit_in_place: fn(value: I64) -> Bool {
-    !rt_text_immortal(value) && jet_rt_rc_unique(wrapping(value - I64{8}))
+    rt_text_word(wrapping(value + I64{16})) > I64{0} && jet_rt_rc_unique(wrapping(value - I64{8}))
 }
 
 // Reports the edit's stop: `message` (consumed) at the call's location.
@@ -772,8 +813,9 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
     rt_text_builder_with_capacity(capacity)
 }
 
-// Release one owner; the last owner frees a separate buffer and the block.
-// Static rt_static_text headers are immortal and never freed.
+// Release one owner; the last owner frees a separate buffer and the block,
+// or, for a slice, the block and its root's owner (rt_text_slice). Static
+// rt_static_text headers are immortal and never freed.
 #Export(c) jet_rt_string_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
@@ -782,6 +824,12 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
         return
     }
     if !jet_rt_rc_release(wrapping(value - I64{8})) {
+        return
+    }
+    if (rt_text_word(wrapping(value + I64{16})) == RT_TEXT_SLICE) {
+        root: rt_text_word(wrapping(value + I64{32}))
+        rt_text_header_free(value)
+        if (root != I64{0}) { jet_rt_string_drop(root) }
         return
     }
     data_value: rt_text_data(value)

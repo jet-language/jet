@@ -892,15 +892,34 @@ ascii_case: fn(b: U8, upper: Bool) -> U8 {
 // `text.byte_slice(a..<b)`: the UTF-8 bytes `a` up to, not including, `b`
 // (`a..b` includes `b`) as a String. Bounds clamp to `0..<count_bytes()`, an
 // empty or reversed range is "", and a cut inside a scalar keeps U+FFFD for
-// that scalar's broken bytes, as `String.from_bytes_lossy` does.
+// that scalar's broken bytes, as `String.from_bytes_lossy` does. Cuts on
+// scalar boundaries are the character slice over the same bytes, which
+// shares the text's bytes instead of copying them. An ASCII text (as many
+// scalars as bytes, a count its cache word keeps) is cut where it stands;
+// any other text is scanned once for its scalar boundaries.
 #Builtin.Role(.StringByteSlice) priv __string_byte_slice: fn(text: String, range: Range) -> String Never! {
-    raw: text.bytes()
+    count: text.count_bytes()
     ^start: range.start
     ^end: if range.contains(range.end) -> range.end + 1 else -> range.end
     if start < 0 -> start = 0
-    if end > raw.len() -> end = raw.len()
+    if end > count -> end = count
     if start >= end -> return ""
-    if start == 0 && end == raw.len() -> return text.copy()
+    if start == 0 && end == count -> return text.copy()
+    if text.len() == count -> return text.slice(start..<end)
+    raw: text.bytes()
+    starts_scalar: (Int{raw[start]}) & 192 != 128
+    ends_scalar: end == count || (Int{raw[end]}) & 192 != 128
+    if starts_scalar && ends_scalar {
+        ^first: 0
+        ^past: 0
+        loop at in 0..<end {
+            if (Int{raw[at]}) & 192 != 128 {
+                if at < start -> first += 1
+                past += 1
+            }
+        }
+        return text.slice(first..<past)
+    }
     ^kept: [U8]{}
     loop at in start..<end -> kept.push(raw[at])
     String.from_bytes_lossy(kept)
